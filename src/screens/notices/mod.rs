@@ -137,7 +137,11 @@ fn act(desk: Desk, heard: Heard, reveal: impl Fn()) {
         Heard::Look { of } => {
             if let Some(host) = of.host(desk) {
                 desk.show(&host);
-                super::looking::look_at(desk, host);
+                if !untracked(|| host.asking()) && untracked(|| host.rex_blocked_count() > 0 || host.rex_shown()) {
+                    desk.request_rex();
+                } else {
+                    super::looking::look_at(desk, host);
+                }
                 reveal();
             }
         }

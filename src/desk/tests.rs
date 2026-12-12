@@ -6,7 +6,8 @@ use super::{
     about,
     composer::{
         ProviderOffer, asked_for, finish_staged, found_by, fresh_slot, merge_non_empty_offers, named_offer_rank,
-        pasted_name, pick_empty_offers, picked_name, provider_offer_rank, session_mention_rank, session_offer_tier,
+        pasted_name, pick_bare_session, pick_empty_offers, picked_name, provider_offer_rank, session_mention_rank,
+        session_offer_tier,
         without_active_at_query, written_in,
     },
     found_in,
@@ -389,6 +390,81 @@ fn session_offer_priority_orders_roles_files_working_done_and_settled() {
             "This Mac:w179",
         ]
     );
+}
+
+#[test]
+fn bare_session_reference_prefers_active_or_recent_cross_machine_session() {
+    let make = |id: &str, state, settled, archived, created_ms, updated_ms| alton_proto::SessionSummary {
+        pinned: false,
+        context_usage: None,
+        id: alton_proto::SessionId(id.into()),
+        title: String::new(),
+        asked: None,
+        projects: Vec::new(),
+        state,
+        says: String::new(),
+        updated_ms,
+        settled,
+        next: None,
+        request: None,
+        changes: None,
+        handed: None,
+        attached: None,
+        chosen: Vec::new(),
+        held: Vec::new(),
+        agent: String::new(),
+        agents: Vec::new(),
+        since_ms: created_ms,
+        turns: 1,
+        archived,
+        created_ms,
+        tasks: Vec::new(),
+        ci: None,
+        forks: false,
+        worktree_branch: None,
+        claims: Vec::new(),
+        links: Vec::new(),
+        plugin_links: Vec::new(),
+        pr_watch: None,
+        paused: None,
+        from: None,
+        role: None,
+    };
+
+    const OLD_MS: u64 = 1_700_000_000_000;
+    const RECENT_MS: u64 = 1_800_000_000_000;
+    const NOW_MS: u64 = 1_800_003_600_000;
+
+    // 1. Working remote w191 beats an old settled local w191.
+    let local_old = make("w191", alton_proto::SessionState::Done, true, false, OLD_MS, OLD_MS);
+    let remote_working = make("w191", alton_proto::SessionState::Running, false, false, RECENT_MS, NOW_MS);
+    let picked = pick_bare_session(vec![("RockyMac", local_old.clone(), true), ("ROCKYPC", remote_working.clone(), false)], None);
+    assert_eq!(picked.map(|(h, _)| h), Some("ROCKYPC"));
+
+    // 2. Even after remote w191 finishes and settles, it still beats a months-old local w191.
+    let remote_settled = make("w191", alton_proto::SessionState::Done, true, false, RECENT_MS, NOW_MS);
+    let picked = pick_bare_session(vec![("RockyMac", local_old.clone(), true), ("ROCKYPC", remote_settled, false)], Some(NOW_MS));
+    assert_eq!(picked.map(|(h, _)| h), Some("ROCKYPC"));
+
+    // 3. When both hosts have an active working session with the same id, own host wins.
+    let local_working = make("w5", alton_proto::SessionState::Running, false, false, RECENT_MS, RECENT_MS);
+    let remote_working_newer = make("w5", alton_proto::SessionState::Running, false, false, RECENT_MS, NOW_MS);
+    let picked = pick_bare_session(vec![("RockyMac", local_working, true), ("ROCKYPC", remote_working_newer, false)], None);
+    assert_eq!(picked.map(|(h, _)| h), Some("RockyMac"));
+
+    // 4. Historical session from OLD_MS cannot resolve bare w191 to a remote session created months later.
+    let picked = pick_bare_session(vec![("RockyMac", local_old.clone(), true), ("ROCKYPC", remote_working.clone(), false)], Some(OLD_MS + 60_000));
+    assert_eq!(picked.map(|(h, _)| h), Some("RockyMac"));
+
+    // 5. Only remote has the id: resolves to remote.
+    let picked = pick_bare_session(vec![("ROCKYPC", remote_working, false)], None);
+    assert_eq!(picked.map(|(h, _)| h), Some("ROCKYPC"));
+
+    // 6. Non-archived remote beats archived local.
+    let local_archived = make("w191", alton_proto::SessionState::Done, false, true, NOW_MS, NOW_MS);
+    let remote_done = make("w191", alton_proto::SessionState::Done, true, false, OLD_MS, OLD_MS);
+    let picked = pick_bare_session(vec![("RockyMac", local_archived, true), ("ROCKYPC", remote_done, false)], None);
+    assert_eq!(picked.map(|(h, _)| h), Some("ROCKYPC"));
 }
 
 #[test]

@@ -71,8 +71,9 @@ impl Store {
                 return Ok((Vec::new(), Vec::new()));
             }
             apply_link_state(tx, repo, kind, number, state, head_sha)?;
-            let events = ids.iter().map(|&id| changed(tx, id)).collect::<Result<Vec<_>>>()?;
-            Ok((ids.into_iter().map(session_id).collect(), events))
+            let events = ids.iter().map(|&(id, _)| changed(tx, id)).collect::<Result<Vec<_>>>()?;
+            let settleable = ids.into_iter().filter(|&(_, eligible)| eligible).map(|(id, _)| session_id(id)).collect();
+            Ok((settleable, events))
         })
     }
 
@@ -80,6 +81,13 @@ impl Store {
     pub(crate) fn all_pull_links_merged(&self, session: &SessionId) -> bool {
         let Ok(id) = row(session) else { return false };
         self.read(|db| Ok(count_pull_links(db, id))).unwrap_or(false)
+    }
+
+    /// Whether `session` has at least one pull request linked since it last settled and every such
+    /// pull request is merged.
+    pub(crate) fn unsettled_pull_links_merged(&self, session: &SessionId) -> bool {
+        let Ok(id) = row(session) else { return false };
+        self.read(|db| Ok(count_unsettled_pull_links(db, id))).unwrap_or(false)
     }
 
     /// Open pull requests `(folder_repo_slug, number)` linked to `session`, so `Landings` can notice
@@ -135,8 +143,9 @@ fn session_id(id: i64) -> SessionId {
 
 fn upsert_link(tx: &Transaction<'_>, id: i64, link: &GitHubLink) -> Result<()> {
     tx.execute(
-        "INSERT INTO session_github_links (session_id, kind, repo, number, title, url, state, head_sha, draft, linked_ms)
-         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)
+        "INSERT INTO session_github_links
+            (session_id, kind, repo, number, title, url, state, head_sha, draft, linked_ms, linked_turn)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, coalesce((SELECT turns FROM sessions WHERE id = ?1), 0))
          ON CONFLICT (session_id, kind, repo, number) DO UPDATE SET
            title = CASE WHEN excluded.title != '' THEN excluded.title ELSE title END,
            url = CASE WHEN excluded.url != '' THEN excluded.url ELSE url END,
@@ -166,10 +175,16 @@ fn delete_link(tx: &Transaction<'_>, id: i64, kind: GitHubKind, number: u64) -> 
     )?)
 }
 
-fn query_link_session_ids(tx: &Transaction<'_>, repo: &str, kind: GitHubKind, number: u64) -> Result<Vec<i64>> {
+fn query_link_session_ids(tx: &Transaction<'_>, repo: &str, kind: GitHubKind, number: u64) -> Result<Vec<(i64, bool)>> {
     Ok(tx
-        .prepare("SELECT session_id FROM session_github_links WHERE repo = ?1 AND kind = ?2 AND number = ?3")?
-        .query_map(params![repo, kind.as_str(), number as i64], |r| r.get(0))?
+        .prepare(
+            "SELECT l.session_id,
+                    (s.settled != 0 OR s.settled_turns IS NULL OR l.linked_turn > s.settled_turns)
+             FROM session_github_links AS l
+             JOIN sessions AS s ON s.id = l.session_id
+             WHERE l.repo = ?1 AND l.kind = ?2 AND l.number = ?3",
+        )?
+        .query_map(params![repo, kind.as_str(), number as i64], |r| Ok((r.get(0)?, r.get::<_, i64>(1)? != 0)))?
         .collect::<rusqlite::Result<_>>()?)
 }
 
@@ -199,10 +214,26 @@ fn count_pull_links(db: &Transaction<'_>, id: i64) -> bool {
     counts.is_ok_and(|(total, merged)| total > 0 && total == merged)
 }
 
+fn count_unsettled_pull_links(db: &Transaction<'_>, id: i64) -> bool {
+    let counts: rusqlite::Result<(i64, i64)> = db.query_row(
+        "SELECT count(*), coalesce(sum(CASE WHEN lower(l.state) = 'merged' THEN 1 ELSE 0 END), 0)
+         FROM session_github_links AS l
+         JOIN sessions AS s ON s.id = l.session_id
+         WHERE l.session_id = ?1 AND l.kind = 'pull_request'
+           AND (s.settled_turns IS NULL OR l.linked_turn > s.settled_turns)",
+        [id],
+        |r| Ok((r.get(0)?, r.get(1)?)),
+    );
+    counts.is_ok_and(|(total, merged)| total > 0 && total == merged)
+}
+
 fn read_open_pulls(db: &Transaction<'_>, id: i64) -> Vec<(String, u64)> {
     let Ok(mut stmt) = db.prepare(
-        "SELECT repo, number FROM session_github_links
-         WHERE session_id = ?1 AND kind = 'pull_request' AND lower(state) = 'open'",
+        "SELECT l.repo, l.number
+         FROM session_github_links AS l
+         JOIN sessions AS s ON s.id = l.session_id
+         WHERE l.session_id = ?1 AND l.kind = 'pull_request' AND lower(l.state) = 'open'
+           AND (s.settled_turns IS NULL OR l.linked_turn > s.settled_turns)",
     ) else {
         return Vec::new();
     };
@@ -232,7 +263,9 @@ fn read_linked_map(db: &Transaction<'_>, repo: &str, kind: GitHubKind) -> Result
 
 fn write_pr_alert(tx: &Transaction<'_>, id: i64, alert: Failed<'_>) -> Result<()> {
     tx.execute(
-        "UPDATE sessions SET settled = 0, updated_ms = ?2,
+        "UPDATE sessions SET settled = 0,
+             settled_turns = CASE WHEN settled != 0 THEN turns ELSE settled_turns END,
+             updated_ms = ?2,
              says = CASE WHEN state IN ('done', 'stopped') THEN ?3 ELSE says END,
              next = CASE WHEN state = 'done' THEN ?4 ELSE next END
          WHERE id = ?1",

@@ -60,9 +60,11 @@ pub use session::{
 };
 pub use settings::{
     AGENT_AUTO, AGENT_CUSTOM, AgentCommand, AgentOffer, AgentOption, AgentQuota, AgentSource, Bringing, Chosen,
-    EmbeddedTailscaleState, EmbeddedTailscaleStatus, Fetched, HostSettings, Instruction, KeepAwake, KeptBy, KeptFolder,
-    MachineGpu, MachineInfo, OptionChoice, OptionKind, ProxyMode, ProxySettings, QuotaCredits, QuotaWindow,
-    ResetTicket, ResetTickets, SignIn, TailscaleLoginRequest, TailscaleStatus, active_option_name, match_option_choice,
+    DEFAULT_REX_PORT, EmbeddedTailscaleState, EmbeddedTailscaleStatus, Fetched, HostSettings, Instruction, KeepAwake,
+    KeptBy, KeptFolder, MachineGpu, MachineInfo, OptionChoice, OptionKind, ProxyMode, ProxySettings, QuotaCredits,
+    QuotaWindow, ResetTicket, ResetTickets, RexBlockInfo, RexHostConfig, RexHostDetail, RexHostState, RexHostStatus,
+    RexListSnapshot, RexPaneSnapshot, RexSendOutcome, RexSessionInfo, RexStartOutcome, SignIn, TailscaleLoginRequest,
+    TailscalePeer, TailscaleStatus, active_option_name, clean_rex_pwd, match_option_choice,
 };
 pub use sidecar::{
     ProviderHandle, SidecarAccess, SidecarContextMode, provider_handle, provider_handles, resolve_provider_handle,

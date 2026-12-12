@@ -730,8 +730,7 @@ fn take_offered(desk: Desk, field: LineField, offered: &Offered) {
         Offered::SourceTrigger(src) => field.insert_source_prefix(&src.prefix),
         Offered::SourceItem(item) => field.insert_source(&item.prefix, &item.id),
         Offered::Session(listed) => {
-            let elsewhere = listed.host.place().home() != desk.current().place().home();
-            let on = elsewhere.then(|| untracked(|| listed.host.called()));
+            let on = untracked(|| desk.session_on(listed));
             field.insert_session(&listed.session.id.0, on.as_deref())
         }
         Offered::File(file) => field.insert_file(&file.name, &file.path),

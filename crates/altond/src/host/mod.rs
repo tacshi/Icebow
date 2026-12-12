@@ -37,7 +37,7 @@ use tokio::sync::{broadcast, oneshot};
 use self::{
     activity::Activity,
     claims::Claims,
-    devices::{Pairing, Pushes},
+    devices::{Pairing, Pushes, RexBridge, RexSessionDelivery},
     git::{branches, ci_watch::CiWatch},
     github::GitHub,
     jobs::{Jobs, StartRequest},
@@ -212,6 +212,7 @@ pub(crate) struct Host {
     sessions: Arc<Sessions>,
     plugins: Arc<PluginManager>,
     pairing: Arc<Pairing>,
+    rex: Arc<RexBridge>,
     setup: Arc<Setup>,
     results: Arc<Results>,
     jobs: Arc<Jobs>,
@@ -244,6 +245,11 @@ impl Host {
     ) -> Result<Arc<Self>> {
         let shared = Shared::open(home)?;
         let pairing = Pairing::new(shared.clone());
+        let rex = RexBridge::new(shared.clone(), pairing.clone(), pairing.tsnet_supervisor());
+        {
+            let rex_targets = rex.clone();
+            pairing.set_extra_tsnet_targets(Arc::new(move || rex_targets.allowed_tsnet_targets()));
+        }
         let setup = Setup::new(shared.clone(), pairing.clone(), given, Agents::open(home, agents), terminals.clone());
         let results = Results::new(shared.clone(), editors);
         let jobs = Jobs::new(shared.clone());
@@ -266,14 +272,23 @@ impl Host {
             terminals,
         )?;
         let _ = plugin_bridge.sessions.set(Arc::downgrade(&sessions));
+        let weak_sessions = Arc::downgrade(&sessions);
+        rex.attach_session_sender(Arc::new(move |said, origin| {
+            let sessions =
+                weak_sessions.upgrade().ok_or_else(|| anyhow::anyhow!("Alton host sessions are not ready."))?;
+            let sent = sessions.send_from_plugin(said, origin)?;
+            Ok(RexSessionDelivery { session: sent.session, turn: sent.turn, held: sent.held })
+        }));
         let claims = Claims::new(shared.clone(), sessions.clone());
         let pushes = Pushes::new(shared.clone(), devices::push_service());
+        rex.attach_pushes(&pushes);
         let asking = AtomicU8::new(screen::Asking::No.as_u8());
         Ok(Arc::new(Self {
             shared,
             sessions,
             plugins,
             pairing,
+            rex,
             setup,
             results,
             jobs,
@@ -301,6 +316,7 @@ impl Host {
             .or_else(|| self.setup.relays().and_then(|r| alton_link::Relays::named(&r).ok()))
             .unwrap_or(alton_link::Relays::Public);
         self.pairing.begin_tsnet(initial_relays);
+        self.rex.begin();
         self.watch_prompts();
         self.sessions.watch_landings();
         self.sessions.watch_waiting();
@@ -392,6 +408,20 @@ impl Host {
     }
 
     /// Returns true if `pid` belongs to an active plugin subprocess or its process group.
+    pub(crate) fn subscribe_rex_pane_events(&self) -> tokio::sync::broadcast::Receiver<(String, String, String)> {
+        self.rex.subscribe_pane_events()
+    }
+
+    pub(crate) async fn rex_read_snapshot(
+        &self,
+        host: &str,
+        session: &str,
+        block: Option<&str>,
+        lines: Option<usize>,
+    ) -> Result<alton_proto::RexPaneSnapshot> {
+        self.rex.read_snapshot(host, session, block, lines).await
+    }
+
     pub(crate) fn is_plugin_peer_pid(&self, pid: u32) -> bool {
         self.plugins.is_plugin_peer_pid(pid)
     }
@@ -467,6 +497,7 @@ impl Host {
             }
             Call::Reply { session, request, answers } => sessions.reply(&session, &request, &answers).map(done),
             Call::Stop { session } => sessions.stop(&session).map(done),
+            Call::Resume { session } => sessions.resume(&session).map(done),
             Call::Compact { session, instructions, mode } => {
                 sessions.compact(&session, instructions, mode).map(|turn| json!({ "turn": turn }))
             }
@@ -802,6 +833,73 @@ impl Host {
                 Ok(json!({ "handed": handed, "from": base, "job": job }))
             }
             Call::ListJobs {} => Ok(json!({ "jobs": self.jobs.running_summaries() })),
+            Call::RexList { host } => self.rex.list(host.as_deref()).await,
+            Call::RexAddHost { label, host, port } => {
+                let status = self.rex.add_host(label, host, port)?;
+                Ok(json!({ "rex_host": status }))
+            }
+            Call::RexRemoveHost { id } => {
+                self.rex.remove_host(&id)?;
+                Ok(Value::Null)
+            }
+            Call::RexSetEnabled { id, enabled } => {
+                let status = self.rex.set_enabled(&id, enabled)?;
+                Ok(json!({ "rex_host": status }))
+            }
+            Call::RexSetNotifyBlocked { id, notify_blocked } => {
+                let status = self.rex.set_notify_blocked(&id, notify_blocked)?;
+                Ok(json!({ "rex_host": status }))
+            }
+            Call::RexSend {
+                host,
+                session,
+                block,
+                message,
+                submit,
+                notify_on_done,
+                include_reply_hint,
+                from_session,
+            } => {
+                if let Some(ref sid) = from_session {
+                    self.reject_if_read_only_role(sid, "message_rex")?;
+                }
+                self.rex
+                    .send(
+                        &host,
+                        &session,
+                        block.as_deref(),
+                        &message,
+                        submit,
+                        notify_on_done,
+                        include_reply_hint,
+                        from_session.as_ref(),
+                    )
+                    .await
+            }
+            Call::RexRead { host, session, block, lines } => {
+                self.rex.read(&host, &session, block.as_deref(), lines).await
+            }
+            Call::RexStart { host, label, cwd, command, notify_on_done, include_reply_hint, from_session } => {
+                if let Some(ref sid) = from_session {
+                    self.reject_if_read_only_role(sid, "start_rex")?;
+                }
+                self.rex
+                    .start(
+                        &host,
+                        label.as_deref(),
+                        cwd.as_deref(),
+                        command.as_deref(),
+                        notify_on_done,
+                        include_reply_hint,
+                        from_session.as_ref(),
+                    )
+                    .await
+            }
+            Call::RexWatch { .. } => Ok(Value::Null),
+            Call::RexTailnetPeers {} => {
+                let peers = self.rex.tailnet_peers().await?;
+                Ok(json!({ "peers": peers }))
+            }
             Call::Open { session } => {
                 results.ensure_changes(&session)?;
                 let (openers, opener) = (results.openers(screen), results.opener(screen));
@@ -1156,6 +1254,7 @@ impl Host {
         s.supports_plugins = true;
         s.plugins = self.plugins.list();
         s.built_in_plugins = self.plugins.built_in_catalog();
+        s.rex_hosts = self.rex.statuses();
         s
     }
 

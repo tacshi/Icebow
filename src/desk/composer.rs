@@ -186,6 +186,65 @@ pub(super) fn found_by(command: &AgentCommand, asked: &str) -> Option<u8> {
     }
 }
 
+/// Clock-skew grace window when checking whether a remote session existed by the time a
+/// historical session was last active.
+const BARE_SESSION_CLOCK_SKEW_MS: u64 = 5 * 60 * 1000;
+
+/// Picks the best host+session candidate for an unqualified session ID (`w191`) across all
+/// connected hosts.
+///
+/// Rules:
+/// 1. When viewing an existing historical session (`context_updated_ms = Some(ts)`), if the own
+///    host already has a matching session, ignore remote candidates that began after
+///    `ts + BARE_SESSION_CLOCK_SKEW_MS` (they could not have existed when that session ran).
+/// 2. Non-archived sessions beat archived sessions.
+/// 3. Lifecycle tier beats host locality: working (0) < done/unsettled (1) < settled (2).
+/// 4. Within an active tier (working or done/unsettled), prefer the words' own host, then most
+///    recently updated.
+/// 5. Within settled (tier 2), prefer the most recently updated session first, then own host on a
+///    tie — so a recent remote session that just settled still beats an old local session with the
+///    same numeric ID.
+pub(super) fn pick_bare_session<H>(
+    mut candidates: Vec<(H, SessionSummary, bool)>,
+    context_updated_ms: Option<u64>,
+) -> Option<(H, SessionSummary)> {
+    if candidates.is_empty() {
+        return None;
+    }
+    if candidates.len() == 1 {
+        let (host, session, _) = candidates.remove(0);
+        return Some((host, session));
+    }
+    let has_own = candidates.iter().any(|(_, _, is_own)| *is_own);
+    if has_own
+        && let Some(ctx_ts) = context_updated_ms.filter(|&ts| ts > 0)
+    {
+        let cutoff = ctx_ts.saturating_add(BARE_SESSION_CLOCK_SKEW_MS);
+        candidates.retain(|(_, session, is_own)| {
+            *is_own || {
+                let began = super::begun(session);
+                began == 0 || began <= cutoff
+            }
+        });
+    }
+    candidates
+        .into_iter()
+        .min_by(|(_, a, a_own), (_, b, b_own)| {
+            let a_tier = session_offer_tier(a);
+            let b_tier = session_offer_tier(b);
+            let a_ms = a.updated_ms.max(super::begun(a));
+            let b_ms = b.updated_ms.max(super::begun(b));
+            a.archived.cmp(&b.archived).then_with(|| a_tier.cmp(&b_tier)).then_with(|| {
+                if a_tier < 2 {
+                    (!*a_own).cmp(&!*b_own).then_with(|| b_ms.cmp(&a_ms))
+                } else {
+                    b_ms.cmp(&a_ms).then_with(|| (!*a_own).cmp(&!*b_own))
+                }
+            })
+        })
+        .map(|(host, session, _)| (host, session))
+}
+
 pub(super) fn session_offer_tier(session: &SessionSummary) -> u8 {
     let working = matches!(session.state, alton_proto::SessionState::Running | alton_proto::SessionState::Waiting)
         || crate::timeline::in_background(session) > 0;
@@ -434,15 +493,56 @@ impl Along {
 }
 
 impl Desk {
+    /// Resolves session `id` (with optional explicit computer `on`) for words written on `own`.
+    /// When `on` is explicit, only the matching computer is consulted. When `on` is omitted,
+    /// searches across all paired computers so an active or much more recent remote session (e.g.
+    /// working `w191` on ROCKYPC) wins over an old settled local session with the same numeric ID.
+    pub(crate) fn resolve_session(
+        &self,
+        id: &SessionId,
+        on: Option<&str>,
+        own: Host,
+        self_session: Option<&SessionId>,
+    ) -> Option<(Host, SessionSummary)> {
+        if let Some(on) = on {
+            let host = self.host_called(on)?;
+            let session = host.session(id)?;
+            return Some((host, session));
+        }
+        if self_session == Some(id)
+            && let Some(session) = own.session(id)
+        {
+            return Some((own, session));
+        }
+        let context_updated_ms = self_session.and_then(|ctx_id| {
+            let ctx = own.session(ctx_id)?;
+            (session_offer_tier(&ctx) > 0).then(|| ctx.updated_ms.max(super::begun(&ctx)))
+        });
+        let own_home = own.place().home().clone();
+        let candidates: Vec<(Host, SessionSummary, bool)> = self
+            .hosts()
+            .into_iter()
+            .filter_map(|host| {
+                let session = host.session(id)?;
+                let is_own = *host.place().home() == own_home;
+                Some((host, session, is_own))
+            })
+            .collect();
+        pick_bare_session(candidates, context_updated_ms)
+    }
+
     /// The sessions `words` written on `own` name by their ids (`w4`, `w7 on The studio PC`), each
     /// once, but the session open there: those its agent is told about with them.
     fn pointed_in(&self, words: &str, own: Host) -> Vec<Pointed> {
+        let open = own.open_session().map(|s| s.id);
         let mut pointed: Vec<Pointed> = Vec::new();
-        for name in naming::names_in(words, &self.computers()) {
-            let Some(host) = name.on.as_deref().map_or(Some(own), |on| self.host_called(on)) else { continue };
+        for name in naming::prose_names_in(words, &self.computers()) {
             let session = SessionId(name.id);
+            let Some((host, _)) = self.resolve_session(&session, name.on.as_deref(), own, open.as_ref()) else {
+                continue;
+            };
             let itself = host.place().home() == own.place().home() && own.is_open(&session);
-            if itself || host.session(&session).is_none() {
+            if itself {
                 continue;
             }
             let place = host.place();
@@ -546,7 +646,20 @@ impl Desk {
                 mentioned_ids.push(offer.agent.id.clone());
             }
         }
-        let pointed = untracked(|| self.pointed_in(&text, host));
+        let (text, pointed) = untracked(|| {
+            let computers = self.computers();
+            let open = host.open_session().map(|s| s.id);
+            let own_home = host.place().home().clone();
+            let qualified = naming::qualify_sessions(&text, &computers, |name| {
+                let id = SessionId(name.id.clone());
+                let (resolved, _) = self.resolve_session(&id, None, host, open.as_ref())?;
+                let elsewhere = *resolved.place().home() != own_home;
+                (elsewhere && (!resolved.elsewhere() || resolved.host_name().is_some()))
+                    .then(|| resolved.called().to_string())
+            });
+            let pointed = self.pointed_in(&qualified, host);
+            (qualified, pointed)
+        });
         host.send(text, pointed, mentioned_ids);
     }
 
@@ -739,10 +852,17 @@ impl Desk {
     }
 
     /// The computer name to qualify `offered` with when it runs on a different computer than the
-    /// Line speaks to.
-    fn session_on(&self, offered: &Listed) -> Option<SharedString> {
-        let elsewhere = offered.host.place().home() != self.current().place().home();
-        elsewhere.then(|| untracked(|| offered.host.called()))
+    /// Line speaks to, or when an unqualified reference to its id would resolve to a different
+    /// computer (e.g. picking an older local `w191` while another computer has a working `w191`).
+    pub(crate) fn session_on(&self, offered: &Listed) -> Option<SharedString> {
+        let current = self.current();
+        let open = current.open_session().map(|s| s.id);
+        let elsewhere = offered.host.place().home() != current.place().home();
+        let needs_qualifier = elsewhere
+            || self
+                .resolve_session(&offered.session.id, None, current, open.as_ref())
+                .is_some_and(|(resolved, _)| resolved.place().home() != offered.host.place().home());
+        needs_qualifier.then(|| untracked(|| offered.host.called()))
     }
 
     /// Names session `offered` in the draft by its id, and its computer's name when that is not the

@@ -4,9 +4,9 @@ use serde_json::{Value, json};
 
 use super::{
     ALLOW, CANVAS_OPEN, CANVAS_READ, CANVAS_UPDATE, CI_LOGS, CLAIM, CONSULT, DISABLED_TOOLS_ENV, DRAW, GH_APPROVAL,
-    LINK_GITHUB, LIST, LIST_AGENTS, LIST_SIDECARS, LIST_TERMINALS, MESSAGE, PREVIEW_ACT, PREVIEW_CONSOLE,
-    PREVIEW_INSPECT, PREVIEW_OPEN, READ_SIDECAR, READ_TERMINAL, RELEASE, REMOTE_JOB, RUN_ON_COMPUTER, START,
-    START_DEV_SERVER, STOP_DEV_SERVER, WAIT, WATCH_PR, plugin_mcp,
+    LINK_GITHUB, LIST, LIST_AGENTS, LIST_REX, LIST_SIDECARS, LIST_TERMINALS, MESSAGE, MESSAGE_REX, PREVIEW_ACT,
+    PREVIEW_CONSOLE, PREVIEW_INSPECT, PREVIEW_OPEN, READ_REX, READ_SIDECAR, READ_TERMINAL, RELEASE, REMOTE_JOB,
+    RUN_ON_COMPUTER, START, START_DEV_SERVER, START_REX, STOP_DEV_SERVER, WAIT, WATCH_PR, plugin_mcp,
 };
 
 #[cfg_attr(not(test), allow(dead_code))]
@@ -617,8 +617,135 @@ pub(super) fn tools() -> Value {
         Value::Array(items) => items,
         _ => Vec::new(),
     };
+    list.extend(rex_tools());
     list.push(plugin_mcp::propose_plugin_schema());
     Value::Array(list)
+}
+
+fn rex_tools() -> [Value; 4] {
+    [
+        json!({
+            "name": LIST_REX,
+            "description": "Lists configured Rex servers connected over built-in Tailscale, along with their live \
+                            sessions, terminal blocks, working directories, titles, and OSC 7501 agent statuses \
+                            (idle, working, blocked, done, error). Rex panes can reply back to Alton using \
+                            `rex -C alton do alton.message_session`.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "host": {
+                        "type": "string",
+                        "description": "Optional Rex host label, id, or Tailscale hostname to filter by; omit for all."
+                    }
+                }
+            }
+        }),
+        json!({
+            "name": MESSAGE_REX,
+            "description": "Sends a message or prompt to a terminal block on a connected Rex server over built-in \
+                            Tailscale. By default submits with Enter (`submit: true`) and watches OSC 7501 status \
+                            (`notify_on_done: true`) to wake this session automatically when the Rex pane finishes \
+                            or blocks. Set `include_reply_hint: true` when messaging a coding agent in Rex so it \
+                            knows how to call back into this Alton session directly.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "host": {
+                        "type": "string",
+                        "description": "Rex host label, id, or Tailscale hostname from list_rex (optional if only one Rex server is connected)."
+                    },
+                    "session": {
+                        "type": "string",
+                        "description": "Rex session label or session_id from list_rex."
+                    },
+                    "block": {
+                        "type": "string",
+                        "description": "Optional Rex block label or block_id; omit to target the active window's focused terminal."
+                    },
+                    "message": {
+                        "type": "string",
+                        "description": "Text or prompt to send to the Rex terminal."
+                    },
+                    "submit": {
+                        "type": "boolean",
+                        "description": "Press Enter after sending `message` (default true)."
+                    },
+                    "notify_on_done": {
+                        "type": "boolean",
+                        "description": "Automatically wake this Alton session with the Rex pane's output when it reports OSC 7501 done/blocked/error or exits (default true)."
+                    },
+                    "include_reply_hint": {
+                        "type": "boolean",
+                        "description": "Append a one-line `rex -C <label> do alton.message_session ...` hint for AI coding agents running inside Rex (default false)."
+                    }
+                },
+                "required": ["session", "message"]
+            }
+        }),
+        json!({
+            "name": READ_REX,
+            "description": "Reads recent screen/scrollback text plus live status (title, pwd, OSC 7501 program_state) \
+                            from a terminal block on a connected Rex server.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "host": {
+                        "type": "string",
+                        "description": "Rex host label, id, or Tailscale hostname from list_rex (optional if only one Rex server is connected)."
+                    },
+                    "session": {
+                        "type": "string",
+                        "description": "Rex session label or session_id from list_rex."
+                    },
+                    "block": {
+                        "type": "string",
+                        "description": "Optional Rex block label or block_id; omit to read the focused terminal."
+                    },
+                    "lines": {
+                        "type": "integer",
+                        "description": "Maximum trailing lines to return (default 120, max 1000)."
+                    }
+                },
+                "required": ["session"]
+            }
+        }),
+        json!({
+            "name": START_REX,
+            "description": "Starts a new Rex session with a terminal pane on a connected Rex server over built-in \
+                            Tailscale. Optionally sets a session label, working directory, and initial command, \
+                            and watches OSC 7501 status (`notify_on_done: true`) to wake this session when the \
+                            Rex pane finishes, blocks, or exits.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "host": {
+                        "type": "string",
+                        "description": "Rex host label, id, or Tailscale hostname from list_rex (optional if only one Rex server is connected)."
+                    },
+                    "label": {
+                        "type": "string",
+                        "description": "Optional label for the new Rex session (up to 128 characters)."
+                    },
+                    "cwd": {
+                        "type": "string",
+                        "description": "Optional starting working directory on the Rex host."
+                    },
+                    "command": {
+                        "type": "string",
+                        "description": "Optional initial command to run in the new Rex terminal."
+                    },
+                    "notify_on_done": {
+                        "type": "boolean",
+                        "description": "Automatically wake this Alton session with the Rex pane's output when it reports OSC 7501 done/blocked/error or exits (default true)."
+                    },
+                    "include_reply_hint": {
+                        "type": "boolean",
+                        "description": "Expose ALTON_REPLY_HINT in the new Rex terminal's environment and return the `rex -C <label> do alton.message_session ...` hint (default false)."
+                    }
+                }
+            }
+        }),
+    ]
 }
 
 pub(super) fn disabled_from_env() -> std::collections::HashSet<String> {

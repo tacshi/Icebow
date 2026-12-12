@@ -5,6 +5,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"fmt"
 	"io"
 	"net"
 	"os"
@@ -291,4 +292,105 @@ func TestInboundListenForwardingAuthenticatesWithToken(t *testing.T) {
 
 	_ = inW.Close()
 	<-done
+}
+
+func TestControllerPeersOpAndAllowlistedRexPort(t *testing.T) {
+	echoLn, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer echoLn.Close()
+	go func() {
+		for {
+			c, err := echoLn.Accept()
+			if err != nil {
+				return
+			}
+			_ = c.Close()
+		}
+	}()
+	mock := &mockDialer{dialTarget: echoLn.Addr().String()}
+	inR, inW := io.Pipe()
+	outR, outW := io.Pipe()
+	ctrl := NewTestController(outW, mock)
+	done := make(chan struct{})
+	go func() {
+		ctrl.Run(inR)
+		close(done)
+	}()
+
+	outScan := bufio.NewScanner(outR)
+	send := func(req ControlRequest) ControlResponse {
+		t.Helper()
+		raw, _ := json.Marshal(req)
+		_, _ = inW.Write(append(raw, '\n'))
+		if !outScan.Scan() {
+			t.Fatalf("missing response for op %q", req.Op)
+		}
+		var resp ControlResponse
+		if err := json.Unmarshal(outScan.Bytes(), &resp); err != nil {
+			t.Fatalf("decode response for op %q: %v", req.Op, err)
+		}
+		return resp
+	}
+
+	peersResp := send(ControlRequest{ID: 1, Op: "peers"})
+	if !peersResp.OK {
+		t.Fatalf("peers op failed: %+v", peersResp)
+	}
+
+	startResp := send(ControlRequest{
+		ID:         2,
+		Op:         "start",
+		DialListen: "tcp:127.0.0.1:0",
+		DialToken:  "rex-dial-token",
+	})
+	if !startResp.OK || startResp.DialAddr == "" {
+		t.Fatalf("start failed: %+v", startResp)
+	}
+
+	// Port 443 must be rejected until explicitly allowlisted.
+	if err := dialTestTarget(startResp.DialAddr, "rex-dial-token", "rex.tail1234.ts.net:443"); err == nil {
+		t.Fatal("expected port 443 to be rejected before set_allowed_targets")
+	}
+
+	allowResp := send(ControlRequest{
+		ID:             3,
+		Op:             "set_allowed_targets",
+		AllowedTargets: []string{"rex.tail1234.ts.net:443"},
+	})
+	if !allowResp.OK {
+		t.Fatalf("set_allowed_targets failed: %+v", allowResp)
+	}
+
+	if err := dialTestTarget(startResp.DialAddr, "rex-dial-token", "rex.tail1234.ts.net:443"); err != nil {
+		t.Fatalf("expected allowlisted Rex :443 target to succeed: %v", err)
+	}
+
+	_ = inW.Close()
+	<-done
+}
+
+func dialTestTarget(dialAddr, token, target string) error {
+	conn, err := dialLocalEndpoint(dialAddr, 2*time.Second)
+	if err != nil {
+		return err
+	}
+	defer conn.Close()
+	req, _ := json.Marshal(dialRequest{Token: token, Addr: target})
+	if _, err := conn.Write(append(req, '\n')); err != nil {
+		return err
+	}
+	line, err := bufio.NewReader(conn).ReadBytes('\n')
+	if err != nil {
+		return err
+	}
+	var resp dialResponse
+	if err := json.Unmarshal(line, &resp); err != nil {
+		return err
+	}
+	if !resp.OK {
+		return fmt.Errorf("%s", resp.Error)
+	}
+	return nil
 }

@@ -741,6 +741,9 @@ pub struct HostSettings {
     /// Outbound proxy configuration for this host (system, none, or custom URL + bypass list).
     #[serde(default, skip_serializing_if = "ProxySettings::is_default")]
     pub proxy: ProxySettings,
+    /// Configured Rex servers reachable over built-in Tailscale and their live bridge status.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub rex_hosts: Vec<RexHostStatus>,
 }
 
 impl HostSettings {
@@ -832,6 +835,284 @@ pub struct TailscaleLoginRequest {
     pub control_url: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub hostname: Option<String>,
+}
+
+/// Another device currently visible on the built-in Tailscale tailnet.
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub struct TailscalePeer {
+    pub hostname: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub dns_name: Option<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub ips: Vec<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub os: Option<String>,
+    #[serde(default)]
+    pub online: bool,
+}
+
+/// Default HTTPS port used by Rex's built-in Tailscale server.
+pub const DEFAULT_REX_PORT: u16 = 443;
+
+fn default_rex_port() -> u16 {
+    DEFAULT_REX_PORT
+}
+
+fn is_default_rex_port(port: &u16) -> bool {
+    *port == DEFAULT_REX_PORT
+}
+
+fn default_true() -> bool {
+    true
+}
+
+/// Persisted configuration for one Rex server bridged over built-in Tailscale.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RexHostConfig {
+    pub id: String,
+    pub label: String,
+    /// Tailscale MagicDNS hostname (e.g. `rex.tail1234.ts.net`) or short node name on this tailnet.
+    pub host: String,
+    #[serde(default = "default_rex_port", skip_serializing_if = "is_default_rex_port")]
+    pub port: u16,
+    #[serde(default = "default_true")]
+    pub enabled: bool,
+    /// Whether OSC 7501 `blocked` pane transitions on this Rex server push phone notifications.
+    #[serde(default = "default_true")]
+    pub notify_blocked: bool,
+}
+
+/// Live connection state of one Rex bridge target.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum RexHostState {
+    #[default]
+    Disconnected,
+    Connecting,
+    Connected,
+    Error,
+}
+
+/// Live status snapshot of one configured Rex server.
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub struct RexHostStatus {
+    pub id: String,
+    pub label: String,
+    pub host: String,
+    #[serde(default = "default_rex_port", skip_serializing_if = "is_default_rex_port")]
+    pub port: u16,
+    #[serde(default)]
+    pub enabled: bool,
+    #[serde(default = "default_true")]
+    pub notify_blocked: bool,
+    #[serde(default)]
+    pub state: RexHostState,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub client_label: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub client_id: Option<String>,
+    #[serde(default, skip_serializing_if = "is_zero_usize")]
+    pub session_count: usize,
+    /// Number of terminal blocks on this Rex server currently in OSC 7501 `blocked` state.
+    #[serde(default, skip_serializing_if = "is_zero_usize")]
+    pub blocked_count: usize,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub error: Option<String>,
+}
+
+fn is_zero_usize(n: &usize) -> bool {
+    *n == 0
+}
+
+/// One Rex block (pane) visible inside a connected Rex session.
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub struct RexBlockInfo {
+    pub block_id: String,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub label: String,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub creator_name: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub title: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pwd: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub program_state: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub program_kind: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub program_detail: Option<String>,
+}
+
+/// One Rex session and its blocks on a connected Rex server.
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub struct RexSessionInfo {
+    pub session_id: String,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub label: String,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub blocks: Vec<RexBlockInfo>,
+}
+
+/// Full host detail returned by `Call::RexList`, including live sessions and terminal blocks.
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub struct RexHostDetail {
+    pub id: String,
+    pub label: String,
+    pub host: String,
+    #[serde(default = "default_rex_port", skip_serializing_if = "is_default_rex_port")]
+    pub port: u16,
+    #[serde(default)]
+    pub enabled: bool,
+    #[serde(default = "default_true")]
+    pub notify_blocked: bool,
+    #[serde(default)]
+    pub state: RexHostState,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub client_label: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub error: Option<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub sessions: Vec<RexSessionInfo>,
+}
+
+/// Snapshot returned by `Call::RexList`.
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub struct RexListSnapshot {
+    #[serde(default)]
+    pub hosts: Vec<RexHostDetail>,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub rex_reply_hint: String,
+}
+
+/// Terminal output and OSC 7501 metadata returned by `Call::RexRead`.
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub struct RexPaneSnapshot {
+    #[serde(default)]
+    pub host_id: String,
+    #[serde(default)]
+    pub host: String,
+    #[serde(default)]
+    pub session_id: String,
+    #[serde(default)]
+    pub session_label: String,
+    #[serde(default)]
+    pub block_id: String,
+    #[serde(default)]
+    pub block_label: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub title: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pwd: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub program_state: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub program_kind: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub program_detail: Option<String>,
+    #[serde(default)]
+    pub output: String,
+}
+
+/// Confirmation returned by `Call::RexSend`.
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub struct RexSendOutcome {
+    #[serde(default)]
+    pub host_id: String,
+    #[serde(default)]
+    pub host: String,
+    #[serde(default)]
+    pub session_id: String,
+    #[serde(default)]
+    pub session_label: String,
+    #[serde(default)]
+    pub block_id: String,
+    #[serde(default)]
+    pub block_label: String,
+    #[serde(default)]
+    pub bytes_written: u64,
+    #[serde(default)]
+    pub submitted: bool,
+    #[serde(default)]
+    pub watching_status: bool,
+    #[serde(default)]
+    pub client_label: String,
+}
+
+/// Confirmation returned by `Call::RexStart`.
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub struct RexStartOutcome {
+    #[serde(default)]
+    pub host_id: String,
+    #[serde(default)]
+    pub host: String,
+    #[serde(default)]
+    pub session_id: String,
+    #[serde(default)]
+    pub session_label: String,
+    #[serde(default)]
+    pub block_id: String,
+    #[serde(default)]
+    pub block_label: String,
+    #[serde(default)]
+    pub watching_status: bool,
+    #[serde(default)]
+    pub client_label: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reply_hint: Option<String>,
+}
+
+/// Normalizes a Rex terminal working directory reported via OSC 7 (such as
+/// `file://RockyMac.local/Users/shibang` or `file:///C:/Users/dev`) into a clean filesystem path.
+pub fn clean_rex_pwd(raw: &str) -> String {
+    let trimmed = raw.trim();
+    let Some(rest) = trimmed.strip_prefix("file://").or_else(|| {
+        trimmed.len().checked_sub(7).filter(|_| trimmed[..7].eq_ignore_ascii_case("file://")).map(|_| &trimmed[7..])
+    }) else {
+        return trimmed.to_owned();
+    };
+    let path_part = if rest.starts_with('/') {
+        rest
+    } else if let Some(idx) = rest.find('/') {
+        &rest[idx..]
+    } else {
+        return trimmed.to_owned();
+    };
+    let decoded = percent_decode_path(path_part);
+    let bytes = decoded.as_bytes();
+    if bytes.len() >= 3 && bytes[0] == b'/' && bytes[1].is_ascii_alphabetic() && bytes[2] == b':' {
+        decoded[1..].to_owned()
+    } else {
+        decoded
+    }
+}
+
+fn percent_decode_path(raw: &str) -> String {
+    let bytes = raw.as_bytes();
+    let mut out = Vec::with_capacity(bytes.len());
+    let mut i = 0;
+    while i < bytes.len() {
+        if bytes[i] == b'%'
+            && i + 2 < bytes.len()
+            && let (Some(hi), Some(lo)) = (hex_nibble(bytes[i + 1]), hex_nibble(bytes[i + 2]))
+        {
+            out.push((hi << 4) | lo);
+            i += 3;
+            continue;
+        }
+        out.push(bytes[i]);
+        i += 1;
+    }
+    String::from_utf8(out).unwrap_or_else(|_| raw.to_owned())
+}
+
+fn hex_nibble(b: u8) -> Option<u8> {
+    match b {
+        b'0'..=b'9' => Some(b - b'0'),
+        b'a'..=b'f' => Some(b - b'a' + 10),
+        b'A'..=b'F' => Some(b - b'A' + 10),
+        _ => None,
+    }
 }
 
 /// System and built-in Tailscale status observed on a host.
@@ -1441,5 +1722,15 @@ mod tests {
         let decoded: HostSettings = serde_json::from_value(legacy).unwrap();
         assert!(decoded.machine.is_empty());
         assert_eq!(decoded.machine.summary(&decoded.system), "macOS");
+    }
+
+    #[test]
+    fn clean_rex_pwd_strips_osc7_file_uri_and_decodes_percent_escapes() {
+        assert_eq!(clean_rex_pwd("file://RockyMac.local/Users/shibang"), "/Users/shibang");
+        assert_eq!(clean_rex_pwd("file:///Users/shibang/My%20Project"), "/Users/shibang/My Project");
+        assert_eq!(clean_rex_pwd("FILE://host/C:/Users/dev/Alton"), "C:/Users/dev/Alton");
+        assert_eq!(clean_rex_pwd("file:///C:/Users/dev"), "C:/Users/dev");
+        assert_eq!(clean_rex_pwd("~/code/alton"), "~/code/alton");
+        assert_eq!(clean_rex_pwd("/Users/shibang/code"), "/Users/shibang/code");
     }
 }

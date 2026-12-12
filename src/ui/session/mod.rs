@@ -201,6 +201,7 @@ impl<Of: Fn() -> Face + Copy + 'static> SessionRow<Of> {
         let holds = move || face.with(|face| face.holds.clone());
 
         let Some(swipes) = swipes.filter(|_| !is_desktop()) else {
+            let wash = || if is_desktop() && tokens::panes() { tokens::ink(Ink::SidebarAccent) } else { theme().muted };
             let row = nsh_base::button()
                 .items_stretch()
                 .px_2p5()
@@ -209,9 +210,9 @@ impl<Of: Fn() -> Face + Copy + 'static> SessionRow<Of> {
                 .transition_all()
                 .duration(motion::INSTANT)
                 .ease_out()
-                .group_hover(|s| s.bg(|| theme().muted.opacity(0.6)))
-                .style_when(open, |s| s.bg(|| theme().muted))
-                .style_when(move || beside() && !open(), |s| s.bg(|| theme().muted.opacity(0.45)))
+                .group_hover(move |s| s.bg(move || wash().opacity(0.6)))
+                .style_when(open, move |s| s.bg(wash))
+                .style_when(move || beside() && !open(), move |s| s.bg(move || wash().opacity(0.45)))
                 .style_when(recedes, |s| s.opacity(RECEDED).group_hover(|s| s.opacity(1.0)))
                 .focus_visible(|s| focus_ring(s).opacity(1.0))
                 .test_id(key)
@@ -957,6 +958,26 @@ fn card<W, M>(
             move || label(place.clone(), Type::Meta).text_color(|| theme().muted_foreground),
         ))
         .child(view().gap_2().child(choices).child(means))
+}
+
+/// Quiet inline recovery strip shown below the feed when a session is stopped: displays why it
+/// stopped beside (or above, on compact widths) an optional one-click Resume button.
+pub fn stopped_strip<A>(why: impl IntoReactive<SharedString>, action: impl IntoChild<A>) -> View {
+    let text = label(why, Type::Step)
+        .text_pretty()
+        .text_color(|| theme().muted_foreground)
+        .style_with(|s| if tokens::compact() { s.w_full() } else { s.flex_1().min_w(px(0.0)) });
+    view()
+        .test_id("stopped")
+        .style_with(|s| {
+            if tokens::compact() {
+                s.flex_col().items_start().gap_2p5()
+            } else {
+                s.flex_row().items_center().justify_between().gap_3()
+            }
+        })
+        .child(text)
+        .child(action)
 }
 
 #[cfg(test)]

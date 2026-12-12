@@ -7,6 +7,7 @@ use nsh_core::prelude::*;
 
 use super::super::{
     github,
+    panels::rex,
     settings::{self, Open},
 };
 use crate::{
@@ -14,8 +15,9 @@ use crate::{
     host::Host,
     keybindings::ActionId,
     ui::{
-        BarTitle, Icon, LineField, QuotaEntry, TunnelRow, Updates, Updating, action_tooltip, bindable,
-        foot_icon_button, panes, quota_sheet, quota_strip, tunnels_card, update_button,
+        BarTitle, Corner, Icon, Ink, LineField, QuotaEntry, STRONG, TunnelRow, Type, Updates, Updating, action_tooltip,
+        bindable, corner, foot_icon_button, hint_on, icon, ink, label, panes, pressable, quota_sheet, quota_strip,
+        tunnels_card, update_button,
     },
 };
 
@@ -186,6 +188,84 @@ fn github_button(desk: Desk, gh: github::Open) -> impl IntoElement {
     )
 }
 
+fn rex_footer_label(panes_count: usize) -> SharedString {
+    if panes_count > 0 { SharedString::from(format!("Rex \u{00b7} {panes_count}")) } else { SharedString::from("Rex") }
+}
+
+fn rex_live_count(host: Host) -> usize {
+    let cached = host.rex_cache().with(|r| r.list.as_ref().map(|l| rex::flatten_panes(l).len()));
+    if let Some(count) = cached {
+        return count;
+    }
+    host.settings().map_or(0, |st| {
+        st.rex_hosts
+            .iter()
+            .filter(|h| h.enabled && h.state == alton_proto::RexHostState::Connected)
+            .map(|h| h.session_count)
+            .sum()
+    })
+}
+
+fn rex_button(desk: Desk, rex_open: rex::Open) -> impl IntoElement {
+    when(
+        move || desk.current().rex_shown(),
+        move || {
+            let base = move || {
+                let blocked = desk.current().rex_blocked_count();
+                if blocked > 0 {
+                    SharedString::from(format!("Rex \u{00b7} {blocked} needs attention"))
+                } else {
+                    SharedString::from("Open Rex")
+                }
+            };
+            let tip = action_tooltip(base, ActionId::NavRex);
+            let blocked = move || desk.current().rex_blocked_count() > 0;
+            let count = move || rex_live_count(desk.current());
+            let pill = pressable()
+                .flex_row()
+                .items_center()
+                .gap_1p5()
+                .h(px(28.0))
+                .px_2()
+                .rounded(|| corner(Corner::Medium))
+                .border_1()
+                .border_color(move || {
+                    if blocked() { ink(Ink::Attention).opacity(0.45) } else { nsh_base::theme().border.opacity(0.55) }
+                })
+                .bg(move || {
+                    if blocked() {
+                        ink(Ink::AttentionWash)
+                    } else if is_desktop() && panes() {
+                        ink(Ink::SidebarAccent).opacity(0.55)
+                    } else {
+                        nsh_base::theme().muted.opacity(0.55)
+                    }
+                })
+                .text_color(move || if blocked() { ink(Ink::AttentionText) } else { nsh_base::theme().foreground })
+                .hover(|s| {
+                    s.bg(|| if is_desktop() && panes() { ink(Ink::SidebarAccent) } else { nsh_base::theme().muted })
+                })
+                .accessibility_label(move || Some(base()))
+                .test_id("open-rex")
+                .on_press(move || {
+                    let host = desk.current();
+                    let has_blocked = untracked(|| host.rex_blocked_count() > 0);
+                    rex::open_default(host, rex_open, has_blocked);
+                })
+                .child(hint_on(tip, Placement::Top))
+                .child(icon(Icon::Rex, 14.0))
+                .child(
+                    label(move || rex_footer_label(count()), Type::Micro)
+                        .tabular_nums()
+                        .font_weight(STRONG)
+                        .number_of_lines(1),
+                )
+                .child(when(blocked, || view().size(px(6.0)).rounded_full().bg(|| ink(Ink::Attention))));
+            bindable(ActionId::NavRex, pill)
+        },
+    )
+}
+
 fn agents_update(desk: Desk) -> Option<impl IntoElement> {
     desk.own().map(|own| {
         let stands = move || own.settings().as_ref().map_or(Updates::Unheard, updates_of);
@@ -304,9 +384,14 @@ fn active_tunnels(desk: Desk) -> impl IntoElement {
     tunnels_card(rows, on_open, on_stop, on_stop_all)
 }
 
-pub(super) fn side_foot(desk: Desk, open: Open, gh: github::Open) -> impl IntoElement {
-    let lead =
-        view().flex_row().items_center().gap_1().child(settings_button(desk, open)).child(github_button(desk, gh));
+pub(super) fn side_foot(desk: Desk, open: Open, gh: github::Open, rex_open: rex::Open) -> impl IntoElement {
+    let lead = view()
+        .flex_row()
+        .items_center()
+        .gap_1()
+        .child(settings_button(desk, open))
+        .child(github_button(desk, gh))
+        .child(rex_button(desk, rex_open));
     let bar = view().flex_row().items_center().justify_between().child(lead).child(agents_update(desk));
     view().flex_1().gap_2().child(active_tunnels(desk)).child(agents_quota(desk, true)).child(bar)
 }
@@ -315,7 +400,7 @@ pub(super) fn tablet_foot(desk: Desk, dock: impl IntoElement) -> impl IntoElemen
     view().flex_1().gap_2().child(agents_quota(desk, true)).child(agents_update(desk)).child(dock)
 }
 
-pub(super) fn corner_foot(desk: Desk, open: Open, gh: github::Open) -> impl IntoElement {
+pub(super) fn corner_foot(desk: Desk, open: Open, gh: github::Open, rex_open: rex::Open) -> impl IntoElement {
     view()
         .absolute()
         .left(px(8.0))
@@ -325,5 +410,6 @@ pub(super) fn corner_foot(desk: Desk, open: Open, gh: github::Open) -> impl Into
         .gap_1()
         .child(settings_button(desk, open))
         .child(github_button(desk, gh))
+        .child(rex_button(desk, rex_open))
         .child(agents_update(desk))
 }

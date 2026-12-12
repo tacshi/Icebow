@@ -24,13 +24,13 @@ pub(crate) use cli::{
     format_host_port, is_fake_tun_ip, magic_dns_entry, on_tailnet, parse_magic_dns, parse_tsnet_entry, tsnet_entry,
 };
 #[cfg(any(target_os = "ios", target_os = "android"))]
-pub(crate) use ffi::{BoxStream, dial_via_sidecar, tsnet_dir};
+pub use ffi::{AsyncByteStream, BoxStream, TsnetSupervisor, find_tsnet_binary};
 #[cfg(any(target_os = "ios", target_os = "android"))]
-pub use ffi::{TsnetSupervisor, find_tsnet_binary};
+pub(crate) use ffi::{dial_via_sidecar, tsnet_dir};
 #[cfg(not(any(target_os = "ios", target_os = "android")))]
-pub(crate) use sidecar::{BoxStream, dial_via_sidecar, tsnet_dir};
+pub use sidecar::{AsyncByteStream, BoxStream, TsnetSupervisor, find_tsnet_binary};
 #[cfg(not(any(target_os = "ios", target_os = "android")))]
-pub use sidecar::{TsnetSupervisor, find_tsnet_binary};
+pub(crate) use sidecar::{dial_via_sidecar, tsnet_dir};
 use wire::{TsnetConn, connect_mtls_yamux};
 
 /// Whether built-in Tailscale (`alton-tsnet` sidecar on desktop, or `libalton_tsnet.a` on mobile)

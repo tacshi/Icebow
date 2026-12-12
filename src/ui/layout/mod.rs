@@ -1,8 +1,10 @@
+use std::time::Duration;
+
 use nsh_base::{ButtonElement, Input, input, nav_page, nav_stack, theme, title_bar};
 use nsh_core::{
     LayoutAnimation, LayoutCurve, LayoutTransition, ModalPresentation, ScrollbarSetting, StatusBarSetting,
     StatusBarStyle,
-    element::{IntoChild, Orientation},
+    element::{IntoChild, Orientation, desktop::current_window},
     prelude::*,
     time::unix_ms,
 };
@@ -289,7 +291,9 @@ pub fn fold<M>(
         .min_h(px(if tokens::fingers() { tokens::small() } else { 0.0 }))
         .rounded(|| tokens::corner(Corner::Small))
         .text_color(|| theme().muted_foreground)
-        .hover(|s| s.bg(|| theme().muted))
+        .hover(|s| {
+            s.bg(|| if is_desktop() && tokens::panes() { tokens::ink(Ink::SidebarAccent) } else { theme().muted })
+        })
         .focus_visible(focus_ring)
         .accessibility_label(move || {
             Some(SharedString::from(format!("{name}: {}, {}", count(), if open() { "shown" } else { "folded" })))
@@ -305,9 +309,6 @@ pub const BAR: f32 = 44.0;
 
 /// How far above the Line what scrolls under it starts to fade.
 const FADE: f32 = 28.0;
-
-const BESIDE: f32 = 272.0;
-const CLEAR: f32 = 12.0;
 
 /// What a bar names at its middle: a title, and optionally the project it belongs to, whose
 /// prefix (`Alton/`) wears that project's colour.
@@ -366,59 +367,63 @@ fn bar_label(title: Memo<BarTitle>, step: Type, quiet: impl Fn() -> bool + 'stat
     view().flex_row().items_center().gap_2().min_w_0().child(mark).child(words)
 }
 
+/// How the top bar's content moves aside when macOS full-screen traffic lights come and go.
+const MAKE_ROOM: LayoutTransition = LayoutTransition::new(LayoutCurve::EaseOut, 180.0);
+
+/// The interior row of an app-drawn top bar (leading controls, left-aligned title, trailing tools).
+pub fn bar_row<L, T>(
+    lead: impl IntoChild<L>,
+    title: impl Fn() -> BarTitle + 'static,
+    quiet: impl Fn() -> bool + 'static,
+    trail: impl IntoChild<T>,
+) -> View {
+    let title = computed(title);
+    let quiet = computed(quiet);
+    let has_title = move || title.with(|title| title.project.is_some() || !title.text.is_empty());
+    let middle = view().flex_1().min_w(px(0.0)).flex_row().items_center().pointer_events(PointerEvents::None).child(
+        (!tokens::compact())
+            .then(|| when(has_title, move || bar_label(title, Type::Step, move || quiet.get()).test_id("bar-title"))),
+    );
+    let leading = view().flex_row().flex_shrink_0().items_center().child(lead);
+    let trailing = view().flex_row().flex_shrink_0().items_center().gap_1().child(trail);
+    view()
+        .flex_1()
+        .min_w(px(0.0))
+        .h_full()
+        .flex_row()
+        .items_center()
+        .gap_2()
+        .px_3()
+        .child(leading)
+        .child(middle)
+        .child(trailing)
+}
+
 pub fn bar<L, T>(
     lead: impl IntoChild<L>,
     title: impl Fn() -> BarTitle + 'static,
     quiet: impl Fn() -> bool + 'static,
     trail: impl IntoChild<T>,
-) -> impl IntoElement {
-    let (lead_ends, trail_starts, room) = (signal(0.0_f32), signal(0.0_f32), signal(0.0_f32));
-    let middle = (!tokens::compact()).then(|| {
-        let title = computed(title);
-        let clear = move || BESIDE.max(lead_ends.get() + CLEAR).max(room.get() - trail_starts.get() + CLEAR);
-        let fits = move || (room.get() - 2.0 * clear()).max(0.0);
-        view()
-            .absolute()
-            .inset_0()
-            .pointer_events(PointerEvents::None)
-            .items_center()
-            .justify_center()
-            .child(bar_label(title, Type::Step, quiet).style_with(move |s| s.max_w(px(fits()))))
-    });
-    let leading = view()
-        .flex_row()
-        .items_center()
-        .child(lead)
-        .on_layout(move |bounds: &Bounds<Points>| lead_ends.set(bounds.origin.x.0 + bounds.size.width.0));
-    let trailing = view()
-        .flex_row()
-        .items_center()
-        .gap_1()
-        .child(trail)
-        .on_layout(move |bounds: &Bounds<Points>| trail_starts.set(bounds.origin.x.0));
-    let row = view()
-        .flex_1()
-        .h_full()
-        .flex_row()
-        .items_center()
-        .px_3()
-        .child(leading)
-        .child(view().flex_1())
-        .child(trailing)
-        .on_layout(move |bounds: &Bounds<Points>| room.set(bounds.size.width.0));
-    title_bar().h(px(BAR)).border_b(px(1.0)).border_color(|| theme().border).child(middle).child(row)
+) -> AnyElement {
+    title_bar()
+        .h(px(BAR))
+        .border_b(px(1.0))
+        .border_color(|| theme().border)
+        .child(bar_row(lead, title, quiet, trail))
+        .into_element()
 }
 
 fn column<M>(content: impl IntoChild<M>) -> View {
     view().items_center().px(px(tokens::inset())).child(view().w_full().max_w(px(tokens::COLUMN)).child(content))
 }
 
-/// What stands at the top of the frame: the app's own bar, or the system's
-/// over each page of the stacks (phones and tablets). Under the system's,
-/// the stacks reach the top of the screen, and what lies over them stays
-/// below the status bar.
+/// What stands at the top of the frame: a single app-drawn bar, a split pair of pinned sidebar
+/// controls + detail bar row for a full-height desktop sidebar, or the system's over each page of
+/// the stacks (phones and tablets). Under the system's, the stacks reach the top of the screen, and
+/// what lies over them stays below the status bar.
 pub enum Top<B> {
     Own(B),
+    Split { lead: B, pane: B },
     System,
 }
 
@@ -592,12 +597,194 @@ fn wrap_top_bar<B: IntoChild<T>, T, C>(top: Top<B>, body: View, cover: impl Into
             let body = view().flex_1().min_h(px(0.0)).relative().child(body).child(cover);
             view().flex_1().min_h(px(0.0)).pt_safe_area().child(bar).child(body)
         }
+        Top::Split { pane, .. } => {
+            let bar = title_bar().h(px(BAR)).border_b(px(1.0)).border_color(|| theme().border).child(pane);
+            let bar = view().flex_shrink_0().style_when(squeezed(), |s| s.hidden()).child(bar);
+            let body = view().flex_1().min_h(px(0.0)).relative().child(body).child(cover);
+            view().flex_1().min_h(px(0.0)).pt_safe_area().child(bar).child(body)
+        }
         Top::System => {
             let under = view().flex_1().min_h(px(0.0)).relative().pointer_events(PointerEvents::BoxNone).child(cover);
             let lid = view().absolute().inset_0().pt_safe_area().pointer_events(PointerEvents::BoxNone).child(under);
             view().flex_1().min_h(px(0.0)).relative().child(body).child(lid)
         }
     }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn split_frame<B: IntoChild<T>, T, I, P, S, C>(
+    lead: B,
+    pane_row: B,
+    inbox: impl IntoChild<I>,
+    pane: impl IntoChild<P>,
+    side: impl Fn() -> bool + Copy + 'static,
+    stage: impl IntoChild<S>,
+    stage_full: impl Fn() -> bool + Copy + 'static,
+    below: View,
+    cover: impl IntoChild<C>,
+    swipes: PaneSwipes,
+) -> View {
+    let window = current_window();
+    let area = computed(move || window.title_bar());
+    let side_shown = computed(side);
+    let on_screen = signal(untracked(|| side_shown.get()));
+    let controls_width = signal(0.0_f32);
+    let slot_ref = element_ref();
+    let lead_ref = element_ref();
+    let pane_top_ref = element_ref();
+    let squeezed_bar = squeezed();
+
+    let last_area = stored(untracked(|| area.get()));
+    effect(move || {
+        let now = area.get();
+        untracked(|| {
+            let before = last_area.replace(now);
+            if before != now && before.top == now.top && !reduce_motion() {
+                lead_ref.animate_layout(MAKE_ROOM);
+                if !side_shown.get_untracked() {
+                    pane_top_ref.animate_layout(MAKE_ROOM);
+                }
+            }
+        });
+    });
+
+    let hide_gen = stored(0_u64);
+    let was = std::cell::Cell::new(None::<(bool, bool)>);
+    effect(move || {
+        let now = (side_shown.get(), stage_full());
+        let Some((was_shown, was_full)) = was.replace(Some(now)) else {
+            return;
+        };
+        let (shown, full) = now;
+        if shown == was_shown {
+            return;
+        }
+        untracked(|| {
+            let epoch = hide_gen.with(|g| {
+                *g = g.wrapping_add(1);
+                *g
+            });
+            let at_once = reduce_motion() || full || was_full;
+            if !at_once {
+                motion::sidebar_moves(slot_ref);
+            }
+            if shown {
+                on_screen.set(true);
+            } else if at_once {
+                on_screen.set(false);
+            } else {
+                drop(set_timeout(Duration::from_millis(motion::BASE as u64), move || {
+                    let current = hide_gen.try_with(|g| *g);
+                    if current == Some(epoch) && !side_shown.get_untracked() {
+                        let _ = on_screen.try_set(false);
+                    }
+                }));
+            }
+        });
+    });
+
+    let pinned_lead = view()
+        .element_ref(&lead_ref)
+        .z_index(1)
+        .absolute()
+        .top_0()
+        .left_0()
+        .h(px(BAR))
+        .min_h(move || Length::from(area.get().top))
+        .flex_row()
+        .items_center()
+        .pl(move || Length::from(area.get().left))
+        .pointer_events(PointerEvents::BoxNone)
+        .style_when(squeezed_bar, |s| s.hidden())
+        .child(
+            view().h_full().flex_row().items_center().px_3().pointer_events(PointerEvents::BoxNone).child(
+                view()
+                    .flex_row()
+                    .items_center()
+                    .on_layout(move |bounds: &Bounds<Points>| {
+                        let w = bounds.size.width.0;
+                        if (controls_width.get_untracked() - w).abs() > 0.5 {
+                            controls_width.set(w);
+                        }
+                    })
+                    .child(lead),
+            ),
+        );
+
+    let side_top = view()
+        .h(px(BAR))
+        .min_h(move || Length::from(area.get().top))
+        .flex_shrink_0()
+        .window_drag(true)
+        .style_when(squeezed_bar, |s| s.hidden());
+    let inbox_wrap = view().flex_1().min_h(px(0.0)).style_when(move || !on_screen.get(), |s| s.hidden()).child(inbox);
+    let sheet = view()
+        .absolute()
+        .top_0()
+        .bottom_0()
+        .right_0()
+        .w(px(INBOX))
+        .bg(|| tokens::ink(Ink::Sidebar))
+        .border_r(px(1.0))
+        .border_color(|| theme().border)
+        .style_when(move || !side_shown.get(), |s| s.pointer_events(PointerEvents::None))
+        .child(side_top)
+        .child(inbox_wrap);
+    let list = view()
+        .element_ref(&slot_ref)
+        .relative()
+        .flex_shrink_0()
+        .overflow_hidden()
+        .style_with(move |s| s.w(px(if side_shown.get() { INBOX } else { 0.0 })))
+        .child(sheet);
+    let list = swipeable_sidebar(list, side, stage_full, swipes.on_hide_side);
+
+    let pane_top = view()
+        .element_ref(&pane_top_ref)
+        .flex_row()
+        .items_center()
+        .flex_shrink_0()
+        .h(px(BAR))
+        .min_h(move || Length::from(area.get().top))
+        .pl(move || {
+            if side_shown.get() {
+                Length::from(px(0.0))
+            } else {
+                let gap = if controls_width.get() > 0.0 { 8.0 } else { 0.0 };
+                Length::from(px(area.get().left.0 + controls_width.get() + gap))
+            }
+        })
+        .pr(move || Length::from(area.get().right))
+        .window_drag(true)
+        .border_b(px(1.0))
+        .border_color(|| theme().border)
+        .style_when(squeezed_bar, |s| s.hidden())
+        .child(pane_row);
+
+    let sidebar_edge = sidebar_reveal_edge(side, stage_full, swipes.on_show_side);
+    let stage_edge = stage_reveal_edge(stage_full, swipes.on_open_stage, swipes.stage_open);
+    let beside = view()
+        .flex_1()
+        .min_w(px(0.0))
+        .relative()
+        .style_when(stage_full, |s| s.hidden())
+        .child(view().flex_1().min_h(px(0.0)).child(pane))
+        .child(below)
+        .child(sidebar_edge)
+        .child(stage_edge);
+    let content = view().flex_1().min_h(px(0.0)).flex_row().child(beside).child(stage);
+    let workspace = view().flex_1().min_w(px(0.0)).min_h(px(0.0)).child(pane_top).child(content);
+    let split = view().flex_1().min_h(px(0.0)).flex_row().child(list).child(workspace);
+    let cover_layer = view()
+        .z_index(2)
+        .absolute()
+        .left_0()
+        .right_0()
+        .bottom_0()
+        .style_with(move |s| s.top(px(if squeezed_bar() { 0.0 } else { BAR })))
+        .pointer_events(PointerEvents::BoxNone)
+        .child(cover);
+    view().flex_1().min_h(px(0.0)).pt_safe_area().relative().child(pinned_lead).child(split).child(cover_layer)
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -649,31 +836,43 @@ pub fn frame_with_swipes<B: IntoChild<T>, T, I, P, S, O, F, C>(
         .child(fade)
         .child(over)
         .child(foot);
-    let body = if tokens::panes() {
-        let list = view()
-            .w(px(INBOX))
-            .flex_shrink_0()
-            .border_r(px(1.0))
-            .border_color(|| theme().border)
-            .style_when(move || !side() || stage_full(), |s| s.hidden())
-            .child(inbox);
-        let list = swipeable_sidebar(list, side, stage_full, swipes.on_hide_side);
-        let sidebar_edge = sidebar_reveal_edge(side, stage_full, swipes.on_show_side);
-        let stage_edge = stage_reveal_edge(stage_full, swipes.on_open_stage, swipes.stage_open);
-        let beside = view()
-            .flex_1()
-            .min_w(px(0.0))
-            .relative()
-            .style_when(stage_full, |s| s.hidden())
-            .child(view().flex_1().min_h(px(0.0)).child(pane))
-            .child(below)
-            .child(sidebar_edge)
-            .child(stage_edge);
-        view().flex_1().min_h(px(0.0)).flex_row().child(list).child(beside).child(stage)
-    } else {
-        view().flex_1().min_h(px(0.0)).relative().child(view().flex_1().min_h(px(0.0)).child(inbox)).child(below)
+    let all = match top {
+        Top::Split { lead, pane: pane_row } if tokens::panes() => {
+            split_frame(lead, pane_row, inbox, pane, side, stage, stage_full, below, cover, swipes)
+        }
+        top => {
+            let body = if tokens::panes() {
+                let list = view()
+                    .w(px(INBOX))
+                    .flex_shrink_0()
+                    .border_r(px(1.0))
+                    .border_color(|| theme().border)
+                    .style_when(move || !side() || stage_full(), |s| s.hidden())
+                    .child(inbox);
+                let list = swipeable_sidebar(list, side, stage_full, swipes.on_hide_side);
+                let sidebar_edge = sidebar_reveal_edge(side, stage_full, swipes.on_show_side);
+                let stage_edge = stage_reveal_edge(stage_full, swipes.on_open_stage, swipes.stage_open);
+                let beside = view()
+                    .flex_1()
+                    .min_w(px(0.0))
+                    .relative()
+                    .style_when(stage_full, |s| s.hidden())
+                    .child(view().flex_1().min_h(px(0.0)).child(pane))
+                    .child(below)
+                    .child(sidebar_edge)
+                    .child(stage_edge);
+                view().flex_1().min_h(px(0.0)).flex_row().child(list).child(beside).child(stage)
+            } else {
+                view()
+                    .flex_1()
+                    .min_h(px(0.0))
+                    .relative()
+                    .child(view().flex_1().min_h(px(0.0)).child(inbox))
+                    .child(below)
+            };
+            wrap_top_bar(top, body, cover)
+        }
     };
-    let all = wrap_top_bar(top, body, cover);
     let shown = || keyboard_height().0 > 0.0;
     view()
         .flex_1()
@@ -1122,7 +1321,9 @@ pub fn side_search(
     on_type: impl Fn(String) + 'static,
     on_end: impl Fn() + Copy + 'static,
 ) -> View {
-    quiet_search(at, SEARCHES, typed, on_type, on_end)
+    quiet_search(at, SEARCHES, typed, on_type, on_end).hover(|s| {
+        s.bg(|| if is_desktop() && tokens::panes() { tokens::ink(Ink::SidebarAccent) } else { theme().muted })
+    })
 }
 
 /// A field that searches, called `named` for screen readers: quiet, its glyph and Search, until it

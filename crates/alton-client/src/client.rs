@@ -122,6 +122,10 @@ enum Asking {
     Push,
     JobFiles,
     StartJob,
+    RexList,
+    RexRead,
+    RexSend,
+    RexStart,
     PluginCall {
         scope: CanvasScope,
         plugin: String,
@@ -172,6 +176,10 @@ impl Shared {
             Call::Push { .. } | Call::Unpush {} => Asking::Push,
             Call::JobFiles { .. } => Asking::JobFiles,
             Call::StartJob { .. } => Asking::StartJob,
+            Call::RexList { .. } => Asking::RexList,
+            Call::RexRead { .. } => Asking::RexRead,
+            Call::RexSend { .. } => Asking::RexSend,
+            Call::RexStart { .. } => Asking::RexStart,
             Call::PluginCall { plugin, session, canvas: Some(canvas), call_id, .. } if !call_id.is_empty() => {
                 Asking::PluginCall {
                     scope: match session {
@@ -941,6 +949,7 @@ impl Keeper {
                 Frame::PreviewCommand { request_id, session, command } => {
                     emit(&self.hear, Update::PreviewCommand { request_id, session, command })
                 }
+                Frame::RexPane(pane) => emit(&self.hear, Update::RexPane(pane)),
                 Frame::Bye { reason } => return Err(reason),
                 Frame::Hello(_) | Frame::Req { .. } => {}
             }
@@ -1087,6 +1096,31 @@ impl Keeper {
                     && let Ok(listing) = serde_json::from_value(listing.clone())
                 {
                     emit(&self.hear, Update::Folders(listing));
+                }
+                if matches!(asked.asking, Asking::RexList)
+                    && let Ok(list) = serde_json::from_value(value.clone())
+                {
+                    emit(&self.hear, Update::RexList(Box::new(list)));
+                }
+                if matches!(asked.asking, Asking::RexRead)
+                    && let Ok(pane) = serde_json::from_value(value.clone())
+                {
+                    emit(&self.hear, Update::RexRead(Box::new(pane)));
+                }
+                if matches!(asked.asking, Asking::RexSend)
+                    && let Ok(sent) = serde_json::from_value(value.clone())
+                {
+                    emit(&self.hear, Update::RexSent(Box::new(sent)));
+                }
+                if matches!(asked.asking, Asking::RexStart)
+                    && let Ok(started) = serde_json::from_value(value.clone())
+                {
+                    emit(&self.hear, Update::RexStarted(Box::new(started)));
+                }
+                if let Some(peers) = value.get("peers")
+                    && let Ok(peers) = serde_json::from_value(peers.clone())
+                {
+                    emit(&self.hear, Update::RexTailnetPeers(peers));
                 }
                 if let Some(kept) = value.get("kept")
                     && let Ok(kept) = serde_json::from_value(kept.clone())

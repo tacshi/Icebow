@@ -137,7 +137,8 @@ CREATE TABLE IF NOT EXISTS session_roles (
 CREATE TABLE IF NOT EXISTS session_github_links (
     session_id INTEGER NOT NULL, kind TEXT NOT NULL, repo TEXT NOT NULL, number INTEGER NOT NULL,
     title TEXT NOT NULL, url TEXT NOT NULL, state TEXT NOT NULL, head_sha TEXT,
-    draft INTEGER NOT NULL DEFAULT 0, linked_ms INTEGER NOT NULL, PRIMARY KEY (session_id, kind, repo, number)
+    draft INTEGER NOT NULL DEFAULT 0, linked_ms INTEGER NOT NULL, linked_turn INTEGER NOT NULL DEFAULT 0,
+    PRIMARY KEY (session_id, kind, repo, number)
 );
 CREATE INDEX IF NOT EXISTS session_github_links_by_item ON session_github_links (repo, kind, number);
 -- A session brought in from an agent's own app: how much said there was brought, how many turns
@@ -224,6 +225,7 @@ const COLUMN_MIGRATIONS: &[(&str, &str, &str)] = &[
     ("plugin_cursors", "failed_seq", "INTEGER NOT NULL DEFAULT 0"),
     ("plugin_cursors", "failed_attempts", "INTEGER NOT NULL DEFAULT 0"),
     ("sessions", "context_usage", "TEXT"),
+    ("session_github_links", "linked_turn", "INTEGER NOT NULL DEFAULT 0"),
 ];
 
 pub(super) fn migrate(tx: &Transaction<'_>) -> rusqlite::Result<()> {

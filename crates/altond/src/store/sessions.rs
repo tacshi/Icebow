@@ -626,7 +626,12 @@ fn query_settled_to_tidy(db: &Connection) -> Result<Vec<SessionId>> {
 }
 
 fn query_sessions_for_head(db: &Connection, head_sha: &str) -> Result<Vec<SessionId>> {
-    let mut of = db.prepare("SELECT DISTINCT session_id FROM turns WHERE head = ?1")?;
+    let mut of = db.prepare(
+        "SELECT DISTINCT t.session_id FROM turns AS t
+         JOIN sessions AS s ON s.id = t.session_id
+         WHERE t.head = ?1
+           AND (s.settled != 0 OR s.settled_turns IS NULL OR t.turn > s.settled_turns)",
+    )?;
     let ids = of.query_map([head_sha], |r| Ok(SessionId(format!("w{}", r.get::<_, i64>(0)?))))?;
     Ok(ids.collect::<rusqlite::Result<_>>()?)
 }
@@ -769,12 +774,18 @@ fn update_turn_after(db: &Connection, id: i64, turn: u64, position: u32, left: &
 
 fn query_session_landings(db: &Connection, id: i64) -> Result<Vec<Landing>> {
     let mut of = db.prepare(
-        "SELECT path, branch, head FROM turns AS t
-         WHERE session_id = ?1 AND branch IS NOT NULL AND head IS NOT NULL
-           AND turn = (SELECT max(turn) FROM turns WHERE session_id = t.session_id AND position = t.position
-                       AND branch IS NOT NULL)
-           AND EXISTS (SELECT 1 FROM turns WHERE session_id = t.session_id AND position = t.position AND files > 0)
-         ORDER BY position",
+        "SELECT t.path, t.branch, t.head FROM turns AS t
+         JOIN sessions AS s ON s.id = t.session_id
+         WHERE t.session_id = ?1 AND t.branch IS NOT NULL AND t.head IS NOT NULL
+           AND t.turn > coalesce(s.settled_turns, 0)
+           AND t.turn = (SELECT max(turn) FROM turns WHERE session_id = t.session_id AND position = t.position
+                         AND turn > coalesce(s.settled_turns, 0) AND branch IS NOT NULL)
+           AND EXISTS (SELECT 1 FROM turns WHERE session_id = t.session_id AND position = t.position
+                       AND turn > coalesce(s.settled_turns, 0) AND files > 0)
+           AND NOT EXISTS (SELECT 1 FROM turns AS old WHERE old.session_id = t.session_id
+                           AND old.position = t.position AND old.turn <= coalesce(s.settled_turns, 0)
+                           AND old.head = t.head)
+         ORDER BY t.position",
     )?;
     let landed = of.query_map([id], |row| {
         Ok(Landing { path: PathBuf::from(row.get::<_, String>(0)?), branch: row.get(1)?, head: row.get(2)? })
@@ -787,7 +798,9 @@ fn query_unsettled_sessions(db: &Connection) -> Result<Vec<SessionId>> {
         "SELECT id FROM sessions AS s
          WHERE state NOT IN ('running', 'waiting') AND settled = 0 AND archived = 0
            AND (settled_turns IS NULL
-                OR EXISTS (SELECT 1 FROM turns WHERE session_id = s.id AND turn > s.settled_turns AND files > 0))
+                OR EXISTS (SELECT 1 FROM turns WHERE session_id = s.id AND turn > s.settled_turns AND files > 0)
+                OR EXISTS (SELECT 1 FROM session_github_links
+                           WHERE session_id = s.id AND kind = 'pull_request' AND linked_turn > s.settled_turns))
          ORDER BY id",
     )?;
     let ids = of.query_map([], |row| Ok(SessionId(format!("w{}", row.get::<_, i64>(0)?))))?;
@@ -1125,7 +1138,8 @@ fn enter_waiting_state(tx: &Transaction<'_>, id: i64, request: &Request, says: &
         .optional()?;
     let Some((state, said)) = before else { return Ok(None) };
     tx.execute(
-        "UPDATE sessions SET state = 'waiting', request = ?2, says = ?3, updated_ms = ?4, settled = 0, archived = 0
+        "UPDATE sessions SET state = 'waiting', request = ?2, says = ?3, updated_ms = ?4,
+         settled = 0, settled_turns = CASE WHEN settled != 0 THEN turns ELSE settled_turns END, archived = 0
          WHERE id = ?1",
         params![id, serde_json::to_string(request)?, says, now_ms()],
     )?;
@@ -1193,6 +1207,7 @@ fn apply_archive_transition(tx: &Transaction<'_>, id: i64, key: &str, archived: 
         "UPDATE sessions
          SET archived = ?2,
              settled = CASE WHEN ?2 THEN settled ELSE 0 END,
+             settled_turns = CASE WHEN ?2 THEN settled_turns ELSE turns END,
              pinned = CASE WHEN ?2 THEN 0 ELSE pinned END
          WHERE id = ?1 AND archived != ?2",
         params![id, archived],
@@ -1287,7 +1302,9 @@ fn parse_timed_item_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<Timed> {
 
 fn wake_done_session(tx: &Transaction<'_>, id: i64, says: &str) -> Result<bool> {
     let now = tx.execute(
-        "UPDATE sessions SET state = 'running', settled = 0, next = NULL, says = ?2, updated_ms = ?3, since_ms = ?3
+        "UPDATE sessions SET state = 'running', settled = 0,
+         settled_turns = CASE WHEN settled != 0 THEN turns ELSE settled_turns END,
+         next = NULL, says = ?2, updated_ms = ?3, since_ms = ?3
          WHERE id = ?1 AND state = 'done'",
         params![id, says, now_ms()],
     )?;

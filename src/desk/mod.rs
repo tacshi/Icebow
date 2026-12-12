@@ -109,6 +109,7 @@ fn most_recent_first<T>(mut all: Vec<(T, Project, u64)>) -> Vec<(T, Project, u64
 pub(crate) enum DeskRequest {
     Settings(Option<&'static str>),
     Quota,
+    Rex,
 }
 
 #[derive(Clone, PartialEq)]
@@ -603,6 +604,10 @@ impl Desk {
 
     fn request_quota(&self) {
         self.pending_request.set(Some(DeskRequest::Quota));
+    }
+
+    pub(crate) fn request_rex(&self) {
+        self.pending_request.set(Some(DeskRequest::Rex));
     }
 
     pub(crate) fn take_request(&self) -> Option<DeskRequest> {

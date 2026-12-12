@@ -1,6 +1,6 @@
 use alton_proto::{
     AGENT_AUTO, AGENT_CUSTOM, AgentOffer, AgentSource, EmbeddedTailscaleState, EmbeddedTailscaleStatus, HostSettings,
-    Permissions, ProxyMode, ProxySettings, TailscaleStatus,
+    Permissions, ProxyMode, ProxySettings, RexHostState, RexHostStatus, TailscalePeer, TailscaleStatus,
 };
 use nsh_core::{platform::Os, prelude::*};
 
@@ -12,8 +12,10 @@ use super::{
     archived::read_log_tail,
     host_sidebar_detail,
     network::{
-        embedded_tailscale_status_line, proxy_about, proxy_mode_controls, proxy_status, reach_ways, tailscale_says,
+        embedded_tailscale_status_line, proxy_about, proxy_mode_controls, proxy_status, reach_ways,
+        rex_host_status_line, rex_peer_suggestions, tailscale_says,
     },
+    own_relay::{normalize_relay_domain, own_relay_panel, relay_setup_command},
     paired::computer_state,
     workspace::{allowances_of, standing},
 };
@@ -117,6 +119,60 @@ fn reach_ways_and_tailscale_notes_reflect_live_tailscale_status() {
     let embedded_off =
         EmbeddedTailscaleStatus { available: true, enabled: false, ..EmbeddedTailscaleStatus::default() };
     assert!(embedded_tailscale_status_line(&embedded_off, true).1.contains("system Tailscale"));
+
+    let rex_connected = RexHostStatus {
+        id: "studio".into(),
+        label: "Studio".into(),
+        host: "rex.tail1234.ts.net".into(),
+        port: 443,
+        enabled: true,
+        state: RexHostState::Connected,
+        client_label: Some("alton".into()),
+        session_count: 2,
+        ..RexHostStatus::default()
+    };
+    assert_eq!(
+        rex_host_status_line(&rex_connected, true),
+        (true, "Connected \u{00b7} 2 sessions \u{00b7} rex -C alton".to_owned())
+    );
+    assert_eq!(rex_host_status_line(&rex_connected, false), (false, "Waiting for built-in Tailscale".to_owned()));
+    let rex_paused = RexHostStatus { enabled: false, ..rex_connected.clone() };
+    assert_eq!(rex_host_status_line(&rex_paused, true), (false, "Paused".to_owned()));
+
+    let peers = vec![
+        TailscalePeer {
+            hostname: "alton-rockymac".into(),
+            dns_name: Some("alton-rockymac.tail1234.ts.net".into()),
+            ips: vec!["100.90.1.5".into()],
+            os: Some("macos".into()),
+            online: true,
+        },
+        TailscalePeer {
+            hostname: "rex".into(),
+            dns_name: Some("rex.tail1234.ts.net".into()),
+            ips: vec!["100.90.1.6".into()],
+            os: Some("linux".into()),
+            online: true,
+        },
+        TailscalePeer {
+            hostname: "dev-box".into(),
+            dns_name: Some("dev-box.tail1234.ts.net".into()),
+            ips: vec!["100.90.1.7".into()],
+            os: Some("linux".into()),
+            online: true,
+        },
+        TailscalePeer {
+            hostname: "linux-rex".into(),
+            dns_name: Some("linux-rex.tail1234.ts.net".into()),
+            ips: vec!["100.90.1.8".into()],
+            os: Some("linux".into()),
+            online: true,
+        },
+    ];
+    let suggested =
+        rex_peer_suggestions(&peers, &[rex_connected], Some("alton-rockymac.tail1234.ts.net"), Some("alton-rockymac"));
+    let names: Vec<&str> = suggested.iter().map(|p| p.hostname.as_str()).collect();
+    assert_eq!(names, vec!["linux-rex", "dev-box"]);
     assert!(embedded_tailscale_status_line(&embedded_off, false).1.contains("Not signed in"));
 
     assert_eq!(
@@ -514,6 +570,48 @@ fn account_actions_sit_below_heading_and_note_and_wrap_cleanly() -> Result<(), S
             || cancel_btn.origin.y.0 + cancel_btn.size.height.0 < confirm_btn.origin.y.0,
         "Cancel and Confirm uninstall must not overlap: cancel={cancel_btn:?}, confirm={confirm_btn:?}"
     );
+    Ok(())
+}
+
+#[test]
+fn own_relay_setup_command_normalizes_domains_for_vps_and_docker() {
+    assert_eq!(normalize_relay_domain(""), "relay.example.com");
+    assert_eq!(normalize_relay_domain("notadomain"), "relay.example.com");
+    assert_eq!(normalize_relay_domain("https://tok@relay.acme.dev/path"), "relay.acme.dev");
+    assert_eq!(normalize_relay_domain("  relay.acme.dev:443  "), "relay.acme.dev");
+
+    let vps = relay_setup_command("vps", "https://relay.acme.dev/");
+    assert!(vps.contains("install-relay.sh"));
+    assert!(vps.ends_with("relay.acme.dev"), "{vps}");
+
+    let docker = relay_setup_command("docker", "relay.acme.dev");
+    assert!(docker.contains("ghcr.io/tacshi/alton-relay"));
+    assert!(docker.contains("--network host"));
+    assert!(docker.ends_with("relay.acme.dev"), "{docker}");
+}
+
+#[test]
+fn own_relay_panel_expands_setup_drawer_and_switches_between_vps_and_docker() -> Result<(), Box<dyn std::error::Error>>
+{
+    use nsh_core::geometry::Points;
+    use nsh_engine::{EngineConfig, Root};
+    use nsh_testing::Headless;
+
+    #[component]
+    fn OwnRelayBench() -> impl IntoElement {
+        view().w(px(560.0)).p_4().child(own_relay_panel(|| SharedString::from(""), |_| {}))
+    }
+
+    let mut config = EngineConfig::new(Root::of::<OwnRelayBench>());
+    config.viewport = nsh_core::Size::new(Points(640.0), Points(520.0));
+    let mut app = Headless::start(config).map_err(|e| e.to_string())?;
+    app.wait_for("Set up a relay on your server")?;
+    app.press("Set up a relay on your server")?;
+    app.wait_for("text:/install-relay\\.sh/")?;
+    app.press("Docker")?;
+    app.wait_for("text:/ghcr\\.io\\/tacshi\\/alton-relay/")?;
+    app.press("Hide server setup")?;
+    app.wait_for("Set up a relay on your server")?;
     Ok(())
 }
 

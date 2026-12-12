@@ -461,6 +461,25 @@ fn stop_ends_a_running_session() -> Result<(), String> {
 }
 
 #[test]
+fn resume_restarts_a_stopped_session_in_one_click() -> Result<(), String> {
+    let bench = Bench::new("resume-stopped");
+    let _host = bench.host(600);
+    let mut app = bench.app(COLUMN);
+    app.wait_for("Nothing here yet")?;
+    say(&mut app, "Something interrupted")?;
+    app.wait_for(LIVE)?;
+    app.wait_for("text:Working…")?;
+    app.press(STOP)?;
+    app.wait_for("Stopped by you.")?;
+    app.wait_for("id:resume-session")?;
+    app.press("id:resume-session")?;
+    app.wait_for_gone("id:resume-session", GONE)?;
+    app.wait_for(FOLDED)?;
+    app.wait_for("text:/^Nothing was done/")?;
+    Ok(())
+}
+
+#[test]
 fn an_earlier_session_is_a_row_that_opens_in_the_lists_place() -> Result<(), String> {
     let bench = Bench::new("earlier");
     let _host = bench.host(5);
@@ -736,6 +755,85 @@ fn on_a_computer_the_list_beside_the_session_has_its_search_field_and_new_sessio
     type_keys(&mut app, "tide")?;
     app.wait_for("id:inbox >> text:/^Found$/")?;
     assert!(in_the_bar(app.screen(), NEW), "Command-F brings the list back while New session stays in the bar");
+    Ok(())
+}
+
+#[test]
+fn on_a_computer_the_full_height_sidebar_splits_the_top_bar_with_back_forward_and_left_title_on_the_detail_side()
+-> Result<(), String> {
+    let bench = Bench::new("split-top-bar");
+    let _host = bench.host(5);
+    let mut app = bench.mac(PANES);
+    app.wait_for("Nothing here yet")?;
+    say(&mut app, "Check the harbour tide")?;
+    app.wait_for("text:/^Nothing was done/")?;
+    app.wait_for("id:inbox")?;
+
+    let toggle = app.screen().layout("id:toggle-sessions")?.ok_or("toggle-sessions missing")?.bounds;
+    let new = app.screen().layout("id:new-session")?.ok_or("new-session missing")?.bounds;
+    let back = app.screen().layout("id:go-back")?.ok_or("go-back missing")?.bounds;
+    let forward = app.screen().layout("id:go-forward")?.ok_or("go-forward missing")?.bounds;
+
+    assert!(toggle.origin.y.0 < BAR && new.origin.y.0 < BAR, "sidebar controls sit in the top bar");
+    assert!(
+        new.origin.x.0 + new.size.width.0 <= 300.0,
+        "sidebar controls stay left of the 300pt divider: toggle={toggle:?}, new={new:?}"
+    );
+    assert!(
+        back.origin.y.0 < BAR && back.origin.x.0 >= 300.0 && forward.origin.x.0 >= back.origin.x.0 + back.size.width.0,
+        "Back/Forward sit right of the 300pt divider in the detail bar: back={back:?}, forward={forward:?}"
+    );
+
+    // The bar title is left-aligned right after Back/Forward, not centered in the 1100pt window.
+    let title = app.screen().layout("id:bar-title")?.ok_or("bar title missing")?.bounds;
+    let forward_right = forward.origin.x.0 + forward.size.width.0;
+    assert!(
+        title.origin.y.0 < BAR && title.origin.x.0 >= forward_right && title.origin.x.0 < forward_right + 48.0,
+        "title sits left-aligned beside Back/Forward: title={title:?}, forward={forward:?}"
+    );
+
+    // Collapsing the sidebar keeps the toggle in place and moves Back/Forward right next to it.
+    app.press("id:toggle-sessions")?;
+    app.wait_for_gone("id:inbox", GONE)?;
+    for id in ["toggle-sessions", "new-session", "go-back", "go-forward"] {
+        assert_eq!(app.screen().count(&format!("id:{id}"))?, 1, "one {id} button while collapsed");
+    }
+    let collapsed_toggle = app.screen().layout("id:toggle-sessions")?.ok_or("collapsed toggle missing")?.bounds;
+    let collapsed_new = app.screen().layout("id:new-session")?.ok_or("collapsed new missing")?.bounds;
+    let collapsed_back = app.screen().layout("id:go-back")?.ok_or("collapsed back missing")?.bounds;
+    assert!(
+        (collapsed_toggle.origin.x.0 - toggle.origin.x.0).abs() < 1.0,
+        "sidebar toggle keeps its x position when collapsing: before={toggle:?}, after={collapsed_toggle:?}"
+    );
+    assert!(
+        collapsed_back.origin.x.0 >= collapsed_new.origin.x.0 + collapsed_new.size.width.0
+            && collapsed_back.origin.x.0 < 300.0,
+        "Back shifts into the single bar beside sidebar controls: new={collapsed_new:?}, back={collapsed_back:?}"
+    );
+
+    // Reopening restores the split bar cleanly.
+    app.press("id:toggle-sessions")?;
+    app.wait_for("id:inbox")?;
+    let reopened_toggle = app.screen().layout("id:toggle-sessions")?.ok_or("reopened toggle missing")?.bounds;
+    let reopened_back = app.screen().layout("id:go-back")?.ok_or("reopened back missing")?.bounds;
+    assert!(
+        (reopened_toggle.origin.x.0 - toggle.origin.x.0).abs() < 1.0
+            && (reopened_toggle.origin.y.0 - toggle.origin.y.0).abs() < 1.0,
+        "sidebar toggle keeps its position when reopening: before={toggle:?}, after={reopened_toggle:?}"
+    );
+    assert!(reopened_back.origin.x.0 >= 300.0, "Back returns right of the 300pt divider: {reopened_back:?}");
+
+    // Rapid close-then-reopen before the slide-out finishes must cancel the delayed hide and keep
+    // the inbox mounted after the animation duration elapses.
+    app.press("id:toggle-sessions")?;
+    app.press("id:toggle-sessions")?;
+    std::thread::sleep(Duration::from_millis(350));
+    app.wait_for("id:inbox")?;
+    let settled_toggle = app.screen().layout("id:toggle-sessions")?.ok_or("settled toggle missing")?.bounds;
+    assert!(
+        (settled_toggle.origin.x.0 - toggle.origin.x.0).abs() < 1.0,
+        "rapid toggling keeps sidebar toggle pinned: before={toggle:?}, after={settled_toggle:?}"
+    );
     Ok(())
 }
 

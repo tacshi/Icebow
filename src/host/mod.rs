@@ -353,6 +353,35 @@ pub(crate) struct GitHubCache {
     pub pull_files_loading: Option<(String, u64, String)>,
 }
 
+/// Cached state for the in-app Rex attention panel & quick-reply inspector.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub(crate) struct RexCache {
+    pub list: Option<alton_proto::RexListSnapshot>,
+    pub list_loading: bool,
+    pub list_error: Option<String>,
+    pub pane: Option<alton_proto::RexPaneSnapshot>,
+    pub pane_loading: bool,
+    pub pane_error: Option<String>,
+    pub pane_target: Option<(String, String, String)>,
+    pub pane_live: bool,
+    pub sending: bool,
+    pub last_sent: Option<alton_proto::RexSendOutcome>,
+    pub starting: bool,
+    pub start_error: Option<String>,
+    pub last_started: Option<alton_proto::RexStartOutcome>,
+    pub start_seq: u64,
+}
+
+impl RexCache {
+    fn reset_on_disconnect(&mut self) {
+        self.list_loading = false;
+        self.pane_loading = false;
+        self.pane_live = false;
+        self.sending = false;
+        self.starting = false;
+    }
+}
+
 impl GitHubCache {
     fn detail_key(detail: &GitHubDetail) -> (String, alton_proto::GitHubKind, u64) {
         match detail {
@@ -590,6 +619,9 @@ pub(crate) struct Host {
     github: Signal<GitHubCache>,
     adding: Signal<bool>,
     listing: Signal<Option<FolderListing>>,
+    rex_peers: Signal<Vec<alton_proto::TailscalePeer>>,
+    rex_peers_loading: Signal<bool>,
+    rex: Signal<RexCache>,
     /// The folders where the agents' own apps kept sessions not brought in yet, once asked.
     kept: Signal<Option<Vec<KeptFolder>>>,
     found: Signal<Option<Found>>,
@@ -714,6 +746,9 @@ impl Host {
                 github: signal(GitHubCache::default()),
                 adding: signal(false),
                 listing: signal(None),
+                rex_peers: signal(Vec::new()),
+                rex_peers_loading: signal(false),
+                rex: signal(RexCache::default()),
                 kept: signal(None),
                 found: signal(None),
                 patched: signal(None),
@@ -1403,6 +1438,174 @@ impl Host {
 
     pub(crate) fn set(&self, key: &str, value: &str) {
         if !self.ask(Call::Set { key: key.to_owned(), value: value.to_owned() }) {
+            self.say("The host did not hear that.");
+        }
+    }
+
+    pub(crate) fn rex_add_host(&self, label: Option<String>, host: String, port: Option<u16>) {
+        if !self.ask(Call::RexAddHost { label, host, port }) {
+            self.say("The host did not hear that.");
+        }
+    }
+
+    pub(crate) fn rex_remove_host(&self, id: &str) {
+        if !self.ask(Call::RexRemoveHost { id: id.to_owned() }) {
+            self.say("The host did not hear that.");
+        }
+    }
+
+    pub(crate) fn rex_set_enabled(&self, id: &str, enabled: bool) {
+        if !self.ask(Call::RexSetEnabled { id: id.to_owned(), enabled }) {
+            self.say("The host did not hear that.");
+        }
+    }
+
+    pub(crate) fn rex_set_notify_blocked(&self, id: &str, notify_blocked: bool) {
+        if !self.ask(Call::RexSetNotifyBlocked { id: id.to_owned(), notify_blocked }) {
+            self.say("The host did not hear that.");
+        }
+    }
+
+    pub(crate) fn rex_tailnet_peers(&self) -> Vec<alton_proto::TailscalePeer> {
+        self.rex_peers.get()
+    }
+
+    pub(crate) fn rex_peers_loading(&self) -> bool {
+        self.rex_peers_loading.get()
+    }
+
+    pub(crate) fn refresh_rex_tailnet_peers(&self) {
+        self.rex_peers_loading.set(true);
+        if !self.ask(Call::RexTailnetPeers {}) {
+            self.rex_peers_loading.set(false);
+        }
+    }
+
+    pub(crate) fn rex_shown(&self) -> bool {
+        self.settings.with(|s| s.as_ref().is_some_and(|st| !st.rex_hosts.is_empty()))
+    }
+
+    pub(crate) fn rex_blocked_count(&self) -> usize {
+        self.settings.with(|s| {
+            s.as_ref().map_or(0, |st| st.rex_hosts.iter().filter(|h| h.enabled).map(|h| h.blocked_count).sum())
+        })
+    }
+
+    pub(crate) fn rex_cache(&self) -> Signal<RexCache> {
+        self.rex
+    }
+
+    pub(crate) fn rex_refresh_list(&self, host: Option<String>) {
+        self.rex.update(|r| {
+            r.list_loading = true;
+            r.list_error = None;
+        });
+        if !self.ask(Call::RexList { host }) {
+            self.rex.update(|r| {
+                r.list_loading = false;
+                r.list_error = Some("The host did not hear that.".to_owned());
+            });
+        }
+    }
+
+    pub(crate) fn rex_read_pane(&self, host: String, session: String, block: String, lines: Option<usize>) {
+        let key = (host.clone(), session.clone(), block.clone());
+        self.rex.update(|r| {
+            if r.pane_target.as_ref() != Some(&key) {
+                r.pane = None;
+            }
+            r.pane_target = Some(key);
+            r.pane_loading = true;
+            r.pane_error = None;
+        });
+        if !self.ask(Call::RexRead { host, session, block: Some(block), lines }) {
+            self.rex.update(|r| {
+                r.pane_loading = false;
+                r.pane_error = Some("The host did not hear that.".to_owned());
+            });
+        }
+    }
+
+    pub(crate) fn rex_watch(&self, target: Option<(String, String, String, Option<usize>)>) {
+        let Some((host, session, block, lines)) = target else {
+            let was_live = self.rex.with_untracked(|r| r.pane_live);
+            if !was_live {
+                return;
+            }
+            self.rex.update(|r| {
+                r.pane_live = false;
+            });
+            let _ = self.ask(Call::RexWatch { host: None, session: None, block: None, lines: None });
+            return;
+        };
+        let key = (host.clone(), session.clone(), block.clone());
+        self.rex.update(|r| {
+            let switched = r.pane_target.as_ref() != Some(&key);
+            if switched {
+                r.pane = None;
+            }
+            r.pane_target = Some(key);
+            r.pane_loading = switched || r.pane.is_none();
+            r.pane_error = None;
+            r.pane_live = true;
+        });
+        if !self.ask(Call::RexWatch { host: Some(host), session: Some(session), block: Some(block), lines }) {
+            self.rex.update(|r| {
+                r.pane_live = false;
+                r.pane_loading = false;
+                r.pane_error = Some("The host did not hear that.".to_owned());
+            });
+        }
+    }
+
+    pub(crate) fn rex_start_pane(
+        &self,
+        host: String,
+        label: Option<String>,
+        cwd: Option<String>,
+        command: Option<String>,
+    ) {
+        self.rex.update(|r| {
+            r.starting = true;
+            r.start_error = None;
+        });
+        let sent = self.ask(Call::RexStart {
+            host,
+            label,
+            cwd,
+            command,
+            notify_on_done: false,
+            include_reply_hint: false,
+            from_session: None,
+        });
+        if !sent {
+            self.rex.update(|r| {
+                r.starting = false;
+                r.start_error = Some("The host did not hear that.".to_owned());
+            });
+        }
+    }
+
+    pub(crate) fn rex_send_reply(&self, host: String, session: String, block: String, message: String, submit: bool) {
+        if message.is_empty() {
+            return;
+        }
+        self.rex.update(|r| {
+            r.sending = true;
+            r.pane_error = None;
+        });
+        let sent = self.ask(Call::RexSend {
+            host,
+            session,
+            block: Some(block),
+            message,
+            submit,
+            notify_on_done: false,
+            include_reply_hint: false,
+            from_session: None,
+        });
+        if !sent {
+            self.rex.update(|r| r.sending = false);
             self.say("The host did not hear that.");
         }
     }

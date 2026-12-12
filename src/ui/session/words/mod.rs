@@ -57,18 +57,20 @@ pub(super) fn reading(
     let names = naming.is_some();
     let whole = move |words: &str| (names && mention::may_name(words)) || pictures::may_show(words);
     let plain = move || words.with(|words| (!whole(words)).then(|| words.clone()));
-    let stream = RefCell::new(None::<MarkdownStream>);
+    let stream = RefCell::new(None::<(Vec<SharedString>, MarkdownStream)>);
     let read = computed(move || {
         let words = words.get();
+        let computers = naming.as_ref().map(|naming| naming.computers()).unwrap_or_default();
         whole(&words).then(|| {
-            let mut document = stream
-                .borrow_mut()
-                .get_or_insert_with(|| {
-                    let mut all = extensions.clone();
-                    all.extend(naming.as_ref().map(mention::extension));
-                    MarkdownStream::new(Parser::new().options(options).extensions(all))
-                })
-                .update(words);
+            let mut slot = stream.borrow_mut();
+            if slot.as_ref().is_none_or(|(prev, _)| prev != &computers) {
+                let mut all = extensions.clone();
+                if naming.is_some() {
+                    all.push(mention::extension_for(&computers));
+                }
+                *slot = Some((computers, MarkdownStream::new(Parser::new().options(options).extensions(all))));
+            }
+            let mut document = slot.as_mut().expect("stream initialized").1.update(words);
             if let Some(naming) = &naming {
                 mention::chips(&mut document, &|id: &str, on: Option<&str>| naming.named(id, on).is_some(), fill);
             }

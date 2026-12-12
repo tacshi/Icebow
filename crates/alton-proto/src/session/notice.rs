@@ -279,6 +279,43 @@ pub fn asking_for(name: &str, at_computer: bool) -> Notice {
     Notice { title: format!("{name} is asking"), body: says.to_owned(), answers: None }
 }
 
+/// The notice that a terminal pane on a connected Rex server is blocked and waiting for the person
+/// (OSC 7501 `state=blocked`, e.g. `kind=permission`, `question`, or `auth`).
+pub fn rex_blocked(
+    host_label: &str,
+    session_label: Option<&str>,
+    block_label: Option<&str>,
+    kind: Option<&str>,
+    detail: Option<&str>,
+    snippet: Option<&str>,
+) -> Notice {
+    let host = host_label.trim();
+    let sess = session_label.map(str::trim).filter(|s| !s.is_empty());
+    let title = match (host.is_empty(), sess) {
+        (true, Some(s)) => format!("Rex \u{00b7} {}", glance(s)),
+        (true, None) => "Rex".to_owned(),
+        (false, Some(s)) if !s.eq_ignore_ascii_case(host) => format!("Rex \u{00b7} {} / {}", glance(host), glance(s)),
+        (false, _) => format!("Rex \u{00b7} {}", glance(host)),
+    };
+    let state = match kind.map(|k| k.trim().to_ascii_lowercase()).as_deref() {
+        Some("permission") => "Permission needed",
+        Some("question") => "Question waiting",
+        Some("auth") => "Sign-in needed",
+        _ => "Needs your input",
+    };
+    let why =
+        detail.map(str::trim).filter(|s| !s.is_empty()).or_else(|| snippet.map(str::trim).filter(|s| !s.is_empty()));
+    let blk = block_label.map(str::trim).filter(|s| !s.is_empty());
+    let context = match (blk, why) {
+        (Some(b), Some(w)) => format!("{b}: {}", glance(w)),
+        (None, Some(w)) => glance(w),
+        (Some(b), None) => b.to_owned(),
+        (None, None) => String::new(),
+    };
+    let body = if context.is_empty() { state.to_owned() } else { format!("{state} \u{00b7} {context}") };
+    Notice { title, body, answers: None }
+}
+
 /// `said` in one line of at most about [`GLANCE`] characters, cut at a pause where it can be.
 fn glance(said: &str) -> String {
     let said = said.split_whitespace().collect::<Vec<_>>().join(" ");
@@ -677,6 +714,22 @@ mod tests {
         assert_eq!(Opens::read(&wire), Some(asks));
         assert_eq!(Opens::read(&json!({"opens": "screen", "host": "h1", "aps": {}})), Some(Opens::Screen { host }));
         assert_eq!(Opens::read(&json!({"home": "/Users/ada/.alton", "session": "w1"})), None, "shown here");
+
+        let blocked = rex_blocked(
+            "Linux Box",
+            Some("backend"),
+            Some("claude"),
+            Some("permission"),
+            None,
+            Some("Allow running cargo test --workspace? (y/n)"),
+        );
+        assert_eq!(blocked.title, "Rex \u{00b7} Linux Box / backend");
+        assert_eq!(blocked.body, "Permission needed \u{00b7} claude: Allow running cargo test --workspace? (y/n)");
+        assert!(blocked.answers.is_none());
+
+        let auth = rex_blocked("rex", Some("rex"), None, Some("auth"), Some("Enter sudo password"), None);
+        assert_eq!(auth.title, "Rex \u{00b7} rex");
+        assert_eq!(auth.body, "Sign-in needed \u{00b7} Enter sudo password");
     }
 
     #[test]

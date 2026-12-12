@@ -2,6 +2,7 @@ mod agents;
 mod archived;
 mod general;
 mod network;
+mod own_relay;
 mod paired;
 mod plugins;
 mod shortcuts;
@@ -42,7 +43,7 @@ const PROJECTS: &str = "projects";
 const PLUGINS: &str = "plugins";
 const SESSIONS: &str = "sessions";
 pub(crate) const PAIRED: &str = "paired";
-const NETWORK: &str = "network";
+pub(crate) const NETWORK: &str = "network";
 pub(crate) const ABOUT: &str = "about";
 
 /// The sheet's first page, the parts of Settings listed.

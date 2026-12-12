@@ -30,7 +30,7 @@ use super::{
     panels::{
         background, file,
         history::{Go, History},
-        review,
+        review, rex,
     },
     preview,
     settings::{self, Open},
@@ -42,10 +42,11 @@ use crate::{
     keybindings::ActionId,
     stage::SurfaceId,
     ui::{
-        BarTitle, HostGlowInput, Icon, LineField, OpenLink, PaneSwipes, QuoteCover, Top, action_tooltip, away_mark,
-        bar, bindable, border_glow, for_form, frame, frame_with_swipes, leave_room_underneath, list_head, panes,
-        quick_bind_overlay, resolve_glow, side_list, side_search, small_icon_button, stack, stacked, steps_aside,
-        toast, way_button,
+        BarTitle, HostGlowInput, Icon, Ink, LineField, OpenLink, PaneSwipes, QuoteCover, STRONG, Top, Type,
+        action_tooltip, away_mark, bar, bar_row, bindable, border_glow, for_form, frame, frame_with_swipes, hint_on,
+        ink, label, leave_room_underneath, list_head, panes, pressable, quick_bind_overlay, resolve_glow, side_list,
+        side_search, sidebar_icon_button, small_icon_button, stack, stacked, steps_aside, toast, waiting_icon_button,
+        way_button,
     },
 };
 
@@ -54,6 +55,7 @@ struct Ways {
     desk: Desk,
     open: Open,
     gh: github::Open,
+    rex: rex::Open,
     history: History,
     composing: Signal<bool>,
     quota: Signal<bool>,
@@ -78,12 +80,18 @@ impl Ways {
         let over = over
             || host.tray().is_some()
             || self.gh.is_open()
+            || self.rex.is_open()
             || self.quota.get()
             || self.palette.with(Option::is_some);
         self.open.with(Option::is_some)
             || over
             || host.pictures().is_some()
             || looking::active_host(self.desk).is_some()
+    }
+
+    /// Whether a full-width result screen (GitHub, Rex, or Screen Look) covers everything below the top bar.
+    fn full_result(&self) -> bool {
+        self.gh.is_open() || self.rex.is_open() || looking::active_host(self.desk).is_some()
     }
 
     /// Whether a higher overlay (Settings, Quota, Palette, Background, pictures, or screen look)
@@ -106,6 +114,7 @@ impl Ways {
             self.open.with(Option::is_some),
             self.quota.get(),
             self.gh.is_open(),
+            self.rex.is_open(),
             self.desk.glancing(),
             host.background().is_some(),
             host.tray().is_some(),
@@ -157,6 +166,7 @@ impl Ways {
         batch(|| {
             host.close_tray();
             github::close(host, self.gh);
+            rex::close(self.rex);
             host.close_background();
             looking::stop_all(self.desk);
         });
@@ -219,6 +229,33 @@ impl Ways {
     }
 }
 
+/// The sidebar controls: Sidebar toggle, Glance, and New session. Pinned once in the top-left of
+/// the window so toggling the sidebar never remounts or shifts them.
+fn sidebar_controls(
+    desk: Desk,
+    field: LineField,
+    composing: Signal<bool>,
+    on_sidebar: impl Fn() -> bool + Copy + 'static,
+) -> View {
+    let base =
+        move || SharedString::from(if desk.side() { "Hide the list of sessions" } else { "Show the list of sessions" });
+    let name = action_tooltip(base, ActionId::NavSidebar);
+    let side = bindable(
+        ActionId::NavSidebar,
+        sidebar_icon_button(Icon::Sidebar, name, on_sidebar)
+            .accessibility_label(move || Some(base()))
+            .test_id("toggle-sessions")
+            .on_press(move || glance::toggle_side(desk)),
+    );
+    view()
+        .flex_row()
+        .items_center()
+        .gap_0p5()
+        .child(side)
+        .child(glance::button(desk, on_sidebar))
+        .child(new_button(desk, field, composing, on_sidebar))
+}
+
 fn top(
     desk: Desk,
     field: LineField,
@@ -226,7 +263,8 @@ fn top(
     ways: Ways,
     finder: ElementRef,
     terminal_host: Signal<Option<Host>>,
-) -> impl IntoElement {
+    split: bool,
+) -> AnyElement {
     let host = move || desk.current();
     let title = move || match host().shown_session() {
         _ if desk.glancing() => BarTitle::plain(glance::title(desk)),
@@ -234,31 +272,12 @@ fn top(
         Some(session) => bar_title(&session),
         None => BarTitle::plain("Alton"),
     };
-    let toggle = panes().then(|| {
-        let name = action_tooltip(
-            move || {
-                SharedString::from(if desk.side() { "Hide the list of sessions" } else { "Show the list of sessions" })
-            },
-            ActionId::NavSidebar,
-        );
-        let side = bindable(
-            ActionId::NavSidebar,
-            small_icon_button(Icon::Sidebar, name)
-                .test_id("toggle-sessions")
-                .on_press(move || glance::toggle_side(desk)),
-        );
-        view().flex_row().items_center().gap_0p5().mr_1().child(side).child(glance::button(desk)).child(new_button(
-            desk,
-            field,
-            ways.composing,
-        ))
-    });
     let way = move |go: Go, glyph: Icon, name: &'static str, key: &str, action: ActionId| {
         bindable(action, way_button(glyph, name, move || ways.can(go)).test_id(key).on_press(move || ways.go(go)))
     };
     let back = way(Go::Back, Icon::ChevronLeft, "Back", "go-back", ActionId::NavBack);
     let forward = way(Go::Forward, Icon::ChevronRight, "Forward", "go-forward", ActionId::NavForward);
-    let arrows = view().flex_row().items_center().mr_1().child(back).child(forward);
+    let arrows = view().flex_row().items_center().child(back).child(forward);
     // New session and Search top the list beside the open session, and are hidden with it; only a
     // window with no room for that list has them in its bar.
     let starts = (!panes()).then(|| {
@@ -274,7 +293,13 @@ fn top(
                 )
             },
         );
-        view().flex_row().items_center().gap_0p5().mr_1().child(new_button(desk, field, ways.composing)).child(search)
+        view()
+            .flex_row()
+            .items_center()
+            .gap_0p5()
+            .ml_1()
+            .child(new_button(desk, field, ways.composing, || false))
+            .child(search)
     });
     let screen = looking::toolbar_button(desk);
     let gear = (!panes()).then(|| {
@@ -300,25 +325,52 @@ fn top(
                     )
                 },
             ))
+            .child(when(
+                move || desk.current().rex_shown(),
+                move || {
+                    let base = move || {
+                        let blocked = desk.current().rex_blocked_count();
+                        if blocked > 0 {
+                            SharedString::from(format!("Rex \u{00b7} {blocked} needs attention"))
+                        } else {
+                            SharedString::from("Open Rex")
+                        }
+                    };
+                    let tip = action_tooltip(base, ActionId::NavRex);
+                    bindable(
+                        ActionId::NavRex,
+                        waiting_icon_button(Icon::Rex, tip, move || desk.current().rex_blocked_count() > 0)
+                            .test_id("open-rex")
+                            .on_press(move || {
+                                let host = desk.current();
+                                let has_blocked = untracked(|| host.rex_blocked_count() > 0);
+                                rex::open_default(host, ways.rex, has_blocked);
+                            }),
+                    )
+                },
+            ))
     });
     let away = move || away(desk);
-    let away = when(move || !away().is_empty(), move || away_mark(away));
-    let lead = view().flex_row().items_center().min_w(px(0.0)).child(toggle).child(arrows).child(starts).child(away);
+    let away = when(move || !away().is_empty(), move || view().ml_2().child(away_mark(away)));
+    let lead = view().flex_row().items_center().min_w(px(0.0)).child(arrows).child(starts).child(away);
     let tools = tools(desk, terminal_host, field);
     let results = tray::button(host, ways.gh);
+    let rex_alert = rex_blocked_pill(desk, ways.rex);
     let live = activity::button(desk, move || !beside(desk) || desk.stage().is_full());
     let cmd = palette::button(ways.palette);
     let trail = view()
         .flex_row()
         .items_center()
         .gap_0p5()
+        .child(rex_alert)
         .child(live)
         .child(results)
         .child(cmd)
         .child(screen)
         .child(tools)
         .child(gear);
-    bar(lead, title, move || host().shown_session().is_none() && !desk.glancing(), trail)
+    let quiet = move || host().shown_session().is_none() && !desk.glancing();
+    if split { bar_row(lead, title, quiet, trail).into_element() } else { bar(lead, title, quiet, trail) }
 }
 
 /// The tools that open the terminal and the simulator in the Right Stage.
@@ -339,13 +391,20 @@ fn tools(desk: Desk, terminal_host: Signal<Option<Host>>, field: LineField) -> i
 
 /// New session, on a computer: at the top of the list beside the open session, or in the bar of a
 /// window with no room for that list.
-fn new_button(desk: Desk, field: LineField, composing: Signal<bool>) -> impl IntoElement {
+fn new_button(
+    desk: Desk,
+    field: LineField,
+    composing: Signal<bool>,
+    on_sidebar: impl Fn() -> bool + Copy + 'static,
+) -> impl IntoElement {
     when(
         move || desk.current().has_host(),
         move || {
+            let name = action_tooltip(|| "New session".into(), ActionId::SessionNew);
             bindable(
                 ActionId::SessionNew,
-                small_icon_button(Icon::Compose, action_tooltip(|| "New session".into(), ActionId::SessionNew))
+                sidebar_icon_button(Icon::Compose, name, on_sidebar)
+                    .accessibility_label(|| Some("New session".into()))
                     .test_id("new-session")
                     .on_press(move || new_session(desk, field, composing)),
             )
@@ -453,7 +512,7 @@ fn screen(desk: Desk, open: Open, ways: Ways) -> impl IntoElement {
     let composing = ways.composing;
     let quota = ways.quota;
     let (phone, bars) =
-        (!panes() && !is_desktop(), Bars::new(desk, field, open, ways.gh, composing, quota, terminal_host));
+        (!panes() && !is_desktop(), Bars::new(desk, field, open, ways.gh, ways.rex, composing, quota, terminal_host));
     if !phone {
         composing.set(false);
         quota.set(false);
@@ -483,7 +542,7 @@ fn screen(desk: Desk, open: Open, ways: Ways) -> impl IntoElement {
         .pointer_events(PointerEvents::BoxNone)
         .child(when(
             move || is_desktop() && panes() && desk.side() && !beside(desk) && !right_stage.is_full(),
-            move || corner_foot(desk, open, ways.gh),
+            move || corner_foot(desk, open, ways.gh, ways.rex),
         ))
         .child(dynamic(move || {
             let host = speaks_to.get();
@@ -493,6 +552,11 @@ fn screen(desk: Desk, open: Open, ways: Ways) -> impl IntoElement {
             let host = speaks_to.get();
             provide_context(over_result);
             untracked(|| github::screen(host, ways.gh).into_element())
+        }))
+        .child(dynamic(move || {
+            let host = speaks_to.get();
+            provide_context(over_result);
+            untracked(|| rex::screen(desk, host, ways.rex).into_element())
         }))
         .child(over(|host| background::background(host).into_element()))
         .child(dynamic(move || {
@@ -505,7 +569,7 @@ fn screen(desk: Desk, open: Open, ways: Ways) -> impl IntoElement {
         .child(settings::settings(desk, open))
         .child(palette::screen(
             ways.palette,
-            palette::Actions { desk, field, settings: open, gh: ways.gh, composing, terminal_host },
+            palette::Actions { desk, field, settings: open, gh: ways.gh, rex: ways.rex, composing, terminal_host },
         ))
         .child(quick_bind_overlay(desk.keybindings()))
         .child(when(
@@ -617,6 +681,28 @@ fn screen(desk: Desk, open: Open, ways: Ways) -> impl IntoElement {
             let host = untracked(|| desk.current());
             if untracked(|| host.github_shown()) {
                 github::open_default(host, ways.gh);
+                true
+            } else {
+                false
+            }
+        });
+        kb.register_action(ActionId::NavRex, move || {
+            let host = untracked(|| {
+                desk.hosts()
+                    .into_iter()
+                    .find(|h| h.rex_blocked_count() > 0)
+                    .or_else(|| {
+                        let cur = desk.current();
+                        cur.rex_shown().then_some(cur)
+                    })
+                    .or_else(|| desk.hosts().into_iter().find(Host::rex_shown))
+            });
+            if let Some(host) = host {
+                if untracked(|| desk.current()) != host {
+                    desk.show(&host);
+                }
+                let has_blocked = untracked(|| host.rex_blocked_count() > 0);
+                rex::open_default(host, ways.rex, has_blocked);
                 true
             } else {
                 false
@@ -744,15 +830,27 @@ fn screen(desk: Desk, open: Open, ways: Ways) -> impl IntoElement {
         };
         frame_with_swipes(top, side, pane, move || beside(desk), docked_stage, stage_full, trouble, line, cover, swipes)
     } else if panes() {
-        let bar = top(desk, field, open, ways, finder, terminal_host);
-        let pane = glance::over(desk, pane(desk, field, ways.gh, composing, open));
+        let side_shown = move || beside(desk) && !stage_full() && !ways.full_result();
+        let lead = sidebar_controls(desk, field, ways.composing, side_shown).into_element();
+        let right_bar = top(desk, field, open, ways, finder, terminal_host, true);
+        let pane = glance::over(desk, ways.rex, pane(desk, field, ways.gh, composing, open));
         let (groups, folds) = inbox(desk);
-        let side = side_list(side_head(desk, finder), groups, folds, side_foot(desk, open, ways.gh));
+        let side = side_list(side_head(desk, finder), groups, folds, side_foot(desk, open, ways.gh, ways.rex));
         let line = steps_aside(move || desk.glancing(), line);
         let docked_stage = stage::docked(desk, move || beside(desk), field);
-        frame(Top::Own(bar), side, pane, move || beside(desk), docked_stage, stage_full, trouble, line, cover)
+        frame(
+            Top::Split { lead, pane: right_bar },
+            side,
+            pane,
+            side_shown,
+            docked_stage,
+            stage_full,
+            trouble,
+            line,
+            cover,
+        )
     } else if is_desktop() {
-        let bar = top(desk, field, open, ways, finder, terminal_host);
+        let bar = top(desk, field, open, ways, finder, terminal_host, false);
         frame(
             Top::Own(bar),
             column(desk, field, finder, None, ways.gh, composing, open),
@@ -783,6 +881,7 @@ fn screen(desk: Desk, open: Open, ways: Ways) -> impl IntoElement {
 pub(crate) fn sessions(desk: Desk) -> impl IntoElement {
     let open: Open = signal(None);
     let gh = github::Open::new(desk);
+    let rex_open = rex::Open::new();
     let kb = desk.keybindings();
     provide_context(kb);
     provide_context(OpenLink(Rc::new(move |url, message, modifiers| {
@@ -794,6 +893,7 @@ pub(crate) fn sessions(desk: Desk) -> impl IntoElement {
         desk,
         open,
         gh,
+        rex: rex_open,
         history: History::start(desk),
         composing: signal(false),
         quota: signal(false),
@@ -804,6 +904,10 @@ pub(crate) fn sessions(desk: Desk) -> impl IntoElement {
             open.set(Some(section.unwrap_or_else(|| settings::first(desk))));
         }
         Some(DeskRequest::Quota) => ways.quota.set(true),
+        Some(DeskRequest::Rex) => {
+            open.set(None);
+            rex::open_default(desk.current(), ways.rex, true);
+        }
         None => {}
     });
     if is_desktop() {
@@ -856,6 +960,50 @@ pub(crate) fn sessions(desk: Desk) -> impl IntoElement {
         move |home, id| desk.open(&home, &id),
     );
     whole.child(kb.keyboard_host()).child(for_form(move || screen(desk, open, ways))).child(glow)
+}
+
+/// Compact top-bar attention pill shown right beside Activity whenever any connected Rex pane is
+/// blocked waiting for user approval.
+fn rex_blocked_pill(desk: Desk, rex_open: rex::Open) -> impl IntoElement {
+    let blocked_total = computed(move || desk.hosts().into_iter().map(|h| h.rex_blocked_count()).sum::<usize>());
+    when(
+        move || blocked_total.get() > 0,
+        move || {
+            let caption = move || SharedString::from(format!("{} Rex blocked", blocked_total.get()));
+            let tip = action_tooltip(|| "Open blocked Rex pane".into(), ActionId::NavRex);
+            let pill = pressable()
+                .flex_row()
+                .items_center()
+                .gap_1p5()
+                .h(px(24.0))
+                .px_2p5()
+                .rounded_full()
+                .border_1()
+                .border_color(|| ink(Ink::Attention).opacity(0.4))
+                .bg(|| ink(Ink::AttentionWash))
+                .hover(|s| s.bg(|| ink(Ink::Attention).opacity(0.2)))
+                .test_id("rex-blocked-pill")
+                .accessibility_label(move || Some(caption()))
+                .on_press(move || {
+                    let target_host = untracked(|| {
+                        desk.hosts().into_iter().find(|h| h.rex_blocked_count() > 0).unwrap_or_else(|| desk.current())
+                    });
+                    if untracked(|| desk.current()) != target_host {
+                        desk.show(&target_host);
+                    }
+                    rex::open_default(target_host, rex_open, true);
+                })
+                .child(hint_on(tip, Placement::Bottom))
+                .child(view().size(px(6.0)).rounded_full().bg(|| ink(Ink::Attention)))
+                .child(
+                    label(caption, Type::Micro)
+                        .tabular_nums()
+                        .font_weight(STRONG)
+                        .text_color(|| ink(Ink::AttentionText)),
+                );
+            bindable(ActionId::NavRex, pill)
+        },
+    )
 }
 
 #[cfg(test)]

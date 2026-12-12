@@ -26,6 +26,9 @@ pub struct Named {
     pub title: SharedString,
     pub folders: Vec<SharedString>,
     pub state: SessionState,
+    /// The computer this session lives on when an unqualified mention (`w191`) resolved to a
+    /// different computer than the words' own host.
+    pub on: Option<SharedString>,
 }
 
 /// What the words of one session, or of the Line, can name, as the app knows it.
@@ -85,31 +88,46 @@ fn chip(fill: Fill, spoken: impl Fn() -> SharedString + 'static, open: Option<Rc
 /// `titled`; with `pressed`, pressing it opens the session.
 pub fn session_chip(id: &str, on: Option<&str>, titled: bool, fill: Fill, naming: &Naming, pressed: bool) -> View {
     let written = SharedString::from(id.to_owned());
-    let on_trimmed = on.map(str::trim).filter(|host| !host.is_empty()).map(str::to_owned);
-    let copy = match (&on_trimmed, pressed) {
-        (Some(host), false) => SharedString::from(format!("{id} on {host}")),
-        _ => written.clone(),
-    };
+    let on_trimmed = on.map(str::trim).filter(|host| !host.is_empty()).map(|host| SharedString::from(host.to_owned()));
     let (id, on) = (SharedString::from(id.to_owned()), on.map(str::to_owned));
     let named = {
         let (naming, id, on) = (naming.clone(), id.clone(), on.clone());
         computed(move || naming.named(&id, on.as_deref()))
     };
+    let copy = match (&on_trimmed, pressed) {
+        (Some(host), false) => SharedString::from(format!("{written} on {host}")),
+        (None, _) => match untracked(|| named.with(|named| named.as_ref().and_then(|named| named.on.clone()))) {
+            Some(host) => SharedString::from(format!("{written} on {host}")),
+            None => written.clone(),
+        },
+        _ => written.clone(),
+    };
     let title = move || named.with(|named| named.as_ref().map(|named| named.title.clone()).unwrap_or_default());
     let folders = move || named.with(|named| named.as_ref().map(|named| named.folders.clone()).unwrap_or_default());
     let state = move || named.with(|named| named.as_ref().map_or(SessionState::Done, |named| named.state));
+    let resolved_on = move || named.with(|named| named.as_ref().and_then(|named| named.on.clone()));
     let spoken = {
-        let (id, host) = (id.clone(), on_trimmed.clone());
-        move || match &host {
+        let (id, explicit) = (id.clone(), on_trimmed.clone());
+        move || match explicit.clone().or_else(resolved_on) {
             Some(host) => SharedString::from(format!("Session {id} on {host}: {}", title())),
             None => SharedString::from(format!("Session {id}: {}", title())),
         }
     };
-    let on_label = (!pressed).then_some(on_trimmed).flatten().map(|host| {
-        label(SharedString::from(format!("on {host}")), Type::Step)
-            .flex_shrink_0()
-            .text_color(|| theme().muted_foreground)
-    });
+    let chip_on = {
+        let explicit = on_trimmed.clone();
+        computed(move || match &explicit {
+            Some(host) => (!pressed).then(|| SharedString::from(format!("on {host}"))),
+            None => resolved_on().map(|host| SharedString::from(format!("on {host}"))),
+        })
+    };
+    let on_label = when(
+        move || chip_on.with(Option::is_some),
+        move || {
+            label(move || chip_on.get().unwrap_or_default(), Type::Step)
+                .flex_shrink_0()
+                .text_color(|| theme().muted_foreground)
+        },
+    );
     let titled = titled.then(|| {
         when(
             move || !title().is_empty(),
@@ -209,12 +227,22 @@ mod tests {
             vec!["ROCKYPC".into()]
         }
 
-        fn named(&self, id: &str, _on: Option<&str>) -> Option<Named> {
-            (id == "w173").then(|| Named {
-                title: "Debug Screen Recording Issue".into(),
-                folders: vec!["Alton".into()],
-                state: SessionState::Running,
-            })
+        fn named(&self, id: &str, on: Option<&str>) -> Option<Named> {
+            match id {
+                "w173" => Some(Named {
+                    title: "Debug Screen Recording Issue".into(),
+                    folders: vec!["Alton".into()],
+                    state: SessionState::Running,
+                    on: None,
+                }),
+                "w191" if on.is_none() => Some(Named {
+                    title: "Debating Subagent Roles and Models".into(),
+                    folders: vec!["Alton".into()],
+                    state: SessionState::Running,
+                    on: Some("ROCKYPC".into()),
+                }),
+                _ => None,
+            }
         }
 
         fn open(&self, _: &str, _: Option<&str>) {}
@@ -250,5 +278,23 @@ mod tests {
             1,
             "only the composer chip renders `on ROCKYPC`; conversation prose keeps it outside the chip"
         );
+    }
+
+    #[test]
+    fn bare_cross_machine_feed_chip_shows_resolved_computer() {
+        #[component]
+        fn BareRemoteHarness() -> impl IntoElement {
+            let naming: Naming = Rc::new(StubMentions);
+            nsh_core::element::desktop::window().id("main").open(true).content(move || {
+                view().p_2().child(session_chip("w191", None, true, Fill::Bubble, &naming, true).test_id("feed"))
+            })
+        }
+
+        let mut config = EngineConfig::new(Root::of::<BareRemoteHarness>());
+        config.environment.os = Os::Windows;
+        config.viewport = Size::new(Points(480.0), Points(200.0));
+        let mut app = Headless::start(config).unwrap();
+        app.wait_for("id:feed").unwrap();
+        app.wait_for("text:/^on ROCKYPC$/").unwrap();
     }
 }

@@ -287,6 +287,19 @@ pub fn action_button(
     button(variant, size, content).child(action_badge(action, variant == Variant::Primary, active))
 }
 
+/// A styled card/action button with a leading icon and inline keycap/controller badge when
+/// `active` holds.
+pub fn icon_action_button(
+    variant: Variant,
+    size: Size,
+    glyph: Icon,
+    content: impl IntoReactive<SharedString>,
+    action: ActionId,
+    active: impl Fn() -> bool + Copy + 'static,
+) -> ButtonElement {
+    icon_text_button(variant, size, glyph, content).child(action_badge(action, variant == Variant::Primary, active))
+}
+
 /// Formats a toolbar tooltip name with the live bound shortcut for `action` (when on desktop).
 pub fn action_tooltip(
     base: impl Fn() -> SharedString + Copy + 'static,
@@ -414,7 +427,7 @@ fn hint(name: impl IntoReactive<SharedString>) -> impl IntoElement {
     hint_on(name, Placement::Bottom)
 }
 
-pub(in crate::ui) fn hint_on(name: impl IntoReactive<SharedString>, on: Placement) -> impl IntoElement {
+pub fn hint_on(name: impl IntoReactive<SharedString>, on: Placement) -> impl IntoElement {
     let says = view()
         .px_2()
         .py_1()
@@ -448,6 +461,19 @@ pub fn icon_button_of(
 
 pub fn small_icon_button(glyph: Icon, name: impl Fn() -> SharedString + Copy + 'static) -> ButtonElement {
     small_button(name, Placement::Bottom).child(icon(glyph, 16.0))
+}
+
+pub fn sidebar_icon_button(
+    glyph: Icon,
+    name: impl Fn() -> SharedString + Copy + 'static,
+    on_sidebar: impl Fn() -> bool + Copy + 'static,
+) -> ButtonElement {
+    small_button(name, Placement::Bottom)
+        .hover(move |s| {
+            s.bg(move || if on_sidebar() { tokens::ink(Ink::SidebarAccent) } else { theme().muted })
+                .text_color(|| theme().foreground)
+        })
+        .child(icon(glyph, 16.0))
 }
 
 pub fn small_icon_button_of(
@@ -484,7 +510,12 @@ pub fn way_button(glyph: Icon, name: &'static str, open: impl Fn() -> bool + 'st
 }
 
 pub fn foot_icon_button(glyph: Icon, name: impl Fn() -> SharedString + Copy + 'static) -> ButtonElement {
-    small_button(name, Placement::Top).child(icon(glyph, 16.0))
+    small_button(name, Placement::Top)
+        .hover(|s| {
+            s.bg(|| if is_desktop() && tokens::panes() { tokens::ink(Ink::SidebarAccent) } else { theme().muted })
+                .text_color(|| theme().foreground)
+        })
+        .child(icon(glyph, 16.0))
 }
 
 pub fn corner_icon_button(glyph: Icon, name: impl Fn() -> SharedString + Copy + 'static) -> ButtonElement {
@@ -544,14 +575,25 @@ pub fn update_button(stands: impl Fn() -> Updates + 'static, on_press: impl Fn()
     let stands = computed(stands);
     let updating =
         move || stands.with(|stands| if let Updates::Busy(updating) = stands { Some(updating.clone()) } else { None });
-    let look = when(
-        move || stands.with(|stands| *stands == Updates::Unheard),
-        move || {
-            small_button(|| "Check for updates".into(), Placement::Top)
-                .on_press(on_press)
-                .child(icon(Icon::Refresh, 16.0))
-        },
-    );
+    let look =
+        when(
+            move || stands.with(|stands| *stands == Updates::Unheard),
+            move || {
+                small_button(|| "Check for updates".into(), Placement::Top)
+                    .hover(|s| {
+                        s.bg(|| {
+                            if is_desktop() && tokens::panes() {
+                                tokens::ink(Ink::SidebarAccent)
+                            } else {
+                                theme().muted
+                            }
+                        })
+                        .text_color(|| theme().foreground)
+                    })
+                    .on_press(on_press)
+                    .child(icon(Icon::UpdateCheck, 16.0))
+            },
+        );
     let install = when(
         move || stands.with(|stands| *stands == Updates::Waiting),
         move || {
@@ -571,7 +613,7 @@ pub fn update_button(stands: impl Fn() -> Updates + 'static, on_press: impl Fn()
                 .focus_visible(focus_ring)
                 .accessibility_label(|| Some(SharedString::from("Install updates")))
                 .on_press(on_press)
-                .child(icon(Icon::Refresh, 14.0))
+                .child(icon(Icon::Update, 14.0))
                 .child(label("Update", Type::Meta).font_weight(STRONG))
         },
     );

@@ -69,6 +69,10 @@ fn an_agent_is_greeted_in_the_version_it_names_and_told_the_tools() {
             CONSULT,
             LIST_SIDECARS,
             READ_SIDECAR,
+            LIST_REX,
+            MESSAGE_REX,
+            READ_REX,
+            START_REX,
             PROPOSE_PLUGIN,
         ]
     );

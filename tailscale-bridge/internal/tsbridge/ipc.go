@@ -55,6 +55,7 @@ type ControlResponse struct {
 	Error    string          `json:"error,omitempty"`
 	DialAddr string          `json:"dial_addr,omitempty"`
 	Status   *StatusSnapshot `json:"status,omitempty"`
+	Peers    []PeerInfo      `json:"peers,omitempty"`
 }
 
 type dialRequest struct {
@@ -284,6 +285,15 @@ func (c *Controller) handle(req ControlRequest) ControlResponse {
 		}
 		st := c.node.Status()
 		return ControlResponse{ID: req.ID, OK: true, Status: &st}
+	case "peers":
+		if c.node == nil {
+			return ControlResponse{ID: req.ID, OK: true, Peers: []PeerInfo{}}
+		}
+		peers, err := c.node.Peers(context.Background())
+		if err != nil {
+			return ControlResponse{ID: req.ID, OK: false, Error: err.Error()}
+		}
+		return ControlResponse{ID: req.ID, OK: true, Peers: peers}
 	case "logout":
 		c.stopInboundListener()
 		if c.node != nil {

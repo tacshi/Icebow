@@ -42,6 +42,8 @@ pub enum Icon {
     Scan,
     Settings,
     Refresh,
+    UpdateCheck,
+    Update,
     Computer,
     Screen,
     Canvas,
@@ -107,6 +109,9 @@ pub enum Icon {
     Share,
     Lightbulb,
     Plug,
+    MessageForward,
+    Rex,
+    More,
 }
 
 nsh_core::static_reactive!(Icon: Icon);
@@ -206,6 +211,10 @@ impl Icon {
             Icon::Refresh => {
                 r#"<path d="M3 12a9 9 0 0 1 9-9 9.75 9.75 0 0 1 6.74 2.74L21 8"/><path d="M21 3v5h-5"/><path d="M21 12a9 9 0 0 1-9 9 9.75 9.75 0 0 1-6.74-2.74L3 16"/><path d="M8 16H3v5"/>"#
             }
+            Icon::UpdateCheck => {
+                r#"<path d="M12 2a10 10 0 0 1 7.38 16.75"/><path d="m16 12-4-4-4 4"/><path d="M12 16V8"/><path d="M2.5 8.875a10 10 0 0 0-.5 3"/><path d="M2.83 16a10 10 0 0 0 2.43 3.4"/><path d="M4.636 5.235a10 10 0 0 1 .891-.857"/><path d="M8.644 21.42a10 10 0 0 0 7.631-.38"/>"#
+            }
+            Icon::Update => r#"<circle cx="12" cy="12" r="10"/><path d="m16 12-4-4-4 4"/><path d="M12 16V8"/>"#,
             Icon::Computer => {
                 r#"<rect width="20" height="14" x="2" y="3" rx="2"/><line x1="8" x2="16" y1="21" y2="21"/><line x1="12" x2="12" y1="17" y2="21"/>"#
             }
@@ -372,6 +381,15 @@ impl Icon {
             Icon::Plug => {
                 r#"<path d="M12 22v-5"/><path d="M9 8V2"/><path d="M15 8V2"/><path d="M18 8v5a4 4 0 0 1-4 4h-4a4 4 0 0 1-4-4V8Z"/>"#
             }
+            Icon::MessageForward => {
+                r#"<path d="M21 12v3a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h7"/><path d="M15 3h6v6"/><path d="m13 11 8-8"/>"#
+            }
+            Icon::Rex => {
+                r#"<path d="M21 16V8a2 2 0 0 0-1-1.73l-7-4a2 2 0 0 0-2 0l-7 4A2 2 0 0 0 3 8v8a2 2 0 0 0 1 1.73l7 4a2 2 0 0 0 2 0l7-4A2 2 0 0 0 21 16z"/><path d="m9 10 2.5 2L9 14"/><line x1="13" x2="16" y1="14" y2="14"/>"#
+            }
+            Icon::More => {
+                r#"<circle cx="12" cy="12" r="1.2" fill="currentColor"/><circle cx="19" cy="12" r="1.2" fill="currentColor"/><circle cx="5" cy="12" r="1.2" fill="currentColor"/>"#
+            }
         }
     }
 
@@ -519,6 +537,17 @@ mod tests {
     }
 
     #[test]
+    fn update_icons_are_distinct_from_refresh_and_draw_cleanly() {
+        assert_ne!(Icon::UpdateCheck.body(), Icon::Refresh.body());
+        assert_ne!(Icon::Update.body(), Icon::Refresh.body());
+        assert_ne!(Icon::UpdateCheck.body(), Icon::Update.body());
+        for glyph in [Icon::UpdateCheck, Icon::Update] {
+            let drawing = nsh_core::svg::drawing(&glyph.bar_symbol()).expect("valid update icon SVG");
+            assert!(!drawing.ops.is_empty(), "{glyph:?} produced empty vector drawing");
+        }
+    }
+
+    #[test]
     fn step_icons_draw_cleanly() {
         for glyph in [
             Icon::Lightbulb,
@@ -537,6 +566,7 @@ mod tests {
             Icon::Canvas,
             Icon::Fork,
             Icon::Plan,
+            Icon::MessageForward,
         ] {
             let drawing = nsh_core::svg::drawing(&glyph.bar_symbol()).expect("valid step icon SVG");
             assert!(!drawing.ops.is_empty(), "{glyph:?} produced empty vector drawing");
