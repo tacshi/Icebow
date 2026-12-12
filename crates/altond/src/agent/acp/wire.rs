@@ -4,9 +4,13 @@
 use std::{
     collections::VecDeque,
     ffi::OsString,
-    path::Path,
+    io::{Read as _, Seek as _, SeekFrom},
+    path::{Path, PathBuf},
     process::Stdio,
-    sync::{Arc, Mutex},
+    sync::{
+        Arc, Mutex,
+        atomic::{AtomicU64, Ordering},
+    },
     time::Duration,
 };
 
@@ -26,6 +30,112 @@ pub(super) const HELLO: Duration = Duration::from_secs(60);
 pub(super) const OPEN: Duration = Duration::from_secs(120);
 const STDERR_CAP: usize = 4096;
 const STDERR_HINT: usize = 240;
+const CLI_LOG_TAIL_BYTES: u64 = 32 * 1024;
+static CLI_LOG_SEQ: AtomicU64 = AtomicU64::new(1);
+
+fn is_agy_acp_command(program: &str, arguments: &[String]) -> bool {
+    let base = program.rsplit(['/', '\\']).next().unwrap_or(program);
+    let stem = base.strip_suffix(".exe").or_else(|| base.strip_suffix(".EXE")).unwrap_or(base);
+    if !stem.eq_ignore_ascii_case("agy") {
+        return false;
+    }
+    if arguments.first().map(String::as_str) != Some("acp") {
+        return false;
+    }
+    !arguments.iter().any(|arg| {
+        arg == "--cli_log_file"
+            || arg == "--log-file"
+            || arg.starts_with("--cli_log_file=")
+            || arg.starts_with("--log-file=")
+    })
+}
+
+fn next_agy_cli_log_path() -> PathBuf {
+    let seq = CLI_LOG_SEQ.fetch_add(1, Ordering::Relaxed);
+    std::env::temp_dir().join(format!("alton-agy-acp-{}-{seq}.log", std::process::id()))
+}
+
+fn extract_code_assist_http_error(body: &str) -> Option<String> {
+    let trimmed = body.trim();
+    if let Ok(parsed) = serde_json::from_str::<Value>(trimmed) {
+        let err = &parsed["error"];
+        let msg = err["message"].as_str().map(str::trim).filter(|s| !s.is_empty());
+        let status = err["status"].as_str().map(str::trim).filter(|s| !s.is_empty());
+        let code = err["code"].as_i64();
+        if let Some(msg) = msg {
+            return Some(match (status, code) {
+                (Some(status), Some(code)) => format!("{status} (code {code}): {msg}"),
+                (Some(status), None) => format!("{status}: {msg}"),
+                (None, Some(code)) => format!("code {code}: {msg}"),
+                (None, None) => msg.to_owned(),
+            });
+        }
+    }
+    (!trimmed.is_empty()).then(|| trimmed.to_owned())
+}
+
+/// Extracts the most recent backend error explaining why Antigravity could not fetch its model
+/// catalog, ignoring pre-auth boot noise once OAuth succeeds and ignoring shutdown cancellations.
+pub(super) fn extract_agy_backend_error(log: &str) -> Option<String> {
+    let lines: Vec<&str> = log.lines().collect();
+    let start = lines
+        .iter()
+        .rposition(|line| {
+            line.contains("OAuth: authenticated successfully") || line.contains("ChainedAuth: authenticated")
+        })
+        .map_or(0, |idx| idx + 1);
+
+    for line in lines[start..].iter().rev() {
+        let raw = if let Some((_, rest)) = line.split_once("failed to get model config: ") {
+            Some(rest.trim().to_owned())
+        } else if let Some((_, rest)) = line.split_once("Cache(availableModels): Singleflight refresh failed: ") {
+            Some(rest.trim().to_owned())
+        } else if let Some((_, rest)) = line.split_once("Cache(loadCodeAssistResponse): Singleflight refresh failed: ")
+        {
+            Some(rest.trim().to_owned())
+        } else if let Some((_, after)) = line.split_once("Failed to make code assist backend request (")
+            && let Some((_, body)) = after.split_once("): ")
+        {
+            extract_code_assist_http_error(body)
+        } else {
+            None
+        };
+        let Some(mut candidate) = raw else { continue };
+        loop {
+            if let Some(rest) = candidate.strip_prefix("failed to get load code assist response: ") {
+                candidate = rest.trim().to_owned();
+            } else if let Some(rest) = candidate.strip_prefix("error getting token source: ") {
+                candidate = rest.trim().to_owned();
+            } else {
+                break;
+            }
+        }
+        if candidate.is_empty() || candidate.eq_ignore_ascii_case("context canceled") {
+            continue;
+        }
+        return Some(trim_tail(&candidate, STDERR_HINT));
+    }
+    None
+}
+
+fn read_tail(path: &Path, max_bytes: u64) -> Option<String> {
+    let mut file = std::fs::File::open(path).ok()?;
+    let len = file.metadata().ok()?.len();
+    let start = len.saturating_sub(max_bytes);
+    if start > 0 {
+        file.seek(SeekFrom::Start(start)).ok()?;
+    }
+    let mut bytes = Vec::with_capacity((len - start) as usize);
+    file.read_to_end(&mut bytes).ok()?;
+    let text = String::from_utf8_lossy(&bytes);
+    if start > 0 {
+        // Drop a potentially partial first line after seeking into the middle of the log.
+        if let Some((_, rest)) = text.split_once('\n') {
+            return Some(rest.to_owned());
+        }
+    }
+    Some(text.into_owned())
+}
 
 pub(super) fn trim_tail(text: &str, max_chars: usize) -> String {
     let text = text.trim();
@@ -47,6 +157,7 @@ pub(super) struct Wire {
     stderr: Arc<Mutex<String>>,
     next_id: u64,
     log: Option<std::fs::File>,
+    cli_log: Option<PathBuf>,
     pub(super) dialect: Dialect,
     /// Answers to other requests that came while a call waited for its own, heard next.
     strays: VecDeque<(u64, Result<Value, Refused>)>,
@@ -125,6 +236,9 @@ impl Drop for Wire {
                 kill(-pid, 9);
             }
         }
+        if let Some(path) = self.cli_log.take() {
+            let _ = std::fs::remove_file(path);
+        }
     }
 }
 
@@ -136,10 +250,14 @@ impl Wire {
     /// Starts the agent with `env` beside Alton's own variables.
     pub(super) fn start(command: &[String], folder: Option<&Path>, env: &[(&str, OsString)]) -> Result<Self> {
         let (program, arguments) = command.split_first().context("no agent command was given")?;
+        let cli_log = is_agy_acp_command(program, arguments).then(next_agy_cli_log_path);
         let mut child = Command::new(program);
         crate::http::apply_proxy_env(&mut child);
+        child.args(arguments);
+        if let Some(path) = &cli_log {
+            child.arg("--cli_log_file").arg(path);
+        }
         child
-            .args(arguments)
             .envs(Dialect::spawn_env(command))
             .envs(env.iter().cloned())
             .stdin(Stdio::piped())
@@ -189,12 +307,13 @@ impl Wire {
             stderr,
             next_id: 1,
             log,
+            cli_log,
             dialect: Dialect::default(),
             strays: VecDeque::new(),
         })
     }
 
-    fn stderr_hint(&self) -> Option<String> {
+    pub(super) fn stderr_hint(&self) -> Option<String> {
         let guard = self.stderr.lock().unwrap_or_else(|e| e.into_inner());
         let lines: Vec<&str> = guard.lines().map(str::trim).filter(|line| !line.is_empty()).collect();
         if lines.is_empty() {
@@ -202,6 +321,12 @@ impl Wire {
         }
         let tail = lines[lines.len().saturating_sub(3)..].join(" | ");
         Some(trim_tail(&tail, STDERR_HINT))
+    }
+
+    pub(super) fn model_catalog_error(&self) -> Option<String> {
+        let path = self.cli_log.as_ref()?;
+        let text = read_tail(path, CLI_LOG_TAIL_BYTES)?;
+        extract_agy_backend_error(&text)
     }
 
     fn note(&mut self, way: &str, line: &str) {
@@ -339,5 +464,57 @@ mod tests {
         Dialect::from_initialize(&antigravity).apply_system_prompt(&mut place, told);
         assert_eq!(place["_meta"], json!({ "antigravity": { "systemPrompt": { "append": told } } }));
         assert_eq!(place["systemPrompt"], appended);
+    }
+
+    #[test]
+    fn agy_acp_command_detection_injects_cli_log_only_for_unconfigured_agy_acp() {
+        assert!(is_agy_acp_command("agy", &["acp".into()]));
+        assert!(is_agy_acp_command("/Users/me/.local/bin/agy", &["acp".into(), "--add-dir".into(), "/tmp".into()]));
+        assert!(is_agy_acp_command(r"C:\Users\me\agy.exe", &["acp".into()]));
+        assert!(!is_agy_acp_command("agy", &["acp".into(), "--cli_log_file".into(), "/tmp/x.log".into()]));
+        assert!(!is_agy_acp_command("agy", &["acp".into(), "--log-file=/tmp/x.log".into()]));
+        assert!(!is_agy_acp_command("claude-agent-acp", &[]));
+        assert!(!is_agy_acp_command("scripted_agent", &["--antigravity".into()]));
+    }
+
+    #[test]
+    fn extract_agy_backend_error_picks_post_auth_network_or_region_cause_and_ignores_boot_noise() {
+        // Real region 403 error after OAuth succeeds; trailing `context canceled` on shutdown is ignored.
+        let region_log = "\
+W1212 09:38:25.100 10 cache.go:269] Cache(loadCodeAssistResponse): Singleflight refresh failed: error getting token source: You are not logged into Antigravity.
+I1212 09:38:25.200 10 server_oauth.go:226] OAuth: authenticated successfully as dev@example.com
+E1212 09:38:25.735 27 server.go:774] failed to get model config: failed to get load code assist response: PERMISSION_DENIED (code 403): User location is not supported for the API use.
+E1212 09:38:25.741 27 server.go:774] failed to get model config: context canceled
+";
+        assert_eq!(
+            extract_agy_backend_error(region_log).as_deref(),
+            Some("PERMISSION_DENIED (code 403): User location is not supported for the API use.")
+        );
+
+        // Network failure after auth succeeds.
+        let net_log = "\
+I1212 09:37:43.400 40 auth.go:157] ChainedAuth: authenticated via keyring
+E1212 09:37:43.534 70 server.go:774] failed to get model config: failed to get load code assist response: Post \"https://daily-cloudcode-pa.googleapis.com/v1internal:loadCodeAssist\": dial tcp 127.0.0.1:1: connect: connection refused
+";
+        assert_eq!(
+            extract_agy_backend_error(net_log).as_deref(),
+            Some(
+                "Post \"https://daily-cloudcode-pa.googleapis.com/v1internal:loadCodeAssist\": dial tcp 127.0.0.1:1: connect: connection refused"
+            )
+        );
+
+        // HTTP 200 ineligible/empty catalog after OAuth succeeded: must NOT falsely report boot-time sign-out.
+        let empty_catalog_log = "\
+W1212 09:38:40.798 16 cache.go:269] Cache(loadCodeAssistResponse): Singleflight refresh failed: error getting token source: You are not logged into Antigravity.
+I1212 09:38:40.939 40 server_oauth.go:226] OAuth: authenticated successfully as dev@example.com
+E1212 09:38:41.029 233 errorreport.go:282] failed to construct executor: plan model not specified; you must specify a valid model
+";
+        assert_eq!(extract_agy_backend_error(empty_catalog_log), None);
+
+        // Truly signed out (no auth success marker): surfaces the sign-in error.
+        let signed_out_log = "\
+W1212 09:38:40.798 16 cache.go:269] Cache(loadCodeAssistResponse): Singleflight refresh failed: error getting token source: You are not logged into Antigravity.
+";
+        assert_eq!(extract_agy_backend_error(signed_out_log).as_deref(), Some("You are not logged into Antigravity."));
     }
 }

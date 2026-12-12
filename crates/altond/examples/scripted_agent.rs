@@ -43,6 +43,9 @@ struct Agent {
     /// no steering request, and a prompt that comes while a turn runs ends that turn's prompt at
     /// once and carries the work on.
     antigravity: bool,
+    /// Given `--no-models`, `session/new` omits the `model` option and drops `auto` mode, matching
+    /// Antigravity when its remote model catalog cannot be loaded (e.g. network/region failure).
+    no_models: bool,
     /// What it was told of each command it asked to run while it planned, in the order told.
     looked: Vec<String>,
     /// What Alton told it as its session began, after its own system prompt.
@@ -54,6 +57,7 @@ struct Agent {
 
 const LOGIN: &str = "--login";
 const ANTIGRAVITY: &str = "--antigravity";
+const NO_MODELS: &str = "--no-models";
 const SIGN_IN_AT: &str = "--sign-in-at";
 
 fn kept(session: &str) -> std::path::PathBuf {
@@ -1027,7 +1031,18 @@ test tides ... ok
                     let error = json!({ "code": -32000, "message": "Authentication required" });
                     return send(&json!({ "jsonrpc": "2.0", "id": id, "error": error }));
                 }
-                let options = config_options(&self.model, &self.mode);
+                let options = if self.no_models {
+                    json!([{
+                        "id": "mode", "name": "Mode", "description": "How much it asks before it acts",
+                        "category": "mode", "type": "select", "currentValue": self.mode,
+                        "options": [
+                            { "value": "ask", "name": "Ask first", "description": "Asks before it changes anything" },
+                            { "value": "plan", "name": "Plan only", "description": "Changes nothing" }
+                        ]
+                    }])
+                } else {
+                    config_options(&self.model, &self.mode)
+                };
                 answer(id, json!({ "sessionId": self.session, "configOptions": options }));
                 let commands = [
                     json!({ "name": "compact", "description": "Sum up the session so far", "input": null }),
@@ -1038,6 +1053,10 @@ test tides ... ok
             Some("session/set_config_option") => {
                 let value = params["value"].as_str().unwrap_or_default().to_owned();
                 match (params["configId"].as_str(), value.as_str()) {
+                    (Some("model"), _) if self.no_models => {
+                        let error = json!({ "code": -32602, "message": format!("Unknown model ID: {value}") });
+                        return send(&json!({ "jsonrpc": "2.0", "id": id, "error": error }));
+                    }
                     (Some("model"), "default" | "large") => {
                         self.model = value;
                         self.model_sets += 1;
@@ -1224,6 +1243,7 @@ fn main() {
         signs_in: None,
         terminal_auth: false,
         antigravity: false,
+        no_models: false,
         looked: Vec::new(),
         prompted: String::new(),
         opened: false,
@@ -1231,6 +1251,7 @@ fn main() {
     };
     let args: Vec<String> = std::env::args().skip(1).collect();
     agent.antigravity = args.iter().any(|arg| arg == ANTIGRAVITY);
+    agent.no_models = args.iter().any(|arg| arg == NO_MODELS);
     let at = args.iter().position(|arg| arg == SIGN_IN_AT).and_then(|at| args.get(at + 1));
     agent.signs_in = at.map(std::path::PathBuf::from);
     if args.iter().any(|arg| arg == LOGIN) {
