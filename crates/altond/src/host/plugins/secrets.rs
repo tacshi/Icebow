@@ -218,6 +218,10 @@ fn ensure_private_dir(dir: &Path) -> Result<()> {
         use std::os::unix::fs::PermissionsExt;
         let _ = std::fs::set_permissions(dir, std::fs::Permissions::from_mode(0o700));
     }
+    #[cfg(windows)]
+    {
+        let _ = super::sandbox::seal_private_dir(dir);
+    }
     Ok(())
 }
 

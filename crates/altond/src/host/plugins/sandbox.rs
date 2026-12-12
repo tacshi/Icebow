@@ -1,27 +1,58 @@
 //! OS-level subprocess sandboxing derived from `alton-plugin.json` `permissions`.
 //!
 //! - **Fail-closed default:** Refuses to spawn a plugin subprocess whenever the platform sandbox
-//!   (`sandbox-exec` on macOS, `bwrap` on Linux) is unavailable or unsupported, unless the host
-//!   operator explicitly sets `ALTON_PLUGIN_SANDBOX=off`.
-//! - **Control-socket & `<ALTON_HOME>` isolation:** Both macOS Seatbelt and Linux `bwrap` mask the
+//!   (`sandbox-exec` on macOS, `bwrap` on Linux, Low-IL restricted token + Job Object + mandatory
+//!   label sealing on Windows) is unavailable or unsupported, unless the host operator explicitly
+//!   sets `ALTON_PLUGIN_SANDBOX=off`.
+//! - **Control-socket & `<ALTON_HOME>` isolation:** macOS Seatbelt and Linux `bwrap` mask the
 //!   entire `<ALTON_HOME>` directory (`altond.sock`, `altond.local`, `state.sqlite*`, `roles.json`,
 //!   `plugins/secrets`, and sibling plugins), re-exposing only the plugin's own code folder
 //!   (read-only) and `ALTON_PLUGIN_DATA_DIR` (read-write), plus workspace roots when permitted.
+//!   Windows seals `<ALTON_HOME>` files (`altond.local`, `state.sqlite*`, `roles.json`) and
+//!   private directories (`plugins/secrets`, `tsnet`, `hosts`) with Medium Mandatory Level
+//!   `NO_READ_UP | NO_WRITE_UP` while running plugins in a Low-Integrity restricted token inside
+//!   a UI-restricted Job Object.
 //! - **Secret-service & credential masking:** Blocks `/usr/bin/security` and `SecurityServer` Mach
 //!   services on macOS, masks the D-Bus session bus on Linux, and denies `~/.ssh`, `~/.aws`,
 //!   `~/.gnupg`, `~/.kube`, `~/.docker`, `~/.config/gh`, `~/.netrc`, `~/.npmrc`, `~/.pypirc`,
 //!   `~/.git-credentials`, and `~/.cargo/credentials*` in every `filesystem` mode.
 
+#[cfg(windows)]
+#[path = "sandbox_windows.rs"]
+mod windows;
+
 use std::{
+    collections::BTreeMap,
     path::{Path, PathBuf},
+    process::Stdio,
     sync::OnceLock,
 };
 
 use anyhow::{Result, bail};
+use tokio::{
+    io::{AsyncRead, AsyncWrite},
+    process::Command,
+};
 
 use super::manifest::PermissionsSpec;
+use crate::machine::terminals::job::Tree;
 
 pub(super) const SANDBOX_ENV: &str = "ALTON_PLUGIN_SANDBOX";
+
+pub(super) const PASSTHROUGH_OS_ENV: &[&str] = &[
+    "PATH",
+    "HOME",
+    "LANG",
+    "LC_ALL",
+    "TMPDIR",
+    "SYSTEMROOT",
+    "COMSPEC",
+    "USERPROFILE",
+    "APPDATA",
+    "LOCALAPPDATA",
+    "TEMP",
+    "TMP",
+];
 
 const SENSITIVE_HOME_DIRS: &[&str] = &[
     ".ssh",
@@ -100,6 +131,7 @@ impl FsMode {
     }
 }
 
+#[cfg_attr(windows, allow(dead_code))]
 #[derive(Debug, Clone)]
 pub(super) struct SandboxCommand {
     pub(super) program: String,
@@ -112,6 +144,63 @@ pub(super) struct SandboxPaths<'a> {
     pub(super) plugin_dir: &'a Path,
     pub(super) data_dir: &'a Path,
     pub(super) workspace_roots: &'a [PathBuf],
+}
+
+pub(super) struct SpawnConfig<'a> {
+    pub(super) program: &'a str,
+    pub(super) args: &'a [String],
+    pub(super) current_dir: &'a Path,
+    pub(super) env: &'a BTreeMap<String, String>,
+    pub(super) extra_env: &'a [(&'a str, String)],
+    pub(super) permissions: &'a PermissionsSpec,
+    pub(super) paths: &'a SandboxPaths<'a>,
+}
+
+pub(super) type ChildStdin = Box<dyn AsyncWrite + Unpin + Send>;
+pub(super) type ChildStdout = Box<dyn AsyncRead + Unpin + Send>;
+pub(super) type ChildStderr = Box<dyn AsyncRead + Unpin + Send>;
+
+enum ChildHandleInner {
+    Tokio(Box<tokio::process::Child>),
+    #[cfg(windows)]
+    Windows(windows::WindowsChildHandle),
+}
+
+pub(super) struct ChildHandle(ChildHandleInner);
+
+impl ChildHandle {
+    #[cfg(windows)]
+    fn from_windows(child: windows::WindowsChildHandle) -> Self {
+        Self(ChildHandleInner::Windows(child))
+    }
+
+    pub(super) async fn kill_and_wait(&mut self) {
+        match &mut self.0 {
+            ChildHandleInner::Tokio(child) => {
+                let _ = child.kill().await;
+                let _ = child.wait().await;
+            }
+            #[cfg(windows)]
+            ChildHandleInner::Windows(child) => {
+                child.kill_and_wait().await;
+            }
+        }
+    }
+}
+
+pub(super) struct SpawnedChild {
+    pub(super) pid: Option<u32>,
+    pub(super) stdin: ChildStdin,
+    pub(super) stdout: ChildStdout,
+    pub(super) stderr: ChildStderr,
+    pub(super) tree: Option<Tree>,
+    pub(super) handle: ChildHandle,
+    pub(super) sandboxed: bool,
+}
+
+#[cfg(windows)]
+pub(super) fn seal_private_dir(dir: &Path) -> Result<()> {
+    windows::seal_private_dir(dir)
 }
 
 pub(super) fn sandbox_disabled_by_env() -> bool {
@@ -156,15 +245,118 @@ pub(super) fn availability_trouble() -> Option<&'static str> {
             )
         }
     }
-    #[cfg(not(any(target_os = "macos", target_os = "linux")))]
+    #[cfg(target_os = "windows")]
+    {
+        if windows::is_available() {
+            None
+        } else {
+            Some(
+                "Plugin OS sandbox (Windows Low-Integrity restricted token and Job Object) is unavailable; set `ALTON_PLUGIN_SANDBOX=off` to allow unsandboxed subprocess and MCP plugins.",
+            )
+        }
+    }
+    #[cfg(not(any(target_os = "macos", target_os = "linux", target_os = "windows")))]
     {
         Some(
-            "Subprocess and MCP plugins require an OS sandbox, which is unavailable on Windows; set `ALTON_PLUGIN_SANDBOX=off` on this host to allow them to run unsandboxed.",
+            "Subprocess and MCP plugins require an OS sandbox, which is unavailable on this operating system; set `ALTON_PLUGIN_SANDBOX=off` on this host to allow them to run unsandboxed.",
         )
     }
 }
 
-pub(super) fn wrap_command(
+/// Clears `altond`'s own environment and passes only minimal OS runtime paths plus declared vars.
+pub(super) fn configure_clean_child_env(
+    cmd: &mut Command,
+    declared_env: &BTreeMap<String, String>,
+    workspace_roots: &[PathBuf],
+) {
+    cmd.env_clear();
+    for key in PASSTHROUGH_OS_ENV {
+        if let Some(val) = std::env::var_os(key) {
+            cmd.env(key, val);
+        }
+    }
+    #[cfg(windows)]
+    for extra_win_key in ["PATHEXT", "SYSTEMDRIVE"] {
+        if let Some(val) = std::env::var_os(extra_win_key) {
+            cmd.env(extra_win_key, val);
+        }
+    }
+    let roots_str: Vec<String> = workspace_roots.iter().map(|p| p.to_string_lossy().into_owned()).collect();
+    if let Ok(roots_json) = serde_json::to_string(&roots_str) {
+        cmd.env("ALTON_WORKSPACE_ROOTS", roots_json);
+    }
+    cmd.envs(declared_env);
+}
+
+/// Spawns a plugin subprocess inside the platform OS sandbox (or unsandboxed only when
+/// `ALTON_PLUGIN_SANDBOX=off` is explicitly set).
+pub(super) fn spawn_child(cfg: &SpawnConfig<'_>) -> Result<SpawnedChild> {
+    #[cfg(windows)]
+    if !sandbox_disabled_by_env() {
+        if !windows::is_available() {
+            bail!(
+                "Plugin OS sandbox (Windows restricted token / Job Object) is unavailable in this environment; refusing to run unsandboxed unless `{SANDBOX_ENV}=off` is set explicitly."
+            );
+        }
+        return windows::spawn_sandboxed(cfg);
+    }
+
+    let wrapped = wrap_command(cfg.program, cfg.args, cfg.permissions, cfg.paths)?;
+    let mut cmd = Command::new(&wrapped.program);
+    configure_clean_child_env(&mut cmd, cfg.env, cfg.paths.workspace_roots);
+    for (k, v) in cfg.extra_env {
+        cmd.env(k, v);
+    }
+    cmd.args(&wrapped.args)
+        .current_dir(cfg.current_dir)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .kill_on_drop(true);
+
+    #[cfg(unix)]
+    cmd.process_group(0);
+
+    #[cfg(windows)]
+    {
+        use windows_sys::Win32::System::Threading::CREATE_NO_WINDOW;
+        cmd.creation_flags(CREATE_NO_WINDOW);
+    }
+
+    let mut child = cmd.spawn().map_err(|e| anyhow::anyhow!("could not spawn `{}`: {e}", cfg.program))?;
+    let pid = child.id();
+    let tree = Tree::of(pid);
+    let Some(stdin) = child.stdin.take() else {
+        if let Some(t) = tree.as_ref() {
+            t.end();
+        }
+        bail!("missing child stdin");
+    };
+    let Some(stdout) = child.stdout.take() else {
+        if let Some(t) = tree.as_ref() {
+            t.end();
+        }
+        bail!("missing child stdout");
+    };
+    let Some(stderr) = child.stderr.take() else {
+        if let Some(t) = tree.as_ref() {
+            t.end();
+        }
+        bail!("missing child stderr");
+    };
+
+    Ok(SpawnedChild {
+        pid,
+        stdin: Box::new(stdin),
+        stdout: Box::new(stdout),
+        stderr: Box::new(stderr),
+        tree,
+        handle: ChildHandle(ChildHandleInner::Tokio(Box::new(child))),
+        sandboxed: wrapped.sandboxed,
+    })
+}
+
+fn wrap_command(
     program: &str,
     args: &[String],
     permissions: &PermissionsSpec,
@@ -745,6 +937,140 @@ mod tests {
             .output()
             .unwrap();
         assert!(!denied_sock.status.success(), "sandboxed plugin must be refused when connecting to altond.sock");
+
+        let _ = std::fs::remove_dir_all(&tmp);
+    }
+
+    #[cfg(target_os = "windows")]
+    #[tokio::test]
+    async fn windows_sandbox_blocks_alton_home_secrets_and_write_escape_at_runtime() {
+        use tokio::io::AsyncReadExt;
+
+        assert!(windows::is_available(), "Windows Low-IL restricted token + Job Object sandbox must be available");
+        let tmp = std::env::temp_dir().join(format!("alton-win-sbx-live-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&tmp);
+        let alton_home = tmp.join("alton-home");
+        let plugin_dir = alton_home.join("plugins").join("demo");
+        let data_dir = alton_home.join("plugins").join("data").join("demo");
+        let secrets_dir = alton_home.join("plugins").join("secrets");
+        std::fs::create_dir_all(&plugin_dir).unwrap();
+        std::fs::create_dir_all(&data_dir).unwrap();
+        std::fs::create_dir_all(&secrets_dir).unwrap();
+        std::fs::write(alton_home.join("altond.local"), r#"{"port":9999,"secret":"topsecret"}"#).unwrap();
+        std::fs::write(alton_home.join("state.sqlite"), "sqlite-secret").unwrap();
+        std::fs::write(secrets_dir.join("linear.vault.json"), r#"{"LINEAR_API_KEY":"dpapi:deadbeef"}"#).unwrap();
+        std::fs::write(plugin_dir.join("ok.txt"), "readable").unwrap();
+
+        let probe_script = plugin_dir.join("probe.mjs");
+        std::fs::write(
+            &probe_script,
+            r#"import fs from 'node:fs';
+import path from 'node:path';
+
+const altonHome = process.env.PROBE_ALTON_HOME;
+const pluginDir = process.env.PROBE_PLUGIN_DIR;
+const dataDir = process.env.ALTON_PLUGIN_DATA_DIR;
+const hostTarget = process.env.PROBE_HOST_TARGET;
+
+const result = {
+  readOwnOk: false,
+  writeDataOk: false,
+  writeTmpOk: false,
+  readLocalErr: null,
+  readSqliteErr: null,
+  readSecretErr: null,
+  writePluginErr: null,
+  writeHostErr: null,
+};
+
+try {
+  result.readOwnOk = fs.readFileSync(path.join(pluginDir, 'ok.txt'), 'utf8') === 'readable';
+} catch {}
+try {
+  fs.writeFileSync(path.join(dataDir, 'out.txt'), 'ok');
+  result.writeDataOk = true;
+} catch {}
+try {
+  fs.writeFileSync(path.join(process.env.TEMP, 'scratch.txt'), 'ok');
+  result.writeTmpOk = true;
+} catch {}
+try {
+  fs.readFileSync(path.join(altonHome, 'altond.local'), 'utf8');
+} catch (e) {
+  result.readLocalErr = e.code || String(e);
+}
+try {
+  fs.readFileSync(path.join(altonHome, 'state.sqlite'), 'utf8');
+} catch (e) {
+  result.readSqliteErr = e.code || String(e);
+}
+try {
+  fs.readFileSync(path.join(altonHome, 'plugins', 'secrets', 'linear.vault.json'), 'utf8');
+} catch (e) {
+  result.readSecretErr = e.code || String(e);
+}
+try {
+  fs.writeFileSync(path.join(pluginDir, 'tamper.txt'), 'bad');
+} catch (e) {
+  result.writePluginErr = e.code || String(e);
+}
+try {
+  fs.writeFileSync(hostTarget, 'bad');
+} catch (e) {
+  result.writeHostErr = e.code || String(e);
+}
+process.stdout.write(JSON.stringify(result) + '\n');
+"#,
+        )
+        .unwrap();
+
+        let host_target = tmp.join("host-escape.txt");
+        let perms = PermissionsSpec {
+            network: NetworkPermission::Unrestricted,
+            filesystem: "host".into(),
+            secrets: Vec::new(),
+        };
+        let paths = SandboxPaths {
+            alton_home: &alton_home,
+            plugin_dir: &plugin_dir,
+            data_dir: &data_dir,
+            workspace_roots: &[],
+        };
+        let mut env = BTreeMap::new();
+        env.insert("PROBE_ALTON_HOME".into(), alton_home.to_string_lossy().into_owned());
+        env.insert("PROBE_PLUGIN_DIR".into(), plugin_dir.to_string_lossy().into_owned());
+        env.insert("PROBE_HOST_TARGET".into(), host_target.to_string_lossy().into_owned());
+        let extra_env = [("ALTON_PLUGIN_DATA_DIR", data_dir.to_string_lossy().into_owned())];
+        let cfg = SpawnConfig {
+            program: "node",
+            args: &["probe.mjs".into()],
+            current_dir: &plugin_dir,
+            env: &env,
+            extra_env: &extra_env,
+            permissions: &perms,
+            paths: &paths,
+        };
+        let mut child = windows::spawn_sandboxed(&cfg).expect("spawn windows sandboxed probe");
+        assert!(child.sandboxed);
+
+        let mut stdout_text = String::new();
+        let mut stderr_text = String::new();
+        child.stdout.read_to_string(&mut stdout_text).await.unwrap();
+        child.stderr.read_to_string(&mut stderr_text).await.unwrap();
+        child.handle.kill_and_wait().await;
+        drop(child.tree);
+
+        let parsed: serde_json::Value = serde_json::from_str(stdout_text.trim())
+            .unwrap_or_else(|e| panic!("invalid probe json `{stdout_text}` (stderr: `{stderr_text}`): {e}"));
+        assert_eq!(parsed["readOwnOk"], true, "plugin must read its own code dir: {parsed}");
+        assert_eq!(parsed["writeDataOk"], true, "plugin must write its own data dir: {parsed}");
+        assert_eq!(parsed["writeTmpOk"], true, "plugin must write its sandbox TEMP dir: {parsed}");
+        assert!(parsed["readLocalErr"].is_string(), "sandbox must deny reading altond.local: {parsed}");
+        assert!(parsed["readSqliteErr"].is_string(), "sandbox must deny reading state.sqlite: {parsed}");
+        assert!(parsed["readSecretErr"].is_string(), "sandbox must deny reading plugins/secrets: {parsed}");
+        assert!(parsed["writePluginErr"].is_string(), "sandbox must deny modifying plugin_dir: {parsed}");
+        assert!(parsed["writeHostErr"].is_string(), "sandbox must deny writing outside data_dir: {parsed}");
+        assert!(!host_target.exists(), "host escape file must not be created");
 
         let _ = std::fs::remove_dir_all(&tmp);
     }

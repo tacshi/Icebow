@@ -4,7 +4,6 @@
 use std::{
     collections::{BTreeMap, HashMap},
     path::Path,
-    process::Stdio,
     sync::{
         Arc, Mutex,
         atomic::{AtomicBool, AtomicU64, Ordering},
@@ -16,16 +15,15 @@ use alton_proto::{PluginToolSpec, encode_plugin_tool_name, valid_plugin_tool_nam
 use serde_json::{Value, json};
 use tokio::{
     io::{AsyncWriteExt, BufReader},
-    process::Command,
     sync::{mpsc, oneshot},
 };
 
 use super::{
     manifest::PermissionsSpec,
-    sandbox::{self, SandboxPaths},
+    sandbox::{self, SandboxPaths, SpawnConfig},
     subprocess::{
-        HostContext, MAX_STDERR_LINE_BYTES, MAX_STDOUT_LINE_BYTES, PgidRegistry, RpcCallError,
-        configure_clean_child_env, read_bounded_line, register_pgid, scrub_secret_values, unregister_pgid,
+        HostContext, MAX_STDERR_LINE_BYTES, MAX_STDOUT_LINE_BYTES, PgidRegistry, RpcCallError, read_bounded_line,
+        register_pgid, scrub_secret_values, unregister_pgid,
     },
 };
 use crate::machine::terminals::job::Tree;
@@ -78,39 +76,27 @@ impl McpBridgeProcess {
         };
         let roots = ctx.bridge.workspace_roots();
         let sbx_paths = SandboxPaths { alton_home, plugin_dir, data_dir: ctx.storage.dir(), workspace_roots: &roots };
-        let wrapped = sandbox::wrap_command(program, args, permissions, &sbx_paths)
-            .map_err(|e| RpcCallError::Transport(format!("{e:#}")))?;
-
-        let mut cmd = Command::new(&wrapped.program);
-        configure_clean_child_env(&mut cmd, env, &roots);
-        cmd.args(&wrapped.args)
-            .current_dir(plugin_dir)
-            .stdin(Stdio::piped())
-            .stdout(Stdio::piped())
-            .stderr(Stdio::piped())
-            .kill_on_drop(true);
-
-        #[cfg(unix)]
-        cmd.process_group(0);
-
-        let mut child = cmd.spawn().map_err(|e| {
-            RpcCallError::Transport(format!("could not spawn MCP plugin `{}` (`{program}`): {e}", ctx.plugin_id))
+        let spawned = sandbox::spawn_child(&SpawnConfig {
+            program,
+            args,
+            current_dir: plugin_dir,
+            env,
+            extra_env: &[],
+            permissions,
+            paths: &sbx_paths,
+        })
+        .map_err(|e| {
+            RpcCallError::Transport(format!("could not spawn MCP plugin `{}` (`{program}`): {e:#}", ctx.plugin_id))
         })?;
-        let child_pid = child.id();
+
+        let child_pid = spawned.pid;
+        let sandboxed = spawned.sandboxed;
         register_pgid(&ctx.pgids, child_pid);
-        let tree = Arc::new(Tree::of(child_pid));
-        let Some(stdin) = child.stdin.take() else {
-            unregister_pgid(&ctx.pgids, child_pid);
-            return Err(RpcCallError::Transport("missing MCP stdin".into()));
-        };
-        let Some(stdout) = child.stdout.take() else {
-            unregister_pgid(&ctx.pgids, child_pid);
-            return Err(RpcCallError::Transport("missing MCP stdout".into()));
-        };
-        let Some(stderr) = child.stderr.take() else {
-            unregister_pgid(&ctx.pgids, child_pid);
-            return Err(RpcCallError::Transport("missing MCP stderr".into()));
-        };
+        let tree = Arc::new(spawned.tree);
+        let stdin = spawned.stdin;
+        let stdout = spawned.stdout;
+        let stderr = spawned.stderr;
+        let mut child_handle = spawned.handle;
 
         let (stdin_tx, mut stdin_rx) = mpsc::unbounded_channel::<String>();
         let alive = Arc::new(AtomicBool::new(true));
@@ -151,7 +137,7 @@ impl McpBridgeProcess {
             child_pid,
             pgids: ctx.pgids.clone(),
             tree: tree.clone(),
-            sandboxed: wrapped.sandboxed,
+            sandboxed,
             alive: alive.clone(),
             exited,
             next_id: AtomicU64::new(1),
@@ -213,8 +199,7 @@ impl McpBridgeProcess {
             if let Some(t) = tree.as_ref() {
                 t.end();
             }
-            let _ = child.kill().await;
-            let _ = child.wait().await;
+            child_handle.kill_and_wait().await;
             unregister_pgid(&read_pgids, child_pid);
             let _ = exit_tx.send(true);
             let drained: Vec<_> = pending.lock().unwrap_or_else(|p| p.into_inner()).drain().collect();
