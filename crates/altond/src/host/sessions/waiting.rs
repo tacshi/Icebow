@@ -97,7 +97,7 @@ impl Sessions {
     /// Ends the session's turn because its agent could not work, saying why, and either hands over
     /// automatically when `auto_failover` is enabled and a healthy fallback exists, or waits for
     /// the agent to work again.
-    pub(super) fn out(self: &Arc<Self>, session: &SessionId, out: Out, said: String) {
+    pub(super) fn out(self: &Arc<Self>, session: &SessionId, out: Out, said: String) -> tokio::task::JoinHandle<()> {
         let choice = self.setup.choice_for(session);
         let live = self.live().get(session).map(|live| live.name.clone()).filter(|name| !name.is_empty());
         let name = live.or_else(|| self.setup.taking_by(&choice).map(|(name, _)| name)).unwrap_or_default();
@@ -143,7 +143,7 @@ impl Sessions {
             }
             let _ = host.asking.end(&session, SessionState::Stopped, &why);
             host.wait_for(name);
-        });
+        })
     }
 
     /// Keeps what the session waits on, or that it waits no more, and says so.
@@ -194,11 +194,12 @@ impl Sessions {
                     () = setup.signed_in_again() => {}
                 }
                 let Some((_, command)) = setup.taking_by(&choice) else { continue };
+                let env = setup.effective_agent_env_by(&choice);
                 let Some(sessions) = host.upgrade() else { return };
                 let folder = sessions.shared.home().join("probe");
                 drop(sessions);
                 let _ = tokio::fs::create_dir_all(&folder).await;
-                match agent::works(&command, &folder).await {
+                match agent::works(&command, &folder, &env).await {
                     Ok(None) => {
                         if let Some(sessions) = host.upgrade() {
                             sessions.go_on_with(&name);

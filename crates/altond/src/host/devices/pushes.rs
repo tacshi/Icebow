@@ -1000,10 +1000,7 @@ mod tests {
                 let _ = heard.send(String::from_utf8_lossy(&buf[..n]).to_ascii_lowercase());
                 let body = br#"{"status":200,"gone":false}"#;
                 let head = format!(
-                    "HTTP/1.1 200 OK
-Content-Length: {}
-
-",
+                    "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
                     body.len()
                 );
                 let _ = stream.write_all(head.as_bytes()).await;

@@ -1,4 +1,5 @@
 mod account;
+mod codex;
 mod install;
 mod known;
 pub mod profiles;

@@ -10,6 +10,7 @@ use anyhow::{Result, anyhow, bail};
 
 use super::{
     account::{self, Account},
+    codex,
     install::{ACP_REGISTRY, Installed, Listing, Lists, Offered, is_executable, newer, on_path},
     quota,
 };
@@ -116,6 +117,7 @@ impl Default for AgentPrefs {
 struct ResolvedStart {
     command: Vec<String>,
     env: BTreeMap<String, String>,
+    configured_source: AgentSource,
     active_source: AgentSource,
     active_path: String,
     prefer_global_cli: bool,
@@ -192,6 +194,7 @@ fn resolve_agent(
         ResolvedStart {
             command,
             env,
+            configured_source: configured,
             active_source,
             active_path,
             prefer_global_cli: match active_source {
@@ -223,6 +226,32 @@ fn resolve_agent(
         }
     };
     (global, resolved)
+}
+
+fn apply_codex_path_env(
+    id: &str,
+    resolved: &ResolvedStart,
+    env: &mut BTreeMap<String, String>,
+    host_codex_path: Option<&std::ffi::OsStr>,
+    find_newer: impl FnOnce(&[String]) -> Option<String>,
+) {
+    if id != account::CODEX
+        || resolved.configured_source == AgentSource::Managed
+        || env.contains_key(codex::CODEX_PATH_ENV)
+        || host_codex_path.is_some_and(|v| !v.is_empty())
+    {
+        return;
+    }
+    if let Some(global_codex) = find_newer(&resolved.command) {
+        env.insert(codex::CODEX_PATH_ENV.to_owned(), global_codex);
+    }
+}
+
+fn effective_prefer_global_cli(id: &str, resolved: &ResolvedStart) -> bool {
+    resolved.prefer_global_cli
+        || (id == account::CODEX
+            && resolved.configured_source != AgentSource::Managed
+            && codex::newer_global_codex(&resolved.command).is_some())
 }
 
 pub(crate) struct Agents {
@@ -311,7 +340,8 @@ impl Agents {
     pub(crate) fn start_with_cli_pref(&self, id: &str) -> Option<(String, Vec<String>, bool)> {
         let agent = self.known.iter().find(|agent| agent.id == id)?;
         let resolved = self.resolve(agent)?;
-        Some((agent.name.clone(), resolved.command, resolved.prefer_global_cli))
+        let prefer_global = effective_prefer_global_cli(id, &resolved);
+        Some((agent.name.clone(), resolved.command, prefer_global))
     }
 
     pub(crate) fn first_enabled(&self, disabled: &HashSet<String>) -> Option<(String, Vec<String>)> {
@@ -327,12 +357,15 @@ impl Agents {
     }
 
     pub(crate) fn env_of(&self, id: &str) -> BTreeMap<String, String> {
-        self.known
-            .iter()
-            .find(|agent| agent.id == id)
-            .and_then(|agent| self.resolve(agent))
-            .map(|resolved| resolved.env)
-            .unwrap_or_default()
+        let Some(resolved) =
+            self.known.iter().find(|agent| agent.id == id).and_then(|agent| self.resolve(agent))
+        else {
+            return BTreeMap::new();
+        };
+        let mut env = resolved.env.clone();
+        let host_codex_path = std::env::var_os(codex::CODEX_PATH_ENV);
+        apply_codex_path_env(id, &resolved, &mut env, host_codex_path.as_deref(), codex::newer_global_codex);
+        env
     }
 
     pub(crate) fn can_sign_out(&self, id: &str) -> bool {
@@ -477,7 +510,7 @@ impl Agents {
         }
         let agents = self.clone();
         tokio::spawn(async move {
-            let here: Vec<(String, Vec<String>, bool, bool)> = {
+            let here: Vec<(String, ResolvedStart, bool)> = {
                 let now = agents.now();
                 agents
                     .known
@@ -487,13 +520,15 @@ impl Agents {
                         let resolved = resolved?;
                         let stale_quota =
                             again || now.quota_checked.get(&agent.id).is_none_or(|at| at.elapsed() >= QUOTA_FRESH);
-                        Some((agent.id.clone(), resolved.command, resolved.prefer_global_cli, stale_quota))
+                        Some((agent.id.clone(), resolved, stale_quota))
                     })
                     .collect()
             };
             let mut tasks = tokio::task::JoinSet::new();
-            for (id, server, prefer_global, ask_quota) in here {
+            for (id, resolved, ask_quota) in here {
                 tasks.spawn(async move {
+                    let prefer_global = effective_prefer_global_cli(&id, &resolved);
+                    let server = resolved.command;
                     let mut account = account::ask(&id, &server, prefer_global).await;
                     let signed_out = account.as_ref().is_some_and(|acc| acc.signed_in == Some(false));
                     let outcome = if ask_quota && !signed_out {
@@ -564,7 +599,7 @@ impl Agents {
     /// Refreshes one agent's quota in the background (debounced to at most once per minute),
     /// calling `news` when a new snapshot arrives.
     pub(crate) fn refresh_quota(self: &Arc<Self>, id: &str, news: impl FnOnce() + Send + 'static) {
-        let Some((id, server, prefer_global)) = ({
+        let Some((id, resolved)) = ({
             let mut now = self.now();
             let agent = self.known.iter().find(|agent| agent.id == id);
             let Some(agent) = agent else { return };
@@ -574,13 +609,14 @@ impl Agents {
             let (_, resolved) = resolve_agent(agent, now.installed.get(&agent.id), &now.prefs);
             let Some(resolved) = resolved else { return };
             now.quota_checked.insert(agent.id.clone(), Instant::now());
-            Some((agent.id.clone(), resolved.command, resolved.prefer_global_cli))
+            Some((agent.id.clone(), resolved))
         }) else {
             return;
         };
         let agents = self.clone();
         tokio::spawn(async move {
-            match quota::ask(&id, &server, prefer_global).await {
+            let prefer_global = effective_prefer_global_cli(&id, &resolved);
+            match quota::ask(&id, &resolved.command, prefer_global).await {
                 quota::QuotaOutcome::Available(snapshot) => {
                     let mut now = agents.now();
                     if now.accounts.get(&id).is_none_or(|acc| acc.signed_in != Some(true)) {
@@ -933,5 +969,55 @@ mod tests {
 
         agents.clear_runtime_state(Some("claude-agent-acp"));
         assert!(supported("claude-agent-acp"));
+    }
+
+    #[test]
+    fn codex_path_env_uses_newer_global_codex_unless_explicitly_managed_or_overridden() {
+        let auto_managed_fallback = ResolvedStart {
+            command: vec!["/home/user/.alton/agents/codex-acp/2.14.0/bin/codex-acp".into()],
+            env: BTreeMap::new(),
+            configured_source: AgentSource::Auto,
+            active_source: AgentSource::Managed,
+            active_path: "/home/user/.alton/agents/codex-acp/2.14.0/bin/codex-acp".into(),
+            prefer_global_cli: false,
+        };
+
+        // Automatic source injects newer global `codex` path even when `codex-acp` fell back to managed.
+        let mut env = BTreeMap::new();
+        apply_codex_path_env("codex-acp", &auto_managed_fallback, &mut env, None, |_| {
+            Some("/opt/homebrew/bin/codex".into())
+        });
+        assert_eq!(env.get("CODEX_PATH").map(String::as_str), Some("/opt/homebrew/bin/codex"));
+
+        // Explicit host CODEX_PATH is preserved (never clobbered).
+        let mut env = BTreeMap::new();
+        apply_codex_path_env(
+            "codex-acp",
+            &auto_managed_fallback,
+            &mut env,
+            Some(std::ffi::OsStr::new("/custom/codex")),
+            |_| Some("/opt/homebrew/bin/codex".into()),
+        );
+        assert!(!env.contains_key("CODEX_PATH"));
+
+        // Explicit registry/base env CODEX_PATH is preserved.
+        let mut env = BTreeMap::from([("CODEX_PATH".into(), "/registry/codex".into())]);
+        apply_codex_path_env("codex-acp", &auto_managed_fallback, &mut env, None, |_| {
+            Some("/opt/homebrew/bin/codex".into())
+        });
+        assert_eq!(env.get("CODEX_PATH").map(String::as_str), Some("/registry/codex"));
+
+        // Explicit per-agent Managed source pins Codex strictly to Alton's bundled copy.
+        let pinned_managed = ResolvedStart { configured_source: AgentSource::Managed, ..auto_managed_fallback.clone() };
+        let mut env = BTreeMap::new();
+        apply_codex_path_env("codex-acp", &pinned_managed, &mut env, None, |_| Some("/opt/homebrew/bin/codex".into()));
+        assert!(!env.contains_key("CODEX_PATH"));
+
+        // Non-Codex agents never receive CODEX_PATH.
+        let mut env = BTreeMap::new();
+        apply_codex_path_env("claude-agent-acp", &auto_managed_fallback, &mut env, None, |_| {
+            Some("/opt/homebrew/bin/codex".into())
+        });
+        assert!(!env.contains_key("CODEX_PATH"));
     }
 }

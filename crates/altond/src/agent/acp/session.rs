@@ -2,6 +2,7 @@
 //! discovery, capturing early session-open notifications, and resuming or creating a session.
 
 use std::{
+    collections::BTreeMap,
     ffi::OsString,
     path::{Path, PathBuf},
     time::Duration,
@@ -21,10 +22,19 @@ use crate::agent::{Browser, Start, out::Out, shape, tool};
 const READY: &str = "This is Alton, checking that you can work. Reply with the one word: ready. Use no tools.";
 const LISTEN: Duration = Duration::from_secs(3);
 
+fn wire_env(env: &BTreeMap<String, String>) -> Vec<(&str, OsString)> {
+    env.iter().map(|(k, v)| (k.as_str(), OsString::from(v))).collect()
+}
+
 /// Whether the agent can work: what keeps it from working when something does, as it says when
 /// asked one short thing in a session of its own. A turn that ends any other way says it can.
-pub(crate) async fn works(command: &[String], folder: &Path) -> Result<Option<(Out, String)>> {
-    let mut wire = Wire::start(command, Some(folder), &[])?;
+pub(crate) async fn works(
+    command: &[String],
+    folder: &Path,
+    env: &BTreeMap<String, String>,
+) -> Result<Option<(Out, String)>> {
+    let env = wire_env(env);
+    let mut wire = Wire::start(command, Some(folder), &env)?;
     let tried = async {
         wire.greet(hello()).await?;
         let session = wire.call("session/new", json!({ "cwd": folder, "mcpServers": [] }), OPEN).await?;
@@ -175,8 +185,9 @@ pub(crate) struct Probed {
     pub signed_in: bool,
 }
 
-pub(crate) async fn probe(command: &[String], folder: &Path) -> Result<Probed> {
-    let mut wire = Wire::start(command, Some(folder), &[])?;
+pub(crate) async fn probe(command: &[String], folder: &Path, env: &BTreeMap<String, String>) -> Result<Probed> {
+    let env = wire_env(env);
+    let mut wire = Wire::start(command, Some(folder), &env)?;
     let agent = wire.greet(hello()).await?;
     let logins = terminal_logins(&agent);
     let place = json!({ "cwd": folder, "mcpServers": [] });
@@ -325,10 +336,12 @@ pub(super) async fn open(command: &[String], start: &Start) -> Result<Opened> {
 pub(in crate::agent) async fn fork(
     command: &[String],
     folder: &Path,
+    env: &BTreeMap<String, String>,
     session: &str,
     cursor: Option<&str>,
 ) -> Result<String> {
-    let mut wire = Wire::start(command, Some(folder), &[])?;
+    let env = wire_env(env);
+    let mut wire = Wire::start(command, Some(folder), &env)?;
     wire.greet(hello()).await?;
     let mut asked = json!({ "sessionId": session, "cwd": folder, "mcpServers": [] });
     if let Some(cursor) = cursor {
