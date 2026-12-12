@@ -97,9 +97,6 @@ pub struct DescribedConfig {
     /// Whether paused sessions automatically fail over to another healthy agent.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub auto_failover: bool,
-    /// Configured `@role` handles available on this computer (e.g. `reviewer`, `brainstormer`).
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub roles: Vec<String>,
     /// Enabled host plugin names installed on this computer.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub plugins: Vec<String>,

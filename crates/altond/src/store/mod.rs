@@ -4,7 +4,7 @@ use std::{
 };
 
 use alton_proto::{
-    Asker, Ci, Event, Handed, HandedFile, Held, Item, Project, ProjectId, Request, Seq, SessionId, SessionRole,
+    Asker, Ci, Event, Handed, HandedFile, Held, Item, Project, ProjectId, Request, Seq, SessionId, SessionSidecar,
     SessionState, SessionSummary,
 };
 use anyhow::{Context, Result, bail};
@@ -270,7 +270,7 @@ pub(super) const SUMMARY: &str = "SELECT id, title, state, says, updated_ms,
             'draft', json(CASE WHEN draft != 0 THEN 'true' ELSE 'false' END)))
         FROM (SELECT kind, number, title, url, state, repo, head_sha, draft
               FROM session_github_links WHERE session_id = sessions.id ORDER BY linked_ms)),
-    pr_watch, paused, agents, asked_by, role_meta, coalesce(role_hooks_muted, 0), pinned,
+    pr_watch, paused, agents, asked_by, role_meta, pinned,
     (SELECT json_group_array(json_object(
             'plugin', plugin, 'id', item_id, 'kind_label', kind_label,
             'title', title, 'url', url, 'canvas', canvas))
@@ -344,16 +344,15 @@ pub(super) fn summary(row: &rusqlite::Row<'_>) -> rusqlite::Result<SessionSummar
         claims: row.get::<_, Option<String>>(24)?.and_then(|kept| serde_json::from_str(&kept).ok()).unwrap_or_default(),
         links: row.get::<_, Option<String>>(25)?.and_then(|kept| serde_json::from_str(&kept).ok()).unwrap_or_default(),
         plugin_links: row
-            .get::<_, Option<String>>(33)?
+            .get::<_, Option<String>>(32)?
             .and_then(|kept| serde_json::from_str(&kept).ok())
             .unwrap_or_default(),
         pr_watch: row.get::<_, Option<String>>(26)?.and_then(|kept| serde_json::from_str(&kept).ok()),
         paused: row.get::<_, Option<String>>(27)?.and_then(|kept| serde_json::from_str(&kept).ok()),
         from: row.get::<_, Option<String>>(29)?.and_then(|kept| serde_json::from_str(&kept).ok()),
         role: row.get::<_, Option<String>>(30)?.and_then(|kept| serde_json::from_str(&kept).ok()),
-        role_hooks_muted: row.get(31)?,
-        pinned: row.get(32)?,
-        context_usage: row.get::<_, Option<String>>(34)?.and_then(|kept| serde_json::from_str(&kept).ok()),
+        pinned: row.get(31)?,
+        context_usage: row.get::<_, Option<String>>(33)?.and_then(|kept| serde_json::from_str(&kept).ok()),
     })
 }
 
@@ -649,7 +648,7 @@ impl Store {
         says: &str,
         places: &[Kept],
         taken: Taken<'_>,
-        role: &SessionRole,
+        role: &SessionSidecar,
     ) -> Result<Event> {
         let shared: Vec<_> =
             places.iter().map(|place| (place.name.clone(), place.path.display().to_string(), false)).collect();

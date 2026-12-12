@@ -296,7 +296,6 @@ fn lazy_call_mcp_tool_for_alton_is_recognized_and_auto_allowed_without_allowing_
 #[test]
 fn each_computer_is_told_with_its_agents_projects_and_sessions_and_one_not_reached_says_why() {
     let session = SessionSummary {
-        role_hooks_muted: false,
         pinned: false,
         context_usage: None,
         id: SessionId("w2".into()),
@@ -480,7 +479,6 @@ fn list_computers_surfaces_config_running_tasks_filters_and_cached_offline_peers
         paused: None,
         from: None,
         role: None,
-        role_hooks_muted: false,
         pinned: false,
         context_usage: None,
     };
@@ -505,7 +503,6 @@ fn list_computers_surfaces_config_running_tasks_filters_and_cached_offline_peers
             allow_tunnels: true,
             guardian: true,
             auto_failover: true,
-            roles: vec!["reviewer".into(), "brainstormer".into()],
             plugins: vec!["Linear".into()],
         }),
         runs_jobs: true,
@@ -555,7 +552,6 @@ fn list_computers_surfaces_config_running_tasks_filters_and_cached_offline_peers
         ),
         "{full}"
     );
-    assert!(full.contains("  Roles: @reviewer, @brainstormer"), "{full}");
     assert!(full.contains("  Plugins: Linear"), "{full}");
     assert!(full.contains("  Running now:"), "{full}");
     assert!(

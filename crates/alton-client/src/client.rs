@@ -17,7 +17,7 @@ use alton_proto::{
 
 use crate::{
     link::{
-        By, CanvasRef, CompactionRef, Link, PluginCardRef, Printed, RoleOfferRef, RoleRef, Said, SpawnedRef, Step,
+        By, CanvasRef, CompactionRef, Link, PluginCardRef, Printed, RoleRef, Said, SpawnedRef, Step,
         Update,
     },
     pair,
@@ -791,7 +791,6 @@ impl Keeper {
                             plugin_card: None,
                             role: None,
                             spawned: None,
-                            offer: None,
                             compacted: None,
                             detail: None,
                             files: Vec::new(),
@@ -874,12 +873,6 @@ impl Keeper {
                                         swapped_from,
                                     }),
                                     ..step(asked, By::Spawned)
-                                });
-                            }
-                            Item::RoleOffer { handle, label, event, why, ask } => {
-                                timeline.steps.push(Step {
-                                    offer: Some(RoleOfferRef { handle, label, event, why }),
-                                    ..step(ask, By::RoleOffer)
                                 });
                             }
                             Item::Todos { items } => {
@@ -1176,19 +1169,6 @@ impl Keeper {
                         },
                     );
                 }
-                if let Some(invoked) = value.get("role_invoked")
-                    && let (Some(parent), Some(child), Some(role)) =
-                        (invoked["parent"].as_str(), invoked["child"].as_str(), invoked["role"].as_str())
-                {
-                    emit(
-                        &self.hear,
-                        Update::RoleInvoked {
-                            parent: SessionId(parent.to_owned()),
-                            child: SessionId(child.to_owned()),
-                            role: role.to_owned(),
-                        },
-                    );
-                }
                 if let Ok(computers) = serde_json::from_value(value["computers"].clone()) {
                     emit(&self.hear, Update::Computers(computers));
                 }
@@ -1326,7 +1306,6 @@ fn apply_step(
         plugin_card: None,
         role: None,
         spawned: None,
-        offer: None,
         compacted: None,
         detail,
         files: Vec::new(),

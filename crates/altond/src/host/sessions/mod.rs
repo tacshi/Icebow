@@ -378,7 +378,6 @@ impl Sessions {
                 | Item::Canvas { .. }
                 | Item::Role { .. }
                 | Item::Spawned { .. }
-                | Item::RoleOffer { .. }
                 | Item::Picture { .. }
                 | Item::Todos { .. }
                 | Item::Proposal { .. }
@@ -433,9 +432,9 @@ impl Sessions {
             .filter(|quote| !quote.words.is_empty())
             .collect();
         let replied = said.session.is_some() && about.iter().any(|quote| !quote.reply.is_empty());
-        let has_role_quote = about.iter().any(|quote| quote.quoted_role().is_some());
+        let has_sidecar_quote = about.iter().any(|quote| quote.quoted_sidecar().is_some());
         let has_files = said.files.iter().any(|file| !file.trim().is_empty());
-        if text.is_empty() && !replied && !has_role_quote && !has_files {
+        if text.is_empty() && !replied && !has_sidecar_quote && !has_files {
             bail!("There was nothing to do: the request was empty.")
         }
         let hops = said.from.as_ref().map_or(0, |asker| asker.hops + 1);
@@ -493,7 +492,6 @@ impl Sessions {
             && about.is_empty()
             && !has_files
             && said.mentions.is_empty()
-            && said.roles.is_empty()
             && said.providers.is_empty()
             && said.brought.is_empty()
             && said.ran.is_none()
@@ -532,7 +530,7 @@ impl Sessions {
                     about
                         .iter()
                         .find_map(|quote| {
-                            quote.quoted_role().map(|(handle, body)| {
+                            quote.quoted_sidecar().map(|(handle, body)| {
                                 let lead = agent::opening(body);
                                 if lead.is_empty() { format!("@{handle}") } else { lead }
                             })
@@ -623,10 +621,8 @@ impl Sessions {
         for other in &pointed {
             asked = format!("{asked}\n\n{}", other.told());
         }
-        if !said.providers.is_empty() || !said.roles.is_empty() {
-            let mut tokens = said.providers.clone();
-            tokens.extend(said.roles.iter().cloned());
-            for provider_output in self.provider_context_for_main(&session, &tokens).map_err(fail_back)? {
+        if !said.providers.is_empty() {
+            for provider_output in self.provider_context_for_main(&session, &said.providers).map_err(fail_back)? {
                 asked = format!("{asked}\n\n{provider_output}");
             }
         }
@@ -906,7 +902,7 @@ impl Sessions {
         let has = Has { tools: tool.is_some(), git, handed: &outbox, received: &inbox };
         let mut told = self.setup.told(&has);
         let role_meta = self.store().summary(session)?.and_then(|summary| summary.role);
-        let read_only = role_meta.as_ref().is_some_and(|r| r.access == alton_proto::RoleAccess::ReadOnly);
+        let read_only = role_meta.as_ref().is_some_and(|r| r.access == alton_proto::SidecarAccess::ReadOnly);
         let before = if turn > 1 {
             let now = match &ask {
                 Ask::Turn { of, .. } => *of,
@@ -1495,7 +1491,7 @@ impl Sessions {
             .ok()
             .flatten()
             .and_then(|s| s.role)
-            .is_some_and(|r| r.access == alton_proto::RoleAccess::ReadOnly);
+            .is_some_and(|r| r.access == alton_proto::SidecarAccess::ReadOnly);
         if !read_only {
             let (attached_files, agent_session) = {
                 let store = self.store();

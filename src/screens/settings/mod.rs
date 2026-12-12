@@ -4,7 +4,6 @@ mod general;
 mod network;
 mod paired;
 mod plugins;
-mod roles;
 mod shortcuts;
 #[cfg(test)]
 mod shortcuts_tests;
@@ -37,7 +36,6 @@ const GENERAL: &str = "general";
 const APPEARANCE: &str = "appearance";
 pub(crate) const SHORTCUTS: &str = "shortcuts";
 const AGENT: &str = "agent";
-const ROLES: &str = "roles";
 const INSTRUCTIONS: &str = "instructions";
 const PERMISSIONS: &str = "permissions";
 const PROJECTS: &str = "projects";
@@ -99,13 +97,6 @@ fn parts(desk: Desk) -> Vec<Part> {
     }
     let agents = Some("Agents");
     parts.push(part(AGENT, "Agents", Icon::Agent, agents, "model sign in account install update default command"));
-    parts.push(part(
-        ROLES,
-        "Roles",
-        Icon::At,
-        agents,
-        "roles team reviewer brainstormer debugger @role sidecar provider triggers context permissions prompt read only",
-    ));
     parts.push(part(
         INSTRUCTIONS,
         "Instructions",
@@ -195,7 +186,6 @@ fn body(desk: Desk, open: Open, part: &'static str) -> AnyElement {
         (GENERAL, own) => general(desk, own).into_element(),
         (SHORTCUTS, _) => shortcuts::shortcuts(desk).into_element(),
         (AGENT, _) => agents::agent(desk, open).into_element(),
-        (ROLES, _) => roles::page(desk, open).into_element(),
         (INSTRUCTIONS, _) => instructions(desk, open).into_element(),
         (PERMISSIONS, own) => permissions(own.unwrap_or_else(|| desk.current())).into_element(),
         (PROJECTS, _) => projects(desk, open).into_element(),

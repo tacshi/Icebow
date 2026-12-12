@@ -305,17 +305,6 @@ pub(crate) struct SpawnedCard {
     pub asked: SharedString,
 }
 
-/// A role's hook offering to run it: `why`, and what it would be `ask`ed, offered `at` (ms).
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub(crate) struct RoleOfferCard {
-    pub handle: SharedString,
-    pub label: SharedString,
-    pub event: alton_proto::RoleHookEvent,
-    pub why: SharedString,
-    pub ask: SharedString,
-    pub at: u64,
-}
-
 /// A context compaction divider rendered in the session timeline.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub(crate) struct CompactionCard {
@@ -339,7 +328,6 @@ pub(crate) enum Block {
     PluginCard(PluginCardData),
     Role(RoleCard),
     Spawned(SpawnedCard),
-    RoleOffer(RoleOfferCard),
     Compacted(CompactionCard),
 }
 
@@ -789,20 +777,6 @@ fn record_step(built: &mut Building, step: &Step, attached: Option<&Attached>, i
             }
             built.mark(step.at);
         }
-        By::RoleOffer => {
-            built.close(step.at, Stands::Done);
-            if let Some(offer) = &step.offer {
-                built.blocks.push(Block::RoleOffer(RoleOfferCard {
-                    handle: offer.handle.clone().into(),
-                    label: offer.label.clone().into(),
-                    event: offer.event,
-                    why: offer.why.clone().into(),
-                    ask: step.text.clone().into(),
-                    at: step.at,
-                }));
-            }
-            built.mark(step.at);
-        }
         By::Agent => built.step(&step.text, step.detail.as_ref()),
         By::Moment => built.work.push(Entry::Moment(step.text.clone().into())),
         By::Compacted => {
@@ -870,7 +844,6 @@ fn aim_forks(blocks: &mut [Block], latest: bool) {
             | Block::PluginCard(_)
             | Block::Role(_)
             | Block::Spawned(_)
-            | Block::RoleOffer(_)
             | Block::Compacted(_) => {}
         }
     }
@@ -884,7 +857,6 @@ mod tests {
 
     fn step(by: By, text: &str, at: u64) -> Step {
         Step {
-            offer: None,
             text: text.into(),
             by,
             about: Vec::new(),
@@ -1072,7 +1044,6 @@ mod tests {
                 Block::PluginCard(_) => "plugin card",
                 Block::Role(_) => "role",
                 Block::Spawned(_) => "spawned",
-                Block::RoleOffer(_) => "role offer",
                 Block::Compacted(_) => "compacted",
             })
             .collect();
@@ -1133,7 +1104,6 @@ mod tests {
                 Block::PluginCard(_) => "plugin card",
                 Block::Role(_) => "role",
                 Block::Spawned(_) => "spawned",
-                Block::RoleOffer(_) => "role offer",
                 Block::Compacted(_) => "compacted",
             })
             .collect();

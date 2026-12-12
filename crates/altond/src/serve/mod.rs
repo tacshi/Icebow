@@ -563,7 +563,6 @@ impl Connection {
                 | Call::Branches { .. }
                 | Call::OpenPr { .. }
                 | Call::Consult(_)
-                | Call::InvokeRole(_)
                 | Call::ProbeAgents {}
                 | Call::Kept { .. }
                 | Call::Find { .. }
@@ -597,7 +596,6 @@ impl Connection {
                 | Call::GitHubCiLogs { .. }
                 | Call::GitHubRequestApproval { .. }
                 | Call::StartDevServer { .. }
-                | Call::ConfigureRole { .. }
                 | Call::ProposePlugin { .. }
                 | Call::AddPlugin { .. }
                 | Call::InstallBuiltInPlugin { .. }

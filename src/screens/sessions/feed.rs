@@ -3,7 +3,7 @@
 
 use std::rc::Rc;
 
-use alton_proto::{Call, CiState, InvokeRole, SessionId, SessionState, SessionSummary};
+use alton_proto::{Call, CiState, SessionId, SessionState, SidecarAccess};
 use nsh_core::{keymap::Modifiers, prelude::*};
 
 use super::super::{
@@ -441,31 +441,10 @@ fn opened_feed_live(
                 state: shown_state(&summary),
                 says: SharedString::from(summary.says),
                 viewing: desk.stage().is_beside(&host, child),
-                read_only: summary.role.as_ref().is_none_or(|role| role.access == alton_proto::RoleAccess::ReadOnly),
+                read_only: summary.role.as_ref().is_none_or(|role| role.access == SidecarAccess::ReadOnly),
             })
         }),
         open: Rc::new(move |child: &SessionId| desk.stage().open_beside(untracked(|| desk.current()), &host, child)),
-        ran_since: Rc::new(move |handle: &str, at: u64| {
-            let parent = id();
-            let ran = |summary: &SessionSummary| {
-                summary.role.as_ref().is_some_and(|role| role.parent == parent && role.handle == handle)
-                    && !summary.archived
-                    && summary.since_ms >= at
-            };
-            host.sessions().into_iter().find(ran).map(|summary| summary.id)
-        }),
-        run: Rc::new(move |handle: &str, ask: &str| {
-            let roles = untracked(|| host.roles());
-            match roles.into_iter().find(|role| role.handle == handle) {
-                Some(_) => host.command(Call::InvokeRole(InvokeRole {
-                    session: Some(untracked(id)),
-                    role: handle.to_owned(),
-                    text: ask.to_owned(),
-                    ..InvokeRole::default()
-                })),
-                None => host.say(format!("@{handle} is no longer a role on this computer.")),
-            }
-        }),
         send_to_main: untracked(of).role.map(|role| {
             let parent = role.parent;
             let handle = role.handle;
@@ -474,7 +453,7 @@ fn opened_feed_live(
                 if trimmed.is_empty() {
                     return;
                 }
-                host.ask_about(&parent, alton_proto::Quote::role(&handle, trimmed));
+                host.ask_about(&parent, alton_proto::Quote::sidecar(&handle, trimmed));
                 field.focus();
                 if !panes() {
                     desk.stage().close();
@@ -490,7 +469,7 @@ fn opened_feed_live(
         move || {
             note(move || {
                 SharedString::from(
-                    "Brainstorming in the right pane \u{2014} reply there, or quote a reply in Main when \
+                    "Working in the right pane \u{2014} reply there, or quote a reply in Main when \
                      you\u{2019}re ready to start.",
                 )
             })

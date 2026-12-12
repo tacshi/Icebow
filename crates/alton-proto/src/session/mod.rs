@@ -246,12 +246,9 @@ pub struct SessionSummary {
     /// The session whose agent started this session, when created via `start_session`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub from: Option<Asker>,
-    /// Bound role sidecar metadata when this session runs as an `@role` child of another session.
+    /// Bound provider sidecar metadata when this session runs as an `@provider` child of another session.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub role: Option<SessionRole>,
-    /// Its role hooks are paused: no role offers or runs itself in it.
-    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
-    pub role_hooks_muted: bool,
+    pub role: Option<SessionSidecar>,
     /// Pinned above Working in the session list.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub pinned: bool,
@@ -557,9 +554,6 @@ pub struct SessionSidecar {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub model: Option<String>,
 }
-
-/// Legacy alias retained while migrating from `@role` to `@provider` sidecars.
-pub type SessionRole = SessionSidecar;
 
 #[cfg(test)]
 mod tests {

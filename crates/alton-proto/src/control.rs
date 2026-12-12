@@ -145,54 +145,9 @@ pub enum Call {
         #[serde(default, skip_serializing_if = "std::ops::Not::not")]
         include_history: bool,
     },
-    /// Invokes a configured `@role` sidecar bound to an existing session, or starts a new draft
-    /// session with the role sidecar active when `session` is `None`.
-    #[serde(rename = "sessions.invokeRole")]
-    InvokeRole(InvokeRole),
-    /// Unbinds and archives the active sidecar for `(session, role)` so the next invocation starts fresh.
-    #[serde(rename = "sessions.resetRole")]
-    ResetRole { session: SessionId, role: String },
-    /// Lists bound roles and their current status for `session` (also used by Alton MCP tools).
-    #[serde(rename = "sessions.listRoles")]
-    ListRoles { session: SessionId },
-    /// Reads the latest output (and optional history) of a bound `@role` sidecar for `session`.
-    #[serde(rename = "sessions.readRole")]
-    ReadRoleResult {
-        session: SessionId,
-        role: String,
-        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
-        include_history: bool,
-    },
-    /// Pauses (or resumes) every role hook in `session`, for scratch work.
-    #[serde(rename = "sessions.muteRoleHooks")]
-    MuteRoleHooks { session: SessionId, muted: bool },
-    /// Saves or deletes (`role: None`) a `@role` in `<ALTON_HOME>/roles.json`.
-    #[serde(rename = "roles.save")]
-    SaveRole {
-        handle: String,
-        #[serde(default, skip_serializing_if = "Option::is_none")]
-        role: Option<crate::RoleSpec>,
-    },
-    /// Restores built-in role templates into `<ALTON_HOME>/roles.json` (adding any missing defaults).
-    #[serde(rename = "roles.restoreDefaults")]
-    RestoreDefaultRoles {},
-    /// Merges portable cross-device config (roles and instructions) into this host using LWW timestamps.
+    /// Merges portable cross-device config (instructions) into this host using LWW timestamps.
     #[serde(rename = "config.sync")]
     SyncConfig { config: crate::SharedConfig },
-    /// Lists configured `@role` definitions and installed agents on this host (for MCP tools).
-    #[serde(rename = "roles.listConfigs")]
-    ListRoleConfigs {
-        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
-        include_templates: bool,
-    },
-    /// Proposes creating, updating, or deleting a `@role` via a confirmation card in `session`.
-    #[serde(rename = "roles.configure")]
-    ConfigureRole {
-        session: SessionId,
-        proposal: crate::RoleConfigProposal,
-        #[serde(default)]
-        wait: u64,
-    },
     #[serde(rename = "sessions.option")]
     Prefer { session: SessionId, option: String, value: String },
     /// Goes on with another of the host's agents in a session that is not working: it is told
@@ -963,16 +918,6 @@ impl Quote {
         (valid && !body.is_empty()).then_some((handle, body))
     }
 
-    /// Legacy alias for [`Self::sidecar`].
-    pub fn role(handle: &str, body: &str) -> Self {
-        Self::sidecar(handle, body)
-    }
-
-    /// Legacy alias for [`Self::quoted_sidecar`].
-    pub fn quoted_role(&self) -> Option<(&str, &str)> {
-        self.quoted_sidecar()
-    }
-
     /// The name and address of the picture this quotes, when it quotes one.
     pub fn quoted_picture(&self) -> Option<(&str, &str)> {
         let inside = self.words.trim().strip_prefix("![")?.strip_suffix(')')?;
@@ -1067,12 +1012,9 @@ pub struct Saying {
     pub files: Vec<String>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub mentions: Vec<SessionId>,
-    /// Bound `@role` handles referenced inline in this message (their latest outputs are injected).
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub roles: Vec<String>,
     /// `@provider` agent IDs/handles referenced mid-sentence in this message (injects latest
     /// sidecar reply when present, or hints Main to call `consult`).
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    #[serde(default, skip_serializing_if = "Vec::is_empty", alias = "roles")]
     pub providers: Vec<String>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub brought: Vec<Brought>,
@@ -1126,36 +1068,6 @@ pub struct ConsultSidecar {
     /// `None` returns immediately after dispatching so the UI opens Right Stage live).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub wait_seconds: Option<u64>,
-    /// Target projects when `session` is `None` (blank New Session).
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub projects: Vec<ProjectId>,
-    /// Explicit folders when `session` is `None`.
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub folders: Vec<String>,
-    /// Worktree/branching choice when `session` is `None`.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub branching: Option<Branching>,
-    /// Chosen main agent for the newly created draft session when `session` is `None`.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub main_agent: Option<String>,
-}
-
-/// Request payload for `sessions.invokeRole`.
-#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
-pub struct InvokeRole {
-    /// Existing parent session, or `None` when invoked from a blank New Session composer.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub session: Option<SessionId>,
-    /// Role handle (e.g. `"reviewer"`, `"brainstormer"`).
-    pub role: String,
-    /// Prompt text after the leading `@role` (empty falls back to the role's `default_ask`).
-    #[serde(default)]
-    pub text: String,
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub files: Vec<String>,
-    /// Optional one-off agent override when invoking an unconfigured role (or alongside saving).
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub agent: Option<String>,
     /// Target projects when `session` is `None` (blank New Session).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub projects: Vec<ProjectId>,
@@ -1431,15 +1343,6 @@ pub enum Item {
         swapped_from: String,
         #[serde(default, skip_serializing_if = "String::is_empty")]
         asked: String,
-    },
-    /// A role's hook offering to run it, for the person to take with one tap: `why` it is
-    /// offered, and what the role would be `ask`ed.
-    RoleOffer {
-        handle: String,
-        label: String,
-        event: crate::RoleHookEvent,
-        why: String,
-        ask: String,
     },
     Picture {
         file: HandedFile,
@@ -1812,16 +1715,16 @@ mod tests {
     }
 
     #[test]
-    fn a_quoted_role_reply_round_trips_as_plain_quote_words() {
-        let quote = Quote::role("@reviewer", "  1. Race in hook\n2. Missing check  ");
-        assert_eq!(quote.words, "From @reviewer:\n1. Race in hook\n2. Missing check");
-        assert_eq!(quote.quoted_role(), Some(("reviewer", "1. Race in hook\n2. Missing check")));
+    fn a_quoted_sidecar_reply_round_trips_as_plain_quote_words() {
+        let quote = Quote::sidecar("@codex", "  1. Race in hook\n2. Missing check  ");
+        assert_eq!(quote.words, "From @codex:\n1. Race in hook\n2. Missing check");
+        assert_eq!(quote.quoted_sidecar(), Some(("codex", "1. Race in hook\n2. Missing check")));
         let wire = serde_json::to_value(&quote).unwrap();
-        assert_eq!(wire, json!("From @reviewer:\n1. Race in hook\n2. Missing check"));
+        assert_eq!(wire, json!("From @codex:\n1. Race in hook\n2. Missing check"));
         assert_eq!(serde_json::from_value::<Quote>(wire).unwrap(), quote);
-        assert_eq!(Quote::from("at 02:14").quoted_role(), None);
-        assert_eq!(Quote::from("From @bad handle:\nhi").quoted_role(), None);
-        assert_eq!(Quote::from("From @reviewer:\n   ").quoted_role(), None);
+        assert_eq!(Quote::from("at 02:14").quoted_sidecar(), None);
+        assert_eq!(Quote::from("From @bad handle:\nhi").quoted_sidecar(), None);
+        assert_eq!(Quote::from("From @codex:\n   ").quoted_sidecar(), None);
     }
 
     #[test]

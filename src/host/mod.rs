@@ -6,8 +6,8 @@ use alton_proto::{
     AgentCommand, AgentOffer, AgentOption, Base, Branches, Branching, Brought, Call, Canvas, CanvasFocus, CanvasScope,
     Chosen, Computer, ConsultSidecar, Device, DeviceId, FolderListing, Found, FoundFile, GitHubDetail, GitHubList,
     HandedFile, HostActivity, HostId, HostSettings, KeptFolder, Opener, Patched, Permissions, PluginSourceItem,
-    PluginSummary, Project, ProjectId, Quote, Request, RoleOffer, Saying, SessionId, SessionState, SessionSummary,
-    SharedConfig, ShownFile, SidecarAccess, SidecarContextMode,
+    PluginSummary, Project, ProjectId, Quote, Request, Saying, SessionId, SessionState, SessionSummary, SharedConfig,
+    ShownFile, SidecarAccess, SidecarContextMode,
 };
 use nsh_core::{
     element::create_root,
@@ -1234,10 +1234,6 @@ impl Host {
 
     pub(crate) fn role_invoked(&self) -> Option<(SessionId, SessionId, String, u64)> {
         self.role_invoked.get()
-    }
-
-    pub(crate) fn roles(&self) -> Vec<RoleOffer> {
-        self.settings.with(|settings| settings.as_ref().map(|s| s.roles.clone()).unwrap_or_default())
     }
 
     pub(crate) fn shared_config(&self) -> Option<SharedConfig> {

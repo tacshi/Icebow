@@ -1,6 +1,6 @@
 use std::rc::Rc;
 
-use alton_proto::{Quote, RoleHookEvent, SessionId, SessionState};
+use alton_proto::{Quote, SessionId, SessionState};
 use nsh_base::{text_view, text_view::MarkdownOptions, theme};
 use nsh_core::prelude::*;
 
@@ -10,7 +10,7 @@ use super::{
 };
 use crate::{
     keybindings::{ActionId, CardHandlers, CardPriority, current_keybindings},
-    timeline::{RoleCard, RoleOfferCard, SpawnedCard},
+    timeline::{RoleCard, SpawnedCard},
     ui::{
         button::{Size, action_badge, bindable, focus_ring, sized_button},
         icons::{Icon, icon, icon_of},
@@ -41,8 +41,6 @@ pub(super) enum CardAction {
     Open,
     /// Currently open beside the conversation in the Right Stage.
     Viewing,
-    /// Runs an offered role hook.
-    Run,
 }
 
 impl CardAction {
@@ -50,7 +48,6 @@ impl CardAction {
         match self {
             CardAction::Open => "Open",
             CardAction::Viewing => "Viewing",
-            CardAction::Run => "Run",
         }
     }
 }
@@ -102,46 +99,19 @@ pub struct RoleCardStatus {
 }
 
 type RoleStatusFn = Rc<dyn Fn(&SessionId) -> Option<RoleCardStatus>>;
-type RoleRanSinceFn = Rc<dyn Fn(&str, u64) -> Option<SessionId>>;
-type RoleRunFn = Rc<dyn Fn(&str, &str)>;
 type SendToMainFn = Rc<dyn Fn(&str)>;
 
-/// How role cards in a timeline learn of their sidecars and open them beside the chat.
+/// How sidecar cards in a timeline learn of their sidecars and open them beside the chat.
 #[derive(Clone)]
 pub struct RoleCards {
     pub status: RoleStatusFn,
     pub open: Rc<dyn Fn(&SessionId)>,
-    /// The sidecar of a role (by handle) in this session that has begun a turn since a moment
-    /// (ms): the run an offer from then led to.
-    pub ran_since: RoleRanSinceFn,
-    /// Runs a role (by handle) in this session with what it is asked.
-    pub run: RoleRunFn,
-    /// When the timeline is a `@role` sidecar, hands a reply's words back to the parent main
+    /// When the timeline is a `@provider` sidecar, hands a reply's words back to the parent main
     /// session's composer as a quoted draft. `None` on non-sidecar timelines.
     pub send_to_main: Option<SendToMainFn>,
 }
 
-/// A role's hook offering to run it, in the same grammar: `@reviewer · After changes`, why, what
-/// it would be asked as the prompt, and Run; once run, Open, to its sidecar.
-pub(super) fn role_offer_notice(card: &RoleOfferCard, ran: bool) -> AutomatedNotice {
-    let when = match card.event {
-        RoleHookEvent::OnPlanProposal => "On a plan",
-        RoleHookEvent::OnCiFail => "On CI fail",
-        RoleHookEvent::AfterTurnWithChanges => "After changes",
-    };
-    AutomatedNotice {
-        source: SharedString::from(format!("@{}", card.handle)),
-        subject: Some(SharedString::from(when)),
-        summary: card.why.clone(),
-        prompt: card.ask.clone(),
-        icon: Icon::At,
-        tag: SharedString::from(if ran { "Ran" } else { "Offered" }),
-        action: Some(if ran { CardAction::Open } else { CardAction::Run }),
-        ..AutomatedNotice::new(if ran { Tone::Quiet } else { Tone::Live })
-    }
-}
-
-/// A `@role` sidecar's card in the main timeline, in PR Watch's grammar: `@reviewer · Codex`, its
+/// A `@provider` sidecar's card in the main timeline, in PR Watch's grammar: `@codex`, its
 /// state as the badge, "Read-only" as the tag, what it says now, and what it was asked as the
 /// prompt.
 pub(super) fn role_notice(card: &RoleCard, status: Option<&RoleCardStatus>) -> AutomatedNotice {
@@ -153,13 +123,16 @@ pub(super) fn role_notice(card: &RoleCard, status: Option<&RoleCardStatus>) -> A
     };
     let says = status.map(|status| status.says.clone()).filter(|says| !says.trim().is_empty());
     let read_only = status.is_none_or(|status| status.read_only);
+    let subject = (!card.agent.is_empty() && !card.agent.eq_ignore_ascii_case(&card.handle))
+        .then(|| card.agent.clone());
+    let icon = if card.agent.is_empty() { Icon::At } else { Icon::of_agent(&card.agent) };
     AutomatedNotice {
         source: SharedString::from(format!("@{}", card.handle)),
-        subject: (!card.agent.is_empty()).then(|| card.agent.clone()),
+        subject,
         badge: badge.map(SharedString::from),
         summary: says.unwrap_or_else(|| card.asked.clone()),
         prompt: card.asked.clone(),
-        icon: Icon::At,
+        icon,
         tag: SharedString::from(if read_only { "Read-only" } else { "" }),
         action: Some(if status.is_some_and(|status| status.viewing) { CardAction::Viewing } else { CardAction::Open }),
         ..AutomatedNotice::new(tone)
@@ -402,14 +375,8 @@ fn card_action_button(
     let scale = motion::press_scale(false);
     let viewing = move || action() == CardAction::Viewing;
     let lead = when(
-        move || matches!(action(), CardAction::Viewing | CardAction::Run),
-        move || {
-            let glyph = move || match action() {
-                CardAction::Run => Icon::Run,
-                CardAction::Viewing | CardAction::Open => Icon::SideBySide,
-            };
-            icon_of(glyph, 12.0)
-        },
+        move || action() == CardAction::Viewing,
+        || icon(Icon::SideBySide, 12.0),
     );
     let trail = when(
         move || action() == CardAction::Open,
@@ -423,35 +390,29 @@ fn card_action_button(
             .bg(move || match action() {
                 CardAction::Open => theme().card,
                 CardAction::Viewing => tokens::ink(Ink::LiveWash),
-                CardAction::Run => theme().primary,
             })
             .border_color(move || match action() {
                 CardAction::Open => theme().border,
                 CardAction::Viewing => tokens::ink(Ink::Live).opacity(0.20),
-                CardAction::Run => theme().primary,
             })
             .text_color(move || match action() {
                 CardAction::Open => theme().foreground,
                 CardAction::Viewing => tokens::ink(Ink::Live),
-                CardAction::Run => theme().primary_foreground,
             })
             .hover(move |s| {
                 s.bg(move || match action() {
                     CardAction::Open => theme().muted,
                     CardAction::Viewing => tokens::ink(Ink::Live).opacity(0.18),
-                    CardAction::Run => tokens::ink(Ink::PrimaryHover),
                 })
                 .border_color(move || match action() {
                     CardAction::Open => theme().border,
                     CardAction::Viewing => tokens::ink(Ink::Live).opacity(0.28),
-                    CardAction::Run => tokens::ink(Ink::PrimaryHover),
                 })
             })
             .active(move |s| {
                 s.bg(move || match action() {
                     CardAction::Open => theme().border,
                     CardAction::Viewing => tokens::ink(Ink::Live).opacity(0.26),
-                    CardAction::Run => tokens::ink(Ink::PrimaryHover),
                 })
                 .scale(scale)
             })
@@ -742,8 +703,8 @@ mod tests {
     #[test]
     fn a_role_card_reads_as_a_notice_of_its_sidecar() {
         let card = RoleCard {
-            handle: "reviewer".into(),
-            label: "Reviewer".into(),
+            handle: "codex".into(),
+            label: "Codex".into(),
             agent: "Codex".into(),
             child: SessionId("w9".into()),
             asked: "Review the changes".into(),
@@ -755,45 +716,19 @@ mod tests {
             read_only: true,
         };
         let working = role_notice(&card, Some(&status(SessionState::Running, "Reading store.rs", false)));
-        assert_eq!(working.source.as_ref(), "@reviewer");
-        assert_eq!(working.subject.as_deref(), Some("Codex"));
+        assert_eq!(working.source.as_ref(), "@codex");
+        assert_eq!(working.subject, None);
         assert_eq!(working.badge.as_deref(), Some("Working"));
         assert_eq!(working.tone, Tone::Live);
         assert_eq!(working.summary.as_ref(), "Reading store.rs");
         assert_eq!(working.prompt.as_ref(), "Review the changes");
-        assert_eq!((working.tag.as_ref(), working.icon), ("Read-only", Icon::At));
+        assert_eq!((working.tag.as_ref(), working.icon), ("Read-only", Icon::of_agent("Codex")));
         assert_eq!(working.action, Some(CardAction::Open));
 
         let done = role_notice(&card, Some(&status(SessionState::Done, "", true)));
         assert_eq!((done.badge, done.tone), (None, Tone::Quiet));
         assert_eq!(done.summary.as_ref(), "Review the changes");
         assert_eq!(done.action, Some(CardAction::Viewing));
-    }
-
-    #[test]
-    fn a_role_offer_reads_as_a_notice_to_run_it_then_to_open_it() {
-        let card = RoleOfferCard {
-            handle: "reviewer".into(),
-            label: "Reviewer".into(),
-            event: RoleHookEvent::AfterTurnWithChanges,
-            why: "Turn 2 changed 2 files (5 lines)".into(),
-            ask: "Review the latest changes.".into(),
-            at: 1,
-        };
-        let offered = role_offer_notice(&card, false);
-        assert_eq!(offered.source.as_ref(), "@reviewer");
-        assert_eq!(offered.subject.as_deref(), Some("After changes"));
-        assert_eq!(offered.summary.as_ref(), "Turn 2 changed 2 files (5 lines)");
-        assert_eq!(offered.prompt.as_ref(), "Review the latest changes.");
-        assert_eq!(
-            (offered.tag.as_ref(), offered.action, offered.tone),
-            ("Offered", Some(CardAction::Run), Tone::Live)
-        );
-        let ran = role_offer_notice(&RoleOfferCard { event: RoleHookEvent::OnPlanProposal, ..card.clone() }, true);
-        assert_eq!(ran.subject.as_deref(), Some("On a plan"));
-        assert_eq!((ran.tag.as_ref(), ran.action, ran.tone), ("Ran", Some(CardAction::Open), Tone::Quiet));
-        let ci = role_offer_notice(&RoleOfferCard { event: RoleHookEvent::OnCiFail, ..card }, false);
-        assert_eq!(ci.subject.as_deref(), Some("On CI fail"));
     }
 
     #[test]
@@ -860,8 +795,7 @@ mod tests {
                 action.update(|current| {
                     *current = match *current {
                         CardAction::Open => CardAction::Viewing,
-                        CardAction::Viewing => CardAction::Run,
-                        CardAction::Run => CardAction::Open,
+                        CardAction::Viewing => CardAction::Open,
                     };
                 });
             });
@@ -893,7 +827,7 @@ mod tests {
             assert_eq!(app.screen().count("text:/^reviewer$/").unwrap(), 1);
             assert_eq!(app.screen().count("text:/@reviewer/").unwrap(), 0);
 
-            for (expected_label, expected_selected) in [("Open", false), ("Viewing", true), ("Run", false)] {
+            for (expected_label, expected_selected) in [("Open", false), ("Viewing", true)] {
                 app.wait_for(expected_label).unwrap();
                 let size = app.screen().layout("id:open-reviewer").unwrap().unwrap().bounds.size;
                 assert!(

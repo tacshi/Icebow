@@ -439,19 +439,6 @@ impl Host {
             Call::ReadSidecar { session, agent, include_history } => {
                 sessions.read_sidecar(&session, &agent, include_history)
             }
-            Call::InvokeRole(_)
-            | Call::MuteRoleHooks { .. }
-            | Call::SaveRole { .. }
-            | Call::RestoreDefaultRoles {}
-            | Call::ListRoleConfigs { .. }
-            | Call::ConfigureRole { .. } => {
-                bail!("Subagent roles have been replaced by direct @provider sidecars (sessions.consult).")
-            }
-            Call::ResetRole { session, role } => sessions.reset_sidecar(&session, &role).map(done),
-            Call::ListRoles { session } => sessions.list_sidecars(&session),
-            Call::ReadRoleResult { session, role, include_history } => {
-                sessions.read_sidecar(&session, &role, include_history)
-            }
             Call::SyncConfig { config } => setup.sync_config(&config).map(done),
             Call::Describe { session } => sessions.describe(&session),
             Call::Prefer { session, option, value } => sessions.prefer(&session, &option, &value).map(done),

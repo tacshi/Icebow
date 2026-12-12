@@ -624,7 +624,6 @@ impl Host {
         now: u64,
     ) -> SessionSummary {
         SessionSummary {
-            role_hooks_muted: false,
             pinned: false,
             context_usage: None,
             id: SessionId(STARTING_ID.to_owned()),
@@ -1055,7 +1054,6 @@ mod tests {
             paused: None,
             from: None,
             role: None,
-            role_hooks_muted: false,
             pinned: false,
             context_usage: None,
         }

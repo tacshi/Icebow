@@ -86,9 +86,6 @@ fn bump_ms(prev: u64) -> u64 {
 /// Clamps any future-skewed LWW timestamps to `max_ms` so a misconfigured device clock cannot
 /// permanently freeze future edits on other devices.
 fn clamp_timestamps(config: &mut SharedConfig, max_ms: u64) {
-    for entry in config.roles.values_mut() {
-        entry.updated_ms = entry.updated_ms.min(max_ms);
-    }
     for piece in config.instructions.values_mut() {
         piece.updated_ms = piece.updated_ms.min(max_ms);
     }
@@ -445,7 +442,7 @@ impl Setup {
         })
         .unwrap_or_default();
 
-        SharedConfig { roles: BTreeMap::new(), instructions, own_words }
+        SharedConfig { instructions, own_words }
     }
 
     /// Merges incoming portable cross-device config (instructions + own_words) into this host via LWW.
@@ -943,7 +940,6 @@ impl Setup {
             failover_order: self.failover_order(),
             bring_in_new: self.bring_in_new(),
             bringing: *self.bringing.lock().unwrap_or_else(|poisoned| poisoned.into_inner()),
-            roles: Vec::new(),
             github_disabled: !self.github(),
             shared_config: Some(self.shared_config()),
             errand_defaults_only: self.errand_defaults_only(),
