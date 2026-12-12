@@ -11,7 +11,10 @@ use super::super::{
     settings::{self, Open},
     simulator, terminal, tray,
 };
-use super::chrome::{away, bar_title, beside, list_away, new_session, quota_entries};
+use super::chrome::{
+    any_rex_shown, away, bar_title, beside, list_away, new_session, quota_entries, rex_total_blocked_count,
+    toggle_rex_sidebar,
+};
 use crate::{
     desk::Desk,
     host::Host,
@@ -60,13 +63,13 @@ impl Bars {
     }
 
     fn new_session(self) -> BarButton {
-        let Self { desk, field, composing, .. } = self;
+        let Self { desk, field, rex, composing, .. } = self;
         BarButton::new(
             "new-session",
             Icon::Compose,
             "square.and.pencil",
             || "New session".into(),
-            move || new_session(desk, field, composing),
+            move || new_session(desk, field, composing, rex),
         )
         .shown_when(move || desk.current().has_host())
     }
@@ -195,22 +198,25 @@ impl Bars {
     }
 
     fn rex(self) -> BarButton {
-        let Self { desk, rex: rex_open, .. } = self;
+        let Self { desk, .. } = self;
         let name = move || {
-            let blocked = desk.current().rex_blocked_count();
+            let shown = desk.prefs().rex_in_sidebar();
+            let blocked = rex_total_blocked_count(desk);
             if blocked > 0 {
-                SharedString::from(format!("Rex: {blocked} needs attention"))
+                SharedString::from(format!(
+                    "{} Rex: {blocked} needs attention",
+                    if shown { "Hide" } else { "Show" }
+                ))
+            } else if shown {
+                SharedString::from("Hide Rex in list")
             } else {
-                SharedString::from("Rex")
+                SharedString::from("Show Rex in list")
             }
         };
-        BarButton::new("open-rex", Icon::Rex, "hexagon", name, move || {
-            let host = desk.current();
-            let has_blocked = untracked(|| host.rex_blocked_count() > 0);
-            rex::open_default(host, rex_open, has_blocked);
-        })
-        .shown_when(move || desk.current().rex_shown())
-        .waiting(move || desk.current().rex_blocked_count() > 0, "hexagon.fill")
+        BarButton::new("open-rex", Icon::Rex, "hexagon", name, move || toggle_rex_sidebar(desk))
+            .shown_when(move || any_rex_shown(desk))
+            .open_while(move || desk.prefs().rex_in_sidebar(), "hexagon.fill")
+            .waiting(move || rex_total_blocked_count(desk) > 0, "hexagon.fill")
     }
 
     fn quota(self) -> BarButton {
@@ -248,9 +254,14 @@ impl Bars {
     /// capsule on the leading side and New session as a matching round button on the trailing
     /// side, while the list shows and the keyboard is down.
     pub(super) fn dock(self) -> impl IntoElement {
-        let Self { desk, composing, .. } = self;
+        let Self { desk, rex, composing, .. } = self;
         when(
-            move || desk.current().shown_session().is_none() && !composing.get() && keyboard_height().0 == 0.0,
+            move || {
+                desk.current().shown_session().is_none()
+                    && !rex.is_active()
+                    && !composing.get()
+                    && keyboard_height().0 == 0.0
+            },
             move || {
                 view()
                     .w_full()
@@ -305,9 +316,13 @@ impl Bars {
         };
         let toggle =
             BarButton::new("toggle-sessions", Icon::Sidebar, "sidebar.left", named, move || desk.set_side(None));
+        let rex_open = self.rex;
         let title = move || match away(desk) {
             away if !away.is_empty() => BarTitle::plain(away),
-            _ => desk.current().shown_session().as_ref().map(bar_title).unwrap_or_default(),
+            _ => rex_open
+                .bar_title()
+                .or_else(|| desk.current().shown_session().as_ref().map(bar_title))
+                .unwrap_or_default(),
         };
         let hidden = move || !beside(desk);
         let new = self.new_session().shown_when(move || desk.current().has_host() && hidden());
@@ -348,5 +363,17 @@ impl Bars {
         };
         let results = tray::bar_button(move || Some((host, id())));
         PageBar::new(title).trail([results, self.computer(), self.new_session()])
+    }
+
+    pub(super) fn rex_page(self, title: SharedString) -> PageBar {
+        let rex_open = self.rex;
+        let refresh = BarButton::new(
+            "refresh-rex",
+            Icon::Refresh,
+            "arrow.clockwise",
+            || "Refresh Rex".into(),
+            move || rex_open.refresh_active(),
+        );
+        PageBar::new(move || title.clone()).trail([refresh, self.new_session()])
     }
 }

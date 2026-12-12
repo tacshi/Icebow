@@ -1,0 +1,719 @@
+//! Seamless Rex terminal integration for Alton's sidebar and main view.
+//!
+//! Renders Rex terminal panes as first-class items in Alton's sidebar (promoting blocked panes into
+//! `Needs you` and listing active/idle panes under `Rex`), and loads any selected pane—or the
+//! **New Rex pane** form—directly into Alton's borderless, theme-consistent main view with sticky
+//! bottom scroll, one-tap quick replies, and **Continue in Alton** handoff.
+
+mod sidebar;
+mod view;
+
+#[cfg(test)]
+mod tests;
+
+use alton_proto::{
+    ProjectId, RexBlockInfo, RexHostDetail, RexHostState, RexListSnapshot, RexPaneSnapshot, clean_rex_pwd,
+};
+use nsh_base::theme;
+use nsh_core::prelude::*;
+
+pub(in crate::screens) use self::{
+    sidebar::{offline_host_row, sidebar_row},
+    view::main_view,
+};
+use crate::{
+    desk::Desk,
+    host::Host,
+    ui::{BarTitle, GitHubTone, Icon, Ink, ink},
+};
+
+pub(super) const DEFAULT_READ_LINES: usize = 120;
+const HANDOFF_TAIL_LINES: usize = 80;
+
+/// Selected Rex terminal pane target.
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub(in crate::screens) struct RexTarget {
+    pub host_id: String,
+    pub host_label: String,
+    pub session_id: String,
+    pub session_label: String,
+    pub block_id: String,
+    pub block_label: String,
+}
+
+impl RexTarget {
+    pub(in crate::screens) fn key(&self) -> (String, String, String) {
+        (self.host_id.clone(), self.session_id.clone(), self.block_id.clone())
+    }
+
+    pub(in crate::screens) fn display_name(&self) -> String {
+        let sess = if self.session_label.is_empty() { &self.session_id } else { &self.session_label };
+        let blk = if self.block_label.is_empty() { &self.block_id } else { &self.block_label };
+        if blk == sess || blk.is_empty() { sess.to_owned() } else { format!("{sess} / {blk}") }
+    }
+
+    /// Compact title for the window/page top bar where `host_label` already forms the `/` prefix.
+    pub(in crate::screens) fn bar_pane_name(&self) -> String {
+        let sess = if self.session_label.is_empty() { &self.session_id } else { &self.session_label };
+        let blk = if self.block_label.is_empty() { &self.block_id } else { &self.block_label };
+        if blk == sess || blk.is_empty() { sess.to_owned() } else { format!("{sess} \u{00b7} {blk}") }
+    }
+
+    pub(in crate::screens) fn host_display(&self) -> &str {
+        if self.host_label.is_empty() { &self.host_id } else { &self.host_label }
+    }
+
+    pub(in crate::screens) fn session_display(&self) -> &str {
+        if self.session_label.is_empty() { &self.session_id } else { &self.session_label }
+    }
+}
+
+/// One flattened terminal pane row rendered in the sidebar, Glance, or Command Palette.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(in crate::screens) struct RexPaneRow {
+    pub target: RexTarget,
+    pub title: Option<String>,
+    pub pwd: Option<String>,
+    pub program_state: Option<String>,
+    pub program_kind: Option<String>,
+    pub program_detail: Option<String>,
+}
+
+impl RexPaneRow {
+    pub(in crate::screens) fn is_blocked(&self) -> bool {
+        is_blocked_state(self.program_state.as_deref())
+    }
+
+    pub(in crate::screens) fn needs_attention(&self) -> bool {
+        matches!(self.program_state.as_deref(), Some("blocked" | "error"))
+    }
+}
+
+/// Visual state tier shared between sidebar rows and the main-view context strip.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum RexRowState {
+    Blocked,
+    Error,
+    Working,
+    Done,
+    Idle,
+}
+
+impl RexRowState {
+    pub(super) fn from_raw(state: Option<&str>) -> Self {
+        match state.map(|s| s.trim().to_ascii_lowercase()).as_deref() {
+            Some("blocked") => Self::Blocked,
+            Some("error") => Self::Error,
+            Some("working") => Self::Working,
+            Some("done") => Self::Done,
+            _ => Self::Idle,
+        }
+    }
+
+    pub(super) fn label(self) -> &'static str {
+        match self {
+            Self::Blocked => "Blocked",
+            Self::Error => "Error",
+            Self::Working => "Working",
+            Self::Done => "Done",
+            Self::Idle => "Idle",
+        }
+    }
+
+    pub(super) fn badge_bg(self) -> AdaptiveColor {
+        match self {
+            Self::Blocked => ink(Ink::AttentionWash),
+            Self::Working => ink(Ink::LiveWash),
+            Self::Error => ink(Ink::DangerWash),
+            Self::Done | Self::Idle => theme().muted,
+        }
+    }
+
+    pub(super) fn badge_fg(self) -> AdaptiveColor {
+        match self {
+            Self::Blocked => ink(Ink::AttentionText),
+            Self::Working => ink(Ink::Live),
+            Self::Error => theme().destructive,
+            Self::Done | Self::Idle => theme().muted_foreground,
+        }
+    }
+
+    pub(super) fn dot_color(self) -> AdaptiveColor {
+        match self {
+            Self::Blocked => ink(Ink::Attention),
+            Self::Working => ink(Ink::Live),
+            Self::Error => theme().destructive,
+            Self::Done => ink(Ink::Success),
+            Self::Idle => theme().muted_foreground.opacity(0.45),
+        }
+    }
+}
+
+/// What Rex currently shows in Alton's main view.
+#[derive(Clone, PartialEq)]
+pub(in crate::screens) enum ActiveRex {
+    Pane { host: Host, target: RexTarget },
+    Creating { host: Host },
+}
+
+impl ActiveRex {
+    pub(in crate::screens) fn key(&self) -> String {
+        match self {
+            Self::Pane { host, target } => {
+                format!("rex:{}:{}:{}:{}", host.key(), target.host_id, target.session_id, target.block_id)
+            }
+            Self::Creating { host } => format!("rex-new:{}", host.key()),
+        }
+    }
+
+    pub(in crate::screens) fn bar_title(&self) -> BarTitle {
+        match self {
+            Self::Pane { target, .. } => BarTitle::rex(target.host_display().to_owned(), target.bar_pane_name()),
+            Self::Creating { .. } => BarTitle::rex("Rex", "New pane"),
+        }
+    }
+
+    pub(in crate::screens) fn page_title(&self) -> SharedString {
+        match self {
+            Self::Pane { target, .. } => SharedString::from(target.bar_pane_name()),
+            Self::Creating { .. } => SharedString::from("New Rex pane"),
+        }
+    }
+
+    pub(in crate::screens) fn host(&self) -> Host {
+        match self {
+            Self::Pane { host, .. } | Self::Creating { host } => *host,
+        }
+    }
+}
+
+/// Reactive main-view selection state for Rex.
+#[derive(Clone, Copy)]
+pub(in crate::screens) struct Open {
+    active: Signal<Option<ActiveRex>>,
+    prefer_blocked: Signal<Option<(Host, bool)>>,
+}
+
+impl Open {
+    pub(in crate::screens) fn new() -> Self {
+        Self { active: signal(None), prefer_blocked: signal(None) }
+    }
+
+    pub(in crate::screens) fn is_active(self) -> bool {
+        self.active.with(Option::is_some)
+    }
+
+    pub(in crate::screens) fn active(self) -> Option<ActiveRex> {
+        self.active.get()
+    }
+
+    pub(in crate::screens) fn picked(self) -> Option<(Host, RexTarget)> {
+        self.active.with(|cur| match cur {
+            Some(ActiveRex::Pane { host, target }) => Some((*host, target.clone())),
+            _ => None,
+        })
+    }
+
+    pub(in crate::screens) fn is_creating(self) -> bool {
+        self.active.with(|cur| matches!(cur, Some(ActiveRex::Creating { .. })))
+    }
+
+    pub(in crate::screens) fn is_picked(self, host: Host, target: &RexTarget) -> bool {
+        self.active.with(|cur| match cur {
+            Some(ActiveRex::Pane { host: h, target: t }) => *h == host && t.key() == target.key(),
+            _ => false,
+        })
+    }
+
+    pub(in crate::screens) fn bar_title(self) -> Option<BarTitle> {
+        self.active.with(|cur| cur.as_ref().map(ActiveRex::bar_title))
+    }
+
+    pub(in crate::screens) fn pick(self, desk: Desk, host: Host, target: RexTarget) {
+        let host_id = target.host_id.clone();
+        let session_id = target.session_id.clone();
+        let block_id = target.block_id.clone();
+        if !is_desktop() {
+            dismiss_keyboard();
+        }
+        batch(|| {
+            desk.set_glancing(false);
+            for other in desk.hosts() {
+                other.close_session();
+            }
+            if untracked(|| desk.current()) != host {
+                desk.show(&host);
+            }
+            self.prefer_blocked.set(None);
+            self.active.set(Some(ActiveRex::Pane { host, target }));
+        });
+        host.rex_watch(Some((host_id, session_id, block_id, Some(DEFAULT_READ_LINES))));
+    }
+
+    pub(in crate::screens) fn start_creating(self, desk: Desk, host: Host) {
+        host.rex_cache().update(|r| r.start_error = None);
+        if !is_desktop() {
+            dismiss_keyboard();
+        }
+        batch(|| {
+            desk.set_glancing(false);
+            for other in desk.hosts() {
+                other.close_session();
+            }
+            if untracked(|| desk.current()) != host {
+                desk.show(&host);
+            }
+            self.prefer_blocked.set(None);
+            self.active.set(Some(ActiveRex::Creating { host }));
+        });
+        if host.rex_cache().with_untracked(|r| r.list.is_none() && !r.list_loading) {
+            host.rex_refresh_list(None);
+        }
+    }
+
+    pub(in crate::screens) fn refresh_active(self) {
+        let Some(cur) = self.active.get_untracked() else { return };
+        match cur {
+            ActiveRex::Pane { host, target } => {
+                host.rex_refresh_list(None);
+                host.rex_read_pane(target.host_id, target.session_id, target.block_id, Some(DEFAULT_READ_LINES));
+            }
+            ActiveRex::Creating { host } => {
+                host.rex_refresh_list(None);
+            }
+        }
+    }
+
+    pub(in crate::screens) fn close(self) {
+        batch(|| {
+            self.active.set(None);
+            self.prefer_blocked.set(None);
+        });
+    }
+}
+
+/// Opens a Rex pane directly in Alton's main view, refreshing the live list and ensuring Rex is
+/// visible in the sidebar. Falls back to the **New Rex pane** form if no panes exist yet.
+pub(in crate::screens) fn open_default(desk: Desk, host: Host, open: Open, jump_to_blocked: bool) {
+    desk.prefs().set_rex_in_sidebar(true);
+    let cached = untracked(|| {
+        host.rex_cache().with_untracked(|cache| {
+            let list = cache.list.as_ref()?;
+            let rows = flatten_panes(list);
+            Some((choose_initial_target(&rows, jump_to_blocked, true), !list.hosts.is_empty()))
+        })
+    });
+    host.rex_refresh_list(None);
+    match cached {
+        Some((Some(target), _)) => open.pick(desk, host, target),
+        Some((None, true)) => open.start_creating(desk, host),
+        _ => {
+            open.prefer_blocked.set(Some((host, jump_to_blocked)));
+        }
+    }
+}
+
+/// Opens a specific Rex pane directly in Alton's main view (used from Glance tiles, Command
+/// Palette, and blocked-Rex notifications).
+pub(in crate::screens) fn open_target(desk: Desk, host: Host, open: Open, target: RexTarget) {
+    desk.prefs().set_rex_in_sidebar(true);
+    open.pick(desk, host, target);
+    host.rex_refresh_list(None);
+}
+
+pub(in crate::screens) fn close(open: Open) {
+    open.close();
+}
+
+/// Reactive lifecycle controller mounted once on the sessions screen:
+/// - hands the main view back whenever an Alton session opens;
+/// - keeps `host.rex_watch(...)` live while a Rex pane is shown in the main view;
+/// - auto-selects newly created Rex panes and deferred `open_default` targets;
+/// - warms the Rex list when Rex is toggled on in the sidebar.
+pub(in crate::screens) fn sync(desk: Desk, open: Open) {
+    // 1. Opening any Alton session clears the active Rex view so selection stays mutually exclusive.
+    let shown_session = computed(move || {
+        let host = desk.current();
+        host.shown_page().map(|page| page.key(host))
+    });
+    effect(move || {
+        if shown_session.get().is_some() {
+            untracked(|| {
+                if open.is_active() {
+                    open.close();
+                }
+            });
+        }
+    });
+
+    // 2. Keep the active Rex pane live-watched while shown, and stop cleanly when switching/closing.
+    let watched_host: Stored<Option<Host>> = stored(None);
+    effect(move || {
+        let cur = open.active();
+        let connected = cur.as_ref().is_some_and(|a| a.host().connected());
+        untracked(|| {
+            let prev = watched_host.get();
+            match cur {
+                Some(ActiveRex::Pane { host, target }) if connected => {
+                    if let Some(old) = prev
+                        && old != host
+                    {
+                        old.rex_watch(None);
+                    }
+                    let _ = watched_host.replace(Some(host));
+                    host.rex_watch(Some((
+                        target.host_id,
+                        target.session_id,
+                        target.block_id,
+                        Some(DEFAULT_READ_LINES),
+                    )));
+                }
+                _ => {
+                    if let Some(old) = watched_host.replace(None) {
+                        old.rex_watch(None);
+                    }
+                }
+            }
+        });
+    });
+    cleanup(move || {
+        if let Some(old) = watched_host.replace(None) {
+            old.rex_watch(None);
+        }
+    });
+
+    // 3. Auto-select a freshly started Rex pane as soon as `Call::RexStart` completes.
+    let seen_start_seq: Stored<Option<(Host, u64)>> = stored(None);
+    effect(move || {
+        let cur_creating = open.active.with(|cur| match cur {
+            Some(ActiveRex::Creating { host }) => Some(*host),
+            _ => None,
+        });
+        let Some(host) = cur_creating else {
+            untracked(|| {
+                let _ = seen_start_seq.replace(None);
+            });
+            return;
+        };
+        let (seq, started) = host.rex_cache().with(|r| (r.start_seq, r.last_started.clone()));
+        untracked(|| {
+            let prev = seen_start_seq.get();
+            match prev {
+                Some((prev_host, prev_seq)) if prev_host == host => {
+                    if seq > prev_seq {
+                        let _ = seen_start_seq.replace(Some((host, seq)));
+                        if let Some(started) = started {
+                            let target = RexTarget {
+                                host_id: if started.host_id.is_empty() {
+                                    started.host.clone()
+                                } else {
+                                    started.host_id.clone()
+                                },
+                                host_label: started.host,
+                                session_id: started.session_id,
+                                session_label: started.session_label,
+                                block_id: started.block_id,
+                                block_label: started.block_label,
+                            };
+                            open.pick(desk, host, target);
+                        }
+                    }
+                }
+                _ => {
+                    let _ = seen_start_seq.replace(Some((host, seq)));
+                }
+            }
+        });
+    });
+
+    // 4. Resolve deferred `open_default` once the Rex list arrives.
+    effect(move || {
+        let Some((host, jump_to_blocked)) = open.prefer_blocked.get() else { return };
+        let list = host.rex_cache().with(|r| r.list.clone());
+        let Some(list) = list else { return };
+        untracked(|| {
+            let rows = flatten_panes(&list);
+            if let Some(target) = choose_initial_target(&rows, jump_to_blocked, true) {
+                open.pick(desk, host, target);
+            } else {
+                open.start_creating(desk, host);
+            }
+        });
+    });
+
+    // 5. Keep the Rex list warm whenever the sidebar toggle is on and any Rex host is configured.
+    effect(move || {
+        if !desk.prefs().rex_in_sidebar() {
+            return;
+        }
+        let hosts = desk.hosts();
+        for host in hosts {
+            let should_load = host.connected()
+                && host.rex_shown()
+                && host.rex_cache().with(|r| r.list.is_none() && !r.list_loading && r.list_error.is_none());
+            if should_load {
+                untracked(|| host.rex_refresh_list(None));
+            }
+        }
+    });
+}
+
+pub(super) fn continue_in_alton(
+    desk: Desk,
+    host: Host,
+    open: Open,
+    target: &RexTarget,
+    snapshot: Option<&RexPaneSnapshot>,
+) {
+    let prompt = build_handoff_prompt(target, snapshot);
+    let matched_project = untracked(|| {
+        let pwd = snapshot.and_then(|s| s.pwd.as_deref());
+        let projects = host.projects_added();
+        let written: Vec<(ProjectId, String, String)> = projects
+            .into_iter()
+            .map(|p| {
+                let display = host.written(&p.path).to_string();
+                (p.id, p.path, display)
+            })
+            .collect();
+        match_project_for_pwd(&written, pwd)
+    });
+    open.close();
+    batch(|| {
+        desk.set_glancing(false);
+        if let Some(project_id) = matched_project {
+            desk.start_in(&host, &project_id);
+        } else {
+            host.close_session();
+            desk.show(&host);
+        }
+    });
+    desk.send(prompt);
+}
+
+/// Case-insensitive multi-token search matcher shared by the sidebar search and palette.
+pub(in crate::screens) fn matches_query(row: &RexPaneRow, query: &str) -> bool {
+    let tokens: Vec<String> = query.split_whitespace().map(|t| t.to_ascii_lowercase()).collect();
+    if tokens.is_empty() {
+        return true;
+    }
+    let haystack = [
+        "rex",
+        row.target.host_label.as_str(),
+        row.target.host_id.as_str(),
+        row.target.session_label.as_str(),
+        row.target.session_id.as_str(),
+        row.target.block_label.as_str(),
+        row.target.block_id.as_str(),
+        row.title.as_deref().unwrap_or(""),
+        row.pwd.as_deref().unwrap_or(""),
+        row.program_state.as_deref().unwrap_or(""),
+        row.program_kind.as_deref().unwrap_or(""),
+        row.program_detail.as_deref().unwrap_or(""),
+    ]
+    .join(" ")
+    .to_ascii_lowercase();
+    tokens.iter().all(|tok| haystack.contains(tok.as_str()))
+}
+
+pub(in crate::screens) fn is_blocked_state(state: Option<&str>) -> bool {
+    state.is_some_and(|s| s.eq_ignore_ascii_case("blocked"))
+}
+
+fn state_sort_rank(state: Option<&str>) -> u8 {
+    match state.map(|s| s.to_ascii_lowercase()).as_deref() {
+        Some("blocked") => 0,
+        Some("error") => 1,
+        Some("working") => 2,
+        Some("done") => 3,
+        _ => 4,
+    }
+}
+
+pub(in crate::screens) fn status_badge(
+    state: &Option<String>,
+    kind: &Option<String>,
+) -> (Icon, Option<GitHubTone>, String) {
+    let normalized = state.as_deref().map(|s| s.trim().to_ascii_lowercase());
+    let clean_kind = kind.as_deref().map(str::trim).filter(|k| !k.is_empty()).map(title_case_token);
+    match normalized.as_deref() {
+        Some("blocked") => {
+            let text = match clean_kind {
+                Some(k) => format!("Blocked \u{00b7} {k}"),
+                None => "Blocked".to_owned(),
+            };
+            (Icon::Eye, Some(GitHubTone::Warning), text)
+        }
+        Some("error") => (Icon::Conflict, Some(GitHubTone::Danger), "Error".to_owned()),
+        Some("working") => (Icon::Arc, Some(GitHubTone::Accent), "Working".to_owned()),
+        Some("done") => (Icon::Check, Some(GitHubTone::Success), "Done".to_owned()),
+        Some("idle") | None => (Icon::Terminal, None, "Idle".to_owned()),
+        Some(other) => (Icon::Terminal, None, title_case_token(other)),
+    }
+}
+
+pub(super) fn title_case_token(raw: &str) -> String {
+    let mut chars = raw.chars();
+    match chars.next() {
+        Some(first) => format!("{}{}", first.to_uppercase(), chars.as_str()),
+        None => String::new(),
+    }
+}
+
+pub(in crate::screens) fn flatten_panes(list: &RexListSnapshot) -> Vec<RexPaneRow> {
+    let mut rows = Vec::new();
+    for host in &list.hosts {
+        if host.state != RexHostState::Connected {
+            continue;
+        }
+        for sess in &host.sessions {
+            for blk in &sess.blocks {
+                if !is_terminal_block(blk) {
+                    continue;
+                }
+                rows.push(RexPaneRow {
+                    target: RexTarget {
+                        host_id: host.id.clone(),
+                        host_label: host.label.clone(),
+                        session_id: sess.session_id.clone(),
+                        session_label: sess.label.clone(),
+                        block_id: blk.block_id.clone(),
+                        block_label: blk.label.clone(),
+                    },
+                    title: blk.title.clone(),
+                    pwd: blk.pwd.as_deref().map(clean_rex_pwd).filter(|s| !s.is_empty()),
+                    program_state: blk.program_state.clone(),
+                    program_kind: blk.program_kind.clone(),
+                    program_detail: blk.program_detail.clone(),
+                });
+            }
+        }
+    }
+    rows.sort_by(|a, b| {
+        state_sort_rank(a.program_state.as_deref())
+            .cmp(&state_sort_rank(b.program_state.as_deref()))
+            .then_with(|| a.target.host_label.to_lowercase().cmp(&b.target.host_label.to_lowercase()))
+            .then_with(|| a.target.display_name().to_lowercase().cmp(&b.target.display_name().to_lowercase()))
+    });
+    rows
+}
+
+/// Offline, connecting, or errored Rex servers to show quietly beneath the sidebar `Rex` group.
+pub(in crate::screens) fn offline_hosts(list: &RexListSnapshot) -> Vec<RexHostDetail> {
+    list.hosts.iter().filter(|h| h.state != RexHostState::Connected || h.error.is_some()).cloned().collect()
+}
+
+fn is_terminal_block(blk: &RexBlockInfo) -> bool {
+    blk.creator_name.is_empty() || blk.creator_name == "com.superlogical.terminal"
+}
+
+pub(super) fn choose_initial_target(
+    rows: &[RexPaneRow],
+    jump_to_blocked: bool,
+    side_by_side: bool,
+) -> Option<RexTarget> {
+    if let Some(blocked) = rows.iter().find(|r| r.is_blocked()) {
+        if jump_to_blocked || side_by_side {
+            return Some(blocked.target.clone());
+        }
+    }
+    if side_by_side { rows.first().map(|r| r.target.clone()) } else { None }
+}
+
+pub(in crate::screens) fn pane_title(row: &RexPaneRow) -> String {
+    let base = row.target.display_name();
+    if !base.is_empty() {
+        return base;
+    }
+    row.title.clone().unwrap_or_else(|| row.target.block_id.clone())
+}
+
+pub(in crate::screens) fn pane_subtitle(row: &RexPaneRow, multi_host: bool) -> String {
+    let mut parts = Vec::new();
+    if multi_host && !row.target.host_label.is_empty() {
+        parts.push(row.target.host_label.clone());
+    }
+    if let Some(detail) = row.program_detail.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+        parts.push(detail.to_owned());
+    } else if let Some(pwd) = row.pwd.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+        parts.push(pwd.to_owned());
+    } else if let Some(title) = row.title.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+        parts.push(title.to_owned());
+    }
+    parts.join(" \u{00b7} ")
+}
+
+/// Builds the initial Alton session prompt when handing off a Rex terminal pane via
+/// **Continue in Alton**, carrying all pane metadata, OSC 7501 status, and recent output.
+pub(super) fn build_handoff_prompt(target: &RexTarget, snapshot: Option<&RexPaneSnapshot>) -> String {
+    let host_name = if target.host_label.is_empty() { &target.host_id } else { &target.host_label };
+    let mut out = format!("Continue work from Rex pane `{}` on {host_name}.\n\n", target.display_name());
+    out.push_str(&format!("- Host: `{host_name}` (`{}`)\n", target.host_id));
+    if target.session_label.is_empty() || target.session_label == target.session_id {
+        out.push_str(&format!("- Session: `{}`\n", target.session_id));
+    } else {
+        out.push_str(&format!("- Session: `{}` (`{}`)\n", target.session_label, target.session_id));
+    }
+    if target.block_label.is_empty() || target.block_label == target.block_id {
+        out.push_str(&format!("- Block: `{}`\n", target.block_id));
+    } else {
+        out.push_str(&format!("- Block: `{}` (`{}`)\n", target.block_label, target.block_id));
+    }
+    if let Some(snap) = snapshot {
+        if let Some(pwd) = snap.pwd.as_deref().map(clean_rex_pwd).filter(|s| !s.is_empty()) {
+            out.push_str(&format!("- Working directory: `{pwd}`\n"));
+        }
+        if let Some(state) = snap.program_state.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+            let mut status_line = state.to_owned();
+            if let Some(kind) = snap.program_kind.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+                status_line.push_str(&format!(" ({kind})"));
+            }
+            if let Some(detail) = snap.program_detail.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+                status_line.push_str(&format!(": {detail}"));
+            }
+            out.push_str(&format!("- OSC 7501 status: {status_line}\n"));
+        }
+        let trimmed = snap.output.trim_end();
+        if !trimmed.is_empty() {
+            let lines: Vec<&str> = trimmed.lines().collect();
+            let tail = if lines.len() <= HANDOFF_TAIL_LINES {
+                trimmed.to_owned()
+            } else {
+                lines[lines.len() - HANDOFF_TAIL_LINES..].join("\n")
+            };
+            out.push_str("\nRecent terminal output:\n```\n");
+            out.push_str(&tail);
+            out.push_str("\n```\n");
+        }
+    }
+    out.push_str(&format!(
+        "\n(You can inspect or reply back to that Rex pane with `read_rex` or `message_rex` using host=\"{host_name}\", session=\"{}\", block=\"{}\".)",
+        target.session_id, target.block_id
+    ));
+    out
+}
+
+/// Finds the most specific registered Alton project whose path matches or contains a Rex pane's `pwd`.
+pub(super) fn match_project_for_pwd(projects: &[(ProjectId, String, String)], pwd: Option<&str>) -> Option<ProjectId> {
+    let cleaned = clean_rex_pwd(pwd?);
+    let raw_pwd = cleaned.trim().trim_end_matches('/');
+    if raw_pwd.is_empty() {
+        return None;
+    }
+    let mut best: Option<(usize, ProjectId)> = None;
+    for (id, abs, written) in projects {
+        for candidate in [abs.trim_end_matches('/'), written.trim_end_matches('/')] {
+            if candidate.is_empty() {
+                continue;
+            }
+            let matches = raw_pwd == candidate
+                || (raw_pwd.len() > candidate.len()
+                    && raw_pwd.starts_with(candidate)
+                    && raw_pwd.as_bytes()[candidate.len()] == b'/');
+            if matches && best.as_ref().is_none_or(|(len, _)| candidate.len() > *len) {
+                best = Some((candidate.len(), id.clone()));
+            }
+        }
+    }
+    best.map(|(_, id)| id)
+}
