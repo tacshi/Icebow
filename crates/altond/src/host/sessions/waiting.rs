@@ -194,11 +194,12 @@ impl Sessions {
                     () = setup.signed_in_again() => {}
                 }
                 let Some((_, command)) = setup.taking_by(&choice) else { continue };
+                let env = setup.effective_agent_env_by(&choice);
                 let Some(sessions) = host.upgrade() else { return };
                 let folder = sessions.shared.home().join("probe");
                 drop(sessions);
                 let _ = tokio::fs::create_dir_all(&folder).await;
-                match agent::works(&command, &folder).await {
+                match agent::works(&command, &folder, &env).await {
                     Ok(None) => {
                         if let Some(sessions) = host.upgrade() {
                             sessions.go_on_with(&name);

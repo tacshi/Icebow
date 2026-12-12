@@ -56,19 +56,28 @@ pub(crate) async fn run(
 pub(crate) async fn fork(
     command: &[String],
     folder: &std::path::Path,
+    env: &BTreeMap<String, String>,
     session: &str,
     cursor: Option<&str>,
 ) -> anyhow::Result<String> {
-    acp::fork(command, folder, session, cursor).await
+    acp::fork(command, folder, env, session, cursor).await
 }
 
 /// Whether the agent can work now: what keeps it from working when something does.
-pub(crate) async fn works(command: &[String], folder: &std::path::Path) -> anyhow::Result<Option<(Out, String)>> {
-    acp::works(command, folder).await
+pub(crate) async fn works(
+    command: &[String],
+    folder: &std::path::Path,
+    env: &BTreeMap<String, String>,
+) -> anyhow::Result<Option<(Out, String)>> {
+    acp::works(command, folder, env).await
 }
 
-pub(crate) async fn probe(command: &[String], folder: &std::path::Path) -> anyhow::Result<Probed> {
-    acp::probe(command, folder).await
+pub(crate) async fn probe(
+    command: &[String],
+    folder: &std::path::Path,
+    env: &BTreeMap<String, String>,
+) -> anyhow::Result<Probed> {
+    acp::probe(command, folder, env).await
 }
 
 /// What came before in a session, for an agent that opens a session of its own afresh in it:

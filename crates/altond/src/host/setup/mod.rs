@@ -383,9 +383,8 @@ impl Setup {
         self.profile(&self.choice_for(session))
     }
 
-    pub(super) fn agent_env_for(&self, session: &SessionId) -> std::collections::BTreeMap<String, String> {
-        let choice = self.choice_for(session);
-        let id = match choice.as_str() {
+    pub(super) fn agent_env_by(&self, choice: &str) -> std::collections::BTreeMap<String, String> {
+        let id = match choice {
             AGENT_CUSTOM => return std::collections::BTreeMap::new(),
             AGENT_AUTO => {
                 if self.given.is_some() {
@@ -400,6 +399,18 @@ impl Setup {
             id => self.profile(id).and_then(|p| p.base_agent).unwrap_or_else(|| id.to_owned()),
         };
         self.agents.env_of(&id)
+    }
+
+    pub(super) fn effective_agent_env_by(&self, choice: &str) -> std::collections::BTreeMap<String, String> {
+        let mut env = self.agent_env_by(choice);
+        if let Some(profile) = self.profile(choice) {
+            env.extend(profile.env);
+        }
+        env
+    }
+
+    pub(super) fn agent_env_for(&self, session: &SessionId) -> std::collections::BTreeMap<String, String> {
+        self.agent_env_by(&self.choice_for(session))
     }
 
     pub(super) fn role(&self, handle: &str) -> Result<Option<(String, RoleSpec)>> {
@@ -1124,7 +1135,7 @@ impl Setup {
         self.signed.notify_waiters();
         self.check(true);
         if let Some((name, command)) = self.agents.start(id) {
-            self.probe(name, command);
+            self.probe(name, command, self.agents.env_of(id));
         }
     }
 
@@ -1135,15 +1146,18 @@ impl Setup {
         self.probes().clear();
         self.signed.notify_waiters();
         self.check(true);
-        let installed: Vec<(String, Vec<String>)> = self
+        let installed: Vec<(String, Vec<String>, BTreeMap<String, String>)> = self
             .agents
             .offers()
             .into_iter()
             .filter(|offer| offer.found)
-            .filter_map(|offer| self.agents.start(&offer.id))
+            .filter_map(|offer| {
+                let (name, command) = self.agents.start(&offer.id)?;
+                Some((name, command, self.agents.env_of(&offer.id)))
+            })
             .collect();
-        for (name, command) in installed {
-            self.probe(name, command);
+        for (name, command, env) in installed {
+            self.probe(name, command, env);
         }
     }
 
@@ -1182,11 +1196,17 @@ impl Setup {
     }
 
     pub(super) fn probe_agents(self: &Arc<Self>) {
-        let taking = self.taking();
+        let choice = self.choice();
+        let taking = self.taking_by(&choice).map(|(name, command)| (name, command, self.effective_agent_env_by(&choice)));
         let installed = self.agents.offers().into_iter().filter(|offer| offer.found);
-        let others: Vec<_> = installed.filter_map(|offer| self.agents.start(&offer.id)).collect();
-        let usual = taking.as_ref().map(|(name, _)| name.clone());
-        for (name, command) in taking.into_iter().chain(others) {
+        let others: Vec<_> = installed
+            .filter_map(|offer| {
+                let (name, command) = self.agents.start(&offer.id)?;
+                Some((name, command, self.agents.env_of(&offer.id)))
+            })
+            .collect();
+        let usual = taking.as_ref().map(|(name, _, _)| name.clone());
+        for (name, command, env) in taking.into_iter().chain(others) {
             let probe = self.probes().get(&name).cloned();
             let again = match probe {
                 None => !self.heard(&name),
@@ -1195,7 +1215,7 @@ impl Setup {
                 Some(Probe::Asking | Probe::Heard) => false,
             };
             if again {
-                self.probe(name, command);
+                self.probe(name, command, env);
             }
         }
     }
@@ -1213,7 +1233,7 @@ impl Setup {
     pub(super) async fn probe_agents_now(self: &Arc<Self>, only: Option<&str>) {
         let disabled = self.disabled_agents();
         let wanted = only.map(str::trim).filter(|s| !s.is_empty());
-        let targets: Vec<(String, Vec<String>)> = self
+        let targets: Vec<(String, Vec<String>, BTreeMap<String, String>)> = self
             .agents
             .offers()
             .into_iter()
@@ -1222,28 +1242,36 @@ impl Setup {
                     && !disabled.contains(&offer.id)
                     && wanted.is_none_or(|w| offer.id == w || offer.name.eq_ignore_ascii_case(w))
             })
-            .filter_map(|offer| self.agents.start(&offer.id))
+            .filter_map(|offer| {
+                let (name, command) = self.agents.start(&offer.id)?;
+                Some((name, command, self.agents.env_of(&offer.id)))
+            })
             .collect();
         let mut handles = Vec::with_capacity(targets.len());
-        for (name, command) in targets {
-            handles.push(self.probe_task(name, command));
+        for (name, command, env) in targets {
+            handles.push(self.probe_task(name, command, env));
         }
         for handle in handles {
             let _ = handle.await;
         }
     }
 
-    fn probe(self: &Arc<Self>, name: String, command: Vec<String>) {
-        drop(self.probe_task(name, command));
+    fn probe(self: &Arc<Self>, name: String, command: Vec<String>, env: BTreeMap<String, String>) {
+        drop(self.probe_task(name, command, env));
     }
 
-    fn probe_task(self: &Arc<Self>, name: String, command: Vec<String>) -> tokio::task::JoinHandle<()> {
+    fn probe_task(
+        self: &Arc<Self>,
+        name: String,
+        command: Vec<String>,
+        env: BTreeMap<String, String>,
+    ) -> tokio::task::JoinHandle<()> {
         self.probes().insert(name.clone(), Probe::Asking);
         let host = self.clone();
         tokio::spawn(async move {
             let folder = host.shared.home().join("probe");
             let _ = tokio::fs::create_dir_all(&folder).await;
-            let said = agent::probe(&command, &folder).await;
+            let said = agent::probe(&command, &folder, &env).await;
             let probe = match said {
                 Ok(probed) => {
                     let _ = Settings::write(&host.shared, |s| {
@@ -1276,12 +1304,13 @@ impl Setup {
     /// it runs now, and one through a program of its own.
     fn logins(&self, id: &str) -> Vec<Login> {
         let Some((name, server, prefer_global)) = self.agents.start_with_cli_pref(id) else { return Vec::new() };
+        let agent_env = self.agents.env_of(id);
         let kept = self.setting(&format!("{LOGINS}{name}"));
         let offered: Vec<TerminalLogin> = kept.and_then(|kept| serde_json::from_str(&kept).ok()).unwrap_or_default();
-        let run = |login: TerminalLogin| Login {
-            way: login.way,
-            argv: server.iter().cloned().chain(login.args).collect(),
-            env: login.env,
+        let run = |login: TerminalLogin| {
+            let mut env = agent_env.clone();
+            env.extend(login.env);
+            Login { way: login.way, argv: server.iter().cloned().chain(login.args).collect(), env }
         };
         offered.into_iter().map(run).chain(agent::own_login(id, &server, prefer_global)).collect()
     }
@@ -1303,7 +1332,7 @@ impl Setup {
             host.check(true);
             host.signed.notify_waiters();
             if let Some((name, server)) = host.agents.start(&id) {
-                host.probe(name, server);
+                host.probe(name, server, host.agents.env_of(&id));
             }
         });
         Ok(shell)
@@ -1344,14 +1373,23 @@ impl Setup {
         self.tell(Change::Settings);
         if let Some((name, command)) = self.agents.start(id) {
             self.check(true);
-            self.probe(name, command);
+            self.probe(name, command, self.agents.env_of(id));
         }
         Ok(())
     }
 
     pub(super) fn update_agents(self: &Arc<Self>) {
         let host = self.clone();
-        self.agents.update(move || host.tell(Change::Settings));
+        self.agents.update(move || {
+            let done = !host.agents.updating();
+            host.tell(Change::Settings);
+            if done {
+                let host = host.clone();
+                tokio::spawn(async move {
+                    host.probe_agents_now(None).await;
+                });
+            }
+        });
     }
 
     pub(super) fn keep_agents_up_to_date(self: &Arc<Self>) {

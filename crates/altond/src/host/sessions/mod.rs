@@ -1600,8 +1600,9 @@ impl Sessions {
         let agent_session = agent_session.context("Its agent has not begun, so there is nothing to fork yet.")?;
         let (_, command) =
             self.setup.taking_for(session).context("The agent of that session is no longer on this host.")?;
+        let env = self.setup.effective_agent_env_by(&self.setup.choice_for(session));
         let folder = self.folders(session)?.into_iter().next().context("a session has a folder to work in")?;
-        let forked = agent::fork(&command, &folder, &agent_session, cursor.as_deref()).await?;
+        let forked = agent::fork(&command, &folder, &env, &agent_session, cursor.as_deref()).await?;
         let mut store = self.store();
         if before.is_none()
             && store
