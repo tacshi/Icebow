@@ -74,7 +74,7 @@ pub(crate) use terminal::{
 pub(crate) use text::{STRONG, Type, label, mono, path_line, printout, quoted};
 pub(crate) use tokens::{
     Brand, Corner, Ink, MARGIN, WIDE_STAGE_BREAKPOINT, across_width, compact, corner, fingers, grouped, grouped_here,
-    ink, take_the_systems_colours, wide_stage,
+    ink, small, take_the_systems_colours, wide_stage,
 };
 pub(crate) use widgets::agents::{AgentRow, agent_list, agent_split};
 pub(crate) use widgets::glow::{HostGlowInput, border_glow, resolve_glow};
