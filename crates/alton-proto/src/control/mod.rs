@@ -1278,6 +1278,8 @@ pub enum StepKind {
     Subagent,
     Plan,
     Guardian,
+    Comment,
+    Automation,
     #[default]
     #[serde(other)]
     Other,

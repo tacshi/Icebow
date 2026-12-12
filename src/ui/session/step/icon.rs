@@ -74,6 +74,8 @@ pub(in crate::ui::session) enum StepGlyphKind {
     Canvas,
     Relay,
     Moment,
+    Comment,
+    Automation,
     Other,
 }
 
@@ -90,6 +92,8 @@ impl From<StepKind> for StepGlyphKind {
             StepKind::Subagent => Self::Subagent,
             StepKind::Plan => Self::Plan,
             StepKind::Guardian => Self::Guardian,
+            StepKind::Comment => Self::Comment,
+            StepKind::Automation => Self::Automation,
             StepKind::Other => Self::Other,
         }
     }
@@ -114,7 +118,8 @@ impl StepGlyphKind {
             Self::GitHub => Some(Icon::PullRequest),
             Self::Canvas => Some(Icon::Canvas),
             Self::Relay => Some(Icon::MessageForward),
-            Self::Moment => Some(Icon::Comment),
+            Self::Moment | Self::Comment => Some(Icon::Comment),
+            Self::Automation => Some(Icon::Refresh),
             Self::Other => None,
         }
     }
@@ -911,7 +916,9 @@ fn running_glyph(kind: StepGlyphKind) -> AnyElement {
                 )
                 .into_element()
         }
-        StepGlyphKind::Moment => static_glyph(kind, || tokens::ink(Ink::Live)),
+        StepGlyphKind::Moment | StepGlyphKind::Comment | StepGlyphKind::Automation => {
+            static_glyph(kind, || tokens::ink(Ink::Live))
+        }
         StepGlyphKind::Other => working_dots(Ink::Live),
     }
 }
@@ -1053,6 +1060,17 @@ mod tests {
         assert_eq!(classify_step("Waiting for another session\u{2026}", None, false), StepGlyphKind::Relay);
         assert_eq!(StepGlyphKind::Relay.resting_icon(), Some(Icon::MessageForward));
         assert_eq!(StepGlyphKind::Relay.failed_icon(), Some(Icon::MessageForward));
+        // Codex directive steps (Comment & Automation)
+        let comment_detail = StepDetail {
+            kind: Some(StepKind::Comment),
+            file: Some(alton_proto::StepFile { path: "src/auth.rs".into(), lines: Some((42, 48)) }),
+            ..StepDetail::default()
+        };
+        assert_eq!(classify_step("[P1] Check null", Some(&comment_detail), false), StepGlyphKind::Comment);
+        assert_eq!(StepGlyphKind::Comment.resting_icon(), Some(Icon::Comment));
+        let auto_detail = StepDetail { kind: Some(StepKind::Automation), ..StepDetail::default() };
+        assert_eq!(classify_step("Updated nightly digest", Some(&auto_detail), false), StepGlyphKind::Automation);
+        assert_eq!(StepGlyphKind::Automation.resting_icon(), Some(Icon::Refresh));
     }
 
     #[test]

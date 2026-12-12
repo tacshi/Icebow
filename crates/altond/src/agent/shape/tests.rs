@@ -1651,3 +1651,205 @@ fn tool_calls_classify_into_semantic_step_kinds() {
         Some(StepKind::Subagent)
     );
 }
+
+#[test]
+fn browser_complete_directive_becomes_a_web_step_without_eating_surrounding_text() {
+    let chunk =
+        |text: &str| json!({ "sessionUpdate": "agent_message_chunk", "content": { "type": "text", "text": text } });
+
+    // Exact reproduction of the Codex output: directive glued directly onto the following prose.
+    let full = "::browser-complete{title=\"Checked available workspace access\"}The workspace connection keeps timing out before commands start. I haven\u{2019}t been able to inspect the source yet.";
+    let mut one_shot = Turn::default();
+    let shown = one_shot.shown(&chunk(full));
+    assert_eq!(
+        shown,
+        vec![kind_step("Checked available workspace access", StepKind::Web), Shown::Busy(Some(WRITING.to_owned())),]
+    );
+    assert_eq!(
+        one_shot.take_message(),
+        "The workspace connection keeps timing out before commands start. I haven\u{2019}t been able to inspect the source yet."
+    );
+
+    // Feeding the exact same payload 1 char at a time produces the identical step and text,
+    // without flashing any partial `::browser-complete{...` in `saying()`.
+    let mut streamed = Turn::default();
+    let mut streamed_steps = Vec::new();
+    for ch in full.chars() {
+        let mut buf = [0u8; 4];
+        let s = ch.encode_utf8(&mut buf);
+        for item in streamed.shown(&chunk(s)) {
+            if matches!(item, Shown::Step { .. } | Shown::Said(_)) {
+                streamed_steps.push(item);
+            }
+        }
+        if let Some(live) = streamed.saying() {
+            assert!(!live.contains("::browser-complete"), "partial directive must never leak into live saying: {live}");
+        }
+    }
+    assert_eq!(streamed_steps, vec![kind_step("Checked available workspace access", StepKind::Web)]);
+    assert_eq!(
+        streamed.take_message(),
+        "The workspace connection keeps timing out before commands start. I haven\u{2019}t been able to inspect the source yet."
+    );
+}
+
+#[test]
+fn browser_complete_preserves_already_output_text_before_between_and_after_directives() {
+    let chunk =
+        |text: &str| json!({ "sessionUpdate": "agent_message_chunk", "content": { "type": "text", "text": text } });
+    let mut turn = Turn::default();
+
+    // Text already streamed before the directive arrives in a later chunk.
+    let first = turn.shown(&chunk("I checked the recording."));
+    assert_eq!(first, vec![Shown::Busy(Some(WRITING.to_owned()))]);
+    assert_eq!(turn.saying().as_deref(), Some("I checked the recording."));
+
+    // Directive arrives mid-stream, followed by prose containing braces `{ ... }`, then a second directive.
+    let second = turn.shown(&chunk(
+        "::browser-complete{title=\"Checked {foo} \\\"Alton\\\" route\"}Look at `fn main() { ok }` ::browser-complete{id=\"2\" title='Retried workspace'}Still retrying.",
+    ));
+    assert_eq!(
+        second,
+        vec![
+            Shown::Said("I checked the recording.".to_owned()),
+            kind_step("Checked {foo} \"Alton\" route", StepKind::Web),
+            Shown::Said("Look at `fn main() { ok }`".to_owned()),
+            kind_step("Retried workspace", StepKind::Web),
+        ]
+    );
+    assert_eq!(turn.take_message(), "Still retrying.");
+}
+
+#[test]
+fn browser_complete_empty_title_strips_cleanly_and_incomplete_or_code_directives_never_lose_text() {
+    let chunk =
+        |text: &str| json!({ "sessionUpdate": "agent_message_chunk", "content": { "type": "text", "text": text } });
+
+    // Empty/missing title strips without emitting a blank step or splitting surrounding prose.
+    let mut stripped = Turn::default();
+    assert_eq!(stripped.shown(&chunk("Before::browser-complete{}After")), vec![Shown::Busy(Some(WRITING.to_owned()))]);
+    assert_eq!(stripped.take_message(), "Before After");
+
+    // Inline code and fenced code blocks preserve the literal directive verbatim.
+    let mut code = Turn::default();
+    let code_msg = "Explain `::browser-complete{title=\"In inline code\"}` and:\n```markdown\n::browser-complete{title=\"In fence\"}\n```\nDone.";
+    let shown = code.shown(&chunk(code_msg));
+    assert!(!shown.iter().any(|item| matches!(item, Shown::Step { .. })), "{shown:?}");
+    assert_eq!(code.take_message(), code_msg);
+
+    // Unclosed directive followed by newline, end-of-turn, tool_call, or external steer is never eaten.
+    let mut unclosed_nl = Turn::default();
+    let nl_msg = "Prefix ::browser-complete{title=\"Unclosed\nNext line with std::io::Read";
+    let shown = unclosed_nl.shown(&chunk(nl_msg));
+    assert!(!shown.iter().any(|item| matches!(item, Shown::Step { .. })), "{shown:?}");
+    assert_eq!(unclosed_nl.take_message(), nl_msg);
+
+    let mut unclosed_end = Turn::default();
+    unclosed_end.shown(&chunk("Tail ::browser-complete{title=\"Cut off"));
+    assert_eq!(unclosed_end.message(), "Tail ::browser-complete{title=\"Cut off");
+    assert_eq!(unclosed_end.take_message(), "Tail ::browser-complete{title=\"Cut off");
+
+    // Overlapping colons `:::browser-complete{...}` keep the extra `:` as prose before the step.
+    let mut triple = Turn::default();
+    let shown = triple.shown(&chunk(":::browser-complete{title=\"Checked\"}After"));
+    assert_eq!(
+        shown,
+        vec![Shown::Said(":".to_owned()), kind_step("Checked", StepKind::Web), Shown::Busy(Some(WRITING.to_owned())),]
+    );
+    assert_eq!(triple.take_message(), "After");
+
+    // External mid-turn steer (`words.take()`) flushes any pending prefix and never duplicates it later.
+    let words = super::super::Words::default();
+    let mut steered = Turn::with_words(words.clone());
+    steered.shown(&chunk("Working on std::"));
+    assert_eq!(words.take().as_deref(), Some("Working on std::"));
+    steered.shown(&chunk("io::Read"));
+    assert_eq!(steered.take_message(), "io::Read");
+}
+
+#[test]
+fn codex_file_citation_code_comment_automation_update_and_proposed_plan_directives() {
+    let chunk =
+        |text: &str| json!({ "sessionUpdate": "agent_message_chunk", "content": { "type": "text", "text": text } });
+
+    // Inline `:codex-file-citation` rewrites to Alton clickable file chips without splitting prose.
+    let mut cite = Turn::default();
+    let shown = cite.shown(&chunk(
+        "See :codex-file-citation{path=\"src/auth.rs\" line=\"42\"} and ::codex-file-citation{path=\"C:\\\\repo\\\\my file.rs\" start=\"10\" end=\"20\"} for details.",
+    ));
+    assert!(!shown.iter().any(|item| matches!(item, Shown::Step { .. })), "{shown:?}");
+    assert_eq!(
+        cite.take_message(),
+        "See [@auth.rs:42](src/auth.rs#L42) and [@my file.rs:10-20](<C:/repo/my file.rs#L10-L20>) for details."
+    );
+
+    // `::code-comment` emits a Comment step with clickable StepFile and expandable body while preserving prior text.
+    let mut comment = Turn::default();
+    comment.shown(&chunk("Found one issue."));
+    let shown = comment.shown(&chunk(
+        "::code-comment{title=\"Null check missing\" priority=\"1\" path=\"src/auth.rs\" start=\"42\" end=\"48\" body=\"Guard against None before unwrapping.\"}Next check.",
+    ));
+    assert_eq!(
+        shown,
+        vec![
+            Shown::Said("Found one issue.".to_owned()),
+            Shown::Step {
+                text: "[P1] Null check missing".to_owned(),
+                detail: Some(StepDetail {
+                    kind: Some(StepKind::Comment),
+                    file: Some(StepFile { path: "src/auth.rs".to_owned(), lines: Some((42, 48)) }),
+                    output: Some("Guard against None before unwrapping.".to_owned()),
+                    ..StepDetail::default()
+                }),
+                update: false,
+            },
+        ]
+    );
+    assert_eq!(comment.take_message(), "Next check.");
+
+    // `::automation-update` emits an Automation step (and single-colon works too).
+    let mut auto = Turn::default();
+    let shown = auto.shown(&chunk(":automation-update{title=\"Synced nightly triage\"}All set."));
+    assert_eq!(
+        shown,
+        vec![kind_step("Synced nightly triage", StepKind::Automation), Shown::Busy(Some(WRITING.to_owned()))]
+    );
+    assert_eq!(auto.take_message(), "All set.");
+
+    // `<proposed_plan>...</proposed_plan>` streamed 1 char at a time preserves pre/post text,
+    // expands inline file citations inside the plan, and emits `Shown::Proposal`.
+    let plan_input = "Ready to go.\n<proposed_plan>\n# Plan\n1. Update :codex-file-citation{path=\"src/main.rs\" line=\"9\"}\n</proposed_plan>\nLet me know.";
+    let mut plan_turn = Turn::default();
+    let mut plan_events = Vec::new();
+    for ch in plan_input.chars() {
+        let mut buf = [0u8; 4];
+        for item in plan_turn.shown(&chunk(ch.encode_utf8(&mut buf))) {
+            if matches!(item, Shown::Said(_) | Shown::Proposal(_) | Shown::Step { .. }) {
+                plan_events.push(item);
+            }
+        }
+    }
+    assert_eq!(
+        plan_events,
+        vec![
+            Shown::Said("Ready to go.".to_owned()),
+            Shown::Proposal("# Plan\n1. Update [@main.rs:9](src/main.rs#L9)".to_owned()),
+        ]
+    );
+    assert_eq!(plan_turn.take_message(), "Let me know.");
+
+    // Unclosed `<proposed_plan>` is never eaten when the turn ends.
+    let mut unclosed_plan = Turn::default();
+    unclosed_plan.shown(&chunk("<proposed_plan>\n1. Partial"));
+    assert_eq!(unclosed_plan.take_message(), "<proposed_plan>\n1. Partial");
+
+    // `tool_call_update` that materializes a brand-new step commits prior streamed prose first.
+    let mut pending_call = Turn::default();
+    pending_call.shown(&json!({ "sessionUpdate": "tool_call", "toolCallId": "p1", "title": "Terminal", "kind": "execute", "rawInput": {}, "status": "pending" }));
+    pending_call.shown(&chunk("About to run tests."));
+    let shown = pending_call.shown(&json!({
+        "sessionUpdate": "tool_call_update", "toolCallId": "p1", "status": "in_progress",
+        "title": "cargo test", "rawInput": { "command": "cargo test" }
+    }));
+    assert_eq!(shown.first(), Some(&Shown::Said("About to run tests.".to_owned())), "{shown:?}");
+}
