@@ -960,6 +960,26 @@ fn card<W, M>(
         .child(view().gap_2().child(choices).child(means))
 }
 
+/// Quiet inline recovery strip shown below the feed when a session is stopped: displays why it
+/// stopped beside (or above, on compact widths) an optional one-click Resume button.
+pub fn stopped_strip<A>(why: impl IntoReactive<SharedString>, action: impl IntoChild<A>) -> View {
+    let text = label(why, Type::Step)
+        .text_pretty()
+        .text_color(|| theme().muted_foreground)
+        .style_with(|s| if tokens::compact() { s.w_full() } else { s.flex_1().min_w(px(0.0)) });
+    view()
+        .test_id("stopped")
+        .style_with(|s| {
+            if tokens::compact() {
+                s.flex_col().items_start().gap_2p5()
+            } else {
+                s.flex_row().items_center().justify_between().gap_3()
+            }
+        })
+        .child(text)
+        .child(action)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

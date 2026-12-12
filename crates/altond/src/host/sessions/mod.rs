@@ -1802,6 +1802,26 @@ impl Sessions {
         }
         Ok(())
     }
+
+    pub(super) fn resume(self: &Arc<Self>, session: &SessionId) -> Result<()> {
+        const RESUME_INTERRUPTED: &str = "This is Alton: your previous turn was interrupted before finishing. \
+            Continue from where you stopped and carry out the person's last request.";
+        const RESUME_STOPPED: &str = "This is Alton: your previous turn was stopped before finishing. \
+            Continue from where you stopped and carry out the person's last request.";
+
+        let Some(summary) = self.store().summary(session)? else {
+            bail!("That session does not exist.");
+        };
+        if summary.state != SessionState::Stopped || summary.settled || summary.archived {
+            bail!("That session cannot be resumed.");
+        }
+        let prompt = if summary.says == "Stopped by you." { RESUME_STOPPED } else { RESUME_INTERRUPTED };
+        let said = Item::Step { text: "Resumed where it stopped".to_owned(), moment: true, detail: None };
+        self.again(session, said, 0, None)?;
+        self.ask(session, prompt, Vec::new(), None, None).inspect_err(|why| {
+            let _ = self.asking.end(session, SessionState::Stopped, &why.to_string());
+        })
+    }
 }
 
 fn extend_context_disabled_tools(disabled: &mut Vec<String>, github: bool, has_paired_computers: bool) {

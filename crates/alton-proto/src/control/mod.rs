@@ -341,6 +341,9 @@ pub enum Call {
     ReadFile { session: SessionId, path: String },
     #[serde(rename = "sessions.stop")]
     Stop { session: SessionId },
+    /// Resumes a stopped session with its current agent from where it left off.
+    #[serde(rename = "sessions.resume")]
+    Resume { session: SessionId },
     /// Compacts a resting session's context via native provider compaction or host-driven fresh handoff.
     #[serde(rename = "sessions.compact")]
     Compact {

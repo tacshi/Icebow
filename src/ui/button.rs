@@ -287,6 +287,19 @@ pub fn action_button(
     button(variant, size, content).child(action_badge(action, variant == Variant::Primary, active))
 }
 
+/// A styled card/action button with a leading icon and inline keycap/controller badge when
+/// `active` holds.
+pub fn icon_action_button(
+    variant: Variant,
+    size: Size,
+    glyph: Icon,
+    content: impl IntoReactive<SharedString>,
+    action: ActionId,
+    active: impl Fn() -> bool + Copy + 'static,
+) -> ButtonElement {
+    icon_text_button(variant, size, glyph, content).child(action_badge(action, variant == Variant::Primary, active))
+}
+
 /// Formats a toolbar tooltip name with the live bound shortcut for `action` (when on desktop).
 pub fn action_tooltip(
     base: impl Fn() -> SharedString + Copy + 'static,
