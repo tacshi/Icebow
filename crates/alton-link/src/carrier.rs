@@ -21,7 +21,7 @@ use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
 
 use crate::{
     relays::{PUBLIC_RELAY_HINT, Relays, is_public_relay_url, relay, relays_of},
-    tailscale::{self, on_tailnet},
+    tailscale::{self, is_fake_tun_ip, on_tailnet},
 };
 
 const MAGIC_DNS_RESOLVE_WAIT: Duration = Duration::from_millis(1500);
@@ -508,15 +508,6 @@ fn port_for_ip(endpoint: &Endpoint, ip: IpAddr) -> Option<u16> {
 
 pub(crate) fn name_of(id: EndpointId) -> String {
     id.to_string()
-}
-
-/// RFC 2544 benchmark range (`198.18.0.0/15`), commonly bound locally by Fake-IP TUN proxies
-/// (Clash, Mihomo, Surge, Sing-box) and never routable across peers.
-pub(crate) fn is_fake_tun_ip(ip: IpAddr) -> bool {
-    match ip.to_canonical() {
-        IpAddr::V4(ip) => matches!(ip.octets(), [198, 18 | 19, _, _]),
-        IpAddr::V6(_) => false,
-    }
 }
 
 pub(crate) fn allows_ip_on_path(ip: IpAddr, allow_tailnet: bool) -> bool {

@@ -96,6 +96,87 @@ fn is_missing_plan_model_error(message: &str) -> bool {
         || lower.starts_with("plan model not specified; you must specify a valid model")
 }
 
+fn has_model_options(options: &[AgentOption]) -> bool {
+    options.iter().any(|option| is_model_option(options, &option.id) && !option.choices.is_empty())
+}
+
+/// Formats a persistent `plan model not specified` failure with the most specific available cause
+/// (backend region/network/auth error from the agent log or stderr, empty model catalog, or model
+/// selection refusal) so the person knows what to fix instead of seeing only the raw executor line.
+fn describe_missing_plan_model_error(
+    raw_detail: &str,
+    is_antigravity: bool,
+    has_models: bool,
+    backend_error: Option<&str>,
+    model_refusal: Option<&str>,
+) -> String {
+    let agent = if is_antigravity { "Antigravity" } else { "The agent" };
+    if let Some(cause) = backend_error.map(str::trim).filter(|s| !s.is_empty()) {
+        let lower = cause.to_ascii_lowercase();
+        let summary = if lower.contains("location is not supported")
+            || lower.contains("not available in your country")
+            || lower.contains("not available in your region")
+            || lower.contains("unsupported region")
+            || lower.contains("unsupported country")
+            || lower.contains("country or region")
+            || lower.contains("ineligible")
+        {
+            format!(
+                "{agent} is unavailable in your current network region ({cause}). \
+                 Check your VPN or proxy region and try again."
+            )
+        } else if lower.contains("dial tcp")
+            || lower.contains("connection refused")
+            || lower.contains("connection reset")
+            || lower.contains("i/o timeout")
+            || lower.contains("timed out")
+            || lower.contains("deadline exceeded")
+            || lower.contains("no such host")
+            || lower.contains("tls")
+            || lower.contains("handshake")
+            || lower.contains("proxyconnect")
+            || lower.contains("network is unreachable")
+            || lower.contains("lookup ")
+            || lower.contains("eof")
+        {
+            format!(
+                "{agent} could not reach its backend to load models ({cause}). \
+                 Check your network, proxy, or VPN and try again."
+            )
+        } else if lower.contains("not logged in")
+            || lower.contains("unauthenticated")
+            || lower.contains("code 401")
+            || lower.contains("invalid_grant")
+        {
+            format!(
+                "{agent} could not authenticate to load models ({cause}). \
+                 Sign in again in Settings \u{2192} Agents and try again."
+            )
+        } else {
+            format!(
+                "{agent} could not load its model catalog ({cause}). \
+                 Check your network, proxy/VPN region, or account and try again."
+            )
+        };
+        return format!("{summary} ({raw_detail})");
+    }
+    if !has_models {
+        return format!(
+            "{agent} loaded no available models for this session \u{2014} check your network, \
+             proxy/VPN region, or account eligibility and try again. ({raw_detail})"
+        );
+    }
+    if let Some(refusal) = model_refusal.map(str::trim).filter(|s| !s.is_empty()) {
+        return format!(
+            "{agent} rejected the selected model ({refusal}). Pick another model and try again. ({raw_detail})"
+        );
+    }
+    format!(
+        "{agent} could not start with the selected model ({raw_detail}). \
+         Try choosing a model again or starting a new session."
+    )
+}
+
 /// Each option whose value `now` differs from the one known `before`, with its new value.
 fn switched(before: &[AgentOption], now: &[AgentOption]) -> Vec<(String, String)> {
     let changed = |option: &&AgentOption| before.iter().any(|was| was.id == option.id && was.current != option.current);
@@ -424,6 +505,9 @@ struct Runner<F> {
     active_said: Option<Said>,
     /// Turn number that already triggered a one-shot missing-plan-model retry.
     retried_model_turn: Option<u64>,
+    /// Latest refusal returned when applying a model option via `session/set_config_option` or
+    /// `session/set_model`, surfaced if the turn still fails with a missing plan model.
+    last_model_error: Option<String>,
 }
 
 impl<F: Fn(u64, Did)> Runner<F> {
@@ -562,6 +646,7 @@ impl<F: Fn(u64, Did)> Runner<F> {
         self.confirm_model = false;
         self.active_said = None;
         self.retried_model_turn = None;
+        self.last_model_error = None;
         self.tool_calls.clear();
         if !self.tasks.listed().is_empty() {
             self.tasks = Tasks::default();
@@ -649,6 +734,21 @@ impl<F: Fn(u64, Did)> Runner<F> {
         Some((opt.id.clone(), value))
     }
 
+    fn missing_plan_model_message(&self, raw_detail: &str) -> String {
+        let is_antigravity = self.session.as_ref().is_some_and(|session| session.wire.dialect.confirm_model_on_open);
+        let backend_error = self
+            .session
+            .as_ref()
+            .and_then(|session| session.wire.model_catalog_error().or_else(|| session.wire.stderr_hint()));
+        describe_missing_plan_model_error(
+            raw_detail,
+            is_antigravity,
+            has_model_options(&self.options),
+            backend_error.as_deref(),
+            self.last_model_error.as_deref(),
+        )
+    }
+
     /// Asks the agent's session for the next of what was chosen that it does not have yet. It is
     /// not waited for, so a choice reaches the agent while it works, as a model chosen in Claude
     /// Code answers from its next request on; a turn begins once what was chosen is set.
@@ -698,18 +798,29 @@ impl<F: Fn(u64, Did)> Runner<F> {
     }
 
     async fn chose(&mut self, choosing: Choosing, result: Result<Value, Refused>) {
-        if let Ok(now) = result {
-            match shape::options(&now) {
-                said if said.is_empty() => {
-                    let mut options = std::mem::take(&mut self.options);
-                    for option in options.iter_mut().filter(|option| option.id == choosing.option) {
-                        option.current = choosing.value.clone();
-                    }
-                    self.offered(options);
+        let setting_model = is_model_option(&self.options, &choosing.option);
+        match result {
+            Ok(now) => {
+                if setting_model {
+                    self.last_model_error = None;
                 }
-                said => self.offered(said),
+                match shape::options(&now) {
+                    said if said.is_empty() => {
+                        let mut options = std::mem::take(&mut self.options);
+                        for option in options.iter_mut().filter(|option| option.id == choosing.option) {
+                            option.current = choosing.value.clone();
+                        }
+                        self.offered(options);
+                    }
+                    said => self.offered(said),
+                }
+                (self.did)(self.last, Did::Offers(self.options.clone()));
             }
-            (self.did)(self.last, Did::Offers(self.options.clone()));
+            Err(refused) => {
+                if setting_model {
+                    self.last_model_error = Some(refused.said);
+                }
+            }
         }
         self.choose().await;
     }
@@ -1014,11 +1125,12 @@ impl<F: Fn(u64, Did)> Runner<F> {
                         self.choose().await;
                         return Ok(());
                     }
+                    let message = self.missing_plan_model_message(&detail);
                     self.read_only_denied = None;
                     self.active_said = None;
                     self.start.words.clear();
                     self.doing = Doing::Idle;
-                    (self.did)(turn, Did::Failed(detail));
+                    (self.did)(turn, Did::Failed(message));
                     self.lost();
                     return Ok(());
                 }
@@ -1296,6 +1408,7 @@ pub(super) async fn run(
         desired_model: None,
         active_said: None,
         retried_model_turn: None,
+        last_model_error: None,
     };
     if let Err(why) = runner.go(&mut asks).await {
         let did = match unable(&why) {
@@ -1378,5 +1491,50 @@ mod tests {
         assert!(!is_missing_plan_model_error(
             "The error `failed to construct executor: plan model not specified` is not caused by role hooks."
         ));
+    }
+
+    #[test]
+    fn describe_missing_plan_model_error_surfaces_region_network_empty_catalog_and_refusal_causes() {
+        let raw = "failed to construct executor: plan model not specified; you must specify a valid model";
+
+        let region = describe_missing_plan_model_error(
+            raw,
+            true,
+            false,
+            Some("PERMISSION_DENIED (code 403): User location is not supported for the API use."),
+            Some("Unknown model ID: gemini-4-neon"),
+        );
+        assert!(region.contains("network region"), "{region}");
+        assert!(region.contains("User location is not supported"), "{region}");
+        assert!(region.contains("plan model not specified"), "{region}");
+
+        let network = describe_missing_plan_model_error(
+            raw,
+            true,
+            false,
+            Some("Post \"https://daily-cloudcode-pa.googleapis.com/v1internal:loadCodeAssist\": dial tcp: i/o timeout"),
+            None,
+        );
+        assert!(network.contains("could not reach its backend"), "{network}");
+        assert!(network.contains("i/o timeout"), "{network}");
+
+        let auth =
+            describe_missing_plan_model_error(raw, true, false, Some("You are not logged into Antigravity."), None);
+        assert!(auth.contains("could not authenticate"), "{auth}");
+        assert!(auth.contains("Settings"), "{auth}");
+
+        let empty_catalog =
+            describe_missing_plan_model_error(raw, true, false, None, Some("Unknown model ID: gemini-4-neon"));
+        assert!(empty_catalog.contains("loaded no available models"), "{empty_catalog}");
+        assert!(empty_catalog.contains("proxy/VPN region"), "{empty_catalog}");
+        assert!(empty_catalog.contains("plan model not specified"), "{empty_catalog}");
+
+        let rejected = describe_missing_plan_model_error(raw, true, true, None, Some("Unknown model ID: bad-model"));
+        assert!(rejected.contains("rejected the selected model"), "{rejected}");
+        assert!(rejected.contains("Unknown model ID: bad-model"), "{rejected}");
+
+        let fallback = describe_missing_plan_model_error(raw, true, true, None, None);
+        assert!(fallback.contains("could not start with the selected model"), "{fallback}");
+        assert!(fallback.contains("plan model not specified"), "{fallback}");
     }
 }

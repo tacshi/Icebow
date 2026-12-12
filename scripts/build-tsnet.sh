@@ -2,7 +2,7 @@
 set -euo pipefail
 source "$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/common.sh"
 
-export PATH="${HOME}/.asdf/shims:${HOME}/.asdf/bin:${PATH}"
+export PATH="$TSNET_GO_PATH"
 
 show_help() {
   cat <<'HELP'

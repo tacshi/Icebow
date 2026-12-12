@@ -11,7 +11,7 @@ use std::{
 
 use alton_client::{By, Client, Step, Update};
 use alton_proto::{Call, ChoiceKind, Project, Quote, Request, SessionId, SessionState, SessionSummary, TaskState};
-use common::{Person, connected, device, home, host, host_with, host_with_agent, scripted_agent, sessions_when, until};
+use common::{connected, device, home, host, host_with, host_with_agent, scripted_agent, sessions_when, until, Person};
 
 fn real(path: &Path) -> PathBuf {
     let path = path.canonicalize().unwrap();
@@ -517,6 +517,25 @@ fn antigravity_confirms_model_on_new_session_and_recovers_from_missing_plan_mode
     device.send("missing plan model always", std::slice::from_ref(&storefront.id), None, None);
     let failed = started(&updates);
     let stopped = ended(&updates, &failed, SessionState::Stopped);
+    assert!(stopped.says.contains("plan model not specified"), "got: {}", stopped.says);
+    assert!(stopped.says.contains("Antigravity"), "expected specific error message, got: {}", stopped.says);
+}
+
+#[test]
+fn antigravity_missing_plan_model_with_no_loaded_models_explains_network_or_region_cause() {
+    let home = home("antigravity-no-models");
+    let _host =
+        host_with(&home, [scripted_agent(), vec!["--antigravity".to_owned(), "--no-models".to_owned()]].concat());
+    let (device, updates) = device(&home);
+    connected(&updates);
+    assert!(device.add_project(folder(&home, "storefront", true).to_str().unwrap()));
+    let storefront = projects_when(&updates, |projects| projects.len() == 1).remove(0);
+
+    device.send("missing plan model always", std::slice::from_ref(&storefront.id), None, None);
+    let failed = started(&updates);
+    let stopped = ended(&updates, &failed, SessionState::Stopped);
+    assert!(stopped.says.contains("loaded no available models"), "got: {}", stopped.says);
+    assert!(stopped.says.contains("proxy/VPN region"), "got: {}", stopped.says);
     assert!(stopped.says.contains("plan model not specified"), "got: {}", stopped.says);
 }
 

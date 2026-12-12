@@ -11,12 +11,14 @@ use super::{
     },
     archived::read_log_tail,
     host_sidebar_detail,
-    network::{embedded_tailscale_status_line, proxy_about, proxy_status, reach_ways, tailscale_says},
+    network::{
+        embedded_tailscale_status_line, proxy_about, proxy_mode_controls, proxy_status, reach_ways, tailscale_says,
+    },
     own_relay::{normalize_relay_domain, own_relay_panel, relay_setup_command},
     paired::computer_state,
     workspace::{allowances_of, standing},
 };
-use crate::ui::{grouped_here, row_button, setting};
+use crate::ui::{grouped_here, row_button, setting, setting_with_status};
 
 fn offered(name: &str, found: bool) -> AgentOffer {
     AgentOffer { id: format!("{}-acp", name.to_lowercase()), name: name.to_owned(), found, ..AgentOffer::default() }
@@ -555,5 +557,54 @@ fn own_relay_panel_expands_setup_drawer_and_switches_between_vps_and_docker() ->
     app.wait_for("text:/ghcr\\.io\\/tacshi\\/alton-relay/")?;
     app.press("Hide server setup")?;
     app.wait_for("Set up a relay on your server")?;
+    Ok(())
+}
+
+#[test]
+fn proxy_mode_controls_span_card_width_on_compact_ios_without_collapsing() -> Result<(), String> {
+    use nsh_engine::{EngineConfig, Root};
+    use nsh_testing::Headless;
+
+    #[component]
+    fn ProxyModeBench() -> impl IntoElement {
+        nsh_core::element::desktop::window().id("main").open(true).content(|| {
+            grouped_here();
+            let mode = signal(ProxyMode::Custom);
+            let controls =
+                proxy_mode_controls(true, move || mode.get(), move || mode.get() == ProxyMode::Custom, |_| {}, || {})
+                    .test_id("proxy-controls");
+            view().w(px(340.0)).p_4().child(setting_with_status(
+                "Proxy mode",
+                "Follows your operating system and environment proxy settings.",
+                || false,
+                "System proxy \u{b7} Direct (none configured).",
+                controls,
+                true,
+            ))
+        })
+    }
+
+    let mut config = EngineConfig::new(Root::of::<ProxyModeBench>());
+    config.environment.os = Os::Ios;
+    config.viewport = nsh_core::Size::new(Points(390.0), Points(844.0));
+    let mut app = Headless::start(config).map_err(|e| e.to_string())?;
+    app.wait_for("id:proxy-controls")?;
+
+    let status = app.screen().layout("text:/^System proxy/")?.ok_or("missing proxy status")?.bounds;
+    let controls = app.screen().layout("id:proxy-controls")?.ok_or("missing proxy-controls")?.bounds;
+    let edit = app.screen().layout("text:/^Edit$/")?.ok_or("missing Edit button")?.bounds;
+
+    assert!(
+        controls.size.width.0 >= 300.0,
+        "compact iOS proxy controls must span the card width instead of collapsing: {controls:?}"
+    );
+    assert!(
+        status.origin.y.0 + status.size.height.0 + 8.0 <= controls.origin.y.0,
+        "proxy controls must sit below the status line: status={status:?}, controls={controls:?}"
+    );
+    assert!(
+        edit.size.width.0 > 0.0 && edit.size.width.0 < 160.0,
+        "Edit button must stay visible at its natural width on compact iOS: {edit:?}"
+    );
     Ok(())
 }

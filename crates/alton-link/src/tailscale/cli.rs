@@ -17,6 +17,15 @@ pub(crate) fn on_tailnet(ip: IpAddr) -> bool {
     }
 }
 
+/// RFC 2544 benchmark range (`198.18.0.0/15`), commonly bound locally by Fake-IP TUN proxies
+/// (Clash, Mihomo, Surge, Shadowrocket, Sing-box).
+pub(crate) fn is_fake_tun_ip(ip: IpAddr) -> bool {
+    match ip.to_canonical() {
+        IpAddr::V4(ip) => matches!(ip.octets(), [198, 18 | 19, _, _]),
+        IpAddr::V6(_) => false,
+    }
+}
+
 pub(crate) const MAGIC_DNS_PREFIX: &str = "ts:";
 pub(crate) const TSNET_PREFIX: &str = "tsnet:";
 pub const ALTON_TSNET_PORT: u16 = 44330;
