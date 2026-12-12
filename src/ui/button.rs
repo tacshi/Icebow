@@ -450,9 +450,16 @@ pub fn small_icon_button(glyph: Icon, name: impl Fn() -> SharedString + Copy + '
     small_button(name, Placement::Bottom).child(icon(glyph, 16.0))
 }
 
-pub fn sidebar_icon_button(glyph: Icon, name: impl Fn() -> SharedString + Copy + 'static) -> ButtonElement {
+pub fn sidebar_icon_button(
+    glyph: Icon,
+    name: impl Fn() -> SharedString + Copy + 'static,
+    on_sidebar: impl Fn() -> bool + Copy + 'static,
+) -> ButtonElement {
     small_button(name, Placement::Bottom)
-        .hover(|s| s.bg(|| tokens::ink(Ink::SidebarAccent)).text_color(|| theme().foreground))
+        .hover(move |s| {
+            s.bg(move || if on_sidebar() { tokens::ink(Ink::SidebarAccent) } else { theme().muted })
+                .text_color(|| theme().foreground)
+        })
         .child(icon(glyph, 16.0))
 }
 

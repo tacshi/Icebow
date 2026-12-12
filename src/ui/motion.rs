@@ -514,12 +514,20 @@ pub fn words_rise() -> MotionSpec {
 }
 
 const GLIDE: LayoutTransition = LayoutTransition::new(LayoutCurve::EaseInEaseOut, BASE);
+const SIDEBAR: LayoutTransition = LayoutTransition::new(LayoutCurve::Bezier([0.32, 0.72, 0.0, 1.0]), BASE);
 
 /// The frames the next change of layout moves glide there, easing in and out: for a change the
 /// person made, like the list of sessions coming or going.
 pub fn glides() {
     if !reduce_motion() {
         animate_layout(LayoutAnimation { update: Some(GLIDE), ..LayoutAnimation::default() });
+    }
+}
+
+/// The sessions sidebar sliding open or shut while its top-left controls stay put.
+pub fn sidebar_moves(slot: ElementRef) {
+    if !reduce_motion() {
+        slot.animate_layout(SIDEBAR);
     }
 }
 

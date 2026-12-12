@@ -13,27 +13,20 @@ use super::inbox::{acted_on, at_work, face, gone, needs_you};
 use crate::{
     desk::{Desk, begun},
     keybindings::ActionId,
-    ui::{
-        Glanced, Icon, Ink, Spot, action_tooltip, bindable, glance, glanced, glides, ink, sidebar_icon_button,
-        small_icon_button,
-    },
+    ui::{Glanced, Icon, Ink, Spot, action_tooltip, bindable, glance, glanced, glides, ink, sidebar_icon_button},
 };
 
 type Key = (PathBuf, SessionId);
 
 /// The button after the one that shows or hides the list of sessions.
-pub(super) fn button(desk: Desk, on_sidebar: bool) -> impl IntoElement {
+pub(super) fn button(desk: Desk, on_sidebar: impl Fn() -> bool + Copy + 'static) -> impl IntoElement {
     when(
         move || desk.has_sessions(),
         move || {
             let base =
                 move || SharedString::from(if desk.glancing() { "Close Glance" } else { "Glance at the sessions" });
             let name = action_tooltip(base, ActionId::NavGlance);
-            let trigger = if on_sidebar {
-                sidebar_icon_button(Icon::Glance, name)
-            } else {
-                small_icon_button(Icon::Glance, name)
-            };
+            let trigger = sidebar_icon_button(Icon::Glance, name, on_sidebar);
             bindable(
                 ActionId::NavGlance,
                 trigger
@@ -41,7 +34,7 @@ pub(super) fn button(desk: Desk, on_sidebar: bool) -> impl IntoElement {
                     .style_when(
                         move || desk.glancing(),
                         move |s| {
-                            s.bg(move || if on_sidebar { ink(Ink::SidebarAccent) } else { theme().muted })
+                            s.bg(move || if on_sidebar() { ink(Ink::SidebarAccent) } else { theme().muted })
                                 .text_color(|| theme().foreground)
                         },
                     )
