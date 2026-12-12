@@ -236,7 +236,7 @@ fi
 if [[ -d "$ROOT/tailscale-bridge" ]]; then
   TSNET_GOARCH="amd64"
   [[ "$ARCH" == arm64 ]] && TSNET_GOARCH="arm64"
-  if PATH="${HOME}/.asdf/shims:${HOME}/.asdf/bin:${PATH}" command -v go >/dev/null 2>&1; then
+  if PATH="$TSNET_GO_PATH" command -v go >/dev/null 2>&1; then
     echo "Building built-in Tailscale helper, alton-tsnet ($TSNET_GOARCH)"
     quiet env GOOS=darwin GOARCH="$TSNET_GOARCH" bash "$ROOT/scripts/build-tsnet.sh" "$TSNET"
   elif [[ "$MODE" == release ]]; then
