@@ -147,10 +147,12 @@ struct Tab {
 
 #[derive(Debug, Clone, PartialEq)]
 pub(crate) struct Slot {
+    pub tab: usize,
     pub pane: PaneId,
     pub shell: Option<TerminalId>,
     pub rect: Rect,
     pub shown: bool,
+    pub visible_in_tab: bool,
     pub focused: bool,
     pub split: bool,
     pub zoomed: bool,
@@ -163,6 +165,7 @@ pub(crate) struct TabHead {
     pub first: PaneId,
     pub panes: usize,
     pub shell: Option<TerminalId>,
+    pub split_rects: Vec<(Rect, bool)>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -424,8 +427,19 @@ impl Tabs {
             slots.extend(all.into_iter().map(|(pane, shell, rect)| {
                 let is_zoomed = tab.zoomed == Some(pane);
                 let rect = if is_zoomed { Rect::WHOLE } else { rect };
-                let shown = at == self.shown && tab.zoomed.is_none_or(|z| z == pane);
-                Slot { pane, shell, rect, shown, focused: shown && pane == tab.focus, split, zoomed: is_zoomed }
+                let visible_in_tab = tab.zoomed.is_none_or(|z| z == pane);
+                let shown = at == self.shown && visible_in_tab;
+                Slot {
+                    tab: at,
+                    pane,
+                    shell,
+                    rect,
+                    shown,
+                    visible_in_tab,
+                    focused: shown && pane == tab.focus,
+                    split,
+                    zoomed: is_zoomed,
+                }
             }));
         }
         slots.sort_by_key(|slot| slot.pane);
@@ -450,9 +464,19 @@ impl Tabs {
                 let mut all = Vec::new();
                 tab.root.panes(Rect::WHOLE, &mut all);
                 let shell = all.iter().find(|(id, ..)| *id == tab.focus).and_then(|(_, shell, _)| shell.clone());
-                TabHead { at, pinned: tab.pinned, first: tab.root.first_pane(), panes: all.len(), shell }
+                let split_rects = if let Some(zoomed) = tab.zoomed {
+                    vec![(Rect::WHOLE, zoomed == tab.focus)]
+                } else {
+                    all.iter().map(|(id, _, rect)| (*rect, *id == tab.focus)).collect()
+                };
+                TabHead { at, pinned: tab.pinned, first: tab.root.first_pane(), panes: all.len(), shell, split_rects }
             })
             .collect()
+    }
+
+    pub(crate) fn active_split_state(&self) -> (bool, bool) {
+        let Some(tab) = self.tabs.get(self.shown) else { return (false, false) };
+        (matches!(tab.root, Node::Split { .. }), tab.zoomed.is_some())
     }
 }
 

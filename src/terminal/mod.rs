@@ -499,6 +499,10 @@ impl Shells {
         }
     }
 
+    pub(crate) fn active_split_state(&self) -> (bool, bool) {
+        self.tabs.with(Tabs::active_split_state)
+    }
+
     pub(crate) fn shell(&self, id: &TerminalId) -> Option<Shell> {
         self.listed.with(|all| all.iter().find(|shell| &shell.id == id).cloned())
     }

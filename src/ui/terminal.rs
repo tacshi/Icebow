@@ -1,0 +1,516 @@
+//! Reusable Rex-mobile-inspired terminal tab UX primitives:
+//! - Floating frosted bottom tab dock (`[ >_  >_  >_ ]  [+]`, collapsing to `[+]` on a single tab)
+//!   built on `nsh_base::tabs()` with its native spring-sliding pill indicator.
+//! - Transient top-right spatial minimap HUD showing tabs (and split panes within a tab) during
+//!   switching, adding, closing, or swiping, then auto-fading cleanly out of the way.
+//! - Subtle stacked-cards terminal icon badge for mobile headers when multiple tabs are open.
+//! - Pure swipe-paging physics helpers (edge rubber-banding, neighbor resolution, live HUD target).
+
+use std::time::Duration;
+
+use nsh_base::{tab, tabs, theme};
+use nsh_core::{geometry::Axis, prelude::*};
+
+use super::{
+    button::{focus_ring, frosted},
+    icons::{Icon, icon, icon_of},
+    motion,
+    tokens::{self, Corner, Ink},
+};
+
+const DOCK_HEIGHT: f32 = 38.0;
+const DOCK_ITEM_HEIGHT: f32 = 32.0;
+const DOCK_ITEM_WIDTH: f32 = 40.0;
+const MINIMAP_IDLE_MS: u64 = 1200;
+const MINIMAP_SETTLE_MS: u64 = 900;
+
+/// Proportional pane rectangle inside one tab of the spatial minimap HUD.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct TerminalMiniPane {
+    pub x: f32,
+    pub y: f32,
+    pub w: f32,
+    pub h: f32,
+    pub focused: bool,
+}
+
+/// One tab represented in the floating bottom dock and transient spatial minimap HUD.
+#[derive(Debug, Clone, PartialEq)]
+pub struct TerminalDockTab {
+    pub key: SharedString,
+    pub title: SharedString,
+    pub icon: Icon,
+    pub status_dot: Option<AdaptiveColor>,
+    pub pinned: bool,
+    pub panes: usize,
+    pub split_rects: Vec<TerminalMiniPane>,
+    pub test_id: Option<SharedString>,
+}
+
+/// Debounced visibility controller for the transient top-right spatial minimap HUD.
+///
+/// Repeated tab switches or continuous drags keep the HUD stably visible without flickering; once
+/// interaction settles, it fades cleanly out of the way.
+#[derive(Clone, Copy)]
+pub struct MinimapPulse {
+    shown: Signal<bool>,
+    dragging: Signal<bool>,
+    generation: Stored<u64>,
+    alive: Stored<bool>,
+}
+
+impl MinimapPulse {
+    pub fn new() -> Self {
+        let alive = stored(true);
+        cleanup(move || {
+            let _ = alive.try_with(|a| *a = false);
+        });
+        Self { shown: signal(false), dragging: signal(false), generation: stored(0_u64), alive }
+    }
+
+    /// Shows the HUD immediately and restarts its idle fade timer.
+    pub fn pulse(&self) {
+        self.pulse_for(MINIMAP_IDLE_MS);
+    }
+
+    fn pulse_for(&self, ms: u64) {
+        let token = self.generation.with(|g| {
+            *g = g.wrapping_add(1);
+            *g
+        });
+        self.shown.set(true);
+        let shown = self.shown;
+        let dragging = self.dragging;
+        let generation = self.generation;
+        let alive = self.alive;
+        set_timeout(Duration::from_millis(ms), move || {
+            let still_alive = alive.try_with(|a| *a).unwrap_or(false);
+            let same_gen = generation.try_with(|g| *g == token).unwrap_or(false);
+            if still_alive && same_gen && !dragging.get_untracked() {
+                let _ = shown.try_set(false);
+            }
+        });
+    }
+
+    /// Pins the HUD open while a horizontal swipe is in progress, then lets it settle and fade.
+    pub fn set_dragging(&self, active: bool) {
+        self.dragging.set(active);
+        if active {
+            self.generation.with(|g| *g = g.wrapping_add(1));
+            self.shown.set(true);
+        } else {
+            self.pulse_for(MINIMAP_SETTLE_MS);
+        }
+    }
+
+    pub fn is_visible(&self) -> bool {
+        self.dragging.get() || self.shown.get()
+    }
+}
+
+impl Default for MinimapPulse {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+/// Compact terminal icon badge for mobile headers: shows two subtle stacked-card edges peeking
+/// above the icon when more than one tab is open.
+pub fn terminal_stack_icon(
+    glyph: impl Fn() -> Icon + Copy + 'static,
+    count: impl Fn() -> usize + Copy + 'static,
+) -> View {
+    let stacked = move || count() > 1;
+    view()
+        .w(px(24.0))
+        .h(px(24.0))
+        .flex_shrink_0()
+        .items_center()
+        .justify_center()
+        .child(when(stacked, || {
+            view()
+                .items_center()
+                .gap(px(1.5))
+                .mb(px(1.5))
+                .accessibility_elements_hidden(true)
+                .child(view().w(px(12.0)).h(px(1.5)).rounded_full().bg(|| theme().muted_foreground.opacity(0.32)))
+                .child(view().w(px(16.0)).h(px(1.5)).rounded_full().bg(|| theme().muted_foreground.opacity(0.55)))
+        }))
+        .child(
+            view()
+                .w(px(22.0))
+                .h(move || px(if stacked() { 17.0 } else { 22.0 }))
+                .items_center()
+                .justify_center()
+                .rounded(|| tokens::corner(Corner::Small))
+                .bg(|| theme().muted)
+                .text_color(|| theme().foreground)
+                .child(icon_of(glyph, 12.5)),
+        )
+}
+
+/// Floating frosted bottom tab dock inspired by Rex mobile:
+/// - With 1 tab: renders a single centered circular frosted `+` button.
+/// - With 2+ tabs: renders a frosted pill capsule (`[ >_  >_  >_ ]`) backed by `nsh_base::tabs()`'s
+///   native spring-sliding selection highlight, beside the circular frosted `+` button.
+#[allow(clippy::too_many_arguments)]
+pub fn terminal_tab_dock(
+    items: impl Fn() -> Vec<TerminalDockTab> + Copy + 'static,
+    active: impl Fn() -> usize + Copy + 'static,
+    adding: impl Fn() -> bool + Copy + 'static,
+    list_label: &'static str,
+    add_label: &'static str,
+    add_test_id: &'static str,
+    on_select: impl Fn(usize) + Copy + 'static,
+    on_active_press: impl Fn(usize) + Copy + 'static,
+    on_add: impl Fn() + Copy + 'static,
+) -> View {
+    let target = tokens::touch_target();
+    let reach_y = ((target - DOCK_ITEM_HEIGHT) / 2.0).max(0.0);
+    let add_reach = ((target - DOCK_HEIGHT) / 2.0).max(0.0);
+    let scale = motion::press_scale(true);
+
+    let multiple = computed(move || items().len() > 1);
+    let was_multiple = std::cell::Cell::new(untracked(|| multiple.get()));
+    effect(move || {
+        let now = multiple.get();
+        if was_multiple.replace(now) != now {
+            motion::glides();
+        }
+    });
+
+    let tab_pill = when(multiple, move || {
+        let segments = each(
+            move || items().into_iter().enumerate().collect::<Vec<_>>(),
+            |(_, item): &(usize, TerminalDockTab)| item.key.clone(),
+            move |entry, _| {
+                let at = move || entry.with(|(idx, _)| *idx);
+                let selected = move || active() == at();
+                let glyph = move || entry.with(|(_, item)| item.icon);
+                let title = move || entry.with(|(_, item)| item.title.clone());
+                let dot = move || entry.with(|(_, item)| item.status_dot);
+                let test_id = entry.with_untracked(|(_, item)| item.test_id.clone());
+
+                let item_tab = tab()
+                    .selected(selected)
+                    .accessibility_label(move || Some(title()))
+                    .hit_slop(EdgeInsets { top: px(reach_y), right: px(2.0), bottom: px(reach_y), left: px(2.0) })
+                    .on_press(move || {
+                        let idx = untracked(at);
+                        if untracked(selected) {
+                            on_active_press(idx);
+                        } else {
+                            on_select(idx);
+                        }
+                    })
+                    .relative()
+                    .w(px(DOCK_ITEM_WIDTH))
+                    .h(px(DOCK_ITEM_HEIGHT))
+                    .flex_shrink_0()
+                    .items_center()
+                    .justify_center()
+                    .rounded_full()
+                    .transition_all()
+                    .duration(motion::INSTANT)
+                    .ease_out()
+                    .text_color(move || if selected() { theme().foreground } else { theme().muted_foreground })
+                    .active(move |s| s.scale(scale))
+                    .focus_visible(focus_ring)
+                    .child(icon_of(glyph, 15.0))
+                    .child(when(
+                        move || dot().is_some(),
+                        move || {
+                            view()
+                                .absolute()
+                                .top(px(5.0))
+                                .right(px(6.0))
+                                .size(px(5.5))
+                                .rounded_full()
+                                .pointer_events(PointerEvents::None)
+                                .bg(move || dot().unwrap_or_else(|| theme().primary))
+                        },
+                    ));
+                if let Some(id) = test_id { item_tab.test_id(&id) } else { item_tab }
+            },
+        );
+
+        let list = tabs()
+            .orientation(Some(Axis::Horizontal))
+            .accessibility_label(list_label)
+            .indicator_style(|s| {
+                s.top(px(0.0)).bottom(px(0.0)).rounded_full().bg(|| tokens::ink(Ink::SegmentActive)).shadow_sm()
+            })
+            .flex_row()
+            .items_center()
+            .gap_0p5()
+            .h(px(DOCK_ITEM_HEIGHT))
+            .child(segments);
+
+        let rail = scroll()
+            .horizontal()
+            .keyboard_taps(KeyboardTaps::Always)
+            .h(px(DOCK_ITEM_HEIGHT))
+            .label(list_label)
+            .child(list);
+
+        frosted(
+            view()
+                .flex_row()
+                .items_center()
+                .h(px(DOCK_HEIGHT))
+                .p(px(3.0))
+                .max_w(move || px((tokens::across_width() - 74.0).max(120.0)))
+                .overflow_hidden()
+                .rounded_full()
+                .test_id("terminal-tab-pill")
+                .child(rail),
+        )
+    });
+
+    let add_trigger = nsh_base::button()
+        .size(px(DOCK_HEIGHT))
+        .flex_shrink_0()
+        .items_center()
+        .justify_center()
+        .rounded_full()
+        .hit_slop(EdgeInsets::all(px(add_reach)))
+        .text_color(|| theme().foreground)
+        .transition_all()
+        .duration(motion::INSTANT)
+        .ease_out()
+        .active(move |s| s.bg(|| theme().muted).scale(scale))
+        .focus_visible(focus_ring)
+        .disabled(adding)
+        .disabled_style(|s| s.opacity(0.45))
+        .accessibility_label(add_label)
+        .test_id(add_test_id)
+        .on_press(on_add)
+        .child(icon(Icon::Plus, 16.0));
+    let add_circle = frosted(view().size(px(DOCK_HEIGHT)).flex_shrink_0().rounded_full().child(add_trigger));
+
+    view()
+        .flex_row()
+        .flex_shrink_0()
+        .items_center()
+        .justify_center()
+        .gap_2()
+        .px_3()
+        .pt_1()
+        .pb_1()
+        .bg(|| theme().background)
+        .test_id("terminal-tab-dock")
+        .child(tab_pill)
+        .child(add_circle)
+}
+
+/// Transient top-right spatial minimap HUD showing every tab as a proportional rounded tile (and
+/// subdividing split tabs into miniature panes), lighting up the active or swipe-previewed tab.
+pub fn terminal_minimap_hud(
+    items: impl Fn() -> Vec<TerminalDockTab> + Copy + 'static,
+    highlighted: impl Fn() -> usize + Copy + 'static,
+    visible: impl Fn() -> bool + Copy + 'static,
+) -> View {
+    let want = computed(move || items().len() > 1 && visible());
+    let hud_motion = motion();
+    let mounted = signal(false);
+
+    effect(move || {
+        let show = want.get();
+        untracked(|| {
+            if show {
+                if reduce_motion() {
+                    hud_motion.value(MotionChannel::Opacity).set(1.0);
+                    hud_motion.value(MotionChannel::Scale).set(1.0);
+                    mounted.set(true);
+                    return;
+                }
+                if !mounted.get() {
+                    let enter = motion::minimap_enters();
+                    for (channel, start) in enter.start_values() {
+                        hud_motion.value(channel).set(start);
+                    }
+                    mounted.set(true);
+                    let _ = hud_motion.play(enter);
+                } else {
+                    let _ = hud_motion.play(motion::minimap_enters());
+                }
+            } else if mounted.get() {
+                if reduce_motion() {
+                    mounted.set(false);
+                    return;
+                }
+                let done = hud_motion.play(motion::minimap_leaves());
+                drop(spawn(async move {
+                    if done.await && !want.get_untracked() {
+                        let _ = mounted.try_set(false);
+                    }
+                }));
+            }
+        });
+    });
+
+    let tile_width = move || match items().len() {
+        0..=3 => 22.0,
+        4..=5 => 16.0,
+        _ => 12.0,
+    };
+    const TILE_H: f32 = 30.0;
+
+    let tiles = each(
+        move || items().into_iter().enumerate().collect::<Vec<_>>(),
+        |(_, item): &(usize, TerminalDockTab)| item.key.clone(),
+        move |entry, _| {
+            let at = move || entry.with(|(idx, _)| *idx);
+            let is_active = move || highlighted() == at();
+            let has_splits = move || entry.with(|(_, item)| item.split_rects.len() > 1);
+
+            view()
+                .relative()
+                .w(move || px(tile_width()))
+                .h(px(TILE_H))
+                .rounded(px(4.0))
+                .overflow_hidden()
+                .transition_colors()
+                .duration(motion::INSTANT)
+                .ease_out()
+                .style_when(move || !has_splits() && is_active(), |s| s.bg(|| tokens::ink(Ink::Live)))
+                .style_when(
+                    move || !has_splits() && !is_active(),
+                    |s| s.bg(|| theme().muted).border_1().border_color(|| theme().border.opacity(0.6)),
+                )
+                .child(when(has_splits, move || {
+                    dynamic(move || {
+                        let rects = entry.with(|(_, item)| item.split_rects.clone());
+                        let w = tile_width();
+                        let active_tab = is_active();
+                        view()
+                            .absolute()
+                            .inset(px(0.0))
+                            .children(rects.into_iter().map(move |pane| {
+                                let gap = 1.0_f32;
+                                let px_x = pane.x * w + gap * 0.5;
+                                let px_y = pane.y * TILE_H + gap * 0.5;
+                                let px_w = (pane.w * w - gap).max(2.0);
+                                let px_h = (pane.h * TILE_H - gap).max(2.0);
+                                let focused = pane.focused;
+                                view()
+                                    .absolute()
+                                    .left(px(px_x))
+                                    .top(px(px_y))
+                                    .w(px(px_w))
+                                    .h(px(px_h))
+                                    .rounded(px(2.0))
+                                    .bg(move || match (active_tab, focused) {
+                                        (true, true) => tokens::ink(Ink::Live),
+                                        (true, false) => tokens::ink(Ink::Live).opacity(0.45),
+                                        (false, _) => theme().muted,
+                                    })
+                            }))
+                            .into_element()
+                    })
+                }))
+        },
+    );
+
+    let card = frosted(
+        view()
+            .flex_row()
+            .items_center()
+            .gap_1()
+            .p_1p5()
+            .rounded(|| tokens::corner(Corner::Medium))
+            .test_id("terminal-minimap-hud")
+            .child(tiles),
+    );
+
+    view()
+        .absolute()
+        .top(px(10.0))
+        .right(px(10.0))
+        .pointer_events(PointerEvents::None)
+        .accessibility_elements_hidden(true)
+        .style_when(move || !mounted.get(), |s| s.hidden())
+        .bind_motion(&hud_motion)
+        .child(card)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use nsh_core::platform::Os;
+    use nsh_engine::{EngineConfig, Root};
+    use nsh_testing::Headless;
+
+    #[test]
+    fn dock_shows_only_add_button_for_one_tab_and_expands_into_pill_and_minimap_for_multiple_tabs() -> Result<(), String>
+    {
+        #[component]
+        fn DockBench() -> impl IntoElement {
+            let count = signal(1_usize);
+            let active = signal(0_usize);
+            let minimap = MinimapPulse::new();
+            let tabs = computed(move || {
+                (0..count.get())
+                    .map(|i| TerminalDockTab {
+                        key: SharedString::from(format!("t-{i}")),
+                        title: SharedString::from(format!("Shell {}", i + 1)),
+                        icon: Icon::Terminal,
+                        status_dot: None,
+                        pinned: false,
+                        panes: 1,
+                        split_rects: Vec::new(),
+                        test_id: Some(SharedString::from(format!("dock-tab-{i}"))),
+                    })
+                    .collect::<Vec<_>>()
+            });
+            view()
+                .flex_1()
+                .relative()
+                .child(terminal_minimap_hud(move || tabs.get(), move || active.get(), move || minimap.is_visible()))
+                .child(terminal_tab_dock(
+                    move || tabs.get(),
+                    move || active.get(),
+                    || false,
+                    "Shells",
+                    "New shell",
+                    "terminal-tab-add",
+                    move |idx| {
+                        active.set(idx);
+                        minimap.pulse();
+                    },
+                    move |_| minimap.pulse(),
+                    move || {
+                        let next = count.get_untracked();
+                        count.set(next + 1);
+                        active.set(next);
+                        minimap.pulse();
+                    },
+                ))
+        }
+
+        let mut config = EngineConfig::new(Root::of::<DockBench>());
+        config.viewport = Size::new(Points(390.0), Points(640.0));
+        config.environment.os = Os::Ios;
+        let mut app = Headless::start(config).map_err(|e| e.to_string())?;
+        app.wait_for("id:terminal-tab-add")?;
+
+        // Single tab: only the floating `+` button is shown, no tab pill or minimap HUD.
+        assert_eq!(app.screen().count("id:terminal-tab-pill")?, 0, "single tab hides the pill");
+        assert_eq!(app.screen().count("id:terminal-minimap-hud")?, 0, "single tab hides the minimap");
+
+        // Adding a second tab reveals the pill capsule (`[ >_ >_ ]`) and flashes the top-right minimap HUD.
+        app.press("id:terminal-tab-add")?;
+        app.wait_for("id:terminal-tab-pill")?;
+        app.wait_for("id:dock-tab-0")?;
+        app.wait_for("id:dock-tab-1")?;
+        app.wait_for("id:terminal-minimap-hud")?;
+
+        // Tapping tab 0 switches cleanly and keeps the dock inside the 390pt viewport.
+        app.press("id:dock-tab-0")?;
+        let pill = app.screen().layout("id:terminal-tab-pill")?.ok_or("missing pill")?.bounds;
+        let add = app.screen().layout("id:terminal-tab-add")?.ok_or("missing add")?.bounds;
+        assert!(pill.origin.x.0 >= 0.0 && add.origin.x.0 + add.size.width.0 <= 390.5);
+        assert!(pill.origin.x.0 + pill.size.width.0 < add.origin.x.0, "pill and + stay cleanly separated");
+        Ok(())
+    }
+}

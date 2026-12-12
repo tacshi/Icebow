@@ -544,3 +544,122 @@ fn ipad_split_pane_with_magic_keyboard_hides_bottom_fade_and_keeps_terminal_unob
     assert!(bar.origin.y.0 + bar.size.height.0 <= 1032.0 + 0.5, "key bar overflows iPad viewport bottom: {bar:?}");
     Ok(())
 }
+
+#[test]
+fn mobile_terminal_tab_dock_and_minimap_stay_above_key_bar_and_keyboard() -> Result<(), Box<dyn std::error::Error>> {
+    use nsh_core::{geometry::Points, platform::Os};
+    use nsh_engine::{EngineConfig, Root};
+    use nsh_testing::Headless;
+
+    use crate::{
+        screens::terminal::keys,
+        ui::{
+            Icon, MinimapPulse, PageBar, TerminalDockTab, Top, frame, leave_room_underneath, stack, stacked,
+            steps_aside, terminal_minimap_hud, terminal_tab_dock,
+        },
+    };
+
+    #[component]
+    fn MobileDockBench() -> impl IntoElement {
+        leave_room_underneath();
+        let modifiers = signal(keys::Modifiers::default());
+        let active = signal(0_usize);
+        let minimap = MinimapPulse::new();
+        minimap.pulse();
+        let tabs = computed(|| {
+            vec![
+                TerminalDockTab {
+                    key: "p1".into(),
+                    title: "shell 1".into(),
+                    icon: Icon::Terminal,
+                    status_dot: None,
+                    pinned: false,
+                    panes: 1,
+                    split_rects: Vec::new(),
+                    test_id: Some("rex-pane-tab-p1".into()),
+                },
+                TerminalDockTab {
+                    key: "p2".into(),
+                    title: "claude, working".into(),
+                    icon: Icon::Terminal,
+                    status_dot: None,
+                    pinned: false,
+                    panes: 1,
+                    split_rects: Vec::new(),
+                    test_id: Some("rex-pane-tab-p2".into()),
+                },
+            ]
+        });
+        let dock = terminal_tab_dock(
+            move || tabs.get(),
+            move || active.get(),
+            || false,
+            "Session panes",
+            "New pane",
+            "rex-pane-add",
+            move |idx| {
+                active.set(idx);
+                minimap.pulse();
+            },
+            move |_| minimap.pulse(),
+            || {},
+        );
+        let bar = keys::bar_for(|_| {}, || false, || {}, modifiers);
+        let rex_body = view()
+            .flex_1()
+            .min_w(px(0.0))
+            .min_h(px(0.0))
+            .child(
+                view()
+                    .relative()
+                    .flex_1()
+                    .min_w(px(0.0))
+                    .min_h(px(0.0))
+                    .child(nsh_base::terminal().test_id("mobile-rex-term").flex_1().min_h(px(0.0)))
+                    .child(terminal_minimap_hud(
+                        move || tabs.get(),
+                        move || active.get(),
+                        move || minimap.is_visible(),
+                    )),
+            )
+            .child(dock)
+            .child(bar);
+        let under = stacked("under", None, || {}, view().flex_1());
+        let over =
+            stacked("rex-page", Some(PageBar::new(|| "drifting-savanna \u{00b7} shell".into())), || {}, rex_body);
+        let foot = steps_aside(|| true, view().h(px(56.0)));
+        frame(
+            Top::<View>::System,
+            stack(under, Some(over)),
+            None::<View>,
+            || true,
+            None::<View>,
+            || false,
+            None::<View>,
+            foot,
+            None::<View>,
+        )
+    }
+
+    let mut config = EngineConfig::new(Root::of::<MobileDockBench>());
+    config.environment.os = Os::Ios;
+    config.environment.keyboard_height = Points(327.0);
+    config.viewport = nsh_core::Size::new(Points(393.0), Points(852.0));
+    let mut app = Headless::start(config).map_err(|e| e.to_string())?;
+    app.wait_for("id:terminal-tab-dock")?;
+    app.wait_for("id:terminal-minimap-hud")?;
+    app.wait_for("id:terminal-key-bar")?;
+
+    let term = app.screen().layout("id:mobile-rex-term")?.ok_or("missing term")?.bounds;
+    let dock = app.screen().layout("id:terminal-tab-dock")?.ok_or("missing dock")?.bounds;
+    let bar = app.screen().layout("id:terminal-key-bar")?.ok_or("missing key bar")?.bounds;
+    let hud = app.screen().layout("id:terminal-minimap-hud")?.ok_or("missing hud")?.bounds;
+
+    assert!(term.origin.y.0 + term.size.height.0 <= dock.origin.y.0 + 0.5, "terminal must not overlap dock");
+    assert!(dock.origin.y.0 + dock.size.height.0 <= bar.origin.y.0 + 0.5, "dock must sit above key bar");
+    assert!(bar.origin.y.0 + bar.size.height.0 <= 852.0 - 327.0 + 0.5, "key bar must stay above keyboard");
+    assert!(hud.origin.x.0 > 200.0 && hud.origin.y.0 >= term.origin.y.0, "minimap floats inside terminal top-right");
+
+    app.press("id:rex-pane-tab-p2")?;
+    Ok(())
+}

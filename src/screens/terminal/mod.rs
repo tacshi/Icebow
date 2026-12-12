@@ -1,8 +1,10 @@
-use std::{collections::HashMap, rc::Rc};
+use std::{cell::Cell, collections::HashMap, rc::Rc};
 
 use alton_proto::{Cells, Quote, SessionId, Shell, TerminalId};
-use nsh_base::{MenuButtonItem, PopoverEvent, TerminalEvent, input, popover, theme};
-use nsh_core::{element::desktop::MenuItem, keymap::When, prelude::*, time::unix_ms};
+use nsh_base::{
+    MenuButtonItem, PopoverEvent, TerminalEvent, input, popover, tab as base_tab, tabs as base_tabs, theme,
+};
+use nsh_core::{element::desktop::MenuItem, geometry::Axis, keymap::When, prelude::*, time::unix_ms};
 
 #[cfg(any(target_os = "macos", target_os = "ios", target_os = "windows"))]
 mod ghostty;
@@ -14,7 +16,9 @@ use crate::{
     stage::{Stage, Surface, SurfaceBadge, SurfaceContext, SurfaceId, SurfaceScope, SurfaceSpec},
     terminal::{Across, Divider, Shells, Slot, Start, TabHead, Way},
     ui::{
-        BarButton, Corner, Icon, LineField, Type, corner, icon_of, label, small_icon_button, system_menu, tool_button,
+        BarButton, Corner, INSTANT, Icon, LineField, MinimapPulse, SwipeRule, TerminalDockTab, TerminalMiniPane, Type,
+        corner, icon_of, label, small_icon_button, swipe_committed, swipe_exit, swipe_spring, system_menu,
+        terminal_minimap_hud, terminal_stack_icon, terminal_tab_dock, tool_button,
     },
 };
 
@@ -276,7 +280,8 @@ fn tab(
         }
         label(title, Type::Meta).number_of_lines(1).flex_shrink(1.0).min_w(px(0.0)).into_element()
     });
-    crate::ui::pressable()
+    base_tab()
+        .selected(selected)
         .flex_row()
         .items_center()
         .gap_1()
@@ -286,9 +291,12 @@ fn tab(
         .max_w(px(200.0))
         .overflow_hidden()
         .rounded(|| corner(Corner::Small))
+        .transition_colors()
+        .duration(INSTANT)
+        .ease_out()
         .text_color(move || if selected() { theme().foreground } else { theme().muted_foreground })
-        .style_when(selected, |s| s.bg(|| theme().muted))
         .hover(|s| s.text_color(|| theme().foreground))
+        .focus_visible(|s| s.outline(px(2.0)).outline_color(|| theme().ring).outline_offset(px(1.0)))
         .accessibility_label(move || Some(title()))
         .on_press(move || {
             let now = unix_ms();
@@ -537,11 +545,124 @@ fn machine_picker(desk: Desk, active: Memo<Host>, on_pick: Rc<dyn Fn(Host)>) -> 
     when(move || desk.several(), trigger)
 }
 
+fn mobile_terminal_action_items(shells: Shells) -> Vec<MenuButtonItem> {
+    let shown = shells.shown_tab();
+    let heads = shells.heads();
+    let active_pinned = heads.get(shown).is_some_and(|head| head.pinned);
+    let (is_split, is_zoomed) = shells.active_split_state();
+    let mut actions = vec![
+        MenuButtonItem::new("act:new", "New shell"),
+        MenuButtonItem::new("act:split-right", "Split right"),
+        MenuButtonItem::new("act:split-down", "Split down"),
+    ];
+    if is_split {
+        actions.push(MenuButtonItem::new("act:zoom", if is_zoomed { "Restore split" } else { "Zoom pane" }));
+    }
+    if !active_pinned && !heads.is_empty() {
+        actions.push(MenuButtonItem::new("act:close", "Close tab").destructive(true));
+    }
+    actions
+}
+
+fn handle_mobile_terminal_action(shells: Shells, start: Start, id: &str) {
+    if let Some(rest) = id.strip_prefix("tab:") {
+        if let Ok(index) = rest.parse::<usize>() {
+            shells.show_tab(index);
+        }
+        return;
+    }
+    match id {
+        "act:new" => shells.new_tab(start),
+        "act:split-right" => shells.split(Across::Right, start),
+        "act:split-down" => shells.split(Across::Down, start),
+        "act:zoom" => shells.toggle_zoom_focused(),
+        "act:close" => shells.close_tab(shells.shown_tab()),
+        _ => {}
+    }
+}
+
 fn leading_bar(desk: Desk, active_host: Memo<Host>, on_pick: Rc<dyn Fn(Host)>) -> impl IntoElement {
     let start = move || {
         let host = active_host.get_untracked();
         if host == desk.current() { host.shell_start() } else { Start::default() }
     };
+    if !is_desktop() {
+        let active_summary = dynamic(move || {
+            let host = active_host.get();
+            untracked(|| {
+                let shells = host.shells();
+                let titles = computed(move || resolved_titles(shells));
+                let tab_count = move || shells.heads().len();
+                let active_glyph = move || {
+                    let heads = shells.heads();
+                    let shown = shells.shown_tab();
+                    if heads.get(shown).is_some_and(|h| h.pinned) { Icon::Agent } else { Icon::Terminal }
+                };
+                let active_title = move || -> SharedString {
+                    let shown = shells.shown_tab();
+                    titles.with(|all| all.get(shown).cloned()).unwrap_or_else(|| "Terminal".into())
+                };
+                let menu_items = move || {
+                    let heads = shells.heads();
+                    let shown = shells.shown_tab();
+                    let all_titles = titles.get();
+                    let mut sections = Vec::new();
+                    if !heads.is_empty() {
+                        let tab_entries = heads.iter().enumerate().map(|(i, _)| {
+                            let label_text =
+                                all_titles.get(i).cloned().unwrap_or_else(|| format!("Shell {}", i + 1).into());
+                            MenuButtonItem::new(format!("tab:{i}"), label_text).checked(i == shown)
+                        });
+                        sections.push(MenuButtonItem::section("Shells", tab_entries).single_selection(true));
+                    }
+                    sections.push(MenuButtonItem::section("Actions", mobile_terminal_action_items(shells)));
+                    sections
+                };
+                let trigger = view()
+                    .flex_row()
+                    .flex_1()
+                    .min_w(px(0.0))
+                    .items_center()
+                    .gap_1p5()
+                    .h(px(HEAD - 4.0))
+                    .px_1p5()
+                    .rounded(|| corner(Corner::Small))
+                    .child(terminal_stack_icon(active_glyph, tab_count))
+                    .child(
+                        label(active_title, Type::Meta)
+                            .font_weight(FontWeight::MEDIUM)
+                            .number_of_lines(1)
+                            .flex_shrink(1.0)
+                            .min_w(px(0.0)),
+                    )
+                    .child(
+                        view()
+                            .flex_shrink_0()
+                            .text_color(|| theme().muted_foreground)
+                            .child(icon_of(|| Icon::ChevronDown, 11.0)),
+                    );
+                system_menu(
+                    move || SharedString::from(format!("Shell: {}", active_title())),
+                    menu_items,
+                    move |picked| handle_mobile_terminal_action(shells, start(), picked),
+                    trigger,
+                )
+                .flex_1()
+                .min_w(px(0.0))
+                .test_id("terminal-active-tab")
+                .into_element()
+            })
+        });
+        return view()
+            .flex_row()
+            .flex_1()
+            .min_w(px(0.0))
+            .items_center()
+            .gap_1()
+            .child(machine_picker(desk, active_host, on_pick))
+            .child(active_summary);
+    }
+
     let tool = |glyph: Icon, name: &'static str| small_icon_button(glyph, move || name.into());
     let tabs = scroll().horizontal().flex_1().min_w(px(0.0)).label("Shells").child(
         view()
@@ -555,7 +676,12 @@ fn leading_bar(desk: Desk, active_host: Memo<Host>, on_pick: Rc<dyn Fn(Host)>) -
                     let heads = move || shells.heads();
                     let titles = computed(move || resolved_titles(shells));
                     let shown = move || shells.shown_tab();
-                    view()
+                    base_tabs()
+                        .orientation(Some(Axis::Horizontal))
+                        .accessibility_label("Shells")
+                        .indicator_style(|s| {
+                            s.top(px(0.0)).bottom(px(0.0)).rounded(|| corner(Corner::Small)).bg(|| theme().muted)
+                        })
                         .flex_row()
                         .items_center()
                         .gap_1()
@@ -586,6 +712,40 @@ fn tools_bar(desk: Desk, active_host: Memo<Host>, visit: Rc<dyn Fn(&SessionId)>)
         let host = active_host.get_untracked();
         if host == desk.current() { host.shell_start() } else { Start::default() }
     };
+    if !is_desktop() {
+        let more_menu = dynamic(move || {
+            let host = active_host.get();
+            untracked(|| {
+                let shells = host.shells();
+                let trigger = view()
+                    .size(px(HEAD - 6.0))
+                    .items_center()
+                    .justify_center()
+                    .rounded(|| corner(Corner::Small))
+                    .text_color(|| theme().muted_foreground)
+                    .child(icon_of(|| Icon::More, 15.0));
+                system_menu(
+                    || "Terminal actions".into(),
+                    move || vec![MenuButtonItem::section("Terminal", mobile_terminal_action_items(shells))],
+                    move |picked| handle_mobile_terminal_action(shells, start(), picked),
+                    trigger,
+                )
+                .test_id("terminal-more-actions")
+                .into_element()
+            })
+        });
+        return view()
+            .flex_row()
+            .items_center()
+            .gap_1()
+            .child(dynamic(move || {
+                let host = active_host.get();
+                let visit = visit.clone();
+                untracked(|| elsewhere(host, visit).into_element())
+            }))
+            .child(more_menu);
+    }
+
     let tool = |glyph: Icon, name: &'static str| small_icon_button(glyph, move || name.into());
     view()
         .flex_row()
@@ -775,11 +935,13 @@ fn shell_view(
         )
 }
 
+#[allow(clippy::too_many_arguments)]
 fn pane(
     stage: Stage,
     shells: Shells,
     slot: ReadSignal<Slot>,
     room: Signal<Size<Points>>,
+    dragging: Signal<bool>,
     modifiers: Signal<keys::Modifiers>,
     on_quote: Rc<dyn Fn(Quote)>,
 ) -> impl IntoElement {
@@ -788,6 +950,23 @@ fn pane(
     let is_zoomed = move || slot.get().zoomed;
     let framed = move || is_split() && !is_zoomed();
     let focused = move || slot.get().focused;
+    let tab_delta = move || -> Option<isize> {
+        let s = slot.get();
+        if s.shown {
+            return Some(0);
+        }
+        if dragging.get() && s.visible_in_tab {
+            let cur = shells.shown_tab();
+            if s.tab + 1 == cur {
+                return Some(-1);
+            }
+            if s.tab == cur + 1 {
+                return Some(1);
+            }
+        }
+        None
+    };
+    let placed_explicitly = move || framed() || tab_delta().is_some_and(|d| d != 0);
     let can_act = computed(move || {
         let slot = slot.get();
         let agent = slot.shell.as_ref().and_then(|id| shells.shell(id)).is_some_and(|shell| shell.agent);
@@ -800,15 +979,46 @@ fn pane(
     view()
         .group()
         .absolute()
-        .left(move || if framed() { Length::from(px(rect().x * width() + inset())) } else { Length::from(px(0.0)) })
-        .top(move || if framed() { Length::from(px(rect().y * height() + inset())) } else { Length::from(px(0.0)) })
-        .right(move || if framed() { auto() } else { Length::from(px(0.0)) })
-        .bottom(move || if framed() { auto() } else { Length::from(px(0.0)) })
-        .w(move || if framed() { Length::from(px((rect().w * width() - inset() * 2.0).max(0.0))) } else { auto() })
-        .h(move || if framed() { Length::from(px((rect().h * height() - inset() * 2.0).max(0.0))) } else { auto() })
+        .left(move || {
+            if placed_explicitly() {
+                let page_x = tab_delta().unwrap_or(0) as f32 * width();
+                Length::from(px(page_x + rect().x * width() + inset()))
+            } else {
+                Length::from(px(0.0))
+            }
+        })
+        .top(
+            move || {
+                if placed_explicitly() {
+                    Length::from(px(rect().y * height() + inset()))
+                } else {
+                    Length::from(px(0.0))
+                }
+            },
+        )
+        .right(move || if placed_explicitly() { auto() } else { Length::from(px(0.0)) })
+        .bottom(move || if placed_explicitly() { auto() } else { Length::from(px(0.0)) })
+        .w(
+            move || {
+                if placed_explicitly() {
+                    Length::from(px((rect().w * width() - inset() * 2.0).max(0.0)))
+                } else {
+                    auto()
+                }
+            },
+        )
+        .h(
+            move || {
+                if placed_explicitly() {
+                    Length::from(px((rect().h * height() - inset() * 2.0).max(0.0)))
+                } else {
+                    auto()
+                }
+            },
+        )
         .overflow_hidden()
         .bg(|| theme().background)
-        .style_when(move || !slot.get().shown, |s| s.hidden())
+        .style_when(move || tab_delta().is_none(), |s| s.hidden())
         .style_when(framed, |s| s.rounded(|| corner(Corner::Medium)).border_1())
         .style_when(move || framed() && focused(), |s| s.border_color(|| theme().foreground.opacity(0.22)))
         .style_when(move || framed() && !focused(), |s| s.border_color(|| theme().border.opacity(0.7)))
@@ -900,36 +1110,211 @@ fn grip(shells: Shells, divider: ReadSignal<Divider>, room: Signal<Size<Points>>
     )
 }
 
-fn body(stage: Stage, shells: Shells, on_quote: Rc<dyn Fn(Quote)>) -> impl IntoElement {
+fn dock_tabs_for(shells: Shells, titles: Memo<Vec<SharedString>>) -> Vec<TerminalDockTab> {
+    let heads = shells.heads();
+    let all_titles = titles.get();
+    heads
+        .into_iter()
+        .enumerate()
+        .map(|(i, head)| {
+            let title = all_titles.get(i).cloned().unwrap_or_else(|| format!("Shell {}", i + 1).into());
+            let split_rects = head
+                .split_rects
+                .into_iter()
+                .map(|(rect, focused)| TerminalMiniPane { x: rect.x, y: rect.y, w: rect.w, h: rect.h, focused })
+                .collect();
+            TerminalDockTab {
+                key: SharedString::from(head.first.tag()),
+                title,
+                icon: if head.pinned { Icon::Agent } else { Icon::Terminal },
+                status_dot: None,
+                pinned: head.pinned,
+                panes: head.panes,
+                split_rects,
+                test_id: Some(SharedString::from(format!("terminal-dock-tab-{i}"))),
+            }
+        })
+        .collect()
+}
+
+fn body(
+    stage: Stage,
+    shells: Shells,
+    start: impl Fn() -> Start + Copy + 'static,
+    on_quote: Rc<dyn Fn(Quote)>,
+) -> impl IntoElement {
     let room = signal(Size { width: Points(0.0), height: Points(0.0) });
     let modifiers = signal(keys::Modifiers::default());
+    let drag_x = animated_value(0.0);
+    let dragging = signal(false);
+    let settling = signal(false);
+    let preview_tab = signal(Option::<usize>::None);
+    let minimap = MinimapPulse::new();
+
     effect(move || {
         let _ = shells.focused_pane();
         let _ = shells.is_visible();
         modifiers.set(keys::Modifiers::default());
     });
+
+    let titles = computed(move || resolved_titles(shells));
+    let dock_tabs = computed(move || dock_tabs_for(shells, titles));
+    if !is_desktop() {
+        let prev_tabs = Cell::new(Option::<(usize, usize)>::None);
+        let pulse_map = minimap.clone();
+        effect(move || {
+            let count = shells.heads().len();
+            let shown = shells.shown_tab();
+            let prev = prev_tabs.replace(Some((count, shown)));
+            if prev.is_some() && prev != Some((count, shown)) && count > 1 && untracked(|| shells.is_visible()) {
+                pulse_map.pulse();
+            }
+        });
+    }
+
     let slots = move || shells.slots();
     let dividers = move || shells.dividers();
     let has_splits = move || !dividers().is_empty();
+    let panes_stage = view()
+        .absolute()
+        .inset(px(0.0))
+        .bind_translate_x(&drag_x)
+        .child(each(
+            slots,
+            |slot: &Slot| slot.pane,
+            move |slot, _| pane(stage, shells, slot, room, dragging, modifiers, on_quote.clone()),
+        ))
+        .child(each(dividers, |divider: &Divider| divider.path.clone(), move |divider, _| grip(shells, divider, room)));
+
+    let hud_minimap = minimap.clone();
+    let minimap_overlay = (!is_desktop()).then(move || {
+        let hud_vis = hud_minimap.clone();
+        terminal_minimap_hud(
+            move || dock_tabs.get(),
+            move || preview_tab.get().unwrap_or_else(|| shells.shown_tab()),
+            move || hud_vis.is_visible(),
+        )
+    });
+
     let panes_area = view()
         .flex_1()
         .min_h(px(0.0))
         .relative()
+        .overflow_hidden()
         .style_when(has_splits, |s| s.bg(|| theme().muted.opacity(0.45)))
         .on_layout(move |bounds: &Bounds<Points>| {
             if room.get_untracked() != bounds.size {
                 room.set(bounds.size);
             }
         })
-        .child(each(
-            slots,
-            |slot: &Slot| slot.pane,
-            move |slot, _| pane(stage, shells, slot, room, modifiers, on_quote.clone()),
-        ))
-        .child(each(dividers, |divider: &Divider| divider.path.clone(), move |divider, _| grip(shells, divider, room)));
+        .child(panes_stage)
+        .child(minimap_overlay);
+
+    let panes_area = if !is_desktop() {
+        let start_map = minimap.clone();
+        let end_map = minimap.clone();
+        panes_area
+            .test_id("terminal-pager")
+            .pan_values(Some(&drag_x), None)
+            .pan_activation(PanActivation::default().active_offset_x(px(18.0)).fail_offset_y(px(12.0)))
+            .pan_enabled(move || !settling.get() && shells.heads().len() > 1)
+            .on_pan_start(move |event: &PanEvent| {
+                // Leave the leading edge to Stage's native back-swipe gesture.
+                if event.origin.x.0 <= 24.0 || settling.get_untracked() {
+                    return;
+                }
+                dragging.set(true);
+                start_map.set_dragging(true);
+            })
+            .on_pan_end(move |event: &PanEvent| {
+                if settling.get_untracked() {
+                    return;
+                }
+                let dx = event.value_x.unwrap_or(event.translation.x.0);
+                let width = room.get_untracked().width.0.max(240.0);
+                let shown = shells.shown_tab();
+                let count = shells.heads().len();
+                let target = if event.origin.x.0 <= 24.0 {
+                    None
+                } else if dx < 0.0
+                    && shown + 1 < count
+                    && swipe_committed(event.cancelled, -dx, -event.velocity_x, width, SwipeRule::HORIZONTAL_TAB)
+                {
+                    Some((shown + 1, -width))
+                } else if dx > 0.0
+                    && shown > 0
+                    && swipe_committed(event.cancelled, dx, event.velocity_x, width, SwipeRule::HORIZONTAL_TAB)
+                {
+                    Some((shown - 1, width))
+                } else {
+                    None
+                };
+
+                if let Some((next_tab, dest_x)) = target {
+                    preview_tab.set(Some(next_tab));
+                    if reduce_motion() || (dest_x - dx).abs() <= 1.0 {
+                        shells.show_tab(next_tab);
+                        drag_x.set(0.0);
+                        dragging.set(false);
+                        preview_tab.set(None);
+                        end_map.set_dragging(false);
+                    } else {
+                        settling.set(true);
+                        let (ms, easing) = swipe_exit(
+                            dx.abs(),
+                            event.velocity_x.abs(),
+                            width,
+                            SwipeRule::HORIZONTAL_TAB.flick_velocity,
+                        );
+                        let settle_map = end_map.clone();
+                        spawn(async move {
+                            let _ = drag_x.timing(dest_x, ms, easing).await;
+                            shells.show_tab(next_tab);
+                            drag_x.set(0.0);
+                            dragging.set(false);
+                            settling.set(false);
+                            preview_tab.set(None);
+                            settle_map.set_dragging(false);
+                        });
+                    }
+                } else if reduce_motion() || dx.abs() <= 1.0 {
+                    drag_x.set(0.0);
+                    dragging.set(false);
+                    preview_tab.set(None);
+                    end_map.set_dragging(false);
+                } else {
+                    settling.set(true);
+                    let velocity = event.velocity_x;
+                    spawn(async move {
+                        let _ = drag_x.spring(0.0, swipe_spring(velocity)).await;
+                        dragging.set(false);
+                        settling.set(false);
+                        preview_tab.set(None);
+                        end_map.set_dragging(false);
+                    });
+                }
+            })
+    } else {
+        panes_area
+    };
+
+    let mobile_dock = (!is_desktop()).then(move || {
+        let peek_map = stored(minimap.clone());
+        terminal_tab_dock(
+            move || dock_tabs.get(),
+            move || shells.shown_tab(),
+            || false,
+            "Shells",
+            "New shell",
+            "terminal-tab-add",
+            move |index| shells.show_tab(index),
+            move |_| peek_map.with(|m| m.pulse()),
+            move || shells.new_tab(start()),
+        )
+    });
     let mobile_keys =
         (!is_desktop()).then(|| when(move || !shells.focused_is_agent(), move || keys::bar(shells, modifiers)));
-    view().flex_1().min_h(px(0.0)).child(panes_area).child(mobile_keys)
+    view().flex_1().min_h(px(0.0)).child(panes_area).child(mobile_dock).child(mobile_keys)
 }
 
 /// Terminal registered as a built-in [`Surface`] inside the Right Stage.
@@ -1063,12 +1448,15 @@ impl Surface for TerminalSurface {
                 move |host, _| {
                     let host = host.get_untracked();
                     let on_quote = on_quote.clone();
+                    let start = move || {
+                        if host == desk.current() { host.shell_start() } else { Start::default() }
+                    };
                     view()
                         .absolute()
                         .inset(px(0.0))
                         .overflow_hidden()
                         .style_when(move || active_host.get() != host, |s| s.hidden())
-                        .child(body(ctx.stage, host.shells(), on_quote))
+                        .child(body(ctx.stage, host.shells(), start, on_quote))
                 },
             ))
             .into_element()
