@@ -125,6 +125,19 @@ impl TerminalApi {
     pub fn write_bytes(&self, data: &[u8]) {
         self.term.write(data);
     }
+
+    /// Restores the underlying emulator from a serialized terminal snapshot
+    /// (such as Ghostty's `GHOSTSNP` binary format), returning `Ok(Some(n))`
+    /// with the number of bytes consumed when complete, `Ok(None)` when more
+    /// bytes are needed, or `Err(())` when unsupported or malformed.
+    pub fn restore_snapshot(&self, data: &[u8]) -> Result<Option<usize>, ()> {
+        self.term.restore_snapshot(data)
+    }
+
+    /// Whether the program currently wants application cursor keys (DECCKM).
+    pub fn application_cursor(&self) -> bool {
+        self.term.emu.borrow().modes().application_cursor
+    }
 }
 
 #[methods]
@@ -323,6 +336,17 @@ impl SinkText {
 }
 
 impl Term {
+    fn restore_snapshot(&self, bytes: &[u8]) -> Result<Option<usize>, ()> {
+        let outcome = self.emu.borrow_mut().restore_snapshot(bytes);
+        if matches!(outcome, Ok(Some(_))) {
+            self.rev.update(|r| *r += 1);
+            if !self.emu.borrow().modes().alternate_screen {
+                self.rows.scroll_to_end(false);
+            }
+        }
+        outcome
+    }
+
     fn write(&self, bytes: &[u8]) {
         let events = {
             let mut emu = self.emu.borrow_mut();

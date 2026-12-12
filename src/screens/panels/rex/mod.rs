@@ -276,7 +276,7 @@ impl Open {
         match cur {
             ActiveRex::Pane { host, target } => {
                 host.rex_refresh_list(None);
-                host.rex_read_pane(target.host_id, target.session_id, target.block_id, Some(DEFAULT_READ_LINES));
+                host.rex_refresh_stream(target.host_id, target.session_id, target.block_id, Some(DEFAULT_READ_LINES));
             }
             ActiveRex::Creating { host } => {
                 host.rex_refresh_list(None);

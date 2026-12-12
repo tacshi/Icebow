@@ -541,12 +541,28 @@ impl RexClient {
         }
     }
 
+    /// Enqueues a Rex control API request immediately in strict FIFO order without waiting for
+    /// the server's response (ideal for low-latency interactive keystrokes and resizes).
+    pub(super) fn fire(&self, method: &str, payload: Value) -> Result<()> {
+        let id = self.next_id.fetch_add(1, Ordering::Relaxed).to_string();
+        let frame = if payload.is_null() {
+            json!({ "type": "request", "id": id, "method": method })
+        } else {
+            json!({ "type": "request", "id": id, "method": method, "payload": payload })
+        };
+        let encoded = serde_json::to_string(&frame)?;
+        if encoded.len() > self.max_message_bytes {
+            bail!("Rex request `{method}` exceeds max_message_bytes ({} > {})", encoded.len(), self.max_message_bytes);
+        }
+        self.tx.send(Message::Text(encoded.into())).map_err(|_| anyhow!("Rex control connection is closed"))
+    }
+
     pub(super) fn close(&self) {
         let _ = self.tx.send(Message::Close(None));
     }
 }
 
-async fn wrap_tls<S>(stream: S, host: &str) -> Result<tokio_rustls::client::TlsStream<S>>
+pub(super) async fn wrap_tls<S>(stream: S, host: &str) -> Result<tokio_rustls::client::TlsStream<S>>
 where
     S: AsyncRead + AsyncWrite + Unpin + Send + 'static,
 {

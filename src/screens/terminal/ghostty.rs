@@ -13,6 +13,8 @@ use nsh_base::{
 const CELL_WIDTH: u32 = 8;
 const CELL_HEIGHT: u32 = 17;
 const BYTES_A_LINE: usize = 256;
+const SNAPSHOT_MAGIC: &[u8; 8] = b"GHOSTSNP";
+const MAX_SNAPSHOT_BYTES: usize = 16 * 1024 * 1024;
 
 pub(crate) fn factory() -> TerminalEmulatorFactory {
     TerminalEmulatorFactory::new(|size, scrollback| match Ghostty::new(size, scrollback) {
@@ -29,6 +31,7 @@ struct Kept {
 
 struct Ghostty {
     term: Terminal,
+    size: TerminalSize,
     max_scrollback: usize,
     events: Vec<TerminalEmulatorEvent>,
     kept: RefCell<Kept>,
@@ -39,7 +42,7 @@ impl Ghostty {
         let options = Options { cols: size.cols, rows: size.rows, max_scrollback: scrollback * BYTES_A_LINE };
         let mut term = Terminal::new(options).ok()?;
         term.set_scrollback_max_lines(Some(scrollback)).ok()?;
-        Some(Self { term, max_scrollback: scrollback, events: Vec::new(), kept: RefCell::default() })
+        Some(Self { term, size, max_scrollback: scrollback, events: Vec::new(), kept: RefCell::default() })
     }
 
     fn scrolled_off(&self) -> usize {
@@ -182,6 +185,7 @@ impl TerminalEmulator for Ghostty {
     }
 
     fn resize(&mut self, size: TerminalSize) {
+        self.size = size;
         let _ = self.term.resize(size.cols, size.rows, CELL_WIDTH, CELL_HEIGHT);
         *self.kept.borrow_mut() = Kept::default();
     }
@@ -235,6 +239,41 @@ impl TerminalEmulator for Ghostty {
         modes.bracketed_paste = self.term.mode(Mode::BRACKETED_PASTE).unwrap_or(false);
         modes.alternate_screen = self.term.active_screen().is_ok_and(|screen| screen == Screen::Alternate);
         modes
+    }
+
+    fn restore_snapshot(&mut self, bytes: &[u8]) -> Result<Option<usize>, ()> {
+        if bytes.len() < SNAPSHOT_MAGIC.len() {
+            return if SNAPSHOT_MAGIC.starts_with(bytes) { Ok(None) } else { Err(()) };
+        }
+        if !bytes.starts_with(SNAPSHOT_MAGIC) || bytes.len() > MAX_SNAPSHOT_BYTES {
+            return Err(());
+        }
+        let mut decoder = ghostty_vt::snapshot::Decoder::from_slice(bytes);
+        let ready = decoder.ready();
+        if let Err(err) = ready {
+            return match err {
+                ghostty_vt::Error::InvalidValue => Ok(None),
+                _ => Err(()),
+            };
+        }
+        loop {
+            match decoder.next_page() {
+                Ok(Some(_)) => {}
+                Ok(None) => break,
+                Err(ghostty_vt::Error::InvalidValue) => return Ok(None),
+                Err(_) => return Err(()),
+            }
+        }
+        let consumed = decoder.source_offset().ok().flatten().unwrap_or(bytes.len());
+        let mut restored = decoder.into_terminal().ok_or(())?;
+        let _ = restored.set_scrollback_max_lines(Some(self.max_scrollback));
+        if restored.cols().ok() != Some(self.size.cols) || restored.rows().ok() != Some(self.size.rows) {
+            let _ = restored.resize(self.size.cols, self.size.rows, CELL_WIDTH, CELL_HEIGHT);
+        }
+        self.term = restored;
+        self.events.clear();
+        *self.kept.borrow_mut() = Kept::default();
+        Ok(Some(consumed))
     }
 }
 
@@ -321,5 +360,31 @@ mod tests {
     #[test]
     fn links_libghostty_vt_1_1_0() {
         assert_eq!(ghostty_vt::build_info::version_string().unwrap(), "1.1.0");
+    }
+
+    #[test]
+    fn restores_ghostty_snapshot_handles_truncation_and_reports_trailing_offset() {
+        let mut src = Ghostty::new(TerminalSize::new(20, 4), 100).unwrap();
+        src.feed(b"first\r\n\x1b[32mgreen\x1b[0m\r\nprompt> ");
+        let snap = ghostty_vt::snapshot::encode(&src.term).unwrap();
+
+        let mut dst = Ghostty::new(TerminalSize::new(20, 4), 100).unwrap();
+        // Non-snapshot bytes fail immediately.
+        assert_eq!(dst.restore_snapshot(b"plain vt output"), Err(()));
+        // Partial magic and truncated snapshot ask for more bytes.
+        assert_eq!(dst.restore_snapshot(&snap[..4]), Ok(None));
+        assert_eq!(dst.restore_snapshot(&snap[..snap.len() - 4]), Ok(None));
+
+        // Complete snapshot followed by trailing live PTY output reports exact boundary.
+        let mut combined = snap.as_ref().to_vec();
+        combined.extend_from_slice(b"ls\r\n");
+        let consumed = dst.restore_snapshot(&combined).unwrap().unwrap();
+        assert_eq!(consumed, snap.len());
+        assert_eq!(dst.line(0).text(), "first");
+        assert_eq!(dst.line(1).text(), "green");
+        assert_eq!(dst.line(2).text(), "prompt>");
+
+        dst.feed(&combined[consumed..]);
+        assert_eq!(dst.line(2).text(), "prompt> ls");
     }
 }

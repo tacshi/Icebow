@@ -280,6 +280,14 @@ pub enum Update {
     RexList(Box<alton_proto::RexListSnapshot>),
     RexRead(Box<alton_proto::RexPaneSnapshot>),
     RexPane(Box<alton_proto::RexPaneSnapshot>),
+    RexOutput {
+        host_id: String,
+        session_id: String,
+        block_id: String,
+        data: Vec<u8>,
+        fresh: bool,
+        nonce: Option<u64>,
+    },
     RexSent(Box<alton_proto::RexSendOutcome>),
     RexStarted(Box<alton_proto::RexStartOutcome>),
 }

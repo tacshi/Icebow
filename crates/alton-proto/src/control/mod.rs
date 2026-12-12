@@ -107,6 +107,18 @@ pub enum Frame {
     },
     /// Live terminal output & OSC 7501 metadata pushed for a watched Rex pane.
     RexPane(Box<RexPaneSnapshot>),
+    /// Live binary stream chunk (`rex.data.terminal.v1` snapshot + raw PTY bytes, or VT fallback)
+    /// pushed for a watched Rex pane.
+    RexOutput {
+        host_id: String,
+        session_id: String,
+        block_id: String,
+        data: Bytes,
+        #[serde(default, skip_serializing_if = "is_false")]
+        fresh: bool,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        nonce: Option<u64>,
+    },
     Bye {
         reason: String,
     },
@@ -951,7 +963,7 @@ pub enum Call {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         from_session: Option<SessionId>,
     },
-    /// Starts or stops live streaming updates (`Frame::RexPane`) for one Rex terminal block.
+    /// Starts or stops live streaming updates (`Frame::RexPane` + `Frame::RexOutput`) for one Rex terminal block.
     #[serde(rename = "rex.watch")]
     RexWatch {
         #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -963,6 +975,12 @@ pub enum Call {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         lines: Option<usize>,
     },
+    /// Writes raw interactive keystrokes/bytes directly to a Rex terminal block.
+    #[serde(rename = "rex.write")]
+    RexWrite { host: String, session: String, block: String, data: Bytes },
+    /// Requests a new column/row size for a Rex terminal block.
+    #[serde(rename = "rex.resize")]
+    RexResize { host: String, session: String, block: String, cols: u16, rows: u16 },
     /// Lists peers currently visible on Alton's built-in Tailscale tailnet.
     #[serde(rename = "rex.tailnet_peers")]
     RexTailnetPeers {},

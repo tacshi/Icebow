@@ -16,10 +16,7 @@ use alton_proto::{
 };
 
 use crate::{
-    link::{
-        By, CanvasRef, CompactionRef, Link, PluginCardRef, Printed, RoleRef, Said, SpawnedRef, Step,
-        Update,
-    },
+    link::{By, CanvasRef, CompactionRef, Link, PluginCardRef, Printed, RoleRef, Said, SpawnedRef, Step, Update},
     pair,
     sessions::{Heard, Sessions},
 };
@@ -950,6 +947,9 @@ impl Keeper {
                     emit(&self.hear, Update::PreviewCommand { request_id, session, command })
                 }
                 Frame::RexPane(pane) => emit(&self.hear, Update::RexPane(pane)),
+                Frame::RexOutput { host_id, session_id, block_id, data, fresh, nonce } => {
+                    emit(&self.hear, Update::RexOutput { host_id, session_id, block_id, data: data.0, fresh, nonce })
+                }
                 Frame::Bye { reason } => return Err(reason),
                 Frame::Hello(_) | Frame::Req { .. } => {}
             }

@@ -422,6 +422,48 @@ impl Host {
         self.rex.read_snapshot(host, session, block, lines).await
     }
 
+    pub(crate) fn rex_write_raw(&self, host: &str, session: &str, block: &str, data: &[u8]) -> Result<()> {
+        self.rex.write_raw(host, session, block, data)
+    }
+
+    pub(crate) fn rex_resize(&self, host: &str, session: &str, block: &str, cols: u16, rows: u16) -> Result<()> {
+        self.rex.resize(host, session, block, cols, rows)
+    }
+
+    pub(crate) async fn rex_open_terminal_stream(
+        &self,
+        host: &str,
+        session: &str,
+        block: Option<&str>,
+    ) -> Result<devices::RexLiveStream> {
+        self.rex.open_terminal_stream(host, session, block).await
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) async fn rex_resume_terminal_stream(
+        &self,
+        host_id: String,
+        session_id: String,
+        block_id: String,
+        dial_host: String,
+        port: u16,
+        reconnect_token: [u8; 16],
+        bytes_received: u64,
+    ) -> Result<devices::RexLiveStream> {
+        self.rex
+            .resume_terminal_stream(host_id, session_id, block_id, dial_host, port, reconnect_token, bytes_received)
+            .await
+    }
+
+    pub(crate) async fn rex_read_vt_fallback(
+        &self,
+        host: &str,
+        session: &str,
+        block: Option<&str>,
+    ) -> Result<(String, String, String, Vec<u8>)> {
+        self.rex.read_vt_fallback(host, session, block).await
+    }
+
     pub(crate) fn is_plugin_peer_pid(&self, pid: u32) -> bool {
         self.plugins.is_plugin_peer_pid(pid)
     }
@@ -896,6 +938,14 @@ impl Host {
                     .await
             }
             Call::RexWatch { .. } => Ok(Value::Null),
+            Call::RexWrite { host, session, block, data } => {
+                self.rex.write_raw(&host, &session, &block, &data.0)?;
+                Ok(Value::Null)
+            }
+            Call::RexResize { host, session, block, cols, rows } => {
+                self.rex.resize(&host, &session, &block, cols, rows)?;
+                Ok(Value::Null)
+            }
             Call::RexTailnetPeers {} => {
                 let peers = self.rex.tailnet_peers().await?;
                 Ok(json!({ "peers": peers }))

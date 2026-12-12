@@ -173,35 +173,164 @@ impl Following {
         self.unwatch_rex();
         let output = self.output.clone();
         let task = tokio::spawn(async move {
-            const LIVE_POLL: std::time::Duration = std::time::Duration::from_millis(750);
+            let meta_host = host.clone();
+            let meta_output = output.clone();
+            let meta_rex_host = rex_host.clone();
+            let meta_session = session.clone();
+            let meta_block = block.clone();
+            let stream_healthy = Arc::new(std::sync::atomic::AtomicBool::new(false));
+            let meta_healthy = stream_healthy.clone();
+
+            struct AbortOnDrop(tokio::task::JoinHandle<()>);
+            impl Drop for AbortOnDrop {
+                fn drop(&mut self) {
+                    self.0.abort();
+                }
+            }
+
+            let _stream_guard = AbortOnDrop(tokio::spawn(async move {
+                const CHUNK_CAP: usize = 64 * 1024;
+                let mut backoff = std::time::Duration::from_secs(1);
+                let mut resume_state: Option<(String, String, String, String, u16, [u8; 16], u64)> = None;
+                let mut last_vt_fallback: Option<Vec<u8>> = None;
+
+                loop {
+                    let opened = if let Some((h_id, s_id, b_id, dial_host, port, token, offset)) = resume_state.take() {
+                        match host.rex_resume_terminal_stream(h_id, s_id, b_id, dial_host, port, token, offset).await {
+                            Ok(s) => Ok((s, false)),
+                            Err(_) => host
+                                .rex_open_terminal_stream(&rex_host, &session, block.as_deref())
+                                .await
+                                .map(|s| (s, true)),
+                        }
+                    } else {
+                        host.rex_open_terminal_stream(&rex_host, &session, block.as_deref()).await.map(|s| (s, true))
+                    };
+
+                    match opened {
+                        Ok((mut live, mut first_frame)) => {
+                            stream_healthy.store(true, std::sync::atomic::Ordering::Relaxed);
+                            last_vt_fallback = None;
+                            backoff = std::time::Duration::from_secs(1);
+                            let nonce = live.channel_nonce();
+                            let h_id = live.host_id.clone();
+                            let s_id = live.session_id.clone();
+                            let b_id = live.block_id.clone();
+                            let dial_host = live.dial_host.clone();
+                            let port = live.port;
+
+                            loop {
+                                match live.next_chunk().await {
+                                    Ok(Some(chunk)) => {
+                                        for part in chunk.chunks(CHUNK_CAP) {
+                                            let fresh = first_frame;
+                                            first_frame = false;
+                                            if output
+                                                .send(Frame::RexOutput {
+                                                    host_id: h_id.clone(),
+                                                    session_id: s_id.clone(),
+                                                    block_id: b_id.clone(),
+                                                    data: Bytes(part.to_vec()),
+                                                    fresh,
+                                                    nonce: Some(nonce),
+                                                })
+                                                .await
+                                                .is_err()
+                                            {
+                                                return;
+                                            }
+                                        }
+                                    }
+                                    Ok(None) => {
+                                        // Stream closed cleanly (e.g. block closed or server restart).
+                                        break;
+                                    }
+                                    Err(_) => {
+                                        if live.bytes_received() > 0 {
+                                            resume_state = Some((
+                                                h_id,
+                                                s_id,
+                                                b_id,
+                                                dial_host,
+                                                port,
+                                                live.reconnect_token(),
+                                                live.bytes_received(),
+                                            ));
+                                        }
+                                        break;
+                                    }
+                                }
+                            }
+                            stream_healthy.store(false, std::sync::atomic::Ordering::Relaxed);
+                        }
+                        Err(_) => {
+                            stream_healthy.store(false, std::sync::atomic::Ordering::Relaxed);
+                            if let Ok((h_id, s_id, b_id, vt)) =
+                                host.rex_read_vt_fallback(&rex_host, &session, block.as_deref()).await
+                                && last_vt_fallback.as_ref() != Some(&vt)
+                            {
+                                last_vt_fallback = Some(vt.clone());
+                                let mut first = true;
+                                for part in vt.chunks(CHUNK_CAP) {
+                                    let fresh = first;
+                                    first = false;
+                                    if output
+                                        .send(Frame::RexOutput {
+                                            host_id: h_id.clone(),
+                                            session_id: s_id.clone(),
+                                            block_id: b_id.clone(),
+                                            data: Bytes(part.to_vec()),
+                                            fresh,
+                                            nonce: None,
+                                        })
+                                        .await
+                                        .is_err()
+                                    {
+                                        return;
+                                    }
+                                }
+                            }
+                        }
+                    }
+
+                    tokio::time::sleep(backoff).await;
+                    backoff = (backoff * 2).min(std::time::Duration::from_secs(5));
+                }
+            }));
+
+            // Keep Rex metadata (OSC 7501 status, pwd, title, handoff snapshot) synchronized.
+            const HEALTHY_META_POLL: std::time::Duration = std::time::Duration::from_secs(4);
+            const FALLBACK_META_POLL: std::time::Duration = std::time::Duration::from_millis(750);
             const EVENT_DEBOUNCE: std::time::Duration = std::time::Duration::from_millis(120);
 
-            let mut events = host.subscribe_rex_pane_events();
+            let mut events = meta_host.subscribe_rex_pane_events();
             let mut last_sent: Option<alton_proto::RexPaneSnapshot> = None;
             let mut resolved_key: Option<(String, String, String)> = None;
 
-            let mut poll = tokio::time::interval(LIVE_POLL);
-            poll.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
-            poll.tick().await;
-
-            // Emit an initial snapshot immediately.
-            if let Ok(mut snap) = host.rex_read_snapshot(&rex_host, &session, block.as_deref(), lines).await {
+            if let Ok(mut snap) =
+                meta_host.rex_read_snapshot(&meta_rex_host, &meta_session, meta_block.as_deref(), lines).await
+            {
                 cap_rex_pane_output(&mut snap);
                 resolved_key = Some((snap.host_id.clone(), snap.session_id.clone(), snap.block_id.clone()));
                 last_sent = Some(snap.clone());
-                if output.send(Frame::RexPane(Box::new(snap))).await.is_err() {
+                if meta_output.send(Frame::RexPane(Box::new(snap))).await.is_err() {
                     return;
                 }
             }
 
             loop {
+                let wait = if meta_healthy.load(std::sync::atomic::Ordering::Relaxed) {
+                    HEALTHY_META_POLL
+                } else {
+                    FALLBACK_META_POLL
+                };
                 let triggered = tokio::select! {
-                    _ = poll.tick() => true,
+                    _ = tokio::time::sleep(wait) => true,
                     ev = events.recv() => match ev {
                         Ok((ev_host, ev_session, ev_block)) => {
                             let matches = match &resolved_key {
                                 Some((h, s, b)) => ev_host == *h && ev_session == *s && ev_block == *b,
-                                None => ev_session == session && block.as_deref().is_none_or(|b| b == ev_block),
+                                None => ev_session == meta_session && meta_block.as_deref().is_none_or(|b| b == ev_block),
                             };
                             if matches {
                                 tokio::time::sleep(EVENT_DEBOUNCE).await;
@@ -212,18 +341,22 @@ impl Following {
                             }
                         }
                         Err(RecvError::Lagged(_)) => true,
-                        Err(RecvError::Closed) => return,
+                        Err(RecvError::Closed) => {
+                            return;
+                        }
                     }
                 };
                 if !triggered {
                     continue;
                 }
-                if let Ok(mut snap) = host.rex_read_snapshot(&rex_host, &session, block.as_deref(), lines).await {
+                if let Ok(mut snap) =
+                    meta_host.rex_read_snapshot(&meta_rex_host, &meta_session, meta_block.as_deref(), lines).await
+                {
                     cap_rex_pane_output(&mut snap);
                     resolved_key = Some((snap.host_id.clone(), snap.session_id.clone(), snap.block_id.clone()));
                     if last_sent.as_ref() != Some(&snap) {
                         last_sent = Some(snap.clone());
-                        if output.send(Frame::RexPane(Box::new(snap))).await.is_err() {
+                        if meta_output.send(Frame::RexPane(Box::new(snap))).await.is_err() {
                             return;
                         }
                     }
@@ -931,6 +1064,12 @@ impl Connection {
                     }
                 }
                 Ok(Value::Null)
+            }
+            Call::RexWrite { host, session, block, data } => {
+                self.host.rex_write_raw(&host, &session, &block, &data.0).map(|()| Value::Null)
+            }
+            Call::RexResize { host, session, block, cols, rows } => {
+                self.host.rex_resize(&host, &session, &block, cols, rows).map(|()| Value::Null)
             }
             call => self.host.answer_on(call, self.device.as_ref(), self.screen()).await,
         }

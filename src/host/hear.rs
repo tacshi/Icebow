@@ -77,6 +77,9 @@ impl Host {
             }
             Update::RexList(list) => self.hear_rex_list(*list),
             Update::RexRead(pane) | Update::RexPane(pane) => self.hear_rex_read(*pane),
+            Update::RexOutput { host_id, session_id, block_id, data, fresh, nonce } => {
+                self.hear_rex_output(host_id, session_id, block_id, data, fresh, nonce);
+            }
             Update::RexSent(sent) => self.hear_rex_sent(*sent),
             Update::RexStarted(started) => self.hear_rex_started(*started),
             Update::Reach { .. }
@@ -643,6 +646,28 @@ impl Host {
                 r.pane_error = None;
             }
         });
+    }
+
+    fn hear_rex_output(
+        &self,
+        host_id: String,
+        session_id: String,
+        block_id: String,
+        data: Vec<u8>,
+        fresh: bool,
+        nonce: Option<u64>,
+    ) {
+        let ready = self.rex_stream_ready;
+        let unsupported = self.rex_stream_unsupported;
+        self.rex_feed.with(|feed| {
+            feed.take(&host_id, &session_id, &block_id, data, fresh, nonce, ready, unsupported);
+        });
+        if self.rex.with_untracked(|r| r.pane_loading) {
+            self.rex.update(|r| {
+                r.pane_loading = false;
+                r.pane_error = None;
+            });
+        }
     }
 
     fn hear_rex_started(&self, started: alton_proto::RexStartOutcome) {

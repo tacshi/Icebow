@@ -6,7 +6,7 @@ use nsh_core::{element::desktop::MenuItem, keymap::When, prelude::*, time::unix_
 
 #[cfg(any(target_os = "macos", target_os = "ios", target_os = "windows"))]
 mod ghostty;
-mod keys;
+pub(crate) mod keys;
 
 use crate::{
     desk::Desk,

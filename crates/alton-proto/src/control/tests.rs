@@ -456,4 +456,43 @@ fn rex_start_watch_and_live_pane_frames_round_trip() {
     let encoded = wire(&pane);
     assert_eq!(encoded["frame"], "rex_pane");
     assert_eq!(serde_json::from_value::<Frame>(encoded).unwrap(), pane);
+
+    let out = Frame::RexOutput {
+        host_id: "studio".into(),
+        session_id: "session:1".into(),
+        block_id: "block:1".into(),
+        data: Bytes(b"GHOSTSNP\x00\x01".to_vec()),
+        fresh: true,
+        nonce: Some(42),
+    };
+    let encoded = wire(&out);
+    assert_eq!(encoded["frame"], "rex_output");
+    assert_eq!(serde_json::from_value::<Frame>(encoded).unwrap(), out);
+
+    let write = Frame::Req {
+        id: 52,
+        call: Call::RexWrite {
+            host: "studio".into(),
+            session: "session:1".into(),
+            block: "block:1".into(),
+            data: Bytes(b"ls\r".to_vec()),
+        },
+    };
+    let encoded = wire(&write);
+    assert_eq!(encoded["method"], "rex.write");
+    assert_eq!(serde_json::from_value::<Frame>(encoded).unwrap(), write);
+
+    let resize = Frame::Req {
+        id: 53,
+        call: Call::RexResize {
+            host: "studio".into(),
+            session: "session:1".into(),
+            block: "block:1".into(),
+            cols: 120,
+            rows: 36,
+        },
+    };
+    let encoded = wire(&resize);
+    assert_eq!(encoded["method"], "rex.resize");
+    assert_eq!(serde_json::from_value::<Frame>(encoded).unwrap(), resize);
 }

@@ -8,7 +8,7 @@ use super::{
     pane_subtitle,
     sidebar::sidebar_pane_title,
     status_badge,
-    view::{QuickReplyMode, new_pane_form, quick_reply_controls},
+    view::{blocked_attention_banner, new_pane_form},
 };
 use crate::ui::GitHubTone;
 
@@ -121,34 +121,31 @@ fn status_badge_formats_blocked_kind_and_tones() {
 }
 
 #[test]
-fn quick_reply_bar_renders_cleanly_on_phone_width_and_dispatches_actions() -> Result<(), Box<dyn std::error::Error>> {
+fn blocked_attention_banner_renders_cleanly_on_phone_width_without_input_box() -> Result<(), Box<dyn std::error::Error>>
+{
     use std::sync::{Arc, Mutex, OnceLock};
 
     use nsh_core::geometry::Points;
     use nsh_engine::{EngineConfig, Root};
     use nsh_testing::Headless;
 
-    static SENT: OnceLock<Arc<Mutex<Vec<(String, bool)>>>> = OnceLock::new();
-    let sent = SENT.get_or_init(|| Arc::new(Mutex::new(Vec::new()))).clone();
-    sent.lock().unwrap().clear();
+    static WRITTEN: OnceLock<Arc<Mutex<Vec<String>>>> = OnceLock::new();
+    let written = WRITTEN.get_or_init(|| Arc::new(Mutex::new(Vec::new()))).clone();
+    written.lock().unwrap().clear();
 
     #[component]
-    fn QuickReplyBench() -> impl IntoElement {
-        let log = SENT.get().unwrap().clone();
-        let draft = signal(String::new());
-        view().w(px(390.0)).child(quick_reply_controls(
-            draft,
-            || QuickReplyMode::Blocked,
-            || Some("Permission \u{00b7} Run cargo test?".to_owned()),
-            || false,
-            move |msg, submit| {
-                log.lock().unwrap().push((msg.to_owned(), submit));
+    fn BlockedBannerBench() -> impl IntoElement {
+        let log = WRITTEN.get().unwrap().clone();
+        view().w(px(390.0)).child(blocked_attention_banner(
+            Some("Permission \u{00b7} Run cargo test?".to_owned()),
+            move |bytes| {
+                log.lock().unwrap().push(bytes.to_owned());
             },
         ))
     }
 
-    let mut config = EngineConfig::new(Root::of::<QuickReplyBench>());
-    config.viewport = nsh_core::Size::new(Points(390.0), Points(240.0));
+    let mut config = EngineConfig::new(Root::of::<BlockedBannerBench>());
+    config.viewport = nsh_core::Size::new(Points(390.0), Points(160.0));
     let mut app = Headless::start(config).map_err(|e| e.to_string())?;
     app.wait_for("id:rex-quick-yes")?;
 
@@ -156,7 +153,6 @@ fn quick_reply_bar_renders_cleanly_on_phone_width_and_dispatches_actions() -> Re
     let no = app.screen().layout("id:rex-quick-no")?.ok_or("missing no")?.bounds;
     let enter = app.screen().layout("id:rex-quick-enter")?.ok_or("missing enter")?.bounds;
     let ctrl_c = app.screen().layout("id:rex-quick-ctrl-c")?.ok_or("missing ctrl-c")?.bounds;
-    let send = app.screen().layout("id:rex-quick-send")?.ok_or("missing send")?.bounds;
 
     assert!(yes.origin.x.0 + yes.size.width.0 <= no.origin.x.0 + 0.5, "Yes and No overlap: {yes:?}, {no:?}");
     assert!(no.origin.x.0 + no.size.width.0 <= enter.origin.x.0 + 0.5, "No and Enter overlap");
@@ -165,69 +161,15 @@ fn quick_reply_bar_renders_cleanly_on_phone_width_and_dispatches_actions() -> Re
             || enter.origin.y.0 + enter.size.height.0 <= ctrl_c.origin.y.0 + 0.5,
         "Enter and Ctrl+C overlap: {enter:?}, {ctrl_c:?}"
     );
-    assert!(
-        ctrl_c.origin.y.0 + ctrl_c.size.height.0 <= send.origin.y.0 + 0.5,
-        "Quick buttons must sit above Send row: {ctrl_c:?}, {send:?}"
-    );
+    // Input box has been removed; input happens directly in the interactive terminal.
+    assert!(app.screen().layout("id:rex-quick-input")?.is_none());
+    assert!(app.screen().layout("id:rex-quick-send")?.is_none());
 
     app.press("id:rex-quick-yes")?;
     app.press("id:rex-quick-ctrl-c")?;
 
-    let recorded = sent.lock().unwrap().clone();
-    assert_eq!(recorded, vec![("y".to_owned(), true), ("\u{0003}".to_owned(), false)]);
-    Ok(())
-}
-
-#[test]
-fn quick_reply_bar_hides_prompt_buttons_when_idle_and_shows_only_ctrl_c_when_working()
--> Result<(), Box<dyn std::error::Error>> {
-    use nsh_core::geometry::Points;
-    use nsh_engine::{EngineConfig, Root};
-    use nsh_testing::Headless;
-
-    #[component]
-    fn IdleBench() -> impl IntoElement {
-        let draft = signal(String::new());
-        view().w(px(390.0)).child(quick_reply_controls(
-            draft,
-            || QuickReplyMode::Idle,
-            || None,
-            || false,
-            |_, _| {},
-        ))
-    }
-
-    let mut cfg = EngineConfig::new(Root::of::<IdleBench>());
-    cfg.viewport = nsh_core::Size::new(Points(390.0), Points(160.0));
-    let mut idle_app = Headless::start(cfg).map_err(|e| e.to_string())?;
-    idle_app.wait_for("id:rex-quick-send")?;
-    assert!(idle_app.screen().layout("id:rex-quick-yes")?.is_none());
-    assert!(idle_app.screen().layout("id:rex-quick-no")?.is_none());
-    assert!(idle_app.screen().layout("id:rex-quick-enter")?.is_none());
-    assert!(idle_app.screen().layout("id:rex-quick-ctrl-c")?.is_none());
-    assert!(idle_app.screen().layout("id:rex-quick-return")?.is_some());
-
-    #[component]
-    fn WorkingBench() -> impl IntoElement {
-        let draft = signal(String::new());
-        view().w(px(390.0)).child(quick_reply_controls(
-            draft,
-            || QuickReplyMode::Working,
-            || None,
-            || false,
-            |_, _| {},
-        ))
-    }
-
-    let mut cfg = EngineConfig::new(Root::of::<WorkingBench>());
-    cfg.viewport = nsh_core::Size::new(Points(390.0), Points(160.0));
-    let mut working_app = Headless::start(cfg).map_err(|e| e.to_string())?;
-    working_app.wait_for("id:rex-quick-ctrl-c")?;
-    assert!(working_app.screen().layout("id:rex-quick-yes")?.is_none());
-    assert!(working_app.screen().layout("id:rex-quick-no")?.is_none());
-    assert!(working_app.screen().layout("id:rex-quick-enter")?.is_none());
-    assert!(working_app.screen().layout("id:rex-quick-ctrl-c")?.is_some());
-    assert!(working_app.screen().layout("id:rex-quick-esc")?.is_some());
+    let recorded = written.lock().unwrap().clone();
+    assert_eq!(recorded, vec!["y\r".to_owned(), "\u{0003}".to_owned()]);
     Ok(())
 }
 

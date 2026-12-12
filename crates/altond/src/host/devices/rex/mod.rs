@@ -11,6 +11,7 @@
 
 mod client;
 mod config;
+mod stream;
 
 use std::{
     collections::{HashMap, HashSet, VecDeque},
@@ -19,7 +20,7 @@ use std::{
     time::{Duration, Instant},
 };
 
-use alton_link::TsnetSupervisor;
+use alton_link::{TsnetStream, TsnetSupervisor};
 use alton_proto::{
     DEFAULT_REX_PORT, EmbeddedTailscaleState, Event, Item, RexBlockInfo, RexHostConfig, RexHostState, RexHostStatus,
     RexPaneSnapshot, RexSessionInfo, Saying, SessionId, SessionState, SessionSummary, TailscalePeer,
@@ -37,7 +38,36 @@ use self::{
         active_magic_dns_suffix, format_inbound_rex_message, load_configs, make_rex_id, matches_host,
         normalize_rex_host, resolve_rex_host, save_configs, tail_lines,
     },
+    stream::{REX_TERMINAL_SUBPROTOCOL, RexTerminalStream, decode_ticket},
 };
+
+/// Active live `rex.data.terminal.v1` stream for a watched Rex terminal block.
+pub(crate) struct RexLiveStream {
+    pub host_id: String,
+    pub session_id: String,
+    pub block_id: String,
+    pub dial_host: String,
+    pub port: u16,
+    stream: RexTerminalStream<tokio_rustls::client::TlsStream<TsnetStream>>,
+}
+
+impl RexLiveStream {
+    pub(crate) fn channel_nonce(&self) -> u64 {
+        self.stream.channel_nonce()
+    }
+
+    pub(crate) fn reconnect_token(&self) -> [u8; 16] {
+        self.stream.reconnect_token()
+    }
+
+    pub(crate) fn bytes_received(&self) -> u64 {
+        self.stream.bytes_received()
+    }
+
+    pub(crate) async fn next_chunk(&mut self) -> Result<Option<Vec<u8>>> {
+        self.stream.next_chunk().await
+    }
+}
 use super::{Pairing, Pushes};
 use crate::host::shared::{Change, Shared};
 
@@ -714,6 +744,143 @@ impl RexBridge {
     ) -> Result<Value> {
         let snap = self.read_snapshot(host, session, block, lines).await?;
         Ok(serde_json::to_value(snap)?)
+    }
+
+    /// Writes raw interactive keystrokes/bytes straight to a Rex terminal block without a
+    /// `session.list` lookup, enqueueing in strict FIFO order on the live control WebSocket.
+    pub(in crate::host) fn write_raw(&self, host: &str, session_id: &str, block_id: &str, data: &[u8]) -> Result<()> {
+        if data.is_empty() {
+            return Ok(());
+        }
+        let (_cfg, client) = self.connected_client(host)?;
+        let text = String::from_utf8_lossy(data);
+        client.fire(
+            "com.superlogical.terminal.write",
+            json!({
+                "session_id": session_id,
+                "block_id": block_id,
+                "args": { "data": text },
+            }),
+        )
+    }
+
+    /// Requests a new column/row size for a Rex terminal block on the live control WebSocket.
+    pub(in crate::host) fn resize(
+        &self,
+        host: &str,
+        session_id: &str,
+        block_id: &str,
+        cols: u16,
+        rows: u16,
+    ) -> Result<()> {
+        if cols == 0 || rows == 0 {
+            return Ok(());
+        }
+        let (_cfg, client) = self.connected_client(host)?;
+        client.fire(
+            "com.superlogical.terminal.resize",
+            json!({
+                "session_id": session_id,
+                "block_id": block_id,
+                "args": {
+                    "columns": cols,
+                    "rows": rows,
+                },
+            }),
+        )
+    }
+
+    /// Opens a real-time `rex.data.terminal.v1` binary stream (`/api/data`) for one Rex terminal block.
+    pub(in crate::host) async fn open_terminal_stream(
+        self: &Arc<Self>,
+        host: &str,
+        session: &str,
+        block: Option<&str>,
+    ) -> Result<RexLiveStream> {
+        let (cfg, client) = self.connected_client(host)?;
+        let (session_id, block_id) = match block {
+            Some(blk) if session.starts_with("session:") && blk.starts_with("block:") => {
+                (session.to_owned(), blk.to_owned())
+            }
+            _ => {
+                let target = resolve_rex_block(&client, session, block).await?;
+                (target.session_id, target.block_id)
+            }
+        };
+
+        // `data.connect` requires an explicit session attachment (`session.attach_all` alone is not enough).
+        let _ = client.call("session.attach", json!({ "session_id": session_id }), Duration::from_secs(5)).await;
+
+        let ticket_resp = client
+            .call(
+                "data.connect",
+                json!({
+                    "session_id": session_id,
+                    "block_id": block_id,
+                    "data_ref_id": "terminal",
+                    "subprotocol": REX_TERMINAL_SUBPROTOCOL,
+                }),
+                REX_RPC_TIMEOUT,
+            )
+            .await
+            .context("request Rex terminal data ticket")?;
+        let ticket_str = ticket_resp["ticket"]
+            .as_str()
+            .filter(|s| !s.is_empty())
+            .ok_or_else(|| anyhow::anyhow!("Rex data.connect returned no ticket"))?;
+        let ticket = decode_ticket(ticket_str)?;
+
+        let suffix = active_magic_dns_suffix(&self.tsnet.status());
+        let dial_host = resolve_rex_host(&cfg.host, suffix.as_deref())?;
+        let raw = self.tsnet.dial_raw(&dial_host, cfg.port).await.context("dial Rex data endpoint")?;
+        let stream = stream::connect_tls(raw, &dial_host, cfg.port, ticket).await?;
+
+        Ok(RexLiveStream { host_id: cfg.id, session_id, block_id, dial_host, port: cfg.port, stream })
+    }
+
+    /// Resumes a previously dropped `rex.data.terminal.v1` data stream from `bytes_received`.
+    pub(in crate::host) async fn resume_terminal_stream(
+        self: &Arc<Self>,
+        host_id: String,
+        session_id: String,
+        block_id: String,
+        dial_host: String,
+        port: u16,
+        reconnect_token: [u8; 16],
+        bytes_received: u64,
+    ) -> Result<RexLiveStream> {
+        let raw = self.tsnet.dial_raw(&dial_host, port).await.context("dial Rex data endpoint for resume")?;
+        let stream = stream::resume_tls(raw, &dial_host, port, reconnect_token, bytes_received).await?;
+        Ok(RexLiveStream { host_id, session_id, block_id, dial_host, port, stream })
+    }
+
+    /// Fallback snapshot formatted with VT escape sequences (`format: "vt"`) when `/api/data` is unavailable.
+    pub(in crate::host) async fn read_vt_fallback(
+        self: &Arc<Self>,
+        host: &str,
+        session: &str,
+        block: Option<&str>,
+    ) -> Result<(String, String, String, Vec<u8>)> {
+        let (cfg, client) = self.connected_client(host)?;
+        let target = resolve_rex_block(&client, session, block).await?;
+        let resp = client
+            .call(
+                "com.superlogical.terminal.format",
+                json!({
+                    "session_id": target.session_id,
+                    "block_id": target.block_id,
+                    "args": {
+                        "format": "vt",
+                        "trim": false,
+                        "unwrap": false,
+                    },
+                }),
+                REX_RPC_TIMEOUT,
+            )
+            .await
+            .context("read Rex terminal VT snapshot")?;
+        let content = resp["content"].as_str().unwrap_or_default().as_bytes().to_vec();
+        Ok((cfg.id, target.session_id, target.block_id, content))
     }
 
     fn connected_client(&self, host_query: &str) -> Result<(RexHostConfig, RexClient)> {
