@@ -219,3 +219,24 @@ fn stopped_resume_kind_distinguishes_interrupted_user_stopped_and_suppressed_sta
     let done = alton_proto::SessionSummary { state: alton_proto::SessionState::Done, ..base };
     assert_eq!(stopped_resume_kind(&done), None);
 }
+
+#[test]
+fn active_alton_count_excludes_settled_and_archived_sessions() {
+    use alton_proto::{SessionId, SessionState, SessionSummary};
+
+    use super::inbox::{gone, is_active_alton};
+
+    let make = |state, settled, archived, pinned| SessionSummary {
+        state,
+        settled,
+        archived,
+        pinned,
+        ..gone(&SessionId("w1".into()))
+    };
+    assert!(is_active_alton(&make(SessionState::Waiting, false, false, false)));
+    assert!(is_active_alton(&make(SessionState::Running, false, false, false)));
+    assert!(is_active_alton(&make(SessionState::Done, false, false, false)));
+    assert!(is_active_alton(&make(SessionState::Done, true, false, true)), "pinned sessions stay above Settled");
+    assert!(!is_active_alton(&make(SessionState::Done, true, false, false)), "settled sessions are folded");
+    assert!(!is_active_alton(&make(SessionState::Done, false, true, false)), "archived sessions are hidden");
+}

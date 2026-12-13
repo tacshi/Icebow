@@ -11,10 +11,7 @@ use super::super::{
     settings::{self, Open},
     simulator, terminal, tray,
 };
-use super::chrome::{
-    any_rex_shown, away, bar_title, beside, list_away, new_session, quota_entries, rex_total_blocked_count,
-    toggle_rex_sidebar,
-};
+use super::chrome::{away, bar_title, beside, list_away, new_session, quota_entries};
 use crate::{
     desk::Desk,
     host::Host,
@@ -24,8 +21,6 @@ use crate::{
 
 /// The GitHub button's glyph on iOS, the one Alton draws elsewhere: SF Symbols has no pull request.
 static PULL_REQUEST: std::sync::LazyLock<String> = std::sync::LazyLock::new(|| Icon::PullRequest.bar_symbol());
-/// The Rex button's glyph on iOS: the monochrome Rex mark drawn everywhere else in Alton.
-static REX_MARK: std::sync::LazyLock<String> = std::sync::LazyLock::new(|| Icon::Rex.bar_symbol());
 
 /// What the system's bar over the list and over a session holds (phones and tablets).
 #[derive(Clone, Copy)]
@@ -199,28 +194,6 @@ impl Bars {
         .shown_when(move || desk.current().github_shown())
     }
 
-    fn rex(self) -> BarButton {
-        let Self { desk, .. } = self;
-        let name = move || {
-            let shown = desk.prefs().rex_in_sidebar();
-            let blocked = rex_total_blocked_count(desk);
-            if blocked > 0 {
-                SharedString::from(format!(
-                    "{} Rex: {blocked} needs attention",
-                    if shown { "Hide" } else { "Show" }
-                ))
-            } else if shown {
-                SharedString::from("Hide Rex in list")
-            } else {
-                SharedString::from("Show Rex in list")
-            }
-        };
-        BarButton::new("open-rex", Icon::Rex, &REX_MARK, name, move || toggle_rex_sidebar(desk))
-            .shown_when(move || any_rex_shown(desk))
-            .open_while(move || desk.prefs().rex_in_sidebar(), &REX_MARK)
-            .waiting(move || rex_total_blocked_count(desk) > 0, &REX_MARK)
-    }
-
     fn quota(self) -> BarButton {
         let Self { desk, quota, .. } = self;
         BarButton::new(
@@ -272,7 +245,7 @@ impl Bars {
                     .justify_between()
                     .gap_2()
                     .pointer_events(PointerEvents::BoxNone)
-                    .child(capsule([self.settings(), self.github(), self.rex(), self.computer(), self.quota()]))
+                    .child(capsule([self.settings(), self.github(), self.computer(), self.quota()]))
                     .child(capsule_button(self.new_session()))
             },
         )
@@ -304,7 +277,7 @@ impl Bars {
             .items_center()
             .justify_between()
             .gap_2()
-            .child(capsule([self.settings(), self.github(), self.rex()]))
+            .child(capsule([self.settings(), self.github()]))
             .child(capsule_button(self.new_session()))
     }
 
@@ -337,7 +310,6 @@ impl Bars {
         let trail = [
             self.settings().shown_when(hidden),
             self.github().shown_when(hidden),
-            self.rex().shown_when(hidden),
             results,
             self.screen(),
             simulator,

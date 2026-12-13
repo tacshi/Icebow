@@ -390,7 +390,7 @@ impl ActionId {
             Self::NavPaletteSessions => "Open the quick session switcher.",
             Self::NavSettings => "Open Alton Settings.",
             Self::NavGitHub => "Browse pull requests and issues.",
-            Self::NavRex => "Show or hide Rex panes in the sidebar, or jump to a blocked pane.",
+            Self::NavRex => "Switch between Alton and Rex tabs in the sidebar, or jump to a blocked pane.",
             Self::FeedScrollUp => "Scroll the active conversation up.",
             Self::FeedScrollDown => "Scroll the active conversation down.",
             Self::ComposerFocus => "Move keyboard focus into or out of the Line composer.",
@@ -562,9 +562,9 @@ impl ActionId {
                 keyboard
                     .into_iter()
                     .filter(|binding| {
-                        binding.keystroke(os).is_some_and(|stroke| {
-                            stroke.modifiers.cmd || stroke.modifiers.ctrl || stroke.modifiers.alt
-                        })
+                        binding
+                            .keystroke(os)
+                            .is_some_and(|stroke| stroke.modifiers.cmd || stroke.modifiers.ctrl || stroke.modifiers.alt)
                     })
                     .collect()
             }

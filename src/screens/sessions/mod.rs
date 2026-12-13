@@ -18,7 +18,7 @@ mod pages;
 use bars::Bars;
 use chrome::{
     WhereListed, agents_quota_sheet, any_rex_shown, away, bar_title, beside, corner_foot, new_session, open_search,
-    rex_total_blocked_count, side_foot, tablet_foot, toggle_rex_sidebar,
+    rex_total_blocked_count, side_foot, sidebar_source_tabs, tablet_foot,
 };
 use feed::open_session_link;
 use files::looked_at;
@@ -43,11 +43,10 @@ use crate::{
     stage::SurfaceId,
     ui::{
         BarTitle, HostGlowInput, Icon, Ink, LineField, OpenLink, PaneSwipes, QuoteCover, STRONG, Top, Type,
-        action_tooltip, away_mark, bar, bar_row, bindable, border_glow, for_form, frame, frame_with_swipes, hint_on,
-        ink, label, leave_room_underneath, list_head, panes, pressable, quick_bind_overlay, resolve_glow, side_list,
-        side_search, sidebar_icon_button, small_icon_button, stack, stacked, steps_aside, toast, waiting_icon_button,
-        controller_connected_banner,
-        way_button,
+        action_tooltip, away_mark, bar, bar_row, bindable, border_glow, controller_connected_banner, for_form, frame,
+        frame_with_swipes, hint_on, ink, label, leave_room_underneath, list_head, panes, pressable, quick_bind_overlay,
+        resolve_glow, side_list, side_search, sidebar_icon_button, small_icon_button, stack, stacked, steps_aside,
+        toast, way_button,
     },
 };
 
@@ -336,32 +335,6 @@ fn top(
                     )
                 },
             ))
-            .child(when(
-                move || any_rex_shown(desk),
-                move || {
-                    let base = move || {
-                        let shown = desk.prefs().rex_in_sidebar();
-                        let blocked = rex_total_blocked_count(desk);
-                        if blocked > 0 {
-                            SharedString::from(format!(
-                                "{} Rex in list \u{00b7} {blocked} needs attention",
-                                if shown { "Hide" } else { "Show" }
-                            ))
-                        } else if shown {
-                            SharedString::from("Hide Rex in list")
-                        } else {
-                            SharedString::from("Show Rex in list")
-                        }
-                    };
-                    let tip = action_tooltip(base, ActionId::NavRex);
-                    bindable(
-                        ActionId::NavRex,
-                        waiting_icon_button(Icon::Rex, tip, move || rex_total_blocked_count(desk) > 0)
-                            .test_id("open-rex")
-                            .on_press(move || toggle_rex_sidebar(desk)),
-                    )
-                },
-            ))
     });
     let away = move || away(desk);
     let away = when(move || !away().is_empty(), move || view().ml_2().child(away_mark(away)));
@@ -426,12 +399,15 @@ fn new_button(
     )
 }
 
-/// Above the sessions beside the open one on a computer: the field that searches them.
+/// Above the sessions beside the open one on a computer: the field that searches them, followed
+/// by the `Alton | Rex` source tabs when Rex is configured.
 /// (New session sits in the top bar beside Glance so it stays reachable when the list hides.)
-fn side_head(desk: Desk, finder: ElementRef) -> impl IntoElement {
+fn side_head(desk: Desk, finder: ElementRef, rex_open: rex::Open) -> impl IntoElement {
     let typed = move || desk.searching().unwrap_or_default();
     let search = side_search(finder, typed, move |typed| desk.set_search(Some(typed)), move || desk.set_search(None));
-    list_head(search, None::<View>)
+    view()
+        .child(list_head(search, None::<View>))
+        .child(when(move || any_rex_shown(desk), move || view().mb_1p5().child(sidebar_source_tabs(desk, rex_open))))
 }
 
 fn screen(desk: Desk, open: Open, ways: Ways) -> impl IntoElement {
@@ -708,7 +684,7 @@ fn screen(desk: Desk, open: Open, ways: Ways) -> impl IntoElement {
                 rex::open_default(desk, host, ways.rex, true);
                 return true;
             }
-            toggle_rex_sidebar(desk);
+            ways.rex.toggle_tab(desk);
             true
         });
         kb.register_action(ActionId::SessionNextWaiting, move || desk.open_next_waiting());
@@ -809,7 +785,7 @@ fn screen(desk: Desk, open: Open, ways: Ways) -> impl IntoElement {
     let stage_full = move || right_stage.is_full() && !desk.glancing();
     if panes() && !is_desktop() {
         let (groups, folds) = inbox(desk, ways.rex);
-        let list = side_list(quiet_head(desk, finder), groups, folds, tablet_foot(desk, bars.side_dock()));
+        let list = side_list(quiet_head(desk, finder, ways.rex), groups, folds, tablet_foot(desk, bars.side_dock()));
         let side = stacked("side", Some(bars.side()), || {}, list);
         let pane = stacked("pane", Some(bars.pane()), || {}, pane(desk, field, ways.gh, ways.rex, composing, open));
         let (side, pane) = (stack(side, None::<View>), stack(pane, None::<View>));
@@ -839,7 +815,7 @@ fn screen(desk: Desk, open: Open, ways: Ways) -> impl IntoElement {
         let right_bar = top(desk, field, open, ways, finder, terminal_host, true);
         let pane = glance::over(desk, ways.rex, pane(desk, field, ways.gh, ways.rex, composing, open));
         let (groups, folds) = inbox(desk, ways.rex);
-        let side = side_list(side_head(desk, finder), groups, folds, side_foot(desk, open, ways.gh));
+        let side = side_list(side_head(desk, finder, ways.rex), groups, folds, side_foot(desk, open, ways.gh));
         let line = steps_aside(move || desk.glancing() || ways.rex.is_active(), line);
         let docked_stage = stage::docked(desk, move || beside(desk), field);
         frame(

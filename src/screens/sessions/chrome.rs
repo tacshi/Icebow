@@ -1,6 +1,8 @@
 //! Shared status notices, quota/update/tunnel footers, and session navigation helpers used across
 //! the desktop, tablet, and phone session layouts.
 
+use std::rc::Rc;
+
 use alton_client::Link;
 use alton_proto::{HostSettings, SessionSummary};
 use nsh_core::prelude::*;
@@ -10,14 +12,14 @@ use super::super::{
     panels::rex,
     settings::{self, Open},
 };
+use super::inbox::{is_active_alton, needs_you};
 use crate::{
     desk::Desk,
     host::Host,
     keybindings::ActionId,
     ui::{
-        BarTitle, Corner, INSTANT, Icon, Ink, LineField, QuotaEntry, STRONG, TunnelRow, Type, Updates, Updating,
-        action_tooltip, bindable, corner, foot_icon_button, glides, hint_on, icon, ink, label, panes, pressable,
-        quota_sheet, quota_strip, tunnels_card, update_button,
+        BarTitle, Icon, LineField, QuotaEntry, SidebarTabItem, TunnelRow, Updates, Updating, action_tooltip, bindable,
+        foot_icon_button, panes, quota_sheet, quota_strip, sidebar_tabs, tunnels_card, update_button,
     },
 };
 
@@ -149,17 +151,57 @@ pub(super) fn rex_total_blocked_count(desk: Desk) -> usize {
     desk.hosts().into_iter().map(|h| h.rex_blocked_count()).sum()
 }
 
-pub(super) fn toggle_rex_sidebar(desk: Desk) {
-    let next = !untracked(|| desk.prefs().rex_in_sidebar());
-    glides();
-    desk.prefs().set_rex_in_sidebar(next);
-    if next {
-        for host in untracked(|| desk.hosts()) {
-            if host.rex_shown() && !host.rex_cache().with_untracked(|r| r.list_loading) {
-                host.rex_refresh_list(None);
-            }
-        }
-    }
+pub(super) fn alton_active_count(desk: Desk) -> usize {
+    desk.sessions()
+        .into_iter()
+        .filter(|listed| listed.session.role.is_none() && is_active_alton(&listed.session))
+        .count()
+}
+
+pub(super) fn alton_needs_count(desk: Desk) -> usize {
+    desk.sessions().into_iter().filter(|listed| listed.session.role.is_none() && needs_you(&listed.session)).count()
+}
+
+/// The `Alton | Rex` segmented tab bar shown directly under Search whenever at least one Rex host
+/// is configured.
+pub(super) fn sidebar_source_tabs(desk: Desk, rex_open: rex::Open) -> impl IntoElement {
+    when(
+        move || any_rex_shown(desk),
+        move || {
+            let items = vec![
+                SidebarTabItem {
+                    key: rex::SidebarTab::Alton.key(),
+                    test_id: "sidebar-tab-alton",
+                    label: "Alton",
+                    icon: None,
+                    count: Rc::new(move || alton_active_count(desk)),
+                    attention: Rc::new(move || alton_needs_count(desk) > 0),
+                },
+                SidebarTabItem {
+                    key: rex::SidebarTab::Rex.key(),
+                    test_id: "sidebar-tab-rex",
+                    label: "Rex",
+                    icon: None,
+                    count: Rc::new(move || rex_total_live_count(desk)),
+                    attention: Rc::new(move || rex_total_blocked_count(desk) > 0),
+                },
+            ];
+            sidebar_tabs(
+                "Session source",
+                items,
+                move || rex_open.tab().key(),
+                move |key| {
+                    if untracked(|| desk.searching().is_some()) {
+                        desk.set_search(None);
+                    }
+                    match key {
+                        "rex" => rex_open.show_rex_tab(desk),
+                        _ => rex_open.set_tab(rex::SidebarTab::Alton),
+                    }
+                },
+            )
+        },
+    )
 }
 
 pub(super) fn open_search(desk: Desk, finder: ElementRef) {
@@ -175,6 +217,7 @@ pub(super) fn new_session(desk: Desk, field: LineField, composing: Signal<bool>,
     batch(|| {
         desk.set_glancing(false);
         rex_open.close();
+        rex_open.set_tab(rex::SidebarTab::Alton);
         if !desk.current().connected()
             && let Some(connected) = desk.hosts().into_iter().find(|host| host.has_host() && host.connected())
         {
@@ -212,10 +255,6 @@ fn github_button(desk: Desk, gh: github::Open) -> impl IntoElement {
     )
 }
 
-fn rex_footer_label(panes_count: usize) -> SharedString {
-    if panes_count > 0 { SharedString::from(format!("Rex \u{00b7} {panes_count}")) } else { SharedString::from("Rex") }
-}
-
 fn rex_live_count(host: Host) -> usize {
     let cached = host.rex_cache().with(|r| r.list.as_ref().map(|l| rex::group_sessions(l).len()));
     if let Some(count) = cached {
@@ -230,88 +269,8 @@ fn rex_live_count(host: Host) -> usize {
     })
 }
 
-fn rex_total_live_count(desk: Desk) -> usize {
+pub(super) fn rex_total_live_count(desk: Desk) -> usize {
     desk.hosts().into_iter().map(rex_live_count).sum()
-}
-
-fn rex_button(desk: Desk) -> impl IntoElement {
-    when(
-        move || any_rex_shown(desk),
-        move || {
-            let shown = move || desk.prefs().rex_in_sidebar();
-            let base = move || {
-                let blocked = rex_total_blocked_count(desk);
-                if blocked > 0 {
-                    SharedString::from(format!(
-                        "{} Rex in sidebar \u{00b7} {blocked} needs attention",
-                        if shown() { "Hide" } else { "Show" }
-                    ))
-                } else if shown() {
-                    SharedString::from("Hide Rex in sidebar")
-                } else {
-                    SharedString::from("Show Rex in sidebar")
-                }
-            };
-            let tip = action_tooltip(base, ActionId::NavRex);
-            let blocked = move || rex_total_blocked_count(desk) > 0;
-            let count = move || rex_total_live_count(desk);
-            let pill = pressable()
-                .flex_row()
-                .items_center()
-                .gap_1p5()
-                .h(px(28.0))
-                .px_2()
-                .rounded(|| corner(Corner::Medium))
-                .border_1()
-                .transition_all()
-                .duration(INSTANT)
-                .ease_out()
-                .border_color(move || {
-                    if shown() && blocked() {
-                        ink(Ink::Attention).opacity(0.55)
-                    } else if shown() {
-                        nsh_base::theme().border
-                    } else {
-                        nsh_base::theme().background.opacity(0.0)
-                    }
-                })
-                .bg(move || {
-                    if shown() && blocked() {
-                        ink(Ink::AttentionWash)
-                    } else if shown() {
-                        if is_desktop() && panes() { ink(Ink::SidebarAccent) } else { nsh_base::theme().muted }
-                    } else {
-                        nsh_base::theme().background.opacity(0.0)
-                    }
-                })
-                .text_color(move || {
-                    if shown() && blocked() {
-                        ink(Ink::AttentionText)
-                    } else if shown() {
-                        nsh_base::theme().foreground
-                    } else {
-                        nsh_base::theme().muted_foreground
-                    }
-                })
-                .hover(|s| {
-                    s.bg(|| if is_desktop() && panes() { ink(Ink::SidebarAccent) } else { nsh_base::theme().muted })
-                        .text_color(|| nsh_base::theme().foreground)
-                })
-                .accessibility_label(move || Some(base()))
-                .test_id("open-rex")
-                .on_press(move || toggle_rex_sidebar(desk))
-                .child(hint_on(tip, Placement::Top))
-                .child(icon(Icon::Rex, 14.0))
-                .child(
-                    label(move || rex_footer_label(count()), Type::Micro)
-                        .tabular_nums()
-                        .font_weight(STRONG)
-                        .number_of_lines(1),
-                )
-                .child(when(blocked, || view().size(px(6.0)).rounded_full().bg(|| ink(Ink::Attention))));
-            bindable(ActionId::NavRex, pill)
-        },
-    )
 }
 
 fn agents_update(desk: Desk) -> Option<impl IntoElement> {
@@ -433,13 +392,8 @@ fn active_tunnels(desk: Desk) -> impl IntoElement {
 }
 
 pub(super) fn side_foot(desk: Desk, open: Open, gh: github::Open) -> impl IntoElement {
-    let lead = view()
-        .flex_row()
-        .items_center()
-        .gap_1()
-        .child(settings_button(desk, open))
-        .child(github_button(desk, gh))
-        .child(rex_button(desk));
+    let lead =
+        view().flex_row().items_center().gap_1().child(settings_button(desk, open)).child(github_button(desk, gh));
     let bar = view().flex_row().items_center().justify_between().child(lead).child(agents_update(desk));
     view().flex_1().gap_2().child(active_tunnels(desk)).child(agents_quota(desk, true)).child(bar)
 }
@@ -458,6 +412,5 @@ pub(super) fn corner_foot(desk: Desk, open: Open, gh: github::Open) -> impl Into
         .gap_1()
         .child(settings_button(desk, open))
         .child(github_button(desk, gh))
-        .child(rex_button(desk))
         .child(agents_update(desk))
 }
