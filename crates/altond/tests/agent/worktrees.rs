@@ -536,3 +536,89 @@ fn archiving_an_unsettled_session_removes_its_worktree_and_a_settled_branch_goes
     common::eventually(|| git(&repo, &["branch", "--list", &branch2]).is_empty().then_some(()));
     common::eventually(|| (git(&repo, &["rev-parse", "HEAD"]) == head2).then_some(()));
 }
+
+#[test]
+fn switching_branches_in_a_worktree_to_create_new_prs_cleans_up_worktree_and_branches_on_settle() {
+    let home = home("switched-multi-pr-tidy");
+    let _host = host_with_agent(&home);
+    let (device, updates) = device(&home);
+    connected(&updates);
+    let repo = home.join("code/tide-tables");
+    std::fs::create_dir_all(&repo).unwrap();
+    let repo = real(&repo);
+    git(&repo, &["init", "--quiet"]);
+    std::fs::write(repo.join("tides.csv"), "mon,04:12\n").unwrap();
+    git(&repo, &["add", "--all"]);
+    git(&repo, &["commit", "--quiet", "-m", "first"]);
+    let remote = home.join("origin.git");
+    git(&home, &["init", "--bare", "--quiet", remote.to_str().unwrap()]);
+    git(&repo, &["remote", "add", "origin", remote.to_str().unwrap()]);
+    git(&repo, &["push", "--quiet", "-u", "origin", "main"]);
+    device.add_project(repo.to_str().unwrap());
+    let project = projects_when(&updates, |projects| projects.len() == 1).remove(0);
+
+    let apart = alton_proto::Saying {
+        text: "Please note it".into(),
+        projects: vec![project.id.clone()],
+        branching: Some(alton_proto::Branching::New { from: alton_proto::Base::Trunk }),
+        ..alton_proto::Saying::default()
+    };
+    assert!(device.ask(Call::Send(apart)));
+    let session = started(&updates);
+    ended(&updates, &session, SessionState::Done);
+    let original_branch = session.0.clone();
+    let tree = home.join("worktrees").join(&session.0).join("tide-tables");
+
+    // First PR commit on the initial session branch.
+    git(&tree, &["add", "--all"]);
+    git(&tree, &["commit", "--quiet", "-m", "first PR"]);
+    let head_first = git(&tree, &["rev-parse", "HEAD"]);
+    assert!(device.does(Call::GitHubLink {
+        session: session.clone(),
+        link: alton_proto::GitHubLink {
+            kind: alton_proto::GitHubKind::PullRequest,
+            number: 388,
+            title: "First PR".into(),
+            url: "https://github.com/ada/tide-tables/pull/388".into(),
+            state: "merged".into(),
+            repo: String::new(),
+            head_sha: Some(head_first.clone()),
+            draft: false,
+        },
+    }));
+
+    // Switch through detached/origin/main to a brand-new branch for a second PR, and settle right
+    // away (even before the background branch poller ticks) with a disposable lockfile present.
+    git(&tree, &["checkout", "--quiet", "--detach", "origin/main"]);
+    git(&tree, &["switch", "--quiet", "-c", "layerfs-plugin"]);
+    std::fs::write(tree.join("plugin.txt"), "layerfs\n").unwrap();
+    git(&tree, &["add", "plugin.txt"]);
+    git(&tree, &["commit", "--quiet", "-m", "second PR"]);
+    let head_second = git(&tree, &["rev-parse", "HEAD"]);
+    std::fs::write(tree.join("Cargo.lock"), "disposable\n").unwrap();
+    assert!(device.does(Call::GitHubLink {
+        session: session.clone(),
+        link: alton_proto::GitHubLink {
+            kind: alton_proto::GitHubKind::PullRequest,
+            number: 391,
+            title: "Second PR".into(),
+            url: "https://github.com/ada/tide-tables/pull/391".into(),
+            state: "merged".into(),
+            repo: String::new(),
+            head_sha: Some(head_second.clone()),
+            draft: false,
+        },
+    }));
+    sessions_when(&updates, |sessions| {
+        sessions.iter().any(|s| s.id == session && s.links.iter().any(|l| l.number == 391))
+    });
+
+    assert!(device.settle(&session));
+    common::eventually(|| (!tree.exists()).then_some(()));
+    common::eventually(|| git(&repo, &["branch", "--list", "layerfs-plugin"]).is_empty().then_some(()));
+    common::eventually(|| git(&repo, &["branch", "--list", &original_branch]).is_empty().then_some(()));
+    assert_eq!(git(&repo, &["branch", "--list", "main"]), "* main", "trunk is preserved");
+    sessions_when(&updates, |sessions| {
+        sessions.iter().any(|s| s.id == session && s.settled && s.worktree_branch.is_none())
+    });
+}

@@ -398,6 +398,53 @@ fn the_pull_request_chip_opens_built_in_github_view_when_pr_url_has_renamed_repo
 }
 
 #[test]
+fn all_pull_requests_linked_to_a_session_display_under_the_line_and_open_individually() -> Result<(), String> {
+    let bench = Bench::new("github-multi-pr-chips");
+    let gh = built("examples/fake_gh");
+    let _told = Told::that(&[("ALTON_GH", gh.as_os_str())]);
+    let _host = bench.host_with_agent();
+    let mut app = bench.mac(PANES);
+    app.wait_for("Nothing here yet")?;
+    on_github(&bench, "tide-tables", true);
+    app.wait_for("label:Work in tide-tables")?;
+    app.press("label:Work in tide-tables")?;
+    app.wait_for(NEW_FROM_MAIN)?;
+    say(&mut app, "Look over the tide times")?;
+
+    let link_pr = |number: u64, title: &str| alton_proto::Call::GitHubLink {
+        session: alton_proto::SessionId("w1".into()),
+        link: alton_proto::GitHubLink {
+            kind: alton_proto::GitHubKind::PullRequest,
+            number,
+            title: title.into(),
+            url: format!("https://github.com/ada/tide-tables/pull/{number}"),
+            state: "open".into(),
+            repo: "ada/tide-tables".into(),
+            head_sha: None,
+            draft: false,
+        },
+    };
+    for (number, title) in [(12, "Fix the Tuesday times"), (13, "Revert \"Fix the Tuesday times\"")] {
+        let linked = (0..200).any(|_| {
+            std::thread::sleep(Duration::from_millis(50));
+            alton_client::ask_once(&bench.home, link_pr(number, title)).is_ok()
+        });
+        assert!(linked, "the host never linked #{number}");
+    }
+
+    app.wait_for("label:Pull request, PR #12")?;
+    app.wait_for("label:Pull request, PR #13")?;
+
+    app.press("label:Pull request, PR #12")?;
+    app.wait_for("id:stage >> id:gh-detail")?;
+    app.wait_for("id:stage >> text:/#12 Fix the Tuesday times/")?;
+
+    app.press("label:Pull request, PR #13")?;
+    app.wait_for("id:stage >> text:/#13 Revert/")?;
+    Ok(())
+}
+
+#[test]
 fn confirming_a_merge_keeps_the_footer_height_and_updates_the_method() -> Result<(), String> {
     let gh = built("examples/fake_gh");
 

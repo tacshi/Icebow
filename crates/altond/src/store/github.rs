@@ -66,11 +66,11 @@ impl Store {
         head_sha: Option<&str>,
     ) -> Result<(Vec<SessionId>, Vec<Event>)> {
         self.write(|tx| {
+            apply_link_state(tx, repo, kind, number, state, head_sha)?;
             let ids = query_link_session_ids(tx, repo, kind, number)?;
             if ids.is_empty() {
                 return Ok((Vec::new(), Vec::new()));
             }
-            apply_link_state(tx, repo, kind, number, state, head_sha)?;
             let events = ids.iter().map(|&(id, _)| changed(tx, id)).collect::<Result<Vec<_>>>()?;
             let settleable = ids.into_iter().filter(|&(_, eligible)| eligible).map(|(id, _)| session_id(id)).collect();
             Ok((settleable, events))
@@ -179,7 +179,15 @@ fn query_link_session_ids(tx: &Transaction<'_>, repo: &str, kind: GitHubKind, nu
     Ok(tx
         .prepare(
             "SELECT l.session_id,
-                    (s.settled != 0 OR s.settled_turns IS NULL OR l.linked_turn > s.settled_turns)
+                    (s.settled != 0
+                     OR ((s.settled_turns IS NULL OR l.linked_turn > s.settled_turns)
+                         AND NOT EXISTS (
+                             SELECT 1 FROM session_github_links AS o
+                             WHERE o.session_id = l.session_id
+                               AND o.kind = 'pull_request'
+                               AND lower(o.state) = 'open'
+                               AND (s.settled_turns IS NULL OR o.linked_turn > s.settled_turns)
+                         )))
              FROM session_github_links AS l
              JOIN sessions AS s ON s.id = l.session_id
              WHERE l.repo = ?1 AND l.kind = ?2 AND l.number = ?3",

@@ -215,8 +215,11 @@ impl Sessions {
             if let Some(event) = event {
                 self.terminals.forget(session);
                 self.tell(Change::Shell(event));
+                self.plugins.emit_hook("session.settled", Some(session), json!({ "session": session.0 }));
             }
             if clear {
+                // Its sidecars work in its worktree: they stop before the worktree goes.
+                self.settle_sidecar_children(session);
                 self.retire_settled(session);
                 ready.push(session.clone());
             }

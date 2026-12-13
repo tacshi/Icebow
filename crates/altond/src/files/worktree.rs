@@ -5,8 +5,8 @@ use anyhow::{Context, Result, bail};
 
 use super::{
     branch::{
-        Branch, can_force_remove_landed_worktree, checked_out, fetch_trunk, in_a_worktree, in_its_trunk, succeeds,
-        trunk, trunk_base,
+        Branch, can_force_remove_landed_worktree, checked_out, fetch_trunk, in_a_worktree, in_its_trunk, on_branch,
+        succeeds, trunk, trunk_base,
     },
     git, hooks, out, word,
 };
@@ -258,36 +258,74 @@ impl Worktree {
         landed.then_some(made)
     }
 
+    /// Whether the commit currently checked out in this worktree (even on trunk, a detached HEAD,
+    /// or a carried-on branch) has already landed in trunk or a merged pull request. Used to decide
+    /// whether disposable lock/setup files may be force-removed when cleaning up the worktree folder.
+    pub(crate) async fn head_landed(&self, merged_shas: &[String], ask_github: bool) -> bool {
+        let worktree = self.clone();
+        let shas = merged_shas.to_vec();
+        let (local_landed, maybe_branch) = tokio::task::spawn_blocking(move || {
+            if !worktree.at.is_dir() {
+                return (true, None);
+            }
+            let Ok(head) = word(git(&worktree.at).args(["rev-parse", "--verify", "--quiet", "HEAD"])) else {
+                return (false, None);
+            };
+            if in_its_trunk(&worktree.origin, &head) {
+                return (true, None);
+            }
+            let in_links = shas.iter().any(|sha| {
+                !sha.is_empty()
+                    && (head == *sha
+                        || succeeds(git(&worktree.origin).args(["merge-base", "--is-ancestor", &head, sha])))
+            });
+            if in_links {
+                return (true, None);
+            }
+            let branch = on_branch(&worktree.at)
+                .filter(|name| trunk(&worktree.origin).as_deref() != Some(name.as_str()))
+                .map(|name| Branch { name, head });
+            (false, branch)
+        })
+        .await
+        .unwrap_or((false, None));
+        if local_landed {
+            return true;
+        }
+        if ask_github && let Some(branch) = maybe_branch {
+            return branch.landed(&self.origin).await;
+        }
+        false
+    }
+
     /// Deletes the branch Alton made once it `landed`, unless work came onto it since, and says
     /// whether it is gone: one the person chose stays, unless they deleted it themselves. Also
     /// deletes an orphaned `<session>` branch when the agent switched this worktree onto another
-    /// branch and that branch holds nothing unmerged.
+    /// branch and that branch holds nothing unmerged, and clears trunk-switched worktrees.
     pub(crate) fn forget_branch(&self, landed: Option<&Branch>) -> bool {
         let _ = out(git(&self.origin).args(["worktree", "prune"]));
-        if self.made {
-            if let Some(own) = self.own_session_branch()
-                && own != self.branch
-                && trunk(&self.origin).as_deref() != Some(own.as_str())
+        if let Some(own) = self.own_session_branch()
+            && own != self.branch
+            && trunk(&self.origin).as_deref() != Some(own.as_str())
+        {
+            let own_ref = format!("refs/heads/{own}");
+            if let Ok(own_head) = word(git(&self.origin).args(["rev-parse", "--verify", "--quiet", &own_ref]))
+                && !in_a_worktree(&self.origin, &own_ref)
             {
-                let own_ref = format!("refs/heads/{own}");
-                if let Ok(own_head) = word(git(&self.origin).args(["rev-parse", "--verify", "--quiet", &own_ref]))
-                    && !in_a_worktree(&self.origin, &own_ref)
-                {
-                    let in_landed = landed.is_some_and(|l| {
-                        own_head == l.head
-                            || succeeds(git(&self.origin).args(["merge-base", "--is-ancestor", &own_head, &l.head]))
-                    });
-                    if in_landed || in_its_trunk(&self.origin, &own_head) {
-                        let _ = out(git(&self.origin).args(["branch", "--delete", "--force", "--", &own]));
-                    }
+                let in_landed = landed.is_some_and(|l| {
+                    own_head == l.head
+                        || succeeds(git(&self.origin).args(["merge-base", "--is-ancestor", &own_head, &l.head]))
+                });
+                if in_landed || in_its_trunk(&self.origin, &own_head) {
+                    let _ = out(git(&self.origin).args(["branch", "--delete", "--force", "--", &own]));
                 }
             }
-            if trunk(&self.origin).as_deref() == Some(self.branch.as_str()) {
-                if let Some(parent) = self.at.parent() {
-                    let _ = std::fs::remove_dir(parent);
-                }
-                return true;
+        }
+        if trunk(&self.origin).as_deref() == Some(self.branch.as_str()) {
+            if let Some(parent) = self.at.parent() {
+                let _ = std::fs::remove_dir(parent);
             }
+            return true;
         }
         if landed.is_some_and(|landed| self.made_branch().as_ref() == Some(landed)) {
             let _ = out(git(&self.origin).args(["branch", "--delete", "--force", "--", &self.branch]));
@@ -561,6 +599,41 @@ mod tests {
         assert_eq!(word(git(&repo).args(["branch", "--list", "fast-debug"])).unwrap(), "");
         assert_eq!(word(git(&repo).args(["branch", "--list", "w65"])).unwrap(), "", "orphaned w65 goes");
         assert_eq!(word(git(&repo).args(["branch", "--list", "main"])).unwrap(), "* main", "trunk is never deleted");
+        let _ = std::fs::remove_dir_all(home);
+    }
+
+    #[tokio::test]
+    async fn head_landed_and_forget_branch_clean_up_trunk_and_detached_switched_worktrees() {
+        let home = std::env::temp_dir().join(format!("mf-worktree-head-landed-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&home);
+        let repo = home.join("repo");
+        std::fs::create_dir_all(&repo).unwrap();
+        let run = |at: &Path, args: &[&str]| {
+            let done = git(at)
+                .args(["-c", "user.name=Ada", "-c", "user.email=ada@example.com", "-c", "init.defaultBranch=main"])
+                .args(args)
+                .output()
+                .unwrap();
+            assert!(done.status.success(), "git {args:?}: {}", String::from_utf8_lossy(&done.stderr));
+        };
+        run(&repo, &["init", "--quiet"]);
+        run(&repo, &["commit", "--quiet", "--allow-empty", "-m", "first"]);
+        let mut wt = Worktree::of(&home, "w66", "repo", repo.clone());
+        wt.make_from(Base::Trunk).unwrap();
+
+        // Simulate detaching on trunk with a disposable lockfile and `made = false`.
+        run(&wt.at, &["checkout", "--quiet", "--detach", "main"]);
+        std::fs::write(wt.at.join("Cargo.lock"), "disposable\n").unwrap();
+        wt.made = false;
+        assert!(wt.head_landed(&[], false).await, "detached HEAD on trunk has landed");
+        assert!(wt.remove_settled(true), "disposable lockfile does not block removal once HEAD landed");
+        assert!(!wt.at.exists());
+
+        // Switching a worktree to trunk still clears `session_projects` and deletes orphaned `w66`.
+        wt.branch = "main".into();
+        assert!(wt.forget_branch(None), "trunk-switched worktree clears session_projects without deleting trunk");
+        assert_eq!(word(git(&repo).args(["branch", "--list", "w66"])).unwrap(), "", "orphaned w66 is deleted");
+        assert_eq!(word(git(&repo).args(["branch", "--list", "main"])).unwrap(), "* main", "trunk stays");
         let _ = std::fs::remove_dir_all(home);
     }
 

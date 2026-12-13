@@ -844,14 +844,16 @@ impl Host {
                             "head_sha": linked.head_sha,
                         }),
                     );
-                    self.ci.attach_pr_for_session(
-                        &session,
-                        linked.number,
-                        &linked.url,
-                        linked.head_sha.as_deref().unwrap_or_default(),
-                        &folder,
-                        None,
-                    );
+                    if linked.state.eq_ignore_ascii_case("open") {
+                        self.ci.attach_pr_for_session(
+                            &session,
+                            linked.number,
+                            &linked.url,
+                            linked.head_sha.as_deref().unwrap_or_default(),
+                            &folder,
+                            None,
+                        );
+                    }
                 }
                 Ok(json!({ "link": linked }))
             }
@@ -861,6 +863,7 @@ impl Host {
                 let mut to_settle = self.github.merge_in(&folder, number, &expected_head_sha, method).await?;
                 if let Some(s) = session
                     && !to_settle.contains(&s)
+                    && self.shared.store().open_pull_links(&s).is_empty()
                 {
                     to_settle.push(s);
                 }
