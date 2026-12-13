@@ -836,8 +836,6 @@ fn context_strip_shows_quiet_ghost_continue_on_desktop_and_omits_it_inline_on_ip
         let panes = sessions[0].panes.clone();
         let tabs = computed(move || panes.clone());
         view().w(px(width)).h(px(80.0)).child(context_strip_view(
-            RexRowState::Idle,
-            "Idle".into(),
             true,
             "~/code/alton".into(),
             false,
