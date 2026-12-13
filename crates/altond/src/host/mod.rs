@@ -1072,10 +1072,15 @@ impl Host {
                 Ok(Value::Null)
             }
             Call::ReadFile { session, path } => {
-                let results = results.clone();
+                let worker = results.clone();
                 let of = session.clone();
-                let file = tokio::task::spawn_blocking(move || results.read_file(&of, &path, screen)).await??;
-                Ok(json!({ "file": file, "of": session }))
+                let file = tokio::task::spawn_blocking(move || worker.read_file(&of, &path, screen)).await??;
+                let from = (!file.download.is_empty()).then(|| results.files_door(&session).ok()).flatten();
+                let mut reply = json!({ "file": file, "of": session });
+                if let Some(from) = from {
+                    reply["from"] = json!(from);
+                }
+                Ok(reply)
             }
             Call::Settings {} => {
                 setup.look_for_agents();

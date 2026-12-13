@@ -1378,7 +1378,11 @@ impl Keeper {
                 if let (Some(of), Some(file)) = (value["of"].as_str(), value.get("file"))
                     && let Ok(file) = serde_json::from_value(file.clone())
                 {
-                    emit(&self.hear, Update::FileRead { session: SessionId(of.to_owned()), file: Box::new(file) });
+                    let from = value["from"].as_str().and_then(|from| self.result_address(from));
+                    emit(
+                        &self.hear,
+                        Update::FileRead { session: SessionId(of.to_owned()), file: Box::new(file), from },
+                    );
                 }
             }
             Answer::Error(why) if matches!(asked.asking, Asking::Said) => {

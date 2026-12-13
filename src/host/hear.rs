@@ -109,7 +109,7 @@ impl Host {
             | Update::JobFiles { .. } => {}
             Update::Computers(computers) => self.computers.set(computers),
             Update::Files { session, from, files } => self.hear_session_files(session, from, files),
-            Update::FileRead { session, file } => self.hear_file_read(session, *file),
+            Update::FileRead { session, file, from } => self.hear_file_read(session, *file, from),
             Update::Attached { session, from, files } => self.hear_attached(session, from, files),
             Update::Refused(why) => self.hear_refused(why),
         }
@@ -595,7 +595,7 @@ impl Host {
         self.heard_files(Files { session, from: Some(from), files, attached: false });
     }
 
-    fn hear_file_read(&self, session: SessionId, file: ShownFile) {
+    fn hear_file_read(&self, session: SessionId, file: ShownFile, from: Option<String>) {
         let matches = self.opened_file.with_untracked(|open| open.as_ref().is_some_and(|open| open.session == session));
         if matches {
             if alton_proto::shows_kept_pictures(&file.text)
@@ -605,7 +605,7 @@ impl Host {
             }
             let name = SharedString::from(file.name.clone());
             let path = file.path.clone();
-            self.opened_file.set(Some(OpenedFile { session, path, name, loaded: Some(file) }));
+            self.opened_file.set(Some(OpenedFile { session, path, name, loaded: Some(file), from }));
         }
     }
 

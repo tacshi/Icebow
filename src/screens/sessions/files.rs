@@ -4,12 +4,12 @@ use nsh_core::prelude::*;
 
 use crate::{
     desk::Desk,
-    host::{Host, Saved},
+    host::{Host, Saved, is_safe_os_open},
     stage::{Presentation, Surface, SurfaceBadge, SurfaceContext, SurfaceId, SurfaceScope, SurfaceSpec},
     timeline::{self, is_picture},
     ui::{
         Icon, LineField, STRONG, Shot, Size, Type, Variant, button, file_size, icon_of, label, listed as named_row,
-        note, picture, pictures, waiting,
+        note, picture, pictures, small_icon_button, waiting,
     },
 };
 
@@ -160,6 +160,31 @@ impl Surface for HandedFilesSurface {
                     let end = dynamic(move || {
                         let state = state.get();
                         untracked(|| {
+                            if let Some(Saved::At(ref place)) = state
+                                && !phone
+                                && is_desktop()
+                                && is_safe_os_open(place)
+                            {
+                                return view()
+                                    .flex_row()
+                                    .items_center()
+                                    .gap_1p5()
+                                    .child(
+                                        button(Variant::Soft, Size::Sm, "Open")
+                                            .accessibility_label(move || {
+                                                Some(SharedString::from(format!("Open {}", name.get())))
+                                            })
+                                            .on_press(move || host.open_saved(&key.get())),
+                                    )
+                                    .child(
+                                        small_icon_button(Icon::Folder, || "Show in folder".into())
+                                            .accessibility_label(move || {
+                                                Some(SharedString::from(format!("Show in folder {}", name.get())))
+                                            })
+                                            .on_press(move || host.show_saved(&key.get())),
+                                    )
+                                    .into_element();
+                            }
                             let says = match &state {
                                 None => "Save",
                                 Some(Saved::Saving) => return note("Saving\u{2026}").into_element(),

@@ -468,3 +468,75 @@ fn manual_settle_reconciles_stopped_or_desynced_sessions_and_refuses_running_one
         _ => None,
     });
 }
+
+#[test]
+fn binary_and_text_linked_files_can_be_read_and_downloaded_over_files_door() {
+    let home = home("linked-binary-download");
+    let _host = host(&home, 5);
+    let (device, updates) = device(&home);
+    connected(&updates);
+    device.send("Produce audio", &[], None, None);
+    let session = sessions_when(&updates, |sessions| !sessions.is_empty() && sessions[0].state == SessionState::Done)
+        [0]
+    .id
+    .clone();
+
+    let outbox = home.join("handed").join(&session.0);
+    std::fs::create_dir_all(&outbox).unwrap();
+    let audio_path = outbox.join("1796651007-降噪.m4a");
+    let audio_bytes: Vec<u8> = b"\x00\x00\x00\x18ftypM4A \x00\x00\x00\x00M4A mp42isom\x00\x01\x02\x03".to_vec();
+    std::fs::write(&audio_path, &audio_bytes).unwrap();
+    let file_url = if cfg!(windows) {
+        format!("file:///{}", audio_path.to_string_lossy().replace('\\', "/"))
+    } else {
+        format!("file://{}", audio_path.display())
+    };
+
+    assert!(device.ask(Call::ReadFile { session: session.clone(), path: file_url }));
+    let (shown, from) = until(&updates, |update| match update {
+        Update::FileRead { session: of, file, from } if *of == session && file.name == "1796651007-降噪.m4a" => {
+            Some((file.as_ref().clone(), from.clone()))
+        }
+        _ => None,
+    });
+    assert!(shown.binary);
+    assert!(shown.text.is_empty());
+    assert_eq!(shown.bytes, audio_bytes.len() as u64);
+    assert!(shown.download.starts_with("linked/"));
+    let from = from.expect("files_door base URL");
+
+    let downloads_dir = home.join("downloads");
+    let saved = alton_client::save(&from, &shown.download, &downloads_dir).unwrap();
+    assert_eq!(saved.file_name().and_then(|n| n.to_str()), Some("1796651007-降噪.m4a"));
+    assert_eq!(std::fs::read(&saved).unwrap(), audio_bytes);
+
+    // Tampered token or filename must be rejected.
+    assert!(
+        alton_client::save(&from, "linked/00000000000000000000000000000000/1796651007-降噪.m4a", &downloads_dir)
+            .is_err()
+    );
+    let wrong_name = shown.download.replace("1796651007-降噪.m4a", "other.m4a");
+    assert!(alton_client::save(&from, &wrong_name, &downloads_dir).is_err());
+
+    // Text files remain previewable while also exposing a download handle and byte size.
+    let note_path = outbox.join("summary.md");
+    std::fs::write(&note_path, "# Summary\nReady.\n").unwrap();
+    let note_url = if cfg!(windows) {
+        format!("file:///{}", note_path.to_string_lossy().replace('\\', "/"))
+    } else {
+        format!("file://{}", note_path.display())
+    };
+    assert!(device.ask(Call::ReadFile { session: session.clone(), path: note_url }));
+    let (note_shown, note_from) = until(&updates, |update| match update {
+        Update::FileRead { session: of, file, from } if *of == session && file.name == "summary.md" => {
+            Some((file.as_ref().clone(), from.clone()))
+        }
+        _ => None,
+    });
+    assert!(!note_shown.binary);
+    assert!(note_shown.markdown);
+    assert_eq!(note_shown.text, "# Summary\nReady.\n");
+    assert_eq!(note_shown.bytes, "# Summary\nReady.\n".len() as u64);
+    let saved_note = alton_client::save(note_from.as_deref().unwrap(), &note_shown.download, &downloads_dir).unwrap();
+    assert_eq!(std::fs::read_to_string(saved_note).unwrap(), "# Summary\nReady.\n");
+}

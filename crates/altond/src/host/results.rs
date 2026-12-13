@@ -218,7 +218,7 @@ fn language_for(path: &Path) -> &'static str {
     }
 }
 
-fn read_utf8_capped(path: &Path, max_bytes: usize) -> Result<(String, bool)> {
+fn read_utf8_capped(path: &Path, max_bytes: usize) -> Result<Option<(String, bool)>> {
     let file = std::fs::File::open(path).with_context(|| format!("could not open {}", path.display()))?;
     let mut bytes = Vec::new();
     file.take(max_bytes as u64 + 1).read_to_end(&mut bytes)?;
@@ -228,7 +228,7 @@ fn read_utf8_capped(path: &Path, max_bytes: usize) -> Result<(String, bool)> {
     }
     let sample = &bytes[..bytes.len().min(8192)];
     if sample.contains(&0) {
-        bail!("Binary files cannot be displayed here.");
+        return Ok(None);
     }
     if cut {
         while !bytes.is_empty() && std::str::from_utf8(&bytes).is_err() {
@@ -240,24 +240,39 @@ fn read_utf8_capped(path: &Path, max_bytes: usize) -> Result<(String, bool)> {
             bytes.truncate(newline + 1);
         }
     }
-    let text = String::from_utf8(bytes)
-        .map_err(|_| anyhow::anyhow!("That file is not plain text and cannot be displayed here."))?;
-    Ok((text, cut))
+    let Ok(text) = String::from_utf8(bytes) else {
+        return Ok(None);
+    };
+    Ok(Some((text, cut)))
 }
 
 const MOST_OPENED: usize = 12;
+const MOST_LINKED_PER_SESSION: usize = 128;
 const OPEN_IN: &str = "open_in";
+
+fn linked_token() -> Option<String> {
+    let mut bytes = [0_u8; 16];
+    getrandom::fill(&mut bytes).ok()?;
+    Some(bytes.iter().map(|byte| format!("{byte:02x}")).collect())
+}
 
 pub(super) struct Results {
     shared: Arc<Shared>,
     editors: Vec<Editor>,
     handed: Mutex<HashMap<SessionId, router::Door>>,
+    linked: Mutex<HashMap<SessionId, Vec<(String, PathBuf)>>>,
     plugins: std::sync::OnceLock<Arc<super::plugins::PluginManager>>,
 }
 
 impl Results {
     pub(super) fn new(shared: Arc<Shared>, editors: Vec<Editor>) -> Arc<Self> {
-        Arc::new(Self { shared, editors, handed: Mutex::new(HashMap::new()), plugins: std::sync::OnceLock::new() })
+        Arc::new(Self {
+            shared,
+            editors,
+            handed: Mutex::new(HashMap::new()),
+            linked: Mutex::new(HashMap::new()),
+            plugins: std::sync::OnceLock::new(),
+        })
     }
 
     pub(super) fn attach_plugins(&self, plugins: Arc<super::plugins::PluginManager>) {
@@ -312,6 +327,50 @@ impl Results {
 
     pub(super) fn close_doors(&self, session: &SessionId) {
         self.handed.lock().unwrap_or_else(|poisoned| poisoned.into_inner()).remove(session);
+        self.linked.lock().unwrap_or_else(|poisoned| poisoned.into_inner()).remove(session);
+    }
+
+    fn register_linked(&self, session: &SessionId, file: &Path, name: &str) -> String {
+        if name.is_empty() || name.contains(['/', '\\', '\0']) {
+            return String::new();
+        }
+        let mut linked = self.linked.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+        let entries = linked.entry(session.clone()).or_default();
+        if let Some(pos) = entries.iter().position(|(_, known)| known == file) {
+            let entry = entries.remove(pos);
+            let token = entry.0.clone();
+            entries.push(entry);
+            return format!("linked/{token}/{name}");
+        }
+        let Some(token) = linked_token() else {
+            return String::new();
+        };
+        entries.push((token.clone(), file.to_path_buf()));
+        if entries.len() > MOST_LINKED_PER_SESSION {
+            let excess = entries.len() - MOST_LINKED_PER_SESSION;
+            entries.drain(0..excess);
+        }
+        format!("linked/{token}/{name}")
+    }
+
+    fn linked_file(&self, session: &SessionId, token: &str, expected_name: &str) -> Option<PathBuf> {
+        if token.len() != 32
+            || !token.bytes().all(|b| b.is_ascii_hexdigit())
+            || expected_name.is_empty()
+            || expected_name.contains(['/', '\\', '\0'])
+        {
+            return None;
+        }
+        let path = {
+            let linked = self.linked.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+            linked.get(session)?.iter().find(|(known, _)| known == token).map(|(_, path)| path.clone())?
+        };
+        let actual_name = path.file_name()?.to_string_lossy();
+        if actual_name != expected_name {
+            return None;
+        }
+        std::fs::symlink_metadata(&path).ok().filter(std::fs::Metadata::is_file)?;
+        Some(path)
     }
 
     pub(super) fn look_handed(&self, session: &SessionId) -> Option<Vec<HandedFile>> {
@@ -337,7 +396,7 @@ impl Results {
         attached::kept_file(self.shared.home(), at, name)
     }
 
-    fn files_door(self: &Arc<Self>, session: &SessionId) -> Result<String> {
+    pub(super) fn files_door(self: &Arc<Self>, session: &SessionId) -> Result<String> {
         anyhow::ensure!(attached::valid_session(session), "That session is no longer on this host.");
         let mut doors = self.handed.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
         if let Some(door) = doors.get(session) {
@@ -353,6 +412,10 @@ impl Results {
                     let file = host.shared.home().join("handed").join(&of.0).join(name);
                     std::fs::symlink_metadata(&file).ok().filter(std::fs::Metadata::is_file)?;
                     Some(Told::File(file))
+                }
+                Some(("linked", rest)) => {
+                    let (token, expected_name) = rest.split_once('/')?;
+                    host.linked_file(&of, token, expected_name).map(Told::File)
                 }
                 Some((at, name)) => host.kept_for(&of, at, name).map(Told::File),
             }
@@ -570,20 +633,26 @@ impl Results {
             bail!("A file opens on the computer its session runs on.")
         }
         let editor = self.editor(screen).context("This computer has no editor Alton opens files in.")?;
-        let (folders, agent_session) = {
+        let (folders, agent_session, attached_files) = {
             let store = self.store();
-            (store.folders(session)?, store.agent_session(session).ok().flatten())
+            (
+                store.folders(session)?,
+                store.agent_session(session).ok().flatten(),
+                store.attached(session).unwrap_or_default(),
+            )
         };
         let user_home = crate::projects::home_dir();
-        let extra =
+        let mut extra =
             extra_readable_roots_scoped(self.shared.home(), user_home.as_deref(), session, agent_session.as_deref());
+        extra.extend(session_attached_roots(self.shared.home(), &attached_files));
         let ReadableFile { folder, file, lines } = resolve_readable(&folders, &extra, user_home.as_deref(), path)
             .context("That file cannot be opened from this session.")?;
         editor.open(&folder, &[(file, lines.map(|(start, _)| start))])
     }
 
     /// Reads `path`, a linked file of `session`'s folders or agent artifact folders (such as
-    /// Antigravity's `walkthrough.md`), so any device can display it inside Alton.
+    /// Antigravity's `walkthrough.md` or a handed-over media/document file), so any device can
+    /// display, open, or download it inside Alton.
     pub(super) fn read_file(&self, session: &SessionId, path: &str, screen: Screen) -> Result<ShownFile> {
         if !attached::valid_session(session) || self.store().summary(session)?.is_none() {
             bail!("That session is no longer on this host.")
@@ -597,23 +666,37 @@ impl Results {
             )
         };
         let user_home = crate::projects::home_dir();
-        let extra =
+        let mut extra =
             extra_readable_roots_scoped(self.shared.home(), user_home.as_deref(), session, agent_session.as_deref());
+        extra.extend(session_attached_roots(self.shared.home(), &attached_files));
         let ReadableFile { file, lines, .. } = resolve_readable(&folders, &extra, user_home.as_deref(), path)
             .context("That file is not available to display from this session.")?;
         let name = file.file_name().map(|name| name.to_string_lossy().into_owned()).unwrap_or_else(|| "File".into());
         let display_path = clean_display_path(&file);
         let can_open = self.editor(screen).is_some();
+        let bytes = std::fs::metadata(&file)?.len();
+        let download = self.register_linked(session, &file, &name);
         if let Some(mime) = image_mime_for(&file) {
-            let meta = std::fs::metadata(&file)?;
-            if meta.len() > MOST_SHOWN_IMAGE {
-                bail!("That image is too large to display here.");
+            if bytes > MOST_SHOWN_IMAGE {
+                return Ok(ShownFile {
+                    name,
+                    path: display_path,
+                    text: String::new(),
+                    markdown: false,
+                    language: String::new(),
+                    cut: false,
+                    lines: None,
+                    can_open,
+                    bytes,
+                    binary: true,
+                    download,
+                });
             }
-            let bytes = std::fs::read(&file)?;
+            let raw = std::fs::read(&file)?;
             let read = file.to_string_lossy();
-            let kept = match attached::keep_shown(self.shared.home(), session, mime, &bytes, Some(&read))? {
+            let kept = match attached::keep_shown(self.shared.home(), session, mime, &raw, Some(&read))? {
                 Some(kept) => kept,
-                None => attached::keep_shown(self.shared.home(), session, mime, &bytes, None)?
+                None => attached::keep_shown(self.shared.home(), session, mime, &raw, None)?
                     .context("That image could not be prepared to display.")?,
             };
             return Ok(ShownFile {
@@ -625,20 +708,48 @@ impl Results {
                 cut: false,
                 lines: None,
                 can_open,
+                bytes,
+                binary: false,
+                download,
             });
         }
-        let (text, cut) = read_utf8_capped(&file, MAX_READ_FILE)?;
+        let Some((text, cut)) = read_utf8_capped(&file, MAX_READ_FILE)? else {
+            return Ok(ShownFile {
+                name,
+                path: display_path,
+                text: String::new(),
+                markdown: false,
+                language: String::new(),
+                cut: false,
+                lines: None,
+                can_open,
+                bytes,
+                binary: true,
+                download,
+            });
+        };
         let markdown = is_markdown_file(&file);
         let text = if markdown {
             let mut roots = folders;
             roots.extend(extra);
-            roots.extend(session_attached_roots(self.shared.home(), &attached_files));
             attached::keep_pictures_in(self.shared.home(), session, file.parent(), &roots, &text)
         } else {
             text
         };
         let language = if markdown { String::new() } else { language_for(&file).to_owned() };
-        Ok(ShownFile { name, path: display_path, text, markdown, language, cut, lines, can_open })
+        Ok(ShownFile {
+            name,
+            path: display_path,
+            text,
+            markdown,
+            language,
+            cut,
+            lines,
+            can_open,
+            bytes,
+            binary: false,
+            download,
+        })
     }
 }
 
@@ -712,16 +823,16 @@ mod tests {
             "files outside project and artifact roots must be rejected"
         );
 
-        let (text, cut) = read_utf8_capped(&walkthrough, 1024).unwrap();
+        let (text, cut) = read_utf8_capped(&walkthrough, 1024).unwrap().unwrap();
         assert_eq!(text, "# Walkthrough\nAll done.");
         assert!(!cut);
-        let (short, cut) = read_utf8_capped(&walkthrough, 10).unwrap();
+        let (short, cut) = read_utf8_capped(&walkthrough, 10).unwrap().unwrap();
         assert_eq!(short, "# Walkthro");
         assert!(cut);
 
         let bin = project.join("blob.bin");
         std::fs::write(&bin, [0_u8, 1, 2, 3]).unwrap();
-        assert!(read_utf8_capped(&bin, 1024).is_err());
+        assert_eq!(read_utf8_capped(&bin, 1024).unwrap(), None);
 
         let _ = std::fs::remove_dir_all(&tmp);
     }
