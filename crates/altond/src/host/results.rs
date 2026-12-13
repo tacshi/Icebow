@@ -64,9 +64,10 @@ fn parse_line_fragment(frag: &str) -> Option<(u32, u32)> {
     }
 }
 
-/// Directories outside a session's project folders that agents legitimately write user-facing
-/// artifacts into (such as Antigravity's `brain/` walkthroughs and plans, Claude's plans, and
-/// this session's handed/received folders).
+/// Directories outside a session's project folders that agents legitimately read or write
+/// user-facing artifacts, MCP tool schemas, and skills in (such as Antigravity's `brain/`
+/// walkthroughs, `mcp/` tool schemas, agent `skills/` folders, Claude's plans, and this
+/// session's handed/received folders).
 #[cfg(test)]
 pub(super) fn extra_readable_roots(alton_home: &Path, user_home: Option<&Path>, session: &SessionId) -> Vec<PathBuf> {
     extra_readable_roots_scoped(alton_home, user_home, session, None)
@@ -100,7 +101,21 @@ pub(super) fn extra_readable_roots_scoped(
                 None => roots.push(brain),
             }
         }
-        roots.push(home.join(".claude").join("plans"));
+        roots.extend([
+            home.join(".gemini").join("antigravity-cli").join("mcp"),
+            home.join(".gemini").join("antigravity").join("mcp"),
+            home.join(".gemini").join("antigravity-cli").join("builtin").join("skills"),
+            home.join(".gemini").join("antigravity").join("builtin").join("skills"),
+            home.join(".gemini").join("antigravity-cli").join("skills"),
+            home.join(".gemini").join("antigravity").join("skills"),
+            home.join(".gemini").join("config").join("skills"),
+            home.join(".agents").join("skills"),
+            home.join(".claude").join("plans"),
+            home.join(".claude").join("skills"),
+            home.join(".codex").join("skills"),
+            home.join(".config").join("opencode").join("skills"),
+            home.join(".config").join("agents").join("skills"),
+        ]);
     }
     if attached::valid_session(session) {
         roots.push(alton_home.join("handed").join(&session.0));
@@ -249,6 +264,25 @@ fn read_utf8_capped(path: &Path, max_bytes: usize) -> Result<Option<(String, boo
 const MOST_OPENED: usize = 12;
 const MOST_LINKED_PER_SESSION: usize = 128;
 const OPEN_IN: &str = "open_in";
+const SESSION_DIR_KINDS: [&str; 3] = ["handed", "received", "shown"];
+
+fn session_dir_candidates_under(home: &Path) -> Vec<(SessionId, PathBuf)> {
+    let mut found = Vec::new();
+    for kind in SESSION_DIR_KINDS {
+        let Ok(entries) = std::fs::read_dir(home.join(kind)) else { continue };
+        for entry in entries.flatten() {
+            if !entry.file_type().is_ok_and(|kind| kind.is_dir()) {
+                continue;
+            }
+            let Some(name) = entry.file_name().to_str().map(str::to_owned) else { continue };
+            let session = SessionId(name);
+            if attached::valid_session(&session) {
+                found.push((session, entry.path()));
+            }
+        }
+    }
+    found
+}
 
 fn linked_token() -> Option<String> {
     let mut bytes = [0_u8; 16];
@@ -304,6 +338,26 @@ impl Results {
         let inbox = self.shared.home().join("received").join(&session.0);
         std::fs::create_dir_all(&inbox).with_context(|| format!("could not make {}", inbox.display()))?;
         Ok(inbox)
+    }
+
+    /// Removes `session`'s per-session folders (`handed`, `received`, `shown`) if they are empty.
+    /// `std::fs::remove_dir` never deletes non-empty directories, so handed or received files stay safe.
+    pub(super) fn prune_empty_session_dirs(&self, session: &SessionId) {
+        if !attached::valid_session(session) {
+            return;
+        }
+        for kind in SESSION_DIR_KINDS {
+            let dir = self.shared.home().join(kind).join(&session.0);
+            if std::fs::symlink_metadata(&dir).is_ok_and(|meta| meta.is_dir()) {
+                let _ = std::fs::remove_dir(&dir);
+            }
+        }
+    }
+
+    /// Lists per-session subdirectories under `handed`, `received`, and `shown` that may be pruned
+    /// when empty and no longer backed by a live agent.
+    pub(super) fn session_dir_candidates(&self) -> Vec<(SessionId, PathBuf)> {
+        session_dir_candidates_under(self.shared.home())
     }
 
     pub(super) fn handed_files(&self, session: &SessionId) -> Vec<HandedFile> {
@@ -792,14 +846,23 @@ mod tests {
         let user_home = tmp.join("user");
         let alton_home = tmp.join("alton");
         let brain = user_home.join(".gemini/antigravity-cli/brain/conv-1");
+        let mcp = user_home.join(".gemini/antigravity-cli/mcp/alton");
+        let skill = user_home.join(".agents/skills/demo");
+        let gemini_config = user_home.join(".gemini/antigravity-cli");
         let ssh = user_home.join(".ssh");
-        for dir in [&project, &brain, &ssh, &alton_home] {
+        for dir in [&project, &brain, &mcp, &skill, &ssh, &alton_home] {
             std::fs::create_dir_all(dir).unwrap();
         }
         let walkthrough = brain.join("walkthrough.md");
+        let mcp_schema = mcp.join("remote_job.json");
+        let skill_doc = skill.join("SKILL.md");
+        let mcp_config = gemini_config.join("mcp_config.json");
         let code = project.join("main.rs");
         let secret = ssh.join("id_rsa");
         std::fs::write(&walkthrough, "# Walkthrough\nAll done.").unwrap();
+        std::fs::write(&mcp_schema, "{\"name\":\"remote_job\"}").unwrap();
+        std::fs::write(&skill_doc, "# Demo skill").unwrap();
+        std::fs::write(&mcp_config, "{\"secret\":\"nope\"}").unwrap();
         std::fs::write(&code, "fn main() {}\n").unwrap();
         std::fs::write(&secret, "PRIVATE KEY").unwrap();
 
@@ -811,6 +874,17 @@ mod tests {
         let found = resolve_readable(&folders, &extra, Some(&user_home), &url).unwrap();
         assert_eq!(found.file, walkthrough.canonicalize().unwrap());
         assert_eq!(found.lines, Some((1, 2)));
+
+        let found_mcp = resolve_readable(&folders, &extra, Some(&user_home), &mcp_schema.to_string_lossy()).unwrap();
+        assert_eq!(found_mcp.file, mcp_schema.canonicalize().unwrap());
+
+        let found_skill = resolve_readable(&folders, &extra, Some(&user_home), &skill_doc.to_string_lossy()).unwrap();
+        assert_eq!(found_skill.file, skill_doc.canonicalize().unwrap());
+
+        assert!(
+            resolve_readable(&folders, &extra, Some(&user_home), &mcp_config.to_string_lossy()).is_none(),
+            "mcp_config.json outside mcp/ must remain rejected"
+        );
 
         let code_url = attached::address(&code);
         let found = resolve_readable(&folders, &extra, Some(&user_home), &code_url).unwrap();
@@ -833,6 +907,51 @@ mod tests {
         let bin = project.join("blob.bin");
         std::fs::write(&bin, [0_u8, 1, 2, 3]).unwrap();
         assert_eq!(read_utf8_capped(&bin, 1024).unwrap(), None);
+
+        let _ = std::fs::remove_dir_all(&tmp);
+    }
+
+    #[test]
+    fn empty_session_dirs_are_listed_and_pruned_without_touching_files_or_other_dirs() {
+        let tmp = std::env::temp_dir().join(format!("alton-prune-dirs-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&tmp);
+        std::fs::create_dir_all(&tmp).unwrap();
+        let shared = Shared::open(&tmp).unwrap();
+        let results = Results::new(shared, Vec::new());
+        let empty = SessionId("w1".into());
+        let kept = SessionId("w2".into());
+
+        let empty_outbox = results.outbox(&empty).unwrap();
+        let empty_inbox = results.inbox(&empty).unwrap();
+        let empty_shown = tmp.join("shown").join(&empty.0);
+        std::fs::create_dir_all(&empty_shown).unwrap();
+
+        let kept_outbox = results.outbox(&kept).unwrap();
+        std::fs::write(kept_outbox.join("report.txt"), b"done").unwrap();
+        let kept_inbox = results.inbox(&kept).unwrap();
+
+        let unrelated_dir = tmp.join("handed").join("keep-me");
+        std::fs::create_dir_all(&unrelated_dir).unwrap();
+        let stray_file = tmp.join("handed").join("w3");
+        std::fs::write(&stray_file, b"file").unwrap();
+
+        let candidates = results.session_dir_candidates();
+        assert!(candidates.iter().any(|(s, p)| *s == empty && *p == empty_outbox));
+        assert!(candidates.iter().any(|(s, p)| *s == empty && *p == empty_inbox));
+        assert!(candidates.iter().any(|(s, p)| *s == empty && *p == empty_shown));
+        assert!(!candidates.iter().any(|(_, p)| *p == unrelated_dir));
+        assert!(!candidates.iter().any(|(_, p)| *p == stray_file));
+
+        results.prune_empty_session_dirs(&empty);
+        assert!(!empty_outbox.exists());
+        assert!(!empty_inbox.exists());
+        assert!(!empty_shown.exists());
+
+        results.prune_empty_session_dirs(&kept);
+        assert!(kept_outbox.join("report.txt").is_file(), "non-empty outbox must stay");
+        assert!(!kept_inbox.exists(), "empty inbox of a session with handed files is still pruned");
+        assert!(unrelated_dir.is_dir());
+        assert!(stray_file.is_file());
 
         let _ = std::fs::remove_dir_all(&tmp);
     }

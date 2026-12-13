@@ -213,7 +213,7 @@ impl Sessions {
         terminals: Arc<Terminals>,
     ) -> Result<Arc<Self>> {
         shared.store().interrupt("Interrupted: the host stopped while this was running.")?;
-        Ok(Arc::new(Self {
+        let sessions = Arc::new(Self {
             asking: Asking::new(shared.clone()),
             landings: Landings::new(shared.clone()),
             stage: Stage::new(shared.clone()),
@@ -233,7 +233,25 @@ impl Sessions {
             waiting: Mutex::new(HashSet::new()),
             failover_tried: Mutex::new(HashMap::new()),
             approved_preview_evals: Mutex::new(HashMap::new()),
-        }))
+        });
+        sessions.sweep_empty_session_dirs();
+        Ok(sessions)
+    }
+
+    pub(super) fn prune_empty_session_dirs(&self, session: &SessionId) {
+        let live = self.live();
+        if !live.contains_key(session) {
+            self.results.prune_empty_session_dirs(session);
+        }
+    }
+
+    pub(super) fn sweep_empty_session_dirs(&self) {
+        for (session, path) in self.results.session_dir_candidates() {
+            let live = self.live();
+            if !live.contains_key(&session) {
+                let _ = std::fs::remove_dir(&path);
+            }
+        }
     }
 
     fn store(&self) -> MutexGuard<'_, Store> {
@@ -1135,8 +1153,11 @@ impl Sessions {
             browser.close().await;
             self.activity.refresh_now();
         }
-        if !replaced && self.store().is_settled_or_archived(&session).unwrap_or(false) {
-            Self::tidy_session(self.clone(), session, true).await;
+        if !replaced {
+            self.prune_empty_session_dirs(&session);
+            if self.store().is_settled_or_archived(&session).unwrap_or(false) {
+                Self::tidy_session(self.clone(), session, true).await;
+            }
         }
     }
 

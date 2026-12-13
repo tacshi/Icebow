@@ -610,6 +610,9 @@ impl Sessions {
             if let Ok(Some(event)) = self.store().settled(&child) {
                 self.tell(Change::Shell(event));
             }
+            if !self.retire_settled(&child) {
+                self.prune_empty_session_dirs(&child);
+            }
         }
     }
 
