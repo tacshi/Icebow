@@ -121,6 +121,7 @@ impl Host {
             self.shells.connected();
             self.simulators.connected();
             self.look_settings();
+            self.flush_drafts_after_snapshot.replace(true);
         }
         let known = link != Link::Connecting;
         let let_go = link == Link::Unpaired;
@@ -279,9 +280,13 @@ impl Host {
             if self.pending_sends.with_untracked(|pending| has_settled_pending_sends(pending, &sessions)) {
                 self.pending_sends.update(|pending| reconcile_pending_sends(pending, &sessions));
             }
+            self.drafts.apply_remote(self.place().home(), &sessions);
             self.sessions.set(sessions);
             self.sessions_heard.set(true);
         });
+        if self.connected() && self.flush_drafts_after_snapshot.replace(false) {
+            self.flush_dirty_drafts();
+        }
         if more {
             self.ask(Call::Settings {});
         }

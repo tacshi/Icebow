@@ -1,8 +1,8 @@
 use std::{collections::HashMap, path::PathBuf};
 
 use alton_proto::{
-    Changes, Chosen, Event, HandedFile, HostId, Item, Point, Request, Seq, SessionId, SessionState, SessionSummary,
-    Task,
+    Changes, Chosen, Event, HandedFile, HostId, Item, MAX_DRAFT_BYTES, Point, Request, Seq, SessionDraft, SessionId,
+    SessionState, SessionSummary, Task,
 };
 use anyhow::{Context, Result, bail};
 use rusqlite::{Connection, OptionalExtension, Transaction, params};
@@ -427,6 +427,33 @@ impl Store {
         if !apply_pin_transition(&tx, id, &session.0, pinned)? {
             return Ok(None);
         }
+        let event = changed(&tx, id)?;
+        tx.commit()?;
+        Ok(Some(event))
+    }
+
+    pub(crate) fn set_draft(&mut self, session: &SessionId, text: &str, origin: &str) -> Result<Option<Event>> {
+        if text.len() > MAX_DRAFT_BYTES {
+            bail!("Draft exceeds maximum synced size ({MAX_DRAFT_BYTES} bytes).");
+        }
+        let id = row(session)?;
+        let tx = self.db.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
+        let existing: Option<Option<String>> =
+            tx.query_row("SELECT draft FROM sessions WHERE id = ?1", [id], |r| r.get(0)).optional()?;
+        let Some(raw_existing) = existing else {
+            return Ok(None);
+        };
+        let prev = raw_existing.and_then(|kept| serde_json::from_str::<SessionDraft>(&kept).ok());
+        let prev_text = prev.as_ref().map_or("", |d| d.text.as_str());
+        if prev_text == text {
+            return Ok(None);
+        }
+        let rev = prev.as_ref().map_or(0, |d| d.rev).saturating_add(1);
+        let origin = truncate_draft_origin(origin);
+        let next =
+            SessionDraft { text: text.to_owned(), rev, updated_ms: now_ms().max(0) as u64, origin: origin.to_owned() };
+        let encoded = serde_json::to_string(&next)?;
+        tx.execute("UPDATE sessions SET draft = ?2 WHERE id = ?1", params![id, encoded])?;
         let event = changed(&tx, id)?;
         tx.commit()?;
         Ok(Some(event))
@@ -1323,4 +1350,18 @@ fn interrupt_running_sessions(tx: &Transaction<'_>, says: &str) -> Result<bool> 
     )?;
     let forgotten = tx.execute("UPDATE sessions SET tasks = NULL WHERE tasks IS NOT NULL", [])?;
     Ok(changed_rows + forgotten > 0)
+}
+
+const MAX_DRAFT_ORIGIN_BYTES: usize = 128;
+
+fn truncate_draft_origin(origin: &str) -> &str {
+    let trimmed = origin.trim();
+    if trimmed.len() <= MAX_DRAFT_ORIGIN_BYTES {
+        return trimmed;
+    }
+    let mut end = MAX_DRAFT_ORIGIN_BYTES;
+    while end > 0 && !trimmed.is_char_boundary(end) {
+        end -= 1;
+    }
+    &trimmed[..end]
 }

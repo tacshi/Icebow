@@ -285,6 +285,66 @@ fn a_session_is_pinned_unpinned_and_unpinned_when_archived() {
 }
 
 #[test]
+fn a_session_draft_syncs_across_devices_and_clears_on_human_send() {
+    let home = home("draft-sync");
+    let _host = host(&home, 5);
+    let (first, first_updates) = device(&home);
+    let (second, second_updates) = device(&home);
+    connected(&first_updates);
+    connected(&second_updates);
+
+    first.send("Initial task", &[], None, None);
+    let done = sessions_when(&first_updates, |sessions| {
+        sessions.first().is_some_and(|session| session.state == SessionState::Done)
+    });
+    let session = done[0].id.clone();
+
+    // First device pushes a draft; second device sees it live.
+    assert!(first.does(Call::Draft { session: session.clone(), text: "commit".into(), origin: "mac-1".into() }));
+    let seen = sessions_when(&second_updates, |sessions| {
+        sessions
+            .iter()
+            .find(|s| s.id == session)
+            .and_then(|s| s.draft.as_ref())
+            .is_some_and(|d| d.text == "commit" && d.rev == 1)
+    });
+    assert_eq!(seen.iter().find(|s| s.id == session).unwrap().draft.as_ref().unwrap().origin, "mac-1");
+
+    // A late-joining device receives the persisted draft in its initial snapshot.
+    let (_third, third_updates) = device(&home);
+    let snapshot = sessions_when(&third_updates, |sessions| sessions.iter().any(|s| s.id == session));
+    let third_draft = snapshot.iter().find(|s| s.id == session).unwrap().draft.as_ref().unwrap();
+    assert_eq!(third_draft.text, "commit");
+    assert_eq!(third_draft.rev, 1);
+
+    // Second device updates the draft; first device sees rev 2.
+    assert!(second.does(Call::Draft {
+        session: session.clone(),
+        text: "commit and push".into(),
+        origin: "ios-2".into(),
+    }));
+    let updated = sessions_when(&first_updates, |sessions| {
+        sessions
+            .iter()
+            .find(|s| s.id == session)
+            .and_then(|s| s.draft.as_ref())
+            .is_some_and(|d| d.text == "commit and push" && d.rev == 2)
+    });
+    assert_eq!(updated.iter().find(|s| s.id == session).unwrap().draft.as_ref().unwrap().origin, "ios-2");
+
+    // Sending a human follow-up clears the draft across devices (rev 3, empty text & origin).
+    first.send("commit and push", &[], Some(&session), None);
+    let cleared = sessions_when(&second_updates, |sessions| {
+        sessions
+            .iter()
+            .find(|s| s.id == session)
+            .and_then(|s| s.draft.as_ref())
+            .is_some_and(|d| d.text.is_empty() && d.rev == 3)
+    });
+    assert_eq!(cleared.iter().find(|s| s.id == session).unwrap().draft.as_ref().unwrap().origin, "");
+}
+
+#[test]
 fn what_the_host_will_not_do_is_said_in_words() {
     let home = home("refuse");
     let _host = host(&home, 5);

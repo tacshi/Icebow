@@ -582,8 +582,25 @@ impl Host {
         }
     }
 
+    pub(crate) fn flush_draft_for(&self, session: &SessionId) {
+        let Some((text, origin)) = self.drafts.take_pending_push(self.place().home(), session) else {
+            return;
+        };
+        if self.ask(Call::Draft { session: session.clone(), text: text.clone(), origin }) {
+            self.drafts.mark_pushed(self.place().home(), session, &text);
+        }
+    }
+
+    pub(crate) fn flush_dirty_drafts(&self) {
+        for session in self.drafts.dirty_sessions_for(self.place().home()) {
+            self.flush_draft_for(&session);
+        }
+    }
+
     pub(super) fn open_as(&self, to: Option<SessionId>) {
-        self.drafts.follow(self.place().home(), to.clone());
+        if let Some((_, prev)) = self.drafts.follow(self.place().home(), to.clone()) {
+            self.flush_draft_for(&prev);
+        }
         self.shells.scope(to.clone());
         self.tray.set(None);
         if self.started_view.with_untracked(|view| view.as_ref().is_some_and(|(id, _)| to.as_ref() != Some(id))) {
@@ -679,6 +696,7 @@ impl Host {
         SessionSummary {
             pinned: false,
             context_usage: None,
+            draft: None,
             id: SessionId(STARTING_ID.to_owned()),
             title: title.clone(),
             asked: Some(title),
@@ -1109,6 +1127,7 @@ mod tests {
             role: None,
             pinned: false,
             context_usage: None,
+            draft: None,
         }
     }
 

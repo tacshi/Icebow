@@ -116,6 +116,7 @@ fn pending_start(seq: u64, shown: bool) -> PendingStart {
         summary: SessionSummary {
             pinned: false,
             context_usage: None,
+            draft: None,
             id: SessionId(STARTING_ID.to_owned()),
             title: "New chat".to_owned(),
             asked: Some("New chat".to_owned()),
@@ -409,6 +410,7 @@ fn sort_projects_by_recent_orders_by_latest_session_or_added_time_and_preserves_
     let session = |id: &str, projects: &[&str], updated_ms: u64| SessionSummary {
         pinned: false,
         context_usage: None,
+        draft: None,
         id: SessionId(id.into()),
         title: String::new(),
         asked: None,

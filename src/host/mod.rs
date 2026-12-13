@@ -704,6 +704,7 @@ pub(crate) struct Host {
     transport: Signal<Option<alton_client::Transport>>,
     sessions: Signal<Vec<SessionSummary>>,
     sessions_heard: Signal<bool>,
+    flush_drafts_after_snapshot: Stored<bool>,
     projects: Signal<Vec<Project>>,
     chosen: Signal<Vec<ProjectId>>,
     chosen_used: Signal<bool>,
@@ -837,6 +838,7 @@ impl Host {
                 transport: signal(None),
                 sessions: signal(Vec::new()),
                 sessions_heard: signal(false),
+                flush_drafts_after_snapshot: stored(false),
                 projects: signal(Vec::new()),
                 chosen: signal(Vec::new()),
                 chosen_used: signal(false),
@@ -1008,6 +1010,7 @@ impl Host {
         self.outgoing.with(HashMap::clear);
         self.pending_sends.set(HashMap::new());
         self.quiet_sends.with(Vec::clear);
+        self.drafts.forget_host(self.place().home());
     }
 
     fn forget_views_and_files(&self) {

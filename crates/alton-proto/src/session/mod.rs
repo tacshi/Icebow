@@ -255,6 +255,29 @@ pub struct SessionSummary {
     /// Latest context window utilization and optional cumulative cost reported by the agent.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub context_usage: Option<ContextUsage>,
+    /// Unsent composer draft text synced across devices for this session.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub draft: Option<SessionDraft>,
+}
+
+/// Maximum UTF-8 byte length accepted for a synced session draft.
+pub const MAX_DRAFT_BYTES: usize = 32 * 1024;
+
+/// Unsent composer draft text synced across devices for an existing session.
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub struct SessionDraft {
+    /// Draft text from the composer Line.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub text: String,
+    /// Monotonic host revision bumped on every draft change or clear.
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub rev: u64,
+    /// Epoch milliseconds when this draft was last updated on the host.
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub updated_ms: u64,
+    /// Origin identifier of the client that wrote this draft (empty on host-side clears).
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub origin: String,
 }
 
 /// Real-time context window utilization and optional cumulative cost reported by an agent.
@@ -593,6 +616,19 @@ mod tests {
         assert_eq!(ContextUsage { used: 250_000, size: 200_000, ..ContextUsage::default() }.percent(), Some(100));
         let wire = serde_json::to_string(&usage).unwrap();
         assert_eq!(serde_json::from_str::<ContextUsage>(&wire).unwrap(), usage);
+    }
+
+    #[test]
+    fn session_draft_round_trips_and_omits_empty_fields() {
+        let draft = SessionDraft { text: "commit".into(), rev: 3, updated_ms: 99, origin: "mac-1".into() };
+        let wire = serde_json::to_string(&draft).unwrap();
+        assert_eq!(serde_json::from_str::<SessionDraft>(&wire).unwrap(), draft);
+
+        let cleared = SessionDraft { text: String::new(), rev: 4, updated_ms: 100, origin: String::new() };
+        let cleared_wire = serde_json::to_string(&cleared).unwrap();
+        assert!(!cleared_wire.contains("text"));
+        assert!(!cleared_wire.contains("origin"));
+        assert_eq!(serde_json::from_str::<SessionDraft>(&cleared_wire).unwrap(), cleared);
     }
 }
 
