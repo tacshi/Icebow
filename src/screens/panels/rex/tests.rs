@@ -1382,7 +1382,48 @@ fn selecting_rex_session_autofocuses_terminal_on_ipad_and_desktop() -> Result<()
 }
 
 #[test]
-fn host_icon_maps_cloud_computer_and_rex_defaults() {
+fn group_sessions_preserves_host_icons_and_maps_defaults() {
+    let mut snap = sample_snapshot();
+    // Add a multi-pane session on BWG (cloud) and an idle session on Studio to verify flat session
+    // grouping carries each server's icon/label and sorts by urgency then host/name.
+    snap.hosts[0].sessions.push(RexSessionInfo {
+        session_id: "sess:idle".into(),
+        label: "notes".into(),
+        blocks: vec![RexBlockInfo {
+            block_id: "block:n1".into(),
+            label: "zsh".into(),
+            creator_name: "com.superlogical.terminal".into(),
+            program_state: Some("idle".into()),
+            ..RexBlockInfo::default()
+        }],
+    });
+    snap.hosts[1].sessions.push(RexSessionInfo {
+        session_id: "sess:deploy".into(),
+        label: "deploy".into(),
+        blocks: vec![
+            RexBlockInfo {
+                block_id: "block:d1".into(),
+                label: "cargo".into(),
+                creator_name: "com.superlogical.terminal".into(),
+                program_state: Some("working".into()),
+                ..RexBlockInfo::default()
+            },
+            RexBlockInfo {
+                block_id: "block:d2".into(),
+                label: "logs".into(),
+                creator_name: "com.superlogical.terminal".into(),
+                program_state: Some("idle".into()),
+                ..RexBlockInfo::default()
+            },
+        ],
+    });
+
+    let sessions = group_sessions(&snap);
+    let ids: Vec<(&str, &str)> = sessions.iter().map(|s| (s.host_id.as_str(), s.session_id.as_str())).collect();
+    assert_eq!(ids, vec![("studio", "sess:1"), ("bwg", "sess:deploy"), ("studio", "sess:idle")]);
+
+    // Host icon hints travel on each flat session row.
+    assert_eq!(host_icon(sessions[1].host_icon.as_deref()), crate::ui::Icon::Cloud);
     assert_eq!(host_icon(Some("cloud")), crate::ui::Icon::Cloud);
     assert_eq!(host_icon(Some("laptop")), crate::ui::Icon::Computer);
     assert_eq!(host_icon(Some("desktop")), crate::ui::Icon::Computer);

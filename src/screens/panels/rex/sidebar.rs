@@ -37,8 +37,11 @@ pub(in crate::screens) fn sidebar_session_row(
     let recedes = state_kind == RexRowState::Idle;
     let pane_count = row.panes.len();
     let primary = row.primary_pane().cloned();
-    let host_text =
-        SharedString::from(if !row.host_label.is_empty() { row.host_display().to_owned() } else { "Rex".to_owned() });
+    let host_text = SharedString::from(if !row.host_display().is_empty() {
+        row.host_display().to_owned()
+    } else {
+        "Rex".to_owned()
+    });
     let count_text = (pane_count > 1).then(|| SharedString::from(format!("\u{00b7} {pane_count} panes")));
     let title_text = SharedString::from(sidebar_session_title(&row));
     let state_word = (state_kind != RexRowState::Idle).then(|| SharedString::from(state_kind.label()));
