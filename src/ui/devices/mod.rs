@@ -51,6 +51,7 @@ fn action(glyph: Icon, says: &'static str) -> ButtonElement {
         .duration(motion::INSTANT)
         .ease_out()
         .hover(|s| s.bg(|| theme().muted))
+        .active(|s| s.bg(|| theme().border))
         .focus_visible(focus_ring)
         .child(tile(glyph))
         .child(label(says, Type::Step).font_weight(STRONG))

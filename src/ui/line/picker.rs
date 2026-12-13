@@ -400,7 +400,7 @@ fn entry_row(
         .duration(motion::INSTANT)
         .ease_out()
         .style_when(move || !focused() && ticked(), |s| s.bg(|| theme().muted.opacity(0.55)))
-        .style_when(focused, |s| s.bg(|| theme().muted))
+        .style_when(focused, |s| s.bg(|| tokens::ink(Ink::Selection)))
         .hover(|s| s.bg(|| theme().muted))
         .child(main)
         .child(accessory)

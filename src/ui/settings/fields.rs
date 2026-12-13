@@ -66,6 +66,7 @@ fn styled_input(placeholder: &'static str, field_label: SharedString) -> Input {
         .rounded(|| tokens::corner(Corner::Medium))
         .border_1()
         .border_color(|| theme().border)
+        .focus(|s| s.border_color(|| theme().ring))
         .bg(|| if tokens::grouped() { theme().card } else { theme().background })
 }
 
@@ -238,6 +239,7 @@ pub(super) fn kept_words_with<E>(
         .rounded(|| tokens::corner(Corner::Medium))
         .border_1()
         .border_color(|| theme().border)
+        .focus(|s| s.border_color(|| theme().ring))
         .bg(|| theme().background);
     let theirs = move || !altons().is_empty() && kept().trim() != altons().trim();
     let back = when(

@@ -62,7 +62,11 @@ pub fn quoted(content: impl IntoReactive<SharedString>) -> View {
 }
 
 pub fn heading(content: impl IntoReactive<SharedString>) -> Text {
-    text(content).text_size(px(22.0)).font_weight(FontWeight::BOLD).font_family(DISPLAY.family)
+    text(content)
+        .text_size(px(if tokens::compact() { 22.0 } else { 26.0 }))
+        .font_weight(FontWeight::SEMIBOLD)
+        .font_family(DISPLAY.family)
+        .text_pretty()
 }
 
 pub fn printout(text: impl Fn() -> SharedString + 'static) -> impl IntoElement {

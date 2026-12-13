@@ -30,7 +30,7 @@ use super::{
     icons::{Icon, icon},
     motion,
     text::{STRONG, Type, label},
-    tokens::{self, Corner},
+    tokens::{self, Corner, Ink},
 };
 
 const LINE: f32 = 20.0;
@@ -581,7 +581,9 @@ where
             .transition_all()
             .duration(motion::INSTANT)
             .ease_out()
-            .focus_within(|s| s.border_color(|| theme().ring))
+            .focus_within(|s| {
+                s.border_color(|| theme().ring).outline(px(2.0)).outline_color(|| theme().ring.opacity(0.14))
+            })
             .style_when(listening, |s| s.border_color(|| theme().destructive.opacity(0.45)));
         let held = signal(false);
         let line = match on_files {
@@ -593,7 +595,7 @@ where
                     let found = files.uris.iter().filter_map(|uri| dropped(uri)).collect();
                     on_files(Given { found, ..Given::default() });
                 })
-                .style_when(move || held.get(), |s| s.border_color(|| theme().ring).bg(|| theme().muted)),
+                .style_when(move || held.get(), |s| s.border_color(|| theme().ring).bg(|| tokens::ink(Ink::Selection))),
             None => line,
         };
         let about = quotes_going_with(quotes, picture_at);

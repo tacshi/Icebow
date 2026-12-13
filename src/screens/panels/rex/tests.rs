@@ -139,8 +139,8 @@ fn blocked_attention_banner_renders_cleanly_on_phone_width_without_input_box() -
     #[component]
     fn BlockedBannerBench() -> impl IntoElement {
         let log = WRITTEN.get().unwrap().clone();
-        view().w(px(390.0)).child(blocked_attention_banner(
-            Some("Permission \u{00b7} Run cargo test?".to_owned()),
+        view().w(px(320.0)).child(blocked_attention_banner(
+            Some("Permission \u{00b7} Run cargo test for the selected workspace and its dependencies?".to_owned()),
             move |bytes| {
                 log.lock().unwrap().push(bytes.to_owned());
             },
@@ -148,7 +148,8 @@ fn blocked_attention_banner_renders_cleanly_on_phone_width_without_input_box() -
     }
 
     let mut config = EngineConfig::new(Root::of::<BlockedBannerBench>());
-    config.viewport = nsh_core::Size::new(Points(390.0), Points(160.0));
+    config.environment.os = nsh_core::platform::Os::Ios;
+    config.viewport = nsh_core::Size::new(Points(320.0), Points(160.0));
     let mut app = Headless::start(config).map_err(|e| e.to_string())?;
     app.wait_for("id:rex-quick-yes")?;
 
@@ -157,22 +158,25 @@ fn blocked_attention_banner_renders_cleanly_on_phone_width_without_input_box() -
     let enter = app.screen().layout("id:rex-quick-enter")?.ok_or("missing enter")?.bounds;
     let ctrl_c = app.screen().layout("id:rex-quick-ctrl-c")?.ok_or("missing ctrl-c")?.bounds;
 
-    assert!(yes.origin.x.0 + yes.size.width.0 <= no.origin.x.0 + 0.5, "Yes and No overlap: {yes:?}, {no:?}");
-    assert!(no.origin.x.0 + no.size.width.0 <= enter.origin.x.0 + 0.5, "No and Enter overlap");
-    assert!(
-        enter.origin.x.0 + enter.size.width.0 <= ctrl_c.origin.x.0 + 0.5
-            || enter.origin.y.0 + enter.size.height.0 <= ctrl_c.origin.y.0 + 0.5,
-        "Enter and Ctrl+C overlap: {enter:?}, {ctrl_c:?}"
-    );
+    let prompt = app.screen().layout("id:rex-attention-prompt")?.ok_or("missing prompt")?.bounds;
+    assert!(prompt.origin.y.0 + prompt.size.height.0 <= yes.origin.y.0);
+    for (left, right) in [(yes, no), (no, enter), (enter, ctrl_c)] {
+        assert_eq!(left.origin.y, right.origin.y);
+        assert!((left.size.width.0 - right.size.width.0).abs() <= 1.0);
+        assert!(left.origin.x.0 + left.size.width.0 + 8.0 <= right.origin.x.0);
+    }
+    assert!(ctrl_c.origin.x.0 + ctrl_c.size.width.0 <= 320.0);
     // Input box has been removed; input happens directly in the interactive terminal.
     assert!(app.screen().layout("id:rex-quick-input")?.is_none());
     assert!(app.screen().layout("id:rex-quick-send")?.is_none());
 
     app.press("id:rex-quick-yes")?;
+    app.press("id:rex-quick-no")?;
+    app.press("id:rex-quick-enter")?;
     app.press("id:rex-quick-ctrl-c")?;
 
     let recorded = written.lock().unwrap().clone();
-    assert_eq!(recorded, vec!["y\r".to_owned(), "\u{0003}".to_owned()]);
+    assert_eq!(recorded, ["y\r", "n\r", "\r", "\u{0003}"]);
     Ok(())
 }
 

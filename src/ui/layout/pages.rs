@@ -200,6 +200,7 @@ pub fn listing_with<H: IntoElement, M>(
             .duration(motion::INSTANT)
             .ease_out()
             .hover(|s| s.bg(|| theme().muted).text_color(|| theme().foreground))
+            .active(|s| s.bg(|| theme().border))
             .focus_visible(focus_ring)
             .accessibility_label(move || Some(more()))
             .on_press(on_more)

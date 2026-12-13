@@ -66,7 +66,7 @@ impl Size {
 
     fn text(self) -> Type {
         match self {
-            Size::Xs => Type::Micro,
+            Size::Xs => Type::Meta,
             Size::Sm | Size::Md => Type::Step,
         }
     }
@@ -404,6 +404,7 @@ pub fn tile_row<M>(
         .duration(motion::INSTANT)
         .ease_out()
         .hover(|s| s.bg(|| theme().muted))
+        .active(|s| s.bg(|| theme().border))
         .focus_visible(focus_ring)
         .child(lead)
         .child(
@@ -431,7 +432,7 @@ pub fn picked_tile_row<M>(
         .style_when(move || !picked(), |s| s.opacity(0.0))
         .child(icon(Icon::Check, 16.0));
     let end = view().flex_row().flex_shrink_0().items_center().gap_2().child(end).child(tick);
-    tile_row(lead, name, under, end).style_when(picked, |s| s.bg(|| theme().muted)).selected(picked)
+    tile_row(lead, name, under, end).style_when(picked, |s| s.bg(|| tokens::ink(Ink::Selection))).selected(picked)
 }
 
 fn hint(name: impl IntoReactive<SharedString>) -> impl IntoElement {

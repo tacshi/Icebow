@@ -7,7 +7,7 @@ use nsh_core::{color::rgb, platform::Os, prelude::*};
 /// what failed or destroys; and iOS's own font. The Mac keeps Alton's theme,
 /// and a project's mark wears the same hue on every device. Values as iOS
 /// draws them, light then dark.
-const IOS: [(&str, u32, u32); 38] = [
+const IOS: [(&str, u32, u32); 40] = [
     ("background", 0xF9F9FB, 0x000000),
     ("foreground", 0x000000, 0xFFFFFF),
     ("card", 0xFFFFFF, 0x1C1C1E),
@@ -20,7 +20,9 @@ const IOS: [(&str, u32, u32); 38] = [
     ("secondary", 0xEEEEF0, 0x2C2C2E),
     ("secondary-foreground", 0x000000, 0xFFFFFF),
     ("muted", 0xEEEEF0, 0x2C2C2E),
-    ("muted-foreground", 0x8A8A8E, 0x8D8D93),
+    ("selection", 0xE3E4E9, 0x343438),
+    ("message", 0xEBEBF0, 0x2C2C2E),
+    ("muted-foreground", 0x606066, 0xB0B0B7),
     ("segment", 0xEEEEF0, 0x1C1C1E),
     ("segment-active", 0xFFFFFF, 0x3A3A3C),
     ("accent", 0xEEEEF0, 0x2C2C2E),
@@ -33,11 +35,11 @@ const IOS: [(&str, u32, u32); 38] = [
     ("attention", 0xFF9500, 0xFF9F0A),
     ("attention-foreground", 0xFFFFFF, 0xFFFFFF),
     ("attention-wash", 0xFFF3E0, 0x3A2A12),
-    ("attention-ink", 0xC25E00, 0xFFB340),
+    ("attention-ink", 0x994800, 0xFFB340),
     ("live", 0x000000, 0xFFFFFF),
     ("live-wash", 0xEEEEF0, 0x2C2C2E),
     ("link", 0x000000, 0xFFFFFF),
-    ("success", 0x248A3D, 0x30D158),
+    ("success", 0x1B7131, 0x30D158),
     ("sidebar", 0xF9F9FB, 0x000000),
     ("sidebar-accent", 0xEEEEF0, 0x2C2C2E),
     ("stage", 0xEFEFF4, 0x0B0B0A),
@@ -87,6 +89,8 @@ pub fn grouped_card() -> AdaptiveColor {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Ink {
+    Selection,
+    Message,
     PrimaryHover,
     Attention,
     AttentionText,
@@ -111,6 +115,8 @@ fn role(name: &str, fallback: AdaptiveColor) -> AdaptiveColor {
 
 pub fn ink(which: Ink) -> AdaptiveColor {
     match which {
+        Ink::Selection => role("selection", theme().accent),
+        Ink::Message => role("message", theme().muted),
         Ink::PrimaryHover => role("primary-hover", theme().primary),
         Ink::Attention => role("attention", theme().primary),
         Ink::AttentionText => role("attention-ink", theme().foreground),
@@ -218,7 +224,7 @@ pub fn prose() -> f32 {
 }
 
 pub fn prose_line() -> f32 {
-    (prose() * 1.47).round()
+    (prose() * 1.53).round()
 }
 
 pub const MARGIN: f32 = 8.0;

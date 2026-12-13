@@ -12,7 +12,7 @@ use crate::ui::{
     chip::sidecar_option_chip,
     icons::{Icon, icon, icon_of},
     text::{STRONG, Type, label},
-    tokens,
+    tokens::{self, Ink},
 };
 
 const CARD_W: f32 = 248.0;
@@ -218,7 +218,7 @@ fn build_model_picker(
         };
         row()
             .selected(chosen)
-            .style_when(chosen, |s| s.bg(|| theme().muted))
+            .style_when(chosen, |s| s.bg(|| tokens::ink(Ink::Selection)))
             .active(|s| s.bg(|| theme().border.opacity(0.45)))
             .accessibility_label(spoken_row)
             .on_press(move || {
@@ -342,7 +342,7 @@ fn build_access_picker(
             let glyph = if mode == SidecarAccess::ReadOnly { Icon::Eye } else { Icon::Edit };
             row()
                 .selected(chosen)
-                .style_when(chosen, |s| s.bg(|| theme().muted))
+                .style_when(chosen, |s| s.bg(|| tokens::ink(Ink::Selection)))
                 .active(|s| s.bg(|| theme().border.opacity(0.45)))
                 .accessibility_label(move || {
                     Some(SharedString::from(if chosen() { format!("{title}, chosen") } else { title.to_owned() }))
@@ -380,7 +380,7 @@ fn build_access_picker(
             let chosen = move || context_mode() == mode;
             row()
                 .selected(chosen)
-                .style_when(chosen, |s| s.bg(|| theme().muted))
+                .style_when(chosen, |s| s.bg(|| tokens::ink(Ink::Selection)))
                 .active(|s| s.bg(|| theme().border.opacity(0.45)))
                 .accessibility_label(move || {
                     Some(SharedString::from(if chosen() { format!("{title}, chosen") } else { title.to_owned() }))

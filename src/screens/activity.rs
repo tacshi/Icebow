@@ -1,11 +1,11 @@
 use alton_proto::{SessionId, SessionState};
-use nsh_base::{PopoverEvent, input, popover, theme};
+use nsh_base::{PopoverEvent, popover, theme};
 use nsh_core::prelude::*;
 
 use crate::{
     desk::{Desk, Listed},
     host::Host,
-    ui::{Corner, Icon, Ink, STRONG, Type, corner, icon, ink, label},
+    ui::{Corner, Ink, STRONG, Type, corner, ink, label, quiet_search},
 };
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -56,10 +56,14 @@ fn classify(state: SessionState, settled: bool, archived: bool) -> Option<Kind> 
     }
 }
 
+fn attention_count(needs: usize) -> String {
+    if needs == 1 { "1 needs you".to_owned() } else { format!("{needs} need you") }
+}
+
 fn activity_summary(needs: usize, working: usize, done: usize) -> String {
     let mut parts = Vec::new();
     if needs > 0 {
-        parts.push(format!("{needs} needs you"));
+        parts.push(attention_count(needs));
     }
     if working > 0 {
         parts.push(format!("{working} working"));
@@ -109,7 +113,7 @@ fn matches_filter(item: &ActivityItem, filter: &str) -> bool {
 
 fn pill_label(needs: usize, working: usize, done: usize) -> String {
     if needs > 0 {
-        format!("{needs} needs you")
+        attention_count(needs)
     } else if working > 0 {
         format!("{working} working")
     } else if done > 0 {
@@ -168,6 +172,7 @@ pub(crate) fn button(desk: Desk, visible: impl Fn() -> bool + Copy + 'static) ->
                 .rounded_full()
                 .bg(|| theme().muted.opacity(0.75))
                 .hover(|s| s.bg(|| theme().muted))
+                .active(|s| s.bg(|| theme().border))
                 .style_when(move || open.get(), |s| s.bg(|| theme().muted))
                 .test_id("open-activity")
                 .accessibility_label(move || {
@@ -181,7 +186,7 @@ pub(crate) fn button(desk: Desk, visible: impl Fn() -> bool + Copy + 'static) ->
                             let (needs, working, done, _) = counts.get();
                             SharedString::from(pill_label(needs, working, done))
                         },
-                        Type::Micro,
+                        Type::Meta,
                     )
                     .tabular_nums()
                     .font_weight(STRONG)
@@ -194,23 +199,31 @@ pub(crate) fn button(desk: Desk, visible: impl Fn() -> bool + Copy + 'static) ->
                     SharedString::from(activity_summary(needs, working, done))
                 };
                 let header = view()
-                    .flex_row()
-                    .items_center()
-                    .justify_between()
-                    .px_3p5()
-                    .py_2p5()
-                    .border_b(px(1.0))
+                    .p_2()
+                    .border_b_1()
                     .border_color(|| theme().border)
-                    .child(label("Activity", Type::Step).font_weight(STRONG))
-                    .child(label(summary, Type::Micro).text_color(|| theme().muted_foreground));
+                    .gap_1()
+                    .child(
+                        label(summary, Type::Meta)
+                            .px_2p5()
+                            .py_1()
+                            .tabular_nums()
+                            .text_color(|| theme().muted_foreground),
+                    )
+                    .child(quiet_search(
+                        element_ref(),
+                        "Search activity",
+                        move || filter.get(),
+                        move |text| filter.set(text),
+                        move || filter.set(String::new()),
+                    ));
 
                 let rows = scroll().max_h(px(280.0)).child(dynamic(move || {
                     let q = filter.get();
                     let filtered: Vec<ActivityItem> =
                         items.with(|all| all.iter().filter(|item| matches_filter(item, &q)).cloned().collect());
                     if filtered.is_empty() {
-                        let empty =
-                            if q.trim().is_empty() { "No active sessions right now." } else { "No matching activity." };
+                        let empty = if q.trim().is_empty() { "No active sessions" } else { "No matching sessions" };
                         return view()
                             .py_8()
                             .px_4()
@@ -246,8 +259,10 @@ pub(crate) fn button(desk: Desk, visible: impl Fn() -> bool + Copy + 'static) ->
                             .py_2()
                             .rounded(|| corner(Corner::Medium))
                             .hover(|s| s.bg(|| theme().muted))
+                            .active(|s| s.bg(|| theme().border))
                             .on_press(move || {
                                 open.set(false);
+                                filter.set(String::new());
                                 desk.open_on(&host, &id);
                             })
                             .child(view().size(px(7.0)).rounded_full().flex_shrink_0().bg(dot_color))
@@ -258,13 +273,13 @@ pub(crate) fn button(desk: Desk, visible: impl Fn() -> bool + Copy + 'static) ->
                                     .gap_0p5()
                                     .child(label(item.title, Type::Step).font_weight(STRONG).number_of_lines(1))
                                     .child(
-                                        label(place, Type::Micro)
+                                        label(place, Type::Meta)
                                             .number_of_lines(1)
                                             .text_color(|| theme().muted_foreground),
                                     ),
                             )
                             .child(
-                                label(item.kind.text(), Type::Micro)
+                                label(item.kind.text(), Type::Meta)
                                     .flex_shrink_0()
                                     .font_weight(STRONG)
                                     .text_color(status_color),
@@ -274,27 +289,8 @@ pub(crate) fn button(desk: Desk, visible: impl Fn() -> bool + Copy + 'static) ->
                     view().p_2().gap_0p5().child(children).into_element()
                 }));
 
-                let filter_bar = view()
-                    .flex_row()
-                    .items_center()
-                    .gap_2()
-                    .px_3()
-                    .py_2()
-                    .border_t(px(1.0))
-                    .border_color(|| theme().border)
-                    .child(view().text_color(|| theme().muted_foreground).child(icon(Icon::Search, 12.0)))
-                    .child(
-                        input()
-                            .flex_1()
-                            .h(px(26.0))
-                            .text_size(px(12.0))
-                            .value(move || filter.get())
-                            .placeholder("Filter activity\u{2026}")
-                            .on_change(move |text: &str| filter.set(text.to_owned())),
-                    );
-
                 view()
-                    .w(px(320.0))
+                    .style_with(|s| s.w(px(crate::ui::floating(320.0))))
                     .overflow_hidden()
                     .rounded(|| corner(Corner::Large))
                     .border_1()
@@ -304,7 +300,6 @@ pub(crate) fn button(desk: Desk, visible: impl Fn() -> bool + Copy + 'static) ->
                     .test_id("activity-popover")
                     .child(header)
                     .child(rows)
-                    .child(filter_bar)
             };
 
             crate::ui::animate_popover(
@@ -348,6 +343,8 @@ mod tests {
     fn summarizes_activity_counts_cleanly() {
         assert_eq!(activity_summary(0, 0, 0), "All quiet");
         assert_eq!(activity_summary(1, 2, 1), "1 needs you \u{00b7} 2 working \u{00b7} 1 done");
+        assert_eq!(activity_summary(2, 0, 0), "2 need you");
+        assert_eq!(pill_label(2, 1, 0), "2 need you");
         assert_eq!(pill_label(1, 2, 1), "1 needs you");
         assert_eq!(pill_label(0, 2, 1), "2 working");
         assert_eq!(pill_label(0, 0, 2), "2 done");

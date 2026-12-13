@@ -13,7 +13,7 @@ use crate::ui::{
     motion,
     settings::{pill, row_button, toggle},
     text::{STRONG, Type, label, mono},
-    tokens::{self, Corner},
+    tokens::{self, Corner, Ink},
     widgets::quota::{glance_text_for, quota_glance_for},
 };
 
@@ -238,14 +238,14 @@ pub fn agent_split<B: IntoElement + 'static>(
             .flex_row()
             .items_center()
             .rounded(|| tokens::corner(Corner::Medium))
-            .border_1()
-            .border_color(|| theme().border.opacity(0.0))
             .transition_all()
             .duration(motion::INSTANT)
             .ease_out()
             .hover(|s| s.bg(|| theme().muted.opacity(0.55)))
+            .active(|s| s.bg(|| theme().border))
             .focus_visible(focus_ring)
-            .style_when(move || is_chosen.get(), |s| s.bg(|| theme().card).border_color(|| theme().border).shadow_sm())
+            .selected(move || is_chosen.get())
+            .style_when(move || is_chosen.get(), |s| s.bg(|| tokens::ink(Ink::Selection)))
             .accessibility_label(spoken)
             .on_press(move || picked.set(key.get()))
     };
@@ -319,8 +319,6 @@ pub fn agent_split<B: IntoElement + 'static>(
             .items_center()
             .justify_center()
             .rounded(|| tokens::corner(Corner::Medium))
-            .border_1()
-            .border_color(|| theme().border.opacity(0.0))
             .text_color(|| theme().muted_foreground)
             .transition_all()
             .duration(motion::INSTANT)
@@ -329,7 +327,7 @@ pub fn agent_split<B: IntoElement + 'static>(
             .focus_visible(focus_ring)
             .style_when(
                 move || adding.get(),
-                |s| s.bg(|| theme().card).border_color(|| theme().border).text_color(|| theme().foreground).shadow_sm(),
+                |s| s.bg(|| tokens::ink(Ink::Selection)).text_color(|| theme().foreground),
             )
             .selected(move || adding.get())
             .accessibility_label("Add another agent")

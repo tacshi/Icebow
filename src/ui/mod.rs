@@ -37,8 +37,8 @@ pub(crate) use layout::{
     BAR, BarTitle, PageBar, PaneSwipes, Shot, Top, arriving, bar, bar_row, column_list, dialog_frame, filling, fold,
     following, following_in_stage, for_form, frame, frame_with_swipes, group, group_with_action, home,
     home_around_line, leave_room_underneath, list_head, listing_with, notice, overlay_presence, panes, pictures,
-    result_frame_with, result_sheet_stack, room_above, room_below, row, search_field, sheet_page_body, side_list,
-    side_search, stack, stacked, toast, waiting,
+    quiet_search, result_frame_with, result_sheet_stack, room_above, room_below, row, search_field, sheet_page_body,
+    side_list, side_search, stack, stacked, toast, waiting,
 };
 pub(crate) use line::{
     Adding, AgentMenu, Along, BranchChoice, BranchMenu, Choosable, Choosing, Computer, ContextMeter, ContextNudgeBar,
@@ -73,8 +73,8 @@ pub(crate) use terminal::{
 };
 pub(crate) use text::{STRONG, Type, label, mono, path_line, printout, quoted};
 pub(crate) use tokens::{
-    Brand, Corner, Ink, MARGIN, WIDE_STAGE_BREAKPOINT, across_width, compact, corner, fingers, grouped, grouped_here,
-    ink, small, take_the_systems_colours, wide_stage,
+    Brand, Corner, Ink, MARGIN, WIDE_STAGE_BREAKPOINT, across_width, compact, corner, fingers, floating, grouped,
+    grouped_here, ink, small, take_the_systems_colours, wide_stage,
 };
 pub(crate) use widgets::agents::{AgentRow, agent_list, agent_split};
 pub(crate) use widgets::glow::{HostGlowInput, border_glow, resolve_glow};

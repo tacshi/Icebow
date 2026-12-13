@@ -40,6 +40,7 @@ pub(super) fn row() -> ButtonElement {
         .duration(motion::INSTANT)
         .ease_out()
         .hover(|s| s.bg(|| theme().muted))
+        .active(|s| s.bg(|| theme().border))
         .focus_visible(focus_ring)
 }
 
@@ -50,7 +51,7 @@ pub(super) fn words(
 ) -> View {
     view().flex_1().min_w(px(0.0)).child(label(name, Type::Step).font_weight(FontWeight::MEDIUM)).child(when(
         move || !about().is_empty(),
-        move || label(about, Type::Micro).text_pretty().text_color(|| theme().muted_foreground),
+        move || label(about, Type::Meta).text_pretty().text_color(|| theme().muted_foreground),
     ))
 }
 

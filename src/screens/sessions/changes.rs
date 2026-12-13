@@ -520,7 +520,9 @@ fn changed(host: Host, ctx: SurfaceContext, state: ChangesState) -> impl IntoEle
                             .px_2p5()
                             .py_1p5()
                             .rounded(|| corner(Corner::Small))
-                            .style_when(move || is_selected, |s| s.bg(|| theme().muted))
+                            .selected(move || is_selected)
+                            .style_when(move || is_selected, |s| s.bg(|| ink(Ink::Selection)))
+                            .active(|s| s.bg(|| theme().border))
                             .hover(|s| s.bg(|| theme().muted.opacity(0.6)))
                             .accessibility_label(path)
                             .child(

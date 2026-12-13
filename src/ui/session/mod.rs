@@ -74,7 +74,7 @@ pub struct Face {
 }
 
 /// How much of a receding row shows.
-const RECEDED: f32 = 0.5;
+const RECEDED: f32 = 0.78;
 
 /// The project a row names: its first folder, and how many more it works in.
 fn project_line(folders: &[SharedString]) -> SharedString {
@@ -211,7 +211,8 @@ impl<Of: Fn() -> Face + Copy + 'static> SessionRow<Of> {
                 .duration(motion::INSTANT)
                 .ease_out()
                 .group_hover(move |s| s.bg(move || wash().opacity(0.6)))
-                .style_when(open, move |s| s.bg(wash))
+                .style_when(open, |s| s.bg(|| tokens::ink(Ink::Selection)))
+                .active(|s| s.bg(|| theme().border))
                 .style_when(move || beside() && !open(), move |s| s.bg(move || wash().opacity(0.45)))
                 .style_when(recedes, |s| s.opacity(RECEDED).group_hover(|s| s.opacity(1.0)))
                 .focus_visible(|s| focus_ring(s).opacity(1.0))
@@ -380,7 +381,8 @@ impl<Of: Fn() -> Face + Copy + 'static> SessionRow<Of> {
             .transition_colors()
             .duration(motion::INSTANT)
             .ease_out()
-            .style_when(open, |s| s.bg(|| theme().muted))
+            .style_when(open, |s| s.bg(|| tokens::ink(Ink::Selection)))
+            .active(|s| s.bg(|| theme().border))
             .style_when(move || beside() && !open(), |s| s.bg(|| theme().muted.opacity(0.45)))
             .style_when(recedes, |s| s.opacity(RECEDED))
             .focus_visible(|s| focus_ring(s).opacity(1.0))
@@ -509,7 +511,7 @@ fn top_line(face: Memo<Face>, small: Type, height: f32) -> View {
         .flex_shrink_0()
         .items_center()
         .gap_0p5()
-        .text_color(|| theme().muted_foreground.opacity(0.7))
+        .text_color(|| theme().muted_foreground)
         .child(id_branch)
         .child(label(move || face.with(|face| face.id.clone()), small).tabular_nums());
     let from_id = move || face.with(|face| face.from.as_ref().map(|origin| origin.id.clone()));
@@ -520,7 +522,7 @@ fn top_line(face: Memo<Face>, small: Type, height: f32) -> View {
                 .flex_shrink_0()
                 .tabular_nums()
                 .number_of_lines(1_u32)
-                .text_color(|| theme().muted_foreground.opacity(0.7))
+                .text_color(|| theme().muted_foreground)
         },
     );
     let beside_mark = when(

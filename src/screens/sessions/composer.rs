@@ -685,14 +685,14 @@ fn placeholder(quoting: bool, open: bool, going: bool, planned: bool) -> &'stati
     match (quoting, open, going) {
         (true, ..) if planned => "Say what to change about this\u{2026}",
         _ if planned && short => "Say what to change in the plan\u{2026}",
-        _ if planned => "Say what to change in the plan, and it plans again",
+        _ if planned => "Describe how to revise the plan\u{2026}",
         (true, ..) => "Ask about this\u{2026}",
         (false, true, true) if short => "Say what to do next\u{2026}",
-        (false, true, true) => "Say what to do next. It hears you while it works",
+        (false, true, true) => "Add instructions while the agent works\u{2026}",
         (false, true, false) if short => "Say more\u{2026}",
-        (false, true, false) => "Say more. @ a provider, session, or file, / commands, or drop in files",
+        (false, true, false) => "Say more. Type @ to mention or / for commands",
         (false, false, _) if short => "Say what you want\u{2026}",
-        (false, false, _) => "Say what you want. @ a provider, session, or file, / commands, or drop in files",
+        (false, false, _) => "Say what you want. Type @ to mention or / for commands",
     }
 }
 
