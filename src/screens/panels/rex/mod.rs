@@ -14,14 +14,12 @@ mod tests;
 
 use std::collections::HashMap;
 
-use alton_proto::{
-    ProjectId, RexBlockInfo, RexHostDetail, RexHostState, RexListSnapshot, RexPaneSnapshot, clean_rex_pwd,
-};
+use alton_proto::{ProjectId, RexBlockInfo, RexHostState, RexListSnapshot, RexPaneSnapshot, clean_rex_pwd};
 use nsh_base::theme;
 use nsh_core::prelude::*;
 
 pub(in crate::screens) use self::{
-    sidebar::{offline_host_row, sidebar_session_row, sidebar_session_title},
+    sidebar::{sidebar_session_row, sidebar_session_title},
     view::{main_view, top_bar_panes},
 };
 use crate::{
@@ -353,12 +351,11 @@ impl ActiveRex {
     }
 }
 
-/// Reactive main-view selection, collapsible idle-section toggle, and OSC 7501 ack state for Rex.
+/// Reactive main-view selection and OSC 7501 ack state for Rex.
 #[derive(Clone, Copy)]
 pub(in crate::screens) struct Open {
     active: Signal<Option<ActiveRex>>,
     prefer_blocked: Signal<Option<(Host, bool)>>,
-    idle_open: Signal<bool>,
     focus_tick: Signal<u64>,
     acked: Signal<AckedRexStates>,
 }
@@ -368,18 +365,9 @@ impl Open {
         Self {
             active: signal(None),
             prefer_blocked: signal(None),
-            idle_open: signal(true),
             focus_tick: signal(0),
             acked: signal(AckedRexStates::default()),
         }
-    }
-
-    pub(in crate::screens) fn idle_open(self) -> bool {
-        self.idle_open.get()
-    }
-
-    pub(in crate::screens) fn toggle_idle(self) {
-        self.idle_open.update(|open| *open = !*open);
     }
 
     pub(in crate::screens) fn effective_session_state(self, host: Host, session: &RexSessionRow) -> RexRowState {
@@ -1135,11 +1123,6 @@ pub(super) fn disambiguate_pane_titles(panes: &[RexPaneRow]) -> Vec<String> {
             }
         })
         .collect()
-}
-
-/// Offline, connecting, or errored Rex servers to show quietly beneath the sidebar `Rex` group.
-pub(in crate::screens) fn offline_hosts(list: &RexListSnapshot) -> Vec<RexHostDetail> {
-    list.hosts.iter().filter(|h| h.state != RexHostState::Connected || h.error.is_some()).cloned().collect()
 }
 
 fn is_terminal_block(blk: &RexBlockInfo) -> bool {

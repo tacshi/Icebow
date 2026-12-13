@@ -11,7 +11,9 @@ use super::super::{
     settings::{self, Open},
     simulator, terminal, tray,
 };
-use super::chrome::{away, bar_title, beside, list_away, new_session, new_session_label, quota_entries};
+use super::chrome::{
+    any_rex_shown, away, bar_title, beside, list_away, new_session, new_session_label, quota_entries, start_new_rex,
+};
 use crate::{
     desk::Desk,
     host::Host,
@@ -19,8 +21,9 @@ use crate::{
     ui::{BarAction, BarButton, BarTitle, Icon, LineField, PageBar, capsule, capsule_button, quota_button_spoken},
 };
 
-/// The GitHub button's glyph on iOS, the one Alton draws elsewhere: SF Symbols has no pull request.
+/// The GitHub and New Rex button glyphs on iOS, the ones Alton draws elsewhere: SF Symbols has neither.
 static PULL_REQUEST: std::sync::LazyLock<String> = std::sync::LazyLock::new(|| Icon::PullRequest.bar_symbol());
+static REX_NEW: std::sync::LazyLock<String> = std::sync::LazyLock::new(|| Icon::RexNew.bar_symbol());
 
 /// What the system's bar over the list and over a session holds (phones and tablets).
 #[derive(Clone, Copy)]
@@ -70,6 +73,18 @@ impl Bars {
             move || new_session(desk, field, composing, rex),
         )
         .shown_when(move || desk.current().has_host())
+    }
+
+    fn new_rex(self) -> BarButton {
+        let Self { desk, rex, .. } = self;
+        BarButton::new(
+            "new-rex-pane",
+            Icon::RexNew,
+            &REX_NEW,
+            || "New Rex session".into(),
+            move || start_new_rex(desk, rex),
+        )
+        .shown_when(move || any_rex_shown(desk))
     }
 
     fn screen(self) -> BarButton {
@@ -247,7 +262,14 @@ impl Bars {
                     .gap_2()
                     .pointer_events(PointerEvents::BoxNone)
                     .child(capsule([self.settings(), self.github(), self.computer(), self.quota()]))
-                    .child(capsule_button(self.new_session()))
+                    .child(
+                        view()
+                            .flex_row()
+                            .items_center()
+                            .gap_2()
+                            .child(capsule_button(self.new_session()))
+                            .child(capsule_button(self.new_rex())),
+                    )
             },
         )
     }
@@ -279,7 +301,14 @@ impl Bars {
             .justify_between()
             .gap_2()
             .child(capsule([self.settings(), self.github()]))
-            .child(capsule_button(self.new_session()))
+            .child(
+                view()
+                    .flex_row()
+                    .items_center()
+                    .gap_2()
+                    .child(capsule_button(self.new_session()))
+                    .child(capsule_button(self.new_rex())),
+            )
     }
 
     /// The open session beside the sessions (tablets): its title, the button
@@ -302,6 +331,7 @@ impl Bars {
         };
         let hidden = move || !beside(desk);
         let new = self.new_session().shown_when(move || desk.current().has_host() && hidden());
+        let new_rex = self.new_rex().shown_when(move || any_rex_shown(desk) && hidden());
         let open = move || {
             let host = desk.current();
             host.open_session().map(|session| (host, session.id))
@@ -316,6 +346,7 @@ impl Bars {
             simulator,
             terminal,
             new,
+            new_rex,
         ];
         PageBar::titled(title).lead(toggle).trail(trail)
     }

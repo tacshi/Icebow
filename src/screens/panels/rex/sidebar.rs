@@ -1,6 +1,5 @@
-//! Rex sidebar rows and offline-server warning rows matching Alton's [`crate::ui::SessionRow`].
+//! Flat, quiet Rex sidebar rows matching Alton's [`crate::ui::SessionRow`].
 
-use alton_proto::{RexHostDetail, RexHostState};
 use nsh_base::{input, theme};
 use nsh_core::prelude::*;
 
@@ -10,16 +9,12 @@ use super::{
 use crate::{
     desk::Desk,
     host::Host,
-    screens::settings,
-    ui::{
-        Act, Corner, INSTANT, Icon, Ink, STRONG, Type, corner, fingers, icon, ink, label, offering, panes, pressable,
-        small, small_icon_button,
-    },
+    ui::{Act, Corner, INSTANT, Icon, Ink, STRONG, Type, corner, fingers, icon, ink, label, offering, panes},
 };
 
 /// One session-grouped Rex sidebar row styled to match Alton's [`crate::ui::SessionRow`] 1:1
-/// (shared 3-line rhythm, server icon + label on the top row with pane count shown only when > 1,
-/// selection wash, hover state, aggregate OSC 7501 status, and context menu).
+/// (shared adaptive 2/3-line rhythm, host badge + name on line 1 with `· N panes` only when `> 1`,
+/// silent `Idle` state with no redundant trailing dot, selection wash, hover state, and context menu).
 pub(in crate::screens) fn sidebar_session_row(
     desk: Desk,
     host: Host,
@@ -47,10 +42,9 @@ pub(in crate::screens) fn sidebar_session_row(
     } else {
         "Rex".to_owned()
     });
-    let top_primary_text = host_text.clone();
-    let top_secondary_text = (pane_count > 1).then(|| SharedString::from(format!("\u{00b7} {pane_count} panes")));
+    let count_text = (pane_count > 1).then(|| SharedString::from(format!("\u{00b7} {pane_count} panes")));
     let title_text = SharedString::from(sidebar_session_title(&row));
-    let state_word = SharedString::from(state_kind.label());
+    let state_word = (state_kind != RexRowState::Idle).then(|| SharedString::from(state_kind.label()));
 
     let detail_line = primary
         .as_ref()
@@ -81,7 +75,7 @@ pub(in crate::screens) fn sidebar_session_row(
 
     let badge_icon = host_icon(row.host_icon.as_deref());
     let badge = view()
-        .size(px(17.0))
+        .size(px(18.0))
         .flex_shrink_0()
         .items_center()
         .justify_center()
@@ -90,11 +84,23 @@ pub(in crate::screens) fn sidebar_session_row(
         .text_color(move || state_kind.badge_fg())
         .child(icon(badge_icon, 11.0));
 
-    let count_el = top_secondary_text.map(|txt| {
+    let count_el = count_text.map(|txt| {
         label(move || txt.clone(), small)
             .flex_shrink_0()
             .number_of_lines(1_u32)
             .text_color(|| theme().muted_foreground.opacity(0.75))
+    });
+
+    let state_el = state_word.map(|word| {
+        label(move || word.clone(), small).flex_shrink_0().number_of_lines(1_u32).style_with(move |s| {
+            let s = match state_kind {
+                RexRowState::Blocked => s.font_weight(STRONG).text_color(|| ink(Ink::AttentionText)),
+                RexRowState::Working => s.font_weight(STRONG).text_color(|| ink(Ink::Live)),
+                RexRowState::Error => s.font_weight(STRONG).text_color(|| theme().destructive),
+                RexRowState::Done | RexRowState::Idle => s.text_color(|| theme().muted_foreground),
+            };
+            if can_ack { s.group_hover(|s| s.opacity(0.0)) } else { s }
+        })
     });
 
     let top = view()
@@ -111,7 +117,7 @@ pub(in crate::screens) fn sidebar_session_row(
                 .items_center()
                 .gap_1p5()
                 .child(
-                    label(move || top_primary_text.clone(), small)
+                    label(move || host_text.clone(), small)
                         .number_of_lines(1_u32)
                         .flex_shrink(1.0)
                         .min_w(px(0.0))
@@ -119,15 +125,7 @@ pub(in crate::screens) fn sidebar_session_row(
                 )
                 .child(count_el),
         )
-        .child(label(move || state_word.clone(), small).flex_shrink_0().number_of_lines(1_u32).style_with(move |s| {
-            let s = match state_kind {
-                RexRowState::Blocked => s.font_weight(STRONG).text_color(|| ink(Ink::AttentionText)),
-                RexRowState::Working => s.font_weight(STRONG).text_color(|| ink(Ink::Live)),
-                RexRowState::Error => s.font_weight(STRONG).text_color(|| theme().destructive),
-                RexRowState::Done | RexRowState::Idle => s.text_color(|| theme().muted_foreground),
-            };
-            if can_ack { s.group_hover(|s| s.opacity(0.0)) } else { s }
-        }));
+        .child(state_el);
 
     let editing = signal(false);
     let draft = signal(String::new());
@@ -148,24 +146,15 @@ pub(in crate::screens) fn sidebar_session_row(
         .number_of_lines(1_u32)
         .text_color(|| theme().foreground);
 
-    let dot = view().size(px(6.0)).flex_shrink_0().rounded_full().bg(move || state_kind.dot_color());
-
-    let bottom = view()
-        .mt_1()
-        .flex_row()
-        .items_center()
-        .justify_between()
-        .gap_2()
-        .child(label(move || sub_text.clone(), small).flex_1().min_w(px(0.0)).number_of_lines(1_u32).style_with(
-            move |s| {
-                if is_prompt_detail {
-                    s.font_weight(FontWeight::MEDIUM).text_color(|| ink(Ink::AttentionText))
-                } else {
-                    s.text_color(|| theme().muted_foreground)
-                }
-            },
-        ))
-        .child(dot);
+    let bottom = (!sub_text.is_empty()).then(|| {
+        label(move || sub_text.clone(), small).mt_1().number_of_lines(1_u32).style_with(move |s| {
+            if is_prompt_detail {
+                s.font_weight(FontWeight::MEDIUM).text_color(|| ink(Ink::AttentionText))
+            } else {
+                s.text_color(|| theme().muted_foreground)
+            }
+        })
+    });
 
     let pick_row = row.clone();
     let ack_row = row.clone();
@@ -197,7 +186,7 @@ pub(in crate::screens) fn sidebar_session_row(
         .child(bottom);
 
     let ack_btn = can_ack.then(move || {
-        small_icon_button(Icon::Settle, || "Acknowledge".into())
+        crate::ui::small_icon_button(Icon::Settle, || "Acknowledge".into())
             .absolute()
             .top(px(head_h / 2.0 - 4.0))
             .right(px(4.0))
@@ -322,102 +311,6 @@ pub(in crate::screens) fn sidebar_session_row(
     ));
 
     view().w_full().child(edit_card).child(normal_row)
-}
-
-fn sidebar_surface() -> AdaptiveColor {
-    if is_desktop() && panes() { ink(Ink::Sidebar) } else { theme().background }
-}
-
-fn offline_server_icon_badge(glyph: Icon) -> View {
-    let dot = view()
-        .absolute()
-        .right(px(-2.0))
-        .bottom(px(-2.0))
-        .size(px(7.0))
-        .rounded_full()
-        .border(px(1.5))
-        .border_color(sidebar_surface)
-        .bg(|| theme().muted_foreground.opacity(0.6));
-    view()
-        .relative()
-        .size(px(19.0))
-        .flex_shrink_0()
-        .items_center()
-        .justify_center()
-        .rounded(|| corner(Corner::Small))
-        .bg(|| theme().muted)
-        .text_color(|| theme().muted_foreground)
-        .child(icon(glyph, 11.0))
-        .child(dot)
-}
-
-/// Compact offline/connecting server warning row, opening Network Settings on press.
-pub(in crate::screens) fn offline_host_row(desk: Desk, h: RexHostDetail) -> impl IntoElement {
-    offline_host_row_view(h, move || desk.request_settings(Some(settings::NETWORK)))
-}
-
-pub(super) fn offline_host_row_view(h: RexHostDetail, on_open_settings: impl Fn() + 'static) -> impl IntoElement {
-    let glyph = host_icon(h.icon.as_deref());
-    let host_label = SharedString::from(if h.label.trim().is_empty() { h.id.clone() } else { h.label.clone() });
-    let detail = SharedString::from(match (&h.state, &h.error) {
-        (_, Some(err)) if !err.trim().is_empty() => err.clone(),
-        (RexHostState::Connecting, _) => "Connecting\u{2026}".to_owned(),
-        (RexHostState::Disconnected, _) if !h.enabled => "Paused".to_owned(),
-        (RexHostState::Disconnected, _) => "Offline".to_owned(),
-        (RexHostState::Error, _) => "Connection error".to_owned(),
-        (RexHostState::Connected, _) => "Connected".to_owned(),
-    });
-    let spoken = SharedString::from(format!("{host_label}, {detail}, open Network Settings"));
-    let key = format!("rex-offline-host-{}", h.id);
-    let wash = || if is_desktop() && panes() { ink(Ink::SidebarAccent) } else { theme().muted };
-    let touch = fingers();
-    let row_py = if touch { 8.0 } else { 5.0 };
-    let name_type = if touch { Type::Step } else { Type::Meta };
-
-    pressable()
-        .w_full()
-        .items_stretch()
-        .px_2p5()
-        .py(px(row_py))
-        .min_h(px(if !is_desktop() { small() } else { 0.0 }))
-        .rounded(|| corner(Corner::Medium))
-        .transition_all()
-        .duration(INSTANT)
-        .ease_out()
-        .hover(move |s| s.bg(move || wash().opacity(0.6)))
-        .active(|s| s.bg(|| theme().border))
-        .test_id(&key)
-        .accessibility_label(move || Some(spoken.clone()))
-        .on_press(on_open_settings)
-        .child(
-            view()
-                .flex_row()
-                .items_center()
-                .justify_between()
-                .gap_2()
-                .child(
-                    view()
-                        .flex_row()
-                        .flex_1()
-                        .min_w(px(0.0))
-                        .items_center()
-                        .gap_2()
-                        .child(offline_server_icon_badge(glyph))
-                        .child(
-                            label(move || host_label.clone(), name_type)
-                                .number_of_lines(1_u32)
-                                .flex_shrink(1.0)
-                                .min_w(px(0.0))
-                                .text_color(|| theme().muted_foreground),
-                        ),
-                )
-                .child(
-                    label(move || detail.clone(), Type::Micro)
-                        .number_of_lines(1_u32)
-                        .flex_shrink_0()
-                        .text_color(|| theme().muted_foreground.opacity(0.8)),
-                ),
-        )
 }
 
 /// Primary title for a session-grouped sidebar Rex row: uses the Rex session name (`drifting-savanna`),

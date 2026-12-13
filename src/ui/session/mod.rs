@@ -30,7 +30,7 @@ use super::{
     button::{focus_ring, small_icon_button},
     icons::{Icon, icon, icon_of},
     motion,
-    status::{session_badge, spoken},
+    status::{session_badge_on, spoken},
     text::{STRONG, Type, code_tile, label},
     tokens::{self, Corner, Ink},
 };
@@ -56,6 +56,8 @@ pub struct Face {
     pub title: SharedString,
     /// The computer it runs on.
     pub computer: SharedString,
+    /// True when the session runs on another paired computer (so the row names that machine).
+    pub remote: bool,
     /// Agents that have worked on this session, oldest first and ending with the active one.
     pub agents: Vec<SharedString>,
     pub when: SharedString,
@@ -170,7 +172,7 @@ impl<Of: Fn() -> Face + Copy + 'static> SessionRow<Of> {
         on_press: impl Fn() + 'static,
         on_settle: impl Fn() + Copy + 'static,
     ) -> View {
-        self.listed_with_swipes(key, open, on_press, on_settle, None)
+        self.listed_with_swipes(key, open, on_press, on_settle, None, false)
     }
 
     /// Like [`Self::listed`], attaching touch swipe actions on non-desktop devices when `swipes` is given.
@@ -181,6 +183,7 @@ impl<Of: Fn() -> Face + Copy + 'static> SessionRow<Of> {
         on_press: impl Fn() + 'static,
         on_settle: impl Fn() + Copy + 'static,
         swipes: Option<RowSwipes>,
+        hide_pin: bool,
     ) -> View {
         let face = computed(self.0);
         let settles = move || face.with(|face| face.settles);
@@ -189,16 +192,41 @@ impl<Of: Fn() -> Face + Copy + 'static> SessionRow<Of> {
         let fingers = tokens::fingers();
         let (step, line) = if fingers { (Type::Title, 22.0) } else { (Type::Body, 20.0) };
         let (small, head) = if fingers { (Type::Step, 20.0) } else { (Type::Meta, 18.0) };
-        let top = top_line(face, small, head);
+        let badge_surface = move || {
+            if open() {
+                tokens::ink(Ink::Selection)
+            } else if is_desktop() && tokens::panes() {
+                tokens::ink(Ink::Sidebar)
+            } else {
+                theme().background
+            }
+        };
+        let top = top_line(face, small, head, badge_surface, hide_pin);
         let name = label(move || face.with(|face| face.title.clone()), step)
-            .mt_1()
+            .flex_1()
+            .min_w(px(0.0))
             .font_weight(STRONG)
             .line_height(px(line))
             .number_of_lines(1_u32);
-        let (computer, agents) =
-            (move || face.with(|face| face.computer.clone()), move || face.with(|face| face.agents.clone()));
+        let agents = move || face.with(|face| face.agents.clone());
+        let marks = computed(move || agent_icons(&agents()));
+        let by = dynamic(move || {
+            let icons = marks.get();
+            untracked(|| agent_stack(&icons))
+        });
+        let title_row = view()
+            .mt_1()
+            .flex_row()
+            .items_center()
+            .gap_2()
+            .text_color(|| theme().foreground)
+            .child(name)
+            .child(view().text_color(|| theme().muted_foreground).child(by));
+        let remote_computer =
+            move || face.with(|face| (face.remote && !face.computer.is_empty()).then(|| face.computer.clone()));
         let branch = move || face.with(custom_worktree_branch);
         let holds = move || face.with(|face| face.holds.clone());
+        let sub_line = row_meta(remote_computer, branch, holds, small);
 
         let Some(swipes) = swipes.filter(|_| !is_desktop()) else {
             let wash = || if is_desktop() && tokens::panes() { tokens::ink(Ink::SidebarAccent) } else { theme().muted };
@@ -221,8 +249,8 @@ impl<Of: Fn() -> Face + Copy + 'static> SessionRow<Of> {
                 .selected(open)
                 .on_press(on_press)
                 .child(top)
-                .child(name)
-                .child(place(computer, branch, holds, agents, small).mt_1());
+                .child(title_row)
+                .child(sub_line);
             let settle = when(settles, move || {
                 small_icon_button(Icon::Settle, || "Settle".into())
                     .absolute()
@@ -391,8 +419,8 @@ impl<Of: Fn() -> Face + Copy + 'static> SessionRow<Of> {
             .selected(open)
             .on_press(on_row_press)
             .child(top)
-            .child(name)
-            .child(place(computer, branch, holds, agents, small).mt_1());
+            .child(title_row)
+            .child(sub_line);
 
         let foreground = view()
             .bind_translate_x(&clamped_x)
@@ -492,13 +520,19 @@ impl<Of: Fn() -> Face + Copy + 'static> SessionRow<Of> {
     }
 }
 
-/// The top line of a session's row or tile: its mark, its project and id, and its time, which
-/// a row that settles gives way to its Settle button when pointed at.
-fn top_line(face: Memo<Face>, small: Type, height: f32) -> View {
+/// The top line of a session's row or tile: its mark, its project and id, and its trailing flags
+/// and time, which a row that settles fades together for its Settle button when pointed at.
+fn top_line(
+    face: Memo<Face>,
+    small: Type,
+    height: f32,
+    surface: impl Fn() -> AdaptiveColor + Copy + 'static,
+    hide_pin: bool,
+) -> View {
     let state = move || face.with(|face| face.state);
     let settles = move || face.with(|face| face.settles);
     let folders = move || face.with(|face| face.folders.clone());
-    let glyph = session_badge(folders, state);
+    let glyph = session_badge_on(folders, state, surface);
     let project = label(move || face.with(|face| project_line(&face.folders)), small)
         .number_of_lines(1_u32)
         .flex_shrink(1.0)
@@ -533,19 +567,16 @@ fn top_line(face: Memo<Face>, small: Type, height: f32) -> View {
     let time = when(
         move || !moved().is_empty(),
         move || {
-            label(moved, small).flex_shrink_0().number_of_lines(1_u32).style_with(move |s| {
-                let s = match state() {
-                    SessionState::Running => s.font_weight(STRONG).text_color(|| tokens::ink(Ink::Live)),
-                    SessionState::Waiting => s.font_weight(STRONG).text_color(|| tokens::ink(Ink::AttentionText)),
-                    SessionState::Done | SessionState::Stopped => s.text_color(|| theme().muted_foreground),
-                };
-                if settles() { s.group_hover(|s| s.opacity(0.0)) } else { s }
+            label(moved, small).flex_shrink_0().number_of_lines(1_u32).style_with(move |s| match state() {
+                SessionState::Running => s.font_weight(STRONG).text_color(|| tokens::ink(Ink::Live)),
+                SessionState::Waiting => s.font_weight(STRONG).text_color(|| tokens::ink(Ink::AttentionText)),
+                SessionState::Done | SessionState::Stopped => s.text_color(|| theme().muted_foreground),
             })
         },
     );
     let named =
         view().flex_row().flex_1().min_w(px(0.0)).items_center().gap_1p5().child(project).child(id).child(origin);
-    let pinned = move || face.with(|face| face.pinned);
+    let pinned = move || !hide_pin && face.with(|face| face.pinned);
     let pinned_icon = when(pinned, || {
         view().flex_shrink_0().text_color(|| theme().muted_foreground.opacity(0.75)).child(icon(Icon::Pin, 11.0))
     });
@@ -553,6 +584,16 @@ fn top_line(face: Memo<Face>, small: Type, height: f32) -> View {
     let muted_icon = when(muted, || {
         view().flex_shrink_0().text_color(|| theme().muted_foreground.opacity(0.75)).child(icon(Icon::BellOff, 11.0))
     });
+    let trail = view()
+        .flex_row()
+        .flex_shrink_0()
+        .items_center()
+        .gap_1p5()
+        .style_with(move |s| if settles() { s.group_hover(|s| s.opacity(0.0)) } else { s })
+        .child(pinned_icon)
+        .child(beside_mark)
+        .child(muted_icon)
+        .child(time);
     view()
         .flex_row()
         .h(px(height))
@@ -561,10 +602,7 @@ fn top_line(face: Memo<Face>, small: Type, height: f32) -> View {
         .text_color(|| theme().muted_foreground)
         .child(glyph)
         .child(named)
-        .child(pinned_icon)
-        .child(beside_mark)
-        .child(muted_icon)
-        .child(time)
+        .child(trail)
 }
 
 pub fn unfolded<D>(detail: impl IntoChild<D>) -> View {
@@ -641,8 +679,84 @@ fn spoken_agents(agents: &[SharedString]) -> Option<String> {
     }
 }
 
+/// Adaptive 3rd line for sidebar `SessionRow`: rendered only when the session runs on a remote
+/// computer, has a custom worktree branch, or holds an active resource claim. Plain local sessions
+/// collapse cleanly to 2 lines.
+fn row_meta(
+    remote_computer: impl Fn() -> Option<SharedString> + Copy + 'static,
+    branch: impl Fn() -> Option<SharedString> + Copy + 'static,
+    holds: impl Fn() -> SharedString + Copy + 'static,
+    size: Type,
+) -> impl IntoElement {
+    let has_any = move || remote_computer().is_some() || branch().is_some() || !holds().is_empty();
+    when(has_any, move || {
+        let on_remote = when(
+            move || remote_computer().is_some(),
+            move || {
+                view()
+                    .flex_row()
+                    .flex_shrink(1.0)
+                    .min_w(px(0.0))
+                    .items_center()
+                    .gap_1p5()
+                    .child(icon(Icon::Computer, 13.0).flex_shrink_0())
+                    .child(
+                        label(move || remote_computer().unwrap_or_default(), size)
+                            .number_of_lines(1_u32)
+                            .flex_shrink(1.0)
+                            .min_w(px(0.0)),
+                    )
+            },
+        );
+        let on_branch = when(
+            move || branch().is_some(),
+            move || {
+                let sep = when(move || remote_computer().is_some(), move || label("\u{00b7}", size).flex_shrink_0());
+                view()
+                    .flex_row()
+                    .flex_shrink(1.0)
+                    .min_w(px(0.0))
+                    .items_center()
+                    .gap_1()
+                    .child(sep)
+                    .child(icon(Icon::Branch, 11.0).flex_shrink_0())
+                    .child(
+                        label(move || branch().unwrap_or_default(), size)
+                            .number_of_lines(1_u32)
+                            .flex_shrink(1.0)
+                            .min_w(px(0.0)),
+                    )
+            },
+        );
+        let held = when(
+            move || !holds().is_empty(),
+            move || {
+                let text = move || {
+                    if remote_computer().is_some() || branch().is_some() {
+                        SharedString::from(format!("\u{00b7} holds {}", holds()))
+                    } else {
+                        SharedString::from(format!("holds {}", holds()))
+                    }
+                };
+                label(text, size).number_of_lines(1_u32).flex_shrink(1.0).min_w(px(0.0))
+            },
+        );
+        view()
+            .mt_1()
+            .flex_row()
+            .flex_1()
+            .min_w(px(0.0))
+            .items_center()
+            .gap_1p5()
+            .text_color(|| theme().muted_foreground)
+            .child(on_remote)
+            .child(on_branch)
+            .child(held)
+    })
+}
+
 /// Where a session runs: its computer, any custom worktree branch and what it holds there, and its
-/// agent(s) at the end.
+/// agent(s) at the end (used by Glance tiles).
 fn place(
     computer: impl Fn() -> SharedString + Copy + 'static,
     branch: impl Fn() -> Option<SharedString> + Copy + 'static,
@@ -1035,6 +1149,7 @@ mod tests {
             from,
             title: title.into(),
             computer: "This Mac".into(),
+            remote: false,
             agents: vec!["Claude Code".into()],
             when: "2m".into(),
             settles: false,
@@ -1076,6 +1191,7 @@ mod tests {
                 from: Some(Origin { id: "w65".into(), spoken: "from w65 on ROCKYPC".into() }),
                 title: "Composer caret fix verification".into(),
                 computer: "This Mac".into(),
+                remote: false,
                 agents: vec!["Claude Code".into()],
                 when: "2m".into(),
                 settles: false,
@@ -1093,6 +1209,7 @@ mod tests {
                 from: None,
                 title: "Onboarding experience design".into(),
                 computer: "This Mac".into(),
+                remote: false,
                 agents: vec!["Claude Code".into()],
                 when: "4m".into(),
                 settles: false,
@@ -1140,6 +1257,7 @@ mod tests {
             from: None,
             title: "Refine hero spacing".into(),
             computer: "MacBook".into(),
+            remote: false,
             agents: vec!["Antigravity".into()],
             when: "2m".into(),
             settles: false,
@@ -1177,6 +1295,7 @@ mod tests {
                     from: None,
                     title: title.into(),
                     computer: "MacBook".into(),
+                    remote: false,
                     agents: vec!["Antigravity".into()],
                     when: "2m".into(),
                     settles: false,
@@ -1261,6 +1380,7 @@ mod tests {
                 from: None,
                 title: "Fix W1174 Issues On RockyMac".into(),
                 computer: "This PC".into(),
+                remote: false,
                 agents: vec!["Antigravity".into()],
                 when: "1d".into(),
                 settles: true,
@@ -1283,6 +1403,7 @@ mod tests {
                         HOVER_SETTLED.fetch_add(1, Ordering::SeqCst);
                     },
                     Some(swipes),
+                    false,
                 );
                 let wrapped = offering(
                     row,
@@ -1319,5 +1440,108 @@ mod tests {
         app.wait_for("text:/^Settle$/").unwrap();
         app.press("text:/^Settle$/").unwrap();
         assert_eq!(MENU_SETTLED.load(Ordering::SeqCst), 1, "context menu Settle must fire on_act on Windows");
+    }
+
+    #[test]
+    fn adaptive_two_line_session_row_hides_local_computer_and_shows_third_line_for_remote_or_branch() {
+        use nsh_core::platform::Os;
+        use nsh_engine::{EngineConfig, Points, Root, Size};
+        use nsh_testing::Headless;
+
+        #[component]
+        fn AdaptiveRowHarness() -> impl IntoElement {
+            let local_plain = move || Face {
+                state: SessionState::Running,
+                folders: vec!["Alton".into()],
+                id: "w1320".into(),
+                worktree_branch: Some("w1320".into()),
+                from: None,
+                title: "Adaptive two-line row".into(),
+                computer: "RockyMac".into(),
+                remote: false,
+                agents: vec!["Antigravity".into()],
+                when: "1m".into(),
+                settles: false,
+                recedes: false,
+                holds: SharedString::default(),
+                muted: false,
+                pinned: false,
+                beside: false,
+            };
+            let remote_row = move || Face {
+                state: SessionState::Running,
+                folders: vec!["MyGo".into()],
+                id: "w42".into(),
+                worktree_branch: None,
+                from: None,
+                title: "Fix Tailscale reconnect".into(),
+                computer: "Studio PC".into(),
+                remote: true,
+                agents: vec!["Codex".into()],
+                when: "6m".into(),
+                settles: false,
+                recedes: false,
+                holds: SharedString::default(),
+                muted: false,
+                pinned: false,
+                beside: false,
+            };
+            let local_with_claim = move || Face {
+                state: SessionState::Done,
+                folders: vec!["Alton".into()],
+                id: "w1319".into(),
+                worktree_branch: None,
+                from: None,
+                title: "Hold screen verification".into(),
+                computer: "RockyMac".into(),
+                remote: false,
+                agents: vec!["Claude Code".into()],
+                when: "5m".into(),
+                settles: true,
+                recedes: false,
+                holds: "screen".into(),
+                muted: false,
+                pinned: false,
+                beside: false,
+            };
+            nsh_core::element::desktop::window().id("main").open(true).content(move || {
+                view()
+                    .flex_1()
+                    .w(px(300.0))
+                    .p_2()
+                    .gap_2()
+                    .child(SessionRow(local_plain).listed("session-w1320", || false, || {}, || {}))
+                    .child(SessionRow(remote_row).listed("session-w42", || false, || {}, || {}))
+                    .child(SessionRow(local_with_claim).listed("session-w1319", || false, || {}, || {}))
+            })
+        }
+
+        let mut config = EngineConfig::new(Root::of::<AdaptiveRowHarness>());
+        config.environment.os = Os::MacOs;
+        config.viewport = Size::new(Points(320.0), Points(400.0));
+        let mut app = Headless::start(config).unwrap();
+        app.wait_for("id:session-w1320").unwrap();
+        app.wait_for("id:session-w42").unwrap();
+        app.wait_for("id:session-w1319").unwrap();
+
+        assert_eq!(app.screen().count("text:/^RockyMac$/").unwrap(), 0, "local computer name must not repeat");
+        assert_eq!(app.screen().count("text:/^Studio PC$/").unwrap(), 1, "remote computer name must render on line 3");
+        assert_eq!(
+            app.screen().count("text:/^holds screen$/").unwrap(),
+            1,
+            "local claim renders without leading middot when no computer/branch precedes it"
+        );
+
+        let local_h = app.screen().layout("id:session-w1320").unwrap().unwrap().bounds.size.height.0;
+        let remote_h = app.screen().layout("id:session-w42").unwrap().unwrap().bounds.size.height.0;
+        let claim_h = app.screen().layout("id:session-w1319").unwrap().unwrap().bounds.size.height.0;
+        assert!(
+            local_h + 10.0 < remote_h,
+            "plain 2-line local row ({local_h}px) must be meaningfully shorter than 3-line remote row ({remote_h}px)"
+        );
+        assert!(
+            local_h + 10.0 < claim_h,
+            "plain 2-line local row ({local_h}px) must be shorter than 3-line claim row ({claim_h}px)"
+        );
     }
 }

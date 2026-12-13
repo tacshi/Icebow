@@ -1,6 +1,7 @@
 use std::rc::Rc;
 
 use alton_proto::{Quote, SessionId};
+use nsh_base::theme;
 use nsh_core::{keymap::When, prelude::*};
 
 mod bars;
@@ -18,7 +19,7 @@ mod pages;
 use bars::Bars;
 use chrome::{
     WhereListed, agents_quota_sheet, any_rex_shown, away, bar_title, beside, corner_foot, new_session,
-    new_session_label, open_search, rex_total_blocked_count, side_foot, tablet_foot,
+    new_session_label, open_search, rex_total_blocked_count, side_foot, start_new_rex, tablet_foot,
 };
 use feed::open_session_link;
 use files::looked_at;
@@ -231,8 +232,9 @@ impl Ways {
     }
 }
 
-/// The sidebar controls: Sidebar toggle, Glance, and New session. Pinned once in the top-left of
-/// the window so toggling the sidebar never remounts or shifts them.
+/// The sidebar controls: Sidebar toggle, Glance, New session, and (when Rex is connected) New Rex
+/// session. Pinned once in the top-left of the window so toggling the sidebar never remounts or
+/// shifts them.
 fn sidebar_controls(
     desk: Desk,
     field: LineField,
@@ -257,6 +259,7 @@ fn sidebar_controls(
         .child(side)
         .child(glance::button(desk, on_sidebar))
         .child(new_button(desk, field, composing, rex_open, on_sidebar))
+        .child(new_rex_button(desk, rex_open, on_sidebar))
 }
 
 fn top(
@@ -309,6 +312,7 @@ fn top(
             .gap_0p5()
             .ml_1()
             .child(new_button(desk, field, ways.composing, ways.rex, || false))
+            .child(new_rex_button(desk, ways.rex, || false))
             .child(search)
     });
     let screen = looking::toolbar_button(desk);
@@ -401,6 +405,25 @@ fn new_button(
                     .test_id("new-session")
                     .on_press(move || new_session(desk, field, composing, rex_open)),
             )
+        },
+    )
+}
+
+/// New Rex session, on a computer: right after New session in the top-left sidebar controls (and in
+/// the narrow single-column bar), shown whenever any Rex server is configured.
+fn new_rex_button(desk: Desk, rex_open: rex::Open, on_sidebar: impl Fn() -> bool + Copy + 'static) -> impl IntoElement {
+    when(
+        move || any_rex_shown(desk),
+        move || {
+            let creating = move || rex_open.is_creating();
+            sidebar_icon_button(Icon::RexNew, || "New Rex session".into(), on_sidebar)
+                .accessibility_label(|| Some("New Rex session".into()))
+                .test_id("new-rex-pane")
+                .style_when(creating, move |s| {
+                    s.bg(move || if on_sidebar() { ink(Ink::SidebarAccent) } else { theme().muted })
+                        .text_color(|| theme().foreground)
+                })
+                .on_press(move || start_new_rex(desk, rex_open))
         },
     )
 }

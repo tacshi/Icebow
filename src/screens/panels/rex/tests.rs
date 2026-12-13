@@ -6,9 +6,9 @@ use nsh_core::prelude::*;
 use super::{
     RexPaneRow, RexRowState, RexTarget, build_handoff_prompt, choose_initial_target, disambiguate_pane_titles,
     flatten_panes, group_sessions, host_icon, match_project_for_pwd, matches_query, matches_session_query,
-    offline_hosts, pane_subtitle,
+    pane_subtitle,
     prompt::{BlockedMode, PromptAction, attention_caption, classify_blocked_prompt, encode_prompt_action},
-    sidebar::{offline_host_row_view, sidebar_pane_title, sidebar_session_title},
+    sidebar::{sidebar_pane_title, sidebar_session_title},
     status_badge,
     view::{
         AttentionCallbacks, FolderChoice, bind_terminal_autofocus, blocked_attention_banner, context_strip_view,
@@ -1382,7 +1382,7 @@ fn selecting_rex_session_autofocuses_terminal_on_ipad_and_desktop() -> Result<()
 }
 
 #[test]
-fn group_sessions_preserves_host_icons_and_separates_offline_hosts() {
+fn group_sessions_preserves_host_icons_and_maps_defaults() {
     let mut snap = sample_snapshot();
     // Add a multi-pane session on BWG (cloud) and an idle session on Studio to verify flat session
     // grouping carries each server's icon/label and sorts by urgency then host/name.
@@ -1424,13 +1424,10 @@ fn group_sessions_preserves_host_icons_and_separates_offline_hosts() {
 
     // Host icon hints travel on each flat session row.
     assert_eq!(host_icon(sessions[1].host_icon.as_deref()), crate::ui::Icon::Cloud);
+    assert_eq!(host_icon(Some("cloud")), crate::ui::Icon::Cloud);
     assert_eq!(host_icon(Some("laptop")), crate::ui::Icon::Computer);
+    assert_eq!(host_icon(Some("desktop")), crate::ui::Icon::Computer);
     assert_eq!(host_icon(None), crate::ui::Icon::Rex);
-
-    // Offline/errored hosts stay separated in `offline_hosts`.
-    let offline = offline_hosts(&snap);
-    let offline_ids: Vec<&str> = offline.iter().map(|h| h.id.as_str()).collect();
-    assert_eq!(offline_ids, vec!["offline"]);
 }
 
 #[test]
@@ -1529,70 +1526,6 @@ fn acked_rex_states_settle_done_to_idle_and_repromote_after_new_run() {
     assert_eq!(acked.effective_session_state("host-a", &errored[0]), RexRowState::Error);
     assert!(acked.acknowledge_session("host-a", &errored[0], true));
     assert_eq!(acked.effective_session_state("host-a", &errored[0]), RexRowState::Idle);
-}
-
-#[test]
-fn offline_host_row_opens_settings_and_meets_touch_targets() -> Result<(), Box<dyn std::error::Error>> {
-    use std::sync::{Arc, Mutex, OnceLock};
-
-    use nsh_core::{
-        geometry::Points,
-        platform::{Idiom, Os},
-    };
-    use nsh_engine::{EngineConfig, Root};
-    use nsh_testing::Headless;
-
-    static EVENTS: OnceLock<Arc<Mutex<Vec<String>>>> = OnceLock::new();
-    let events = EVENTS.get_or_init(|| Arc::new(Mutex::new(Vec::new()))).clone();
-
-    fn make_bench() -> View {
-        let log = EVENTS.get().unwrap().clone();
-        let snap = sample_snapshot();
-        let offline = snap.hosts[2].clone();
-        view().w_full().p_2().gap_2().child(offline_host_row_view(offline, move || {
-            log.lock().unwrap().push("settings:offline".into());
-        }))
-    }
-
-    #[component]
-    fn PhoneOfflineRowBench() -> impl IntoElement {
-        make_bench()
-    }
-
-    #[component]
-    fn DesktopOfflineRowBench() -> impl IntoElement {
-        nsh_core::element::desktop::window().id("main").open(true).content(make_bench)
-    }
-
-    for (root, os, idiom, width) in [
-        (Root::of::<DesktopOfflineRowBench>(), Os::MacOs, Idiom::Desktop, 272.0),
-        (Root::of::<PhoneOfflineRowBench>(), Os::Ios, Idiom::Phone, 390.0),
-    ] {
-        events.lock().unwrap().clear();
-        let mut cfg = EngineConfig::new(root);
-        cfg.environment.os = os;
-        cfg.environment.idiom = idiom;
-        cfg.viewport = nsh_core::Size::new(Points(width), Points(500.0));
-        let mut app = Headless::start(cfg).map_err(|e| e.to_string())?;
-        app.wait_for("id:rex-offline-host-offline")?;
-
-        if os == Os::Ios {
-            let off_bounds = app.screen().layout("id:rex-offline-host-offline")?.ok_or("missing offline row")?.bounds;
-            assert!(
-                off_bounds.size.height.0 >= 44.0,
-                "offline server row must meet 44pt iOS touch target, got {}",
-                off_bounds.size.height.0
-            );
-        }
-
-        app.press("id:rex-offline-host-offline")?;
-        assert_eq!(
-            events.lock().unwrap().as_slice(),
-            &["settings:offline"],
-            "expected offline settings action on {os:?}/{idiom:?}"
-        );
-    }
-    Ok(())
 }
 
 #[test]
