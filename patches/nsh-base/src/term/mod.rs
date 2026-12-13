@@ -225,6 +225,8 @@ struct Term {
     /// Where the rows are in the terminal and how big, as last laid out:
     /// the hidden input goes on the cursor's cell.
     rows_frame: Signal<Bounds<Points>>,
+    /// How many whole rows currently fit in [`Term::rows_frame`] (`0` before layout).
+    viewport_rows: Memo<usize>,
     /// What of the hidden input's text was sent.
     sink_text: Rc<RefCell<SinkText>>,
 }
@@ -361,15 +363,85 @@ impl SinkText {
     }
 }
 
+/// How many rows the list shows for `emu` inside a viewport that fits `viewport_rows` lines.
+///
+/// When the emulator's screen is taller than the viewport (for example, watching a desktop-sized
+/// remote Rex pane on a phone with `auto_resize(false)`), trailing empty rows below the active
+/// content and cursor are trimmed so scrolling to the end keeps the prompt and caret in view
+/// instead of landing in blank padding below the active lines.
+fn displayed_line_count(emu: &dyn TerminalEmulator, viewport_rows: usize) -> usize {
+    let total = emu.line_count();
+    let screen_rows = emu.size().rows as usize;
+    if viewport_rows == 0 || screen_rows <= viewport_rows || emu.modes().alternate_screen {
+        return total;
+    }
+    let first_screen = total.saturating_sub(screen_rows);
+    let cursor_end = first_screen + emu.cursor_position().row as usize + 1;
+    // With scrollback above the screen, keep at least one viewport of screen rows so `clear`
+    // still leaves a clean viewport; without scrollback, stop right after active content/cursor
+    // so shrinking the viewport (e.g. keyboard open) never scrolls past the prompt into blanks.
+    let floor_end = if first_screen > 0 {
+        cursor_end.max(first_screen + viewport_rows)
+    } else {
+        cursor_end
+    }
+    .min(total);
+    let mut end = total;
+    while end > floor_end && emu.line(end - 1).runs.is_empty() {
+        end -= 1;
+    }
+    end
+}
+
 impl Term {
+    /// Scrolls so the active prompt/cursor stays visible: normally the end of the displayed lines,
+    /// or the cursor's row when a tall remote grid still has non-empty content below a visible
+    /// cursor (such as a bottom status bar or alternate-screen TUI) that would push the cursor
+    /// out of view.
+    fn scroll_to_active(&self, allow_alt_screen: bool) {
+        let viewport_rows = self.viewport_rows.get_untracked();
+        let (displayed, cursor_line, alt_screen, screen_rows) = {
+            let emu = self.emu.borrow();
+            let alt = emu.modes().alternate_screen;
+            let screen_rows = emu.size().rows as usize;
+            let displayed = displayed_line_count(emu.as_ref(), viewport_rows);
+            let cursor_line = emu.cursor().and_then(|c| {
+                let first_screen = emu.line_count().checked_sub(screen_rows)?;
+                Some(first_screen + c.row as usize)
+            });
+            (displayed, cursor_line, alt, screen_rows)
+        };
+        if alt_screen {
+            if allow_alt_screen
+                && viewport_rows > 0
+                && screen_rows > viewport_rows
+                && let Some(cursor_line) = cursor_line
+                && cursor_line >= viewport_rows
+            {
+                self.at_end.set(false);
+                self.rows
+                    .scroll_to_index(cursor_line as u32, Percentage(0.5), px(0.0), false);
+            }
+            return;
+        }
+        if let Some(cursor_line) = cursor_line
+            && viewport_rows > 0
+            && cursor_line < displayed.saturating_sub(viewport_rows)
+        {
+            self.at_end.set(false);
+            self.rows
+                .scroll_to_index(cursor_line as u32, Percentage(0.25), px(0.0), false);
+            return;
+        }
+        self.at_end.set(true);
+        self.rows.scroll_to_end(false);
+    }
+
     fn restore_snapshot(&self, bytes: &[u8]) -> Result<Option<usize>, ()> {
         let outcome = self.emu.borrow_mut().restore_snapshot(bytes);
         if matches!(outcome, Ok(Some(_))) {
             self.rev.update(|r| *r += 1);
-            if !self.emu.borrow().modes().alternate_screen {
-                self.at_end.set(true);
-                self.rows.scroll_to_end(false);
-            }
+            self.scroll_to_active(true);
         }
         outcome
     }
@@ -403,10 +475,7 @@ impl Term {
 
     fn send_input(&self, data: &str) {
         if !data.is_empty() {
-            if !self.emu.borrow().modes().alternate_screen {
-                self.at_end.set(true);
-                self.rows.scroll_to_end(false);
-            }
+            self.scroll_to_active(false);
             self.send(data);
         }
     }
@@ -456,8 +525,8 @@ impl Term {
         }
         self.emu.borrow_mut().resize(size);
         self.rev.update(|r| *r += 1);
-        if self.at_end.get() && !self.emu.borrow().modes().alternate_screen {
-            self.rows.scroll_to_end(false);
+        if self.at_end.get() {
+            self.scroll_to_active(false);
         }
     }
 
@@ -471,8 +540,8 @@ impl Term {
         if self.auto_resize.get_untracked() {
             self.emu.borrow_mut().resize(size);
             self.rev.update(|r| *r += 1);
-            if self.at_end.get() && !self.emu.borrow().modes().alternate_screen {
-                self.rows.scroll_to_end(false);
+            if self.at_end.get() {
+                self.scroll_to_active(false);
             }
         }
         self.cx
@@ -647,6 +716,20 @@ pub fn Terminal(props: TerminalProps, cx: Scope<TerminalEvent>) -> impl IntoElem
         Some(factory) => factory.make(size, scrollback),
         None => Box::new(VtEmulator::new(size, scrollback)),
     };
+    let family = move || font_family(props.font_family.get());
+    let font = computed(move || font_css(&family(), props.font_size.get() * text_scale()));
+    let cell_width = computed(move || measure_text(&font.get(), "0000000000") / 10.0);
+    let lh = computed(move || crate::terminal::row_height(props.line_height.get() * text_scale()));
+    let rows_frame = signal(Bounds::<Points>::default());
+    let viewport_rows = computed(move || {
+        let h = rows_frame.get().size.height.0;
+        let row_h = lh.get().0;
+        if h <= 0.0 || row_h <= 0.0 {
+            return 0;
+        }
+        (h / row_h).floor().max(0.0) as usize
+    });
+
     let term = Term {
         emu: Rc::new(RefCell::new(emu)),
         answers: props.answers,
@@ -661,16 +744,12 @@ pub fn Terminal(props: TerminalProps, cx: Scope<TerminalEvent>) -> impl IntoElem
         rows: element_ref(),
         focused: signal(false),
         composition: signal(None),
-        rows_frame: signal(Bounds::default()),
+        rows_frame,
+        viewport_rows,
         sink_text: Rc::default(),
     };
     cx.methods(TerminalApi { term: term.clone() });
     term.bind_keys(props.leaves_on_escape);
-
-    let family = move || font_family(props.font_family.get());
-    let font = computed(move || font_css(&family(), props.font_size.get() * text_scale()));
-    let cell_width = computed(move || measure_text(&font.get(), "0000000000") / 10.0);
-    let lh = computed(move || crate::terminal::row_height(props.line_height.get() * text_scale()));
 
     {
         let term = term.clone();
@@ -684,7 +763,8 @@ pub fn Terminal(props: TerminalProps, cx: Scope<TerminalEvent>) -> impl IntoElem
         let term = term.clone();
         move || {
             term.rev.get();
-            term.emu.borrow().line_count()
+            let viewport_rows = term.viewport_rows.get();
+            displayed_line_count(term.emu.borrow().as_ref(), viewport_rows)
         }
     };
     let row_term = term.clone();
@@ -1218,18 +1298,15 @@ fn sink(
             let at = emu.cursor_position();
             let frame = term.rows_frame.get();
             let lh = lh.get();
-            let rows = emu.size().rows as f32;
-            let total = lh * emu.line_count() as f32;
-            let above = if total > frame.size.height {
-                (frame.size.height - lh * rows).max(Points(0.0))
-            } else {
-                Points(0.0)
-            };
+            let first_screen = emu.line_count().saturating_sub(emu.size().rows as usize);
+            let displayed = displayed_line_count(emu.as_ref(), term.viewport_rows.get());
+            let scroll_offset = (lh * displayed as f32 - frame.size.height).max(Points(0.0));
+            let cursor_y = lh * (first_screen + at.row as usize) as f32 - scroll_offset;
             let max_x = frame.origin.x + (frame.size.width - Points(1.0)).max(Points(0.0));
             let max_y = frame.origin.y + (frame.size.height - lh).max(Points(0.0));
             point(
                 (frame.origin.x + cell_width.get() * at.col as f32).clamp(frame.origin.x, max_x),
-                (frame.origin.y + above + lh * at.row as f32).clamp(frame.origin.y, max_y),
+                (frame.origin.y + cursor_y).clamp(frame.origin.y, max_y),
             )
         })
     };
@@ -1675,5 +1752,46 @@ mod tests {
         let red = color(TerminalColor::Indexed(1), &ANSI_LIGHT);
         assert_eq!(readable(red, paper), red);
         assert_eq!(readable(hex(0xe5e5e5), ink), hex(0xe5e5e5));
+    }
+
+    #[test]
+    fn displayed_line_count_trims_trailing_blanks_on_taller_remote_screens() {
+        // Fresh 80x50 shell with 3 lines viewed in a 24-row viewport: trims rows 3..50.
+        let mut emu = VtEmulator::new(TerminalSize::new(80, 50), 100);
+        emu.feed(b"Last login\r\n~\r\nprompt> ");
+        assert_eq!(displayed_line_count(&emu, 24), 3);
+        // Unlaid-out viewport or viewport >= screen_rows keeps full count.
+        assert_eq!(displayed_line_count(&emu, 0), 50);
+        assert_eq!(displayed_line_count(&emu, 50), 50);
+        assert_eq!(displayed_line_count(&emu, 60), 50);
+
+        // Output exceeding viewport rows trims only trailing blank rows beyond active content.
+        let mut mid = VtEmulator::new(TerminalSize::new(80, 50), 100);
+        for i in 0..35 {
+            mid.feed(format!("line-{i}\r\n").as_bytes());
+        }
+        mid.feed(b"bottom> ");
+        assert_eq!(displayed_line_count(&mid, 24), 36);
+
+        // Scrollback + `clear` keeps one viewport of active-screen rows so `clear` stays clean
+        // without pushing row 0 off the top of the viewport.
+        let mut cleared = VtEmulator::new(TerminalSize::new(80, 50), 100);
+        for i in 0..80 {
+            cleared.feed(format!("hist-{i}\r\n").as_bytes());
+        }
+        cleared.feed(b"\x1b[2J\x1b[Hfresh> ");
+        let first_screen = cleared.line_count() - 50;
+        assert!(first_screen > 0);
+        assert_eq!(displayed_line_count(&cleared, 24), first_screen + 24);
+
+        // Non-empty content below the cursor (e.g. a bottom status bar) is preserved.
+        let mut status = VtEmulator::new(TerminalSize::new(80, 50), 100);
+        status.feed(b"top> \x1b[50;1HSTATUS\x1b[1;6H");
+        assert_eq!(displayed_line_count(&status, 24), 50);
+
+        // Alternate screen always preserves the full grid.
+        let mut alt = VtEmulator::new(TerminalSize::new(80, 50), 100);
+        alt.feed(b"\x1b[?1049hvim");
+        assert_eq!(displayed_line_count(&alt, 24), 50);
     }
 }

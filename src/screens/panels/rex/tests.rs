@@ -794,3 +794,131 @@ fn context_strip_shows_quiet_ghost_continue_on_desktop_and_omits_it_inline_on_ip
     assert!(ios_menu.size.width.0 >= 44.0 && ios_menu.size.height.0 >= 44.0, "iPhone menu target < 44pt: {ios_menu:?}");
     Ok(())
 }
+
+#[cfg(any(target_os = "macos", target_os = "ios", target_os = "windows"))]
+#[test]
+fn opening_taller_rex_snapshot_on_phone_keeps_prompt_and_caret_visible() -> Result<(), Box<dyn std::error::Error>> {
+    use std::sync::{Mutex, OnceLock};
+
+    use ghostty_vt::terminal::{Options, Terminal as GhosttyTerm};
+    use nsh_base::{TerminalApi, TerminalEvent};
+    use nsh_core::{geometry::Points, platform::Os};
+    use nsh_engine::{EngineConfig, Root};
+    use nsh_testing::Headless;
+
+    static SNAPSHOT_BYTES: OnceLock<Mutex<Vec<u8>>> = OnceLock::new();
+    let slot = SNAPSHOT_BYTES.get_or_init(|| Mutex::new(Vec::new()));
+
+    fn make_snapshot(cols: u16, rows: u16, vt: &[u8]) -> Vec<u8> {
+        let mut term = GhosttyTerm::new(Options { cols, rows, max_scrollback: 1000 * 256 }).unwrap();
+        term.vt_write(vt);
+        ghostty_vt::snapshot::encode(&term).unwrap().as_ref().to_vec()
+    }
+
+    #[component]
+    fn RexSnapshotBench() -> impl IntoElement {
+        crate::screens::terminal::emulators();
+        let term_ref = component_ref::<nsh_base::Terminal>();
+        let restored = std::cell::Cell::new(false);
+        view().flex_1().min_w(px(0.0)).min_h(px(0.0)).child(
+            nsh_base::terminal()
+                .component_ref(&term_ref)
+                .answers(false)
+                .auto_resize(false)
+                .scrollback(5000)
+                .font_size(px(13.0))
+                .line_height(px(17.0))
+                .cursor_class("bg-foreground/60")
+                .test_id("rex-snap-term")
+                .flex_1()
+                .min_w(px(0.0))
+                .min_h(px(0.0))
+                .on_resize(move |ev: &TerminalEvent| {
+                    if matches!(ev, TerminalEvent::Resize(cols, rows) if *cols > 0 && *rows > 0)
+                        && !restored.replace(true)
+                        && let Some(api) = term_ref.api::<TerminalApi>()
+                    {
+                        let bytes = SNAPSHOT_BYTES.get().unwrap().lock().unwrap().clone();
+                        let consumed = api.restore_snapshot(&bytes).unwrap();
+                        assert_eq!(consumed, Some(bytes.len()));
+                    }
+                }),
+        )
+    }
+
+    // 1. Fresh 120x50 desktop Rex shell with only 3 lines of output opened in a ~24-row phone viewport.
+    *slot.lock().unwrap() = make_snapshot(120, 50, b"Last login: Sat Dec 12 19:24:31 on ttys007\r\n~\r\nprompt> ");
+    let mut cfg = EngineConfig::new(Root::of::<RexSnapshotBench>());
+    cfg.environment.os = Os::Ios;
+    cfg.viewport = nsh_core::Size::new(Points(393.0), Points(420.0));
+    let mut app = Headless::start(cfg).map_err(|e| e.to_string())?;
+    app.wait_for("prompt>")?;
+    let term_b = app.screen().layout("id:rex-snap-term")?.ok_or("missing rex-snap-term")?.bounds;
+    let prompt_b = app.screen().layout("prompt>")?.ok_or("missing prompt line")?.bounds;
+    assert!(
+        prompt_b.origin.y.0 >= term_b.origin.y.0 - 0.5
+            && prompt_b.origin.y.0 + prompt_b.size.height.0 <= term_b.origin.y.0 + term_b.size.height.0 + 0.5,
+        "fresh shell prompt must be visible without scrolling up: prompt={prompt_b:?}, term={term_b:?}"
+    );
+    drop(app);
+
+    // 2. Scrollback history followed by `clear` on a 120x50 grid opened in a ~24-row phone viewport.
+    let mut cleared = Vec::new();
+    for i in 0..80 {
+        cleared.extend_from_slice(format!("history-line-{i}\r\n").as_bytes());
+    }
+    cleared.extend_from_slice(b"\x1b[2J\x1b[Hcleared-prompt> ");
+    *slot.lock().unwrap() = make_snapshot(120, 50, &cleared);
+    let mut cfg2 = EngineConfig::new(Root::of::<RexSnapshotBench>());
+    cfg2.environment.os = Os::Ios;
+    cfg2.viewport = nsh_core::Size::new(Points(393.0), Points(420.0));
+    let mut app2 = Headless::start(cfg2).map_err(|e| e.to_string())?;
+    app2.wait_for("cleared-prompt>")?;
+    let term_b2 = app2.screen().layout("id:rex-snap-term")?.ok_or("missing rex-snap-term")?.bounds;
+    let cleared_b = app2.screen().layout("cleared-prompt>")?.ok_or("missing cleared-prompt")?.bounds;
+    assert!(
+        cleared_b.origin.y.0 >= term_b2.origin.y.0 - 0.5
+            && cleared_b.origin.y.0 + cleared_b.size.height.0 <= term_b2.origin.y.0 + term_b2.size.height.0 + 0.5,
+        "cleared prompt must stay visible without scrolling up: prompt={cleared_b:?}, term={term_b2:?}"
+    );
+    drop(app2);
+
+    // 3. 35 lines of output on a 120x50 grid (more than the ~24-row phone viewport, trailing 14 rows blank):
+    // bottom prompt must be visible without scrolling past the blank tail.
+    let mut mid = Vec::new();
+    for i in 0..35 {
+        mid.extend_from_slice(format!("output-row-{i}\r\n").as_bytes());
+    }
+    mid.extend_from_slice(b"bottom-prompt> ");
+    *slot.lock().unwrap() = make_snapshot(120, 50, &mid);
+    let mut cfg3 = EngineConfig::new(Root::of::<RexSnapshotBench>());
+    cfg3.environment.os = Os::Ios;
+    cfg3.viewport = nsh_core::Size::new(Points(393.0), Points(420.0));
+    let mut app3 = Headless::start(cfg3).map_err(|e| e.to_string())?;
+    app3.wait_for("bottom-prompt>")?;
+    let term_b3 = app3.screen().layout("id:rex-snap-term")?.ok_or("missing rex-snap-term")?.bounds;
+    let bottom_b = app3.screen().layout("bottom-prompt>")?.ok_or("missing bottom-prompt")?.bounds;
+    assert!(
+        bottom_b.origin.y.0 >= term_b3.origin.y.0 - 0.5
+            && bottom_b.origin.y.0 + bottom_b.size.height.0 <= term_b3.origin.y.0 + term_b3.size.height.0 + 0.5,
+        "bottom prompt must stay visible without blank tail pushing it off-screen: prompt={bottom_b:?}, term={term_b3:?}"
+    );
+    drop(app3);
+
+    // 4. Non-empty status bar on row 50 while the visible cursor sits on row 1 of a 120x50 grid:
+    // opening must still keep the cursor row visible.
+    *slot.lock().unwrap() = make_snapshot(120, 50, b"top-cursor> \x1b[50;1HSTATUS BAR\x1b[1;13H");
+    let mut cfg4 = EngineConfig::new(Root::of::<RexSnapshotBench>());
+    cfg4.environment.os = Os::Ios;
+    cfg4.viewport = nsh_core::Size::new(Points(393.0), Points(420.0));
+    let mut app4 = Headless::start(cfg4).map_err(|e| e.to_string())?;
+    app4.wait_for("top-cursor>")?;
+    let term_b4 = app4.screen().layout("id:rex-snap-term")?.ok_or("missing rex-snap-term")?.bounds;
+    let top_b = app4.screen().layout("top-cursor>")?.ok_or("missing top-cursor")?.bounds;
+    assert!(
+        top_b.origin.y.0 >= term_b4.origin.y.0 - 0.5
+            && top_b.origin.y.0 + top_b.size.height.0 <= term_b4.origin.y.0 + term_b4.size.height.0 + 0.5,
+        "cursor row must remain visible even with a bottom status bar: prompt={top_b:?}, term={term_b4:?}"
+    );
+    Ok(())
+}
