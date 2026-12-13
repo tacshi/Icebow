@@ -67,6 +67,7 @@ pub(super) struct Composer {
 pub struct LineField {
     editor: ComponentRef<RichEditor>,
     session: Stored<Option<EditorSession>>,
+    sync_draft: Stored<Option<Rc<dyn Fn()>>>,
     asked: Signal<Option<String>>,
     focused: Signal<bool>,
     returns: Signal<bool>,
@@ -79,6 +80,7 @@ impl Default for LineField {
         Self {
             editor: component_ref(),
             session: stored(None),
+            sync_draft: stored(None),
             asked: signal(None),
             focused: signal(false),
             returns: signal(false),
@@ -89,6 +91,13 @@ impl Default for LineField {
 }
 
 impl LineField {
+    /// Flushes any pending editor document changes into the bound `draft` signal before reading it.
+    pub fn sync(&self) {
+        if let Some(sync) = self.sync_draft.get() {
+            sync();
+        }
+    }
+
     pub fn focus(&self) {
         if self.mounted.get_untracked()
             && let Some(editor) = self.editor.api::<RichEditorApi>()
@@ -1004,6 +1013,7 @@ impl Composer {
             let _ = handle.mounted.try_set(false);
             let _ = handle.focused.try_set(false);
             let _ = handle.session.try_with(|slot| *slot = None);
+            let _ = handle.sync_draft.try_with(|slot| *slot = None);
         });
         let pasted_doc = Arc::new(AtomicBool::new(false));
         let saw_paste = pasted_doc.clone();
@@ -1046,6 +1056,35 @@ impl Composer {
                 });
             }
         });
+        let sync_from_session: Rc<dyn Fn()> = {
+            let from = session.clone();
+            let written = written.clone();
+            let after_change = look.clone();
+            let asked_after_change = sync_asked.clone();
+            let naming = naming.clone();
+            let pasted_doc = pasted_doc.clone();
+            let typed_space = typed_space.clone();
+            Rc::new(move || {
+                if pasted_doc.swap(false, Ordering::Relaxed) {
+                    let _ = chip_doc(&from, naming.as_ref());
+                    typed_space.store(false, Ordering::Relaxed);
+                } else if typed_space.swap(false, Ordering::Relaxed) {
+                    let _ = chip_before_space(&from, naming.as_ref());
+                }
+                let text = markdown_of(from.state().doc());
+                if *written.borrow() != text || draft.get_untracked() != text {
+                    *written.borrow_mut() = text.clone();
+                    batch(|| {
+                        if draft.get_untracked() != text {
+                            draft.set(text);
+                        }
+                        asked_after_change();
+                        after_change();
+                    });
+                }
+            })
+        };
+        handle.sync_draft.with(|slot| *slot = Some(sync_from_session));
         let from = session.clone();
         let after_change = look.clone();
         let asked_after_change = sync_asked.clone();
