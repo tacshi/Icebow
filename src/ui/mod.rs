@@ -41,9 +41,10 @@ pub(crate) use layout::{
     side_list, side_search, stack, stacked, toast, waiting,
 };
 pub(crate) use line::{
-    Adding, AgentMenu, Along, BranchChoice, BranchMenu, Choosable, Choosing, Computer, ContextMeter, ContextNudgeBar,
-    ContextSnapshot, Given, Line, LineField, Offer, Place, Shown, SidecarOptionChoice, SidecarRouteBar, Stop, Taker,
-    WherePicker, add_menu, along_row, context_nudge_reason, file_size, offer_list, quotes_going,
+    Adding, AgentMenu, Along, BranchChoice, BranchMenu, ChatMachine, Choosable, Choosing, Computer, ContextMeter,
+    ContextNudgeBar, ContextSnapshot, Given, Line, LineField, MachinePicker, Offer, Place, Shown, SidecarOptionChoice,
+    SidecarRouteBar, Stop, Taker, WherePicker, add_menu, along_row, context_nudge_reason, file_size, just_chat_row,
+    offer_list, quotes_going,
 };
 pub(crate) use line::{Mentions, Named};
 pub(crate) use motion::{

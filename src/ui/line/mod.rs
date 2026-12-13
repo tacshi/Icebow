@@ -15,7 +15,7 @@ pub use branch::{BranchChoice, BranchMenu};
 pub use composer::LineField;
 pub use context::{ContextMeter, ContextNudgeBar, ContextSnapshot, context_nudge_reason};
 pub use mention::{Fill, Mentions, Named, Naming, file_chip, session_chip, source_chip};
-pub use picker::{Computer, Place, WherePicker};
+pub use picker::{ChatMachine, Computer, MachinePicker, Place, WherePicker, just_chat_row};
 pub use sidecar::{SidecarOptionChoice, SidecarRouteBar};
 
 use std::{path::PathBuf, rc::Rc};

@@ -514,6 +514,21 @@ impl Desk {
         }
     }
 
+    /// Readies the Line for a folderless ("Just chat") session on `host`, closing whatever was open
+    /// there even when `host` is already the current computer.
+    pub(crate) fn chat_on(&self, host: &Host) {
+        if untracked(|| !host.connected()) {
+            self.pinned_offline.replace(Some(host.place().home().clone()));
+        } else {
+            self.pinned_offline.replace(None);
+        }
+        batch(|| {
+            host.close_session();
+            host.work_in_no_folder();
+            self.show(host);
+        });
+    }
+
     /// Readies the Line for a new session in `project` on `host`, closing whatever was open there.
     pub(crate) fn start_in(&self, host: &Host, project: &ProjectId) {
         batch(|| {

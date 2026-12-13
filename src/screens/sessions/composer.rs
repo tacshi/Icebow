@@ -22,10 +22,10 @@ use crate::{
     timeline::{self, is_picture, is_video, naming},
     ui::{
         Adding, AgentMenu, Along, BranchChoice, BranchMenu, Choosable, Choosing, Computer, ContextMeter,
-        ContextNudgeBar, ContextSnapshot, FolderBrowser, Given, Icon, Line, LineField, Listing, Offer, Pick, Place,
-        Shown, SidecarOptionChoice, SidecarRouteBar, Stop, Taker, WherePicker, add_menu, along_row, compact,
-        context_nudge_reason, fingers, offer_list, place_mark, quota_subtitle, quoted, small_icon_button, todos_card,
-        where_chip, where_chip_group, worktree_check,
+        ContextNudgeBar, ContextSnapshot, FolderBrowser, Given, Icon, Line, LineField, Listing, MachinePicker, Offer,
+        Pick, Place, Shown, SidecarOptionChoice, SidecarRouteBar, Stop, Taker, WherePicker, add_menu, along_row,
+        compact, context_nudge_reason, fingers, offer_list, place_mark, quota_subtitle, quoted, small_icon_button,
+        todos_card, where_chip, where_chip_group, worktree_check,
     },
     voice,
 };
@@ -96,6 +96,7 @@ fn where_to_work(desk: Desk) -> impl IntoElement {
                 }
             }
         },
+        on_chat: move || desk.current().work_in_no_folder(),
         on_add: move || desk.current().add_project(),
         browser: FolderBrowser {
             listing: move || desk.current().listing().map(Listing::from),
@@ -103,16 +104,36 @@ fn where_to_work(desk: Desk) -> impl IntoElement {
             on_take: move |path: SharedString| desk.current().add_folder(path.to_string()),
         },
     };
+    let several_machines = computed(move || computers().len() > 1);
+    let machine = when(move || several_machines.get(), move || {
+        MachinePicker {
+            computers,
+            on_choose: move |computer: &SharedString| {
+                if let Some(host) = host_of(computer) {
+                    desk.work_on(&host);
+                }
+            },
+        }
+        .build()
+    });
     let chip = where_chip(
-        move || other_computer(desk, desk.current()),
+        move || (!several_machines.get()).then(|| other_computer(desk, desk.current())).flatten(),
         move || desk.current().chosen_names(),
         move || (!desk.current().chooses_branches()).then(|| desk.current().chosen_branch()).flatten(),
     );
-    where_chip_group(
+    let folder_chip = where_chip_group(
         picker.build(chip),
         move || !desk.current().chose_none(),
         move || desk.current().work_in_no_folder(),
-    )
+    );
+    view()
+        .flex_row()
+        .flex_shrink(1.0)
+        .min_w(px(0.0))
+        .items_center()
+        .gap(px(CHIP_GAP))
+        .child(machine)
+        .child(folder_chip)
 }
 
 const CHIP_GAP: f32 = 4.0;
