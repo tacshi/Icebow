@@ -560,9 +560,9 @@ pub(crate) fn hid_usage_to_suppressed_events(usage_page: u32, usage: u32) -> &'s
         (0x07, 0x65) => &[KeyCode(0x6E)],                // Application / Menu
         (0x07, 0x66) => &[AuxKey(6), PowerSleep],        // Keyboard Power
         (0x07, 0x77) => &[KeyCode(0x24), KeyCode(0x4C)], // Select (OK)
-        (0x07, 0x7F) => &[AuxKey(7)],                    // Keyboard Mute
-        (0x07, 0x80) => &[AuxKey(0)],                    // Keyboard Volume Up
-        (0x07, 0x81) => &[AuxKey(1)],                    // Keyboard Volume Down
+        (0x07, 0x7F) => &[AuxKey(7), KeyCode(0x4A)],     // Keyboard Mute
+        (0x07, 0x80) => &[AuxKey(0), KeyCode(0x48)],     // Keyboard Volume Up
+        (0x07, 0x81) => &[AuxKey(1), KeyCode(0x49)],     // Keyboard Volume Down
         (0x07, 0xF1) => &[KeyCode(0x35), KeyCode(0x33)], // Android Back
 
         // HID Consumer Control Page (0x0C)
@@ -577,9 +577,9 @@ pub(crate) fn hid_usage_to_suppressed_events(usage_page: u32, usage: u32) -> &'s
         (0x0C, 0x00B5) => &[AuxKey(17)],                     // Scan Next Track
         (0x0C, 0x00B6) => &[AuxKey(18)],                     // Scan Previous Track
         (0x0C, 0x00CD) => &[AuxKey(16)],                     // Play/Pause
-        (0x0C, 0x00E2) => &[AuxKey(7)],                      // Mute
-        (0x0C, 0x00E9) => &[AuxKey(0)],                      // Volume Increment
-        (0x0C, 0x00EA) => &[AuxKey(1)],                      // Volume Decrement
+        (0x0C, 0x00E2) => &[AuxKey(7), KeyCode(0x4A)],       // Mute
+        (0x0C, 0x00E9) => &[AuxKey(0), KeyCode(0x48)],       // Volume Increment
+        (0x0C, 0x00EA) => &[AuxKey(1), KeyCode(0x49)],       // Volume Decrement
         (0x0C, 0x0223) => &[KeyCode(0x73)],                  // AC Home
 
         // HID Generic Desktop Page (0x01)
