@@ -3,17 +3,26 @@
 <head>
   <title>Preview Tunnel</title>
   <style>
+    [hidden] {
+      display: none !important;
+    }
+    html, body {
+      max-width: 100%;
+      overflow-x: hidden;
+    }
     body {
       padding: 16px;
       display: flex;
       flex-direction: column;
-      gap: 14px;
+      gap: 12px;
     }
     .header {
       display: flex;
       align-items: center;
       justify-content: space-between;
       gap: 8px;
+      flex-wrap: wrap;
+      min-width: 0;
     }
     .title {
       font-size: 15px;
@@ -26,16 +35,26 @@
       flex-wrap: wrap;
     }
     .pill {
+      display: inline-flex;
+      align-items: center;
       font-size: 11px;
       padding: 3px 8px;
       border-radius: 999px;
       background: var(--alton-muted);
       color: var(--alton-muted-fg);
       border: 1px solid var(--alton-border);
+      white-space: nowrap;
+      flex-shrink: 0;
     }
     .pill.ready {
       color: var(--alton-fg);
       font-weight: 500;
+    }
+    .stack {
+      display: flex;
+      flex-direction: column;
+      gap: 10px;
+      min-width: 0;
     }
     .card {
       background: var(--alton-card);
@@ -45,74 +64,183 @@
       display: flex;
       flex-direction: column;
       gap: 10px;
+      min-width: 0;
+      max-width: 100%;
     }
     .row {
       display: flex;
       gap: 8px;
       align-items: center;
       flex-wrap: wrap;
+      min-width: 0;
+    }
+    .server-row {
+      display: flex;
+      gap: 10px;
+      align-items: center;
+      justify-content: space-between;
+      min-width: 0;
+    }
+    .server-info {
+      flex: 1 1 0;
+      min-width: 0;
+      font-size: 12.5px;
+      overflow-wrap: anywhere;
+      word-break: break-word;
+    }
+    .tunnel-top {
+      display: flex;
+      align-items: flex-start;
+      justify-content: space-between;
+      gap: 10px;
+      min-width: 0;
+    }
+    .tunnel-info {
+      flex: 1 1 0;
+      min-width: 0;
+      display: flex;
+      flex-wrap: wrap;
+      align-items: baseline;
+      gap: 4px 8px;
+    }
+    .tunnel-label {
+      font-size: 13px;
+      font-weight: 600;
+      overflow-wrap: anywhere;
+      word-break: break-word;
     }
     input, select {
       background: var(--alton-bg);
       color: var(--alton-fg);
       border: 1px solid var(--alton-border);
       border-radius: 7px;
-      padding: 7px 10px;
-      font-size: 13px;
+      height: 34px;
+      padding: 0 10px;
+      font-size: 12.5px;
+      font-family: inherit;
+      line-height: 1.35;
+      min-width: 0;
+      -webkit-appearance: none;
+      appearance: none;
+    }
+    input:focus, select:focus {
+      outline: none;
+      border-color: var(--alton-accent);
+    }
+    input:disabled, select:disabled {
+      opacity: 0.55;
+      cursor: not-allowed;
+    }
+    select option {
+      background: var(--alton-card);
+      color: var(--alton-fg);
     }
     input[type="number"] {
-      width: 96px;
+      width: 92px;
+      flex-shrink: 0;
     }
     input[type="text"] {
-      flex: 1;
-      min-width: 110px;
+      flex: 1 1 120px;
+      min-width: 0;
+    }
+    .select-wrap {
+      position: relative;
+      display: inline-flex;
+      align-items: center;
+      flex-shrink: 0;
+    }
+    .select-wrap select {
+      padding-right: 28px;
+      cursor: pointer;
+    }
+    .select-wrap svg {
+      position: absolute;
+      right: 9px;
+      width: 12px;
+      height: 12px;
+      color: var(--alton-muted-fg);
+      pointer-events: none;
     }
     button {
       background: var(--alton-accent);
       color: var(--alton-accent-fg);
-      border: none;
+      border: 1px solid transparent;
       border-radius: 7px;
-      padding: 7px 12px;
+      height: 34px;
+      padding: 0 12px;
       font-size: 12.5px;
       font-weight: 600;
+      font-family: inherit;
+      line-height: 1;
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
       cursor: pointer;
+      white-space: nowrap;
+      flex-shrink: 0;
+      -webkit-appearance: none;
+      appearance: none;
+    }
+    button:hover:not(:disabled) {
+      opacity: 0.9;
+    }
+    button:focus-visible {
+      outline: 2px solid var(--alton-accent);
+      outline-offset: 1px;
     }
     button.ghost {
       background: var(--alton-muted);
       color: var(--alton-fg);
-      border: 1px solid var(--alton-border);
+      border-color: var(--alton-border);
+      height: 28px;
+      padding: 0 10px;
+      font-size: 11.5px;
+      font-weight: 500;
     }
     button:disabled {
-      opacity: 0.5;
-      cursor: default;
+      opacity: 0.45;
+      cursor: not-allowed;
     }
     .url {
       font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
       font-size: 12px;
+      overflow-wrap: anywhere;
       word-break: break-all;
       padding: 8px 10px;
       border-radius: 6px;
       background: var(--alton-muted);
+      border: 1px solid var(--alton-border);
     }
     .meta {
-      font-size: 12px;
+      font-size: 11.5px;
       color: var(--alton-muted-fg);
+      min-width: 0;
+      overflow-wrap: anywhere;
+      word-break: break-word;
     }
     .logs {
       font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
       font-size: 11px;
+      line-height: 1.45;
       color: var(--alton-muted-fg);
       max-height: 96px;
+      overflow-x: hidden;
       overflow-y: auto;
       white-space: pre-wrap;
+      overflow-wrap: anywhere;
+      word-break: break-word;
       margin: 0;
     }
     .error {
       font-size: 12px;
+      line-height: 1.45;
+      color: #ef4444;
       padding: 8px 10px;
       border-radius: 7px;
       border: 1px solid var(--alton-border);
       background: var(--alton-muted);
+      overflow-wrap: anywhere;
+      word-break: break-word;
     }
   </style>
 </head>
@@ -124,20 +252,25 @@
 
   <div class="card">
     <div class="row">
-      <input id="port" type="number" min="1024" max="65535" placeholder="Port (3000)" value="3000">
-      <input id="label" type="text" placeholder="Label (optional)">
-      <select id="provider">
-        <option value="auto">Auto</option>
-        <option value="cloudflared">Cloudflare</option>
-        <option value="tailscale">Tailscale</option>
-      </select>
+      <input id="port" type="number" min="1024" max="65535" placeholder="Port (3000)" value="3000" aria-label="Local port">
+      <input id="label" type="text" placeholder="Label (optional)" aria-label="Tunnel label">
+      <div class="select-wrap">
+        <select id="provider" aria-label="Tunnel provider">
+          <option value="auto">Auto</option>
+          <option value="cloudflared">Cloudflare</option>
+          <option value="tailscale">Tailscale</option>
+        </select>
+        <svg viewBox="0 0 12 12" fill="none" aria-hidden="true">
+          <path d="M3 4.5L6 7.5L9 4.5" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/>
+        </svg>
+      </div>
       <button id="openBtn" type="button">Expose HTTPS</button>
     </div>
-    <div id="statusMsg" class="error" style="display:none"></div>
+    <div id="statusMsg" class="error" hidden></div>
   </div>
 
-  <div id="detected"></div>
-  <div id="list"></div>
+  <div id="detected" class="stack" hidden></div>
+  <div id="list" class="stack"></div>
 
   <script>
     const statusMsg = document.getElementById('statusMsg');
@@ -145,11 +278,11 @@
 
     function showError(msg) {
       if (!msg) {
-        statusMsg.style.display = 'none';
+        statusMsg.hidden = true;
         statusMsg.textContent = '';
         return;
       }
-      statusMsg.style.display = 'block';
+      statusMsg.hidden = false;
       statusMsg.textContent = msg;
     }
 
@@ -196,6 +329,7 @@
       const detected = Array.isArray(s.detectedServers) ? s.detectedServers : [];
       const detectedEl = document.getElementById('detected');
       detectedEl.innerHTML = '';
+      detectedEl.hidden = detected.length === 0;
       if (detected.length > 0) {
         const card = document.createElement('div');
         card.className = 'card';
@@ -205,12 +339,13 @@
         card.appendChild(heading);
         for (const srv of detected) {
           const row = document.createElement('div');
-          row.className = 'row';
+          row.className = 'server-row';
           const info = document.createElement('span');
-          info.style.flex = '1';
+          info.className = 'server-info';
           info.textContent = `${srv.name} (:${srv.port})`;
           const btn = document.createElement('button');
           btn.className = 'ghost';
+          btn.type = 'button';
           btn.textContent = 'Tunnel';
           btn.onclick = () => exposePort(srv.port, srv.name, 'auto');
           row.appendChild(info);
@@ -235,18 +370,20 @@
         const card = document.createElement('div');
         card.className = 'card';
         const top = document.createElement('div');
-        top.className = 'header';
+        top.className = 'tunnel-top';
         const left = document.createElement('div');
+        left.className = 'tunnel-info';
         const strong = document.createElement('strong');
+        strong.className = 'tunnel-label';
         strong.textContent = t.label || ('Port ' + t.port);
         const meta = document.createElement('span');
         meta.className = 'meta';
         meta.textContent = `127.0.0.1:${t.port} · ${t.provider} · ${t.status}`;
         left.appendChild(strong);
-        left.appendChild(document.createTextNode(' '));
         left.appendChild(meta);
         const stopBtn = document.createElement('button');
         stopBtn.className = 'ghost';
+        stopBtn.type = 'button';
         stopBtn.textContent = 'Stop';
         stopBtn.onclick = () => stopPort(t.port);
         top.appendChild(left);
@@ -272,7 +409,9 @@
 
     render(window.alton.state);
     window.alton.onState(render);
-    window.alton.call('status', {}).then(render).catch(() => {});
+    window.alton.call('status', {}).then((res) => {
+      if (res && (res.providers || res.tunnels || res.detectedServers)) render(res);
+    }).catch(() => {});
   </script>
 </body>
 </html>
