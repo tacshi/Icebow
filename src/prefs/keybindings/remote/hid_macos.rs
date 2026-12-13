@@ -1,9 +1,15 @@
-//! macOS `IOHIDManager` backend for native HID TV remotes (Xiaomi `0x2717:0x32B8` and compatible
-//! Bluetooth/USB TV remotes).
+//! macOS `IOHIDManager` + `CGEventTap` backend for native HID TV remotes (Xiaomi `0x2717:0x32B8`
+//! and compatible Bluetooth/USB TV remotes).
 //!
-//! Opens matched remote devices with `kIOHIDOptionsTypeSeizeDevice` while Alton is active and
-//! exclusive capture is enabled—preventing Xiaomi's `🎙` button (`F5`) from leaking stuck keys
-//! into macOS—and releases the seize cleanly when Alton minimizes or resigns focus.
+//! Opens matched remote devices independently (`kIOHIDManagerOptionIndependentDevices`) with
+//! `kIOHIDOptionsTypeSeizeDevice` while Alton is active and exclusive capture is enabled. On
+//! modern macOS, Bluetooth Low Energy HOGP remotes exposed as privileged `IOHIDUserDevice`s return
+//! `kIOReturnNotPrivileged` (`0xe00002c1`) for kernel-level seize by non-root apps; in that case
+//! Alton opens the remote unseized and runs a `kCGSessionEventTap` on the same run loop that
+//! swallows every downstream `KeyDown`/`KeyUp` (`F5` mic, Enter, Escape, arrows, Home) and
+//! `NX_SYSDEFINED` system action (Volume Up/Down, Mute, Power, media keys) correlated to the
+//! remote, while leaving the user's Mac keyboard untouched. Both kernel seize and the event tap
+//! release cleanly whenever Alton minimizes, resigns focus, or pauses.
 
 use std::{
     ffi::{CStr, c_char, c_void},
@@ -15,11 +21,16 @@ use std::{
     time::Instant,
 };
 
+use objc2::{
+    msg_send,
+    rc::autoreleasepool,
+    runtime::{AnyClass, AnyObject},
+};
 use tokio::sync::mpsc::{UnboundedReceiver, UnboundedSender, unbounded_channel};
 
 use super::{
-    RemoteControl, RemoteEvent, RemoteInfo, RemoteTracker, atvv_macos::AtvvClient, is_supported_remote_device,
-    map_hid_usage, remote_has_ble_mic,
+    EventSuppressor, RemoteControl, RemoteEvent, RemoteInfo, RemoteTracker, SuppressedEvent, atvv_macos::AtvvClient,
+    is_supported_remote_device, map_hid_usage, remote_has_ble_mic, resolve_remote_name,
 };
 
 #[link(name = "IOKit", kind = "framework")]
@@ -63,6 +74,10 @@ unsafe extern "C" {
     fn CFRunLoopGetCurrent() -> *mut c_void;
     fn CFRunLoopRun();
     fn CFRunLoopStop(rl: *mut c_void);
+    fn CFRunLoopAddSource(rl: *mut c_void, source: *mut c_void, mode: *const c_void);
+    fn CFRunLoopRemoveSource(rl: *mut c_void, source: *mut c_void, mode: *const c_void);
+    fn CFMachPortCreateRunLoopSource(allocator: *const c_void, port: *mut c_void, order: isize) -> *mut c_void;
+    fn CFMachPortInvalidate(port: *mut c_void);
     fn CFRunLoopTimerCreate(
         allocator: *const c_void,
         fire_date: f64,
@@ -86,6 +101,20 @@ unsafe extern "C" {
     fn CFRelease(cf: *const c_void);
 }
 
+#[link(name = "CoreGraphics", kind = "framework")]
+unsafe extern "C" {
+    fn CGEventTapCreate(
+        tap: u32,
+        place: u32,
+        options: u32,
+        events_of_interest: u64,
+        callback: unsafe extern "C" fn(*mut c_void, u32, *mut c_void, *mut c_void) -> *mut c_void,
+        user_info: *mut c_void,
+    ) -> *mut c_void;
+    fn CGEventTapEnable(tap: *mut c_void, enable: bool);
+    fn CGEventGetIntegerValueField(event: *mut c_void, field: u32) -> i64;
+}
+
 #[repr(C)]
 struct CFRunLoopTimerContext {
     version: isize,
@@ -99,12 +128,34 @@ const K_CF_STRING_ENCODING_UTF8: u32 = 0x0800_0100;
 const K_CF_NUMBER_SINT32_TYPE: isize = 3;
 const K_IO_HID_OPTIONS_NONE: u32 = 0;
 const K_IO_HID_OPTIONS_SEIZE_DEVICE: u32 = 1;
+/// Prevents `IOHIDManagerOpen` / `IOHIDManagerScheduleWithRunLoop` from propagating to devices so
+/// unrelated keyboards/mice are never opened and matched remotes can be opened directly with
+/// `kIOHIDOptionsTypeSeizeDevice`.
+const K_IO_HID_MANAGER_OPTION_INDEPENDENT_DEVICES: u32 = 0x8;
+/// `kIOReturnNotPrivileged` (`0xe00002c1`) returned for `kIOHIDOptionsTypeSeizeDevice` on
+/// privileged BLE `IOHIDUserDevice`s by non-root processes.
+const K_IO_RETURN_NOT_PRIVILEGED: i32 = 0xE000_02C1_u32 as i32;
 const TICK_INTERVAL_SECS: f64 = 0.04;
+
+const K_CG_SESSION_EVENT_TAP: u32 = 1;
+const K_CG_HEAD_INSERT_EVENT_TAP: u32 = 0;
+const K_CG_EVENT_TAP_OPTION_DEFAULT: u32 = 0;
+const K_CG_EVENT_KEY_DOWN: u32 = 10;
+const K_CG_EVENT_KEY_UP: u32 = 11;
+const K_CG_EVENT_SYS_DEFINED: u32 = 14;
+const K_CG_EVENT_TAP_DISABLED_BY_TIMEOUT: u32 = 0xFFFF_FFFE;
+const K_CG_EVENT_TAP_DISABLED_BY_USER_INPUT: u32 = 0xFFFF_FFFF;
+const K_CG_KEYBOARD_EVENT_KEYCODE: u32 = 9;
+
+const NX_SUBTYPE_POWER_KEY: i16 = 1;
+const NX_SUBTYPE_AUX_CONTROL_BUTTONS: i16 = 8;
+const NX_SUBTYPE_SLEEP_EVENT: i16 = 11;
 
 struct OpenRemote {
     device: *mut c_void,
     info: RemoteInfo,
     seized: bool,
+    seize_denied: bool,
 }
 
 struct HidContext {
@@ -113,11 +164,19 @@ struct HidContext {
     reconfigure_dirty: Arc<AtomicBool>,
     run_loop: *mut c_void,
     tracker: RemoteTracker,
+    suppressor: EventSuppressor,
     devices: Vec<OpenRemote>,
     events_buf: Vec<RemoteEvent>,
+    event_tap: *mut c_void,
+    event_tap_source: *mut c_void,
+    event_tap_enabled: bool,
 }
 
 impl HidContext {
+    fn needs_event_tap(&self) -> bool {
+        self.control.should_seize() && self.devices.iter().any(|d| !d.seized)
+    }
+
     fn flush_events(&mut self) {
         for ev in self.events_buf.drain(..) {
             if matches!(ev, RemoteEvent::PausedChanged(true)) {
@@ -132,11 +191,56 @@ impl HidContext {
         }
     }
 
-    fn sync_seize_state(&mut self) {
+    fn sync_event_tap(&mut self, context: *mut c_void) {
+        let want = self.needs_event_tap();
+        if want {
+            if self.event_tap.is_null() {
+                let mask: u64 =
+                    (1_u64 << K_CG_EVENT_KEY_DOWN) | (1_u64 << K_CG_EVENT_KEY_UP) | (1_u64 << K_CG_EVENT_SYS_DEFINED);
+                unsafe {
+                    let tap = CGEventTapCreate(
+                        K_CG_SESSION_EVENT_TAP,
+                        K_CG_HEAD_INSERT_EVENT_TAP,
+                        K_CG_EVENT_TAP_OPTION_DEFAULT,
+                        mask,
+                        on_cgevent_tap,
+                        context,
+                    );
+                    if !tap.is_null() {
+                        // `order = 1` gives IOHIDDevice (`order = 0`) priority when both sources
+                        // are ready on the same run-loop pass so HID input is recorded before tap
+                        // filtering runs.
+                        let source = CFMachPortCreateRunLoopSource(ptr::null(), tap, 1);
+                        if !source.is_null() {
+                            CFRunLoopAddSource(self.run_loop, source, kCFRunLoopDefaultMode);
+                            CGEventTapEnable(tap, true);
+                            self.event_tap = tap;
+                            self.event_tap_source = source;
+                            self.event_tap_enabled = true;
+                        } else {
+                            CFMachPortInvalidate(tap);
+                            CFRelease(tap);
+                        }
+                    }
+                }
+            } else if !self.event_tap_enabled {
+                unsafe { CGEventTapEnable(self.event_tap, true) };
+                self.event_tap_enabled = true;
+            }
+        } else {
+            self.suppressor.clear();
+            if !self.event_tap.is_null() && self.event_tap_enabled {
+                unsafe { CGEventTapEnable(self.event_tap, false) };
+                self.event_tap_enabled = false;
+            }
+        }
+    }
+
+    fn sync_seize_state(&mut self, context: *mut c_void) {
         let want_seize = self.control.should_seize();
         let mut changed = false;
         for entry in &mut self.devices {
-            if entry.seized == want_seize {
+            if entry.seized == want_seize || (want_seize && entry.seize_denied) {
                 continue;
             }
             changed = true;
@@ -146,18 +250,28 @@ impl HidContext {
                 let _ = IOHIDDeviceClose(entry.device, K_IO_HID_OPTIONS_NONE);
                 let rc = IOHIDDeviceOpen(entry.device, opts);
                 if rc != 0 && want_seize {
-                    // Fallback to unseized open if macOS denies exclusive seize (e.g., missing permission).
+                    // Fallback to unseized open if macOS denies exclusive seize (e.g., privileged
+                    // BLE IOHIDUserDevice); `sync_event_tap` intercepts downstream OS events.
                     let _ = IOHIDDeviceOpen(entry.device, K_IO_HID_OPTIONS_NONE);
                     entry.seized = false;
+                    entry.seize_denied = rc == K_IO_RETURN_NOT_PRIVILEGED;
                 } else {
                     entry.seized = want_seize && rc == 0;
+                    if entry.seized {
+                        entry.seize_denied = false;
+                    }
                 }
+                IOHIDDeviceRegisterInputValueCallback(entry.device, on_input_value, context);
                 IOHIDDeviceScheduleWithRunLoop(entry.device, self.run_loop, kCFRunLoopDefaultMode);
             }
         }
-        if changed && !want_seize {
+        if !want_seize {
             self.control.stop_ble_mic();
+            if changed {
+                self.suppressor.clear();
+            }
         }
+        self.sync_event_tap(context);
     }
 }
 
@@ -188,7 +302,7 @@ pub(super) fn start(
 
 fn run_hid_loop(tx: UnboundedSender<RemoteEvent>, control: Arc<RemoteControl>, reconfigure_dirty: Arc<AtomicBool>) {
     unsafe {
-        let manager = IOHIDManagerCreate(ptr::null(), K_IO_HID_OPTIONS_NONE);
+        let manager = IOHIDManagerCreate(ptr::null(), K_IO_HID_MANAGER_OPTION_INDEPENDENT_DEVICES);
         if manager.is_null() {
             return;
         }
@@ -199,8 +313,12 @@ fn run_hid_loop(tx: UnboundedSender<RemoteEvent>, control: Arc<RemoteControl>, r
             reconfigure_dirty,
             run_loop,
             tracker: RemoteTracker::default(),
+            suppressor: EventSuppressor::default(),
             devices: Vec::new(),
             events_buf: Vec::with_capacity(8),
+            event_tap: ptr::null_mut(),
+            event_tap_source: ptr::null_mut(),
+            event_tap_enabled: false,
         }));
 
         IOHIDManagerSetDeviceMatching(manager, ptr::null());
@@ -230,8 +348,17 @@ fn run_hid_loop(tx: UnboundedSender<RemoteEvent>, control: Arc<RemoteControl>, r
 
         CFRunLoopRun();
 
-        // Clean shutdown: release any seized remote devices before closing manager.
+        // Clean shutdown: disable event tap and release any seized remote devices before closing.
         let mut ctx_box = Box::from_raw(ctx);
+        if !ctx_box.event_tap.is_null() {
+            CGEventTapEnable(ctx_box.event_tap, false);
+            if !ctx_box.event_tap_source.is_null() {
+                CFRunLoopRemoveSource(run_loop, ctx_box.event_tap_source, kCFRunLoopDefaultMode);
+                CFRelease(ctx_box.event_tap_source);
+            }
+            CFMachPortInvalidate(ctx_box.event_tap);
+            CFRelease(ctx_box.event_tap);
+        }
         for entry in ctx_box.devices.drain(..) {
             IOHIDDeviceUnscheduleFromRunLoop(entry.device, run_loop, kCFRunLoopDefaultMode);
             let _ = IOHIDDeviceClose(entry.device, K_IO_HID_OPTIONS_NONE);
@@ -256,7 +383,9 @@ unsafe extern "C" fn on_device_matched(context: *mut c_void, _result: i32, _send
 
     let vid = unsafe { device_int_prop(device, c"VendorID") }.unwrap_or(0) as u16;
     let pid = unsafe { device_int_prop(device, c"ProductID") }.unwrap_or(0) as u16;
-    let name = unsafe { device_string_prop(device, c"Product") }.unwrap_or_else(|| "TV Remote".to_owned());
+    let product = unsafe { device_string_prop(device, c"Product") };
+    let model_number = unsafe { device_string_prop(device, c"ModelNumber") };
+    let name = resolve_remote_name(vid, pid, product, model_number);
     let built_in = unsafe { device_bool_prop(device, c"Built-In") }.unwrap_or(false);
 
     if !is_supported_remote_device(vid, pid, &name, built_in) {
@@ -265,29 +394,30 @@ unsafe extern "C" fn on_device_matched(context: *mut c_void, _result: i32, _send
 
     let want_seize = ctx.control.should_seize();
     let opts = if want_seize { K_IO_HID_OPTIONS_SEIZE_DEVICE } else { K_IO_HID_OPTIONS_NONE };
-    let seized = unsafe {
+    let (seized, seize_denied) = unsafe {
         CFRetain(device);
         let rc = IOHIDDeviceOpen(device, opts);
-        let actual_seized = if rc != 0 && want_seize {
+        let (actual_seized, denied) = if rc != 0 && want_seize {
             let fallback = IOHIDDeviceOpen(device, K_IO_HID_OPTIONS_NONE);
             if fallback != 0 {
                 CFRelease(device);
                 return;
             }
-            false
+            (false, rc == K_IO_RETURN_NOT_PRIVILEGED)
         } else if rc != 0 {
             CFRelease(device);
             return;
         } else {
-            want_seize
+            (want_seize, false)
         };
         IOHIDDeviceRegisterInputValueCallback(device, on_input_value, context);
         IOHIDDeviceScheduleWithRunLoop(device, ctx.run_loop, kCFRunLoopDefaultMode);
-        actual_seized
+        (actual_seized, denied)
     };
 
     let info = RemoteInfo { has_mic: remote_has_ble_mic(vid, pid, &name), name, vendor_id: vid, product_id: pid };
-    ctx.devices.push(OpenRemote { device, info: info.clone(), seized });
+    ctx.devices.push(OpenRemote { device, info: info.clone(), seized, seize_denied });
+    ctx.sync_event_tap(context);
     ctx.tracker.on_connected(info, &mut ctx.events_buf);
     ctx.flush_events();
 }
@@ -306,6 +436,7 @@ unsafe extern "C" fn on_device_removed(context: *mut c_void, _result: i32, _send
         let _ = IOHIDDeviceClose(removed.device, K_IO_HID_OPTIONS_NONE);
         CFRelease(removed.device);
     }
+    ctx.sync_event_tap(context);
     if let Some(next) = ctx.devices.first() {
         ctx.tracker.on_connected(next.info.clone(), &mut ctx.events_buf);
     } else {
@@ -330,13 +461,73 @@ unsafe extern "C" fn on_input_value(context: *mut c_void, _result: i32, _sender:
         let v = IOHIDValueGetIntegerValue(value);
         (up, u, v != 0)
     };
+    let now = Instant::now();
+    // Record every HID press/release (including unmapped media/system keys like Mute) before button
+    // mapping so the session CGEventTap swallows all OS actions originating from the remote.
+    if ctx.control.should_seize() {
+        ctx.suppressor.on_hid_input(usage_page, usage, pressed, now);
+    }
     let Some(button) = map_hid_usage(usage_page, usage) else {
         return;
     };
     let app_active = ctx.control.app_active();
     let wake_on_power = ctx.control.wake_on_power();
-    ctx.tracker.on_button_change(button, pressed, Instant::now(), app_active, wake_on_power, &mut ctx.events_buf);
+    ctx.tracker.on_button_change(button, pressed, now, app_active, wake_on_power, &mut ctx.events_buf);
     ctx.flush_events();
+}
+
+unsafe extern "C" fn on_cgevent_tap(
+    _proxy: *mut c_void,
+    event_type: u32,
+    event: *mut c_void,
+    user_info: *mut c_void,
+) -> *mut c_void {
+    if user_info.is_null() {
+        return event;
+    }
+    let ctx = unsafe { &mut *user_info.cast::<HidContext>() };
+    if event_type == K_CG_EVENT_TAP_DISABLED_BY_TIMEOUT || event_type == K_CG_EVENT_TAP_DISABLED_BY_USER_INPUT {
+        if !ctx.event_tap.is_null() && ctx.needs_event_tap() {
+            unsafe { CGEventTapEnable(ctx.event_tap, true) };
+            ctx.event_tap_enabled = true;
+        }
+        return event;
+    }
+    if event.is_null() || !ctx.needs_event_tap() {
+        return event;
+    }
+    let now = Instant::now();
+    let swallow = match event_type {
+        K_CG_EVENT_KEY_DOWN | K_CG_EVENT_KEY_UP => {
+            let keycode = unsafe { CGEventGetIntegerValueField(event, K_CG_KEYBOARD_EVENT_KEYCODE) } as u16;
+            ctx.suppressor.should_suppress(SuppressedEvent::KeyCode(keycode), now)
+        }
+        K_CG_EVENT_SYS_DEFINED => match decode_sys_defined(event) {
+            Some((NX_SUBTYPE_AUX_CONTROL_BUTTONS, data1)) => {
+                let key_type = ((data1 as usize) >> 16) & 0xFFFF;
+                ctx.suppressor.should_suppress(SuppressedEvent::AuxKey(key_type as u32), now)
+            }
+            Some((NX_SUBTYPE_POWER_KEY | NX_SUBTYPE_SLEEP_EVENT, _)) => {
+                ctx.suppressor.should_suppress(SuppressedEvent::PowerSleep, now)
+            }
+            _ => false,
+        },
+        _ => false,
+    };
+    if swallow { ptr::null_mut() } else { event }
+}
+
+fn decode_sys_defined(cg_event: *mut c_void) -> Option<(i16, isize)> {
+    autoreleasepool(|_| {
+        let cls = AnyClass::get(c"NSEvent")?;
+        let ns_event: *mut AnyObject = unsafe { msg_send![cls, eventWithCGEvent: cg_event] };
+        if ns_event.is_null() {
+            return None;
+        }
+        let subtype: i16 = unsafe { msg_send![ns_event, subtype] };
+        let data1: isize = unsafe { msg_send![ns_event, data1] };
+        Some((subtype, data1))
+    })
 }
 
 unsafe extern "C" fn on_timer_tick(_timer: *mut c_void, info: *mut c_void) {
@@ -348,13 +539,19 @@ unsafe extern "C" fn on_timer_tick(_timer: *mut c_void, info: *mut c_void) {
         unsafe { CFRunLoopStop(ctx.run_loop) };
         return;
     }
+    let now = Instant::now();
     if ctx.reconfigure_dirty.swap(false, Ordering::SeqCst) {
         let paused = ctx.control.paused();
         ctx.tracker.set_paused(paused, &mut ctx.events_buf);
-        ctx.sync_seize_state();
+        ctx.sync_seize_state(info);
     }
     let app_active = ctx.control.app_active();
-    ctx.tracker.tick(Instant::now(), app_active, &mut ctx.events_buf);
+    if !app_active {
+        ctx.suppressor.clear();
+    } else {
+        ctx.suppressor.prune(now);
+    }
+    ctx.tracker.tick(now, app_active, &mut ctx.events_buf);
     ctx.flush_events();
 }
 

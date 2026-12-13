@@ -34,6 +34,12 @@ const REPEAT_INITIAL: Duration = Duration::from_millis(360);
 const REPEAT_INTERVAL: Duration = Duration::from_millis(110);
 /// Safety timeout releasing a stuck `Mic` press if a BLE remote drops its key-up report.
 const MIC_WATCHDOG: Duration = Duration::from_secs(30);
+/// Post-release grace window so trailing macOS `KeyUp` / `NX_SYSDEFINED` up events (and rapid taps)
+/// arriving shortly after the raw HID release are also swallowed.
+const SUPPRESS_RELEASE_GRACE: Duration = Duration::from_millis(180);
+/// Maximum duration a held remote button suppresses its corresponding OS event (guards against a
+/// dropped BLE key-up permanently suppressing a key).
+const SUPPRESS_HOLD_WATCHDOG: Duration = Duration::from_secs(32);
 
 /// Metadata about the currently connected native HID TV remote.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -429,6 +435,155 @@ pub(crate) fn remote_has_ble_mic(vendor_id: u16, product_id: u16, name: &str) ->
         || (vendor_id == XIAOMI_VENDOR_ID && (name.contains("语音") || name.to_ascii_lowercase().contains("voice")))
 }
 
+/// Resolves a friendly display name when a BLE HID remote leaves its `Product` string empty
+/// (Xiaomi RC003 reports `Product = ""` and `ModelNumber = "RC003"` on macOS).
+pub(crate) fn resolve_remote_name(
+    vendor_id: u16,
+    product_id: u16,
+    product: Option<String>,
+    model_number: Option<String>,
+) -> String {
+    if let Some(name) = product.filter(|s| !s.is_empty()) {
+        return name;
+    }
+    if vendor_id == XIAOMI_VENDOR_ID {
+        if let Some(model) = model_number.as_deref().filter(|s| !s.is_empty()) {
+            return format!("Xiaomi Remote ({model})");
+        }
+        if product_id == XIAOMI_REMOTE_PID {
+            return "Xiaomi Remote".to_owned();
+        }
+    }
+    model_number.filter(|s| !s.is_empty()).unwrap_or_else(|| "TV Remote".to_owned())
+}
+
+/// An OS-level event produced by macOS's `AppleUserHIDEventDriver` from an unseized BLE HID TV
+/// remote that Alton intercepts via `CGEventTap` while actively capturing the remote.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub(crate) enum SuppressedEvent {
+    /// macOS virtual key code (`kCGKeyboardEventKeycode`), e.g. `0x60` (`F5`) or `0x24` (`Return`).
+    KeyCode(u16),
+    /// `NX_SYSDEFINED` `NX_SUBTYPE_AUX_CONTROL_BUTTONS` (subtype `8`) key type
+    /// (`0` = SoundUp, `1` = SoundDown, `6` = Power, `7` = Mute, `16` = Play, `17` = Next,
+    /// `18` = Previous, `25` = Menu).
+    AuxKey(u32),
+    /// `NX_SYSDEFINED` `NX_SUBTYPE_POWER_KEY` (`1`) or `NX_SUBTYPE_SLEEP_EVENT` (`11`).
+    PowerSleep,
+}
+
+/// Maps a raw USB HID `(usage_page, usage)` report from a TV remote to the macOS `CGEvent`
+/// keycode(s) / `NX_SYSDEFINED` system key(s) that macOS would emit if the device cannot be
+/// kernel-seized (such as privileged BLE `IOHIDUserDevice` remotes).
+pub(crate) fn hid_usage_to_suppressed_events(usage_page: u32, usage: u32) -> &'static [SuppressedEvent] {
+    use SuppressedEvent::{AuxKey, KeyCode, PowerSleep};
+    match (usage_page, usage) {
+        // HID Keyboard/Keypad Page (0x07)
+        (0x07, 0x28) => &[KeyCode(0x24)],         // Return (OK)
+        (0x07, 0x29) => &[KeyCode(0x35)],         // Escape (Back)
+        (0x07, 0x2A) => &[KeyCode(0x33)],         // Backspace / Delete (Back)
+        (0x07, 0x3A) => &[KeyCode(0x7A)],         // F1
+        (0x07, 0x3B) => &[KeyCode(0x78)],         // F2
+        (0x07, 0x3C) => &[KeyCode(0x63)],         // F3
+        (0x07, 0x3D) => &[KeyCode(0x76)],         // F4
+        (0x07, 0x3E) => &[KeyCode(0x60)],         // F5 (Xiaomi Mic)
+        (0x07, 0x45) => &[KeyCode(0x6F)],         // F12
+        (0x07, 0x4A) => &[KeyCode(0x73)],         // Home
+        (0x07, 0x4F) => &[KeyCode(0x7C)],         // RightArrow
+        (0x07, 0x50) => &[KeyCode(0x7B)],         // LeftArrow
+        (0x07, 0x51) => &[KeyCode(0x7D)],         // DownArrow
+        (0x07, 0x52) => &[KeyCode(0x7E)],         // UpArrow
+        (0x07, 0x58) => &[KeyCode(0x4C)],         // Keypad Enter (OK)
+        (0x07, 0x65) => &[KeyCode(0x6E)],         // Application / Menu
+        (0x07, 0x66) => &[AuxKey(6), PowerSleep], // Keyboard Power
+        (0x07, 0x7F) => &[AuxKey(7)],             // Keyboard Mute
+        (0x07, 0x80) => &[AuxKey(0)],             // Keyboard Volume Up
+        (0x07, 0x81) => &[AuxKey(1)],             // Keyboard Volume Down
+
+        // HID Consumer Control Page (0x0C)
+        (0x0C, 0x0030 | 0x0032) => &[AuxKey(6), PowerSleep], // Power / Sleep
+        (0x0C, 0x0040) => &[AuxKey(25)],                     // Menu
+        (0x0C, 0x0041) => &[KeyCode(0x24)],                  // Menu Pick
+        (0x0C, 0x0042) => &[KeyCode(0x7E)],                  // Menu Up
+        (0x0C, 0x0043) => &[KeyCode(0x7D)],                  // Menu Down
+        (0x0C, 0x0044) => &[KeyCode(0x7B)],                  // Menu Left
+        (0x0C, 0x0045) => &[KeyCode(0x7C)],                  // Menu Right
+        (0x0C, 0x0046 | 0x0224) => &[KeyCode(0x35), KeyCode(0x33)], // Menu Escape / AC Back
+        (0x0C, 0x00B5) => &[AuxKey(17)],                     // Scan Next Track
+        (0x0C, 0x00B6) => &[AuxKey(18)],                     // Scan Previous Track
+        (0x0C, 0x00CD) => &[AuxKey(16)],                     // Play/Pause
+        (0x0C, 0x00E2) => &[AuxKey(7)],                      // Mute
+        (0x0C, 0x00E9) => &[AuxKey(0)],                      // Volume Increment
+        (0x0C, 0x00EA) => &[AuxKey(1)],                      // Volume Decrement
+        (0x0C, 0x0223) => &[KeyCode(0x73)],                  // AC Home
+
+        // HID Generic Desktop Page (0x01)
+        (0x01, 0x0081..=0x0083) => &[AuxKey(6), PowerSleep], // System Power / Sleep / Wake
+        (0x01, 0x0090) => &[KeyCode(0x7E)],
+        (0x01, 0x0091) => &[KeyCode(0x7D)],
+        (0x01, 0x0092) => &[KeyCode(0x7C)],
+        (0x01, 0x0093) => &[KeyCode(0x7B)],
+
+        _ => &[],
+    }
+}
+
+#[derive(Debug, Clone, Copy, Default)]
+struct SuppressEntry {
+    held_since: Option<Instant>,
+    grace_until: Option<Instant>,
+}
+
+/// Correlates raw HID press/release edges from the TV remote with downstream OS events so a
+/// `CGEventTap` swallows ONLY events that came from the remote while leaving the user's real
+/// keyboard and media keys untouched.
+#[derive(Debug, Default)]
+pub(crate) struct EventSuppressor {
+    active: HashMap<SuppressedEvent, SuppressEntry>,
+}
+
+impl EventSuppressor {
+    pub(crate) fn on_hid_input(&mut self, usage_page: u32, usage: u32, pressed: bool, now: Instant) {
+        let targets = hid_usage_to_suppressed_events(usage_page, usage);
+        if targets.is_empty() {
+            return;
+        }
+        for &target in targets {
+            let entry = self.active.entry(target).or_default();
+            if pressed {
+                entry.held_since = Some(now);
+                entry.grace_until = Some(now + SUPPRESS_RELEASE_GRACE);
+            } else {
+                entry.held_since = None;
+                entry.grace_until = Some(now + SUPPRESS_RELEASE_GRACE);
+            }
+        }
+    }
+
+    pub(crate) fn should_suppress(&self, event: SuppressedEvent, now: Instant) -> bool {
+        let Some(entry) = self.active.get(&event) else {
+            return false;
+        };
+        if let Some(since) = entry.held_since
+            && now.duration_since(since) <= SUPPRESS_HOLD_WATCHDOG
+        {
+            return true;
+        }
+        entry.grace_until.is_some_and(|until| now <= until)
+    }
+
+    pub(crate) fn prune(&mut self, now: Instant) {
+        self.active.retain(|_, entry| {
+            let held_alive = entry.held_since.is_some_and(|since| now.duration_since(since) <= SUPPRESS_HOLD_WATCHDOG);
+            let grace_alive = entry.grace_until.is_some_and(|until| now <= until);
+            held_alive || grace_alive
+        });
+    }
+
+    pub(crate) fn clear(&mut self) {
+        self.active.clear();
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -529,5 +684,43 @@ mod tests {
         assert!(is_supported_remote_device(XIAOMI_VENDOR_ID, XIAOMI_REMOTE_PID, "小米蓝牙语音遥控器", false));
         assert!(remote_has_ble_mic(XIAOMI_VENDOR_ID, XIAOMI_REMOTE_PID, "小米蓝牙语音遥控器"));
         assert!(!is_supported_remote_device(0x05AC, 0x0342, "Apple Internal Keyboard", true));
+        assert_eq!(
+            resolve_remote_name(XIAOMI_VENDOR_ID, XIAOMI_REMOTE_PID, None, Some("RC003".to_owned())),
+            "Xiaomi Remote (RC003)"
+        );
+    }
+
+    #[test]
+    fn suppressor_blocks_remote_volume_mic_and_power_without_affecting_keyboard() {
+        let mut sup = EventSuppressor::default();
+        let t0 = Instant::now();
+
+        // Unrelated keyboard events are never suppressed.
+        assert!(!sup.should_suppress(SuppressedEvent::AuxKey(0), t0));
+        assert!(!sup.should_suppress(SuppressedEvent::KeyCode(0x60), t0));
+
+        // Pressing VolUp on Xiaomi remote (0x07:0x80) suppresses NX_KEYTYPE_SOUND_UP (0) while held
+        // and during the brief release grace window, but NOT VolDown (1).
+        sup.on_hid_input(0x07, 0x80, true, t0);
+        assert!(sup.should_suppress(SuppressedEvent::AuxKey(0), t0 + Duration::from_millis(10)));
+        assert!(!sup.should_suppress(SuppressedEvent::AuxKey(1), t0 + Duration::from_millis(10)));
+
+        let t_rel = t0 + Duration::from_millis(60);
+        sup.on_hid_input(0x07, 0x80, false, t_rel);
+        assert!(sup.should_suppress(SuppressedEvent::AuxKey(0), t_rel + Duration::from_millis(50)));
+        assert!(!sup.should_suppress(SuppressedEvent::AuxKey(0), t_rel + Duration::from_millis(250)));
+
+        // Holding Mic (F5 = 0x07:0x3E) suppresses kVK_F5 (0x60) for the full hold, capped by watchdog.
+        sup.on_hid_input(0x07, 0x3E, true, t0);
+        assert!(sup.should_suppress(SuppressedEvent::KeyCode(0x60), t0 + Duration::from_secs(15)));
+        assert!(!sup.should_suppress(SuppressedEvent::KeyCode(0x60), t0 + Duration::from_secs(33)));
+
+        // Power suppresses both AuxKey(6) and PowerSleep; clear() releases immediately.
+        sup.on_hid_input(0x07, 0x66, true, t0);
+        assert!(sup.should_suppress(SuppressedEvent::AuxKey(6), t0 + Duration::from_millis(5)));
+        assert!(sup.should_suppress(SuppressedEvent::PowerSleep, t0 + Duration::from_millis(5)));
+        sup.clear();
+        assert!(!sup.should_suppress(SuppressedEvent::AuxKey(6), t0 + Duration::from_millis(5)));
+        assert!(!sup.should_suppress(SuppressedEvent::PowerSleep, t0 + Duration::from_millis(5)));
     }
 }
