@@ -1,10 +1,11 @@
-use std::time::Duration;
+use std::{rc::Rc, time::Duration};
 
-use nsh_base::{ButtonElement, Input, input, nav_page, nav_stack, theme, title_bar};
+use nsh_base::{ButtonElement, Input, input, nav_page, nav_stack, tab, tabs, theme, title_bar};
 use nsh_core::{
     LayoutAnimation, LayoutCurve, LayoutTransition, ModalPresentation, ScrollbarSetting, StatusBarSetting,
     StatusBarStyle,
     element::{IntoChild, Orientation, desktop::current_window},
+    geometry::Axis,
     prelude::*,
     time::unix_ms,
 };
@@ -265,7 +266,7 @@ pub fn group<M>(
 }
 
 pub fn group_with_action<A, M>(
-    name: &'static str,
+    name: impl IntoReactive<SharedString>,
     tone: Tone,
     count: impl Fn() -> usize + Copy + 'static,
     action: impl IntoChild<A>,
@@ -860,11 +861,9 @@ pub fn frame_with_swipes<B: IntoChild<T>, T, I, P, S, O, F, C>(
 ) -> View {
     let inset = tokens::inset();
     let room = use_context::<Underneath>();
-    let over = overlay_column(
-        view().relative().pointer_events(PointerEvents::BoxNone).child(
-            view().absolute().left_0().right_0().bottom(px(0.0)).pointer_events(PointerEvents::BoxNone).child(over),
-        ),
-    )
+    let over = overlay_column(view().relative().pointer_events(PointerEvents::BoxNone).child(
+        view().absolute().left_0().right_0().bottom(px(0.0)).pointer_events(PointerEvents::BoxNone).child(over),
+    ))
     .h(px(0.0));
     let foot_aside = move || room.is_some_and(|room| room.aside.get());
     let edge = move || {
@@ -1304,6 +1303,115 @@ pub fn column_list<H, G, D>(
 pub fn list_head<S, T>(search: impl IntoChild<S>, tools: impl IntoChild<T>) -> View {
     let search = view().flex_1().min_w(px(0.0)).child(search);
     view().flex_row().items_center().gap_1().mt_1().mb_1p5().child(search).child(tools)
+}
+
+/// One tab in [`sidebar_tabs`]: its stable key, test id, visible label, optional icon, live item
+/// count, and whether an item in that tab needs the person's attention.
+pub struct SidebarTabItem {
+    pub key: &'static str,
+    pub test_id: &'static str,
+    pub label: &'static str,
+    pub icon: Option<Icon>,
+    pub count: Rc<dyn Fn() -> usize>,
+    pub attention: Rc<dyn Fn() -> bool>,
+}
+
+/// Full-width segmented tabs sitting directly below the sidebar Search field to switch between
+/// top-level list sources (such as Alton and Rex) while keeping live counts and attention dots
+/// visible at a glance.
+pub fn sidebar_tabs(
+    name: &'static str,
+    items: Vec<SidebarTabItem>,
+    chosen: impl Fn() -> &'static str + Copy + 'static,
+    on_choose: impl Fn(&'static str) + Copy + 'static,
+) -> impl IntoElement {
+    let seg_h = if is_desktop() { 26.0 } else { tokens::control() - 6.0 };
+    let make = move |item: SidebarTabItem| {
+        let key = item.key;
+        let on = move || chosen() == key;
+        let count_for_label = item.count.clone();
+        let attn_for_label = item.attention.clone();
+        let spoken = move || {
+            let n = (count_for_label)();
+            let attn = (attn_for_label)();
+            let text = match (n > 0, attn) {
+                (true, true) => format!("{}, {n}, needs attention", item.label),
+                (true, false) => format!("{}, {n}", item.label),
+                (false, true) => format!("{}, needs attention", item.label),
+                (false, false) => item.label.to_owned(),
+            };
+            Some(SharedString::from(text))
+        };
+        let count_visible = item.count.clone();
+        let count_text = item.count.clone();
+        let attention = item.attention;
+        let glyph = item.icon.map(|glyph| view().flex_shrink_0().child(icon(glyph, 13.0)));
+        let count_badge = when(
+            move || (count_visible)() > 0,
+            move || {
+                let count_text = count_text.clone();
+                label(move || SharedString::from((count_text)().to_string()), Type::Micro)
+                    .tabular_nums()
+                    .number_of_lines(1)
+                    .flex_shrink_0()
+                    .text_color(|| theme().muted_foreground)
+            },
+        );
+        let dot = when(
+            move || (attention)(),
+            || view().size(px(6.0)).flex_shrink_0().rounded_full().bg(|| tokens::ink(Ink::Attention)),
+        );
+        tab()
+            .selected(on)
+            .test_id(item.test_id)
+            .accessibility_label(spoken)
+            .on_press(move || on_choose(key))
+            .flex_1()
+            .min_w(px(0.0))
+            .flex_row()
+            .items_center()
+            .justify_center()
+            .gap_1p5()
+            .h(px(seg_h))
+            .px_2()
+            .rounded(|| tokens::corner(Corner::Small))
+            .text_color(|| theme().muted_foreground)
+            .transition_all()
+            .duration(motion::INSTANT)
+            .ease_out()
+            .hover(|s| s.text_color(|| theme().foreground))
+            .active(|s| s.bg(|| tokens::ink(Ink::SegmentActive).opacity(0.6)))
+            .focus_visible(focus_ring)
+            .style_when(on, |s| s.bg(|| tokens::ink(Ink::SegmentActive)).text_color(|| theme().foreground).shadow_sm())
+            .child(glyph)
+            .child(
+                label(item.label, Type::Step)
+                    .font_weight(FontWeight::MEDIUM)
+                    .number_of_lines(1)
+                    .flex_shrink(1.0)
+                    .min_w(px(0.0)),
+            )
+            .child(count_badge)
+            .child(dot)
+    };
+    let track_bg = || {
+        if is_desktop() && tokens::panes() {
+            tokens::ink(Ink::SidebarAccent).opacity(0.65)
+        } else {
+            tokens::ink(Ink::Segment)
+        }
+    };
+    tabs()
+        .orientation(Some(Axis::Horizontal))
+        .accessibility_label(name)
+        .test_id("sidebar-tabs")
+        .flex_row()
+        .w_full()
+        .gap_0p5()
+        .p(px(3.0))
+        .rounded(|| tokens::corner(Corner::Medium))
+        .bg(track_bg)
+        .child(items.into_iter().map(make).collect::<Vec<_>>())
 }
 
 const SEARCHES: &str = "Search sessions";

@@ -110,7 +110,7 @@ impl RexSessionRow {
 
     /// Highest-severity OSC 7501 state across all panes in this session (`Blocked` > `Error` >
     /// `Working` > `Done` > `Idle`).
-    pub(super) fn aggregate_state(&self) -> RexRowState {
+    pub(in crate::screens) fn aggregate_state(&self) -> RexRowState {
         self.panes
             .iter()
             .min_by_key(|p| state_sort_rank(p.program_state.as_deref()))
@@ -127,7 +127,7 @@ impl RexSessionRow {
 
 /// Visual state tier shared between sidebar rows and the main-view context strip.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(super) enum RexRowState {
+pub(in crate::screens) enum RexRowState {
     Blocked,
     Error,
     Working,
@@ -223,16 +223,60 @@ impl ActiveRex {
     }
 }
 
-/// Reactive main-view selection state for Rex.
+/// Which top-level source tab is active in the sessions sidebar when Rex is configured.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub(in crate::screens) enum SidebarTab {
+    #[default]
+    Alton,
+    Rex,
+}
+
+impl SidebarTab {
+    pub(in crate::screens) fn key(self) -> &'static str {
+        match self {
+            Self::Alton => "alton",
+            Self::Rex => "rex",
+        }
+    }
+}
+
+/// Reactive main-view selection and sidebar tab state for Rex.
 #[derive(Clone, Copy)]
 pub(in crate::screens) struct Open {
     active: Signal<Option<ActiveRex>>,
     prefer_blocked: Signal<Option<(Host, bool)>>,
+    sidebar_tab: Signal<SidebarTab>,
 }
 
 impl Open {
     pub(in crate::screens) fn new() -> Self {
-        Self { active: signal(None), prefer_blocked: signal(None) }
+        Self { active: signal(None), prefer_blocked: signal(None), sidebar_tab: signal(SidebarTab::Alton) }
+    }
+
+    pub(in crate::screens) fn tab(self) -> SidebarTab {
+        self.sidebar_tab.get()
+    }
+
+    pub(in crate::screens) fn set_tab(self, tab: SidebarTab) {
+        if self.sidebar_tab.get_untracked() != tab {
+            self.sidebar_tab.set(tab);
+        }
+    }
+
+    pub(in crate::screens) fn show_rex_tab(self, desk: Desk) {
+        self.set_tab(SidebarTab::Rex);
+        for host in untracked(|| desk.hosts()) {
+            if host.rex_shown() && !host.rex_cache().with_untracked(|r| r.list_loading) {
+                host.rex_refresh_list(None);
+            }
+        }
+    }
+
+    pub(in crate::screens) fn toggle_tab(self, desk: Desk) {
+        match self.sidebar_tab.get_untracked() {
+            SidebarTab::Alton => self.show_rex_tab(desk),
+            SidebarTab::Rex => self.set_tab(SidebarTab::Alton),
+        }
     }
 
     pub(in crate::screens) fn is_active(self) -> bool {
@@ -298,6 +342,7 @@ impl Open {
                 desk.show(&host);
             }
             self.prefer_blocked.set(None);
+            self.sidebar_tab.set(SidebarTab::Rex);
             self.active.set(Some(ActiveRex::Pane { host, target }));
         });
         host.rex_watch(Some((host_id, session_id, block_id, Some(DEFAULT_READ_LINES))));
@@ -317,6 +362,7 @@ impl Open {
                 desk.show(&host);
             }
             self.prefer_blocked.set(None);
+            self.sidebar_tab.set(SidebarTab::Rex);
             self.active.set(Some(ActiveRex::Creating { host }));
         });
         if host.rex_cache().with_untracked(|r| r.list.is_none() && !r.list_loading) {
@@ -345,10 +391,10 @@ impl Open {
     }
 }
 
-/// Opens a Rex pane directly in Alton's main view, refreshing the live list and ensuring Rex is
-/// visible in the sidebar. Falls back to the **New Rex pane** form if no panes exist yet.
+/// Opens a Rex pane directly in Alton's main view, refreshing the live list and switching the
+/// sidebar to the Rex tab. Falls back to the **New Rex pane** form if no panes exist yet.
 pub(in crate::screens) fn open_default(desk: Desk, host: Host, open: Open, jump_to_blocked: bool) {
-    desk.prefs().set_rex_in_sidebar(true);
+    open.set_tab(SidebarTab::Rex);
     let cached = untracked(|| {
         host.rex_cache().with_untracked(|cache| {
             let list = cache.list.as_ref()?;
@@ -369,7 +415,7 @@ pub(in crate::screens) fn open_default(desk: Desk, host: Host, open: Open, jump_
 /// Opens a specific Rex pane directly in Alton's main view (used from Glance tiles, Command
 /// Palette, and blocked-Rex notifications).
 pub(in crate::screens) fn open_target(desk: Desk, host: Host, open: Open, target: RexTarget) {
-    desk.prefs().set_rex_in_sidebar(true);
+    open.set_tab(SidebarTab::Rex);
     open.pick(desk, host, target);
     host.rex_refresh_list(None);
 }
@@ -379,12 +425,13 @@ pub(in crate::screens) fn close(open: Open) {
 }
 
 /// Reactive lifecycle controller mounted once on the sessions screen:
-/// - hands the main view back whenever an Alton session opens;
+/// - hands the main view back and returns the sidebar to Alton whenever an Alton session opens;
 /// - keeps `host.rex_watch(...)` live while a Rex pane is shown in the main view;
 /// - auto-selects newly created Rex panes and deferred `open_default` targets;
-/// - warms the Rex list when Rex is toggled on in the sidebar.
+/// - keeps the Rex list warm whenever any Rex host is configured so the Rex tab is instant;
+/// - returns the sidebar to Alton if all Rex hosts are removed or hidden.
 pub(in crate::screens) fn sync(desk: Desk, open: Open) {
-    // 1. Opening any Alton session clears the active Rex view so selection stays mutually exclusive.
+    // 1. Opening any Alton session clears the active Rex view and follows the selection back to Alton.
     let shown_session = computed(move || {
         let host = desk.current();
         host.shown_page().map(|page| page.key(host))
@@ -395,6 +442,7 @@ pub(in crate::screens) fn sync(desk: Desk, open: Open) {
                 if open.is_active() {
                     open.close();
                 }
+                open.set_tab(SidebarTab::Alton);
             });
         }
     });
@@ -541,19 +589,23 @@ pub(in crate::screens) fn sync(desk: Desk, open: Open) {
         });
     });
 
-    // 5. Keep the Rex list warm whenever the sidebar toggle is on and any Rex host is configured.
+    // 5. Keep the Rex list warm whenever any Rex host is configured so the Rex tab and its live
+    // count stay immediate without waiting for a click.
     effect(move || {
-        if !desk.prefs().rex_in_sidebar() {
-            return;
-        }
         let hosts = desk.hosts();
+        let mut any_shown = false;
         for host in hosts {
-            let should_load = host.connected()
-                && host.rex_shown()
-                && host.rex_cache().with(|r| r.list.is_none() && !r.list_loading && r.list_error.is_none());
-            if should_load {
-                untracked(|| host.rex_refresh_list(None));
+            if host.rex_shown() {
+                any_shown = true;
+                let should_load = host.connected()
+                    && host.rex_cache().with(|r| r.list.is_none() && !r.list_loading && r.list_error.is_none());
+                if should_load {
+                    untracked(|| host.rex_refresh_list(None));
+                }
             }
+        }
+        if !any_shown {
+            untracked(|| open.set_tab(SidebarTab::Alton));
         }
     });
 
@@ -608,6 +660,7 @@ pub(super) fn continue_in_alton(
         match_project_for_pwd(&written, pwd)
     });
     open.close();
+    open.set_tab(SidebarTab::Alton);
     batch(|| {
         desk.set_glancing(false);
         if let Some(project_id) = matched_project {

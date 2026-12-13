@@ -405,22 +405,17 @@ fn stepped_aside_foot_overlay_does_not_block_taps_on_bottom_pane_dock() -> Resul
         let pane_body = view()
             .flex_1()
             .min_h(px(0.0))
-            .child(view().flex_1().child(label(move || format!("active:{} added:{}", active.get(), added.get()), Type::Body)))
+            .child(
+                view()
+                    .flex_1()
+                    .child(label(move || format!("active:{} added:{}", active.get(), added.get()), Type::Body)),
+            )
             .child(dock);
-        let side = stack(stacked("side", Some(PageBar::new(|| "Sessions".into())), || {}, view().flex_1()), None::<View>);
+        let side =
+            stack(stacked("side", Some(PageBar::new(|| "Sessions".into())), || {}, view().flex_1()), None::<View>);
         let pane = stack(stacked("pane", Some(PageBar::new(|| "crisp-atoll".into())), || {}, pane_body), None::<View>);
         let foot = steps_aside(|| true, view().h(px(72.0)));
-        frame(
-            Top::<View>::System,
-            side,
-            pane,
-            || true,
-            None::<View>,
-            || false,
-            None::<View>,
-            foot,
-            None::<View>,
-        )
+        frame(Top::<View>::System, side, pane, || true, None::<View>, || false, None::<View>, foot, None::<View>)
     }
 
     let mut config = EngineConfig::new(Root::of::<IpadRexDockBench>());
@@ -482,7 +477,11 @@ fn stepped_aside_foot_overlay_does_not_block_taps_on_bottom_pane_dock() -> Resul
         let rex_body = view()
             .flex_1()
             .min_h(px(0.0))
-            .child(view().flex_1().child(label(move || format!("phone:{} added:{}", active.get(), added.get()), Type::Body)))
+            .child(
+                view()
+                    .flex_1()
+                    .child(label(move || format!("phone:{} added:{}", active.get(), added.get()), Type::Body)),
+            )
             .child(dock);
         let under = stacked("under", None, || {}, view().flex_1());
         let over = stacked("rex", Some(PageBar::new(|| "crisp-atoll".into())), || {}, rex_body);
@@ -510,5 +509,88 @@ fn stepped_aside_foot_overlay_does_not_block_taps_on_bottom_pane_dock() -> Resul
     phone.wait_for("text:phone:1 added:0")?;
     phone.press("id:phone-dock-add")?;
     phone.wait_for("text:phone:1 added:1")?;
+    Ok(())
+}
+
+#[test]
+fn sidebar_tabs_switch_cleanly_on_desktop_and_meet_touch_targets_on_iphone() -> Result<(), String> {
+    use nsh_core::platform::Os;
+    use nsh_engine::{EngineConfig, Root};
+    use nsh_testing::Headless;
+
+    fn make_tabs(width: f32) -> impl IntoElement {
+        let chosen = signal("alton");
+        let items = vec![
+            SidebarTabItem {
+                key: "alton",
+                test_id: "sidebar-tab-alton",
+                label: "Alton",
+                icon: None,
+                count: Rc::new(|| 2),
+                attention: Rc::new(|| false),
+            },
+            SidebarTabItem {
+                key: "rex",
+                test_id: "sidebar-tab-rex",
+                label: "Rex",
+                icon: None,
+                count: Rc::new(|| 1),
+                attention: Rc::new(|| true),
+            },
+        ];
+        view()
+            .w(px(width))
+            .px_2()
+            .gap_2()
+            .child(sidebar_tabs("Session source", items, move || chosen.get(), move |key| chosen.set(key)))
+            .child(label(move || format!("active:{}", chosen.get()), Type::Body))
+    }
+
+    #[component]
+    fn DesktopSidebarTabsBench() -> impl IntoElement {
+        nsh_core::element::desktop::window().id("main").open(true).content(|| make_tabs(300.0))
+    }
+
+    #[component]
+    fn PhoneSidebarTabsBench() -> impl IntoElement {
+        make_tabs(390.0)
+    }
+
+    let mut desktop_cfg = EngineConfig::new(Root::of::<DesktopSidebarTabsBench>());
+    desktop_cfg.environment.os = Os::MacOs;
+    desktop_cfg.viewport = Size::new(Points(300.0), Points(120.0));
+    let mut desktop = Headless::start(desktop_cfg).map_err(|e| e.to_string())?;
+    desktop.wait_for("id:sidebar-tab-alton")?;
+    desktop.wait_for("text:active:alton")?;
+
+    let bar = desktop.screen().layout("id:sidebar-tabs")?.ok_or("missing sidebar-tabs")?.bounds;
+    let alton = desktop.screen().layout("id:sidebar-tab-alton")?.ok_or("missing alton tab")?.bounds;
+    let rex = desktop.screen().layout("id:sidebar-tab-rex")?.ok_or("missing rex tab")?.bounds;
+    assert_eq!(alton.origin.y, rex.origin.y, "tabs must share a horizontal row");
+    assert!((alton.size.width.0 - rex.size.width.0).abs() <= 1.0, "tabs must split width evenly: {alton:?} {rex:?}");
+    assert!(alton.origin.x.0 + alton.size.width.0 <= rex.origin.x.0 + 0.5, "tabs must not overlap");
+    assert!(bar.size.height.0 <= 34.0, "desktop sidebar tabs should stay compact: {bar:?}");
+    assert!(rex.origin.x.0 + rex.size.width.0 <= 300.5, "tabs must fit inside 300pt sidebar: {rex:?}");
+
+    desktop.press("id:sidebar-tab-rex")?;
+    desktop.wait_for("text:active:rex")?;
+    desktop.press("id:sidebar-tab-alton")?;
+    desktop.wait_for("text:active:alton")?;
+
+    let mut phone_cfg = EngineConfig::new(Root::of::<PhoneSidebarTabsBench>());
+    phone_cfg.environment.os = Os::Ios;
+    phone_cfg.viewport = Size::new(Points(390.0), Points(120.0));
+    let mut phone = Headless::start(phone_cfg).map_err(|e| e.to_string())?;
+    phone.wait_for("id:sidebar-tab-rex")?;
+
+    let p_bar = phone.screen().layout("id:sidebar-tabs")?.ok_or("missing phone sidebar-tabs")?.bounds;
+    let p_alton = phone.screen().layout("id:sidebar-tab-alton")?.ok_or("missing phone alton tab")?.bounds;
+    let p_rex = phone.screen().layout("id:sidebar-tab-rex")?.ok_or("missing phone rex tab")?.bounds;
+    assert!(p_bar.size.height.0 >= 44.0, "iOS tab track must meet 44pt touch height: {p_bar:?}");
+    assert!(p_alton.origin.x.0 + p_alton.size.width.0 <= p_rex.origin.x.0 + 0.5, "phone tabs overlap");
+    assert!(p_rex.origin.x.0 + p_rex.size.width.0 <= 390.5, "phone tabs overflow viewport");
+
+    phone.press("id:sidebar-tab-rex")?;
+    phone.wait_for("text:active:rex")?;
     Ok(())
 }

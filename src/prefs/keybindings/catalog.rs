@@ -394,7 +394,7 @@ impl ActionId {
             Self::NavPaletteSessions => "Open the quick session switcher.",
             Self::NavSettings => "Open Alton Settings.",
             Self::NavGitHub => "Browse pull requests and issues.",
-            Self::NavRex => "Show or hide Rex panes in the sidebar, or jump to a blocked pane.",
+            Self::NavRex => "Switch between Alton and Rex tabs in the sidebar, or jump to a blocked pane.",
             Self::NavRemoteHud => "Show or hide the on-screen TV remote button cheat sheet.",
             Self::FeedScrollUp => "Scroll the active conversation up.",
             Self::FeedScrollDown => "Scroll the active conversation down.",
