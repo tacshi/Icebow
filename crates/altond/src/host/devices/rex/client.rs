@@ -652,10 +652,12 @@ fn parse_block_event(session_ev: &Value) -> Option<RexBlockEvent> {
         "program_status_changed" => {
             let record = ev_data.get("record").unwrap_or(ev_data);
             let state = record["state"].as_str()?.to_ascii_lowercase();
-            let kind = record["kind"].as_str().filter(|s| !s.is_empty()).map(str::to_owned);
+            let kind = record["kind"].as_str().map(str::trim).filter(|s| !s.is_empty()).map(str::to_owned);
             let detail = record["detail"]
                 .as_str()
                 .or_else(|| record["message"].as_str())
+                .or_else(|| record["title"].as_str())
+                .map(str::trim)
                 .filter(|s| !s.is_empty())
                 .map(str::to_owned);
             RexBlockEventKind::ProgramStatus { state, kind, detail }

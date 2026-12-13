@@ -240,6 +240,28 @@ impl Host {
         let _ = self.ask(Call::RexWrite { host, session, block, data: Bytes(data) });
     }
 
+    /// Submits a composed text reply to a Rex terminal block via `Call::RexSend` (which wraps
+    /// multiline text in bracketed paste and pauses briefly before pressing Enter so TUI coding
+    /// agents submit cleanly).
+    pub(crate) fn rex_send(&self, host: String, session: String, block: String, message: String) {
+        if message.trim().is_empty() {
+            return;
+        }
+        if !self.ask(Call::RexSend {
+            host,
+            session,
+            block: Some(block),
+            message,
+            submit: true,
+            notify_on_done: false,
+            include_reply_hint: false,
+            from_session: None,
+            wait_seconds: 0,
+        }) {
+            self.say("The host did not hear that.");
+        }
+    }
+
     pub(crate) fn rex_resize(&self, host: String, session: String, block: String, cols: u16, rows: u16) {
         if cols == 0 || rows == 0 {
             return;

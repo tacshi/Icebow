@@ -5,6 +5,7 @@
 //! **New Rex pane** form—directly into Alton's borderless, theme-consistent main view with sticky
 //! bottom scroll, one-tap quick replies, and **Continue in Alton** handoff.
 
+mod prompt;
 mod sidebar;
 mod view;
 

@@ -6,11 +6,12 @@ use nsh_core::prelude::*;
 use super::{
     RexPaneRow, RexRowState, RexTarget, build_handoff_prompt, choose_initial_target, disambiguate_pane_titles,
     flatten_panes, group_sessions, match_project_for_pwd, matches_query, matches_session_query, pane_subtitle,
+    prompt::{BlockedMode, PromptAction, attention_caption, classify_blocked_prompt, encode_prompt_action},
     sidebar::{sidebar_pane_title, sidebar_session_title},
     status_badge,
     view::{
-        FolderChoice, bind_terminal_autofocus, blocked_attention_banner, context_strip_view, mobile_pane_menu_items,
-        new_pane_form, top_bar_panes_strip,
+        AttentionCallbacks, FolderChoice, bind_terminal_autofocus, blocked_attention_banner, context_strip_view,
+        mobile_pane_menu_items, new_pane_form, top_bar_panes_strip,
     },
 };
 use crate::ui::{GitHubTone, Listing};
@@ -124,59 +125,255 @@ fn status_badge_formats_blocked_kind_and_tones() {
 }
 
 #[test]
-fn blocked_attention_banner_renders_cleanly_on_phone_width_without_input_box() -> Result<(), Box<dyn std::error::Error>>
+fn classify_blocked_prompt_guards_open_chat_prompts_and_parses_verified_confirmations() {
+    // 1. Exact agy review screenshot: numbered prose list above an active `> █` prompt + `? for shortcuts`
+    //    must stay OpenReply and NEVER fabricate Yes/No or selector buttons.
+    let agy_screen = "\
+I have completed the full codebase review.\n\
+If you would like me to start fixing findings:\n\
+1. Security & sandbox boundaries\n\
+2. High-impact functional & crash bugs\n\
+3. make check & CI hygiene\n\
+────────────────────────────────────────\n\
+> █\n\
+────────────────────────────────────────\n\
+? for shortcuts\n";
+    let mode = classify_blocked_prompt(Some("permission"), None, Some(agy_screen));
+    assert_eq!(mode, BlockedMode::OpenReply);
+    assert_eq!(attention_caption(Some("permission"), None, &mode), "Waiting for reply");
+
+    // 2. Bottom-anchored TUI permission selector (Claude Code / agy / Codex) with active cursor.
+    let tui_screen = "\
+Bash command\n\
+  cargo test -p altond\n\
+Do you want to proceed?\n\
+  1. Yes, allow once\n\
+❯ 2. Yes, allow for this session\n\
+  3. No, tell agent what to do differently\n\
+Esc to cancel · ↑/↓ to choose\n";
+    let tui_mode = classify_blocked_prompt(Some("permission"), Some("Run cargo test?"), Some(tui_screen));
+    match &tui_mode {
+        BlockedMode::VerifiedChoices { options } => {
+            assert_eq!(options.len(), 3);
+            assert_eq!(options[0].key_label, "1");
+            assert_eq!(options[0].action, PromptAction::TuiSelect { delta: -1 });
+            assert!(!options[0].is_primary);
+            assert_eq!(options[1].key_label, "2");
+            assert_eq!(options[1].action, PromptAction::TuiSelect { delta: 0 });
+            assert!(options[1].is_primary);
+            assert_eq!(options[2].key_label, "3");
+            assert_eq!(options[2].action, PromptAction::TuiSelect { delta: 1 });
+        }
+        other => panic!("expected VerifiedChoices, got {other:?}"),
+    }
+    assert_eq!(
+        encode_prompt_action(&PromptAction::TuiSelect { delta: -1 }, false),
+        vec!["\x1b[A".to_owned(), "\r".to_owned()]
+    );
+    assert_eq!(
+        encode_prompt_action(&PromptAction::TuiSelect { delta: 2 }, true),
+        vec!["\x1bOB\x1bOB".to_owned(), "\r".to_owned()]
+    );
+    assert_eq!(encode_prompt_action(&PromptAction::TuiSelect { delta: 0 }, false), vec!["\r".to_owned()]);
+
+    // 3. Classic [y/N] (N default -> neither primary) vs [Y/n] (Y default -> Send y primary).
+    let yn_safe = classify_blocked_prompt(Some("permission"), None, Some("Remove 4 worktrees? [y/N] "));
+    match yn_safe {
+        BlockedMode::VerifiedChoices { options } => {
+            assert_eq!(options.len(), 2);
+            assert_eq!(options[0].label, "Send y");
+            assert_eq!(options[0].action, PromptAction::Raw("y\r".into()));
+            assert!(!options[0].is_primary);
+            assert_eq!(options[1].label, "Send n");
+            assert_eq!(options[1].action, PromptAction::Raw("n\r".into()));
+        }
+        other => panic!("expected [y/N] VerifiedChoices, got {other:?}"),
+    }
+    let yn_yes_default = classify_blocked_prompt(Some("permission"), None, Some("Continue upgrade? [Y/n]"));
+    match yn_yes_default {
+        BlockedMode::VerifiedChoices { options } => assert!(options[0].is_primary),
+        other => panic!("expected [Y/n] VerifiedChoices, got {other:?}"),
+    }
+
+    // 4. Literal yes/no prompts (Terraform & OpenSSH) must send "yes\r" / "no\r", not "y\r".
+    let tf_screen =
+        "Do you want to perform these actions?\n  Only 'yes' will be accepted to approve.\n  Enter a value: ";
+    match classify_blocked_prompt(Some("permission"), None, Some(tf_screen)) {
+        BlockedMode::VerifiedChoices { options } => {
+            assert_eq!(options[0].action, PromptAction::Raw("yes\r".into()));
+            assert_eq!(options[1].action, PromptAction::Raw("no\r".into()));
+        }
+        other => panic!("expected terraform yes/no VerifiedChoices, got {other:?}"),
+    }
+    let ssh_screen = "Are you sure you want to continue connecting (yes/no/[fingerprint])? ";
+    match classify_blocked_prompt(Some("permission"), None, Some(ssh_screen)) {
+        BlockedMode::VerifiedChoices { options } => {
+            assert_eq!(options[0].action, PromptAction::Raw("yes\r".into()));
+            assert_eq!(options[1].action, PromptAction::Raw("no\r".into()));
+        }
+        other => panic!("expected ssh yes/no VerifiedChoices, got {other:?}"),
+    }
+
+    // 5. Auth always resolves to Auth; Question always resolves to OpenReply; stale scrollback
+    //    above a shell prompt stays OpenReply.
+    assert_eq!(classify_blocked_prompt(Some("auth"), Some("sudo password"), Some("Proceed? [y/N]")), BlockedMode::Auth);
+    assert_eq!(
+        attention_caption(Some("auth"), Some("sudo password"), &BlockedMode::Auth),
+        "Authentication \u{00b7} sudo password"
+    );
+    assert_eq!(classify_blocked_prompt(Some("question"), None, Some("Proceed? [y/N]")), BlockedMode::OpenReply);
+    assert_eq!(
+        classify_blocked_prompt(Some("permission"), None, Some("Proceed? [y/N]\n~/Code/Alton % ")),
+        BlockedMode::OpenReply
+    );
+}
+
+#[test]
+fn blocked_attention_banner_renders_mode_driven_controls_without_blind_yes_no() -> Result<(), Box<dyn std::error::Error>>
 {
-    use std::sync::{Arc, Mutex, OnceLock};
+    use std::sync::{
+        Arc, Mutex, OnceLock,
+        atomic::{AtomicUsize, Ordering},
+    };
 
     use nsh_core::geometry::Points;
     use nsh_engine::{EngineConfig, Root};
     use nsh_testing::Headless;
 
-    static WRITTEN: OnceLock<Arc<Mutex<Vec<String>>>> = OnceLock::new();
-    let written = WRITTEN.get_or_init(|| Arc::new(Mutex::new(Vec::new()))).clone();
-    written.lock().unwrap().clear();
+    static RAW_WRITES: OnceLock<Arc<Mutex<Vec<String>>>> = OnceLock::new();
+    static REPLIES: OnceLock<Arc<Mutex<Vec<String>>>> = OnceLock::new();
+    static CHOICES: OnceLock<Arc<Mutex<Vec<PromptAction>>>> = OnceLock::new();
+    static FOCUSES: OnceLock<Arc<AtomicUsize>> = OnceLock::new();
+    static DISMISSES: OnceLock<Arc<AtomicUsize>> = OnceLock::new();
 
+    let raw_writes = RAW_WRITES.get_or_init(|| Arc::new(Mutex::new(Vec::new()))).clone();
+    let replies = REPLIES.get_or_init(|| Arc::new(Mutex::new(Vec::new()))).clone();
+    let choices = CHOICES.get_or_init(|| Arc::new(Mutex::new(Vec::new()))).clone();
+    let focuses = FOCUSES.get_or_init(|| Arc::new(AtomicUsize::new(0))).clone();
+    let dismisses = DISMISSES.get_or_init(|| Arc::new(AtomicUsize::new(0))).clone();
+
+    let reset_logs = || {
+        raw_writes.lock().unwrap().clear();
+        replies.lock().unwrap().clear();
+        choices.lock().unwrap().clear();
+        focuses.store(0, Ordering::Relaxed);
+        dismisses.store(0, Ordering::Relaxed);
+    };
+
+    fn bench_callbacks() -> AttentionCallbacks {
+        AttentionCallbacks {
+            on_write_raw: std::rc::Rc::new(|bytes: &str| {
+                RAW_WRITES.get().unwrap().lock().unwrap().push(bytes.to_owned());
+            }),
+            on_send_reply: std::rc::Rc::new(|text: String| {
+                REPLIES.get().unwrap().lock().unwrap().push(text);
+            }),
+            on_select_choice: std::rc::Rc::new(|act: &PromptAction| {
+                CHOICES.get().unwrap().lock().unwrap().push(act.clone());
+            }),
+            on_focus_terminal: std::rc::Rc::new(|| {
+                FOCUSES.get().unwrap().fetch_add(1, Ordering::Relaxed);
+            }),
+            on_dismiss: std::rc::Rc::new(|| {
+                DISMISSES.get().unwrap().fetch_add(1, Ordering::Relaxed);
+            }),
+        }
+    }
+
+    // 1. OpenReply mode on narrow 320px phone: composer + Send + Esc + Ctrl+C + Dismiss; NO Yes/No.
+    reset_logs();
     #[component]
-    fn BlockedBannerBench() -> impl IntoElement {
-        let log = WRITTEN.get().unwrap().clone();
+    fn OpenReplyBench() -> impl IntoElement {
         view().w(px(320.0)).child(blocked_attention_banner(
-            Some("Permission \u{00b7} Run cargo test for the selected workspace and its dependencies?".to_owned()),
-            move |bytes| {
-                log.lock().unwrap().push(bytes.to_owned());
-            },
+            "Waiting for reply".to_owned(),
+            BlockedMode::OpenReply,
+            bench_callbacks(),
         ))
     }
 
-    let mut config = EngineConfig::new(Root::of::<BlockedBannerBench>());
-    config.environment.os = nsh_core::platform::Os::Ios;
-    config.viewport = nsh_core::Size::new(Points(320.0), Points(160.0));
-    let mut app = Headless::start(config).map_err(|e| e.to_string())?;
-    app.wait_for("id:rex-quick-yes")?;
+    let mut cfg1 = EngineConfig::new(Root::of::<OpenReplyBench>());
+    cfg1.environment.os = nsh_core::platform::Os::Ios;
+    cfg1.viewport = nsh_core::Size::new(Points(320.0), Points(220.0));
+    let mut app1 = Headless::start(cfg1).map_err(|e| e.to_string())?;
+    app1.wait_for("id:rex-reply-input")?;
 
-    let yes = app.screen().layout("id:rex-quick-yes")?.ok_or("missing yes")?.bounds;
-    let no = app.screen().layout("id:rex-quick-no")?.ok_or("missing no")?.bounds;
-    let enter = app.screen().layout("id:rex-quick-enter")?.ok_or("missing enter")?.bounds;
-    let ctrl_c = app.screen().layout("id:rex-quick-ctrl-c")?.ok_or("missing ctrl-c")?.bounds;
+    assert!(app1.screen().layout("id:rex-quick-yes")?.is_none(), "blind Yes button must not exist");
+    assert!(app1.screen().layout("id:rex-quick-no")?.is_none(), "blind No button must not exist");
 
-    let prompt = app.screen().layout("id:rex-attention-prompt")?.ok_or("missing prompt")?.bounds;
-    assert!(prompt.origin.y.0 + prompt.size.height.0 <= yes.origin.y.0);
-    for (left, right) in [(yes, no), (no, enter), (enter, ctrl_c)] {
-        assert_eq!(left.origin.y, right.origin.y);
-        assert!((left.size.width.0 - right.size.width.0).abs() <= 1.0);
-        assert!(left.origin.x.0 + left.size.width.0 + 8.0 <= right.origin.x.0);
+    let inp = app1.screen().layout("id:rex-reply-input")?.ok_or("missing reply input")?.bounds;
+    let send = app1.screen().layout("id:rex-reply-send")?.ok_or("missing reply send")?.bounds;
+    assert!(
+        inp.origin.x.0 + inp.size.width.0 <= send.origin.x.0 + 0.5,
+        "reply input and Send overlap: {inp:?}, {send:?}"
+    );
+    assert!(send.origin.x.0 + send.size.width.0 <= 320.5, "Send overflows 320px phone width: {send:?}");
+
+    app1.type_text("id:rex-reply-input", "Start with 1 and 2")?;
+    app1.press("id:rex-reply-send")?;
+    app1.press("id:rex-quick-esc")?;
+    app1.press("id:rex-quick-ctrl-c")?;
+    app1.press("id:rex-attention-dismiss")?;
+
+    assert_eq!(replies.lock().unwrap().clone(), vec!["Start with 1 and 2".to_owned()]);
+    assert_eq!(raw_writes.lock().unwrap().clone(), vec!["\x1b".to_owned(), "\u{0003}".to_owned()]);
+    assert_eq!(dismisses.load(Ordering::Relaxed), 1);
+    drop(app1);
+
+    // 2. VerifiedChoices mode: shows exact parsed choices + Reply… toggle to switch into composer.
+    reset_logs();
+    #[component]
+    fn VerifiedChoicesBench() -> impl IntoElement {
+        let mode = classify_blocked_prompt(
+            Some("permission"),
+            Some("Run cargo test?"),
+            Some("Do you want to proceed?\n❯ 1. Allow once\n  2. Allow for session\n  3. Deny\n"),
+        );
+        view().w(px(360.0)).child(blocked_attention_banner(
+            "Permission \u{00b7} Run cargo test?".to_owned(),
+            mode,
+            bench_callbacks(),
+        ))
     }
-    assert!(ctrl_c.origin.x.0 + ctrl_c.size.width.0 <= 320.0);
-    // Input box has been removed; input happens directly in the interactive terminal.
-    assert!(app.screen().layout("id:rex-quick-input")?.is_none());
-    assert!(app.screen().layout("id:rex-quick-send")?.is_none());
 
-    app.press("id:rex-quick-yes")?;
-    app.press("id:rex-quick-no")?;
-    app.press("id:rex-quick-enter")?;
-    app.press("id:rex-quick-ctrl-c")?;
+    let mut cfg2 = EngineConfig::new(Root::of::<VerifiedChoicesBench>());
+    cfg2.environment.os = nsh_core::platform::Os::Ios;
+    cfg2.viewport = nsh_core::Size::new(Points(360.0), Points(240.0));
+    let mut app2 = Headless::start(cfg2).map_err(|e| e.to_string())?;
+    app2.wait_for("id:rex-choice-0")?;
 
-    let recorded = written.lock().unwrap().clone();
-    assert_eq!(recorded, ["y\r", "n\r", "\r", "\u{0003}"]);
+    app2.press("id:rex-choice-1")?;
+    assert_eq!(choices.lock().unwrap().clone(), vec![PromptAction::TuiSelect { delta: 1 }]);
+
+    // Toggling Reply… reveals the free-text composer; Choices flips back.
+    app2.press("id:rex-reply-toggle")?;
+    app2.wait_for("id:rex-reply-input")?;
+    app2.press("id:rex-choices-toggle")?;
+    app2.wait_for("id:rex-choice-0")?;
+    drop(app2);
+
+    // 3. Auth mode: direct PTY focus + Cancel (^C), never plaintext input or Yes/No.
+    reset_logs();
+    #[component]
+    fn AuthBench() -> impl IntoElement {
+        view().w(px(320.0)).child(blocked_attention_banner(
+            "Authentication \u{00b7} sudo password".to_owned(),
+            BlockedMode::Auth,
+            bench_callbacks(),
+        ))
+    }
+
+    let mut cfg3 = EngineConfig::new(Root::of::<AuthBench>());
+    cfg3.environment.os = nsh_core::platform::Os::Ios;
+    cfg3.viewport = nsh_core::Size::new(Points(320.0), Points(180.0));
+    let mut app3 = Headless::start(cfg3).map_err(|e| e.to_string())?;
+    app3.wait_for("id:rex-auth-focus")?;
+    assert!(app3.screen().layout("id:rex-reply-input")?.is_none(), "auth must never show plaintext input");
+    assert!(app3.screen().layout("id:rex-quick-yes")?.is_none(), "auth must never show Yes");
+    app3.press("id:rex-auth-focus")?;
+    assert_eq!(focuses.load(Ordering::Relaxed), 1);
+    assert!(raw_writes.lock().unwrap().is_empty(), "focusing auth terminal must not send bytes");
+    app3.press("id:rex-quick-ctrl-c")?;
+    assert_eq!(raw_writes.lock().unwrap().clone(), vec!["\u{0003}".to_owned()]);
     Ok(())
 }
 
