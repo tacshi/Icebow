@@ -788,6 +788,7 @@ fn screen(desk: Desk, open: Open, ways: Ways) -> impl IntoElement {
             }
         });
         kb.register_action(ActionId::ComposerSend, move || {
+            field.sync();
             let text = desk.drafts().draft().get_untracked().trim().to_owned();
             if text.is_empty() {
                 return false;
