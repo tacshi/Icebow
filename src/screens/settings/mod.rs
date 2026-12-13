@@ -126,7 +126,7 @@ fn parts(desk: Desk) -> Vec<Part> {
             "Plugins",
             Icon::Plugin,
             workspace,
-            "plugins extensions built-in builtin stage canvas spells @linear @sentry keychain secrets linear repo-memory sqlite preview-tunnel",
+            "plugins extensions built-in builtin stage canvas spells @linear @sentry keychain secrets linear repo-memory sqlite preview-tunnel layerfs",
         ));
     }
     parts.push(part(

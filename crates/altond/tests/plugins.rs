@@ -756,12 +756,16 @@ fn host_lists_and_installs_built_in_plugins_over_rpc() {
     let listed = alton_client::ask_once(&home, Call::ListPlugins {}).unwrap();
     let installed: Vec<PluginSummary> = serde_json::from_value(listed["plugins"].clone()).unwrap();
     let built_ins: Vec<BuiltInPlugin> = serde_json::from_value(listed["built_in_plugins"].clone()).unwrap();
-    assert_eq!(built_ins.len(), 4);
+    assert_eq!(built_ins.len(), 5);
     assert!(!built_ins.iter().any(|p| p.id == "ops-pulse" || p.id == "release-checklist"));
     assert_eq!(installed.len(), 2);
     assert!(installed.iter().all(|p| p.built_in && !p.enabled));
     assert!(built_ins.iter().any(|p| p.id == "repo-memory"));
-    assert!(!installed.iter().any(|p| p.id == "linear"), "optional built-ins stay uninstalled until requested");
+    assert!(built_ins.iter().any(|p| p.id == "layerfs"));
+    assert!(
+        !installed.iter().any(|p| p.id == "linear" || p.id == "layerfs"),
+        "optional built-ins stay uninstalled until requested"
+    );
 
     let tools = alton_client::ask_once(&home, Call::ListPluginTools {}).unwrap();
     assert!(tools["tools"].as_array().unwrap().is_empty(), "seeded disabled plugins expose no MCP tools");
@@ -922,4 +926,258 @@ fn spawn_sync_mock_linear_graphql(expected_key: &'static str) -> String {
         }
     });
     format!("http://{addr}/graphql")
+}
+
+#[test]
+fn host_installs_and_runs_layerfs_plugin_end_to_end() {
+    #[cfg(not(any(target_os = "macos", target_os = "linux", target_os = "windows")))]
+    unsafe {
+        std::env::set_var("ALTON_PLUGIN_SANDBOX", "off");
+    }
+    let home = std::env::temp_dir().join(format!("altond-layerfs-plugin-home-{}", std::process::id()));
+    let ext_dir = std::env::temp_dir().join(format!("altond-layerfs-plugin-ext-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&home);
+    let _ = std::fs::remove_dir_all(&ext_dir);
+    std::fs::create_dir_all(&home).unwrap();
+
+    // Create a simulated Rust git worktree and a LayerFS export staging folder inside it.
+    let wt_dir = ext_dir.join("strata");
+    std::fs::create_dir_all(wt_dir.join(".git")).unwrap();
+    std::fs::write(wt_dir.join(".git/HEAD"), "ref: refs/heads/w1326\n").unwrap();
+    std::fs::write(wt_dir.join("Cargo.toml"), "[package]\nname = \"strata\"\nversion = \"0.1.0\"\n").unwrap();
+    std::fs::write(wt_dir.join(".worktreeinclude"), ".env\nconfig/local.toml\n").unwrap();
+    std::fs::write(wt_dir.join(".env"), "SECRET_TOKEN=keep-me\n").unwrap();
+    std::fs::create_dir_all(wt_dir.join("config")).unwrap();
+    std::fs::write(wt_dir.join("config/local.toml"), "port = 5432\n").unwrap();
+    std::fs::create_dir_all(wt_dir.join("src")).unwrap();
+    std::fs::write(wt_dir.join("src/lib.rs"), "pub fn v1() {}\n").unwrap();
+    std::fs::write(wt_dir.join("src/obsolete.rs"), "pub fn old() {}\n").unwrap();
+
+    let running = altond::start(Config {
+        home: home.clone(),
+        pace: Duration::from_millis(50),
+        agent: None,
+        agents: Vec::new(),
+        editors: Vec::new(),
+        tool: None,
+        link: false,
+        relays: None,
+    })
+    .unwrap();
+    alton_client::ask_once(&home, Call::AddProject { path: wt_dir.to_string_lossy().into_owned() }).unwrap();
+
+    // 1. Install the built-in `layerfs` plugin on demand and point `layerfs_root` inside its `dataDir`
+    // (`<ALTON_HOME>/plugins/data/layerfs/...`) so macOS Seatbelt, Linux Bubblewrap (`--tmpfs /tmp`),
+    // and Windows Low-IL DACLs all grant access identically.
+    let installed = alton_client::ask_once(&home, Call::InstallBuiltInPlugin { plugin: "layerfs".into() }).unwrap();
+    let summary: PluginSummary = serde_json::from_value(installed["plugin"].clone()).unwrap();
+    assert_eq!(summary.id, "layerfs");
+    assert!(summary.built_in && summary.enabled);
+    assert_eq!(summary.canvases, vec!["panel"]);
+    assert!(summary.commands.iter().any(|c| c.name == "layerfs-init"));
+    assert!(summary.commands.iter().any(|c| c.name == "layerfs-swarm"));
+    assert!(summary.tools.contains(&"plugin_layerfs__sync_to_worktree".to_owned()));
+
+    let lfs_root = home.join("plugins/data/layerfs/lfs-root");
+    std::fs::create_dir_all(lfs_root.join("store/alton")).unwrap();
+    std::fs::create_dir_all(lfs_root.join("trace")).unwrap();
+    std::fs::write(lfs_root.join("layerfs.json"), r#"{"version":2}"#).unwrap();
+    {
+        let conn = Connection::open(lfs_root.join("store/alton/store.sqlite")).unwrap();
+        conn.execute_batch("PRAGMA user_version = 98; CREATE TABLE meta (k TEXT);").unwrap();
+    }
+    std::fs::write(
+        lfs_root.join("trace/calls.jsonl"),
+        "{\"duration_ms\":9,\"outcome\":\"ok\"}\n{\"duration_ms\":14,\"outcome\":\"refused\"}\n",
+    )
+    .unwrap();
+
+    alton_client::ask_once(
+        &home,
+        Call::SetPluginConfig {
+            plugin: "layerfs".into(),
+            key: "layerfs_root".into(),
+            value: json!(lfs_root.to_string_lossy()),
+        },
+    )
+    .unwrap();
+
+    // 2. Verify `status` inspects the LayerFS home, SQLite store schema/bytes, and trace telemetry cleanly inside the OS sandbox.
+    let status_res = alton_client::ask_once(
+        &home,
+        Call::PluginToolCall {
+            plugin: "layerfs".into(),
+            tool: "status".into(),
+            arguments: json!({}),
+            session: SessionId("w1".into()),
+        },
+    )
+    .unwrap();
+    assert_eq!(status_res["result"]["home"]["initialized"], true);
+    assert_eq!(status_res["result"]["home"]["stores"][0]["name"], "alton");
+    assert_eq!(status_res["result"]["home"]["stores"][0]["userVersion"], 98);
+    assert_eq!(status_res["result"]["home"]["trace"]["calls"], 2);
+    assert_eq!(status_res["result"]["home"]["trace"]["refused"], 1);
+
+    // 3. Verify `plan_workflow` auto-detects Rust two-Store warm target profile from `Cargo.toml`.
+    let plan_res = alton_client::ask_once(
+        &home,
+        Call::PluginToolCall {
+            plugin: "layerfs".into(),
+            tool: "plan_workflow".into(),
+            arguments: json!({ "stage": "init", "branch": "feat-wal" }),
+            session: SessionId("w1".into()),
+        },
+    )
+    .unwrap();
+    assert_eq!(plan_res["result"]["profile"], "rust");
+    assert_eq!(plan_res["result"]["project"], "alton/strata");
+    assert_eq!(plan_res["result"]["buildProject"], "alton-build/strata");
+    assert!(plan_res["result"]["script"].as_str().unwrap().contains("alton-build/strata"));
+
+    let build_plan = alton_client::ask_once(
+        &home,
+        Call::PluginToolCall {
+            plugin: "layerfs".into(),
+            tool: "plan_workflow".into(),
+            arguments: json!({ "stage": "rust_main_build", "branch": "feat-wal" }),
+            session: SessionId("w1".into()),
+        },
+    )
+    .unwrap();
+    assert!(build_plan["result"]["script"].as_str().unwrap().contains("CARGO_PROFILE_DEV_STRIP=debuginfo"));
+
+    // 4. Verify `register_task` detects path/crate ownership overlaps across parallel workers.
+    alton_client::ask_once(
+        &home,
+        Call::PluginToolCall {
+            plugin: "layerfs".into(),
+            tool: "register_task".into(),
+            arguments: json!({
+                "project": "alton/strata",
+                "branch": "v4-wal",
+                "caller": "claude_code_w1",
+                "owned_paths": ["crates/strata-storage", "crates/strata-common"]
+            }),
+            session: SessionId("w1".into()),
+        },
+    )
+    .unwrap();
+
+    let overlap_res = alton_client::ask_once(
+        &home,
+        Call::PluginToolCall {
+            plugin: "layerfs".into(),
+            tool: "register_task".into(),
+            arguments: json!({
+                "project": "alton/strata",
+                "branch": "v4-planner",
+                "caller": "claude_code_w2",
+                "owned_paths": ["crates/strata-planner", "crates/strata-common/src/types.rs"]
+            }),
+            session: SessionId("w2".into()),
+        },
+    )
+    .unwrap();
+    assert_eq!(overlap_res["result"]["collisions"][0]["branch"], "v4-wal");
+
+    // 5. Verify `acquire_publish_turn` serializes competing workers and `release_publish_turn` frees the queue.
+    let turn1 = alton_client::ask_once(
+        &home,
+        Call::PluginToolCall {
+            plugin: "layerfs".into(),
+            tool: "acquire_publish_turn".into(),
+            arguments: json!({ "project": "alton/strata", "branch": "v4-wal", "caller": "claude_code_w1" }),
+            session: SessionId("w1".into()),
+        },
+    )
+    .unwrap();
+    assert_eq!(turn1["result"]["granted"], true);
+
+    let turn2 = alton_client::ask_once(
+        &home,
+        Call::PluginToolCall {
+            plugin: "layerfs".into(),
+            tool: "acquire_publish_turn".into(),
+            arguments: json!({ "project": "alton/strata", "branch": "v4-planner", "caller": "claude_code_w2" }),
+            session: SessionId("w2".into()),
+        },
+    )
+    .unwrap();
+    assert_eq!(turn2["result"]["granted"], false);
+    assert_eq!(turn2["result"]["queue_position"], 1);
+
+    let released = alton_client::ask_once(
+        &home,
+        Call::PluginToolCall {
+            plugin: "layerfs".into(),
+            tool: "release_publish_turn".into(),
+            arguments: json!({ "project": "alton/strata", "branch": "v4-wal", "caller": "claude_code_w1", "delivered": true }),
+            session: SessionId("w1".into()),
+        },
+    )
+    .unwrap();
+    assert_eq!(released["result"]["released"], true);
+    assert_eq!(released["result"]["next_waiter"]["caller"], "claude_code_w2");
+
+    // 6. Verify `sync_to_worktree` mirrors exported trees, preserves `.git`/`.env`/`.worktreeinclude`, deletes removed files, and rejects outside paths.
+    let export_dir = wt_dir.join(".layerfs-export-v4-wal");
+    std::fs::create_dir_all(export_dir.join("src")).unwrap();
+    std::fs::write(export_dir.join("Cargo.toml"), "[package]\nname = \"strata\"\nversion = \"0.1.0\"\n").unwrap();
+    std::fs::write(export_dir.join("src/lib.rs"), "pub fn v2_from_layerfs() {}\n").unwrap();
+    std::fs::write(export_dir.join("src/wal.rs"), "pub struct Wal;\n").unwrap();
+
+    let sync_res = alton_client::ask_once(
+        &home,
+        Call::PluginToolCall {
+            plugin: "layerfs".into(),
+            tool: "sync_to_worktree".into(),
+            arguments: json!({
+                "export_dir": export_dir.to_string_lossy(),
+                "worktree_dir": wt_dir.to_string_lossy(),
+                "project": "alton/strata",
+                "branch": "v4-wal"
+            }),
+            session: SessionId("w1".into()),
+        },
+    )
+    .unwrap();
+    assert_eq!(sync_res["result"]["added"], 1);
+    assert_eq!(sync_res["result"]["updated"], 1);
+    assert_eq!(sync_res["result"]["deleted"], 1);
+    assert_eq!(sync_res["result"]["unchanged"], 1);
+    assert_eq!(sync_res["result"]["cleaned_export"], true);
+    assert!(!export_dir.exists(), "staging .layerfs-export-* folder should be cleaned up");
+    assert_eq!(std::fs::read_to_string(wt_dir.join("src/lib.rs")).unwrap(), "pub fn v2_from_layerfs() {}\n");
+    assert_eq!(std::fs::read_to_string(wt_dir.join("src/wal.rs")).unwrap(), "pub struct Wal;\n");
+    assert!(!wt_dir.join("src/obsolete.rs").exists(), "files removed in LayerFS export must be pruned");
+    assert_eq!(std::fs::read_to_string(wt_dir.join(".git/HEAD")).unwrap(), "ref: refs/heads/w1326\n");
+    assert_eq!(std::fs::read_to_string(wt_dir.join(".env")).unwrap(), "SECRET_TOKEN=keep-me\n");
+    assert_eq!(std::fs::read_to_string(wt_dir.join("config/local.toml")).unwrap(), "port = 5432\n");
+
+    // Confirm zero stderr / trouble warnings were logged across all valid calls.
+    let listed_clean = alton_client::ask_once(&home, Call::ListPlugins {}).unwrap();
+    let plugins_clean: Vec<PluginSummary> = serde_json::from_value(listed_clean["plugins"].clone()).unwrap();
+    let layerfs_clean = plugins_clean.into_iter().find(|p| p.id == "layerfs").unwrap();
+    assert!(layerfs_clean.trouble.is_empty(), "unexpected plugin trouble: {:?}", layerfs_clean.trouble);
+
+    let outside_dir = ext_dir.join("untrusted-outside");
+    std::fs::create_dir_all(&outside_dir).unwrap();
+    let bad_sync = alton_client::ask_once(
+        &home,
+        Call::PluginToolCall {
+            plugin: "layerfs".into(),
+            tool: "sync_to_worktree".into(),
+            arguments: json!({
+                "export_dir": outside_dir.to_string_lossy(),
+                "worktree_dir": wt_dir.to_string_lossy()
+            }),
+            session: SessionId("w1".into()),
+        },
+    );
+    assert!(bad_sync.is_err(), "sync_to_worktree must reject export_dir outside workspace roots and dataDir");
+
+    drop(running);
+    let _ = std::fs::remove_dir_all(&home);
+    let _ = std::fs::remove_dir_all(&ext_dir);
 }
