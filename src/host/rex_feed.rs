@@ -21,8 +21,6 @@ const SNAPSHOT_MAGIC: &[u8; 8] = b"GHOSTSNP";
 pub(crate) struct RexFeedSignals {
     pub ready: Signal<bool>,
     pub unsupported: Signal<bool>,
-    pub server_size: Signal<Option<(u16, u16)>>,
-    pub viewport_size: Signal<Option<(u16, u16)>>,
     pub text_rev: Signal<u64>,
 }
 
@@ -289,19 +287,14 @@ impl RexTerminalFeed {
         if self.target.as_ref() != Some(&mounted.key) {
             return SizedOutcome::default();
         }
-        if signals.viewport_size.get_untracked() != Some(next) {
-            signals.viewport_size.set(Some(next));
-        }
         self.flush(signals);
 
         if prev_viewport == Some(next) {
             return SizedOutcome::default();
         }
-        // Only resize the remote PTY on window/layout changes when this client already owns the
-        // pane size (either claimed by interaction/Fit, or the server was previously matched to
-        // our viewport before we dragged the window).
+        // Fit on first layout. After another client resizes, wait for local input to reclaim sizing.
         let previously_in_sync = prev_viewport.is_some() && self.server_size == prev_viewport;
-        if (self.claimed || previously_in_sync) && self.server_size != Some(next) {
+        if (prev_viewport.is_none() || self.claimed || previously_in_sync) && self.server_size != Some(next) {
             self.claimed = true;
             return SizedOutcome { resized: true, viewport_changed: true };
         }
@@ -309,17 +302,13 @@ impl RexTerminalFeed {
     }
 
     /// Marks this Alton view as the active interacting client for `key` and returns the viewport
-    /// size to send via `Call::RexResize` if it differs from the server's current grid (or when
-    /// `force` is true, e.g. pressing the explicit Fit button).
-    pub(crate) fn claim_size(&mut self, key: &(String, String, String), force: bool) -> Option<(u16, u16)> {
+    /// size to send when the server grid differs.
+    pub(crate) fn claim_size(&mut self, key: &(String, String, String)) -> Option<(u16, u16)> {
         if self.target.as_ref() != Some(key) {
             return None;
         }
         self.claimed = true;
         let viewport = self.mounted.as_ref().filter(|m| m.key == *key)?.viewport_size?;
-        if force {
-            return Some(viewport);
-        }
         if self.server_size != Some(viewport) {
             if matches!(self.phase, StreamPhase::Unsupported) {
                 // Without GHOSTSNP / in-band resize metadata, remember the claimed size once so
@@ -392,11 +381,8 @@ impl RexTerminalFeed {
         }
     }
 
-    fn record_server_size(&mut self, size: (u16, u16), from_inband_resize: bool, signals: RexFeedSignals) {
+    fn record_server_size(&mut self, size: (u16, u16), from_inband_resize: bool) {
         self.server_size = Some(size);
-        if signals.server_size.get_untracked() != Some(size) {
-            signals.server_size.set(Some(size));
-        }
         if self.viewport_size_for_target() == Some(size) {
             self.claimed = true;
         } else if from_inband_resize {
@@ -421,7 +407,7 @@ impl RexTerminalFeed {
                 }
                 RexStreamPiece::Resize { cols, rows } => {
                     api.set_grid_size(cols, rows);
-                    self.record_server_size((cols, rows), true, signals);
+                    self.record_server_size((cols, rows), true);
                 }
             }
         }
@@ -440,7 +426,7 @@ impl RexTerminalFeed {
             } else {
                 if let Some((cols, rows)) = self.viewport_size_for_target() {
                     api.set_grid_size(cols, rows);
-                    self.record_server_size((cols, rows), false, signals);
+                    self.record_server_size((cols, rows), false);
                 }
                 api.reset();
                 // `format: "vt"` fallback snapshots dump styled text without cursor positioning or
@@ -475,7 +461,7 @@ impl RexTerminalFeed {
                         let mut apc = RexApcFilter::new(nonce);
                         let pieces = apc.push_pieces(&trailing);
                         self.phase = StreamPhase::Streaming { apc };
-                        self.record_server_size(snap_size, false, signals);
+                        self.record_server_size(snap_size, false);
                         if !signals.ready.get_untracked() {
                             signals.ready.set(true);
                         }
@@ -491,7 +477,7 @@ impl RexTerminalFeed {
                             let raw = std::mem::take(buf);
                             if let Some((cols, rows)) = self.viewport_size_for_target() {
                                 api.set_grid_size(cols, rows);
-                                self.record_server_size((cols, rows), false, signals);
+                                self.record_server_size((cols, rows), false);
                             }
                             api.reset();
                             let mut apc = RexApcFilter::new(nonce);
@@ -614,19 +600,17 @@ mod tests {
     #[test]
     fn reconnect_preserves_mounted_viewport_size_and_claim_size() {
         run_in_engine(|| {
-            let signals = RexFeedSignals {
-                ready: signal(false),
-                unsupported: signal(false),
-                server_size: signal(None),
-                viewport_size: signal(None),
-                text_rev: signal(0),
-            };
+            let signals = RexFeedSignals { ready: signal(false), unsupported: signal(false), text_rev: signal(0) };
             let key = ("rex".to_owned(), "session:1".to_owned(), "block:1".to_owned());
             let mut feed = RexTerminalFeed::default();
             let mount_id = feed.mount(key.clone(), component_ref::<Terminal>());
-            assert_eq!(feed.sized(mount_id, 46, 22, signals), SizedOutcome { resized: false, viewport_changed: true });
+            assert_eq!(feed.sized(mount_id, 46, 22, signals), SizedOutcome { resized: true, viewport_changed: true });
+            assert_eq!(feed.sized(mount_id, 46, 22, signals), SizedOutcome::default());
+            feed.record_server_size((120, 42), true);
+            assert!(!feed.sized(mount_id, 48, 22, signals).resized);
+            assert_eq!(feed.claim_size(&key), Some((48, 22)));
+            assert!(feed.sized(mount_id, 46, 22, signals).resized);
             assert_eq!(feed.viewport_size_for_target(), Some((46, 22)));
-            assert_eq!(signals.viewport_size.get_untracked(), Some((46, 22)));
 
             // Disconnect clears stream target but keeps the mounted view's measured viewport.
             assert!(feed.set_target(None));
@@ -635,7 +619,7 @@ mod tests {
             // Reconnect restores the measured viewport without waiting for a new layout event.
             assert!(feed.set_target(Some(key.clone())));
             assert_eq!(feed.viewport_size_for_target(), Some((46, 22)));
-            assert_eq!(feed.claim_size(&key, false), Some((46, 22)));
+            assert_eq!(feed.claim_size(&key), Some((46, 22)));
         });
     }
 
@@ -665,22 +649,15 @@ mod tests {
     #[test]
     fn unsupported_snapshot_mode_claims_size_once_instead_of_every_keystroke() {
         run_in_engine(|| {
-            let signals = RexFeedSignals {
-                ready: signal(false),
-                unsupported: signal(false),
-                server_size: signal(None),
-                viewport_size: signal(None),
-                text_rev: signal(0),
-            };
+            let signals = RexFeedSignals { ready: signal(false), unsupported: signal(false), text_rev: signal(0) };
             let key = ("rex".to_owned(), "session:1".to_owned(), "block:1".to_owned());
             let mut feed = RexTerminalFeed::default();
             let mount_id = feed.mount(key.clone(), component_ref::<Terminal>());
             feed.sized(mount_id, 50, 20, signals);
             feed.phase = StreamPhase::Unsupported;
 
-            assert_eq!(feed.claim_size(&key, false), Some((50, 20)));
-            assert_eq!(feed.claim_size(&key, false), None);
-            assert_eq!(feed.claim_size(&key, true), Some((50, 20)));
+            assert_eq!(feed.claim_size(&key), Some((50, 20)));
+            assert_eq!(feed.claim_size(&key), None);
         });
     }
 }

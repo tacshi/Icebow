@@ -111,6 +111,9 @@ pub enum TerminalEvent {
     /// tell the program (a pseudo-terminal's window size).
     #[args(cols, rows)]
     Resize(u32, u32),
+    /// Command-click on a character, with its byte offset in the rendered row.
+    #[args(line, offset)]
+    CommandClick(SharedString, u32),
     /// The program set the title.
     #[args(title)]
     TitleChange(SharedString),
@@ -783,6 +786,8 @@ pub fn Terminal(props: TerminalProps, cx: Scope<TerminalEvent>) -> impl IntoElem
     let (wheeled, dragged) = (touched.clone(), touched.clone());
     let seen_scroll = Cell::new((0.0_f32, 0.0_f32, 0.0_f32));
     let scroll_at_end = term.at_end.clone();
+    let scroll_y = Rc::new(Cell::new(0.0));
+    let press_scroll_y = scroll_y.clone();
     let rows = list(count, move |at| {
         row(row_term.clone(), props, font, cell_width, lh, at)
     })
@@ -796,6 +801,7 @@ pub fn Terminal(props: TerminalProps, cx: Scope<TerminalEvent>) -> impl IntoElem
         let view_h = moved.size.height.0;
         let end = (content_h - view_h).max(0.0);
         let at = moved.offset.y.0;
+        scroll_y.set(at);
         let (prev_y, prev_content_h, prev_view_h) = seen_scroll.replace((at, content_h, view_h));
         let went_up = at < prev_y - 1.0;
         let same_geometry =
@@ -820,7 +826,35 @@ pub fn Terminal(props: TerminalProps, cx: Scope<TerminalEvent>) -> impl IntoElem
         .font_family(family)
         .text_size(move || Length::from(props.font_size.get()))
         .text_color(move || theme().foreground)
-        .on_press(move |_: &PressEvent| press_term.sink.focus())
+        .on_press(move |event: &PressEvent| {
+            press_term.sink.focus();
+            if !event.modifiers.cmd || event.clicks != 1 {
+                return;
+            }
+            let frame = press_term.rows_frame.get_untracked();
+            let x = event.position.x.0 - frame.origin.x.0;
+            let y = event.position.y.0 - frame.origin.y.0;
+            if x < 0.0 || y < 0.0 || x >= frame.size.width.0 || y >= frame.size.height.0 {
+                return;
+            }
+            let row = ((y + press_scroll_y.get()) / lh.get_untracked().0) as usize;
+            let col = (x / cell_width.get_untracked().0) as usize;
+            let line: String = {
+                let emu = press_term.emu.borrow();
+                if row >= emu.line_count() {
+                    return;
+                }
+                emu.line(row).runs.into_iter().map(|run| run.text).collect()
+            };
+            let mut end = 0;
+            for (offset, ch) in line.char_indices() {
+                end += unicode_width::UnicodeWidthChar::width(ch).unwrap_or(0);
+                if col < end {
+                    press_term.cx.emit(TerminalEvent::CommandClick(line.into(), offset as u32));
+                    break;
+                }
+            }
+        })
         // A press focuses the sink: Tab goes to the sink, not to the box.
         .focusable(false)
         // On a computer the sink is the field screen readers use: the box that takes presses is

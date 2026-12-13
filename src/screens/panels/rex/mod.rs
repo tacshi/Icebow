@@ -758,6 +758,31 @@ impl Open {
             }
         });
 
+        effect(move || {
+            let Some((host, target)) = self.picked() else { return };
+            let exited = host.rex_cache().with(|r| {
+                if !r.pane_exited || r.pane_target.as_ref() != Some(&target.key()) {
+                    return None;
+                }
+                let panes = r
+                    .list
+                    .as_ref()
+                    .map(|list| session_panes(list, &target.host_id, &target.host_label, &target.session_id))
+                    .unwrap_or_default();
+                Some(sibling_after_close(&panes, &target.block_id))
+            });
+            if let Some(next) = exited {
+                untracked(|| {
+                    if let Some(next) = next {
+                        self.pick(desk, host, next);
+                    } else {
+                        self.close();
+                    }
+                    host.rex_refresh_list(None);
+                });
+            }
+        });
+
         // 6. Keep the active Rex pane's session/block labels in sync when renamed from this or another client.
         effect(move || {
             let Some((host, cur_target)) = self.picked() else { return };
@@ -1308,4 +1333,14 @@ pub(super) fn match_project_for_pwd(projects: &[(ProjectId, String, String)], pw
         }
     }
     best.map(|(_, id)| id)
+}
+
+fn sibling_after_close(panes: &[RexPaneRow], block: &str) -> Option<RexTarget> {
+    // The live list may already have removed the exited block.
+    let next = match panes.iter().position(|p| p.target.block_id == block) {
+        Some(0) => panes.get(1),
+        Some(i) => panes.get(i - 1),
+        None => panes.first(),
+    };
+    next.map(|p| p.target.clone())
 }
