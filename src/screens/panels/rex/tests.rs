@@ -9,8 +9,8 @@ use super::{
     sidebar::{sidebar_pane_title, sidebar_session_title},
     status_badge,
     view::{
-        FolderChoice, blocked_attention_banner, context_strip_view, mobile_pane_menu_items, new_pane_form,
-        top_bar_panes_strip,
+        FolderChoice, bind_terminal_autofocus, blocked_attention_banner, context_strip_view, mobile_pane_menu_items,
+        new_pane_form, top_bar_panes_strip,
     },
 };
 use crate::ui::{GitHubTone, Listing};
@@ -1040,5 +1040,137 @@ fn opening_taller_rex_snapshot_on_phone_keeps_prompt_and_caret_visible() -> Resu
             && top_b.origin.y.0 + top_b.size.height.0 <= term_b4.origin.y.0 + term_b4.size.height.0 + 0.5,
         "cursor row must remain visible even with a bottom status bar: prompt={top_b:?}, term={term_b4:?}"
     );
+    Ok(())
+}
+
+#[test]
+fn selecting_rex_session_autofocuses_terminal_on_ipad_and_desktop() -> Result<(), Box<dyn std::error::Error>> {
+    use std::{
+        cell::Cell,
+        rc::Rc,
+        sync::{Arc, Mutex, OnceLock},
+    };
+
+    use nsh_base::{TerminalEvent, input};
+    use nsh_core::{
+        geometry::Points,
+        platform::{Idiom, Os},
+    };
+    use nsh_engine::{EngineConfig, Root};
+    use nsh_testing::Headless;
+
+    static RECEIVED: OnceLock<Arc<Mutex<String>>> = OnceLock::new();
+    let received = RECEIVED.get_or_init(|| Arc::new(Mutex::new(String::new()))).clone();
+
+    fn make_bench() -> View {
+        let open = super::Open::new();
+        let active = signal(false);
+        let other_draft = signal(String::new());
+
+        let sidebar = view().w(px(220.0)).child(
+            nsh_base::button()
+                .test_id("rex-sidebar-session")
+                .on_press(move || {
+                    batch(|| {
+                        active.set(true);
+                        open.refocus();
+                    });
+                })
+                .child(text("Alton")),
+        );
+
+        let center = view().flex_1().min_w(px(0.0)).min_h(px(0.0)).child(when(
+            move || active.get(),
+            move || {
+                let term_ref = component_ref::<nsh_base::Terminal>();
+                let alive = Rc::new(Cell::new(true));
+                let ended = alive.clone();
+                cleanup(move || ended.set(false));
+
+                let wants_focus = {
+                    let alive = alive.clone();
+                    move || alive.get() && active.get_untracked()
+                };
+                let focus_terminal = bind_terminal_autofocus(term_ref, move || open.focus_tick(), wants_focus.clone());
+                let first_size = Cell::new(true);
+                let log = RECEIVED.get().unwrap().clone();
+
+                nsh_base::terminal()
+                    .component_ref(&term_ref)
+                    .answers(false)
+                    .auto_resize(false)
+                    .test_id("rex-autofocus-term")
+                    .flex_1()
+                    .min_w(px(0.0))
+                    .min_h(px(0.0))
+                    .on_data(move |data: &SharedString| {
+                        log.lock().unwrap().push_str(data.as_str());
+                    })
+                    .on_resize(move |ev: &TerminalEvent| {
+                        if matches!(ev, TerminalEvent::Resize(cols, rows) if *cols > 0 && *rows > 0)
+                            && first_size.replace(false)
+                            && wants_focus()
+                        {
+                            focus_terminal();
+                        }
+                    })
+            },
+        ));
+
+        let right_stage = view().w(px(240.0)).child(
+            input()
+                .test_id("other-stage-input")
+                .value(move || other_draft.get())
+                .on_change(move |v: &str| other_draft.set(v.to_owned())),
+        );
+
+        view().flex_row().flex_1().min_w(px(0.0)).min_h(px(0.0)).child(sidebar).child(center).child(right_stage)
+    }
+
+    #[component]
+    fn IpadRexAutofocusBench() -> impl IntoElement {
+        make_bench()
+    }
+
+    #[component]
+    fn DesktopRexAutofocusBench() -> impl IntoElement {
+        nsh_core::element::desktop::window().id("main").open(true).content(make_bench)
+    }
+
+    for (root, os, idiom, width, height) in [
+        (Root::of::<IpadRexAutofocusBench>(), Os::Ios, Idiom::Pad, 1180.0, 820.0),
+        (Root::of::<DesktopRexAutofocusBench>(), Os::MacOs, Idiom::Desktop, 1180.0, 820.0),
+    ] {
+        received.lock().unwrap().clear();
+        let mut cfg = EngineConfig::new(root);
+        cfg.environment.os = os;
+        cfg.environment.idiom = idiom;
+        cfg.viewport = nsh_core::Size::new(Points(width), Points(height));
+        let mut app = Headless::start(cfg).map_err(|e| e.to_string())?;
+        app.wait_for("id:rex-sidebar-session")?;
+
+        // 1. Clicking the Rex session in the sidebar mounts and auto-focuses the terminal without
+        //    requiring a click inside the terminal viewport.
+        app.press("id:rex-sidebar-session")?;
+        app.wait_for("id:rex-autofocus-term")?;
+        app.press_keys(&["l", "s"])?;
+        assert_eq!(
+            received.lock().unwrap().as_str(),
+            "ls",
+            "initial Rex session selection must auto-focus terminal on {os:?}/{idiom:?}"
+        );
+
+        // 2. Move focus to another pane (like the Right Stage terminal), then click the already-
+        //    selected Rex session in the sidebar again: focus must return to the Rex terminal.
+        app.type_text("id:other-stage-input", "x")?;
+        received.lock().unwrap().clear();
+        app.press("id:rex-sidebar-session")?;
+        app.press_keys(&["p", "w", "d"])?;
+        assert_eq!(
+            received.lock().unwrap().as_str(),
+            "pwd",
+            "re-clicking an already-open Rex session must refocus terminal on {os:?}/{idiom:?}"
+        );
+    }
     Ok(())
 }

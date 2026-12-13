@@ -426,6 +426,40 @@ where
     )
 }
 
+/// Binds auto-focus for a mounted Rex terminal so selecting or re-selecting a Rex session
+/// focuses the terminal input sink immediately (on both desktop and iPad/iOS) without requiring
+/// a click inside the terminal viewport.
+pub(super) fn bind_terminal_autofocus(
+    term_ref: ComponentRef<nsh_base::Terminal>,
+    focus_tick: impl Fn() -> u64 + 'static,
+    wants_focus: impl Fn() -> bool + Clone + 'static,
+) -> impl Fn() + Copy + 'static {
+    let focus_terminal = move || {
+        if let Some(api) = term_ref.api::<TerminalApi>() {
+            api.focus();
+        }
+    };
+    let focus_later = {
+        let wants_focus = wants_focus.clone();
+        move || {
+            if wants_focus() {
+                focus_terminal();
+            }
+        }
+    };
+    effect(move || {
+        let _ = focus_tick();
+        if wants_focus() {
+            untracked(focus_terminal);
+            // On mount, or after a sidebar button / pane tab press, the native view or click
+            // focus transition can settle after this effect; focusing again on the next tick
+            // ensures the terminal's input sink becomes first responder.
+            set_timeout(std::time::Duration::ZERO, focus_later.clone());
+        }
+    });
+    focus_terminal
+}
+
 fn detail_pane(desk: Desk, host: Host, open: Open, target: RexTarget) -> impl IntoElement {
     let cache = computed(move || host.rex_cache().get());
     let copied = signal(false);
@@ -433,8 +467,11 @@ fn detail_pane(desk: Desk, host: Host, open: Open, target: RexTarget) -> impl In
     let term_ref = component_ref::<nsh_base::Terminal>();
     let target_key = target.key();
 
+    let alive = Rc::new(Cell::new(true));
+    let ended = alive.clone();
     let mount_id = host.rex_mount_terminal(target_key.clone(), term_ref);
     cleanup(move || {
+        ended.set(false);
         host.rex_unmount_terminal(mount_id);
     });
 
@@ -513,11 +550,20 @@ fn detail_pane(desk: Desk, host: Host, open: Open, target: RexTarget) -> impl In
         })
     });
 
-    let focus_terminal = move || {
-        if let Some(api) = term_ref.api::<TerminalApi>() {
-            api.focus();
+    let focus_key = target_key.clone();
+    let wants_focus = {
+        let alive = alive.clone();
+        move || {
+            alive.get()
+                && untracked(|| {
+                    !desk.glancing()
+                        && !desk.stage().is_full()
+                        && (crate::ui::panes() || !desk.stage().is_open())
+                        && open.picked().is_some_and(|(h, t)| h == host && t.key() == focus_key)
+                })
         }
     };
+    let focus_terminal = bind_terminal_autofocus(term_ref, move || open.focus_tick(), wants_focus.clone());
 
     let write_target = target.clone();
     let write_key = target_key.clone();
@@ -624,7 +670,7 @@ fn detail_pane(desk: Desk, host: Host, open: Open, target: RexTarget) -> impl In
             let rows = (*rows).min(u16::MAX as u32) as u16;
             if cols > 0 && rows > 0 {
                 host.rex_terminal_sized(mount_id, &resize_key, cols, rows);
-                if first_size.replace(false) && is_desktop() {
+                if first_size.replace(false) && wants_focus() {
                     focus_terminal();
                 }
             }
