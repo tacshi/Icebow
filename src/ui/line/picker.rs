@@ -2,7 +2,8 @@ use nsh_base::{ButtonElement, PopoverEvent, dialog, popover, theme};
 use nsh_core::{ModalPresentation, SheetDetent, keymap::When, platform::Os, prelude::*};
 
 use crate::ui::{
-    button::{BarButton, TILE, focus_ring, glyph_tile, hint_on, tile_row},
+    button::{BarButton, TILE, focus_ring, glyph_tile, hint_on, picked_tile_row, tile_row},
+    chip::machine_chip,
     icons::{Icon, icon, icon_of},
     layout::{PageBar, keyed_search, stack, stacked},
     motion,
@@ -13,6 +14,7 @@ use crate::ui::{
 };
 
 const SECTIONS: f32 = 420.0;
+const MAX_INLINE_MACHINES: usize = 3;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Mode {
@@ -42,6 +44,15 @@ pub struct Computer {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ChatMachine {
+    pub key: SharedString,
+    pub name: SharedString,
+    pub here: bool,
+    pub says: SharedString,
+    pub chosen: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
 struct Entry {
     computer_key: SharedString,
     computer_name: SharedString,
@@ -54,17 +65,26 @@ impl Entry {
     }
 }
 
-pub struct WherePicker<Computers, Choose, Pick, Toggle, Add, Said, Open, Take> {
+pub struct WherePicker<Computers, Choose, Pick, Toggle, Chat, Add, Said, Open, Take> {
     pub computers: Computers,
     pub on_choose: Choose,
     /// Replaces the chosen folders with just this one (and switches to its device if needed).
     pub on_pick: Pick,
     /// Adds or removes this folder on the active device without closing the picker.
     pub on_toggle: Toggle,
+    /// Clears chosen folders on the active device so the next session runs as Just chat.
+    pub on_chat: Chat,
     pub on_add: Add,
     pub browser: FolderBrowser<Said, Open, Take>,
     /// Whether the list is open: its chip opens it, and so may what else offers it.
     pub listed: Signal<bool>,
+}
+
+/// Direct 1-click machine picker attached to the split `machine_chip` under the composer when
+/// multiple paired computers exist.
+pub struct MachinePicker<Computers, Choose> {
+    pub computers: Computers,
+    pub on_choose: Choose,
 }
 
 fn matches_place(place: &Place, query: &str) -> bool {
@@ -406,20 +426,21 @@ fn entry_row(
         .child(accessory)
 }
 
-impl<Computers, Choose, Pick, Toggle, Add, Said, Open, Take>
-    WherePicker<Computers, Choose, Pick, Toggle, Add, Said, Open, Take>
+impl<Computers, Choose, Pick, Toggle, Chat, Add, Said, Open, Take>
+    WherePicker<Computers, Choose, Pick, Toggle, Chat, Add, Said, Open, Take>
 where
     Computers: Fn() -> Vec<Computer> + Copy + 'static,
     Choose: Fn(&SharedString) + Copy + 'static,
     Pick: Fn(&SharedString, &SharedString) + Copy + 'static,
     Toggle: Fn(&SharedString, &SharedString) + Copy + 'static,
+    Chat: Fn() + Copy + 'static,
     Add: Fn() + Copy + 'static,
     Said: Fn() -> Option<Listing> + Copy + 'static,
     Open: Fn(Option<SharedString>) + Copy + 'static,
     Take: Fn(SharedString) + Copy + 'static,
 {
     pub fn build(self, button: ButtonElement) -> AnyElement {
-        let Self { computers, on_choose, on_pick, on_toggle, on_add, browser, listed } = self;
+        let Self { computers, on_choose, on_pick, on_toggle, on_chat, on_add, browser, listed } = self;
         let mode = signal(Mode::Folders);
         let query = signal(String::new());
         let highlighted = signal(0usize);
@@ -648,6 +669,28 @@ where
                 },
             );
 
+            let just_chat = when(
+                move || !searching(),
+                move || {
+                    let chat_chosen = move || !has_active_chosen();
+                    let row = tile_row(
+                        glyph_tile(Icon::Chat),
+                        "Just chat",
+                        muted("General assistant, no folder", Type::Micro),
+                        tick(chat_chosen),
+                    )
+                    .test_id("where-just-chat")
+                    .selected(chat_chosen)
+                    .style_when(chat_chosen, |s| s.bg(|| theme().muted.opacity(0.55)))
+                    .accessibility_label(move || spoken("Just chat".into(), chat_chosen()))
+                    .on_press(move || {
+                        on_chat();
+                        close();
+                    });
+                    view().gap_0p5().child(row).child(when(move || active_len() > 0, rule))
+                },
+            );
+
             let empty = when(
                 move || total_len() == 0,
                 move || {
@@ -666,12 +709,10 @@ where
                 .child(header)
                 .child(search_bar)
                 .child(selected_strip)
-                .child(empty)
                 .child(
-                    scroll()
-                        .max_h(px(SECTIONS))
-                        .label("Where to work")
-                        .child(view().gap_0p5().child(active_list).child(other_section)),
+                    scroll().max_h(px(SECTIONS)).label("Where to work").child(
+                        view().gap_0p5().child(just_chat).child(empty).child(active_list).child(other_section),
+                    ),
                 )
                 .child(adding)
         };
@@ -816,6 +857,458 @@ fn sheet<E: IntoElement>(
             .child(stack(page, None::<View>))
     };
     view().child(button.on_press(move || listed.set(true))).child(when(move || listed.get(), sheet))
+}
+
+impl<Computers, Choose> MachinePicker<Computers, Choose>
+where
+    Computers: Fn() -> Vec<Computer> + Copy + 'static,
+    Choose: Fn(&SharedString) + Copy + 'static,
+{
+    pub fn build(self) -> AnyElement {
+        let Self { computers, on_choose } = self;
+        let open = signal(false);
+        let chosen = move || {
+            let list = computers();
+            active_computer(&list).cloned()
+        };
+        let active_name = move || chosen().map(|computer| computer.name).unwrap_or_default();
+        let active_here = move || chosen().is_some_and(|computer| computer.here);
+        let close = move || open.set(false);
+        let pick = move |key: &SharedString| {
+            on_choose(key);
+            close();
+        };
+        let trigger = machine_chip(active_name, active_here, move || open.get());
+        let rows = move || {
+            scroll().max_h(px(SECTIONS)).label("Machines").child(view().gap_0p5().child(each(
+                computers,
+                |computer: &Computer| computer.key.clone(),
+                move |computer: ReadSignal<Computer>, _| computer_row(computer, pick),
+            )))
+        };
+        if !is_desktop() {
+            let sheet_view = move || {
+                let done = BarButton::new("done-machine", Icon::Check, "checkmark", || "Done".into(), close);
+                let body = view()
+                    .flex_1()
+                    .min_h(px(0.0))
+                    .px_safe_area()
+                    .pb_safe_area()
+                    .child(view().p_4().child(rows()));
+                let page = stacked("machine", Some(PageBar::new(|| "Machine".into()).trail([done])), || {}, body);
+                dialog()
+                    .presentation(ModalPresentation::FormSheet)
+                    .detents(vec![SheetDetent::Medium])
+                    .grabber(true)
+                    .on_cancel(close)
+                    .child(stack(page, None::<View>))
+            };
+            return view()
+                .child(trigger.on_press(move || open.set(true)))
+                .child(when(move || open.get(), sheet_view))
+                .into_element();
+        }
+        let panel = move || {
+            view()
+                .w(px(tokens::floating(280.0)))
+                .p_1p5()
+                .gap_0p5()
+                .rounded(|| tokens::corner(Corner::Large))
+                .border_1()
+                .border_color(|| theme().border)
+                .bg(|| theme().card)
+                .shadow_lg()
+                .child(muted("Machine", Type::Meta).font_weight(STRONG).px_1p5().py_1())
+                .child(rows())
+        };
+        super::motion::animate_popover(
+            popover()
+                .open(move || Some(open.get()))
+                .close_on_escape(true)
+                .on_open_change(move |event: &PopoverEvent| {
+                    if let PopoverEvent::OpenChange(is_open, _) = event {
+                        open.set(*is_open);
+                    }
+                })
+                .placement(Placement::Top)
+                .align(Align::Start)
+                .offset(px(8.0))
+                .margin(px(tokens::MARGIN))
+                .trigger(trigger)
+                .child(dynamic(panel)),
+            Placement::Top,
+            Align::Start,
+        )
+        .into_element()
+    }
+}
+
+/// Splits paired machines into `(inline, overflow)` for the `Just chat` row.
+/// Up to `max_inline` machines fit inline; when more exist, `max_inline - 1` stay inline
+/// (always keeping the currently chosen machine visible) and the rest move to `+N`.
+fn split_inline_machines(machines: &[ChatMachine], max_inline: usize) -> (Vec<ChatMachine>, Vec<ChatMachine>) {
+    if machines.len() <= max_inline || max_inline == 0 {
+        return (machines.to_vec(), Vec::new());
+    }
+    let keep = max_inline.saturating_sub(1);
+    if keep == 0 {
+        return (Vec::new(), machines.to_vec());
+    }
+    let chosen_at = machines.iter().position(|m| m.chosen);
+    let mut inline = Vec::with_capacity(keep);
+    let mut overflow = Vec::with_capacity(machines.len() - keep);
+    if let Some(at) = chosen_at
+        && at >= keep
+    {
+        for (idx, machine) in machines.iter().enumerate() {
+            if idx < keep - 1 || idx == at {
+                inline.push(machine.clone());
+            } else {
+                overflow.push(machine.clone());
+            }
+        }
+    } else {
+        inline.extend_from_slice(&machines[..keep]);
+        overflow.extend_from_slice(&machines[keep..]);
+    }
+    (inline, overflow)
+}
+
+fn spoken_chat_machine(name: &str, here: bool, says: &str, active: bool) -> SharedString {
+    let mut text = format!("Just chat on {name}");
+    if !here && !says.is_empty() {
+        text.push_str(", ");
+        text.push_str(says);
+    }
+    if active {
+        text.push_str(", chosen");
+    }
+    text.into()
+}
+
+fn chat_machine_tip(name: &str, here: bool, says: &str) -> SharedString {
+    if !here && !says.is_empty() {
+        format!("Just chat on {name} \u{00b7} {says}").into()
+    } else {
+        format!("Just chat on {name}").into()
+    }
+}
+
+fn chat_machine_pill(
+    machine: ReadSignal<ChatMachine>,
+    picked: impl Fn() -> bool + Copy + 'static,
+    on_pick: impl Fn(&SharedString) + Copy + 'static,
+) -> ButtonElement {
+    let key = machine.with_untracked(|m| m.key.clone());
+    let name = move || machine.with(|m| m.name.clone());
+    let here = move || machine.with(|m| m.here);
+    let says = move || machine.with(|m| m.says.clone());
+    let active = move || picked() && machine.with(|m| m.chosen);
+    let scale = motion::press_scale(false);
+    let desktop = is_desktop();
+    let label_node = label(name, Type::Meta)
+        .number_of_lines(1)
+        .max_w(px(120.0))
+        .style_when(active, |s| s.font_weight(STRONG));
+    let check = when(active, || {
+        view().flex_shrink_0().text_color(|| tokens::ink(Ink::Live)).child(icon(Icon::Check, 13.0))
+    });
+    let mut pill = nsh_base::button()
+        .test_id(&format!("just-chat-machine-{key}"))
+        .h(px(tokens::small()))
+        .flex_row()
+        .flex_shrink_0()
+        .items_center()
+        .gap_1p5()
+        .px_2()
+        .rounded(|| tokens::corner(Corner::Small))
+        .border_1()
+        .border_color(move || if active() { tokens::ink(Ink::Live) } else { theme().border })
+        .bg(move || if active() { tokens::ink(Ink::LiveWash) } else { theme().card.opacity(0.75) })
+        .text_color(move || {
+            if active() || here() {
+                theme().foreground
+            } else {
+                theme().muted_foreground
+            }
+        })
+        .transition_all()
+        .duration(motion::INSTANT)
+        .ease_out()
+        .hover(move |s| {
+            if active() {
+                s.bg(|| tokens::ink(Ink::LiveWash))
+            } else {
+                s.bg(|| theme().muted).border_color(|| theme().muted_foreground.opacity(0.45))
+            }
+        })
+        .active(move |s| s.bg(|| theme().border.opacity(0.7)).scale(scale))
+        .focus_visible(focus_ring)
+        .selected(active)
+        .accessibility_label(move || Some(spoken_chat_machine(&name(), here(), &says(), active())))
+        .on_press(move || on_pick(&key))
+        .child(reach_dot(here))
+        .child(label_node)
+        .child(check);
+    if desktop {
+        pill = pill.child(hint_on(move || chat_machine_tip(&name(), here(), &says()), Placement::Top));
+    }
+    pill
+}
+
+fn chat_overflow_row(
+    machine: ReadSignal<ChatMachine>,
+    picked: impl Fn() -> bool + Copy + 'static,
+    on_pick: impl Fn(&SharedString) + Copy + 'static,
+) -> ButtonElement {
+    let key = machine.with_untracked(|m| m.key.clone());
+    let name = move || machine.with(|m| m.name.clone());
+    let here = move || machine.with(|m| m.here);
+    let says = move || machine.with(|m| m.says.clone());
+    let active = move || picked() && machine.with(|m| m.chosen);
+    let reach = move || if here() { Reach::Here } else { Reach::Away };
+    let glyph =
+        view().size(px(TILE)).flex_shrink_0().items_center().justify_center().child(computer_glyph(reach, 18.0));
+    let subtitle = muted(
+        move || {
+            let note = says();
+            if note.is_empty() { SharedString::from("Connected") } else { note }
+        },
+        Type::Micro,
+    );
+    tile_row(glyph, name, subtitle, tick(active))
+        .selected(active)
+        .style_when(active, |s| s.bg(|| theme().muted.opacity(0.6)))
+        .accessibility_label(move || Some(spoken_chat_machine(&name(), here(), &says(), active())))
+        .on_press(move || on_pick(&key))
+}
+
+fn chat_machine_overflow(
+    overflow: impl Fn() -> Vec<ChatMachine> + Copy + 'static,
+    picked: impl Fn() -> bool + Copy + 'static,
+    on_pick: impl Fn(&SharedString) + Copy + 'static,
+) -> AnyElement {
+    let open = signal(false);
+    let close = move || open.set(false);
+    let pick = move |key: &SharedString| {
+        on_pick(key);
+        close();
+    };
+    let count = move || overflow().len();
+    let label_text = move || SharedString::from(format!("+{}", count()));
+    let spoken = move || {
+        let n = count();
+        SharedString::from(if n == 1 { "1 more machine".to_owned() } else { format!("{n} more machines") })
+    };
+    let scale = motion::press_scale(false);
+    let trigger = nsh_base::button()
+        .test_id("just-chat-machines-more")
+        .h(px(tokens::small()))
+        .flex_row()
+        .flex_shrink_0()
+        .items_center()
+        .gap_1()
+        .px_2()
+        .rounded(|| tokens::corner(Corner::Small))
+        .border_1()
+        .border_color(|| theme().border)
+        .bg(move || if open.get() { theme().muted } else { theme().card.opacity(0.75) })
+        .text_color(|| theme().muted_foreground)
+        .transition_all()
+        .duration(motion::INSTANT)
+        .ease_out()
+        .hover(|s| s.bg(|| theme().muted).text_color(|| theme().foreground))
+        .active(move |s| s.bg(|| theme().border.opacity(0.7)).scale(scale))
+        .focus_visible(focus_ring)
+        .selected(move || open.get())
+        .accessibility_label(move || Some(spoken()))
+        .child(label(label_text, Type::Meta).font_weight(STRONG).tabular_nums())
+        .child(icon(Icon::ChevronDown, 12.0));
+
+    let rows = move || {
+        scroll().max_h(px(SECTIONS)).label("More machines").child(view().gap_0p5().child(each(
+            overflow,
+            |m: &ChatMachine| m.key.clone(),
+            move |m: ReadSignal<ChatMachine>, _| chat_overflow_row(m, picked, pick),
+        )))
+    };
+
+    if !is_desktop() {
+        let sheet_view = move || {
+            let done = BarButton::new("done-chat-machines", Icon::Check, "checkmark", || "Done".into(), close);
+            let body = view()
+                .flex_1()
+                .min_h(px(0.0))
+                .px_safe_area()
+                .pb_safe_area()
+                .child(view().p_4().child(rows()));
+            let page =
+                stacked("chat-machines", Some(PageBar::new(|| "Just chat on".into()).trail([done])), || {}, body);
+            dialog()
+                .presentation(ModalPresentation::FormSheet)
+                .detents(vec![SheetDetent::Medium])
+                .grabber(true)
+                .on_cancel(close)
+                .child(stack(page, None::<View>))
+        };
+        return view()
+            .child(trigger.on_press(move || open.set(true)))
+            .child(when(move || open.get(), sheet_view))
+            .into_element();
+    }
+
+    let panel = move || {
+        view()
+            .w(px(tokens::floating(260.0)))
+            .p_1p5()
+            .gap_0p5()
+            .rounded(|| tokens::corner(Corner::Large))
+            .border_1()
+            .border_color(|| theme().border)
+            .bg(|| theme().card)
+            .shadow_lg()
+            .child(muted("Just chat on", Type::Meta).font_weight(STRONG).px_1p5().py_1())
+            .child(rows())
+    };
+    super::motion::animate_popover(
+        popover()
+            .open(move || Some(open.get()))
+            .close_on_escape(true)
+            .on_open_change(move |event: &PopoverEvent| {
+                if let PopoverEvent::OpenChange(is_open, _) = event {
+                    open.set(*is_open);
+                }
+            })
+            .placement(Placement::Bottom)
+            .align(Align::End)
+            .offset(px(6.0))
+            .margin(px(tokens::MARGIN))
+            .trigger(trigger)
+            .child(dynamic(panel)),
+        Placement::Bottom,
+        Align::End,
+    )
+    .into_element()
+}
+
+/// The `Just chat` row on the start page.
+/// With a single computer it stays the classic single-click row; with multiple paired computers it
+/// embeds direct 1-click machine pills right inside the row (wrapping cleanly on narrow screens
+/// and collapsing 4+ machines into a `+N` overflow menu).
+pub fn just_chat_row(
+    machines: impl Fn() -> Vec<ChatMachine> + Copy + 'static,
+    picked: impl Fn() -> bool + Copy + 'static,
+    shortcut: Option<&'static str>,
+    on_chat: impl Fn() + Copy + 'static,
+    on_pick_machine: impl Fn(&SharedString) + Copy + 'static,
+) -> AnyElement {
+    let multi = computed(move || machines().len() > 1);
+    let compact_layout = computed(tokens::fingers);
+    dynamic(move || {
+        let is_multi = multi.get();
+        let is_compact = compact_layout.get();
+        untracked(move || {
+            let under = muted("General assistant, no folder", Type::Meta).number_of_lines(1);
+            let key_hint = shortcut.map(|s| muted(s, Type::Meta).number_of_lines(1));
+            if !is_multi {
+                return picked_tile_row(glyph_tile(Icon::Chat), "Just chat", under, view().child(key_hint), picked)
+                    .accessibility_label("Just chat, no folder")
+                    .on_press(on_chat)
+                    .into_element();
+            }
+
+            let split = computed(move || split_inline_machines(&machines(), MAX_INLINE_MACHINES));
+            let inline = move || split.with(|(inline, _)| inline.clone());
+            let overflow = computed(move || split.with(|(_, rest)| rest.clone()));
+            let has_overflow = move || overflow.with(|rest| !rest.is_empty());
+
+            let main = nsh_base::button()
+                .flex_1()
+                .min_w(px(0.0))
+                .flex_row()
+                .items_center()
+                .gap_2p5()
+                .p_1p5()
+                .rounded(|| tokens::corner(Corner::Small))
+                .transition_all()
+                .duration(motion::INSTANT)
+                .ease_out()
+                .hover(move |s| {
+                    if picked() {
+                        s.bg(|| theme().muted.opacity(0.45))
+                    } else {
+                        s.bg(|| theme().muted)
+                    }
+                })
+                .active(|s| s.bg(|| theme().border))
+                .focus_visible(focus_ring)
+                .selected(picked)
+                .accessibility_label("Just chat, no folder")
+                .on_press(on_chat)
+                .child(glyph_tile(Icon::Chat))
+                .child(
+                    view()
+                        .flex_1()
+                        .min_w(px(0.0))
+                        .child(label("Just chat", Type::Step).font_weight(STRONG).number_of_lines(1))
+                        .child(under),
+                );
+
+            let pills = view()
+                .flex_row()
+                .items_center()
+                .gap_1p5()
+                .when(is_compact, |row| row.flex_wrap())
+                .when(!is_compact, |row| row.flex_shrink_0())
+                .child(each(
+                    inline,
+                    |m: &ChatMachine| m.key.clone(),
+                    move |m: ReadSignal<ChatMachine>, _| chat_machine_pill(m, picked, on_pick_machine),
+                ))
+                .child(when(has_overflow, move || {
+                    chat_machine_overflow(move || overflow.get(), picked, on_pick_machine)
+                }));
+
+            if is_compact {
+                return view()
+                    .test_id("just-chat-row")
+                    .gap_1()
+                    .pb_1p5()
+                    .rounded(|| tokens::corner(Corner::Small))
+                    .transition_all()
+                    .duration(motion::INSTANT)
+                    .ease_out()
+                    .style_when(picked, |s| s.bg(|| tokens::ink(Ink::Selection)))
+                    .child(view().flex_row().items_center().child(main).child(key_hint.map(|h| view().pr_1p5().child(h))))
+                    .child(view().px_1p5().child(pills))
+                    .into_element();
+            }
+
+            let trail = view()
+                .flex_row()
+                .flex_shrink_0()
+                .items_center()
+                .gap_2()
+                .pr_1p5()
+                .child(pills)
+                .child(key_hint);
+
+            view()
+                .test_id("just-chat-row")
+                .flex_row()
+                .items_center()
+                .gap_2()
+                .rounded(|| tokens::corner(Corner::Small))
+                .transition_all()
+                .duration(motion::INSTANT)
+                .ease_out()
+                .style_when(picked, |s| s.bg(|| tokens::ink(Ink::Selection)))
+                .child(main)
+                .child(trail)
+                .into_element()
+        })
+    })
+    .into_element()
 }
 
 #[cfg(test)]
@@ -970,11 +1463,21 @@ mod tests {
                 })
             }));
 
+            let on_chat = move || {
+                computers.update(|list| {
+                    if let Some(active) = list.iter_mut().find(|c| c.chosen) {
+                        for p in active.places.iter_mut() {
+                            p.chosen = false;
+                        }
+                    }
+                });
+            };
             let picker = WherePicker {
                 computers: move || computers.get(),
                 on_choose,
                 on_pick,
                 on_toggle,
+                on_chat,
                 on_add: || {},
                 browser: FolderBrowser { listing: || None, on_open: |_| {}, on_take: |_| {} },
                 listed,
@@ -1131,5 +1634,273 @@ mod tests {
         app.press("label:Leaflet, chosen").unwrap();
         app.wait_for("text:Where: ROCKYPC [Leaflet]").unwrap();
         app.wait_for_gone("id:done-choosing", std::time::Duration::from_secs(2)).unwrap();
+    }
+
+    #[test]
+    fn split_inline_machines_keeps_chosen_visible_when_overflowing() {
+        let mk = |key: &'static str, chosen: bool| ChatMachine {
+            key: key.into(),
+            name: key.into(),
+            here: true,
+            says: "".into(),
+            chosen,
+        };
+        let three = vec![mk("a", true), mk("b", false), mk("c", false)];
+        let (inline, rest) = split_inline_machines(&three, MAX_INLINE_MACHINES);
+        assert_eq!(inline.len(), 3);
+        assert!(rest.is_empty());
+
+        let four_first = vec![mk("a", true), mk("b", false), mk("c", false), mk("d", false)];
+        let (inline, rest) = split_inline_machines(&four_first, MAX_INLINE_MACHINES);
+        assert_eq!(inline.iter().map(|m| m.key.as_str()).collect::<Vec<_>>(), vec!["a", "b"]);
+        assert_eq!(rest.iter().map(|m| m.key.as_str()).collect::<Vec<_>>(), vec!["c", "d"]);
+
+        let four_last = vec![mk("a", false), mk("b", false), mk("c", false), mk("d", true)];
+        let (inline, rest) = split_inline_machines(&four_last, MAX_INLINE_MACHINES);
+        assert_eq!(inline.iter().map(|m| m.key.as_str()).collect::<Vec<_>>(), vec!["a", "d"]);
+        assert_eq!(rest.iter().map(|m| m.key.as_str()).collect::<Vec<_>>(), vec!["b", "c"]);
+    }
+
+    #[test]
+    fn where_picker_just_chat_clears_selected_folder_and_closes() {
+        let mut app = bench();
+        app.wait_for("id:where-just-chat").unwrap();
+        app.press("id:where-just-chat").unwrap();
+        app.wait_for("text:Where: ROCKYPC []").unwrap();
+        app.wait_for_gone("label:Search folders", std::time::Duration::from_secs(2)).unwrap();
+    }
+
+    #[component]
+    fn MachineAndChatBench() -> impl IntoElement {
+        let computers = signal(vec![
+            Computer {
+                key: "mac".into(),
+                name: "This Mac".into(),
+                here: true,
+                says: "".into(),
+                chosen: true,
+                browsed: false,
+                places: vec![Place {
+                    key: "m1".into(),
+                    name: "Alton".into(),
+                    path: "~/Code/Alton".into(),
+                    repository: true,
+                    chosen: true,
+                }],
+            },
+            Computer {
+                key: "pc".into(),
+                name: "ROCKYPC".into(),
+                here: true,
+                says: "".into(),
+                chosen: false,
+                browsed: true,
+                places: vec![Place {
+                    key: "p1".into(),
+                    name: "Alton".into(),
+                    path: "E:\\projects\\Alton".into(),
+                    repository: true,
+                    chosen: false,
+                }],
+            },
+            Computer {
+                key: "linux".into(),
+                name: "LinuxBox".into(),
+                here: true,
+                says: "".into(),
+                chosen: false,
+                browsed: true,
+                places: vec![],
+            },
+            Computer {
+                key: "mini".into(),
+                name: "Mac Mini".into(),
+                here: false,
+                says: "Disconnected".into(),
+                chosen: false,
+                browsed: true,
+                places: vec![],
+            },
+        ]);
+        let folderless = signal(false);
+
+        let on_choose = move |computer_key: &SharedString| {
+            let target = computer_key.clone();
+            computers.update(|list| {
+                for c in list.iter_mut() {
+                    c.chosen = c.key == target;
+                }
+            });
+            folderless.set(true);
+        };
+
+        let content = move || {
+            let chat_machines = move || {
+                computers.with(|list| {
+                    list.iter()
+                        .map(|c| ChatMachine {
+                            key: c.key.clone(),
+                            name: c.name.clone(),
+                            here: c.here,
+                            says: c.says.clone(),
+                            chosen: c.chosen,
+                        })
+                        .collect::<Vec<_>>()
+                })
+            };
+            let status = text(move || {
+                let active = computers
+                    .with(|list| active_computer(list).map(|c| c.name.clone()))
+                    .unwrap_or_default();
+                let mode = if folderless.get() { "Just chat" } else { "Project" };
+                SharedString::from(format!("State: {active} · {mode}"))
+            });
+            let machine = MachinePicker { computers: move || computers.get(), on_choose }.build();
+            let row = just_chat_row(
+                chat_machines,
+                move || folderless.get(),
+                Some("\u{2318}0"),
+                move || folderless.set(true),
+                on_choose,
+            );
+            view()
+                .size_full()
+                .p_6()
+                .gap_4()
+                .justify_end()
+                .child(status)
+                .child(machine)
+                .child(row)
+        };
+        nsh_core::element::desktop::window().id("main").open(true).content(content)
+    }
+
+    #[test]
+    fn just_chat_row_inline_pills_and_overflow_switch_machine_in_one_click() {
+        use nsh_core::platform::Os;
+        use nsh_engine::{EngineConfig, Root};
+
+        let mut config = EngineConfig::new(Root::of::<MachineAndChatBench>());
+        config.environment.os = Os::MacOs;
+        config.viewport = Size { width: px(800.0), height: px(600.0) };
+        let mut app = nsh_testing::Headless::start(config).unwrap();
+
+        app.wait_for("text:State: This Mac · Project").unwrap();
+        // Inline pills for first 2 machines + overflow `+2` for the rest.
+        app.wait_for("id:just-chat-machine-mac").unwrap();
+        app.wait_for("id:just-chat-machine-pc").unwrap();
+        app.wait_for("id:just-chat-machines-more").unwrap();
+
+        // One click on ROCKYPC switches both machine and Just chat immediately.
+        app.press("id:just-chat-machine-pc").unwrap();
+        app.wait_for("text:State: ROCKYPC · Just chat").unwrap();
+        app.wait_for("label:Just chat on ROCKYPC, chosen").unwrap();
+
+        // Overflow menu opens and lets the user pick an overflow machine (LinuxBox),
+        // which then stays visible as an inline pill.
+        app.press("id:just-chat-machines-more").unwrap();
+        app.wait_for("label:Just chat on LinuxBox").unwrap();
+        app.press("label:Just chat on LinuxBox").unwrap();
+        app.wait_for("text:State: LinuxBox · Just chat").unwrap();
+        app.wait_for("id:just-chat-machine-linux").unwrap();
+
+        // Split machine chip switches machine directly and closes immediately.
+        app.press("id:machine-chip").unwrap();
+        app.wait_for("label:This Mac").unwrap();
+        app.press("label:This Mac").unwrap();
+        app.wait_for("text:State: This Mac · Just chat").unwrap();
+    }
+
+    #[test]
+    fn machine_picker_mobile_sheet_switches_and_dismisses() {
+        use nsh_core::platform::Os;
+        use nsh_engine::{EngineConfig, Root};
+
+        let mut config = EngineConfig::new(Root::of::<MachineAndChatBench>());
+        config.environment.os = Os::Ios;
+        config.viewport = Size { width: px(390.0), height: px(844.0) };
+        let mut app = nsh_testing::Headless::start(config).unwrap();
+
+        app.wait_for("id:machine-chip").unwrap();
+        app.press("id:machine-chip").unwrap();
+        app.wait_for("id:done-machine").unwrap();
+        app.press("label:ROCKYPC").unwrap();
+        app.wait_for("text:State: ROCKYPC · Just chat").unwrap();
+        app.wait_for_gone("id:done-machine", std::time::Duration::from_secs(2)).unwrap();
+
+        // Touch targets on iOS stay at least 44pt tall for both the machine chip and inline pills.
+        let chip_bounds = app.screen().layout("id:machine-chip").unwrap().unwrap().bounds;
+        assert!(chip_bounds.size.height.0 >= 44.0, "machine chip touch target >= 44pt");
+        let pill_bounds = app.screen().layout("id:just-chat-machine-pc").unwrap().unwrap().bounds;
+        assert!(pill_bounds.size.height.0 >= 44.0, "inline machine pill touch target >= 44pt");
+    }
+
+    #[test]
+    fn machine_picker_escape_dismisses_and_offline_status_is_spoken() {
+        use nsh_core::platform::Os;
+        use nsh_engine::{EngineConfig, Root};
+
+        let mut config = EngineConfig::new(Root::of::<MachineAndChatBench>());
+        config.environment.os = Os::MacOs;
+        config.viewport = Size { width: px(800.0), height: px(600.0) };
+        let mut app = nsh_testing::Headless::start(config).unwrap();
+
+        // Open machine chip popover and dismiss with Escape without changing selection.
+        app.wait_for("id:machine-chip").unwrap();
+        app.press("id:machine-chip").unwrap();
+        app.wait_for("label:ROCKYPC").unwrap();
+        app.press_key("escape").unwrap();
+        app.wait_for_gone("label:Mac Mini", std::time::Duration::from_secs(2)).unwrap();
+        app.wait_for("text:State: This Mac · Project").unwrap();
+
+        // Offline machine inside the overflow menu exposes its status in its accessible label
+        // rather than relying on dot color alone.
+        app.press("id:just-chat-machines-more").unwrap();
+        app.wait_for("label:Just chat on Mac Mini, Disconnected").unwrap();
+        app.press_key("escape").unwrap();
+        app.wait_for_gone("label:Just chat on Mac Mini, Disconnected", std::time::Duration::from_secs(2)).unwrap();
+    }
+
+    #[component]
+    fn SingleMachineChatBench() -> impl IntoElement {
+        let folderless = signal(false);
+        let machines = move || {
+            vec![ChatMachine {
+                key: "mac".into(),
+                name: "This Mac".into(),
+                here: true,
+                says: "".into(),
+                chosen: true,
+            }]
+        };
+        let content = move || {
+            let status = text(move || if folderless.get() { "Mode: Just chat" } else { "Mode: Project" });
+            let row = just_chat_row(
+                machines,
+                move || folderless.get(),
+                Some("\u{2318}0"),
+                move || folderless.set(true),
+                |_| {},
+            );
+            view().size_full().p_6().gap_4().child(status).child(row)
+        };
+        nsh_core::element::desktop::window().id("main").open(true).content(content)
+    }
+
+    #[test]
+    fn single_machine_just_chat_row_hides_machine_pills() {
+        use nsh_core::platform::Os;
+        use nsh_engine::{EngineConfig, Root};
+
+        let mut config = EngineConfig::new(Root::of::<SingleMachineChatBench>());
+        config.environment.os = Os::MacOs;
+        config.viewport = Size { width: px(800.0), height: px(600.0) };
+        let mut app = nsh_testing::Headless::start(config).unwrap();
+
+        app.wait_for("label:Just chat, no folder").unwrap();
+        assert_eq!(app.screen().count("id:just-chat-machine-mac").unwrap(), 0);
+        assert_eq!(app.screen().count("id:just-chat-machines-more").unwrap(), 0);
+        app.press("label:Just chat, no folder").unwrap();
+        app.wait_for("text:Mode: Just chat").unwrap();
     }
 }

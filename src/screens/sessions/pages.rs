@@ -13,7 +13,7 @@ use super::super::{
 };
 use super::{
     bars::Bars,
-    chrome::{Showing, WhereListed, agents_quota, any_rex_shown, on_computer, showing},
+    chrome::{Showing, WhereListed, agents_quota, any_rex_shown, link_note, on_computer, showing},
     feed::{opened, page_session_id},
     inbox::inbox,
 };
@@ -24,9 +24,9 @@ use crate::{
     scanner::scans,
     timeline,
     ui::{
-        Icon, LineField, STRONG, Size, TILE, Type, Variant, button, column_list, glyph_tile, home, home_around_line,
-        label, listing_with, note, notice, pairing, panes, path_line, picked_tile_row, project_mark, row_button, rule,
-        search_field, side_search, stack, stacked, suggestion, waiting,
+        ChatMachine, LineField, STRONG, Size, TILE, Type, Variant, button, column_list, home, home_around_line,
+        just_chat_row, label, listing_with, note, notice, pairing, panes, path_line, picked_tile_row, project_mark,
+        row_button, rule, search_field, side_search, stack, stacked, suggestion, waiting,
     },
 };
 
@@ -446,17 +446,30 @@ fn start(desk: Desk, field: LineField) -> impl IntoElement {
         }
     };
     let folderless = move || desk.current().chose_none();
+    let chat_machines = move || {
+        let current = desk.current();
+        desk.hosts()
+            .into_iter()
+            .filter(|host| host.has_host() || *host == current)
+            .map(|host| ChatMachine {
+                key: host.key(),
+                name: host.computer_name(),
+                here: host.connected(),
+                says: link_note(desk, &host.link()).into(),
+                chosen: host == current,
+            })
+            .collect::<Vec<_>>()
+    };
+    let pick_chat_machine = move |key: &SharedString| {
+        if let Some(host) = desk.hosts().into_iter().find(|host| host.key() == *key) {
+            desk.chat_on(&host);
+            field.focus();
+        }
+    };
     let listed = move || {
         let head = label("Where to run", Type::Meta).font_weight(STRONG).text_color(|| theme().muted_foreground);
-        let chat_under = note("General assistant, no folder").number_of_lines(1);
-        let chat_key = desktop.then(|| {
-            let shortcut = if os() == nsh_core::platform::Os::MacOs { "\u{2318}0" } else { "Ctrl+0" };
-            note(shortcut).number_of_lines(1)
-        });
-        let just_chat =
-            picked_tile_row(glyph_tile(Icon::Chat), "Just chat", chat_under, view().child(chat_key), folderless)
-                .accessibility_label("Just chat, no folder")
-                .on_press(choose_chat);
+        let chat_shortcut = desktop.then(|| if os() == nsh_core::platform::Os::MacOs { "\u{2318}0" } else { "Ctrl+0" });
+        let just_chat = just_chat_row(chat_machines, folderless, chat_shortcut, choose_chat, pick_chat_machine);
         let pinned_row = dynamic(move || pinned.get().map(|entry| project(signal(entry).read_only()).into_element()));
         let rows = view()
             .gap_0p5()

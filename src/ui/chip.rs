@@ -71,6 +71,42 @@ fn place_named(
         .child(checked_out)
 }
 
+/// Which computer a new session runs on, shown beside `where_chip` when multiple paired computers
+/// exist so switching machines is always one click away.
+pub fn machine_chip(
+    name: impl Fn() -> SharedString + Copy + 'static,
+    here: impl Fn() -> bool + Copy + 'static,
+    open: impl Fn() -> bool + Copy + 'static,
+) -> ButtonElement {
+    let spoken = move || SharedString::from(format!("Machine: {}", name()));
+    let dot = view()
+        .size(px(7.0))
+        .flex_shrink_0()
+        .rounded_full()
+        .bg(move || if here() { tokens::ink(Ink::Live) } else { theme().muted_foreground.opacity(0.45) });
+    let body = view()
+        .flex_row()
+        .flex_shrink(1.0)
+        .min_w(px(0.0))
+        .items_center()
+        .gap_1p5()
+        .child(dot)
+        .child(
+            label(name, Type::Step)
+                .font_weight(STRONG)
+                .number_of_lines(1)
+                .flex_shrink(1.0)
+                .min_w(px(0.0))
+                .max_w(px(140.0))
+                .text_color(move || if here() { theme().foreground } else { theme().muted_foreground }),
+        );
+    backed(menu_chip(None, body, spoken))
+        .test_id("machine-chip")
+        .active(|s| s.bg(|| theme().border.opacity(0.65)))
+        .selected(open)
+        .style_when(open, |s| s.bg(|| theme().muted).text_color(|| theme().foreground))
+}
+
 pub fn where_chip(
     computer: impl Fn() -> Option<SharedString> + Copy + 'static,
     names: impl Fn() -> Vec<SharedString> + Copy + 'static,
