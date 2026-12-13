@@ -15,7 +15,7 @@ use serde_json::{Value, json};
 use super::{
     guess::PREDICT,
     now_ms,
-    wire::{HELLO, Heard, OPEN, Wire, refusal, unable},
+    wire::{HELLO, Heard, OPEN, Refused, Wire, refusal, unable},
 };
 use crate::agent::{Browser, Start, out::Out, shape, tool};
 
@@ -100,7 +100,8 @@ fn terminal_logins(agent: &Value) -> Vec<TerminalLogin> {
             .unwrap_or_default()
     };
     let login = |method: &Value| {
-        let id = method["id"].as_str().map(str::trim).filter(|id| !id.is_empty())?;
+        let id =
+            method["id"].as_str().or_else(|| method["methodId"].as_str()).map(str::trim).filter(|id| !id.is_empty())?;
         let text = |key: &str| method[key].as_str().unwrap_or_default().trim().to_owned();
         let env = if let Some(map) = method["env"].as_object() {
             map.iter().filter_map(|(key, value)| Some((key.clone(), value.as_str()?.to_owned()))).collect()
@@ -293,7 +294,10 @@ pub(crate) async fn probe(command: &[String], folder: &Path, env: &BTreeMap<Stri
     if let Some(mode) = early.mode.as_deref() {
         apply_mode_update(&mut options, mode);
     }
-    let mut commands = early.commands;
+    let mut commands = shape::commands(&session);
+    if commands.is_empty() {
+        commands = early.commands;
+    }
     if commands.is_empty() {
         let heard = async {
             loop {
@@ -316,6 +320,29 @@ pub(crate) async fn probe(command: &[String], folder: &Path, env: &BTreeMap<Stri
     Ok(Probed { options, commands, logins, signed_in: true })
 }
 
+/// Formats Alton's stdio MCP tool server entry for `session/new` / `session/load` / `session/resume`.
+/// ACP v2 requires the `"type": "stdio"` variant discriminator, while ACP v1 uses an untagged stdio object.
+fn mcp_server_entry(program: &str, arguments: &[String], env: Vec<Value>, is_v2: bool) -> Value {
+    if is_v2 {
+        json!({ "type": "stdio", "name": tool::SERVER, "command": program, "args": arguments, "env": env })
+    } else {
+        json!({ "name": tool::SERVER, "command": program, "args": arguments, "env": env })
+    }
+}
+
+/// Primary and fallback RPC methods for re-attaching an existing agent session.
+fn resume_methods(is_v2: bool, forks: bool, can: &Value) -> [&'static str; 2] {
+    let primary = if is_v2 {
+        if !can["load"].is_null() { "session/load" } else { "session/resume" }
+    } else if forks || can["resume"].is_null() {
+        "session/load"
+    } else {
+        "session/resume"
+    };
+    let alternate = if primary == "session/load" { "session/resume" } else { "session/load" };
+    [primary, alternate]
+}
+
 pub(super) async fn open(command: &[String], start: &Start) -> Result<Opened> {
     let mut env: Vec<(&str, OsString)> = start.browser.as_ref().map(Browser::env).unwrap_or_default().to_vec();
     if let Some(desktop) = &start.desktop {
@@ -335,9 +362,7 @@ pub(super) async fn open(command: &[String], start: &Start) -> Result<Opened> {
         vec![json!({ "name": tool::DISABLED_TOOLS_ENV, "value": start.disabled_tools.join(",") })]
     };
     let tools: Vec<Value> = tools
-        .map(|(program, arguments)| {
-            json!({ "name": tool::SERVER, "command": program, "args": arguments, "env": mcp_env })
-        })
+        .map(|(program, arguments)| mcp_server_entry(program, arguments, mcp_env, wire.dialect.is_v2()))
         .into_iter()
         .collect();
     let mut place = json!({ "cwd": first, "mcpServers": tools });
@@ -348,24 +373,33 @@ pub(super) async fn open(command: &[String], start: &Start) -> Result<Opened> {
     let forks = !can["fork"].is_null();
     let mut over = None;
     if let Some(session) = &start.agent_session {
-        let method = if wire.dialect.is_v2() {
-            if !can["load"].is_null() { "session/load" } else { "session/resume" }
-        } else if forks || can["resume"].is_null() {
-            "session/load"
-        } else {
-            "session/resume"
-        };
         let mut again = place.clone();
         again["sessionId"] = json!(session);
+        let [primary, alternate] = resume_methods(wire.dialect.is_v2(), forks, can);
+        let mut resumed = None;
         let mut replay = shape::Replay::default();
         let mut early = EarlyUpdates::default();
-        if let Ok(resumed) = wire
-            .call_hearing(method, again, OPEN, |update| {
-                replay.hear(update);
-                early.hear(update);
-            })
-            .await
-        {
+        for (attempt, method) in [primary, alternate].into_iter().enumerate() {
+            replay = shape::Replay::default();
+            early = EarlyUpdates::default();
+            match wire
+                .call_hearing(method, again.clone(), OPEN, |update| {
+                    replay.hear(update);
+                    early.hear(update);
+                })
+                .await
+            {
+                Ok(answer) => {
+                    resumed = Some(answer);
+                    break;
+                }
+                Err(why) if attempt == 0 && why.downcast_ref::<Refused>().is_some_and(Refused::is_method_not_found) => {
+                    continue;
+                }
+                Err(_) => break,
+            }
+        }
+        if let Some(resumed) = resumed {
             let (legacy_modes, legacy_models) = shape::legacy_option_kinds(&resumed);
             let mut options = shape::options(&resumed);
             if options.is_empty() {
@@ -374,12 +408,16 @@ pub(super) async fn open(command: &[String], start: &Start) -> Result<Opened> {
             if let Some(mode) = early.mode.as_deref() {
                 apply_mode_update(&mut options, mode);
             }
+            let mut commands = shape::commands(&resumed);
+            if commands.is_empty() {
+                commands = early.commands;
+            }
             let replayed = replay.points(PREDICT);
             return Ok(Opened {
                 wire,
                 id: session.clone(),
                 options,
-                commands: early.commands,
+                commands,
                 name: early.name,
                 usage: early.usage,
                 legacy_modes,
@@ -406,16 +444,25 @@ pub(super) async fn open(command: &[String], start: &Start) -> Result<Opened> {
     if let Some(mode) = early.mode.as_deref() {
         apply_mode_update(&mut options, mode);
     }
+    let mut commands = shape::commands(&session);
+    if commands.is_empty() {
+        commands = early.commands;
+    }
     if let Ok(mode) = std::env::var("ALTON_MODE")
         && !start.read_only
     {
-        let _ = wire.call("session/set_mode", json!({ "sessionId": id, "modeId": mode }), HELLO).await;
+        let (method, params) = if wire.dialect.is_v2() && !legacy_modes {
+            ("session/set_config_option", json!({ "sessionId": id, "configId": "mode", "type": "id", "value": mode }))
+        } else {
+            ("session/set_mode", json!({ "sessionId": id, "modeId": mode }))
+        };
+        let _ = wire.call(method, params, HELLO).await;
     }
     Ok(Opened {
         wire,
         id,
         options,
-        commands: early.commands,
+        commands,
         name: early.name,
         usage: early.usage,
         legacy_modes,
@@ -521,7 +568,7 @@ mod tests {
             "protocolVersion": 2,
             "capabilities": { "session": { "fork": {}, "load": {}, "additionalDirectories": {} } },
             "authMethods": [{
-                "id": "codex-login",
+                "methodId": "codex-login",
                 "name": "Codex Login",
                 "type": "terminal",
                 "args": ["login"],
@@ -532,9 +579,33 @@ mod tests {
         assert!(!session_capabilities(&v2_agent)["load"].is_null());
         let logins = terminal_logins(&v2_agent);
         assert_eq!(logins.len(), 1);
-        assert_eq!(
-            logins[0].env,
-            BTreeMap::from([("ACP_INTERACTIVE_LOGIN".to_owned(), "1".to_owned())])
-        );
+        assert_eq!(logins[0].way.id, "codex-login");
+        assert_eq!(logins[0].env, BTreeMap::from([("ACP_INTERACTIVE_LOGIN".to_owned(), "1".to_owned())]));
+    }
+
+    #[test]
+    fn mcp_server_entry_includes_stdio_type_only_for_acp_v2_and_resume_methods_match_capabilities() {
+        let env = vec![json!({ "name": "ALTON_DISABLED_TOOLS", "value": "read_main" })];
+        let v1 = mcp_server_entry("/bin/altond", &["tool".into()], env.clone(), false);
+        assert!(v1.get("type").is_none());
+        assert_eq!(v1["name"], tool::SERVER);
+        assert_eq!(v1["command"], "/bin/altond");
+
+        let v2 = mcp_server_entry("/bin/altond", &["tool".into()], env, true);
+        assert_eq!(v2["type"], "stdio");
+        assert_eq!(v2["name"], tool::SERVER);
+        assert_eq!(v2["command"], "/bin/altond");
+        assert_eq!(v2["env"][0]["name"], "ALTON_DISABLED_TOOLS");
+
+        // Codex ACP v2 omits `capabilities.session.load` and uses `session/resume`.
+        let codex_v2 = json!({ "fork": {}, "additionalDirectories": {} });
+        assert_eq!(resume_methods(true, true, &codex_v2), ["session/resume", "session/load"]);
+        // A v2 agent advertising `load` tries `session/load` first, falling back to `session/resume`.
+        let with_load_v2 = json!({ "load": {}, "fork": {} });
+        assert_eq!(resume_methods(true, true, &with_load_v2), ["session/load", "session/resume"]);
+        // ACP v1 keeps its existing preference order.
+        let v1_caps = json!({ "resume": {} });
+        assert_eq!(resume_methods(false, false, &v1_caps), ["session/resume", "session/load"]);
+        assert_eq!(resume_methods(false, true, &v1_caps), ["session/load", "session/resume"]);
     }
 }
