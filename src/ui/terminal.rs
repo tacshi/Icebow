@@ -32,41 +32,51 @@ struct DockMetrics {
     dot_right: f32,
     dock_gap: f32,
     pad_top: f32,
+    add_slop: f32,
+    tab_v_slop: f32,
 }
 
 fn dock_metrics() -> DockMetrics {
     let target = tokens::touch_target();
     if tokens::panes() {
-        // On tablets (iPad), match the sidebar's floating glass capsule scale (52pt on iOS,
-        // 56dp on Android) with wide, unclipped touch targets so switching panes feels effortless.
-        let pill_inset = 4.0;
-        DockMetrics {
-            height: target + pill_inset * 2.0,
-            item_width: target + 12.0,
-            pill_inset,
-            icon_size: 18.0,
-            add_icon_size: 18.0,
-            dot_size: 6.5,
-            dot_top: pill_inset + 6.0,
-            dot_right: 10.0,
-            dock_gap: 10.0,
-            pad_top: 6.0,
-        }
-    } else {
-        // On phones, match the floating key bar height (44pt on iOS, 48dp on Android) while
-        // keeping every tab's unclipped touch box at least `target` tall and `target + 4` wide.
+        // On tablets (iPad), keep the floating capsule visually compact (~40pt on iOS, ~44dp on
+        // Android) while expanding hit slop to the full platform touch target.
+        let height = (target - 4.0).max(38.0);
         let pill_inset = 3.0;
+        let slop = ((target - height) / 2.0).max(0.0);
         DockMetrics {
-            height: target,
-            item_width: target + 4.0,
+            height,
+            item_width: height + 6.0,
             pill_inset,
             icon_size: 16.0,
-            add_icon_size: 17.0,
+            add_icon_size: 16.5,
             dot_size: 6.0,
-            dot_top: pill_inset + 5.0,
+            dot_top: pill_inset + 4.5,
             dot_right: 8.0,
             dock_gap: 8.0,
             pad_top: 4.0,
+            add_slop: slop,
+            tab_v_slop: slop,
+        }
+    } else {
+        // On phones, stay visibly trimmer than the 44pt key bar below (~34pt on iOS, ~38dp on
+        // Android) while keeping clear tab spacing and hit slop to the full platform touch target.
+        let height = (target - 10.0).max(34.0);
+        let pill_inset = 2.5;
+        let slop = ((target - height) / 2.0).max(0.0);
+        DockMetrics {
+            height,
+            item_width: height + 4.0,
+            pill_inset,
+            icon_size: 14.5,
+            add_icon_size: 15.0,
+            dot_size: 5.5,
+            dot_top: pill_inset + 4.0,
+            dot_right: 6.5,
+            dock_gap: 6.0,
+            pad_top: 3.0,
+            add_slop: slop,
+            tab_v_slop: slop,
         }
     }
 }
@@ -250,6 +260,12 @@ pub fn terminal_tab_dock(
                     .relative()
                     .w(px(metrics.item_width))
                     .h(px(metrics.height))
+                    .hit_slop(EdgeInsets {
+                        top: px(metrics.tab_v_slop),
+                        right: px(0.0),
+                        bottom: px(metrics.tab_v_slop),
+                        left: px(0.0),
+                    })
                     .flex_shrink_0()
                     .items_center()
                     .justify_center()
@@ -326,6 +342,7 @@ pub fn terminal_tab_dock(
 
     let add_trigger = nsh_base::button()
         .size(px(metrics.height))
+        .hit_slop(EdgeInsets::all(px(metrics.add_slop)))
         .flex_shrink_0()
         .items_center()
         .justify_center()
@@ -343,7 +360,14 @@ pub fn terminal_tab_dock(
         .test_id(add_test_id)
         .on_press(on_add)
         .child(icon(Icon::Plus, metrics.add_icon_size));
-    let add_circle = frosted(view().size(px(metrics.height)).flex_shrink_0().rounded_full().child(add_trigger));
+    let add_circle = frosted(
+        view()
+            .size(px(metrics.height))
+            .hit_slop(EdgeInsets::all(px(metrics.add_slop)))
+            .flex_shrink_0()
+            .rounded_full()
+            .child(add_trigger),
+    );
 
     view()
         .flex_row()
@@ -570,9 +594,15 @@ mod tests {
         let add = app.screen().layout("id:terminal-tab-add")?.ok_or("missing add")?.bounds;
         assert!(pill.origin.x.0 >= 0.0 && add.origin.x.0 + add.size.width.0 <= 390.5);
         assert!(pill.origin.x.0 + pill.size.width.0 < add.origin.x.0, "pill and + stay cleanly separated");
-        assert!(tab0.size.width.0 >= 48.0 && tab0.size.height.0 >= 44.0, "phone tab meets 44pt target: {tab0:?}");
+        assert!(
+            (tab0.size.width.0 - 38.0).abs() < 0.5 && (tab0.size.height.0 - 34.0).abs() < 0.5,
+            "phone tab stays compact and tappable: {tab0:?}"
+        );
         assert!(tab1.origin.x.0 - (tab0.origin.x.0 + tab0.size.width.0) >= 3.5, "tabs keep clear separation");
-        assert!(add.size.width.0 >= 44.0 && add.size.height.0 >= 44.0, "phone + meets 44pt target: {add:?}");
+        assert!(
+            (add.size.width.0 - 34.0).abs() < 0.5 && (add.size.height.0 - 34.0).abs() < 0.5,
+            "phone + stays compact with 44pt hit slop: {add:?}"
+        );
         Ok(())
     }
 
@@ -627,10 +657,16 @@ mod tests {
         let add = app.screen().layout("id:wide-tab-add")?.ok_or("missing add")?.bounds;
         let dock = app.screen().layout("id:terminal-tab-dock")?.ok_or("missing dock")?.bounds;
 
-        assert!(tab0.size.width.0 >= 56.0 && tab0.size.height.0 >= 52.0, "iPad tab target too small: {tab0:?}");
+        assert!(
+            (tab0.size.width.0 - 46.0).abs() < 0.5 && (tab0.size.height.0 - 40.0).abs() < 0.5,
+            "iPad tab target stays compact and tappable: {tab0:?}"
+        );
         assert!(tab1.origin.x.0 - (tab0.origin.x.0 + tab0.size.width.0) >= 3.5, "iPad tabs too cramped");
-        assert!(pill.size.height.0 >= 52.0, "iPad pill matches 52pt sidebar capsule: {pill:?}");
-        assert!(add.size.width.0 >= 52.0 && add.size.height.0 >= 52.0, "iPad + matches 52pt capsule button: {add:?}");
+        assert!((pill.size.height.0 - 40.0).abs() < 0.5, "iPad pill stays compact: {pill:?}");
+        assert!(
+            (add.size.width.0 - 40.0).abs() < 0.5 && (add.size.height.0 - 40.0).abs() < 0.5,
+            "iPad + stays compact with 44pt hit slop: {add:?}"
+        );
         assert!(
             (dock.origin.y.0 + dock.size.height.0) - (pill.origin.y.0 + pill.size.height.0) >= 7.5,
             "iPad dock keeps 8pt bottom clearance above safe area: dock={dock:?} pill={pill:?}"
@@ -651,8 +687,14 @@ mod tests {
         let pill = phone.screen().layout("id:terminal-tab-pill")?.ok_or("missing pill")?.bounds;
         let tab0 = phone.screen().layout("id:wide-tab-0")?.ok_or("missing tab 0")?.bounds;
         let add = phone.screen().layout("id:wide-tab-add")?.ok_or("missing add")?.bounds;
-        assert!(tab0.size.width.0 >= 52.0 && tab0.size.height.0 >= 48.0, "Android tab meets 48dp target: {tab0:?}");
-        assert!(add.size.width.0 >= 48.0 && add.size.height.0 >= 48.0, "Android + meets 48dp target: {add:?}");
+        assert!(
+            (tab0.size.width.0 - 42.0).abs() < 0.5 && (tab0.size.height.0 - 38.0).abs() < 0.5,
+            "Android tab stays compact and tappable: {tab0:?}"
+        );
+        assert!(
+            (add.size.width.0 - 38.0).abs() < 0.5 && (add.size.height.0 - 38.0).abs() < 0.5,
+            "Android + stays compact with 48dp hit slop: {add:?}"
+        );
         assert!(
             pill.origin.x.0 >= 0.0 && add.origin.x.0 + add.size.width.0 <= 390.5,
             "12-tab dock overflows 390pt viewport: pill={pill:?} add={add:?}"

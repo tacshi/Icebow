@@ -1371,14 +1371,21 @@ pub fn key_bar_frame<K, W, T>(keys: impl IntoChild<K>, wheel: impl IntoChild<W>,
             .overflow_hidden()
             .child(rail)
             .child(
+                // Surface-tinted edge fade rather than a masked `backdrop_blur` inside iOS
+                // `UIGlassEffect`, which loses backdrop compositing and renders a dark gray band.
                 view()
                     .absolute()
                     .right_0()
-                    .h_full()
-                    .w(px(20.0))
+                    .top_0()
+                    .bottom_0()
+                    .w(px(24.0))
                     .pointer_events(PointerEvents::None)
-                    .backdrop_blur(px(6.0))
-                    .mask_linear(deg(90.0), [transparent_black(), black()]),
+                    .test_id("terminal-key-bar-fade")
+                    .bg_linear_to_r()
+                    .gradient_from(|| theme().card.opacity(0.0))
+                    .gradient_via(|| theme().card.opacity(0.6))
+                    .gradient_via_position(Percentage(0.55))
+                    .gradient_to(|| theme().card.opacity(0.92)),
             ),
     );
     view()
