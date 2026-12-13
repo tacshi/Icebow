@@ -1044,15 +1044,11 @@ fn context_strip_shows_quiet_ghost_continue_on_desktop_and_omits_it_inline_on_ip
     use nsh_testing::Headless;
 
     static CONTINUED: OnceLock<Arc<AtomicUsize>> = OnceLock::new();
-    static FITTED: OnceLock<Arc<AtomicUsize>> = OnceLock::new();
     let continued = CONTINUED.get_or_init(|| Arc::new(AtomicUsize::new(0))).clone();
-    let fitted = FITTED.get_or_init(|| Arc::new(AtomicUsize::new(0))).clone();
     continued.store(0, Ordering::Relaxed);
-    fitted.store(0, Ordering::Relaxed);
 
     fn make_strip(width: f32) -> View {
         let cont = CONTINUED.get().unwrap().clone();
-        let fit = FITTED.get().unwrap().clone();
         let copied = signal(false);
         let sessions = group_sessions(&sample_snapshot());
         let panes = sessions[0].panes.clone();
@@ -1064,10 +1060,6 @@ fn context_strip_shows_quiet_ghost_continue_on_desktop_and_omits_it_inline_on_ip
             copied,
             || true,
             || {},
-            || Some(((120, 40), (80, 24))),
-            move || {
-                fit.fetch_add(1, Ordering::Relaxed);
-            },
             Rc::new(move || {
                 cont.fetch_add(1, Ordering::Relaxed);
             }),
@@ -1090,27 +1082,22 @@ fn context_strip_shows_quiet_ghost_continue_on_desktop_and_omits_it_inline_on_ip
         make_strip(390.0)
     }
 
-    // Desktop: quiet ghost Fit + Continue buttons sit beside Copy and Refresh with no overlap.
     let mut desktop_cfg = EngineConfig::new(Root::of::<DesktopContextStripBench>());
     desktop_cfg.environment.os = Os::MacOs;
     desktop_cfg.viewport = nsh_core::Size::new(Points(720.0), Points(80.0));
     let mut desktop = Headless::start(desktop_cfg).map_err(|e| e.to_string())?;
     desktop.wait_for("id:rex-continue-alton")?;
 
-    let fit_b = desktop.screen().layout("id:rex-fit-size")?.ok_or("missing desktop fit")?.bounds;
+    assert!(desktop.screen().layout("id:rex-fit-size")?.is_none());
     let cont_b = desktop.screen().layout("id:rex-continue-alton")?.ok_or("missing desktop continue")?.bounds;
     let copy_b = desktop.screen().layout("id:rex-copy-output")?.ok_or("missing desktop copy")?.bounds;
     let refresh_b = desktop.screen().layout("id:rex-refresh-pane")?.ok_or("missing desktop refresh")?.bounds;
     assert!(desktop.screen().layout("id:rex-mobile-panes-menu")?.is_none());
-    assert!(fit_b.size.height.0 <= 26.0, "Fit button should stay compact (Size::Xs): {fit_b:?}");
     assert!(cont_b.size.height.0 <= 26.0, "Continue button should stay compact (Size::Xs): {cont_b:?}");
-    assert!(fit_b.origin.x.0 + fit_b.size.width.0 <= cont_b.origin.x.0 + 0.5, "Fit and Continue overlap");
     assert!(cont_b.origin.x.0 + cont_b.size.width.0 <= copy_b.origin.x.0 + 0.5, "Continue and Copy overlap");
     assert!(copy_b.origin.x.0 + copy_b.size.width.0 <= refresh_b.origin.x.0 + 0.5, "Copy and Refresh overlap");
 
-    desktop.press("id:rex-fit-size")?;
     desktop.press("id:rex-continue-alton")?;
-    assert_eq!(fitted.load(Ordering::Relaxed), 1);
     assert_eq!(continued.load(Ordering::Relaxed), 1);
 
     // iPhone: Continue is omitted from the inline strip (lives in the ••• menu) so pwd has room.
@@ -1123,12 +1110,11 @@ fn context_strip_shows_quiet_ghost_continue_on_desktop_and_omits_it_inline_on_ip
     assert!(ios.screen().layout("id:rex-continue-alton")?.is_none(), "Continue must not appear inline on iPhone");
     assert!(ios.screen().layout("id:rex-refresh-pane")?.is_none());
     let pwd_b = ios.screen().layout("id:rex-context-pwd")?.ok_or("missing ios pwd")?.bounds;
-    let ios_fit = ios.screen().layout("id:rex-fit-size")?.ok_or("missing ios fit")?.bounds;
+    assert!(ios.screen().layout("id:rex-fit-size")?.is_none());
     let ios_copy = ios.screen().layout("id:rex-copy-output")?.ok_or("missing ios copy")?.bounds;
     let ios_menu = ios.screen().layout("id:rex-mobile-panes-menu")?.ok_or("missing ios menu")?.bounds;
 
     assert!(pwd_b.size.width.0 >= 40.0, "iPhone pwd path should remain readable: {pwd_b:?}");
-    assert!(ios_fit.origin.x.0 + ios_fit.size.width.0 <= ios_copy.origin.x.0 + 0.5, "iPhone Fit and Copy overlap");
     assert!(ios_copy.origin.x.0 + ios_copy.size.width.0 <= ios_menu.origin.x.0 + 0.5, "iPhone Copy and Menu overlap");
     assert!(ios_menu.origin.x.0 + ios_menu.size.width.0 <= 390.5, "iPhone menu overflows viewport: {ios_menu:?}");
     assert!(ios_menu.size.width.0 >= 44.0 && ios_menu.size.height.0 >= 44.0, "iPhone menu target < 44pt: {ios_menu:?}");
@@ -1642,5 +1628,87 @@ fn server_section_headers_launch_per_server_and_meet_touch_targets() -> Result<(
             "expected per-server launch and offline settings actions on {os:?}/{idiom:?}"
         );
     }
+    Ok(())
+}
+
+#[test]
+fn exited_tab_selects_neighbor_even_after_list_refresh() {
+    let mut panes = super::session_panes(&sample_snapshot(), "studio", "Studio", "sess:1");
+    let exited = panes[1].target.block_id.clone();
+    assert_eq!(super::sibling_after_close(&panes, &exited), Some(panes[0].target.clone()));
+    panes.remove(1);
+    assert_eq!(super::sibling_after_close(&panes, &exited), Some(panes[0].target.clone()));
+    assert_eq!(super::sibling_after_close(&panes[..1], &panes[0].target.block_id), None);
+}
+
+#[test]
+fn rex_url_hits_only_visible_http_text() {
+    use super::view::terminal_url_at;
+    let url = "https://github.com/longbridge/nsh/pull/5901";
+    let line = format!("链接 ({url}). http://localhost:8080/a(b)");
+    let start = line.find(url).unwrap();
+    for i in start..start + url.len() {
+        assert_eq!(terminal_url_at(&line, i), Some(url));
+    }
+    assert_eq!(terminal_url_at(&line, start - 1), None);
+    assert_eq!(terminal_url_at(&line, start + url.len()), None);
+    assert_eq!(terminal_url_at(&line, line.len() - 1), Some("http://localhost:8080/a(b)"));
+    assert_eq!(terminal_url_at("file:///tmp/log", 5), None);
+}
+
+#[test]
+fn rex_command_click_maps_scrolled_terminal_cells_to_url() -> Result<(), Box<dyn std::error::Error>> {
+    use nsh_base::{TerminalApi, TerminalEvent};
+    use nsh_core::{geometry::Points, platform::Os};
+    use nsh_engine::{EngineConfig, Root};
+    use nsh_testing::Headless;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    static HITS: AtomicUsize = AtomicUsize::new(0);
+    #[component]
+    fn LinkBench() -> impl IntoElement {
+        crate::screens::terminal::emulators();
+        let terminal = component_ref::<nsh_base::Terminal>();
+        view().w(px(480.0)).h(px(84.0)).child(
+            nsh_base::terminal()
+                .component_ref(&terminal)
+                .test_id("link-term")
+                .auto_resize(false)
+                .flex_1()
+                .min_w(px(0.0))
+                .min_h(px(0.0))
+                .answers(false)
+                .px(px(14.0))
+                .py(px(8.0))
+                .font_size(px(13.0))
+                .line_height(px(17.0))
+                .on_resize(move |_: &TerminalEvent| {
+                    let api = terminal.api::<TerminalApi>().unwrap();
+                    api.set_grid_size(54, 4);
+                    api.write_bytes("1\r\n2\r\n3\r\n4\r\n5\r\n链接 \x1b[4mhttps://example.org/test\x1b[0m".as_bytes());
+                })
+                .on_command_click(move |ev: &TerminalEvent| {
+                    if let TerminalEvent::CommandClick(line, offset) = ev {
+                        assert_eq!(
+                            super::view::terminal_url_at(line, *offset as usize),
+                            Some("https://example.org/test")
+                        );
+                        HITS.fetch_add(1, Ordering::Relaxed);
+                    }
+                }),
+        )
+    }
+    let mut cfg = EngineConfig::new(Root::of::<LinkBench>());
+    cfg.environment.os = Os::Ios;
+    cfg.viewport = nsh_core::Size::new(Points(700.0), Points(400.0));
+    let mut app = Headless::start(cfg).map_err(|e| e.to_string())?;
+    let term = "id:link-term";
+    app.wait_for(term)?;
+    app.hold_keys("cmd", true)?;
+    app.press_at(term, point(px(100.0), px(67.0)))?;
+    assert_eq!(HITS.load(Ordering::Relaxed), 1);
+    app.hold_keys("cmd", false)?;
+    app.press_at(term, point(px(110.0), px(67.0)))?;
+    assert_eq!(HITS.load(Ordering::Relaxed), 1);
     Ok(())
 }

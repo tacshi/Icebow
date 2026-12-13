@@ -731,7 +731,8 @@ impl Host {
             });
             if matches {
                 r.pane_loading = false;
-                r.pane_error = Some(error);
+                r.pane_exited = r.pane_live && super::rex::pane_gone(&error, &session_id, &block_id);
+                r.pane_error = (!r.pane_exited).then_some(error);
             }
         });
     }

@@ -768,6 +768,13 @@ fn detail_pane(desk: Desk, host: Host, open: Open, target: RexTarget) -> impl In
                 data_send(data);
             }
         })
+        .on_command_click(move |event: &TerminalEvent| {
+            if let TerminalEvent::CommandClick(line, offset) = event
+                && let Some(url) = terminal_url_at(line, *offset as usize)
+            {
+                drop(open_url(url.to_owned()));
+            }
+        })
         .on_resize(move |event: &TerminalEvent| {
             let TerminalEvent::Resize(cols, rows) = event else { return };
             let cols = (*cols).min(u16::MAX as u32) as u16;
@@ -1086,13 +1093,8 @@ fn close_pane_for_session(
     closed: RexTarget,
 ) {
     if closed.block_id == active_block_id {
-        if let Some(pos) = panes.iter().position(|p| p.target.block_id == closed.block_id) {
-            let next = pos.checked_sub(1).and_then(|i| panes.get(i)).or_else(|| panes.get(pos + 1));
-            if let Some(sibling) = next {
-                open.pick(desk, host, sibling.target.clone());
-            } else {
-                open.close();
-            }
+        if let Some(next) = super::sibling_after_close(panes, &closed.block_id) {
+            open.pick(desk, host, next);
         } else {
             open.close();
         }
@@ -1342,11 +1344,6 @@ fn detail_context_strip(
         }
     };
 
-    let fit_key = target.key();
-    let on_fit = move || {
-        host.rex_fit_terminal(&fit_key);
-    };
-
     let continue_target = target.clone();
     let continue_snap = snapshot;
     let on_continue: Rc<dyn Fn()> = Rc::new(move || {
@@ -1378,8 +1375,6 @@ fn detail_context_strip(
         copied,
         has_output,
         on_copy,
-        move || Some((host.rex_server_size()?, host.rex_viewport_size()?)),
-        on_fit,
         on_continue,
         on_reconnect,
         target.block_id,
@@ -1398,8 +1393,6 @@ pub(super) fn context_strip_view(
     copied: Signal<bool>,
     has_output: impl Fn() -> bool + Copy + 'static,
     on_copy: impl Fn() + 'static,
-    size_pair: impl Fn() -> Option<((u16, u16), (u16, u16))> + Copy + 'static,
-    on_fit: impl Fn() + Clone + 'static,
     on_continue: Rc<dyn Fn()>,
     on_reconnect: Rc<dyn Fn()>,
     active_block: String,
@@ -1429,29 +1422,6 @@ pub(super) fn context_strip_view(
     .test_id("rex-copy-output")
     .disabled(move || !has_output())
     .on_press(on_copy);
-
-    let fit_btn = dynamic(move || {
-        let (server, viewport) = size_pair()?;
-        if server == viewport {
-            return None;
-        }
-        let on_fit = on_fit.clone();
-        let caption = if is_desktop() {
-            SharedString::from(format!("{}\u{00d7}{} \u{00b7} Fit", server.0, server.1))
-        } else {
-            SharedString::from("Fit")
-        };
-        let a11y = SharedString::from(format!(
-            "Fit Rex terminal from {} by {} to {} by {}",
-            server.0, server.1, viewport.0, viewport.1
-        ));
-        let tip = a11y.clone();
-        let btn = button(Variant::Ghost, Size::Xs, move || caption.clone())
-            .test_id("rex-fit-size")
-            .accessibility_label(move || Some(a11y.clone()))
-            .on_press(on_fit);
-        Some(if is_desktop() { btn.child(hint_on(move || tip.clone(), Placement::Bottom)) } else { btn })
-    });
 
     let desktop_continue = on_continue.clone();
     let continue_btn = is_desktop().then(move || {
@@ -1535,7 +1505,6 @@ pub(super) fn context_strip_view(
                 .items_center()
                 .flex_shrink_0()
                 .gap_1()
-                .child(fit_btn)
                 .child(continue_btn)
                 .child(copy_btn)
                 .child(refresh_btn)
@@ -1767,4 +1736,30 @@ fn empty_state_with_action(
         )
         .child(button(Variant::Default, Size::Sm, action_title).on_press(on_press))
         .into_element()
+}
+
+pub(super) fn terminal_url_at(line: &str, offset: usize) -> Option<&str> {
+    let start = line.to_ascii_lowercase().rmatch_indices("http").find_map(|(i, _)| {
+        if i > offset {
+            return None;
+        }
+        crate::ui::is_safe_http_url(line[i..].split_whitespace().next()?).then_some(i)
+    })?;
+    let mut url =
+        line[start..].split(|c: char| c.is_whitespace() || matches!(c, '<' | '>' | '"' | '\'' | '`')).next()?;
+    loop {
+        url = url.trim_end_matches(['.', ',', ';', ':', '!', '?']);
+        let close = url.chars().next_back()?;
+        let open = match close {
+            ')' => '(',
+            ']' => '[',
+            '}' => '{',
+            _ => break,
+        };
+        if url.matches(open).count() >= url.matches(close).count() {
+            break;
+        }
+        url = &url[..url.len() - 1];
+    }
+    (offset < start + url.len() && crate::ui::is_safe_http_url(url)).then_some(url)
 }

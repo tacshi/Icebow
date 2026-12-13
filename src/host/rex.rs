@@ -3,6 +3,14 @@ use nsh_core::prelude::*;
 
 use super::{Host, RexCache, rex_feed};
 
+pub(super) fn pane_gone(error: &str, session: &str, block: &str) -> bool {
+    !block.is_empty()
+        && (error.contains("Rex not_found: block not found")
+            || error.contains("Rex not_found: session not found")
+            || error.contains(&format!("Rex terminal block `{block}` not found"))
+            || error.contains(&format!("Rex session `{session}` not found")))
+}
+
 impl Host {
     pub(crate) fn rex_add_host(&self, label: Option<String>, host: String, port: Option<u16>) {
         if !self.ask(Call::RexAddHost { label, host, port }) {
@@ -96,8 +104,6 @@ impl Host {
             });
             self.rex_stream_ready.set(false);
             self.rex_stream_unsupported.set(false);
-            self.rex_server_size.set(None);
-            self.rex_viewport_size.set(None);
             if !was_live {
                 return;
             }
@@ -141,19 +147,16 @@ impl Host {
         if switched_feed {
             self.rex_stream_ready.set(false);
             self.rex_stream_unsupported.set(false);
-            self.rex_server_size.set(None);
-            self.rex_viewport_size.set(known_viewport);
-        } else if self.rex_viewport_size.get_untracked() != known_viewport {
-            self.rex_viewport_size.set(known_viewport);
         }
         self.rex.update(|r| {
             let switched = r.pane_target.as_ref() != Some(&key);
             if switched {
                 r.pane = None;
             }
-            r.pane_target = Some(key);
+            r.pane_target = Some(key.clone());
             r.pane_loading = switched || r.pane.is_none();
             r.pane_error = None;
+            r.pane_exited = false;
             r.pane_live = true;
         });
         let vt_only = !crate::terminal::supports_snapshot();
@@ -173,6 +176,8 @@ impl Host {
                 r.pane_loading = false;
                 r.pane_error = Some("The host did not hear that.".to_owned());
             });
+        } else if let Some((cols, rows)) = known_viewport {
+            self.rex_resize(key.0, key.1, key.2, cols, rows);
         }
     }
 
@@ -180,8 +185,6 @@ impl Host {
         rex_feed::RexFeedSignals {
             ready: self.rex_stream_ready,
             unsupported: self.rex_stream_unsupported,
-            server_size: self.rex_server_size,
-            viewport_size: self.rex_viewport_size,
             text_rev: self.rex_text_rev,
         }
     }
@@ -191,15 +194,11 @@ impl Host {
         key: (String, String, String),
         view: ComponentRef<nsh_base::Terminal>,
     ) -> u64 {
-        let mount_id = self.rex_feed.with(|feed| feed.mount(key, view));
-        self.rex_viewport_size.set(None);
-        mount_id
+        self.rex_feed.with(|feed| feed.mount(key, view))
     }
 
     pub(crate) fn rex_unmount_terminal(&self, mount_id: u64) {
-        if self.rex_feed.with(|feed| feed.unmount(mount_id)) {
-            self.rex_viewport_size.set(None);
-        }
+        self.rex_feed.with(|feed| feed.unmount(mount_id));
     }
 
     pub(crate) fn rex_terminal_sized(&self, mount_id: u64, key: &(String, String, String), cols: u16, rows: u16) {
@@ -228,24 +227,9 @@ impl Host {
     /// Claims PTY sizing for the active Rex terminal when the user types or interacts, sending
     /// `Call::RexResize` only if the viewport size differs from the server's current grid.
     pub(crate) fn rex_claim_size(&self, key: &(String, String, String)) {
-        if let Some((cols, rows)) = self.rex_feed.with(|feed| feed.claim_size(key, false)) {
+        if let Some((cols, rows)) = self.rex_feed.with(|feed| feed.claim_size(key)) {
             self.rex_resize(key.0.clone(), key.1.clone(), key.2.clone(), cols, rows);
         }
-    }
-
-    /// Explicitly fits the remote Rex PTY to Alton's current viewport size.
-    pub(crate) fn rex_fit_terminal(&self, key: &(String, String, String)) {
-        if let Some((cols, rows)) = self.rex_feed.with(|feed| feed.claim_size(key, true)) {
-            self.rex_resize(key.0.clone(), key.1.clone(), key.2.clone(), cols, rows);
-        }
-    }
-
-    pub(crate) fn rex_server_size(&self) -> Option<(u16, u16)> {
-        self.rex_server_size.get()
-    }
-
-    pub(crate) fn rex_viewport_size(&self) -> Option<(u16, u16)> {
-        self.rex_viewport_size.get()
     }
 
     pub(crate) fn rex_stream_ready(&self) -> bool {
@@ -385,4 +369,12 @@ impl Host {
             });
         }
     }
+}
+
+#[test]
+fn rex_pane_gone_only_for_missing_terminal_or_session() {
+    assert!(pane_gone("request Rex terminal data ticket: Rex not_found: block not found: block:1", "s", "block:1"));
+    assert!(pane_gone("Rex session `s` not found.", "s", "b"));
+    assert!(!pane_gone("Rex not_found: ticket expired", "s", "b"));
+    assert!(!pane_gone("connection lost", "s", "b"));
 }
