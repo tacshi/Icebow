@@ -177,6 +177,7 @@ mod tests {
             repository: true,
             branch: None,
             github: false,
+            goals: Vec::new(),
             github_repo: None,
             added_ms: 0,
         };

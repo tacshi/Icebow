@@ -25,6 +25,7 @@ fn project(name: &str, added_ms: u64) -> Project {
         repository: true,
         branch: None,
         github: false,
+        goals: Vec::new(),
         github_repo: None,
         added_ms,
     }

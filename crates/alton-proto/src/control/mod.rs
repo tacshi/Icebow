@@ -373,6 +373,8 @@ pub enum Call {
         #[serde(default)]
         then: Option<Saying>,
     },
+    #[serde(rename = "goals.edit")]
+    EditGoal { project: ProjectId, id: i64, edit: crate::GoalEdit },
     #[serde(rename = "projects.add")]
     AddProject { path: String },
     #[serde(rename = "projects.remove")]
@@ -1169,6 +1171,8 @@ mod quotes {
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Saying {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub goal: Option<i64>,
     pub text: String,
     #[serde(default)]
     pub projects: Vec<ProjectId>,

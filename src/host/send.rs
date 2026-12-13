@@ -468,7 +468,16 @@ impl Host {
         self.home.with(|home| home.as_deref().map_or_else(|| path.to_owned(), |home| from_home(path, home))).into()
     }
 
+    pub(crate) fn select_goal(&self, goal: Option<i64>) {
+        self.draft_goal.set(goal);
+    }
+
+    pub(crate) fn selected_goal(&self) -> Option<i64> {
+        self.draft_goal.get()
+    }
+
     pub(crate) fn work_in(&self, project: &ProjectId) {
+        self.draft_goal.set(None);
         batch(|| {
             self.chosen.set(vec![project.clone()]);
             self.chosen_used.set(false);
@@ -486,6 +495,7 @@ impl Host {
     }
 
     pub(crate) fn work_in_no_folder(&self) {
+        self.draft_goal.set(None);
         batch(|| {
             self.chosen.set(Vec::new());
             self.chosen_used.set(false);
@@ -493,6 +503,7 @@ impl Host {
     }
 
     pub(crate) fn toggle_project(&self, project: &ProjectId) {
+        self.draft_goal.set(None);
         batch(|| {
             self.chosen.update(|chosen| match chosen.iter().position(|id| id == project) {
                 Some(at) => drop(chosen.remove(at)),
@@ -598,6 +609,9 @@ impl Host {
     }
 
     pub(super) fn open_as(&self, to: Option<SessionId>) {
+        if to.is_some() {
+            self.draft_goal.set(None);
+        }
         if let Some((_, prev)) = self.drafts.follow(self.place().home(), to.clone()) {
             self.flush_draft_for(&prev);
         }
@@ -823,9 +837,11 @@ impl Host {
         let projects = if starts { self.chosen.get_untracked() } else { Vec::new() };
         let preferred = if starts { preferred } else { Vec::new() };
         let agent = if starts { self.agent.get_untracked() } else { None };
+        let goal = if starts { self.draft_goal.get_untracked() } else { None };
         let (mentions, there) = Self::partition_pointed(pointed, &home);
         let said = move |files: Vec<String>, brought: Vec<Brought>| {
             let saying = Saying {
+                goal,
                 text,
                 projects,
                 session: open.clone(),

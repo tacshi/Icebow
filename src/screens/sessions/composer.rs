@@ -1370,6 +1370,7 @@ pub(super) fn bar(
                     .child(remote_voice_pill())
                     .child(context_nudge_pill(desk))
                     .child(sidecar_route_pill(desk))
+                    .child(super::goals::composer(desk))
                     .child(editing(desk))
                     .child(goes_along(desk, field))
                     .into_element(),

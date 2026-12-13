@@ -706,6 +706,7 @@ pub(crate) struct Host {
     sessions_heard: Signal<bool>,
     flush_drafts_after_snapshot: Stored<bool>,
     projects: Signal<Vec<Project>>,
+    draft_goal: Signal<Option<i64>>,
     chosen: Signal<Vec<ProjectId>>,
     chosen_used: Signal<bool>,
     agent: Signal<Option<String>>,
@@ -840,6 +841,7 @@ impl Host {
                 sessions_heard: signal(false),
                 flush_drafts_after_snapshot: stored(false),
                 projects: signal(Vec::new()),
+                draft_goal: signal(None),
                 chosen: signal(Vec::new()),
                 chosen_used: signal(false),
                 agent: signal(None),
@@ -994,6 +996,7 @@ impl Host {
         self.sessions.set(Vec::new());
         self.sessions_heard.set(false);
         self.projects.set(Vec::new());
+        self.draft_goal.set(None);
         self.chosen.set(Vec::new());
         self.chosen_used.set(false);
         self.agent.set(None);
@@ -1538,6 +1541,7 @@ impl Host {
     }
 
     pub(crate) fn close_session(&self) {
+        self.draft_goal.set(None);
         self.hide_start();
         self.shown.set(None);
         self.files.set(None);

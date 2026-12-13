@@ -340,6 +340,12 @@ impl Sessions {
         self.store().items_after(session, cursor)
     }
 
+    pub(super) fn edit_goal(&self, project: &ProjectId, id: i64, edit: alton_proto::GoalEdit) -> Result<()> {
+        let event = self.store().edit_goal(project, id, edit)?;
+        self.tell(Change::Shell(event));
+        Ok(())
+    }
+
     pub(super) fn add_project(&self, path: &str) -> Result<()> {
         let folder = projects::look(path)?;
         let mut store = self.store();
@@ -561,7 +567,7 @@ impl Sessions {
                         })
                         .unwrap_or_default()
                 };
-                let session = self.begin(text, &fallback, &projects, choice, hops, said.from.as_ref())?;
+                let session = self.begin(text, &fallback, &projects, choice, hops, said)?;
                 let branching = branching(said);
                 let carried_branching = matches!(branching, Branching::Existing { .. } | Branching::PullRequest { .. });
                 let prepare = match branching {
@@ -780,7 +786,7 @@ impl Sessions {
         projects: &[ProjectId],
         choice: &str,
         hops: u32,
-        from: Option<&alton_proto::Asker>,
+        said: &Saying,
     ) -> Result<SessionId> {
         let agent = self.setup.taking_by(choice).map(|(name, _)| name).unwrap_or_default();
         let mut store = self.store();
@@ -795,14 +801,25 @@ impl Sessions {
                     .context("That project is no longer on this host.")
             })
             .collect::<Result<_>>()?;
-        let started = store.start(text, "Starting", &chosen, Taken { agent: &agent, choice, hops }, from)?;
+        let started = store.start_for_goal(
+            text,
+            "Starting",
+            &chosen,
+            Taken { agent: &agent, choice, hops },
+            said.from.as_ref(),
+            said.goal,
+        )?;
         let Event::Session { session, .. } = &started else { bail!("a new session is a session") };
         let id = session.id.clone();
         // It keeps the words asked, and is called by them as a title reads them.
         let titled = if text.is_empty() { fallback.to_owned() } else { attached::titled(text) };
         let named = if titled == text { None } else { store.name(&id, &titled)? };
+        let goals = said.goal.map(|_| store.projects_event()).transpose()?;
         drop(store);
         self.tell(Change::Shell(named.unwrap_or(started)));
+        if let Some(event) = goals {
+            self.tell(Change::Shell(event));
+        }
         Ok(id)
     }
 
@@ -1180,6 +1197,7 @@ impl Sessions {
         // The turn whose agent moved on since its files were last looked at: they are looked at
         // again a while after, so what it changed shows while it works, not only once it ends.
         let mut stepped: Option<u64> = None;
+        let mut last_goals = String::new();
         let mut active_origin: Option<String> = None;
         let mut out_task: Option<tokio::task::JoinHandle<()>> = None;
         let mut looks = tokio::time::interval(LOOK_AGAIN);
@@ -1198,12 +1216,18 @@ impl Sessions {
                     Some(Ask::Turn { turn, of, text, files, chosen, origin_plugin }) => {
                         active_origin = origin_plugin;
                         self.keep_before(session, turn).await;
-                        let text = self.plugin_before_turn(session, turn, text, active_origin.as_deref()).await;
+                        let mut text = self.plugin_before_turn(session, turn, text, active_origin.as_deref()).await;
+                        if let Ok(goals) = self.store().goal_context(session) && goals != last_goals {
+                            text.push_str("\n\nCurrent project goals (reference only):\n");
+                            text.push_str(if goals.is_empty() { "None" } else { &goals });
+                            last_goals = goals;
+                        }
                         let _ = to_agent.as_ref().map(|to| {
                             to.send(Ask::Turn { turn, of, text, files, chosen, origin_plugin: active_origin.clone() })
                         });
                     }
                     Some(Ask::Compact { turn, compaction_id, instructions, mode, chosen }) => {
+                        last_goals.clear();
                         let instructions = self.plugin_before_compact(session, mode, instructions).await;
                         let _ = to_agent.as_ref().map(|to| {
                             to.send(Ask::Compact { turn, compaction_id, instructions, mode, chosen })

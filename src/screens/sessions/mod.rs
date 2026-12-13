@@ -13,6 +13,7 @@ mod diff_comment;
 mod feed;
 mod files;
 mod glance;
+mod goals;
 mod inbox;
 mod pages;
 

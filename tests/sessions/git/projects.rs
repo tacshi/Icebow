@@ -247,3 +247,76 @@ fn a_session_sent_for_shows_what_was_said_while_its_folder_is_still_being_made()
     assert_eq!(app.screen().count("text:/^Say what you want$/")?, 0, "it never went back to the start page");
     Ok(())
 }
+
+#[test]
+fn goals_start_a_linked_session_from_the_inbox() -> Result<(), String> {
+    let bench = Bench::new("goal-inbox");
+    let _host = bench.host(5);
+    let mut app = bench.mac(PANES);
+    app.wait_for("Nothing here yet")?;
+    bench.project("storefront");
+    app.wait_for("id:inbox >> id:goals")?;
+    app.press("id:inbox >> id:goals")?;
+    app.press("id:new-goal")?;
+    app.type_text("label:New goal", "Ship storefront")?;
+    app.press("Save")?;
+    app.wait_for("Open · Ship storefront")?;
+    app.press("Open · Ship storefront")?;
+    app.press("id:goal-session")?;
+    app.wait_for("Goal · Ship storefront · Unlink")?;
+    say(&mut app, "Review the changes")?;
+    app.wait_for("text:/^Nothing was done/")?;
+    app.wait_for("Goal · Ship storefront · Open")?;
+    Ok(())
+}
+
+#[test]
+fn goals_on_phone_can_be_completed_without_bookkeeping() -> Result<(), String> {
+    let bench = Bench::new("goals-phone");
+    let _host = bench.host(5);
+    bench.project("storefront");
+    alton_client::ask_once(
+        &bench.home,
+        alton_proto::Call::EditGoal {
+            project: alton_proto::ProjectId("p1".into()),
+            id: 0,
+            edit: alton_proto::GoalEdit::Create("Launch".into()),
+        },
+    )
+    .unwrap();
+    let mut app = bench.touch(PHONE);
+    app.wait_for("id:goals")?;
+    app.press("id:goals")?;
+    app.press("Open · Launch")?;
+    app.press("Edit goal")?;
+    app.type_text("label:Objective", "Release checkout")?;
+    app.press("Save")?;
+    app.wait_for("text:Release checkout")?;
+    app.press("Complete goal")?;
+    app.wait_for("Reopen goal")?;
+    app.press("Reopen goal")?;
+    app.wait_for("Complete goal")
+}
+
+#[test]
+fn goals_choose_one_project_before_showing_the_title_field() -> Result<(), String> {
+    let bench = Bench::new("goal-picker");
+    let _host = bench.host(5);
+    bench.project("storefront");
+    bench.project("billing");
+    let mut app = bench.mac(PANES);
+    app.wait_for("id:inbox >> id:goals")?;
+    app.press("id:inbox >> id:goals")?;
+    app.press("id:new-goal")?;
+    app.press("id:inbox >> text:billing")?;
+    app.wait_for("label:New goal")?;
+    assert_eq!(app.screen().count("label:New goal")?, 1);
+    app.type_text("label:New goal", "Invoices")?;
+    app.press("Save")?;
+    app.wait_for("Open · Invoices")?;
+    app.press("Open · Invoices")?;
+    app.press("Edit goal")?;
+    app.press("Delete goal")?;
+    app.press("Confirm delete goal")?;
+    app.wait_for("id:new-goal")
+}

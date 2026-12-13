@@ -16,6 +16,7 @@ use crate::{files::Worktree, projects::Folder};
 mod ci;
 mod claims;
 mod github;
+mod goals;
 pub(crate) mod plugins;
 mod schema;
 mod sessions;
@@ -45,6 +46,7 @@ pub(crate) struct Begun {
 
 /// What a new session opens with, besides its places.
 struct Opening<'a> {
+    goal: Option<i64>,
     title: &'a str,
     says: &'a str,
     taken: Taken<'a>,
@@ -411,6 +413,7 @@ fn project(row: &rusqlite::Row<'_>) -> rusqlite::Result<Project> {
         repository,
         branch: None,
         github,
+        goals: Vec::new(),
         github_repo: None,
         added_ms: row.get::<_, i64>(5)? as u64,
     })
@@ -418,7 +421,8 @@ fn project(row: &rusqlite::Row<'_>) -> rusqlite::Result<Project> {
 
 fn projects(db: &Connection, branches: &HashMap<String, Repository>) -> rusqlite::Result<Vec<Project>> {
     let mut all = db.prepare("SELECT id, name, path, repository, github, added_ms FROM projects ORDER BY id")?;
-    let all = all.query_map([], project)?.collect::<rusqlite::Result<Vec<_>>>()?;
+    let mut all = all.query_map([], project)?.collect::<rusqlite::Result<Vec<_>>>()?;
+    goals::load(db, &mut all)?;
     let seen = |mut project: Project| {
         if let Some(repository) = branches.get(&project.path) {
             project.branch.clone_from(&repository.branch);
@@ -621,6 +625,7 @@ impl Store {
         Ok(Some(event))
     }
 
+    #[cfg(test)]
     pub(crate) fn start(
         &mut self,
         title: &str,
@@ -629,8 +634,23 @@ impl Store {
         taken: Taken<'_>,
         from: Option<&Asker>,
     ) -> Result<Event> {
+        self.start_for_goal(title, says, projects, taken, from, None)
+    }
+
+    pub(crate) fn start_for_goal(
+        &mut self,
+        title: &str,
+        says: &str,
+        projects: &[Project],
+        taken: Taken<'_>,
+        from: Option<&Asker>,
+        goal: Option<i64>,
+    ) -> Result<Event> {
         let asked_by = from.map(serde_json::to_string).transpose()?;
-        self.open_session(Opening { title, says, taken, asked: true, asked_by, role: None }, &chosen_places(projects))
+        self.open_session(
+            Opening { goal, title, says, taken, asked: true, asked_by, role: None },
+            &chosen_places(projects),
+        )
     }
 
     /// Creates a draft parent session (`turns = 0`, resting in `done` state) when the user opens a
@@ -642,7 +662,7 @@ impl Store {
         projects: &[Project],
         taken: Taken<'_>,
     ) -> Result<Event> {
-        let opening = Opening { title, says, taken, asked: false, asked_by: None, role: None };
+        let opening = Opening { goal: None, title, says, taken, asked: false, asked_by: None, role: None };
         self.open_session(opening, &chosen_places(projects))
     }
 
@@ -659,13 +679,13 @@ impl Store {
         let shared: Vec<_> =
             places.iter().map(|place| (place.name.clone(), place.path.display().to_string(), false)).collect();
         let role = Some(serde_json::to_string(role)?);
-        self.open_session(Opening { title, says, taken, asked: true, asked_by: None, role }, &shared)
+        self.open_session(Opening { goal: None, title, says, taken, asked: true, asked_by: None, role }, &shared)
     }
 
     /// A new session in `places` (name, path, and whether the session made it): asked, it starts
     /// running its first turn; not, it rests as a draft with none.
     fn open_session(&mut self, opening: Opening<'_>, places: &[(String, String, bool)]) -> Result<Event> {
-        let Opening { title, says, taken, asked, asked_by, role } = opening;
+        let Opening { goal, title, says, taken, asked, asked_by, role } = opening;
         let tx = self.db.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
         let now = now_ms();
         let agents = push_agent(Vec::new(), taken.agent);
@@ -682,6 +702,9 @@ impl Store {
                 "INSERT INTO session_projects (session_id, position, name, path, made) VALUES (?1, ?2, ?3, ?4, ?5)",
                 params![id, position as i64, name, path, made],
             )?;
+        }
+        if let Some(goal) = goal {
+            goals::link_new(&tx, goal, id)?;
         }
         let event = changed(&tx, id)?;
         tx.commit()?;

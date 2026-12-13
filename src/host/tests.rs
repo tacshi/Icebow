@@ -404,6 +404,7 @@ fn sort_projects_by_recent_orders_by_latest_session_or_added_time_and_preserves_
         repository: true,
         branch: None,
         github: false,
+        goals: Vec::new(),
         github_repo: None,
         added_ms,
     };

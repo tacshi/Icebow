@@ -506,7 +506,31 @@ pub struct Opener {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Goal {
+    pub id: i64,
+    pub title: String,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub objective: String,
+    pub sessions: Vec<SessionId>,
+    #[serde(default)]
+    pub completed: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum GoalEdit {
+    Create(String),
+    Rename(String),
+    Objective(String),
+    Session(SessionId, bool),
+    Completed(bool),
+    Delete,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Project {
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub goals: Vec<Goal>,
     pub id: ProjectId,
     pub name: String,
     pub path: String,

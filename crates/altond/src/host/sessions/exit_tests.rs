@@ -10,7 +10,7 @@ async fn an_old_exit_preserves_the_new_agent_even_with_a_merged_pr() {
         crate::host::Host::open(&home, Duration::ZERO, None, vec![], vec![], None, Arc::new(Terminals::default()))
             .unwrap();
     let sessions = &host.sessions;
-    let session = sessions.begin("Cleanup race", "", &[], AGENT_AUTO, 0, None).unwrap();
+    let session = sessions.begin("Cleanup race", "", &[], AGENT_AUTO, 0, &alton_proto::Saying::default()).unwrap();
     let link = serde_json::from_value(json!({"kind":"pull_request","number":12,"repo":"studio/repo","state":"merged"}))
         .unwrap();
     sessions.store().link_github_item(&session, &link).unwrap();
@@ -107,7 +107,7 @@ async fn ending_a_turn_while_waiting_on_a_question_still_releases_claims() {
         crate::host::Host::open(&home, Duration::ZERO, None, vec![], vec![], None, Arc::new(Terminals::default()))
             .unwrap();
     let sessions = &host.sessions;
-    let session = sessions.begin("Claim release", "", &[], AGENT_AUTO, 0, None).unwrap();
+    let session = sessions.begin("Claim release", "", &[], AGENT_AUTO, 0, &alton_proto::Saying::default()).unwrap();
     let claimed = host.claim(&session, "the browser", "Checking checkout", 1, &[]).await.unwrap();
     assert!(claimed.contains("is yours"), "{claimed}");
     assert_eq!(sessions.store().claims().unwrap().len(), 1);
@@ -140,7 +140,7 @@ async fn steering_ignores_live_agents_whose_channel_is_closed() {
         crate::host::Host::open(&home, Duration::ZERO, None, vec![], vec![], None, Arc::new(Terminals::default()))
             .unwrap();
     let sessions = &host.sessions;
-    let session = sessions.begin("Closed steer", "", &[], AGENT_AUTO, 0, None).unwrap();
+    let session = sessions.begin("Closed steer", "", &[], AGENT_AUTO, 0, &alton_proto::Saying::default()).unwrap();
     let (asks, rx) = mpsc::unbounded_channel();
     sessions.live().insert(
         session.clone(),
@@ -176,7 +176,8 @@ async fn agent_exit_settles_stuck_running_session_and_guard_recovers_from_panic(
     let sessions = &host.sessions;
 
     // 1. A panicked agent task settles a Running session via AgentExitGuard.
-    let panicked_session = sessions.begin("Panicked turn", "", &[], AGENT_AUTO, 0, None).unwrap();
+    let panicked_session =
+        sessions.begin("Panicked turn", "", &[], AGENT_AUTO, 0, &alton_proto::Saying::default()).unwrap();
     let (asks, _rx) = mpsc::unbounded_channel();
     sessions.live().insert(
         panicked_session.clone(),
@@ -207,7 +208,8 @@ async fn agent_exit_settles_stuck_running_session_and_guard_recovers_from_panic(
     assert_eq!(after_panic.state, SessionState::Stopped);
 
     // 2. Normal exit while a post-turn plan card is Waiting keeps the card intact.
-    let waiting_session = sessions.begin("Waiting plan", "", &[], AGENT_AUTO, 0, None).unwrap();
+    let waiting_session =
+        sessions.begin("Waiting plan", "", &[], AGENT_AUTO, 0, &alton_proto::Saying::default()).unwrap();
     let _ = sessions.asking.end(&waiting_session, SessionState::Done, "Done.").unwrap();
     let request = Request {
         id: "plan-1".into(),

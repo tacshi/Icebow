@@ -476,6 +476,7 @@ fn made_places_does_not_touch_disk_and_resolve_skips_git_slug_when_unneeded() {
         repository: false,
         branch: None,
         github: false,
+        goals: Vec::new(),
         github_repo: None,
         added_ms: 0,
     };
@@ -970,6 +971,7 @@ fn worktree_branches_switched_preserves_made_through_trunk_and_recovers_on_new_b
         repository: true,
         branch: Some("main".into()),
         github: false,
+        goals: Vec::new(),
         github_repo: None,
         added_ms: 0,
     };
@@ -1039,4 +1041,38 @@ fn multi_pr_session_waits_for_all_open_prs_before_auto_settling() {
     assert!(store.open_pull_links(&session).is_empty());
 
     let _ = std::fs::remove_dir_all(&folder);
+}
+
+#[test]
+fn goals_survive_restart_and_guard_completion_and_membership() {
+    use alton_proto::GoalEdit::*;
+    let (folder, mut store) = fresh("goals");
+    let repo = Folder { path: "/code/api".into(), repository: false, branch: None, slug: None };
+    store.add_project("api", &repo).unwrap();
+    let p = ProjectId("p1".into());
+    store.edit_goal(&p, 0, Create("Release".into())).unwrap();
+    store.edit_goal(&p, 1, Objective("Ship checkout".into())).unwrap();
+    let taken = || Taken { agent: "a", choice: "auto", hops: 0 };
+    let projects = store.projects().unwrap();
+    assert!(store.start_for_goal("wrong", "", &[], taken(), None, Some(1)).is_err());
+    store.start_for_goal("test", "", &projects, taken(), None, Some(1)).unwrap();
+    store.start("review", "", &projects, taken(), None).unwrap();
+    store.edit_goal(&p, 1, Session(SessionId("w2".into()), true)).unwrap();
+    drop(store);
+    let mut store = Store::open(&folder.join("state.sqlite")).unwrap();
+    let Event::Snapshot { projects, .. } = store.snapshot().unwrap() else { panic!() };
+    let g = &projects[0].goals[0];
+    assert_eq!(g.sessions, [SessionId("w1".into()), SessionId("w2".into())]);
+    assert!(!g.completed);
+    assert_eq!(store.goal_context(&g.sessions[0]).unwrap(), "- Release — Ship checkout");
+    store.edit_goal(&p, 1, Completed(true)).unwrap();
+    assert!(store.goal_context(&g.sessions[0]).unwrap().is_empty());
+    assert!(store.start_for_goal("late", "", &projects, taken(), None, Some(1)).is_err());
+    store.edit_goal(&p, 1, Completed(false)).unwrap();
+    store.edit_goal(&p, 1, Session(SessionId("w1".into()), false)).unwrap();
+    assert_eq!(store.projects().unwrap()[0].goals[0].sessions.len(), 1);
+    store.edit_goal(&p, 1, Delete).unwrap();
+    assert!(store.projects().unwrap()[0].goals.is_empty());
+    assert!(store.summary(&SessionId("w1".into())).unwrap().is_some());
+    std::fs::remove_dir_all(folder).unwrap();
 }

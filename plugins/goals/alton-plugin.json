@@ -1,0 +1,119 @@
+{
+  "id": "goals",
+  "name": "Goal Tracker",
+  "version": "0.1.0",
+  "description": "Track criteria, dependencies, decisions and verification for Alton goals in Stage.",
+  "tier": "subprocess",
+  "runtime": {
+    "command": [
+      "node",
+      "server.mjs"
+    ],
+    "persistent": true
+  },
+  "inject": [
+    "canvas",
+    "tools",
+    "storage",
+    "goals.read",
+    "goals.write"
+  ],
+  "permissions": {
+    "network": [],
+    "filesystem": "none"
+  },
+  "canvases": [
+    {
+      "id": "board",
+      "title": "Goal Tracker",
+      "file": "board.html",
+      "focus": "passive"
+    }
+  ],
+  "tools": [
+    {
+      "name": "list",
+      "description": "List projects, goals and their tracking entries on this host.",
+      "read_only": true,
+      "auto_allow": false,
+      "input_schema": {
+        "type": "object",
+        "properties": {},
+        "required": []
+      }
+    },
+    {
+      "name": "manage",
+      "description": "Create or update a goal, or link or unlink this session. Use project ID for create and goal ID otherwise.",
+      "read_only": false,
+      "auto_allow": false,
+      "input_schema": {
+        "type": "object",
+        "properties": {
+          "action": {
+            "type": "string",
+            "enum": [
+              "create",
+              "rename",
+              "objective",
+              "link",
+              "unlink",
+              "complete",
+              "reopen"
+            ]
+          },
+          "goal": {
+            "type": "integer"
+          },
+          "text": {
+            "type": "string"
+          },
+          "project": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "action"
+        ]
+      }
+    },
+    {
+      "name": "track",
+      "description": "Record a criterion, dependency (target goal ID), decision or verification. Use entry ID for check, uncheck or remove.",
+      "read_only": false,
+      "auto_allow": false,
+      "input_schema": {
+        "type": "object",
+        "properties": {
+          "action": {
+            "type": "string",
+            "enum": [
+              "criterion",
+              "dependency",
+              "decision",
+              "verification",
+              "check",
+              "uncheck",
+              "remove"
+            ]
+          },
+          "goal": {
+            "type": "integer"
+          },
+          "text": {
+            "type": "string"
+          },
+          "target": {
+            "type": "integer"
+          },
+          "entry": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "action"
+        ]
+      }
+    }
+  ]
+}

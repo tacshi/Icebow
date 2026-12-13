@@ -350,6 +350,7 @@ fn build_inbox(
     let groups = view()
         .gap_3()
         .child(remote_new_row)
+        .child(super::goals::panel(desk))
         .child(when(
             move || needs_total() > 0,
             move || {
