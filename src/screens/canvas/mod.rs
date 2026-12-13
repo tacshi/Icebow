@@ -20,8 +20,11 @@ use nsh_core::{
     color::Rgba,
     element::{Owner, create_root},
     prelude::*,
+    webview::{DownloadDestination, WebDownload, WebDownloadPending, WebDownloadState},
 };
 use serde_json::{Value, json};
+
+mod print;
 
 use crate::{
     desk::Desk,
@@ -79,18 +82,81 @@ fn canvas_html_file_name(preferred: &str) -> String {
     format!("{stem}.html")
 }
 
-fn unique_html_file_name(folder: &Path, name: &str) -> String {
+fn mime_extension(mime_type: Option<&str>) -> Option<&'static str> {
+    let mime = mime_type?.split(';').next()?.trim().to_ascii_lowercase();
+    match mime.as_str() {
+        "application/pdf" => Some("pdf"),
+        "image/png" => Some("png"),
+        "image/jpeg" => Some("jpg"),
+        "image/webp" => Some("webp"),
+        "image/svg+xml" => Some("svg"),
+        "text/csv" => Some("csv"),
+        "text/html" => Some("html"),
+        "application/json" => Some("json"),
+        "text/plain" => Some("txt"),
+        _ => None,
+    }
+}
+
+fn is_offline_download_url(url: &str) -> bool {
+    let trimmed = url.trim();
+    trimmed.is_empty()
+        || trimmed
+            .get(..5)
+            .is_some_and(|prefix| prefix.eq_ignore_ascii_case("blob:") || prefix.eq_ignore_ascii_case("data:"))
+}
+
+fn sanitize_download_file_name(suggested: &str, mime_type: Option<&str>) -> String {
+    let leaf = suggested.rsplit(['/', '\\']).next().unwrap_or("");
+    let cleaned: String = leaf
+        .trim()
+        .chars()
+        .map(|c| match c {
+            '/' | '\\' | ':' | '*' | '?' | '"' | '<' | '>' | '|' => '-',
+            c if c.is_control() => ' ',
+            c => c,
+        })
+        .collect();
+    let cleaned = cleaned.trim().trim_matches('.');
+    if cleaned.is_empty() {
+        return match mime_extension(mime_type) {
+            Some(ext) => format!("canvas-export.{ext}"),
+            None => "canvas-export".to_owned(),
+        };
+    }
+    let has_ext = cleaned.rsplit_once('.').is_some_and(|(stem, ext)| {
+        !stem.is_empty() && !ext.is_empty() && ext.len() <= 6 && ext.chars().all(|c| c.is_ascii_alphanumeric())
+    });
+    if has_ext {
+        cleaned.to_owned()
+    } else if let Some(ext) = mime_extension(mime_type) {
+        format!("{cleaned}.{ext}")
+    } else {
+        cleaned.to_owned()
+    }
+}
+
+fn unique_file_name(folder: &Path, name: &str) -> String {
     if !folder.join(name).exists() {
         return name.to_owned();
     }
-    let stem = name.strip_suffix(".html").unwrap_or(name);
+    let split = name.rsplit_once('.').filter(|(stem, ext)| {
+        !stem.is_empty() && !ext.is_empty() && ext.len() <= 6 && ext.chars().all(|c| c.is_ascii_alphanumeric())
+    });
     for n in 2..10_000 {
-        let candidate = format!("{stem} {n}.html");
+        let candidate = match split {
+            Some((stem, ext)) => format!("{stem} {n}.{ext}"),
+            None => format!("{name} {n}"),
+        };
         if !folder.join(&candidate).exists() {
             return candidate;
         }
     }
     name.to_owned()
+}
+
+fn unique_html_file_name(folder: &Path, name: &str) -> String {
+    unique_file_name(folder, name)
 }
 
 fn folder_name(file: &Path) -> String {
@@ -248,8 +314,40 @@ fn format_canvas_send_quote(canvas_id: &str, payload: &Value) -> Option<alton_pr
 
 /// Builds the pre-content JS shim exposing `window.alton` and applying Alton's theme tokens.
 pub(crate) fn bridge_script(initial_state: &Value, initial_theme: &Value) -> String {
+    bridge_script_with_print(initial_state, initial_theme, print::INTERCEPT_WINDOW_PRINT)
+}
+
+pub(crate) fn bridge_script_with_print(initial_state: &Value, initial_theme: &Value, intercept_print: bool) -> String {
     let state_js = js_json(initial_state);
     let theme_js = js_json(initial_theme);
+    let print_js = if intercept_print {
+        r#"
+  let nextPrintId = 0;
+  const printTokens = new Set();
+  window.__altonTakePrintToken = function(expected) {
+    if (typeof expected === 'string' && printTokens.delete(expected)) {
+      return 'match';
+    }
+    return '';
+  };
+  window.print = function() {
+    try { window.dispatchEvent(new Event('beforeprint')); } catch (_) {}
+    if (!post) return;
+    const token = 'p' + (++nextPrintId) + '_' + Math.random().toString(36).slice(2, 12);
+    if (printTokens.size >= 8) {
+      const oldest = printTokens.values().next().value;
+      if (oldest !== undefined) printTokens.delete(oldest);
+    }
+    printTokens.add(token);
+    post(JSON.stringify({
+      type: 'print',
+      token,
+      title: (document && typeof document.title === 'string') ? document.title : '',
+    }));
+  };"#
+    } else {
+        ""
+    };
     format!(
         r#"(function() {{
   const post = window.nsh && typeof window.nsh.postMessage === 'function'
@@ -363,7 +461,7 @@ pub(crate) fn bridge_script(initial_state: &Value, initial_theme: &Value) -> Str
     alton.theme = next;
     applyThemeVars(next);
     themeListeners.forEach((fn) => {{ try {{ fn(next); }} catch (e) {{ console.error(e); }} }});
-  }};
+  }};{print_js}
   applyThemeVars(alton.theme);
   document.addEventListener('DOMContentLoaded', () => applyThemeVars(alton.theme), {{ once: true }});
 }})();"#
@@ -672,8 +770,93 @@ impl Surface for CanvasSurface {
                             }
                         }
                     }
+                    Some("print") => {
+                        let token = parsed["token"].as_str().unwrap_or_default();
+                        if !print::is_valid_print_token(token) {
+                            return;
+                        }
+                        let page_title = parsed["title"].as_str().unwrap_or_default();
+                        let canvas = untracked(|| host.canvas(&msg_scope, &msg_producer, &msg_id));
+                        let canvas_title = canvas.as_ref().map(|c| c.title.as_str()).unwrap_or_default();
+                        let job_title = print::sanitize_print_job_title(page_title, canvas_title, &msg_id);
+                        let token = token.to_owned();
+                        #[cfg(target_os = "android")]
+                        let on_unsupported = {
+                            let fallback_title = job_title.clone();
+                            let fallback_id = msg_id.clone();
+                            let fallback_standalone = canvas.map(|c| {
+                                let theme_json = untracked(current_theme_json);
+                                build_standalone_canvas_html(&c.html, &c.title, &c.state, Some(&theme_json))
+                            });
+                            move || {
+                                if let Some(standalone) = fallback_standalone {
+                                    export_canvas_html(host, fallback_title, fallback_id, standalone, false, |_| {});
+                                }
+                            }
+                        };
+                        #[cfg(not(target_os = "android"))]
+                        let on_unsupported = || {};
+                        print::print_canvas_webview(token, job_title, on_unsupported);
+                    }
                     _ => {}
                 }
+            })
+            .on_download_pending(move |pending: &WebDownloadPending| {
+                let pending = pending.clone();
+                if !is_offline_download_url(&pending.url) {
+                    spawn(async move {
+                        let _ = pending.cancel().await;
+                    });
+                    return;
+                }
+                let folder = downloads();
+                let file_name = sanitize_download_file_name(&pending.filename, pending.mime_type.as_deref());
+                spawn(async move {
+                    let prepared = off_thread(move || {
+                        std::fs::create_dir_all(&folder)
+                            .map_err(|why| format!("Could not prepare downloads folder: {why}"))?;
+                        let unique = unique_file_name(&folder, &file_name);
+                        Ok::<PathBuf, String>(folder.join(unique))
+                    })
+                    .await;
+                    match prepared {
+                        Some(Ok(place)) => {
+                            if let Err(why) = pending.accept(DownloadDestination::new(place)).await {
+                                host.say(format!("Could not save file: {why}"));
+                            }
+                        }
+                        Some(Err(why)) => {
+                            let _ = pending.cancel().await;
+                            host.say(why);
+                        }
+                        None => {
+                            let _ = pending.cancel().await;
+                            host.say("Could not prepare downloads folder.");
+                        }
+                    }
+                });
+            })
+            .on_download(move |download: &WebDownload| match download.state {
+                WebDownloadState::Finished => {
+                    let place = download.path.clone();
+                    let name = place
+                        .file_name()
+                        .map(|n| n.to_string_lossy().into_owned())
+                        .filter(|n| !n.is_empty())
+                        .unwrap_or_else(|| download.filename.clone());
+                    if cfg!(any(target_os = "ios", target_os = "android")) {
+                        spawn(async move {
+                            let _ = nsh_extra::share::show(nsh_extra::share::ShareRequest::new().file(&place)).await;
+                        });
+                    } else {
+                        host.say(format!("Saved {name} to {}.", folder_name(&place)));
+                    }
+                }
+                WebDownloadState::Failed => {
+                    let why = download.message.as_deref().unwrap_or("Download failed.");
+                    host.say(format!("Could not save file: {why}"));
+                }
+                WebDownloadState::Started | WebDownloadState::Cancelled | _ => {}
             });
 
         let share_open = self.share_open;
@@ -1275,5 +1458,45 @@ mod tests {
         );
         assert_eq!(format_canvas_send_quote("deploy-board", &Value::Null), None);
         assert_eq!(format_canvas_send_quote("deploy-board", &json!("   ")), None);
+    }
+
+    #[test]
+    fn bridge_script_wires_window_print_only_when_intercept_enabled() {
+        let bridged = bridge_script_with_print(&json!({}), &json!({ "dark": true }), true);
+        assert!(bridged.contains("window.__altonTakePrintToken = function(expected)"));
+        assert!(bridged.contains("window.print = function()"));
+        assert!(bridged.contains("new Event('beforeprint')"));
+        assert!(bridged.contains("type: 'print'"));
+
+        let native = bridge_script_with_print(&json!({}), &json!({ "dark": true }), false);
+        assert!(!native.contains("window.print = function()"));
+        assert!(!native.contains("window.__altonTakePrintToken"));
+    }
+
+    #[test]
+    fn canvas_downloads_allow_only_offline_schemes_and_sanitize_file_names() {
+        assert!(is_offline_download_url("blob:null/1234"));
+        assert!(is_offline_download_url("BLOB:about:blank/abc"));
+        assert!(is_offline_download_url("data:application/pdf;base64,JVBERi0="));
+        assert!(is_offline_download_url(""));
+        assert!(!is_offline_download_url("https://example.com/file.pdf"));
+        assert!(!is_offline_download_url("http://127.0.0.1:8080/x.pdf"));
+        assert!(!is_offline_download_url("file:///etc/passwd"));
+
+        assert_eq!(sanitize_download_file_name("flyer.pdf", Some("application/pdf")), "flyer.pdf");
+        assert_eq!(sanitize_download_file_name("../../evil/soflover:a5.pdf", None), "soflover-a5.pdf");
+        assert_eq!(sanitize_download_file_name("flyer", Some("application/pdf")), "flyer.pdf");
+        assert_eq!(sanitize_download_file_name("", Some("application/pdf; charset=utf-8")), "canvas-export.pdf");
+        assert_eq!(sanitize_download_file_name("...", None), "canvas-export");
+
+        let dir = std::env::temp_dir().join(format!("alton-canvas-dl-test-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        assert_eq!(unique_file_name(&dir, "flyer.pdf"), "flyer.pdf");
+        std::fs::write(dir.join("flyer.pdf"), b"1").unwrap();
+        assert_eq!(unique_file_name(&dir, "flyer.pdf"), "flyer 2.pdf");
+        std::fs::write(dir.join("flyer 2.pdf"), b"2").unwrap();
+        assert_eq!(unique_file_name(&dir, "flyer.pdf"), "flyer 3.pdf");
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }
