@@ -932,6 +932,14 @@ fn read(mut reader: Box<dyn Read + Send>, pty: &Pty, terminals: &Terminals) {
         match reader.read(&mut chunk) {
             Ok(0) | Err(_) => return,
             Ok(n) => {
+                #[cfg(windows)]
+                let compacted = {
+                    let rows = held(&pty.shell).rows;
+                    alton_proto::compact_viewport_repaints(&chunk[..n], rows)
+                };
+                #[cfg(windows)]
+                let bytes: &[u8] = compacted.as_ref();
+                #[cfg(not(windows))]
                 let bytes = &chunk[..n];
                 pty.show(bytes);
                 let maybe_url_hint = bytes.contains(&b':') || bytes.windows(4).any(|w| w.eq_ignore_ascii_case(b"port"));

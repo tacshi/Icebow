@@ -29,7 +29,7 @@ use std::{
 use nsh_core::{
     element::{Style, measure_text},
     prelude::*,
-    time::{Instant, now},
+    time::{Instant, now, unix_ms},
 };
 
 pub use self::{
@@ -209,6 +209,10 @@ struct Term {
     /// Whether the view was collapsed (`display: none`), so its first non-empty
     /// layout on reveal applies immediately without the drag settle delay.
     hidden: Rc<Cell<bool>>,
+    /// Whether the scrollback list is pinned to the bottom so viewport resizes
+    /// (such as restoring from fullscreen or keyboard show/hide) keep the active
+    /// screen in view instead of exposing scrollback when the viewport shrinks.
+    at_end: Rc<Cell<bool>>,
     rev: Signal<u64>,
     cx: Scope<TerminalEvent>,
     sink: ElementRef,
@@ -363,6 +367,7 @@ impl Term {
         if matches!(outcome, Ok(Some(_))) {
             self.rev.update(|r| *r += 1);
             if !self.emu.borrow().modes().alternate_screen {
+                self.at_end.set(true);
                 self.rows.scroll_to_end(false);
             }
         }
@@ -399,6 +404,7 @@ impl Term {
     fn send_input(&self, data: &str) {
         if !data.is_empty() {
             if !self.emu.borrow().modes().alternate_screen {
+                self.at_end.set(true);
                 self.rows.scroll_to_end(false);
             }
             self.send(data);
@@ -450,6 +456,9 @@ impl Term {
         }
         self.emu.borrow_mut().resize(size);
         self.rev.update(|r| *r += 1);
+        if self.at_end.get() && !self.emu.borrow().modes().alternate_screen {
+            self.rows.scroll_to_end(false);
+        }
     }
 
     fn apply_size(&self, size: TerminalSize) {
@@ -462,6 +471,9 @@ impl Term {
         if self.auto_resize.get_untracked() {
             self.emu.borrow_mut().resize(size);
             self.rev.update(|r| *r += 1);
+            if self.at_end.get() && !self.emu.borrow().modes().alternate_screen {
+                self.rows.scroll_to_end(false);
+            }
         }
         self.cx
             .emit(TerminalEvent::Resize(size.cols as u32, size.rows as u32));
@@ -642,6 +654,7 @@ pub fn Terminal(props: TerminalProps, cx: Scope<TerminalEvent>) -> impl IntoElem
         size: Rc::new(Cell::new(None)),
         pending: Rc::new(Cell::new(None)),
         hidden: Rc::new(Cell::new(false)),
+        at_end: Rc::new(Cell::new(true)),
         rev: signal(0),
         cx,
         sink: element_ref(),
@@ -675,12 +688,35 @@ pub fn Terminal(props: TerminalProps, cx: Scope<TerminalEvent>) -> impl IntoElem
         }
     };
     let row_term = term.clone();
+    let touched = Rc::new(Cell::new(f64::MIN));
+    let (wheeled, dragged) = (touched.clone(), touched.clone());
+    let seen_scroll = Cell::new((0.0_f32, 0.0_f32, 0.0_f32));
+    let scroll_at_end = term.at_end.clone();
     let rows = list(count, move |at| {
         row(row_term.clone(), props, font, cell_width, lh, at)
     })
     .element_ref(&term.rows)
     .follow_end(move || lh.get() * 2.0)
     .estimated_item_size(lh.get_untracked())
+    .on_wheel(move |_: &WheelEvent| wheeled.set(unix_ms()))
+    .on_scroll_drag_start(move |_: &Point<Points>| dragged.set(unix_ms()))
+    .on_scroll(move |moved: &ScrollEvent| {
+        let content_h = moved.content_size.height.0;
+        let view_h = moved.size.height.0;
+        let end = (content_h - view_h).max(0.0);
+        let at = moved.offset.y.0;
+        let (prev_y, prev_content_h, prev_view_h) = seen_scroll.replace((at, content_h, view_h));
+        let went_up = at < prev_y - 1.0;
+        let same_geometry =
+            (content_h - prev_content_h).abs() <= 0.5 && (view_h - prev_view_h).abs() <= 0.5;
+        let by_person = unix_ms() - touched.get() < 600.0;
+        let threshold = lh.get_untracked().0 * 2.0;
+        if end - at <= threshold {
+            scroll_at_end.set(true);
+        } else if went_up && (by_person || same_geometry) {
+            scroll_at_end.set(false);
+        }
+    })
     // A tap on the lines reaches the press that focuses the sink, while
     // the keyboard shows for another input or for the terminal itself: a
     // scroll view's tap otherwise only dismisses the keyboard (iOS,

@@ -71,7 +71,7 @@ pub use sidecar::{
     valid_sidecar_handle,
 };
 pub use sync::{SharedConfig, SyncedPiece, SyncedText};
-pub use terminal::{Cells, DevServer, Ran, Shell, TerminalId};
+pub use terminal::{Cells, DevServer, Ran, Shell, TerminalId, compact_viewport_repaints};
 pub use wire::{
     Bytes, COMPRESSED_FLAG, Feature, FrameError, Hello, MAX_FRAME, Reader, agree, encode_wire_bytes, try_encode_wire,
 };
