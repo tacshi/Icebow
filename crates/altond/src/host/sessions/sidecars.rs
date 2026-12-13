@@ -39,6 +39,8 @@ pub(super) const READ_ONLY_DISABLED_TOOLS: &[&str] = &[
     "message_session",
     "run_on_computer",
     "remote_job",
+    "message_rex",
+    "start_rex",
     "request_github_approval",
     "link_github_item",
     "watch_pull_request",
@@ -881,8 +883,8 @@ mod tests {
     use alton_proto::{SessionId, SidecarContextMode};
 
     use super::{
-        SIDECAR_DISABLED_TOOLS, Shared, bind_sidecar_child, build_diff_pack, resolve_context_mode, sidecar_child,
-        sidecar_children, unbind_sidecar_child,
+        READ_ONLY_DISABLED_TOOLS, SIDECAR_DISABLED_TOOLS, Shared, bind_sidecar_child, build_diff_pack,
+        resolve_context_mode, sidecar_child, sidecar_children, unbind_sidecar_child,
     };
 
     #[test]
@@ -928,6 +930,10 @@ mod tests {
         assert!(pack.contains("fn fresh() {}"), "{pack}");
         assert!(pack.contains("More new files (untracked; inspect directly):\nblob.bin"), "{pack}");
         assert!(SIDECAR_DISABLED_TOOLS.contains(&"consult"));
+        assert!(READ_ONLY_DISABLED_TOOLS.contains(&"message_rex"));
+        assert!(READ_ONLY_DISABLED_TOOLS.contains(&"start_rex"));
+        assert!(!READ_ONLY_DISABLED_TOOLS.contains(&"list_rex"));
+        assert!(!READ_ONLY_DISABLED_TOOLS.contains(&"read_rex"));
         let _ = std::fs::remove_dir_all(&repo);
     }
 

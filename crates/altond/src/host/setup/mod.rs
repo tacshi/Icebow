@@ -784,13 +784,19 @@ impl Setup {
             return String::new();
         }
         format!(
-            "{}. Call `list_rex`, `start_rex`, `message_rex`, or `read_rex` to inspect or collaborate with Rex panes.",
+            "{}. Call `list_rex`, `start_rex`, `message_rex`, or `read_rex` to inspect or collaborate with Rex panes \
+             (`message_rex`/`start_rex` wake this session automatically on completion; pass `include_reply_hint: true` \
+             when messaging a coding agent inside Rex).",
             connected.join(", ")
         )
     }
 
     fn rex_line(&self) -> String {
         self.rex.get().map(|r| Self::rex_line_of(&r.statuses())).unwrap_or_default()
+    }
+
+    pub(super) fn has_rex_hosts(&self) -> bool {
+        self.rex.get().is_some_and(|r| r.statuses().iter().any(|h| h.enabled))
     }
 
     /// What Alton tells the agent of a session that `has` what it has, in the person's words.
@@ -1937,5 +1943,7 @@ mod tests {
         assert!(line.contains("IdleBox (no sessions)"), "{line}");
         assert!(!line.contains("Offline"), "{line}");
         assert!(line.contains("list_rex"), "{line}");
+        assert!(line.contains("include_reply_hint: true"), "{line}");
+        assert!(line.contains("wake this session automatically"), "{line}");
     }
 }

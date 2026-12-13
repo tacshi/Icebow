@@ -61,30 +61,42 @@ fn default_branching_isolates_human_sessions_from_trunk_and_keeps_agent_helpers_
 }
 
 #[test]
-fn context_disables_github_and_remote_job_tools_only_when_unavailable() {
+fn context_disables_github_remote_job_and_rex_tools_only_when_unavailable() {
     let mut none = Vec::new();
-    super::extend_context_disabled_tools(&mut none, false, false);
-    for &tool in crate::agent::GITHUB_TOOLS.iter().chain(crate::agent::REMOTE_JOB_TOOLS) {
+    super::extend_context_disabled_tools(&mut none, false, false, false);
+    for &tool in
+        crate::agent::GITHUB_TOOLS.iter().chain(crate::agent::REMOTE_JOB_TOOLS).chain(crate::agent::REX_TOOLS)
+    {
         assert!(none.iter().any(|name| name == tool), "expected {tool} disabled: {none:?}");
     }
 
     let mut github_only = Vec::new();
-    super::extend_context_disabled_tools(&mut github_only, true, false);
+    super::extend_context_disabled_tools(&mut github_only, true, false, false);
     for &tool in crate::agent::GITHUB_TOOLS {
         assert!(!github_only.iter().any(|name| name == tool), "did not expect {tool} disabled");
     }
-    for &tool in crate::agent::REMOTE_JOB_TOOLS {
+    for &tool in crate::agent::REMOTE_JOB_TOOLS.iter().chain(crate::agent::REX_TOOLS) {
         assert!(github_only.iter().any(|name| name == tool), "expected {tool} disabled");
     }
 
-    let mut both = vec!["draw".to_owned()];
-    super::extend_context_disabled_tools(&mut both, true, true);
-    assert_eq!(both, vec!["draw"]);
+    let mut rex_only = Vec::new();
+    super::extend_context_disabled_tools(&mut rex_only, false, false, true);
+    for &tool in crate::agent::REX_TOOLS {
+        assert!(!rex_only.iter().any(|name| name == tool), "did not expect {tool} disabled");
+    }
+    for &tool in crate::agent::GITHUB_TOOLS.iter().chain(crate::agent::REMOTE_JOB_TOOLS) {
+        assert!(rex_only.iter().any(|name| name == tool), "expected {tool} disabled");
+    }
 
-    let mut dup = vec!["link_github_item".to_owned(), "run_on_computer".to_owned()];
-    super::extend_context_disabled_tools(&mut dup, false, false);
+    let mut all = vec!["draw".to_owned()];
+    super::extend_context_disabled_tools(&mut all, true, true, true);
+    assert_eq!(all, vec!["draw"]);
+
+    let mut dup = vec!["link_github_item".to_owned(), "run_on_computer".to_owned(), "message_rex".to_owned()];
+    super::extend_context_disabled_tools(&mut dup, false, false, false);
     assert_eq!(dup.iter().filter(|name| name.as_str() == "link_github_item").count(), 1);
     assert_eq!(dup.iter().filter(|name| name.as_str() == "run_on_computer").count(), 1);
+    assert_eq!(dup.iter().filter(|name| name.as_str() == "message_rex").count(), 1);
 }
 
 #[tokio::test]
