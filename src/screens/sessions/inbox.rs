@@ -62,13 +62,6 @@ impl ListedRex {
     }
 }
 
-#[derive(Clone, PartialEq)]
-struct ListedRexServer {
-    key: String,
-    host: Host,
-    group: rex::RexServerGroup,
-}
-
 pub(super) fn inbox(desk: Desk, rex_open: rex::Open) -> (impl IntoElement, impl IntoElement) {
     let open_row: Signal<Option<String>> = signal(None);
     let all_sessions = computed(move || {
@@ -116,16 +109,14 @@ pub(super) fn inbox(desk: Desk, rex_open: rex::Open) -> (impl IntoElement, impl 
                 .collect::<Vec<_>>()
         })
     });
-    let rex_servers = computed(move || -> Vec<ListedRexServer> {
-        let mut out = Vec::new();
-        for host in desk.hosts() {
-            let Some(list) = host.rex_cache().with(|r| r.list.clone()) else { continue };
-            for server in rex::group_servers(&list) {
-                let key = format!("{}:{}", host.key(), server.detail.id);
-                out.push(ListedRexServer { key, host, group: server });
-            }
-        }
-        out
+    let has_connected_rex = computed(move || {
+        desk.hosts().into_iter().any(|host| {
+            host.rex_cache().with(|r| {
+                r.list.as_ref().is_some_and(|list| {
+                    list.hosts.iter().any(|h| h.state == alton_proto::RexHostState::Connected && h.error.is_none())
+                })
+            })
+        })
     });
     let offline_rex = computed(move || -> Vec<(String, RexHostDetail)> {
         let mut out = Vec::new();
@@ -138,15 +129,11 @@ pub(super) fn inbox(desk: Desk, rex_open: rex::Open) -> (impl IntoElement, impl 
         }
         out
     });
-    let rex_row = move |show_server: bool| {
-        move |item: ReadSignal<ListedRex>, _: ReadSignal<usize>| {
-            dynamic(move || {
-                let known = item.get();
-                untracked(|| {
-                    rex::sidebar_session_row(desk, known.host, rex_open, known.row, show_server).into_element()
-                })
-            })
-        }
+    let rex_row = move |item: ReadSignal<ListedRex>, _: ReadSignal<usize>| {
+        dynamic(move || {
+            let known = item.get();
+            untracked(|| rex::sidebar_session_row(desk, known.host, rex_open, known.row).into_element())
+        })
     };
     let held = move |holds: Holds| {
         move || all_sessions.with(|all| all.iter().filter(|listed| holds(desk, listed)).cloned().collect::<Vec<_>>())
@@ -229,51 +216,13 @@ pub(super) fn inbox(desk: Desk, rex_open: rex::Open) -> (impl IntoElement, impl 
         move || {
             let idle_open = move || rex_open.idle_open();
             let rex_body = when(idle_open, move || {
-                let server_sections = each(
-                    move || rex_servers.get(),
-                    |entry| entry.key.clone(),
-                    move |entry, _| {
-                        let server_idle = computed(move || {
-                            entry.with(|srv| {
-                                srv.group
-                                    .sessions
-                                    .iter()
-                                    .filter(|row| {
-                                        rex_open.effective_session_state(srv.host, row) == rex::RexRowState::Idle
-                                    })
-                                    .cloned()
-                                    .map(|row| ListedRex { host: srv.host, row })
-                                    .collect::<Vec<_>>()
-                            })
-                        });
-                        let header = dynamic(move || {
-                            let (host, detail, blocked_count) =
-                                entry.with(|srv| (srv.host, srv.group.detail.clone(), srv.group.blocked_count));
-                            let visible_sessions = server_idle.with(Vec::len);
-                            untracked(|| {
-                                rex::server_section_header(
-                                    desk,
-                                    host,
-                                    rex_open,
-                                    detail,
-                                    visible_sessions,
-                                    blocked_count,
-                                )
-                            })
-                        });
-                        view().gap_0p5().child(header).child(each(
-                            move || server_idle.get(),
-                            ListedRex::key,
-                            rex_row(false),
-                        ))
-                    },
-                );
+                let idle_list = each(move || idle_rex.get(), ListedRex::key, rex_row);
                 let offline_list = when(
                     move || !offline_rex.with(Vec::is_empty),
                     move || {
                         let divider = when(
-                            move || !rex_servers.with(Vec::is_empty),
-                            move || view().h(px(1.0)).mx_2p5().mb_1().bg(|| theme().border.opacity(0.7)),
+                            move || !idle_rex.with(Vec::is_empty),
+                            move || view().h(px(1.0)).mx_2p5().my_1().bg(|| theme().border.opacity(0.7)),
                         );
                         let items = each(
                             move || offline_rex.get(),
@@ -289,15 +238,26 @@ pub(super) fn inbox(desk: Desk, rex_open: rex::Open) -> (impl IntoElement, impl 
                     },
                 );
                 let quiet_empty = when(
-                    move || rex_servers.with(Vec::is_empty) && offline_rex.with(Vec::is_empty),
+                    move || idle_rex.with(Vec::is_empty) && offline_rex.with(Vec::is_empty),
                     move || {
-                        label("No Rex servers connected", Type::Meta)
-                            .px_3p5()
-                            .py_1()
-                            .text_color(|| theme().muted_foreground)
+                        label(
+                            move || {
+                                if !has_connected_rex.get() {
+                                    SharedString::from("No Rex servers connected")
+                                } else if all_rex.with(Vec::is_empty) {
+                                    SharedString::from("No sessions")
+                                } else {
+                                    SharedString::from("No idle sessions")
+                                }
+                            },
+                            Type::Meta,
+                        )
+                        .px_3p5()
+                        .py_1()
+                        .text_color(|| theme().muted_foreground)
                     },
                 );
-                view().gap_2().child(server_sections).child(offline_list).child(quiet_empty)
+                view().child(idle_list).child(offline_list).child(quiet_empty)
             });
             fold_with_action("Rex", idle_rex_count, idle_open, move || rex_open.toggle_idle(), new_rex_btn(), rex_body)
         },
@@ -307,8 +267,7 @@ pub(super) fn inbox(desk: Desk, rex_open: rex::Open) -> (impl IntoElement, impl 
         .child(when(
             move || needs_total() > 0,
             move || {
-                let body =
-                    view().child(rows(needs)).child(each(move || needs_rex.get(), ListedRex::key, rex_row(true)));
+                let body = view().child(rows(needs)).child(each(move || needs_rex.get(), ListedRex::key, rex_row));
                 group("Needs you", Tone::Attention, needs_total, None, body)
             },
         ))
@@ -322,7 +281,7 @@ pub(super) fn inbox(desk: Desk, rex_open: rex::Open) -> (impl IntoElement, impl 
                 let body = view().child(each(begun(working), Listed::key, listed_row(desk, open_row))).child(each(
                     move || working_rex.get(),
                     ListedRex::key,
-                    rex_row(true),
+                    rex_row,
                 ));
                 group("Working", Tone::Live, working_total, None, body)
             },
@@ -333,7 +292,7 @@ pub(super) fn inbox(desk: Desk, rex_open: rex::Open) -> (impl IntoElement, impl 
                 let body = view().child(capped_rows(done, show_all_done)).child(each(
                     move || done_rex.get(),
                     ListedRex::key,
-                    rex_row(true),
+                    rex_row,
                 ));
                 group("Done", Tone::Neutral, done_total, None, body)
             },
@@ -374,7 +333,7 @@ pub(super) fn inbox(desk: Desk, rex_open: rex::Open) -> (impl IntoElement, impl 
     };
     let results = move || {
         let session_rows = each(move || found.get().unwrap_or_default(), Listed::key, listed_row(desk, open_row));
-        let rex_rows = each(move || found_rex.get().unwrap_or_default(), ListedRex::key, rex_row(true));
+        let rex_rows = each(move || found_rex.get().unwrap_or_default(), ListedRex::key, rex_row);
         let content = view().child(session_rows).child(rex_rows);
         group("Found", Tone::Neutral, matches, Some("No session matches"), content)
     };
