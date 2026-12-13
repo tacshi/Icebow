@@ -104,12 +104,13 @@ struct Reply {
     more: Vec<String>,
     body: Vec<u8>,
     file: Option<(tokio::fs::File, u64)>,
+    head_only: bool,
 }
 
 impl Reply {
     fn plain(status: &'static str) -> Self {
         let body = status.as_bytes().to_vec();
-        Self { status, kind: "text/plain; charset=utf-8", more: Vec::new(), body, file: None }
+        Self { status, kind: "text/plain; charset=utf-8", more: Vec::new(), body, file: None, head_only: false }
     }
 
     async fn file(path: PathBuf) -> Self {
@@ -150,21 +151,23 @@ impl Reply {
         let name = path.file_name().map(|name| name.to_string_lossy().into_owned()).unwrap_or_default();
         let name: String = name.chars().filter(|c| !c.is_control() && *c != '"' && *c != '\\').collect();
         let ending = path.extension().map(|ending| ending.to_string_lossy().to_lowercase()).unwrap_or_default();
-        let picture = match ending.as_str() {
+        let inline_kind = match ending.as_str() {
             "png" => Some("image/png"),
             "jpg" | "jpeg" => Some("image/jpeg"),
             "gif" => Some("image/gif"),
             "webp" => Some("image/webp"),
             "heic" => Some("image/heic"),
+            "pdf" => Some("application/pdf"),
             _ => None,
         };
-        let how = if picture.is_some() { "inline" } else { "attachment" };
+        let how = if inline_kind.is_some() { "inline" } else { "attachment" };
         Self {
             status: "200 OK",
-            kind: picture.unwrap_or("application/octet-stream"),
+            kind: inline_kind.unwrap_or("application/octet-stream"),
             more: vec![format!("Content-Disposition: {how}; filename=\"{name}\"")],
             body: Vec::new(),
             file: Some(file),
+            head_only: false,
         }
     }
 }
@@ -223,7 +226,16 @@ async fn answer(head: &[u8], served: &Served) -> Reply {
         return Reply::plain("403 Forbidden");
     }
     let (path, query) = request.path.unwrap_or("/").split_once('?').unwrap_or((request.path.unwrap_or("/"), ""));
-    if request.method != Some(if path.starts_with("/api/do/") { "POST" } else { "GET" }) {
+    let is_get_file = path.starts_with(GET) && path.as_bytes().get(GET.len()) == Some(&b'/');
+    let is_head = request.method == Some("HEAD") && is_get_file;
+    let method_ok = if path.starts_with("/api/do/") {
+        request.method == Some("POST")
+    } else if is_get_file {
+        matches!(request.method, Some("GET" | "HEAD"))
+    } else {
+        request.method == Some("GET")
+    };
+    if !method_ok {
         return Reply::plain("405 Method Not Allowed");
     }
     let cookie = format!("alton-{}", served.port);
@@ -241,8 +253,12 @@ async fn answer(head: &[u8], served: &Served) -> Reply {
         let (answers, named) = (served.answers.clone(), HashMap::from([("name".to_owned(), unescaped(name, false))]));
         let found = tokio::task::spawn_blocking(move || answers(GET, &named)).await.ok().flatten();
         return match found {
-            Some(Told::File(file)) => Reply::file(file).await,
-            _ => Reply::plain("404 Not Found"),
+            Some(Told::File(file)) => {
+                let mut reply = Reply::file(file).await;
+                reply.head_only = is_head;
+                reply
+            }
+            _ => Reply { head_only: is_head, ..Reply::plain("404 Not Found") },
         };
     }
     let passes = header("cookie").is_some_and(|sent| {
@@ -266,6 +282,7 @@ async fn answer(head: &[u8], served: &Served) -> Reply {
             more: vec![rules],
             body: page.into_bytes(),
             file: None,
+            head_only: false,
         };
     }
     if path.starts_with("/api/") {
@@ -281,6 +298,7 @@ async fn answer(head: &[u8], served: &Served) -> Reply {
                 more: Vec::new(),
                 body: json.into_bytes(),
                 file: None,
+                head_only: false,
             },
             _ => Reply::plain("404 Not Found"),
         };
@@ -316,12 +334,14 @@ async fn serve(mut stream: TcpStream, served: &Served) -> std::io::Result<()> {
     }
     sent.push_str("\r\n");
     stream.write_all(sent.as_bytes()).await?;
-    match reply.file.as_mut() {
-        Some((file, length)) => {
-            let mut limited = file.take(*length);
-            let _ = tokio::time::timeout(SERVING, tokio::io::copy(&mut limited, &mut stream)).await;
+    if !reply.head_only {
+        match reply.file.as_mut() {
+            Some((file, length)) => {
+                let mut limited = file.take(*length);
+                let _ = tokio::time::timeout(SERVING, tokio::io::copy(&mut limited, &mut stream)).await;
+            }
+            None => stream.write_all(&reply.body).await?,
         }
-        None => stream.write_all(&reply.body).await?,
     }
     stream.shutdown().await
 }
@@ -432,6 +452,39 @@ mod tests {
         let wrong = format!("{GET}/0123456789abcdef0123456789abcdef/tide%20tables.csv");
         assert_eq!(status(&get(door.port, &wrong, std::slice::from_ref(&host)).await), "HTTP/1.1 404 Not Found");
         assert_eq!(status(&get(door.port, &path("..%2Fsecret"), &[host]).await), "HTTP/1.1 404 Not Found");
+        let _ = std::fs::remove_dir_all(&folder);
+    }
+
+    #[tokio::test]
+    async fn pdf_files_are_served_inline_and_support_head() {
+        let folder = std::env::temp_dir().join(format!("mf-router-pdf-{}", std::process::id()));
+        std::fs::create_dir_all(&folder).unwrap();
+        let bytes = b"%PDF-1.4\n%%EOF\n";
+        std::fs::write(folder.join("Soflover A5.pdf"), bytes).unwrap();
+        let from = folder.clone();
+        let answers: Answers = Arc::new(move |path, asked| {
+            let name = asked.get("name").filter(|name| path == GET && !name.contains('/'))?;
+            Some(Told::File(from.join(name)))
+        });
+        let door = open("", answers).unwrap();
+        let host = ("Host", format!("127.0.0.1:{}", door.port));
+        let req_path = format!("{}Soflover%20A5.pdf", door.files().split_once(&door.port.to_string()).unwrap().1);
+        let fetched = get(door.port, &req_path, std::slice::from_ref(&host)).await;
+        assert_eq!(status(&fetched), "HTTP/1.1 200 OK");
+        assert!(fetched.contains("Content-Type: application/pdf\r\n"), "{fetched}");
+        assert!(fetched.contains("Content-Disposition: inline; filename=\"Soflover A5.pdf\"\r\n"), "{fetched}");
+        assert!(fetched.ends_with("\r\n\r\n%PDF-1.4\n%%EOF\n"), "{fetched}");
+
+        let mut stream = TcpStream::connect(("127.0.0.1", door.port)).await.unwrap();
+        let head_req = format!("HEAD {req_path} HTTP/1.1\r\nHost: 127.0.0.1:{}\r\n\r\n", door.port);
+        stream.write_all(head_req.as_bytes()).await.unwrap();
+        let mut head_reply = String::new();
+        stream.read_to_string(&mut head_reply).await.unwrap();
+        assert_eq!(status(&head_reply), "HTTP/1.1 200 OK");
+        assert!(head_reply.contains("Content-Type: application/pdf\r\n"), "{head_reply}");
+        assert!(head_reply.contains(&format!("Content-Length: {}\r\n", bytes.len())), "{head_reply}");
+        assert!(head_reply.ends_with("\r\n\r\n"), "HEAD must not send body: {head_reply}");
+
         let _ = std::fs::remove_dir_all(&folder);
     }
 

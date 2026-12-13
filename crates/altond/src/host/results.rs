@@ -195,6 +195,10 @@ fn image_mime_for(path: &Path) -> Option<&'static str> {
     }
 }
 
+fn is_pdf_file(path: &Path) -> bool {
+    path.extension().and_then(|ext| ext.to_str()).is_some_and(|ext| ext.eq_ignore_ascii_case("pdf"))
+}
+
 fn is_markdown_file(path: &Path) -> bool {
     path.extension()
         .and_then(|ext| ext.to_str())
@@ -246,8 +250,13 @@ fn read_utf8_capped(path: &Path, max_bytes: usize) -> Result<Option<(String, boo
         return Ok(None);
     }
     if cut {
-        while !bytes.is_empty() && std::str::from_utf8(&bytes).is_err() {
-            bytes.pop();
+        if let Err(err) = std::str::from_utf8(&bytes) {
+            // Only tolerate an incomplete trailing UTF-8 codepoint split across `max_bytes`.
+            // Any invalid byte sequence earlier in the buffer means the file is binary.
+            if err.error_len().is_some() || bytes.len() - err.valid_up_to() > 3 {
+                return Ok(None);
+            }
+            bytes.truncate(err.valid_up_to());
         }
         if let Some(newline) = bytes.iter().rposition(|&b| b == b'\n')
             && bytes.len() - newline <= 1024
@@ -767,6 +776,21 @@ impl Results {
                 download,
             });
         }
+        if is_pdf_file(&file) {
+            return Ok(ShownFile {
+                name,
+                path: display_path,
+                text: String::new(),
+                markdown: false,
+                language: String::new(),
+                cut: false,
+                lines: None,
+                can_open,
+                bytes,
+                binary: true,
+                download,
+            });
+        }
         let Some((text, cut)) = read_utf8_capped(&file, MAX_READ_FILE)? else {
             return Ok(ShownFile {
                 name,
@@ -907,6 +931,23 @@ mod tests {
         let bin = project.join("blob.bin");
         std::fs::write(&bin, [0_u8, 1, 2, 3]).unwrap();
         assert_eq!(read_utf8_capped(&bin, 1024).unwrap(), None);
+
+        // Regression test: large binary files without NUL bytes in the first 8 KB (like PDFs with
+        // an ASCII `%PDF-1.4` header followed by high-bit bytes) must be detected as binary rather
+        // than popped back to `%PDF-1.4\n`.
+        let mut fake_pdf = b"%PDF-1.4\n%\xE2\xE3\xCF\xD3\n".to_vec();
+        fake_pdf.extend_from_slice(&[b'a'; 128]);
+        let pdf_like = project.join("flyer.pdf");
+        std::fs::write(&pdf_like, &fake_pdf).unwrap();
+        assert_eq!(read_utf8_capped(&pdf_like, 64).unwrap(), None);
+        assert!(is_pdf_file(&pdf_like));
+
+        // Cutting a valid UTF-8 file in the middle of a multi-byte character still succeeds.
+        let utf8_file = project.join("cjk.txt");
+        std::fs::write(&utf8_file, "abc\u{4E2D}\u{6587}def").unwrap();
+        let (trimmed, cut) = read_utf8_capped(&utf8_file, 5).unwrap().unwrap();
+        assert_eq!(trimmed, "abc");
+        assert!(cut);
 
         let _ = std::fs::remove_dir_all(&tmp);
     }
