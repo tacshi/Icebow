@@ -310,6 +310,7 @@ where
         let empty =
             move || draft.with(|text| text.trim().is_empty()) && !replied() && !has_role_quote() && !attached.get();
         let send = move || {
+            handle.sync();
             let text = draft.get_untracked().trim().to_owned();
             if (!text.is_empty() || untracked(replied) || untracked(has_role_quote) || untracked(|| attached.get()))
                 && ready()
@@ -618,7 +619,27 @@ where
         let line = line.gap_1().child(about).child(over).child(field).child(controls);
         match scope {
             Some(scope) => {
-                view().gap_1().child(line).child(view().flex_row().items_center().min_w(px(0.0)).px_1p5().child(scope))
+                let scope_height = super::layout::line_scope_height_signal();
+                if let Some(sig) = scope_height {
+                    cleanup(move || {
+                        let _ = sig.try_set(0.0);
+                    });
+                }
+                let row = view()
+                    .flex_row()
+                    .items_center()
+                    .min_w(px(0.0))
+                    .px_1p5()
+                    .on_layout(move |bounds: &Bounds<Points>| {
+                        if let Some(sig) = scope_height {
+                            let h = bounds.size.height.0;
+                            if (sig.get_untracked() - h).abs() > 0.5 {
+                                sig.set(h);
+                            }
+                        }
+                    })
+                    .child(scope);
+                view().gap_1().child(line).child(row)
             }
             None => line,
         }
@@ -1270,5 +1291,79 @@ mod tests {
             app.screen().layout("label:Use suggestion").unwrap().is_none(),
             "ghost suggestion must not reappear after sending"
         );
+    }
+
+    #[test]
+    fn fast_typing_before_enter_does_not_lose_trailing_characters() {
+        use nsh_core::platform::Os;
+        use nsh_engine::{EngineConfig, Root};
+        use nsh_testing::Headless;
+
+        #[component]
+        fn FastSendLine() -> impl IntoElement {
+            let draft = signal(String::new());
+            let sent = signal(String::new());
+            let field = LineField::default();
+            field.focus();
+            nsh_core::element::desktop::window().id("main").open(true).content(move || {
+                let line = Line {
+                    draft,
+                    quotes: signal(Vec::new()),
+                    predicts: || None,
+                    asks: || "Say what you want\u{2026}",
+                    field,
+                    ready: || true,
+                    on_send: move |words| sent.set(words),
+                    on_talk: None,
+                    talking: None,
+                    voice_level: None,
+                    stop: None,
+                    over: None,
+                    has_files: None,
+                    on_files: None,
+                    on_choose_files: None,
+                    takes_return: None,
+                    naming: None,
+                    picture_at: None,
+                    spell_check: None,
+                }
+                .build(None::<View>, None::<View>, None::<View>);
+                view()
+                    .w_full()
+                    .p_4()
+                    .child(line)
+                    .child(text(move || format!("draft:{}", draft.get())))
+                    .child(text(move || format!("sent:{}", sent.get())))
+            })
+        }
+
+        let mut config = EngineConfig::new(Root::of::<FastSendLine>());
+        config.environment.os = Os::MacOs;
+        config.viewport = Size::new(Points(800.0), Points(600.0));
+        let mut app = Headless::start(config).unwrap();
+        app.wait_for("id:line").unwrap();
+
+        // Type the first part and let it settle, then type the final characters and Enter
+        // in one coalesced burst (faster than the engine's async task turn).
+        app.type_text("id:line", "Remove this stri").unwrap();
+        app.wait_for("text:draft:Remove this stri").unwrap();
+        app.press_keys(&["n", "g", "enter"]).unwrap();
+        app.wait_for("text:sent:Remove this string").unwrap();
+        app.wait_for("text:draft:").unwrap();
+
+        // Typing an entire message and pressing Enter in a single burst must send every character.
+        app.press_keys(&["h", "e", "l", "l", "o", "enter"]).unwrap();
+        app.wait_for("text:sent:hello").unwrap();
+        app.wait_for("text:draft:").unwrap();
+
+        // Backspace edits coalesced with typing and Enter must also flush before sending.
+        app.press_keys(&["t", "e", "s", "x", "backspace", "t", "enter"]).unwrap();
+        app.wait_for("text:sent:test").unwrap();
+        app.wait_for("text:draft:").unwrap();
+
+        // A follow-up burst right after send must not lose its leading or trailing characters.
+        app.press_keys(&["n", "e", "x", "t", "enter"]).unwrap();
+        app.wait_for("text:sent:next").unwrap();
+        app.wait_for("text:draft:").unwrap();
     }
 }

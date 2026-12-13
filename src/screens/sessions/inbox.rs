@@ -2,13 +2,23 @@
 //! person, it is pinned, it works, it is done or settled), and the row that shows it, with what can
 //! be done to it from there.
 
-use std::rc::Rc;
+use std::{
+    cell::Cell,
+    collections::{HashMap, HashSet},
+    hash::Hash,
+    path::PathBuf,
+    rc::Rc,
+    time::Duration,
+};
 
-use alton_proto::{Call, CiState, PrOffer, RexHostDetail, RexHostState, SessionId, SessionState, SessionSummary};
+use alton_proto::{Call, CiState, PrOffer, RexHostDetail, SessionId, SessionState, SessionSummary};
 use nsh_base::theme;
 use nsh_core::prelude::*;
 
-use super::{super::panels::rex, chrome::any_rex_shown};
+use super::{
+    super::panels::rex,
+    chrome::{any_rex_shown, start_new_rex},
+};
 use crate::{
     desk::{Desk, Listed, begun as session_begun},
     host::Host,
@@ -20,6 +30,13 @@ use crate::{
 };
 
 const INBOX_PAGE_CAP: usize = 60;
+/// Maximum number of visible sessions proactively synced per host. Kept well below `alton-client`'s
+/// `MAX_WATCHED` (96) so explicitly opened sessions, Glance tiles, and Beside sessions never cause
+/// watch-eviction thrashing against the inbox set.
+const VISIBLE_SYNC_CAP: usize = 48;
+/// Maximum number of search matches proactively synced per host after the user pauses typing.
+const SEARCH_SYNC_CAP: usize = 16;
+const SEARCH_SYNC_DEBOUNCE: Duration = Duration::from_millis(200);
 
 type Holds = fn(Desk, &Listed) -> bool;
 
@@ -37,13 +54,19 @@ fn resting(session: &SessionSummary) -> bool {
 struct ListedRex {
     host: Host,
     row: rex::RexSessionRow,
-    multi_host: bool,
 }
 
 impl ListedRex {
     fn key(&self) -> (String, String, String) {
         (self.host.key().to_string(), self.row.host_id.clone(), self.row.session_id.clone())
     }
+}
+
+#[derive(Clone, PartialEq)]
+struct ListedRexServer {
+    key: String,
+    host: Host,
+    group: rex::RexServerGroup,
 }
 
 pub(super) fn inbox(desk: Desk, rex_open: rex::Open) -> (impl IntoElement, impl IntoElement) {
@@ -53,13 +76,10 @@ pub(super) fn inbox(desk: Desk, rex_open: rex::Open) -> (impl IntoElement, impl 
     });
     let all_rex = computed(move || {
         let mut out = Vec::new();
-        let hosts = desk.hosts();
-        let multi_alton = hosts.len() > 1;
-        for host in hosts {
+        for host in desk.hosts() {
             let Some(list) = host.rex_cache().with(|r| r.list.clone()) else { continue };
-            let multi_host = multi_alton || list.hosts.len() > 1;
             for row in rex::group_sessions(&list) {
-                out.push(ListedRex { host, row, multi_host });
+                out.push(ListedRex { host, row });
             }
         }
         out
@@ -96,13 +116,13 @@ pub(super) fn inbox(desk: Desk, rex_open: rex::Open) -> (impl IntoElement, impl 
                 .collect::<Vec<_>>()
         })
     });
-    let ready_rex = computed(move || -> Vec<(String, Host, RexHostDetail)> {
+    let rex_servers = computed(move || -> Vec<ListedRexServer> {
         let mut out = Vec::new();
         for host in desk.hosts() {
             let Some(list) = host.rex_cache().with(|r| r.list.clone()) else { continue };
-            for detail in rex::idle_hosts(&list) {
-                let key = format!("{}:{}", host.key(), detail.id);
-                out.push((key, host, detail));
+            for server in rex::group_servers(&list) {
+                let key = format!("{}:{}", host.key(), server.detail.id);
+                out.push(ListedRexServer { key, host, group: server });
             }
         }
         out
@@ -118,13 +138,15 @@ pub(super) fn inbox(desk: Desk, rex_open: rex::Open) -> (impl IntoElement, impl 
         }
         out
     });
-    let rex_row = move |item: ReadSignal<ListedRex>, _: ReadSignal<usize>| {
-        dynamic(move || {
-            let known = item.get();
-            untracked(|| {
-                rex::sidebar_session_row(desk, known.host, rex_open, known.row, known.multi_host).into_element()
+    let rex_row = move |show_server: bool| {
+        move |item: ReadSignal<ListedRex>, _: ReadSignal<usize>| {
+            dynamic(move || {
+                let known = item.get();
+                untracked(|| {
+                    rex::sidebar_session_row(desk, known.host, rex_open, known.row, show_server).into_element()
+                })
             })
-        })
+        }
     };
     let held = move |holds: Holds| {
         move || all_sessions.with(|all| all.iter().filter(|listed| holds(desk, listed)).cloned().collect::<Vec<_>>())
@@ -181,20 +203,6 @@ pub(super) fn inbox(desk: Desk, rex_open: rex::Open) -> (impl IntoElement, impl 
             },
         ))
     };
-    let start_new_rex = move || {
-        let target_host = untracked(|| {
-            desk.hosts()
-                .into_iter()
-                .find(|h| {
-                    h.rex_cache().with_untracked(|r| {
-                        r.list.as_ref().is_some_and(|l| l.hosts.iter().any(|rh| rh.state == RexHostState::Connected))
-                    })
-                })
-                .or_else(|| desk.hosts().into_iter().find(|h| h.rex_shown()))
-                .unwrap_or_else(|| desk.current())
-        });
-        rex_open.start_creating(desk, target_host);
-    };
     let new_rex_btn = move || {
         let creating = move || rex_open.is_creating();
         let wash = || if is_desktop() && panes() { ink(Ink::SidebarAccent) } else { theme().muted };
@@ -212,7 +220,7 @@ pub(super) fn inbox(desk: Desk, rex_open: rex::Open) -> (impl IntoElement, impl 
             .focus_visible(|s| s.outline(px(2.0)).outline_color(|| theme().ring).outline_offset(px(1.0)))
             .test_id("new-rex-pane")
             .accessibility_label(|| Some("New Rex session".into()))
-            .on_press(start_new_rex)
+            .on_press(move || start_new_rex(desk, rex_open))
             .child(hint_on(|| SharedString::from("New Rex session"), Placement::Bottom))
             .child(icon(Icon::Plus, 13.0))
     };
@@ -221,35 +229,52 @@ pub(super) fn inbox(desk: Desk, rex_open: rex::Open) -> (impl IntoElement, impl 
         move || {
             let idle_open = move || rex_open.idle_open();
             let rex_body = when(idle_open, move || {
-                let has_active_rex = move || needs_rex_count() + working_rex_count() + done_rex_count() > 0;
-                let quiet_empty = when(
-                    move || {
-                        idle_rex.with(Vec::is_empty) && ready_rex.with(Vec::is_empty) && offline_rex.with(Vec::is_empty)
-                    },
-                    move || {
-                        let msg = move || {
-                            if has_active_rex() {
-                                SharedString::from("All Rex panes are active above")
-                            } else {
-                                SharedString::from("No open sessions")
-                            }
-                        };
-                        label(msg, Type::Meta).px_3p5().py_1().text_color(|| theme().muted_foreground)
-                    },
-                );
-                let ready_list = each(
-                    move || ready_rex.get(),
-                    |(k, _, _)| k.clone(),
+                let server_sections = each(
+                    move || rex_servers.get(),
+                    |entry| entry.key.clone(),
                     move |entry, _| {
-                        dynamic(move || {
-                            let (host, detail) = entry.with(|(_, host, detail)| (*host, detail.clone()));
-                            untracked(|| rex::ready_host_row(desk, host, rex_open, detail).into_element())
-                        })
+                        let server_idle = computed(move || {
+                            entry.with(|srv| {
+                                srv.group
+                                    .sessions
+                                    .iter()
+                                    .filter(|row| {
+                                        rex_open.effective_session_state(srv.host, row) == rex::RexRowState::Idle
+                                    })
+                                    .cloned()
+                                    .map(|row| ListedRex { host: srv.host, row })
+                                    .collect::<Vec<_>>()
+                            })
+                        });
+                        let header = dynamic(move || {
+                            let (host, detail, blocked_count) =
+                                entry.with(|srv| (srv.host, srv.group.detail.clone(), srv.group.blocked_count));
+                            let visible_sessions = server_idle.with(Vec::len);
+                            untracked(|| {
+                                rex::server_section_header(
+                                    desk,
+                                    host,
+                                    rex_open,
+                                    detail,
+                                    visible_sessions,
+                                    blocked_count,
+                                )
+                            })
+                        });
+                        view().gap_0p5().child(header).child(each(
+                            move || server_idle.get(),
+                            ListedRex::key,
+                            rex_row(false),
+                        ))
                     },
                 );
                 let offline_list = when(
                     move || !offline_rex.with(Vec::is_empty),
                     move || {
+                        let divider = when(
+                            move || !rex_servers.with(Vec::is_empty),
+                            move || view().h(px(1.0)).mx_2p5().mb_1().bg(|| theme().border.opacity(0.7)),
+                        );
                         let items = each(
                             move || offline_rex.get(),
                             |(k, _)| k.clone(),
@@ -260,14 +285,19 @@ pub(super) fn inbox(desk: Desk, rex_open: rex::Open) -> (impl IntoElement, impl 
                                 })
                             },
                         );
-                        view().pt_1().px_1().gap_1().child(items)
+                        view().gap_0p5().child(divider).child(items)
                     },
                 );
-                view()
-                    .child(each(move || idle_rex.get(), ListedRex::key, rex_row))
-                    .child(ready_list)
-                    .child(offline_list)
-                    .child(quiet_empty)
+                let quiet_empty = when(
+                    move || rex_servers.with(Vec::is_empty) && offline_rex.with(Vec::is_empty),
+                    move || {
+                        label("No Rex servers connected", Type::Meta)
+                            .px_3p5()
+                            .py_1()
+                            .text_color(|| theme().muted_foreground)
+                    },
+                );
+                view().gap_2().child(server_sections).child(offline_list).child(quiet_empty)
             });
             fold_with_action("Rex", idle_rex_count, idle_open, move || rex_open.toggle_idle(), new_rex_btn(), rex_body)
         },
@@ -277,7 +307,8 @@ pub(super) fn inbox(desk: Desk, rex_open: rex::Open) -> (impl IntoElement, impl 
         .child(when(
             move || needs_total() > 0,
             move || {
-                let body = view().child(rows(needs)).child(each(move || needs_rex.get(), ListedRex::key, rex_row));
+                let body =
+                    view().child(rows(needs)).child(each(move || needs_rex.get(), ListedRex::key, rex_row(true)));
                 group("Needs you", Tone::Attention, needs_total, None, body)
             },
         ))
@@ -291,7 +322,7 @@ pub(super) fn inbox(desk: Desk, rex_open: rex::Open) -> (impl IntoElement, impl 
                 let body = view().child(each(begun(working), Listed::key, listed_row(desk, open_row))).child(each(
                     move || working_rex.get(),
                     ListedRex::key,
-                    rex_row,
+                    rex_row(true),
                 ));
                 group("Working", Tone::Live, working_total, None, body)
             },
@@ -302,7 +333,7 @@ pub(super) fn inbox(desk: Desk, rex_open: rex::Open) -> (impl IntoElement, impl 
                 let body = view().child(capped_rows(done, show_all_done)).child(each(
                     move || done_rex.get(),
                     ListedRex::key,
-                    rex_row,
+                    rex_row(true),
                 ));
                 group("Done", Tone::Neutral, done_total, None, body)
             },
@@ -343,14 +374,176 @@ pub(super) fn inbox(desk: Desk, rex_open: rex::Open) -> (impl IntoElement, impl 
     };
     let results = move || {
         let session_rows = each(move || found.get().unwrap_or_default(), Listed::key, listed_row(desk, open_row));
-        let rex_rows = each(move || found_rex.get().unwrap_or_default(), ListedRex::key, rex_row);
+        let rex_rows = each(move || found_rex.get().unwrap_or_default(), ListedRex::key, rex_row(true));
         let content = view().child(session_rows).child(rex_rows);
         group("Found", Tone::Neutral, matches, Some("No session matches"), content)
     };
     let groups =
         view().child(view().gap_3().style_when(looking, |s| s.hidden()).child(groups)).child(when(looking, results));
     let folds = view().style_when(looking, |s| s.hidden()).child(folds);
+
+    // Proactively sync visible sessions across all hosts so opening any listed session renders its
+    // full latest timeline immediately instead of flashing an empty response while loading.
+    let debounced_found: Signal<Option<Vec<(PathBuf, SessionId)>>> = signal(None);
+    let search_sync_gen = Rc::new(Cell::new(0u64));
+    effect(move || {
+        let next = found.with(|list| list.as_ref().map(|items| items.iter().map(Listed::key).collect::<Vec<_>>()));
+        let epoch = search_sync_gen.get().wrapping_add(1);
+        search_sync_gen.set(epoch);
+        match next {
+            None => debounced_found.set(None),
+            Some(keys) => {
+                let gen_ref = Rc::clone(&search_sync_gen);
+                drop(spawn(async move {
+                    timer(SEARCH_SYNC_DEBOUNCE).await;
+                    if gen_ref.get() == epoch {
+                        let _ = debounced_found.try_set(Some(keys));
+                    }
+                }));
+            }
+        }
+    });
+    let sync_targets = computed(move || {
+        let all = desk.sessions();
+        let mut open_ids: Vec<(PathBuf, SessionId)> = Vec::new();
+        let current = desk.current();
+        if let Some(open) = current.open_session() {
+            open_ids.push((current.place().home().clone(), open.id));
+        }
+        if let Some((beside_host, beside_id)) = desk.stage().beside() {
+            open_ids.push((beside_host.place().home().clone(), beside_id));
+        }
+        let settled_visible = desk.settled_open().get() && !looking();
+        let found_keys = debounced_found.get();
+        let pairs: Vec<(PathBuf, &SessionSummary)> =
+            all.iter().map(|listed| (listed.host.place().home().clone(), &listed.session)).collect();
+        visible_sessions_to_sync(
+            &pairs,
+            &open_ids,
+            settled_visible,
+            show_all_done.get(),
+            show_all_settled.get(),
+            found_keys.as_deref(),
+            VISIBLE_SYNC_CAP,
+        )
+    });
+    effect(move || {
+        let targets = sync_targets.get();
+        untracked(|| {
+            let hosts = desk.hosts();
+            for (home, id) in targets {
+                if let Some(host) = hosts.iter().find(|h| *h.place().home() == home) {
+                    host.follow(&id);
+                }
+            }
+        });
+    });
+
     (groups, folds)
+}
+
+/// Selects the ordered list of `(host, session_id)` pairs that should be proactively watched so
+/// every visible session in the sidebar is already synced before the user opens it.
+///
+/// Priority per host (up to `per_host_cap` per host):
+/// 1. Currently open and Beside sessions, plus their non-archived sidecars
+/// 2. Needs you
+/// 3. Working (newest begun first, matching the UI)
+/// 4. Pinned
+/// 5. Search results (when searching, up to `SEARCH_SYNC_CAP` per host)
+/// 6. Visible Done sessions
+/// 7. Visible Settled sessions (only when the Settled fold is expanded and not searching)
+fn visible_sessions_to_sync<K: Clone + Eq + Hash>(
+    sessions: &[(K, &SessionSummary)],
+    open_ids: &[(K, SessionId)],
+    settled_visible: bool,
+    show_all_done: bool,
+    show_all_settled: bool,
+    found: Option<&[(K, SessionId)]>,
+    per_host_cap: usize,
+) -> Vec<(K, SessionId)> {
+    let mut out: Vec<(K, SessionId)> = Vec::new();
+    let mut seen: HashSet<(K, SessionId)> = HashSet::new();
+    let mut per_host: HashMap<K, usize> = HashMap::new();
+    let mut push = |host: &K, id: &SessionId| -> bool {
+        let count = per_host.entry(host.clone()).or_insert(0);
+        if *count >= per_host_cap {
+            return false;
+        }
+        let key = (host.clone(), id.clone());
+        if seen.insert(key.clone()) {
+            *count += 1;
+            out.push(key);
+            true
+        } else {
+            false
+        }
+    };
+
+    // 1. Open and Beside sessions + their non-archived sidecars.
+    for (host, id) in open_ids {
+        push(host, id);
+    }
+    for (host, session) in sessions {
+        if !session.archived
+            && let Some(role) = &session.role
+            && open_ids.iter().any(|(open_host, open_id)| open_host == host && *open_id == role.parent)
+        {
+            push(host, &session.id);
+        }
+    }
+
+    // 2. Needs you.
+    for (host, session) in sessions {
+        if session.role.is_none() && needs_you(session) {
+            push(host, &session.id);
+        }
+    }
+
+    // 3. Working (newest begun first).
+    let mut working: Vec<&(K, &SessionSummary)> =
+        sessions.iter().filter(|(_, session)| session.role.is_none() && in_working(session)).collect();
+    working.sort_by_key(|(_, session)| std::cmp::Reverse(session_begun(session)));
+    for (host, session) in working {
+        push(host, &session.id);
+    }
+
+    // 4. Pinned.
+    for (host, session) in sessions {
+        if session.role.is_none() && in_pinned(session) {
+            push(host, &session.id);
+        }
+    }
+
+    // 5. Search results (when searching), capped per host.
+    if let Some(matches) = found {
+        let mut search_per_host: HashMap<K, usize> = HashMap::new();
+        for (host, id) in matches {
+            let used = search_per_host.entry(host.clone()).or_insert(0);
+            if *used >= SEARCH_SYNC_CAP {
+                continue;
+            }
+            if push(host, id) {
+                *used += 1;
+            }
+        }
+    }
+
+    // 6. Visible Done sessions.
+    let done_limit = if show_all_done { usize::MAX } else { INBOX_PAGE_CAP };
+    for (host, session) in sessions.iter().filter(|(_, s)| s.role.is_none() && in_done(s)).take(done_limit) {
+        push(host, &session.id);
+    }
+
+    // 7. Visible Settled sessions (only when expanded and not searching).
+    if settled_visible && found.is_none() {
+        let settled_limit = if show_all_settled { usize::MAX } else { INBOX_PAGE_CAP };
+        for (host, session) in sessions.iter().filter(|(_, s)| s.role.is_none() && in_settled(s)).take(settled_limit) {
+            push(host, &session.id);
+        }
+    }
+
+    out
 }
 
 /// Whether a session is listed under Needs you.
@@ -820,5 +1013,73 @@ mod tests {
 
         let archived_pinned = SessionSummary { archived: true, ..pinned_done };
         assert!(!in_pinned(&archived_pinned));
+    }
+
+    #[test]
+    fn visible_sessions_to_sync_skips_collapsed_settled_prioritizes_active_and_caps_per_host() {
+        let mk = |id: &str, state: SessionState, settled: bool, pinned: bool, created_ms: u64| SessionSummary {
+            state,
+            settled,
+            pinned,
+            created_ms,
+            ..gone(&SessionId(id.into()))
+        };
+        let waiting = mk("w-wait", SessionState::Waiting, false, false, 10);
+        let work_old = mk("w-work-old", SessionState::Running, false, false, 20);
+        let work_new = mk("w-work-new", SessionState::Running, false, false, 50);
+        let pinned = mk("w-pin", SessionState::Done, false, true, 15);
+        let done_mac = mk("w-done-mac", SessionState::Done, false, false, 30);
+        let done_pc = mk("w199", SessionState::Done, false, false, 40);
+        let settled_pc = mk("w-settled", SessionState::Done, true, false, 5);
+        let sidecar = SessionSummary {
+            role: Some(alton_proto::SessionSidecar {
+                agent_id: "codex-acp".into(),
+                handle: "codex".into(),
+                label: "Codex".into(),
+                parent: SessionId("w-work-new".into()),
+                access: alton_proto::SidecarAccess::ReadOnly,
+                model: None,
+            }),
+            ..mk("w-sidecar", SessionState::Done, false, false, 51)
+        };
+        let sessions = vec![
+            ("mac", &done_mac),
+            ("pc", &settled_pc),
+            ("pc", &done_pc),
+            ("mac", &work_old),
+            ("mac", &pinned),
+            ("mac", &waiting),
+            ("mac", &work_new),
+            ("mac", &sidecar),
+        ];
+        let open = vec![("mac", SessionId("w-work-new".into()))];
+
+        // Settled collapsed: synced in strict priority order, settled skipped, remote pc done included.
+        let collapsed = visible_sessions_to_sync(&sessions, &open, false, false, false, None, 48);
+        let ids: Vec<(&str, &str)> = collapsed.iter().map(|(h, id)| (*h, id.0.as_str())).collect();
+        assert_eq!(
+            ids,
+            vec![
+                ("mac", "w-work-new"),
+                ("mac", "w-sidecar"),
+                ("mac", "w-wait"),
+                ("mac", "w-work-old"),
+                ("mac", "w-pin"),
+                ("mac", "w-done-mac"),
+                ("pc", "w199"),
+            ]
+        );
+
+        // Settled expanded: settled session is now included.
+        let expanded = visible_sessions_to_sync(&sessions, &open, true, false, false, None, 48);
+        assert!(expanded.iter().any(|(h, id)| *h == "pc" && id.0 == "w-settled"));
+
+        // Search results take priority over Done even when Done is crowded and Settled is collapsed.
+        let found = vec![("pc", SessionId("w-settled".into()))];
+        let searched = visible_sessions_to_sync(&sessions, &open, false, false, false, Some(&found), 2);
+        let pc_ids: Vec<&str> = searched.iter().filter(|(h, _)| *h == "pc").map(|(_, id)| id.0.as_str()).collect();
+        assert_eq!(pc_ids, vec!["w-settled", "w199"]);
+        let mac_count = searched.iter().filter(|(h, _)| *h == "mac").count();
+        assert_eq!(mac_count, 2, "per-host cap must bound each host independently");
     }
 }

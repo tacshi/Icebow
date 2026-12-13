@@ -84,6 +84,9 @@ struct Shared {
     code: Mutex<Option<String>>,
     next_id: AtomicU64,
     watched: Mutex<Vec<SessionId>>,
+    /// Highest delivered timeline item sequence per session (kept in lockstep with `Keeper::timelines`),
+    /// so re-watching an evicted session resumes from its cursor instead of replaying from zero.
+    cursors: Mutex<HashMap<SessionId, Seq>>,
     following: Mutex<Vec<TerminalId>>,
     /// The push token this device gave (`Call::Push`), or that it took back (`Call::Unpush`),
     /// said again on each connection.
@@ -117,6 +120,9 @@ enum Asking {
     /// It gives (or takes back) the push token of this device, which a host that does not push
     /// refuses.
     Push,
+    /// It subscribes to a session's timeline; its `Answer::Ok` confirms sync even for empty sessions,
+    /// and an error quietly drops the session from `watched` instead of surfacing a toast.
+    Watch(SessionId),
     JobFiles,
     StartJob,
     RexList,
@@ -163,8 +169,7 @@ impl Shared {
         }
     }
 
-    fn ask_best_effort(&self, call: Call) -> BestEffortSend {
-        let id = self.next_id.fetch_add(1, Ordering::Relaxed);
+    fn ask_with_id_best_effort(&self, id: u64, call: Call) -> BestEffortSend {
         let Some(bytes) = self.encode_req(id, call) else { return BestEffortSend::Disconnected };
         let out = self.out.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
         let Some(out) = out.as_ref() else { return BestEffortSend::Disconnected };
@@ -177,6 +182,16 @@ impl Shared {
                 BestEffortSend::Disconnected
             }
         }
+    }
+
+    fn awaited_best_effort(&self, call: Call, asking: Asking) -> BestEffortSend {
+        let id = self.next_id.fetch_add(1, Ordering::Relaxed);
+        let mut pending = self.asked();
+        let sent = self.ask_with_id_best_effort(id, call);
+        if matches!(sent, BestEffortSend::Sent) {
+            pending.push(Asked { id, asking });
+        }
+        sent
     }
 
     fn ask(&self, call: Call) -> bool {
@@ -262,19 +277,30 @@ impl Shared {
         }
     }
 
-    fn watch(&self, session: &SessionId) {
+    fn watch(&self, session: &SessionId) -> bool {
         let mut watched = self.watched.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
         if let Some(pos) = watched.iter().position(|s| s == session) {
             let kept = watched.remove(pos);
             watched.push(kept);
-            return;
+            return true;
         }
         if watched.len() >= MAX_WATCHED {
             watched.remove(0);
         }
         watched.push(session.clone());
         drop(watched);
-        self.ask(Call::Watch { session: session.clone(), cursor: None });
+        let cursor = self.cursors.lock().unwrap_or_else(|poisoned| poisoned.into_inner()).get(session).copied();
+        match self.awaited_best_effort(Call::Watch { session: session.clone(), cursor }, Asking::Watch(session.clone()))
+        {
+            BestEffortSend::Sent => true,
+            // Keep queued in `watched` while disconnected so `run_line` sends it once connected.
+            BestEffortSend::Disconnected => true,
+            // Channel is momentarily full: drop from `watched` without hanging up so a later call retries.
+            BestEffortSend::Full => {
+                self.watched.lock().unwrap_or_else(|poisoned| poisoned.into_inner()).retain(|s| s != session);
+                false
+            }
+        }
     }
 
     fn hang_up(&self, again: bool) {
@@ -329,6 +355,7 @@ impl Client {
             code: Mutex::new(code),
             next_id: AtomicU64::new(1),
             watched: Mutex::new(Vec::new()),
+            cursors: Mutex::new(HashMap::new()),
             following: Mutex::new(Vec::new()),
             pushed: Mutex::new(None),
             asked: Mutex::new(Vec::new()),
@@ -365,10 +392,7 @@ impl Client {
     pub fn ask(&self, call: Call) -> bool {
         match call {
             Call::Subscribe { .. } | Call::SubscribeLight { .. } => false,
-            Call::Watch { session, .. } => {
-                self.shared.watch(&session);
-                true
-            }
+            Call::Watch { session, .. } => self.shared.watch(&session),
             Call::SettleHelper { .. } | Call::InFront {} => self.shared.ask(call),
             Call::AttachTerminal { ref terminal } => {
                 self.shared.follow(terminal, true);
@@ -505,6 +529,7 @@ impl Drop for Client {
 #[derive(Default)]
 struct Timeline {
     replaying: bool,
+    synced: bool,
     cursor: Option<Seq>,
     steps: Vec<Step>,
 }
@@ -614,6 +639,7 @@ impl Keeper {
                 if self.dialed.is_some() && self.dialed != now {
                     self.sessions = Sessions::default();
                     self.timelines.clear();
+                    self.shared.cursors.lock().unwrap_or_else(|p| p.into_inner()).clear();
                     self.shared.watched.lock().unwrap_or_else(|p| p.into_inner()).clear();
                 }
                 self.dialed = now;
@@ -622,6 +648,7 @@ impl Keeper {
                     Err(DialError::Unpaired) => {
                         self.sessions = Sessions::default();
                         self.timelines.clear();
+                        self.shared.cursors.lock().unwrap_or_else(|p| p.into_inner()).clear();
                         self.shared.watched.lock().unwrap_or_else(|p| p.into_inner()).clear();
                         Err(Link::Unpaired)
                     }
@@ -762,6 +789,7 @@ impl Keeper {
         let watched = self.shared.watched.lock().unwrap_or_else(|poisoned| poisoned.into_inner()).clone();
         let watched_set: std::collections::HashSet<&SessionId> = watched.iter().collect();
         self.timelines.retain(|s, _| watched_set.contains(s));
+        self.shared.cursors.lock().unwrap_or_else(|p| p.into_inner()).retain(|s, _| watched_set.contains(s));
         let mut unsent_watched: Vec<SessionId> = Vec::new();
         let mut queue_full = false;
         for session in watched.iter().rev() {
@@ -770,7 +798,10 @@ impl Keeper {
                 continue;
             }
             let cursor = self.timelines.get(session).and_then(|timeline| timeline.cursor);
-            match self.shared.ask_best_effort(Call::Watch { session: session.clone(), cursor }) {
+            match self
+                .shared
+                .awaited_best_effort(Call::Watch { session: session.clone(), cursor }, Asking::Watch(session.clone()))
+            {
                 BestEffortSend::Sent => {}
                 BestEffortSend::Full => {
                     queue_full = true;
@@ -789,6 +820,7 @@ impl Keeper {
                 .unwrap_or_else(|poisoned| poisoned.into_inner())
                 .retain(|s| !drop_set.contains(s));
             self.timelines.retain(|s, _| !drop_set.contains(s));
+            self.shared.cursors.lock().unwrap_or_else(|p| p.into_inner()).retain(|s, _| !drop_set.contains(s));
         }
         emit(&self.hear, Update::Link(Link::Connected));
         loop {
@@ -805,6 +837,7 @@ impl Keeper {
                             if let Some(gone) = gone_id {
                                 self.shared.watched.lock().unwrap_or_else(|p| p.into_inner()).retain(|s| *s != gone);
                                 self.timelines.remove(&gone);
+                                self.shared.cursors.lock().unwrap_or_else(|p| p.into_inner()).remove(&gone);
                             }
                             emit(&self.hear, Update::Sessions(self.sessions.list().to_vec()));
                         }
@@ -815,6 +848,11 @@ impl Keeper {
                                 self.sessions.list().iter().map(|s| &s.id).collect();
                             self.shared.watched.lock().unwrap_or_else(|p| p.into_inner()).retain(|s| known.contains(s));
                             self.timelines.retain(|s, _| known.contains(s));
+                            self.shared
+                                .cursors
+                                .lock()
+                                .unwrap_or_else(|p| p.into_inner())
+                                .retain(|s, _| known.contains(s));
                             emit(&self.hear, Update::Projects(self.sessions.projects().to_vec()));
                             emit(&self.hear, Update::Sessions(self.sessions.list().to_vec()));
                         }
@@ -837,6 +875,7 @@ impl Keeper {
                     let timeline = self.timelines.entry(session.clone()).or_default();
                     timeline.replaying = !finished;
                     if finished {
+                        timeline.synced = true;
                         emit(&self.hear, Update::Steps { session, steps: timeline.steps.clone() });
                     }
                 }
@@ -844,6 +883,7 @@ impl Keeper {
                     let timeline = self.timelines.entry(session.clone()).or_default();
                     if timeline.cursor.is_none_or(|heard| seq > heard) {
                         timeline.cursor = Some(seq);
+                        self.shared.cursors.lock().unwrap_or_else(|p| p.into_inner()).insert(session.clone(), seq);
                         let step = |text: String, by: By| Step {
                             text,
                             by,
@@ -980,6 +1020,7 @@ impl Keeper {
                             Item::Unknown => continue,
                         }
                         if !timeline.replaying {
+                            timeline.synced = true;
                             emit(&self.hear, Update::Steps { session, steps: timeline.steps.clone() });
                         }
                     }
@@ -1053,6 +1094,14 @@ impl Keeper {
         }
         match answer {
             Answer::Ok(value) => {
+                if let Asking::Watch(session) = asked.asking {
+                    let timeline = self.timelines.entry(session.clone()).or_default();
+                    if !timeline.synced {
+                        timeline.synced = true;
+                        emit(&self.hear, Update::Steps { session, steps: timeline.steps.clone() });
+                    }
+                    return;
+                }
                 if let Asking::PluginCall { scope, plugin, canvas, call_id } = asked.asking {
                     let result = value.get("result").cloned().unwrap_or(serde_json::Value::Null);
                     emit(&self.hear, Update::PluginAnswered { scope, plugin, canvas, call_id, result: Ok(result) });
@@ -1336,6 +1385,11 @@ impl Keeper {
                 emit(&self.hear, Update::Unsent { said: Said(id), why })
             }
             Answer::Error(_) if matches!(asked.asking, Asking::Push) => emit(&self.hear, Update::Pushes(false)),
+            Answer::Error(_) if matches!(asked.asking, Asking::Watch(_)) => {
+                if let Asking::Watch(session) = asked.asking {
+                    self.shared.watched.lock().unwrap_or_else(|p| p.into_inner()).retain(|s| *s != session);
+                }
+            }
             Answer::Error(why) => {
                 if let Asking::PluginCall { scope, plugin, canvas, call_id } = asked.asking {
                     emit(&self.hear, Update::PluginAnswered { scope, plugin, canvas, call_id, result: Err(why) });
@@ -1531,6 +1585,7 @@ mod tests {
             code: Mutex::new(None),
             next_id: AtomicU64::new(1),
             watched: Mutex::new(vec![SessionId("w1".into())]),
+            cursors: Mutex::new(HashMap::new()),
             following: Mutex::new(Vec::new()),
             pushed: Mutex::new(None),
             asked: Mutex::new(Vec::new()),
@@ -1602,6 +1657,144 @@ mod tests {
             }
         }
         assert!(saw_subscribe && saw_watch && saw_settings);
+        client.close();
+        drop(peer_write);
+        drop(peer_read);
+        runner.join().unwrap();
+    }
+
+    #[test]
+    fn watch_confirms_empty_sessions_drops_failed_ones_quietly_and_reuses_saved_cursor() {
+        let (peer_read, client_write) = std::io::pipe().unwrap();
+        let (client_read, mut peer_write) = std::io::pipe().unwrap();
+        let mut peer_read = peer_read;
+
+        let host = Host::Here(PathBuf::from("/tmp/alton-pipe-watch-test"));
+        let shared = Arc::new(Shared {
+            out: Mutex::new(None),
+            code: Mutex::new(None),
+            next_id: AtomicU64::new(1),
+            watched: Mutex::new(Vec::new()),
+            cursors: Mutex::new(HashMap::new()),
+            following: Mutex::new(Vec::new()),
+            pushed: Mutex::new(None),
+            asked: Mutex::new(Vec::new()),
+            closed: AtomicBool::new(false),
+            doors: Doors::default(),
+            heard: AtomicU64::new(0),
+            again: AtomicBool::new(false),
+            compress: AtomicBool::new(false),
+            light_errand: AtomicBool::new(false),
+        });
+        let client = Client { host: host.clone(), shared: Arc::clone(&shared) };
+        let (tx_updates, rx_updates) = mpsc::channel();
+
+        let mut keeper = Keeper {
+            host,
+            subscribe: SubscribeMode::None,
+            shared: Arc::clone(&shared),
+            hear: Arc::new(Mutex::new(Box::new(move |event| {
+                let _ = tx_updates.send(event);
+            }))),
+            sessions: Sessions::default(),
+            timelines: HashMap::new(),
+            dialed: None,
+        };
+
+        let runner = std::thread::spawn(move || {
+            let line = Line {
+                read: Box::new(client_read),
+                write: Box::new(client_write),
+                hang_up: Box::new(|| {}),
+                way: None,
+            };
+            let _ = keeper.run_line(line);
+        });
+
+        let mut reader = Reader::default();
+        assert!(matches!(next(&mut peer_read, &mut reader), Ok(Frame::Hello(_))));
+        let hello = serde_json::to_value(Frame::Hello(Hello::ours("test"))).unwrap();
+        peer_write.write_all(&try_encode_wire(&hello, false).unwrap()).unwrap();
+
+        loop {
+            if matches!(rx_updates.recv_timeout(Duration::from_secs(3)).unwrap(), Update::Link(Link::Connected)) {
+                break;
+            }
+        }
+
+        let send_frame = |peer_write: &mut std::io::PipeWriter, frame: Frame| {
+            let val = serde_json::to_value(frame).unwrap();
+            peer_write.write_all(&try_encode_wire(&val, false).unwrap()).unwrap();
+        };
+
+        // 1) Empty session watch emits Update::Steps([],) upon Answer::Ok.
+        assert!(client.ask(Call::Watch { session: SessionId("empty".into()), cursor: None }));
+        let Frame::Req { id: empty_id, call: Call::Watch { session, cursor } } =
+            next(&mut peer_read, &mut reader).unwrap()
+        else {
+            panic!("expected Call::Watch for empty");
+        };
+        assert_eq!(session.0, "empty");
+        assert_eq!(cursor, None);
+        send_frame(&mut peer_write, Frame::Res { id: empty_id, answer: Answer::Ok(serde_json::json!({ "seq": 0 })) });
+        let update = rx_updates.recv_timeout(Duration::from_secs(3)).unwrap();
+        assert!(matches!(update, Update::Steps { session, steps } if session.0 == "empty" && steps.is_empty()));
+
+        // 2) Failed watch quietly removes the session from watched without emitting Update::Refused.
+        assert!(client.ask(Call::Watch { session: SessionId("gone".into()), cursor: None }));
+        let Frame::Req { id: gone_id, call: Call::Watch { session, .. } } = next(&mut peer_read, &mut reader).unwrap()
+        else {
+            panic!("expected Call::Watch for gone");
+        };
+        assert_eq!(session.0, "gone");
+        send_frame(&mut peer_write, Frame::Res { id: gone_id, answer: Answer::Error("not found".into()) });
+        // Send a live item for "w1" so we know the previous error frame was processed without Refused.
+        assert!(client.ask(Call::Watch { session: SessionId("w1".into()), cursor: None }));
+        let Frame::Req { id: w1_id, call: Call::Watch { session, cursor } } =
+            next(&mut peer_read, &mut reader).unwrap()
+        else {
+            panic!("expected Call::Watch for w1");
+        };
+        assert_eq!(session.0, "w1");
+        assert_eq!(cursor, None);
+        send_frame(
+            &mut peer_write,
+            Frame::Item {
+                session: SessionId("w1".into()),
+                seq: Seq(7),
+                at: 100,
+                item: Item::Message { text: "hello".into(), turn: 1 },
+            },
+        );
+        send_frame(&mut peer_write, Frame::Res { id: w1_id, answer: Answer::Ok(serde_json::json!({ "seq": 7 })) });
+        let mut saw_w1_steps = false;
+        for _ in 0..4 {
+            match rx_updates.recv_timeout(Duration::from_secs(3)).unwrap() {
+                Update::Refused(why) => panic!("failed Call::Watch must not emit Refused: {why}"),
+                Update::Steps { session, steps } if session.0 == "w1" => {
+                    assert_eq!(steps.len(), 1);
+                    saw_w1_steps = true;
+                    break;
+                }
+                _ => {}
+            }
+        }
+        assert!(saw_w1_steps);
+        assert!(
+            !shared.watched.lock().unwrap().iter().any(|s| s.0 == "gone"),
+            "failed Call::Watch must be removed from watched"
+        );
+
+        // 3) Evicting w1 from watched and re-watching it reuses its saved cursor (Seq(7)).
+        shared.watched.lock().unwrap().retain(|s| s.0 != "w1");
+        assert!(client.ask(Call::Watch { session: SessionId("w1".into()), cursor: None }));
+        let Frame::Req { call: Call::Watch { session, cursor }, .. } = next(&mut peer_read, &mut reader).unwrap()
+        else {
+            panic!("expected re-watch for w1");
+        };
+        assert_eq!(session.0, "w1");
+        assert_eq!(cursor, Some(Seq(7)), "re-watch must resume from saved cursor");
+
         client.close();
         drop(peer_write);
         drop(peer_read);

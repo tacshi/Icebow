@@ -93,7 +93,7 @@ pub fn machine_chip(
             .max_w(px(140.0))
             .text_color(move || if here() { theme().foreground } else { theme().muted_foreground }),
     );
-    backed(menu_chip(None, body, spoken))
+    menu_chip(None, body, spoken)
         .test_id("machine-chip")
         .active(|s| s.bg(|| theme().border.opacity(0.65)))
         .selected(open)
@@ -156,8 +156,6 @@ pub fn where_chip_group<T: IntoElement>(
         .min_w(px(0.0))
         .items_center()
         .rounded(|| tokens::corner(Corner::Small))
-        .bg(|| theme().background.opacity(BACKED))
-        .backdrop_blur(px(8.0))
         .child(trigger)
         .child(clear)
 }
@@ -168,7 +166,7 @@ pub fn branch_chip(
     says: impl Fn() -> SharedString + Copy + 'static,
     spoken: impl Fn() -> SharedString + 'static,
 ) -> ButtonElement {
-    backed(menu_chip(Some(icon(Icon::Branch, 14.0)), one_line(says).max_w(px(BRANCH_MOST)), spoken))
+    menu_chip(Some(icon(Icon::Branch, 14.0)), one_line(says).max_w(px(BRANCH_MOST)), spoken)
 }
 
 /// Visual state of the pull-request chip under the Line, aligned with GitHub's icons and tones.
@@ -213,6 +211,7 @@ impl PullRequestChipStatus {
         }
     }
 
+    #[cfg(test)]
     fn tinted(self) -> bool {
         matches!(self, Self::Failed | Self::Conflicts | Self::AwaitingApproval)
     }
@@ -221,7 +220,7 @@ impl PullRequestChipStatus {
         match self {
             Self::Conflicts | Self::AwaitingApproval => tokens::ink(Ink::AttentionWash),
             Self::Failed => tokens::ink(Ink::DangerWash),
-            _ => theme().background.opacity(BACKED),
+            _ => theme().background.opacity(0.0),
         }
     }
 
@@ -259,7 +258,6 @@ pub fn pull_request_chip(
         .px_2()
         .rounded(|| tokens::corner(Corner::Small))
         .bg(move || status().chip_bg())
-        .style_when(move || !status().tinted(), |s| s.backdrop_blur(px(8.0)))
         .text_color(move || status().chip_fg())
         .transition_all()
         .duration(motion::INSTANT)
@@ -359,13 +357,6 @@ const AGENT_MOST: f32 = 340.0;
 const ROLE_AGENT_MOST: f32 = 260.0;
 const WHERE_MOST: f32 = 360.0;
 
-const BACKED: f32 = 0.88;
-
-/// A chip under the Line, backed so the page scrolling behind it does not show through.
-fn backed(chip: ButtonElement) -> ButtonElement {
-    chip.bg(|| theme().background.opacity(BACKED)).backdrop_blur(px(8.0))
-}
-
 /// A chip that opens a menu: its glyph, what it says, and a chevron.
 fn menu_chip<D>(
     lead: Option<Svg>,
@@ -409,8 +400,6 @@ pub fn worktree_check(
         .pl_2()
         .pr_2()
         .rounded(|| tokens::corner(Corner::Small))
-        .bg(|| theme().background.opacity(BACKED))
-        .backdrop_blur(px(8.0))
         .text_color(|| theme().muted_foreground)
         .transition_all()
         .duration(motion::INSTANT)
@@ -485,8 +474,6 @@ pub fn place_mark(
         .pl_2()
         .pr_1p5()
         .rounded(|| tokens::corner(Corner::Small))
-        .bg(|| theme().background.opacity(BACKED))
-        .backdrop_blur(px(8.0))
         .text_color(|| theme().muted_foreground)
         .accessible(true)
         .label(says)

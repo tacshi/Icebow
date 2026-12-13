@@ -595,6 +595,14 @@ fn resolve_page_session_id(
     }
 }
 
+fn is_syncing_session_steps(session: &SessionSummary, has_steps: bool, started_here: bool) -> bool {
+    if has_steps || session.id.0 == STARTING_ID || session.turns == 0 {
+        return false;
+    }
+    let just_started = started_here && session.state == SessionState::Running && session.turns <= 1;
+    !just_started
+}
+
 pub(crate) type CanvasArrival = (CanvasScope, String, String, CanvasFocus, u64);
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -1082,6 +1090,14 @@ impl Host {
     fn initial_said(session: &SessionSummary) -> timeline::Said {
         let asked = session.asked.as_ref().unwrap_or(&session.title);
         timeline::Said { text: asked.clone().into(), at: session.created_ms, ..timeline::Said::default() }
+    }
+
+    /// Whether `session`'s timeline steps are still on their way from the host, so the feed should
+    /// wait for the initial sync instead of flashing only the first prompt with an empty response.
+    pub(crate) fn is_syncing_steps(&self, session: &SessionSummary) -> bool {
+        let has_steps = self.steps.with(|all| all.contains_key(&session.id));
+        let started_here = self.started_view.with(|view| view.as_ref().is_some_and(|(id, _)| *id == session.id));
+        is_syncing_session_steps(session, has_steps, started_here)
     }
 
     pub(crate) fn timeline(&self, session: &SessionSummary) -> Vec<Block> {

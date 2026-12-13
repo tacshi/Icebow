@@ -2,7 +2,7 @@
 //! the desktop, tablet, and phone session layouts.
 
 use alton_client::Link;
-use alton_proto::{HostSettings, SessionSummary};
+use alton_proto::{HostSettings, RexHostState, SessionSummary};
 use nsh_core::prelude::*;
 
 use super::super::{
@@ -155,6 +155,25 @@ pub(super) fn open_search(desk: Desk, finder: ElementRef) {
     let current = untracked(|| desk.searching()).unwrap_or_default();
     desk.set_search(Some(current));
     finder.focus();
+}
+
+pub(super) fn new_session_label(_desk: Desk, _rex_open: rex::Open) -> SharedString {
+    "New session".into()
+}
+
+pub(super) fn start_new_rex(desk: Desk, rex_open: rex::Open) {
+    let target_host = untracked(|| {
+        desk.hosts()
+            .into_iter()
+            .find(|h| {
+                h.rex_cache().with_untracked(|r| {
+                    r.list.as_ref().is_some_and(|l| l.hosts.iter().any(|rh| rh.state == RexHostState::Connected))
+                })
+            })
+            .or_else(|| desk.hosts().into_iter().find(|h| h.rex_shown()))
+            .unwrap_or_else(|| desk.current())
+    });
+    rex_open.start_creating(desk, target_host);
 }
 
 pub(super) fn new_session(desk: Desk, field: LineField, composing: Signal<bool>, rex_open: rex::Open) {

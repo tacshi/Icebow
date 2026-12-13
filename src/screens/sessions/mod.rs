@@ -17,8 +17,8 @@ mod pages;
 
 use bars::Bars;
 use chrome::{
-    WhereListed, agents_quota_sheet, any_rex_shown, away, bar_title, beside, corner_foot, new_session, open_search,
-    rex_total_blocked_count, side_foot, tablet_foot,
+    WhereListed, agents_quota_sheet, any_rex_shown, away, bar_title, beside, corner_foot, new_session,
+    new_session_label, open_search, rex_total_blocked_count, side_foot, tablet_foot,
 };
 use feed::open_session_link;
 use files::looked_at;
@@ -392,11 +392,12 @@ fn new_button(
     when(
         move || desk.current().has_host(),
         move || {
-            let name = action_tooltip(|| "New session".into(), ActionId::SessionNew);
+            let label = move || new_session_label(desk, rex_open);
+            let name = action_tooltip(label, ActionId::SessionNew);
             bindable(
                 ActionId::SessionNew,
                 sidebar_icon_button(Icon::Compose, name, on_sidebar)
-                    .accessibility_label(|| Some("New session".into()))
+                    .accessibility_label(move || Some(label()))
                     .test_id("new-session")
                     .on_press(move || new_session(desk, field, composing, rex_open)),
             )
@@ -789,6 +790,7 @@ fn screen(desk: Desk, open: Open, ways: Ways) -> impl IntoElement {
             }
         });
         kb.register_action(ActionId::ComposerSend, move || {
+            field.sync();
             let text = desk.drafts().draft().get_untracked().trim().to_owned();
             if text.is_empty() {
                 return false;
