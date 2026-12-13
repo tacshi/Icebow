@@ -1,6 +1,7 @@
 //! Session-bound `@provider` sidecars: invoking, reusing, resetting, packing curated context,
-//! injecting inline `@provider` outputs (or consult hints) into the main session, and serving
-//! MCP `consult`, `list_sidecars`, and `read_sidecar` tools.
+//! syncing Main session follow-ups & diff deltas, injecting inline `@provider` outputs (or consult
+//! hints) into the main session, and serving MCP `consult`, `list_sidecars`, `read_sidecar`, and
+//! `read_main` tools.
 
 use std::{
     path::{Path, PathBuf},
@@ -10,8 +11,8 @@ use std::{
 
 use alton_proto::{
     AGENT_AUTO, AgentOffer, Branching, ConsultSidecar, Event, HandedFile, Item, OptionKind, Project, ProjectId,
-    ProviderHandle, SessionId, SessionSidecar, SessionState, SidecarAccess, SidecarContextMode, match_option_choice,
-    provider_handles, resolve_provider_handle,
+    ProviderHandle, Quote, SessionId, SessionSidecar, SessionState, SidecarAccess, SidecarContextMode,
+    match_option_choice, provider_handles, resolve_provider_handle,
 };
 use anyhow::{Context, Result, bail};
 use rusqlite::{OptionalExtension, params};
@@ -28,8 +29,14 @@ use crate::{
 /// changed-file paths (so the sidecar can inspect large diffs directly with read-only tools).
 const MAX_INLINE_DIFF_BYTES: usize = 16_384;
 /// Maximum characters kept from a single sidecar reply when injected inline into Main or returned
-/// by MCP `consult`/`read_sidecar`.
+/// by MCP `consult`/`read_sidecar`/`read_main`.
 const MAX_SIDECAR_INJECT_CHARS: usize = 16_000;
+/// Maximum total characters of Main conversation delta auto-injected into a sidecar follow-up.
+const MAX_MAIN_DELTA_CHARS: usize = 12_000;
+/// Maximum characters kept for a single Main message inside a sidecar delta or initial goal pack.
+const MAX_MAIN_DELTA_ENTRY_CHARS: usize = 6_000;
+/// Maximum history entries returned by MCP `read_main(include_history: true)`.
+const MAX_READ_MAIN_HISTORY_ENTRIES: usize = 24;
 const MAX_CONSULT_WAIT_SECS: u64 = 600;
 const CONSULT_POLL_MS: u64 = 200;
 
@@ -153,6 +160,121 @@ fn untracked_pack(folder: &Path, mut room: usize) -> String {
     shown
 }
 
+fn diff_hash(diff: &str) -> String {
+    if diff.is_empty() {
+        return String::new();
+    }
+    let mut hash: u64 = 0xcbf2_9ce4_8422_2325;
+    for byte in diff.as_bytes() {
+        hash ^= u64::from(*byte);
+        hash = hash.wrapping_mul(0x0100_0000_01b3);
+    }
+    format!("{hash:016x}")
+}
+
+fn format_main_user_entry(text: &str, about: &[Quote], sidecar_handle: Option<&str>) -> String {
+    let text = text.trim();
+    if about.is_empty() {
+        return text.to_owned();
+    }
+    let mut parts = Vec::new();
+    for quote in about {
+        let own_quote =
+            sidecar_handle.is_some_and(|own| quote.quoted_sidecar().is_some_and(|(h, _)| h.eq_ignore_ascii_case(own)));
+        if own_quote {
+            if quote.reply.trim().is_empty() {
+                parts.push("[Quoted your earlier reply]".to_owned());
+            } else {
+                parts.push(format!("[Quoted your earlier reply]\n{}", quote.reply.trim()));
+            }
+        } else {
+            let trimmed_words = truncate_chars(quote.words.trim(), 1_500);
+            let quoted = trimmed_words.lines().map(|line| format!("> {line}")).collect::<Vec<_>>().join("\n");
+            if quote.reply.trim().is_empty() {
+                parts.push(quoted);
+            } else {
+                parts.push(format!("{quoted}\n\n{}", quote.reply.trim()));
+            }
+        }
+    }
+    if !text.is_empty() {
+        parts.push(text.to_owned());
+    }
+    parts.join("\n\n")
+}
+
+fn format_main_delta(
+    conversation: &[crate::store::Timed],
+    after_seq: u64,
+    sidecar_handle: Option<&str>,
+    parent_running: bool,
+) -> (String, u64) {
+    let latest_seq = conversation.last().map_or(after_seq, |t| t.seq.0.max(after_seq));
+    let mut entries = Vec::new();
+    for timed in conversation {
+        if timed.seq.0 <= after_seq {
+            continue;
+        }
+        match &timed.item {
+            Item::Said { text, about, .. } => {
+                let body = format_main_user_entry(text, about, sidecar_handle);
+                if !body.is_empty() {
+                    entries
+                        .push(format!("User in main session:\n{}", truncate_chars(&body, MAX_MAIN_DELTA_ENTRY_CHARS)));
+                }
+            }
+            Item::Message { text, .. } if !text.trim().is_empty() => {
+                entries.push(format!(
+                    "Main session replied:\n{}",
+                    truncate_chars(text.trim(), MAX_MAIN_DELTA_ENTRY_CHARS)
+                ));
+            }
+            Item::Proposal { text } if !text.trim().is_empty() => {
+                entries.push(format!(
+                    "Main session proposed:\n{}",
+                    truncate_chars(text.trim(), MAX_MAIN_DELTA_ENTRY_CHARS)
+                ));
+            }
+            Item::Note { text } if !text.trim().is_empty() => {
+                entries
+                    .push(format!("Main session noted:\n{}", truncate_chars(text.trim(), MAX_MAIN_DELTA_ENTRY_CHARS)));
+            }
+            _ => {}
+        }
+    }
+    if entries.is_empty() {
+        return (String::new(), latest_seq);
+    }
+    let total_count = entries.len();
+    let mut kept = Vec::new();
+    let mut size = 0usize;
+    for entry in entries.into_iter().rev() {
+        let added = entry.len() + 2;
+        if size + added > MAX_MAIN_DELTA_CHARS && !kept.is_empty() {
+            break;
+        }
+        size += added;
+        kept.push(entry);
+    }
+    let omitted = kept.len() < total_count;
+    kept.reverse();
+    let mut body = Vec::new();
+    if omitted {
+        body.push(
+            "[Earlier main-session messages omitted \u{2014} call `read_main(include_history: true)` for full history.]"
+                .to_owned(),
+        );
+    }
+    body.extend(kept);
+    if parent_running {
+        body.push(
+            "[Note: the main session is currently still running; the above reflects its latest completed items so far.]"
+                .to_owned(),
+        );
+    }
+    (format!("Updates in main session since your last turn:\n\n{}", body.join("\n\n")), latest_seq)
+}
+
 fn build_goal_summary(opening: &str, conversation: &[crate::store::Timed]) -> String {
     let mut parts = Vec::new();
     let opening = opening.trim();
@@ -166,6 +288,13 @@ fn build_goal_summary(opening: &str, conversation: &[crate::store::Timed]) -> St
     {
         parts.push(format!("Latest user request in main session:\n{}", truncate_chars(latest_user, 2_000)));
     }
+    if let Some((heading, latest_reply)) = conversation.iter().rev().find_map(|timed| match &timed.item {
+        Item::Message { text, .. } if !text.trim().is_empty() => Some(("Latest reply in main session:", text.trim())),
+        Item::Proposal { text } if !text.trim().is_empty() => Some(("Latest proposal in main session:", text.trim())),
+        _ => None,
+    }) {
+        parts.push(format!("{heading}\n{}", truncate_chars(latest_reply, MAX_MAIN_DELTA_ENTRY_CHARS)));
+    }
     parts.join("\n\n")
 }
 
@@ -175,11 +304,25 @@ fn enabled_provider_handles(agents: &[AgentOffer]) -> Vec<(AgentOffer, ProviderH
     enabled.into_iter().zip(handles).collect()
 }
 
+#[derive(Debug, Clone)]
+pub(super) struct SidecarSync {
+    parent: SessionId,
+    role: String,
+    pub(super) addon: String,
+    next_seen_seq: u64,
+    next_context_mode: Option<SidecarContextMode>,
+    next_diff_hash: Option<String>,
+}
+
 impl Sessions {
     /// Builds the system-prompt appendix and disabled MCP tools for a bound `@provider` sidecar.
-    /// No persona prompt is injected — only the access boundary when running read-only.
+    /// No persona prompt is injected — only the access boundary and how to read the main session.
     pub(super) fn sidecar_system_prompt(&self, sidecar: &SessionSidecar) -> (String, Vec<String>) {
-        let mut extra = String::new();
+        let mut extra = String::from(
+            "\n\nYou are a right-side sidecar bound to the main session. New main-session follow-ups are synced \
+             automatically when you are asked again; call `read_main` if you ever need the main session's full latest \
+             reply or earlier history.",
+        );
         let mut disabled: Vec<String> = SIDECAR_DISABLED_TOOLS.iter().map(|t| (*t).to_owned()).collect();
         if sidecar.access == SidecarAccess::ReadOnly {
             extra.push_str(
@@ -254,50 +397,155 @@ impl Sessions {
         Ok(id)
     }
 
-    fn build_sidecar_context_pack(&self, parent: &SessionId, mode: SidecarContextMode, folders: &[PathBuf]) -> String {
-        match resolve_context_mode(mode, folders) {
-            SidecarContextMode::Auto => String::new(),
+    /// Builds the initial curated context pack for a newly created sidecar, returning
+    /// `(context_text, parent_seen_seq, diff_hash)`.
+    fn build_sidecar_context_pack(
+        &self,
+        parent: &SessionId,
+        requested_mode: SidecarContextMode,
+        folders: &[PathBuf],
+    ) -> (String, u64, String) {
+        if requested_mode == SidecarContextMode::RepoOnly {
+            let text = if folders.is_empty() {
+                String::new()
+            } else {
+                let listed: Vec<String> = folders.iter().map(|p| p.display().to_string()).collect();
+                format!("Workspace folders:\n{}", listed.join("\n"))
+            };
+            return (text, 0, String::new());
+        }
+
+        let (parent_turns, opening, conversation) = {
+            let store = self.store();
+            let turns = store.summary(parent).ok().flatten().map_or(0, |s| s.turns);
+            let opening = store.opening(parent).map(|(text, files)| recap::Opening { text, files }).ok();
+            let conv = store.conversation(parent).unwrap_or_default();
+            (turns, opening, conv)
+        };
+        let seen_seq = conversation.last().map_or(0, |t| t.seq.0);
+        let has_main_history = parent_turns > 0 || !conversation.is_empty();
+        let opening_text = opening.as_ref().map_or("", |o| o.text.as_str());
+
+        match resolve_context_mode(requested_mode, folders) {
+            SidecarContextMode::Auto => (String::new(), seen_seq, String::new()),
             SidecarContextMode::RepoOnly => {
-                if folders.is_empty() {
-                    String::new()
-                } else {
-                    let listed: Vec<String> = folders.iter().map(|p| p.display().to_string()).collect();
-                    format!("Workspace folders:\n{}", listed.join("\n"))
+                // Auto mode on a clean repository: include workspace folders plus Main's latest
+                // goal/reply if Main already has conversation history.
+                let mut sections = Vec::new();
+                if has_main_history {
+                    let goal = build_goal_summary(opening_text, &conversation);
+                    if !goal.is_empty() {
+                        sections.push(goal);
+                    }
                 }
+                if !folders.is_empty() {
+                    let listed: Vec<String> = folders.iter().map(|p| p.display().to_string()).collect();
+                    sections.push(format!("Workspace folders:\n{}", listed.join("\n")));
+                }
+                (sections.join("\n\n"), seen_seq, String::new())
             }
             SidecarContextMode::DiffAndGoal => {
-                let (opening, conversation) = {
-                    let store = self.store();
-                    let opening = store.opening(parent).map(|(t, _)| t).unwrap_or_default();
-                    let conv = store.conversation(parent).unwrap_or_default();
-                    (opening, conv)
-                };
                 let mut sections = Vec::new();
-                let goal = build_goal_summary(&opening, &conversation);
-                if !goal.is_empty() {
-                    sections.push(goal);
+                if has_main_history {
+                    let goal = build_goal_summary(opening_text, &conversation);
+                    if !goal.is_empty() {
+                        sections.push(goal);
+                    }
                 }
                 let diff = build_diff_pack(folders);
+                let hash = diff_hash(&diff);
                 if !diff.is_empty() {
                     sections.push(diff);
                 } else if !folders.is_empty() {
                     let listed: Vec<String> = folders.iter().map(|p| p.display().to_string()).collect();
                     sections.push(format!("Workspace folders:\n{}", listed.join("\n")));
                 }
-                sections.join("\n\n")
+                (sections.join("\n\n"), seen_seq, hash)
             }
             SidecarContextMode::RecentSummary => {
-                let (opening, conversation) = {
-                    let store = self.store();
-                    let opening = store.opening(parent).map(|(text, files)| recap::Opening { text, files }).ok();
-                    let conv = store.conversation(parent).unwrap_or_default();
-                    (opening, conv)
+                let text = if has_main_history {
+                    recap::told(self.shared.home(), opening, conversation, None)
+                        .map(|before| before.text)
+                        .unwrap_or_default()
+                } else {
+                    String::new()
                 };
-                recap::told(self.shared.home(), opening, conversation, None)
-                    .map(|before| before.text)
-                    .unwrap_or_default()
+                (text, seen_seq, String::new())
             }
         }
+    }
+
+    /// Computes unseen Main conversation follow-ups and changed workspace diffs for a follow-up
+    /// sent to a bound sidecar (from either Right Stage or `@provider` in Main).
+    pub(super) fn prepare_sidecar_followup(
+        &self,
+        child: &SessionId,
+        requested_mode: Option<SidecarContextMode>,
+    ) -> Result<Option<SidecarSync>> {
+        let Some(binding) = sidecar_binding_by_child(&self.shared, child)? else {
+            return Ok(None);
+        };
+        let next_context_mode =
+            requested_mode.filter(|mode| *mode != SidecarContextMode::Auto && *mode != binding.context_mode);
+        let effective_requested = next_context_mode.unwrap_or(binding.context_mode);
+
+        let (parent_summary, conversation, sidecar_handle) = {
+            let store = self.store();
+            let parent_summary = store.summary(&binding.parent)?;
+            let conversation = if parent_summary.is_some() { store.conversation(&binding.parent)? } else { Vec::new() };
+            let sidecar_handle = store.summary(child)?.and_then(|s| s.role.map(|r| r.handle));
+            (parent_summary, conversation, sidecar_handle)
+        };
+        let Some(parent_summary) = parent_summary else {
+            return Ok(None);
+        };
+
+        let mut sections = Vec::new();
+        let next_seen_seq = if effective_requested == SidecarContextMode::RepoOnly {
+            binding.parent_seen_seq
+        } else {
+            let parent_running = parent_summary.state == SessionState::Running;
+            let (delta, latest_seq) =
+                format_main_delta(&conversation, binding.parent_seen_seq, sidecar_handle.as_deref(), parent_running);
+            if !delta.is_empty() {
+                sections.push(delta);
+            }
+            latest_seq
+        };
+
+        let folders = self.folders(&binding.parent).unwrap_or_default();
+        let resolved = resolve_context_mode(effective_requested, &folders);
+        let check_diff = resolved == SidecarContextMode::DiffAndGoal
+            || (effective_requested == SidecarContextMode::Auto && !binding.last_diff_hash.is_empty());
+        let mut next_diff_hash = None;
+        if check_diff {
+            let diff = build_diff_pack(&folders);
+            let hash = diff_hash(&diff);
+            if !diff.is_empty() && hash != binding.last_diff_hash {
+                sections.push(format!("Updated workspace state:\n{diff}"));
+                next_diff_hash = Some(hash);
+            }
+        }
+
+        Ok(Some(SidecarSync {
+            parent: binding.parent,
+            role: binding.role,
+            addon: sections.join("\n\n"),
+            next_seen_seq,
+            next_context_mode,
+            next_diff_hash,
+        }))
+    }
+
+    pub(super) fn commit_sidecar_sync(&self, sync: &SidecarSync) {
+        let _ = update_sidecar_sync(
+            &self.shared,
+            &sync.parent,
+            &sync.role,
+            sync.next_seen_seq,
+            sync.next_context_mode,
+            sync.next_diff_hash.as_deref(),
+        );
     }
 
     /// Invokes a `@provider` sidecar bound to `(parent, agent_id)`, creating a draft parent when
@@ -348,7 +596,6 @@ impl Sessions {
         let kept: Vec<HandedFile> =
             files.iter().filter_map(|file| attached::listed_file(self.shared.home(), file)).collect();
         let folders = self.folders(&parent)?;
-        let effective_context = resolve_context_mode(req.context_mode, &folders);
 
         let resolved_model_name = req.model.as_deref().map(str::trim).filter(|m| !m.is_empty()).map(|wanted| {
             offer
@@ -361,19 +608,19 @@ impl Sessions {
         });
 
         let existing = self.bound_sidecar(&parent, &offer.id, &agent_name, req.access)?;
-        let (child, of, asked_for_sidecar) = if let Some(child_id) = existing {
+        let (child, of, asked_for_sidecar, pending_sync) = if let Some(child_id) = existing {
+            let sync = self.prepare_sidecar_followup(&child_id, Some(req.context_mode))?;
             let said = Item::Said { delivery: None, text: prompt.clone(), about: Vec::new(), from: None, files: kept };
             let of = self.again(&child_id, said, 0, None)?;
-            let mut full = prompt.clone();
-            if effective_context == SidecarContextMode::DiffAndGoal {
-                let diff = build_diff_pack(&folders);
-                if !diff.is_empty() {
-                    full = format!("{full}\n\nUpdated workspace state:\n{diff}");
-                }
-            }
-            (child_id, Some(of), full)
+            let full = match sync.as_ref().filter(|s| !s.addon.is_empty()) {
+                Some(sync) => format!("{}\n\nUser request:\n{prompt}", sync.addon),
+                None => prompt.clone(),
+            };
+            (child_id, Some(of), full, sync)
         } else {
             let places = self.store().places(&parent)?;
+            let (context, initial_seen_seq, initial_diff_hash) =
+                self.build_sidecar_context_pack(&parent, req.context_mode, &folders);
             let sidecar_meta = SessionSidecar {
                 agent_id: offer.id.clone(),
                 handle: handle.handle.clone(),
@@ -391,7 +638,15 @@ impl Sessions {
             )?;
             let Event::Session { session: child_summary, .. } = &started else { bail!("a new sidecar is a session") };
             let child_id = child_summary.id.clone();
-            bind_sidecar_child(&self.shared, &parent, &offer.id, &child_id)?;
+            bind_sidecar_child(
+                &self.shared,
+                &parent,
+                &offer.id,
+                &child_id,
+                req.context_mode,
+                initial_seen_seq,
+                &initial_diff_hash,
+            )?;
             let title = format!("{} (@{})", offer.name, handle.handle);
             let named = self.store().name(&child_id, &title)?;
             self.tell(Change::Shell(named.unwrap_or(started)));
@@ -408,10 +663,9 @@ impl Sessions {
                 self.tell(Change::Shell(event));
             }
 
-            let context = self.build_sidecar_context_pack(&parent, effective_context, &folders);
             let full =
                 if context.is_empty() { prompt.clone() } else { format!("{context}\n\nUser request:\n{prompt}") };
-            (child_id, None, full)
+            (child_id, None, full, None)
         };
 
         let fail_back = |why: anyhow::Error| -> anyhow::Error {
@@ -425,6 +679,9 @@ impl Sessions {
         }
         let (turn_of, ask) = self.turn_ask(&child, &asked_for_sidecar, files, of, None).map_err(fail_back)?;
         self.hand(&child, turn_of, ask, None).map_err(fail_back)?;
+        if let Some(ref sync) = pending_sync {
+            self.commit_sidecar_sync(sync);
+        }
 
         Ok(json!({
             "sidecar_invoked": {
@@ -800,19 +1057,206 @@ impl Sessions {
         }
         Ok(result)
     }
+
+    /// Reads the latest reply (and optional conversation history) of the parent Main session for
+    /// a bound sidecar (backing MCP `read_main`).
+    pub(in crate::host) fn read_main(&self, child: &SessionId, include_history: bool) -> Result<Value> {
+        let binding = sidecar_binding_by_child(&self.shared, child)?;
+        let (parent, sidecar_handle) = {
+            let child_summary = self.store().summary(child)?;
+            let from_meta = child_summary.and_then(|s| s.role.map(|r| (r.parent, Some(r.handle))));
+            match (from_meta, &binding) {
+                (Some((p, h)), _) => (p, h),
+                (None, Some(b)) => (b.parent.clone(), None),
+                (None, None) => {
+                    return Ok(json!({
+                        "found": false,
+                        "message": "This session is not a sidecar bound to a main session.",
+                    }));
+                }
+            }
+        };
+
+        let (summary, opening, conversation) = {
+            let store = self.store();
+            let summary = store.summary(&parent)?;
+            let opening = if summary.is_some() { store.opening(&parent).map(|(t, _)| t).ok() } else { None };
+            let conversation = if summary.is_some() { store.conversation(&parent)? } else { Vec::new() };
+            (summary, opening, conversation)
+        };
+        let Some(summary) = summary else {
+            return Ok(json!({
+                "found": false,
+                "session": parent.0,
+                "message": format!("Main session {} is no longer available.", parent.0),
+            }));
+        };
+
+        let latest_seq = conversation.last().map_or(0, |t| t.seq.0);
+        let latest = conversation.iter().rev().find_map(|timed| match &timed.item {
+            Item::Message { text, .. } if !text.trim().is_empty() => Some(text.trim().to_owned()),
+            Item::Proposal { text } if !text.trim().is_empty() => Some(text.trim().to_owned()),
+            _ => None,
+        });
+
+        let mut result = json!({
+            "found": true,
+            "session": parent.0,
+            "title": summary.title,
+            "agent": summary.agent,
+            "state": format!("{:?}", summary.state).to_lowercase(),
+            "says": summary.says,
+            "turns": summary.turns,
+            "latest_seq": latest_seq,
+            "latest": latest.as_deref().map(|t| truncate_chars(t, MAX_SIDECAR_INJECT_CHARS)).unwrap_or_default(),
+        });
+
+        if include_history {
+            let mut entries = Vec::new();
+            if let Some(opening) = opening.as_deref().map(str::trim).filter(|t| !t.is_empty())
+                && (summary.turns > 0 || !conversation.is_empty())
+            {
+                entries.push(json!({ "by": "user", "text": truncate_chars(opening, 4_000) }));
+            }
+            for timed in &conversation {
+                match &timed.item {
+                    Item::Said { text, about, .. } => {
+                        let body = format_main_user_entry(text, about, sidecar_handle.as_deref());
+                        if !body.is_empty() {
+                            entries.push(json!({
+                                "seq": timed.seq.0,
+                                "by": "user",
+                                "text": truncate_chars(&body, 4_000),
+                            }));
+                        }
+                    }
+                    Item::Message { text, .. } if !text.trim().is_empty() => {
+                        entries.push(json!({
+                            "seq": timed.seq.0,
+                            "by": "main",
+                            "text": truncate_chars(text.trim(), 8_000),
+                        }));
+                    }
+                    Item::Proposal { text } if !text.trim().is_empty() => {
+                        entries.push(json!({
+                            "seq": timed.seq.0,
+                            "by": "main_proposal",
+                            "text": truncate_chars(text.trim(), 8_000),
+                        }));
+                    }
+                    Item::Note { text } if !text.trim().is_empty() => {
+                        entries.push(json!({
+                            "seq": timed.seq.0,
+                            "by": "main_note",
+                            "text": truncate_chars(text.trim(), 4_000),
+                        }));
+                    }
+                    _ => {}
+                }
+            }
+            if entries.len() > MAX_READ_MAIN_HISTORY_ENTRIES {
+                let keep_from = entries.len() - MAX_READ_MAIN_HISTORY_ENTRIES;
+                entries = entries.split_off(keep_from);
+            }
+            result["history"] = Value::Array(entries);
+        }
+
+        if let Some(ref b) = binding
+            && latest_seq > b.parent_seen_seq
+        {
+            let _ = update_sidecar_sync(&self.shared, &b.parent, &b.role, latest_seq, None, None);
+        }
+        Ok(result)
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct SidecarBinding {
+    parent: SessionId,
+    role: String,
+    child: SessionId,
+    parent_seen_seq: u64,
+    context_mode: SidecarContextMode,
+    last_diff_hash: String,
 }
 
 fn session_row(session: &SessionId) -> Result<i64> {
     session.0.strip_prefix('w').and_then(|n| n.parse().ok()).with_context(|| format!("no session {}", session.0))
 }
 
-fn bind_sidecar_child(shared: &Shared, parent: &SessionId, key: &str, child: &SessionId) -> Result<()> {
+fn bind_sidecar_child(
+    shared: &Shared,
+    parent: &SessionId,
+    key: &str,
+    child: &SessionId,
+    context_mode: SidecarContextMode,
+    parent_seen_seq: u64,
+    last_diff_hash: &str,
+) -> Result<()> {
     let (p, c) = (session_row(parent)?, session_row(child)?);
+    let seen = i64::try_from(parent_seen_seq).unwrap_or(i64::MAX);
     shared.store().write(|tx| {
         tx.execute(
-            "INSERT INTO session_roles (parent_session_id, role, child_session_id) VALUES (?1, ?2, ?3)
-             ON CONFLICT (parent_session_id, role) DO UPDATE SET child_session_id = excluded.child_session_id",
-            params![p, key, c],
+            "INSERT INTO session_roles (parent_session_id, role, child_session_id, parent_seen_seq, context_mode, last_diff_hash)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6)
+             ON CONFLICT (parent_session_id, role) DO UPDATE SET
+                 child_session_id = excluded.child_session_id,
+                 parent_seen_seq = excluded.parent_seen_seq,
+                 context_mode = excluded.context_mode,
+                 last_diff_hash = excluded.last_diff_hash",
+            params![p, key, c, seen, context_mode.as_str(), last_diff_hash],
+        )?;
+        Ok(())
+    })
+}
+
+fn sidecar_binding_by_child(shared: &Shared, child: &SessionId) -> Result<Option<SidecarBinding>> {
+    let c = session_row(child)?;
+    shared.store().read(|db| {
+        db.query_row(
+            "SELECT parent_session_id, role, child_session_id, parent_seen_seq, context_mode, last_diff_hash
+             FROM session_roles WHERE child_session_id = ?1 LIMIT 1",
+            params![c],
+            |r| {
+                let parent_id: i64 = r.get(0)?;
+                let role: String = r.get(1)?;
+                let child_id: i64 = r.get(2)?;
+                let seen: i64 = r.get(3)?;
+                let mode_str: String = r.get(4)?;
+                let hash: String = r.get(5)?;
+                Ok(SidecarBinding {
+                    parent: SessionId(format!("w{parent_id}")),
+                    role,
+                    child: SessionId(format!("w{child_id}")),
+                    parent_seen_seq: u64::try_from(seen).unwrap_or(0),
+                    context_mode: SidecarContextMode::parse(&mode_str).unwrap_or_default(),
+                    last_diff_hash: hash,
+                })
+            },
+        )
+        .optional()
+        .map_err(Into::into)
+    })
+}
+
+fn update_sidecar_sync(
+    shared: &Shared,
+    parent: &SessionId,
+    role: &str,
+    parent_seen_seq: u64,
+    context_mode: Option<SidecarContextMode>,
+    last_diff_hash: Option<&str>,
+) -> Result<()> {
+    let p = session_row(parent)?;
+    let seen = i64::try_from(parent_seen_seq).unwrap_or(i64::MAX);
+    shared.store().write(|tx| {
+        tx.execute(
+            "UPDATE session_roles
+             SET parent_seen_seq = MAX(parent_seen_seq, ?3),
+                 context_mode = COALESCE(?4, context_mode),
+                 last_diff_hash = COALESCE(?5, last_diff_hash)
+             WHERE parent_session_id = ?1 AND role = ?2",
+            params![p, role, seen, context_mode.map(SidecarContextMode::as_str), last_diff_hash],
         )?;
         Ok(())
     })
@@ -867,12 +1311,18 @@ fn unbind_sidecar_child(shared: &Shared, parent: &SessionId, key: &str) -> Resul
 mod tests {
     use std::process::Command;
 
-    use alton_proto::{SessionId, SidecarContextMode};
+    use alton_proto::{Item, Quote, Seq, SessionId, SidecarContextMode};
 
     use super::{
         READ_ONLY_DISABLED_TOOLS, SIDECAR_DISABLED_TOOLS, Shared, bind_sidecar_child, build_diff_pack,
-        resolve_context_mode, sidecar_child, sidecar_children, unbind_sidecar_child,
+        build_goal_summary, diff_hash, format_main_delta, resolve_context_mode, sidecar_binding_by_child,
+        sidecar_child, sidecar_children, unbind_sidecar_child, update_sidecar_sync,
     };
+    use crate::store::Timed;
+
+    fn timed(seq: u64, item: Item) -> Timed {
+        Timed { seq: Seq(seq), at: seq * 1_000, item }
+    }
 
     #[test]
     fn auto_context_mode_picks_diff_when_dirty_repo_when_clean_and_summary_when_no_repo() {
@@ -928,6 +1378,8 @@ mod tests {
         assert!(pack.contains("New file (untracked) fresh.rs"), "{pack}");
         assert!(pack.contains("fn fresh() {}"), "{pack}");
         assert!(pack.contains("More new files (untracked; inspect directly):\nblob.bin"), "{pack}");
+        assert_eq!(diff_hash(&pack), diff_hash(&pack));
+        assert_ne!(diff_hash(&pack), diff_hash("different"));
         assert!(SIDECAR_DISABLED_TOOLS.contains(&"consult"));
         assert!(READ_ONLY_DISABLED_TOOLS.contains(&"message_rex"));
         assert!(READ_ONLY_DISABLED_TOOLS.contains(&"start_rex"));
@@ -937,7 +1389,7 @@ mod tests {
     }
 
     #[test]
-    fn session_sidecars_binds_lists_replaces_and_unbinds() {
+    fn session_sidecars_binds_lists_replaces_updates_sync_and_unbinds() {
         let home = std::env::temp_dir().join(format!("alton-session-sidecars-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&home);
         std::fs::create_dir_all(&home).unwrap();
@@ -948,19 +1400,87 @@ mod tests {
         let codex = SessionId("w4".into());
 
         assert_eq!(sidecar_child(&shared, &parent, "claude-agent-acp").unwrap(), None);
-        bind_sidecar_child(&shared, &parent, "codex-acp", &codex).unwrap();
-        bind_sidecar_child(&shared, &parent, "claude-agent-acp", &first).unwrap();
-        bind_sidecar_child(&shared, &parent, "claude-agent-acp", &second).unwrap();
+        bind_sidecar_child(&shared, &parent, "codex-acp", &codex, SidecarContextMode::RepoOnly, 0, "").unwrap();
+        bind_sidecar_child(&shared, &parent, "claude-agent-acp", &first, SidecarContextMode::Auto, 2, "abc").unwrap();
+        bind_sidecar_child(&shared, &parent, "claude-agent-acp", &second, SidecarContextMode::DiffAndGoal, 5, "def")
+            .unwrap();
 
         assert_eq!(sidecar_child(&shared, &parent, "claude-agent-acp").unwrap(), Some(second.clone()));
         assert_eq!(
             sidecar_children(&shared, &parent).unwrap(),
             vec![("claude-agent-acp".to_owned(), second.clone()), ("codex-acp".to_owned(), codex.clone())]
         );
+
+        let binding = sidecar_binding_by_child(&shared, &second).unwrap().expect("binding for second");
+        assert_eq!(binding.parent, parent);
+        assert_eq!(binding.parent_seen_seq, 5);
+        assert_eq!(binding.context_mode, SidecarContextMode::DiffAndGoal);
+        assert_eq!(binding.last_diff_hash, "def");
+
+        // Watermark advances monotonically and never regresses.
+        update_sidecar_sync(&shared, &parent, "claude-agent-acp", 3, None, Some("ghi")).unwrap();
+        let updated = sidecar_binding_by_child(&shared, &second).unwrap().unwrap();
+        assert_eq!(updated.parent_seen_seq, 5);
+        assert_eq!(updated.last_diff_hash, "ghi");
+
+        update_sidecar_sync(&shared, &parent, "claude-agent-acp", 9, Some(SidecarContextMode::RecentSummary), None)
+            .unwrap();
+        let advanced = sidecar_binding_by_child(&shared, &second).unwrap().unwrap();
+        assert_eq!(advanced.parent_seen_seq, 9);
+        assert_eq!(advanced.context_mode, SidecarContextMode::RecentSummary);
+        assert_eq!(advanced.last_diff_hash, "ghi");
+
         assert_eq!(unbind_sidecar_child(&shared, &parent, "claude-agent-acp").unwrap(), Some(second));
         assert_eq!(unbind_sidecar_child(&shared, &parent, "claude-agent-acp").unwrap(), None);
         assert_eq!(sidecar_children(&shared, &parent).unwrap(), vec![("codex-acp".to_owned(), codex)]);
 
         let _ = std::fs::remove_dir_all(&home);
+    }
+
+    #[test]
+    fn goal_summary_includes_latest_main_reply_and_delta_filters_by_seq_and_collapses_self_quotes() {
+        let conv = vec![
+            timed(1, Item::Message { text: "Initial proposal v1.".into(), turn: 1 }),
+            timed(
+                2,
+                Item::Role {
+                    handle: "antigravity".into(),
+                    label: "Antigravity".into(),
+                    agent: "Antigravity".into(),
+                    child: SessionId("w9".into()),
+                    asked: "Review".into(),
+                },
+            ),
+            timed(
+                3,
+                Item::Said {
+                    delivery: None,
+                    text: "What do you think?".into(),
+                    about: vec![Quote::sidecar("antigravity", "Very long critique that the sidecar already wrote.")],
+                    from: None,
+                    files: Vec::new(),
+                },
+            ),
+            timed(4, Item::Message { text: "I agree — choosing Option 2 with a plugin.".into(), turn: 2 }),
+        ];
+
+        let goal = build_goal_summary("Design Goals", &conv);
+        assert!(goal.contains("Session goal:\nDesign Goals"), "{goal}");
+        assert!(goal.contains("Latest user request in main session:\nWhat do you think?"), "{goal}");
+        assert!(goal.contains("Latest reply in main session:\nI agree — choosing Option 2 with a plugin."), "{goal}");
+
+        let (delta, latest_seq) = format_main_delta(&conv, 2, Some("antigravity"), true);
+        assert_eq!(latest_seq, 4);
+        assert!(!delta.contains("Initial proposal v1."), "{delta}");
+        assert!(delta.contains("[Quoted your earlier reply]"), "{delta}");
+        assert!(!delta.contains("Very long critique"), "{delta}");
+        assert!(delta.contains("What do you think?"), "{delta}");
+        assert!(delta.contains("I agree — choosing Option 2 with a plugin."), "{delta}");
+        assert!(delta.contains("main session is currently still running"), "{delta}");
+
+        // No new items after seq 4 produces an empty delta.
+        let (empty, seq_same) = format_main_delta(&conv, 4, Some("antigravity"), false);
+        assert!(empty.is_empty(), "{empty}");
+        assert_eq!(seq_same, 4);
     }
 }

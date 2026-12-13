@@ -12,8 +12,8 @@ use serde_json::{Value, json};
 use super::{
     ALLOW, CANVAS_OPEN, CANVAS_READ, CANVAS_UPDATE, CI_LOGS, CLAIM, CONSULT, DRAW, GH_APPROVAL, LINK_GITHUB, LIST,
     LIST_AGENTS, LIST_REX, LIST_SIDECARS, LIST_TERMINALS, MESSAGE, MESSAGE_REX, PREVIEW_ACT, PREVIEW_CONSOLE,
-    PREVIEW_INSPECT, PREVIEW_OPEN, PROPOSE_PLUGIN, READ_REX, READ_SIDECAR, READ_TERMINAL, RELEASE, REMOTE_JOB,
-    RUN_ON_COMPUTER, START, START_DEV_SERVER, START_REX, STOP_DEV_SERVER, Telling, WAIT, WATCH_PR, call_id,
+    PREVIEW_INSPECT, PREVIEW_OPEN, PROPOSE_PLUGIN, READ_MAIN, READ_REX, READ_SIDECAR, READ_TERMINAL, RELEASE,
+    REMOTE_JOB, RUN_ON_COMPUTER, START, START_DEV_SERVER, START_REX, STOP_DEV_SERVER, Telling, WAIT, WATCH_PR, call_id,
     format::{
         listed_terminals, listed_with_options, now_ms, told, told_dev_server_started, told_dev_server_stopped,
         told_job, words,
@@ -321,6 +321,11 @@ pub(super) fn call(home: &Path, session: &SessionId, params: &Value) -> Result<(
             let include_history = given["include_history"].as_bool().unwrap_or(false);
             let answer =
                 alton_client::ask_once(home, Call::ReadSidecar { session: session.clone(), agent, include_history })?;
+            Ok((serde_json::to_string_pretty(&answer).unwrap_or_else(|_| answer.to_string()), None))
+        }
+        READ_MAIN => {
+            let include_history = given["include_history"].as_bool().unwrap_or(false);
+            let answer = alton_client::ask_once(home, Call::ReadMain { session: session.clone(), include_history })?;
             Ok((serde_json::to_string_pretty(&answer).unwrap_or_else(|_| answer.to_string()), None))
         }
         PROPOSE_PLUGIN => plugin_mcp::invoke_propose_plugin(home, session, given),

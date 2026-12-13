@@ -54,11 +54,13 @@ const STOP_DEV_SERVER: &str = "stop_dev_server";
 const CONSULT: &str = "consult";
 const LIST_SIDECARS: &str = "list_sidecars";
 const READ_SIDECAR: &str = "read_sidecar";
+const READ_MAIN: &str = "read_main";
 const PROPOSE_PLUGIN: &str = plugin_mcp::PROPOSE_PLUGIN;
 
 pub(crate) const GITHUB_TOOLS: &[&str] = &[LINK_GITHUB, WATCH_PR, CI_LOGS, GH_APPROVAL];
 pub(crate) const REMOTE_JOB_TOOLS: &[&str] = &[RUN_ON_COMPUTER, REMOTE_JOB];
 pub(crate) const REX_TOOLS: &[&str] = &[LIST_REX, MESSAGE_REX, READ_REX, START_REX];
+pub(crate) const SIDECAR_ONLY_TOOLS: &[&str] = &[READ_MAIN];
 
 const MCP: &str = "2025-06-18";
 const MAX_MCP_STDIN_LINE_BYTES: usize = 4 * 1024 * 1024;
@@ -143,7 +145,7 @@ fn read_bounded_tool_line<R: BufRead>(
     }
 }
 
-const BUSY: [(&str, &str); 34] = [
+const BUSY: [(&str, &str); 35] = [
     (LIST, "Looking at your computers\u{2026}"),
     (LIST_AGENTS, "Checking available models\u{2026}"),
     (START, "Working in another session\u{2026}"),
@@ -177,6 +179,7 @@ const BUSY: [(&str, &str); 34] = [
     (CONSULT, "Consulting another provider\u{2026}"),
     (LIST_SIDECARS, "Checking right-side sidecars\u{2026}"),
     (READ_SIDECAR, "Reading sidecar output\u{2026}"),
+    (READ_MAIN, "Reading main session\u{2026}"),
     (PROPOSE_PLUGIN, plugin_mcp::PROPOSE_PLUGIN_BUSY),
 ];
 
@@ -200,6 +203,7 @@ fn read_only_busy(tool: &str) -> Option<&'static str> {
             | CI_LOGS
             | LIST_SIDECARS
             | READ_SIDECAR
+            | READ_MAIN
             | CANVAS_READ
             | PREVIEW_INSPECT
             | PREVIEW_CONSOLE

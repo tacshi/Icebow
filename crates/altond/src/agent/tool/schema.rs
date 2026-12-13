@@ -5,8 +5,8 @@ use serde_json::{Value, json};
 use super::{
     ALLOW, CANVAS_OPEN, CANVAS_READ, CANVAS_UPDATE, CI_LOGS, CLAIM, CONSULT, DISABLED_TOOLS_ENV, DRAW, GH_APPROVAL,
     LINK_GITHUB, LIST, LIST_AGENTS, LIST_REX, LIST_SIDECARS, LIST_TERMINALS, MESSAGE, MESSAGE_REX, PREVIEW_ACT,
-    PREVIEW_CONSOLE, PREVIEW_INSPECT, PREVIEW_OPEN, READ_REX, READ_SIDECAR, READ_TERMINAL, RELEASE, REMOTE_JOB,
-    RUN_ON_COMPUTER, START, START_DEV_SERVER, START_REX, STOP_DEV_SERVER, WAIT, WATCH_PR, plugin_mcp,
+    PREVIEW_CONSOLE, PREVIEW_INSPECT, PREVIEW_OPEN, READ_MAIN, READ_REX, READ_SIDECAR, READ_TERMINAL, RELEASE,
+    REMOTE_JOB, RUN_ON_COMPUTER, START, START_DEV_SERVER, START_REX, STOP_DEV_SERVER, WAIT, WATCH_PR, plugin_mcp,
 };
 
 #[cfg_attr(not(test), allow(dead_code))]
@@ -611,6 +611,19 @@ pub(super) fn tools() -> Value {
                     }
                 },
                 "required": ["agent"]
+            }
+        },
+        {
+            "name": READ_MAIN,
+            "description": "Reads the latest reply (and optional conversation history) from the parent Main session that this sidecar sits beside.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "include_history": {
+                        "type": "boolean",
+                        "description": "Include parent session conversation history (default false)."
+                    }
+                }
             }
         }
     ]) {
