@@ -991,7 +991,19 @@ impl Surface for PreviewSurface {
                     web_ref.stop_loading();
                 } else {
                     error_msg.set(None);
-                    web_ref.reload();
+                    if let Some(open) = stage.opened_preview()
+                        && open.host.elsewhere()
+                        && let Some(remote_port) = open.remote_port
+                        && !open.host.has_tunnel_to(remote_port)
+                    {
+                        if let Err(why) =
+                            stage.open_preview_in_stage(open.host, open.session, &open.logical_url, false, None)
+                        {
+                            error_msg.set(Some(why));
+                        }
+                    } else {
+                        web_ref.reload();
+                    }
                 }
             }),
         );
@@ -1154,7 +1166,18 @@ impl Surface for PreviewSurface {
                 if let Some(open) = stage.opened_preview()
                     && logical_from_nav(&open.load_url, open.remote_port, open.local_port).is_some()
                 {
-                    drop(open_url(open.load_url));
+                    if open.host.elsewhere()
+                        && let Some(remote_port) = open.remote_port
+                        && !open.host.has_tunnel_to(remote_port)
+                    {
+                        if let Ok(reopened) =
+                            stage.open_preview_in_stage(open.host, open.session, &open.logical_url, false, None)
+                        {
+                            drop(open_url(reopened.load_url));
+                        }
+                    } else {
+                        drop(open_url(open.load_url));
+                    }
                 }
             });
 
@@ -1298,6 +1321,26 @@ impl Surface for PreviewSurface {
                         return;
                     }
                     if matches!(cmd, PreviewCommand::Act { kind: PreviewActKind::Reload, .. }) {
+                        if current_open.host.elsewhere()
+                            && let Some(remote_port) = current_open.remote_port
+                            && !current_open.host.has_tunnel_to(remote_port)
+                        {
+                            match stage.open_preview_in_stage(
+                                current_open.host,
+                                current_open.session.clone(),
+                                &current_open.logical_url,
+                                false,
+                                None,
+                            ) {
+                                Ok(_) => {
+                                    pending_reload_reply.with(|cell| *cell.borrow_mut() = Some((host, req_id)));
+                                }
+                                Err(why) => {
+                                    host.reply_preview(req_id, false, json!(why));
+                                }
+                            }
+                            return;
+                        }
                         pending_reload_reply.with(|cell| *cell.borrow_mut() = Some((host, req_id)));
                         web_ref.reload();
                         return;

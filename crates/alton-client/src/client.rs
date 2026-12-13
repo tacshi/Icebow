@@ -487,6 +487,13 @@ impl PortProber {
             PortProberKind::Linked(shared) => shared.doors.probe(port),
         }
     }
+
+    pub fn probe_many(&self, ports: &[u16]) -> Vec<(u16, PortProbe)> {
+        match &self.0 {
+            PortProberKind::Local => ports.iter().map(|&port| (port, alton_link::probe_local(port))).collect(),
+            PortProberKind::Linked(shared) => shared.doors.probe_many(ports),
+        }
+    }
 }
 
 impl Drop for Client {

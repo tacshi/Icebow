@@ -201,35 +201,34 @@ impl Doors {
         runtime().block_on(self.probe_async(remote))
     }
 
+    /// Probes multiple loopback ports on the paired host concurrently.
+    pub fn probe_many(&self, ports: &[u16]) -> Vec<(u16, PortProbe)> {
+        if ports.is_empty() {
+            return Vec::new();
+        }
+        if ports.len() == 1 {
+            return vec![(ports[0], self.probe(ports[0]))];
+        }
+        let way = self.way.borrow().clone();
+        runtime().block_on(async move {
+            let mut results = Vec::with_capacity(ports.len());
+            let mut tasks = tokio::task::JoinSet::new();
+            for &port in ports {
+                let way = way.clone();
+                tasks.spawn(async move { (port, probe_with_way(way, port).await) });
+            }
+            while let Some(joined) = tasks.join_next().await {
+                if let Ok(item) = joined {
+                    results.push(item);
+                }
+            }
+            results
+        })
+    }
+
     /// Async variant of [`Self::probe`].
     pub async fn probe_async(&self, remote: u16) -> PortProbe {
-        let Some(inner) = self.way.borrow().clone() else {
-            return PortProbe::Unavailable;
-        };
-        match inner {
-            WayInner::Direct(connection) => {
-                if connection.close_reason().is_some() {
-                    return PortProbe::Unavailable;
-                }
-                let check = async {
-                    let Ok((mut send, mut recv)) = connection.open_bi().await else {
-                        return PortProbe::Unavailable;
-                    };
-                    if send_open(&mut send, &Open::Probe { port: remote }).await.is_err() {
-                        return PortProbe::Unavailable;
-                    }
-                    let _ = send.finish().await;
-                    let mut status = [0u8; 1];
-                    PortProbe::answered(recv.read_exact(&mut status).await.ok().map(|_| status[0]))
-                };
-                tokio::time::timeout(REMOTE_PROBE_WAIT, check).await.unwrap_or(PortProbe::Unavailable)
-            }
-            WayInner::Bridged { peer_home, target } => {
-                let answer =
-                    tokio::time::timeout(REMOTE_PROBE_WAIT, bridge::probe_bridged_port(&peer_home, &target, remote));
-                PortProbe::answered(answer.await.ok().flatten())
-            }
-        }
+        probe_with_way(self.way.borrow().clone(), remote).await
     }
 
     fn open_door(&self, remote: u16, remap: bool) -> io::Result<u16> {
@@ -295,6 +294,36 @@ impl Doors {
         let (drop_tx, dropped) = std::sync::mpsc::sync_channel(0);
         let task = runtime().spawn(serve(listener, remote, local, remap, self.way.subscribe(), drop_tx));
         Ok(Door { local, remap, task, dropped })
+    }
+}
+
+async fn probe_with_way(way: Option<WayInner>, remote: u16) -> PortProbe {
+    let Some(inner) = way else {
+        return PortProbe::Unavailable;
+    };
+    match inner {
+        WayInner::Direct(connection) => {
+            if connection.close_reason().is_some() {
+                return PortProbe::Unavailable;
+            }
+            let check = async {
+                let Ok((mut send, mut recv)) = connection.open_bi().await else {
+                    return PortProbe::Unavailable;
+                };
+                if send_open(&mut send, &Open::Probe { port: remote }).await.is_err() {
+                    return PortProbe::Unavailable;
+                }
+                let _ = send.finish().await;
+                let mut status = [0u8; 1];
+                PortProbe::answered(recv.read_exact(&mut status).await.ok().map(|_| status[0]))
+            };
+            tokio::time::timeout(REMOTE_PROBE_WAIT, check).await.unwrap_or(PortProbe::Unavailable)
+        }
+        WayInner::Bridged { peer_home, target } => {
+            let answer =
+                tokio::time::timeout(REMOTE_PROBE_WAIT, bridge::probe_bridged_port(&peer_home, &target, remote));
+            PortProbe::answered(answer.await.ok().flatten())
+        }
     }
 }
 
@@ -467,7 +496,15 @@ mod tests {
 
         let server = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
         let port = server.local_addr().unwrap().port();
+        let closed_listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
+        let closed_port = closed_listener.local_addr().unwrap().port();
+        drop(closed_listener);
         assert_eq!(doors.probe(port), PortProbe::Open);
+        let mut many = doors.probe_many(&[port, closed_port]);
+        many.sort_by_key(|&(p, _)| p);
+        let mut expected = vec![(port, PortProbe::Open), (closed_port, PortProbe::Closed)];
+        expected.sort_by_key(|&(p, _)| p);
+        assert_eq!(many, expected);
 
         gate.allow_tunnels.store(false, Ordering::Relaxed);
         assert_eq!(doors.probe(port), PortProbe::Denied);

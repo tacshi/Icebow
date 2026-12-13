@@ -699,6 +699,7 @@ pub(crate) struct Host {
     trying: Signal<bool>,
     now_ms: Signal<f64>,
     tunnels: Signal<Vec<Tunnel>>,
+    tunnel_watch: Stored<tunnels::TunnelWatch>,
     client: Stored<Client>,
     shells: Shells,
     simulators: Simulators,
@@ -815,6 +816,7 @@ impl Host {
                 trying: signal(false),
                 now_ms: signal(unix_ms()),
                 tunnels: signal(Vec::new()),
+                tunnel_watch: stored(tunnels::TunnelWatch::default()),
                 client,
                 ended: signal(false),
                 owner: Owner::current(),
@@ -957,7 +959,7 @@ impl Host {
         self.devices.set(Vec::new());
         self.computers.set(Vec::new());
         self.invited.set(None);
-        self.tunnels.set(Vec::new());
+        self.stop_all_forwards();
     }
 
     fn heard_files(&self, heard: Files) {
@@ -1603,6 +1605,8 @@ impl Host {
         match result {
             Ok(local) => {
                 self.tunnels.update(|all| Self::upsert_tunnel(all, remote, local));
+                self.tunnel_watch.with(|watch| watch.opened(remote));
+                self.ensure_tunnel_watch();
                 Some(local)
             }
             Err(why) => {
@@ -1614,6 +1618,7 @@ impl Host {
 
     pub(crate) fn stop_forward(&self, remote: u16) {
         self.client.with(|client| client.stop_forward(remote));
+        self.tunnel_watch.with(|watch| watch.removed(remote));
         self.tunnels.update(|all| all.retain(|t| t.remote != remote));
     }
 
@@ -1715,6 +1720,7 @@ mod pictures;
 mod rex;
 mod rex_feed;
 mod send;
+mod tunnels;
 use pictures::{card_rgb, linked_file_name, picture_bytes, picture_data_uri, picture_file_name, unique_file_name};
 #[cfg(test)]
 mod tests;
