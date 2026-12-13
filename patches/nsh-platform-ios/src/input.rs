@@ -36,7 +36,8 @@ use objc2_ui_kit::{
     UIControlEvents, UIEdgeInsets, UIKeyCommand, UIKeyboardAppearance, UIKeyboardType, UILabel,
     UIPress, UIPressesEvent, UIResponder, UIReturnKeyType, UITextAutocapitalizationType,
     UITextAutocorrectionType, UITextField, UITextInlinePredictionType, UITextSmartDashesType,
-    UITextSmartQuotesType, UITextSpellCheckingType, UITextView, UIView, UIViewAutoresizing,
+    UITextSmartInsertDeleteType, UITextSmartQuotesType, UITextSpellCheckingType, UITextView,
+    UIView, UIViewAutoresizing,
 };
 
 use crate::{target::EventTarget, text};
@@ -2535,19 +2536,25 @@ fn traits(view: &AnyObject, config: &InputConfig) {
     } else {
         UITextAutocorrectionType::No
     };
-    // Smart quotes and dashes are corrections too: off with `autoCorrect`.
-    let smart = if config.auto_correct && !password {
+    // Smart quotes, dashes, and insert/delete spacing are corrections too: off with `autoCorrect`
+    // or for hidden input sinks (terminals/editors).
+    let sink = is_sink(config);
+    let smart = if config.auto_correct && !password && !sink {
         (
             UITextSmartQuotesType::Default.0,
             UITextSmartDashesType::Default.0,
+            UITextSmartInsertDeleteType::Default.0,
         )
     } else {
-        (UITextSmartQuotesType::No.0, UITextSmartDashesType::No.0)
+        (
+            UITextSmartQuotesType::No.0,
+            UITextSmartDashesType::No.0,
+            UITextSmartInsertDeleteType::No.0,
+        )
     };
     // A sink's text is drawn by its editor, not by the sink: spelling
     // underlines and inline predictions (iOS 17) would show at the sink
     // instead, on top of the editor's text.
-    let sink = is_sink(config);
     let (spelling, predictions) = if sink {
         (UITextSpellCheckingType::No, UITextInlinePredictionType::No)
     } else {
@@ -2568,6 +2575,7 @@ fn traits(view: &AnyObject, config: &InputConfig) {
         send(view, sel!(setAutocorrectionType:), correct.0);
         send(view, sel!(setSmartQuotesType:), smart.0);
         send(view, sel!(setSmartDashesType:), smart.1);
+        send(view, sel!(setSmartInsertDeleteType:), smart.2);
         send(view, sel!(setSpellCheckingType:), spelling.0);
         let predicts: bool = msg_send![view, respondsToSelector: sel!(setInlinePredictionType:)];
         if predicts {

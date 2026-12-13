@@ -404,10 +404,8 @@ fn bar_label(title: Memo<BarTitle>, step: Type, quiet: impl Fn() -> bool + 'stat
                     .flex_shrink_0()
                     .items_center()
                     .justify_center()
-                    .rounded(|| tokens::corner(Corner::Small))
-                    .bg(|| theme().muted)
                     .text_color(|| theme().muted_foreground)
-                    .child(icon(Icon::Rex, (side - 6.0).max(11.0)))
+                    .child(icon(Icon::Rex, (side - 4.0).max(13.0)))
                     .into_element()
             }));
         }

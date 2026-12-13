@@ -19,7 +19,7 @@ use nsh_base::theme;
 use nsh_core::prelude::*;
 
 pub(in crate::screens) use self::{
-    sidebar::{offline_host_row, sidebar_session_row},
+    sidebar::{offline_host_row, sidebar_session_row, sidebar_session_title},
     view::{main_view, top_bar_panes},
 };
 use crate::{
@@ -130,7 +130,7 @@ impl RexSessionRow {
     }
 }
 
-/// Visual state tier shared between sidebar rows and the main-view context strip.
+/// Visual state tier shared between sidebar rows and pane tabs.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(in crate::screens) enum RexRowState {
     Blocked,

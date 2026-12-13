@@ -142,6 +142,9 @@ fn tv_remote_and_gamepad_presets_enable_couch_mode_and_expected_bindings() {
         next_waiting,
         vec![Binding::remote(RemoteButton::VolUp), Binding::remote_hold(RemoteButton::Home), Binding::key("pagedown")]
     );
+    // Mic button on Xiaomi remotes emits HID F5 — StageToggleTerminal must not bind F5.
+    assert_eq!(cfg.bindings_for(ActionId::StageToggleTerminal, Os::MacOs), vec![Binding::remote(RemoteButton::Tv)]);
+    assert_eq!(cfg.bindings_for(ActionId::ComposerTalk, Os::MacOs), vec![Binding::remote(RemoteButton::Mic)]);
     // Non-remote actions still keep modified desktop shortcuts, without bare single-letter clutter.
     assert_eq!(cfg.bindings_for(ActionId::SessionNew, Os::Windows), vec![Binding::key("mod+n")]);
     assert_eq!(cfg.bindings_for(ActionId::ComposerFocus, Os::Windows), vec![Binding::key("mod+l")]);

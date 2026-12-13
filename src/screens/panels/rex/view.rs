@@ -14,7 +14,7 @@ use super::{
     prompt::{
         BlockedMode, PromptAction, attention_caption, blocked_signature, classify_blocked_prompt, encode_prompt_action,
     },
-    session_panes, status_badge,
+    session_panes,
 };
 use crate::{
     desk::Desk,
@@ -1306,12 +1306,6 @@ fn detail_context_strip(
             })
             .unwrap_or_default();
 
-    let state_raw = snapshot.as_ref().and_then(|s| s.program_state.clone());
-    let kind_raw = snapshot.as_ref().and_then(|s| s.program_kind.clone());
-    let row_state = RexRowState::from_raw(state_raw.as_deref());
-    let (_, _, badge_text) = status_badge(&state_raw, &kind_raw);
-    let badge_label = SharedString::from(badge_text);
-
     let copy_fallback = snapshot.as_ref().map(|s| s.output.trim_end_matches('\n').to_owned()).unwrap_or_default();
     let has_fallback = !copy_fallback.is_empty();
     let has_output = move || has_fallback || host.rex_stream_ready();
@@ -1356,8 +1350,6 @@ fn detail_context_strip(
     let on_pick_pane: Rc<dyn Fn(RexTarget)> = Rc::new(move |picked| open.pick(desk, host, picked));
 
     context_strip_view(
-        row_state,
-        badge_label,
         live && !loading,
         pwd_shared,
         loading,
@@ -1378,8 +1370,6 @@ fn detail_context_strip(
 
 #[allow(clippy::too_many_arguments)]
 pub(super) fn context_strip_view(
-    row_state: RexRowState,
-    badge_label: SharedString,
     show_live: bool,
     pwd_shared: SharedString,
     loading: bool,
@@ -1396,22 +1386,6 @@ pub(super) fn context_strip_view(
     on_add_pane: Rc<dyn Fn()>,
     on_close_pane: Rc<dyn Fn()>,
 ) -> View {
-    let status_pill = view()
-        .flex_row()
-        .items_center()
-        .gap_1p5()
-        .h(px(22.0))
-        .px_2()
-        .flex_shrink_0()
-        .rounded_full()
-        .bg(move || row_state.badge_bg())
-        .child(view().size(px(6.0)).rounded_full().bg(move || row_state.dot_color()))
-        .child(
-            label(move || badge_label.clone(), Type::Micro)
-                .font_weight(STRONG)
-                .text_color(move || row_state.badge_fg()),
-        );
-
     let live_chip = show_live.then(|| {
         view()
             .flex_row()
@@ -1530,7 +1504,6 @@ pub(super) fn context_strip_view(
                 .flex_1()
                 .min_w(px(0.0))
                 .overflow_hidden()
-                .child(status_pill)
                 .child(live_chip)
                 .child(pwd_el),
         )

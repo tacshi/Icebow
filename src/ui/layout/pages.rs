@@ -133,16 +133,22 @@ pub fn home<M>(title: impl IntoReactive<SharedString>, recent: impl IntoChild<M>
 
 const HOME: f32 = tokens::COLUMN;
 
+/// Minimum keyboard height that collapses the centered home layout to the bottom of the pane.
+/// Smaller bars (such as iPadOS's floating shortcut/input-assistant strip) leave plenty of room
+/// below the lifted Line and should not yank the composer down to the bottom edge.
+const HOME_KEYBOARD_COLLAPSE: f32 = 120.0;
+
 /// A home page holding the Line in its middle, as a computer's or tablet's pane does: `title`
 /// above it and `under` below it. The Line rises there from the bottom while the page shows, and
-/// goes back down after (or while a software keyboard is up).
+/// goes back down after (or while a docked software keyboard is up).
 pub fn home_around_line<M>(title: impl IntoReactive<SharedString>, under: impl IntoChild<M>) -> View {
     let room = use_context::<Underneath>();
     let held = room_below();
     let below_height = signal(0.0_f32);
+    let keyboard_collapses = || keyboard_height().0 >= HOME_KEYBOARD_COLLAPSE;
     if let Some(room) = room {
         effect(move || {
-            let target = if keyboard_height().0 > 0.0 { 0.0 } else { below_height.get() };
+            let target = if keyboard_collapses() { 0.0 } else { below_height.get() };
             room.set_lift(target);
         });
         cleanup(move || {
@@ -167,7 +173,7 @@ pub fn home_around_line<M>(title: impl IntoReactive<SharedString>, under: impl I
         .items_center()
         .px(px(tokens::inset()))
         .pb_8()
-        .style_when(|| keyboard_height().0 > 0.0, |s| s.hidden())
+        .style_when(keyboard_collapses, |s| s.hidden())
         .on_layout(move |bounds: &Bounds<Points>| {
             let height = bounds.size.height.0;
             if below_height.get_untracked() != height {

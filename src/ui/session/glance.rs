@@ -279,12 +279,19 @@ where
 }
 
 /// What stays at the bottom over the pane (the Line), stepping down out of the way while Glance
-/// shows, where it takes no presses, and coming back as it closes.
+/// or Rex shows, where it is hidden from layout and hit-testing, and coming back as it closes.
 pub fn steps_aside<M>(on: impl Fn() -> bool + 'static, line: impl IntoChild<M>) -> View {
     let up = computed(on);
     let slide = motion();
-    let was = Cell::new(false);
+    let initial_aside = untracked(|| up.get());
+    let shown = signal(!initial_aside);
+    let was = Cell::new(initial_aside);
     let foot_aside = crate::ui::layout::foot_aside_signal();
+    if let Some(sig) = foot_aside
+        && sig.get_untracked() != initial_aside
+    {
+        let _ = sig.try_set(initial_aside);
+    }
     effect(move || {
         let aside = up.get();
         if let Some(sig) = foot_aside
@@ -293,8 +300,26 @@ pub fn steps_aside<M>(on: impl Fn() -> bool + 'static, line: impl IntoChild<M>) 
             let _ = sig.try_set(aside);
         }
         if was.replace(aside) != aside {
-            let moves = if aside { motion::line_steps_aside() } else { motion::line_comes_back() };
-            let _ = untracked(|| slide.play(moves));
+            if aside {
+                if reduce_motion() {
+                    shown.set(false);
+                } else {
+                    let left = untracked(|| slide.play(motion::line_steps_aside()));
+                    drop(spawn(async move {
+                        if left.await && up.get_untracked() {
+                            let _ = shown.try_set(false);
+                        }
+                    }));
+                }
+            } else {
+                shown.set(true);
+                if reduce_motion() {
+                    slide.value(MotionChannel::Opacity).set(1.0);
+                    slide.value(MotionChannel::TranslateY).set(0.0);
+                } else {
+                    let _ = untracked(|| slide.play(motion::line_comes_back()));
+                }
+            }
         }
     });
     if let Some(sig) = foot_aside {
@@ -307,6 +332,7 @@ pub fn steps_aside<M>(on: impl Fn() -> bool + 'static, line: impl IntoChild<M>) 
         .bind_motion(&slide)
         .accessibility_elements_hidden(move || up.get())
         .style_when(move || up.get(), |s| s.pointer_events(PointerEvents::None))
+        .style_when(move || !shown.get(), |s| s.hidden())
         .child(line)
 }
 

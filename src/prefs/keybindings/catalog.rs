@@ -736,7 +736,7 @@ fn default_tv_remote(action: ActionId) -> Vec<Binding> {
         ActionId::ComposerSend => vec![r(RemoteButton::Ok)],
         ActionId::ComposerStop => vec![r(RemoteButton::Power)],
         ActionId::ComposerTalk => vec![r(RemoteButton::Mic)],
-        ActionId::StageToggleTerminal => vec![r(RemoteButton::Tv), k("f5")],
+        ActionId::StageToggleTerminal => vec![r(RemoteButton::Tv)],
         ActionId::StageToggleSplit => vec![rh(RemoteButton::Tv)],
         ActionId::StageNextSurface => vec![rh(RemoteButton::Right)],
         ActionId::StagePrevSurface => vec![rh(RemoteButton::Left)],
