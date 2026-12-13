@@ -1248,7 +1248,7 @@ fn call_kind(call: &Call) -> Option<StepKind> {
         "run_command" | "Bash" | "bash" | "shell" | "terminal" | "execute_command" | "command_status"
         | "send_command_input" | "manage_task" => return Some(StepKind::Command),
         "ToolSearch" => return Some(StepKind::Search),
-        "write_plan" | "update_steps" | "TodoWrite" | "TaskCreate" | "TaskUpdate" | "ExitPlanMode"
+        "write_plan" | "update_plan" | "update_steps" | "TodoWrite" | "TaskCreate" | "TaskUpdate" | "ExitPlanMode"
         | "EnterPlanMode" => return Some(StepKind::Plan),
         _ => {}
     }

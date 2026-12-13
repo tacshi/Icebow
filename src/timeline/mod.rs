@@ -520,23 +520,25 @@ pub(crate) fn glimpse(steps: &[Step], live: bool, busy: Option<&str>) -> Glimpse
 /// agent stopped at its quota and the person said to go on. Between turns, the last list while
 /// some of it is left to do.
 pub(crate) fn pinned_todos(steps: &[Step], live: bool) -> Vec<Todo> {
-    let last = |steps: &[Step]| {
-        steps.iter().rev().find(|step| step.by == By::Todos).map(|step| step.todos.clone()).unwrap_or_default()
-    };
+    let last = |steps: &[Step]| steps.iter().rev().find(|step| step.by == By::Todos).map(|step| step.todos.clone());
     let left = |todos: Vec<Todo>| {
-        if todos.iter().any(|todo| todo.state != alton_proto::TodoState::Done) { todos } else { Vec::new() }
+        if todos.iter().any(|todo| !matches!(todo.state, alton_proto::TodoState::Done | alton_proto::TodoState::Skipped))
+        {
+            todos
+        } else {
+            Vec::new()
+        }
     };
     if !live {
-        return left(last(steps));
+        return left(last(steps).unwrap_or_default());
     }
     let answered = |steps: &[Step]| steps.iter().rposition(|step| step.by == By::Answer);
-    let Some(ended) = answered(steps) else { return last(steps) };
-    let now = last(&steps[ended + 1..]);
-    if !now.is_empty() {
+    let Some(ended) = answered(steps) else { return last(steps).unwrap_or_default() };
+    if let Some(now) = last(&steps[ended + 1..]) {
         return now;
     }
     let before = &steps[..ended];
-    left(last(answered(before).map_or(before, |at| &before[at + 1..])))
+    left(last(answered(before).map_or(before, |at| &before[at + 1..])).unwrap_or_default())
 }
 
 /// An agent's words as one plain line: without code fences, headings, bullets, bold and code marks.
@@ -629,11 +631,14 @@ impl Building {
     }
 
     fn todos(&mut self, items: &[Todo]) {
+        if items.is_empty() {
+            self.work.retain(|entry| !matches!(entry, Entry::Todos(_)));
+            return;
+        }
         let before = self.work.iter_mut().find(|entry| matches!(entry, Entry::Todos(_)));
         match before {
             Some(entry) => *entry = Entry::Todos(items.to_vec()),
-            None if !items.is_empty() => self.work.push(Entry::Todos(items.to_vec())),
-            None => {}
+            None => self.work.push(Entry::Todos(items.to_vec())),
         }
     }
 
@@ -1062,6 +1067,34 @@ mod tests {
         assert!(pinned_todos(&older, true).is_empty(), "only the turn just before is carried on");
         assert_eq!(pinned_todos(&stopped[..3], false), list([TodoState::Done, TodoState::Going]).todos);
         assert!(pinned_todos(&finished[..3], false).is_empty());
+
+        // A checklist with only Done + Skipped (cancelled) items unpins once the turn finishes.
+        let mut with_skipped = stopped.to_vec();
+        with_skipped[1] = list([TodoState::Done, TodoState::Skipped]);
+        assert!(pinned_todos(&with_skipped[..3], false).is_empty());
+        assert!(pinned_todos(&with_skipped, true).is_empty());
+
+        // An explicit `plan_removed` (empty `By::Todos`) during a live turn clears the dock
+        // instead of resurrecting the previous turn's unfinished to-dos.
+        let mut cleared = stopped.to_vec();
+        cleared.push(Step { todos: Vec::new(), ..step(By::Todos, "", 0) });
+        assert!(pinned_todos(&cleared, true).is_empty());
+
+        // An explicit `plan_removed` also drops the inline `Entry::Todos` card from the timeline.
+        let blocks = build(
+            &[
+                step(By::Person, "Plan and clear", 1_000),
+                list([TodoState::Done, TodoState::Going]),
+                Step { todos: Vec::new(), ..step(By::Todos, "", 2_000) },
+                step(By::Answer, "All set.", 3_000),
+            ],
+            Now::default(),
+            None,
+        );
+        let has_todos_card = blocks.iter().any(|block| {
+            matches!(block, Block::Work(work) if work.entries.iter().any(|entry| matches!(entry, Entry::Todos(_))))
+        });
+        assert!(!has_todos_card, "plan_removed must not leave an empty 0-of-0 to-dos card: {blocks:?}");
     }
 
     #[test]

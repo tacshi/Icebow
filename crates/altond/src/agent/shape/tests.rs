@@ -1893,3 +1893,120 @@ fn codex_file_citation_code_comment_automation_update_and_proposed_plan_directiv
     }));
     assert_eq!(shown.first(), Some(&Shown::Said("About to run tests.".to_owned())), "{shown:?}");
 }
+
+#[test]
+fn acp_v2_plan_updates_messages_tool_calls_and_permissions_shape_cleanly() {
+    let mut turn = Turn::default();
+
+    // `plan_update` (items) populates to-dos, maps `cancelled` to Skipped, and emits a Plan step.
+    let items = json!({
+        "sessionUpdate": "plan_update",
+        "plan": {
+            "type": "items",
+            "planId": "codex-structured-plan",
+            "entries": [
+                { "content": "Inspect dialect", "status": "completed", "priority": "medium" },
+                { "content": "Wire ACP v2", "status": "in_progress", "priority": "high" },
+                { "content": "Dropped step", "status": "cancelled", "priority": "low" }
+            ]
+        }
+    });
+    let shown = turn.shown(&items);
+    assert_eq!(
+        shown,
+        vec![
+            Shown::Todos(vec![
+                Todo { text: "Inspect dialect".into(), state: TodoState::Done },
+                Todo { text: "Wire ACP v2".into(), state: TodoState::Going },
+                Todo { text: "Dropped step".into(), state: TodoState::Skipped },
+            ]),
+            kind_step("Wire ACP v2", StepKind::Plan),
+        ]
+    );
+
+    // `plan_update` (markdown) emits Proposal once per distinct snapshot.
+    let md1 = json!({
+        "sessionUpdate": "plan_update",
+        "plan": { "type": "markdown", "planId": "md-1", "content": "# Plan\n1. Step A" }
+    });
+    assert_eq!(turn.shown(&md1), vec![Shown::Proposal("# Plan\n1. Step A".into())]);
+    assert!(turn.shown(&md1).is_empty(), "identical markdown snapshot does not re-emit");
+    let md2 = json!({
+        "sessionUpdate": "plan_update",
+        "plan": { "type": "markdown", "planId": "md-1", "content": "# Plan\n1. Step A\n2. Step B" }
+    });
+    assert_eq!(turn.shown(&md2), vec![Shown::Proposal("# Plan\n1. Step A\n2. Step B".into())]);
+
+    // `plan_removed` clears matching active items plan and ignores unrelated IDs.
+    assert!(turn.shown(&json!({ "sessionUpdate": "plan_removed", "planId": "md-1" })).is_empty());
+    assert_eq!(
+        turn.shown(&json!({ "sessionUpdate": "plan_removed", "planId": "codex-structured-plan" })),
+        vec![Shown::Todos(Vec::new())]
+    );
+
+    // Legacy `plan` also maps `cancelled` to Skipped.
+    let legacy = turn.shown(&json!({
+        "sessionUpdate": "plan",
+        "entries": [{ "content": "Old step", "status": "cancelled" }]
+    }));
+    assert_eq!(legacy, vec![Shown::Todos(vec![Todo { text: "Old step".into(), state: TodoState::Skipped }])]);
+
+    // ACP v2 `agent_message_chunk` followed by `agent_message` upsert with same `messageId` never duplicates text.
+    let mut msg_turn = Turn::default();
+    msg_turn.shown(&json!({
+        "sessionUpdate": "agent_message_chunk",
+        "messageId": "m1",
+        "content": { "type": "text", "text": "Hello " }
+    }));
+    msg_turn.shown(&json!({
+        "sessionUpdate": "agent_message",
+        "messageId": "m1",
+        "content": [{ "type": "text", "text": "Hello world." }]
+    }));
+    assert_eq!(msg_turn.message(), "Hello world.");
+
+    // First-seen `tool_call_update` (ACP v2) commits prior prose and maps `update_plan` to StepKind::Plan.
+    let shown = msg_turn.shown(&json!({
+        "sessionUpdate": "tool_call_update",
+        "toolCallId": "u1",
+        "name": "update_plan",
+        "title": "Update plan",
+        "status": "in_progress"
+    }));
+    assert_eq!(
+        shown,
+        vec![
+            Shown::Said("Hello world.".into()),
+            Shown::Step {
+                text: "Update plan".into(),
+                detail: Some(StepDetail {
+                    id: "u1".into(),
+                    status: StepStatus::Running,
+                    kind: Some(StepKind::Plan),
+                    ..StepDetail::default()
+                }),
+                update: false,
+            },
+            Shown::Busy(None),
+        ]
+    );
+
+    // ACP v2 permission request with `subject: { type: "tool_call", toolCall: ... }` and top-level title/description.
+    let perm = request(
+        &json!({
+            "sessionId": "s1",
+            "title": "Run cargo test",
+            "description": "Verify unit tests",
+            "subject": {
+                "type": "tool_call",
+                "toolCall": { "toolCallId": "tc-v2", "kind": "execute", "rawInput": { "command": "cargo test" } }
+            },
+            "options": [{ "optionId": "allow", "name": "Allow", "kind": "allow_once" }]
+        }),
+        1,
+    );
+    assert_eq!(perm.id, "tc-v2");
+    assert_eq!(perm.title, "Verify unit tests");
+    assert_eq!(perm.what.as_deref(), Some("Run cargo test"));
+    assert_eq!(perm.choices.len(), 1);
+}

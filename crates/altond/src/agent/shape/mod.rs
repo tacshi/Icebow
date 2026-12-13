@@ -59,6 +59,14 @@ pub(super) struct Turn {
     calls: HashMap<String, Call>,
     doing: String,
     listed: Vec<Todo>,
+    /// Active ACP `planId` backing `listed` when populated via `plan_update` (`type: "items"`).
+    items_plan_id: Option<String>,
+    /// Latest markdown plan snapshot per `planId` from `plan_update` (`type: "markdown"`).
+    markdown_plans: HashMap<String, String>,
+    /// Text already emitted per `messageId` so ACP v2 `agent_message` upserts never duplicate chunks.
+    message_seen: HashMap<String, String>,
+    /// Thought text already fed per `messageId` so ACP v2 `agent_thought` upserts never duplicate chunks.
+    thought_seen: HashMap<String, String>,
     message: super::Words,
     directives: directives::DirectiveStream,
     compactions: HashMap<String, String>,
@@ -190,6 +198,50 @@ fn notice(update: &Value) -> Option<String> {
     Some(line(&told.replace("**", "").replace('`', ""), STEP))
 }
 
+/// Extracts plain text from an ACP content payload, accepting both a single content block
+/// (`{ "type": "text", "text": "..." }`) and an array of content blocks (ACP v2 upserts).
+fn content_text(content: &Value) -> String {
+    if let Some(text) = content["text"].as_str() {
+        return text.to_owned();
+    }
+    let Some(blocks) = content.as_array() else {
+        return String::new();
+    };
+    let mut out = String::new();
+    for block in blocks {
+        if let Some(text) = block["text"].as_str() {
+            out.push_str(text);
+        }
+    }
+    out
+}
+
+/// Returns the checklist entries array for either legacy ACP `plan` or ACP v1/v2 `plan_update`
+/// (`type: "items"`).
+fn plan_entries(update: &Value) -> Option<&[Value]> {
+    match update["sessionUpdate"].as_str()? {
+        "plan" => update["entries"].as_array().map(Vec::as_slice),
+        "plan_update" if update["plan"]["type"] == "items" => update["plan"]["entries"].as_array().map(Vec::as_slice),
+        _ => None,
+    }
+}
+
+fn parse_plan_entries(entries: &[Value]) -> Vec<Todo> {
+    // ACP's plan says a step is completed or cancelled; Antigravity's steps say done, skipped or failed.
+    let item = |entry: &Value| {
+        let text = line(entry["content"].as_str()?, SENTENCE);
+        let state = match entry["status"].as_str() {
+            Some("completed" | "done") => TodoState::Done,
+            Some("in_progress") => TodoState::Going,
+            Some("skipped" | "cancelled") => TodoState::Skipped,
+            Some("failed") => TodoState::Failed,
+            _ => TodoState::Waiting,
+        };
+        (!text.is_empty()).then_some(Todo { text, state })
+    };
+    entries.iter().filter_map(item).collect()
+}
+
 /// Antigravity keeps its to-do list with a tool of its own, `update_steps`, each call of which
 /// carries the whole list: such a call is read as ACP's plan update, which carries to-dos, and is
 /// never a step.
@@ -230,14 +282,17 @@ impl Turn {
         let as_todos = steps_as_todos(update);
         let update = as_todos.as_ref().unwrap_or(update);
         let kind = update["sessionUpdate"].as_str().unwrap_or_default();
-        if kind == "agent_message_chunk" {
-            let mut out = self.hear_message(update["content"]["text"].as_str().unwrap_or(""));
+        if matches!(kind, "agent_message_chunk" | "agent_message") {
+            let chunk = self.message_delta(kind, update);
+            let mut out = if chunk.is_empty() { Vec::new() } else { self.hear_message(&chunk) };
             let stepped = out.iter().any(|item| matches!(item, Shown::Step { .. } | Shown::Proposal(_)));
-            if let Some(busy) = self.busy(update, stepped) {
+            if let Some(busy) = self.busy(update, stepped, false) {
                 out.push(busy);
             }
             return out;
         }
+        let is_new_call = kind == "tool_call_update"
+            && update["toolCallId"].as_str().is_some_and(|id| !self.calls.contains_key(id));
         let (step, extra_steps) = self.steps_for(update);
         let new_step = step.as_ref().is_some_and(|s| !s.update);
         let has_new_extra = extra_steps.iter().any(|s| !s.update);
@@ -245,14 +300,15 @@ impl Turn {
         let went_on = match kind {
             "tool_call" => true,
             "compaction_update" => update["status"] != "cancelled",
-            "tool_call_update" | "plan" | "agent_thought_chunk" => new_step || has_new_extra,
+            "tool_call_update" => is_new_call || new_step || has_new_extra,
+            "plan" | "plan_update" | "agent_thought_chunk" | "agent_thought" => new_step || has_new_extra,
             _ => false,
         };
         let said = if went_on { self.said() } else { None };
         let todos = self.todos(update);
         let proposal = self.proposal(update);
         let pictures = self.pictures(update);
-        let busy = self.busy(update, new_step);
+        let busy = self.busy(update, new_step, is_new_call);
         let noticed = notice(update).map(Shown::Moment);
         let steps = step
             .into_iter()
@@ -269,18 +325,69 @@ impl Turn {
             .collect()
     }
 
-    /// A plan the agent wrote for the person to review, once written, and once only.
+    fn message_delta(&mut self, kind: &str, update: &Value) -> String {
+        let text = content_text(&update["content"]);
+        let Some(id) = update["messageId"].as_str().filter(|id| !id.is_empty()) else {
+            return text;
+        };
+        if kind == "agent_message_chunk" {
+            self.message_seen.entry(id.to_owned()).or_default().push_str(&text);
+            return text;
+        }
+        // `agent_message` is an ACP v2 whole-message upsert keyed by `messageId`.
+        let seen = self.message_seen.entry(id.to_owned()).or_default();
+        if text == *seen {
+            return String::new();
+        }
+        let delta = text.strip_prefix(seen.as_str()).map_or_else(|| text.clone(), str::to_owned);
+        *seen = text;
+        delta
+    }
+
+    fn thought_delta(&mut self, kind: &str, update: &Value) -> String {
+        let text = content_text(&update["content"]);
+        let Some(id) = update["messageId"].as_str().filter(|id| !id.is_empty()) else {
+            return text;
+        };
+        if kind == "agent_thought_chunk" {
+            self.thought_seen.entry(id.to_owned()).or_default().push_str(&text);
+            return text;
+        }
+        let seen = self.thought_seen.entry(id.to_owned()).or_default();
+        if text == *seen {
+            return String::new();
+        }
+        let delta = text.strip_prefix(seen.as_str()).map_or_else(|| text.clone(), str::to_owned);
+        *seen = text;
+        delta
+    }
+
+    /// A plan the agent wrote for the person to review, once written, and once only (or updated
+    /// via ACP `plan_update` with `type: "markdown"`).
     fn proposal(&mut self, update: &Value) -> Option<Shown> {
+        if update["sessionUpdate"] == "plan_update" && update["plan"]["type"] == "markdown" {
+            let plan_id = update["plan"]["planId"].as_str().unwrap_or("default");
+            let content = update["plan"]["content"]
+                .as_str()
+                .or_else(|| update["plan"]["markdown"].as_str())
+                .map(str::trim)
+                .filter(|plan| !plan.is_empty())?;
+            if self.markdown_plans.get(plan_id).map(String::as_str) == Some(content) {
+                return None;
+            }
+            self.markdown_plans.insert(plan_id.to_owned(), content.to_owned());
+            return Some(Shown::Proposal(content.to_owned()));
+        }
         let plan = proposed(update).filter(|_| update["status"] == "completed")?;
         let call = self.calls.get_mut(update["toolCallId"].as_str()?)?;
         call.mark_proposed().then_some(Shown::Proposal(plan))
     }
 
-    fn busy(&mut self, update: &Value, stepped: bool) -> Option<Shown> {
+    fn busy(&mut self, update: &Value, stepped: bool, is_new_call: bool) -> Option<Shown> {
         let kind = update["sessionUpdate"].as_str().unwrap_or_default();
-        let words = update["content"]["text"].as_str().is_some_and(|text| !text.trim().is_empty());
+        let words = !content_text(&update["content"]).trim().is_empty();
         let busy = match kind {
-            "agent_message_chunk" => {
+            "agent_message_chunk" | "agent_message" => {
                 self.titled = false;
                 if self.saying().is_some() || self.message.pending_starts_with(directives::PROPOSED_PLAN_OPEN) {
                     Some(WRITING.to_owned())
@@ -290,7 +397,7 @@ impl Turn {
                     return None;
                 }
             }
-            "agent_thought_chunk" => {
+            "agent_thought_chunk" | "agent_thought" => {
                 self.titled |= stepped;
                 match (self.titled, words) {
                     (true, _) => None,
@@ -299,7 +406,8 @@ impl Turn {
                 }
             }
             "tool_call" | "tool_call_update" => {
-                self.titled &= kind != "tool_call";
+                let first_seen = kind == "tool_call" || is_new_call;
+                self.titled &= !first_seen;
                 let call_id = update["toolCallId"].as_str();
                 let call = call_id.and_then(|id| self.calls.get(id));
                 let own = call.and_then(Call::own_busy).map(str::to_owned);
@@ -309,7 +417,7 @@ impl Turn {
                     Some(own) if !ended => Some(own),
                     Some(_) => return self.wait(),
                     None if stepped => None,
-                    None if kind == "tool_call" => match call.and_then(Call::pending_busy) {
+                    None if first_seen && !ended => match call.and_then(Call::pending_busy) {
                         Some(pending) => {
                             let shown = self.become_busy(Some(pending.to_owned()));
                             self.pending_call = call_id.map(str::to_owned);
@@ -327,7 +435,7 @@ impl Turn {
                     None => return None,
                 }
             }
-            "plan" => {
+            "plan" | "plan_update" | "plan_removed" => {
                 if stepped {
                     None
                 } else if self.waits || self.busy.as_deref() == Some(WORKING) {
@@ -432,22 +540,27 @@ impl Turn {
     }
 
     fn todos(&mut self, update: &Value) -> Option<Shown> {
-        if update["sessionUpdate"] != "plan" {
+        if update["sessionUpdate"] == "plan_removed" {
+            let plan_id = update["planId"].as_str().unwrap_or_default();
+            if !plan_id.is_empty() {
+                self.markdown_plans.remove(plan_id);
+            }
+            let clears_items =
+                plan_id.is_empty() || self.items_plan_id.as_deref().is_some_and(|active| active == plan_id);
+            if clears_items {
+                self.items_plan_id = None;
+                if !self.listed.is_empty() {
+                    self.listed.clear();
+                    return Some(Shown::Todos(Vec::new()));
+                }
+            }
             return None;
         }
-        // ACP's plan says a step is completed; Antigravity's steps say done, skipped or failed.
-        let item = |entry: &Value| {
-            let text = line(entry["content"].as_str()?, SENTENCE);
-            let state = match entry["status"].as_str() {
-                Some("completed" | "done") => TodoState::Done,
-                Some("in_progress") => TodoState::Going,
-                Some("skipped") => TodoState::Skipped,
-                Some("failed") => TodoState::Failed,
-                _ => TodoState::Waiting,
-            };
-            (!text.is_empty()).then_some(Todo { text, state })
-        };
-        let items: Vec<Todo> = update["entries"].as_array()?.iter().filter_map(item).collect();
+        let entries = plan_entries(update)?;
+        if update["sessionUpdate"] == "plan_update" {
+            self.items_plan_id = Some(update["plan"]["planId"].as_str().unwrap_or("default").to_owned());
+        }
+        let items = parse_plan_entries(entries);
         (items != self.listed).then(|| {
             self.listed.clone_from(&items);
             Shown::Todos(items)
@@ -553,12 +666,16 @@ impl Turn {
 
     fn step(&mut self, update: &Value) -> Option<EmittedStep> {
         match update["sessionUpdate"].as_str()? {
-            "agent_message_chunk" => {
-                self.message.push(update["content"]["text"].as_str().unwrap_or(""));
+            "agent_message_chunk" | "agent_message" => {
+                self.message.push(&content_text(&update["content"]));
                 None
             }
-            "agent_thought_chunk" => {
-                self.thought.push_str(update["content"]["text"].as_str().unwrap_or(""));
+            kind @ ("agent_thought_chunk" | "agent_thought") => {
+                let delta = self.thought_delta(kind, update);
+                if delta.is_empty() {
+                    return None;
+                }
+                self.thought.push_str(&delta);
                 let Some((name, end)) = named(&self.thought) else {
                     if !self.thought.contains("**") || self.thought.len() > 8192 {
                         self.thought.clear();
@@ -575,8 +692,8 @@ impl Turn {
                     }
                 })
             }
-            "plan" => {
-                let doing = update["entries"].as_array()?.iter().find(|entry| entry["status"] == "in_progress")?;
+            "plan" | "plan_update" => {
+                let doing = plan_entries(update)?.iter().find(|entry| entry["status"] == "in_progress")?;
                 let doing = line(doing["content"].as_str()?, STEP);
                 (doing != self.doing && !doing.is_empty()).then(|| {
                     self.doing.clone_from(&doing);

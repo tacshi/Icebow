@@ -1,7 +1,7 @@
 //! Isolates ACP capability detection and vendor-specific protocol/environment quirks away from
 //! the core JSON-RPC transport in [`super::acp`].
 
-use std::{collections::BTreeMap, path::Path};
+use std::{collections::BTreeMap, ffi::OsString, path::Path};
 
 use serde_json::{Value, json};
 
@@ -34,6 +34,8 @@ pub(super) enum Steering {
 /// Negotiated protocol dialect for one connected ACP agent process.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub(crate) struct Dialect {
+    /// Negotiated ACP wire protocol version (`1` for ACP v1, `2` for ACP v2).
+    pub(super) protocol_version: u64,
     pub(super) images: bool,
     pub(super) steering: Steering,
     pub(super) guessing: Guessing,
@@ -43,7 +45,8 @@ pub(crate) struct Dialect {
     /// Whether the agent expects appended system prompt words under `_meta.antigravity` in
     /// addition to standard ACP `systemPrompt`.
     pub(super) append_meta_antigravity_prompt: bool,
-    /// Whether the agent advertised native `session/compact` RPC support in `agentCapabilities`.
+    /// Whether the agent advertised native `session/compact` RPC support in `agentCapabilities`
+    /// (ACP v1) or `capabilities` (ACP v2).
     pub(super) native_compact_rpc: bool,
     /// Whether a newly opened (`session/new`) session should explicitly confirm its model via
     /// `session/set_config_option` / `session/set_model` even when the reported `currentValue`
@@ -52,10 +55,33 @@ pub(crate) struct Dialect {
     pub(super) confirm_model_on_open: bool,
 }
 
+fn is_codex_command(command: &[String]) -> bool {
+    let Some(first) = command.first() else { return false };
+    let joined = command.join(" ").to_ascii_lowercase();
+    let bin = Path::new(first).file_stem().and_then(|s| s.to_str()).unwrap_or(first).to_ascii_lowercase();
+    bin.contains("codex") || joined.contains("codex-acp")
+}
+
+fn ensure_codex_update_plan(config: &mut Value) {
+    if let Some(obj) = config.as_object_mut() {
+        let tools = obj.entry("tools").or_insert_with(|| json!({}));
+        if let Some(tools_obj) = tools.as_object_mut() {
+            tools_obj.entry("update_plan").or_insert_with(|| json!({ "enabled": true }));
+        }
+    }
+}
+
 impl Dialect {
+    /// Whether this connection negotiated ACP v2 (or newer).
+    pub(super) fn is_v2(&self) -> bool {
+        self.protocol_version >= 2
+    }
+
     /// Derives the negotiated dialect solely from the agent's `initialize` response.
     pub(super) fn from_initialize(agent: &Value) -> Self {
-        let agy_meta = &agent["agentCapabilities"]["_meta"]["antigravity"];
+        let protocol_version = agent["protocolVersion"].as_u64().unwrap_or(1);
+        let caps = if agent["capabilities"].is_object() { &agent["capabilities"] } else { &agent["agentCapabilities"] };
+        let agy_meta = &caps["_meta"]["antigravity"];
         let is_antigravity = agy_meta.is_object();
         let steering = if agent["_meta"]["steering"]["supported"] == true {
             Steering::Request
@@ -71,13 +97,16 @@ impl Dialect {
         } else {
             Guessing::Off
         };
-        let caps = &agent["agentCapabilities"];
         let native_compact_rpc = caps["session"]["compaction"].is_object()
             || caps["sessionCapabilities"]["compaction"].is_object()
             || caps["session"]["compact"].is_object()
             || caps["sessionCapabilities"]["compact"].is_object();
+        let images = caps["promptCapabilities"]["image"] == true
+            || caps["session"]["prompt"]["image"] == true
+            || caps["session"]["prompt"]["image"].is_object();
         Self {
-            images: agent["agentCapabilities"]["promptCapabilities"]["image"] == true,
+            protocol_version,
+            images,
             steering,
             guessing,
             auto_routine_git: is_antigravity,
@@ -107,7 +136,7 @@ impl Dialect {
         if bin.contains("claude") || joined.contains("claude-agent-acp") || joined.contains("claude-acp") {
             env.push(("CLAUDE_CODE_ENABLE_TODO_TOOLS", "1"));
         }
-        if bin.contains("codex") || joined.contains("codex-acp") {
+        if is_codex_command(command) {
             env.push(("CODEX_CONFIG", r#"{"tools":{"update_plan":{"enabled":true}}}"#));
         }
         if bin == "droid" || bin.ends_with("-droid") || joined.contains("factory-droid") {
@@ -115,6 +144,33 @@ impl Dialect {
             env.push(("FACTORY_DROID_AUTO_UPDATE_ENABLED", "false"));
         }
         env
+    }
+
+    /// Merges vendor defaults from [`Self::spawn_env`] with caller-provided `extra` env vars.
+    ///
+    /// Caller keys take precedence over defaults, except Codex's `CODEX_CONFIG` JSON object is
+    /// merged so custom user settings never silently drop `tools.update_plan.enabled` unless the
+    /// user explicitly configured `tools.update_plan`.
+    pub(super) fn merge_spawn_env(command: &[String], extra: &[(&str, OsString)]) -> Vec<(String, OsString)> {
+        let mut merged: BTreeMap<String, OsString> =
+            Self::spawn_env(command).into_iter().map(|(k, v)| (k.to_owned(), OsString::from(v))).collect();
+        let codex = is_codex_command(command);
+        for (k, v) in extra {
+            if codex
+                && *k == "CODEX_CONFIG"
+                && let Some(raw) = v.to_str()
+                && let Ok(mut parsed) = serde_json::from_str::<Value>(raw)
+                && parsed.is_object()
+            {
+                ensure_codex_update_plan(&mut parsed);
+                if let Ok(serialized) = serde_json::to_string(&parsed) {
+                    merged.insert((*k).to_owned(), OsString::from(serialized));
+                    continue;
+                }
+            }
+            merged.insert((*k).to_owned(), v.clone());
+        }
+        merged.into_iter().collect()
     }
 
     /// Injects opt-in provider-specific automatic compaction thresholds into `env` without
@@ -143,17 +199,14 @@ impl Dialect {
             }
             return;
         }
-        if bin.contains("codex") || joined.contains("codex-acp") {
+        if is_codex_command(command) {
             let mut config = env
                 .get("CODEX_CONFIG")
                 .and_then(|raw| serde_json::from_str::<Value>(raw).ok())
                 .filter(Value::is_object)
                 .unwrap_or_else(|| json!({ "tools": { "update_plan": { "enabled": true } } }));
+            ensure_codex_update_plan(&mut config);
             if let Some(obj) = config.as_object_mut() {
-                let tools = obj.entry("tools").or_insert_with(|| json!({}));
-                if let Some(tools_obj) = tools.as_object_mut() {
-                    tools_obj.entry("update_plan").or_insert_with(|| json!({ "enabled": true }));
-                }
                 match (window, pct) {
                     (Some(w), Some(p)) => {
                         let limit = (w as u128 * p as u128 / 100) as u64;
@@ -269,5 +322,49 @@ mod tests {
         let mut agy_env = BTreeMap::new();
         Dialect::apply_compaction_env(&["agy".into(), "acp".into()], Some(70), Some(1_000_000), &mut agy_env);
         assert!(agy_env.is_empty());
+    }
+
+    #[test]
+    fn dialect_negotiates_acp_v2_capabilities_and_merges_codex_config_without_clobbering_update_plan() {
+        let v2 = json!({
+            "protocolVersion": 2,
+            "capabilities": {
+                "session": {
+                    "prompt": { "image": true },
+                    "compaction": {}
+                }
+            },
+            "info": { "name": "codex-acp", "version": "3.0.0" }
+        });
+        let d = Dialect::from_initialize(&v2);
+        assert!(d.is_v2());
+        assert_eq!(d.protocol_version, 2);
+        assert!(d.images);
+        assert!(d.native_compact_rpc);
+
+        let v2_obj_image = json!({
+            "protocolVersion": 2,
+            "capabilities": { "session": { "prompt": { "image": {} } } }
+        });
+        assert!(Dialect::from_initialize(&v2_obj_image).images);
+
+        let v1 = json!({ "protocolVersion": 1, "agentCapabilities": {} });
+        assert!(!Dialect::from_initialize(&v1).is_v2());
+
+        // Custom profile CODEX_CONFIG without compaction thresholds must preserve `tools.update_plan.enabled`.
+        let cmd = vec!["codex-acp".to_owned()];
+        let extra = vec![("CODEX_CONFIG", OsString::from(r#"{"model_reasoning_effort":"high"}"#))];
+        let merged: BTreeMap<String, OsString> = Dialect::merge_spawn_env(&cmd, &extra).into_iter().collect();
+        let parsed: Value = serde_json::from_str(merged["CODEX_CONFIG"].to_str().unwrap()).unwrap();
+        assert_eq!(parsed["model_reasoning_effort"], "high");
+        assert_eq!(parsed["tools"]["update_plan"]["enabled"], true);
+
+        // Explicit user override of `tools.update_plan.enabled` is respected.
+        let explicit_off =
+            vec![("CODEX_CONFIG", OsString::from(r#"{"tools":{"update_plan":{"enabled":false}}}"#))];
+        let merged_off: BTreeMap<String, OsString> =
+            Dialect::merge_spawn_env(&cmd, &explicit_off).into_iter().collect();
+        let parsed_off: Value = serde_json::from_str(merged_off["CODEX_CONFIG"].to_str().unwrap()).unwrap();
+        assert_eq!(parsed_off["tools"]["update_plan"]["enabled"], false);
     }
 }

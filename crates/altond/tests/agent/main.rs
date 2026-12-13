@@ -1103,3 +1103,42 @@ fn fresh_handoff_compaction_resets_agent_session_and_seeds_next_turn_from_summar
     assert!(echoed.contains("Handoff summary preserving: keep tide parser bug"), "{echoed}");
     assert!(!echoed.contains("First request about tides"), "pre-compaction message should not be repeated: {echoed}");
 }
+
+#[test]
+fn acp_v2_session_completes_via_state_update_and_renders_plan_update_todos() {
+    let home = home("acp-v2-end-to-end");
+    let mut cmd = scripted_agent();
+    cmd.push("--v2".into());
+    let _host = host_with(&home, cmd);
+    let (device, updates) = device(&home);
+    connected(&updates);
+    assert!(device.add_project(folder(&home, "storefront", true).to_str().unwrap()));
+    let storefront = projects_when(&updates, |projects| projects.len() == 1).remove(0);
+
+    device.send("run v2 plan", std::slice::from_ref(&storefront.id), None, None);
+    let session = started(&updates);
+    let steps = steps_of(&updates, &session, |steps| {
+        steps.iter().any(|s| s.by == By::Answer && s.text.contains("Handled: run v2 plan"))
+    });
+    let todos_step = steps.iter().find(|s| !s.todos.is_empty()).expect("expected v2 plan_update todos");
+    assert_eq!(todos_step.todos.len(), 3);
+    assert_eq!(todos_step.todos[0].state, alton_proto::TodoState::Done);
+    assert_eq!(todos_step.todos[1].state, alton_proto::TodoState::Going);
+    assert_eq!(todos_step.todos[2].state, alton_proto::TodoState::Skipped);
+}
+
+#[test]
+fn strict_acp_v1_agent_rejecting_v2_falls_back_cleanly_to_v1() {
+    let home = home("acp-strict-v1-fallback");
+    let mut cmd = scripted_agent();
+    cmd.push("--strict-v1".into());
+    let _host = host_with(&home, cmd);
+    let (device, updates) = device(&home);
+    connected(&updates);
+    assert!(device.add_project(folder(&home, "storefront", true).to_str().unwrap()));
+    let storefront = projects_when(&updates, |projects| projects.len() == 1).remove(0);
+
+    device.send("Check fallback", std::slice::from_ref(&storefront.id), None, None);
+    let session = started(&updates);
+    ended(&updates, &session, SessionState::Done);
+}

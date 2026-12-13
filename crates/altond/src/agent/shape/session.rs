@@ -181,12 +181,17 @@ pub(in crate::agent) struct Replay {
 
 impl Replay {
     pub(in crate::agent) fn hear(&mut self, update: &Value) {
-        if update["sessionUpdate"] == "user_message_chunk"
-            && let (Some(id), Some(text)) = (update["messageId"].as_str(), update["content"]["text"].as_str())
+        let kind = update["sessionUpdate"].as_str().unwrap_or_default();
+        if matches!(kind, "user_message_chunk" | "user_message")
+            && let Some(id) = update["messageId"].as_str().filter(|id| !id.is_empty())
         {
-            match self.said.iter_mut().find(|(known, _)| known == id) {
-                Some((_, said)) => said.push_str(text),
-                None => self.said.push((id.to_owned(), text.to_owned())),
+            let text = super::content_text(&update["content"]);
+            if !text.is_empty() {
+                match self.said.iter_mut().find(|(known, _)| known == id) {
+                    Some((_, said)) if kind == "user_message" => *said = text,
+                    Some((_, said)) => said.push_str(&text),
+                    None => self.said.push((id.to_owned(), text)),
+                }
             }
         }
         if let (Some(point), Some(id)) = (point(update), before_said(update)) {
