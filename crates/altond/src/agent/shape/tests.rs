@@ -1650,6 +1650,46 @@ fn tool_calls_classify_into_semantic_step_kinds() {
         ),
         Some(StepKind::Subagent)
     );
+    assert_eq!(
+        kind_of(
+            &mut turn,
+            &json!({
+                "sessionUpdate": "tool_call",
+                "toolCallId": "guardian_assessment:7f93",
+                "kind": "think",
+                "status": "in_progress",
+                "title": "Guardian Review",
+                "rawInput": { "action": { "type": "mcpToolCall", "server": "alton", "toolName": "draw" } }
+            })
+        ),
+        Some(StepKind::Guardian)
+    );
+    assert_eq!(
+        kind_of(
+            &mut turn,
+            &json!({
+                "sessionUpdate": "tool_call",
+                "toolCallId": "k8",
+                "kind": "think",
+                "status": "completed",
+                "title": "Guardian Review"
+            })
+        ),
+        Some(StepKind::Guardian)
+    );
+    assert_eq!(
+        kind_of(
+            &mut turn,
+            &json!({
+                "sessionUpdate": "tool_call",
+                "toolCallId": "k9",
+                "kind": "think",
+                "status": "completed",
+                "title": "Checking required guidance"
+            })
+        ),
+        Some(StepKind::Think)
+    );
 }
 
 #[test]
