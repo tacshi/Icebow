@@ -528,6 +528,14 @@ impl Host {
         self.rex.stream_hub().subscribe(key, live, viewport, force_refresh)
     }
 
+    pub(crate) fn rex_resubscribe_stream(
+        &self,
+        key: &RexBlockKey,
+        watcher_id: u64,
+    ) -> Option<tokio::sync::mpsc::Receiver<RexHubEvent>> {
+        self.rex.stream_hub().resubscribe(key, watcher_id)
+    }
+
     pub(crate) async fn rex_read_vt_fallback(
         &self,
         host: &str,

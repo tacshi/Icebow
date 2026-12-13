@@ -38,7 +38,10 @@ pub(crate) use self::hub::{
 };
 use self::{
     client::{HostsChangedCallback, ListChangedCallback, RexClient},
-    config::{active_magic_dns_suffix, load_configs, make_rex_id, make_rex_id_among, save_configs},
+    config::{
+        DiscoveredHostOverride, active_magic_dns_suffix, discovered_override_key, load_configs,
+        load_discovered_overrides, make_rex_id, make_rex_id_among, save_configs, save_discovered_overrides,
+    },
     hub::{BoxFuture, OpenedStream, RexChunkStream, RexStreamBackend},
     query::fetch_rex_sessions,
     stream::{BoxedRexStream, RexTerminalStream},
@@ -342,6 +345,8 @@ pub(in crate::host) struct RexBridge {
     pushes: std::sync::OnceLock<Weak<Pushes>>,
     configs: Mutex<Vec<RexHostConfig>>,
     discovered: Mutex<Vec<HostEntry>>,
+    discovered_overrides: Mutex<HashMap<String, DiscoveredHostOverride>>,
+    known_magic_dns_suffix: Mutex<Option<String>>,
     runtimes: Mutex<HashMap<String, HostRuntime>>,
     tasks: Mutex<HashMap<String, tokio::task::JoinHandle<()>>>,
     watches: Mutex<HashMap<RexBlockKey, BlockWatch>>,
@@ -358,6 +363,8 @@ pub(in crate::host) struct RexBridge {
 impl RexBridge {
     pub(in crate::host) fn new(shared: Arc<Shared>, pairing: Arc<Pairing>, tsnet: Arc<TsnetSupervisor>) -> Arc<Self> {
         let configs = load_configs(shared.home());
+        let discovered_overrides = load_discovered_overrides(shared.home());
+        let initial_suffix = active_magic_dns_suffix(&tsnet.status());
         let mut runtimes = HashMap::new();
         for cfg in &configs {
             runtimes.insert(cfg.id.clone(), HostRuntime::default());
@@ -375,6 +382,8 @@ impl RexBridge {
             pushes: std::sync::OnceLock::new(),
             configs: Mutex::new(configs),
             discovered: Mutex::new(Vec::new()),
+            discovered_overrides: Mutex::new(discovered_overrides),
+            known_magic_dns_suffix: Mutex::new(initial_suffix),
             runtimes: Mutex::new(runtimes),
             tasks: Mutex::new(HashMap::new()),
             watches: Mutex::new(HashMap::new()),
@@ -501,11 +510,20 @@ impl RexBridge {
         self.all_hosts().into_iter().find(|h| h.matches(query))
     }
 
+    fn effective_magic_dns_suffix(&self) -> Option<String> {
+        let live = active_magic_dns_suffix(&self.tsnet.status());
+        let mut guard = self.known_magic_dns_suffix.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some(ref s) = live {
+            *guard = Some(s.clone());
+        }
+        live.or_else(|| guard.clone())
+    }
+
     /// Returns canonical `<host>:<port>` targets for every enabled Tailscale Rex host (configured
     /// or discovered via `hosts.list`) so `Pairing` can push them into `alton-tsnet`'s SSRF dial
     /// allowlist alongside paired Alton peers.
     pub(in crate::host) fn allowed_tsnet_targets(&self) -> Vec<String> {
-        let suffix = active_magic_dns_suffix(&self.tsnet.status());
+        let suffix = self.effective_magic_dns_suffix();
         let mut out = Vec::new();
         for entry in self.all_hosts().into_iter().filter(|h| h.enabled) {
             for ep in entry.parsed_endpoints(suffix.as_deref()) {
@@ -682,6 +700,12 @@ impl RexBridge {
         }
         let (host, parsed_port) = normalize_rex_endpoint_input(&raw_host)?;
         let port = port.or(parsed_port).unwrap_or(DEFAULT_REX_PORT);
+        let suffix = self.effective_magic_dns_suffix();
+        if let Ok(parsed) = parse_rex_endpoint(&host, port, suffix.as_deref())
+            && parsed.points_into_alton_home(self.shared.home())
+        {
+            bail!("Rex Unix socket endpoint must not point inside Alton's own home directory.");
+        }
         let default_label = default_label_for_endpoint(&host);
         let label =
             label.as_deref().map(str::trim).filter(|s| !s.is_empty()).map(ToOwned::to_owned).unwrap_or(default_label);
@@ -742,6 +766,15 @@ impl RexBridge {
         self.stop_host_task(&removed_id);
         self.runtimes.lock().unwrap_or_else(|e| e.into_inner()).remove(&removed_id);
         self.clear_discovered_for_parent(&removed_id);
+        {
+            let prefix = format!("{removed_id}::");
+            let mut overrides = self.discovered_overrides.lock().unwrap_or_else(|e| e.into_inner());
+            let before = overrides.len();
+            overrides.retain(|k, _| !k.starts_with(&prefix));
+            if overrides.len() != before {
+                let _ = save_discovered_overrides(self.shared.home(), &overrides);
+            }
+        }
         self.pairing.sync_allowed_tsnet_targets();
         self.config_notify.notify_one();
         self.shared.tell(Change::Settings);
@@ -762,12 +795,24 @@ impl RexBridge {
                 (resolved_id, true)
             } else {
                 drop(configs);
-                let mut discovered = self.discovered.lock().unwrap_or_else(|e| e.into_inner());
-                let Some(entry) = discovered.iter_mut().find(|h| h.matches(id)) else {
-                    bail!("Rex host `{id}` not found.");
+                let (id, override_key, notify_blocked) = {
+                    let mut discovered = self.discovered.lock().unwrap_or_else(|e| e.into_inner());
+                    let Some(entry) = discovered.iter_mut().find(|h| h.matches(id)) else {
+                        bail!("Rex host `{id}` not found.");
+                    };
+                    entry.enabled = enabled;
+                    let okey = entry
+                        .parent_id
+                        .as_deref()
+                        .map(|pid| discovered_override_key(pid, entry.rex_entry_id.as_deref(), &entry.label));
+                    (entry.id.clone(), okey, entry.notify_blocked)
                 };
-                entry.enabled = enabled;
-                (entry.id.clone(), false)
+                if let Some(okey) = override_key {
+                    let mut overrides = self.discovered_overrides.lock().unwrap_or_else(|e| e.into_inner());
+                    overrides.insert(okey, DiscoveredHostOverride { enabled, notify_blocked });
+                    let _ = save_discovered_overrides(self.shared.home(), &overrides);
+                }
+                (id, false)
             }
         };
 
@@ -804,12 +849,24 @@ impl RexBridge {
                 resolved_id
             } else {
                 drop(configs);
-                let mut discovered = self.discovered.lock().unwrap_or_else(|e| e.into_inner());
-                let Some(entry) = discovered.iter_mut().find(|h| h.matches(id)) else {
-                    bail!("Rex host `{id}` not found.");
+                let (id, override_key, enabled) = {
+                    let mut discovered = self.discovered.lock().unwrap_or_else(|e| e.into_inner());
+                    let Some(entry) = discovered.iter_mut().find(|h| h.matches(id)) else {
+                        bail!("Rex host `{id}` not found.");
+                    };
+                    entry.notify_blocked = notify_blocked;
+                    let okey = entry
+                        .parent_id
+                        .as_deref()
+                        .map(|pid| discovered_override_key(pid, entry.rex_entry_id.as_deref(), &entry.label));
+                    (entry.id.clone(), okey, entry.enabled)
                 };
-                entry.notify_blocked = notify_blocked;
-                entry.id.clone()
+                if let Some(okey) = override_key {
+                    let mut overrides = self.discovered_overrides.lock().unwrap_or_else(|e| e.into_inner());
+                    overrides.insert(okey, DiscoveredHostOverride { enabled, notify_blocked });
+                    let _ = save_discovered_overrides(self.shared.home(), &overrides);
+                }
+                id
             }
         };
         self.shared.tell(Change::Settings);
@@ -863,7 +920,7 @@ impl RexBridge {
     }
 
     fn reconcile(self: &Arc<Self>, tsnet_running: bool) {
-        let suffix = active_magic_dns_suffix(&self.tsnet.status());
+        let suffix = self.effective_magic_dns_suffix();
         let hosts = self.all_hosts();
         let desired_ids: HashSet<String> =
             hosts.iter().filter(|h| h.can_dial(tsnet_running, suffix.as_deref())).map(|h| h.id.clone()).collect();
@@ -896,7 +953,7 @@ impl RexBridge {
         self.stop_host_task(id);
         let st = self.tsnet.status();
         let ts_running = st.enabled && st.state == EmbeddedTailscaleState::Running;
-        let suffix = active_magic_dns_suffix(&st);
+        let suffix = self.effective_magic_dns_suffix();
         let entry = self.all_hosts().into_iter().find(|h| h.id == id);
         if let Some(entry) = entry.filter(|h| h.can_dial(ts_running, suffix.as_deref())) {
             self.spawn_host_task(entry);
@@ -980,6 +1037,14 @@ impl RexBridge {
         raw_hosts: &[Value],
     ) {
         let configured = self.configs.lock().unwrap_or_else(|e| e.into_inner()).clone();
+        let suffix = self.effective_magic_dns_suffix();
+        let parent_is_local = configured
+            .iter()
+            .find(|c| c.id == parent_id)
+            .and_then(|c| parse_rex_endpoint(&c.host, c.port, suffix.as_deref()).ok())
+            .is_some_and(|ep| ep.is_local_machine_endpoint());
+        let saved_overrides = self.discovered_overrides.lock().unwrap_or_else(|e| e.into_inner()).clone();
+        let alton_home = self.shared.home();
         let (to_stop, to_restart, changed) = {
             let mut discovered = self.discovered.lock().unwrap_or_else(|e| e.into_inner());
             let prev_children: Vec<HostEntry> =
@@ -1000,6 +1065,10 @@ impl RexBridge {
                     .into_iter()
                     .flatten()
                     .filter_map(|v| v.as_str().map(str::trim).filter(|s| !s.is_empty()).map(ToOwned::to_owned))
+                    .filter(|raw| {
+                        parse_rex_endpoint(raw, DEFAULT_REX_PORT, suffix.as_deref())
+                            .is_ok_and(|ep| ep.is_allowed_for_discovered_child(parent_is_local, alton_home))
+                    })
                     .collect();
                 if label.is_empty() || endpoints.is_empty() {
                     continue;
@@ -1040,12 +1109,18 @@ impl RexBridge {
                     (rex_entry_id.is_some() && h.rex_entry_id == rex_entry_id) || h.label.eq_ignore_ascii_case(label)
                 });
 
+                let okey = discovered_override_key(parent_id, rex_entry_id.as_deref(), label);
+                let persisted = saved_overrides.get(&okey).copied();
                 let (id, enabled, notify_blocked, endpoints_changed) = match existing {
                     Some(prev) => {
                         let ep_changed = prev.endpoints != endpoints;
                         (prev.id.clone(), prev.enabled, prev.notify_blocked, ep_changed)
                     }
-                    None => (make_rex_id_among(label, &used_ids), true, true, false),
+                    None => {
+                        let en = persisted.is_none_or(|o| o.enabled);
+                        let nb = persisted.is_none_or(|o| o.notify_blocked);
+                        (make_rex_id_among(label, &used_ids), en, nb, false)
+                    }
                 };
                 used_ids.push(id.clone());
                 if endpoints_changed {
@@ -1110,7 +1185,7 @@ impl RexBridge {
             loop {
                 let ts_status = this.tsnet.status();
                 let ts_running = ts_status.enabled && ts_status.state == EmbeddedTailscaleState::Running;
-                let suffix = active_magic_dns_suffix(&ts_status);
+                let suffix = this.effective_magic_dns_suffix();
 
                 let candidates: Vec<RexEndpoint> = entry
                     .endpoints

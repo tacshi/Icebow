@@ -182,6 +182,7 @@ impl Host {
             unsupported: self.rex_stream_unsupported,
             server_size: self.rex_server_size,
             viewport_size: self.rex_viewport_size,
+            text_rev: self.rex_text_rev,
         }
     }
 
@@ -257,6 +258,10 @@ impl Host {
 
     pub(crate) fn rex_terminal_text(&self) -> Option<String> {
         self.rex_feed.with(|feed| feed.terminal_text())
+    }
+
+    pub(crate) fn rex_text_rev(&self) -> u64 {
+        self.rex_text_rev.get()
     }
 
     pub(crate) fn rex_write(&self, host: String, session: String, block: String, data: Vec<u8>) {

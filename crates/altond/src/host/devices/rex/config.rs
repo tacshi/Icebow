@@ -1,13 +1,18 @@
 //! Rex host configuration persistence, hostname normalization, and message formatting helpers.
 
-use std::path::{Path, PathBuf};
+use std::{
+    collections::HashMap,
+    path::{Path, PathBuf},
+};
 
 use alton_proto::{EmbeddedTailscaleStatus, RexHostConfig};
 use anyhow::{Context, Result, bail};
+use serde::{Deserialize, Serialize};
 
 use super::client::RexPerformRequest;
 
 const REX_CONFIG_FILE: &str = "rex.json";
+const REX_DISCOVERED_OVERRIDES_FILE: &str = "rex-discovered.json";
 const BRACKETED_PASTE_START: &str = "\x1b[200~";
 const BRACKETED_PASTE_END: &str = "\x1b[201~";
 
@@ -304,8 +309,25 @@ pub(super) fn make_rex_id(host: &str, existing: &[RexHostConfig]) -> String {
     make_rex_id_among(host, &ids)
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub(super) struct DiscoveredHostOverride {
+    pub enabled: bool,
+    pub notify_blocked: bool,
+}
+
+pub(super) fn discovered_override_key(parent_id: &str, rex_entry_id: Option<&str>, label: &str) -> String {
+    match rex_entry_id.map(str::trim).filter(|s| !s.is_empty()) {
+        Some(entry_id) => format!("{parent_id}::id:{entry_id}"),
+        None => format!("{parent_id}::label:{}", label.trim().to_ascii_lowercase()),
+    }
+}
+
 fn config_path(home: &Path) -> PathBuf {
     home.join(REX_CONFIG_FILE)
+}
+
+fn discovered_overrides_path(home: &Path) -> PathBuf {
+    home.join(REX_DISCOVERED_OVERRIDES_FILE)
 }
 
 pub(super) fn load_configs(home: &Path) -> Vec<RexHostConfig> {
@@ -313,11 +335,28 @@ pub(super) fn load_configs(home: &Path) -> Vec<RexHostConfig> {
 }
 
 pub(super) fn save_configs(home: &Path, configs: &[RexHostConfig]) -> Result<()> {
-    let path = config_path(home);
+    write_private_json(&config_path(home), configs)
+}
+
+pub(super) fn load_discovered_overrides(home: &Path) -> HashMap<String, DiscoveredHostOverride> {
+    std::fs::read(discovered_overrides_path(home))
+        .ok()
+        .and_then(|bytes| serde_json::from_slice(&bytes).ok())
+        .unwrap_or_default()
+}
+
+pub(super) fn save_discovered_overrides(
+    home: &Path,
+    overrides: &HashMap<String, DiscoveredHostOverride>,
+) -> Result<()> {
+    write_private_json(&discovered_overrides_path(home), overrides)
+}
+
+fn write_private_json<T: Serialize + ?Sized>(path: &Path, value: &T) -> Result<()> {
     if let Some(parent) = path.parent() {
         std::fs::create_dir_all(parent)?;
     }
-    let bytes = serde_json::to_vec_pretty(configs)?;
+    let bytes = serde_json::to_vec_pretty(value)?;
     let tmp = path.with_extension(format!("json.tmp.{}", std::process::id()));
     #[cfg(unix)]
     {
@@ -331,6 +370,6 @@ pub(super) fn save_configs(home: &Path, configs: &[RexHostConfig]) -> Result<()>
     }
     #[cfg(not(unix))]
     std::fs::write(&tmp, &bytes)?;
-    std::fs::rename(&tmp, &path).with_context(|| format!("write {}", path.display()))?;
+    std::fs::rename(&tmp, path).with_context(|| format!("write {}", path.display()))?;
     Ok(())
 }

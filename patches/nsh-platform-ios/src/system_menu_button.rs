@@ -222,8 +222,11 @@ fn level(
 }
 
 thread_local! {
-    /// Active `NshMenuButton` pointers currently presenting a system `UIMenu` on the main thread.
-    static PRESENTING: RefCell<Vec<usize>> = const { RefCell::new(Vec::new()) };
+    /// Active `NshMenuButton` pointers currently presenting a system `UIMenu` on the main thread,
+    /// paired with a weak handle to their enclosing `RootView` so `end_presenting` can still flush
+    /// deferred keyboard height even if an ancestor detached before `willMoveToWindow: nil`.
+    static PRESENTING: RefCell<Vec<(usize, Option<Weak<crate::surface::RootView>>)>> =
+        const { RefCell::new(Vec::new()) };
 }
 
 /// Whether any `MenuButton` is currently presenting a system `UIMenu` on the main thread.
@@ -231,32 +234,55 @@ pub(crate) fn is_presenting() -> bool {
     PRESENTING.with(|list| !list.borrow().is_empty())
 }
 
+fn find_weak_root(button: &NshMenuButton) -> Option<Weak<crate::surface::RootView>> {
+    let mut cur = button.superview();
+    while let Some(view) = cur {
+        if let Some(root) = view.downcast_ref::<crate::surface::RootView>() {
+            return Some(Weak::new(root));
+        }
+        cur = view.superview();
+    }
+    None
+}
+
 fn begin_presenting(button: &NshMenuButton) {
     let key = button as *const NshMenuButton as usize;
+    let weak_root = find_weak_root(button);
     PRESENTING.with(|list| {
         let mut list = list.borrow_mut();
-        if !list.contains(&key) {
-            list.push(key);
+        if let Some(existing) = list.iter_mut().find(|(id, _)| *id == key) {
+            if existing.1.is_none() {
+                existing.1 = weak_root;
+            }
+        } else {
+            list.push((key, weak_root));
         }
     });
 }
 
 fn end_presenting(button: &NshMenuButton) {
     let key = button as *const NshMenuButton as usize;
-    let cleared = PRESENTING.with(|list| {
+    let (cleared, saved_root) = PRESENTING.with(|list| {
         let mut list = list.borrow_mut();
+        let mut saved = None;
         let before = list.len();
-        list.retain(|&id| id != key);
-        before != list.len() && list.is_empty()
+        list.retain(|(id, weak)| {
+            if *id == key {
+                if saved.is_none() {
+                    saved = weak.as_ref().and_then(Weak::load);
+                }
+                false
+            } else {
+                true
+            }
+        });
+        (before != list.len() && list.is_empty(), saved)
     });
     if cleared {
-        let mut cur = button.superview();
-        while let Some(view) = cur {
-            if let Some(root) = view.downcast_ref::<crate::surface::RootView>() {
-                root.system_menu_ended();
-                break;
-            }
-            cur = view.superview();
+        if let Some(root) = saved_root {
+            root.system_menu_ended();
+        } else if let Some(root) = find_weak_root(button).and_then(|w| w.load()) {
+            root.system_menu_ended();
         }
     }
 }

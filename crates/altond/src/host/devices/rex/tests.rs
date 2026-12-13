@@ -1281,7 +1281,8 @@ fn discovered_hosts_from_hosts_list_sync_dedup_and_cleanup() {
     assert!(allowed.contains(&"studio.taild4099.ts.net:443".to_owned()), "{allowed:?}");
     assert!(!allowed.iter().any(|t| t.contains("66.112.219.194")), "{allowed:?}");
 
-    // Toggling enabled / notify_blocked on a discovered host works and survives subsequent syncs.
+    // Toggling enabled / notify_blocked on a discovered host works, survives subsequent syncs,
+    // and persists across daemon restarts via `rex-discovered.json`.
     let paused = bridge.set_enabled("BWG", false).unwrap();
     assert!(!paused.enabled);
     let muted = bridge.set_notify_blocked("BWG", false).unwrap();
@@ -1290,6 +1291,41 @@ fn discovered_hosts_from_hosts_list_sync_dedup_and_cleanup() {
     let bwg_after = bridge.statuses().into_iter().find(|h| h.label == "BWG").unwrap();
     assert!(!bwg_after.enabled);
     assert!(!bwg_after.notify_blocked);
+
+    // Simulate a daemon restart on the same ALTON_HOME: persisted overrides must still apply,
+    // and unsafe remote-parent unix:// or loopback/metadata http:// endpoints must be rejected.
+    {
+        let restarted_shared = Shared::open(&home).unwrap();
+        let restarted_pairing = Pairing::new(restarted_shared.clone());
+        let restarted_bridge =
+            RexBridge::new(restarted_shared.clone(), restarted_pairing.clone(), restarted_pairing.tsnet_supervisor());
+        let raw_with_ssrf = vec![
+            raw[0].clone(),
+            json!({
+                "id": "host:local-sock",
+                "label": "RemoteUnix",
+                "endpoints": ["unix:///tmp/remote-only.sock"]
+            }),
+            json!({
+                "id": "host:loopback",
+                "label": "RemoteLoopback",
+                "endpoints": ["http://127.0.0.1:7297"]
+            }),
+            json!({
+                "id": "host:imds",
+                "label": "MetadataSSRF",
+                "endpoints": ["http://169.254.169.254:80"]
+            }),
+        ];
+        restarted_bridge.apply_discovered_hosts(&parent.id, &parent.label, Some("self-server-uuid"), &raw_with_ssrf);
+        let statuses_restarted = restarted_bridge.statuses();
+        let bwg_restarted = statuses_restarted.iter().find(|h| h.label == "BWG").expect("BWG restored");
+        assert!(!bwg_restarted.enabled, "persisted disabled state must survive restart");
+        assert!(!bwg_restarted.notify_blocked, "persisted notify_blocked state must survive restart");
+        assert!(!statuses_restarted.iter().any(|h| h.label == "RemoteUnix"));
+        assert!(!statuses_restarted.iter().any(|h| h.label == "RemoteLoopback"));
+        assert!(!statuses_restarted.iter().any(|h| h.label == "MetadataSSRF"));
+    }
 
     // Removing Studio from hosts.list removes it from Alton too.
     bridge.apply_discovered_hosts(&parent.id, &parent.label, Some("self-server-uuid"), &raw[..1]);

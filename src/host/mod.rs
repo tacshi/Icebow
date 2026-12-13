@@ -631,6 +631,7 @@ pub(crate) struct Host {
     rex_stream_unsupported: Signal<bool>,
     rex_server_size: Signal<Option<(u16, u16)>>,
     rex_viewport_size: Signal<Option<(u16, u16)>>,
+    rex_text_rev: Signal<u64>,
     /// The folders where the agents' own apps kept sessions not brought in yet, once asked.
     kept: Signal<Option<Vec<KeptFolder>>>,
     found: Signal<Option<Found>>,
@@ -763,6 +764,7 @@ impl Host {
                 rex_stream_unsupported: signal(false),
                 rex_server_size: signal(None),
                 rex_viewport_size: signal(None),
+                rex_text_rev: signal(0),
                 kept: signal(None),
                 found: signal(None),
                 patched: signal(None),

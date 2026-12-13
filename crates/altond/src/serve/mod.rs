@@ -244,6 +244,8 @@ impl Following {
         self.unwatch_rex();
         let subscription = host.rex_subscribe_stream(key, !vt_only, viewport, force_refresh);
         let (guard, mut hub_rx) = subscription.into_parts();
+        let hub_key = guard.hub_key();
+        let watcher_id = guard.watcher_id();
         let output = self.output.clone();
         let task = tokio::spawn(async move {
             let meta_host = host.clone();
@@ -376,33 +378,53 @@ impl Following {
                 let Some(mut rx) = hub_rx.take() else {
                     return;
                 };
-                while let Some(ev) = rx.recv().await {
-                    match ev {
-                        RexHubEvent::Healthy(healthy) => {
-                            stream_healthy.store(healthy, std::sync::atomic::Ordering::Relaxed);
-                        }
-                        RexHubEvent::Output { host_id, session_id, block_id, data, fresh, nonce } => {
-                            if output
-                                .send(Frame::RexOutput {
-                                    host_id,
-                                    session_id,
-                                    block_id,
-                                    data: Bytes(data),
-                                    fresh,
-                                    nonce,
-                                })
-                                .await
-                                .is_err()
-                            {
-                                return;
+                loop {
+                    while let Some(ev) = rx.recv().await {
+                        match ev {
+                            RexHubEvent::Healthy(healthy) => {
+                                stream_healthy.store(healthy, std::sync::atomic::Ordering::Relaxed);
                             }
-                        }
-                        RexHubEvent::Error { host_id, session_id, block_id, error } => {
-                            if output.send(Frame::RexError { host_id, session_id, block_id, error }).await.is_err() {
-                                return;
+                            RexHubEvent::Output { host_id, session_id, block_id, data, fresh, nonce } => {
+                                if output
+                                    .send(Frame::RexOutput {
+                                        host_id,
+                                        session_id,
+                                        block_id,
+                                        data: Bytes(data),
+                                        fresh,
+                                        nonce,
+                                    })
+                                    .await
+                                    .is_err()
+                                {
+                                    return;
+                                }
+                            }
+                            RexHubEvent::Error { host_id, session_id, block_id, error } => {
+                                if output.send(Frame::RexError { host_id, session_id, block_id, error }).await.is_err()
+                                {
+                                    return;
+                                }
                             }
                         }
                     }
+
+                    // `rx` closed because `RexStreamHub` dropped `live_tx` on transient
+                    // backpressure (`WATCHER_CHANNEL_CAP` overflow). Once `output` drains, re-attach
+                    // this watcher so the client seamlessly receives a fresh `GHOSTSNP` snapshot
+                    // instead of remaining frozen forever.
+                    stream_healthy.store(false, std::sync::atomic::Ordering::Relaxed);
+                    if output.is_closed() {
+                        return;
+                    }
+                    tokio::time::sleep(std::time::Duration::from_millis(150)).await;
+                    if output.is_closed() {
+                        return;
+                    }
+                    let Some(next_rx) = host.rex_resubscribe_stream(&hub_key, watcher_id) else {
+                        return;
+                    };
+                    rx = next_rx;
                 }
             }));
 

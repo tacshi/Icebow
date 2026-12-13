@@ -23,6 +23,7 @@ pub(crate) struct RexFeedSignals {
     pub unsupported: Signal<bool>,
     pub server_size: Signal<Option<(u16, u16)>>,
     pub viewport_size: Signal<Option<(u16, u16)>>,
+    pub text_rev: Signal<u64>,
 }
 
 /// Ordered pieces extracted from a `rex.data.terminal.v1` byte stream so in-band server resize
@@ -406,11 +407,13 @@ impl RexTerminalFeed {
     }
 
     fn apply_pieces(&mut self, api: &TerminalApi, pieces: Vec<RexStreamPiece>, signals: RexFeedSignals) {
+        let mut wrote_bytes = false;
         for piece in pieces {
             match piece {
                 RexStreamPiece::Bytes(bytes) => {
                     if !bytes.is_empty() {
                         api.write_bytes(&bytes);
+                        wrote_bytes = true;
                         if !signals.ready.get_untracked() {
                             signals.ready.set(true);
                         }
@@ -421,6 +424,9 @@ impl RexTerminalFeed {
                     self.record_server_size((cols, rows), true, signals);
                 }
             }
+        }
+        if wrote_bytes {
+            signals.text_rev.update(|n| *n = n.wrapping_add(1));
         }
     }
 
@@ -441,8 +447,11 @@ impl RexTerminalFeed {
                 // DECTCEM visibility state, so keep the hardware cursor hidden unless the payload
                 // explicitly enables it.
                 api.write_bytes(b"\x1b[?25l");
-                if data.is_empty() && !signals.ready.get_untracked() {
-                    signals.ready.set(true);
+                if data.is_empty() {
+                    if !signals.ready.get_untracked() {
+                        signals.ready.set(true);
+                    }
+                    signals.text_rev.update(|n| *n = n.wrapping_add(1));
                 }
                 StreamPhase::Streaming { apc: RexApcFilter::new(None) }
             };
@@ -470,6 +479,7 @@ impl RexTerminalFeed {
                         if !signals.ready.get_untracked() {
                             signals.ready.set(true);
                         }
+                        signals.text_rev.update(|n| *n = n.wrapping_add(1));
                         self.apply_pieces(api, pieces, signals);
                     }
                     Ok(None) => {
@@ -609,6 +619,7 @@ mod tests {
                 unsupported: signal(false),
                 server_size: signal(None),
                 viewport_size: signal(None),
+                text_rev: signal(0),
             };
             let key = ("rex".to_owned(), "session:1".to_owned(), "block:1".to_owned());
             let mut feed = RexTerminalFeed::default();
@@ -659,6 +670,7 @@ mod tests {
                 unsupported: signal(false),
                 server_size: signal(None),
                 viewport_size: signal(None),
+                text_rev: signal(0),
             };
             let key = ("rex".to_owned(), "session:1".to_owned(), "block:1".to_owned());
             let mut feed = RexTerminalFeed::default();

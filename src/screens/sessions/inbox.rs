@@ -297,8 +297,9 @@ pub(super) fn inbox(desk: Desk, rex_open: rex::Open) -> (impl IntoElement, impl 
                     move || ready_rex.get(),
                     |(k, _, _)| k.clone(),
                     move |entry, _| {
-                        entry.with_untracked(|(_, host, detail)| {
-                            rex::ready_host_row(desk, *host, rex_open, detail.clone()).into_element()
+                        dynamic(move || {
+                            let (host, detail) = entry.with(|(_, host, detail)| (*host, detail.clone()));
+                            untracked(|| rex::ready_host_row(desk, host, rex_open, detail).into_element())
                         })
                     },
                 );

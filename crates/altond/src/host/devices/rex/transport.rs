@@ -71,6 +71,56 @@ impl RexEndpoint {
             _ => None,
         }
     }
+
+    /// True when this endpoint points to a Rex server running on the local machine (`unix://` or
+    /// loopback HTTP/HTTPS), meaning `unix://` and loopback endpoints in its `hosts.list` also
+    /// refer to this machine.
+    pub(super) fn is_local_machine_endpoint(&self) -> bool {
+        match self {
+            Self::Unix { .. } => true,
+            Self::Http { host, .. } | Self::Https { host, .. } => is_loopback_host(host),
+            Self::Tailscale { .. } | Self::Ssh { .. } => false,
+        }
+    }
+
+    /// Rejects Unix socket paths that live inside `<ALTON_HOME>` (e.g. `altond.sock`, `tsnet.sock`)
+    /// so Rex endpoints can never loop back into Alton's own control sockets.
+    pub(super) fn points_into_alton_home(&self, alton_home: &Path) -> bool {
+        let Self::Unix { path } = self else {
+            return false;
+        };
+        let canon_home = std::fs::canonicalize(alton_home).unwrap_or_else(|_| alton_home.to_path_buf());
+        let canon_sock = std::fs::canonicalize(path).or_else(|_| {
+            path.parent()
+                .and_then(|p| std::fs::canonicalize(p).ok().map(|cp| cp.join(path.file_name().unwrap_or_default())))
+                .ok_or_else(|| std::io::Error::new(std::io::ErrorKind::NotFound, "no parent"))
+        });
+        let candidate = canon_sock.as_deref().unwrap_or(path);
+        candidate.starts_with(&canon_home) || path.starts_with(alton_home)
+    }
+
+    /// Filters endpoints advertised by a parent Rex server's `hosts.list` RPC:
+    /// - Never allows sockets inside `<ALTON_HOME>`.
+    /// - Remote parent servers cannot advertise local `unix://` paths or loopback/link-local/unspecified
+    ///   HTTP/HTTPS targets on the Alton host machine.
+    pub(super) fn is_allowed_for_discovered_child(&self, parent_is_local: bool, alton_home: &Path) -> bool {
+        if self.points_into_alton_home(alton_home) {
+            return false;
+        }
+        match self {
+            Self::Unix { .. } => parent_is_local,
+            Self::Http { host, .. } | Self::Https { host, .. } => {
+                if is_link_local_or_unspecified_host(host) {
+                    return false;
+                }
+                if is_loopback_host(host) {
+                    return parent_is_local;
+                }
+                true
+            }
+            Self::Tailscale { .. } | Self::Ssh { .. } => true,
+        }
+    }
 }
 
 /// Active transport target used to open or resume `/api/data` terminal streams for a connected host.
@@ -114,12 +164,17 @@ impl SshTunnelGuard {
             Some(path) if !path.is_empty() => path.to_owned(),
             _ => discover_remote_rex_socket(target).await?,
         };
-        if remote_socket.contains(':') || remote_socket.chars().any(char::is_control) {
+        if !remote_socket.starts_with('/') || remote_socket.contains(':') || remote_socket.chars().any(char::is_control)
+        {
             bail!("Invalid remote Rex socket path `{remote_socket}`");
         }
 
-        let local_socket = make_short_tunnel_socket_path();
-        let _ = std::fs::remove_file(&local_socket);
+        let local_socket = make_short_tunnel_socket_path()?;
+        match std::fs::remove_file(&local_socket) {
+            Ok(()) => {}
+            Err(err) if err.kind() == std::io::ErrorKind::NotFound => {}
+            Err(err) => bail!("remove stale SSH tunnel socket {}: {err}", local_socket.display()),
+        }
         let forward_spec = format!("{}:{remote_socket}", local_socket.display());
 
         let mut cmd = tokio::process::Command::new("ssh");
@@ -128,6 +183,14 @@ impl SshTunnelGuard {
             "-T",
             "-o",
             "BatchMode=yes",
+            "-o",
+            "ForwardAgent=no",
+            "-o",
+            "ForwardX11=no",
+            "-o",
+            "PermitLocalCommand=no",
+            "-o",
+            "GatewayPorts=no",
             "-o",
             "ExitOnForwardFailure=yes",
             "-o",
@@ -167,7 +230,9 @@ impl SshTunnelGuard {
                 }
                 bail!("SSH tunnel to {target} failed: {err_msg}");
             }
-            if local_socket.exists() {
+            if std::fs::symlink_metadata(&local_socket)
+                .is_ok_and(|m| std::os::unix::fs::FileTypeExt::is_socket(&m.file_type()))
+            {
                 break;
             }
             if tokio::time::Instant::now() >= deadline {
@@ -225,17 +290,32 @@ async fn connect_unix_with_retry(path: &Path) -> std::io::Result<tokio::net::Uni
 }
 
 #[cfg(unix)]
-fn make_short_tunnel_socket_path() -> PathBuf {
-    use std::os::unix::fs::{DirBuilderExt, PermissionsExt};
+fn make_short_tunnel_socket_path() -> Result<PathBuf> {
+    use std::os::unix::fs::{DirBuilderExt, MetadataExt, PermissionsExt};
     let seq = SSH_SOCK_SEQ.fetch_add(1, Ordering::Relaxed);
     let pid = std::process::id();
     let name = format!("p{pid}-{seq}.sock");
     let base = if Path::new("/tmp").is_dir() { PathBuf::from("/tmp") } else { std::env::temp_dir() };
     let uid = unsafe { libc::geteuid() };
     let dir = base.join(format!("alton-rex-{uid}"));
-    let _ = std::fs::DirBuilder::new().recursive(true).mode(0o700).create(&dir);
-    let _ = std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o700));
-    dir.join(name)
+    match std::fs::DirBuilder::new().recursive(true).mode(0o700).create(&dir) {
+        Ok(()) => {}
+        Err(err) if err.kind() == std::io::ErrorKind::AlreadyExists => {}
+        Err(err) => return Err(err).with_context(|| format!("create SSH tunnel socket dir {}", dir.display())),
+    }
+    let meta =
+        std::fs::symlink_metadata(&dir).with_context(|| format!("inspect SSH tunnel socket dir {}", dir.display()))?;
+    if meta.file_type().is_symlink() || !meta.is_dir() {
+        bail!("SSH tunnel socket path {} is not a real directory", dir.display());
+    }
+    if meta.uid() != uid {
+        bail!("SSH tunnel socket directory {} is not owned by current user (uid {uid})", dir.display());
+    }
+    if meta.permissions().mode() & 0o777 != 0o700 {
+        std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o700))
+            .with_context(|| format!("chmod 0700 {}", dir.display()))?;
+    }
+    Ok(dir.join(name))
 }
 
 #[cfg(unix)]
@@ -258,6 +338,14 @@ async fn discover_remote_rex_socket(target: &str) -> Result<String> {
         "-T",
         "-o",
         "BatchMode=yes",
+        "-o",
+        "ForwardAgent=no",
+        "-o",
+        "ForwardX11=no",
+        "-o",
+        "ClearAllForwardings=yes",
+        "-o",
+        "PermitLocalCommand=no",
         "-o",
         "ControlMaster=no",
         "-o",
@@ -336,18 +424,29 @@ pub(super) fn parse_rex_endpoint(raw: &str, default_port: u16, magic_dns_suffix:
         if authority.starts_with('-') {
             bail!("SSH Rex endpoint authority must not start with `-`.");
         }
-        let host_part = authority.rsplit_once('@').map_or(authority, |(_, h)| h);
-        if host_part.is_empty() || host_part.starts_with('-') {
-            bail!("SSH Rex endpoint must include a valid hostname.");
-        }
+        let (user_opt, host_port) = match authority.split_once('@') {
+            Some((user, hp)) => {
+                if hp.contains('@') {
+                    bail!("SSH Rex endpoint authority must contain at most one `@`.");
+                }
+                validate_ssh_user(user)?;
+                (Some(user), hp)
+            }
+            None => (None, authority),
+        };
+        validate_ssh_host_port(host_port)?;
         if let Some(ref sock) = remote_socket
-            && (sock.contains(':') || sock.chars().any(char::is_control))
+            && (!sock.starts_with('/') || sock.contains(':') || sock.chars().any(char::is_control))
         {
             bail!("SSH Rex remote socket path `{sock}` is invalid.");
         }
+        let normalized_authority = match user_opt {
+            Some(user) => format!("{user}@{host_port}"),
+            None => host_port.to_owned(),
+        };
         return Ok(RexEndpoint::Ssh {
-            target: format!("ssh://{authority}"),
-            display_host: authority.to_owned(),
+            target: format!("ssh://{normalized_authority}"),
+            display_host: normalized_authority,
             remote_socket,
         });
     }
@@ -377,7 +476,7 @@ pub(super) fn parse_rex_endpoint(raw: &str, default_port: u16, magic_dns_suffix:
     }
     let authority = s.split(['/', '?', '#']).next().unwrap_or("");
     let (host, explicit_port) = split_host_port_opt(authority)?;
-    if host.parse::<std::net::IpAddr>().is_ok() {
+    if host.parse::<std::net::IpAddr>().is_ok() || is_non_tailscale_local_domain(&host) {
         let port = explicit_port.unwrap_or(DEFAULT_REX_HTTP_PORT);
         return Ok(RexEndpoint::Http { host, port });
     }
@@ -647,6 +746,9 @@ fn strip_scheme_ci<'a>(input: &'a str, prefix: &str) -> Option<&'a str> {
 
 fn is_tailscale_host(host: &str, magic_dns_suffix: Option<&str>) -> bool {
     let lower = host.trim_end_matches('.').to_ascii_lowercase();
+    if is_non_tailscale_local_domain(&lower) {
+        return false;
+    }
     if lower.ends_with(".ts.net") || !lower.contains('.') {
         return true;
     }
@@ -656,6 +758,85 @@ fn is_tailscale_host(host: &str, magic_dns_suffix: Option<&str>) -> bool {
         return true;
     }
     false
+}
+
+fn is_non_tailscale_local_domain(host: &str) -> bool {
+    let lower = host.trim_end_matches('.').to_ascii_lowercase();
+    lower == "localhost"
+        || lower.ends_with(".localhost")
+        || lower.ends_with(".local")
+        || lower.ends_with(".lan")
+        || lower.ends_with(".home.arpa")
+}
+
+fn is_loopback_host(host: &str) -> bool {
+    let lower = host.trim_end_matches('.').to_ascii_lowercase();
+    if lower == "localhost" || lower.ends_with(".localhost") {
+        return true;
+    }
+    host.parse::<std::net::IpAddr>().is_ok_and(|ip| ip.is_loopback())
+}
+
+fn is_link_local_or_unspecified_host(host: &str) -> bool {
+    match host.parse::<std::net::IpAddr>() {
+        Ok(std::net::IpAddr::V4(v4)) => v4.is_unspecified() || v4.is_link_local() || v4.is_broadcast(),
+        Ok(std::net::IpAddr::V6(v6)) => v6.is_unspecified() || v6.is_unicast_link_local(),
+        Err(_) => false,
+    }
+}
+
+fn validate_ssh_user(user: &str) -> Result<()> {
+    if user.is_empty() || user.len() > 64 || user.starts_with('-') {
+        bail!("Invalid SSH username `{user}`.");
+    }
+    if !user.bytes().all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'_' | b'-')) {
+        bail!("SSH username `{user}` contains invalid characters.");
+    }
+    Ok(())
+}
+
+fn validate_ssh_host_port(authority: &str) -> Result<()> {
+    if authority.is_empty() || authority.starts_with('-') {
+        bail!("SSH Rex endpoint must include a valid hostname.");
+    }
+    let raw_host = if let Some(bracketed) = authority.strip_prefix('[') {
+        let Some((h, rest)) = bracketed.split_once(']') else {
+            bail!("Invalid IPv6 SSH host `{authority}`.");
+        };
+        if let Some(port_str) = rest.strip_prefix(':') {
+            let p: u16 = port_str.parse().map_err(|_| anyhow!("Invalid SSH port `{port_str}`."))?;
+            if p == 0 {
+                bail!("SSH port must be between 1 and 65535.");
+            }
+        } else if !rest.is_empty() {
+            bail!("Invalid IPv6 SSH host `{authority}`.");
+        }
+        h
+    } else if let Some((h, port_str)) = authority.rsplit_once(':') {
+        let p: u16 = port_str.parse().map_err(|_| anyhow!("Invalid SSH port `{port_str}`."))?;
+        if p == 0 {
+            bail!("SSH port must be between 1 and 65535.");
+        }
+        h
+    } else {
+        authority
+    };
+
+    if raw_host.is_empty()
+        || raw_host.len() > 253
+        || raw_host.starts_with('-')
+        || raw_host.starts_with('.')
+        || raw_host.ends_with('-')
+        || raw_host.contains("..")
+    {
+        bail!("SSH hostname `{raw_host}` is invalid.");
+    }
+    if raw_host.parse::<std::net::IpAddr>().is_err()
+        && !raw_host.bytes().all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'_' | b'-'))
+    {
+        bail!("SSH hostname `{raw_host}` contains invalid characters.");
+    }
+    Ok(())
 }
 
 fn has_explicit_port(raw: &str) -> bool {
@@ -801,8 +982,36 @@ mod tests {
     fn rejects_ssh_option_injection_and_invalid_endpoints() {
         assert!(parse_rex_endpoint("ssh://-oProxyCommand=evil", 443, None).is_err());
         assert!(parse_rex_endpoint("ssh://user@-evil", 443, None).is_err());
+        assert!(parse_rex_endpoint("ssh://-user@host", 443, None).is_err());
+        assert!(parse_rex_endpoint("ssh://u1@u2@host", 443, None).is_err());
+        assert!(parse_rex_endpoint("ssh://user;id@host", 443, None).is_err());
+        assert!(parse_rex_endpoint("ssh://user@host;id", 443, None).is_err());
+        assert!(parse_rex_endpoint("ssh://user@host:0", 443, None).is_err());
         assert!(parse_rex_endpoint("ssh://user@host/bad:sock", 443, None).is_err());
         assert!(parse_rex_endpoint("user@host", 443, None).is_err());
+    }
+
+    #[test]
+    fn discovered_endpoint_filter_blocks_alton_home_and_remote_unix_or_loopback_ssrf() {
+        let alton_home = PathBuf::from("/tmp/alton-home-filter-test");
+        let internal_sock = parse_rex_endpoint("unix:///tmp/alton-home-filter-test/altond.sock", 443, None).unwrap();
+        assert!(!internal_sock.is_allowed_for_discovered_child(true, &alton_home));
+        assert!(!internal_sock.is_allowed_for_discovered_child(false, &alton_home));
+
+        let external_sock = parse_rex_endpoint("unix:///tmp/other-rex/server.sock", 443, None).unwrap();
+        assert!(external_sock.is_allowed_for_discovered_child(true, &alton_home));
+        assert!(!external_sock.is_allowed_for_discovered_child(false, &alton_home));
+
+        let loopback_http = parse_rex_endpoint("http://127.0.0.1:7297", 443, None).unwrap();
+        assert!(loopback_http.is_allowed_for_discovered_child(true, &alton_home));
+        assert!(!loopback_http.is_allowed_for_discovered_child(false, &alton_home));
+
+        let metadata_http = parse_rex_endpoint("http://169.254.169.254:80", 443, None).unwrap();
+        assert!(!metadata_http.is_allowed_for_discovered_child(true, &alton_home));
+        assert!(!metadata_http.is_allowed_for_discovered_child(false, &alton_home));
+
+        let ssh_ep = parse_rex_endpoint("ssh://shibang@66.112.219.194", 443, None).unwrap();
+        assert!(ssh_ep.is_allowed_for_discovered_child(false, &alton_home));
     }
 
     #[test]

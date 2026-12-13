@@ -912,7 +912,16 @@ pub fn rex_host_requires_tailscale(host: &str) -> bool {
         authority.split(']').next().unwrap_or("").trim_start_matches('[')
     } else {
         authority.rsplit_once(':').map_or(authority, |(h, _)| h)
-    };
+    }
+    .trim_end_matches('.');
+    if host_only == "localhost"
+        || host_only.ends_with(".localhost")
+        || host_only.ends_with(".local")
+        || host_only.ends_with(".lan")
+        || host_only.ends_with(".home.arpa")
+    {
+        return false;
+    }
     host_only.parse::<std::net::IpAddr>().is_err()
 }
 
