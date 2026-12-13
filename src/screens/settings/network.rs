@@ -1690,7 +1690,7 @@ fn rex_group(desk: Desk, own: Host) -> impl IntoElement {
             };
             let can_remove = host_item.discovered_from.is_none();
             let title = host_item.label.clone();
-            let notify_toggle_label = format!("Blocked-pane phone alerts for {title}");
+            let notify_toggle_label = format!("Phone alerts for {title}");
             let connected_label = (enabled && host_item.state == RexHostState::Connected)
                 .then(|| host_item.client_label.clone().unwrap_or_else(|| "alton".to_owned()));
             let cli_command = connected_label.as_ref().map(|label| format!("rex -C {label} actions"));
@@ -1706,8 +1706,8 @@ fn rex_group(desk: Desk, own: Host) -> impl IntoElement {
             );
             let alerts_row = enabled.then(|| {
                 view().child(rule()).child(setting(
-                    "Blocked-pane phone alerts",
-                    "Notify your phone when a Rex pane pauses for approval.",
+                    "Phone alerts",
+                    "Notify your phone when a Rex pane needs approval, finishes a turn, or stops with an error.",
                     toggle(
                         notify_toggle_label,
                         move || notify_blocked,

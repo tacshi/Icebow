@@ -618,6 +618,9 @@ fn detail_pane(desk: Desk, host: Host, open: Open, target: RexTarget) -> impl In
             let detail = snap.program_detail.as_deref();
             let live_text = host.rex_terminal_text();
             let screen = live_text.as_deref().or_else(|| (!snap.output.is_empty()).then_some(snap.output.as_str()));
+            if alton_proto::notice::is_rex_transient_auth_progress(kind, detail, screen) {
+                return None;
+            }
             let mode = classify_blocked_prompt(kind, detail, screen);
             let caption = attention_caption(kind, detail, &mode);
             let sig = blocked_signature(kind, detail, screen);

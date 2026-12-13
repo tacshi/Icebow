@@ -1552,4 +1552,41 @@ fn select_program_status_prefers_finished_root_over_stale_child_blocked_and_fall
         select_program_status(&multi_blocked),
         (Some("blocked".into()), Some("question".into()), Some("Latest prompt".into()))
     );
+
+    // Rex's `ProgramStatusRecord` serializes OSC 7501 status detail under `"msg"`, which must win over `"title"`.
+    let with_rex_msg = vec![json!({
+        "state": "blocked",
+        "kind": "auth",
+        "title": "Fix login bug",
+        "msg": "Sign in required",
+    })];
+    assert_eq!(
+        select_program_status(&with_rex_msg),
+        (Some("blocked".into()), Some("auth".into()), Some("Sign in required".into()))
+    );
+    let parsed_ev = super::client::parse_block_event(&json!({
+        "session_id": "s1",
+        "event": {
+            "type": "block_event",
+            "payload": {
+                "creator_name": "com.superlogical.terminal",
+                "block_id": "b1",
+                "name": "program_status_changed",
+                "payload": {
+                    "record": {
+                        "state": "blocked",
+                        "kind": "auth",
+                        "title": "Alton",
+                        "msg": "Sign in required",
+                    }
+                }
+            }
+        }
+    }))
+    .expect("parse program_status_changed with msg");
+    assert!(matches!(
+        parsed_ev.kind,
+        RexBlockEventKind::ProgramStatus { ref state, ref kind, ref detail }
+            if state == "blocked" && kind.as_deref() == Some("auth") && detail.as_deref() == Some("Sign in required")
+    ));
 }

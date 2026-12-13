@@ -49,7 +49,7 @@ use self::{
         RexDataTarget, RexEndpoint, default_label_for_endpoint, dial_control, normalize_rex_endpoint_input,
         parse_rex_endpoint,
     },
-    watches::BlockWatch,
+    watches::{BlockWatch, PendingBlockedPush},
 };
 use super::{Pairing, Pushes};
 use crate::host::shared::{Change, Shared};
@@ -187,6 +187,8 @@ const REX_REPLY_BACK_TTL: Duration = Duration::from_secs(15 * 60);
 const RECENT_OUTBOUND_TTL: Duration = Duration::from_secs(30 * 60);
 const REX_WATCH_TAIL_LINES: usize = 80;
 const REX_BLOCKED_PUSH_COOLDOWN: Duration = Duration::from_secs(10);
+const REX_BLOCKED_PUSH_HOLD_MS: u64 = 800;
+const REX_AUTH_SIGNING_IN_POLL_MS: u64 = 1200;
 const REX_LIST_REFRESH_DEBOUNCE: Duration = Duration::from_millis(150);
 const MAX_REX_SESSION_LABEL_CHARS: usize = 128;
 const MAX_REX_NOTIFY_TITLE_CHARS: usize = 120;
@@ -329,7 +331,7 @@ fn build_host_status(entry: &HostEntry, rt: Option<&HostRuntime>) -> RexHostStat
 }
 
 type OutboundSendKey = (SessionId, String, String, String);
-type BlockedPushMap = HashMap<RexBlockKey, (Instant, String)>;
+type BlockedPushMap = HashMap<RexBlockKey, (Instant, String, String)>;
 
 /// Manages persisted and discovered Rex server targets, their control connections, outbound
 /// Alton → Rex calls, and inbound Rex → Alton action requests.
@@ -353,6 +355,10 @@ pub(in crate::host) struct RexBridge {
     watch_seq: AtomicU64,
     recent_outbound: Mutex<HashMap<OutboundSendKey, Instant>>,
     blocked_pushed: Mutex<BlockedPushMap>,
+    blocked_pending: Mutex<HashMap<RexBlockKey, PendingBlockedPush>>,
+    blocked_seq: AtomicU64,
+    blocked_push_hold_ms: AtomicU64,
+    auth_signing_in_poll_ms: AtomicU64,
     pane_events: broadcast::Sender<(String, String, String)>,
     stream_hub: std::sync::OnceLock<Arc<RexStreamHub>>,
     config_notify: Arc<Notify>,
@@ -390,6 +396,10 @@ impl RexBridge {
             watch_seq: AtomicU64::new(1),
             recent_outbound: Mutex::new(HashMap::new()),
             blocked_pushed: Mutex::new(HashMap::new()),
+            blocked_pending: Mutex::new(HashMap::new()),
+            blocked_seq: AtomicU64::new(1),
+            blocked_push_hold_ms: AtomicU64::new(REX_BLOCKED_PUSH_HOLD_MS),
+            auth_signing_in_poll_ms: AtomicU64::new(REX_AUTH_SIGNING_IN_POLL_MS),
             pane_events,
             stream_hub: std::sync::OnceLock::new(),
             config_notify: Arc::new(Notify::new()),

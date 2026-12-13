@@ -279,13 +279,11 @@ pub fn asking_for(name: &str, at_computer: bool) -> Notice {
     Notice { title: format!("{name} is asking"), body: says.to_owned(), answers: None }
 }
 
-/// The notice that a terminal pane on a connected Rex server is blocked and waiting for the person
-/// (OSC 7501 `state=blocked`, e.g. `kind=permission`, `question`, or `auth`).
-pub fn rex_blocked(
+fn rex_pane_notice(
     host_label: &str,
     session_label: Option<&str>,
     block_label: Option<&str>,
-    kind: Option<&str>,
+    state: &str,
     detail: Option<&str>,
     snippet: Option<&str>,
 ) -> Notice {
@@ -296,12 +294,6 @@ pub fn rex_blocked(
         (true, None) => "Rex".to_owned(),
         (false, Some(s)) if !s.eq_ignore_ascii_case(host) => format!("Rex \u{00b7} {} / {}", glance(host), glance(s)),
         (false, _) => format!("Rex \u{00b7} {}", glance(host)),
-    };
-    let state = match kind.map(|k| k.trim().to_ascii_lowercase()).as_deref() {
-        Some("permission") => "Permission needed",
-        Some("question") => "Question waiting",
-        Some("auth") => "Sign-in needed",
-        _ => "Needs your input",
     };
     let why =
         detail.map(str::trim).filter(|s| !s.is_empty()).or_else(|| snippet.map(str::trim).filter(|s| !s.is_empty()));
@@ -314,6 +306,165 @@ pub fn rex_blocked(
     };
     let body = if context.is_empty() { state.to_owned() } else { format!("{state} \u{00b7} {context}") };
     Notice { title, body, answers: None }
+}
+
+/// The notice that a terminal pane on a connected Rex server is blocked and waiting for the person
+/// (OSC 7501 `state=blocked`, e.g. `kind=permission`, `question`, or `auth`).
+pub fn rex_blocked(
+    host_label: &str,
+    session_label: Option<&str>,
+    block_label: Option<&str>,
+    kind: Option<&str>,
+    detail: Option<&str>,
+    snippet: Option<&str>,
+) -> Notice {
+    let state = match kind.map(|k| k.trim().to_ascii_lowercase()).as_deref() {
+        Some("permission") => "Permission needed",
+        Some("question") => "Question waiting",
+        Some("auth") => "Sign-in needed",
+        _ => "Needs your input",
+    };
+    rex_pane_notice(host_label, session_label, block_label, state, detail, snippet)
+}
+
+/// The notice that a program or coding agent in a Rex terminal pane finished its turn
+/// (OSC 7501 `state=done`).
+pub fn rex_done(
+    host_label: &str,
+    session_label: Option<&str>,
+    block_label: Option<&str>,
+    detail: Option<&str>,
+) -> Notice {
+    rex_pane_notice(host_label, session_label, block_label, "Done", detail, None)
+}
+
+/// The notice that a program or coding agent in a Rex terminal pane stopped with an error
+/// (OSC 7501 `state=error`).
+pub fn rex_error(
+    host_label: &str,
+    session_label: Option<&str>,
+    block_label: Option<&str>,
+    detail: Option<&str>,
+) -> Notice {
+    rex_pane_notice(host_label, session_label, block_label, "Error", detail, None)
+}
+
+/// Returns `true` when an OSC 7501 `blocked` report (typically `kind=auth`) reflects an automatic
+/// background sign-in / credential-refresh spinner (such as `agy`'s startup `⣿ Signing in...`)
+/// rather than an interactive sign-in prompt waiting for the person.
+pub fn is_rex_transient_auth_progress(kind: Option<&str>, detail: Option<&str>, screen_text: Option<&str>) -> bool {
+    if detail.is_some_and(is_transient_auth_progress_line) {
+        return true;
+    }
+    if !kind.is_none_or(|k| k.trim().is_empty() || k.trim().eq_ignore_ascii_case("auth")) {
+        return false;
+    }
+    screen_text.and_then(last_active_auth_line).is_some_and(|line| is_transient_auth_progress_line(&line))
+}
+
+fn is_transient_auth_progress_line(raw: &str) -> bool {
+    let stripped = strip_ansi_controls(raw);
+    let inner = stripped.trim().trim_matches(['│', '┃', '║']).trim();
+    if inner.is_empty() {
+        return false;
+    }
+    let core = inner.trim_start_matches(|c: char| !c.is_alphanumeric()).trim_end();
+    let stem = if let Some(s) = core.strip_suffix("...") {
+        s.trim_end_matches('.').trim()
+    } else if let Some(s) = core.strip_suffix('\u{2026}') {
+        s.trim_end_matches(['.', '\u{2026}']).trim()
+    } else {
+        return false;
+    };
+    let lower = stem.to_ascii_lowercase();
+    matches!(
+        lower.as_str(),
+        "signing in"
+            | "signing out"
+            | "logging in"
+            | "authenticating"
+            | "refreshing credentials"
+            | "refreshing token"
+            | "checking available plans"
+            | "activating plan"
+            | "fetching licenses"
+            | "assigning license"
+    )
+}
+
+fn last_active_auth_line(content: &str) -> Option<String> {
+    let mut skipped_hints = 0usize;
+    for raw_line in content.lines().rev() {
+        let cleaned = strip_ansi_controls(raw_line);
+        let trimmed = cleaned.trim();
+        if trimmed.is_empty() || !trimmed.chars().any(char::is_alphanumeric) {
+            continue;
+        }
+        if skipped_hints < 3 && is_auth_footer_hint(trimmed) {
+            skipped_hints += 1;
+            continue;
+        }
+        return Some(trimmed.to_owned());
+    }
+    None
+}
+
+fn is_auth_footer_hint(line: &str) -> bool {
+    let lower = line.to_ascii_lowercase();
+    [
+        "? for shortcuts",
+        "esc to cancel",
+        "escape to cancel",
+        "ctrl+c to cancel",
+        "ctrl+c to quit",
+        "ctrl+c to exit",
+        "for help",
+    ]
+    .iter()
+    .any(|m| lower.contains(m))
+}
+
+fn strip_ansi_controls(input: &str) -> String {
+    let mut out = String::with_capacity(input.len());
+    let mut chars = input.chars().peekable();
+    while let Some(ch) = chars.next() {
+        if ch == '\x1b' {
+            match chars.peek().copied() {
+                Some('[') => {
+                    chars.next();
+                    while let Some(&c) = chars.peek() {
+                        if (' '..='?').contains(&c) {
+                            chars.next();
+                        } else if ('@'..='~').contains(&c) {
+                            chars.next();
+                            break;
+                        } else {
+                            break;
+                        }
+                    }
+                }
+                Some(']' | '_' | 'P' | '^' | 'X') => {
+                    chars.next();
+                    while let Some(c) = chars.next() {
+                        if c == '\x07' || c == '\u{009c}' {
+                            break;
+                        }
+                        if c == '\x1b' && chars.peek() == Some(&'\\') {
+                            chars.next();
+                            break;
+                        }
+                    }
+                }
+                Some(c) if !c.is_control() => {
+                    chars.next();
+                }
+                _ => {}
+            }
+        } else if !ch.is_control() || ch == '\t' {
+            out.push(ch);
+        }
+    }
+    out
 }
 
 /// A custom sealed phone notification sent from a Rex agent or script via `alton.notify`.
@@ -755,6 +906,22 @@ mod tests {
         let auth = rex_blocked("rex", Some("rex"), None, Some("auth"), Some("Enter sudo password"), None);
         assert_eq!(auth.title, "Rex \u{00b7} rex");
         assert_eq!(auth.body, "Sign-in needed \u{00b7} Enter sudo password");
+
+        let done = rex_done(
+            "rockymac-rex",
+            Some("Alton"),
+            Some("shell"),
+            Some("Started a new worktree on branch fix-rex-signing-in-notice."),
+        );
+        assert_eq!(done.title, "Rex \u{00b7} rockymac-rex / Alton");
+        assert_eq!(done.body, "Done \u{00b7} shell: Started a new worktree on branch fix-rex-signing-in-notice.");
+
+        let done_brief = rex_done("rockymac-rex", Some("Alton"), Some("shell"), None);
+        assert_eq!(done_brief.body, "Done \u{00b7} shell");
+
+        let err = rex_error("rockymac-rex", Some("Alton"), Some("shell"), Some("Agent stopped with an error"));
+        assert_eq!(err.title, "Rex \u{00b7} rockymac-rex / Alton");
+        assert_eq!(err.body, "Error \u{00b7} shell: Agent stopped with an error");
     }
 
     #[test]
@@ -768,5 +935,46 @@ mod tests {
         assert_eq!(local.title, "Workstation is asking");
         assert!(local.body.contains("at the computer"));
         assert!(!local.body.contains("answer from here"));
+    }
+
+    #[test]
+    fn rex_transient_auth_progress_detects_automatic_signin_spinners_without_hiding_real_prompts() {
+        // Opening `agy` renders a braille spinner `⣿ Signing in...` while OSC 7501 reports
+        // `state=blocked, kind=auth` (either without detail or with `msg=Sign in required`).
+        assert!(is_rex_transient_auth_progress(
+            Some("auth"),
+            None,
+            Some("shibang@rockymac Alton % agy\n\u{28ff} Signing in...\n"),
+        ));
+        assert!(is_rex_transient_auth_progress(
+            Some("auth"),
+            Some("Sign in required"),
+            Some("shibang@rockymac Alton % agy\n\u{280b} Signing in...\n  esc to cancel\n"),
+        ));
+        assert!(is_rex_transient_auth_progress(Some("auth"), Some("\u{28ff} Signing in\u{2026}"), None));
+        assert!(is_rex_transient_auth_progress(
+            Some("auth"),
+            Some("Sign in required"),
+            Some("\x1b[36m\u{2819}\x1b[0m Checking available plans...\n"),
+        ));
+
+        // Real interactive auth prompts must never be suppressed.
+        assert!(!is_rex_transient_auth_progress(Some("auth"), Some("Enter sudo password"), None));
+        assert!(!is_rex_transient_auth_progress(
+            Some("auth"),
+            Some("Sign in required"),
+            Some("Welcome back! You are currently not signed in.\n\n\u{276f} 1. Continue with Google\n"),
+        ));
+        assert!(!is_rex_transient_auth_progress(
+            Some("auth"),
+            Some("Sign in required"),
+            Some("Open the URL below in your browser:\nhttps://accounts.google.com/o/oauth2/auth\n"),
+        ));
+        assert!(!is_rex_transient_auth_progress(Some("auth"), None, Some("Waiting for browser sign-in\u{2026}\n"),));
+        assert!(!is_rex_transient_auth_progress(
+            Some("permission"),
+            Some("Allow command?"),
+            Some("\u{28ff} Signing in...\n"),
+        ));
     }
 }

@@ -658,7 +658,7 @@ fn has_conflicting_label(list: &Value, my_client_id: Option<&str>, label: &str) 
     })
 }
 
-fn parse_block_event(session_ev: &Value) -> Option<RexBlockEvent> {
+pub(super) fn parse_block_event(session_ev: &Value) -> Option<RexBlockEvent> {
     let session_id = session_ev["session_id"].as_str()?.to_owned();
     let inner = &session_ev["event"];
     if inner["type"].as_str() != Some("block_event") {
@@ -678,6 +678,7 @@ fn parse_block_event(session_ev: &Value) -> Option<RexBlockEvent> {
             let kind = record["kind"].as_str().map(str::trim).filter(|s| !s.is_empty()).map(str::to_owned);
             let detail = record["detail"]
                 .as_str()
+                .or_else(|| record["msg"].as_str())
                 .or_else(|| record["message"].as_str())
                 .or_else(|| record["title"].as_str())
                 .map(str::trim)
