@@ -34,8 +34,20 @@ fn plan_name(plan: &str) -> Option<String> {
     Some(line(plain, STEP)).filter(|name| !name.is_empty())
 }
 
+/// Returns the `toolCall` payload from either ACP v1 (`params.toolCall`) or ACP v2
+/// (`params.subject = { type: "tool_call", toolCall: ... }`).
+pub(in crate::agent) fn permission_tool_call(params: &Value) -> &Value {
+    if params["toolCall"].is_object() {
+        return &params["toolCall"];
+    }
+    if params["subject"]["type"] == "tool_call" && params["subject"]["toolCall"].is_object() {
+        return &params["subject"]["toolCall"];
+    }
+    &params["toolCall"]
+}
+
 pub(in crate::agent) fn request(params: &Value, nth: u32) -> Request {
-    let call = &params["toolCall"];
+    let call = permission_tool_call(params);
     let mut choices: Vec<Choice> = params["options"]
         .as_array()
         .map(Vec::as_slice)
@@ -55,11 +67,14 @@ pub(in crate::agent) fn request(params: &Value, nth: u32) -> Request {
     {
         choices[..=auto].rotate_right(1);
     }
-    let named = call_title(call, None);
-    // What the call is for, as Claude and Codex describe it, and Antigravity sums it up.
+    let named = call_title(call, None)
+        .or_else(|| params["title"].as_str().map(str::trim).filter(|t| !t.is_empty()).map(|t| line(t, STEP)));
+    // What the call is for, as Claude and Codex describe it, Antigravity sums it up, or ACP v2
+    // puts in the top-level permission `description`.
     let purpose = ["description", "toolSummary"]
         .iter()
-        .find_map(|said| call["rawInput"][said].as_str().map(str::trim).filter(|said| !said.is_empty()));
+        .find_map(|said| call["rawInput"][said].as_str().map(str::trim).filter(|said| !said.is_empty()))
+        .or_else(|| params["description"].as_str().map(str::trim).filter(|said| !said.is_empty()));
     let (title, what) = match plan.as_deref() {
         Some(plan) => (PLANNED.to_owned(), plan_name(plan).or(named)),
         None => (purpose.map_or_else(|| ASKS.to_owned(), |said| line(said, SENTENCE)), named),

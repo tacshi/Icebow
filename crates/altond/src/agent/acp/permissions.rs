@@ -73,15 +73,31 @@ impl ToolCalls {
     }
 
     fn enrich<'a>(&self, params: &'a Value) -> Cow<'a, Value> {
-        let Some(cached) = params["toolCall"]["toolCallId"].as_str().and_then(|id| self.by_id.get(id)) else {
-            return Cow::Borrowed(params);
+        let mut owned = None;
+        if !params["toolCall"].is_object()
+            && params["subject"]["type"] == "tool_call"
+            && params["subject"]["toolCall"].is_object()
+        {
+            let mut normalized = params.clone();
+            normalized["toolCall"] = params["subject"]["toolCall"].clone();
+            owned = Some(normalized);
+        }
+        let current = owned.as_ref().unwrap_or(params);
+        let Some(cached) = current["toolCall"]["toolCallId"].as_str().and_then(|id| self.by_id.get(id)) else {
+            return match owned {
+                Some(normalized) => Cow::Owned(normalized),
+                None => Cow::Borrowed(params),
+            };
         };
         let Some(cached) = cached.as_object() else {
-            return Cow::Borrowed(params);
+            return match owned {
+                Some(normalized) => Cow::Owned(normalized),
+                None => Cow::Borrowed(params),
+            };
         };
-        let mut enriched = params.clone();
+        let mut enriched = owned.unwrap_or_else(|| params.clone());
         let Some(call) = enriched["toolCall"].as_object_mut() else {
-            return Cow::Borrowed(params);
+            return Cow::Owned(enriched);
         };
         for key in ["name", "kind", "title"] {
             let missing = call.get(key).and_then(Value::as_str).is_none_or(str::is_empty);
@@ -164,7 +180,7 @@ pub(super) struct Pending {
     pub(super) always: Option<always::Offered>,
     /// The agent's own choice that allows what it asks this once, which Alton's "allow all while
     /// it plans" comes to.
-    allows: Option<Value>,
+    pub(super) allows: Option<Value>,
     /// Whether this request is a plan approval card (rejecting it cancels the turn normally so the
     /// session rests in plan mode).
     pub(super) is_plan: bool,
@@ -213,7 +229,8 @@ impl<F: Fn(u64, Did)> Runner<F> {
             let cancelled = json!({ "jsonrpc": "2.0", "id": id, "result": { "outcome": { "outcome": "cancelled" } } });
             return wire(&mut self.session)?.send(cancelled).await;
         }
-        let in_session_guess = !self.aside() && matches!(self.doing, Doing::Guessing { state: Guess::Asked(_), .. });
+        let in_session_guess =
+            !self.aside() && matches!(self.doing, Doing::Guessing { state: Guess::Asked(_) | Guess::WaitingIdle, .. });
         if matches!(self.doing, Doing::Compacting { kind: CompactKind::FreshHandoff, .. }) || in_session_guess {
             let outcome = match shape::reject_once(params) {
                 Some(no) => json!({ "outcome": "selected", "optionId": no }),
@@ -559,5 +576,24 @@ mod tests {
         }));
         let after_done = tracked.enrich(&alton_perm);
         assert_eq!(unasked(&after_done, &allowed, false, false, &[]), None);
+
+        // ACP v2 permission request with `subject: { type: "tool_call", toolCall: ... }` normalizes into `toolCall`.
+        tracked.record(&json!({
+            "sessionUpdate": "tool_call_update",
+            "toolCallId": "call_v2_1",
+            "name": "mcp__alton__claim",
+            "kind": "other",
+            "title": "claim",
+            "status": "pending",
+            "rawInput": { "what": "the screen" }
+        }));
+        let v2_perm = json!({
+            "sessionId": "s1",
+            "subject": { "type": "tool_call", "toolCall": { "toolCallId": "call_v2_1" } },
+            "options": options
+        });
+        let enriched_v2 = tracked.enrich(&v2_perm);
+        assert_eq!(enriched_v2["toolCall"]["name"], "mcp__alton__claim");
+        assert_eq!(unasked(&enriched_v2, &allowed, false, false, &[]), Some(&json!("allow")));
     }
 }

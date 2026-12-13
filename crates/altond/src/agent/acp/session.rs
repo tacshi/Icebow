@@ -15,7 +15,7 @@ use serde_json::{Value, json};
 use super::{
     guess::PREDICT,
     now_ms,
-    wire::{HELLO, Heard, OPEN, Wire, unable},
+    wire::{HELLO, Heard, OPEN, Wire, refusal, unable},
 };
 use crate::agent::{Browser, Start, out::Out, shape, tool};
 
@@ -24,6 +24,35 @@ const LISTEN: Duration = Duration::from_secs(3);
 
 fn wire_env(env: &BTreeMap<String, String>) -> Vec<(&str, OsString)> {
     env.iter().map(|(k, v)| (k.as_str(), OsString::from(v))).collect()
+}
+
+async fn wait_for_v2_idle(wire: &mut Wire, session_id: &str, limit: Duration) -> Result<()> {
+    let done = async {
+        loop {
+            match wire.hear().await? {
+                Heard::Told { method, params }
+                    if method == "session/update"
+                        && params["sessionId"].as_str().is_none_or(|id| id == session_id)
+                        && params["update"]["sessionUpdate"] == "state_update"
+                        && params["update"]["state"] == "idle" =>
+                {
+                    let update = &params["update"];
+                    if update["stopReason"] == "error" {
+                        let err = if update["error"].is_object() {
+                            update["error"].clone()
+                        } else {
+                            json!({ "message": "The agent failed." })
+                        };
+                        return Err(anyhow::Error::new(refusal(&err)));
+                    }
+                    return Ok(());
+                }
+                Heard::Asked { id, method, .. } => wire.refuse(id, &method).await?,
+                Heard::Answer { .. } | Heard::Told { .. } => {}
+            }
+        }
+    };
+    tokio::time::timeout(limit, done).await.context("The agent took too long to answer session/prompt.")?
 }
 
 /// Whether the agent can work: what keeps it from working when something does, as it says when
@@ -36,14 +65,18 @@ pub(crate) async fn works(
     let env = wire_env(env);
     let mut wire = Wire::start(command, Some(folder), &env)?;
     let tried = async {
-        wire.greet(hello()).await?;
+        wire.greet(hello(), hello_v1()).await?;
         let session = wire.call("session/new", json!({ "cwd": folder, "mcpServers": [] }), OPEN).await?;
         let id = session["sessionId"].as_str().context("The agent opened its session and gave it no id.")?;
         let prompt = json!({ "sessionId": id, "prompt": [{ "type": "text", "text": READY }] });
-        wire.call("session/prompt", prompt, OPEN).await
+        let answer = wire.call("session/prompt", prompt, OPEN).await?;
+        if wire.dialect.is_v2() && answer.get("stopReason").is_none() {
+            wait_for_v2_idle(&mut wire, id, OPEN).await?;
+        }
+        anyhow::Ok(())
     };
     match tried.await {
-        Ok(_) => Ok(None),
+        Ok(()) => Ok(None),
         Err(why) => unable(&why).map(Some).ok_or(why),
     }
 }
@@ -69,7 +102,19 @@ fn terminal_logins(agent: &Value) -> Vec<TerminalLogin> {
     let login = |method: &Value| {
         let id = method["id"].as_str().map(str::trim).filter(|id| !id.is_empty())?;
         let text = |key: &str| method[key].as_str().unwrap_or_default().trim().to_owned();
-        let env = method["env"].as_object().into_iter().flatten();
+        let env = if let Some(map) = method["env"].as_object() {
+            map.iter().filter_map(|(key, value)| Some((key.clone(), value.as_str()?.to_owned()))).collect()
+        } else if let Some(list) = method["env"].as_array() {
+            list.iter()
+                .filter_map(|entry| {
+                    let name = entry["name"].as_str()?.trim();
+                    let value = entry["value"].as_str()?;
+                    (!name.is_empty()).then(|| (name.to_owned(), value.to_owned()))
+                })
+                .collect()
+        } else {
+            BTreeMap::new()
+        };
         Some(TerminalLogin {
             way: SignIn {
                 id: id.to_owned(),
@@ -77,7 +122,7 @@ fn terminal_logins(agent: &Value) -> Vec<TerminalLogin> {
                 about: text("description"),
             },
             args: words(&method["args"]),
-            env: env.filter_map(|(key, value)| Some((key.clone(), value.as_str()?.to_owned()))).collect(),
+            env,
         })
     };
     methods.iter().filter(|method| method["type"] == "terminal").filter_map(login).collect()
@@ -156,12 +201,54 @@ pub(super) struct Opened {
     pub(super) replayed: Vec<(String, Point)>,
 }
 
+fn session_capabilities(agent: &Value) -> &Value {
+    let v2 = &agent["capabilities"]["session"];
+    if v2.is_object() {
+        return v2;
+    }
+    let v1_sc = &agent["agentCapabilities"]["sessionCapabilities"];
+    if v1_sc.is_object() {
+        return v1_sc;
+    }
+    &agent["agentCapabilities"]["session"]
+}
+
 fn hello() -> Value {
+    let info = json!({ "name": "alton", "title": "Alton", "version": env!("CARGO_PKG_VERSION") });
+    let meta = json!({
+        "jetbrains": { "air": { "version": 1, "capabilities": ["asyncTasks", "sessionRewind"] } },
+        "terminal_output": true,
+        "terminal_output_delta": true
+    });
+    json!({
+        "protocolVersion": 2,
+        "capabilities": {
+            "elicitation": { "form": {} },
+            "auth": { "terminal": {} },
+            "session": { "promptSuggestions": {}, "compaction": {}, "cursors": {}, "notices": {} },
+            "_meta": meta
+        },
+        "info": info,
+        "clientCapabilities": {
+            "fs": { "readTextFile": false, "writeTextFile": false },
+            "terminal": false,
+            "plan": {},
+            "elicitation": { "form": {} },
+            "auth": { "terminal": true },
+            "session": { "promptSuggestions": {}, "compaction": {}, "cursors": {}, "notices": {} },
+            "_meta": meta
+        },
+        "clientInfo": info
+    })
+}
+
+fn hello_v1() -> Value {
     json!({
         "protocolVersion": 1,
         "clientCapabilities": {
             "fs": { "readTextFile": false, "writeTextFile": false },
             "terminal": false,
+            "plan": {},
             "elicitation": { "form": {} },
             "auth": { "terminal": true },
             "session": { "promptSuggestions": {}, "compaction": {}, "cursors": {}, "notices": {} },
@@ -188,7 +275,7 @@ pub(crate) struct Probed {
 pub(crate) async fn probe(command: &[String], folder: &Path, env: &BTreeMap<String, String>) -> Result<Probed> {
     let env = wire_env(env);
     let mut wire = Wire::start(command, Some(folder), &env)?;
-    let agent = wire.greet(hello()).await?;
+    let agent = wire.greet(hello(), hello_v1()).await?;
     let logins = terminal_logins(&agent);
     let place = json!({ "cwd": folder, "mcpServers": [] });
     let mut early = EarlyUpdates::default();
@@ -238,8 +325,8 @@ pub(super) async fn open(command: &[String], start: &Start) -> Result<Opened> {
         env.push((k.as_str(), OsString::from(v)));
     }
     let mut wire = Wire::start(command, start.folders.first().map(PathBuf::as_path), &env)?;
-    let agent = wire.greet(hello()).await?;
-    let can = &agent["agentCapabilities"]["sessionCapabilities"];
+    let agent = wire.greet(hello(), hello_v1()).await?;
+    let can = session_capabilities(&agent);
     let (first, more) = start.folders.split_first().context("a session has a folder to work in")?;
     let tools = start.tool.as_deref().and_then(<[String]>::split_first);
     let mcp_env: Vec<Value> = if start.disabled_tools.is_empty() {
@@ -261,7 +348,13 @@ pub(super) async fn open(command: &[String], start: &Start) -> Result<Opened> {
     let forks = !can["fork"].is_null();
     let mut over = None;
     if let Some(session) = &start.agent_session {
-        let method = if forks || can["resume"].is_null() { "session/load" } else { "session/resume" };
+        let method = if wire.dialect.is_v2() {
+            if !can["load"].is_null() { "session/load" } else { "session/resume" }
+        } else if forks || can["resume"].is_null() {
+            "session/load"
+        } else {
+            "session/resume"
+        };
         let mut again = place.clone();
         again["sessionId"] = json!(session);
         let mut replay = shape::Replay::default();
@@ -342,7 +435,7 @@ pub(in crate::agent) async fn fork(
 ) -> Result<String> {
     let env = wire_env(env);
     let mut wire = Wire::start(command, Some(folder), &env)?;
-    wire.greet(hello()).await?;
+    wire.greet(hello(), hello_v1()).await?;
     let mut asked = json!({ "sessionId": session, "cwd": folder, "mcpServers": [] });
     if let Some(cursor) = cursor {
         asked["cursorId"] = json!(cursor);
@@ -410,5 +503,38 @@ mod tests {
         assert_eq!(apply_mode_update(&mut opts, early.mode.as_deref().unwrap()), Some(("mode".to_owned(), true)));
         assert_eq!(opts[0].current, "code");
         assert_eq!(apply_mode_update(&mut opts, "code"), Some(("mode".to_owned(), false)));
+    }
+
+    #[test]
+    fn hello_advertises_acp_v2_and_v1_plan_capabilities_and_parses_v2_terminal_logins() {
+        let init = hello();
+        assert_eq!(init["protocolVersion"], 2);
+        assert!(init["capabilities"]["auth"]["terminal"].is_object());
+        assert!(init["capabilities"]["session"]["notices"].is_object());
+        assert_eq!(init["info"]["name"], "alton");
+        assert!(init["clientCapabilities"]["plan"].is_object());
+        assert_eq!(init["clientCapabilities"]["auth"]["terminal"], true);
+        assert_eq!(hello_v1()["protocolVersion"], 1);
+        assert!(hello_v1()["clientCapabilities"]["plan"].is_object());
+
+        let v2_agent = json!({
+            "protocolVersion": 2,
+            "capabilities": { "session": { "fork": {}, "load": {}, "additionalDirectories": {} } },
+            "authMethods": [{
+                "id": "codex-login",
+                "name": "Codex Login",
+                "type": "terminal",
+                "args": ["login"],
+                "env": [{ "name": "ACP_INTERACTIVE_LOGIN", "value": "1" }]
+            }]
+        });
+        assert!(!session_capabilities(&v2_agent)["fork"].is_null());
+        assert!(!session_capabilities(&v2_agent)["load"].is_null());
+        let logins = terminal_logins(&v2_agent);
+        assert_eq!(logins.len(), 1);
+        assert_eq!(
+            logins[0].env,
+            BTreeMap::from([("ACP_INTERACTIVE_LOGIN".to_owned(), "1".to_owned())])
+        );
     }
 }

@@ -5,7 +5,7 @@ use alton_proto::{CompactMode, CompactionStatus, CompactionTrigger};
 use anyhow::{Context, Result};
 use serde_json::{Value, json};
 
-use super::{Doing, Runner, Said, Speaking, now_ms, wire::Refused};
+use super::{Doing, PromptWait, Runner, Said, Speaking, now_ms, wire::Refused};
 use crate::agent::{CompactionEvent, Did, shape};
 
 const COMPACT: &str = "session/compact";
@@ -256,7 +256,7 @@ impl<F: Fn(u64, Did)> Runner<F> {
             turn,
             compaction_id,
             trigger: CompactionTrigger::Manual,
-            asked,
+            wait: PromptWait::Response(asked),
             kind: CompactKind::NativeRpc,
             speaking: Speaking::new(self.start.words.clone(), None),
             saw_native_update: false,
@@ -279,6 +279,7 @@ impl<F: Fn(u64, Did)> Runner<F> {
         };
         let said = Said { turn, of: None, text, files: Vec::new(), wakes: false };
         let session = self.session.as_mut().context("an agent session was just opened")?;
+        let is_v2 = session.wire.dialect.is_v2();
         (self.did)(turn, Did::Busy(Some("Compacting context\u{2026}".into())));
         let asked = session.wire.say(&session.id, said.prompt(session.wire.dialect.images)).await?;
         self.stopping = None;
@@ -287,7 +288,7 @@ impl<F: Fn(u64, Did)> Runner<F> {
             turn,
             compaction_id,
             trigger: CompactionTrigger::Manual,
-            asked,
+            wait: PromptWait::start(asked, is_v2),
             kind: CompactKind::NativeSlash,
             speaking: Speaking::new(self.start.words.clone(), None),
             saw_native_update: false,
@@ -311,6 +312,7 @@ impl<F: Fn(u64, Did)> Runner<F> {
         }
         let said = Said { turn, of: None, text: prompt, files, wakes: false };
         let session = self.session.as_mut().context("an agent session was just opened")?;
+        let is_v2 = session.wire.dialect.is_v2();
         (self.did)(
             turn,
             Did::Compaction(CompactionEvent {
@@ -329,7 +331,7 @@ impl<F: Fn(u64, Did)> Runner<F> {
             turn,
             compaction_id,
             trigger: CompactionTrigger::HostHandoff,
-            asked,
+            wait: PromptWait::start(asked, is_v2),
             kind: CompactKind::FreshHandoff,
             speaking: Speaking::new(self.start.words.clone(), None),
             saw_native_update: false,

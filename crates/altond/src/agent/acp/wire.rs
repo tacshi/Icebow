@@ -370,6 +370,14 @@ impl Refused {
         let lower = self.said.to_ascii_lowercase();
         lower.contains("method not found") || lower.contains("unknown method") || lower.contains("not implemented")
     }
+
+    pub(super) fn is_protocol_unsupported(&self) -> bool {
+        if matches!(self.code, Some(-32022 | -32602)) {
+            return true;
+        }
+        let lower = self.said.to_ascii_lowercase();
+        lower.contains("unsupported protocol") || lower.contains("protocol version")
+    }
 }
 
 impl std::fmt::Display for Refused {
@@ -380,7 +388,7 @@ impl std::fmt::Display for Refused {
 
 impl std::error::Error for Refused {}
 
-fn refusal(error: &Value) -> Refused {
+pub(super) fn refusal(error: &Value) -> Refused {
     let (out, said) = out::of(error);
     Refused { code: error["code"].as_i64(), said, out }
 }
@@ -449,8 +457,7 @@ impl Wire {
             child.arg("--cli_log_file").arg(path);
         }
         child
-            .envs(Dialect::spawn_env(command))
-            .envs(env.iter().cloned())
+            .envs(Dialect::merge_spawn_env(command, env))
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .stderr(Stdio::piped())
@@ -593,8 +600,14 @@ impl Wire {
         self.send(json!({ "jsonrpc": "2.0", "id": id, "error": error })).await
     }
 
-    pub(super) async fn greet(&mut self, hello: Value) -> Result<Value> {
-        let agent = self.call("initialize", hello, HELLO).await?;
+    pub(super) async fn greet(&mut self, hello: Value, fallback_v1: Value) -> Result<Value> {
+        let agent = match self.call("initialize", hello, HELLO).await {
+            Ok(agent) => agent,
+            Err(why) if why.downcast_ref::<Refused>().is_some_and(Refused::is_protocol_unsupported) => {
+                self.call("initialize", fallback_v1, HELLO).await?
+            }
+            Err(why) => return Err(why),
+        };
         self.dialect = Dialect::from_initialize(&agent);
         Ok(agent)
     }

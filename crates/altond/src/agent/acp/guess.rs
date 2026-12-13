@@ -26,8 +26,10 @@ pub(super) enum Guess {
     Waiting(tokio::time::Instant),
     /// Waiting for `session/new` to open the side session (`Guessing::Aside`).
     Opening(u64),
-    /// Waiting for the prediction `session/prompt` response.
+    /// Waiting for the prediction `session/prompt` response (v1) or acceptance ack (v2).
     Asked(u64),
+    /// ACP v2: `session/prompt` was accepted and we wait for an idle `state_update`.
+    WaitingIdle,
 }
 
 fn trim_head(text: &str, max_chars: usize) -> String {
@@ -101,7 +103,15 @@ impl<F: Fn(u64, Did)> Runner<F> {
                     let _ = session.wire.notify("session/cancel", json!({ "sessionId": guesser })).await;
                 }
             }
-            Doing::Guessing { state: Guess::Asked(_), .. } => {
+            Doing::Guessing { state: Guess::WaitingIdle, .. } if aside => {
+                self.doing = Doing::Idle;
+                if let Some(session) = self.session.as_mut()
+                    && let Some(guesser) = session.guesser.as_deref()
+                {
+                    let _ = session.wire.notify("session/cancel", json!({ "sessionId": guesser })).await;
+                }
+            }
+            Doing::Guessing { state: Guess::Asked(_) | Guess::WaitingIdle, .. } => {
                 if let Some(session) = self.session.as_mut() {
                     let _ = session.wire.notify("session/cancel", json!({ "sessionId": session.id })).await;
                 }

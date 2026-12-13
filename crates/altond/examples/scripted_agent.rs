@@ -50,6 +50,13 @@ struct Agent {
     looked: Vec<String>,
     /// What Alton told it as its session began, after its own system prompt.
     prompted: String,
+    /// Given `--v2`, negotiates ACP v2 (`protocolVersion: 2`), acknowledges `session/prompt`
+    /// immediately with `{ messageId }`, emits v2 `plan_update` / `tool_call_update` /
+    /// `agent_message` updates, and ends turns via `state_update { state: "idle" }`.
+    v2: bool,
+    /// Given `--strict-v1`, rejects any `initialize` requesting `protocolVersion > 1` with
+    /// JSON-RPC error `-32022` so fallback negotiation to v1 is exercised end-to-end.
+    strict_v1: bool,
     /// Whether the main session has been opened, and the separate side session id when one is opened.
     opened: bool,
     aside: Option<String>,
@@ -58,6 +65,8 @@ struct Agent {
 const LOGIN: &str = "--login";
 const ANTIGRAVITY: &str = "--antigravity";
 const NO_MODELS: &str = "--no-models";
+const V2: &str = "--v2";
+const STRICT_V1: &str = "--strict-v1";
 const SIGN_IN_AT: &str = "--sign-in-at";
 
 fn kept(session: &str) -> std::path::PathBuf {
@@ -901,6 +910,25 @@ test tides ... ok
     }
 
     fn hello(&self, id: &Value) {
+        if self.v2 {
+            answer(
+                id,
+                json!({
+                    "protocolVersion": 2,
+                    "capabilities": {
+                        "session": {
+                            "prompt": { "image": true },
+                            "additionalDirectories": {},
+                            "load": {},
+                            "fork": {}
+                        }
+                    },
+                    "info": { "name": "scripted-v2", "version": "2.0.0" },
+                    "authMethods": self.logins()
+                }),
+            );
+            return;
+        }
         answer(
             id,
             json!({
@@ -915,6 +943,53 @@ test tides ... ok
                 "_meta": if self.antigravity { json!({}) } else { json!({ "steering": { "supported": true } }) }
             }),
         );
+    }
+
+    fn prompt_v2(&mut self, id: &Value, params: &Value) {
+        self.turns += 1;
+        let msg_id = format!("usr-{}", self.turns);
+        answer(id, json!({ "messageId": msg_id }));
+        let asked = params["prompt"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter_map(|part| part["text"].as_str())
+            .collect::<Vec<_>>()
+            .join("\n");
+        self.update(json!({ "sessionUpdate": "state_update", "state": "running" }));
+        if asked.contains("v2 plan") {
+            self.update(json!({
+                "sessionUpdate": "plan_update",
+                "plan": {
+                    "type": "items",
+                    "planId": "codex-structured-plan",
+                    "entries": [
+                        { "content": "Inspect v2 wire", "status": "completed", "priority": "medium" },
+                        { "content": "Emit v2 plan", "status": "in_progress", "priority": "high" },
+                        { "content": "Obsolete item", "status": "cancelled", "priority": "low" }
+                    ]
+                }
+            }));
+            self.update(json!({
+                "sessionUpdate": "tool_call_update",
+                "toolCallId": "v2-call-1",
+                "name": "update_plan",
+                "title": "Sync plan",
+                "status": "completed"
+            }));
+        }
+        let reply_id = format!("agent-{}", self.turns);
+        self.update(json!({
+            "sessionUpdate": "agent_message_chunk",
+            "messageId": reply_id,
+            "content": { "type": "text", "text": "**V2 reply.** " }
+        }));
+        self.update(json!({
+            "sessionUpdate": "agent_message",
+            "messageId": reply_id,
+            "content": [{ "type": "text", "text": format!("**V2 reply.** Handled: {asked}") }]
+        }));
+        self.update(json!({ "sessionUpdate": "state_update", "state": "idle", "stopReason": "end_turn" }));
     }
 
     fn background(&mut self, id: &Value, name: &str, keep: bool) {
@@ -1005,6 +1080,14 @@ test tides ... ok
         let (id, params) = (&message["id"], &message["params"]);
         match message["method"].as_str() {
             Some("initialize") => {
+                if self.strict_v1 && params["protocolVersion"].as_u64().unwrap_or(1) > 1 {
+                    let error = json!({
+                        "code": -32022,
+                        "message": "Unsupported protocol version",
+                        "data": { "requested": params["protocolVersion"], "supported": [1] }
+                    });
+                    return send(&json!({ "jsonrpc": "2.0", "id": id, "error": error }));
+                }
                 self.predicts =
                     !self.antigravity && !params["clientCapabilities"]["session"]["promptSuggestions"].is_null();
                 self.compacts = params["clientCapabilities"]["session"]["compaction"].is_object();
@@ -1140,7 +1223,13 @@ test tides ... ok
                     _ => answer(id, json!({ "rewound": false, "reason": "no such point" })),
                 }
             }
-            Some("session/prompt") => self.prompt(id, params),
+            Some("session/prompt") => {
+                if self.v2 {
+                    self.prompt_v2(id, params);
+                } else {
+                    self.prompt(id, params);
+                }
+            }
             Some("_session/steering") => self.steer(id, params),
             Some("_session/async_task/stop") => {
                 answer(id, json!({ "stopped": true }));
@@ -1248,6 +1337,8 @@ fn main() {
         terminal_auth: false,
         antigravity: false,
         no_models: false,
+        v2: false,
+        strict_v1: false,
         looked: Vec::new(),
         prompted: String::new(),
         opened: false,
@@ -1256,6 +1347,8 @@ fn main() {
     let args: Vec<String> = std::env::args().skip(1).collect();
     agent.antigravity = args.iter().any(|arg| arg == ANTIGRAVITY);
     agent.no_models = args.iter().any(|arg| arg == NO_MODELS);
+    agent.v2 = args.iter().any(|arg| arg == V2);
+    agent.strict_v1 = args.iter().any(|arg| arg == STRICT_V1);
     let at = args.iter().position(|arg| arg == SIGN_IN_AT).and_then(|at| args.get(at + 1));
     agent.signs_in = at.map(std::path::PathBuf::from);
     if args.iter().any(|arg| arg == LOGIN) {
