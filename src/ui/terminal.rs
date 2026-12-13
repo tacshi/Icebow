@@ -18,11 +18,58 @@ use super::{
     tokens::{self, Corner, Ink},
 };
 
-const DOCK_HEIGHT: f32 = 38.0;
-const DOCK_ITEM_HEIGHT: f32 = 32.0;
-const DOCK_ITEM_WIDTH: f32 = 40.0;
 const MINIMAP_IDLE_MS: u64 = 1200;
 const MINIMAP_SETTLE_MS: u64 = 900;
+
+struct DockMetrics {
+    height: f32,
+    item_width: f32,
+    pill_inset: f32,
+    icon_size: f32,
+    add_icon_size: f32,
+    dot_size: f32,
+    dot_top: f32,
+    dot_right: f32,
+    dock_gap: f32,
+    pad_top: f32,
+}
+
+fn dock_metrics() -> DockMetrics {
+    let target = tokens::touch_target();
+    if tokens::panes() {
+        // On tablets (iPad), match the sidebar's floating glass capsule scale (52pt on iOS,
+        // 56dp on Android) with wide, unclipped touch targets so switching panes feels effortless.
+        let pill_inset = 4.0;
+        DockMetrics {
+            height: target + pill_inset * 2.0,
+            item_width: target + 12.0,
+            pill_inset,
+            icon_size: 18.0,
+            add_icon_size: 18.0,
+            dot_size: 6.5,
+            dot_top: pill_inset + 6.0,
+            dot_right: 10.0,
+            dock_gap: 10.0,
+            pad_top: 6.0,
+        }
+    } else {
+        // On phones, match the floating key bar height (44pt on iOS, 48dp on Android) while
+        // keeping every tab's unclipped touch box at least `target` tall and `target + 4` wide.
+        let pill_inset = 3.0;
+        DockMetrics {
+            height: target,
+            item_width: target + 4.0,
+            pill_inset,
+            icon_size: 16.0,
+            add_icon_size: 17.0,
+            dot_size: 6.0,
+            dot_top: pill_inset + 5.0,
+            dot_right: 8.0,
+            dock_gap: 8.0,
+            pad_top: 4.0,
+        }
+    }
+}
 
 /// Proportional pane rectangle inside one tab of the spatial minimap HUD.
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -165,9 +212,7 @@ pub fn terminal_tab_dock(
     on_active_press: impl Fn(usize) + Copy + 'static,
     on_add: impl Fn() + Copy + 'static,
 ) -> View {
-    let target = tokens::touch_target();
-    let reach_y = ((target - DOCK_ITEM_HEIGHT) / 2.0).max(0.0);
-    let add_reach = ((target - DOCK_HEIGHT) / 2.0).max(0.0);
+    let metrics = dock_metrics();
     let scale = motion::press_scale(true);
 
     let multiple = computed(move || items().len() > 1);
@@ -194,7 +239,6 @@ pub fn terminal_tab_dock(
                 let item_tab = tab()
                     .selected(selected)
                     .accessibility_label(move || Some(title()))
-                    .hit_slop(EdgeInsets { top: px(reach_y), right: px(2.0), bottom: px(reach_y), left: px(2.0) })
                     .on_press(move || {
                         let idx = untracked(at);
                         if untracked(selected) {
@@ -204,8 +248,8 @@ pub fn terminal_tab_dock(
                         }
                     })
                     .relative()
-                    .w(px(DOCK_ITEM_WIDTH))
-                    .h(px(DOCK_ITEM_HEIGHT))
+                    .w(px(metrics.item_width))
+                    .h(px(metrics.height))
                     .flex_shrink_0()
                     .items_center()
                     .justify_center()
@@ -214,17 +258,18 @@ pub fn terminal_tab_dock(
                     .duration(motion::INSTANT)
                     .ease_out()
                     .text_color(move || if selected() { theme().foreground } else { theme().muted_foreground })
+                    .hover(move |s| if selected() { s } else { s.text_color(|| theme().foreground) })
                     .active(move |s| s.scale(scale))
                     .focus_visible(focus_ring)
-                    .child(icon_of(glyph, 15.0))
+                    .child(icon_of(glyph, metrics.icon_size))
                     .child(when(
                         move || dot().is_some(),
                         move || {
                             view()
                                 .absolute()
-                                .top(px(5.0))
-                                .right(px(6.0))
-                                .size(px(5.5))
+                                .top(px(metrics.dot_top))
+                                .right(px(metrics.dot_right))
+                                .size(px(metrics.dot_size))
                                 .rounded_full()
                                 .pointer_events(PointerEvents::None)
                                 .bg(move || dot().unwrap_or_else(|| theme().primary))
@@ -234,32 +279,44 @@ pub fn terminal_tab_dock(
             },
         );
 
+        let pill_inset = metrics.pill_inset;
         let list = tabs()
             .orientation(Some(Axis::Horizontal))
             .accessibility_label(list_label)
-            .indicator_style(|s| {
-                s.top(px(0.0)).bottom(px(0.0)).rounded_full().bg(|| tokens::ink(Ink::SegmentActive)).shadow_sm()
+            .indicator_style(move |s| {
+                s.top(px(pill_inset))
+                    .bottom(px(pill_inset))
+                    .rounded_full()
+                    .bg(|| tokens::ink(Ink::SegmentActive))
+                    .shadow_sm()
             })
             .flex_row()
             .items_center()
-            .gap_0p5()
-            .h(px(DOCK_ITEM_HEIGHT))
+            .gap_1()
+            .h(px(metrics.height))
             .child(segments);
 
+        // Disable horizontal bouncing so a short 2-3 tab pill never steals a slightly sloppy tap
+        // on touch screens, while still scrolling cleanly when many tabs exceed the available width.
         let rail = scroll()
             .horizontal()
+            .bounces(false)
+            .scrollbar(false)
             .keyboard_taps(KeyboardTaps::Always)
-            .h(px(DOCK_ITEM_HEIGHT))
+            .flex_shrink(1.0)
+            .min_w(px(0.0))
+            .h(px(metrics.height))
             .label(list_label)
             .child(list);
 
         frosted(
             view()
                 .flex_row()
+                .flex_shrink(1.0)
+                .min_w(px(0.0))
                 .items_center()
-                .h(px(DOCK_HEIGHT))
-                .p(px(3.0))
-                .max_w(move || px((tokens::across_width() - 74.0).max(120.0)))
+                .h(px(metrics.height))
+                .px(px(pill_inset))
                 .overflow_hidden()
                 .rounded_full()
                 .test_id("terminal-tab-pill")
@@ -268,16 +325,16 @@ pub fn terminal_tab_dock(
     });
 
     let add_trigger = nsh_base::button()
-        .size(px(DOCK_HEIGHT))
+        .size(px(metrics.height))
         .flex_shrink_0()
         .items_center()
         .justify_center()
         .rounded_full()
-        .hit_slop(EdgeInsets::all(px(add_reach)))
         .text_color(|| theme().foreground)
         .transition_all()
         .duration(motion::INSTANT)
         .ease_out()
+        .hover(|s| s.bg(|| theme().muted))
         .active(move |s| s.bg(|| theme().muted).scale(scale))
         .focus_visible(focus_ring)
         .disabled(adding)
@@ -285,18 +342,18 @@ pub fn terminal_tab_dock(
         .accessibility_label(add_label)
         .test_id(add_test_id)
         .on_press(on_add)
-        .child(icon(Icon::Plus, 16.0));
-    let add_circle = frosted(view().size(px(DOCK_HEIGHT)).flex_shrink_0().rounded_full().child(add_trigger));
+        .child(icon(Icon::Plus, metrics.add_icon_size));
+    let add_circle = frosted(view().size(px(metrics.height)).flex_shrink_0().rounded_full().child(add_trigger));
 
     view()
         .flex_row()
         .flex_shrink_0()
         .items_center()
         .justify_center()
-        .gap_2()
+        .gap(px(metrics.dock_gap))
         .px_3()
-        .pt_1()
-        .pb_1()
+        .pt(px(metrics.pad_top))
+        .pb(move || px(if keyboard_height().0 > 0.0 { 4.0 } else { 8.0 }))
         .bg(|| theme().background)
         .test_id("terminal-tab-dock")
         .child(tab_pill)
@@ -508,9 +565,99 @@ mod tests {
         // Tapping tab 0 switches cleanly and keeps the dock inside the 390pt viewport.
         app.press("id:dock-tab-0")?;
         let pill = app.screen().layout("id:terminal-tab-pill")?.ok_or("missing pill")?.bounds;
+        let tab0 = app.screen().layout("id:dock-tab-0")?.ok_or("missing tab 0")?.bounds;
+        let tab1 = app.screen().layout("id:dock-tab-1")?.ok_or("missing tab 1")?.bounds;
         let add = app.screen().layout("id:terminal-tab-add")?.ok_or("missing add")?.bounds;
         assert!(pill.origin.x.0 >= 0.0 && add.origin.x.0 + add.size.width.0 <= 390.5);
         assert!(pill.origin.x.0 + pill.size.width.0 < add.origin.x.0, "pill and + stay cleanly separated");
+        assert!(tab0.size.width.0 >= 48.0 && tab0.size.height.0 >= 44.0, "phone tab meets 44pt target: {tab0:?}");
+        assert!(tab1.origin.x.0 - (tab0.origin.x.0 + tab0.size.width.0) >= 3.5, "tabs keep clear separation");
+        assert!(add.size.width.0 >= 44.0 && add.size.height.0 >= 44.0, "phone + meets 44pt target: {add:?}");
+        Ok(())
+    }
+
+    #[test]
+    fn tablet_and_overflow_dock_targets_are_large_unclipped_and_clamped() -> Result<(), String> {
+        #[component]
+        fn WideDockBench() -> impl IntoElement {
+            let count = signal(2_usize);
+            let active = signal(1_usize);
+            let tabs = computed(move || {
+                (0..count.get())
+                    .map(|i| TerminalDockTab {
+                        key: SharedString::from(format!("p-{i}")),
+                        title: SharedString::from(format!("Pane {}", i + 1)),
+                        icon: Icon::Terminal,
+                        status_dot: None,
+                        pinned: false,
+                        panes: 1,
+                        split_rects: Vec::new(),
+                        test_id: Some(SharedString::from(format!("wide-tab-{i}"))),
+                    })
+                    .collect::<Vec<_>>()
+            });
+            view().flex_1().child(view().flex_1()).child(terminal_tab_dock(
+                move || tabs.get(),
+                move || active.get(),
+                || false,
+                "Session panes",
+                "New pane",
+                "wide-tab-add",
+                move |idx| active.set(idx),
+                |_| {},
+                move || {
+                    let next = count.get_untracked();
+                    count.set(next + 1);
+                    active.set(next);
+                },
+            ))
+        }
+
+        // iPad Pro 13" landscape (tokens::panes() == true): matches the 52pt sidebar glass capsule.
+        let mut config = EngineConfig::new(Root::of::<WideDockBench>());
+        config.viewport = Size::new(Points(1376.0), Points(1032.0));
+        config.environment.os = Os::Ios;
+        let mut app = Headless::start(config).map_err(|e| e.to_string())?;
+        app.wait_for("id:wide-tab-0")?;
+        app.wait_for("id:wide-tab-1")?;
+
+        let pill = app.screen().layout("id:terminal-tab-pill")?.ok_or("missing pill")?.bounds;
+        let tab0 = app.screen().layout("id:wide-tab-0")?.ok_or("missing tab 0")?.bounds;
+        let tab1 = app.screen().layout("id:wide-tab-1")?.ok_or("missing tab 1")?.bounds;
+        let add = app.screen().layout("id:wide-tab-add")?.ok_or("missing add")?.bounds;
+        let dock = app.screen().layout("id:terminal-tab-dock")?.ok_or("missing dock")?.bounds;
+
+        assert!(tab0.size.width.0 >= 56.0 && tab0.size.height.0 >= 52.0, "iPad tab target too small: {tab0:?}");
+        assert!(tab1.origin.x.0 - (tab0.origin.x.0 + tab0.size.width.0) >= 3.5, "iPad tabs too cramped");
+        assert!(pill.size.height.0 >= 52.0, "iPad pill matches 52pt sidebar capsule: {pill:?}");
+        assert!(add.size.width.0 >= 52.0 && add.size.height.0 >= 52.0, "iPad + matches 52pt capsule button: {add:?}");
+        assert!(
+            (dock.origin.y.0 + dock.size.height.0) - (pill.origin.y.0 + pill.size.height.0) >= 7.5,
+            "iPad dock keeps 8pt bottom clearance above safe area: dock={dock:?} pill={pill:?}"
+        );
+
+        // Switching panes via tap works cleanly.
+        app.press("id:wide-tab-0")?;
+
+        // Adding many panes on a narrow phone clamps the pill cleanly inside the viewport.
+        let mut phone_cfg = EngineConfig::new(Root::of::<WideDockBench>());
+        phone_cfg.viewport = Size::new(Points(390.0), Points(640.0));
+        phone_cfg.environment.os = Os::Android;
+        let mut phone = Headless::start(phone_cfg).map_err(|e| e.to_string())?;
+        phone.wait_for("id:wide-tab-add")?;
+        for _ in 0..10 {
+            phone.press("id:wide-tab-add")?;
+        }
+        let pill = phone.screen().layout("id:terminal-tab-pill")?.ok_or("missing pill")?.bounds;
+        let tab0 = phone.screen().layout("id:wide-tab-0")?.ok_or("missing tab 0")?.bounds;
+        let add = phone.screen().layout("id:wide-tab-add")?.ok_or("missing add")?.bounds;
+        assert!(tab0.size.width.0 >= 52.0 && tab0.size.height.0 >= 48.0, "Android tab meets 48dp target: {tab0:?}");
+        assert!(add.size.width.0 >= 48.0 && add.size.height.0 >= 48.0, "Android + meets 48dp target: {add:?}");
+        assert!(
+            pill.origin.x.0 >= 0.0 && add.origin.x.0 + add.size.width.0 <= 390.5,
+            "12-tab dock overflows 390pt viewport: pill={pill:?} add={add:?}"
+        );
+        assert!(pill.origin.x.0 + pill.size.width.0 < add.origin.x.0, "pill and + stay separated on overflow");
         Ok(())
     }
 }
