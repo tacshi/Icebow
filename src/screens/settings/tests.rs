@@ -136,6 +136,23 @@ fn reach_ways_and_tailscale_notes_reflect_live_tailscale_status() {
         (true, "Connected \u{00b7} 2 sessions \u{00b7} rex -C alton".to_owned())
     );
     assert_eq!(rex_host_status_line(&rex_connected, false), (false, "Waiting for built-in Tailscale".to_owned()));
+    let rex_ssh = RexHostStatus {
+        id: "bwg".into(),
+        label: "BWG".into(),
+        host: "ssh://shibang@66.112.219.194".into(),
+        port: 443,
+        enabled: true,
+        state: RexHostState::Connected,
+        client_label: Some("alton".into()),
+        session_count: 0,
+        icon: Some("cloud".into()),
+        discovered_from: Some("Studio".into()),
+        ..RexHostStatus::default()
+    };
+    assert_eq!(
+        rex_host_status_line(&rex_ssh, false),
+        (true, "Connected \u{00b7} no sessions \u{00b7} rex -C alton".to_owned())
+    );
     let rex_paused = RexHostStatus { enabled: false, ..rex_connected.clone() };
     assert_eq!(rex_host_status_line(&rex_paused, true), (false, "Paused".to_owned()));
 

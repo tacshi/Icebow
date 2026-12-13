@@ -13,6 +13,7 @@ mod client;
 mod config;
 mod query;
 mod stream;
+mod transport;
 
 use std::{
     collections::{HashMap, HashSet, VecDeque},
@@ -24,7 +25,7 @@ use std::{
     time::{Duration, Instant},
 };
 
-use alton_link::{TsnetStream, TsnetSupervisor};
+use alton_link::TsnetSupervisor;
 use alton_proto::{
     ConsultSidecar, DEFAULT_REX_PORT, EmbeddedTailscaleState, Event, Item, JobShell, RexHostConfig, RexHostDetail,
     RexHostState, RexHostStatus, RexListSnapshot, RexPaneSnapshot, RexSessionInfo, Saying, SessionId, SessionState,
@@ -35,17 +36,22 @@ use serde_json::{Value, json};
 use tokio::sync::{Notify, broadcast, oneshot};
 
 pub(crate) use self::client::alton_client_actions;
+pub(crate) use self::transport::RexDataTarget;
 use self::{
     client::{
-        BlockEventCallback, ListChangedCallback, PerformHandler, RexBlockEvent, RexBlockEventKind, RexClient,
-        RexPerformReply, RexPerformRequest,
+        BlockEventCallback, HostsChangedCallback, ListChangedCallback, PerformHandler, RexBlockEvent,
+        RexBlockEventKind, RexClient, RexPerformReply, RexPerformRequest,
     },
     config::{
         active_magic_dns_suffix, encode_terminal_input, format_inbound_rex_message, format_outbound_rex_reply,
-        load_configs, make_rex_id, matches_host, normalize_rex_host, resolve_rex_host, save_configs, tail_lines,
+        load_configs, make_rex_id, make_rex_id_among, save_configs, tail_lines,
     },
     query::{fetch_rex_sessions, fetch_terminal_meta, resolve_rex_block},
-    stream::{REX_TERMINAL_SUBPROTOCOL, RexTerminalStream, decode_ticket},
+    stream::{BoxedRexStream, REX_TERMINAL_SUBPROTOCOL, RexTerminalStream, decode_ticket},
+    transport::{
+        RexEndpoint, default_label_for_endpoint, dial_control, dial_data_hello, dial_data_resume,
+        normalize_rex_endpoint_input, parse_rex_endpoint,
+    },
 };
 
 /// Active live `rex.data.terminal.v1` stream for a watched Rex terminal block.
@@ -53,9 +59,8 @@ pub(crate) struct RexLiveStream {
     pub host_id: String,
     pub session_id: String,
     pub block_id: String,
-    pub dial_host: String,
-    pub port: u16,
-    stream: RexTerminalStream<tokio_rustls::client::TlsStream<TsnetStream>>,
+    pub target: RexDataTarget,
+    stream: RexTerminalStream<BoxedRexStream>,
 }
 
 impl RexLiveStream {
@@ -129,10 +134,74 @@ struct WatchContext {
     block_label: String,
 }
 
+/// Unified view of either a user-configured Rex host (`rex.json`) or a remote Rex host
+/// auto-discovered from a connected Rex home server's `hosts.list` RPC.
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct HostEntry {
+    id: String,
+    label: String,
+    host: String,
+    port: u16,
+    endpoints: Vec<String>,
+    enabled: bool,
+    notify_blocked: bool,
+    icon: Option<String>,
+    discovered_from: Option<String>,
+    parent_id: Option<String>,
+    rex_entry_id: Option<String>,
+    remote_host_id: Option<String>,
+}
+
+impl HostEntry {
+    fn from_config(cfg: &RexHostConfig) -> Self {
+        Self {
+            id: cfg.id.clone(),
+            label: cfg.label.clone(),
+            host: cfg.host.clone(),
+            port: cfg.port,
+            endpoints: vec![cfg.host.clone()],
+            enabled: cfg.enabled,
+            notify_blocked: cfg.notify_blocked,
+            icon: cfg.icon.clone(),
+            discovered_from: None,
+            parent_id: None,
+            rex_entry_id: None,
+            remote_host_id: None,
+        }
+    }
+
+    fn matches(&self, query: &str) -> bool {
+        self.id.eq_ignore_ascii_case(query)
+            || self.label.eq_ignore_ascii_case(query)
+            || self.host.eq_ignore_ascii_case(query)
+            || self.host.split('.').next().is_some_and(|short| short.eq_ignore_ascii_case(query))
+            || self.endpoints.iter().any(|ep| ep.eq_ignore_ascii_case(query))
+    }
+
+    fn parsed_endpoints(&self, magic_dns_suffix: Option<&str>) -> Vec<RexEndpoint> {
+        self.endpoints
+            .iter()
+            .filter_map(|ep| parse_rex_endpoint(ep, self.port, magic_dns_suffix).ok())
+            .collect()
+    }
+
+    fn can_dial(&self, tsnet_running: bool, magic_dns_suffix: Option<&str>) -> bool {
+        if !self.enabled {
+            return false;
+        }
+        let parsed = self.parsed_endpoints(magic_dns_suffix);
+        if parsed.is_empty() {
+            return tsnet_running;
+        }
+        parsed.iter().any(|ep| !ep.requires_tailscale() || tsnet_running)
+    }
+}
+
 #[derive(Default)]
 struct HostRuntime {
     state: RexHostState,
     client: Option<RexClient>,
+    data_target: Option<RexDataTarget>,
     client_id: Option<String>,
     client_label: Option<String>,
     reconnect_token: Option<String>,
@@ -193,6 +262,7 @@ pub(in crate::host) struct RexBridge {
     job_runner: std::sync::OnceLock<RexJobRunner>,
     pushes: std::sync::OnceLock<Weak<Pushes>>,
     configs: Mutex<Vec<RexHostConfig>>,
+    discovered: Mutex<Vec<HostEntry>>,
     runtimes: Mutex<HashMap<String, HostRuntime>>,
     tasks: Mutex<HashMap<String, tokio::task::JoinHandle<()>>>,
     watches: Mutex<HashMap<(String, String, String), BlockWatch>>,
@@ -224,6 +294,7 @@ impl RexBridge {
             job_runner: std::sync::OnceLock::new(),
             pushes: std::sync::OnceLock::new(),
             configs: Mutex::new(configs),
+            discovered: Mutex::new(Vec::new()),
             runtimes: Mutex::new(runtimes),
             tasks: Mutex::new(HashMap::new()),
             watches: Mutex::new(HashMap::new()),
@@ -315,16 +386,29 @@ impl RexBridge {
         });
     }
 
-    /// Returns canonical `<host>:<port>` targets for every enabled Rex host so `Pairing` can push
-    /// them into `alton-tsnet`'s SSRF dial allowlist alongside paired Alton peers.
+    fn all_hosts(&self) -> Vec<HostEntry> {
+        let configs = self.configs.lock().unwrap_or_else(|e| e.into_inner());
+        let discovered = self.discovered.lock().unwrap_or_else(|e| e.into_inner());
+        let mut out: Vec<HostEntry> = configs.iter().map(HostEntry::from_config).collect();
+        out.extend(discovered.iter().cloned());
+        out
+    }
+
+    fn find_host(&self, query: &str) -> Option<HostEntry> {
+        self.all_hosts().into_iter().find(|h| h.matches(query))
+    }
+
+    /// Returns canonical `<host>:<port>` targets for every enabled Tailscale Rex host (configured
+    /// or discovered via `hosts.list`) so `Pairing` can push them into `alton-tsnet`'s SSRF dial
+    /// allowlist alongside paired Alton peers.
     pub(in crate::host) fn allowed_tsnet_targets(&self) -> Vec<String> {
         let suffix = active_magic_dns_suffix(&self.tsnet.status());
-        let configs = self.configs.lock().unwrap_or_else(|e| e.into_inner());
         let mut out = Vec::new();
-        for cfg in configs.iter().filter(|c| c.enabled) {
-            if let Ok(resolved) = resolve_rex_host(&cfg.host, suffix.as_deref()) {
-                let target = format!("{resolved}:{}", cfg.port);
-                if !out.iter().any(|existing| existing == &target) {
+        for entry in self.all_hosts().into_iter().filter(|h| h.enabled) {
+            for ep in entry.parsed_endpoints(suffix.as_deref()) {
+                if let Some(target) = ep.tsnet_allowlist_target(suffix.as_deref())
+                    && !out.iter().any(|existing| existing == &target)
+                {
                     out.push(target);
                 }
             }
@@ -332,21 +416,22 @@ impl RexBridge {
         out
     }
 
-    /// Snapshot of all configured Rex hosts and their live bridge states (included in `HostSettings`).
+    /// Snapshot of all configured and discovered Rex hosts and their live bridge states (included
+    /// in `HostSettings`).
     pub(in crate::host) fn statuses(&self) -> Vec<RexHostStatus> {
-        let configs = self.configs.lock().unwrap_or_else(|e| e.into_inner()).clone();
+        let hosts = self.all_hosts();
         let runtimes = self.runtimes.lock().unwrap_or_else(|e| e.into_inner());
-        configs
+        hosts
             .into_iter()
-            .map(|cfg| {
-                let rt = runtimes.get(&cfg.id);
+            .map(|entry| {
+                let rt = runtimes.get(&entry.id);
                 RexHostStatus {
-                    id: cfg.id,
-                    label: cfg.label,
-                    host: cfg.host,
-                    port: cfg.port,
-                    enabled: cfg.enabled,
-                    notify_blocked: cfg.notify_blocked,
+                    id: entry.id,
+                    label: entry.label,
+                    host: entry.host,
+                    port: entry.port,
+                    enabled: entry.enabled,
+                    notify_blocked: entry.notify_blocked,
                     state: rt.map_or(RexHostState::Disconnected, |r| r.state),
                     client_label: rt.and_then(|r| {
                         (r.state == RexHostState::Connected)
@@ -356,25 +441,29 @@ impl RexBridge {
                     session_count: rt.map_or(0, |r| r.session_count),
                     blocked_count: rt.map_or(0, |r| r.blocked_blocks.len()),
                     error: rt.and_then(|r| r.error.clone()),
+                    icon: entry.icon,
+                    discovered_from: entry.discovered_from,
                 }
             })
             .collect()
     }
 
     /// Adds or updates a Rex host configuration, persists `<ALTON_HOME>/rex.json`, updates the
-    /// `tsnet` dial allowlist, and triggers immediate connection when built-in Tailscale is running.
+    /// `tsnet` dial allowlist, and triggers immediate connection when reachable.
     pub(in crate::host) fn add_host(
         self: &Arc<Self>,
         label: Option<String>,
         raw_host: String,
         port: Option<u16>,
     ) -> Result<RexHostStatus> {
-        let port = port.unwrap_or(DEFAULT_REX_PORT);
-        if port == 0 {
+        if let Some(p) = port
+            && p == 0
+        {
             bail!("Rex port must be between 1 and 65535.");
         }
-        let host = normalize_rex_host(&raw_host)?;
-        let default_label = host.split('.').next().unwrap_or(&host).to_owned();
+        let (host, parsed_port) = normalize_rex_endpoint_input(&raw_host)?;
+        let port = port.or(parsed_port).unwrap_or(DEFAULT_REX_PORT);
+        let default_label = default_label_for_endpoint(&host);
         let label =
             label.as_deref().map(str::trim).filter(|s| !s.is_empty()).map(ToOwned::to_owned).unwrap_or(default_label);
 
@@ -387,8 +476,16 @@ impl RexBridge {
                 save_configs(self.shared.home(), &configs)?;
                 id
             } else {
-                let id = make_rex_id(&host, &configs);
-                configs.push(RexHostConfig { id: id.clone(), label, host, port, enabled: true, notify_blocked: true });
+                let id = make_rex_id(&label, &configs);
+                configs.push(RexHostConfig {
+                    id: id.clone(),
+                    label,
+                    host,
+                    port,
+                    enabled: true,
+                    notify_blocked: true,
+                    icon: None,
+                });
                 save_configs(self.shared.home(), &configs)?;
                 id
             }
@@ -408,21 +505,24 @@ impl RexBridge {
 
     pub(in crate::host) fn remove_host(self: &Arc<Self>, id: &str) -> Result<()> {
         let id = id.trim();
-        let removed = {
+        let removed_id = {
             let mut configs = self.configs.lock().unwrap_or_else(|e| e.into_inner());
-            let before = configs.len();
-            configs.retain(|c| c.id != id && !c.label.eq_ignore_ascii_case(id) && !c.host.eq_ignore_ascii_case(id));
-            let changed = configs.len() != before;
-            if changed {
+            let found = configs
+                .iter()
+                .find(|c| c.id == id || c.label.eq_ignore_ascii_case(id) || c.host.eq_ignore_ascii_case(id))
+                .map(|c| c.id.clone());
+            if let Some(ref rid) = found {
+                configs.retain(|c| &c.id != rid);
                 save_configs(self.shared.home(), &configs)?;
             }
-            changed
+            found
         };
-        if !removed {
+        let Some(removed_id) = removed_id else {
             bail!("Rex host `{id}` not found.");
-        }
-        self.stop_host_task(id);
-        self.runtimes.lock().unwrap_or_else(|e| e.into_inner()).remove(id);
+        };
+        self.stop_host_task(&removed_id);
+        self.runtimes.lock().unwrap_or_else(|e| e.into_inner()).remove(&removed_id);
+        self.clear_discovered_for_parent(&removed_id);
         self.pairing.sync_allowed_tsnet_targets();
         self.config_notify.notify_one();
         self.shared.tell(Change::Settings);
@@ -431,22 +531,32 @@ impl RexBridge {
     }
 
     pub(in crate::host) fn set_enabled(self: &Arc<Self>, id: &str, enabled: bool) -> Result<RexHostStatus> {
-        let resolved_id = {
+        let (resolved_id, is_configured) = {
             let mut configs = self.configs.lock().unwrap_or_else(|e| e.into_inner());
-            let Some(cfg) = configs
+            if let Some(cfg) = configs
                 .iter_mut()
                 .find(|c| c.id == id || c.label.eq_ignore_ascii_case(id) || c.host.eq_ignore_ascii_case(id))
-            else {
-                bail!("Rex host `{id}` not found.");
-            };
-            cfg.enabled = enabled;
-            let resolved_id = cfg.id.clone();
-            save_configs(self.shared.home(), &configs)?;
-            resolved_id
+            {
+                cfg.enabled = enabled;
+                let resolved_id = cfg.id.clone();
+                save_configs(self.shared.home(), &configs)?;
+                (resolved_id, true)
+            } else {
+                drop(configs);
+                let mut discovered = self.discovered.lock().unwrap_or_else(|e| e.into_inner());
+                let Some(entry) = discovered.iter_mut().find(|h| h.matches(id)) else {
+                    bail!("Rex host `{id}` not found.");
+                };
+                entry.enabled = enabled;
+                (entry.id.clone(), false)
+            }
         };
 
         if !enabled {
             self.stop_host_task(&resolved_id);
+            if is_configured {
+                self.clear_discovered_for_parent(&resolved_id);
+            }
         }
         self.pairing.sync_allowed_tsnet_targets();
         self.config_notify.notify_one();
@@ -465,16 +575,23 @@ impl RexBridge {
     ) -> Result<RexHostStatus> {
         let resolved_id = {
             let mut configs = self.configs.lock().unwrap_or_else(|e| e.into_inner());
-            let Some(cfg) = configs
+            if let Some(cfg) = configs
                 .iter_mut()
                 .find(|c| c.id == id || c.label.eq_ignore_ascii_case(id) || c.host.eq_ignore_ascii_case(id))
-            else {
-                bail!("Rex host `{id}` not found.");
-            };
-            cfg.notify_blocked = notify_blocked;
-            let resolved_id = cfg.id.clone();
-            save_configs(self.shared.home(), &configs)?;
-            resolved_id
+            {
+                cfg.notify_blocked = notify_blocked;
+                let resolved_id = cfg.id.clone();
+                save_configs(self.shared.home(), &configs)?;
+                resolved_id
+            } else {
+                drop(configs);
+                let mut discovered = self.discovered.lock().unwrap_or_else(|e| e.into_inner());
+                let Some(entry) = discovered.iter_mut().find(|h| h.matches(id)) else {
+                    bail!("Rex host `{id}` not found.");
+                };
+                entry.notify_blocked = notify_blocked;
+                entry.id.clone()
+            }
         };
         self.shared.tell(Change::Settings);
 
@@ -491,13 +608,14 @@ impl RexBridge {
         Ok(peers)
     }
 
-    /// Lists configured Rex hosts and, for every connected host, its live sessions and terminal
-    /// blocks (including title, pwd, and OSC 7501 program status) as a typed [`RexListSnapshot`].
+    /// Lists configured and discovered Rex hosts and, for every connected host, its live sessions
+    /// and terminal blocks (including title, pwd, and OSC 7501 program status) as a typed
+    /// [`RexListSnapshot`].
     pub(in crate::host) async fn list_snapshot(self: &Arc<Self>, host_filter: Option<&str>) -> Result<RexListSnapshot> {
         let filter = host_filter.map(str::trim).filter(|s| !s.is_empty());
-        let configs = self.configs.lock().unwrap_or_else(|e| e.into_inner()).clone();
-        let matched: Vec<RexHostConfig> =
-            configs.into_iter().filter(|cfg| filter.is_none_or(|f| matches_host(cfg, f))).collect();
+        let hosts = self.all_hosts();
+        let matched: Vec<HostEntry> =
+            hosts.into_iter().filter(|entry| filter.is_none_or(|f| entry.matches(f))).collect();
 
         if let Some(f) = filter
             && matched.is_empty()
@@ -506,17 +624,17 @@ impl RexBridge {
         }
 
         let mut hosts_out = Vec::with_capacity(matched.len());
-        for cfg in matched {
+        for entry in matched {
             let (status, client_opt) = {
                 let runtimes = self.runtimes.lock().unwrap_or_else(|e| e.into_inner());
-                let rt = runtimes.get(&cfg.id);
+                let rt = runtimes.get(&entry.id);
                 let status = RexHostStatus {
-                    id: cfg.id.clone(),
-                    label: cfg.label.clone(),
-                    host: cfg.host.clone(),
-                    port: cfg.port,
-                    enabled: cfg.enabled,
-                    notify_blocked: cfg.notify_blocked,
+                    id: entry.id.clone(),
+                    label: entry.label.clone(),
+                    host: entry.host.clone(),
+                    port: entry.port,
+                    enabled: entry.enabled,
+                    notify_blocked: entry.notify_blocked,
                     state: rt.map_or(RexHostState::Disconnected, |r| r.state),
                     client_label: rt.and_then(|r| {
                         (r.state == RexHostState::Connected)
@@ -526,6 +644,8 @@ impl RexBridge {
                     session_count: rt.map_or(0, |r| r.session_count),
                     blocked_count: rt.map_or(0, |r| r.blocked_blocks.len()),
                     error: rt.and_then(|r| r.error.clone()),
+                    icon: entry.icon.clone(),
+                    discovered_from: entry.discovered_from.clone(),
                 };
                 let client = rt.and_then(|r| r.client.clone());
                 (status, client)
@@ -536,7 +656,7 @@ impl RexBridge {
             if let Some(client) = client_opt {
                 match fetch_rex_sessions(&client).await {
                     Ok(list) => {
-                        self.sync_blocked_from_sessions(&cfg.id, &list);
+                        self.sync_blocked_from_sessions(&entry.id, &list);
                         sessions = list;
                     }
                     Err(err) => query_error = Some(err.to_string()),
@@ -553,6 +673,8 @@ impl RexBridge {
                 client_label: status.client_label,
                 error: query_error.or(status.error),
                 sessions,
+                icon: status.icon,
+                discovered_from: status.discovered_from,
             });
         }
 
@@ -1129,7 +1251,7 @@ impl RexBridge {
         session: &str,
         block: Option<&str>,
     ) -> Result<RexLiveStream> {
-        let (cfg, client) = self.connected_client(host)?;
+        let (entry, client, data_target) = self.connected_client_with_target(host)?;
         let (session_id, block_id) = match block {
             Some(blk) if session.starts_with("session:") && blk.starts_with("block:") => {
                 (session.to_owned(), blk.to_owned())
@@ -1162,12 +1284,8 @@ impl RexBridge {
             .ok_or_else(|| anyhow::anyhow!("Rex data.connect returned no ticket"))?;
         let ticket = decode_ticket(ticket_str)?;
 
-        let suffix = active_magic_dns_suffix(&self.tsnet.status());
-        let dial_host = resolve_rex_host(&cfg.host, suffix.as_deref())?;
-        let raw = self.tsnet.dial_raw(&dial_host, cfg.port).await.context("dial Rex data endpoint")?;
-        let stream = stream::connect_tls(raw, &dial_host, cfg.port, ticket).await?;
-
-        Ok(RexLiveStream { host_id: cfg.id, session_id, block_id, dial_host, port: cfg.port, stream })
+        let stream = dial_data_hello(&self.tsnet, &data_target, ticket).await?;
+        Ok(RexLiveStream { host_id: entry.id, session_id, block_id, target: data_target, stream })
     }
 
     /// Resumes a previously dropped `rex.data.terminal.v1` data stream from `bytes_received`.
@@ -1176,14 +1294,12 @@ impl RexBridge {
         host_id: String,
         session_id: String,
         block_id: String,
-        dial_host: String,
-        port: u16,
+        target: RexDataTarget,
         reconnect_token: [u8; 16],
         bytes_received: u64,
     ) -> Result<RexLiveStream> {
-        let raw = self.tsnet.dial_raw(&dial_host, port).await.context("dial Rex data endpoint for resume")?;
-        let stream = stream::resume_tls(raw, &dial_host, port, reconnect_token, bytes_received).await?;
-        Ok(RexLiveStream { host_id, session_id, block_id, dial_host, port, stream })
+        let stream = dial_data_resume(&self.tsnet, &target, reconnect_token, bytes_received).await?;
+        Ok(RexLiveStream { host_id, session_id, block_id, target, stream })
     }
 
     /// Fallback snapshot formatted with VT escape sequences (`format: "vt"`) when `/api/data` is unavailable.
@@ -1215,37 +1331,49 @@ impl RexBridge {
         Ok((cfg.id, target.session_id, target.block_id, content))
     }
 
-    fn connected_client(&self, host_query: &str) -> Result<(RexHostConfig, RexClient)> {
+    fn connected_client(&self, host_query: &str) -> Result<(HostEntry, RexClient)> {
+        let (entry, client, _) = self.connected_client_with_target(host_query)?;
+        Ok((entry, client))
+    }
+
+    fn connected_client_with_target(&self, host_query: &str) -> Result<(HostEntry, RexClient, RexDataTarget)> {
         let query = host_query.trim();
-        let configs = self.configs.lock().unwrap_or_else(|e| e.into_inner()).clone();
-        let cfg = if query.is_empty() {
+        let hosts = self.all_hosts();
+        let entry = if query.is_empty() {
             let runtimes = self.runtimes.lock().unwrap_or_else(|e| e.into_inner());
-            let connected: Vec<RexHostConfig> =
-                configs.iter().filter(|c| runtimes.get(&c.id).is_some_and(|r| r.client.is_some())).cloned().collect();
+            let connected: Vec<HostEntry> =
+                hosts.iter().filter(|h| runtimes.get(&h.id).is_some_and(|r| r.client.is_some())).cloned().collect();
             match connected.len() {
                 1 => connected.into_iter().next().unwrap(),
                 0 => bail!("No Rex server is currently connected. Configure one in Settings -> Network -> Rex."),
                 _ => bail!("Multiple Rex servers are connected; specify `host` (from list_rex)."),
             }
         } else {
-            configs.into_iter().find(|c| matches_host(c, query)).ok_or_else(|| {
+            hosts.into_iter().find(|h| h.matches(query)).ok_or_else(|| {
                 anyhow::anyhow!("Unknown Rex host `{query}`. Call list_rex to see connected Rex hosts.")
             })?
         };
 
         let runtimes = self.runtimes.lock().unwrap_or_else(|e| e.into_inner());
-        let rt = runtimes.get(&cfg.id);
+        let rt = runtimes.get(&entry.id);
         let Some(client) = rt.and_then(|r| r.client.clone()) else {
-            let why = rt.and_then(|r| r.error.as_deref()).unwrap_or("waiting for built-in Tailscale connection");
-            bail!("Rex host `{}` ({}) is not connected: {why}", cfg.label, cfg.host);
+            let why = rt.and_then(|r| r.error.as_deref()).unwrap_or("not connected yet");
+            bail!("Rex host `{}` ({}) is not connected: {why}", entry.label, entry.host);
         };
-        Ok((cfg, client))
+        let Some(data_target) = rt.and_then(|r| r.data_target.clone()) else {
+            bail!("Rex host `{}` ({}) has no active transport target", entry.label, entry.host);
+        };
+        Ok((entry, client, data_target))
     }
 
     fn reconcile(self: &Arc<Self>, tsnet_running: bool) {
-        let configs = self.configs.lock().unwrap_or_else(|e| e.into_inner()).clone();
-        let desired_ids: std::collections::HashSet<String> =
-            configs.iter().filter(|c| tsnet_running && c.enabled).map(|c| c.id.clone()).collect();
+        let suffix = active_magic_dns_suffix(&self.tsnet.status());
+        let hosts = self.all_hosts();
+        let desired_ids: std::collections::HashSet<String> = hosts
+            .iter()
+            .filter(|h| h.can_dial(tsnet_running, suffix.as_deref()))
+            .map(|h| h.id.clone())
+            .collect();
 
         // Stop tasks that are no longer desired.
         let to_stop: Vec<String> = {
@@ -1257,32 +1385,28 @@ impl RexBridge {
         }
 
         // Start supervisor tasks for newly desired hosts.
-        for cfg in configs {
-            if !desired_ids.contains(&cfg.id) {
+        for entry in hosts {
+            if !desired_ids.contains(&entry.id) {
                 continue;
             }
             let already_running = {
                 let tasks = self.tasks.lock().unwrap_or_else(|e| e.into_inner());
-                tasks.get(&cfg.id).is_some_and(|h| !h.is_finished())
+                tasks.get(&entry.id).is_some_and(|h| !h.is_finished())
             };
             if !already_running {
-                self.spawn_host_task(cfg);
+                self.spawn_host_task(entry);
             }
         }
     }
 
     fn restart_host_task(self: &Arc<Self>, id: &str) {
         self.stop_host_task(id);
-        let ts_running = {
-            let st = self.tsnet.status();
-            st.enabled && st.state == EmbeddedTailscaleState::Running
-        };
-        if !ts_running {
-            return;
-        }
-        let cfg = self.configs.lock().unwrap_or_else(|e| e.into_inner()).iter().find(|c| c.id == id).cloned();
-        if let Some(cfg) = cfg.filter(|c| c.enabled) {
-            self.spawn_host_task(cfg);
+        let st = self.tsnet.status();
+        let ts_running = st.enabled && st.state == EmbeddedTailscaleState::Running;
+        let suffix = active_magic_dns_suffix(&st);
+        let entry = self.all_hosts().into_iter().find(|h| h.id == id);
+        if let Some(entry) = entry.filter(|h| h.can_dial(ts_running, suffix.as_deref())) {
+            self.spawn_host_task(entry);
         }
     }
 
@@ -1296,6 +1420,7 @@ impl RexBridge {
             if let Some(client) = rt.client.take() {
                 client.close();
             }
+            rt.data_target = None;
             if rt.state != RexHostState::Disconnected
                 || rt.error.is_some()
                 || rt.session_count != 0
@@ -1315,114 +1440,346 @@ impl RexBridge {
         }
     }
 
-    fn spawn_host_task(self: &Arc<Self>, cfg: RexHostConfig) {
+    fn clear_discovered_for_parent(&self, parent_id: &str) {
+        let removed_ids: Vec<String> = {
+            let mut discovered = self.discovered.lock().unwrap_or_else(|e| e.into_inner());
+            let ids: Vec<String> =
+                discovered.iter().filter(|h| h.parent_id.as_deref() == Some(parent_id)).map(|h| h.id.clone()).collect();
+            discovered.retain(|h| h.parent_id.as_deref() != Some(parent_id));
+            ids
+        };
+        for child_id in removed_ids {
+            self.stop_host_task(&child_id);
+            self.runtimes.lock().unwrap_or_else(|e| e.into_inner()).remove(&child_id);
+        }
+    }
+
+    /// Queries `hosts.list` on a connected configured Rex server and reconciles its remote hosts
+    /// (such as cloud machines added via SSH or Tailscale in Rex) as live Alton Rex targets.
+    async fn sync_discovered_hosts(
+        self: &Arc<Self>,
+        parent_id: &str,
+        parent_label: &str,
+        welcome_server_host_id: Option<String>,
+        client: &RexClient,
+    ) {
+        let Ok(resp) = client.call("hosts.list", json!({}), REX_RPC_TIMEOUT).await else {
+            return;
+        };
+        let self_host_id = match welcome_server_host_id {
+            Some(id) => Some(id),
+            None => client
+                .call("server.status", json!({}), Duration::from_secs(3))
+                .await
+                .ok()
+                .and_then(|v| v["host_id"].as_str().filter(|s| !s.is_empty()).map(str::to_owned)),
+        };
+
+        let raw_hosts = resp["hosts"].as_array().cloned().unwrap_or_default();
+        self.apply_discovered_hosts(parent_id, parent_label, self_host_id.as_deref(), &raw_hosts);
+    }
+
+    fn apply_discovered_hosts(
+        self: &Arc<Self>,
+        parent_id: &str,
+        parent_label: &str,
+        parent_server_host_id: Option<&str>,
+        raw_hosts: &[Value],
+    ) {
+        let configured = self.configs.lock().unwrap_or_else(|e| e.into_inner()).clone();
+        let (to_stop, to_restart, changed) = {
+            let mut discovered = self.discovered.lock().unwrap_or_else(|e| e.into_inner());
+            let prev_children: Vec<HostEntry> =
+                discovered.iter().filter(|h| h.parent_id.as_deref() == Some(parent_id)).cloned().collect();
+            let mut other_children: Vec<HostEntry> =
+                discovered.iter().filter(|h| h.parent_id.as_deref() != Some(parent_id)).cloned().collect();
+
+            let mut used_ids: Vec<String> = configured.iter().map(|c| c.id.clone()).collect();
+            used_ids.extend(other_children.iter().map(|h| h.id.clone()));
+
+            let mut next_children: Vec<HostEntry> = Vec::new();
+            let mut to_restart: Vec<String> = Vec::new();
+
+            for item in raw_hosts {
+                let label = item["label"].as_str().map(str::trim).unwrap_or_default();
+                let endpoints: Vec<String> = item["endpoints"]
+                    .as_array()
+                    .into_iter()
+                    .flatten()
+                    .filter_map(|v| v.as_str().map(str::trim).filter(|s| !s.is_empty()).map(ToOwned::to_owned))
+                    .collect();
+                if label.is_empty() || endpoints.is_empty() {
+                    continue;
+                }
+                let rex_entry_id = item["id"].as_str().filter(|s| !s.is_empty()).map(str::to_owned);
+                let remote_host_id = item["host_id"].as_str().filter(|s| !s.is_empty()).map(str::to_owned);
+                let icon = item["icon"].as_str().map(str::trim).filter(|s| !s.is_empty()).map(ToOwned::to_owned);
+
+                // Skip entries referring to the parent Rex server itself.
+                if let (Some(self_id), Some(rem_id)) = (parent_server_host_id, remote_host_id.as_deref())
+                    && self_id == rem_id
+                {
+                    continue;
+                }
+                // Skip entries already configured manually in rex.json.
+                let already_configured = configured.iter().any(|c| {
+                    c.label.eq_ignore_ascii_case(label)
+                        || endpoints.iter().any(|ep| {
+                            ep.eq_ignore_ascii_case(&c.host)
+                                || parse_rex_endpoint(ep, DEFAULT_REX_PORT, None).ok().is_some_and(|parsed| {
+                                    parse_rex_endpoint(&c.host, c.port, None).ok() == Some(parsed)
+                                })
+                        })
+                });
+                if already_configured {
+                    continue;
+                }
+                // Skip duplicates already discovered from another configured Rex home server.
+                let already_other = other_children.iter().any(|h| {
+                    h.label.eq_ignore_ascii_case(label)
+                        || (remote_host_id.is_some() && h.remote_host_id == remote_host_id)
+                });
+                if already_other {
+                    continue;
+                }
+
+                let existing = prev_children.iter().find(|h| {
+                    (rex_entry_id.is_some() && h.rex_entry_id == rex_entry_id) || h.label.eq_ignore_ascii_case(label)
+                });
+
+                let (id, enabled, notify_blocked, endpoints_changed) = match existing {
+                    Some(prev) => {
+                        let ep_changed = prev.endpoints != endpoints;
+                        (prev.id.clone(), prev.enabled, prev.notify_blocked, ep_changed)
+                    }
+                    None => (make_rex_id_among(label, &used_ids), true, true, false),
+                };
+                used_ids.push(id.clone());
+                if endpoints_changed {
+                    to_restart.push(id.clone());
+                }
+
+                next_children.push(HostEntry {
+                    id,
+                    label: label.to_owned(),
+                    host: endpoints[0].clone(),
+                    port: DEFAULT_REX_PORT,
+                    endpoints,
+                    enabled,
+                    notify_blocked,
+                    icon,
+                    discovered_from: Some(parent_label.to_owned()),
+                    parent_id: Some(parent_id.to_owned()),
+                    rex_entry_id,
+                    remote_host_id,
+                });
+            }
+
+            let next_ids: HashSet<&str> = next_children.iter().map(|h| h.id.as_str()).collect();
+            let to_stop: Vec<String> =
+                prev_children.iter().filter(|h| !next_ids.contains(h.id.as_str())).map(|h| h.id.clone()).collect();
+            let changed = prev_children != next_children;
+            other_children.extend(next_children);
+            *discovered = other_children;
+            (to_stop, to_restart, changed)
+        };
+
+        for id in to_stop {
+            self.stop_host_task(&id);
+            self.runtimes.lock().unwrap_or_else(|e| e.into_inner()).remove(&id);
+        }
+        if changed || !to_restart.is_empty() {
+            {
+                let mut runtimes = self.runtimes.lock().unwrap_or_else(|e| e.into_inner());
+                for entry in self.discovered.lock().unwrap_or_else(|e| e.into_inner()).iter() {
+                    runtimes.entry(entry.id.clone()).or_default();
+                }
+            }
+            self.pairing.sync_allowed_tsnet_targets();
+            for id in to_restart {
+                self.restart_host_task(&id);
+            }
+            self.config_notify.notify_one();
+            self.shared.tell(Change::Settings);
+            self.schedule_list_refresh();
+        }
+    }
+
+    fn spawn_host_task(self: &Arc<Self>, entry: HostEntry) {
         let Ok(handle) = tokio::runtime::Handle::try_current() else {
             return;
         };
         let this = self.clone();
-        let host_id = cfg.id.clone();
+        let host_id = entry.id.clone();
+        let is_configured = entry.parent_id.is_none();
         let task = handle.spawn(async move {
             let mut backoff = Duration::from_secs(2);
             loop {
-                // Ensure the current host target is pushed to alton-tsnet's dial allowlist before dialing.
-                let suffix = active_magic_dns_suffix(&this.tsnet.status());
-                let dial_host = match resolve_rex_host(&cfg.host, suffix.as_deref()) {
-                    Ok(h) => h,
-                    Err(err) => {
-                        this.set_host_state(&cfg.id, RexHostState::Error, None, None, Some(err.to_string()));
-                        tokio::time::sleep(Duration::from_secs(10)).await;
-                        continue;
-                    }
-                };
+                let ts_status = this.tsnet.status();
+                let ts_running = ts_status.enabled && ts_status.state == EmbeddedTailscaleState::Running;
+                let suffix = active_magic_dns_suffix(&ts_status);
 
-                this.set_host_state(&cfg.id, RexHostState::Connecting, None, None, None);
+                let candidates: Vec<RexEndpoint> = entry
+                    .endpoints
+                    .iter()
+                    .filter_map(|raw| parse_rex_endpoint(raw, entry.port, suffix.as_deref()).ok())
+                    .filter(|ep| {
+                        if ep.requires_tailscale() && !ts_running {
+                            return false;
+                        }
+                        if let RexEndpoint::Unix { path } = ep
+                            && !path.exists()
+                            && entry.endpoints.len() > 1
+                        {
+                            return false;
+                        }
+                        true
+                    })
+                    .collect();
 
-                let stream = match this.tsnet.dial_raw(&dial_host, cfg.port).await {
-                    Ok(s) => s,
-                    Err(err) => {
-                        this.set_host_state(
-                            &cfg.id,
-                            RexHostState::Error,
-                            None,
-                            None,
-                            Some(format!("dial {dial_host}:{} failed: {err:#}", cfg.port)),
-                        );
-                        tokio::time::sleep(backoff).await;
-                        backoff = (backoff * 2).min(Duration::from_secs(30));
-                        continue;
-                    }
-                };
+                if candidates.is_empty() {
+                    this.set_host_state(
+                        &entry.id,
+                        RexHostState::Error,
+                        None,
+                        None,
+                        None,
+                        Some("No reachable Rex endpoint available.".to_owned()),
+                    );
+                    tokio::time::sleep(Duration::from_secs(10)).await;
+                    continue;
+                }
+
+                this.set_host_state(&entry.id, RexHostState::Connecting, None, None, None, None);
 
                 let prev_token = this
                     .runtimes
                     .lock()
                     .unwrap_or_else(|e| e.into_inner())
-                    .get(&cfg.id)
+                    .get(&entry.id)
                     .and_then(|r| r.reconnect_token.clone());
 
-                let on_perform = this.make_perform_handler(cfg.id.clone(), cfg.label.clone());
-                let on_block_event = this.make_block_event_handler(cfg.id.clone());
-                let on_list_changed: ListChangedCallback = {
-                    let bridge = this.clone();
-                    Arc::new(move || bridge.schedule_list_refresh())
-                };
-                let fallback_label = machine_client_label();
-                let on_sessions = {
-                    let bridge = this.clone();
-                    let id = cfg.id.clone();
-                    Arc::new(move |count: usize| {
-                        let mut changed = false;
-                        if let Some(rt) = bridge.runtimes.lock().unwrap_or_else(|e| e.into_inner()).get_mut(&id)
-                            && rt.session_count != count
-                        {
-                            rt.session_count = count;
-                            changed = true;
-                        }
-                        if changed {
-                            bridge.shared.tell(Change::Settings);
-                        }
-                    })
-                };
+                let mut connected = None;
+                let mut last_err = None;
+                for ep in &candidates {
+                    let on_perform = this.make_perform_handler(entry.id.clone(), entry.label.clone());
+                    let on_block_event = this.make_block_event_handler(entry.id.clone());
+                    let on_list_changed: ListChangedCallback = {
+                        let bridge = this.clone();
+                        Arc::new(move || bridge.schedule_list_refresh())
+                    };
+                    let on_hosts_changed: Option<HostsChangedCallback> = is_configured.then(|| {
+                        let bridge = this.clone();
+                        let pid = entry.id.clone();
+                        let plabel = entry.label.clone();
+                        Arc::new(move || {
+                            let bridge = bridge.clone();
+                            let pid = pid.clone();
+                            let plabel = plabel.clone();
+                            tokio::spawn(async move {
+                                let client = bridge
+                                    .runtimes
+                                    .lock()
+                                    .unwrap_or_else(|e| e.into_inner())
+                                    .get(&pid)
+                                    .and_then(|r| r.client.clone());
+                                if let Some(c) = client {
+                                    let self_id = c.welcome().server_host_id.clone();
+                                    bridge.sync_discovered_hosts(&pid, &plabel, self_id, &c).await;
+                                }
+                            });
+                        }) as HostsChangedCallback
+                    });
+                    let fallback_label = machine_client_label();
+                    let on_sessions = {
+                        let bridge = this.clone();
+                        let id = entry.id.clone();
+                        Arc::new(move |count: usize| {
+                            let mut changed = false;
+                            if let Some(rt) = bridge.runtimes.lock().unwrap_or_else(|e| e.into_inner()).get_mut(&id)
+                                && rt.session_count != count
+                            {
+                                rt.session_count = count;
+                                changed = true;
+                            }
+                            if changed {
+                                bridge.shared.tell(Change::Settings);
+                            }
+                        })
+                    };
 
-                match RexClient::connect_tls(
-                    stream,
-                    &dial_host,
-                    cfg.port,
-                    REX_CLIENT_LABEL,
-                    &fallback_label,
-                    prev_token.as_deref(),
-                    on_perform,
-                    Some(on_sessions),
-                    Some(on_block_event),
-                    Some(on_list_changed),
-                )
-                .await
-                {
-                    Ok((client, io_task)) => {
+                    match dial_control(
+                        &this.tsnet,
+                        ep,
+                        suffix.as_deref(),
+                        REX_CLIENT_LABEL,
+                        &fallback_label,
+                        prev_token.as_deref(),
+                        on_perform,
+                        Some(on_sessions),
+                        Some(on_block_event),
+                        Some(on_list_changed),
+                        on_hosts_changed,
+                    )
+                    .await
+                    {
+                        Ok(res) => {
+                            connected = Some(res);
+                            break;
+                        }
+                        Err(err) => {
+                            last_err = Some(format!("{err:#}"));
+                        }
+                    }
+                }
+
+                match connected {
+                    Some((client, io_task, data_target)) => {
                         backoff = Duration::from_secs(2);
                         let welcome = client.welcome().clone();
+                        let self_host_id = welcome.server_host_id.clone();
                         let initial_client = client.clone();
-                        this.set_host_state(&cfg.id, RexHostState::Connected, Some(client), Some(welcome), None);
+                        this.set_host_state(
+                            &entry.id,
+                            RexHostState::Connected,
+                            Some(client),
+                            Some(data_target),
+                            Some(welcome),
+                            None,
+                        );
                         {
                             let bridge = this.clone();
-                            let sync_id = cfg.id.clone();
+                            let sync_id = entry.id.clone();
+                            let sync_label = entry.label.clone();
+                            let sync_client = initial_client.clone();
                             tokio::spawn(async move {
-                                if let Ok(sessions) = fetch_rex_sessions(&initial_client).await {
+                                if let Ok(sessions) = fetch_rex_sessions(&sync_client).await {
                                     bridge.sync_blocked_from_sessions(&sync_id, &sessions);
+                                }
+                                if is_configured {
+                                    bridge.sync_discovered_hosts(&sync_id, &sync_label, self_host_id, &sync_client).await;
                                 }
                             });
                         }
                         let _ = io_task.await;
                         this.set_host_state(
-                            &cfg.id,
+                            &entry.id,
                             RexHostState::Disconnected,
+                            None,
                             None,
                             None,
                             Some("Connection closed; reconnecting\u{2026}".to_owned()),
                         );
                     }
-                    Err(err) => {
-                        this.set_host_state(&cfg.id, RexHostState::Error, None, None, Some(format!("{err:#}")));
+                    None => {
+                        this.set_host_state(
+                            &entry.id,
+                            RexHostState::Error,
+                            None,
+                            None,
+                            None,
+                            last_err.or_else(|| Some("Could not connect to Rex server.".to_owned())),
+                        );
                     }
                 }
 
@@ -1438,6 +1795,7 @@ impl RexBridge {
         id: &str,
         state: RexHostState,
         client: Option<RexClient>,
+        data_target: Option<RexDataTarget>,
         welcome: Option<client::RexWelcome>,
         error: Option<String>,
     ) {
@@ -1445,6 +1803,7 @@ impl RexBridge {
         let rt = runtimes.entry(id.to_owned()).or_default();
         rt.state = state;
         rt.client = client;
+        rt.data_target = data_target;
         if let Some(w) = welcome {
             rt.client_id = w.client_id;
             rt.client_label = Some(w.client_label);
@@ -2739,10 +3098,7 @@ impl RexBridge {
             }
         };
 
-        let host_cfg = {
-            let configs = self.configs.lock().unwrap_or_else(|e| e.into_inner());
-            configs.iter().find(|c| c.id == host_id).cloned()
-        };
+        let host_cfg = self.find_host(host_id);
         let Some(cfg) = host_cfg.filter(|c| c.enabled && c.notify_blocked) else {
             return;
         };

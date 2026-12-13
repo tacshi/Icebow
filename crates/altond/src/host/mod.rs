@@ -34,7 +34,7 @@ use anyhow::{Result, bail};
 use serde_json::{Value, json};
 use tokio::sync::{broadcast, oneshot};
 
-pub(crate) use devices::{RexJobRequest, alton_client_actions};
+pub(crate) use devices::{RexDataTarget, RexJobRequest, alton_client_actions};
 use self::{
     activity::Activity,
     claims::Claims,
@@ -513,13 +513,12 @@ impl Host {
         host_id: String,
         session_id: String,
         block_id: String,
-        dial_host: String,
-        port: u16,
+        target: devices::RexDataTarget,
         reconnect_token: [u8; 16],
         bytes_received: u64,
     ) -> Result<devices::RexLiveStream> {
         self.rex
-            .resume_terminal_stream(host_id, session_id, block_id, dial_host, port, reconnect_token, bytes_received)
+            .resume_terminal_stream(host_id, session_id, block_id, target, reconnect_token, bytes_received)
             .await
     }
 

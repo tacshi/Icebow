@@ -481,6 +481,7 @@ mod tests {
         rex::RexSessionRow {
             host_id: host_id.into(),
             host_label: host_id.into(),
+            host_icon: None,
             session_id: session_id.into(),
             session_label: label.into(),
             panes,

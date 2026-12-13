@@ -564,6 +564,8 @@ fn rex_start_watch_and_live_pane_frames_round_trip() {
             client_label: Some("alton".into()),
             error: None,
             sessions: Vec::new(),
+            icon: Some("cloud".into()),
+            discovered_from: Some("rockymac-rex".into()),
         }],
         rex_reply_hint: String::new(),
     }));

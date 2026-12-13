@@ -1065,7 +1065,7 @@ pub(super) fn rex_host_status_line(rex: &RexHostStatus, tsnet_running: bool) -> 
     if !rex.enabled {
         return (false, "Paused".to_owned());
     }
-    if !tsnet_running {
+    if !tsnet_running && alton_proto::rex_host_requires_tailscale(&rex.host) {
         return (false, "Waiting for built-in Tailscale".to_owned());
     }
     match rex.state {
@@ -1140,6 +1140,7 @@ pub(super) fn rex_mcp_config_snippet(client_label: &str) -> String {
 fn rex_server_menu(
     title: String,
     enabled: bool,
+    can_remove: bool,
     cli_command: Option<String>,
     mcp_config: Option<String>,
     on_toggle_enabled: impl Fn(bool) + Copy + 'static,
@@ -1172,7 +1173,9 @@ fn rex_server_menu(
                 if mcp_for_items.is_some() {
                     items.push(MenuButtonItem::new("copy-mcp", "Copy MCP server config"));
                 }
-                items.push(MenuButtonItem::new("remove", "Remove server").destructive(true));
+                if can_remove {
+                    items.push(MenuButtonItem::new("remove", "Remove server").destructive(true));
+                }
                 items
             },
             move |picked| match picked {
@@ -1258,23 +1261,26 @@ fn rex_server_menu(
             .child(label("Copy MCP server config", Type::Step))
     });
 
-    let remove_item = pressable()
-        .w_full()
-        .flex_row()
-        .items_center()
-        .gap_2()
-        .px_2p5()
-        .py_1p5()
-        .rounded(|| corner(Corner::Small))
-        .text_color(|| theme().destructive)
-        .hover(|s| s.bg(|| theme().muted))
-        .test_id("rex-host-remove")
-        .on_press(move || {
-            open.set(false);
-            on_remove();
-        })
-        .child(icon(Icon::Close, 14.0))
-        .child(label("Remove server", Type::Step).font_weight(STRONG));
+    let remove_section = can_remove.then(|| {
+        let remove_item = pressable()
+            .w_full()
+            .flex_row()
+            .items_center()
+            .gap_2()
+            .px_2p5()
+            .py_1p5()
+            .rounded(|| corner(Corner::Small))
+            .text_color(|| theme().destructive)
+            .hover(|s| s.bg(|| theme().muted))
+            .test_id("rex-host-remove")
+            .on_press(move || {
+                open.set(false);
+                on_remove();
+            })
+            .child(icon(Icon::Close, 14.0))
+            .child(label("Remove server", Type::Step).font_weight(STRONG));
+        view().child(view().my_0p5().child(rule())).child(remove_item)
+    });
 
     let menu_body = view()
         .w(px(210.0))
@@ -1288,8 +1294,7 @@ fn rex_server_menu(
         .child(toggle_item)
         .child(copy_cli_item)
         .child(copy_mcp_item)
-        .child(view().my_0p5().child(rule()))
-        .child(remove_item);
+        .child(remove_section);
 
     animate_popover(
         popover()
@@ -1341,7 +1346,10 @@ fn rex_group(desk: Desk, own: Host) -> impl IntoElement {
     let submit_add = move || {
         let raw_host = draft_host.get_untracked().trim().to_owned();
         if raw_host.is_empty() {
-            form_error.set(Some("Enter a Rex Tailscale hostname, such as rex or rex.your-tailnet.ts.net.".to_owned()));
+            form_error.set(Some(
+                "Enter a Rex Tailscale hostname (e.g. rex.your-tailnet.ts.net) or endpoint (e.g. ssh://user@host)."
+                    .to_owned(),
+            ));
             return;
         }
         if raw_host.chars().any(|c| c.is_whitespace() || c.is_control()) {
@@ -1376,23 +1384,24 @@ fn rex_group(desk: Desk, own: Host) -> impl IntoElement {
         }
         let ts_on = tsnet_running();
         let connected = hosts.iter().filter(|h| h.enabled && h.state == RexHostState::Connected).count();
-        if !ts_on {
+        let all_need_ts = !hosts.is_empty() && hosts.iter().all(|h| alton_proto::rex_host_requires_tailscale(&h.host));
+        if connected > 0 {
+            (true, format!("{connected} of {} connected", hosts.len()))
+        } else if !ts_on && (hosts.is_empty() || all_need_ts) {
             if remote_host {
                 let computer = own.computer_name();
                 if hosts.is_empty() {
-                    (false, format!("Enable built-in Tailscale on {computer} to connect to Rex."))
+                    (false, format!("Enable built-in Tailscale on {computer} or add an ssh:// Rex server."))
                 } else {
                     (false, format!("{} configured \u{00b7} Waiting for built-in Tailscale on {computer}", hosts.len()))
                 }
             } else if hosts.is_empty() {
-                (false, "Sign in to built-in Tailscale above to connect to Rex.".to_owned())
+                (false, "Sign in to built-in Tailscale above or add an ssh:// Rex server.".to_owned())
             } else {
                 (false, format!("{} configured \u{00b7} Waiting for built-in Tailscale", hosts.len()))
             }
         } else if hosts.is_empty() {
             (false, "No Rex servers added yet.".to_owned())
-        } else if connected > 0 {
-            (true, format!("{connected} of {} connected", hosts.len()))
         } else {
             (false, format!("{} configured \u{00b7} Not connected", hosts.len()))
         }
@@ -1474,8 +1483,11 @@ fn rex_group(desk: Desk, own: Host) -> impl IntoElement {
                     .border_color(|| theme().border)
                     .bg(|| if crate::ui::grouped() { theme().card } else { theme().background })
             };
-            let host_input =
-                make_input(draft_host, "rex.your-tailnet.ts.net or rex".to_owned(), "Rex Tailscale hostname");
+            let host_input = make_input(
+                draft_host,
+                "rex.your-tailnet.ts.net or ssh://user@host".to_owned(),
+                "Rex hostname or endpoint",
+            );
             let err_line = dynamic(move || {
                 form_error.get().map(|msg| {
                     label(SharedString::from(msg), Type::Micro).text_pretty().text_color(|| theme().destructive)
@@ -1642,7 +1654,7 @@ fn rex_group(desk: Desk, own: Host) -> impl IntoElement {
                     .child(
                         view()
                             .gap_1()
-                            .child(label("Or enter Tailscale hostname", Type::Micro).font_weight(STRONG))
+                            .child(label("Or enter hostname or ssh:// endpoint", Type::Micro).font_weight(STRONG))
                             .child(host_row),
                     )
                     .child(advanced_toggle)
@@ -1667,11 +1679,16 @@ fn rex_group(desk: Desk, own: Host) -> impl IntoElement {
             let enabled = host_item.enabled;
             let notify_blocked = host_item.notify_blocked;
             let (ok, status_text) = rex_host_status_line(&host_item, ts_on);
-            let endpoint = if host_item.port == DEFAULT_REX_PORT {
+            let base_endpoint = if host_item.port == DEFAULT_REX_PORT || host_item.host.contains("://") {
                 host_item.host.clone()
             } else {
                 format!("{}:{}", host_item.host, host_item.port)
             };
+            let endpoint = match host_item.discovered_from.as_deref() {
+                Some(parent) => format!("{base_endpoint} \u{00b7} via {parent}"),
+                None => base_endpoint,
+            };
+            let can_remove = host_item.discovered_from.is_none();
             let title = host_item.label.clone();
             let notify_toggle_label = format!("Blocked-pane phone alerts for {title}");
             let connected_label = (enabled && host_item.state == RexHostState::Connected)
@@ -1681,6 +1698,7 @@ fn rex_group(desk: Desk, own: Host) -> impl IntoElement {
             let controls = rex_server_menu(
                 title.clone(),
                 enabled,
+                can_remove,
                 cli_command,
                 mcp_config,
                 move |on| id_toggle.with(|id| own.rex_set_enabled(id, on)),

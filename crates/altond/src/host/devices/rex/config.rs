@@ -106,13 +106,6 @@ pub(super) fn tail_lines(text: &str, max_lines: usize) -> String {
     }
 }
 
-pub(super) fn matches_host(cfg: &RexHostConfig, query: &str) -> bool {
-    cfg.id.eq_ignore_ascii_case(query)
-        || cfg.label.eq_ignore_ascii_case(query)
-        || cfg.host.eq_ignore_ascii_case(query)
-        || cfg.host.split('.').next().is_some_and(|short| short.eq_ignore_ascii_case(query))
-}
-
 pub(super) fn active_magic_dns_suffix(status: &EmbeddedTailscaleStatus) -> Option<String> {
     if let Some(dns) = status.dns_name.as_deref() {
         let trimmed = dns.trim().trim_end_matches('.');
@@ -128,6 +121,7 @@ pub(super) fn active_magic_dns_suffix(status: &EmbeddedTailscaleStatus) -> Optio
 /// Validates and normalizes a user-supplied Rex Tailscale hostname (stripping scheme/path/trailing
 /// dot and rejecting invalid characters or raw IP addresses, since Rex's Tailscale TLS cert is
 /// issued for its MagicDNS name).
+#[cfg(test)]
 pub(in crate::host::devices) fn normalize_rex_host(raw: &str) -> Result<String> {
     let mut s = raw.trim();
     if s.is_empty() {
@@ -180,8 +174,8 @@ pub(in crate::host::devices) fn resolve_rex_host(host: &str, magic_dns_suffix: O
     Ok(format!("{host}.{suffix}"))
 }
 
-pub(super) fn make_rex_id(host: &str, existing: &[RexHostConfig]) -> String {
-    let base: String = host
+pub(super) fn make_rex_id_among(seed: &str, existing_ids: &[String]) -> String {
+    let base: String = seed
         .split('.')
         .next()
         .unwrap_or("rex")
@@ -190,16 +184,21 @@ pub(super) fn make_rex_id(host: &str, existing: &[RexHostConfig]) -> String {
         .collect();
     let base = base.trim_matches('-');
     let base = if base.is_empty() { "rex" } else { base };
-    if !existing.iter().any(|c| c.id == base) {
+    if !existing_ids.iter().any(|id| id == base) {
         return base.to_owned();
     }
     for i in 2..=999 {
         let candidate = format!("{base}-{i}");
-        if !existing.iter().any(|c| c.id == candidate) {
+        if !existing_ids.iter().any(|id| id == &candidate) {
             return candidate;
         }
     }
-    format!("{base}-{}", existing.len() + 1)
+    format!("{base}-{}", existing_ids.len() + 1)
+}
+
+pub(super) fn make_rex_id(host: &str, existing: &[RexHostConfig]) -> String {
+    let ids: Vec<String> = existing.iter().map(|c| c.id.clone()).collect();
+    make_rex_id_among(host, &ids)
 }
 
 fn config_path(home: &Path) -> PathBuf {

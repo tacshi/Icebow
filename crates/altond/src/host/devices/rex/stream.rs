@@ -29,6 +29,11 @@ use tokio_tungstenite::{
 
 use super::client::wrap_tls;
 
+/// Trait object wrapper allowing `RexTerminalStream` to run over `tsnet`+TLS, direct TCP/TLS, or Unix sockets.
+pub(crate) trait RexAsyncStream: AsyncRead + AsyncWrite + Unpin + Send {}
+impl<T: AsyncRead + AsyncWrite + Unpin + Send> RexAsyncStream for T {}
+pub(crate) type BoxedRexStream = Box<dyn RexAsyncStream>;
+
 pub(super) const REX_TERMINAL_SUBPROTOCOL: &str = "rex.data.terminal.v1";
 
 const HANDSHAKE_HELLO: u8 = 0x01;
@@ -214,34 +219,69 @@ where
     }
 }
 
-pub(super) async fn connect_tls<S>(
+pub(super) async fn connect_tls_boxed<S>(
     stream: S,
     host: &str,
     port: u16,
     ticket: [u8; 16],
-) -> Result<RexTerminalStream<tokio_rustls::client::TlsStream<S>>>
+) -> Result<RexTerminalStream<BoxedRexStream>>
 where
     S: AsyncRead + AsyncWrite + Unpin + Send + 'static,
 {
-    let tls_stream = wrap_tls(stream, host).await?;
+    let tls_stream: BoxedRexStream = Box::new(wrap_tls(stream, host).await?);
     let uri = if port == 443 { format!("wss://{host}/api/data") } else { format!("wss://{host}:{port}/api/data") };
     RexTerminalStream::connect_stream(tls_stream, &uri, encode_hello(ticket).to_vec(), 0).await
 }
 
-pub(super) async fn resume_tls<S>(
+pub(super) async fn resume_tls_boxed<S>(
     stream: S,
     host: &str,
     port: u16,
     reconnect_token: [u8; 16],
     bytes_received: u64,
-) -> Result<RexTerminalStream<tokio_rustls::client::TlsStream<S>>>
+) -> Result<RexTerminalStream<BoxedRexStream>>
 where
     S: AsyncRead + AsyncWrite + Unpin + Send + 'static,
 {
-    let tls_stream = wrap_tls(stream, host).await?;
+    let tls_stream: BoxedRexStream = Box::new(wrap_tls(stream, host).await?);
     let uri = if port == 443 { format!("wss://{host}/api/data") } else { format!("wss://{host}:{port}/api/data") };
     RexTerminalStream::connect_stream(
         tls_stream,
+        &uri,
+        encode_resume(reconnect_token, bytes_received).to_vec(),
+        bytes_received,
+    )
+    .await
+}
+
+pub(super) async fn connect_plain_boxed<S>(
+    stream: S,
+    host: &str,
+    port: u16,
+    ticket: [u8; 16],
+) -> Result<RexTerminalStream<BoxedRexStream>>
+where
+    S: AsyncRead + AsyncWrite + Unpin + Send + 'static,
+{
+    let boxed: BoxedRexStream = Box::new(stream);
+    let uri = if port == 80 { format!("ws://{host}/api/data") } else { format!("ws://{host}:{port}/api/data") };
+    RexTerminalStream::connect_stream(boxed, &uri, encode_hello(ticket).to_vec(), 0).await
+}
+
+pub(super) async fn resume_plain_boxed<S>(
+    stream: S,
+    host: &str,
+    port: u16,
+    reconnect_token: [u8; 16],
+    bytes_received: u64,
+) -> Result<RexTerminalStream<BoxedRexStream>>
+where
+    S: AsyncRead + AsyncWrite + Unpin + Send + 'static,
+{
+    let boxed: BoxedRexStream = Box::new(stream);
+    let uri = if port == 80 { format!("ws://{host}/api/data") } else { format!("ws://{host}:{port}/api/data") };
+    RexTerminalStream::connect_stream(
+        boxed,
         &uri,
         encode_resume(reconnect_token, bytes_received).to_vec(),
         bytes_received,

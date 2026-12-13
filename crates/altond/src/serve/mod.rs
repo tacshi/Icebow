@@ -301,11 +301,18 @@ impl Following {
                     }
                 }
 
-                let mut resume_state: Option<(String, String, String, String, u16, [u8; 16], u64)> = None;
+                let mut resume_state: Option<(
+                    String,
+                    String,
+                    String,
+                    crate::host::RexDataTarget,
+                    [u8; 16],
+                    u64,
+                )> = None;
 
                 loop {
-                    let opened = if let Some((h_id, s_id, b_id, dial_host, port, token, offset)) = resume_state.take() {
-                        match host.rex_resume_terminal_stream(h_id, s_id, b_id, dial_host, port, token, offset).await {
+                    let opened = if let Some((h_id, s_id, b_id, target, token, offset)) = resume_state.take() {
+                        match host.rex_resume_terminal_stream(h_id, s_id, b_id, target, token, offset).await {
                             Ok(s) => Ok((s, false)),
                             Err(_) => host
                                 .rex_open_terminal_stream(&rex_host, &session, block.as_deref())
@@ -326,8 +333,7 @@ impl Following {
                             let h_id = live.host_id.clone();
                             let s_id = live.session_id.clone();
                             let b_id = live.block_id.clone();
-                            let dial_host = live.dial_host.clone();
-                            let port = live.port;
+                            let target = live.target.clone();
 
                             loop {
                                 match live.next_chunk().await {
@@ -361,8 +367,7 @@ impl Following {
                                                 h_id,
                                                 s_id,
                                                 b_id,
-                                                dial_host,
-                                                port,
+                                                target,
                                                 live.reconnect_token(),
                                                 live.bytes_received(),
                                             ));

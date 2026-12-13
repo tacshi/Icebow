@@ -1924,6 +1924,7 @@ mod tests {
                 session_count: sessions,
                 blocked_count: blocked,
                 error: None,
+                ..Default::default()
             }
         };
         assert_eq!(Setup::rex_line_of(&[]), "");

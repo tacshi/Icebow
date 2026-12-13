@@ -18,7 +18,7 @@ use nsh_base::theme;
 use nsh_core::prelude::*;
 
 pub(in crate::screens) use self::{
-    sidebar::{offline_host_row, sidebar_session_row, sidebar_session_title},
+    sidebar::{offline_host_row, ready_host_row, sidebar_session_row, sidebar_session_title},
     view::{main_view, top_bar_panes},
 };
 use crate::{
@@ -89,11 +89,21 @@ impl RexPaneRow {
     }
 }
 
+/// Maps Rex's optional `icon` hint (e.g. `"cloud"` from `hosts.list`) to an Alton vector icon.
+pub(in crate::screens) fn host_icon(name: Option<&str>) -> Icon {
+    match name.map(str::trim).map(str::to_ascii_lowercase).as_deref() {
+        Some("cloud") => Icon::Cloud,
+        Some("laptop" | "desktop" | "computer" | "mac") => Icon::Computer,
+        _ => Icon::Rex,
+    }
+}
+
 /// One Rex session grouping all of its terminal panes into a single sidebar entry.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(in crate::screens) struct RexSessionRow {
     pub host_id: String,
     pub host_label: String,
+    pub host_icon: Option<String>,
     pub session_id: String,
     pub session_label: String,
     pub panes: Vec<RexPaneRow>,
@@ -193,7 +203,7 @@ impl RexRowState {
 #[derive(Clone, PartialEq)]
 pub(in crate::screens) enum ActiveRex {
     Pane { host: Host, target: RexTarget },
-    Creating { host: Host },
+    Creating { host: Host, initial_rex_host: Option<String> },
 }
 
 impl ActiveRex {
@@ -202,7 +212,10 @@ impl ActiveRex {
             Self::Pane { host, target } => {
                 format!("rex:{}:{}:{}", host.key(), target.host_id, target.session_id)
             }
-            Self::Creating { host } => format!("rex-new:{}", host.key()),
+            Self::Creating { host, initial_rex_host } => match initial_rex_host {
+                Some(id) => format!("rex-new:{}:{id}", host.key()),
+                None => format!("rex-new:{}", host.key()),
+            },
         }
     }
 
@@ -222,7 +235,7 @@ impl ActiveRex {
 
     pub(in crate::screens) fn host(&self) -> Host {
         match self {
-            Self::Pane { host, .. } | Self::Creating { host } => *host,
+            Self::Pane { host, .. } | Self::Creating { host, .. } => *host,
         }
     }
 }
@@ -383,6 +396,10 @@ impl Open {
     }
 
     pub(in crate::screens) fn start_creating(self, desk: Desk, host: Host) {
+        self.start_creating_for(desk, host, None);
+    }
+
+    pub(in crate::screens) fn start_creating_for(self, desk: Desk, host: Host, initial_rex_host: Option<String>) {
         host.rex_cache().update(|r| r.start_error = None);
         if !is_desktop() {
             dismiss_keyboard();
@@ -397,7 +414,7 @@ impl Open {
             }
             self.prefer_blocked.set(None);
             self.sidebar_tab.set(SidebarTab::Rex);
-            self.active.set(Some(ActiveRex::Creating { host }));
+            self.active.set(Some(ActiveRex::Creating { host, initial_rex_host }));
         });
         if host.rex_cache().with_untracked(|r| r.list.is_none() && !r.list_loading) {
             host.rex_refresh_list(None);
@@ -411,7 +428,7 @@ impl Open {
                 host.rex_refresh_list(None);
                 host.rex_refresh_stream(target.host_id, target.session_id, target.block_id, Some(DEFAULT_READ_LINES));
             }
-            ActiveRex::Creating { host } => {
+            ActiveRex::Creating { host, .. } => {
                 host.rex_refresh_list(None);
             }
         }
@@ -521,7 +538,7 @@ pub(in crate::screens) fn sync(desk: Desk, open: Open) {
     let seen_start_seq: Stored<Option<(Host, u64)>> = stored(None);
     effect(move || {
         let cur_creating = open.active.with(|cur| match cur {
-            Some(ActiveRex::Creating { host }) => Some(*host),
+            Some(ActiveRex::Creating { host, .. }) => Some(*host),
             _ => None,
         });
         let Some(host) = cur_creating else {
@@ -881,6 +898,7 @@ pub(in crate::screens) fn group_sessions(list: &RexListSnapshot) -> Vec<RexSessi
             sessions.push(RexSessionRow {
                 host_id: host.id.clone(),
                 host_label: host.label.clone(),
+                host_icon: host.icon.clone(),
                 session_id: sess.session_id.clone(),
                 session_label: sess.label.clone(),
                 panes,
@@ -963,6 +981,20 @@ pub(super) fn disambiguate_pane_titles(panes: &[RexPaneRow]) -> Vec<String> {
                 base.clone()
             }
         })
+        .collect()
+}
+
+/// Connected Rex servers with zero open terminal panes (such as a newly discovered cloud machine)
+/// shown quietly in the sidebar so the user can see them and start a session in one tap.
+pub(in crate::screens) fn idle_hosts(list: &RexListSnapshot) -> Vec<RexHostDetail> {
+    list.hosts
+        .iter()
+        .filter(|h| {
+            h.state == RexHostState::Connected
+                && h.error.is_none()
+                && !h.sessions.iter().any(|s| s.blocks.iter().any(is_terminal_block))
+        })
+        .cloned()
         .collect()
 }
 
