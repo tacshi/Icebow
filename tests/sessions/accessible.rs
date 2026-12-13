@@ -20,7 +20,7 @@ fn on_a_mac_assistive_tools_find_the_sessions_the_conversation_the_bar_and_the_l
     let line = app.screen().accessibility(Some("id:line"))?.ok_or("the Line's field has an id")?;
     assert_eq!(line.label.as_deref(), Some("Say what you want"));
     let described = line.description.unwrap_or_default();
-    assert!(described.starts_with("Say what you want. @ another session"), "described as: {described}");
+    assert_eq!(described, "Say what you want. Type @ to mention or / for commands");
     for id in ["toggle-sessions", "go-back", "go-forward", "new-session", "open-settings"] {
         assert_eq!(app.screen().count(&format!("id:{id}"))?, 1, "one button known as {id}");
     }

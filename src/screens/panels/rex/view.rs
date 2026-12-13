@@ -1377,67 +1377,47 @@ pub(super) fn blocked_attention_banner(
     prompt_detail: Option<String>,
     on_write: impl Fn(&str) + Clone + 'static,
 ) -> View {
-    let btn_size = if is_desktop() { Size::Sm } else { Size::Md };
-    let pad_x = if is_desktop() { 18.0 } else { 12.0 };
-    let caption = SharedString::from(prompt_detail.unwrap_or_else(|| "Waiting for input".to_owned()));
-    let yes_write = on_write.clone();
-    let no_write = on_write.clone();
-    let enter_write = on_write.clone();
-    let ctrl_c_write = on_write;
+    let desktop = is_desktop();
+    let caption = prompt_detail.unwrap_or_else(|| "Waiting for input".to_owned());
+    let prompt = label(caption, if desktop { Type::Step } else { Type::Body })
+        .test_id("rex-attention-prompt")
+        .font_weight(STRONG)
+        .number_of_lines(if desktop { 2_u32 } else { 3 })
+        .text_color(|| ink(Ink::AttentionText));
 
-    view()
+    let mut replies = view().flex_row().items_center().gap_2();
+    for (title, id, bytes) in [
+        ("Yes", "rex-quick-yes", "y\r"),
+        ("No", "rex-quick-no", "n\r"),
+        ("Enter", "rex-quick-enter", "\r"),
+        ("Ctrl+C", "rex-quick-ctrl-c", "\u{0003}"),
+    ] {
+        let write = on_write.clone();
+        let reply = button(Variant::Default, if desktop { Size::Sm } else { Size::Md }, title)
+            .test_id(id)
+            .on_press(move || write(bytes));
+        replies = replies.child(if desktop { reply } else { reply.flex_1().px_1() });
+    }
+
+    let banner = view()
         .flex_shrink_0()
-        .px(px(pad_x))
         .py_2()
+        .gap_2()
         .border_b_1()
         .border_color(|| ink(Ink::Attention).opacity(0.35))
         .bg(|| ink(Ink::AttentionWash))
-        .flex_row()
-        .flex_wrap()
-        .items_center()
-        .justify_between()
-        .gap_2()
-        .test_id("rex-attention-banner")
-        .child(
-            view()
-                .flex_row()
-                .items_center()
-                .gap_2()
-                .flex_1()
-                .min_w(px(140.0))
-                .child(view().size(px(6.0)).flex_shrink_0().rounded_full().bg(|| ink(Ink::Attention)))
-                .child(
-                    label(move || caption.clone(), Type::Meta)
-                        .font_weight(FontWeight::MEDIUM)
-                        .number_of_lines(2_u32)
-                        .text_color(|| ink(Ink::AttentionText)),
-                ),
-        )
-        .child(
-            view()
-                .flex_row()
-                .flex_wrap()
-                .items_center()
-                .gap_1p5()
-                .child(
-                    button(Variant::Primary, btn_size, "Yes")
-                        .test_id("rex-quick-yes")
-                        .on_press(move || yes_write("y\r")),
-                )
-                .child(
-                    button(Variant::Default, btn_size, "No").test_id("rex-quick-no").on_press(move || no_write("n\r")),
-                )
-                .child(
-                    button(Variant::Default, btn_size, "Enter")
-                        .test_id("rex-quick-enter")
-                        .on_press(move || enter_write("\r")),
-                )
-                .child(
-                    button(Variant::Danger, btn_size, "Ctrl+C")
-                        .test_id("rex-quick-ctrl-c")
-                        .on_press(move || ctrl_c_write("\u{0003}")),
-                ),
-        )
+        .test_id("rex-attention-banner");
+    if desktop {
+        banner
+            .px(px(18.0))
+            .flex_row()
+            .flex_wrap()
+            .items_center()
+            .child(prompt.flex_1().min_w(px(140.0)))
+            .child(replies.flex_wrap())
+    } else {
+        banner.px_3().child(prompt).child(replies)
+    }
 }
 
 fn empty_state_with_action(

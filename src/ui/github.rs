@@ -284,7 +284,7 @@ pub fn gh_item_row(
         .ease_out()
         .selected(selected)
         .hover(|s| s.bg(|| theme().muted.opacity(0.6)))
-        .style_when(selected, |s| s.bg(|| theme().muted))
+        .style_when(selected, |s| s.bg(|| tokens::ink(Ink::Selection)))
         .active(|s| s.bg(|| theme().border))
         .focus_visible(focus_ring)
         .accessibility_label(move || Some(spoken.clone()))

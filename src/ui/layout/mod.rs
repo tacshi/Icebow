@@ -316,6 +316,7 @@ pub fn fold<M>(
         .hover(|s| {
             s.bg(|| if is_desktop() && tokens::panes() { tokens::ink(Ink::SidebarAccent) } else { theme().muted })
         })
+        .active(|s| s.bg(|| theme().border))
         .focus_visible(focus_ring)
         .accessibility_label(move || {
             Some(SharedString::from(format!("{name}: {}, {}", count(), if open() { "shown" } else { "folded" })))
@@ -323,7 +324,7 @@ pub fn fold<M>(
         .on_press(on_toggle)
         .child(icon_of(move || if open() { Icon::ChevronDown } else { Icon::ChevronRight }, 14.0))
         .child(label(name, Type::Meta).font_weight(STRONG))
-        .child(label(move || SharedString::from(count().to_string()), Type::Meta));
+        .child(label(move || SharedString::from(count().to_string()), Type::Meta).tabular_nums());
     view().gap_0p5().child(head).child(content)
 }
 

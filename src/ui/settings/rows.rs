@@ -56,7 +56,7 @@ pub fn group_of<M>(name: impl IntoReactive<SharedString>, rows: impl IntoChild<M
         let name = label(name, Type::Meta).px_4().text_color(|| theme().muted_foreground);
         return view().mt_6().gap_1p5().child(name).child(card(rows));
     }
-    let name = label(name, Type::Step).font_weight(STRONG).px_1().text_color(|| theme().muted_foreground);
+    let name = label(name, Type::Body).font_weight(STRONG).px_1();
     view().mb_6().gap_2().child(name).child(card(rows))
 }
 
@@ -121,29 +121,31 @@ pub fn toggle(
     on_change: impl Fn(bool) + Copy + 'static,
 ) -> impl IntoElement {
     let name: SharedString = name.into();
+    let track = move || if checked() { tokens::ink(Ink::Live) } else { theme().muted_foreground.opacity(0.72) };
+    let thumb = if is_desktop() { 16.0 } else { 22.0 };
+    let travel = 18.0;
+    let hit = if is_desktop() {
+        EdgeInsets::all(px(0.0))
+    } else {
+        crate::ui::button::mobile_hit_slop(thumb + 4.0, tokens::touch_target())
+    };
     switch()
+        .hit_slop(hit)
         .checked(checked)
         .on_change(move |value: &bool| on_change(*value))
         .accessibility_label(move || Some(name.clone()))
         .rounded_full()
         .focus_visible(focus_ring)
         .track_style(move |s| {
-            s.w(px(40.0))
-                .h(px(22.0))
-                .p(px(2.0))
-                .rounded_full()
-                .bg(move || if checked() { tokens::ink(Ink::Live) } else { theme().muted })
-                .border_1()
-                .border_color(move || if checked() { tokens::ink(Ink::Live) } else { theme().border })
-                .transition_colors()
+            s.w(px(thumb + travel + 4.0)).h(px(thumb + 4.0)).p(px(2.0)).rounded_full().bg(track).transition_colors()
         })
         .thumb_style(move |s| {
-            s.w(px(16.0))
-                .h(px(16.0))
+            s.w(px(thumb))
+                .h(px(thumb))
                 .rounded_full()
-                .bg(|| tokens::ink(Ink::ScrimForeground))
+                .bg(move || if checked() { theme().primary_foreground } else { theme().card })
                 .shadow_sm()
-                .translate_x(move || if checked() { px(18.0) } else { px(0.0) })
+                .translate_x(move || if checked() { px(travel) } else { px(0.0) })
                 .transition_transform()
         })
 }

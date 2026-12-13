@@ -16,9 +16,9 @@ use crate::{
         clamp_split_ratio, clamp_stage_width, should_park_side,
     },
     ui::{
-        BASE, Corner, INSTANT, Icon, LineField, MARGIN, SwipeRule, Type, across_width, arriving, compact, corner,
-        icon_of, label, panes, room_above, room_below, small_icon_button, stage_moves, swipe_committed, swipe_exit,
-        swipe_spring, wide_stage,
+        BASE, Corner, INSTANT, Icon, Ink, LineField, MARGIN, SwipeRule, Type, across_width, arriving, compact, corner,
+        icon_of, ink, label, panes, room_above, room_below, small_icon_button, stage_moves, swipe_committed,
+        swipe_exit, swipe_spring, wide_stage,
     },
 };
 
@@ -375,7 +375,9 @@ fn switcher_bar(
                 .transition_colors()
                 .duration(INSTANT)
                 .text_color(move || if selected.get() { theme().foreground } else { theme().muted_foreground })
-                .style_when(move || selected.get(), |s| s.bg(|| theme().muted))
+                .selected(move || selected.get())
+                .style_when(move || selected.get(), |s| s.bg(|| ink(Ink::Selection)))
+                .active(|s| s.bg(|| theme().border))
                 .hover(|s| s.text_color(|| theme().foreground))
                 .accessibility_label(move || Some(title.get()))
                 .test_id(&tab_test_id)

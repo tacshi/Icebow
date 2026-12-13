@@ -7,7 +7,7 @@ use crate::ui::{
     icons::{Icon, icon},
     motion,
     text::{STRONG, Type, label},
-    tokens::{self, Corner},
+    tokens::{self, Corner, Ink},
 };
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -382,7 +382,7 @@ where
             .duration(motion::INSTANT)
             .ease_out()
             .hover(|s| s.bg(|| theme().muted))
-            .style_when(move || at.get() == chosen(), |s| s.bg(|| theme().muted))
+            .style_when(move || at.get() == chosen(), |s| s.bg(|| tokens::ink(Ink::Selection)))
             .focus_visible(focus_ring)
             .accessibility_label(move || {
                 Some(SharedString::from(format!("{does} {}", offer.with(|offer| offer.title.clone()))))

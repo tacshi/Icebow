@@ -900,7 +900,7 @@ where
                     .ease_out()
                     .hover(|s| s.bg(|| theme().muted.opacity(0.65)))
                     .style_when(is_highlighted, |s| s.bg(|| theme().muted.opacity(0.85)))
-                    .style_when(active, |s| s.bg(|| theme().muted))
+                    .style_when(active, |s| s.bg(|| tokens::ink(Ink::Selection)))
                     .child(select_btn)
                     .child(pin_btn)
                     .child(check_lane)
@@ -988,7 +988,7 @@ where
                             .active(|s| s.bg(|| theme().border.opacity(0.45)))
                             .focus_visible(focus_ring)
                             .selected(is_chosen)
-                            .style_when(is_chosen, |s| s.bg(|| theme().muted))
+                            .style_when(is_chosen, |s| s.bg(|| tokens::ink(Ink::Selection)))
                             .accessibility_label(spoken)
                             .on_press(move || {
                                 if let Some(option) = opt() {
@@ -1295,7 +1295,7 @@ where
                                     .duration(motion::INSTANT)
                                     .ease_out()
                                     .hover(|s| s.bg(|| theme().muted.opacity(0.65)))
-                                    .style_when(move || is_chosen, |s| s.bg(|| theme().muted))
+                                    .style_when(move || is_chosen, |s| s.bg(|| tokens::ink(Ink::Selection)))
                                     .focus_visible(focus_ring)
                                     .selected(is_chosen)
                                     .accessibility_label(spoken)

@@ -59,6 +59,7 @@ fn canvas_card(shown: impl Fn() -> CanvasCard + Copy + 'static, on_go: impl Fn(G
         .border_1()
         .border_color(|| theme().border)
         .hover(|s| s.bg(|| theme().muted))
+        .active(|s| s.bg(|| theme().border))
         .focus_visible(focus_ring)
         .accessibility_label(move || Some(SharedString::from(format!("Open canvas {}", title()))))
         .on_press(move || {
@@ -79,7 +80,7 @@ fn canvas_card(shown: impl Fn() -> CanvasCard + Copy + 'static, on_go: impl Fn(G
                         .flex_1()
                         .gap_0p5()
                         .child(label(title, Type::Step).font_weight(STRONG))
-                        .child(label(subtitle, Type::Micro).text_color(|| theme().muted_foreground)),
+                        .child(label(subtitle, Type::Meta).text_color(|| theme().muted_foreground)),
                 ),
         )
         .child(
@@ -530,6 +531,7 @@ fn head(
         .transition_all()
         .duration(motion::INSTANT)
         .hover(|s| s.bg(|| theme().muted.opacity(0.6)))
+        .active(|s| s.bg(|| theme().border))
         .focus_visible(focus_ring)
         .disabled(move || !folds())
         .accessibility_label(move || {
@@ -1045,8 +1047,8 @@ fn said(
             .px_4()
             .py_3()
             .gap_2()
-            .rounded(|| tokens::corner(Corner::Largest))
-            .bg(|| theme().muted)
+            .rounded(|| tokens::corner(Corner::Large))
+            .bg(|| tokens::ink(Ink::Message))
             .child(each(
                 about_keyed,
                 |(idx, quote): &(usize, Quote)| (*idx, quote.words.clone()),

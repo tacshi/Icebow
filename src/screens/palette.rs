@@ -899,8 +899,10 @@ fn render_row(
         .px_2p5()
         .py_1p5()
         .rounded(|| corner(Corner::Medium))
-        .style_when(active, |s| s.bg(|| theme().muted))
-        .hover(|s| s.bg(|| theme().muted.opacity(0.7)))
+        .hover(|s| s.bg(|| theme().muted))
+        .style_when(active, |s| s.bg(|| ink(Ink::Selection)))
+        .selected(active)
+        .active(|s| s.bg(|| theme().border))
         .on_press(on_press);
 
     if let EntryKind::Project { name, path, computer, .. } = entry.kind {
@@ -917,7 +919,7 @@ fn render_row(
         } else {
             path_line(path).flex_1().min_w(px(0.0)).into_element()
         };
-        let host_label = label(computer, Type::Micro)
+        let host_label = label(computer, Type::Meta)
             .number_of_lines(1)
             .flex_shrink(1.0)
             .min_w(px(0.0))
@@ -975,7 +977,7 @@ fn render_row(
                 .min_w(px(0.0))
                 .gap_0p5()
                 .child(label(entry.title, Type::Step).font_weight(STRONG).number_of_lines(1))
-                .child(label(entry.subtitle, Type::Micro).number_of_lines(1).text_color(|| theme().muted_foreground)),
+                .child(label(entry.subtitle, Type::Meta).number_of_lines(1).text_color(|| theme().muted_foreground)),
         )
         .child(pinned_flag.then(|| view().text_color(|| theme().muted_foreground).child(icon(Icon::Pin, 12.0))))
         .child(muted_flag.then(|| view().text_color(|| theme().muted_foreground).child(icon(Icon::BellOff, 12.0))))
