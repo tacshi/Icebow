@@ -806,3 +806,196 @@ fn tv_remote_multi_zone_navigate_focuses_pr_chip_and_flows_into_stage_merge_conf
     app.press("id:r-ok").unwrap();
     assert_eq!(MERGED_HITS.load(Ordering::SeqCst), 1);
 }
+
+#[test]
+fn tv_remote_accepted_prediction_and_focused_line_send_instead_of_opening_plugin_canvas() {
+    use crate::keybindings::{RemoteNavHandlers, RemoteNavPriority};
+
+    static CANVAS_OPENED: AtomicUsize = AtomicUsize::new(0);
+    static CARD_REJECTED: AtomicUsize = AtomicUsize::new(0);
+    static SENT_HITS: AtomicUsize = AtomicUsize::new(0);
+    CANVAS_OPENED.store(0, Ordering::SeqCst);
+    CARD_REJECTED.store(0, Ordering::SeqCst);
+    SENT_HITS.store(0, Ordering::SeqCst);
+
+    #[component]
+    fn ComposerOverPluginCardHarness() -> impl IntoElement {
+        nsh_core::element::desktop::window().id("main").open(true).content(move || {
+            let mut cfg = KeybindingsConfig { arrival_guard_ms: 0, ..KeybindingsConfig::default() };
+            cfg.apply_preset(Preset::TvRemote);
+            let kb = Keybindings::in_memory(cfg);
+            provide_context(kb);
+
+            let draft = signal(String::new());
+            let sent = signal(String::new());
+            let prediction = signal(Some(SharedString::from("Go ahead with Option 2 and the bundled plugin.")));
+            let remote_draft_ready = signal(false);
+            let line_focused = signal(false);
+
+            let card_id = kb.register_card(
+                CardPriority::Plugin,
+                CardHandlers {
+                    primary: Some(Rc::new(|| {
+                        CANVAS_OPENED.fetch_add(1, Ordering::SeqCst);
+                        true
+                    })),
+                    reject: Some(Rc::new(|| {
+                        CARD_REJECTED.fetch_add(1, Ordering::SeqCst);
+                        true
+                    })),
+                    ..CardHandlers::default()
+                },
+            );
+
+            let send_current_draft = move || -> bool {
+                let text = draft.get_untracked().trim().to_owned();
+                if text.is_empty() {
+                    return false;
+                }
+                remote_draft_ready.set(false);
+                draft.set(String::new());
+                sent.set(text);
+                SENT_HITS.fetch_add(1, Ordering::SeqCst);
+                true
+            };
+
+            let dismiss_remote_composer = move || -> bool {
+                if remote_draft_ready.get_untracked() {
+                    remote_draft_ready.set(false);
+                    draft.set(String::new());
+                    return true;
+                }
+                false
+            };
+
+            effect(move || {
+                kb.set_composer_confirm_active(kb.remote_mode() == RemoteMode::Session && remote_draft_ready.get());
+            });
+
+            kb.register_remote_nav(
+                RemoteNavPriority::Composer,
+                move || kb.remote_mode() == RemoteMode::Session && (remote_draft_ready.get() || line_focused.get()),
+                RemoteNavHandlers {
+                    ok: Some(Rc::new(send_current_draft)),
+                    back: Some(Rc::new(dismiss_remote_composer)),
+                    ..RemoteNavHandlers::default()
+                },
+            );
+
+            kb.register_action(ActionId::ComposerAcceptPrediction, move || {
+                if !draft.with_untracked(|t| t.is_empty()) {
+                    return false;
+                }
+                let Some(next) = prediction.get_untracked() else {
+                    return false;
+                };
+                draft.set(next.to_string());
+                remote_draft_ready.set(true);
+                true
+            });
+            kb.register_action(ActionId::ComposerSend, send_current_draft);
+            kb.register_action(ActionId::NavDismiss, dismiss_remote_composer);
+
+            view()
+                .gap_1()
+                .child(
+                    nsh_base::button()
+                        .test_id("tap-right")
+                        .on_press(move || {
+                            kb.handle_remote_trigger(RemoteTrigger::tap(RemoteButton::Right), false);
+                        })
+                        .child(text("TapRight")),
+                )
+                .child(
+                    nsh_base::button()
+                        .test_id("tap-ok")
+                        .on_press(move || {
+                            kb.handle_remote_trigger(RemoteTrigger::tap(RemoteButton::Ok), false);
+                        })
+                        .child(text("TapOk")),
+                )
+                .child(
+                    nsh_base::button()
+                        .test_id("tap-back")
+                        .on_press(move || {
+                            kb.handle_remote_trigger(RemoteTrigger::tap(RemoteButton::Back), false);
+                        })
+                        .child(text("TapBack")),
+                )
+                .child(
+                    nsh_base::button()
+                        .test_id("key-enter")
+                        .on_press(move || {
+                            kb.dispatch_keystroke("enter");
+                        })
+                        .child(text("KeyEnter")),
+                )
+                .child(
+                    nsh_base::button()
+                        .test_id("focus-with-text")
+                        .on_press(move || {
+                            draft.set("Manual focused reply".to_owned());
+                            line_focused.set(true);
+                        })
+                        .child(text("FocusWithText")),
+                )
+                .child(
+                    nsh_base::button()
+                        .test_id("focus-empty")
+                        .on_press(move || {
+                            draft.set(String::new());
+                            line_focused.set(true);
+                        })
+                        .child(text("FocusEmpty")),
+                )
+                .child(text(move || format!("card_active:{}", kb.is_active_card(card_id))))
+                .child(text(move || format!("draft:{}", draft.get())))
+                .child(text(move || format!("sent:{}", sent.get())))
+        })
+    }
+
+    let mut config = EngineConfig::new(Root::of::<ComposerOverPluginCardHarness>());
+    config.environment.os = Os::MacOs;
+    config.viewport = Size::new(Points(640.0), Points(480.0));
+    let mut app = Headless::start(config).unwrap();
+    app.wait_for("text:card_active:true").unwrap();
+
+    // 1. Tap Right accepts prediction while a Plugin (Canvas) card is mounted; card badge hides.
+    app.press("id:tap-right").unwrap();
+    app.wait_for("text:draft:Go ahead with Option 2 and the bundled plugin.").unwrap();
+    app.wait_for("text:card_active:false").unwrap();
+
+    // 2. First Tap OK sends the accepted draft instead of opening the plugin Canvas!
+    app.press("id:tap-ok").unwrap();
+    app.wait_for("text:sent:Go ahead with Option 2 and the bundled plugin.").unwrap();
+    app.wait_for("text:draft:").unwrap();
+    app.wait_for("text:card_active:true").unwrap();
+    assert_eq!(SENT_HITS.load(Ordering::SeqCst), 1);
+    assert_eq!(CANVAS_OPENED.load(Ordering::SeqCst), 0);
+
+    // 3. Tap Right then Tap Back discards the draft instead of rejecting the card.
+    app.press("id:tap-right").unwrap();
+    app.wait_for("text:card_active:false").unwrap();
+    app.press("id:tap-back").unwrap();
+    app.wait_for("text:draft:").unwrap();
+    app.wait_for("text:card_active:true").unwrap();
+    assert_eq!(CARD_REJECTED.load(Ordering::SeqCst), 0);
+
+    // 4. Tap Right then keyboard Enter sends the draft instead of opening the Canvas.
+    app.press("id:tap-right").unwrap();
+    app.press("id:key-enter").unwrap();
+    assert_eq!(SENT_HITS.load(Ordering::SeqCst), 2);
+    assert_eq!(CANVAS_OPENED.load(Ordering::SeqCst), 0);
+
+    // 5. Even without remote_draft_ready, a focused Line with text sends on remote OK.
+    app.press("id:focus-with-text").unwrap();
+    app.press("id:tap-ok").unwrap();
+    app.wait_for("text:sent:Manual focused reply").unwrap();
+    assert_eq!(SENT_HITS.load(Ordering::SeqCst), 3);
+    assert_eq!(CANVAS_OPENED.load(Ordering::SeqCst), 0);
+
+    // 6. Focused empty Line lets remote OK fall through to the Plugin card.
+    app.press("id:focus-empty").unwrap();
+    app.press("id:tap-ok").unwrap();
+    assert_eq!(CANVAS_OPENED.load(Ordering::SeqCst), 1);
+}

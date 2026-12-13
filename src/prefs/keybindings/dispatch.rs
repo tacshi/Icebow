@@ -142,10 +142,12 @@ impl RemoteMode {
 pub(crate) enum RemoteNavPriority {
     /// Active workspace mode or card-inline focus (Sidebar Navigate mode, Stage mode, question options, new session).
     Surface = 1,
+    /// Active composer remote confirmation or focused non-empty composer (outranks cards & question options).
+    Composer = 2,
     /// Full-pane takeover (Glance tile grid).
-    Pane = 2,
+    Pane = 3,
     /// Modal overlay (Command Palette / Quick Switcher).
-    Overlay = 3,
+    Overlay = 4,
 }
 
 /// Handlers for a mounted remote D-pad / OK / Back / Mic navigation target.
@@ -278,6 +280,8 @@ pub(crate) struct Keybindings {
     last_input: Signal<LastInput>,
     used_shortcut: Signal<bool>,
     overlay_blocks_cards: Signal<bool>,
+    /// Whether the composer currently owns `OK`/`Enter` and `Back` confirmation (e.g., "Suggested · Tap OK to send").
+    composer_confirm_active: Signal<bool>,
     /// Active quick-bind modal target (opened by right-click -> "Bind key..." on any button).
     quick_bind: Signal<Option<ActionId>>,
     /// Active gamepad capture listener while recording in Settings or Quick-Bind.
@@ -346,6 +350,7 @@ impl Keybindings {
             last_input: signal(LastInput::Keyboard),
             used_shortcut: signal(false),
             overlay_blocks_cards: signal(false),
+            composer_confirm_active: signal(false),
             quick_bind: signal(None),
             pad_capture: stored(None),
             remote_capture: stored(None),
@@ -1278,6 +1283,12 @@ impl Keybindings {
         }
     }
 
+    pub(crate) fn set_composer_confirm_active(self, active: bool) {
+        if self.composer_confirm_active.get_untracked() != active {
+            self.composer_confirm_active.set(active);
+        }
+    }
+
     // --- Scoped action & card registration -------------------------------------------------
 
     /// Registers a handler for `action` tied to the current reactive `Owner` (unregistered on
@@ -1338,7 +1349,7 @@ impl Keybindings {
     /// Returns the ID of the card currently targeted by `card.*` actions (reactive).
     pub(crate) fn active_card_id(self) -> Option<u64> {
         let _ = self.cards_version.get();
-        if self.overlay_blocks_cards.get() {
+        if self.overlay_blocks_cards.get() || self.composer_confirm_active.get() {
             return None;
         }
         let selected = self.selected_card.get();
@@ -1437,6 +1448,22 @@ impl Keybindings {
         }
         self.last_input.set(LastInput::Keyboard);
         self.used_shortcut.set(true);
+        if self.composer_confirm_active.get_untracked()
+            && let Some(stroke) = target.keystroke(current_os)
+            && stroke.modifiers == nsh_core::keymap::Modifiers::default()
+        {
+            match stroke.key {
+                nsh_core::keymap::Key::Enter if self.dispatch_action(ActionId::ComposerSend) => {
+                    return true;
+                }
+                nsh_core::keymap::Key::Escape | nsh_core::keymap::Key::Backspace
+                    if self.dispatch_action(ActionId::NavDismiss) =>
+                {
+                    return true;
+                }
+                _ => {}
+            }
+        }
         self.dispatch_trigger(&target, false)
     }
 
@@ -1625,7 +1652,14 @@ impl Keybindings {
                 })
                 .collect()
         });
-        matched.sort_by_key(|action| scope_rank(action.scope()));
+        let composer_confirm = self.composer_confirm_active.get_untracked();
+        matched.sort_by_key(|action| {
+            if composer_confirm && matches!(action, ActionId::ComposerSend | ActionId::NavDismiss) {
+                0
+            } else {
+                scope_rank(action.scope()) + 1
+            }
+        });
         for action in matched {
             if self.dispatch_action(action) {
                 return true;
@@ -2061,6 +2095,135 @@ mod tests {
         }
 
         let mut config = EngineConfig::new(Root::of::<ModeHarness>());
+        config.environment.os = Os::MacOs;
+        config.viewport = Size::new(Points(400.0), Points(300.0));
+        let _app = Headless::start(config).unwrap();
+    }
+
+    #[test]
+    fn composer_confirm_active_outranks_cards_for_remote_ok_back_and_keyboard_enter() {
+        static CANVAS_HITS: AtomicUsize = AtomicUsize::new(0);
+        static CARD_REJECT_HITS: AtomicUsize = AtomicUsize::new(0);
+        static SEND_HITS: AtomicUsize = AtomicUsize::new(0);
+        static DISMISS_HITS: AtomicUsize = AtomicUsize::new(0);
+        static SURFACE_OK_HITS: AtomicUsize = AtomicUsize::new(0);
+        static PANE_OK_HITS: AtomicUsize = AtomicUsize::new(0);
+        CANVAS_HITS.store(0, Ordering::SeqCst);
+        CARD_REJECT_HITS.store(0, Ordering::SeqCst);
+        SEND_HITS.store(0, Ordering::SeqCst);
+        DISMISS_HITS.store(0, Ordering::SeqCst);
+        SURFACE_OK_HITS.store(0, Ordering::SeqCst);
+        PANE_OK_HITS.store(0, Ordering::SeqCst);
+
+        #[component]
+        fn ComposerPriorityHarness() -> impl IntoElement {
+            let mut cfg = KeybindingsConfig { arrival_guard_ms: 0, ..KeybindingsConfig::default() };
+            cfg.apply_preset(Preset::TvRemote);
+            let kb = Keybindings::in_memory(cfg);
+
+            let card_id = kb.register_card(
+                CardPriority::Plugin,
+                CardHandlers {
+                    primary: Some(Rc::new(|| {
+                        CANVAS_HITS.fetch_add(1, Ordering::SeqCst);
+                        true
+                    })),
+                    reject: Some(Rc::new(|| {
+                        CARD_REJECT_HITS.fetch_add(1, Ordering::SeqCst);
+                        true
+                    })),
+                    ..CardHandlers::default()
+                },
+            );
+
+            kb.register_action(ActionId::ComposerSend, || {
+                SEND_HITS.fetch_add(1, Ordering::SeqCst);
+                true
+            });
+            kb.register_action(ActionId::NavDismiss, || {
+                DISMISS_HITS.fetch_add(1, Ordering::SeqCst);
+                true
+            });
+
+            let surface_active = signal(true);
+            let pane_active = signal(false);
+            let composer_nav_active = signal(false);
+
+            kb.register_remote_nav(
+                RemoteNavPriority::Surface,
+                move || surface_active.get(),
+                RemoteNavHandlers {
+                    ok: Some(Rc::new(|| {
+                        SURFACE_OK_HITS.fetch_add(1, Ordering::SeqCst);
+                        true
+                    })),
+                    ..RemoteNavHandlers::default()
+                },
+            );
+            kb.register_remote_nav(
+                RemoteNavPriority::Composer,
+                move || composer_nav_active.get(),
+                RemoteNavHandlers {
+                    ok: Some(Rc::new(|| {
+                        SEND_HITS.fetch_add(1, Ordering::SeqCst);
+                        true
+                    })),
+                    back: Some(Rc::new(|| {
+                        DISMISS_HITS.fetch_add(1, Ordering::SeqCst);
+                        true
+                    })),
+                    ..RemoteNavHandlers::default()
+                },
+            );
+            kb.register_remote_nav(
+                RemoteNavPriority::Pane,
+                move || pane_active.get(),
+                RemoteNavHandlers {
+                    ok: Some(Rc::new(|| {
+                        PANE_OK_HITS.fetch_add(1, Ordering::SeqCst);
+                        true
+                    })),
+                    ..RemoteNavHandlers::default()
+                },
+            );
+
+            // Initially, card is active and keyboard Enter / remote OK hit card / surface.
+            assert_eq!(kb.active_card_id(), Some(card_id));
+            assert!(kb.dispatch_keystroke("enter"));
+            assert_eq!(CANVAS_HITS.load(Ordering::SeqCst), 1);
+            assert_eq!(SEND_HITS.load(Ordering::SeqCst), 0);
+
+            // With composer confirmation active: card badge hides, Enter sends, Escape/Backspace dismiss.
+            kb.set_composer_confirm_active(true);
+            assert_eq!(kb.active_card_id(), None);
+            assert!(kb.dispatch_keystroke("enter"));
+            assert_eq!(SEND_HITS.load(Ordering::SeqCst), 1);
+            assert_eq!(CANVAS_HITS.load(Ordering::SeqCst), 1);
+
+            assert!(kb.dispatch_keystroke("escape"));
+            assert!(kb.dispatch_keystroke("backspace"));
+            assert_eq!(DISMISS_HITS.load(Ordering::SeqCst), 2);
+            assert_eq!(CARD_REJECT_HITS.load(Ordering::SeqCst), 0);
+
+            // RemoteNavPriority::Composer outranks Surface, but Pane (Glance) outranks Composer.
+            composer_nav_active.set(true);
+            assert!(kb.handle_remote_trigger(RemoteTrigger::tap(RemoteButton::Ok), false));
+            assert_eq!(SEND_HITS.load(Ordering::SeqCst), 2);
+            assert_eq!(SURFACE_OK_HITS.load(Ordering::SeqCst), 0);
+
+            pane_active.set(true);
+            assert!(kb.handle_remote_trigger(RemoteTrigger::tap(RemoteButton::Ok), false));
+            assert_eq!(PANE_OK_HITS.load(Ordering::SeqCst), 1);
+            assert_eq!(SEND_HITS.load(Ordering::SeqCst), 2);
+
+            // Clearing composer confirmation restores the active card badge.
+            kb.set_composer_confirm_active(false);
+            assert_eq!(kb.active_card_id(), Some(card_id));
+
+            nsh_core::element::desktop::window().id("main").open(true).content(view)
+        }
+
+        let mut config = EngineConfig::new(Root::of::<ComposerPriorityHarness>());
         config.environment.os = Os::MacOs;
         config.viewport = Size::new(Points(400.0), Points(300.0));
         let _app = Headless::start(config).unwrap();

@@ -1009,10 +1009,32 @@ pub(super) fn bar(
         }
     };
 
-    // Clear "draft ready" pill once the draft is sent or cleared.
+    // Clear "draft ready" pill once the draft is sent, cleared, or when switching sessions.
     effect(move || {
         let empty = desk.drafts().draft().with(|t| t.trim().is_empty());
         if empty {
+            if remote_draft_ready.get_untracked().is_some() {
+                remote_draft_ready.set(None);
+            }
+            if auto_send_pending.get_untracked() {
+                auto_send_pending.set(false);
+                auto_send_seq.update(|s| *s = s.wrapping_add(1));
+            }
+        }
+    });
+    let active_session = computed(move || host().shown_session().map(|s| (host(), s.id)));
+    let last_session = stored(untracked(|| active_session.get()));
+    effect(move || {
+        let cur = active_session.get();
+        let changed = last_session.with(|prev| {
+            if *prev != cur {
+                *prev = cur;
+                true
+            } else {
+                false
+            }
+        });
+        if changed {
             if remote_draft_ready.get_untracked().is_some() {
                 remote_draft_ready.set(None);
             }
@@ -1414,8 +1436,33 @@ pub(super) fn bar(
             desk.send(text);
             true
         });
-        // Back (<) cancels hands-free dictation, pending auto-send, or a freshly dictated/accepted draft.
-        desk.keybindings().register_action(crate::keybindings::ActionId::NavDismiss, move || {
+        let send_current_draft = move || -> bool {
+            if untracked(composer_blocked) || untracked(|| field.is_composing()) {
+                return false;
+            }
+            field.sync();
+            let text = desk.drafts().draft().get_untracked().trim().to_owned();
+            let has_extra = untracked(|| {
+                desk.drafts().has_attached()
+                    || desk.drafts().quotes().with_untracked(|quotes| {
+                        quotes.iter().any(|q| !q.reply.trim().is_empty() || q.quoted_sidecar().is_some())
+                    })
+            });
+            if (text.is_empty() && !has_extra) || !untracked(|| host().can_send()) {
+                return false;
+            }
+            batch(|| {
+                remote_draft_ready.set(None);
+                cancel_voice_all();
+                desk.drafts().draft().set(String::new());
+                desk.send(text);
+            });
+            true
+        };
+        let dismiss_remote_composer = move || -> bool {
+            if untracked(composer_blocked) {
+                return false;
+            }
             if remote_hands_free.get_untracked() {
                 cancel_voice_all();
                 return true;
@@ -1431,7 +1478,47 @@ pub(super) fn bar(
                 return true;
             }
             false
+        };
+        effect(move || {
+            let active = kb.remote_mode() == crate::keybindings::RemoteMode::Session
+                && !composer_blocked()
+                && (remote_draft_ready.get().is_some() || auto_send_pending.get());
+            kb.set_composer_confirm_active(active);
         });
+        cleanup(move || {
+            kb.set_composer_confirm_active(false);
+        });
+        // While a remote-accepted/dictated draft is awaiting OK/Back confirmation — or while the
+        // Line itself is focused with text to send — remote OK/Back take priority over feed cards
+        // (such as Plugin/Notice/Offer cards) so tapping OK sends instead of opening a Canvas.
+        kb.register_remote_nav(
+            crate::keybindings::RemoteNavPriority::Composer,
+            move || {
+                kb.remote_mode() == crate::keybindings::RemoteMode::Session
+                    && !composer_blocked()
+                    && (remote_draft_ready.get().is_some()
+                        || auto_send_pending.get()
+                        || remote_hands_free.get()
+                        || field.is_focused())
+            },
+            crate::keybindings::RemoteNavHandlers {
+                ok: Some(Rc::new(move || {
+                    if remote_draft_ready.get_untracked().is_some()
+                        || auto_send_pending.get_untracked()
+                        || (untracked(|| field.is_focused()) && !listening.get_untracked() && !starting.get_untracked())
+                    {
+                        send_current_draft()
+                    } else {
+                        false
+                    }
+                })),
+                back: Some(Rc::new(dismiss_remote_composer)),
+                ..crate::keybindings::RemoteNavHandlers::default()
+            },
+        );
+        kb.register_action(crate::keybindings::ActionId::ComposerSend, send_current_draft);
+        // Back (<) cancels hands-free dictation, pending auto-send, or a freshly dictated/accepted draft.
+        kb.register_action(crate::keybindings::ActionId::NavDismiss, dismiss_remote_composer);
         let on_talk: Option<Box<dyn Fn()>> = talk_rc.map(|rc| Box::new(move || rc()) as Box<dyn Fn()>);
         Line {
             draft: desk.drafts().draft(),
