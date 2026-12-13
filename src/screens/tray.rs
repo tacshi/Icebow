@@ -842,6 +842,7 @@ mod tests {
         SessionSummary {
             pinned: false,
             context_usage: None,
+            draft: None,
             id: SessionId("w1".into()),
             title: "Tide parser".into(),
             asked: None,

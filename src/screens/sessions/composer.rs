@@ -407,8 +407,7 @@ fn editing(desk: Desk) -> impl IntoElement {
         move || editing.with(Option::is_some),
         move || {
             let keep = small_icon_button(Icon::Close, || "Keep what you said".into()).on_press(move || {
-                editing.set(None);
-                desk.drafts().draft().set(String::new());
+                desk.drafts().cancel_edit();
             });
             view()
                 .flex_row()
@@ -1015,8 +1014,28 @@ pub(super) fn bar(
         }
     });
 
+    // Keep IME composition status synchronized with Drafts so incoming remote draft updates
+    // never interrupt active composition, and flush any dirty draft immediately on blur.
+    effect(move || {
+        desk.drafts().set_composing(field.is_composing());
+    });
+    let was_focused = stored(false);
+    effect(move || {
+        let focused = field.is_focused();
+        let blurred = was_focused.with(|prev| {
+            let was = *prev;
+            *prev = focused;
+            was && !focused
+        });
+        if blurred {
+            untracked(|| desk.flush_current_draft());
+        }
+    });
+
     cleanup(move || {
         cancel_voice_all();
+        desk.drafts().set_composing(false);
+        desk.flush_current_draft();
     });
 
     // Helper that consumes a `voice::Event` stream into the Line draft and handles post-dictation

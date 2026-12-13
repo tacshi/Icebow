@@ -5,12 +5,22 @@
 //! taken out of its draft, and what the host does not take is put back in it.
 
 use std::{
-    collections::HashMap,
+    collections::{HashMap, HashSet},
     path::{Path, PathBuf},
+    sync::atomic::{AtomicU64, Ordering},
+    time::SystemTime,
 };
 
-use alton_proto::{Chosen, Quote, SessionId};
+use alton_proto::{Chosen, MAX_DRAFT_BYTES, Quote, SessionId, SessionSummary};
 use nsh_core::prelude::*;
+
+static ORIGIN_COUNTER: AtomicU64 = AtomicU64::new(1);
+
+fn fresh_origin() -> String {
+    let seq = ORIGIN_COUNTER.fetch_add(1, Ordering::Relaxed);
+    let nanos = SystemTime::now().duration_since(SystemTime::UNIX_EPOCH).map_or(0, |d| d.as_nanos());
+    format!("c-{:x}-{seq:x}-{:x}", std::process::id(), nanos as u64)
+}
 
 /// Where a draft is written: a host's home, and the session open on it, none for a new one.
 pub(crate) type LineOf = (PathBuf, Option<SessionId>);
@@ -65,6 +75,17 @@ fn ahead<T>(mut first: Vec<T>, then: Vec<T>, same: impl Fn(&T, &T) -> bool) -> V
     first
 }
 
+/// Per-session remote draft sync bookkeeping.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+struct SyncSlot {
+    /// Highest server revision observed for this session.
+    seen_rev: u64,
+    /// Last draft text known to match the server (either pushed by us or received from server).
+    synced_text: String,
+    /// True when the local draft diverged from `synced_text` and has not yet been pushed.
+    dirty: bool,
+}
+
 /// The Line's drafts: the one shown, and the others kept aside by where they were written.
 #[derive(Clone, Copy)]
 pub(crate) struct Drafts {
@@ -77,10 +98,17 @@ pub(crate) struct Drafts {
     preferred_aside: Stored<HashMap<PathBuf, Vec<Chosen>>>,
     shown: Stored<Option<LineOf>>,
     forked: Stored<Option<String>>,
+    origin: Stored<String>,
+    sync: Stored<HashMap<(PathBuf, SessionId), SyncSlot>>,
+    composing: Stored<bool>,
 }
 
 impl Drafts {
     pub(crate) fn new() -> Self {
+        Self::with_origin(fresh_origin())
+    }
+
+    pub(crate) fn with_origin(origin: impl Into<String>) -> Self {
         Self {
             draft: signal(String::new()),
             quotes: signal(Vec::new()),
@@ -91,17 +119,40 @@ impl Drafts {
             preferred_aside: stored(HashMap::new()),
             shown: stored(None),
             forked: stored(None),
+            origin: stored(origin.into()),
+            sync: stored(HashMap::new()),
+            composing: stored(false),
         }
     }
 
     /// Shows the draft written for `to`, and keeps the one shown until now aside for its place.
     /// Moving between new-session targets on different computers keeps the unsent message and
     /// attachments in place while switching host-scoped agent option overrides.
-    pub(crate) fn speak_to(&self, to: LineOf) {
+    ///
+    /// Returns the previously shown existing session when it has an unsynced local draft edit
+    /// ready to flush immediately.
+    pub(crate) fn speak_to(&self, to: LineOf) -> Option<(PathBuf, SessionId)> {
         let was = self.shown.get();
         if was.as_ref() == Some(&to) {
-            return;
+            return None;
         }
+        let was_dirty = match &was {
+            Some((was_home, Some(was_session))) => {
+                let text = self.draft.get_untracked();
+                let editing = self.editing.get_untracked();
+                let should_flush = editing.is_none()
+                    && text.len() <= MAX_DRAFT_BYTES
+                    && self.sync.with(|all| {
+                        let slot = all.entry((was_home.clone(), was_session.clone())).or_default();
+                        if text != slot.synced_text {
+                            slot.dirty = true;
+                        }
+                        slot.dirty
+                    });
+                should_flush.then(|| (was_home.clone(), was_session.clone()))
+            }
+            _ => None,
+        };
         let was_slot = was.as_ref().map(Slot::of);
         let to_slot = Slot::of(&to);
         batch(|| {
@@ -129,14 +180,14 @@ impl Drafts {
             self.preferred.set(next_preferred);
         });
         self.shown.replace(Some(to));
+        was_dirty
     }
 
     /// Shows the draft for `to` on the host at `home`, when it is that host's Line that is shown.
-    pub(crate) fn follow(&self, home: &PathBuf, to: Option<SessionId>) {
+    /// Returns the previously shown existing session on `home` if it has an unsynced draft edit.
+    pub(crate) fn follow(&self, home: &PathBuf, to: Option<SessionId>) -> Option<(PathBuf, SessionId)> {
         let here = self.shown.with(|shown| shown.as_ref().is_some_and(|(at, _)| at == home));
-        if here {
-            self.speak_to((home.clone(), to));
-        }
+        if here { self.speak_to((home.clone(), to)) } else { None }
     }
 
     /// What the Line shown holds now, excluding host-scoped agent option overrides.
@@ -178,6 +229,13 @@ impl Drafts {
     /// Line empty.
     pub(crate) fn take(&self, words: String) -> Unsent {
         let said = Unsent { draft: words, ..self.written() };
+        if let Some((home, Some(session))) = self.shown.get() {
+            self.sync.with(|all| {
+                let slot = all.entry((home, session)).or_default();
+                slot.dirty = false;
+                slot.synced_text.clear();
+            });
+        }
         self.write(Unsent::default());
         said
     }
@@ -213,6 +271,15 @@ impl Drafts {
                 }
             }
         });
+        if let Some(session) = &line.1 {
+            let (text, is_editing) = self.session_draft_state(&line.0, session);
+            if !is_editing {
+                self.sync.with(|all| {
+                    let entry = all.entry((line.0.clone(), session.clone())).or_default();
+                    entry.dirty = text != entry.synced_text && text.len() <= MAX_DRAFT_BYTES;
+                });
+            }
+        }
         message_shown
     }
 
@@ -243,6 +310,209 @@ impl Drafts {
             self.editing.set(Some(said));
             self.draft.set(words.to_owned());
         });
+    }
+
+    /// Cancels rewind-editing of an earlier message and restores any synced draft text for the
+    /// shown session.
+    pub(crate) fn cancel_edit(&self) {
+        let restored = match self.shown.get() {
+            Some((home, Some(session))) => {
+                self.sync.with(|all| all.get(&(home, session)).map(|s| s.synced_text.clone()).unwrap_or_default())
+            }
+            _ => String::new(),
+        };
+        batch(|| {
+            self.editing.set(None);
+            self.draft.set(restored);
+        });
+    }
+
+    /// Records whether the visible composer currently has an active IME composition.
+    pub(crate) fn set_composing(&self, active: bool) {
+        self.composing.replace(active);
+    }
+
+    /// Returns the currently shown existing session, if any.
+    pub(crate) fn shown_session(&self) -> Option<(PathBuf, SessionId)> {
+        match self.shown.get() {
+            Some((home, Some(session))) => Some((home, session)),
+            _ => None,
+        }
+    }
+
+    /// Inspects the shown session after `draft` changes, marking it dirty when it diverged from
+    /// the last synced text and returning `(home, session)` if a debounced push should be scheduled.
+    pub(crate) fn note_local_edit(&self) -> Option<(PathBuf, SessionId)> {
+        let (home, session) = self.shown_session()?;
+        if self.editing.get_untracked().is_some() {
+            return None;
+        }
+        let text = self.draft.get_untracked();
+        let should_push = self.sync.with(|all| {
+            let slot = all.entry((home.clone(), session.clone())).or_default();
+            slot.dirty = text != slot.synced_text;
+            slot.dirty && text.len() <= MAX_DRAFT_BYTES
+        });
+        should_push.then_some((home, session))
+    }
+
+    /// Returns `(text, origin)` to push for `(home, session)` when it has an unsynced local draft
+    /// edit within [`MAX_DRAFT_BYTES`].
+    pub(crate) fn take_pending_push(&self, home: &Path, session: &SessionId) -> Option<(String, String)> {
+        let (text, is_editing) = self.session_draft_state(home, session);
+        if is_editing || text.len() > MAX_DRAFT_BYTES {
+            return None;
+        }
+        let key = (home.to_path_buf(), session.clone());
+        let needs_push = self.sync.with(|all| {
+            let Some(slot) = all.get_mut(&key) else {
+                return false;
+            };
+            if !slot.dirty || text == slot.synced_text {
+                slot.dirty = false;
+                return false;
+            }
+            true
+        });
+        needs_push.then(|| (text, self.origin.get()))
+    }
+
+    /// Records that `pushed_text` was dispatched to the host for `(home, session)`.
+    pub(crate) fn mark_pushed(&self, home: &Path, session: &SessionId, pushed_text: &str) {
+        let (current, _) = self.session_draft_state(home, session);
+        let key = (home.to_path_buf(), session.clone());
+        self.sync.with(|all| {
+            let slot = all.entry(key).or_default();
+            slot.synced_text = pushed_text.to_owned();
+            slot.dirty = current != pushed_text;
+        });
+    }
+
+    /// Sessions on `home` that still have unsynced local draft edits (for example, written while
+    /// offline and waiting to flush on reconnect).
+    pub(crate) fn dirty_sessions_for(&self, home: &Path) -> Vec<SessionId> {
+        self.sync.with(|all| {
+            all.iter()
+                .filter(|((at, _), slot)| at == home && slot.dirty)
+                .map(|((_, session), _)| session.clone())
+                .collect()
+        })
+    }
+
+    /// Reconciles synced session drafts carried in `sessions` from `home`.
+    ///
+    /// Ignores self-echoes (`origin == self.origin`) and avoids overwriting an actively composing,
+    /// rewind-editing, or locally dirty composer.
+    pub(crate) fn apply_remote(&self, home: &Path, sessions: &[SessionSummary]) {
+        let known: HashSet<&SessionId> = sessions.iter().map(|s| &s.id).collect();
+        self.sync.with(|all| all.retain(|(at, id), _| at != home || known.contains(id)));
+
+        let my_origin = self.origin.get();
+        let shown = self.shown.get();
+        let composing = self.composing.get();
+
+        for session in sessions {
+            let Some(remote) = &session.draft else {
+                continue;
+            };
+            if remote.rev == 0 {
+                continue;
+            }
+            let key = (home.to_path_buf(), session.id.clone());
+            let is_shown = shown.as_ref().is_some_and(|(at, open)| at == home && open.as_ref() == Some(&session.id));
+            let is_self_echo = !remote.origin.is_empty() && remote.origin == my_origin;
+
+            let should_apply = self.sync.with(|all| {
+                let slot = all.entry(key.clone()).or_default();
+                if remote.rev <= slot.seen_rev {
+                    return false;
+                }
+                slot.seen_rev = remote.rev;
+                if is_self_echo {
+                    if !slot.dirty {
+                        slot.synced_text = remote.text.clone();
+                    }
+                    return false;
+                }
+                if is_shown {
+                    let editing = self.editing.get_untracked().is_some();
+                    if composing || editing || slot.dirty {
+                        let local = self.draft.get_untracked();
+                        slot.synced_text = remote.text.clone();
+                        if !editing {
+                            slot.dirty = local != remote.text;
+                        }
+                        return false;
+                    }
+                } else {
+                    let aside_editing = self.aside.with(|aside| {
+                        aside
+                            .get(&Slot::Session(home.to_path_buf(), session.id.clone()))
+                            .is_some_and(|u| u.editing.is_some())
+                    });
+                    if aside_editing || slot.dirty {
+                        let local = self.aside.with(|aside| {
+                            aside
+                                .get(&Slot::Session(home.to_path_buf(), session.id.clone()))
+                                .map(|u| u.draft.clone())
+                                .unwrap_or_default()
+                        });
+                        slot.synced_text = remote.text.clone();
+                        if !aside_editing {
+                            slot.dirty = local != remote.text;
+                        }
+                        return false;
+                    }
+                }
+                slot.synced_text = remote.text.clone();
+                slot.dirty = false;
+                true
+            });
+
+            if !should_apply {
+                continue;
+            }
+            if is_shown {
+                if self.draft.get_untracked() != remote.text {
+                    self.draft.set(remote.text.clone());
+                }
+            } else {
+                let slot_key = Slot::Session(home.to_path_buf(), session.id.clone());
+                self.aside.with(|aside| {
+                    let entry = aside.entry(slot_key.clone()).or_default();
+                    entry.draft = remote.text.clone();
+                    if *entry == Unsent::default() {
+                        aside.remove(&slot_key);
+                    }
+                });
+            }
+        }
+    }
+
+    /// Drops draft sync state and off-screen session drafts belonging to `home` (e.g. on unpair).
+    pub(crate) fn forget_host(&self, home: &Path) {
+        self.sync.with(|all| all.retain(|(at, _), _| at != home));
+        self.aside.with(|all| {
+            all.retain(|slot, _| match slot {
+                Slot::New => true,
+                Slot::Session(at, _) => at != home,
+            });
+        });
+    }
+
+    fn session_draft_state(&self, home: &Path, session: &SessionId) -> (String, bool) {
+        let is_shown = self
+            .shown
+            .with(|shown| shown.as_ref().is_some_and(|(at, open)| at == home && open.as_ref() == Some(session)));
+        if is_shown {
+            (self.draft.get_untracked(), self.editing.get_untracked().is_some())
+        } else {
+            self.aside.with(|all| {
+                all.get(&Slot::Session(home.to_path_buf(), session.clone()))
+                    .map(|u| (u.draft.clone(), u.editing.is_some()))
+                    .unwrap_or_default()
+            })
+        }
     }
 
     pub(crate) fn hold_for_fork(&self, words: Option<String>) {
@@ -413,5 +683,192 @@ mod tests {
         // Session draft stayed intact throughout.
         drafts.speak_to(pc_open);
         assert_eq!(drafts.draft.get_untracked(), "Session note");
+    }
+
+    fn summary_with_draft(id: &str, draft: Option<alton_proto::SessionDraft>) -> SessionSummary {
+        SessionSummary {
+            id: SessionId(id.into()),
+            title: id.into(),
+            asked: None,
+            projects: Vec::new(),
+            state: alton_proto::SessionState::Done,
+            says: String::new(),
+            updated_ms: 0,
+            settled: false,
+            next: None,
+            request: None,
+            changes: None,
+            handed: None,
+            attached: None,
+            chosen: Vec::new(),
+            held: Vec::new(),
+            agent: String::new(),
+            agents: Vec::new(),
+            since_ms: 0,
+            turns: 1,
+            archived: false,
+            created_ms: 0,
+            tasks: Vec::new(),
+            ci: None,
+            forks: false,
+            worktree_branch: None,
+            claims: Vec::new(),
+            links: Vec::new(),
+            plugin_links: Vec::new(),
+            pr_watch: None,
+            paused: None,
+            from: None,
+            role: None,
+            pinned: false,
+            context_usage: None,
+            draft,
+        }
+    }
+
+    #[test]
+    fn remote_draft_sync_applies_clears_ignores_echoes_and_protects_active_edits() {
+        let runtime = nsh_core::element::Runtime::default();
+        let _entered = runtime.enter();
+        let drafts = Drafts::with_origin("mac-1");
+        let home = PathBuf::from("home");
+        let w1 = SessionId("w1".into());
+        let w2 = SessionId("w2".into());
+
+        drafts.speak_to((home.clone(), Some(w1.clone())));
+
+        // Incoming remote draft updates the shown composer when clean.
+        drafts.apply_remote(
+            &home,
+            &[
+                summary_with_draft(
+                    "w1",
+                    Some(alton_proto::SessionDraft {
+                        text: "commit".into(),
+                        rev: 1,
+                        updated_ms: 10,
+                        origin: "ios-2".into(),
+                    }),
+                ),
+                summary_with_draft(
+                    "w2",
+                    Some(alton_proto::SessionDraft {
+                        text: "background draft".into(),
+                        rev: 1,
+                        updated_ms: 10,
+                        origin: "ios-2".into(),
+                    }),
+                ),
+            ],
+        );
+        assert_eq!(drafts.draft().get_untracked(), "commit");
+        assert!(drafts.note_local_edit().is_none(), "remote-applied draft is not dirty");
+
+        // Switching to w2 shows its synced background draft without marking either dirty.
+        assert_eq!(drafts.speak_to((home.clone(), Some(w2.clone()))), None);
+        assert_eq!(drafts.draft().get_untracked(), "background draft");
+        assert!(drafts.note_local_edit().is_none());
+
+        // Local edit marks w2 dirty; pushing & self-echo never clobber subsequent typing.
+        drafts.draft().set("local edit".into());
+        assert_eq!(drafts.note_local_edit(), Some((home.clone(), w2.clone())));
+        let (text, origin) = drafts.take_pending_push(&home, &w2).expect("pending push");
+        assert_eq!((text.as_str(), origin.as_str()), ("local edit", "mac-1"));
+        drafts.mark_pushed(&home, &w2, &text);
+        assert!(drafts.take_pending_push(&home, &w2).is_none());
+
+        // User keeps typing before the echo arrives.
+        drafts.draft().set("local edit more".into());
+        assert_eq!(drafts.note_local_edit(), Some((home.clone(), w2.clone())));
+        drafts.apply_remote(
+            &home,
+            &[
+                summary_with_draft("w1", None),
+                summary_with_draft(
+                    "w2",
+                    Some(alton_proto::SessionDraft {
+                        text: "local edit".into(),
+                        rev: 2,
+                        updated_ms: 20,
+                        origin: "mac-1".into(),
+                    }),
+                ),
+            ],
+        );
+        assert_eq!(drafts.draft().get_untracked(), "local edit more", "self-echo must not clobber newer local text");
+
+        // Switching away from a dirty session returns it for immediate flush.
+        assert_eq!(drafts.speak_to((home.clone(), Some(w1.clone()))), Some((home.clone(), w2.clone())));
+        assert_eq!(drafts.take_pending_push(&home, &w2), Some(("local edit more".into(), "mac-1".into())));
+
+        // IME composing protects the shown editor from incoming remote overwrites.
+        drafts.set_composing(true);
+        drafts.apply_remote(
+            &home,
+            &[summary_with_draft(
+                "w1",
+                Some(alton_proto::SessionDraft {
+                    text: "from phone while composing".into(),
+                    rev: 2,
+                    updated_ms: 30,
+                    origin: "ios-2".into(),
+                }),
+            )],
+        );
+        assert_eq!(drafts.draft().get_untracked(), "commit");
+        drafts.set_composing(false);
+
+        // Sending via take() clears dirty state so a pending debounce timer will not re-upload.
+        drafts.draft().set("about to send".into());
+        assert!(drafts.note_local_edit().is_some());
+        let _ = drafts.take("about to send".into());
+        assert!(drafts.take_pending_push(&home, &w1).is_none());
+
+        // Host-side clear (origin == "") clears a clean remote draft.
+        drafts.apply_remote(
+            &home,
+            &[summary_with_draft(
+                "w1",
+                Some(alton_proto::SessionDraft {
+                    text: "from phone".into(),
+                    rev: 3,
+                    updated_ms: 40,
+                    origin: "ios-2".into(),
+                }),
+            )],
+        );
+        assert_eq!(drafts.draft().get_untracked(), "from phone");
+        drafts.apply_remote(
+            &home,
+            &[summary_with_draft(
+                "w1",
+                Some(alton_proto::SessionDraft { text: String::new(), rev: 4, updated_ms: 50, origin: String::new() }),
+            )],
+        );
+        assert_eq!(drafts.draft().get_untracked(), "");
+
+        // Rewind-editing does not push to shared draft, and cancel_edit restores synced text.
+        drafts.apply_remote(
+            &home,
+            &[summary_with_draft(
+                "w1",
+                Some(alton_proto::SessionDraft {
+                    text: "synced follow-up".into(),
+                    rev: 5,
+                    updated_ms: 60,
+                    origin: "ios-2".into(),
+                }),
+            )],
+        );
+        drafts.edit(2, "earlier turn words");
+        assert!(drafts.note_local_edit().is_none());
+        assert!(drafts.take_pending_push(&home, &w1).is_none());
+        drafts.cancel_edit();
+        assert_eq!(drafts.editing().get_untracked(), None);
+        assert_eq!(drafts.draft().get_untracked(), "synced follow-up");
+
+        // Oversized drafts are never pushed.
+        drafts.draft().set("a".repeat(MAX_DRAFT_BYTES + 1));
+        assert!(drafts.note_local_edit().is_none());
+        assert!(drafts.take_pending_push(&home, &w1).is_none());
     }
 }

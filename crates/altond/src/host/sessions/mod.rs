@@ -410,7 +410,13 @@ impl Sessions {
     }
 
     pub(super) fn send(self: &Arc<Self>, said: &Saying, screen: Screen) -> Result<Sent> {
-        self.send_inner(said, screen, None, None)
+        let sent = self.send_inner(said, screen, None, None)?;
+        if said.from.is_none()
+            && let Some(session) = &said.session
+        {
+            let _ = self.clear_draft(session);
+        }
+        Ok(sent)
     }
 
     pub(super) fn send_from_plugin(self: &Arc<Self>, said: &Saying, plugin: &str) -> Result<Sent> {

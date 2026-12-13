@@ -111,6 +111,7 @@ mod tests {
             role: None,
             pinned: false,
             context_usage: None,
+            draft: None,
         }
     }
 

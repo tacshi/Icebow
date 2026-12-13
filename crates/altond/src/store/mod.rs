@@ -276,7 +276,7 @@ pub(super) const SUMMARY: &str = "SELECT id, title, state, says, updated_ms,
             'title', title, 'url', url, 'canvas', canvas))
         FROM (SELECT plugin, item_id, kind_label, title, url, canvas
               FROM session_plugin_links WHERE session_id = sessions.id ORDER BY linked_ms)),
-    context_usage
+    context_usage, draft
     FROM sessions";
 
 fn agents_from(kept: Option<String>) -> Vec<String> {
@@ -353,6 +353,7 @@ pub(super) fn summary(row: &rusqlite::Row<'_>) -> rusqlite::Result<SessionSummar
         role: row.get::<_, Option<String>>(30)?.and_then(|kept| serde_json::from_str(&kept).ok()),
         pinned: row.get(31)?,
         context_usage: row.get::<_, Option<String>>(33)?.and_then(|kept| serde_json::from_str(&kept).ok()),
+        draft: row.get::<_, Option<String>>(34)?.and_then(|kept| serde_json::from_str(&kept).ok()),
     })
 }
 

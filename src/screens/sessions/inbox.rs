@@ -729,6 +729,7 @@ pub(super) fn gone(id: &SessionId) -> SessionSummary {
     SessionSummary {
         pinned: false,
         context_usage: None,
+        draft: None,
         id: id.clone(),
         title: String::new(),
         asked: None,

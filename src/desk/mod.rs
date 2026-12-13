@@ -212,7 +212,9 @@ impl Desk {
         };
         effect(move || {
             let to = desk.current().line_of();
-            untracked(|| desk.drafts.speak_to(to));
+            if let Some((prev_home, prev_session)) = untracked(|| desk.drafts.speak_to(to)) {
+                untracked(|| desk.flush_draft_for(&prev_home, &prev_session));
+            }
         });
         effect(move || {
             let asked = desk.asked.get();
@@ -235,6 +237,7 @@ impl Desk {
             }
         });
         desk.watch_role_invocations();
+        desk.watch_drafts();
         desk.watch_shared_config();
         desk.watch_hosts();
         desk.look();
@@ -290,6 +293,43 @@ impl Desk {
                 }
             });
         });
+    }
+
+    /// Debounced cross-device sync for unsent existing-session composer drafts.
+    fn watch_drafts(self) {
+        const DRAFT_SYNC_DEBOUNCE: std::time::Duration = std::time::Duration::from_millis(500);
+        let sync_seq = stored(0_u64);
+        effect(move || {
+            let _ = self.drafts.draft().get();
+            let Some((home, session)) = untracked(|| self.drafts.note_local_edit()) else {
+                return;
+            };
+            let seq = sync_seq.with(|s| {
+                *s = s.wrapping_add(1);
+                *s
+            });
+            self.owner.run(|| {
+                drop(spawn(async move {
+                    timer(DRAFT_SYNC_DEBOUNCE).await;
+                    if sync_seq.get() != seq {
+                        return;
+                    }
+                    self.flush_draft_for(&home, &session);
+                }));
+            });
+        });
+    }
+
+    pub(crate) fn flush_draft_for(&self, home: &Path, session: &SessionId) {
+        if let Some(host) = self.hosts.with_untracked(|all| all.iter().find(|h| h.place().home() == home).copied()) {
+            host.flush_draft_for(session);
+        }
+    }
+
+    pub(crate) fn flush_current_draft(&self) {
+        if let Some((home, session)) = self.drafts.shown_session() {
+            self.flush_draft_for(&home, &session);
+        }
     }
 
     /// Cross-device LWW reconciliation for portable user config (roles + instructions).

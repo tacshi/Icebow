@@ -436,4 +436,18 @@ impl Sessions {
         }
         Ok(())
     }
+
+    pub(in crate::host) fn set_draft(self: &Arc<Self>, session: &SessionId, text: &str, origin: &str) -> Result<()> {
+        if let Some(event) = self.store().set_draft(session, text, origin)? {
+            self.tell(Change::Shell(event));
+        }
+        Ok(())
+    }
+
+    pub(super) fn clear_draft(self: &Arc<Self>, session: &SessionId) -> Result<()> {
+        if let Some(event) = self.store().set_draft(session, "", "")? {
+            self.tell(Change::Shell(event));
+        }
+        Ok(())
+    }
 }

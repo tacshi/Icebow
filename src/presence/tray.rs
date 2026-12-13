@@ -275,6 +275,7 @@ mod tests {
             SessionSummary {
                 pinned: false,
                 context_usage: None,
+                draft: None,
                 id: SessionId(id.into()),
                 title: title.into(),
                 asked: None,
