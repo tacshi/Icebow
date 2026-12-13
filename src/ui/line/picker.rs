@@ -991,6 +991,21 @@ fn chat_machine_tip(name: &str, here: bool, says: &str) -> SharedString {
     }
 }
 
+fn wide_ios_chat_row() -> bool {
+    os() == Os::Ios && !tokens::compact()
+}
+
+fn chat_machine_button() -> ButtonElement {
+    let button = nsh_base::button().flex_row().flex_shrink_0().items_center().px_2();
+    if wide_ios_chat_row() {
+        let height = crate::ui::button::Size::Xs.height();
+        let reach = px((tokens::touch_target() - height) / 2.0);
+        button.h(px(height)).hit_slop(EdgeInsets { top: reach, bottom: reach, ..Default::default() })
+    } else {
+        button.h(px(tokens::small()))
+    }
+}
+
 fn chat_machine_pill(
     machine: ReadSignal<ChatMachine>,
     picked: impl Fn() -> bool + Copy + 'static,
@@ -1007,14 +1022,9 @@ fn chat_machine_pill(
         label(name, Type::Meta).number_of_lines(1).max_w(px(120.0)).style_when(active, |s| s.font_weight(STRONG));
     let check =
         when(active, || view().flex_shrink_0().text_color(|| tokens::ink(Ink::Live)).child(icon(Icon::Check, 13.0)));
-    let mut pill = nsh_base::button()
+    let mut pill = chat_machine_button()
         .test_id(&format!("just-chat-machine-{key}"))
-        .h(px(tokens::small()))
-        .flex_row()
-        .flex_shrink_0()
-        .items_center()
         .gap_1p5()
-        .px_2()
         .rounded(|| tokens::corner(Corner::Small))
         .border_1()
         .border_color(move || if active() { tokens::ink(Ink::Live) } else { theme().border })
@@ -1089,14 +1099,9 @@ fn chat_machine_overflow(
         SharedString::from(if n == 1 { "1 more machine".to_owned() } else { format!("{n} more machines") })
     };
     let scale = motion::press_scale(false);
-    let trigger = nsh_base::button()
+    let trigger = chat_machine_button()
         .test_id("just-chat-machines-more")
-        .h(px(tokens::small()))
-        .flex_row()
-        .flex_shrink_0()
-        .items_center()
         .gap_1()
-        .px_2()
         .rounded(|| tokens::corner(Corner::Small))
         .border_1()
         .border_color(|| theme().border)
@@ -1186,7 +1191,7 @@ pub fn just_chat_row(
     on_pick_machine: impl Fn(&SharedString) + Copy + 'static,
 ) -> AnyElement {
     let multi = computed(move || machines().len() > 1);
-    let compact_layout = computed(tokens::fingers);
+    let compact_layout = computed(|| tokens::fingers() && !wide_ios_chat_row());
     dynamic(move || {
         let is_multi = multi.get();
         let is_compact = compact_layout.get();
@@ -1772,6 +1777,26 @@ mod tests {
         app.wait_for("label:This Mac").unwrap();
         app.press("label:This Mac").unwrap();
         app.wait_for("text:State: This Mac · Just chat").unwrap();
+    }
+
+    #[test]
+    fn just_chat_row_wide_ios_keeps_small_machine_buttons_on_the_right() {
+        use nsh_engine::{EngineConfig, Root};
+
+        let mut config = EngineConfig::new(Root::of::<MachineAndChatBench>());
+        config.environment.os = Os::Ios;
+        config.viewport = Size { width: px(820.0), height: px(1024.0) };
+        let mut app = nsh_testing::Headless::start(config).unwrap();
+        app.wait_for("id:just-chat-machines-more").unwrap();
+        let row = app.screen().layout("id:just-chat-row").unwrap().unwrap().bounds;
+        for id in ["just-chat-machine-mac", "just-chat-machine-pc", "just-chat-machines-more"] {
+            let pill = app.screen().layout(&format!("id:{id}")).unwrap().unwrap().bounds;
+            assert_eq!(pill.size.height.0, 28.0);
+            assert!(pill.origin.x.0 > row.origin.x.0 + row.size.width.0 / 2.0);
+            assert!((pill.origin.y.0 + 14.0 - row.origin.y.0 - row.size.height.0 / 2.0).abs() < 1.0);
+        }
+        app.press("id:just-chat-machine-pc").unwrap();
+        app.wait_for("text:State: ROCKYPC · Just chat").unwrap();
     }
 
     #[test]
