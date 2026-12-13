@@ -265,7 +265,7 @@ pub fn group<M>(
     group_with_action(name, tone, count, None::<View>, empty, content)
 }
 
-pub fn group_with_action<A, M>(
+fn group_with_action<A, M>(
     name: impl IntoReactive<SharedString>,
     tone: Tone,
     count: impl Fn() -> usize + Copy + 'static,

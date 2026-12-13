@@ -4,7 +4,7 @@
 use std::rc::Rc;
 
 use alton_client::Link;
-use alton_proto::{HostSettings, SessionSummary};
+use alton_proto::{HostSettings, RexHostState, SessionSummary};
 use nsh_core::prelude::*;
 
 use super::super::{
@@ -213,7 +213,34 @@ pub(super) fn open_search(desk: Desk, finder: ElementRef) {
     finder.focus();
 }
 
+pub(super) fn new_session_label(desk: Desk, rex_open: rex::Open) -> SharedString {
+    if rex_open.tab() == rex::SidebarTab::Rex && any_rex_shown(desk) {
+        "New Rex session".into()
+    } else {
+        "New session".into()
+    }
+}
+
+pub(super) fn start_new_rex(desk: Desk, rex_open: rex::Open) {
+    let target_host = untracked(|| {
+        desk.hosts()
+            .into_iter()
+            .find(|h| {
+                h.rex_cache().with_untracked(|r| {
+                    r.list.as_ref().is_some_and(|l| l.hosts.iter().any(|rh| rh.state == RexHostState::Connected))
+                })
+            })
+            .or_else(|| desk.hosts().into_iter().find(|h| h.rex_shown()))
+            .unwrap_or_else(|| desk.current())
+    });
+    rex_open.start_creating(desk, target_host);
+}
+
 pub(super) fn new_session(desk: Desk, field: LineField, composing: Signal<bool>, rex_open: rex::Open) {
+    if untracked(|| rex_open.tab() == rex::SidebarTab::Rex && any_rex_shown(desk)) {
+        start_new_rex(desk, rex_open);
+        return;
+    }
     batch(|| {
         desk.set_glancing(false);
         rex_open.close();

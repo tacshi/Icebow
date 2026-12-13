@@ -11,7 +11,7 @@ use super::super::{
     settings::{self, Open},
     simulator, terminal, tray,
 };
-use super::chrome::{away, bar_title, beside, list_away, new_session, quota_entries};
+use super::chrome::{away, bar_title, beside, list_away, new_session, new_session_label, quota_entries};
 use crate::{
     desk::Desk,
     host::Host,
@@ -66,7 +66,7 @@ impl Bars {
             "new-session",
             Icon::Compose,
             "square.and.pencil",
-            || "New session".into(),
+            move || new_session_label(desk, rex),
             move || new_session(desk, field, composing, rex),
         )
         .shown_when(move || desk.current().has_host())
