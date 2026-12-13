@@ -363,6 +363,13 @@ impl Shells {
             .with(|all| all.iter().filter(|shell| shell.ended.is_none() && in_scope(shell, scope.as_ref())).count())
     }
 
+    pub(crate) fn scoped_shells(&self) -> Vec<Shell> {
+        let scope = self.scope.get();
+        self.listed.with(|all| {
+            all.iter().filter(|shell| shell.ended.is_none() && in_scope(shell, scope.as_ref())).cloned().collect()
+        })
+    }
+
     pub(crate) fn label(&self, pane: PaneId) -> Option<SharedString> {
         self.labels.with(|labels| labels.get(&pane).cloned())
     }

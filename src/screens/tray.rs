@@ -1164,6 +1164,7 @@ mod tests {
             agent: false,
             command: Some("npm run dev".into()),
             dev_server: Some(alton_proto::DevServer { name: Some("web".into()), port, url: None }),
+            program_status: None,
         };
         assert_eq!(dev_server_says(&make(Some(5173), None)), "web \u{b7} localhost:5173");
         assert_eq!(dev_server_chip_says(&make(Some(5173), None)), "web \u{b7} :5173");

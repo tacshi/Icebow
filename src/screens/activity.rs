@@ -5,6 +5,7 @@ use nsh_core::prelude::*;
 use crate::{
     desk::{Desk, Listed},
     host::Host,
+    screens::panels::rex,
     ui::{Corner, Ink, STRONG, Type, corner, ink, label, quiet_search},
 };
 
@@ -34,9 +35,16 @@ impl Kind {
 }
 
 #[derive(Clone, PartialEq)]
+enum ActivityTarget {
+    Session(SessionId),
+    Rex(rex::RexSessionRow),
+}
+
+#[derive(Clone, PartialEq)]
 struct ActivityItem {
     host: Host,
-    id: SessionId,
+    target: ActivityTarget,
+    id_label: String,
     title: String,
     folder: String,
     computer: SharedString,
@@ -53,6 +61,15 @@ fn classify(state: SessionState, settled: bool, archived: bool) -> Option<Kind> 
         SessionState::Running => Some(Kind::Working),
         SessionState::Done | SessionState::Stopped if !settled => Some(Kind::Done),
         _ => None,
+    }
+}
+
+fn classify_rex(state: rex::RexRowState) -> Option<Kind> {
+    match state {
+        rex::RexRowState::Blocked | rex::RexRowState::Error => Some(Kind::NeedsYou),
+        rex::RexRowState::Working => Some(Kind::Working),
+        rex::RexRowState::Done => Some(Kind::Done),
+        rex::RexRowState::Idle => None,
     }
 }
 
@@ -74,7 +91,7 @@ fn activity_summary(needs: usize, working: usize, done: usize) -> String {
     if parts.is_empty() { "All quiet".to_owned() } else { parts.join(" \u{00b7} ") }
 }
 
-fn collect_activity(desk: Desk) -> Vec<ActivityItem> {
+fn collect_activity(desk: Desk, rex_open: rex::Open) -> Vec<ActivityItem> {
     let mut items: Vec<ActivityItem> = desk
         .sessions()
         .into_iter()
@@ -82,9 +99,11 @@ fn collect_activity(desk: Desk) -> Vec<ActivityItem> {
             let kind = classify(session.state, session.settled, session.archived)?;
             let folder = session.projects.first().cloned().unwrap_or_else(|| "Chat".to_owned());
             let title = if session.title.is_empty() { session.id.0.clone() } else { session.title };
+            let id_label = session.id.0.clone();
             Some(ActivityItem {
                 host,
-                id: session.id,
+                target: ActivityTarget::Session(session.id),
+                id_label,
                 title,
                 folder,
                 computer: host.computer_name(),
@@ -93,6 +112,26 @@ fn collect_activity(desk: Desk) -> Vec<ActivityItem> {
             })
         })
         .collect();
+    for host in desk.hosts() {
+        let Some(list) = host.rex_cache().with(|r| r.list.clone()) else { continue };
+        for row in rex::group_sessions(&list) {
+            let state = rex_open.effective_session_state(host, &row);
+            let Some(kind) = classify_rex(state) else { continue };
+            let title = rex::sidebar_session_title(&row);
+            let folder = format!("Rex \u{00b7} {}", row.host_display());
+            let id_label = row.session_id.clone();
+            items.push(ActivityItem {
+                host,
+                target: ActivityTarget::Rex(row),
+                id_label,
+                title,
+                folder,
+                computer: host.computer_name(),
+                kind,
+                updated_ms: 0,
+            });
+        }
+    }
     items.sort_by_key(|item| (item.kind.rank(), std::cmp::Reverse(item.updated_ms)));
     items
 }
@@ -105,7 +144,7 @@ fn matches_filter(item: &ActivityItem, filter: &str) -> bool {
     q.split_whitespace().all(|token| {
         item.title.to_lowercase().contains(token)
             || item.folder.to_lowercase().contains(token)
-            || item.id.0.to_lowercase().contains(token)
+            || item.id_label.to_lowercase().contains(token)
             || item.computer.to_lowercase().contains(token)
             || item.kind.text().to_lowercase().contains(token)
     })
@@ -126,10 +165,10 @@ fn pill_label(needs: usize, working: usize, done: usize) -> String {
 /// Contextual top-bar live Activity pill & popover: only shown when `visible()` (sidebar hidden or
 /// stage full-screen) and at least one session needs attention, is working, or is done
 /// (unsettled).
-pub(crate) fn button(desk: Desk, visible: impl Fn() -> bool + Copy + 'static) -> impl IntoElement {
+pub(crate) fn button(desk: Desk, rex_open: rex::Open, visible: impl Fn() -> bool + Copy + 'static) -> impl IntoElement {
     let open = signal(false);
     let filter = signal(String::new());
-    let items = computed(move || collect_activity(desk));
+    let items = computed(move || collect_activity(desk, rex_open));
 
     let counts = computed(move || {
         items.with(|all| {
@@ -244,13 +283,24 @@ pub(crate) fn button(desk: Desk, visible: impl Fn() -> bool + Copy + 'static) ->
                             Kind::Working => ink(Ink::Live),
                             Kind::Done => theme().muted_foreground,
                         };
-                        let place = if several {
-                            format!("{} \u{00b7} {} \u{00b7} {}", item.folder, item.id.0, item.computer)
-                        } else {
-                            format!("{} \u{00b7} {}", item.folder, item.id.0)
+                        let place = match &item.target {
+                            ActivityTarget::Session(_) => {
+                                if several {
+                                    format!("{} \u{00b7} {} \u{00b7} {}", item.folder, item.id_label, item.computer)
+                                } else {
+                                    format!("{} \u{00b7} {}", item.folder, item.id_label)
+                                }
+                            }
+                            ActivityTarget::Rex(_) => {
+                                if several {
+                                    format!("{} \u{00b7} {}", item.folder, item.computer)
+                                } else {
+                                    item.folder.clone()
+                                }
+                            }
                         };
                         let host = item.host;
-                        let id = item.id.clone();
+                        let target = item.target.clone();
                         let row = crate::ui::pressable()
                             .flex_row()
                             .items_center()
@@ -263,7 +313,10 @@ pub(crate) fn button(desk: Desk, visible: impl Fn() -> bool + Copy + 'static) ->
                             .on_press(move || {
                                 open.set(false);
                                 filter.set(String::new());
-                                desk.open_on(&host, &id);
+                                match &target {
+                                    ActivityTarget::Session(id) => desk.open_on(&host, id),
+                                    ActivityTarget::Rex(session) => rex_open.pick_session(desk, host, session),
+                                }
                             })
                             .child(view().size(px(7.0)).rounded_full().flex_shrink_0().bg(dot_color))
                             .child(
@@ -337,6 +390,15 @@ mod tests {
         assert_eq!(classify(SessionState::Done, false, false), Some(Kind::Done));
         assert_eq!(classify(SessionState::Done, true, false), None);
         assert_eq!(classify(SessionState::Waiting, false, true), None);
+    }
+
+    #[test]
+    fn classifies_rex_states_into_activity_tiers() {
+        assert_eq!(classify_rex(rex::RexRowState::Blocked), Some(Kind::NeedsYou));
+        assert_eq!(classify_rex(rex::RexRowState::Error), Some(Kind::NeedsYou));
+        assert_eq!(classify_rex(rex::RexRowState::Working), Some(Kind::Working));
+        assert_eq!(classify_rex(rex::RexRowState::Done), Some(Kind::Done));
+        assert_eq!(classify_rex(rex::RexRowState::Idle), None);
     }
 
     #[test]

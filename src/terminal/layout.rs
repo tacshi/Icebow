@@ -496,6 +496,7 @@ mod tests {
             agent: false,
             command: None,
             dev_server: None,
+            program_status: None,
         }
     }
 

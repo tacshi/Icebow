@@ -533,8 +533,8 @@ fn group_sessions_aggregates_panes_preserves_order_and_picks_blocked_primary() {
     let sess = &sessions[0];
     assert_eq!(sess.session_id, "sess:1");
     assert_eq!(sidebar_session_title(sess), "main");
-    assert!(sess.is_blocked());
     assert_eq!(sess.aggregate_state(), RexRowState::Blocked);
+    assert!(sess.aggregate_state().is_attention());
     assert_eq!(sess.primary_pane().map(|p| p.target.block_id.as_str()), Some("block:blocked"));
     // Server block order is preserved inside the session for stable pane tabs (non-terminal skipped).
     let tab_ids: Vec<&str> = sess.panes.iter().map(|p| p.target.block_id.as_str()).collect();
@@ -1485,6 +1485,63 @@ fn new_pane_form_preselects_initial_rex_host_and_submits_it() -> Result<(), Box<
     app.press("id:rex-new-submit")?;
     assert_eq!(chosen.lock().unwrap().as_slice(), &["bwg"]);
     Ok(())
+}
+
+#[test]
+fn acked_rex_states_settle_done_to_idle_and_repromote_after_new_run() {
+    use super::AckedRexStates;
+
+    let mut snap = RexListSnapshot {
+        hosts: vec![RexHostDetail {
+            id: "studio".into(),
+            label: "Studio".into(),
+            state: RexHostState::Connected,
+            sessions: vec![RexSessionInfo {
+                session_id: "sess:1".into(),
+                label: "build".into(),
+                blocks: vec![RexBlockInfo {
+                    block_id: "blk:1".into(),
+                    label: "cargo".into(),
+                    creator_name: "com.superlogical.terminal".into(),
+                    program_state: Some("done".into()),
+                    program_detail: Some("All tests passed".into()),
+                    ..RexBlockInfo::default()
+                }],
+            }],
+            ..RexHostDetail::default()
+        }],
+        rex_reply_hint: String::new(),
+    };
+
+    let mut acked = AckedRexStates::default();
+    let sessions = group_sessions(&snap);
+    assert_eq!(acked.effective_session_state("host-a", &sessions[0]), RexRowState::Done);
+
+    // Opening / acknowledging settles `Done` -> `Idle`.
+    assert!(acked.acknowledge_session("host-a", &sessions[0], false));
+    assert_eq!(acked.effective_session_state("host-a", &sessions[0]), RexRowState::Idle);
+
+    // Transitioning back to `working` prunes the old ack entry.
+    snap.hosts[0].sessions[0].blocks[0].program_state = Some("working".into());
+    snap.hosts[0].sessions[0].blocks[0].program_detail = Some("Running tests".into());
+    assert!(acked.prune_for_host("host-a", &snap));
+    let working = group_sessions(&snap);
+    assert_eq!(acked.effective_session_state("host-a", &working[0]), RexRowState::Working);
+
+    // Finishing a second time with the exact same `done` message re-promotes into `Done`.
+    snap.hosts[0].sessions[0].blocks[0].program_state = Some("done".into());
+    snap.hosts[0].sessions[0].blocks[0].program_detail = Some("All tests passed".into());
+    let done_again = group_sessions(&snap);
+    assert_eq!(acked.effective_session_state("host-a", &done_again[0]), RexRowState::Done);
+
+    // `error` stays in `Needs you` on passive view (`include_error = false`) and settles only on explicit ack.
+    snap.hosts[0].sessions[0].blocks[0].program_state = Some("error".into());
+    snap.hosts[0].sessions[0].blocks[0].program_detail = Some("Exit 1".into());
+    let errored = group_sessions(&snap);
+    assert!(!acked.acknowledge_session("host-a", &errored[0], false));
+    assert_eq!(acked.effective_session_state("host-a", &errored[0]), RexRowState::Error);
+    assert!(acked.acknowledge_session("host-a", &errored[0], true));
+    assert_eq!(acked.effective_session_state("host-a", &errored[0]), RexRowState::Idle);
 }
 
 #[test]

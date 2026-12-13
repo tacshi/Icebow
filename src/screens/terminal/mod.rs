@@ -1,6 +1,6 @@
 use std::{cell::Cell, collections::HashMap, rc::Rc};
 
-use alton_proto::{Cells, Quote, SessionId, Shell, TerminalId};
+use alton_proto::{Cells, ProgramStatus, Quote, SessionId, Shell, TerminalId};
 use nsh_base::{
     MenuButtonItem, PopoverEvent, TerminalEvent, input, popover, tab as base_tab, tabs as base_tabs, theme,
 };
@@ -16,8 +16,8 @@ use crate::{
     stage::{Stage, Surface, SurfaceBadge, SurfaceContext, SurfaceId, SurfaceScope, SurfaceSpec},
     terminal::{Across, Divider, Shells, Slot, Start, TabHead, Way},
     ui::{
-        BarButton, Corner, INSTANT, Icon, LineField, MinimapPulse, SwipeRule, TerminalDockTab, TerminalMiniPane, Type,
-        corner, icon_of, label, small_icon_button, swipe_committed, swipe_exit, swipe_spring, system_menu,
+        BarButton, Corner, INSTANT, Icon, Ink, LineField, MinimapPulse, SwipeRule, TerminalDockTab, TerminalMiniPane,
+        Type, corner, icon_of, ink, label, small_icon_button, swipe_committed, swipe_exit, swipe_spring, system_menu,
         terminal_minimap_hud, terminal_stack_icon, terminal_tab_dock, tool_button,
     },
 };
@@ -106,6 +106,35 @@ fn tab_title(shell: Option<&Shell>, panes: usize) -> SharedString {
     let named = tab_base_name(shell);
     let ended = shell.is_some_and(|shell| shell.ended.is_some());
     format_tab_title(&named, panes, ended)
+}
+
+fn program_status_rank(status: Option<&ProgramStatus>) -> Option<u8> {
+    match status.map(|s| s.state.as_str()) {
+        Some("blocked") => Some(0),
+        Some("error") => Some(1),
+        Some("working") => Some(2),
+        Some("done") => Some(3),
+        _ => None,
+    }
+}
+
+fn program_status_dot(status: Option<&ProgramStatus>) -> Option<AdaptiveColor> {
+    match status.map(|s| s.state.as_str()) {
+        Some("blocked") => Some(ink(Ink::Attention)),
+        Some("error") => Some(theme().destructive),
+        Some("working") => Some(ink(Ink::Live)),
+        Some("done") => Some(ink(Ink::Success)),
+        _ => None,
+    }
+}
+
+fn surface_badge_for(shells: &[Shell]) -> Option<SurfaceBadge> {
+    let best = shells.iter().filter_map(|s| program_status_rank(s.program_status.as_ref())).min();
+    match best {
+        Some(0 | 1) => Some(SurfaceBadge::Attention),
+        Some(2) => Some(SurfaceBadge::Live),
+        _ => (!shells.is_empty()).then_some(SurfaceBadge::Count(shells.len())),
+    }
 }
 
 fn resolved_titles(shells: Shells) -> Vec<SharedString> {
@@ -258,6 +287,13 @@ fn tab(
     };
     let pinned = move || head.get().pinned;
     let glyph = move || if pinned() { Icon::Agent } else { Icon::Terminal };
+    let status_dot = move || {
+        head.get()
+            .shell
+            .as_ref()
+            .and_then(|id| shells.shell(id))
+            .and_then(|s| program_status_dot(s.program_status.as_ref()))
+    };
     let content = dynamic(move || {
         if editing.get() {
             let commit_enter = commit;
@@ -314,6 +350,16 @@ fn tab(
         })
         .style_when(pinned, |s| s.pr_2p5())
         .child(view().flex_shrink_0().child(icon_of(glyph, 12.0)))
+        .child(when(
+            move || status_dot().is_some(),
+            move || {
+                view()
+                    .size(px(6.0))
+                    .flex_shrink_0()
+                    .rounded_full()
+                    .bg(move || status_dot().unwrap_or_else(|| theme().muted_foreground))
+            },
+        ))
         .child(content)
         .child(when(move || !pinned() && !editing.get(), close))
 }
@@ -1123,11 +1169,16 @@ fn dock_tabs_for(shells: Shells, titles: Memo<Vec<SharedString>>) -> Vec<Termina
                 .into_iter()
                 .map(|(rect, focused)| TerminalMiniPane { x: rect.x, y: rect.y, w: rect.w, h: rect.h, focused })
                 .collect();
+            let status_dot = head
+                .shell
+                .as_ref()
+                .and_then(|id| shells.shell(id))
+                .and_then(|s| program_status_dot(s.program_status.as_ref()));
             TerminalDockTab {
                 key: SharedString::from(head.first.tag()),
                 title,
                 icon: if head.pinned { Icon::Agent } else { Icon::Terminal },
-                status_dot: None,
+                status_dot,
                 pinned: head.pinned,
                 panes: head.panes,
                 split_rects,
@@ -1353,8 +1404,8 @@ impl Surface for TerminalSurface {
             keep_alive: true,
             available: computed(|| true),
             badge: computed(move || {
-                let count = active_host.get().shells().count();
-                (count > 0).then_some(SurfaceBadge::Count(count))
+                let open = active_host.get().shells().scoped_shells();
+                surface_badge_for(&open)
             }),
         }
     }
@@ -1479,6 +1530,7 @@ mod tests {
             agent: false,
             command: None,
             dev_server: None,
+            program_status: None,
         }
     }
 
@@ -1512,6 +1564,26 @@ mod tests {
             (None, "Leaflet".into(), 1, true),
         ];
         assert_eq!(disambiguate_titles(&entries), vec!["Alton 1", "Alton 2 +1", "Server", "Leaflet (ended)"]);
+    }
+
+    #[test]
+    fn surface_badge_reflects_highest_osc7501_program_status() {
+        let with_status = |state: Option<&str>| Shell {
+            program_status: state.map(|s| ProgramStatus { state: s.into(), kind: None, detail: None }),
+            ..shell("/Users/ada/Alton", None)
+        };
+        assert_eq!(surface_badge_for(&[]), None);
+        assert_eq!(surface_badge_for(&[with_status(None)]), Some(SurfaceBadge::Count(1)));
+        assert_eq!(surface_badge_for(&[with_status(Some("done"))]), Some(SurfaceBadge::Count(1)));
+        assert_eq!(surface_badge_for(&[with_status(None), with_status(Some("working"))]), Some(SurfaceBadge::Live));
+        assert_eq!(
+            surface_badge_for(&[with_status(Some("working")), with_status(Some("error"))]),
+            Some(SurfaceBadge::Attention)
+        );
+        assert_eq!(
+            surface_badge_for(&[with_status(Some("working")), with_status(Some("blocked"))]),
+            Some(SurfaceBadge::Attention)
+        );
     }
 
     #[test]

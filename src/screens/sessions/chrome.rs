@@ -1,8 +1,6 @@
 //! Shared status notices, quota/update/tunnel footers, and session navigation helpers used across
 //! the desktop, tablet, and phone session layouts.
 
-use std::rc::Rc;
-
 use alton_client::Link;
 use alton_proto::{HostSettings, RexHostState, SessionSummary};
 use nsh_core::prelude::*;
@@ -12,14 +10,13 @@ use super::super::{
     panels::rex,
     settings::{self, Open},
 };
-use super::inbox::{is_active_alton, needs_you};
 use crate::{
     desk::Desk,
     host::Host,
     keybindings::ActionId,
     ui::{
-        BarTitle, Icon, LineField, QuotaEntry, SidebarTabItem, TunnelRow, Updates, Updating, action_tooltip, bindable,
-        foot_icon_button, panes, quota_sheet, quota_strip, sidebar_tabs, tunnels_card, update_button,
+        BarTitle, Icon, LineField, QuotaEntry, TunnelRow, Updates, Updating, action_tooltip, bindable,
+        foot_icon_button, panes, quota_sheet, quota_strip, tunnels_card, update_button,
     },
 };
 
@@ -151,59 +148,6 @@ pub(super) fn rex_total_blocked_count(desk: Desk) -> usize {
     desk.hosts().into_iter().map(|h| h.rex_blocked_count()).sum()
 }
 
-pub(super) fn alton_active_count(desk: Desk) -> usize {
-    desk.sessions()
-        .into_iter()
-        .filter(|listed| listed.session.role.is_none() && is_active_alton(&listed.session))
-        .count()
-}
-
-pub(super) fn alton_needs_count(desk: Desk) -> usize {
-    desk.sessions().into_iter().filter(|listed| listed.session.role.is_none() && needs_you(&listed.session)).count()
-}
-
-/// The `Alton | Rex` segmented tab bar shown directly under Search whenever at least one Rex host
-/// is configured.
-pub(super) fn sidebar_source_tabs(desk: Desk, rex_open: rex::Open) -> impl IntoElement {
-    when(
-        move || any_rex_shown(desk),
-        move || {
-            let items = vec![
-                SidebarTabItem {
-                    key: rex::SidebarTab::Alton.key(),
-                    test_id: "sidebar-tab-alton",
-                    label: "Alton",
-                    icon: None,
-                    count: Rc::new(move || alton_active_count(desk)),
-                    attention: Rc::new(move || alton_needs_count(desk) > 0),
-                },
-                SidebarTabItem {
-                    key: rex::SidebarTab::Rex.key(),
-                    test_id: "sidebar-tab-rex",
-                    label: "Rex",
-                    icon: None,
-                    count: Rc::new(move || rex_total_live_count(desk)),
-                    attention: Rc::new(move || rex_total_blocked_count(desk) > 0),
-                },
-            ];
-            sidebar_tabs(
-                "Session source",
-                items,
-                move || rex_open.tab().key(),
-                move |key| {
-                    if untracked(|| desk.searching().is_some()) {
-                        desk.set_search(None);
-                    }
-                    match key {
-                        "rex" => rex_open.show_rex_tab(desk),
-                        _ => rex_open.set_tab(rex::SidebarTab::Alton),
-                    }
-                },
-            )
-        },
-    )
-}
-
 pub(super) fn open_search(desk: Desk, finder: ElementRef) {
     if !panes() {
         desk.current().close_session();
@@ -213,12 +157,8 @@ pub(super) fn open_search(desk: Desk, finder: ElementRef) {
     finder.focus();
 }
 
-pub(super) fn new_session_label(desk: Desk, rex_open: rex::Open) -> SharedString {
-    if rex_open.tab() == rex::SidebarTab::Rex && any_rex_shown(desk) {
-        "New Rex session".into()
-    } else {
-        "New session".into()
-    }
+pub(super) fn new_session_label(_desk: Desk, _rex_open: rex::Open) -> SharedString {
+    "New session".into()
 }
 
 pub(super) fn start_new_rex(desk: Desk, rex_open: rex::Open) {
@@ -237,14 +177,9 @@ pub(super) fn start_new_rex(desk: Desk, rex_open: rex::Open) {
 }
 
 pub(super) fn new_session(desk: Desk, field: LineField, composing: Signal<bool>, rex_open: rex::Open) {
-    if untracked(|| rex_open.tab() == rex::SidebarTab::Rex && any_rex_shown(desk)) {
-        start_new_rex(desk, rex_open);
-        return;
-    }
     batch(|| {
         desk.set_glancing(false);
         rex_open.close();
-        rex_open.set_tab(rex::SidebarTab::Alton);
         if !desk.current().connected()
             && let Some(connected) = desk.hosts().into_iter().find(|host| host.has_host() && host.connected())
         {
@@ -280,24 +215,6 @@ fn github_button(desk: Desk, gh: github::Open) -> impl IntoElement {
             )
         },
     )
-}
-
-fn rex_live_count(host: Host) -> usize {
-    let cached = host.rex_cache().with(|r| r.list.as_ref().map(|l| rex::group_sessions(l).len()));
-    if let Some(count) = cached {
-        return count;
-    }
-    host.settings().map_or(0, |st| {
-        st.rex_hosts
-            .iter()
-            .filter(|h| h.enabled && h.state == alton_proto::RexHostState::Connected)
-            .map(|h| h.session_count)
-            .sum()
-    })
-}
-
-pub(super) fn rex_total_live_count(desk: Desk) -> usize {
-    desk.hosts().into_iter().map(rex_live_count).sum()
 }
 
 fn agents_update(desk: Desk) -> Option<impl IntoElement> {
