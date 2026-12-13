@@ -600,6 +600,31 @@ fn binary_and_text_linked_files_can_be_read_and_downloaded_over_files_door() {
     assert_eq!(note_shown.bytes, "# Summary\nReady.\n".len() as u64);
     let saved_note = alton_client::save(note_from.as_deref().unwrap(), &note_shown.download, &downloads_dir).unwrap();
     assert_eq!(std::fs::read_to_string(saved_note).unwrap(), "# Summary\nReady.\n");
+
+    // PDF files are always reported as binary (never truncated to `%PDF-1.4`) and served inline.
+    let pdf_path = outbox.join("Soflover A5.pdf");
+    let pdf_bytes: Vec<u8> = b"%PDF-1.4\n%\xE2\xE3\xCF\xD3\n1 0 obj\n<<>>\nendobj\n%%EOF\n".to_vec();
+    std::fs::write(&pdf_path, &pdf_bytes).unwrap();
+    let pdf_link = if cfg!(windows) {
+        format!("file:///{}", pdf_path.to_string_lossy().replace('\\', "/"))
+    } else {
+        format!("file://{}", pdf_path.display())
+    };
+    assert!(device.ask(Call::ReadFile { session: session.clone(), path: pdf_link }));
+    let (pdf_shown, pdf_from) = until(&updates, |update| match update {
+        Update::FileRead { session: of, file, from } if *of == session && file.name == "Soflover A5.pdf" => {
+            Some((file.as_ref().clone(), from.clone()))
+        }
+        _ => None,
+    });
+    assert!(pdf_shown.binary);
+    assert!(pdf_shown.text.is_empty());
+    assert_eq!(pdf_shown.bytes, pdf_bytes.len() as u64);
+    let pdf_from = pdf_from.expect("files_door base URL for pdf");
+    let preview_url = alton_client::file_url(&pdf_from, &pdf_shown.download).expect("loopback preview url");
+    assert!(preview_url.ends_with("/Soflover%20A5.pdf"), "{preview_url}");
+    let fetched_pdf = alton_client::fetch_bytes(&preview_url, 1024 * 1024).unwrap();
+    assert_eq!(fetched_pdf, pdf_bytes);
 }
 
 #[test]
