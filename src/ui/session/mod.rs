@@ -104,10 +104,21 @@ fn row_name(face: &Face) -> SharedString {
     let project = format!("{} {}", project_line(&face.folders), face.id);
     let branch = face.worktree_branch.as_deref().map(|b| format!("branch {b}")).unwrap_or_default();
     let from = face.from.as_ref().map_or("", |origin| origin.spoken.as_str());
+    let holds = if face.holds.is_empty() { String::new() } else { format!("holds {}", face.holds) };
     let pinned = if face.pinned { "pinned" } else { "" };
     let muted = if face.muted { "muted" } else { "" };
     let beside = if face.beside { "open beside" } else { "" };
-    let parts = [face.title.as_str(), project.trim(), branch.as_str(), from, spoken(face.state), pinned, beside, muted];
+    let parts = [
+        face.title.as_str(),
+        project.trim(),
+        branch.as_str(),
+        from,
+        holds.as_str(),
+        spoken(face.state),
+        pinned,
+        beside,
+        muted,
+    ];
     parts.into_iter().filter(|part| !part.is_empty()).collect::<Vec<_>>().join(", ").into()
 }
 
@@ -679,6 +690,31 @@ fn spoken_agents(agents: &[SharedString]) -> Option<String> {
     }
 }
 
+/// Lock-anchored active resource claim segment (`[Lock] screen`), optionally preceded by a muted
+/// middot when another metadata item (remote computer or custom branch) sits before it.
+fn claim_segment(
+    holds: impl Fn() -> SharedString + Copy + 'static,
+    preceded: impl Fn() -> bool + Copy + 'static,
+    size: Type,
+) -> impl IntoElement {
+    when(
+        move || !holds().is_empty(),
+        move || {
+            let sep = when(preceded, move || label("\u{00b7}", size).flex_shrink_0());
+            let claim = view()
+                .flex_row()
+                .flex_shrink(1.0)
+                .min_w(px(0.0))
+                .items_center()
+                .gap_1()
+                .text_color(|| tokens::ink(Ink::AttentionText))
+                .child(icon(Icon::Lock, 12.0).flex_shrink_0())
+                .child(label(holds, size).number_of_lines(1_u32).flex_shrink(1.0).min_w(px(0.0)));
+            view().flex_row().flex_shrink(1.0).min_w(px(0.0)).items_center().gap_1p5().child(sep).child(claim)
+        },
+    )
+}
+
 /// Adaptive 3rd line for sidebar `SessionRow`: rendered only when the session runs on a remote
 /// computer, has a custom worktree branch, or holds an active resource claim. Plain local sessions
 /// collapse cleanly to 2 lines.
@@ -728,19 +764,7 @@ fn row_meta(
                     )
             },
         );
-        let held = when(
-            move || !holds().is_empty(),
-            move || {
-                let text = move || {
-                    if remote_computer().is_some() || branch().is_some() {
-                        SharedString::from(format!("\u{00b7} holds {}", holds()))
-                    } else {
-                        SharedString::from(format!("holds {}", holds()))
-                    }
-                };
-                label(text, size).number_of_lines(1_u32).flex_shrink(1.0).min_w(px(0.0))
-            },
-        );
+        let held = claim_segment(holds, move || remote_computer().is_some() || branch().is_some(), size);
         view()
             .mt_1()
             .flex_row()
@@ -783,13 +807,7 @@ fn place(
                 )
         },
     );
-    let held = when(
-        move || !holds().is_empty(),
-        move || {
-            let holds = move || SharedString::from(format!("\u{00b7} holds {}", holds()));
-            label(holds, size).number_of_lines(1_u32).flex_shrink(1.0).min_w(px(0.0))
-        },
-    );
+    let held = claim_segment(holds, || true, size);
     let on = view()
         .flex_row()
         .flex_1()
@@ -1504,6 +1522,24 @@ mod tests {
                 pinned: false,
                 beside: false,
             };
+            let remote_with_claim = move || Face {
+                state: SessionState::Running,
+                folders: vec!["Alton".into()],
+                id: "w205".into(),
+                worktree_branch: Some("w205".into()),
+                from: None,
+                title: "Codex Task Planning Features".into(),
+                computer: "ROCKYPC".into(),
+                remote: true,
+                agents: vec!["Antigravity".into()],
+                when: "21m".into(),
+                settles: false,
+                recedes: false,
+                holds: "iOS simulator".into(),
+                muted: false,
+                pinned: false,
+                beside: false,
+            };
             nsh_core::element::desktop::window().id("main").open(true).content(move || {
                 view()
                     .flex_1()
@@ -1513,23 +1549,37 @@ mod tests {
                     .child(SessionRow(local_plain).listed("session-w1320", || false, || {}, || {}))
                     .child(SessionRow(remote_row).listed("session-w42", || false, || {}, || {}))
                     .child(SessionRow(local_with_claim).listed("session-w1319", || false, || {}, || {}))
+                    .child(SessionRow(remote_with_claim).listed("session-w205", || false, || {}, || {}))
             })
         }
 
         let mut config = EngineConfig::new(Root::of::<AdaptiveRowHarness>());
         config.environment.os = Os::MacOs;
-        config.viewport = Size::new(Points(320.0), Points(400.0));
+        config.viewport = Size::new(Points(320.0), Points(500.0));
         let mut app = Headless::start(config).unwrap();
         app.wait_for("id:session-w1320").unwrap();
         app.wait_for("id:session-w42").unwrap();
         app.wait_for("id:session-w1319").unwrap();
+        app.wait_for("id:session-w205").unwrap();
 
         assert_eq!(app.screen().count("text:/^RockyMac$/").unwrap(), 0, "local computer name must not repeat");
         assert_eq!(app.screen().count("text:/^Studio PC$/").unwrap(), 1, "remote computer name must render on line 3");
         assert_eq!(
-            app.screen().count("text:/^holds screen$/").unwrap(),
+            app.screen().count("text:/^screen$/").unwrap(),
             1,
-            "local claim renders without leading middot when no computer/branch precedes it"
+            "local claim renders resource name with lock icon on line 3"
+        );
+        assert_eq!(
+            app.screen().count("text:/^holds /").unwrap(),
+            0,
+            "lock-anchored claim segment replaces bare 'holds ' prefix"
+        );
+        assert_eq!(app.screen().count("text:/^ROCKYPC$/").unwrap(), 1, "remote host renders before claim");
+        assert_eq!(app.screen().count("text:/^iOS simulator$/").unwrap(), 1, "remote claim renders after middot");
+        assert_eq!(
+            app.screen().count("text:/^\\u{00b7}$/").unwrap(),
+            1,
+            "middots appear only between remote host and claim, not before a lone local claim"
         );
 
         let local_h = app.screen().layout("id:session-w1320").unwrap().unwrap().bounds.size.height.0;
@@ -1543,5 +1593,25 @@ mod tests {
             local_h + 10.0 < claim_h,
             "plain 2-line local row ({local_h}px) must be shorter than 3-line claim row ({claim_h}px)"
         );
+
+        let claimed_face = Face {
+            state: SessionState::Running,
+            folders: vec!["Alton".into()],
+            id: "w1319".into(),
+            worktree_branch: None,
+            from: None,
+            title: "Hold screen verification".into(),
+            computer: "RockyMac".into(),
+            remote: false,
+            agents: vec!["Claude Code".into()],
+            when: "5m".into(),
+            settles: false,
+            recedes: false,
+            holds: "screen".into(),
+            muted: false,
+            pinned: false,
+            beside: false,
+        };
+        assert_eq!(row_name(&claimed_face), "Hold screen verification, Alton w1319, holds screen, Running");
     }
 }
