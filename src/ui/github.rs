@@ -403,8 +403,25 @@ pub fn gh_detail_tabs(
     chosen: impl Fn() -> &'static str + Copy + 'static,
     on_choose: impl Fn(&'static str) + Copy + 'static,
 ) -> View {
+    gh_detail_tabs_with_remote(items, chosen, on_choose, None)
+}
+
+pub fn gh_detail_tabs_in_stage(
+    items: Vec<GhDetailTab>,
+    chosen: impl Fn() -> &'static str + Copy + 'static,
+    on_choose: impl Fn(&'static str) + Copy + 'static,
+) -> View {
+    gh_detail_tabs_with_remote(items, chosen, on_choose, Some((crate::keybindings::RemoteNavZone::Stage, 1)))
+}
+
+fn gh_detail_tabs_with_remote(
+    items: Vec<GhDetailTab>,
+    chosen: impl Fn() -> &'static str + Copy + 'static,
+    on_choose: impl Fn(&'static str) + Copy + 'static,
+    remote_row: Option<(crate::keybindings::RemoteNavZone, u8)>,
+) -> View {
     let min_h = if tokens::fingers() { 44.0 } else { 36.0 };
-    let make = move |item: GhDetailTab| {
+    let make = move |(idx, item): (usize, GhDetailTab)| {
         let key = item.key;
         let on = move || chosen() == key;
         let spoken = match &item.badge {
@@ -422,6 +439,14 @@ pub fn gh_detail_tabs(
                 .child(label(move || text.clone(), Type::Micro).tabular_nums().font_weight(STRONG))
         });
         let indicator = view().h(px(2.0)).w_full().rounded_full().style_when(on, |s| s.bg(|| theme().foreground));
+        let remote_focus = remote_row.and_then(|(zone, row)| {
+            crate::keybindings::current_keybindings().map(|kb| {
+                kb.register_remote_focus(zone, row, idx as u16, false, move || {
+                    on_choose(key);
+                    true
+                })
+            })
+        });
         tab()
             .flex_shrink_0()
             .selected(on)
@@ -436,6 +461,7 @@ pub fn gh_detail_tabs(
             .hover(|s| s.text_color(|| theme().foreground))
             .active(|s| s.bg(|| theme().muted.opacity(0.6)))
             .focus_visible(focus_ring)
+            .style_when(move || remote_focus.is_some_and(|h| h.is_focused()), super::button::remote_focus_ring)
             .style_when(on, |s| s.text_color(|| theme().foreground))
             .accessibility_label(move || Some(spoken.clone()))
             .child(view().h(px(2.0)))
@@ -460,7 +486,7 @@ pub fn gh_detail_tabs(
         .items_center()
         .gap_1()
         .px_5()
-        .child(items.into_iter().map(make).collect::<Vec<_>>());
+        .child(items.into_iter().enumerate().map(make).collect::<Vec<_>>());
     view()
         .flex_shrink_0()
         .border_b_1()

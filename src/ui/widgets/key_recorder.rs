@@ -5,7 +5,7 @@ use nsh_base::theme;
 use nsh_core::{KeyCapture, KeyEvent, platform::Os, prelude::*};
 
 use crate::{
-    keybindings::{ActionId, Binding, Keybindings, Preset, RemoteMode, key_event_to_binding},
+    keybindings::{ActionId, Binding, Keybindings, Preset, RemoteMode, RemoteNavZone, key_event_to_binding},
     ui::{
         BAR, Corner, INSTANT, Icon, Ink, STRONG, Size, Type, Variant, button, corner, icon, label, mono,
         overlay_presence, palette_closes, palette_opens, small_icon_button,
@@ -534,9 +534,25 @@ pub(crate) fn remote_mode_indicator(
                             "\u{25c0} Agent \u{00b7} \u{25b6} Branch \u{00b7} \u{25b2}\u{25bc}/\u{2261} Repos \u{00b7} Hold Mic Speak",
                         ),
                         RemoteMode::Session => SharedString::from("Hold \u{2302}"),
-                        RemoteMode::Navigate => SharedString::from(
-                            "\u{25b2}\u{25bc} Pick \u{00b7} OK Open \u{00b7} \u{25b6} Session \u{00b7} Hold Mic New \u{00b7} < Back",
-                        ),
+                        RemoteMode::Navigate => match kb.remote_nav_zone() {
+                            RemoteNavZone::Sidebar => SharedString::from(
+                                "Sidebar \u{00b7} \u{25b2}\u{25bc} Pick \u{00b7} \u{25b6} Session \u{00b7} OK Open \u{00b7} < Back",
+                            ),
+                            RemoteNavZone::Session => {
+                                if kb.has_remote_focus_in_zone(RemoteNavZone::Stage) {
+                                    SharedString::from(
+                                        "Pane \u{00b7} \u{25c0} Sidebar \u{00b7} \u{25b2}\u{25bc} Bars \u{00b7} \u{25b6} Stage \u{00b7} OK Open",
+                                    )
+                                } else {
+                                    SharedString::from(
+                                        "Pane \u{00b7} \u{25c0} Sidebar \u{00b7} \u{25b2}\u{25bc} Bars \u{00b7} \u{25c0}\u{25b6} Pick \u{00b7} OK Open",
+                                    )
+                                }
+                            }
+                            RemoteNavZone::Stage => SharedString::from(
+                                "Stage \u{00b7} \u{25c0} Pane \u{00b7} \u{25b2}\u{25bc} Sections \u{00b7} \u{25c0}\u{25b6} Pick \u{00b7} OK Act",
+                            ),
+                        },
                         RemoteMode::Stage => SharedString::from(
                             "\u{25b2}\u{25bc} Scroll \u{00b7} \u{25c0}\u{25b6} Tabs \u{00b7} OK Act \u{00b7} < Back",
                         ),
@@ -698,10 +714,12 @@ pub(crate) fn remote_hud_overlay(kb: Keybindings) -> impl IntoElement {
         };
         let dpad_desc = move || -> SharedString {
             match kb.remote_mode() {
-                RemoteMode::Session => SharedString::from("Scroll feed / Question options & pages"),
-                RemoteMode::Navigate => {
-                    SharedString::from("\u{25b2}\u{25bc} Pick session or new \u{00b7} \u{25b6} Back to Session")
+                RemoteMode::Session => {
+                    SharedString::from("Scroll feed \u{00b7} \u{25b6} Accept / 2\u{00d7}\u{25b6} Send suggestion")
                 }
+                RemoteMode::Navigate => SharedString::from(
+                    "\u{25b2}\u{25bc} Pick \u{00b7} \u{25c0}\u{25b6} Move across Sidebar / PR tray / Stage",
+                ),
                 RemoteMode::Stage => {
                     SharedString::from("\u{25b2}\u{25bc} Scroll Stage \u{00b7} \u{25c0}\u{25b6} Switch Stage tabs")
                 }
@@ -711,13 +729,13 @@ pub(crate) fn remote_hud_overlay(kb: Keybindings) -> impl IntoElement {
             match kb.remote_mode() {
                 RemoteMode::Session => SharedString::from("Approve or send draft / Allow always"),
                 RemoteMode::Navigate => SharedString::from("Open session / Settle or pin"),
-                RemoteMode::Stage => SharedString::from("Approve plan or toggle zoom"),
+                RemoteMode::Stage => SharedString::from("Approve/merge or toggle zoom"),
             }
         };
         let mic_desc = move || -> SharedString {
             match kb.remote_mode() {
                 RemoteMode::Navigate => SharedString::from("Voice-start a new session"),
-                _ => SharedString::from("Talk into remote mic (release to finish)"),
+                _ => SharedString::from("Hold to talk / 2\u{00d7} Mic hands-free toggle"),
             }
         };
         view()
@@ -773,26 +791,23 @@ pub(crate) fn remote_hud_overlay(kb: Keybindings) -> impl IntoElement {
                     .child(
                         view()
                             .mt_1()
-                            .child(hud_legend_row("Hold \u{2302}", || {
-                                SharedString::from("Toggle Navigate mode (browse sessions)")
+                            .child(hud_legend_row("\u{2302} / 2\u{00d7}\u{2302} / Hold \u{2302}", || {
+                                SharedString::from("Glance / New session / Navigate mode")
                             }))
-                            .child(hud_legend_row("TV / Hold TV", || {
-                                SharedString::from("Toggle Right Stage / Stage scroll mode")
+                            .child(hud_legend_row("TV / 2\u{00d7}TV / Hold TV", || {
+                                SharedString::from("Right Stage / Zoom Stage / Stage scroll")
                             }))
                             .child(hud_legend_row("\u{25b2}\u{25bc}\u{25c0}\u{25b6}", dpad_desc))
                             .child(hud_legend_row("OK / Hold OK", ok_desc))
-                            .child(hud_legend_row("Hold Mic", mic_desc))
+                            .child(hud_legend_row("Hold / 2\u{00d7} Mic", mic_desc))
                             .child(hud_legend_row("< / Hold <", || {
                                 SharedString::from("Exit mode, reject, or dismiss / Never allow")
                             }))
-                            .child(hud_legend_row("\u{2261} / Hold \u{2261}", || {
-                                SharedString::from("Palette (Repos on New) or inspect / Guide")
-                            }))
-                            .child(hud_legend_row("\u{2302}", || {
-                                SharedString::from("Toggle Glance (D-pad + OK to open tile)")
+                            .child(hud_legend_row("\u{2261} / 2\u{00d7}\u{2261} / Hold \u{2261}", || {
+                                SharedString::from("Quick Switcher / Commands / Guide")
                             }))
                             .child(hud_legend_row("+ / \u{2212}", || {
-                                SharedString::from("Next waiting (or next) session / Previous")
+                                SharedString::from("Next waiting (or active) session / Previous")
                             }))
                             .child(hud_legend_row("\u{23fb} / Hold \u{23fb}", || {
                                 SharedString::from("Stop agent / Pause remote (pocket lock)")

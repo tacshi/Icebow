@@ -694,6 +694,7 @@ impl Desk {
             .filter(|listed| {
                 listed.session.role.is_none()
                     && !listed.session.archived
+                    && !listed.session.settled
                     && (listed.session.state == alton_proto::SessionState::Waiting || listed.session.request.is_some())
             })
             .collect();
@@ -708,24 +709,17 @@ impl Desk {
         true
     }
 
-    /// Steps to the next (`dir = 1`) or previous (`dir = -1`) non-archived session in the inbox.
+    /// Steps to the next (`dir = 1`) or previous (`dir = -1`) active (non-settled, non-archived)
+    /// session in the inbox, falling back to settled sessions only when no active sessions exist.
     pub(crate) fn step_session(&self, dir: isize) -> bool {
         let current = untracked(|| {
             let host = self.current();
             host.open_session().map(|s| (host.place().home().clone(), s.id))
         });
-        let list: Vec<Listed> = untracked(|| self.sessions())
-            .into_iter()
-            .filter(|listed| listed.session.role.is_none() && !listed.session.archived)
-            .collect();
-        if list.is_empty() {
+        let list = untracked(|| self.sessions());
+        let Some(target) = pick_step_session(&list, current.as_ref(), dir, |l| l.key(), |l| &l.session) else {
             return false;
-        }
-        let next_idx = match current.as_ref().and_then(|cur| list.iter().position(|l| l.key() == *cur)) {
-            Some(pos) => (pos as isize + dir).rem_euclid(list.len() as isize) as usize,
-            None => 0,
         };
-        let target = &list[next_idx];
         self.open_on(&target.host, &target.session.id);
         true
     }
@@ -831,6 +825,32 @@ fn is_quota_link(link: &str) -> bool {
     let Some(head) = link.get(..QUOTA_LINK.len()) else { return false };
     head.eq_ignore_ascii_case(QUOTA_LINK)
         && link.as_bytes().get(QUOTA_LINK.len()).is_none_or(|b| matches!(b, b'?' | b'/' | b'#'))
+}
+
+fn pick_step_session<'a, T, K: PartialEq>(
+    sessions: &'a [T],
+    current: Option<&K>,
+    dir: isize,
+    key: impl Fn(&T) -> K,
+    summary: impl Fn(&T) -> &SessionSummary,
+) -> Option<&'a T> {
+    let eligible: Vec<&T> = sessions
+        .iter()
+        .filter(|item| {
+            let s = summary(item);
+            s.role.is_none() && !s.archived
+        })
+        .collect();
+    let active: Vec<&T> = eligible.iter().copied().filter(|item| !summary(item).settled).collect();
+    let list = if active.is_empty() { eligible } else { active };
+    if list.is_empty() {
+        return None;
+    }
+    let next_idx = match current.and_then(|cur| list.iter().position(|item| key(item) == *cur)) {
+        Some(pos) => (pos as isize + dir).rem_euclid(list.len() as isize) as usize,
+        None => 0,
+    };
+    Some(list[next_idx])
 }
 
 #[cfg(test)]

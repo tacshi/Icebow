@@ -678,3 +678,70 @@ fn meet_tracker_retries_failed_introductions_with_backoff_resets_on_reconnect_an
     assert!(!tracker.due_computers_refresh(&mac_folder, false, t0 + Duration::from_secs(74)));
     assert!(tracker.due_computers_refresh(&mac_folder, false, t0 + Duration::from_secs(75)));
 }
+
+#[test]
+fn step_session_cycles_active_sessions_and_never_traps_in_settled() {
+    let make = |id: &str, settled: bool, archived: bool| alton_proto::SessionSummary {
+        id: alton_proto::SessionId(id.into()),
+        title: String::new(),
+        asked: None,
+        projects: Vec::new(),
+        state: alton_proto::SessionState::Done,
+        says: String::new(),
+        updated_ms: 0,
+        settled,
+        pinned: false,
+        context_usage: None,
+        draft: None,
+        next: None,
+        request: None,
+        changes: None,
+        handed: None,
+        attached: None,
+        chosen: Vec::new(),
+        held: Vec::new(),
+        agent: String::new(),
+        agents: Vec::new(),
+        since_ms: 0,
+        turns: 0,
+        archived,
+        created_ms: 0,
+        tasks: Vec::new(),
+        ci: None,
+        forks: false,
+        worktree_branch: None,
+        claims: Vec::new(),
+        links: Vec::new(),
+        plugin_links: Vec::new(),
+        pr_watch: None,
+        paused: None,
+        from: None,
+        role: None,
+    };
+    let sessions = vec![
+        make("w1", false, false),
+        make("w2", false, false),
+        make("s1", true, false),
+        make("s2", true, false),
+        make("a1", false, true),
+    ];
+    let step = |cur: Option<&str>, dir: isize| -> Option<&str> {
+        let cur_owned = cur.map(str::to_owned);
+        super::pick_step_session(&sessions, cur_owned.as_ref(), dir, |s| s.id.0.clone(), |s| s).map(|s| s.id.0.as_str())
+    };
+
+    // Repeatedly tapping + cycles strictly through active sessions (w1 -> w2 -> w1), skipping Settled.
+    assert_eq!(step(Some("w1"), 1), Some("w2"));
+    assert_eq!(step(Some("w2"), 1), Some("w1"));
+    assert_eq!(step(Some("w1"), -1), Some("w2"));
+
+    // Starting inside a Settled session immediately jumps back to the first active session.
+    assert_eq!(step(Some("s1"), 1), Some("w1"));
+    assert_eq!(step(Some("s2"), -1), Some("w1"));
+
+    // Only when zero active sessions exist does stepping fall back to Settled sessions.
+    let only_settled = vec![make("s1", true, false), make("s2", true, false)];
+    let picked = super::pick_step_session(&only_settled, Some(&"s1".to_owned()), 1, |s| s.id.0.clone(), |s| s)
+        .map(|s| s.id.0.as_str());
+    assert_eq!(picked, Some("s2"));
+}

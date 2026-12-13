@@ -218,6 +218,16 @@ pub(crate) fn toggle_keys(
 /// The terminal's tool: opens Terminal in the Right Stage, or puts it away while it is open.
 pub(crate) fn button(stage: Stage, shells: Shells, field: LineField) -> impl IntoElement {
     use crate::keybindings::ActionId;
+    let focus = crate::keybindings::current_keybindings().map(|kb| {
+        kb.register_remote_focus(crate::keybindings::RemoteNavZone::Session, 0, 300, false, move || {
+            if stage.toggle(SurfaceId::terminal()) {
+                kb.focus_remote_zone(crate::keybindings::RemoteNavZone::Stage);
+            } else {
+                kb.set_remote_mode(crate::keybindings::RemoteMode::Session);
+            }
+            true
+        })
+    });
     crate::ui::bindable(
         ActionId::StageToggleTerminal,
         tool_button(
@@ -225,6 +235,7 @@ pub(crate) fn button(stage: Stage, shells: Shells, field: LineField) -> impl Int
             crate::ui::action_tooltip(move || name(stage, shells), ActionId::StageToggleTerminal),
             move || stage.is_surface_open(&SurfaceId::terminal()),
         )
+        .style_when(move || focus.is_some_and(|f| f.is_focused()), crate::ui::remote_focus_ring)
         .test_id(KEY)
         .on_press(move || {
             if !stage.toggle(SurfaceId::terminal()) && is_desktop() {
