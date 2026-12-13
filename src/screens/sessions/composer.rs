@@ -46,7 +46,7 @@ fn runs(desk: Desk) -> impl IntoElement {
 }
 
 fn where_to_work(desk: Desk) -> impl IntoElement {
-    let computers = move || {
+    let build_computers = move |by_recent: bool| {
         let current = desk.current();
         let computer = |host: Host| {
             let chosen = host == current;
@@ -57,6 +57,11 @@ fn where_to_work(desk: Desk) -> impl IntoElement {
                 repository: project.repository,
                 chosen: chosen && ticked,
             };
+            let places = if by_recent {
+                host.recent_projects().into_iter().map(|(project, ticked, _)| place((project, ticked))).collect()
+            } else {
+                host.projects().into_iter().map(place).collect()
+            };
             Computer {
                 key: host.key(),
                 name: host.computer_name(),
@@ -64,12 +69,14 @@ fn where_to_work(desk: Desk) -> impl IntoElement {
                 says: link_note(desk, &host.link()).into(),
                 chosen,
                 browsed: desk.own() != Some(host),
-                places: host.projects().into_iter().map(place).collect(),
+                places,
             }
         };
         let reached = desk.hosts().into_iter().filter(|host| host.has_host() || *host == current);
         reached.map(computer).collect::<Vec<_>>()
     };
+    let computers = move || build_computers(true);
+    let machines = move || build_computers(false);
     let host_of = move |key: &SharedString| desk.hosts().into_iter().find(|host| host.key() == *key);
     let project = |place: &SharedString| ProjectId(place.to_string());
     let picker = WherePicker {
@@ -104,10 +111,13 @@ fn where_to_work(desk: Desk) -> impl IntoElement {
             on_take: move |path: SharedString| desk.current().add_folder(path.to_string()),
         },
     };
-    let several_machines = computed(move || computers().len() > 1);
+    let several_machines = computed(move || {
+        let current = desk.current();
+        desk.hosts().into_iter().filter(|host| host.has_host() || *host == current).count() > 1
+    });
     let machine = when(move || several_machines.get(), move || {
         MachinePicker {
-            computers,
+            computers: machines,
             on_choose: move |computer: &SharedString| {
                 if let Some(host) = host_of(computer) {
                     desk.work_on(&host);

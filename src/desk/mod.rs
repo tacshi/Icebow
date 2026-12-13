@@ -93,6 +93,7 @@ fn in_order_added<T>(mut all: Vec<(T, Project)>) -> Vec<(T, Project)> {
 
 /// When `project` was last worked in: the latest a session in it changed, or else when it was
 /// added, so that a folder just added counts as just used.
+#[cfg(test)]
 fn last_used(project: &Project, sessions: &[SessionSummary]) -> u64 {
     let worked = sessions.iter().filter(|session| session.projects.contains(&project.name));
     worked.map(|session| session.updated_ms).fold(project.added_ms, u64::max)
@@ -546,13 +547,8 @@ impl Desk {
 
     /// Every computer's projects, the one worked in last first, with when that was.
     pub(crate) fn recent_projects(&self) -> Vec<(Host, Project, u64)> {
-        let used = |host: Host| {
-            let sessions = host.sessions();
-            let projects = host.projects_added();
-            projects.into_iter().map(move |project| (host, last_used(&project, &sessions), project)).collect::<Vec<_>>()
-        };
-        let all = self.hosts.get().into_iter().flat_map(used).map(|(host, used, project)| (host, project, used));
-        most_recent_first(all.collect())
+        let used = |host: Host| host.projects_by_recent().into_iter().map(move |(project, used)| (host, project, used));
+        most_recent_first(self.hosts.get().into_iter().flat_map(used).collect())
     }
 
     pub(crate) fn sessions(&self) -> Vec<Listed> {

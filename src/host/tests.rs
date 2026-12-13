@@ -358,3 +358,83 @@ fn hear_steps_keeps_live_saying_across_moments_and_in_place_updates_but_clears_o
     assert!(hear::should_clear_saying_on_steps(1, &[step(By::Person), step(By::Compacted)]));
     assert!(hear::should_clear_saying_on_steps(3, &[step(By::Person)]));
 }
+
+#[test]
+fn sort_projects_by_recent_orders_by_latest_session_or_added_time_and_preserves_ties() {
+    let project = |id: &str, name: &str, added_ms: u64| Project {
+        id: ProjectId(id.into()),
+        name: name.into(),
+        path: format!("/code/{name}"),
+        repository: true,
+        branch: None,
+        github: false,
+        github_repo: None,
+        added_ms,
+    };
+    let session = |id: &str, projects: &[&str], updated_ms: u64| SessionSummary {
+        pinned: false,
+        context_usage: None,
+        id: SessionId(id.into()),
+        title: String::new(),
+        asked: None,
+        projects: projects.iter().map(|p| (*p).to_owned()).collect(),
+        state: SessionState::Done,
+        says: String::new(),
+        updated_ms,
+        settled: false,
+        next: None,
+        request: None,
+        changes: None,
+        handed: None,
+        attached: None,
+        chosen: Vec::new(),
+        held: Vec::new(),
+        agent: String::new(),
+        agents: Vec::new(),
+        since_ms: 0,
+        turns: 0,
+        archived: false,
+        created_ms: 0,
+        tasks: Vec::new(),
+        ci: None,
+        forks: false,
+        worktree_branch: None,
+        claims: Vec::new(),
+        links: Vec::new(),
+        plugin_links: Vec::new(),
+        pr_watch: None,
+        paused: None,
+        from: None,
+        role: None,
+    };
+
+    let projects = vec![
+        (project("p1", "reactive-resume", 10), false),
+        (project("p2", "SelectionBar", 10), false),
+        (project("p3", "Leaflet", 50), false),
+        (project("p4", "Soflow", 40), false),
+        (project("p5", "Alton", 30), true),
+        (project("p6", "BrandNew", 950), false),
+    ];
+    let sessions = vec![
+        session("w1", &["Alton"], 1000),
+        session("w2", &["Soflow", "Leaflet"], 800),
+        session("w3", &["Soflow"], 900),
+        session("w4", &[], 2000),
+    ];
+
+    let ranked = send::sort_projects_by_recent(projects, &sessions);
+    let summary: Vec<(&str, bool, u64)> =
+        ranked.iter().map(|(p, chosen, used)| (p.name.as_str(), *chosen, *used)).collect();
+    assert_eq!(
+        summary,
+        vec![
+            ("Alton", true, 1000),
+            ("BrandNew", false, 950),
+            ("Soflow", false, 900),
+            ("Leaflet", false, 800),
+            ("reactive-resume", false, 10),
+            ("SelectionBar", false, 10),
+        ]
+    );
+}

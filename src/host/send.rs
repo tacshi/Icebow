@@ -1,5 +1,32 @@
 use super::*;
 
+/// Orders `projects` by when each was last used: the latest `updated_ms` across `sessions` working
+/// in that project, falling back to `project.added_ms` so a newly added folder counts as just used.
+/// Ties preserve their incoming order.
+pub(super) fn sort_projects_by_recent<T>(
+    projects: impl IntoIterator<Item = (Project, T)>,
+    sessions: &[SessionSummary],
+) -> Vec<(Project, T, u64)> {
+    let mut latest: HashMap<&str, u64> = HashMap::new();
+    for session in sessions {
+        for name in &session.projects {
+            latest
+                .entry(name.as_str())
+                .and_modify(|at| *at = (*at).max(session.updated_ms))
+                .or_insert(session.updated_ms);
+        }
+    }
+    let mut ranked: Vec<(Project, T, u64)> = projects
+        .into_iter()
+        .map(|(project, extra)| {
+            let used = latest.get(project.name.as_str()).copied().unwrap_or(0).max(project.added_ms);
+            (project, extra, used)
+        })
+        .collect();
+    ranked.sort_by_key(|(_, _, used)| std::cmp::Reverse(*used));
+    ranked
+}
+
 impl Host {
     pub(crate) fn reconnect(&self) {
         if !self.ended.get_untracked() {
@@ -293,6 +320,32 @@ impl Host {
     pub(crate) fn projects(&self) -> Vec<(Project, bool)> {
         let chosen = self.chosen.get();
         self.projects.with(|all| all.iter().map(|project| (project.clone(), chosen.contains(&project.id))).collect())
+    }
+
+    /// Its projects, the one worked in last first, with whether each is chosen and when it was
+    /// last used.
+    pub(crate) fn recent_projects(&self) -> Vec<(Project, bool, u64)> {
+        let chosen = self.chosen.get();
+        self.projects.with(|projects| {
+            self.sessions.with(|sessions| {
+                sort_projects_by_recent(
+                    projects.iter().map(|project| (project.clone(), chosen.contains(&project.id))),
+                    sessions,
+                )
+            })
+        })
+    }
+
+    /// Its projects, the one worked in last first, with when each was last used.
+    pub(crate) fn projects_by_recent(&self) -> Vec<(Project, u64)> {
+        self.projects.with(|projects| {
+            self.sessions.with(|sessions| {
+                sort_projects_by_recent(projects.iter().cloned().map(|project| (project, ())), sessions)
+                    .into_iter()
+                    .map(|(project, (), used)| (project, used))
+                    .collect()
+            })
+        })
     }
 
     /// Whether where the next session's work goes is to be chosen: one is to start, in a repository.
