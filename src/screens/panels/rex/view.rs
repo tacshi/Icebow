@@ -10,7 +10,11 @@ use nsh_core::{file_dialog::OpenDialog, geometry::Axis, prelude::*};
 
 use super::{
     ActiveRex, DEFAULT_READ_LINES, Open, RexPaneRow, RexRowState, RexTarget, continue_in_alton,
-    disambiguate_pane_titles, session_panes, title_case_token,
+    disambiguate_pane_titles,
+    prompt::{
+        BlockedMode, PromptAction, attention_caption, blocked_signature, classify_blocked_prompt, encode_prompt_action,
+    },
+    session_panes,
 };
 use crate::{
     desk::Desk,
@@ -587,33 +591,110 @@ fn detail_pane(desk: Desk, host: Host, open: Open, target: RexTarget) -> impl In
                 .is_some_and(|st| st.trim().eq_ignore_ascii_case("blocked"))
         })
     });
-    let prompt_detail = computed(move || {
-        snapshot_memo.with(|s| {
-            s.as_ref().and_then(|snap| {
-                let kind = snap.program_kind.as_deref().map(str::trim).filter(|k| !k.is_empty());
-                let detail = snap.program_detail.as_deref().map(str::trim).filter(|d| !d.is_empty());
-                match (kind, detail) {
-                    (Some(k), Some(d)) => Some(format!("{} \u{00b7} {d}", title_case_token(k))),
-                    (None, Some(d)) => Some(d.to_owned()),
-                    (Some(k), None) => Some(format!("{} \u{00b7} Waiting for reply", title_case_token(k))),
-                    (None, None) => None,
-                }
-            })
-        })
+    let dismissed_sig = signal(Option::<String>::None);
+    effect(move || {
+        if !is_blocked.get() && dismissed_sig.with_untracked(Option::is_some) {
+            dismissed_sig.set(None);
+        }
     });
-    let blocked_send = send_bytes.clone();
-    let attention_strip = dynamic(move || {
+
+    let blocked_state = computed(move || {
         if !is_blocked.get() {
             return None;
         }
-        let detail = prompt_detail.get();
-        let on_write = blocked_send.clone();
-        Some(blocked_attention_banner(detail, move |bytes| {
-            on_write(bytes);
-            if is_desktop() {
+        snapshot_memo.with(|s| {
+            let snap = s.as_ref()?;
+            let kind = snap.program_kind.as_deref();
+            let detail = snap.program_detail.as_deref();
+            let live_text = host.rex_terminal_text();
+            let screen = live_text.as_deref().or_else(|| (!snap.output.is_empty()).then_some(snap.output.as_str()));
+            let mode = classify_blocked_prompt(kind, detail, screen);
+            let caption = attention_caption(kind, detail, &mode);
+            let sig = blocked_signature(kind, detail, screen);
+            Some((sig, caption, mode))
+        })
+    });
+
+    let send_reply_target = target.clone();
+    let send_reply_key = target_key.clone();
+    let send_reply: Rc<dyn Fn(String)> = Rc::new(move |message: String| {
+        if message.trim().is_empty() {
+            return;
+        }
+        host.rex_claim_size(&send_reply_key);
+        host.rex_send(
+            send_reply_target.host_id.clone(),
+            send_reply_target.session_id.clone(),
+            send_reply_target.block_id.clone(),
+            message,
+        );
+    });
+
+    let quiet_current_blocked = move || {
+        if let Some((sig, _, _)) = blocked_state.get_untracked() {
+            dismissed_sig.set(Some(sig));
+        }
+    };
+
+    let blocked_write = send_bytes.clone();
+    let blocked_reply = send_reply.clone();
+    let blocked_alive = alive.clone();
+    let attention_strip = dynamic(move || {
+        let (sig, caption, mode) = blocked_state.get()?;
+        if dismissed_sig.with(|d| d.as_deref() == Some(sig.as_str())) {
+            return None;
+        }
+        let sig_raw = sig.clone();
+        let sig_reply = sig.clone();
+        let sig_choice = sig.clone();
+        let sig_dismiss = sig;
+        let write_raw = blocked_write.clone();
+        let write_choice = blocked_write.clone();
+        let send_text = blocked_reply.clone();
+        let alive_choice = blocked_alive.clone();
+        let callbacks = AttentionCallbacks {
+            on_write_raw: Rc::new(move |bytes: &str| {
+                write_raw(bytes);
+                dismissed_sig.set(Some(sig_raw.clone()));
+                if is_desktop() {
+                    focus_terminal();
+                }
+            }),
+            on_send_reply: Rc::new(move |text: String| {
+                send_text(text);
+                dismissed_sig.set(Some(sig_reply.clone()));
+                if is_desktop() {
+                    focus_terminal();
+                }
+            }),
+            on_select_choice: Rc::new(move |action: &PromptAction| {
+                let app_cursor = term_ref.api::<TerminalApi>().is_some_and(|api| api.application_cursor());
+                let steps = encode_prompt_action(action, app_cursor);
+                if let Some(first) = steps.first() {
+                    write_choice(first);
+                }
+                if let Some(second) = steps.get(1).cloned() {
+                    let write_later = write_choice.clone();
+                    let alive_later = alive_choice.clone();
+                    set_timeout(std::time::Duration::from_millis(40), move || {
+                        if alive_later.get() {
+                            write_later(&second);
+                        }
+                    });
+                }
+                dismissed_sig.set(Some(sig_choice.clone()));
+                if is_desktop() {
+                    focus_terminal();
+                }
+            }),
+            on_focus_terminal: Rc::new(move || {
                 focus_terminal();
-            }
-        }))
+            }),
+            on_dismiss: Rc::new(move || {
+                dismissed_sig.set(Some(sig_dismiss.clone()));
+            }),
+        };
+        Some(untracked(move || blocked_attention_banner(caption, mode, callbacks)))
     });
 
     // When running on a platform without Ghostty snapshot decoding (e.g. Linux VtEmulator),
@@ -652,6 +733,7 @@ fn detail_pane(desk: Desk, host: Host, open: Open, target: RexTarget) -> impl In
         .px(px(pad_x))
         .py(px(pad_y))
         .on_data(move |data: &SharedString| {
+            quiet_current_blocked();
             let armed = modifiers.get_untracked();
             if !armed.is_empty() {
                 let encoded = keys::apply_modifiers(data, armed);
@@ -1439,53 +1521,210 @@ pub(super) fn context_strip_view(
         )
 }
 
-/// Compact attention banner shown immediately under the context strip ONLY when OSC 7501
-/// reports that the Rex terminal is `blocked` waiting on user approval/input.
-pub(super) fn blocked_attention_banner(
-    prompt_detail: Option<String>,
-    on_write: impl Fn(&str) + Clone + 'static,
-) -> View {
+/// Callbacks wired into [`blocked_attention_banner`] so the banner remains pure and testable.
+#[derive(Clone)]
+pub(super) struct AttentionCallbacks {
+    pub on_write_raw: Rc<dyn Fn(&str)>,
+    pub on_send_reply: Rc<dyn Fn(String)>,
+    pub on_select_choice: Rc<dyn Fn(&PromptAction)>,
+    pub on_focus_terminal: Rc<dyn Fn()>,
+    pub on_dismiss: Rc<dyn Fn()>,
+}
+
+/// Mode-driven attention banner shown under the context strip when OSC 7501 reports `blocked`.
+///
+/// Never synthesizes blind `Yes` (`y\r`) / `No` (`n\r`) buttons:
+/// - [`BlockedMode::Auth`] focuses the live PTY directly (keeps secrets out of plaintext inputs).
+/// - [`BlockedMode::VerifiedChoices`] shows exact-key confirmation pills parsed from the active
+///   bottom prompt, plus a toggle to compose a free-text reply.
+/// - [`BlockedMode::OpenReply`] provides a native Reply composer (`Call::RexSend`) + `Esc` / `^C`.
+pub(super) fn blocked_attention_banner(caption: String, mode: BlockedMode, callbacks: AttentionCallbacks) -> View {
     let desktop = is_desktop();
-    let caption = prompt_detail.unwrap_or_else(|| "Waiting for input".to_owned());
-    let prompt = label(caption, if desktop { Type::Step } else { Type::Body })
-        .test_id("rex-attention-prompt")
-        .font_weight(STRONG)
-        .number_of_lines(if desktop { 2_u32 } else { 3 })
-        .text_color(|| ink(Ink::AttentionText));
+    let btn_size = if desktop { Size::Sm } else { Size::Md };
+    let input_height = if desktop { 32.0 } else { 40.0 };
+    let force_reply = signal(false);
+    let reply_draft = signal(String::new());
 
-    let mut replies = view().flex_row().items_center().gap_2();
-    for (title, id, bytes) in [
-        ("Yes", "rex-quick-yes", "y\r"),
-        ("No", "rex-quick-no", "n\r"),
-        ("Enter", "rex-quick-enter", "\r"),
-        ("Ctrl+C", "rex-quick-ctrl-c", "\u{0003}"),
-    ] {
-        let write = on_write.clone();
-        let reply = button(Variant::Default, if desktop { Size::Sm } else { Size::Md }, title)
-            .test_id(id)
-            .on_press(move || write(bytes));
-        replies = replies.child(if desktop { reply } else { reply.flex_1().px_1() });
-    }
+    let dismiss_cb = callbacks.on_dismiss.clone();
+    let header = view()
+        .flex_row()
+        .items_center()
+        .justify_between()
+        .gap_2()
+        .child(
+            label(caption, if desktop { Type::Step } else { Type::Body })
+                .test_id("rex-attention-prompt")
+                .font_weight(STRONG)
+                .number_of_lines(if desktop { 2_u32 } else { 3 })
+                .flex_1()
+                .min_w(px(0.0))
+                .text_color(|| ink(Ink::AttentionText)),
+        )
+        .child(
+            small_icon_button(Icon::Close, || "Dismiss attention banner".into())
+                .test_id("rex-attention-dismiss")
+                .on_press(move || dismiss_cb()),
+        );
 
-    let banner = view()
+    let mode_for_body = mode;
+    let body = dynamic(move || {
+        let show_composer = match &mode_for_body {
+            BlockedMode::Auth => false,
+            BlockedMode::OpenReply => true,
+            BlockedMode::VerifiedChoices { .. } => force_reply.get(),
+        };
+
+        if matches!(mode_for_body, BlockedMode::Auth) {
+            let focus_cb = callbacks.on_focus_terminal.clone();
+            let cancel_cb = callbacks.on_write_raw.clone();
+            return view()
+                .flex_row()
+                .flex_wrap()
+                .items_center()
+                .gap_2()
+                .child(
+                    button(Variant::Primary, btn_size, "Type in terminal")
+                        .test_id("rex-auth-focus")
+                        .on_press(move || focus_cb()),
+                )
+                .child(
+                    button(Variant::Danger, btn_size, "Cancel (^C)")
+                        .test_id("rex-quick-ctrl-c")
+                        .accessibility_label(|| Some("Cancel with Control C".into()))
+                        .on_press(move || cancel_cb("\u{0003}")),
+                );
+        }
+
+        if let BlockedMode::VerifiedChoices { ref options } = mode_for_body
+            && !show_composer
+        {
+            let mut row = view().flex_row().flex_wrap().items_center().gap_2();
+            for (idx, opt) in options.iter().enumerate() {
+                let select_cb = callbacks.on_select_choice.clone();
+                let action = opt.action.clone();
+                let title = if opt.label.starts_with("Send ") {
+                    opt.label.clone()
+                } else {
+                    format!("{} \u{00b7} {}", opt.key_label, opt.label)
+                };
+                let spoken = SharedString::from(opt.spoken.clone());
+                let variant = if opt.is_primary { Variant::Primary } else { Variant::Default };
+                row = row.child(
+                    button(variant, btn_size, title)
+                        .test_id(&format!("rex-choice-{idx}"))
+                        .accessibility_label(move || Some(spoken.clone()))
+                        .on_press(move || select_cb(&action)),
+                );
+            }
+            let esc_cb = callbacks.on_write_raw.clone();
+            let ctrl_c_cb = callbacks.on_write_raw.clone();
+            return row
+                .child(
+                    button(Variant::Ghost, btn_size, "Reply\u{2026}")
+                        .test_id("rex-reply-toggle")
+                        .on_press(move || force_reply.set(true)),
+                )
+                .child(
+                    button(Variant::Ghost, btn_size, "Esc")
+                        .test_id("rex-quick-esc")
+                        .accessibility_label(|| Some("Send Escape".into()))
+                        .on_press(move || esc_cb("\x1b")),
+                )
+                .child(
+                    button(Variant::Danger, btn_size, "Ctrl+C")
+                        .test_id("rex-quick-ctrl-c")
+                        .accessibility_label(|| Some("Send Control C".into()))
+                        .on_press(move || ctrl_c_cb("\u{0003}")),
+                );
+        }
+
+        let send_submit = callbacks.on_send_reply.clone();
+        let submit_reply = Rc::new(move || {
+            let text = reply_draft.get_untracked();
+            if text.trim().is_empty() {
+                return;
+            }
+            reply_draft.set(String::new());
+            send_submit(text);
+        });
+        let submit_enter = submit_reply.clone();
+        let submit_btn = submit_reply;
+
+        let composer = view()
+            .flex_row()
+            .items_center()
+            .gap_2()
+            .w_full()
+            .child(
+                view()
+                    .flex_1()
+                    .min_w(px(0.0))
+                    .min_h(px(input_height))
+                    .justify_center()
+                    .px_3()
+                    .rounded(|| corner(Corner::Medium))
+                    .border_1()
+                    .border_color(|| theme().border)
+                    .bg(|| theme().card)
+                    .child(
+                        input()
+                            .w_full()
+                            .test_id("rex-reply-input")
+                            .value(move || reply_draft.get())
+                            .placeholder("Reply to pane\u{2026}")
+                            .on_change(move |text: &str| reply_draft.set(text.to_owned()))
+                            .on_submit(move |_: &str| submit_enter())
+                            .text_size(px(14.0))
+                            .text_color(|| theme().foreground),
+                    ),
+            )
+            .child(
+                button(Variant::Primary, btn_size, "Send")
+                    .test_id("rex-reply-send")
+                    .disabled(move || reply_draft.with(|s| s.trim().is_empty()))
+                    .on_press(move || submit_btn()),
+            );
+
+        let back_to_choices = matches!(mode_for_body, BlockedMode::VerifiedChoices { .. }).then(|| {
+            button(Variant::Ghost, Size::Xs, "Choices")
+                .test_id("rex-choices-toggle")
+                .on_press(move || force_reply.set(false))
+        });
+        let esc_cb = callbacks.on_write_raw.clone();
+        let ctrl_c_cb = callbacks.on_write_raw.clone();
+        let keys_row = view()
+            .flex_row()
+            .flex_wrap()
+            .items_center()
+            .gap_1p5()
+            .child(back_to_choices)
+            .child(
+                button(Variant::Ghost, Size::Xs, "Esc")
+                    .test_id("rex-quick-esc")
+                    .accessibility_label(|| Some("Send Escape".into()))
+                    .on_press(move || esc_cb("\x1b")),
+            )
+            .child(
+                button(Variant::Danger, Size::Xs, "Ctrl+C")
+                    .test_id("rex-quick-ctrl-c")
+                    .accessibility_label(|| Some("Send Control C".into()))
+                    .on_press(move || ctrl_c_cb("\u{0003}")),
+            );
+
+        view().gap_2().w_full().child(composer).child(keys_row)
+    });
+
+    view()
         .flex_shrink_0()
         .py_2()
+        .px(px(if desktop { 18.0 } else { 12.0 }))
         .gap_2()
         .border_b_1()
         .border_color(|| ink(Ink::Attention).opacity(0.35))
         .bg(|| ink(Ink::AttentionWash))
-        .test_id("rex-attention-banner");
-    if desktop {
-        banner
-            .px(px(18.0))
-            .flex_row()
-            .flex_wrap()
-            .items_center()
-            .child(prompt.flex_1().min_w(px(140.0)))
-            .child(replies.flex_wrap())
-    } else {
-        banner.px_3().child(prompt).child(replies)
-    }
+        .test_id("rex-attention-banner")
+        .child(header)
+        .child(body)
 }
 
 fn empty_state_with_action(

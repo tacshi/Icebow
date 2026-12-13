@@ -81,26 +81,58 @@ pub(super) async fn fetch_terminal_meta(
 
     let (program_state, program_kind, program_detail) = status_res
         .ok()
-        .and_then(|v| {
-            let records = v["records"].as_array()?;
-            let chosen = records
-                .iter()
-                .find(|r| r["state"].as_str() == Some("blocked"))
-                .or_else(|| records.iter().find(|r| r["state"].as_str() == Some("working")))
-                .or_else(|| records.iter().find(|r| r.get("id").is_none()))
-                .or_else(|| records.first())?;
-            let state = chosen["state"].as_str().map(str::to_owned);
-            let kind = chosen["kind"].as_str().filter(|s| !s.is_empty()).map(str::to_owned);
-            let detail = chosen["detail"]
-                .as_str()
-                .or_else(|| chosen["message"].as_str())
-                .filter(|s| !s.is_empty())
-                .map(str::to_owned);
-            Some((state, kind, detail))
-        })
+        .and_then(|v| v["records"].as_array().map(|records| select_program_status(records)))
         .unwrap_or((None, None, None));
 
     (title, pwd, program_state, program_kind, program_detail)
+}
+
+fn is_root_status_record(record: &Value) -> bool {
+    record.get("id").and_then(Value::as_str).map(str::trim).is_none_or(str::is_empty)
+}
+
+fn record_state_norm(record: &Value) -> Option<String> {
+    record["state"].as_str().map(|s| s.trim().to_ascii_lowercase()).filter(|s| !s.is_empty())
+}
+
+/// Picks the most accurate OSC 7501 status record from Rex's `program_status.records` array:
+/// - If the root program record is explicitly `done` or `idle`, do not let an orphaned/stale
+///   child `blocked` or `working` record override it.
+/// - Otherwise prefer `blocked` (root first, else most recent), then `working`, then root, then
+///   the first available record.
+/// - Falls back from `detail` -> `message` -> `title` so prompt context is preserved.
+pub(super) fn select_program_status(records: &[Value]) -> (Option<String>, Option<String>, Option<String>) {
+    let root = records.iter().find(|r| is_root_status_record(r));
+    let root_finished = root.and_then(record_state_norm).is_some_and(|st| matches!(st.as_str(), "done" | "idle"));
+
+    let chosen = if root_finished {
+        root
+    } else {
+        records
+            .iter()
+            .find(|r| is_root_status_record(r) && record_state_norm(r).as_deref() == Some("blocked"))
+            .or_else(|| records.iter().rev().find(|r| record_state_norm(r).as_deref() == Some("blocked")))
+            .or_else(|| {
+                records.iter().find(|r| is_root_status_record(r) && record_state_norm(r).as_deref() == Some("working"))
+            })
+            .or_else(|| records.iter().rev().find(|r| record_state_norm(r).as_deref() == Some("working")))
+            .or(root)
+            .or_else(|| records.first())
+    };
+
+    let Some(chosen) = chosen else {
+        return (None, None, None);
+    };
+    let state = chosen["state"].as_str().map(str::trim).filter(|s| !s.is_empty()).map(str::to_owned);
+    let kind = chosen["kind"].as_str().map(str::trim).filter(|s| !s.is_empty()).map(str::to_owned);
+    let detail = chosen["detail"]
+        .as_str()
+        .or_else(|| chosen["message"].as_str())
+        .or_else(|| chosen["title"].as_str())
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_owned);
+    (state, kind, detail)
 }
 
 pub(super) async fn resolve_rex_block(
