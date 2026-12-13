@@ -45,9 +45,10 @@ use crate::{
     ui::{
         BarTitle, HostGlowInput, Icon, Ink, LineField, OpenLink, PaneSwipes, QuoteCover, STRONG, Top, Type,
         action_tooltip, away_mark, bar, bar_row, bindable, border_glow, controller_connected_banner, for_form, frame,
-        frame_with_swipes, hint_on, ink, label, leave_room_underneath, list_head, panes, pressable, quick_bind_overlay,
-        remote_connected_banner, remote_hud_overlay, remote_mode_indicator, resolve_glow, side_list, side_search,
-        sidebar_icon_button, small_icon_button, stack, stacked, steps_aside, toast, way_button,
+        frame_with_swipes, hint_on, ink, label, leave_room_underneath, list_head, panes, pressable,
+        provide_keyboard_accessory, quick_bind_overlay, remote_connected_banner, remote_hud_overlay,
+        remote_mode_indicator, resolve_glow, side_list, side_search, sidebar_icon_button, small_icon_button, stack,
+        stacked, steps_aside, toast, way_button,
     },
 };
 
@@ -1089,6 +1090,10 @@ pub(crate) fn sessions(desk: Desk) -> impl IntoElement {
         let session = host.open_session().map(|session| session.id);
         open_session_link(desk, host, session, url, message, modifiers)
     })));
+    if !is_desktop() {
+        let terminal_keys = terminal::keys::TerminalKeys::provide();
+        provide_keyboard_accessory(move || terminal_keys.shared_bar());
+    }
     let ways = Ways {
         desk,
         open,

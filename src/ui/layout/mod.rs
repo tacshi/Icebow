@@ -56,6 +56,20 @@ struct Underneath {
 #[derive(Clone, Copy)]
 struct Overhead(Signal<f32>);
 
+/// A single shared accessory view rendered inside [`frame_with_swipes`] directly above the
+/// software keyboard (for example, the mobile terminal soft-key bar shared across split panes).
+#[derive(Clone)]
+struct KeyboardAccessory {
+    render: std::rc::Rc<dyn Fn() -> AnyElement>,
+}
+
+pub fn provide_keyboard_accessory<V>(render: impl Fn() -> V + 'static)
+where
+    V: IntoElement + 'static,
+{
+    provide_context(KeyboardAccessory { render: std::rc::Rc::new(move || render().into_element()) });
+}
+
 impl Underneath {
     fn set_lift(self, target: f32) {
         if self.lift.get_untracked() != target {
@@ -1013,12 +1027,17 @@ pub fn frame_with_swipes<B: IntoChild<T>, T, I, P, S, O, F, C>(
         }
     };
     let shown = || keyboard_height().0 > 0.0;
-    view()
-        .flex_1()
-        .pb_keyboard()
-        .bg(|| theme().background)
-        .text_color(|| theme().foreground)
-        .child(view().flex_1().px_safe_area().pb_safe_area().style_when(shown, |s| s.pb(px(0.0))).child(all))
+    let accessory = use_context::<KeyboardAccessory>().map(|a| (a.render)());
+    view().flex_1().pb_keyboard().bg(|| theme().background).text_color(|| theme().foreground).child(
+        view()
+            .flex_1()
+            .min_h(px(0.0))
+            .px_safe_area()
+            .pb_safe_area()
+            .style_when(shown, |s| s.pb(px(0.0)))
+            .child(all)
+            .child(accessory),
+    )
 }
 
 fn result_tile(glyph: Reactive<Icon>) -> View {

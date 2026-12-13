@@ -16,10 +16,10 @@ mod widgets;
 pub(crate) use button::{
     BarAction, BarButton, Size, TILE, Updates, Updating, Variant, action_button, action_tooltip, away_glyph, bindable,
     button, capsule, capsule_button, corner_icon_button_of, foot_icon_button, glyph_tile, hint_on, icon_action_button,
-    icon_button, icon_text_button, key_bar_divider, key_bar_frame, key_button, key_circle_button, key_direction_wheel,
-    key_toggle_button, picked_tile_row, picker_button, pressable, remote_focus_ring, sidebar_icon_button,
-    small_icon_button, small_icon_button_of, system_menu, tile_row, tool_button, update_button, waiting_icon_button,
-    way_button,
+    icon_button, icon_text_button, key_bar_divider, key_bar_frame, key_bar_frame_with_target, key_button,
+    key_circle_button, key_direction_wheel, key_toggle_button, picked_tile_row, picker_button, pressable,
+    remote_focus_ring, sidebar_icon_button, small_icon_button, small_icon_button_of, system_menu, tile_row,
+    tool_button, update_button, waiting_icon_button, way_button,
 };
 pub(crate) use chip::{
     PullRequestChipStatus, Running, check_option, place_mark, pull_request_chip, running_chip, suggestion, where_chip,
@@ -36,9 +36,9 @@ pub(crate) use icons::{Icon, icon, icon_of};
 pub(crate) use layout::{
     BAR, BarTitle, PageBar, PaneSwipes, Shot, Top, arriving, bar, bar_row, column_list, dialog_frame, filling, fold,
     following, following_in_stage, for_form, frame, frame_with_swipes, group, home, home_around_line,
-    leave_room_underneath, list_head, listing_with, notice, overlay_presence, panes, pictures, quiet_search,
-    result_frame_with, result_sheet_stack, room_above, room_below, row, search_field, sheet_page_body, side_list,
-    side_search, stack, stacked, toast, waiting,
+    leave_room_underneath, list_head, listing_with, notice, overlay_presence, panes, pictures,
+    provide_keyboard_accessory, quiet_search, result_frame_with, result_sheet_stack, room_above, room_below, row,
+    search_field, sheet_page_body, side_list, side_search, stack, stacked, toast, waiting,
 };
 pub(crate) use line::{
     Adding, AgentMenu, Along, BranchChoice, BranchMenu, ChatMachine, Choosable, Choosing, Computer, ContextMeter,
@@ -96,5 +96,6 @@ pub(crate) use widgets::quota::{
 };
 pub(crate) use widgets::terminal::{
     MinimapPulse, TerminalDockTab, TerminalMiniPane, terminal_minimap_hud, terminal_stack_icon, terminal_tab_dock,
+    terminal_tab_switcher,
 };
 pub(crate) use widgets::tunnels::{TunnelRow, tunnels_card};

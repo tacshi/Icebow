@@ -1044,11 +1044,15 @@ fn context_strip_shows_quiet_ghost_continue_on_desktop_and_omits_it_inline_on_ip
     use nsh_testing::Headless;
 
     static CONTINUED: OnceLock<Arc<AtomicUsize>> = OnceLock::new();
+    static ADDED: OnceLock<Arc<AtomicUsize>> = OnceLock::new();
     let continued = CONTINUED.get_or_init(|| Arc::new(AtomicUsize::new(0))).clone();
+    let added = ADDED.get_or_init(|| Arc::new(AtomicUsize::new(0))).clone();
     continued.store(0, Ordering::Relaxed);
+    added.store(0, Ordering::Relaxed);
 
     fn make_strip(width: f32) -> View {
         let cont = CONTINUED.get().unwrap().clone();
+        let add = ADDED.get().unwrap().clone();
         let copied = signal(false);
         let sessions = group_sessions(&sample_snapshot());
         let panes = sessions[0].panes.clone();
@@ -1058,6 +1062,7 @@ fn context_strip_shows_quiet_ghost_continue_on_desktop_and_omits_it_inline_on_ip
             "~/code/alton".into(),
             false,
             copied,
+            || false,
             || true,
             || {},
             Rc::new(move || {
@@ -1067,7 +1072,9 @@ fn context_strip_shows_quiet_ghost_continue_on_desktop_and_omits_it_inline_on_ip
             "block:idle".into(),
             tabs,
             Rc::new(|_| {}),
-            Rc::new(|| {}),
+            Rc::new(move || {
+                add.fetch_add(1, Ordering::Relaxed);
+            }),
             Rc::new(|| {}),
         ))
     }
@@ -1080,6 +1087,11 @@ fn context_strip_shows_quiet_ghost_continue_on_desktop_and_omits_it_inline_on_ip
     #[component]
     fn IosContextStripBench() -> impl IntoElement {
         make_strip(390.0)
+    }
+
+    #[component]
+    fn IpadContextStripBench() -> impl IntoElement {
+        make_strip(920.0)
     }
 
     let mut desktop_cfg = EngineConfig::new(Root::of::<DesktopContextStripBench>());
@@ -1109,6 +1121,7 @@ fn context_strip_shows_quiet_ghost_continue_on_desktop_and_omits_it_inline_on_ip
 
     assert!(ios.screen().layout("id:rex-continue-alton")?.is_none(), "Continue must not appear inline on iPhone");
     assert!(ios.screen().layout("id:rex-refresh-pane")?.is_none());
+    assert!(ios.screen().layout("id:rex-pane-add")?.is_none(), "iPhone keeps + in the bottom dock, not inline");
     let pwd_b = ios.screen().layout("id:rex-context-pwd")?.ok_or("missing ios pwd")?.bounds;
     assert!(ios.screen().layout("id:rex-fit-size")?.is_none());
     let ios_copy = ios.screen().layout("id:rex-copy-output")?.ok_or("missing ios copy")?.bounds;
@@ -1118,6 +1131,22 @@ fn context_strip_shows_quiet_ghost_continue_on_desktop_and_omits_it_inline_on_ip
     assert!(ios_copy.origin.x.0 + ios_copy.size.width.0 <= ios_menu.origin.x.0 + 0.5, "iPhone Copy and Menu overlap");
     assert!(ios_menu.origin.x.0 + ios_menu.size.width.0 <= 390.5, "iPhone menu overflows viewport: {ios_menu:?}");
     assert!(ios_menu.size.width.0 >= 44.0 && ios_menu.size.height.0 >= 44.0, "iPhone menu target < 44pt: {ios_menu:?}");
+
+    // iPad (`panes()`): exposes `+` inline in the context strip so the bottom edge stays uncluttered.
+    let mut ipad_cfg = EngineConfig::new(Root::of::<IpadContextStripBench>());
+    ipad_cfg.environment.os = Os::Ios;
+    ipad_cfg.viewport = nsh_core::Size::new(Points(920.0), Points(80.0));
+    let mut ipad = Headless::start(ipad_cfg).map_err(|e| e.to_string())?;
+    ipad.wait_for("id:rex-pane-add")?;
+
+    let ipad_copy = ipad.screen().layout("id:rex-copy-output")?.ok_or("missing ipad copy")?.bounds;
+    let ipad_add = ipad.screen().layout("id:rex-pane-add")?.ok_or("missing ipad add")?.bounds;
+    let ipad_menu = ipad.screen().layout("id:rex-mobile-panes-menu")?.ok_or("missing ipad menu")?.bounds;
+    assert!(ipad_add.size.width.0 >= 44.0 && ipad_add.size.height.0 >= 44.0, "iPad + target < 44pt: {ipad_add:?}");
+    assert!(ipad_copy.origin.x.0 + ipad_copy.size.width.0 <= ipad_add.origin.x.0 + 0.5, "Copy and + overlap");
+    assert!(ipad_add.origin.x.0 + ipad_add.size.width.0 <= ipad_menu.origin.x.0 + 0.5, "+ and Menu overlap");
+    ipad.press("id:rex-pane-add")?;
+    assert_eq!(added.load(Ordering::Relaxed), 1);
     Ok(())
 }
 
