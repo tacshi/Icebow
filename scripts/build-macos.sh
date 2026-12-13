@@ -260,6 +260,9 @@ HOST_INFO="$ROOT/packaging/macos/host-Info.plist"
 quiet plutil -replace NSAppleEventsUsageDescription -string   "$(plutil -extract NSAppleEventsUsageDescription raw -o - "$HOST_INFO")" "$APP/Contents/Info.plist"
 quiet plutil -replace NSLocalNetworkUsageDescription -string  "$(plutil -extract NSLocalNetworkUsageDescription raw -o - "$HOST_INFO")" "$APP/Contents/Info.plist"
 quiet plutil -replace NSBonjourServices -json                 "$(plutil -extract NSBonjourServices json -o - "$HOST_INFO")" "$APP/Contents/Info.plist"
+quiet plutil -replace NSBluetoothAlwaysUsageDescription -string   "$(plutil -extract NSBluetoothAlwaysUsageDescription raw -o - "$HOST_INFO")" "$APP/Contents/Info.plist"
+quiet plutil -replace NSMicrophoneUsageDescription -string        "$(plutil -extract NSMicrophoneUsageDescription raw -o - "$HOST_INFO")" "$APP/Contents/Info.plist"
+quiet plutil -replace NSSpeechRecognitionUsageDescription -string "$(plutil -extract NSSpeechRecognitionUsageDescription raw -o - "$HOST_INFO")" "$APP/Contents/Info.plist"
 if [[ -x "$TSNET" ]]; then
   quiet codesign "${SIGNING[@]}" --identifier "$APP_ID.tsnet" "$TSNET"
 fi

@@ -7,7 +7,7 @@ use nsh_core::prelude::*;
 
 use crate::{
     desk::Desk,
-    keybindings::{ActionGroup, ActionId, BadgeMode, GlyphStyle, Preset},
+    keybindings::{ActionGroup, ActionId, BadgeMode, GlyphStyle, Preset, RemoteBackgroundMode, RemoteVoiceRelease},
     ui::{
         Corner, Icon, STRONG, SegmentedStyle, Size, Type, Variant, binding_chips, button, corner, group_of, icon,
         key_recorder, label, note, row_button, rule, segmented, setting, status_note, toggle,
@@ -54,9 +54,7 @@ pub(crate) fn shortcuts_view(kb: crate::keybindings::Keybindings) -> impl IntoEl
                 SharedString::from(format!("{} \u{00b7} Connected ({} legends)", info.name, info.style.label()))
             }
             Some(info) => SharedString::from(format!("{} \u{00b7} Connected", info.name)),
-            None => SharedString::from(
-                "No game controller detected \u{00b7} Plug in or pair a controller anytime.",
-            ),
+            None => SharedString::from("No game controller detected \u{00b7} Plug in or pair a controller anytime."),
         }
     };
 
@@ -66,18 +64,16 @@ pub(crate) fn shortcuts_view(kb: crate::keybindings::Keybindings) -> impl IntoEl
             let switch_to_gamepad = when(
                 move || kb.connected_pad().is_some() && kb.preset() != Preset::Gamepad,
                 move || {
-                    button(Variant::Soft, Size::Xs, "Use Gamepad")
-                        .test_id("shortcuts-use-gamepad")
-                        .on_press(move || {
+                    button(Variant::Soft, Size::Xs, "Use Gamepad").test_id("shortcuts-use-gamepad").on_press(
+                        move || {
                             recording_action.set(None);
                             kb.accept_pad_prompt();
-                        })
+                        },
+                    )
                 },
             );
             view().child(rule()).child(
-                status_note(pad_connected, pad_status)
-                    .test_id("shortcuts-controller-status")
-                    .child(switch_to_gamepad),
+                status_note(pad_connected, pad_status).test_id("shortcuts-controller-status").child(switch_to_gamepad),
             )
         },
     );
@@ -126,11 +122,59 @@ pub(crate) fn shortcuts_view(kb: crate::keybindings::Keybindings) -> impl IntoEl
         },
     );
 
+    let remote_connected = move || kb.connected_remote().is_some();
+    let remote_status = move || -> SharedString {
+        match kb.connected_remote() {
+            Some(info) if kb.remote_paused() => {
+                SharedString::from(format!("{} \u{00b7} Paused (Hold Power to resume)", info.name))
+            }
+            Some(info) if info.has_mic => {
+                SharedString::from(format!("{} \u{00b7} Connected (HID + BLE Mic ready)", info.name))
+            }
+            Some(info) => SharedString::from(format!("{} \u{00b7} Connected (HID)", info.name)),
+            None => SharedString::from("No native TV remote detected \u{00b7} Pair a Bluetooth TV remote anytime."),
+        }
+    };
+
+    let remote_status_row = when(
+        move || kb.show_remote_status(),
+        move || {
+            let switch_to_remote = when(
+                move || kb.connected_remote().is_some() && kb.preset() != Preset::TvRemote,
+                move || {
+                    button(Variant::Soft, Size::Xs, "Use TV Remote").test_id("shortcuts-use-remote").on_press(
+                        move || {
+                            recording_action.set(None);
+                            kb.accept_remote_prompt();
+                        },
+                    )
+                },
+            );
+            let pause_toggle = when(
+                move || kb.connected_remote().is_some(),
+                move || {
+                    button(Variant::Ghost, Size::Xs, move || {
+                        SharedString::from(if kb.remote_paused() { "Resume" } else { "Pause" })
+                    })
+                    .test_id("shortcuts-remote-pause")
+                    .on_press(move || kb.set_remote_paused(!kb.remote_paused()))
+                },
+            );
+            view().child(rule()).child(
+                status_note(remote_connected, remote_status)
+                    .test_id("shortcuts-remote-status")
+                    .child(pause_toggle)
+                    .child(switch_to_remote),
+            )
+        },
+    );
+
     let profile_group = group_of(
         "Profile",
         view()
             .child(setting("Preset", preset_about, preset_control, false))
             .child(controller_status_row)
+            .child(remote_status_row)
             .child(glyph_row)
             .child(reset_all),
     );
@@ -183,6 +227,68 @@ pub(crate) fn shortcuts_view(kb: crate::keybindings::Keybindings) -> impl IntoEl
                     move |on| kb.set_arrival_guard_ms(if on { 300 } else { 0 }),
                 ),
                 false,
+            ))
+            .child(when(
+                move || kb.show_remote_status(),
+                move || {
+                    let voice_opts = vec![
+                        (RemoteVoiceRelease::Confirm.key(), None, RemoteVoiceRelease::Confirm.label()),
+                        (RemoteVoiceRelease::AutoSend.key(), None, RemoteVoiceRelease::AutoSend.label()),
+                    ];
+                    let voice_control = segmented(
+                        "Remote voice release",
+                        SegmentedStyle::Standard,
+                        voice_opts,
+                        move || kb.remote_voice_release().key(),
+                        move |key| {
+                            if let Some(mode) = RemoteVoiceRelease::from_key(key) {
+                                kb.set_remote_voice_release(mode);
+                            }
+                        },
+                    );
+                    let bg_opts = vec![
+                        (RemoteBackgroundMode::Pause.key(), None, RemoteBackgroundMode::Pause.label()),
+                        (RemoteBackgroundMode::WakeOnPower.key(), None, RemoteBackgroundMode::WakeOnPower.label()),
+                    ];
+                    let bg_control = segmented(
+                        "Remote while minimized",
+                        SegmentedStyle::Standard,
+                        bg_opts,
+                        move || kb.remote_background_mode().key(),
+                        move |key| {
+                            if let Some(mode) = RemoteBackgroundMode::from_key(key) {
+                                kb.set_remote_background_mode(mode);
+                            }
+                        },
+                    );
+                    view()
+                        .test_id("shortcuts-remote-options")
+                        .child(rule())
+                        .child(setting(
+                            "Exclusive remote capture",
+                            "Seize supported TV remotes while Alton is active so voice/media buttons never leak or beep.",
+                            toggle(
+                                "Exclusive remote capture",
+                                move || kb.remote_exclusive(),
+                                move |on| kb.set_remote_exclusive(on),
+                            ),
+                            false,
+                        ))
+                        .child(rule())
+                        .child(setting(
+                            "Remote voice button on release",
+                            "Review dictated text in the Line and tap OK to send, or auto-send after 1.2 s.",
+                            voice_control,
+                            false,
+                        ))
+                        .child(rule())
+                        .child(setting(
+                            "Remote while minimized",
+                            "Release the remote cleanly when Alton is minimized, or allow Power to bring Alton forward.",
+                            bg_control,
+                            false,
+                        ))
+                },
             )),
     );
 

@@ -263,14 +263,148 @@ impl PadChord {
     }
 }
 
-/// A single bound input trigger: either a keyboard keystroke (including HID TV remotes) or a
-/// native gamepad button/chord.
+/// Physical buttons on a native HID TV remote (such as the 13-button Xiaomi Bluetooth Voice Remote
+/// `0x2717:0x32B8` and standard Android TV / BLE HID remotes).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub(crate) enum RemoteButton {
+    Power,
+    Mic,
+    Up,
+    Down,
+    Left,
+    Right,
+    Ok,
+    Back,
+    Home,
+    Menu,
+    VolUp,
+    VolDown,
+    Tv,
+}
+
+impl RemoteButton {
+    #[cfg(test)]
+    pub(crate) const ALL: [Self; 13] = [
+        Self::Power,
+        Self::Mic,
+        Self::Up,
+        Self::Down,
+        Self::Left,
+        Self::Right,
+        Self::Ok,
+        Self::Back,
+        Self::Home,
+        Self::Menu,
+        Self::VolUp,
+        Self::VolDown,
+        Self::Tv,
+    ];
+
+    pub(crate) fn canonical(self) -> &'static str {
+        match self {
+            Self::Power => "power",
+            Self::Mic => "mic",
+            Self::Up => "up",
+            Self::Down => "down",
+            Self::Left => "left",
+            Self::Right => "right",
+            Self::Ok => "ok",
+            Self::Back => "back",
+            Self::Home => "home",
+            Self::Menu => "menu",
+            Self::VolUp => "vol_up",
+            Self::VolDown => "vol_down",
+            Self::Tv => "tv",
+        }
+    }
+
+    pub(crate) fn parse(token: &str) -> Option<Self> {
+        match token.trim().to_ascii_lowercase().as_str() {
+            "power" | "pwr" => Some(Self::Power),
+            "mic" | "voice" | "assistant" => Some(Self::Mic),
+            "up" | "dpad_up" => Some(Self::Up),
+            "down" | "dpad_down" => Some(Self::Down),
+            "left" | "dpad_left" => Some(Self::Left),
+            "right" | "dpad_right" => Some(Self::Right),
+            "ok" | "select" | "center" | "enter" => Some(Self::Ok),
+            "back" | "return" => Some(Self::Back),
+            "home" => Some(Self::Home),
+            "menu" | "options" => Some(Self::Menu),
+            "vol_up" | "volup" | "plus" | "ch_up" => Some(Self::VolUp),
+            "vol_down" | "voldown" | "minus" | "ch_down" => Some(Self::VolDown),
+            "tv" | "live_tv" | "guide" => Some(Self::Tv),
+            _ => None,
+        }
+    }
+
+    pub(crate) fn label(self) -> &'static str {
+        match self {
+            Self::Power => "\u{23fb}",
+            Self::Mic => "Mic",
+            Self::Up => "\u{25b2}",
+            Self::Down => "\u{25bc}",
+            Self::Left => "\u{25c0}",
+            Self::Right => "\u{25b6}",
+            Self::Ok => "OK",
+            Self::Back => "<",
+            Self::Home => "\u{2302}",
+            Self::Menu => "\u{2261}",
+            Self::VolUp => "+",
+            Self::VolDown => "\u{2212}",
+            Self::Tv => "TV",
+        }
+    }
+}
+
+/// A native HID TV remote button trigger: either a tap (`remote:ok`) or a long-press hold
+/// (`remote:hold+ok`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub(crate) struct RemoteTrigger {
+    pub(crate) button: RemoteButton,
+    pub(crate) hold: bool,
+}
+
+impl RemoteTrigger {
+    pub(crate) const fn tap(button: RemoteButton) -> Self {
+        Self { button, hold: false }
+    }
+
+    pub(crate) const fn hold(button: RemoteButton) -> Self {
+        Self { button, hold: true }
+    }
+
+    pub(crate) fn parse(raw: &str) -> Option<Self> {
+        let body = raw.trim().strip_prefix("remote:")?;
+        if let Some(rest) = body.strip_prefix("hold+") {
+            Some(Self::hold(RemoteButton::parse(rest)?))
+        } else {
+            Some(Self::tap(RemoteButton::parse(body)?))
+        }
+    }
+
+    pub(crate) fn canonical(self) -> String {
+        if self.hold {
+            format!("remote:hold+{}", self.button.canonical())
+        } else {
+            format!("remote:{}", self.button.canonical())
+        }
+    }
+
+    pub(crate) fn label(self) -> String {
+        if self.hold { format!("Hold {}", self.button.label()) } else { self.button.label().to_owned() }
+    }
+}
+
+/// A single bound input trigger: a keyboard keystroke, a native gamepad button/chord, or a native
+/// HID TV remote tap/hold trigger.
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub(crate) enum Binding {
     /// Canonical NSH keystroke string (e.g. `"mod+n"`, `"alt+enter"`, `"y"`, `"f1"`, `"pagedown"`).
     Key(String),
     /// Native gamepad button or chord.
     Gamepad(PadChord),
+    /// Native HID TV remote button tap or long-press hold.
+    Remote(RemoteTrigger),
 }
 
 impl Binding {
@@ -286,15 +420,28 @@ impl Binding {
         Self::Gamepad(PadChord::chord(modifier, button))
     }
 
+    pub(crate) const fn remote(button: RemoteButton) -> Self {
+        Self::Remote(RemoteTrigger::tap(button))
+    }
+
+    pub(crate) const fn remote_hold(button: RemoteButton) -> Self {
+        Self::Remote(RemoteTrigger::hold(button))
+    }
+
     pub(crate) fn is_gamepad(&self) -> bool {
         matches!(self, Self::Gamepad(_))
+    }
+
+    pub(crate) fn is_remote(&self) -> bool {
+        matches!(self, Self::Remote(_))
     }
 
     pub(crate) fn is_key(&self) -> bool {
         matches!(self, Self::Key(_))
     }
 
-    /// Parses either `"pad:..."` or a valid NSH keystroke string (preserving `"mod+"` where given).
+    /// Parses `"pad:..."`, `"remote:..."`, or a valid NSH keystroke string (preserving `"mod+"`
+    /// where given).
     pub(crate) fn parse(raw: &str, os: Os) -> Option<Self> {
         let trimmed = raw.trim();
         if trimmed.is_empty() {
@@ -302,6 +449,9 @@ impl Binding {
         }
         if trimmed.starts_with("pad:") {
             return PadChord::parse(trimmed).map(Self::Gamepad);
+        }
+        if trimmed.starts_with("remote:") {
+            return RemoteTrigger::parse(trimmed).map(Self::Remote);
         }
         let lower = trimmed.to_ascii_lowercase();
         Keystroke::parse(&lower, os).ok()?;
@@ -312,7 +462,7 @@ impl Binding {
     pub(crate) fn keystroke(&self, os: Os) -> Option<Keystroke> {
         match self {
             Self::Key(raw) => Keystroke::parse(raw, os).ok(),
-            Self::Gamepad(_) => None,
+            Self::Gamepad(_) | Self::Remote(_) => None,
         }
     }
 
@@ -321,10 +471,11 @@ impl Binding {
         match self {
             Self::Key(raw) => raw.clone(),
             Self::Gamepad(chord) => chord.canonical(),
+            Self::Remote(trigger) => trigger.canonical(),
         }
     }
 
-    /// Human-readable display badge (e.g. `"⌘N"`, `"Ctrl+N"`, `"A"`, `"LB+✕"`).
+    /// Human-readable display badge (e.g. `"⌘N"`, `"Ctrl+N"`, `"A"`, `"LB+✕"`, `"OK"`, `"Hold OK"`).
     pub(crate) fn display(&self, os: Os, pad_style: GlyphStyle) -> String {
         match self {
             Self::Key(raw) => {
@@ -332,6 +483,7 @@ impl Binding {
                 Keystroke::parse_with(raw, apple).map_or_else(|_| raw.clone(), |stroke| stroke.label(os, apple))
             }
             Self::Gamepad(chord) => chord.label(pad_style),
+            Self::Remote(trigger) => trigger.label(),
         }
     }
 
@@ -339,6 +491,7 @@ impl Binding {
     pub(crate) fn same_trigger(&self, other: &Self, os: Os) -> bool {
         match (self, other) {
             (Self::Gamepad(a), Self::Gamepad(b)) => a == b,
+            (Self::Remote(a), Self::Remote(b)) => a == b,
             (Self::Key(_), Self::Key(_)) => self.keystroke(os) == other.keystroke(os),
             _ => false,
         }
@@ -363,6 +516,9 @@ impl<'de> Deserialize<'de> for Binding {
         let trimmed = raw.trim();
         if let Some(chord) = PadChord::parse(trimmed) {
             return Ok(Self::Gamepad(chord));
+        }
+        if let Some(trigger) = RemoteTrigger::parse(trimmed) {
+            return Ok(Self::Remote(trigger));
         }
         let lower = trimmed.to_ascii_lowercase();
         Keystroke::parse_with(&lower, false)
@@ -600,6 +756,32 @@ mod tests {
 
         assert!(PadChord::parse("pad:south+north").is_none(), "only shoulders/triggers may be chord modifiers");
         assert!(PadChord::parse("pad:lb+lb").is_none());
+    }
+
+    #[test]
+    fn parses_and_displays_remote_taps_and_holds() {
+        let ok = Binding::parse("remote:ok", Os::MacOs).unwrap();
+        assert!(ok.is_remote());
+        assert_eq!(ok.canonical(), "remote:ok");
+        assert_eq!(ok.display(Os::MacOs, GlyphStyle::Auto), "OK");
+
+        let hold_ok = Binding::parse("remote:hold+ok", Os::MacOs).unwrap();
+        assert_eq!(hold_ok.canonical(), "remote:hold+ok");
+        assert_eq!(hold_ok.display(Os::MacOs, GlyphStyle::Auto), "Hold OK");
+        assert!(!ok.same_trigger(&hold_ok, Os::MacOs));
+
+        let mic = Binding::parse("remote:mic", Os::MacOs).unwrap();
+        assert_eq!(mic.display(Os::MacOs, GlyphStyle::Auto), "Mic");
+
+        let json = serde_json::to_string(&hold_ok).unwrap();
+        assert_eq!(json, "\"remote:hold+ok\"");
+        let back: Binding = serde_json::from_str(&json).unwrap();
+        assert_eq!(back, hold_ok);
+
+        for btn in RemoteButton::ALL {
+            assert_eq!(RemoteButton::parse(btn.canonical()), Some(btn));
+            assert!(!btn.label().is_empty());
+        }
     }
 
     #[test]

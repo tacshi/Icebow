@@ -14,9 +14,12 @@ use super::shortcuts::shortcuts_view;
 use crate::{
     keybindings::{
         ActionId, BadgeMode, Binding, CardHandlers, CardPriority, GamepadInfo, GlyphStyle, Keybindings,
-        KeybindingsConfig, PadButton, PadChord, Preset,
+        KeybindingsConfig, PadButton, PadChord, Preset, RemoteButton, RemoteInfo, RemoteTrigger,
     },
-    ui::{Size as ButtonSize, Variant, action_button, bindable, controller_connected_banner, quick_bind_overlay},
+    ui::{
+        Size as ButtonSize, Variant, action_button, bindable, controller_connected_banner, quick_bind_overlay,
+        remote_connected_banner,
+    },
 };
 
 #[test]
@@ -131,10 +134,14 @@ fn tv_remote_and_gamepad_presets_enable_couch_mode_and_expected_bindings() {
     cfg.apply_preset(Preset::TvRemote);
     assert!(cfg.couch_mode, "TV Remote preset enables couch mode");
     let primary = cfg.bindings_for(ActionId::CardPrimary, Os::Windows);
-    assert_eq!(primary, vec![Binding::key("enter"), Binding::key("space")]);
+    assert_eq!(primary, vec![Binding::remote(RemoteButton::Ok), Binding::key("enter"), Binding::key("space")]);
+    assert!(cfg.has_any_remote_bindings(Os::Windows));
     assert!(!cfg.has_any_gamepad_bindings(Os::Windows));
     let next_waiting = cfg.bindings_for(ActionId::SessionNextWaiting, Os::Windows);
-    assert_eq!(next_waiting, vec![Binding::key("pagedown")]);
+    assert_eq!(
+        next_waiting,
+        vec![Binding::remote(RemoteButton::VolUp), Binding::remote_hold(RemoteButton::Home), Binding::key("pagedown")]
+    );
     // Non-remote actions still keep modified desktop shortcuts, without bare single-letter clutter.
     assert_eq!(cfg.bindings_for(ActionId::SessionNew, Os::Windows), vec![Binding::key("mod+n")]);
     assert_eq!(cfg.bindings_for(ActionId::ComposerFocus, Os::Windows), vec![Binding::key("mod+l")]);
@@ -253,4 +260,70 @@ fn settings_shortcuts_screen_switches_presets_and_records_custom_bindings() {
     // Reset all restores preset defaults.
     app.press("id:shortcuts-reset-all").unwrap();
     app.wait_for("text:Primary card action").unwrap();
+}
+
+#[test]
+fn settings_shortcuts_prompts_on_native_tv_remote_and_records_remote_buttons() {
+    #[component]
+    fn RemoteShortcutsHarness() -> impl IntoElement {
+        nsh_core::element::desktop::window().id("main").open(true).content(move || {
+            let kb = Keybindings::in_memory(KeybindingsConfig::default());
+            provide_context(kb);
+            let sim_connect = nsh_base::button()
+                .test_id("sim-remote-connect")
+                .on_press(move || {
+                    kb.simulate_remote_connection(Some(RemoteInfo {
+                        name: "Xiaomi Remote".into(),
+                        vendor_id: 0x2717,
+                        product_id: 0x32B8,
+                        has_mic: true,
+                    }));
+                })
+                .child(text("ConnectRemote"));
+            let sim_hold_tv = nsh_base::button()
+                .test_id("sim-remote-hold-tv")
+                .on_press(move || {
+                    kb.handle_remote_trigger(RemoteTrigger::hold(RemoteButton::Tv), false);
+                })
+                .child(text("HoldTV"));
+            view()
+                .relative()
+                .flex_1()
+                .child(view().flex_row().gap_2().child(sim_connect).child(sim_hold_tv))
+                .child(scroll().flex_1().child(view().p_4().child(shortcuts_view(kb))))
+                .child(remote_connected_banner(kb))
+        })
+    }
+
+    let mut config = EngineConfig::new(Root::of::<RemoteShortcutsHarness>());
+    config.environment.os = Os::MacOs;
+    config.viewport = Size::new(Points(760.0), Points(680.0));
+    let mut app = Headless::start(config).unwrap();
+    app.wait_for("id:settings-shortcuts").unwrap();
+
+    // Default preset with no remote hides all remote controls and banners.
+    assert_eq!(app.screen().count("id:shortcuts-remote-status").unwrap(), 0);
+    assert_eq!(app.screen().count("id:shortcuts-remote-options").unwrap(), 0);
+    assert_eq!(app.screen().count("id:remote-connected-banner").unwrap(), 0);
+
+    // Connecting Xiaomi BLE remote reveals the floating banner + remote status/options in Settings.
+    app.press("id:sim-remote-connect").unwrap();
+    app.wait_for("id:remote-connected-banner").unwrap();
+    app.wait_for("text:/Mic ready/").unwrap();
+    app.wait_for("id:shortcuts-remote-status").unwrap();
+    app.wait_for("id:shortcuts-remote-options").unwrap();
+    app.wait_for("id:shortcuts-use-remote").unwrap();
+
+    // Accepting switches to TV Remote preset and dismisses the prompt banner.
+    app.press("id:remote-prompt-accept").unwrap();
+    app.wait_for("text:OK").unwrap();
+    assert_eq!(app.screen().count("id:remote-connected-banner").unwrap(), 0);
+    assert_eq!(app.screen().count("id:shortcuts-use-remote").unwrap(), 0);
+
+    // Recording a remote long-press binds it to Primary card action cleanly.
+    app.press("id:bind-card.primary").unwrap();
+    app.wait_for("id:key-recorder").unwrap();
+    app.press("id:sim-remote-hold-tv").unwrap();
+    app.wait_for("text:Hold TV").unwrap();
+    app.wait_for("text:Custom").unwrap();
 }

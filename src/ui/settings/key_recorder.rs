@@ -37,12 +37,16 @@ pub(crate) fn key_recorder(kb: Keybindings, action: ActionId, on_done: impl Fn()
         }
     };
 
-    // Intercept gamepad chords while this recorder is mounted.
+    // Intercept gamepad chords and native HID remote taps/holds while this recorder is mounted.
     let pad_id = kb.start_pad_capture(move |chord| {
         commit(Binding::Gamepad(chord));
     });
+    let remote_id = kb.start_remote_capture(move |trigger| {
+        commit(Binding::Remote(trigger));
+    });
     cleanup(move || {
         kb.stop_pad_capture(pad_id);
+        kb.stop_remote_capture(remote_id);
     });
 
     // Focus the capture surface on mount so `on_key_down` receives every keystroke.
@@ -70,16 +74,22 @@ pub(crate) fn key_recorder(kb: Keybindings, action: ActionId, on_done: impl Fn()
     };
 
     let prompt_text = move || -> SharedString {
-        if kb.connected_pad().is_some() || kb.preset() == Preset::Gamepad {
+        if kb.connected_remote().is_some() || kb.preset() == Preset::TvRemote {
+            SharedString::from("Press or hold any remote button or key\u{2026}")
+        } else if kb.connected_pad().is_some() || kb.preset() == Preset::Gamepad {
             SharedString::from("Press any key or controller button\u{2026}")
-        } else if kb.preset() == Preset::TvRemote {
-            SharedString::from("Press any remote button or key\u{2026}")
         } else {
             SharedString::from("Press any key\u{2026}")
         }
     };
     let prompt_icon = move || {
-        if kb.preset() == Preset::Gamepad { Icon::Gamepad } else { Icon::Keyboard }
+        if kb.connected_remote().is_some() || kb.preset() == Preset::TvRemote {
+            Icon::Remote
+        } else if kb.preset() == Preset::Gamepad {
+            Icon::Gamepad
+        } else {
+            Icon::Keyboard
+        }
     };
 
     let capture_box = view()
@@ -187,10 +197,14 @@ pub(crate) fn binding_chips(kb: Keybindings, action: ActionId) -> impl IntoEleme
                 .into_iter()
                 .map(|binding| {
                     let is_pad = binding.is_gamepad();
+                    let is_remote = binding.is_remote();
+                    let is_hw = is_pad || is_remote;
                     let display = binding.display(current_os, style);
                     let remove_target = binding.clone();
                     let spoken = SharedString::from(if is_pad {
                         format!("Remove controller button {display}")
+                    } else if is_remote {
+                        format!("Remove remote button {display}")
                     } else {
                         format!("Remove {display}")
                     });
@@ -198,19 +212,20 @@ pub(crate) fn binding_chips(kb: Keybindings, action: ActionId) -> impl IntoEleme
                         .size(px(16.0))
                         .items_center()
                         .justify_center()
-                        .when(is_pad, |b| b.rounded_full())
-                        .when(!is_pad, |b| b.rounded(|| corner(Corner::Small)))
+                        .when(is_hw, |b| b.rounded_full())
+                        .when(!is_hw, |b| b.rounded(|| corner(Corner::Small)))
                         .text_color(|| theme().muted_foreground)
                         .transition_all()
                         .duration(INSTANT)
                         .hover(move |s| {
-                            s.bg(move || if is_pad { theme().background } else { theme().muted })
+                            s.bg(move || if is_hw { theme().background } else { theme().muted })
                                 .text_color(|| theme().foreground)
                         })
                         .accessibility_label(move || Some(spoken.clone()))
                         .on_press(move || kb.remove_binding(action, &remove_target))
                         .child(icon(Icon::Close, 10.0));
-                    if is_pad {
+                    if is_hw {
+                        let hw_glyph = if is_pad { Icon::Gamepad } else { Icon::Remote };
                         view()
                             .flex_row()
                             .items_center()
@@ -226,7 +241,7 @@ pub(crate) fn binding_chips(kb: Keybindings, action: ActionId) -> impl IntoEleme
                                 view()
                                     .flex_shrink_0()
                                     .text_color(|| theme().muted_foreground)
-                                    .child(icon(Icon::Gamepad, 11.0)),
+                                    .child(icon(hw_glyph, 11.0)),
                             )
                             .child(
                                 mono(SharedString::from(display), Type::Micro)
@@ -382,50 +397,186 @@ pub(crate) fn controller_connected_banner(kb: Keybindings) -> impl IntoElement {
                     .map(|info| SharedString::from(format!("{} connected", info.name)))
                     .unwrap_or_else(|| SharedString::from("Controller connected"))
             };
-            view()
-                .absolute()
-                .left_0()
-                .right_0()
-                .bottom_4()
-                .items_center()
-                .pointer_events(PointerEvents::BoxNone)
-                .child(
-                    view()
-                        .bind_motion(&arrives)
-                        .flex_row()
-                        .items_center()
-                        .gap_2p5()
-                        .pl_3()
-                        .pr_2()
-                        .py_1p5()
-                        .rounded_full()
-                        .border_1()
-                        .border_color(|| theme().border)
-                        .bg(|| theme().card)
-                        .shadow_lg()
-                        .test_id("pad-connected-banner")
-                        .child(
-                            view()
-                                .flex_shrink_0()
-                                .text_color(|| crate::ui::ink(Ink::Live))
-                                .child(icon(Icon::Gamepad, 14.0)),
-                        )
-                        .child(
-                            label(title, Type::Step)
-                                .font_weight(FontWeight::MEDIUM)
-                                .text_color(|| theme().foreground),
-                        )
-                        .child(
-                            button(Variant::Primary, Size::Xs, "Use Gamepad")
-                                .test_id("pad-prompt-accept")
-                                .on_press(move || kb.accept_pad_prompt()),
-                        )
-                        .child(
-                            small_icon_button(Icon::Close, || SharedString::from("Dismiss"))
-                                .test_id("pad-prompt-dismiss")
-                                .on_press(move || kb.dismiss_pad_prompt()),
-                        ),
-                )
+            view().absolute().left_0().right_0().bottom_4().items_center().pointer_events(PointerEvents::BoxNone).child(
+                view()
+                    .bind_motion(&arrives)
+                    .flex_row()
+                    .items_center()
+                    .gap_2p5()
+                    .pl_3()
+                    .pr_2()
+                    .py_1p5()
+                    .rounded_full()
+                    .border_1()
+                    .border_color(|| theme().border)
+                    .bg(|| theme().card)
+                    .shadow_lg()
+                    .test_id("pad-connected-banner")
+                    .child(
+                        view()
+                            .flex_shrink_0()
+                            .text_color(|| crate::ui::ink(Ink::Live))
+                            .child(icon(Icon::Gamepad, 14.0)),
+                    )
+                    .child(label(title, Type::Step).font_weight(FontWeight::MEDIUM).text_color(|| theme().foreground))
+                    .child(
+                        button(Variant::Primary, Size::Xs, "Use Gamepad")
+                            .test_id("pad-prompt-accept")
+                            .on_press(move || kb.accept_pad_prompt()),
+                    )
+                    .child(
+                        small_icon_button(Icon::Close, || SharedString::from("Dismiss"))
+                            .test_id("pad-prompt-dismiss")
+                            .on_press(move || kb.dismiss_pad_prompt()),
+                    ),
+            )
         },
     )
+}
+
+/// Non-blocking floating prompt shown when a native HID TV remote connects while TV Remote
+/// bindings are not yet active, offering one-click activation without cluttering keyboard setups.
+pub(crate) fn remote_connected_banner(kb: Keybindings) -> impl IntoElement {
+    when(
+        move || kb.remote_prompt().is_some(),
+        move || {
+            let arrives = motion().entering(super::super::motion::line_arrives());
+            let title = move || match kb.remote_prompt() {
+                Some(info) if info.has_mic => SharedString::from(format!("{} connected \u{00b7} Mic ready", info.name)),
+                Some(info) => SharedString::from(format!("{} connected", info.name)),
+                None => SharedString::from("TV Remote connected"),
+            };
+            view().absolute().left_0().right_0().bottom_4().items_center().pointer_events(PointerEvents::BoxNone).child(
+                view()
+                    .bind_motion(&arrives)
+                    .flex_row()
+                    .items_center()
+                    .gap_2p5()
+                    .pl_3()
+                    .pr_2()
+                    .py_1p5()
+                    .rounded_full()
+                    .border_1()
+                    .border_color(|| theme().border)
+                    .bg(|| theme().card)
+                    .shadow_lg()
+                    .test_id("remote-connected-banner")
+                    .child(
+                        view().flex_shrink_0().text_color(|| crate::ui::ink(Ink::Live)).child(icon(Icon::Remote, 14.0)),
+                    )
+                    .child(label(title, Type::Step).font_weight(FontWeight::MEDIUM).text_color(|| theme().foreground))
+                    .child(
+                        button(Variant::Primary, Size::Xs, "Use TV Remote")
+                            .test_id("remote-prompt-accept")
+                            .on_press(move || kb.accept_remote_prompt()),
+                    )
+                    .child(
+                        small_icon_button(Icon::Close, || SharedString::from("Dismiss"))
+                            .test_id("remote-prompt-dismiss")
+                            .on_press(move || kb.dismiss_remote_prompt()),
+                    ),
+            )
+        },
+    )
+}
+
+/// Translucent on-screen TV remote button cheat sheet toggled by holding Menu (`ActionId::NavRemoteHud`).
+pub(crate) fn remote_hud_overlay(kb: Keybindings) -> impl IntoElement {
+    let is_open = move || kb.remote_hud_open();
+    let (card_motion, backdrop_motion, on_screen) = overlay_presence(is_open, palette_opens, palette_closes);
+    let legend_row = |keys: &'static str, desc: &'static str| {
+        view()
+            .flex_row()
+            .items_center()
+            .justify_between()
+            .gap_3()
+            .py_1p5()
+            .child(
+                view()
+                    .px_2()
+                    .py_0p5()
+                    .rounded_full()
+                    .border_1()
+                    .border_color(|| theme().border)
+                    .bg(|| theme().muted)
+                    .child(mono(keys, Type::Micro).font_weight(STRONG).text_color(|| theme().foreground)),
+            )
+            .child(label(desc, Type::Step).text_color(|| theme().muted_foreground).flex_1().text_right())
+    };
+    when(on_screen, move || {
+        let close = move || kb.set_remote_hud_open(false);
+        let status_text = move || -> SharedString {
+            if kb.remote_paused() {
+                SharedString::from("Remote paused \u{00b7} Hold Power to resume")
+            } else if let Some(info) = kb.connected_remote() {
+                if info.has_mic {
+                    SharedString::from(format!("{} \u{00b7} Mic ready", info.name))
+                } else {
+                    SharedString::from(info.name)
+                }
+            } else {
+                SharedString::from("TV Remote controls")
+            }
+        };
+        view()
+            .absolute()
+            .inset_0()
+            .items_center()
+            .justify_center()
+            .p_4()
+            .child(
+                view()
+                    .bind_motion(&backdrop_motion)
+                    .absolute()
+                    .inset_0()
+                    .bg(|| crate::ui::ink(Ink::Scrim).opacity(0.35))
+                    .style_when(move || !is_open(), |s| s.pointer_events(PointerEvents::None))
+                    .on_press(close),
+            )
+            .child(
+                view()
+                    .bind_motion(&card_motion)
+                    .w_full()
+                    .max_w(px(420.0))
+                    .p_4()
+                    .gap_2()
+                    .rounded(|| corner(Corner::Large))
+                    .border_1()
+                    .border_color(|| theme().border)
+                    .bg(|| theme().card)
+                    .shadow_lg()
+                    .test_id("remote-hud-overlay")
+                    .child(
+                        view()
+                            .flex_row()
+                            .items_center()
+                            .justify_between()
+                            .gap_2()
+                            .child(
+                                view()
+                                    .flex_row()
+                                    .items_center()
+                                    .gap_2()
+                                    .child(
+                                        view().text_color(|| crate::ui::ink(Ink::Live)).child(icon(Icon::Remote, 15.0)),
+                                    )
+                                    .child(label("TV Remote Guide", Type::Body).font_weight(STRONG)),
+                            )
+                            .child(small_icon_button(Icon::Close, || SharedString::from("Close")).on_press(close)),
+                    )
+                    .child(label(status_text, Type::Meta).text_color(|| theme().muted_foreground))
+                    .child(
+                        view()
+                            .mt_1()
+                            .child(legend_row("Hold Mic", "Talk into remote mic (release to finish)"))
+                            .child(legend_row("OK / Hold OK", "Approve or send draft / Allow always"))
+                            .child(legend_row("< / Hold <", "Reject, dismiss, or discard / Never allow"))
+                            .child(legend_row("+ / \u{2212}", "Next waiting session / Previous session"))
+                            .child(legend_row("\u{2302} / Hold \u{2302}", "Toggle Glance / Jump to waiting"))
+                            .child(legend_row("\u{2261} / Hold \u{2261}", "Inspect card details / Toggle this guide"))
+                            .child(legend_row("TV / Hold TV", "Toggle Right Stage / Split Stage"))
+                            .child(legend_row("\u{23fb} / Hold \u{23fb}", "Stop agent / Pause remote (pocket lock)")),
+                    ),
+            )
+    })
 }

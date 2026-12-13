@@ -12,5 +12,11 @@
 	<array>
 		<string>_alton._udp</string>
 	</array>
+	<key>NSBluetoothAlwaysUsageDescription</key>
+	<string>Alton connects to your Bluetooth TV remote microphone so you can dictate prompts into the Line.</string>
+	<key>NSMicrophoneUsageDescription</key>
+	<string>Alton listens while you dictate into the Line.</string>
+	<key>NSSpeechRecognitionUsageDescription</key>
+	<string>Alton turns your speech into text in the Line.</string>
 </dict>
 </plist>
