@@ -149,6 +149,87 @@ pub(crate) fn downloads() -> PathBuf {
     }
 }
 
+/// Whether `path` is safe to hand directly to the OS default-app opener (`open_path`).
+/// Blocks executables, scripts, installers, app bundles, shortcuts, and extensionless files so
+/// clicking Open never executes untrusted code.
+pub(crate) fn is_safe_os_open(path: &std::path::Path) -> bool {
+    let Some(ext) = path.extension().and_then(|ext| ext.to_str()) else {
+        return false;
+    };
+    if ext.is_empty() {
+        return false;
+    }
+    let ext = ext.to_ascii_lowercase();
+    !matches!(
+        ext.as_str(),
+        "exe"
+            | "msi"
+            | "msp"
+            | "bat"
+            | "cmd"
+            | "com"
+            | "scr"
+            | "pif"
+            | "vbs"
+            | "vbe"
+            | "js"
+            | "jse"
+            | "mjs"
+            | "cjs"
+            | "wsf"
+            | "wsh"
+            | "ps1"
+            | "psm1"
+            | "psd1"
+            | "hta"
+            | "cpl"
+            | "lnk"
+            | "reg"
+            | "inf"
+            | "sh"
+            | "bash"
+            | "zsh"
+            | "fish"
+            | "csh"
+            | "ksh"
+            | "command"
+            | "tool"
+            | "app"
+            | "pkg"
+            | "mpkg"
+            | "scpt"
+            | "scptd"
+            | "applescript"
+            | "workflow"
+            | "action"
+            | "osax"
+            | "jar"
+            | "jnlp"
+            | "py"
+            | "pyw"
+            | "rb"
+            | "pl"
+            | "php"
+            | "run"
+            | "bin"
+            | "out"
+            | "elf"
+            | "dll"
+            | "so"
+            | "dylib"
+            | "appimage"
+            | "deb"
+            | "rpm"
+            | "apk"
+            | "ipa"
+            | "url"
+            | "webloc"
+            | "desktop"
+            | "terminal"
+            | "inetloc"
+    )
+}
+
 fn where_they_are(files: &[PathBuf]) -> Vec<String> {
     files.iter().map(|file| file.to_string_lossy().into_owned()).collect()
 }
@@ -269,6 +350,7 @@ pub(crate) struct OpenedFile {
     pub path: String,
     pub name: SharedString,
     pub loaded: Option<ShownFile>,
+    pub from: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -681,6 +763,7 @@ pub(crate) struct Host {
     reviewing: Signal<Option<Reviewing>>,
     /// A linked file open to display in Alton.
     opened_file: Signal<Option<OpenedFile>>,
+    saved_linked: Signal<HashMap<(SessionId, String), Saved>>,
     files: Signal<Option<Files>>,
     saved: Signal<HashMap<(SessionId, bool, String), Saved>>,
     place: Stored<Place>,
@@ -797,6 +880,7 @@ impl Host {
                 shown: signal(None),
                 reviewing: signal(None),
                 opened_file: signal(None),
+                saved_linked: signal(HashMap::new()),
                 files: signal(None),
                 saved: signal(HashMap::new()),
                 place: stored(place),
@@ -1576,6 +1660,15 @@ impl Host {
         }
     }
 
+    pub(crate) fn open_saved(&self, name: &str) {
+        let Some(Saved::At(place)) = self.saved(name) else { return };
+        if is_desktop() && is_safe_os_open(&place) {
+            drop(open_path(place));
+        } else {
+            self.show_saved(name);
+        }
+    }
+
     /// Opens `path`, a file the words of `session` name, in the editor this computer opens things in.
     pub(crate) fn open_file(&self, session: &SessionId, path: &str) {
         if !self.ask(Call::OpenFile { session: session.clone(), path: path.to_owned() }) {
@@ -1583,10 +1676,17 @@ impl Host {
         }
     }
 
-    /// Reads `path`, a linked file of `session` (such as an Antigravity artifact), to display in Alton.
+    /// Reads `path`, a linked file of `session` (such as an Antigravity artifact or handed-over
+    /// file), to display, open, or download in Alton.
     pub(crate) fn read_file(&self, session: &SessionId, path: &str) {
         let name = SharedString::from(linked_file_name(path));
-        self.opened_file.set(Some(OpenedFile { session: session.clone(), path: path.to_owned(), name, loaded: None }));
+        self.opened_file.set(Some(OpenedFile {
+            session: session.clone(),
+            path: path.to_owned(),
+            name,
+            loaded: None,
+            from: None,
+        }));
         if !self.ask(Call::ReadFile { session: session.clone(), path: path.to_owned() }) {
             self.opened_file.set(None);
             self.say("The host did not hear that.");
@@ -1599,6 +1699,88 @@ impl Host {
 
     pub(crate) fn close_file(&self) {
         self.opened_file.set(None);
+    }
+
+    pub(crate) fn saved_linked(&self, session: &SessionId, path: &str) -> Option<Saved> {
+        self.saved_linked.with(|saved| saved.get(&(session.clone(), path.to_owned())).cloned())
+    }
+
+    /// Downloads the currently opened linked file into local downloads (and on mobile shares it,
+    /// or on desktop opens it with the OS default app when `open_after` is true and safe).
+    pub(crate) fn save_opened_file(&self, open_after: bool) {
+        let Some(open) = self.opened_file.get_untracked() else { return };
+        let Some(loaded) = open.loaded else { return };
+        let key = (open.session.clone(), loaded.path.clone());
+        let current = self.saved_linked.with_untracked(|saved| saved.get(&key).cloned());
+        match current {
+            Some(Saved::Saving) => return,
+            Some(Saved::At(place)) => {
+                if cfg!(any(target_os = "ios", target_os = "android")) {
+                    self.task(async move {
+                        let _ = nsh_extra::share::show(nsh_extra::share::ShareRequest::new().file(place)).await;
+                    });
+                } else if open_after && is_desktop() && is_safe_os_open(&place) {
+                    drop(open_path(place));
+                } else {
+                    drop(reveal_path(place));
+                }
+                return;
+            }
+            None | Some(Saved::Failed) => {}
+        }
+        let Some(from) = open.from.filter(|_| !loaded.download.is_empty()) else {
+            self.say("This host does not support downloading that file.");
+            return;
+        };
+        let host = *self;
+        let download = loaded.download.clone();
+        let display_name = loaded.name.clone();
+        self.saved_linked.update(|saved| drop(saved.insert(key.clone(), Saved::Saving)));
+        self.task(async move {
+            let fetched = off_thread(move || alton_client::save(&from, &download, &downloads())).await;
+            let (now, saved_place, says) = Self::saved_outcome(&display_name, fetched);
+            if let Some(place) = &saved_place {
+                if cfg!(any(target_os = "ios", target_os = "android")) {
+                    let _ = nsh_extra::share::show(nsh_extra::share::ShareRequest::new().file(place)).await;
+                } else if open_after && is_desktop() && is_safe_os_open(place) {
+                    drop(open_path(place));
+                }
+            }
+            host.saved_linked.update(|saved| drop(saved.insert(key, now)));
+            host.say(says);
+        });
+    }
+
+    /// Opens the currently opened linked file with the OS default app (directly on a local host,
+    /// or after downloading on a remote desktop).
+    pub(crate) fn open_opened_file(&self) {
+        let Some(open) = self.opened_file.get_untracked() else { return };
+        let Some(loaded) = open.loaded else { return };
+        if !self.elsewhere() && is_desktop() {
+            let path = PathBuf::from(&loaded.path);
+            if is_safe_os_open(&path) {
+                drop(open_path(path));
+            } else {
+                drop(reveal_path(path));
+            }
+            return;
+        }
+        self.save_opened_file(true);
+    }
+
+    /// Reveals the currently opened linked file in Finder / Explorer: the original file on a local
+    /// host, or the downloaded copy on a remote host.
+    pub(crate) fn reveal_opened_file(&self) {
+        let Some(open) = self.opened_file.get_untracked() else { return };
+        let Some(loaded) = open.loaded else { return };
+        if !self.elsewhere() && is_desktop() {
+            drop(reveal_path(loaded.path));
+            return;
+        }
+        let key = (open.session, loaded.path);
+        if let Some(Saved::At(place)) = self.saved_linked.with_untracked(|saved| saved.get(&key).cloned()) {
+            drop(reveal_path(place));
+        }
     }
 
     pub(crate) fn tunnels(&self) -> Vec<Tunnel> {

@@ -1551,6 +1551,39 @@ fn a_file_link_in_what_was_said_displays_in_alton() -> Result<(), String> {
 }
 
 #[test]
+fn a_binary_linked_file_displays_actions_and_downloads_in_alton() -> Result<(), String> {
+    let bench = Bench::new("binary-linked-file");
+    let downloads = Downloads::in_bench(&bench);
+    let _host = bench.host_with_agent();
+    let mut app = bench.mac(PANES);
+    app.wait_for("Nothing here yet")?;
+    bench.repository("tide-tables");
+    let audio = bench.home.join("code").join("tide-tables").join("1796651007-降噪.m4a");
+    let payload: Vec<u8> = b"\x00\x00\x00\x18ftypM4A \x00\x00\x00\x00M4A mp42isom\x00\x01\x02\x03".to_vec();
+    std::fs::write(&audio, &payload).unwrap();
+    app.wait_for("label:Where: tide-tables")?;
+    app.wait_for(NEW_FROM_MAIN)?;
+    on_main(&mut app)?;
+    let url = file_address(&audio);
+    say(&mut app, &format!("Finished: [下载处理后的录音]({url})."))?;
+    app.wait_for("text:/^Looked\\./ >> nth=0")?;
+    app.press("text:下载处理后的录音 >> nth=0")?;
+    app.wait_for("id:stage >> id:file-view")?;
+    app.wait_for("id:file-view >> text:/1796651007-降噪\\.m4a/")?;
+    app.wait_for("id:file-view >> text:/M4A audio/")?;
+    app.wait_for("id:file-view >> text:/^Open$/")?;
+    app.wait_for("id:file-view >> text:/^Download$/")?;
+    app.wait_for("id:file-view >> text:/^Show in folder$/")?;
+    app.press("id:file-view >> text:/^Download$/")?;
+    app.wait_for("id:file-view >> text:/^Show saved$/")?;
+    app.wait_for("text:/^Saved 1796651007-降噪\\.m4a to downloads\\.$/")?;
+    assert_eq!(std::fs::read(downloads.0.join("1796651007-降噪.m4a")).unwrap(), payload);
+    app.press("id:stage >> label:Close file")?;
+    app.wait_for_gone("id:file-view", GONE)?;
+    Ok(())
+}
+
+#[test]
 fn a_code_file_displays_with_line_numbers_in_alton() -> Result<(), String> {
     let bench = Bench::new("code-file-lines");
     let _host = bench.host_with_agent();

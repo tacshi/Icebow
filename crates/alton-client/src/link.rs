@@ -221,6 +221,7 @@ pub enum Update {
     FileRead {
         session: SessionId,
         file: Box<alton_proto::ShownFile>,
+        from: Option<String>,
     },
     Picture(Box<alton_proto::Picture>),
     Asking {

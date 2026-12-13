@@ -2,7 +2,7 @@
 //! session's folders) hosted as a Right Stage [`Surface`], docking beside the conversation on
 //! desktop, expanding to full window on demand, and presenting as a sheet on phones.
 
-use std::time::Duration;
+use std::{path::Path, time::Duration};
 
 use alton_proto::{HandedFile, Quote, ShownFile};
 use nsh_base::{
@@ -15,17 +15,19 @@ use nsh_core::{
 
 use crate::{
     desk::Desk,
-    host::{Host, OpenedFile},
+    host::{Host, OpenedFile, Saved, is_safe_os_open},
     prefs::{Prefs, RemoteEditor},
     stage::{Presentation, Surface, SurfaceContext, SurfaceId, SurfaceScope, SurfaceSpec},
     ui::{
-        Corner, Icon, Ink, STRONG, Type, corner, icon_of, ink, is_shell_language, label, note, reading_document,
-        reply_card, small_icon_button, small_icon_button_of, waiting,
+        Corner, Icon, Ink, STRONG, Size, Type, Variant, corner, file_size, icon_of, icon_text_button, ink,
+        is_shell_language, label, mono, note, reading_document, reply_card, small_icon_button, small_icon_button_of,
+        waiting,
     },
 };
 
 const READING: f32 = 720.0;
 const CODE: f32 = 920.0;
+const BINARY_CARD: f32 = 440.0;
 const CODE_FONT_SIZE: f32 = 13.0;
 const CODE_LINE_HEIGHT: f32 = 20.0;
 const COPIED: Duration = Duration::from_millis(1500);
@@ -72,13 +74,64 @@ fn format_lines(lines: (u32, u32)) -> String {
     if lines.0 == lines.1 { format!("L{}", lines.0) } else { format!("L{}\u{2013}L{}", lines.0, lines.1) }
 }
 
-fn header_subtitle(name: &str, place: &str, lines: Option<(u32, u32)>) -> SharedString {
+fn header_subtitle(name: &str, place: &str, lines: Option<(u32, u32)>, size: Option<u64>) -> SharedString {
     let same = place.is_empty() || place == name;
-    match (same, lines) {
-        (true, Some(lines)) => format_lines(lines).into(),
+    let tail = lines.map(format_lines).or_else(|| size.filter(|&bytes| bytes > 0).map(file_size));
+    match (same, tail) {
+        (true, Some(tail)) => tail.into(),
         (true, None) => SharedString::default(),
-        (false, Some(lines)) => format!("{place} \u{b7} {}", format_lines(lines)).into(),
+        (false, Some(tail)) => format!("{place} \u{b7} {tail}").into(),
         (false, None) => SharedString::from(place.to_owned()),
+    }
+}
+
+fn file_kind_label(name: &str) -> SharedString {
+    let Some(ext) = Path::new(name).extension().and_then(|ext| ext.to_str()).filter(|ext| !ext.is_empty()) else {
+        return "Binary file".into();
+    };
+    let lower = ext.to_ascii_lowercase();
+    let upper = ext.to_ascii_uppercase();
+    let label = match lower.as_str() {
+        "m4a" | "mp3" | "wav" | "flac" | "aac" | "ogg" | "opus" | "aiff" | "aif" | "wma" | "mid" | "midi" => {
+            format!("{upper} audio")
+        }
+        "mp4" | "mov" | "mkv" | "webm" | "avi" | "m4v" | "wmv" | "flv" => format!("{upper} video"),
+        "png" | "jpg" | "jpeg" | "gif" | "webp" | "heic" | "heif" | "bmp" | "tiff" | "tif" | "avif" | "psd" | "raw"
+        | "dng" => format!("{upper} image"),
+        "pdf" | "doc" | "docx" | "pages" | "rtf" | "odt" | "epub" => format!("{upper} document"),
+        "xls" | "xlsx" | "numbers" | "ods" => format!("{upper} spreadsheet"),
+        "ppt" | "pptx" | "key" | "odp" => format!("{upper} presentation"),
+        "zip" | "tar" | "gz" | "tgz" | "bz2" | "xz" | "7z" | "rar" => format!("{upper} archive"),
+        "dmg" | "iso" => format!("{upper} disk image"),
+        "ttf" | "otf" | "woff" | "woff2" => format!("{upper} font"),
+        "sqlite" | "db" | "parquet" => format!("{upper} database"),
+        _ if ext.len() <= 8 && ext.bytes().all(|b| b.is_ascii_alphanumeric()) => format!("{upper} file"),
+        _ => "Binary file".to_owned(),
+    };
+    label.into()
+}
+
+fn binary_meta_line(name: &str, bytes: u64) -> SharedString {
+    let kind = file_kind_label(name);
+    if bytes > 0 { format!("{kind} \u{b7} {}", file_size(bytes)).into() } else { kind }
+}
+
+fn saved_status_note(name: &str, saved: Option<&Saved>) -> Option<SharedString> {
+    match saved {
+        Some(Saved::Saving) => Some("Downloading\u{2026}".into()),
+        Some(Saved::At(place)) => {
+            let folder = place
+                .parent()
+                .and_then(|dir| dir.file_name())
+                .map_or_else(|| "this device".to_owned(), |dir| dir.to_string_lossy().into_owned());
+            let saved_name = place.file_name().map(|n| n.to_string_lossy().into_owned());
+            Some(match saved_name.filter(|saved| saved != name) {
+                Some(saved) => format!("Saved to {folder} as {saved}.").into(),
+                None => format!("Saved to {folder}.").into(),
+            })
+        }
+        Some(Saved::Failed) => Some("Could not download this file. Try again.".into()),
+        None => None,
     }
 }
 
@@ -163,6 +216,196 @@ fn remote_open_label(prefs: Prefs, host: Host) -> SharedString {
     }
 }
 
+fn binary_file_view(open: impl Fn() -> Option<(Host, OpenedFile)> + Copy + 'static) -> impl IntoElement {
+    let name = move || open().map(|(_, open)| open.name).unwrap_or_else(|| SharedString::from("File"));
+    let meta = move || -> SharedString {
+        open()
+            .and_then(|(_, open)| open.loaded.map(|loaded| binary_meta_line(&loaded.name, loaded.bytes)))
+            .unwrap_or_default()
+    };
+    let place = move || -> SharedString {
+        open().and_then(|(host, open)| open.loaded.map(|loaded| host.written(&loaded.path))).unwrap_or_default()
+    };
+    let saved = move || {
+        let (host, open) = open()?;
+        let loaded = open.loaded?;
+        host.saved_linked(&open.session, &loaded.path)
+    };
+    let safe_open =
+        move || open().and_then(|(_, open)| open.loaded).is_some_and(|loaded| is_safe_os_open(Path::new(&loaded.path)));
+    let can_download = move || {
+        open().is_some_and(|(_, open)| open.from.is_some() && open.loaded.is_some_and(|l| !l.download.is_empty()))
+    };
+    let is_local = move || open().is_some_and(|(host, _)| !host.elsewhere());
+    let status = move || -> Option<SharedString> {
+        let current = saved();
+        if let Some(note_text) = saved_status_note(&name(), current.as_ref()) {
+            return Some(note_text);
+        }
+        if is_desktop() && !safe_open() {
+            return Some(
+                "Executable files are not opened directly from Alton. Show in folder or download to inspect.".into(),
+            );
+        }
+        None
+    };
+    let icon_tile = view()
+        .size(px(56.0))
+        .items_center()
+        .justify_center()
+        .rounded(|| corner(Corner::Large))
+        .bg(|| theme().muted)
+        .border_1()
+        .border_color(|| theme().border)
+        .child(icon_of(move || Icon::of_file(&name()), 28.0));
+    let actions = dynamic(move || {
+        let state = saved();
+        let local = is_local();
+        let safe = safe_open();
+        let downloadable = can_download();
+        let phone = cfg!(any(target_os = "ios", target_os = "android"));
+        let saving = matches!(state, Some(Saved::Saving));
+        let has_saved = matches!(state, Some(Saved::At(_)));
+        let failed = matches!(state, Some(Saved::Failed));
+        untracked(move || {
+            let mut row = view().flex_row().flex_wrap().items_center().justify_center().gap_2().pt_2();
+            if phone {
+                if saving {
+                    row = row.child(
+                        icon_text_button(Variant::Soft, Size::Md, Icon::Download, "Downloading\u{2026}").disabled(true),
+                    );
+                } else if has_saved {
+                    row = row.child(icon_text_button(Variant::Primary, Size::Md, Icon::Share, "Share").on_press(
+                        move || {
+                            if let Some((host, _)) = untracked(open) {
+                                host.save_opened_file(false);
+                            }
+                        },
+                    ));
+                } else if downloadable {
+                    let says = if failed { "Try again" } else { "Download" };
+                    row = row.child(icon_text_button(Variant::Primary, Size::Md, Icon::Download, says).on_press(
+                        move || {
+                            if let Some((host, _)) = untracked(open) {
+                                host.save_opened_file(false);
+                            }
+                        },
+                    ));
+                }
+                return row.into_element();
+            }
+            if local {
+                if safe {
+                    row = row.child(icon_text_button(Variant::Primary, Size::Md, Icon::External, "Open").on_press(
+                        move || {
+                            if let Some((host, _)) = untracked(open) {
+                                host.open_opened_file();
+                            }
+                        },
+                    ));
+                }
+                if downloadable {
+                    let (glyph, says) = if saving {
+                        (Icon::Download, "Downloading\u{2026}")
+                    } else if has_saved {
+                        (Icon::Check, "Show saved")
+                    } else if failed {
+                        (Icon::Download, "Try again")
+                    } else {
+                        (Icon::Download, "Download")
+                    };
+                    row = row.child(icon_text_button(Variant::Soft, Size::Md, glyph, says).disabled(saving).on_press(
+                        move || {
+                            if let Some((host, _)) = untracked(open) {
+                                host.save_opened_file(false);
+                            }
+                        },
+                    ));
+                }
+                let reveal_variant = if safe { Variant::Soft } else { Variant::Primary };
+                row = row.child(icon_text_button(reveal_variant, Size::Md, Icon::Folder, "Show in folder").on_press(
+                    move || {
+                        if let Some((host, _)) = untracked(open) {
+                            host.reveal_opened_file();
+                        }
+                    },
+                ));
+            } else if saving {
+                row = row.child(
+                    icon_text_button(Variant::Soft, Size::Md, Icon::Download, "Downloading\u{2026}").disabled(true),
+                );
+            } else if has_saved {
+                if safe {
+                    row = row.child(icon_text_button(Variant::Primary, Size::Md, Icon::External, "Open").on_press(
+                        move || {
+                            if let Some((host, _)) = untracked(open) {
+                                host.open_opened_file();
+                            }
+                        },
+                    ));
+                }
+                let reveal_variant = if safe { Variant::Soft } else { Variant::Primary };
+                row = row.child(icon_text_button(reveal_variant, Size::Md, Icon::Folder, "Show in folder").on_press(
+                    move || {
+                        if let Some((host, _)) = untracked(open) {
+                            host.reveal_opened_file();
+                        }
+                    },
+                ));
+            } else if downloadable {
+                if safe {
+                    row = row.child(icon_text_button(Variant::Primary, Size::Md, Icon::External, "Open").on_press(
+                        move || {
+                            if let Some((host, _)) = untracked(open) {
+                                host.open_opened_file();
+                            }
+                        },
+                    ));
+                }
+                let dl_variant = if safe { Variant::Soft } else { Variant::Primary };
+                let says = if failed { "Try again" } else { "Download" };
+                row = row.child(icon_text_button(dl_variant, Size::Md, Icon::Download, says).on_press(move || {
+                    if let Some((host, _)) = untracked(open) {
+                        host.save_opened_file(false);
+                    }
+                }));
+            }
+            row.into_element()
+        })
+    });
+    let card = view()
+        .w_full()
+        .max_w(px(BINARY_CARD))
+        .items_center()
+        .gap_3()
+        .px_6()
+        .py_8()
+        .child(icon_tile)
+        .child(
+            view()
+                .w_full()
+                .items_center()
+                .gap_1()
+                .child(label(name, Type::Title).text_center().selectable(true))
+                .child(when(
+                    move || !meta().is_empty(),
+                    move || {
+                        label(meta, Type::Meta).tabular_nums().text_center().text_color(|| theme().muted_foreground)
+                    },
+                )),
+        )
+        .child(when(
+            move || !place().is_empty(),
+            move || mono(place, Type::Micro).text_center().selectable(true).text_color(|| theme().muted_foreground),
+        ))
+        .child(actions)
+        .child(when(move || status().is_some(), move || note(move || status().unwrap_or_default()).text_center()));
+    scroll()
+        .flex_1()
+        .min_h(px(0.0))
+        .child(view().w_full().min_h(relative(1.0)).items_center().justify_center().test_id("file-view").child(card))
+}
+
 impl Surface for FileSurface {
     fn spec(&self) -> SurfaceSpec {
         let stage = self.desk.stage();
@@ -191,7 +434,8 @@ impl Surface for FileSurface {
             let Some((host, open)) = open() else { return SharedString::default() };
             let Some(loaded) = open.loaded else { return "Opening\u{2026}".into() };
             let place = host.written(&loaded.path);
-            header_subtitle(&open.name, &place, loaded.lines)
+            let size = loaded.binary.then_some(loaded.bytes).filter(|&bytes| bytes > 0);
+            header_subtitle(&open.name, &place, loaded.lines, size)
         };
         Some(
             view()
@@ -239,9 +483,9 @@ impl Surface for FileSurface {
         });
         let run = when(
             move || {
-                open()
-                    .and_then(|(_, open)| open.loaded)
-                    .is_some_and(|file| !file.markdown && !file.cut && is_shell_language(Some(&file.language)))
+                open().and_then(|(_, open)| open.loaded).is_some_and(|file| {
+                    !file.binary && !file.markdown && !file.cut && is_shell_language(Some(&file.language))
+                })
             },
             move || {
                 small_icon_button(Icon::Run, || "Run".into()).on_press(move || {
@@ -254,7 +498,9 @@ impl Surface for FileSurface {
             },
         );
         let copy_btn = when(
-            move || open().is_some_and(|(_, open)| open.loaded.is_some()),
+            move || {
+                open().and_then(|(_, open)| open.loaded).is_some_and(|loaded| !loaded.binary && !loaded.text.is_empty())
+            },
             move || {
                 small_icon_button_of(
                     move || if copied.get() { Icon::Check } else { Icon::Copy },
@@ -273,20 +519,98 @@ impl Surface for FileSurface {
                 })
             },
         );
+        let saved_state = move || {
+            let (host, open) = open()?;
+            let loaded = open.loaded?;
+            host.saved_linked(&open.session, &loaded.path)
+        };
+        let phone = cfg!(any(target_os = "ios", target_os = "android"));
+        let download_btn = when(
+            move || {
+                open().is_some_and(|(_, open)| {
+                    open.from.is_some() && open.loaded.is_some_and(|loaded| !loaded.download.is_empty())
+                })
+            },
+            move || {
+                small_icon_button_of(
+                    move || match saved_state() {
+                        Some(Saved::At(_)) => Icon::Check,
+                        _ => Icon::Download,
+                    },
+                    move || match saved_state() {
+                        Some(Saved::Saving) => "Downloading\u{2026}".into(),
+                        Some(Saved::At(_)) if phone => "Share".into(),
+                        Some(Saved::At(_)) => "Show saved file".into(),
+                        Some(Saved::Failed) => "Download failed \u{2014} try again".into(),
+                        None => "Download".into(),
+                    },
+                )
+                .disabled(move || matches!(saved_state(), Some(Saved::Saving)))
+                .on_press(move || {
+                    if let Some((host, _)) = untracked(open) {
+                        host.save_opened_file(false);
+                    }
+                })
+            },
+        );
+        let reveal_btn = when(
+            move || {
+                is_desktop()
+                    && open().is_some_and(|(host, open)| {
+                        open.loaded.is_some_and(|loaded| loaded.binary)
+                            && (!host.elsewhere() || matches!(saved_state(), Some(Saved::At(_))))
+                    })
+            },
+            move || {
+                small_icon_button(Icon::Folder, || "Show in folder".into()).on_press(move || {
+                    if let Some((host, _)) = untracked(open) {
+                        host.reveal_opened_file();
+                    }
+                })
+            },
+        );
         let open_editor = when(
             move || {
                 open().is_some_and(|(host, open)| {
-                    open.loaded.is_some_and(|loaded| loaded.can_open || (host.elsewhere() && is_desktop()))
+                    open.loaded.is_some_and(|loaded| {
+                        if loaded.binary {
+                            is_desktop()
+                                && is_safe_os_open(Path::new(&loaded.path))
+                                && (!host.elsewhere() || (open.from.is_some() && !loaded.download.is_empty()))
+                        } else {
+                            loaded.can_open || (host.elsewhere() && is_desktop())
+                        }
+                    })
                 })
             },
             move || {
                 small_icon_button(Icon::External, move || {
-                    open()
-                        .map(|(host, _)| remote_open_label(desk.prefs(), host))
-                        .unwrap_or_else(|| "Open in editor".into())
+                    let Some((host, open)) = open() else {
+                        return "Open in editor".into();
+                    };
+                    if open.loaded.is_some_and(|loaded| loaded.binary) {
+                        if !host.elsewhere() || matches!(saved_state(), Some(Saved::At(_))) {
+                            "Open".into()
+                        } else {
+                            "Download and open".into()
+                        }
+                    } else {
+                        remote_open_label(desk.prefs(), host)
+                    }
+                })
+                .disabled(move || {
+                    open().is_some_and(|(host, open)| {
+                        host.elsewhere()
+                            && open.loaded.is_some_and(|loaded| loaded.binary)
+                            && matches!(saved_state(), Some(Saved::Saving))
+                    })
                 })
                 .on_press(move || {
                     if let Some((host, open)) = untracked(open) {
+                        if open.loaded.as_ref().is_some_and(|loaded| loaded.binary) {
+                            host.open_opened_file();
+                            return;
+                        }
                         let (target, line, text) = match open.loaded {
                             Some(loaded) => {
                                 let line = loaded.lines.map(|(start, _)| start);
@@ -307,7 +631,18 @@ impl Surface for FileSurface {
                 })
             },
         );
-        Some(view().flex_row().items_center().gap_1().child(run).child(copy_btn).child(open_editor).into_element())
+        Some(
+            view()
+                .flex_row()
+                .items_center()
+                .gap_1()
+                .child(run)
+                .child(copy_btn)
+                .child(download_btn)
+                .child(reveal_btn)
+                .child(open_editor)
+                .into_element(),
+        )
     }
 
     fn body(&self, ctx: SurfaceContext) -> AnyElement {
@@ -318,6 +653,7 @@ impl Surface for FileSurface {
         let content = when(
             move || open().is_some_and(|(_, open)| open.loaded.is_some()),
             move || {
+                let is_binary = move || open().and_then(|(_, open)| open.loaded).is_some_and(|loaded| loaded.binary);
                 let is_markdown =
                     move || open().and_then(|(_, open)| open.loaded).is_some_and(|loaded| loaded.markdown);
                 let cut = move || {
@@ -326,189 +662,198 @@ impl Surface for FileSurface {
                         || note("Only the start of this file shows here: the rest is too long to show at once."),
                     )
                 };
-                when(is_markdown, move || {
-                    let words = move || -> SharedString {
-                        let Some((host, open)) = open() else { return SharedString::default() };
-                        let Some(loaded) = open.loaded else { return SharedString::default() };
-                        let from = host.attached_from(&open.session);
-                        resolved_markdown(&loaded, from.as_deref()).into()
-                    };
-                    let prose = reading_document(
-                        words,
-                        move |quote| {
-                            if let Some((host, open)) = untracked(open) {
-                                host.ask_about(&open.session, quote);
-                                after_quote(ctx);
-                            }
-                        },
-                        move |command| {
-                            if let Some((host, open)) = untracked(open) {
-                                host.run(&open.session, command);
-                            }
-                        },
-                        move |all, first| {
-                            if let Some((host, _)) = untracked(open) {
-                                host.show_pictures(all, first, None);
-                            }
-                        },
-                    );
-                    scroll().flex_1().min_h(px(0.0)).child(
-                        view()
-                            .w_full()
-                            .style_when(is_full, |s| s.max_w(px(READING)).self_center().px_6().py_5().gap_4())
-                            .style_when(move || !is_full(), |s| s.px_4().py_4().gap_3())
-                            .test_id("file-view")
-                            .child(cut())
-                            .child(prose),
-                    )
-                })
-                .otherwise(move || {
-                    let code_ref = component_ref::<Editor>();
-                    let scrolled_to = stored(None::<(String, (u32, u32))>);
-                    let scroll_to_target = move || {
-                        let Some((_, open)) = untracked(open) else { return };
-                        let Some(loaded) = open.loaded else { return };
-                        let Some(lines) = loaded.lines else {
-                            scrolled_to.replace(None);
-                            return;
+                when(is_binary, move || binary_file_view(open)).otherwise(move || {
+                    when(is_markdown, move || {
+                        let words = move || -> SharedString {
+                            let Some((host, open)) = open() else { return SharedString::default() };
+                            let Some(loaded) = open.loaded else { return SharedString::default() };
+                            let from = host.attached_from(&open.session);
+                            resolved_markdown(&loaded, from.as_deref()).into()
                         };
-                        let key = (loaded.path, lines);
-                        if scrolled_to.with(|last| last.as_ref() == Some(&key)) {
-                            return;
-                        }
-                        scrolled_to.replace(Some(key));
-                        spawn(async move {
-                            next_frame().await;
-                            if let Some(api) = code_ref.api::<EditorApi>() {
-                                api.scroll_to_line(lines.0.saturating_sub(1));
+                        let prose = reading_document(
+                            words,
+                            move |quote| {
+                                if let Some((host, open)) = untracked(open) {
+                                    host.ask_about(&open.session, quote);
+                                    after_quote(ctx);
+                                }
+                            },
+                            move |command| {
+                                if let Some((host, open)) = untracked(open) {
+                                    host.run(&open.session, command);
+                                }
+                            },
+                            move |all, first| {
+                                if let Some((host, _)) = untracked(open) {
+                                    host.show_pictures(all, first, None);
+                                }
+                            },
+                        );
+                        scroll().flex_1().min_h(px(0.0)).child(
+                            view()
+                                .w_full()
+                                .style_when(is_full, |s| s.max_w(px(READING)).self_center().px_6().py_5().gap_4())
+                                .style_when(move || !is_full(), |s| s.px_4().py_4().gap_3())
+                                .test_id("file-view")
+                                .child(cut())
+                                .child(prose),
+                        )
+                    })
+                    .otherwise(move || {
+                        let code_ref = component_ref::<Editor>();
+                        let scrolled_to = stored(None::<(String, (u32, u32))>);
+                        let scroll_to_target = move || {
+                            let Some((_, open)) = untracked(open) else { return };
+                            let Some(loaded) = open.loaded else { return };
+                            let Some(lines) = loaded.lines else {
+                                scrolled_to.replace(None);
+                                return;
+                            };
+                            let key = (loaded.path, lines);
+                            if scrolled_to.with(|last| last.as_ref() == Some(&key)) {
+                                return;
+                            }
+                            scrolled_to.replace(Some(key));
+                            spawn(async move {
+                                next_frame().await;
+                                if let Some(api) = code_ref.api::<EditorApi>() {
+                                    api.scroll_to_line(lines.0.saturating_sub(1));
+                                }
+                            });
+                        };
+                        let reveal = move |_: &Bounds<Points>| scroll_to_target();
+                        let selection = signal(SharedString::default());
+                        let replying = signal(None::<SharedString>);
+                        let typed = signal(String::new());
+                        let last_code_key = stored(String::new());
+                        effect(move || {
+                            let current = open();
+                            let next_key = file_key(&current);
+                            if last_code_key.replace(next_key.clone()) != next_key {
+                                selection.set(SharedString::default());
+                                replying.set(None);
+                                typed.set(String::new());
+                            }
+                            if current
+                                .as_ref()
+                                .and_then(|(_, open)| open.loaded.as_ref())
+                                .and_then(|l| l.lines)
+                                .is_some()
+                            {
+                                scroll_to_target();
                             }
                         });
-                    };
-                    let reveal = move |_: &Bounds<Points>| scroll_to_target();
-                    let selection = signal(SharedString::default());
-                    let replying = signal(None::<SharedString>);
-                    let typed = signal(String::new());
-                    let last_code_key = stored(String::new());
-                    effect(move || {
-                        let current = open();
-                        let next_key = file_key(&current);
-                        if last_code_key.replace(next_key.clone()) != next_key {
-                            selection.set(SharedString::default());
+                        let close = move || {
                             replying.set(None);
                             typed.set(String::new());
-                        }
-                        if current.as_ref().and_then(|(_, open)| open.loaded.as_ref()).and_then(|l| l.lines).is_some() {
-                            scroll_to_target();
-                        }
-                    });
-                    let close = move || {
-                        replying.set(None);
-                        typed.set(String::new());
-                    };
-                    let has_quote_bar =
-                        move || selection.with(|words| !words.is_empty()) || replying.with(Option::is_some);
-                    let quote_bar = when(has_quote_bar, move || {
-                        let quote = when(
-                            move || selection.with(|words| !words.is_empty()) && replying.with(Option::is_none),
-                            move || {
-                                small_icon_button(Icon::Quote, || "Quote this and say something about it".into())
-                                    .on_press(move || replying.set(Some(selection.get_untracked())))
-                            },
-                        );
-                        let reply = when(
-                            move || replying.with(Option::is_some),
-                            move || {
-                                reply_card(
-                                    move || replying.get().unwrap_or_default(),
-                                    typed,
-                                    move || {
-                                        if let Some((host, open)) = untracked(open)
-                                            && let Some(words) = replying.get_untracked()
-                                        {
-                                            host.ask_about(
-                                                &open.session,
-                                                Quote {
-                                                    words: words.to_string(),
-                                                    reply: typed.get_untracked().trim().to_owned(),
-                                                },
-                                            );
-                                            close();
-                                            after_quote(ctx);
-                                        }
-                                    },
-                                    close,
-                                )
-                            },
-                        );
-                        view()
-                            .gap_2()
-                            .style_when(
-                                move || !is_full(),
-                                |s| s.px_3().py_2().border_t(px(1.0)).border_color(|| theme().border),
-                            )
-                            .child(quote)
-                            .child(reply)
-                    });
-                    let code = editor()
-                        .component_ref(&code_ref)
-                        .value(move || {
-                            open().and_then(|(_, open)| open.loaded).map(|loaded| SharedString::from(loaded.text))
-                        })
-                        .language(move || {
-                            open().and_then(|(_, open)| open.loaded).and_then(|loaded| code_language(&loaded))
-                        })
-                        .on_selection_change(move |_: &_| {
-                            if let Some(api) = code_ref.api::<EditorApi>() {
-                                selection.set(api.selected_text().into());
-                            }
-                        })
-                        .read_only(true)
-                        .line_numbers(true)
-                        .folding(false)
-                        .active_line(false)
-                        .indent_guides(false)
-                        .scroll_beyond_last_line(EditorScrollBeyond::None)
-                        .font_size(px(CODE_FONT_SIZE))
-                        .line_height(px(CODE_LINE_HEIGHT))
-                        .decorations(move || {
-                            line_decorations(open().and_then(|(_, open)| open.loaded).and_then(|loaded| loaded.lines))
-                        })
-                        .styles(move || code_editor_styles(is_full()))
-                        .accessibility_label(move || open().map(|(_, open)| open.name))
-                        .flex_1()
-                        .min_h(px(0.0));
-                    let cut_bar = when(
-                        move || open().and_then(|(_, open)| open.loaded).is_some_and(|loaded| loaded.cut),
-                        move || {
+                        };
+                        let has_quote_bar =
+                            move || selection.with(|words| !words.is_empty()) || replying.with(Option::is_some);
+                        let quote_bar = when(has_quote_bar, move || {
+                            let quote = when(
+                                move || selection.with(|words| !words.is_empty()) && replying.with(Option::is_none),
+                                move || {
+                                    small_icon_button(Icon::Quote, || "Quote this and say something about it".into())
+                                        .on_press(move || replying.set(Some(selection.get_untracked())))
+                                },
+                            );
+                            let reply = when(
+                                move || replying.with(Option::is_some),
+                                move || {
+                                    reply_card(
+                                        move || replying.get().unwrap_or_default(),
+                                        typed,
+                                        move || {
+                                            if let Some((host, open)) = untracked(open)
+                                                && let Some(words) = replying.get_untracked()
+                                            {
+                                                host.ask_about(
+                                                    &open.session,
+                                                    Quote {
+                                                        words: words.to_string(),
+                                                        reply: typed.get_untracked().trim().to_owned(),
+                                                    },
+                                                );
+                                                close();
+                                                after_quote(ctx);
+                                            }
+                                        },
+                                        close,
+                                    )
+                                },
+                            );
                             view()
+                                .gap_2()
                                 .style_when(
                                     move || !is_full(),
-                                    |s| s.px_3().py_2().border_b(px(1.0)).border_color(|| theme().border),
+                                    |s| s.px_3().py_2().border_t(px(1.0)).border_color(|| theme().border),
                                 )
-                                .child(cut())
-                        },
-                    );
-                    let editor_frame = view()
-                        .flex_1()
-                        .min_h(px(0.0))
-                        .overflow_hidden()
-                        .style_when(is_full, |s| {
-                            s.rounded(|| corner(Corner::Medium))
-                                .border_1()
-                                .border_color(|| theme().border)
-                                .bg(|| theme().muted)
-                        })
-                        .on_layout(reveal)
-                        .child(code);
-                    view()
-                        .flex_1()
-                        .min_h(px(0.0))
-                        .w_full()
-                        .style_when(is_full, |s| s.max_w(px(CODE)).self_center().px_5().py_5().gap_4())
-                        .test_id("file-view")
-                        .child(cut_bar)
-                        .child(editor_frame)
-                        .child(quote_bar)
+                                .child(quote)
+                                .child(reply)
+                        });
+                        let code = editor()
+                            .component_ref(&code_ref)
+                            .value(move || {
+                                open().and_then(|(_, open)| open.loaded).map(|loaded| SharedString::from(loaded.text))
+                            })
+                            .language(move || {
+                                open().and_then(|(_, open)| open.loaded).and_then(|loaded| code_language(&loaded))
+                            })
+                            .on_selection_change(move |_: &_| {
+                                if let Some(api) = code_ref.api::<EditorApi>() {
+                                    selection.set(api.selected_text().into());
+                                }
+                            })
+                            .read_only(true)
+                            .line_numbers(true)
+                            .folding(false)
+                            .active_line(false)
+                            .indent_guides(false)
+                            .scroll_beyond_last_line(EditorScrollBeyond::None)
+                            .font_size(px(CODE_FONT_SIZE))
+                            .line_height(px(CODE_LINE_HEIGHT))
+                            .decorations(move || {
+                                line_decorations(
+                                    open().and_then(|(_, open)| open.loaded).and_then(|loaded| loaded.lines),
+                                )
+                            })
+                            .styles(move || code_editor_styles(is_full()))
+                            .accessibility_label(move || open().map(|(_, open)| open.name))
+                            .flex_1()
+                            .min_h(px(0.0));
+                        let cut_bar = when(
+                            move || open().and_then(|(_, open)| open.loaded).is_some_and(|loaded| loaded.cut),
+                            move || {
+                                view()
+                                    .style_when(
+                                        move || !is_full(),
+                                        |s| s.px_3().py_2().border_b(px(1.0)).border_color(|| theme().border),
+                                    )
+                                    .child(cut())
+                            },
+                        );
+                        let editor_frame = view()
+                            .flex_1()
+                            .min_h(px(0.0))
+                            .overflow_hidden()
+                            .style_when(is_full, |s| {
+                                s.rounded(|| corner(Corner::Medium))
+                                    .border_1()
+                                    .border_color(|| theme().border)
+                                    .bg(|| theme().muted)
+                            })
+                            .on_layout(reveal)
+                            .child(code);
+                        view()
+                            .flex_1()
+                            .min_h(px(0.0))
+                            .w_full()
+                            .style_when(is_full, |s| s.max_w(px(CODE)).self_center().px_5().py_5().gap_4())
+                            .test_id("file-view")
+                            .child(cut_bar)
+                            .child(editor_frame)
+                            .child(quote_bar)
+                    })
                 })
             },
         );
@@ -543,10 +888,43 @@ mod tests {
 
     #[test]
     fn header_subtitle_avoids_repeating_bare_filename() {
-        assert_eq!(header_subtitle("notes.md", "notes.md", None).as_ref(), "");
-        assert_eq!(header_subtitle("notes.md", "notes.md", Some((10, 20))).as_ref(), "L10\u{2013}L20");
-        assert_eq!(header_subtitle("scope.rs", "src/scope.rs", None).as_ref(), "src/scope.rs");
-        assert_eq!(header_subtitle("scope.rs", "src/scope.rs", Some((42, 42))).as_ref(), "src/scope.rs \u{b7} L42");
+        assert_eq!(header_subtitle("notes.md", "notes.md", None, None).as_ref(), "");
+        assert_eq!(header_subtitle("notes.md", "notes.md", Some((10, 20)), None).as_ref(), "L10\u{2013}L20");
+        assert_eq!(header_subtitle("scope.rs", "src/scope.rs", None, None).as_ref(), "src/scope.rs");
+        assert_eq!(
+            header_subtitle("scope.rs", "src/scope.rs", Some((42, 42)), None).as_ref(),
+            "src/scope.rs \u{b7} L42"
+        );
+        assert_eq!(
+            header_subtitle("1796651007-降噪.m4a", "1796651007-降噪.m4a", None, Some(46_000_000)).as_ref(),
+            "46.0 MB"
+        );
+        assert_eq!(
+            header_subtitle("1796651007-降噪.m4a", "~/.alton/handed/w1322/1796651007-降噪.m4a", None, Some(1000))
+                .as_ref(),
+            "~/.alton/handed/w1322/1796651007-降噪.m4a \u{b7} 1.0 KB"
+        );
+    }
+
+    #[test]
+    fn binary_file_labels_and_saved_notes_describe_common_formats() {
+        assert_eq!(file_kind_label("1796651007-降噪.m4a").as_ref(), "M4A audio");
+        assert_eq!(file_kind_label("demo.MP4").as_ref(), "MP4 video");
+        assert_eq!(file_kind_label("report.pdf").as_ref(), "PDF document");
+        assert_eq!(file_kind_label("archive.zip").as_ref(), "ZIP archive");
+        assert_eq!(file_kind_label("README").as_ref(), "Binary file");
+        assert_eq!(binary_meta_line("1796651007-降噪.m4a", 46_000_000).as_ref(), "M4A audio \u{b7} 46.0 MB");
+        assert_eq!(saved_status_note("a.m4a", Some(&Saved::Saving)).as_deref(), Some("Downloading\u{2026}"));
+        assert_eq!(
+            saved_status_note("a.m4a", Some(&Saved::At(std::path::PathBuf::from("/Users/ada/Downloads/a.m4a"))))
+                .as_deref(),
+            Some("Saved to Downloads.")
+        );
+        assert_eq!(
+            saved_status_note("a.m4a", Some(&Saved::At(std::path::PathBuf::from("/Users/ada/Downloads/a (2).m4a"))))
+                .as_deref(),
+            Some("Saved to Downloads as a (2).m4a.")
+        );
     }
 
     #[test]
@@ -576,6 +954,9 @@ mod tests {
             cut: false,
             lines: None,
             can_open: false,
+            bytes: 10,
+            binary: false,
+            download: String::new(),
         };
         assert_eq!(code_language(&file).as_deref(), Some("Dockerfile"));
         file.language = "rust".into();

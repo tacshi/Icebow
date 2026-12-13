@@ -34,7 +34,42 @@ fn once_the_host_has_updated_its_agents_the_screen_says_what_it_brought_or_what_
 fn linked_file_names_strip_fragments_and_decode_percent_escapes() {
     assert_eq!(linked_file_name("file:///Users/ada/.gemini/antigravity-cli/brain/id/walkthrough.md"), "walkthrough.md");
     assert_eq!(linked_file_name("file:///Users/ada/my%20notes.md#L10-L20"), "my notes.md");
+    assert_eq!(
+        linked_file_name("file:///Users/shibang/.alton/handed/w1322/1796651007-降噪.m4a"),
+        "1796651007-降噪.m4a"
+    );
     assert_eq!(linked_file_name(r"C:\Users\ada\walkthrough.md#L1"), "walkthrough.md");
+}
+
+#[test]
+fn safe_os_open_allows_media_and_documents_while_blocking_executables() {
+    for allowed in [
+        "1796651007-降噪.m4a",
+        "/tmp/clip.MP4",
+        "/tmp/report.pdf",
+        "/tmp/archive.zip",
+        "/tmp/photo.heic",
+        "/tmp/deck.pptx",
+        "/tmp/notes.md",
+    ] {
+        assert!(is_safe_os_open(std::path::Path::new(allowed)), "{allowed} should be safe to open");
+    }
+    for blocked in [
+        "/tmp/install.sh",
+        "/tmp/run.command",
+        "/tmp/setup.exe",
+        "/tmp/setup.MSI",
+        "/tmp/script.bat",
+        "/tmp/script.ps1",
+        "/tmp/payload.pkg",
+        "/tmp/Tool.app",
+        "/tmp/run.jar",
+        "/tmp/a.scpt",
+        "/tmp/a.workflow",
+        "/tmp/no_extension",
+    ] {
+        assert!(!is_safe_os_open(std::path::Path::new(blocked)), "{blocked} must not be opened directly");
+    }
 }
 
 #[test]

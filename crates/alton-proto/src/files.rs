@@ -57,8 +57,9 @@ pub struct HandedFile {
     pub place: String,
 }
 
-/// A file read from the host to display in Alton, such as an agent artifact (`walkthrough.md`)
-/// or a file linked from a session's folders.
+/// A file read from the host to display or download in Alton, such as an agent artifact
+/// (`walkthrough.md`), a handed-over media/document file, or a file linked from a session's
+/// folders.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ShownFile {
     pub name: String,
@@ -74,6 +75,16 @@ pub struct ShownFile {
     pub lines: Option<(u32, u32)>,
     #[serde(default)]
     pub can_open: bool,
+    /// File size in bytes on the host.
+    #[serde(default)]
+    pub bytes: u64,
+    /// `true` when the file is binary, non-UTF-8, or too large to render inline, so Alton shows a
+    /// download/open card instead of text content.
+    #[serde(default)]
+    pub binary: bool,
+    /// Opaque key relative to the session's file-door base URL for downloading the full file.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub download: String,
 }
 
 /// Where an agent's words point at a picture kept beside its session: this, then the file's place
@@ -274,5 +285,30 @@ mod tests {
         assert!(!shows_kept_pictures("Look: ![chip](/Users/ada/chip.png)"));
         assert!(!shows_kept_pictures("`![chip](alton:shown/chip.png)`"));
         assert!(!shows_kept_pictures("[not a picture](alton:shown/chip.png)"));
+    }
+
+    #[test]
+    fn shown_file_deserializes_legacy_and_binary_payloads() {
+        let legacy: ShownFile =
+            serde_json::from_str(r#"{"name":"notes.md","path":"/a/notes.md","text":"hi","markdown":true}"#).unwrap();
+        assert_eq!(legacy.bytes, 0);
+        assert!(!legacy.binary);
+        assert!(legacy.download.is_empty());
+
+        let binary = ShownFile {
+            name: "1796651007-降噪.m4a".into(),
+            path: "/Users/shibang/.alton/handed/w1322/1796651007-降噪.m4a".into(),
+            text: String::new(),
+            markdown: false,
+            language: String::new(),
+            cut: false,
+            lines: None,
+            can_open: false,
+            bytes: 48_234_496,
+            binary: true,
+            download: "linked/0123456789abcdef0123456789abcdef/1796651007-降噪.m4a".into(),
+        };
+        let wire = serde_json::to_string(&binary).unwrap();
+        assert_eq!(serde_json::from_str::<ShownFile>(&wire).unwrap(), binary);
     }
 }

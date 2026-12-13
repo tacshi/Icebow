@@ -8,7 +8,7 @@ use tokio::{
 
 const HEAD: usize = 16 * 1024;
 const SLOW: Duration = Duration::from_secs(10);
-const SERVING: Duration = Duration::from_secs(60);
+const SERVING: Duration = Duration::from_secs(300);
 const MAX_CONNECTIONS: usize = 128;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
