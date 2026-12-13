@@ -8,7 +8,9 @@ use nsh_core::prelude::*;
 use super::{
     Face, custom_worktree_branch,
     glance::{GLANCED, Spot},
-    place, project_line, top_line,
+    place, project_line,
+    step::{STEP_ICON_SLOT, StepGlyphKind, classify_doing, running_glyph},
+    top_line,
 };
 use crate::{
     timeline::Glimpse,
@@ -16,7 +18,6 @@ use crate::{
         button::focus_ring,
         icons::{Icon, icon},
         motion,
-        status::breathing_dot,
         text::{STRONG, Type, label},
         tokens::{self, Corner, Ink},
     },
@@ -83,6 +84,14 @@ pub fn glanced(of: impl Fn() -> Glanced + 'static, spot: Spot, on_press: impl Fn
     view().group().child(tile)
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum TileMark {
+    Running(StepGlyphKind),
+    Waiting,
+    Done,
+    Stopped,
+}
+
 /// What the session is doing: the step its turn is on, what it asks, or how it ended.
 fn now(seen: Memo<Glanced>, state: impl Fn() -> SessionState + Copy + 'static) -> View {
     let words = move || {
@@ -93,15 +102,23 @@ fn now(seen: Memo<Glanced>, state: impl Fn() -> SessionState + Copy + 'static) -
             SessionState::Stopped => "Stopped".into(),
         })
     };
-    let mark = |stands: SessionState| match stands {
-        SessionState::Running => breathing_dot(Ink::Live).into_element(),
-        SessionState::Waiting => view().size(px(7.0)).rounded_full().bg(|| tokens::ink(Ink::Attention)).into_element(),
-        SessionState::Done => {
+    let mark = |stands: TileMark| match stands {
+        TileMark::Running(kind) => running_glyph(kind),
+        TileMark::Waiting => view().size(px(7.0)).rounded_full().bg(|| tokens::ink(Ink::Attention)).into_element(),
+        TileMark::Done => {
             view().text_color(|| tokens::ink(Ink::Success)).child(icon(Icon::Check, 14.0)).into_element()
         }
-        SessionState::Stopped => view().size(px(7.0)).rounded(px(1.5)).bg(|| theme().muted_foreground).into_element(),
+        TileMark::Stopped => view().size(px(7.0)).rounded(px(1.5)).bg(|| theme().muted_foreground).into_element(),
     };
-    let shown = computed(state);
+    let shown = computed(move || match state() {
+        SessionState::Running => seen.with(|seen| {
+            let text = seen.glimpse.doing.as_deref().unwrap_or("Working\u{2026}");
+            TileMark::Running(classify_doing(text, seen.glimpse.doing_kind))
+        }),
+        SessionState::Waiting => TileMark::Waiting,
+        SessionState::Done => TileMark::Done,
+        SessionState::Stopped => TileMark::Stopped,
+    });
     let mark = dynamic(move || {
         let stands = shown.get();
         untracked(|| mark(stands))
@@ -118,7 +135,7 @@ fn now(seen: Memo<Glanced>, state: impl Fn() -> SessionState + Copy + 'static) -
         .flex_row()
         .items_center()
         .gap_2()
-        .child(view().w(px(14.0)).items_center().flex_shrink_0().child(mark))
+        .child(view().w(px(STEP_ICON_SLOT)).items_center().justify_center().flex_shrink_0().child(mark))
         .child(said)
 }
 

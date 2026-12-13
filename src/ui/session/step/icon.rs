@@ -12,14 +12,13 @@ use nsh_core::prelude::*;
 use crate::ui::{
     icons::{Icon, icon, svg_layer},
     motion,
+    status::blinking_terminal,
     tokens::{self, Ink},
 };
 
-pub(super) const STEP_ICON_SLOT: f32 = 16.0;
+pub(in crate::ui::session) const STEP_ICON_SLOT: f32 = 16.0;
 const STEP_ICON_SIZE: f32 = 13.0;
 
-const COMMAND_CHEVRON_SVG: &str = r#"<polyline points="4 17 10 11 4 5"/>"#;
-const COMMAND_CURSOR_SVG: &str = r#"<line x1="12" x2="20" y1="19" y2="19"/>"#;
 const EYE_OUTLINE_SVG: &str = r#"<path d="M2 12s3-7 10-7 10 7 10 7-3 7-10 7-10-7-10-7Z"/>"#;
 const EYE_PUPIL_SVG: &str = r#"<circle cx="12" cy="12" r="3"/>"#;
 
@@ -168,6 +167,17 @@ fn classify_file_verb(text: &str) -> Option<StepGlyphKind> {
         "Search" | "Find" | "Grep" | "Glob" | "List" => Some(StepGlyphKind::Search),
         _ => None,
     }
+}
+
+/// Resolves the semantic visual kind for a Glance tile's live activity line using an optional
+/// pre-inferred [`StepKind`] and falling back to text heuristics.
+pub(in crate::ui::session) fn classify_doing(text: &str, kind: Option<StepKind>) -> StepGlyphKind {
+    if let Some(kind) = kind
+        && kind != StepKind::Other
+    {
+        return kind.into();
+    }
+    classify_text(text.trim())
 }
 
 /// Resolves the semantic visual kind for a timeline step or live `busy` indicator.
@@ -383,8 +393,8 @@ fn failed_glyph(kind: StepGlyphKind, color: impl Fn() -> AdaptiveColor + Copy + 
     static_icon(kind.failed_icon(), color)
 }
 
-/// W3 — Three-Dot Cadence: three crisp live dots in a calm horizontal wave, replacing Tidal Drop
-/// on generic `Working…` rows. Settles to three still graduated dots under reduced motion.
+/// W3 — Three-Dot Cadence: three crisp live dots in a calm horizontal wave on generic `Working…`
+/// rows. Settles to three still graduated dots under reduced motion.
 fn working_dots(ink: Ink) -> AnyElement {
     let dot_size = 2.6;
     if reduce_motion() {
@@ -463,7 +473,7 @@ pub(in crate::ui::session) fn compacting_glyph(size: f32) -> AnyElement {
         .into_element()
 }
 
-fn running_glyph(kind: StepGlyphKind) -> AnyElement {
+pub(in crate::ui::session) fn running_glyph(kind: StepGlyphKind) -> AnyElement {
     if kind == StepGlyphKind::Other {
         return working_dots(Ink::Live);
     }
@@ -502,27 +512,12 @@ fn running_glyph(kind: StepGlyphKind) -> AnyElement {
                 )
                 .into_element()
         }
-        StepGlyphKind::Command => {
-            let cursor = motion();
-            let _ = cursor.play(motion::step_command_cursor());
-            view()
-                .relative()
-                .size(px(STEP_ICON_SLOT))
-                .items_center()
-                .justify_center()
-                .text_color(|| tokens::ink(Ink::Live))
-                .child(svg_layer(COMMAND_CHEVRON_SVG, STEP_ICON_SIZE))
-                .child(
-                    view()
-                        .absolute()
-                        .inset_0()
-                        .items_center()
-                        .justify_center()
-                        .bind_motion(&cursor)
-                        .child(svg_layer(COMMAND_CURSOR_SVG, STEP_ICON_SIZE)),
-                )
-                .into_element()
-        }
+        StepGlyphKind::Command => view()
+            .size(px(STEP_ICON_SLOT))
+            .items_center()
+            .justify_center()
+            .child(blinking_terminal(Ink::Live, STEP_ICON_SIZE))
+            .into_element(),
         StepGlyphKind::Search => {
             let scan = motion();
             let _ = scan.play(motion::step_search_scan());
@@ -963,6 +958,9 @@ mod tests {
     fn structured_kind_takes_precedence_over_text_heuristics() {
         let detail = StepDetail { kind: Some(StepKind::Tool), ..StepDetail::default() };
         assert_eq!(classify_step("Read Docs from NSH", Some(&detail), false), StepGlyphKind::Tool);
+        assert_eq!(classify_doing("Read Docs from NSH", Some(StepKind::Tool)), StepGlyphKind::Tool);
+        assert_eq!(classify_doing("Read src/ui/settings/key.rs", None), StepGlyphKind::Read);
+        assert_eq!(classify_doing("Working\u{2026}", None), StepGlyphKind::Other);
     }
 
     #[test]
@@ -1076,8 +1074,6 @@ mod tests {
     #[test]
     fn split_layer_svg_parts_draw_cleanly() {
         for body in [
-            COMMAND_CHEVRON_SVG,
-            COMMAND_CURSOR_SVG,
             EYE_OUTLINE_SVG,
             EYE_PUPIL_SVG,
             SHIELD_OUTLINE_SVG,

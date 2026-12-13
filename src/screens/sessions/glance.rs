@@ -337,7 +337,7 @@ fn rex_glanced(desk: Desk, host: Host, row: Option<&rex::RexPaneRow>) -> Glanced
             pinned: false,
             beside: false,
         },
-        glimpse: Glimpse { doing: None, said: context_line, todos: None, steps: 0 },
+        glimpse: Glimpse { doing: None, doing_kind: None, said: context_line, todos: None, steps: 0 },
         asks: Some(asks),
         pull: Some(SharedString::from(badge_text)),
     }
