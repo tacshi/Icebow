@@ -129,7 +129,7 @@ impl RexSessionRow {
     }
 }
 
-/// Visual state tier shared between sidebar rows and the main-view context strip.
+/// Visual state tier shared between sidebar rows and pane tabs.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(in crate::screens) enum RexRowState {
     Blocked,
