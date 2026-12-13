@@ -14,14 +14,12 @@ mod tests;
 
 use std::collections::HashMap;
 
-use alton_proto::{
-    ProjectId, RexBlockInfo, RexHostDetail, RexHostState, RexListSnapshot, RexPaneSnapshot, clean_rex_pwd,
-};
+use alton_proto::{ProjectId, RexBlockInfo, RexHostState, RexListSnapshot, RexPaneSnapshot, clean_rex_pwd};
 use nsh_base::theme;
 use nsh_core::prelude::*;
 
 pub(in crate::screens) use self::{
-    sidebar::{offline_host_row, server_section_header, sidebar_session_row, sidebar_session_title},
+    sidebar::{sidebar_session_row, sidebar_session_title},
     view::{main_view, top_bar_panes},
 };
 use crate::{
@@ -136,16 +134,6 @@ impl RexSessionRow {
     pub(in crate::screens) fn primary_pane(&self) -> Option<&RexPaneRow> {
         self.panes.iter().min_by_key(|p| state_sort_rank(p.program_state.as_deref()))
     }
-}
-
-/// One connected Rex server and its non-blocked sessions for server-grouped sidebar rendering.
-/// Blocked sessions on the server are promoted into the top `Needs you` group and counted in
-/// `blocked_count`.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub(in crate::screens) struct RexServerGroup {
-    pub detail: RexHostDetail,
-    pub sessions: Vec<RexSessionRow>,
-    pub blocked_count: usize,
 }
 
 /// Visual state tier shared between sidebar rows and pane tabs.
@@ -363,12 +351,11 @@ impl ActiveRex {
     }
 }
 
-/// Reactive main-view selection, collapsible idle-section toggle, and OSC 7501 ack state for Rex.
+/// Reactive main-view selection and OSC 7501 ack state for Rex.
 #[derive(Clone, Copy)]
 pub(in crate::screens) struct Open {
     active: Signal<Option<ActiveRex>>,
     prefer_blocked: Signal<Option<(Host, bool)>>,
-    idle_open: Signal<bool>,
     focus_tick: Signal<u64>,
     acked: Signal<AckedRexStates>,
 }
@@ -378,18 +365,9 @@ impl Open {
         Self {
             active: signal(None),
             prefer_blocked: signal(None),
-            idle_open: signal(true),
             focus_tick: signal(0),
             acked: signal(AckedRexStates::default()),
         }
-    }
-
-    pub(in crate::screens) fn idle_open(self) -> bool {
-        self.idle_open.get()
-    }
-
-    pub(in crate::screens) fn toggle_idle(self) {
-        self.idle_open.update(|open| *open = !*open);
     }
 
     pub(in crate::screens) fn effective_session_state(self, host: Host, session: &RexSessionRow) -> RexRowState {
@@ -444,13 +422,6 @@ impl Open {
 
     pub(in crate::screens) fn is_creating(self) -> bool {
         self.active.with(|cur| matches!(cur, Some(ActiveRex::Creating { .. })))
-    }
-
-    pub(in crate::screens) fn is_creating_for(self, host: Host, rex_host_id: &str) -> bool {
-        self.active.with(|cur| match cur {
-            Some(ActiveRex::Creating { host: h, initial_rex_host: Some(id) }) => *h == host && id == rex_host_id,
-            _ => false,
-        })
     }
 
     pub(in crate::screens) fn is_session_picked(self, host: Host, host_id: &str, session_id: &str) -> bool {
@@ -1152,72 +1123,6 @@ pub(super) fn disambiguate_pane_titles(panes: &[RexPaneRow]) -> Vec<String> {
             }
         })
         .collect()
-}
-
-/// Groups connected Rex servers in stable host order, pairing each server with its non-blocked
-/// sessions (sorted by highest severity state, then name) and a count of blocked sessions promoted
-/// to `Needs you`. Servers with zero sessions stay visible so users can launch directly on them.
-pub(in crate::screens) fn group_servers(list: &RexListSnapshot) -> Vec<RexServerGroup> {
-    let mut servers = Vec::new();
-    for host in &list.hosts {
-        if host.state != RexHostState::Connected || host.error.is_some() {
-            continue;
-        }
-        let mut sessions = Vec::new();
-        let mut blocked_count = 0_usize;
-        for sess in &host.sessions {
-            let panes: Vec<RexPaneRow> = sess
-                .blocks
-                .iter()
-                .filter(|blk| is_terminal_block(blk))
-                .map(|blk| RexPaneRow {
-                    target: RexTarget {
-                        host_id: host.id.clone(),
-                        host_label: host.label.clone(),
-                        session_id: sess.session_id.clone(),
-                        session_label: sess.label.clone(),
-                        block_id: blk.block_id.clone(),
-                        block_label: blk.label.clone(),
-                    },
-                    title: blk.title.clone(),
-                    pwd: blk.pwd.as_deref().map(clean_rex_pwd).filter(|s| !s.is_empty()),
-                    program_state: blk.program_state.clone(),
-                    program_kind: blk.program_kind.clone(),
-                    program_detail: blk.program_detail.clone(),
-                })
-                .collect();
-            if panes.is_empty() {
-                continue;
-            }
-            let row = RexSessionRow {
-                host_id: host.id.clone(),
-                host_label: host.label.clone(),
-                host_icon: host.icon.clone(),
-                session_id: sess.session_id.clone(),
-                session_label: sess.label.clone(),
-                panes,
-            };
-            if row.panes.iter().any(RexPaneRow::is_blocked) {
-                blocked_count += 1;
-            } else {
-                sessions.push(row);
-            }
-        }
-        sessions.sort_by(|a, b| {
-            let rank_a = a.panes.iter().map(|p| state_sort_rank(p.program_state.as_deref())).min().unwrap_or(4);
-            let rank_b = b.panes.iter().map(|p| state_sort_rank(p.program_state.as_deref())).min().unwrap_or(4);
-            rank_a
-                .cmp(&rank_b)
-                .then_with(|| a.session_display().to_lowercase().cmp(&b.session_display().to_lowercase()))
-        });
-        servers.push(RexServerGroup { detail: host.clone(), sessions, blocked_count });
-    }
-    servers
-}
-
-/// Offline, connecting, or errored Rex servers to show quietly beneath the sidebar `Rex` group.
-pub(in crate::screens) fn offline_hosts(list: &RexListSnapshot) -> Vec<RexHostDetail> {
-    list.hosts.iter().filter(|h| h.state != RexHostState::Connected || h.error.is_some()).cloned().collect()
 }
 
 fn is_terminal_block(blk: &RexBlockInfo) -> bool {

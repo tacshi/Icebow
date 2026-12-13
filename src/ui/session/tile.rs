@@ -75,7 +75,13 @@ pub fn glanced(of: impl Fn() -> Glanced + 'static, spot: Spot, on_press: impl Fn
         .on_focus(move || spot.took_focus())
         .on_blur(move || spot.lost_focus())
         .on_press(on_press)
-        .child(top_line(face, Type::Meta, 18.0))
+        .child(top_line(
+            face,
+            Type::Meta,
+            18.0,
+            move || if state() == SessionState::Waiting { tokens::ink(Ink::AttentionWash) } else { theme().card },
+            false,
+        ))
         .child(title)
         .child(now(seen, state))
         .child(view().flex_1().min_h(px(0.0)).child(said(seen)))

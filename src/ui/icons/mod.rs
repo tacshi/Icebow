@@ -111,6 +111,7 @@ pub enum Icon {
     Plug,
     MessageForward,
     Rex,
+    RexNew,
     Cloud,
     More,
 }
@@ -392,6 +393,9 @@ impl Icon {
             Icon::Rex => {
                 r#"<path stroke="none" fill="currentColor" fill-rule="evenodd" d="M9.38 1.5C7.96 1.73 9.06 4.06 7.41 4.13C6.64 4.16 6.16 3.43 5.44 3.55C3.36 3.91 5.92 6.17 4.22 7.07C3.44 7.49 1.58 6.92 1.82 8.38C2 9.46 3.47 9.74 3.33 11.01C3.21 12.11 1.85 11.81 1.81 12.98C1.76 14.53 4.42 14.03 3.89 15.61C3.7 16.16 3.03 16.35 2.87 16.93C2.51 18.22 4.34 18.28 4.78 19.18C5.74 21.16 7.84 22.55 10.04 22.5C12.2 22.46 14.38 20.95 15.05 18.9C13.6 18.55 12.25 18.25 11.13 17.58C13.95 17.24 16.93 16.68 19.24 14.82C20.81 13.56 22.1 11.74 22.19 9.7C22.3 7.3 20.65 5.16 18.58 4.03C16.34 2.8 13.81 2.7 11.35 2.8C10.74 2.31 10.25 1.36 9.38 1.5ZM9.13 10.59C10 10.47 10.83 11.28 10.98 12.4C11.14 13.52 10.57 14.53 9.71 14.65C8.84 14.77 8.01 13.96 7.86 12.84C7.7 11.72 8.27 10.71 9.13 10.59Z"/>"#
             }
+            Icon::RexNew => {
+                r#"<g transform="translate(-0.6 -0.4) scale(0.84)"><path stroke="none" fill="currentColor" fill-rule="evenodd" d="M9.38 1.5C7.96 1.73 9.06 4.06 7.41 4.13C6.64 4.16 6.16 3.43 5.44 3.55C3.36 3.91 5.92 6.17 4.22 7.07C3.44 7.49 1.58 6.92 1.82 8.38C2 9.46 3.47 9.74 3.33 11.01C3.21 12.11 1.85 11.81 1.81 12.98C1.76 14.53 4.42 14.03 3.89 15.61C3.7 16.16 3.03 16.35 2.87 16.93C2.51 18.22 4.34 18.28 4.78 19.18C5.74 21.16 7.84 22.55 10.04 22.5C12.2 22.46 14.38 20.95 15.05 18.9C13.6 18.55 12.25 18.25 11.13 17.58C13.95 17.24 16.93 16.68 19.24 14.82C20.81 13.56 22.1 11.74 22.19 9.7C22.3 7.3 20.65 5.16 18.58 4.03C16.34 2.8 13.81 2.7 11.35 2.8C10.74 2.31 10.25 1.36 9.38 1.5ZM9.13 10.59C10 10.47 10.83 11.28 10.98 12.4C11.14 13.52 10.57 14.53 9.71 14.65C8.84 14.77 8.01 13.96 7.86 12.84C7.7 11.72 8.27 10.71 9.13 10.59Z"/></g><path stroke-width="2.2" d="M18.5 15v7"/><path stroke-width="2.2" d="M15 18.5h7"/>"#
+            }
             Icon::Cloud => r#"<path d="M17.5 19H9a7 7 0 1 1 6.71-9h1.79a4.5 4.5 0 1 1 0 9Z"/>"#,
             Icon::More => {
                 r#"<circle cx="12" cy="12" r="1.2" fill="currentColor"/><circle cx="19" cy="12" r="1.2" fill="currentColor"/><circle cx="5" cy="12" r="1.2" fill="currentColor"/>"#
@@ -546,6 +550,21 @@ mod tests {
         assert_eq!(alpha_at(16, 18), 0, "mouth notch must be transparent");
         assert!(alpha_at(15, 10) > 200, "snout interior must be opaque");
         assert!(alpha_at(10, 20) > 200, "lower jaw interior must be opaque");
+    }
+
+    #[test]
+    fn rex_new_logo_draws_dino_with_crisp_corner_plus() {
+        let markup = Icon::RexNew.bar_symbol();
+        assert!(!markup.contains("currentColor"), "bar_symbol should resolve currentColor for template tinting");
+        let drawing = nsh_core::svg::drawing(&markup).expect("valid RexNew vector drawing");
+        assert!(!drawing.ops.is_empty());
+        let raster = nsh_core::svg::rasterize_scaled(markup.as_bytes(), 1.0).expect("valid 24x24 RexNew raster");
+        assert_eq!((raster.width, raster.height), (24, 24));
+        let alpha_at = |x: u32, y: u32| -> u8 { raster.pixels[((y * 24 + x) * 4 + 3) as usize] };
+        assert!(alpha_at(12, 8) > 200, "Rex head interior must be opaque");
+        assert!(alpha_at(18, 18) > 200, "corner plus center must be opaque");
+        assert!(alpha_at(16, 18) > 150, "corner plus horizontal arm must be opaque");
+        assert!(alpha_at(18, 16) > 150, "corner plus vertical arm must be opaque");
     }
 
     #[test]

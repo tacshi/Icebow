@@ -5,10 +5,10 @@ use nsh_core::prelude::*;
 
 use super::{
     RexPaneRow, RexRowState, RexTarget, build_handoff_prompt, choose_initial_target, disambiguate_pane_titles,
-    flatten_panes, group_servers, group_sessions, host_icon, match_project_for_pwd, matches_query,
-    matches_session_query, offline_hosts, pane_subtitle,
+    flatten_panes, group_sessions, host_icon, match_project_for_pwd, matches_query, matches_session_query,
+    pane_subtitle,
     prompt::{BlockedMode, PromptAction, attention_caption, classify_blocked_prompt, encode_prompt_action},
-    sidebar::{offline_host_row_view, server_section_header_view, sidebar_pane_title, sidebar_session_title},
+    sidebar::{sidebar_pane_title, sidebar_session_title},
     status_badge,
     view::{
         AttentionCallbacks, FolderChoice, bind_terminal_autofocus, blocked_attention_banner, context_strip_view,
@@ -1382,54 +1382,11 @@ fn selecting_rex_session_autofocuses_terminal_on_ipad_and_desktop() -> Result<()
 }
 
 #[test]
-fn group_servers_keeps_every_connected_host_in_order_and_separates_blocked_and_offline() {
-    let mut snap = sample_snapshot();
-    // Add two non-blocked sessions on Studio (Idle then Working) to verify per-server state sorting
-    // while the blocked `sess:1` stays promoted to `Needs you` and counted in `blocked_count`.
-    snap.hosts[0].sessions.push(RexSessionInfo {
-        session_id: "sess:idle".into(),
-        label: "notes".into(),
-        blocks: vec![RexBlockInfo {
-            block_id: "block:n1".into(),
-            label: "zsh".into(),
-            creator_name: "com.superlogical.terminal".into(),
-            program_state: Some("idle".into()),
-            ..RexBlockInfo::default()
-        }],
-    });
-    snap.hosts[0].sessions.push(RexSessionInfo {
-        session_id: "sess:work".into(),
-        label: "alton".into(),
-        blocks: vec![RexBlockInfo {
-            block_id: "block:w1".into(),
-            label: "cargo".into(),
-            creator_name: "com.superlogical.terminal".into(),
-            program_state: Some("working".into()),
-            ..RexBlockInfo::default()
-        }],
-    });
-
-    let servers = group_servers(&snap);
-    let ids: Vec<&str> = servers.iter().map(|s| s.detail.id.as_str()).collect();
-    assert_eq!(ids, vec!["studio", "bwg"]);
-
-    // Studio keeps its non-blocked sessions sorted by urgency (Working before Idle) and tracks the
-    // blocked session promoted into `Needs you`.
-    assert_eq!(servers[0].blocked_count, 1);
-    let studio_sessions: Vec<&str> = servers[0].sessions.iter().map(|s| s.session_id.as_str()).collect();
-    assert_eq!(studio_sessions, vec!["sess:work", "sess:idle"]);
-
-    // Connected zero-session cloud server BWG stays visible right beside Studio with its cloud icon.
-    assert_eq!(servers[1].blocked_count, 0);
-    assert!(servers[1].sessions.is_empty());
-    assert_eq!(host_icon(servers[1].detail.icon.as_deref()), crate::ui::Icon::Cloud);
+fn host_icon_maps_cloud_computer_and_rex_defaults() {
+    assert_eq!(host_icon(Some("cloud")), crate::ui::Icon::Cloud);
     assert_eq!(host_icon(Some("laptop")), crate::ui::Icon::Computer);
+    assert_eq!(host_icon(Some("desktop")), crate::ui::Icon::Computer);
     assert_eq!(host_icon(None), crate::ui::Icon::Rex);
-
-    // Offline/errored hosts stay separated in `offline_hosts`.
-    let offline = offline_hosts(&snap);
-    let offline_ids: Vec<&str> = offline.iter().map(|h| h.id.as_str()).collect();
-    assert_eq!(offline_ids, vec!["offline"]);
 }
 
 #[test]
@@ -1528,107 +1485,6 @@ fn acked_rex_states_settle_done_to_idle_and_repromote_after_new_run() {
     assert_eq!(acked.effective_session_state("host-a", &errored[0]), RexRowState::Error);
     assert!(acked.acknowledge_session("host-a", &errored[0], true));
     assert_eq!(acked.effective_session_state("host-a", &errored[0]), RexRowState::Idle);
-}
-
-#[test]
-fn server_section_headers_launch_per_server_and_meet_touch_targets() -> Result<(), Box<dyn std::error::Error>> {
-    use std::sync::{Arc, Mutex, OnceLock};
-
-    use nsh_core::{
-        geometry::Points,
-        platform::{Idiom, Os},
-    };
-    use nsh_engine::{EngineConfig, Root};
-    use nsh_testing::Headless;
-
-    static EVENTS: OnceLock<Arc<Mutex<Vec<String>>>> = OnceLock::new();
-    let events = EVENTS.get_or_init(|| Arc::new(Mutex::new(Vec::new()))).clone();
-
-    fn make_bench() -> View {
-        let log = EVENTS.get().unwrap().clone();
-        let snap = sample_snapshot();
-        let studio = snap.hosts[0].clone();
-        let bwg = snap.hosts[1].clone();
-        let offline = snap.hosts[2].clone();
-        let log_studio = log.clone();
-        let log_bwg = log.clone();
-        let log_offline = log;
-        view()
-            .w_full()
-            .p_2()
-            .gap_2()
-            .child(server_section_header_view(
-                studio,
-                1,
-                0,
-                || false,
-                move || {
-                    log_studio.lock().unwrap().push("new:studio".into());
-                },
-            ))
-            .child(server_section_header_view(
-                bwg,
-                0,
-                0,
-                || false,
-                move || {
-                    log_bwg.lock().unwrap().push("new:bwg".into());
-                },
-            ))
-            .child(offline_host_row_view(offline, move || {
-                log_offline.lock().unwrap().push("settings:offline".into());
-            }))
-    }
-
-    #[component]
-    fn PhoneServerHeaderBench() -> impl IntoElement {
-        make_bench()
-    }
-
-    #[component]
-    fn DesktopServerHeaderBench() -> impl IntoElement {
-        nsh_core::element::desktop::window().id("main").open(true).content(make_bench)
-    }
-
-    for (root, os, idiom, width) in [
-        (Root::of::<DesktopServerHeaderBench>(), Os::MacOs, Idiom::Desktop, 272.0),
-        (Root::of::<PhoneServerHeaderBench>(), Os::Ios, Idiom::Phone, 390.0),
-    ] {
-        events.lock().unwrap().clear();
-        let mut cfg = EngineConfig::new(root);
-        cfg.environment.os = os;
-        cfg.environment.idiom = idiom;
-        cfg.viewport = nsh_core::Size::new(Points(width), Points(500.0));
-        let mut app = Headless::start(cfg).map_err(|e| e.to_string())?;
-        app.wait_for("id:rex-server-new-studio")?;
-        app.wait_for("id:rex-server-new-bwg")?;
-        app.wait_for("id:rex-offline-host-offline")?;
-
-        if os == Os::Ios {
-            let bwg_bounds = app.screen().layout("id:rex-server-new-bwg")?.ok_or("missing bwg row")?.bounds;
-            assert!(
-                bwg_bounds.size.height.0 >= 44.0,
-                "empty server row must meet 44pt iOS touch target, got {}",
-                bwg_bounds.size.height.0
-            );
-            let off_bounds = app.screen().layout("id:rex-offline-host-offline")?.ok_or("missing offline row")?.bounds;
-            assert!(
-                off_bounds.size.height.0 >= 44.0,
-                "offline server row must meet 44pt iOS touch target, got {}",
-                off_bounds.size.height.0
-            );
-        }
-
-        app.press("id:rex-server-new-studio")?;
-        app.press("id:rex-server-new-bwg")?;
-        app.press("id:rex-offline-host-offline")?;
-        assert_eq!(
-            events.lock().unwrap().as_slice(),
-            &["new:studio", "new:bwg", "settings:offline"],
-            "expected per-server launch and offline settings actions on {os:?}/{idiom:?}"
-        );
-    }
-    Ok(())
 }
 
 #[test]

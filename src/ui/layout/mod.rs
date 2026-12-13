@@ -316,7 +316,7 @@ pub fn fold<M>(
     fold_with_action(name, count, open, on_toggle, None::<View>, content)
 }
 
-pub fn fold_with_action<A, M>(
+fn fold_with_action<A, M>(
     name: &'static str,
     count: impl Fn() -> usize + Copy + 'static,
     open: impl Fn() -> bool + Copy + 'static,

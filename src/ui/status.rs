@@ -483,7 +483,7 @@ pub fn project_mark(name: &SharedString, side: f32) -> View {
     tile(Some(name), side)
 }
 
-fn badge(folders: &[SharedString]) -> View {
+fn badge(folders: &[SharedString], surface: impl Fn() -> AdaptiveColor + Copy + 'static) -> View {
     match folders {
         [first, second, ..] => {
             let (_, behind) = tint(second);
@@ -498,7 +498,7 @@ fn badge(folders: &[SharedString]) -> View {
                         .left_0()
                         .rounded(px(6.0))
                         .border_2()
-                        .border_color(|| theme().background)
+                        .border_color(surface)
                         .child(tile(Some(first), BADGE - 5.0)),
                 )
         }
@@ -506,8 +506,8 @@ fn badge(folders: &[SharedString]) -> View {
     }
 }
 
-/// A session's state on the corner of its mark, in a ring `ring` across.
-fn corner(state: SessionState, ring: f32) -> Option<View> {
+/// A session's state on the corner of its mark, in a ring `ring` across, cut out against `surface`.
+fn corner(state: SessionState, ring: f32, surface: impl Fn() -> AdaptiveColor + Copy + 'static) -> Option<View> {
     let spin = ring * 0.75;
     let mark = match state {
         SessionState::Running => {
@@ -528,7 +528,7 @@ fn corner(state: SessionState, ring: f32) -> Option<View> {
             .items_center()
             .justify_center()
             .rounded_full()
-            .bg(|| theme().background)
+            .bg(surface)
             .child(mark),
     )
 }
@@ -543,21 +543,22 @@ pub fn session_mark(
     let (marks, shown) = (computed(folders), computed(state));
     view().flex_shrink_0().child(dynamic(move || {
         let (all, now) = (marks.get(), shown.get());
-        untracked(|| tile(all.first(), side).child(corner(now, (side * 0.65).round())))
+        untracked(|| tile(all.first(), side).child(corner(now, (side * 0.65).round(), || theme().background)))
     }))
 }
 
 const BADGE: f32 = 18.0;
 const RING: f32 = 12.0;
 
-pub fn session_badge(
+pub fn session_badge_on(
     folders: impl Fn() -> Vec<SharedString> + Copy + 'static,
     state: impl Fn() -> SessionState + Copy + 'static,
+    surface: impl Fn() -> AdaptiveColor + Copy + 'static,
 ) -> View {
     let (marks, shown) = (computed(folders), computed(state));
     view().w(px(GLYPH_SLOT)).flex_shrink_0().items_center().label(move || spoken(state())).child(dynamic(move || {
         let (all, now) = (marks.get(), shown.get());
-        untracked(|| badge(&all).child(corner(now, RING)))
+        untracked(|| badge(&all, surface).child(corner(now, RING, surface)))
     }))
 }
 
