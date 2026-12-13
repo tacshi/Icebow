@@ -1,8 +1,8 @@
-use std::{collections::HashMap, sync::OnceLock};
+use std::collections::HashMap;
 
 use alton_proto::SessionState;
 use nsh_base::theme;
-use nsh_core::{prelude::*, shader::Shader};
+use nsh_core::prelude::*;
 
 use super::{
     icons::{Icon, icon, svg_layer},
@@ -30,131 +30,242 @@ impl Tone {
     }
 }
 
-const TIDE_SLOT: f32 = 14.0;
+const RADAR_RING_SVG: &str = r#"<circle cx="12" cy="12" r="9" stroke-width="1.6"/>"#;
+const BROADCAST_CORE_SVG: &str = r#"<circle cx="12" cy="12" r="2.2" fill="currentColor" stroke="none"/>"#;
+const BROADCAST_INNER_SVG: &str = r#"<path d="M8.5 8.5a5 5 0 0 0 0 7"/><path d="M15.5 8.5a5 5 0 0 1 0 7"/>"#;
+const BROADCAST_OUTER_SVG: &str = r#"<path d="M5.6 5.6a9 9 0 0 0 0 12.8"/><path d="M18.4 5.6a9 9 0 0 1 0 12.8"/>"#;
+const COMMAND_CHEVRON_SVG: &str = r#"<polyline points="4 17 10 11 4 5"/>"#;
+const COMMAND_CURSOR_SVG: &str = r#"<line x1="12" x2="20" y1="19" y2="19"/>"#;
 
-const TIDAL_DROP_WGSL: &str = r#"
-struct Uniforms {
-    color: vec4f,
-};
-
-fn smin(a: f32, b: f32, k: f32) -> f32 {
-    let h = max(k - abs(a - b), 0.0) / k;
-    return min(a, b) - h * h * k * 0.25;
-}
-
-fn shade(uv: vec2f) -> vec4f {
-    let p = uv * 2.0 - vec2f(1.0, 1.0);
-    let tau = 6.2831853;
-    let phase = fract(nsh.time / 2.4);
-
-    let wave = 0.5 * (1.0 - cos(tau * phase));
-    let reach = wave * sqrt(sqrt(max(wave, 0.0)));
-    let theta = -2.1 + tau * phase;
-    let dir = vec2f(cos(theta), sin(theta));
-
-    let s = 0.5 * (1.0 + cos(tau * (phase - 0.96)));
-    let settle = s * s * s;
-
-    let c1 = -0.15 * reach * dir;
-    let c2 =  0.50 * reach * dir;
-    let r1 = 0.43 - 0.05 * reach + 0.03 * settle;
-    let r2 = 0.18 + 0.10 * reach;
-
-    let d1 = length(p - c1) - r1;
-    let d2 = length(p - c2) - r2;
-    let d = smin(d1, d2, 0.26);
-
-    let px_size = max(min(nsh.size.x, nsh.size.y) * nsh.scale, 1.0);
-    let aa = 1.2 / px_size;
-
-    let drop_alpha = smoothstep(aa, -aa, d);
-    let halo_pad = 0.10 + 0.36 * settle;
-    let halo_alpha = smoothstep(aa * 1.5, -aa * 1.5, d - halo_pad) * (0.08 + 0.16 * settle);
-
-    let alpha = drop_alpha + halo_alpha * (1.0 - drop_alpha);
-    return vec4f(uniforms.color.rgb, uniforms.color.a * alpha);
-}
-"#;
-
-fn tidal_shader() -> Option<Shader> {
-    static SHADER: OnceLock<Option<Shader>> = OnceLock::new();
-    SHADER.get_or_init(|| Shader::compile(TIDAL_DROP_WGSL).ok()).clone()
-}
-
-/// Alton's ongoing indicator ("Tidal Drop"): a GPU metaball water droplet whose companion bud
-/// stretches a smooth liquid neck, glides around its edge, and coalesces in a calm 2.4s rhythm,
-/// resting as a still droplet with a soft halo under reduced motion.
-pub fn tidal_drop(ink: Ink) -> View {
-    view().size(px(TIDE_SLOT)).flex_shrink_0().child(dynamic(move || {
-        let halo_box = view().absolute().size(px(motion::TIDE_HALO_SIZE)).rounded_full().bg(move || tokens::ink(ink));
-        let core_box = view().absolute().size(px(motion::TIDE_CORE_SIZE)).rounded_full().bg(move || tokens::ink(ink));
-        if reduce_motion() {
-            return view()
-                .relative()
-                .size(px(TIDE_SLOT))
-                .flex_shrink_0()
-                .items_center()
-                .justify_center()
-                .child(halo_box.opacity(0.20))
-                .child(core_box)
-                .into_element();
-        }
-
-        if shaders_available()
-            && let Some(program) = tidal_shader()
-        {
-            return view()
-                .size(px(TIDE_SLOT))
-                .flex_shrink_0()
-                .child(
-                    shader()
-                        .size(px(TIDE_SLOT))
-                        .source(program)
-                        .uniform("color", move || color(tokens::ink(ink)))
-                        .accessibility_elements_hidden(true),
-                )
-                .into_element();
-        }
-
-        let halo = motion();
-        let core = motion();
-        let neck = motion();
-        let satellite = motion();
-        let _ = halo.play(motion::tide_halo());
-        let _ = core.play(motion::tide_core());
-        let _ = neck.play(motion::tide_neck());
-        let _ = satellite.play(motion::tide_satellite());
-
+/// Crisp solid live core with an outward-expanding hairline radar ring (C2 dev server chip).
+/// Settles to a steady core with a quiet static outer ring under reduced motion.
+pub fn radar_beacon(ink: Ink, size: f32) -> View {
+    let core = (size * 0.42).clamp(4.5, 6.0);
+    let slot = view()
+        .relative()
+        .size(px(size))
+        .flex_shrink_0()
+        .items_center()
+        .justify_center()
+        .accessibility_elements_hidden(true);
+    let dot = view().size(px(core)).rounded_full().bg(move || tokens::ink(ink));
+    if reduce_motion() {
+        return slot
+            .child(
+                view()
+                    .absolute()
+                    .inset_0()
+                    .items_center()
+                    .justify_center()
+                    .text_color(move || tokens::ink(ink).opacity(0.32))
+                    .child(svg_layer(RADAR_RING_SVG, size)),
+            )
+            .child(dot);
+    }
+    let ping = motion();
+    let _ = ping.play(motion::radar_ring());
+    slot.child(
         view()
-            .relative()
-            .size(px(TIDE_SLOT))
-            .flex_shrink_0()
+            .absolute()
+            .inset_0()
             .items_center()
             .justify_center()
-            .child(halo_box.bind_motion(&halo))
-            .child(
-                view()
-                    .absolute()
-                    .size(px(motion::TIDE_NECK_SIZE))
-                    .rounded_full()
-                    .bg(move || tokens::ink(ink))
-                    .bind_motion(&neck),
-            )
-            .child(core_box.bind_motion(&core))
-            .child(
-                view()
-                    .absolute()
-                    .size(px(motion::TIDE_SATELLITE_SIZE))
-                    .rounded_full()
-                    .bg(move || tokens::ink(ink))
-                    .bind_motion(&satellite),
-            )
-            .into_element()
-    }))
+            .text_color(move || tokens::ink(ink))
+            .bind_motion(&ping)
+            .child(svg_layer(RADAR_RING_SVG, size)),
+    )
+    .child(dot)
 }
 
-pub fn breathing_dot(ink: Ink) -> View {
-    tidal_drop(ink)
+/// Pure `1.75px`-stroke broadcast emitter (center dot + staggered inner/outer signal arcs), used
+/// for live network tunnel headers (T3). Settles to graduated static arcs under reduced motion.
+pub fn broadcast_arcs(ink: Ink, size: f32) -> View {
+    let slot = view()
+        .relative()
+        .size(px(size))
+        .flex_shrink_0()
+        .items_center()
+        .justify_center()
+        .text_color(move || tokens::ink(ink))
+        .accessibility_elements_hidden(true);
+    if reduce_motion() {
+        return slot
+            .child(svg_layer(BROADCAST_CORE_SVG, size))
+            .child(
+                view()
+                    .absolute()
+                    .inset_0()
+                    .items_center()
+                    .justify_center()
+                    .opacity(0.85)
+                    .child(svg_layer(BROADCAST_INNER_SVG, size)),
+            )
+            .child(
+                view()
+                    .absolute()
+                    .inset_0()
+                    .items_center()
+                    .justify_center()
+                    .opacity(0.45)
+                    .child(svg_layer(BROADCAST_OUTER_SVG, size)),
+            );
+    }
+    let inner = motion();
+    let outer = motion();
+    let _ = inner.play(motion::broadcast_arc(false));
+    let _ = outer.play(motion::broadcast_arc(true));
+    slot.child(svg_layer(BROADCAST_CORE_SVG, size))
+        .child(
+            view()
+                .absolute()
+                .inset_0()
+                .items_center()
+                .justify_center()
+                .bind_motion(&inner)
+                .child(svg_layer(BROADCAST_INNER_SVG, size)),
+        )
+        .child(
+            view()
+                .absolute()
+                .inset_0()
+                .items_center()
+                .justify_center()
+                .bind_motion(&outer)
+                .child(svg_layer(BROADCAST_OUTER_SVG, size)),
+        )
+}
+
+/// Crisp `Icon::Terminal` whose `_` prompt cursor blinks smoothly, shared by running Command steps
+/// and the background-task header chip (C2). Settles to a static terminal glyph under reduced motion.
+pub fn blinking_terminal(ink: Ink, size: f32) -> View {
+    let slot = view()
+        .relative()
+        .size(px(size))
+        .flex_shrink_0()
+        .items_center()
+        .justify_center()
+        .text_color(move || tokens::ink(ink))
+        .accessibility_elements_hidden(true);
+    if reduce_motion() {
+        return slot.child(icon(Icon::Terminal, size));
+    }
+    let cursor = motion();
+    let _ = cursor.play(motion::step_command_cursor());
+    slot.child(svg_layer(COMMAND_CHEVRON_SVG, size)).child(
+        view()
+            .absolute()
+            .inset_0()
+            .items_center()
+            .justify_center()
+            .bind_motion(&cursor)
+            .child(svg_layer(COMMAND_CURSOR_SVG, size)),
+    )
+}
+
+/// Single animated `Icon::Globe` with an expanding hairline ring, used by the top Browser live
+/// presence pill (P2). Settles to a globe with a subtle static ring under reduced motion.
+pub fn live_globe(ink: Ink, size: f32) -> View {
+    let slot_size = (size + 3.0).max(15.0);
+    let slot = view()
+        .relative()
+        .size(px(slot_size))
+        .flex_shrink_0()
+        .items_center()
+        .justify_center()
+        .text_color(move || tokens::ink(ink))
+        .accessibility_elements_hidden(true);
+    if reduce_motion() {
+        return slot
+            .child(
+                view()
+                    .absolute()
+                    .inset_0()
+                    .items_center()
+                    .justify_center()
+                    .opacity(0.24)
+                    .child(svg_layer(RADAR_RING_SVG, slot_size)),
+            )
+            .child(icon(Icon::Globe, size));
+    }
+    let ping = motion();
+    let _ = ping.play(motion::globe_ping());
+    slot.child(
+        view()
+            .absolute()
+            .inset_0()
+            .items_center()
+            .justify_center()
+            .bind_motion(&ping)
+            .child(svg_layer(RADAR_RING_SVG, slot_size)),
+    )
+    .child(icon(Icon::Globe, size))
+}
+
+/// Single animated `Icon::Computer` with a pulsing live center dot and expanding ping halo inside
+/// the monitor screen, used by the top Screen live presence pill (P2). Settles to a static lit
+/// monitor dot under reduced motion.
+pub fn live_screen(ink: Ink, size: f32) -> View {
+    let slot_size = (size + 2.0).max(16.0);
+    let pad = (slot_size - size) / 2.0;
+    let cx = pad + size * 0.5;
+    let cy = pad + size * SCREEN_MIDDLE;
+    let dot_d = (size * 0.21).clamp(2.4, 3.2);
+    let halo_d = (size * 0.26).clamp(3.0, 4.0);
+    let slot = view()
+        .relative()
+        .size(px(slot_size))
+        .flex_shrink_0()
+        .items_center()
+        .justify_center()
+        .text_color(move || tokens::ink(ink))
+        .accessibility_elements_hidden(true);
+    if reduce_motion() {
+        return slot
+            .child(icon(Icon::Computer, size))
+            .child(
+                view()
+                    .absolute()
+                    .left(px(cx - halo_d / 2.0))
+                    .top(px(cy - halo_d / 2.0))
+                    .size(px(halo_d))
+                    .rounded_full()
+                    .bg(move || tokens::ink(ink).opacity(0.22)),
+            )
+            .child(
+                view()
+                    .absolute()
+                    .left(px(cx - dot_d / 2.0))
+                    .top(px(cy - dot_d / 2.0))
+                    .size(px(dot_d))
+                    .rounded_full()
+                    .bg(move || tokens::ink(ink)),
+            );
+    }
+    let dot = motion();
+    let halo = motion();
+    let _ = dot.play(motion::step_remote_dot());
+    let _ = halo.play(motion::step_remote_halo());
+    slot.child(icon(Icon::Computer, size))
+        .child(
+            view()
+                .absolute()
+                .left(px(cx - halo_d / 2.0))
+                .top(px(cy - halo_d / 2.0))
+                .size(px(halo_d))
+                .rounded_full()
+                .bg(move || tokens::ink(ink))
+                .bind_motion(&halo),
+        )
+        .child(
+            view()
+                .absolute()
+                .left(px(cx - dot_d / 2.0))
+                .top(px(cy - dot_d / 2.0))
+                .size(px(dot_d))
+                .rounded_full()
+                .bg(move || tokens::ink(ink))
+                .bind_motion(&dot),
+        )
 }
 
 const CRISP_RING_TRACK_SVG: &str = r#"<circle cx="12" cy="12" r="9"/>"#;
@@ -455,9 +566,22 @@ mod tests {
     use super::*;
 
     #[test]
-    fn tidal_drop_shader_compiles_and_is_animated() {
-        let compiled = Shader::compile(TIDAL_DROP_WGSL).expect("tidal drop WGSL must validate");
-        assert!(compiled.animated(), "tidal drop shader reads nsh.time");
+    fn status_indicator_svg_parts_draw_cleanly() {
+        for body in [
+            RADAR_RING_SVG,
+            BROADCAST_CORE_SVG,
+            BROADCAST_INNER_SVG,
+            BROADCAST_OUTER_SVG,
+            COMMAND_CHEVRON_SVG,
+            COMMAND_CURSOR_SVG,
+            CRISP_RING_TRACK_SVG,
+        ] {
+            let markup = format!(
+                r##"<svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="#000" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round">{body}</svg>"##
+            );
+            let drawing = nsh_core::svg::drawing(&markup).expect("valid status indicator SVG");
+            assert!(!drawing.ops.is_empty());
+        }
     }
 
     #[test]

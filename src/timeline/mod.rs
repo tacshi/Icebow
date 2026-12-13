@@ -3,7 +3,7 @@ pub(crate) mod naming;
 use alton_client::{By, Step};
 use alton_proto::{
     CompactMode, CompactionStatus, CompactionTrigger, HandedFile, Mention, PluginCardAction, PluginCardTone, Quote,
-    SessionId, SessionSummary, StepDetail, Task, TaskState, Todo,
+    SessionId, SessionSummary, StepDetail, StepKind, Task, TaskState, Todo,
 };
 use nsh_core::prelude::SharedString;
 
@@ -423,6 +423,9 @@ impl Work {
 pub(crate) struct Glimpse {
     /// The step its turn is on, while it works.
     pub doing: Option<SharedString>,
+    /// Semantic kind inferred from the active step's structured detail (when not overridden by a
+    /// live `busy` string), so Glance tiles render the same step icon as the session timeline.
+    pub doing_kind: Option<StepKind>,
     /// The last thing its agent said, as one plain line.
     pub said: Option<SharedString>,
     /// The to-dos of its last turn done, and all of them, when it keeps a list.
@@ -431,15 +434,49 @@ pub(crate) struct Glimpse {
     pub steps: u32,
 }
 
+fn infer_doing_kind(text: &str, detail: &StepDetail) -> Option<StepKind> {
+    if let Some(kind) = detail.kind
+        && kind != StepKind::Other
+    {
+        return Some(kind);
+    }
+    if detail.subagent.is_some() {
+        return Some(StepKind::Subagent);
+    }
+    if detail.file.is_some() {
+        let first = text.split_whitespace().next().unwrap_or_default();
+        return Some(match first {
+            "Edit" | "Edited" | "Write" | "Wrote" | "Append" | "Create" | "Created" | "Update" | "Updated"
+            | "Delete" | "Deleted" | "Move" | "Moved" | "Patch" => StepKind::Edit,
+            "Search" | "Find" | "Grep" | "Glob" | "List" => StepKind::Search,
+            _ => StepKind::Read,
+        });
+    }
+    if detail.command.is_some() || detail.exit_code.is_some() || detail.computer.is_some() {
+        return Some(StepKind::Command);
+    }
+    None
+}
+
 /// The glimpse of a session from its `steps`: while its turn is `live`, the step it is on is what
 /// its agent says it is `busy` with, else its last step while nothing came after it.
 pub(crate) fn glimpse(steps: &[Step], live: bool, busy: Option<&str>) -> Glimpse {
     let turn = steps.iter().rposition(|step| step.by == By::Person).map_or(steps, |at| &steps[at + 1..]);
-    let going = || match turn.last() {
-        Some(step) if step.by == By::Agent => Some(step.text.clone().into()),
-        _ => None,
+    let (doing, doing_kind) = if live {
+        if let Some(busy) = busy {
+            (Some(busy.to_owned().into()), None)
+        } else {
+            match turn.last() {
+                Some(step) if step.by == By::Agent => {
+                    let kind = step.detail.as_ref().and_then(|d| infer_doing_kind(&step.text, d));
+                    (Some(step.text.clone().into()), kind)
+                }
+                _ => (None, None),
+            }
+        }
+    } else {
+        (None, None)
     };
-    let doing = if live { busy.map(|busy| busy.to_owned().into()).or_else(going) } else { None };
     let said = steps
         .iter()
         .rev()
@@ -453,6 +490,7 @@ pub(crate) fn glimpse(steps: &[Step], live: bool, busy: Option<&str>) -> Glimpse
     let steps = turn.iter().filter(|step| matches!(step.by, By::Agent | By::Moment | By::Compacted)).count();
     Glimpse {
         doing,
+        doing_kind,
         said: said.map(Into::into),
         todos: todos.filter(|(_, all)| *all > 0),
         steps: u32::try_from(steps).unwrap_or(u32::MAX),
@@ -922,6 +960,16 @@ mod tests {
         assert_eq!(first.said.as_deref(), Some("The Tuesday times were off."));
         assert_eq!(first.todos, None, "a turn with no list has no to-dos");
         assert_eq!(glimpse(&[], true, None), Glimpse::default());
+
+        let tool_step = Step {
+            detail: Some(StepDetail { kind: Some(StepKind::Tool), ..StepDetail::default() }),
+            ..step(By::Agent, "Read Docs from NSH", 0)
+        };
+        let with_kind = glimpse(&[tool_step], true, None);
+        assert_eq!(with_kind.doing.as_deref(), Some("Read Docs from NSH"));
+        assert_eq!(with_kind.doing_kind, Some(StepKind::Tool));
+        let busy_override = glimpse(&[Step { detail: Some(StepDetail { kind: Some(StepKind::Tool), ..StepDetail::default() }), ..step(By::Agent, "Read Docs", 0) }], true, Some("Thinking\u{2026}"));
+        assert_eq!(busy_override.doing_kind, None, "busy override clears previous step's structured kind");
     }
 
     #[test]

@@ -6,7 +6,7 @@ use super::{
     github::GitHubTone,
     icons::{Icon, icon, icon_of},
     motion,
-    status::breathing_dot,
+    status::{blinking_terminal, crisp_ring, radar_beacon},
     text::{STRONG, Type, label},
     tokens::{self, Corner, Ink},
 };
@@ -524,13 +524,9 @@ pub enum Running {
 
 fn running_mark(running: Running) -> View {
     match running {
-        Running::Task => breathing_dot(Ink::Live),
-        Running::Server => breathing_dot(Ink::Success),
-        Running::Checks => {
-            let turn = motion();
-            let _ = turn.play(MotionPreset::Spin);
-            view().bind_motion(&turn).text_color(|| tokens::ink(Ink::Live)).child(icon(Icon::Arc, 13.0))
-        }
+        Running::Task => blinking_terminal(Ink::Live, 13.0),
+        Running::Server => radar_beacon(Ink::Success, 13.0),
+        Running::Checks => crisp_ring(Ink::Live, 13.0),
     }
 }
 
