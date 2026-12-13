@@ -1,6 +1,6 @@
 //! GitHub browser navigation state, link-to-project resolution, cache lookups, and detail fetching.
 
-use alton_proto::{Call, GitHubDetail, GitHubKind, GitHubLink, Project, ProjectId, SessionId};
+use alton_proto::{Call, GitHubDetail, GitHubKind, GitHubLink, Project, ProjectId, SessionId, SessionSummary};
 use nsh_core::prelude::*;
 
 use crate::{
@@ -202,8 +202,8 @@ impl Open {
         self.page.set(page);
     }
 
-    fn open_in_stage(self, host: Host, project: ProjectId, kind: GitHubKind, number: u64) {
-        self.desk.stage().open_github_item_in_stage(host, project, kind, number);
+    fn open_in_stage(self, host: Host, project: ProjectId, kind: GitHubKind, number: u64, session: Option<SessionId>) {
+        self.desk.stage().open_github_item_in_stage(host, project, kind, number, session);
     }
 }
 
@@ -397,11 +397,22 @@ fn pick(host: Host, open: Open, picked: Option<Picked>) {
     fetch_detail(host, project, kind, number);
 }
 
-pub(in crate::screens) fn open_link(host: Host, open: Open, link: &GitHubLink, session_projects: &[String]) {
+pub(in crate::screens) fn cached_detail(
+    host: Host,
+    project: &ProjectId,
+    kind: GitHubKind,
+    number: u64,
+) -> (String, Option<GitHubDetail>) {
+    let repo = project_repo_slug(host, project);
+    let detail = host.github().with_untracked(|g| lookup_detail(g, &repo, kind, number));
+    (repo, detail)
+}
+
+pub(in crate::screens) fn open_link(host: Host, open: Open, link: &GitHubLink, session: &SessionSummary) {
     let projects: Vec<_> = untracked(|| host.projects()).into_iter().map(|(p, _)| p).collect();
-    if let Some(project) = resolve_link_project(&projects, link, session_projects) {
+    if let Some(project) = resolve_link_project(&projects, link, &session.projects) {
         fetch_detail(host, project.clone(), link.kind, link.number);
-        open.open_in_stage(host, project, link.kind, link.number);
+        open.open_in_stage(host, project, link.kind, link.number, Some(session.id.clone()));
     } else if is_safe_http_url(&link.url) {
         drop(open_url(link.url.clone()));
     }

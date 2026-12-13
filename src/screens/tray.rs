@@ -390,7 +390,7 @@ fn open(
             if let Some(link) =
                 session.links.iter().find(|l| l.kind == *gh_kind && l.number == *number && l.repo == *repo)
             {
-                github::open_link(host, gh, link, &session.projects);
+                github::open_link(host, gh, link, session);
             }
         }
         Kind::PrAutoWake => {
@@ -789,7 +789,7 @@ pub(super) fn running(host: Host, gh: github::Open, id: SessionId) -> impl IntoE
         if let Some(session) = untracked(of)
             && let Some(link) = pull_request(&session)
         {
-            github::open_link(host, gh, &link, &session.projects);
+            github::open_link(host, gh, &link, &session);
         }
     };
     let checks = when(

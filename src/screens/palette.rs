@@ -818,7 +818,7 @@ fn run_entry(entry: &Entry, actions: Actions, hosts: &[Host]) {
                 if let Some(session) = host.open_session()
                     && let Some(link) = session.links.iter().rev().find(|l| l.kind == GitHubKind::PullRequest)
                 {
-                    github::open_link(host, gh, link, &session.projects);
+                    github::open_link(host, gh, link, &session);
                 }
             }
             CommandId::OpenFiles => {

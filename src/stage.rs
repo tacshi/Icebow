@@ -8,7 +8,7 @@
 
 use std::rc::Rc;
 
-use alton_proto::{GitHubKind, ProjectId, SessionId};
+use alton_proto::{GitHubKind, GitHubLink, ProjectId, SessionId, SessionSummary};
 use nsh_core::prelude::*;
 
 use crate::{
@@ -223,6 +223,108 @@ pub(crate) fn clamp_split_ratio(desired: f32, total_height: f32) -> f32 {
     let min_ratio = (MIN_SPLIT_PANE_HEIGHT / total_height).clamp(0.2, 0.45);
     let max_ratio = (1.0 - min_ratio).clamp(0.55, 0.8);
     desired.clamp(min_ratio, max_ratio)
+}
+
+/// Whether a Stage surface owned by `(surface_host, owner_session)` should auto-close after the
+/// active main conversation changes to `active` (or `None` when leaving to Home / a new session).
+pub(crate) fn should_close_session_surface<H: PartialEq>(
+    surface_host: &H,
+    owner_session: &SessionId,
+    owner_settled: bool,
+    active: Option<(&H, &SessionId)>,
+) -> bool {
+    owner_settled && active != Some((surface_host, owner_session))
+}
+
+/// Snapshot of an opened GitHub Stage item used to decide whether it should auto-close on a
+/// session switch.
+#[derive(Debug, Clone)]
+pub(crate) struct GitHubSurfaceProbe<'a, H> {
+    pub host: &'a H,
+    pub kind: GitHubKind,
+    pub number: u64,
+    pub repo: &'a str,
+    pub origin_session: Option<&'a SessionId>,
+    pub detail_linked_sessions: &'a [SessionId],
+    pub detail_merged: bool,
+}
+
+fn github_link_matches(link: &GitHubLink, repo: &str, kind: GitHubKind, number: u64) -> bool {
+    link.kind == kind
+        && link.number == number
+        && (repo.is_empty() || link.repo.is_empty() || link.repo.eq_ignore_ascii_case(repo))
+}
+
+/// Whether the opened GitHub Stage surface should auto-close after switching from `prev` to
+/// `active`.
+///
+/// Closes only when the item belongs to at least one session on its host (its opening session, a
+/// `linked_sessions` entry from GitHub detail, or a matching link on `prev`), does not belong to
+/// `active`, and either is a merged pull request or every owning session is settled/archived.
+pub(crate) fn should_close_github_surface<'a, H: PartialEq>(
+    item: &GitHubSurfaceProbe<'a, H>,
+    prev: Option<(&'a H, &'a SessionSummary)>,
+    active: Option<(&'a H, &'a SessionId, Option<&'a SessionSummary>)>,
+    mut lookup_session: impl FnMut(&SessionId) -> Option<SessionSummary>,
+) -> bool {
+    let mut owners: Vec<SessionId> = Vec::new();
+    let mut push_owner = |id: &SessionId| {
+        if !owners.contains(id) {
+            owners.push(id.clone());
+        }
+    };
+    if let Some(origin) = item.origin_session {
+        push_owner(origin);
+    }
+    for linked in item.detail_linked_sessions {
+        push_owner(linked);
+    }
+    if let Some((prev_host, prev_summary)) = prev
+        && prev_host == item.host
+        && prev_summary.links.iter().any(|l| github_link_matches(l, item.repo, item.kind, item.number))
+    {
+        push_owner(&prev_summary.id);
+    }
+
+    if owners.is_empty() {
+        return false;
+    }
+
+    if let Some((active_host, active_id, active_summary)) = active
+        && active_host == item.host
+    {
+        if owners.iter().any(|id| id == active_id) {
+            return false;
+        }
+        if active_summary
+            .is_some_and(|s| s.links.iter().any(|l| github_link_matches(l, item.repo, item.kind, item.number)))
+        {
+            return false;
+        }
+    }
+
+    if item.kind == GitHubKind::PullRequest && item.detail_merged {
+        return true;
+    }
+
+    let mut all_settled = true;
+    for owner in &owners {
+        let Some(summary) = lookup_session(owner) else {
+            all_settled = false;
+            continue;
+        };
+        if item.kind == GitHubKind::PullRequest
+            && summary.links.iter().any(|l| {
+                github_link_matches(l, item.repo, item.kind, item.number) && l.state.eq_ignore_ascii_case("merged")
+            })
+        {
+            return true;
+        }
+        if !summary.settled && !summary.archived {
+            all_settled = false;
+        }
+    }
+    all_settled
 }
 
 /// Pure state core of [`Stage`], separated so state transitions can be tested without an NSH
@@ -495,6 +597,8 @@ pub(crate) struct OpenedGitHubItem {
     pub project: ProjectId,
     pub kind: GitHubKind,
     pub number: u64,
+    /// Session from which this item was opened in the Right Stage, if any.
+    pub session: Option<SessionId>,
 }
 
 /// A live loopback dev server preview currently open in the Right Stage.
@@ -933,6 +1037,14 @@ impl Stage {
         }
     }
 
+    /// Closes the opened linked file and its Right Stage surface.
+    pub(crate) fn close_opened_file(&self) {
+        batch(|| {
+            self.clear_opened_file();
+            self.close_surface(&SurfaceId::file());
+        });
+    }
+
     /// The live loopback dev preview currently open in Right Stage, if any.
     pub(crate) fn opened_preview(&self) -> Option<OpenedPreview> {
         self.opened_preview.get()
@@ -1031,16 +1143,31 @@ impl Stage {
         }
     }
 
+    /// Closes the opened preview and its Right Stage surface.
+    pub(crate) fn close_opened_preview(&self) {
+        batch(|| {
+            self.clear_opened_preview();
+            self.close_surface(&SurfaceId::preview());
+        });
+    }
+
     /// The GitHub pull request or issue currently displayed in the Right Stage, if any.
     pub(crate) fn opened_github_item(&self) -> Option<OpenedGitHubItem> {
         self.github_item.get()
     }
 
     /// Opens a GitHub pull request or issue in the Right Stage.
-    pub(crate) fn open_github_item_in_stage(&self, host: Host, project: ProjectId, kind: GitHubKind, number: u64) {
+    pub(crate) fn open_github_item_in_stage(
+        &self,
+        host: Host,
+        project: ProjectId,
+        kind: GitHubKind,
+        number: u64,
+        session: Option<SessionId>,
+    ) {
         batch(|| {
             self.dismiss_glance();
-            self.github_item.set(Some(OpenedGitHubItem { host, project, kind, number }));
+            self.github_item.set(Some(OpenedGitHubItem { host, project, kind, number, session }));
             self.open(SurfaceId::github());
         });
     }
@@ -1150,6 +1277,14 @@ impl Stage {
         }
     }
 
+    /// Closes the opened Changes view and its Right Stage surface.
+    pub(crate) fn close_opened_changes(&self) {
+        batch(|| {
+            self.clear_opened_changes();
+            self.close_surface(&SurfaceId::changes());
+        });
+    }
+
     /// The host whose handed or attached files list is currently displayed in the Right Stage.
     pub(crate) fn opened_handed_files(&self) -> Option<(Host, crate::host::Files)> {
         let host = self.handed_host.get()?;
@@ -1177,6 +1312,14 @@ impl Stage {
             host.close_files();
             self.handed_host.set(None);
         }
+    }
+
+    /// Closes the opened handed/attached files list and its Right Stage surface.
+    pub(crate) fn close_opened_handed_files(&self) {
+        batch(|| {
+            self.clear_opened_handed_files();
+            self.close_surface(&SurfaceId::files());
+        });
     }
 }
 
@@ -1502,5 +1645,259 @@ mod tests {
         assert_eq!(s.primary, Some(preview.clone()));
         assert_eq!(s.split_bottom, Some(term));
         assert_eq!(s.switcher_tabs(true), vec![preview]);
+    }
+
+    fn make_session(id: &str, settled: bool, archived: bool, links: Vec<GitHubLink>) -> SessionSummary {
+        SessionSummary {
+            id: SessionId(id.into()),
+            title: id.into(),
+            asked: None,
+            projects: Vec::new(),
+            state: alton_proto::SessionState::Done,
+            says: String::new(),
+            updated_ms: 0,
+            settled,
+            next: None,
+            request: None,
+            changes: None,
+            handed: None,
+            attached: None,
+            chosen: Vec::new(),
+            held: Vec::new(),
+            agent: String::new(),
+            agents: Vec::new(),
+            since_ms: 0,
+            turns: 1,
+            archived,
+            created_ms: 0,
+            tasks: Vec::new(),
+            ci: None,
+            forks: false,
+            worktree_branch: None,
+            claims: Vec::new(),
+            links,
+            plugin_links: Vec::new(),
+            pr_watch: None,
+            paused: None,
+            from: None,
+            role: None,
+            pinned: false,
+            context_usage: None,
+            draft: None,
+        }
+    }
+
+    fn pr_link(number: u64, repo: &str, state: &str) -> GitHubLink {
+        GitHubLink {
+            kind: GitHubKind::PullRequest,
+            number,
+            url: format!("https://github.com/{repo}/pull/{number}"),
+            title: format!("PR #{number}"),
+            state: state.into(),
+            repo: repo.into(),
+            head_sha: None,
+            draft: false,
+        }
+    }
+
+    #[test]
+    fn session_surface_closes_only_when_owner_settled_and_not_active() {
+        let h1 = "host-a";
+        let h2 = "host-b";
+        let w1 = SessionId("w1324".into());
+        let w2 = SessionId("w1326".into());
+
+        // Settled owner + switched to another session, another host, or Home -> close.
+        assert!(should_close_session_surface(&h1, &w1, true, Some((&h1, &w2))));
+        assert!(should_close_session_surface(&h1, &w1, true, Some((&h2, &w1))));
+        assert!(should_close_session_surface(&h1, &w1, true, None));
+
+        // Staying on or switching to the owner itself -> keep open.
+        assert!(!should_close_session_surface(&h1, &w1, true, Some((&h1, &w1))));
+
+        // Active (unsettled) owner -> keep open regardless of switch.
+        assert!(!should_close_session_surface(&h1, &w1, false, Some((&h1, &w2))));
+        assert!(!should_close_session_surface(&h1, &w1, false, None));
+    }
+
+    #[test]
+    fn github_surface_closes_for_merged_pr_and_settled_owner_but_protects_active_and_standalone() {
+        let h1 = "host-a";
+        let h2 = "host-b";
+        let w1 = SessionId("w1324".into());
+        let w2 = SessionId("w1326".into());
+        let w3 = SessionId("w1327".into());
+
+        let settled_w1 = make_session("w1324", true, false, vec![pr_link(385, "tacshi/Alton", "MERGED")]);
+        let unsettled_w1_merged_link =
+            make_session("w1324", false, false, vec![pr_link(385, "tacshi/Alton", "MERGED")]);
+        let active_w1 = make_session("w1324", false, false, vec![pr_link(385, "tacshi/Alton", "OPEN")]);
+        let active_w2 = make_session("w1326", false, false, Vec::new());
+        let active_w2_same_pr = make_session("w1326", false, false, vec![pr_link(385, "tacshi/Alton", "MERGED")]);
+        let archived_w1 = make_session("w1324", false, true, Vec::new());
+
+        // 1. Settled session + merged PR -> closes when switching to another session or Home.
+        let merged_probe = GitHubSurfaceProbe {
+            host: &h1,
+            kind: GitHubKind::PullRequest,
+            number: 385,
+            repo: "tacshi/alton",
+            origin_session: Some(&w1),
+            detail_linked_sessions: std::slice::from_ref(&w1),
+            detail_merged: true,
+        };
+        assert!(should_close_github_surface(
+            &merged_probe,
+            Some((&h1, &settled_w1)),
+            Some((&h1, &w2, Some(&active_w2))),
+            |id| (*id == w1).then(|| settled_w1.clone()),
+        ));
+        assert!(should_close_github_surface(&merged_probe, Some((&h1, &settled_w1)), None, |id| {
+            (*id == w1).then(|| settled_w1.clone())
+        }));
+
+        // 2. Merged PR closes immediately even before host marks `w1.settled = true`.
+        assert!(should_close_github_surface(
+            &merged_probe,
+            Some((&h1, &active_w1)),
+            Some((&h1, &w2, Some(&active_w2))),
+            |id| (*id == w1).then(|| active_w1.clone()),
+        ));
+
+        // 3. Summary link marked MERGED closes even when GitHub detail is not cached yet.
+        let uncached_probe = GitHubSurfaceProbe {
+            host: &h1,
+            kind: GitHubKind::PullRequest,
+            number: 385,
+            repo: "tacshi/alton",
+            origin_session: Some(&w1),
+            detail_linked_sessions: &[],
+            detail_merged: false,
+        };
+        assert!(should_close_github_surface(
+            &uncached_probe,
+            Some((&h1, &unsettled_w1_merged_link)),
+            Some((&h1, &w2, Some(&active_w2))),
+            |id| (*id == w1).then(|| unsettled_w1_merged_link.clone()),
+        ));
+
+        // 4. Settled owner closes even when detail says OPEN (e.g. merged externally before refresh).
+        assert!(should_close_github_surface(
+            &uncached_probe,
+            Some((&h1, &settled_w1)),
+            Some((&h1, &w2, Some(&active_w2))),
+            |id| (*id == w1).then(|| make_session("w1324", true, false, vec![pr_link(385, "tacshi/Alton", "OPEN")])),
+        ));
+
+        // 5. Active (unsettled) owner + OPEN PR stays open when switching to another session.
+        assert!(!should_close_github_surface(
+            &uncached_probe,
+            Some((&h1, &active_w1)),
+            Some((&h1, &w2, Some(&active_w2))),
+            |id| (*id == w1).then(|| active_w1.clone()),
+        ));
+
+        // 6. Switching TO the owning session (or another session linked to the same PR) keeps it open.
+        assert!(!should_close_github_surface(
+            &merged_probe,
+            Some((&h1, &active_w2)),
+            Some((&h1, &w1, Some(&settled_w1))),
+            |id| (*id == w1).then(|| settled_w1.clone()),
+        ));
+        assert!(!should_close_github_surface(
+            &merged_probe,
+            Some((&h1, &settled_w1)),
+            Some((&h1, &w2, Some(&active_w2_same_pr))),
+            |id| (*id == w1).then(|| settled_w1.clone()),
+        ));
+
+        // 7. Same SessionId on a DIFFERENT host does not suppress closing.
+        assert!(should_close_github_surface(&merged_probe, Some((&h1, &settled_w1)), Some((&h2, &w1, None)), |id| {
+            (*id == w1).then(|| settled_w1.clone())
+        },));
+
+        // 8. Merged PR left open while on w2 closes when later switching from w2 to w3.
+        assert!(should_close_github_surface(&merged_probe, Some((&h1, &active_w2)), Some((&h1, &w3, None)), |id| (*id
+            == w1)
+            .then(|| settled_w1.clone()),));
+
+        // 9. Open PR shared by one settled and one active session stays open until merged or all settled.
+        let shared_owners = [w1.clone(), w3.clone()];
+        let shared_open_probe = GitHubSurfaceProbe {
+            host: &h1,
+            kind: GitHubKind::PullRequest,
+            number: 385,
+            repo: "tacshi/alton",
+            origin_session: Some(&w1),
+            detail_linked_sessions: &shared_owners,
+            detail_merged: false,
+        };
+        let active_w3 = make_session("w1327", false, false, Vec::new());
+        assert!(!should_close_github_surface(
+            &shared_open_probe,
+            Some((&h1, &settled_w1)),
+            Some((&h1, &w2, Some(&active_w2))),
+            |id| if *id == w1 { Some(make_session("w1324", true, false, Vec::new())) } else { Some(active_w3.clone()) },
+        ));
+
+        // 10. Standalone GitHub item with no owning session never auto-closes.
+        let standalone_probe = GitHubSurfaceProbe {
+            host: &h1,
+            kind: GitHubKind::PullRequest,
+            number: 999,
+            repo: "tacshi/alton",
+            origin_session: None,
+            detail_linked_sessions: &[],
+            detail_merged: true,
+        };
+        assert!(!should_close_github_surface(
+            &standalone_probe,
+            Some((&h1, &settled_w1)),
+            Some((&h1, &w2, Some(&active_w2))),
+            |_| None,
+        ));
+
+        // 11. Archived owner with an opened Issue closes when switching away.
+        let issue_probe = GitHubSurfaceProbe {
+            host: &h1,
+            kind: GitHubKind::Issue,
+            number: 42,
+            repo: "tacshi/alton",
+            origin_session: Some(&w1),
+            detail_linked_sessions: &[],
+            detail_merged: false,
+        };
+        assert!(should_close_github_surface(
+            &issue_probe,
+            Some((&h1, &archived_w1)),
+            Some((&h1, &w2, Some(&active_w2))),
+            |id| (*id == w1).then(|| archived_w1.clone()),
+        ));
+
+        // 12. Unknown/missing session while PR is not merged does not spuriously close.
+        assert!(!should_close_github_surface(
+            &uncached_probe,
+            Some((&h1, &active_w1)),
+            Some((&h1, &w2, Some(&active_w2))),
+            |_| None,
+        ));
+    }
+
+    #[test]
+    fn closing_settled_surfaces_closes_stage_only_when_no_other_surface_remains() {
+        let mut sole = StageState::new(DEFAULT_STAGE_WIDTH, DEFAULT_SPLIT_RATIO);
+        sole.open(SurfaceId::github());
+        assert!(sole.is_open());
+        sole.close_surface(&SurfaceId::github());
+        assert!(!sole.is_open(), "Stage closes automatically when the settled PR was the only surface");
+
+        let mut with_terminal = StageState::new(DEFAULT_STAGE_WIDTH, DEFAULT_SPLIT_RATIO);
+        with_terminal.open(SurfaceId::terminal());
+        with_terminal.open(SurfaceId::github());
+        with_terminal.open(SurfaceId::preview());
+        with_terminal.close_surface(&SurfaceId::github());
+        with_terminal.close_surface(&SurfaceId::preview());
+        assert!(with_terminal.is_open(), "Stage stays open when Terminal remains");
+        assert_eq!(with_terminal.primary, Some(SurfaceId::terminal()));
     }
 }
