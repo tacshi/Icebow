@@ -434,11 +434,29 @@ pub(crate) struct Glimpse {
     pub steps: u32,
 }
 
+fn is_guardian_review_detail(text: &str, detail: &StepDetail) -> bool {
+    if detail.id.starts_with("guardian_assessment") {
+        return true;
+    }
+    let trimmed = text.trim();
+    trimmed.eq_ignore_ascii_case("Guardian Review")
+        || trimmed
+            .strip_prefix("Guardian Review")
+            .or_else(|| trimmed.strip_prefix("Guardian review"))
+            .is_some_and(|rest| rest.starts_with(':') || rest.starts_with(' ') || rest.starts_with('\u{2026}'))
+}
+
 fn infer_doing_kind(text: &str, detail: &StepDetail) -> Option<StepKind> {
     if let Some(kind) = detail.kind
         && kind != StepKind::Other
     {
+        if kind == StepKind::Think && is_guardian_review_detail(text, detail) {
+            return Some(StepKind::Guardian);
+        }
         return Some(kind);
+    }
+    if detail.id.starts_with("guardian_assessment") {
+        return Some(StepKind::Guardian);
     }
     if detail.subagent.is_some() {
         return Some(StepKind::Subagent);
@@ -977,6 +995,19 @@ mod tests {
             Some("Thinking\u{2026}"),
         );
         assert_eq!(busy_override.doing_kind, None, "busy override clears previous step's structured kind");
+        let legacy_guardian = glimpse(
+            &[Step {
+                detail: Some(StepDetail {
+                    id: "guardian_assessment:7f93".into(),
+                    kind: Some(StepKind::Think),
+                    ..StepDetail::default()
+                }),
+                ..step(By::Agent, "Guardian Review", 0)
+            }],
+            true,
+            None,
+        );
+        assert_eq!(legacy_guardian.doing_kind, Some(StepKind::Guardian));
     }
 
     #[test]

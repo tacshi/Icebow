@@ -169,15 +169,33 @@ fn classify_file_verb(text: &str) -> Option<StepGlyphKind> {
     }
 }
 
+/// Returns whether `text` is a Guardian review label (such as Codex's `Guardian Review` tool call).
+fn is_guardian_review_text(text: &str) -> bool {
+    let trimmed = text.trim();
+    trimmed.eq_ignore_ascii_case("Guardian Review")
+        || trimmed
+            .strip_prefix("Guardian Review")
+            .or_else(|| trimmed.strip_prefix("Guardian review"))
+            .is_some_and(|rest| rest.starts_with(':') || rest.starts_with(' ') || rest.starts_with('\u{2026}'))
+}
+
+fn is_guardian_review_step(text: &str, detail: Option<&StepDetail>) -> bool {
+    detail.is_some_and(|d| d.id.starts_with("guardian_assessment")) || is_guardian_review_text(text)
+}
+
 /// Resolves the semantic visual kind for a Glance tile's live activity line using an optional
 /// pre-inferred [`StepKind`] and falling back to text heuristics.
 pub(in crate::ui::session) fn classify_doing(text: &str, kind: Option<StepKind>) -> StepGlyphKind {
+    let trimmed = text.trim();
     if let Some(kind) = kind
         && kind != StepKind::Other
     {
+        if kind == StepKind::Think && is_guardian_review_text(trimmed) {
+            return StepGlyphKind::Guardian;
+        }
         return kind.into();
     }
-    classify_text(text.trim())
+    classify_text(trimmed)
 }
 
 /// Resolves the semantic visual kind for a timeline step or live `busy` indicator.
@@ -185,12 +203,20 @@ pub(in crate::ui::session) fn classify_step(text: &str, detail: Option<&StepDeta
     if is_moment {
         return StepGlyphKind::Moment;
     }
+    let trimmed = text.trim();
     if let Some(kind) = detail.and_then(|d| d.kind)
         && kind != StepKind::Other
     {
+        // Codex reports its Guardian Review assessment tool call with ACP `kind: "think"`.
+        // Reclassify persisted or legacy-daemon Guardian Review steps so they render the shield.
+        if kind == StepKind::Think && is_guardian_review_step(trimmed, detail) {
+            return StepGlyphKind::Guardian;
+        }
         return kind.into();
     }
-    let trimmed = text.trim();
+    if detail.is_some_and(|d| d.id.starts_with("guardian_assessment")) {
+        return StepGlyphKind::Guardian;
+    }
     if let Some(d) = detail {
         if d.subagent.is_some() {
             return StepGlyphKind::Subagent;
@@ -223,6 +249,7 @@ fn classify_text(text: &str) -> StepGlyphKind {
     if text.starts_with("Guardian allowed:")
         || text.starts_with("Guardian blocked:")
         || text.starts_with("Guardian reviewing")
+        || is_guardian_review_text(text)
         || text.starts_with("Read-only allowed:")
         || text.starts_with("Read-only blocked:")
     {
@@ -1004,10 +1031,19 @@ mod tests {
         assert_eq!(classify_step("Starting a subagent\u{2026}", None, false), StepGlyphKind::Subagent);
         assert_eq!(classify_step("Working\u{2026}", None, false), StepGlyphKind::Other);
 
-        // S1: Guardian & read-only verdicts + async review
+        // S1: Guardian & read-only verdicts + async review + Codex Guardian Review
         assert_eq!(classify_step("Guardian allowed: cargo test", None, false), StepGlyphKind::Guardian);
         assert_eq!(classify_step("Guardian blocked: rm -rf /", None, false), StepGlyphKind::Guardian);
         assert_eq!(classify_step("Guardian reviewing\u{2026}", None, false), StepGlyphKind::Guardian);
+        assert_eq!(classify_step("Guardian Review", None, false), StepGlyphKind::Guardian);
+        assert_eq!(classify_doing("Guardian Review", None), StepGlyphKind::Guardian);
+        assert_eq!(classify_doing("Guardian Review", Some(StepKind::Think)), StepGlyphKind::Guardian);
+        let legacy_codex_guardian =
+            StepDetail { id: "guardian_assessment:7f93".into(), kind: Some(StepKind::Think), ..StepDetail::default() };
+        assert_eq!(classify_step("Guardian Review", Some(&legacy_codex_guardian), false), StepGlyphKind::Guardian);
+        let think_detail = StepDetail { kind: Some(StepKind::Think), ..StepDetail::default() };
+        assert_eq!(classify_step("Guardian Review", Some(&think_detail), false), StepGlyphKind::Guardian);
+        assert_eq!(classify_step("Checking required guidance", Some(&think_detail), false), StepGlyphKind::Think);
         assert_eq!(classify_step("Read-only allowed: git status", None, false), StepGlyphKind::Guardian);
         assert_eq!(classify_step("Read-only blocked: write outside", None, false), StepGlyphKind::Guardian);
         assert!(is_blocked_guardian("Guardian blocked: destructive"));

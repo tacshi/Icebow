@@ -223,6 +223,9 @@ impl Call {
         if self.name == "ask_question" {
             return None;
         }
+        if is_guardian_call(self) {
+            return Some("Guardian reviewing\u{2026}");
+        }
         if self.title.trim() == "ToolSearch" || self.name == "ToolSearch" {
             return Some("Searching tools\u{2026}");
         }
@@ -1192,7 +1195,24 @@ fn is_mcp_call(update: &Value, name: &str, title: &str) -> bool {
     trimmed.starts_with("MCP Tool ") || trimmed.starts_with("mcp__")
 }
 
+fn is_guardian_review_title(title: &str) -> bool {
+    let trimmed = title.trim();
+    trimmed.eq_ignore_ascii_case("Guardian Review")
+        || trimmed
+            .strip_prefix("Guardian Review")
+            .or_else(|| trimmed.strip_prefix("Guardian review"))
+            .is_some_and(|rest| rest.starts_with(':') || rest.starts_with(' ') || rest.starts_with('\u{2026}'))
+}
+
+fn is_guardian_call(call: &Call) -> bool {
+    call.id.starts_with("guardian_assessment")
+        || (matches!(call.kind.as_str(), "" | "think" | "other") && is_guardian_review_title(&call.title))
+}
+
 fn call_kind(call: &Call) -> Option<StepKind> {
+    if is_guardian_call(call) {
+        return Some(StepKind::Guardian);
+    }
     if call.subagent || call.subagent_meta.is_some() {
         return Some(StepKind::Subagent);
     }
