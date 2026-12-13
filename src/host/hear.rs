@@ -54,9 +54,14 @@ impl Host {
                 self.asking_at_computer.set(asking && at_computer);
             }
             Update::Activity(activity) => self.activity.set(activity),
-            Update::Terminals(_) | Update::TerminalOpened { .. } | Update::Output { .. } | Update::Copied { .. } => {
-                self.shells.hear(update)
+            Update::Terminals(shells) => {
+                let stopped_ports = self.stopped_tunneled_dev_server_ports(&shells);
+                self.shells.hear(Update::Terminals(shells));
+                if !stopped_ports.is_empty() {
+                    self.check_stopped_dev_server_tunnels(stopped_ports);
+                }
             }
+            Update::TerminalOpened { .. } | Update::Output { .. } | Update::Copied { .. } => self.shells.hear(update),
             Update::Simulators(_) | Update::SimulatorPicture(_) => self.simulators.hear(update),
             Update::Canvas(canvas) => self.hear_canvas(*canvas),
             Update::CanvasRemoved { scope, producer, id } => self.hear_canvas_removed(scope, producer, id),
@@ -121,6 +126,7 @@ impl Host {
         let let_go = link == Link::Unpaired;
         if !back {
             self.transport.set(None);
+            self.reset_tunnel_watch_streaks();
             self.reset_transient_on_disconnect();
         }
         self.link.set(link);
@@ -494,7 +500,15 @@ impl Host {
             settings.rex_hosts.iter().map(|h| (h.id.clone(), h.state, h.session_count, h.blocked_count)).collect();
         let has_connected_rex =
             settings.rex_hosts.iter().any(|h| h.enabled && h.state == alton_proto::RexHostState::Connected);
+        let allow_tunnels = settings.allow_tunnels;
         self.settings.set(Some(settings));
+        if self.elsewhere && !allow_tunnels {
+            let released = self.tunnels.get_untracked();
+            if !released.is_empty() {
+                self.stop_all_forwards();
+                self.announce_released_tunnels(&released, tunnels::TunnelReleaseReason::TunnelsDisabled);
+            }
+        }
         let needs_rex_list = has_connected_rex
             && (prev_rex.as_ref() != Some(&next_rex) || self.rex.with_untracked(|r| r.list.is_none()));
         if needs_rex_list && !self.rex.with_untracked(|r| r.list_loading) {

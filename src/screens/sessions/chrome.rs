@@ -383,9 +383,7 @@ fn active_tunnels(desk: Desk) -> impl IntoElement {
     };
     let on_stop_all = move || {
         for host in desk.hosts().into_iter().filter(Host::elsewhere) {
-            for tunnel in host.tunnels() {
-                host.stop_forward(tunnel.remote);
-            }
+            host.stop_all_forwards();
         }
     };
     tunnels_card(rows, on_open, on_stop, on_stop_all)

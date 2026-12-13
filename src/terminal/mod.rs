@@ -303,6 +303,11 @@ impl Shells {
         })
     }
 
+    /// Loopback ports of currently running Alton-managed dev servers on this host (untracked).
+    pub(crate) fn running_dev_server_ports_untracked(&self) -> Vec<u16> {
+        self.listed.with_untracked(|all| running_dev_server_ports(all))
+    }
+
     /// Focuses `terminal` inside Alton's Terminal stage and reveals it.
     pub(crate) fn focus_terminal(&self, terminal: &TerminalId) {
         let listed = self.listed.get_untracked();
@@ -582,6 +587,20 @@ impl Shells {
         self.typed(&id, data);
         self.clear_input(&id);
     }
+}
+
+/// Loopback ports of all running Alton-managed dev servers in `shells`.
+pub(crate) fn running_dev_server_ports(shells: &[Shell]) -> Vec<u16> {
+    let mut ports = Vec::new();
+    for shell in shells {
+        if shell.ended.is_none()
+            && let Some(port) = shell.dev_server.as_ref().and_then(|server| server.port)
+            && !ports.contains(&port)
+        {
+            ports.push(port);
+        }
+    }
+    ports
 }
 
 #[cfg(test)]
