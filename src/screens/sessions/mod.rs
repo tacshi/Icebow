@@ -40,7 +40,7 @@ use super::{
 use crate::{
     desk::{Desk, DeskRequest},
     host::Host,
-    keybindings::{ActionId, RemoteMode, RemoteNavHandlers, RemoteNavPriority},
+    keybindings::{ActionId, RemoteMode, RemoteNavHandlers, RemoteNavPriority, RemoteNavZone},
     stage::SurfaceId,
     ui::{
         BarTitle, HostGlowInput, Icon, Ink, LineField, OpenLink, PaneSwipes, QuoteCover, STRONG, Top, Type,
@@ -542,7 +542,8 @@ fn screen(desk: Desk, open: Open, ways: Ways) -> impl IntoElement {
             }
         });
     }
-    let line = composer::bar(desk, field, ways.gh, composing, phone, phone.then(|| bars.dock()));
+    let composer_blocked = move || ways.covered() || ways.rex.is_active() || desk.keybindings().remote_hud_open();
+    let line = composer::bar(desk, field, ways.gh, composing, composer_blocked, phone, phone.then(|| bars.dock()));
     if !(is_desktop() && panes()) {
         desk.set_glancing(false);
     }
@@ -692,9 +693,29 @@ fn screen(desk: Desk, open: Open, ways: Ways) -> impl IntoElement {
             kb.toggle_remote_stage();
             true
         });
+        kb.register_action(ActionId::StageToggleFull, move || {
+            if kb.remote_hud_open() {
+                kb.set_remote_hud_open(false);
+            }
+            desk.set_glancing(false);
+            if !untracked(|| right_stage.is_open()) && !right_stage.reopen_last() {
+                let _ = kb.dispatch_action(ActionId::StageToggleTerminal);
+            }
+            if !untracked(|| right_stage.is_open()) {
+                return false;
+            }
+            right_stage.toggle_full();
+            true
+        });
         effect(move || {
-            if !right_stage.is_open() && kb.remote_mode_untracked() == RemoteMode::Stage {
-                kb.set_remote_mode(RemoteMode::Session);
+            if !right_stage.is_open() {
+                if kb.remote_mode_untracked() == RemoteMode::Stage {
+                    kb.set_remote_mode(RemoteMode::Session);
+                } else if kb.remote_mode_untracked() == RemoteMode::Navigate
+                    && kb.remote_nav_zone_untracked() == RemoteNavZone::Stage
+                {
+                    let _ = kb.step_remote_zone(-1);
+                }
             }
         });
         // Blank New Session screen: Up/Down open Repos picker, Left cycles agent, Right toggles worktree branching.
@@ -797,6 +818,11 @@ fn screen(desk: Desk, open: Open, ways: Ways) -> impl IntoElement {
         });
         kb.register_action(ActionId::SessionNew, move || {
             if untracked(|| desk.current().has_host() && !ways.over()) {
+                if kb.remote_hud_open() {
+                    kb.set_remote_hud_open(false);
+                }
+                desk.set_glancing(false);
+                kb.set_remote_mode(RemoteMode::Session);
                 new_session(desk, field, composing, ways.rex);
                 true
             } else {
@@ -804,6 +830,9 @@ fn screen(desk: Desk, open: Open, ways: Ways) -> impl IntoElement {
             }
         });
         kb.register_action(ActionId::NavPaletteCommands, move || {
+            if kb.remote_hud_open() {
+                kb.set_remote_hud_open(false);
+            }
             ways.palette.set(Some(palette::Mode::Commands));
             true
         });
@@ -914,6 +943,10 @@ fn screen(desk: Desk, open: Open, ways: Ways) -> impl IntoElement {
             if let Some(session) = untracked(|| host.open_session())
                 && let Some(link) = session.links.iter().rev().find(|l| l.kind == alton_proto::GitHubKind::PullRequest)
             {
+                if kb.remote_hud_open() {
+                    kb.set_remote_hud_open(false);
+                }
+                desk.set_glancing(false);
                 github::open_link(host, ways.gh, link, &session);
                 true
             } else {
@@ -938,9 +971,12 @@ fn screen(desk: Desk, open: Open, ways: Ways) -> impl IntoElement {
             }
         });
         kb.register_action(ActionId::ComposerSend, move || {
+            if untracked(composer_blocked) {
+                return false;
+            }
             field.sync();
             let text = desk.drafts().draft().get_untracked().trim().to_owned();
-            if text.is_empty() {
+            if text.is_empty() || !untracked(|| desk.current().can_send()) {
                 return false;
             }
             desk.drafts().draft().set(String::new());
@@ -992,7 +1028,10 @@ fn screen(desk: Desk, open: Open, ways: Ways) -> impl IntoElement {
             .flex_1()
             .min_h(px(0.0))
             .style_when(
-                move || desk.keybindings().remote_mode() == RemoteMode::Navigate,
+                move || {
+                    let kb = desk.keybindings();
+                    kb.remote_mode() == RemoteMode::Navigate && kb.remote_nav_zone() == RemoteNavZone::Sidebar
+                },
                 |s| s.border_r(px(2.0)).border_color(|| ink(Ink::Live)),
             )
             .child(side_list(side_head(desk, finder), groups, folds, side_foot(desk, open, ways.gh)));

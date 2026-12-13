@@ -401,14 +401,24 @@ where
                             .text_color(|| theme().muted_foreground),
                     )
                     .child((!fingers).then(|| {
-                        nsh_base::button()
-                            .ml(px(2.0))
+                        let kb = crate::keybindings::current_keybindings();
+                        let badge = move || {
+                            kb.and_then(|kb| {
+                                kb.primary_badge_info(crate::keybindings::ActionId::ComposerAcceptPrediction)
+                            })
+                        };
+                        let is_remote = move || badge().is_some_and(|b| b.is_remote);
+                        let is_pad = move || badge().is_some_and(|b| b.is_gamepad);
+                        let hint_text =
+                            move || badge().map(|b| b.label).unwrap_or_else(|| SharedString::from("\u{21e5} Tab"));
+                        let btn = nsh_base::button()
                             .h(px(22.0))
                             .px_1p5()
                             .flex_row()
                             .flex_shrink_0()
                             .items_center()
                             .justify_center()
+                            .gap_0p5()
                             .rounded(|| tokens::corner(Corner::Small))
                             .pointer_events(PointerEvents::Auto)
                             .text_color(|| theme().muted_foreground.opacity(0.7))
@@ -422,7 +432,12 @@ where
                             })
                             .accessibility_label(|| Some(SharedString::from("Use suggestion")))
                             .on_press(take)
-                            .child(label("\u{21e5} Tab", Type::Micro).font_weight(FontWeight::MEDIUM))
+                            .child(when(is_remote, || icon(Icon::Remote, 10.0)))
+                            .child(when(is_pad, || icon(Icon::Gamepad, 10.0)))
+                            .child(label(hint_text, Type::Micro).font_weight(FontWeight::MEDIUM));
+                        view().ml(px(2.0)).flex_shrink_0().pointer_events(PointerEvents::Auto).child(
+                            crate::ui::button::bindable(crate::keybindings::ActionId::ComposerAcceptPrediction, btn),
+                        )
                     }))
             },
         );
@@ -1365,5 +1380,64 @@ mod tests {
         app.press_keys(&["n", "e", "x", "t", "enter"]).unwrap();
         app.wait_for("text:sent:next").unwrap();
         app.wait_for("text:draft:").unwrap();
+    }
+
+    #[test]
+    fn tv_remote_preset_shows_remote_right_hint_on_ghost_prediction() {
+        use nsh_core::platform::Os;
+        use nsh_engine::{EngineConfig, Root};
+        use nsh_testing::Headless;
+
+        use crate::keybindings::{Keybindings, KeybindingsConfig, Preset};
+
+        #[component]
+        fn RemoteHintLine() -> impl IntoElement {
+            let mut cfg = KeybindingsConfig::default();
+            cfg.apply_preset(Preset::TvRemote);
+            let kb = Keybindings::in_memory(cfg);
+            let draft = signal(String::new());
+            let field = LineField::default();
+            nsh_core::element::desktop::window().id("main").open(true).content(move || {
+                provide_context(kb);
+                let line = Line {
+                    draft,
+                    quotes: signal(Vec::new()),
+                    predicts: || Some(SharedString::from("Yes, fix it and add a regression test.")),
+                    asks: || "Say what you want\u{2026}",
+                    field,
+                    ready: || true,
+                    on_send: |_| {},
+                    on_talk: None,
+                    talking: None,
+                    voice_level: None,
+                    stop: None,
+                    over: None,
+                    has_files: None,
+                    on_files: None,
+                    on_choose_files: None,
+                    takes_return: None,
+                    naming: None,
+                    picture_at: None,
+                    spell_check: None,
+                }
+                .build(None::<View>, None::<View>, None::<View>);
+                view().w_full().p_4().child(line).child(
+                    nsh_base::button()
+                        .test_id("use-default-preset")
+                        .on_press(move || kb.set_preset(Preset::Default))
+                        .child(text("DefaultPreset")),
+                )
+            })
+        }
+
+        let mut config = EngineConfig::new(Root::of::<RemoteHintLine>());
+        config.environment.os = Os::MacOs;
+        config.viewport = Size::new(Points(800.0), Points(600.0));
+        let mut app = Headless::start(config).unwrap();
+        app.wait_for("label:Use suggestion").unwrap();
+        app.wait_for("text:\u{25b6}").unwrap();
+
+        app.press("id:use-default-preset").unwrap();
+        app.wait_for("text:\u{21e5} Tab").unwrap();
     }
 }

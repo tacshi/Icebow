@@ -25,7 +25,7 @@ use crate::{
         Adding, AgentMenu, Along, BranchChoice, BranchMenu, Choosable, Choosing, Computer, ContextMeter,
         ContextNudgeBar, ContextSnapshot, FolderBrowser, Given, Icon, Ink, Line, LineField, Listing, MachinePicker,
         Offer, Pick, Place, Shown, SidecarOptionChoice, SidecarRouteBar, Size as ButtonSize, Stop, Taker, Type,
-        Variant, WherePicker, add_menu, along_row, button, compact, context_nudge_reason, fingers, icon, ink, label,
+        Variant, WherePicker, add_menu, along_row, button, compact, context_nudge_reason, fingers, icon_of, ink, label,
         offer_list, place_mark, quota_subtitle, quoted, small_icon_button, todos_card, where_chip, where_chip_group,
         worktree_check,
     },
@@ -960,11 +960,18 @@ fn context_nudge_pill(desk: Desk) -> impl IntoElement {
     )
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum RemoteDraftKind {
+    Dictated,
+    Predicted,
+}
+
 pub(super) fn bar(
     desk: Desk,
     field: LineField,
     gh: github::Open,
     composing: Signal<bool>,
+    composer_blocked: impl Fn() -> bool + Copy + 'static,
     phone: bool,
     phone_dock: Option<impl IntoElement>,
 ) -> View {
@@ -979,8 +986,9 @@ pub(super) fn bar(
     let starting = signal(false);
     let voice_level = signal(0.0_f32);
     let remote_holding = signal(false);
+    let remote_hands_free = signal(false);
     let remote_source: Signal<Option<&'static str>> = signal(None);
-    let remote_draft_ready = signal(false);
+    let remote_draft_ready: Signal<Option<RemoteDraftKind>> = signal(None);
     let auto_send_seq = signal(0_u64);
     let auto_send_pending = signal(false);
     let voice_run_id = stored(0_u64);
@@ -988,6 +996,7 @@ pub(super) fn bar(
 
     let cancel_voice_all = move || {
         remote_holding.set(false);
+        remote_hands_free.set(false);
         remote_source.set(None);
         auto_send_pending.set(false);
         auto_send_seq.update(|s| *s = s.wrapping_add(1));
@@ -1000,12 +1009,12 @@ pub(super) fn bar(
         }
     };
 
-    // Clear "dictated draft ready" pill once the draft is sent or cleared.
+    // Clear "draft ready" pill once the draft is sent or cleared.
     effect(move || {
         let empty = desk.drafts().draft().with(|t| t.trim().is_empty());
         if empty {
-            if remote_draft_ready.get_untracked() {
-                remote_draft_ready.set(false);
+            if remote_draft_ready.get_untracked().is_some() {
+                remote_draft_ready.set(None);
             }
             if auto_send_pending.get_untracked() {
                 auto_send_pending.set(false);
@@ -1073,13 +1082,14 @@ pub(super) fn bar(
                         draft.set(merged.clone());
                         listening.set(false);
                         starting.set(false);
+                        remote_hands_free.set(false);
                         voice_level.set(0.0);
                         remote_source.set(None);
                         got_final = true;
                         if from_remote && !merged.trim().is_empty() {
                             match kb.remote_voice_release() {
                                 crate::keybindings::RemoteVoiceRelease::Confirm => {
-                                    remote_draft_ready.set(true);
+                                    remote_draft_ready.set(Some(RemoteDraftKind::Dictated));
                                 }
                                 crate::keybindings::RemoteVoiceRelease::AutoSend => {
                                     let next_seq = auto_send_seq.get_untracked().wrapping_add(1);
@@ -1107,6 +1117,7 @@ pub(super) fn bar(
                     voice::Event::Stopped => {
                         listening.set(false);
                         starting.set(false);
+                        remote_hands_free.set(false);
                         voice_level.set(0.0);
                         remote_source.set(None);
                         break;
@@ -1114,6 +1125,7 @@ pub(super) fn bar(
                     voice::Event::Error(why) => {
                         listening.set(false);
                         starting.set(false);
+                        remote_hands_free.set(false);
                         voice_level.set(0.0);
                         remote_source.set(None);
                         host().say(why);
@@ -1124,6 +1136,7 @@ pub(super) fn bar(
             if voice_run_id.with(|cur| *cur == run_id) {
                 listening.set(false);
                 starting.set(false);
+                remote_hands_free.set(false);
                 voice_level.set(0.0);
                 remote_source.set(None);
                 if from_remote
@@ -1131,21 +1144,19 @@ pub(super) fn bar(
                     && !draft.get_untracked().trim().is_empty()
                     && kb.remote_voice_release() == crate::keybindings::RemoteVoiceRelease::Confirm
                 {
-                    remote_draft_ready.set(true);
+                    remote_draft_ready.set(Some(RemoteDraftKind::Dictated));
                 }
             }
         });
     };
 
     if is_desktop() && voice::available() {
-        let on_mic_press = move || {
-            if remote_holding.get_untracked() {
-                return;
-            }
+        let start_remote_voice = move |hands_free: bool| {
             auto_send_pending.set(false);
             auto_send_seq.update(|s| *s = s.wrapping_add(1));
-            remote_draft_ready.set(false);
-            remote_holding.set(true);
+            remote_draft_ready.set(None);
+            remote_holding.set(!hands_free);
+            remote_hands_free.set(hands_free);
 
             let prefix = desk.drafts().draft().get_untracked();
             let run_id = voice_run_id.with(|id| {
@@ -1175,7 +1186,7 @@ pub(super) fn bar(
                         spawn(async move {
                             timer(std::time::Duration::from_millis(450)).await;
                             if got_audio.load(std::sync::atomic::Ordering::Relaxed)
-                                || !remote_holding.get_untracked()
+                                || (!remote_holding.get_untracked() && !remote_hands_free.get_untracked())
                                 || voice_run_id.with(|cur| *cur != run_id)
                             {
                                 return;
@@ -1206,9 +1217,23 @@ pub(super) fn bar(
                 }
                 Err(why) => {
                     remote_holding.set(false);
+                    remote_hands_free.set(false);
                     host().say(why);
                 }
             }
+        };
+
+        let on_mic_press = move || {
+            if remote_hands_free.get_untracked() {
+                remote_hands_free.set(false);
+                kb.stop_remote_ble_mic();
+                voice::finish();
+                return;
+            }
+            if remote_holding.get_untracked() {
+                return;
+            }
+            start_remote_voice(false);
         };
 
         let on_mic_release = move || {
@@ -1220,23 +1245,53 @@ pub(super) fn bar(
             voice::finish();
         };
 
-        kb.set_remote_mic_handlers(on_mic_press, on_mic_release);
+        let on_mic_double_tap = move || {
+            if remote_hands_free.get_untracked() {
+                remote_hands_free.set(false);
+                kb.stop_remote_ble_mic();
+                voice::finish();
+                return;
+            }
+            cancel_voice_all();
+            start_remote_voice(true);
+        };
+
+        effect(move || {
+            if lifecycle() != nsh_core::platform::Lifecycle::Active && remote_hands_free.get_untracked() {
+                cancel_voice_all();
+            }
+        });
+
+        kb.set_remote_mic_handlers(on_mic_press, on_mic_release, on_mic_double_tap);
     }
 
     let remote_voice_pill = move || {
         when(
-            move || remote_source.get().is_some() || auto_send_pending.get() || remote_draft_ready.get(),
+            move || remote_source.get().is_some() || auto_send_pending.get() || remote_draft_ready.get().is_some(),
             move || {
                 let status_text = move || -> SharedString {
                     if let Some(src) = remote_source.get() {
-                        SharedString::from(format!("Listening ({src}) \u{00b7} Release Mic to finish"))
+                        if remote_hands_free.get() {
+                            SharedString::from(format!("Listening ({src}) \u{00b7} Tap Mic to finish"))
+                        } else {
+                            SharedString::from(format!("Listening ({src}) \u{00b7} Release Mic to finish"))
+                        }
                     } else if auto_send_pending.get() {
                         SharedString::from("Sending dictated prompt\u{2026}")
+                    } else if remote_draft_ready.get() == Some(RemoteDraftKind::Predicted) {
+                        SharedString::from("Suggested \u{00b7} Tap OK to send")
                     } else {
                         SharedString::from("Dictated \u{00b7} Tap OK to send")
                     }
                 };
                 let is_live = move || remote_source.get().is_some() || auto_send_pending.get();
+                let pill_icon = move || {
+                    if !is_live() && remote_draft_ready.get() == Some(RemoteDraftKind::Predicted) {
+                        Icon::Remote
+                    } else {
+                        Icon::Talk
+                    }
+                };
                 view()
                     .flex_row()
                     .items_center()
@@ -1261,7 +1316,7 @@ pub(super) fn bar(
                                             if is_live() { ink(Ink::Live) } else { theme().muted_foreground }
                                         },
                                     )
-                                    .child(icon(Icon::Talk, 12.0)),
+                                    .child(icon_of(pill_icon, 12.0)),
                             )
                             .child(
                                 label(status_text, Type::Meta)
@@ -1270,7 +1325,7 @@ pub(super) fn bar(
                             ),
                     )
                     .child(when(
-                        move || auto_send_pending.get() || remote_draft_ready.get(),
+                        move || auto_send_pending.get() || remote_draft_ready.get().is_some(),
                         move || {
                             button(Variant::Ghost, ButtonSize::Xs, move || {
                                 SharedString::from(if auto_send_pending.get() { "Cancel" } else { "Discard" })
@@ -1278,7 +1333,7 @@ pub(super) fn bar(
                             .on_press(move || {
                                 auto_send_pending.set(false);
                                 auto_send_seq.update(|s| *s = s.wrapping_add(1));
-                                remote_draft_ready.set(false);
+                                remote_draft_ready.set(None);
                                 desk.drafts().draft().set(String::new());
                             })
                         },
@@ -1315,15 +1370,63 @@ pub(super) fn bar(
                 true
             });
         }
-        // Back (<) cancels a pending remote auto-send or discards a freshly dictated draft.
+        // Tap Right (or custom binding) accepts the current ghost prompt prediction into the draft.
+        desk.keybindings().register_action(crate::keybindings::ActionId::ComposerAcceptPrediction, move || {
+            if untracked(composer_blocked) || untracked(|| field.is_composing()) {
+                return false;
+            }
+            field.sync();
+            if !desk.drafts().draft().with_untracked(|t| t.is_empty()) {
+                return false;
+            }
+            let Some(predicted) = untracked(|| host().prediction()) else {
+                return false;
+            };
+            auto_send_pending.set(false);
+            auto_send_seq.update(|s| *s = s.wrapping_add(1));
+            desk.drafts().draft().set(predicted.to_string());
+            let from_remote = untracked(|| kb.remote_active());
+            if from_remote {
+                remote_draft_ready.set(Some(RemoteDraftKind::Predicted));
+            } else {
+                field.focus();
+            }
+            true
+        });
+        // Double-tap Right accepts and immediately sends the current ghost prompt prediction.
+        desk.keybindings().register_action(crate::keybindings::ActionId::ComposerSendPrediction, move || {
+            if untracked(composer_blocked) || untracked(|| field.is_composing()) || !untracked(|| host().can_send()) {
+                return false;
+            }
+            field.sync();
+            if !desk.drafts().draft().with_untracked(|t| t.is_empty()) {
+                return false;
+            }
+            let Some(predicted) = untracked(|| host().prediction()) else {
+                return false;
+            };
+            let text = predicted.trim().to_owned();
+            if text.is_empty() {
+                return false;
+            }
+            remote_draft_ready.set(None);
+            cancel_voice_all();
+            desk.send(text);
+            true
+        });
+        // Back (<) cancels hands-free dictation, pending auto-send, or a freshly dictated/accepted draft.
         desk.keybindings().register_action(crate::keybindings::ActionId::NavDismiss, move || {
+            if remote_hands_free.get_untracked() {
+                cancel_voice_all();
+                return true;
+            }
             if auto_send_pending.get_untracked() {
                 auto_send_pending.set(false);
                 auto_send_seq.update(|s| *s = s.wrapping_add(1));
                 return true;
             }
-            if remote_draft_ready.get_untracked() {
-                remote_draft_ready.set(false);
+            if remote_draft_ready.get_untracked().is_some() {
+                remote_draft_ready.set(None);
                 desk.drafts().draft().set(String::new());
                 return true;
             }
@@ -1348,7 +1451,7 @@ pub(super) fn bar(
             field,
             ready: move || host().can_send(),
             on_send: move |text: String| {
-                remote_draft_ready.set(false);
+                remote_draft_ready.set(None);
                 cancel_voice_all();
                 desk.send(text);
             },

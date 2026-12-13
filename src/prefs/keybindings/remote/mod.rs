@@ -31,8 +31,13 @@ pub(crate) const XIAOMI_VENDOR_ID: u16 = 0x2717;
 pub(crate) const XIAOMI_REMOTE_PID: u16 = 0x32B8;
 
 const HOLD_THRESHOLD: Duration = Duration::from_millis(420);
+const DOUBLE_TAP_WINDOW: Duration = Duration::from_millis(260);
 const REPEAT_INITIAL: Duration = Duration::from_millis(360);
 const REPEAT_INTERVAL: Duration = Duration::from_millis(110);
+/// Maximum press duration for a quick `Mic` tap to arm a hands-free double-tap.
+const MIC_QUICK_TAP_MAX: Duration = Duration::from_millis(300);
+/// Maximum gap after releasing a quick `Mic` tap for a second press to toggle hands-free dictation.
+const MIC_DOUBLE_TAP_WINDOW: Duration = Duration::from_millis(380);
 /// Safety timeout releasing a stuck `Mic` press if a BLE remote drops its key-up report.
 const MIC_WATCHDOG: Duration = Duration::from_secs(30);
 /// Post-release grace window so trailing macOS `KeyUp` / `NX_SYSDEFINED` up events (and rapid taps)
@@ -59,6 +64,7 @@ pub(crate) enum RemoteEvent {
     Trigger { trigger: RemoteTrigger, repeat: bool },
     MicPressed,
     MicReleased,
+    MicDoubleTapped,
     PausedChanged(bool),
     WakeApp,
 }
@@ -244,18 +250,30 @@ struct HeldState {
     next_repeat: Option<Instant>,
 }
 
+/// Whether a button waits for a brief double-tap window on tap release so double-tap gestures
+/// can fire without delaying high-frequency navigation (`Up`/`Down`/`VolUp`/`VolDown`) or
+/// safety-critical card decisions (`Ok`/`Back`).
+fn supports_double_tap(button: RemoteButton) -> bool {
+    matches!(button, RemoteButton::Menu | RemoteButton::Home | RemoteButton::Tv | RemoteButton::Right)
+}
+
 /// Stateful gesture recognizer for raw HID button press/release edges.
 ///
 /// - `Up` / `Down`: fire tap immediately on press and auto-repeat while held.
 /// - `VolUp` / `VolDown`: fire tap immediately on press (snappy channel flipping).
 /// - `Mic`: emits `MicPressed` immediately and `MicReleased` on release (or after watchdog),
-///   avoiding stuck-key hangs when a BLE remote misses its key-up report.
-/// - `Ok`, `Back`, `Home`, `Menu`, `Tv`, `Left`, `Right`, `Power`: distinguish tap (< 420 ms on
-///   release) from long-press hold (>= 420 ms); Hold `Power` toggles pocket-lock pause.
+///   avoiding stuck-key hangs when a BLE remote misses its key-up report; two quick taps within
+///   380 ms emit `MicDoubleTapped` for hands-free dictation.
+/// - `Menu`, `Home`, `Tv`, `Right`: distinguish tap (< 420 ms, confirmed after 260 ms), double-tap
+///   (second press within 260 ms), and long-press hold (>= 420 ms).
+/// - `Ok`, `Back`, `Left`, `Power`: distinguish tap (< 420 ms on release) from long-press hold
+///   (>= 420 ms); Hold `Power` toggles pocket-lock pause.
 #[derive(Debug, Default)]
 pub(crate) struct RemoteTracker {
     connected: Option<RemoteInfo>,
     held: HashMap<RemoteButton, HeldState>,
+    pending_tap: Option<(RemoteButton, Instant)>,
+    last_mic_tap_at: Option<Instant>,
     paused: bool,
 }
 
@@ -273,6 +291,8 @@ impl RemoteTracker {
         if paused {
             self.release_mic_if_held(out);
             self.held.clear();
+            self.pending_tap = None;
+            self.last_mic_tap_at = None;
         }
         out.push(RemoteEvent::PausedChanged(paused));
     }
@@ -281,6 +301,8 @@ impl RemoteTracker {
         if self.connected.as_ref() != Some(&info) {
             self.connected = Some(info.clone());
             self.held.clear();
+            self.pending_tap = None;
+            self.last_mic_tap_at = None;
             out.push(RemoteEvent::Connected(info));
         }
     }
@@ -289,6 +311,8 @@ impl RemoteTracker {
         if self.connected.take().is_some() {
             self.release_mic_if_held(out);
             self.held.clear();
+            self.pending_tap = None;
+            self.last_mic_tap_at = None;
             out.push(RemoteEvent::Disconnected);
         }
     }
@@ -307,12 +331,14 @@ impl RemoteTracker {
                 out.push(RemoteEvent::WakeApp);
             }
             if !pressed {
-                if button == RemoteButton::Mic && self.held.remove(&RemoteButton::Mic).is_some() {
-                    out.push(RemoteEvent::MicReleased);
+                if button == RemoteButton::Mic {
+                    self.release_mic_if_held(out);
                 } else {
                     self.held.remove(&button);
                 }
             }
+            self.pending_tap = None;
+            self.last_mic_tap_at = None;
             return;
         }
 
@@ -325,10 +351,27 @@ impl RemoteTracker {
             if self.held.contains_key(&button) {
                 return;
             }
+            if let Some((pending_btn, deadline)) = self.pending_tap.take() {
+                if pending_btn == button && now <= deadline {
+                    self.last_mic_tap_at = None;
+                    self.held.insert(button, HeldState { pressed_at: now, hold_fired: true, next_repeat: None });
+                    out.push(RemoteEvent::Trigger { trigger: RemoteTrigger::double_tap(button), repeat: false });
+                    return;
+                }
+                out.push(RemoteEvent::Trigger { trigger: RemoteTrigger::tap(pending_btn), repeat: false });
+            }
+            if button != RemoteButton::Mic {
+                self.last_mic_tap_at = None;
+            }
             match button {
                 RemoteButton::Mic => {
-                    self.held.insert(button, HeldState { pressed_at: now, hold_fired: false, next_repeat: None });
-                    out.push(RemoteEvent::MicPressed);
+                    if self.last_mic_tap_at.take().is_some_and(|t| now.duration_since(t) <= MIC_DOUBLE_TAP_WINDOW) {
+                        self.held.insert(button, HeldState { pressed_at: now, hold_fired: true, next_repeat: None });
+                        out.push(RemoteEvent::MicDoubleTapped);
+                    } else {
+                        self.held.insert(button, HeldState { pressed_at: now, hold_fired: false, next_repeat: None });
+                        out.push(RemoteEvent::MicPressed);
+                    }
                 }
                 RemoteButton::Up | RemoteButton::Down => {
                     self.held.insert(
@@ -348,7 +391,14 @@ impl RemoteTracker {
         } else if let Some(state) = self.held.remove(&button) {
             match button {
                 RemoteButton::Mic => {
-                    out.push(RemoteEvent::MicReleased);
+                    if !state.hold_fired {
+                        if now.duration_since(state.pressed_at) <= MIC_QUICK_TAP_MAX {
+                            self.last_mic_tap_at = Some(now);
+                        } else {
+                            self.last_mic_tap_at = None;
+                        }
+                        out.push(RemoteEvent::MicReleased);
+                    }
                 }
                 RemoteButton::Up | RemoteButton::Down | RemoteButton::VolUp | RemoteButton::VolDown => {}
                 RemoteButton::Power => {
@@ -358,20 +408,37 @@ impl RemoteTracker {
                 }
                 _ => {
                     if !state.hold_fired {
-                        out.push(RemoteEvent::Trigger { trigger: RemoteTrigger::tap(button), repeat: false });
+                        if supports_double_tap(button) {
+                            self.pending_tap = Some((button, now + DOUBLE_TAP_WINDOW));
+                        } else {
+                            out.push(RemoteEvent::Trigger { trigger: RemoteTrigger::tap(button), repeat: false });
+                        }
                     }
                 }
             }
         }
     }
 
-    /// Periodic tick (every ~40 ms) driving long-press hold detection, D-pad repeat, and the mic
-    /// stuck-key watchdog.
+    /// Periodic tick (every ~40 ms) driving double-tap confirmation, long-press hold detection,
+    /// D-pad repeat, and the mic stuck-key watchdog.
     pub(crate) fn tick(&mut self, now: Instant, app_active: bool, out: &mut Vec<RemoteEvent>) {
         if !app_active {
             self.release_mic_if_held(out);
             self.held.clear();
+            self.pending_tap = None;
+            self.last_mic_tap_at = None;
             return;
+        }
+
+        if let Some((btn, deadline)) = self.pending_tap
+            && now >= deadline
+        {
+            self.pending_tap = None;
+            out.push(RemoteEvent::Trigger { trigger: RemoteTrigger::tap(btn), repeat: false });
+        }
+
+        if self.last_mic_tap_at.is_some_and(|t| now.duration_since(t) > MIC_DOUBLE_TAP_WINDOW) {
+            self.last_mic_tap_at = None;
         }
 
         let mut toggle_pause = false;
@@ -380,7 +447,7 @@ impl RemoteTracker {
         for (&button, state) in &mut self.held {
             match button {
                 RemoteButton::Mic => {
-                    if now.duration_since(state.pressed_at) >= MIC_WATCHDOG {
+                    if !state.hold_fired && now.duration_since(state.pressed_at) >= MIC_WATCHDOG {
                         mic_expired = true;
                     }
                 }
@@ -408,14 +475,16 @@ impl RemoteTracker {
             }
         }
 
-        if mic_expired && self.held.remove(&RemoteButton::Mic).is_some() {
-            out.push(RemoteEvent::MicReleased);
+        if mic_expired {
+            self.release_mic_if_held(out);
         }
 
         if toggle_pause {
             self.paused = !self.paused;
             if self.paused {
                 self.release_mic_if_held(out);
+                self.pending_tap = None;
+                self.last_mic_tap_at = None;
                 // Keep Power in `held` with `hold_fired = true` until released so release doesn't tap.
                 self.held.retain(|&b, _| b == RemoteButton::Power);
             }
@@ -424,7 +493,9 @@ impl RemoteTracker {
     }
 
     fn release_mic_if_held(&mut self, out: &mut Vec<RemoteEvent>) {
-        if self.held.remove(&RemoteButton::Mic).is_some() {
+        if let Some(state) = self.held.remove(&RemoteButton::Mic)
+            && !state.hold_fired
+        {
             out.push(RemoteEvent::MicReleased);
         }
     }
@@ -447,7 +518,7 @@ pub(crate) fn map_hid_usage(usage_page: u32, usage: u32) -> Option<RemoteButton>
         (0x07, 0x66) => Some(RemoteButton::Power),            // Keyboard Power
         (0x07, 0x80) => Some(RemoteButton::VolUp),            // Keyboard Volume Up
         (0x07, 0x81) => Some(RemoteButton::VolDown),          // Keyboard Volume Down
-        (0x07, 0x3A | 0x45 | 0xF2) => Some(RemoteButton::Tv), // F1 / F12 / TV key
+        (0x07, 0x35 | 0x3A | 0x45 | 0xF2) => Some(RemoteButton::Tv), // Grave (`) (Xiaomi TV) / F1 / F12 / TV key
 
         // HID Consumer Control Page (0x0C)
         (0x0C, 0x0030 | 0x0032) => Some(RemoteButton::Power), // Power / Sleep
@@ -545,6 +616,7 @@ pub(crate) fn hid_usage_to_suppressed_events(usage_page: u32, usage: u32) -> &'s
         (0x07, 0x28) => &[KeyCode(0x24)],                // Return (OK)
         (0x07, 0x29) => &[KeyCode(0x35)],                // Escape (Back)
         (0x07, 0x2A) => &[KeyCode(0x33)],                // Backspace / Delete (Back)
+        (0x07, 0x35) => &[KeyCode(0x32)],                // Grave Accent / Tilde (`) (Xiaomi TV)
         (0x07, 0x3A) => &[KeyCode(0x7A)],                // F1
         (0x07, 0x3B) => &[KeyCode(0x78)],                // F2
         (0x07, 0x3C) => &[KeyCode(0x63)],                // F3
@@ -606,6 +678,7 @@ pub(crate) fn keystroke_to_suppressed_events(stroke: Keystroke) -> &'static [Sup
         Key::Enter => &[KeyCode(0x24), KeyCode(0x4C)],
         Key::Escape => &[KeyCode(0x35)],
         Key::Backspace => &[KeyCode(0x33)],
+        Key::Char('`') => &[KeyCode(0x32)],
         Key::Home => &[KeyCode(0x73)],
         Key::Up => &[KeyCode(0x7E)],
         Key::Down => &[KeyCode(0x7D)],
@@ -753,6 +826,83 @@ mod tests {
     }
 
     #[test]
+    fn distinguishes_single_tap_double_tap_and_hold_on_double_tap_buttons() {
+        let mut tracker = RemoteTracker::default();
+        let mut events = Vec::new();
+        let t0 = Instant::now();
+
+        // Single tap on Menu waits briefly (260 ms) for a possible second tap, then emits Tap.
+        tracker.on_button_change(RemoteButton::Menu, true, t0, true, false, &mut events);
+        tracker.on_button_change(RemoteButton::Menu, false, t0 + Duration::from_millis(80), true, false, &mut events);
+        assert!(events.is_empty(), "single tap waits for double-tap window");
+        tracker.tick(t0 + Duration::from_millis(200), true, &mut events);
+        assert!(events.is_empty());
+        tracker.tick(t0 + Duration::from_millis(350), true, &mut events);
+        assert_eq!(
+            events,
+            vec![RemoteEvent::Trigger { trigger: RemoteTrigger::tap(RemoteButton::Menu), repeat: false }]
+        );
+        events.clear();
+
+        // Double tap on Menu fires DoubleTap immediately on the second press and suppresses release/hold.
+        let t1 = t0 + Duration::from_millis(500);
+        tracker.on_button_change(RemoteButton::Menu, true, t1, true, false, &mut events);
+        tracker.on_button_change(RemoteButton::Menu, false, t1 + Duration::from_millis(60), true, false, &mut events);
+        tracker.on_button_change(RemoteButton::Menu, true, t1 + Duration::from_millis(180), true, false, &mut events);
+        assert_eq!(
+            events,
+            vec![RemoteEvent::Trigger { trigger: RemoteTrigger::double_tap(RemoteButton::Menu), repeat: false }]
+        );
+        events.clear();
+        tracker.tick(t1 + Duration::from_millis(700), true, &mut events);
+        tracker.on_button_change(RemoteButton::Menu, false, t1 + Duration::from_millis(720), true, false, &mut events);
+        assert!(events.is_empty(), "releasing or holding after double-tap must not emit tap or hold");
+
+        // Pressing a different button while a tap is pending flushes the pending tap immediately.
+        let t2 = t1 + Duration::from_millis(900);
+        tracker.on_button_change(RemoteButton::Right, true, t2, true, false, &mut events);
+        tracker.on_button_change(RemoteButton::Right, false, t2 + Duration::from_millis(50), true, false, &mut events);
+        tracker.on_button_change(RemoteButton::Ok, true, t2 + Duration::from_millis(100), true, false, &mut events);
+        assert_eq!(
+            events,
+            vec![RemoteEvent::Trigger { trigger: RemoteTrigger::tap(RemoteButton::Right), repeat: false }]
+        );
+        events.clear();
+        tracker.on_button_change(RemoteButton::Ok, false, t2 + Duration::from_millis(160), true, false, &mut events);
+        assert_eq!(events, vec![RemoteEvent::Trigger { trigger: RemoteTrigger::tap(RemoteButton::Ok), repeat: false }]);
+    }
+
+    #[test]
+    fn mic_double_tap_triggers_hands_free_without_emitting_release_or_watchdog() {
+        let mut tracker = RemoteTracker::default();
+        let mut events = Vec::new();
+        let t0 = Instant::now();
+
+        // First quick tap (< 300 ms).
+        tracker.on_button_change(RemoteButton::Mic, true, t0, true, false, &mut events);
+        assert_eq!(events, vec![RemoteEvent::MicPressed]);
+        events.clear();
+        tracker.on_button_change(RemoteButton::Mic, false, t0 + Duration::from_millis(90), true, false, &mut events);
+        assert_eq!(events, vec![RemoteEvent::MicReleased]);
+        events.clear();
+
+        // Second quick press within 380 ms triggers hands-free MicDoubleTapped; releasing it does not emit MicReleased.
+        tracker.on_button_change(RemoteButton::Mic, true, t0 + Duration::from_millis(220), true, false, &mut events);
+        assert_eq!(events, vec![RemoteEvent::MicDoubleTapped]);
+        events.clear();
+        tracker.on_button_change(RemoteButton::Mic, false, t0 + Duration::from_millis(300), true, false, &mut events);
+        assert!(events.is_empty());
+
+        // Long hold (> 300 ms) does not arm a double-tap for a follow-up press.
+        let t1 = t0 + Duration::from_secs(2);
+        tracker.on_button_change(RemoteButton::Mic, true, t1, true, false, &mut events);
+        tracker.on_button_change(RemoteButton::Mic, false, t1 + Duration::from_millis(500), true, false, &mut events);
+        events.clear();
+        tracker.on_button_change(RemoteButton::Mic, true, t1 + Duration::from_millis(620), true, false, &mut events);
+        assert_eq!(events, vec![RemoteEvent::MicPressed]);
+    }
+
+    #[test]
     fn background_power_wakes_only_when_enabled() {
         let mut tracker = RemoteTracker::default();
         let mut events = Vec::new();
@@ -774,6 +924,8 @@ mod tests {
         assert_eq!(map_hid_usage(0x0C, 0x00E9), Some(RemoteButton::VolUp));
         assert_eq!(map_hid_usage(0x0C, 0x00EA), Some(RemoteButton::VolDown));
         assert_eq!(map_hid_usage(0x0C, 0x008D), Some(RemoteButton::Tv));
+        assert_eq!(map_hid_usage(0x07, 0x35), Some(RemoteButton::Tv));
+        assert_eq!(hid_usage_to_suppressed_events(0x07, 0x35), &[SuppressedEvent::KeyCode(0x32)]);
 
         assert!(is_supported_remote_device(XIAOMI_VENDOR_ID, XIAOMI_REMOTE_PID, "小米蓝牙语音遥控器", false));
         assert!(remote_has_ble_mic(XIAOMI_VENDOR_ID, XIAOMI_REMOTE_PID, "小米蓝牙语音遥控器"));

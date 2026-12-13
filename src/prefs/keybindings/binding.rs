@@ -356,42 +356,60 @@ impl RemoteButton {
     }
 }
 
-/// A native HID TV remote button trigger: either a tap (`remote:ok`) or a long-press hold
-/// (`remote:hold+ok`).
+/// Gesture kind on a native HID TV remote button: single tap, double tap, or long-press hold.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub(crate) enum RemoteGesture {
+    Tap,
+    DoubleTap,
+    Hold,
+}
+
+/// A native HID TV remote button trigger: a tap (`remote:ok`), double tap (`remote:2x+menu`), or
+/// long-press hold (`remote:hold+ok`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub(crate) struct RemoteTrigger {
     pub(crate) button: RemoteButton,
-    pub(crate) hold: bool,
+    pub(crate) gesture: RemoteGesture,
 }
 
 impl RemoteTrigger {
     pub(crate) const fn tap(button: RemoteButton) -> Self {
-        Self { button, hold: false }
+        Self { button, gesture: RemoteGesture::Tap }
+    }
+
+    pub(crate) const fn double_tap(button: RemoteButton) -> Self {
+        Self { button, gesture: RemoteGesture::DoubleTap }
     }
 
     pub(crate) const fn hold(button: RemoteButton) -> Self {
-        Self { button, hold: true }
+        Self { button, gesture: RemoteGesture::Hold }
     }
 
     pub(crate) fn parse(raw: &str) -> Option<Self> {
         let body = raw.trim().strip_prefix("remote:")?;
         if let Some(rest) = body.strip_prefix("hold+") {
             Some(Self::hold(RemoteButton::parse(rest)?))
+        } else if let Some(rest) = body.strip_prefix("2x+").or_else(|| body.strip_prefix("double+")) {
+            Some(Self::double_tap(RemoteButton::parse(rest)?))
         } else {
             Some(Self::tap(RemoteButton::parse(body)?))
         }
     }
 
     pub(crate) fn canonical(self) -> String {
-        if self.hold {
-            format!("remote:hold+{}", self.button.canonical())
-        } else {
-            format!("remote:{}", self.button.canonical())
+        match self.gesture {
+            RemoteGesture::Tap => format!("remote:{}", self.button.canonical()),
+            RemoteGesture::DoubleTap => format!("remote:2x+{}", self.button.canonical()),
+            RemoteGesture::Hold => format!("remote:hold+{}", self.button.canonical()),
         }
     }
 
     pub(crate) fn label(self) -> String {
-        if self.hold { format!("Hold {}", self.button.label()) } else { self.button.label().to_owned() }
+        match self.gesture {
+            RemoteGesture::Tap => self.button.label().to_owned(),
+            RemoteGesture::DoubleTap => format!("2\u{00d7} {}", self.button.label()),
+            RemoteGesture::Hold => format!("Hold {}", self.button.label()),
+        }
     }
 }
 
@@ -422,6 +440,10 @@ impl Binding {
 
     pub(crate) const fn remote(button: RemoteButton) -> Self {
         Self::Remote(RemoteTrigger::tap(button))
+    }
+
+    pub(crate) const fn remote_double(button: RemoteButton) -> Self {
+        Self::Remote(RemoteTrigger::double_tap(button))
     }
 
     pub(crate) const fn remote_hold(button: RemoteButton) -> Self {
@@ -769,6 +791,12 @@ mod tests {
         assert_eq!(hold_ok.canonical(), "remote:hold+ok");
         assert_eq!(hold_ok.display(Os::MacOs, GlyphStyle::Auto), "Hold OK");
         assert!(!ok.same_trigger(&hold_ok, Os::MacOs));
+
+        let double_menu = Binding::parse("remote:2x+menu", Os::MacOs).unwrap();
+        assert_eq!(double_menu.canonical(), "remote:2x+menu");
+        assert_eq!(double_menu.display(Os::MacOs, GlyphStyle::Auto), "2\u{00d7} \u{2261}");
+        assert_eq!(Binding::parse("remote:double+menu", Os::MacOs), Some(double_menu.clone()));
+        assert!(!double_menu.same_trigger(&Binding::remote(RemoteButton::Menu), Os::MacOs));
 
         let mic = Binding::parse("remote:mic", Os::MacOs).unwrap();
         assert_eq!(mic.display(Os::MacOs, GlyphStyle::Auto), "Mic");

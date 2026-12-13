@@ -860,9 +860,16 @@ fn run_entry(entry: &Entry, actions: Actions, hosts: &[Host]) {
 
 /// Top-bar button that opens the Command Palette (`⇧⌘P`).
 pub(crate) fn button(open: Open) -> impl IntoElement {
+    let focus = crate::keybindings::current_keybindings().map(|kb| {
+        kb.register_remote_focus(crate::keybindings::RemoteNavZone::Session, 0, 200, false, move || {
+            open.set(Some(Mode::Commands));
+            true
+        })
+    });
     bindable(
         ActionId::NavPaletteCommands,
         small_icon_button(Icon::Command, action_tooltip(|| "Command palette".into(), ActionId::NavPaletteCommands))
+            .style_when(move || focus.is_some_and(|f| f.is_focused()), crate::ui::remote_focus_ring)
             .test_id("open-palette")
             .on_press(move || open.set(Some(Mode::Commands))),
     )

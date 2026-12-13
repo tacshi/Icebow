@@ -76,6 +76,12 @@ pub(super) fn focus_ring(s: StyleRefinement) -> StyleRefinement {
     s.outline(px(2.0)).outline_color(|| theme().ring).outline_offset(px(2.0))
 }
 
+/// High-visibility `Ink::Live` focus outline shown on buttons, chips, and tabs focused by TV
+/// remote multi-zone Navigate mode.
+pub(crate) fn remote_focus_ring(s: StyleRefinement) -> StyleRefinement {
+    s.outline(px(2.0)).outline_color(|| tokens::ink(Ink::Live)).outline_offset(px(2.0))
+}
+
 pub(super) fn mobile_hit_slop(height: f32, target: f32) -> EdgeInsets {
     let reach = ((target - height) / 2.0).max(0.0);
     EdgeInsets { top: px(reach), right: px(4.0), bottom: px(reach), left: px(4.0) }

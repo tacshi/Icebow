@@ -153,6 +153,8 @@ pub(crate) enum ActionId {
 
     // Composer & voice
     ComposerFocus,
+    ComposerAcceptPrediction,
+    ComposerSendPrediction,
     ComposerSend,
     ComposerStop,
     ComposerTalk,
@@ -161,6 +163,7 @@ pub(crate) enum ActionId {
     StageToggleTerminal,
     StageSplitTerminal,
     StageZoomTerminal,
+    StageToggleFull,
     StageNextSurface,
     StagePrevSurface,
     StageToggleSplit,
@@ -170,7 +173,7 @@ pub(crate) enum ActionId {
 }
 
 impl ActionId {
-    pub(crate) const ALL: [Self; 54] = [
+    pub(crate) const ALL: [Self; 57] = [
         // Card actions
         Self::CardPrimary,
         Self::CardSecondary,
@@ -216,6 +219,8 @@ impl ActionId {
         Self::FeedScrollDown,
         // Composer & voice
         Self::ComposerFocus,
+        Self::ComposerAcceptPrediction,
+        Self::ComposerSendPrediction,
         Self::ComposerSend,
         Self::ComposerStop,
         Self::ComposerTalk,
@@ -223,6 +228,7 @@ impl ActionId {
         Self::StageToggleTerminal,
         Self::StageSplitTerminal,
         Self::StageZoomTerminal,
+        Self::StageToggleFull,
         Self::StageNextSurface,
         Self::StagePrevSurface,
         Self::StageToggleSplit,
@@ -286,12 +292,15 @@ impl ActionId {
             Self::FeedScrollUp => "feed.scroll_up",
             Self::FeedScrollDown => "feed.scroll_down",
             Self::ComposerFocus => "composer.focus",
+            Self::ComposerAcceptPrediction => "composer.accept_prediction",
+            Self::ComposerSendPrediction => "composer.send_prediction",
             Self::ComposerSend => "composer.send",
             Self::ComposerStop => "composer.stop",
             Self::ComposerTalk => "composer.talk",
             Self::StageToggleTerminal => "stage.toggle_terminal",
             Self::StageSplitTerminal => "stage.split_terminal",
             Self::StageZoomTerminal => "stage.zoom_terminal",
+            Self::StageToggleFull => "stage.toggle_full",
             Self::StageNextSurface => "stage.next_surface",
             Self::StagePrevSurface => "stage.prev_surface",
             Self::StageToggleSplit => "stage.toggle_split",
@@ -350,12 +359,15 @@ impl ActionId {
             Self::FeedScrollUp => "Scroll conversation up",
             Self::FeedScrollDown => "Scroll conversation down",
             Self::ComposerFocus => "Focus / blur composer",
+            Self::ComposerAcceptPrediction => "Accept prompt prediction",
+            Self::ComposerSendPrediction => "Accept & send prediction",
             Self::ComposerSend => "Send message",
             Self::ComposerStop => "Stop agent",
             Self::ComposerTalk => "Talk (voice dictation)",
             Self::StageToggleTerminal => "Toggle Terminal",
             Self::StageSplitTerminal => "Split Terminal right",
             Self::StageZoomTerminal => "Zoom Terminal pane",
+            Self::StageToggleFull => "Zoom Right Stage",
             Self::StageNextSurface => "Next Stage tab",
             Self::StagePrevSurface => "Previous Stage tab",
             Self::StageToggleSplit => "Toggle Stage split",
@@ -409,12 +421,15 @@ impl ActionId {
             Self::FeedScrollUp => "Scroll the active conversation up.",
             Self::FeedScrollDown => "Scroll the active conversation down.",
             Self::ComposerFocus => "Move keyboard focus into or out of the Line composer.",
+            Self::ComposerAcceptPrediction => "Fill the composer with the predicted follow-up prompt.",
+            Self::ComposerSendPrediction => "Fill and immediately send the predicted follow-up prompt.",
             Self::ComposerSend => "Send the current draft in the Line.",
             Self::ComposerStop => "Stop the currently running agent turn.",
             Self::ComposerTalk => "Toggle voice dictation when supported on this device.",
             Self::StageToggleTerminal => "Show or hide the Terminal in Right Stage.",
             Self::StageSplitTerminal => "Split the focused terminal pane side by side.",
             Self::StageZoomTerminal => "Toggle full-tab zoom on the focused terminal pane.",
+            Self::StageToggleFull => "Toggle full-screen Right Stage (reopening the last tab if closed).",
             Self::StageNextSurface => "Cycle to the next open Right Stage tab.",
             Self::StagePrevSurface => "Cycle to the previous open Right Stage tab.",
             Self::StageToggleSplit => "Split or unsplit Right Stage vertically.",
@@ -468,12 +483,18 @@ impl ActionId {
             | Self::FeedScrollUp
             | Self::FeedScrollDown => ActionGroup::Sessions,
 
-            Self::ComposerFocus | Self::ComposerSend | Self::ComposerStop | Self::ComposerTalk => ActionGroup::Composer,
+            Self::ComposerFocus
+            | Self::ComposerAcceptPrediction
+            | Self::ComposerSendPrediction
+            | Self::ComposerSend
+            | Self::ComposerStop
+            | Self::ComposerTalk => ActionGroup::Composer,
 
             Self::RemoteStageMode
             | Self::StageToggleTerminal
             | Self::StageSplitTerminal
             | Self::StageZoomTerminal
+            | Self::StageToggleFull
             | Self::StageNextSurface
             | Self::StagePrevSurface
             | Self::StageToggleSplit
@@ -502,7 +523,7 @@ impl ActionId {
                 Self::StageSplitTerminal | Self::StageZoomTerminal | Self::TerminalNextTab | Self::TerminalPrevTab => {
                     ActionScope::Terminal
                 }
-                Self::StageToggleTerminal | Self::RemoteStageMode => ActionScope::Global,
+                Self::StageToggleTerminal | Self::StageToggleFull | Self::RemoteStageMode => ActionScope::Global,
                 _ => ActionScope::Stage,
             },
         }
@@ -652,6 +673,8 @@ fn default_keyboard(action: ActionId, os: Os) -> Vec<Binding> {
 
         // Composer & voice
         ActionId::ComposerFocus => vec![k("mod+l"), k("i")],
+        ActionId::ComposerAcceptPrediction => Vec::new(),
+        ActionId::ComposerSendPrediction => Vec::new(),
         ActionId::ComposerSend => Vec::new(),
         ActionId::ComposerStop => vec![k("mod+.")],
         ActionId::ComposerTalk => Vec::new(),
@@ -672,6 +695,7 @@ fn default_keyboard(action: ActionId, os: Os) -> Vec<Binding> {
             }
         }
         ActionId::StageZoomTerminal => vec![k("mod+shift+enter")],
+        ActionId::StageToggleFull => Vec::new(),
         ActionId::StageNextSurface => vec![k("mod+shift+]")],
         ActionId::StagePrevSurface => vec![k("mod+shift+[")],
         ActionId::StageToggleSplit => {
@@ -725,6 +749,7 @@ fn default_gamepad(action: ActionId) -> Vec<Binding> {
 fn default_tv_remote(action: ActionId) -> Vec<Binding> {
     let k = Binding::key;
     let r = Binding::remote;
+    let rd = Binding::remote_double;
     let rh = Binding::remote_hold;
     match action {
         ActionId::CardPrimary => vec![r(RemoteButton::Ok), k("enter"), k("space")],
@@ -742,17 +767,22 @@ fn default_tv_remote(action: ActionId) -> Vec<Binding> {
         ActionId::CardNextCard => vec![k("f3")],
         ActionId::SessionNextWaiting => vec![r(RemoteButton::VolUp), k("pagedown")],
         ActionId::SessionPrev => vec![r(RemoteButton::VolDown), k("pageup")],
+        ActionId::SessionNew => vec![rd(RemoteButton::Home), k("mod+n")],
         ActionId::NavGlance => vec![r(RemoteButton::Home), k("f1"), k("home")],
         ActionId::NavDismiss => vec![r(RemoteButton::Back), k("escape"), k("backspace")],
+        ActionId::NavPaletteCommands => vec![rd(RemoteButton::Menu), k("mod+shift+p")],
         ActionId::NavPaletteSessions => vec![r(RemoteButton::Menu), k("mod+k")],
         ActionId::NavRemoteHud => vec![rh(RemoteButton::Menu)],
         ActionId::RemoteCycleMode => vec![rh(RemoteButton::Home)],
         ActionId::FeedScrollUp => vec![r(RemoteButton::Up), k("up")],
         ActionId::FeedScrollDown => vec![r(RemoteButton::Down), k("down")],
+        ActionId::ComposerAcceptPrediction => vec![r(RemoteButton::Right), k("right")],
+        ActionId::ComposerSendPrediction => vec![rd(RemoteButton::Right)],
         ActionId::ComposerSend => vec![r(RemoteButton::Ok)],
         ActionId::ComposerStop => vec![r(RemoteButton::Power)],
         ActionId::ComposerTalk => vec![r(RemoteButton::Mic)],
         ActionId::StageToggleTerminal => vec![r(RemoteButton::Tv)],
+        ActionId::StageToggleFull => vec![rd(RemoteButton::Tv)],
         ActionId::RemoteStageMode => vec![rh(RemoteButton::Tv)],
         ActionId::StageNextSurface => vec![rh(RemoteButton::Right)],
         ActionId::StagePrevSurface => vec![rh(RemoteButton::Left)],
