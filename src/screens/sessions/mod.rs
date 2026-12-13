@@ -542,7 +542,8 @@ fn screen(desk: Desk, open: Open, ways: Ways) -> impl IntoElement {
             }
         });
     }
-    let composer_blocked = move || ways.covered() || ways.rex.is_active() || desk.keybindings().remote_hud_open();
+    let composer_blocked =
+        move || ways.covered() || ways.rex.is_active() || desk.keybindings().remote_hud_open() || right_stage.is_full();
     let line = composer::bar(desk, field, ways.gh, composing, composer_blocked, phone, phone.then(|| bars.dock()));
     if !(is_desktop() && panes()) {
         desk.set_glancing(false);
@@ -969,19 +970,6 @@ fn screen(desk: Desk, open: Open, ways: Ways) -> impl IntoElement {
             } else {
                 false
             }
-        });
-        kb.register_action(ActionId::ComposerSend, move || {
-            if untracked(composer_blocked) {
-                return false;
-            }
-            field.sync();
-            let text = desk.drafts().draft().get_untracked().trim().to_owned();
-            if text.is_empty() || !untracked(|| desk.current().can_send()) {
-                return false;
-            }
-            desk.drafts().draft().set(String::new());
-            desk.send(text);
-            true
         });
         let was = std::cell::Cell::new(false);
         effect(move || {
