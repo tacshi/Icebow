@@ -160,24 +160,24 @@ fn present(
         if let Some(sheet) = picker.presentationController() {
             let _: () = msg_send![&sheet, setDelegate: &*delegate];
         }
-        SHOWN.with_borrow_mut(|shown| shown.push(delegate.clone()));
         let picker_check = picker.clone();
         let delegate_check = delegate.clone();
+        SHOWN.with_borrow_mut(|shown| shown.push(delegate));
+        // `PHPickerViewController` delays presentation asynchronously while its out-of-process
+        // remote view controller connects, so `presentingViewController` and `isBeingPresented`
+        // are still unset when `presentViewController` returns synchronously. Only check whether
+        // presentation actually succeeded once the completion block runs; forgetting the delegate
+        // early drops the last strong reference after `on_presented` finishes and leaves
+        // `picker.delegate` nil, making the picker's Cancel and Add buttons unresponsive.
         let on_presented = RcBlock::new(move || {
             if picker_check.presentingViewController().is_none() {
                 if let Some(reply) = delegate_check.ivars().reply.borrow_mut().take() {
-                    let _ = reply.send(Ok(Some(Vec::new())));
+                    let _ = reply.send(Ok(None));
                 }
                 delegate_check.forget();
             }
         });
         top.presentViewController_animated_completion(&picker, true, Some(&on_presented));
-        if picker.presentingViewController().is_none() && !picker.isBeingPresented() {
-            if let Some(reply) = delegate.ivars().reply.borrow_mut().take() {
-                let _ = reply.send(Ok(Some(Vec::new())));
-            }
-            delegate.forget();
-        }
     }
     Ok(())
 }
