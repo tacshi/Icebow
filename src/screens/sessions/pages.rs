@@ -13,7 +13,7 @@ use super::super::{
 };
 use super::{
     bars::Bars,
-    chrome::{Showing, WhereListed, agents_quota, any_rex_shown, link_note, on_computer, showing, sidebar_source_tabs},
+    chrome::{Showing, WhereListed, agents_quota, any_rex_shown, link_note, on_computer, showing},
     feed::{opened, page_session_id},
     inbox::inbox,
 };
@@ -62,12 +62,11 @@ fn search_head(desk: Desk, finder: ElementRef) -> impl IntoElement {
     )
 }
 
-/// Above the sessions on a phone or a tablet: the quiet search field, always at the top, followed
-/// by the `Alton | Rex` source tabs when Rex is configured.
-pub(super) fn quiet_head(desk: Desk, finder: ElementRef, rex_open: rex::Open) -> impl IntoElement {
+/// Above the sessions on a phone or a tablet: the quiet search field, always at the top.
+pub(super) fn quiet_head(desk: Desk, finder: ElementRef) -> impl IntoElement {
     let typed = move || desk.searching().unwrap_or_default();
     let search = side_search(finder, typed, move |typed| desk.set_search(Some(typed)), move || desk.set_search(None));
-    view().mt_1().mb_1p5().gap_1p5().child(search).child(sidebar_source_tabs(desk, rex_open))
+    view().mt_1().mb_1p5().child(search)
 }
 
 const TRY: [&str; 3] = [
@@ -206,18 +205,14 @@ pub(super) fn column(
             return untracked(|| {
                 let (groups, folds) = inbox(desk, rex_open);
                 let head = if bars.is_some() {
-                    quiet_head(desk, finder, rex_open).into_element()
+                    quiet_head(desk, finder).into_element()
                 } else {
                     let search = search_head(desk, finder);
-                    let tabs = when(
-                        move || any_rex_shown(desk),
-                        move || view().mt_1().mb_1().child(sidebar_source_tabs(desk, rex_open)),
-                    );
                     let quota = when(
                         move || desk.searching().is_none() && desk.prefs().quota_strip(),
                         move || view().pb_1().child(agents_quota(desk, false)),
                     );
-                    view().gap_1p5().child(search).child(tabs).child(quota).into_element()
+                    view().gap_1p5().child(search).child(quota).into_element()
                 };
                 column_list(head, groups, folds).into_element()
             });

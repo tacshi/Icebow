@@ -97,9 +97,9 @@ fn record_state_norm(record: &Value) -> Option<String> {
 
 /// Picks the most accurate OSC 7501 status record from Rex's `program_status.records` array:
 /// - If the root program record is explicitly `done` or `idle`, do not let an orphaned/stale
-///   child `blocked` or `working` record override it.
-/// - Otherwise prefer `blocked` (root first, else most recent), then `working`, then root, then
-///   the first available record.
+///   child `blocked`, `error`, or `working` record override it.
+/// - Otherwise prefer `blocked` (root first, else most recent), then `error`, then `working`,
+///   then root, then the first available record.
 /// - Falls back from `detail` -> `message` -> `title` so prompt context is preserved.
 pub(super) fn select_program_status(records: &[Value]) -> (Option<String>, Option<String>, Option<String>) {
     let root = records.iter().find(|r| is_root_status_record(r));
@@ -112,6 +112,10 @@ pub(super) fn select_program_status(records: &[Value]) -> (Option<String>, Optio
             .iter()
             .find(|r| is_root_status_record(r) && record_state_norm(r).as_deref() == Some("blocked"))
             .or_else(|| records.iter().rev().find(|r| record_state_norm(r).as_deref() == Some("blocked")))
+            .or_else(|| {
+                records.iter().find(|r| is_root_status_record(r) && record_state_norm(r).as_deref() == Some("error"))
+            })
+            .or_else(|| records.iter().rev().find(|r| record_state_norm(r).as_deref() == Some("error")))
             .or_else(|| {
                 records.iter().find(|r| is_root_status_record(r) && record_state_norm(r).as_deref() == Some("working"))
             })

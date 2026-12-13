@@ -11,7 +11,10 @@ use crate::{
     desk::Desk,
     host::Host,
     screens::settings,
-    ui::{Act, Corner, INSTANT, Icon, Ink, STRONG, Type, corner, fingers, icon, ink, label, offering, panes},
+    ui::{
+        Act, Corner, INSTANT, Icon, Ink, STRONG, Type, corner, fingers, icon, ink, label, offering, panes,
+        small_icon_button,
+    },
 };
 
 /// One session-grouped Rex sidebar row styled to match Alton's [`crate::ui::SessionRow`] 1:1
@@ -34,7 +37,9 @@ pub(in crate::screens) fn sidebar_session_row(
     let (step, line) = if touch { (Type::Title, 22.0) } else { (Type::Body, 20.0) };
     let (small, head_h) = if touch { (Type::Step, 20.0) } else { (Type::Meta, 18.0) };
 
-    let state_kind = row.aggregate_state();
+    let state_kind = open.effective_session_state(host, &row);
+    let can_ack = matches!(state_kind, RexRowState::Done | RexRowState::Error);
+    let recedes = state_kind == RexRowState::Idle;
     let pane_count = row.panes.len();
     let primary = row.primary_pane().cloned();
     let host_text = SharedString::from(if multi_host || !row.host_label.is_empty() {
@@ -114,12 +119,13 @@ pub(in crate::screens) fn sidebar_session_row(
                 .child(count_el),
         )
         .child(label(move || state_word.clone(), small).flex_shrink_0().number_of_lines(1_u32).style_with(move |s| {
-            match state_kind {
+            let s = match state_kind {
                 RexRowState::Blocked => s.font_weight(STRONG).text_color(|| ink(Ink::AttentionText)),
                 RexRowState::Working => s.font_weight(STRONG).text_color(|| ink(Ink::Live)),
                 RexRowState::Error => s.font_weight(STRONG).text_color(|| theme().destructive),
                 RexRowState::Done | RexRowState::Idle => s.text_color(|| theme().muted_foreground),
-            }
+            };
+            if can_ack { s.group_hover(|s| s.opacity(0.0)) } else { s }
         }));
 
     let editing = signal(false);
@@ -161,6 +167,7 @@ pub(in crate::screens) fn sidebar_session_row(
         .child(dot);
 
     let pick_row = row.clone();
+    let ack_row = row.clone();
     let wash = || if is_desktop() && panes() { ink(Ink::SidebarAccent) } else { theme().muted };
     let row_btn = nsh_base::button()
         .w_full()
@@ -173,8 +180,9 @@ pub(in crate::screens) fn sidebar_session_row(
         .ease_out()
         .hover(move |s| s.bg(move || wash().opacity(0.6)))
         .style_when(move || is_selected.get(), |s| s.bg(|| ink(Ink::Selection)))
+        .style_when(move || recedes && !is_selected.get(), |s| s.opacity(0.78).group_hover(|s| s.opacity(1.0)))
         .active(|s| s.bg(|| theme().border))
-        .focus_visible(|s| s.outline(px(2.0)).outline_color(|| theme().ring).outline_offset(px(1.0)))
+        .focus_visible(|s| s.outline(px(2.0)).outline_color(|| theme().ring).outline_offset(px(1.0)).opacity(1.0))
         .test_id(&key)
         .accessibility_label(move || Some(spoken.clone()))
         .selected(move || is_selected.get())
@@ -187,6 +195,20 @@ pub(in crate::screens) fn sidebar_session_row(
         .child(title)
         .child(bottom);
 
+    let ack_btn = can_ack.then(move || {
+        small_icon_button(Icon::Settle, || "Acknowledge".into())
+            .absolute()
+            .top(px(head_h / 2.0 - 4.0))
+            .right(px(4.0))
+            .opacity(0.0)
+            .pointer_events(PointerEvents::None)
+            .group_hover(|s| s.opacity(1.0).pointer_events(PointerEvents::Auto))
+            .focus_visible(|s| s.opacity(1.0))
+            .test_id(&format!("{key}-ack"))
+            .on_press(move || open.acknowledge_session(host, &ack_row, true))
+    });
+    let row_shell = view().relative().group().child(row_btn).child(ack_btn);
+
     let ctx_row = stored(row);
     let act = move |act_key: &'static str| {
         let session = ctx_row.get();
@@ -196,6 +218,9 @@ pub(in crate::screens) fn sidebar_session_row(
             .or_else(|| session.primary_pane().map(|p| p.target.clone()));
         let Some(target) = active_target else { return };
         match act_key {
+            "acknowledge" => {
+                open.acknowledge_session(host, &session, true);
+            }
             "continue" => {
                 let snap = host.rex_cache().with_untracked(|c| {
                     c.pane.clone().filter(|p| {
@@ -281,13 +306,16 @@ pub(in crate::screens) fn sidebar_session_row(
     );
 
     let normal_row = view().style_when(move || editing.get(), |s| s.hidden()).child(offering(
-        row_btn,
-        || {
-            vec![
-                Act { key: "continue", name: "Continue in Alton", symbol: "arrow.up.right.square" },
-                Act { key: "rename", name: "Rename session", symbol: "pencil" },
-                Act { key: "refresh", name: "Refresh", symbol: "arrow.clockwise" },
-            ]
+        row_shell,
+        move || {
+            let mut acts = Vec::with_capacity(4);
+            if can_ack {
+                acts.push(Act { key: "acknowledge", name: "Acknowledge", symbol: "checkmark.circle" });
+            }
+            acts.push(Act { key: "continue", name: "Continue in Alton", symbol: "arrow.up.right.square" });
+            acts.push(Act { key: "rename", name: "Rename session", symbol: "pencil" });
+            acts.push(Act { key: "refresh", name: "Refresh", symbol: "arrow.clockwise" });
+            acts
         },
         act,
     ));

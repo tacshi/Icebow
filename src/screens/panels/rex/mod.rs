@@ -12,6 +12,8 @@ mod view;
 #[cfg(test)]
 mod tests;
 
+use std::collections::HashMap;
+
 use alton_proto::{
     ProjectId, RexBlockInfo, RexHostDetail, RexHostState, RexListSnapshot, RexPaneSnapshot, clean_rex_pwd,
 };
@@ -111,10 +113,6 @@ pub(in crate::screens) struct RexSessionRow {
 }
 
 impl RexSessionRow {
-    pub(in crate::screens) fn is_blocked(&self) -> bool {
-        self.panes.iter().any(RexPaneRow::is_blocked)
-    }
-
     pub(in crate::screens) fn host_display(&self) -> &str {
         if self.host_label.is_empty() { &self.host_id } else { &self.host_label }
     }
@@ -161,6 +159,20 @@ impl RexRowState {
         }
     }
 
+    pub(super) fn rank(self) -> u8 {
+        match self {
+            Self::Blocked => 0,
+            Self::Error => 1,
+            Self::Working => 2,
+            Self::Done => 3,
+            Self::Idle => 4,
+        }
+    }
+
+    pub(in crate::screens) fn is_attention(self) -> bool {
+        matches!(self, Self::Blocked | Self::Error)
+    }
+
     pub(super) fn label(self) -> &'static str {
         match self {
             Self::Blocked => "Blocked",
@@ -197,6 +209,106 @@ impl RexRowState {
             Self::Done => ink(Ink::Success),
             Self::Idle => theme().muted_foreground.opacity(0.45),
         }
+    }
+}
+
+pub(super) type RexAckKey = (String, String, String, String);
+
+pub(super) fn pane_status_signature(state: Option<&str>, kind: Option<&str>, detail: Option<&str>) -> String {
+    let s = state.map(|v| v.trim().to_ascii_lowercase()).unwrap_or_default();
+    let k = kind.map(|v| v.trim().to_ascii_lowercase()).unwrap_or_default();
+    let d = detail.map(str::trim).unwrap_or_default();
+    format!("{s}|{k}|{d}")
+}
+
+/// Tracks user-acknowledged `done` / `error` OSC 7501 states per Rex pane so finished terminals
+/// settle quietly back to `Idle` while waking immediately on any new OSC 7501 transition.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub(super) struct AckedRexStates {
+    entries: HashMap<RexAckKey, String>,
+}
+
+impl AckedRexStates {
+    fn key(host_key: &str, host_id: &str, session_id: &str, block_id: &str) -> RexAckKey {
+        (host_key.to_owned(), host_id.to_owned(), session_id.to_owned(), block_id.to_owned())
+    }
+
+    pub(super) fn acknowledge_pane(&mut self, host_key: &str, pane: &RexPaneRow, include_error: bool) -> bool {
+        let raw = RexRowState::from_raw(pane.program_state.as_deref());
+        let ackable = matches!(raw, RexRowState::Done) || (include_error && matches!(raw, RexRowState::Error));
+        if !ackable {
+            return false;
+        }
+        let key = Self::key(host_key, &pane.target.host_id, &pane.target.session_id, &pane.target.block_id);
+        let sig = pane_status_signature(
+            pane.program_state.as_deref(),
+            pane.program_kind.as_deref(),
+            pane.program_detail.as_deref(),
+        );
+        self.entries.insert(key, sig).is_none()
+    }
+
+    pub(super) fn acknowledge_session(&mut self, host_key: &str, session: &RexSessionRow, include_error: bool) -> bool {
+        let mut changed = false;
+        for pane in &session.panes {
+            if self.acknowledge_pane(host_key, pane, include_error) {
+                changed = true;
+            }
+        }
+        changed
+    }
+
+    pub(super) fn effective_pane_state(&self, host_key: &str, pane: &RexPaneRow) -> RexRowState {
+        let raw = RexRowState::from_raw(pane.program_state.as_deref());
+        if matches!(raw, RexRowState::Done | RexRowState::Error) {
+            let key = Self::key(host_key, &pane.target.host_id, &pane.target.session_id, &pane.target.block_id);
+            let sig = pane_status_signature(
+                pane.program_state.as_deref(),
+                pane.program_kind.as_deref(),
+                pane.program_detail.as_deref(),
+            );
+            if self.entries.get(&key).is_some_and(|saved| saved == &sig) {
+                return RexRowState::Idle;
+            }
+        }
+        raw
+    }
+
+    pub(super) fn effective_session_state(&self, host_key: &str, session: &RexSessionRow) -> RexRowState {
+        session
+            .panes
+            .iter()
+            .map(|p| self.effective_pane_state(host_key, p))
+            .min_by_key(|s| s.rank())
+            .unwrap_or(RexRowState::Idle)
+    }
+
+    pub(super) fn prune_for_host(&mut self, host_key: &str, list: &RexListSnapshot) -> bool {
+        let mut live: HashMap<RexAckKey, String> = HashMap::new();
+        for host in &list.hosts {
+            for sess in &host.sessions {
+                for blk in &sess.blocks {
+                    if !is_terminal_block(blk) {
+                        continue;
+                    }
+                    let key = Self::key(host_key, &host.id, &sess.session_id, &blk.block_id);
+                    let sig = pane_status_signature(
+                        blk.program_state.as_deref(),
+                        blk.program_kind.as_deref(),
+                        blk.program_detail.as_deref(),
+                    );
+                    live.insert(key, sig);
+                }
+            }
+        }
+        let before = self.entries.len();
+        self.entries.retain(|key, saved| {
+            if key.0 != host_key {
+                return true;
+            }
+            live.get(key).is_some_and(|cur| cur == saved)
+        });
+        self.entries.len() != before
     }
 }
 
@@ -241,30 +353,14 @@ impl ActiveRex {
     }
 }
 
-/// Which top-level source tab is active in the sessions sidebar when Rex is configured.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
-pub(in crate::screens) enum SidebarTab {
-    #[default]
-    Alton,
-    Rex,
-}
-
-impl SidebarTab {
-    pub(in crate::screens) fn key(self) -> &'static str {
-        match self {
-            Self::Alton => "alton",
-            Self::Rex => "rex",
-        }
-    }
-}
-
-/// Reactive main-view selection and sidebar tab state for Rex.
+/// Reactive main-view selection, collapsible idle-section toggle, and OSC 7501 ack state for Rex.
 #[derive(Clone, Copy)]
 pub(in crate::screens) struct Open {
     active: Signal<Option<ActiveRex>>,
     prefer_blocked: Signal<Option<(Host, bool)>>,
-    sidebar_tab: Signal<SidebarTab>,
+    idle_open: Signal<bool>,
     focus_tick: Signal<u64>,
+    acked: Signal<AckedRexStates>,
 }
 
 impl Open {
@@ -272,9 +368,45 @@ impl Open {
         Self {
             active: signal(None),
             prefer_blocked: signal(None),
-            sidebar_tab: signal(SidebarTab::Alton),
+            idle_open: signal(true),
             focus_tick: signal(0),
+            acked: signal(AckedRexStates::default()),
         }
+    }
+
+    pub(in crate::screens) fn idle_open(self) -> bool {
+        self.idle_open.get()
+    }
+
+    pub(in crate::screens) fn toggle_idle(self) {
+        self.idle_open.update(|open| *open = !*open);
+    }
+
+    pub(in crate::screens) fn effective_session_state(self, host: Host, session: &RexSessionRow) -> RexRowState {
+        let host_key = host.key();
+        self.acked.with(|acked| acked.effective_session_state(host_key.as_ref(), session))
+    }
+
+    pub(in crate::screens) fn acknowledge_session(self, host: Host, session: &RexSessionRow, include_error: bool) {
+        let host_key = host.key();
+        self.acked.update(|acked| {
+            acked.acknowledge_session(host_key.as_ref(), session, include_error);
+        });
+    }
+
+    pub(in crate::screens) fn acknowledge_active(self) -> bool {
+        let Some((host, target)) = untracked(|| self.picked()) else { return false };
+        let session = host.rex_cache().with_untracked(|cache| {
+            let list = cache.list.as_ref()?;
+            group_sessions(list).into_iter().find(|s| s.host_id == target.host_id && s.session_id == target.session_id)
+        });
+        let Some(session) = session else { return false };
+        let host_key = host.key();
+        let mut changed = false;
+        self.acked.update(|acked| {
+            changed = acked.acknowledge_session(host_key.as_ref(), &session, true);
+        });
+        changed
     }
 
     pub(in crate::screens) fn focus_tick(self) -> u64 {
@@ -283,32 +415,6 @@ impl Open {
 
     pub(in crate::screens) fn refocus(self) {
         self.focus_tick.update(|tick| *tick += 1);
-    }
-
-    pub(in crate::screens) fn tab(self) -> SidebarTab {
-        self.sidebar_tab.get()
-    }
-
-    pub(in crate::screens) fn set_tab(self, tab: SidebarTab) {
-        if self.sidebar_tab.get_untracked() != tab {
-            self.sidebar_tab.set(tab);
-        }
-    }
-
-    pub(in crate::screens) fn show_rex_tab(self, desk: Desk) {
-        self.set_tab(SidebarTab::Rex);
-        for host in untracked(|| desk.hosts()) {
-            if host.rex_shown() && !host.rex_cache().with_untracked(|r| r.list_loading) {
-                host.rex_refresh_list(None);
-            }
-        }
-    }
-
-    pub(in crate::screens) fn toggle_tab(self, desk: Desk) {
-        match self.sidebar_tab.get_untracked() {
-            SidebarTab::Alton => self.show_rex_tab(desk),
-            SidebarTab::Rex => self.set_tab(SidebarTab::Alton),
-        }
     }
 
     pub(in crate::screens) fn is_active(self) -> bool {
@@ -340,6 +446,9 @@ impl Open {
     }
 
     pub(in crate::screens) fn pick_session(self, desk: Desk, host: Host, session: &RexSessionRow) {
+        // Opening a finished Rex session acknowledges its unread `done` state back to `Idle`
+        // (while leaving `error` visible until explicitly acknowledged or cleared).
+        self.acknowledge_session(host, session, false);
         if let Some((cur_host, cur_target)) = untracked(|| self.picked())
             && cur_host == host
             && cur_target.host_id == session.host_id
@@ -389,7 +498,6 @@ impl Open {
                 desk.show(&host);
             }
             self.prefer_blocked.set(None);
-            self.sidebar_tab.set(SidebarTab::Rex);
             self.active.set(Some(ActiveRex::Pane { host, target }));
             self.refocus();
         });
@@ -414,7 +522,6 @@ impl Open {
                 desk.show(&host);
             }
             self.prefer_blocked.set(None);
-            self.sidebar_tab.set(SidebarTab::Rex);
             self.active.set(Some(ActiveRex::Creating { host, initial_rex_host }));
         });
         if host.rex_cache().with_untracked(|r| r.list.is_none() && !r.list_loading) {
@@ -443,7 +550,6 @@ impl Open {
     }
 
     fn open_default(self, desk: Desk, host: Host, jump_to_blocked: bool) {
-        self.set_tab(SidebarTab::Rex);
         let cached = untracked(|| {
             host.rex_cache().with_untracked(|cache| {
                 let list = cache.list.as_ref()?;
@@ -462,7 +568,7 @@ impl Open {
     }
 
     fn sync(self, desk: Desk) {
-        // 1. Opening any Alton session clears the active Rex view and follows the selection back to Alton.
+        // 1. Opening any Alton session clears the active Rex view.
         let shown_session = computed(move || {
             let host = desk.current();
             host.shown_page().map(|page| page.key(host))
@@ -473,7 +579,6 @@ impl Open {
                     if self.is_active() {
                         self.close();
                     }
-                    self.set_tab(SidebarTab::Alton);
                 });
             }
         });
@@ -622,23 +727,17 @@ impl Open {
             });
         });
 
-        // 5. Keep the Rex list warm whenever any Rex host is configured so the Rex tab and its live
-        // count stay immediate without waiting for a click.
+        // 5. Keep the Rex list warm whenever any Rex host is configured so the unified sidebar
+        // stays immediate without waiting for a click.
         effect(move || {
-            let hosts = desk.hosts();
-            let mut any_shown = false;
-            for host in hosts {
+            for host in desk.hosts() {
                 if host.rex_shown() {
-                    any_shown = true;
                     let should_load = host.connected()
                         && host.rex_cache().with(|r| r.list.is_none() && !r.list_loading && r.list_error.is_none());
                     if should_load {
                         untracked(|| host.rex_refresh_list(None));
                     }
                 }
-            }
-            if !any_shown {
-                untracked(|| self.set_tab(SidebarTab::Alton));
             }
         });
 
@@ -670,6 +769,26 @@ impl Open {
                 });
             }
         });
+
+        // 7. Prune acknowledged `done`/`error` entries as soon as a Rex pane changes state, so a
+        // subsequent run finishing with the same OSC 7501 status wakes cleanly back into `Done`.
+        effect(move || {
+            let hosts = desk.hosts();
+            let snapshots: Vec<(SharedString, RexListSnapshot)> = hosts
+                .into_iter()
+                .filter_map(|host| host.rex_cache().with(|r| r.list.clone()).map(|list| (host.key(), list)))
+                .collect();
+            untracked(|| {
+                if self.acked.with_untracked(|a| a.entries.is_empty()) {
+                    return;
+                }
+                self.acked.update(|acked| {
+                    for (host_key, list) in &snapshots {
+                        acked.prune_for_host(host_key.as_ref(), list);
+                    }
+                });
+            });
+        });
     }
 }
 
@@ -682,7 +801,6 @@ pub(in crate::screens) fn open_default(desk: Desk, host: Host, open: Open, jump_
 /// Opens a specific Rex pane directly in Alton's main view (used from Glance tiles, Command
 /// Palette, and blocked-Rex notifications).
 pub(in crate::screens) fn open_target(desk: Desk, host: Host, open: Open, target: RexTarget) {
-    open.set_tab(SidebarTab::Rex);
     open.pick(desk, host, target);
     host.rex_refresh_list(None);
 }
@@ -692,11 +810,10 @@ pub(in crate::screens) fn close(open: Open) {
 }
 
 /// Reactive lifecycle controller mounted once on the sessions screen:
-/// - hands the main view back and returns the sidebar to Alton whenever an Alton session opens;
+/// - hands the main view back whenever an Alton session opens;
 /// - keeps `host.rex_watch(...)` live while a Rex pane is shown in the main view;
 /// - auto-selects newly created Rex panes and deferred `open_default` targets;
-/// - keeps the Rex list warm whenever any Rex host is configured so the Rex tab is instant;
-/// - returns the sidebar to Alton if all Rex hosts are removed or hidden.
+/// - keeps the Rex list warm whenever any Rex host is configured.
 pub(in crate::screens) fn sync(desk: Desk, open: Open) {
     open.sync(desk);
 }
@@ -722,7 +839,6 @@ pub(super) fn continue_in_alton(
         match_project_for_pwd(&written, pwd)
     });
     open.close();
-    open.set_tab(SidebarTab::Alton);
     batch(|| {
         desk.set_glancing(false);
         if let Some(project_id) = matched_project {

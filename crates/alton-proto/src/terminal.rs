@@ -39,6 +39,16 @@ impl DevServer {
     }
 }
 
+/// Program execution status reported in-band via OSC 7501 (`working`, `blocked`, `done`, `error`).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ProgramStatus {
+    pub state: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub kind: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub detail: Option<String>,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Shell {
     pub id: TerminalId,
@@ -58,6 +68,8 @@ pub struct Shell {
     pub command: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub dev_server: Option<DevServer>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub program_status: Option<ProgramStatus>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -374,6 +386,7 @@ mod tests {
             agent: false,
             command: None,
             dev_server: None,
+            program_status: None,
         };
         let json = json!({
             "id": "t3", "title": "zsh", "folder": "/Users/ada/storefront", "session": "w1", "cols": 80, "rows": 24
@@ -453,10 +466,26 @@ mod tests {
             agent: false,
             command: Some("npm run dev".into()),
             dev_server: Some(server),
+            program_status: None,
         };
         let encoded = serde_json::to_value(&shell).unwrap();
         assert_eq!(encoded["dev_server"], json!({ "name": "web", "port": 5173 }));
         assert_eq!(serde_json::from_value::<Shell>(encoded).unwrap(), shell);
+
+        let with_status = Shell {
+            program_status: Some(ProgramStatus {
+                state: "blocked".into(),
+                kind: Some("permission".into()),
+                detail: Some("Run tests?".into()),
+            }),
+            ..shell
+        };
+        let encoded = serde_json::to_value(&with_status).unwrap();
+        assert_eq!(
+            encoded["program_status"],
+            json!({ "state": "blocked", "kind": "permission", "detail": "Run tests?" })
+        );
+        assert_eq!(serde_json::from_value::<Shell>(encoded).unwrap(), with_status);
     }
 
     #[test]

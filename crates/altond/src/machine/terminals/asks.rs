@@ -1,6 +1,6 @@
 use std::num::NonZeroU16;
 
-use alton_proto::{Bytes, Cells, MAX_FRAME};
+use alton_proto::{Bytes, Cells, MAX_FRAME, ProgramStatus};
 use vt100::{Callbacks, Parser, Screen};
 
 /// The host's own copy of a terminal's screen, kept to hear what its program asks of its terminal:
@@ -21,6 +21,9 @@ pub(crate) struct Asked {
     pub answers: Vec<u8>,
     /// Text it asked to have copied (OSC 52), the last if it asked more than once.
     pub copied: Option<String>,
+    /// Program status change reported via OSC 7501: `Some(Some(status))` sets an active status,
+    /// `Some(None)` clears back to idle.
+    pub program_status: Option<Option<ProgramStatus>>,
 }
 
 impl Asks {
@@ -36,15 +39,21 @@ impl Asks {
     /// its place among the other answers, as a program waits for them in the order it asked.
     pub(crate) fn heard(&mut self, printed: &[u8]) -> Asked {
         let mut rest = printed;
+        let mut program_status = None;
         while !rest.is_empty() {
-            let (read, answer) = self.capabilities.read(rest);
+            let (read, answer, status) = self.capabilities.read(rest);
             self.copy.process(&rest[..read]);
             if let Some(answer) = answer {
                 self.copy.callbacks_mut().answered(&answer);
             }
+            if status.is_some() {
+                program_status = status;
+            }
             rest = &rest[read..];
         }
-        self.copy.callbacks_mut().heard()
+        let mut asked = self.copy.callbacks_mut().heard();
+        asked.program_status = program_status;
+        asked
     }
 
     pub(crate) fn resize(&mut self, size: Cells) {
@@ -166,8 +175,8 @@ fn copied(data: &[u8]) -> Option<String> {
     (!bytes.is_empty() && bytes.len() <= MOST_COPIED).then(|| String::from_utf8_lossy(&bytes).into_owned())
 }
 
-/// The requests for terminfo capabilities in what a program prints: XTGETTCAP (`DCS + q names ST`),
-/// names in hex, in device control strings, which the copy does not read.
+/// The requests for terminfo capabilities (`DCS + q names ST`) and OSC 7501 program status
+/// updates in what a program prints, which `vt100::Parser` does not expose.
 #[derive(Default)]
 struct Capabilities {
     parser: vte::Parser,
@@ -175,26 +184,195 @@ struct Capabilities {
     names: Option<Vec<u8>>,
     /// The answer to the request read last, until it is taken.
     answer: Option<Vec<u8>>,
+    /// Active OSC 7501 status records (`""` = root program, non-empty = child sub-record).
+    status_records: Vec<(String, ProgramStatus)>,
+    /// Last resolved OSC 7501 status, used to emit changes only when the effective state shifts.
+    last_status: Option<ProgramStatus>,
+    /// Pending OSC 7501 status change since the previous read.
+    status_update: Option<Option<ProgramStatus>>,
 }
 
 impl Capabilities {
-    /// Reads `printed` up to the end of the next request in it: how much it read, and the answer
-    /// to the request it ended with, if it did.
-    fn read(&mut self, printed: &[u8]) -> (usize, Option<Vec<u8>>) {
+    /// Reads `printed` up to the end of the next request in it: how much it read, the answer
+    /// to the request it ended with (if any), and any OSC 7501 status change observed.
+    fn read(&mut self, printed: &[u8]) -> (usize, Option<Vec<u8>>, Option<Option<ProgramStatus>>) {
         let mut parser = std::mem::take(&mut self.parser);
         let read = parser.advance_until_terminated(self, printed);
         self.parser = parser;
-        (read, self.answer.take())
+        (read, self.answer.take(), self.status_update.take())
+    }
+
+    fn apply_osc7501(&mut self, params: &[&[u8]]) {
+        let Some(parsed) = parse_osc7501(params) else {
+            return;
+        };
+        match parsed {
+            Osc7501Event::Clear { id } => {
+                if id.is_empty() {
+                    self.status_records.clear();
+                } else {
+                    self.status_records.retain(|(existing, _)| existing != &id);
+                }
+            }
+            Osc7501Event::Set { id, status } => {
+                if id.is_empty() && status.state == "done" {
+                    self.status_records.clear();
+                } else {
+                    self.status_records.retain(|(existing, _)| existing != &id);
+                }
+                if self.status_records.len() >= MAX_OSC7501_RECORDS {
+                    self.status_records.remove(0);
+                }
+                self.status_records.push((id, status));
+            }
+        }
+        let resolved = resolve_osc7501(&self.status_records);
+        if resolved != self.last_status {
+            self.last_status = resolved.clone();
+            self.status_update = Some(resolved);
+        }
     }
 }
 
 /// The longest request heard whole.
 const MOST_NAMES: usize = 1024;
+const MAX_OSC7501_BYTES: usize = 2048;
+const MAX_OSC7501_RECORDS: usize = 16;
+const MAX_OSC7501_KIND_CHARS: usize = 48;
+const MAX_OSC7501_DETAIL_CHARS: usize = 240;
+
+enum Osc7501Event {
+    Clear { id: String },
+    Set { id: String, status: ProgramStatus },
+}
+
+const OSC7501_KEYS: &[&str] = &["id=", "state=", "kind=", "detail=", "msg=", "message=", "title=", "app=", "progress="];
+
+fn split_osc7501_fields(segment: &str) -> Vec<&str> {
+    let mut fields = Vec::new();
+    let mut start = 0;
+    let bytes = segment.as_bytes();
+    let mut i = 0;
+    while i < bytes.len() {
+        if bytes[i] == b':' {
+            let rest = &segment[i + 1..];
+            if OSC7501_KEYS.iter().any(|k| rest.get(..k.len()).is_some_and(|p| p.eq_ignore_ascii_case(k))) {
+                fields.push(&segment[start..i]);
+                start = i + 1;
+            }
+        }
+        i += 1;
+    }
+    fields.push(&segment[start..]);
+    fields
+}
+
+fn percent_decode_clean(raw: &str, max_chars: usize) -> Option<String> {
+    let bytes = raw.as_bytes();
+    let mut decoded = Vec::with_capacity(bytes.len());
+    let mut i = 0;
+    while i < bytes.len() {
+        if bytes[i] == b'%'
+            && i + 2 < bytes.len()
+            && let Ok(hex) = std::str::from_utf8(&bytes[i + 1..i + 3])
+            && let Ok(val) = u8::from_str_radix(hex, 16)
+        {
+            decoded.push(val);
+            i += 3;
+            continue;
+        }
+        decoded.push(bytes[i]);
+        i += 1;
+    }
+    let text = String::from_utf8_lossy(&decoded);
+    let cleaned: String =
+        text.chars().filter(|c| !c.is_control()).collect::<String>().trim().chars().take(max_chars).collect();
+    (!cleaned.is_empty()).then_some(cleaned)
+}
+
+fn parse_osc7501(params: &[&[u8]]) -> Option<Osc7501Event> {
+    if params.len() < 2 {
+        return None;
+    }
+    let total: usize = params[1..].iter().map(|p| p.len()).sum();
+    if total == 0 || total > MAX_OSC7501_BYTES {
+        return None;
+    }
+    let mut id = String::new();
+    let mut state: Option<String> = None;
+    let mut kind: Option<String> = None;
+    let mut detail: Option<String> = None;
+    let mut msg: Option<String> = None;
+    let mut title: Option<String> = None;
+
+    for raw_param in &params[1..] {
+        let Ok(segment) = std::str::from_utf8(raw_param) else { return None };
+        for field in split_osc7501_fields(segment) {
+            let Some((k, v)) = field.split_once('=') else { continue };
+            match k.trim().to_ascii_lowercase().as_str() {
+                "id" => {
+                    id = percent_decode_clean(v, 64).unwrap_or_default();
+                }
+                "state" => {
+                    state = percent_decode_clean(v, 32).map(|s| s.to_ascii_lowercase());
+                }
+                "kind" => {
+                    kind = percent_decode_clean(v, MAX_OSC7501_KIND_CHARS).map(|s| s.to_ascii_lowercase());
+                }
+                "detail" => {
+                    detail = percent_decode_clean(v, MAX_OSC7501_DETAIL_CHARS);
+                }
+                "msg" | "message" => {
+                    msg = percent_decode_clean(v, MAX_OSC7501_DETAIL_CHARS);
+                }
+                "title" => {
+                    title = percent_decode_clean(v, MAX_OSC7501_DETAIL_CHARS);
+                }
+                _ => {}
+            }
+        }
+    }
+
+    let state = state?;
+    match state.as_str() {
+        "idle" | "clear" => Some(Osc7501Event::Clear { id }),
+        "working" | "blocked" | "done" | "error" => {
+            Some(Osc7501Event::Set { id, status: ProgramStatus { state, kind, detail: detail.or(msg).or(title) } })
+        }
+        _ => None,
+    }
+}
+
+fn resolve_osc7501(records: &[(String, ProgramStatus)]) -> Option<ProgramStatus> {
+    let root = records.iter().find(|(id, _)| id.is_empty()).map(|(_, s)| s);
+    if root.is_some_and(|s| s.state == "done") {
+        return root.cloned();
+    }
+    let pick = |target: &str| {
+        records
+            .iter()
+            .find(|(id, s)| id.is_empty() && s.state == target)
+            .or_else(|| records.iter().rev().find(|(_, s)| s.state == target))
+            .map(|(_, s)| s)
+    };
+    pick("blocked")
+        .or_else(|| pick("error"))
+        .or_else(|| pick("working"))
+        .or(root)
+        .or_else(|| records.first().map(|(_, s)| s))
+        .cloned()
+}
 
 /// How a program copies with this terminal, as terminfo writes it (`Ms`): OSC 52.
 const COPIES: &str = r"\E]52;%p1%s;%p2%s\007";
 
 impl vte::Perform for Capabilities {
+    fn osc_dispatch(&mut self, params: &[&[u8]], _bell_terminated: bool) {
+        if params.first() == Some(&b"7501".as_slice()) {
+            self.apply_osc7501(params);
+        }
+    }
+
     fn hook(&mut self, _: &vte::Params, intermediates: &[u8], _: bool, action: char) {
         self.names = (intermediates == b"+" && action == 'q').then(Vec::new);
     }
@@ -295,7 +473,7 @@ mod tests {
         // Kitty's keyboard, the background's color, reading the clipboard, the terminal's name: a
         // program that asks learns it has none of them from the answer to the DA1 it asks with them.
         let asks = "\x1b[?u\x1b]11;?\x1b\\\x1b]52;c;?\x07\x1b[>q\x1b[c";
-        assert_eq!(heard((80, 24), asks), Asked { answers: PRIMARY.into(), copied: None });
+        assert_eq!(heard((80, 24), asks), Asked { answers: PRIMARY.into(), copied: None, program_status: None });
     }
 
     #[test]
@@ -347,5 +525,62 @@ mod tests {
         }
         let overlong = format!("\x1bP+q{}\x1b\\", "41".repeat(MOST_NAMES));
         assert_eq!(answers((80, 24), &overlong), "");
+    }
+
+    #[test]
+    fn osc_7501_parses_colon_semicolon_split_chunks_and_multi_record_precedence() {
+        let mut copy = Asks::new(Cells { cols: 80, rows: 24 });
+
+        // Colon-separated spec format with percent-encoding and unencoded colon in msg.
+        let got = copy.heard(b"\x1b]7501;state=working:msg=Compiling%20crate: step 1\x07");
+        assert_eq!(
+            got.program_status,
+            Some(Some(ProgramStatus {
+                state: "working".into(),
+                kind: None,
+                detail: Some("Compiling crate: step 1".into()),
+            }))
+        );
+
+        // Child `error` elevates over root `working`, split across two reads.
+        assert_eq!(copy.heard(b"\x1b]7501;id=tool/1;state=err").program_status, None);
+        let got = copy.heard(b"or;detail=Exit%20101\x1b\\");
+        assert_eq!(
+            got.program_status,
+            Some(Some(ProgramStatus { state: "error".into(), kind: None, detail: Some("Exit 101".into()) }))
+        );
+
+        // Child `blocked` elevates over child `error`.
+        let got = copy.heard(b"\x1b]7501;id=tool/2:state=blocked:kind=permission:title=Allow%20rm%3F\x07");
+        assert_eq!(
+            got.program_status,
+            Some(Some(ProgramStatus {
+                state: "blocked".into(),
+                kind: Some("permission".into()),
+                detail: Some("Allow rm?".into()),
+            }))
+        );
+
+        // Root `done` clears stale child records and surfaces `done`.
+        let got = copy.heard(b"\x1b]7501;state=done:msg=All%20passed\x07");
+        assert_eq!(
+            got.program_status,
+            Some(Some(ProgramStatus { state: "done".into(), kind: None, detail: Some("All passed".into()) }))
+        );
+
+        // Repeated identical status emits no redundant change; `clear`/`idle` resets to `None`.
+        assert_eq!(copy.heard(b"\x1b]7501;state=done:msg=All%20passed\x07").program_status, None);
+        assert_eq!(copy.heard(b"\x1b]7501;state=idle\x07").program_status, Some(None));
+        assert_eq!(copy.heard(b"\x1b]7501;state=clear\x07").program_status, None);
+
+        // Hostile / overlong / unknown states are safely ignored and control chars stripped.
+        let overlong = format!("\x1b]7501;state=working:msg={}\x07", "a".repeat(MAX_OSC7501_BYTES + 10));
+        assert_eq!(copy.heard(overlong.as_bytes()).program_status, None);
+        assert_eq!(copy.heard(b"\x1b]7501;state=bogus\x07").program_status, None);
+        let got = copy.heard(b"\x1b]7501;state=error:msg=bad%00%07%1bline\x07");
+        assert_eq!(
+            got.program_status,
+            Some(Some(ProgramStatus { state: "error".into(), kind: None, detail: Some("badline".into()) }))
+        );
     }
 }

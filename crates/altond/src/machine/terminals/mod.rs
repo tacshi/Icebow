@@ -17,7 +17,7 @@ use std::{
 };
 
 use alton_link::{PortProbe, probe_local_async};
-use alton_proto::{Bytes, Cells, DevServer, DeviceId, Ran, SessionId, Shell, TerminalId};
+use alton_proto::{Bytes, Cells, DevServer, DeviceId, ProgramStatus, Ran, SessionId, Shell, TerminalId};
 use anyhow::{Context, Result, anyhow};
 use portable_pty::{Child, ChildKiller, CommandBuilder, MasterPty, PtySize, native_pty_system};
 use tokio::sync::{broadcast, oneshot};
@@ -124,15 +124,15 @@ impl Process {
         held(&self.input).as_ref().is_some_and(|input| input.send(data.to_vec()).is_ok())
     }
 
-    /// The program printed `data`: what it asked of its terminal there is answered, and what it
-    /// copied goes out for the device it is used from.
-    fn heard(&self, data: &[u8]) -> Option<Out> {
+    /// The program printed `data`: what it asked of its terminal there is answered, what it copied
+    /// goes out for the device it is used from, and any OSC 7501 status shift is reported.
+    fn heard(&self, data: &[u8]) -> (Option<Out>, Option<Option<ProgramStatus>>) {
         let asked = held(&self.asks).heard(data);
         if !asked.answers.is_empty() {
             self.write(&asked.answers);
         }
-        let text = asked.copied?;
-        Some(Out::Copied { text: Arc::from(text), to: held(&self.used_from).clone() })
+        let copied = asked.copied.map(|text| Out::Copied { text: Arc::from(text), to: held(&self.used_from).clone() });
+        (copied, asked.program_status)
     }
 
     fn resize(&self, size: Cells) -> Result<()> {
@@ -197,14 +197,25 @@ impl Pty {
         self.touched.store(TOUCH.fetch_add(1, Ordering::Relaxed), Ordering::Relaxed);
     }
 
-    fn show(&self, data: &[u8]) {
+    fn show(&self, data: &[u8]) -> bool {
         self.touch();
-        if let Some(copied) = self.process.as_ref().and_then(|process| process.heard(data)) {
-            let _ = self.out.send(copied);
+        let mut status_changed = false;
+        if let Some((copied, status)) = self.process.as_ref().map(|process| process.heard(data)) {
+            if let Some(copied) = copied {
+                let _ = self.out.send(copied);
+            }
+            if let Some(next_status) = status {
+                let mut shell = held(&self.shell);
+                if shell.program_status != next_status {
+                    shell.program_status = next_status;
+                    status_changed = true;
+                }
+            }
         }
         let mut tail = held(&self.tail);
         tail.keep(data);
         let _ = self.out.send(Out::Data(Arc::from(data)));
+        status_changed
     }
 }
 
@@ -337,6 +348,16 @@ fn describe_shell(shell: &Shell) -> String {
         parts.push(folder.to_owned());
     }
     parts.push(status);
+    if let Some(ps) = &shell.program_status {
+        let mut text = ps.state.clone();
+        if let Some(kind) = ps.kind.as_deref() {
+            text.push_str(&format!(" ({kind})"));
+        }
+        if let Some(detail) = ps.detail.as_deref() {
+            text.push_str(&format!(": {detail}"));
+        }
+        parts.push(text);
+    }
     parts.join(", ")
 }
 
@@ -643,6 +664,7 @@ impl Terminals {
             agent: false,
             command: command_text,
             dev_server,
+            program_status: None,
         };
         let process = Process {
             input: Mutex::new(Some(input)),
@@ -694,6 +716,9 @@ impl Terminals {
         let id = {
             let mut shell = held(&pty.shell);
             shell.ended = Some(code);
+            if shell.program_status.as_ref().is_some_and(|ps| matches!(ps.state.as_str(), "working" | "blocked")) {
+                shell.program_status = None;
+            }
             shell.id.clone()
         };
         if let Some(report) = report {
@@ -741,14 +766,15 @@ impl Terminals {
                         agent: true,
                         command: None,
                         dev_server: None,
+                        program_status: None,
                     },
                     None,
                 )
             });
             (pty.clone(), new)
         };
-        pty.show(shown.as_bytes());
-        if new {
+        let status_changed = pty.show(shown.as_bytes());
+        if new || status_changed {
             self.told();
         }
     }
@@ -941,7 +967,9 @@ fn read(mut reader: Box<dyn Read + Send>, pty: &Pty, terminals: &Terminals) {
                 let bytes: &[u8] = compacted.as_ref();
                 #[cfg(not(windows))]
                 let bytes = &chunk[..n];
-                pty.show(bytes);
+                if pty.show(bytes) {
+                    terminals.told();
+                }
                 let maybe_url_hint = bytes.contains(&b':') || bytes.windows(4).any(|w| w.eq_ignore_ascii_case(b"port"));
                 if maybe_url_hint {
                     let (is_dev, rows, id) = {
@@ -1148,6 +1176,37 @@ mod tests {
         assert!(terminals.input(&shell.id, b"x", None).is_err());
     }
 
+    #[cfg(not(windows))]
+    #[test]
+    fn osc_7501_in_a_live_shell_updates_shell_program_status_and_broadcasts_listing() {
+        let terminals = Arc::new(Terminals::default());
+        let shell = terminals.open(&std::env::temp_dir(), None, SIZE).unwrap();
+        let mut listing = terminals.listen();
+        let cmd = b"printf '\\033]7501;state=working:msg=building\\007'; sleep 0.05; printf '\\033]7501;state=done:msg=ready\\007'\r";
+        terminals.input(&shell.id, cmd, None).unwrap();
+
+        let until = Instant::now() + Duration::from_secs(10);
+        let mut saw_working = false;
+        let mut saw_done = false;
+        while Instant::now() < until && !(saw_working && saw_done) {
+            while let Ok(shells) = listing.try_recv() {
+                if let Some(cur) = shells.iter().find(|s| s.id == shell.id) {
+                    match cur.program_status.as_ref().map(|p| (p.state.as_str(), p.detail.as_deref())) {
+                        Some(("working", Some("building"))) => saw_working = true,
+                        Some(("done", Some("ready"))) => saw_done = true,
+                        _ => {}
+                    }
+                }
+            }
+            if !(saw_working && saw_done) {
+                std::thread::sleep(Duration::from_millis(20));
+            }
+        }
+        assert!(saw_working, "expected live OSC 7501 working broadcast, listed={:?}", terminals.list());
+        assert!(saw_done, "expected live OSC 7501 done broadcast, listed={:?}", terminals.list());
+        terminals.close(&shell.id).unwrap();
+    }
+
     #[test]
     fn what_the_agent_ran_is_a_terminal_of_its_session_that_takes_no_typing() {
         let terminals = Terminals::default();
@@ -1220,6 +1279,7 @@ mod tests {
                 agent: false,
                 command: None,
                 dev_server: None,
+                program_status: None,
             },
             None,
         );
@@ -1237,6 +1297,7 @@ mod tests {
                 agent: false,
                 command: Some("claude login".into()),
                 dev_server: None,
+                program_status: None,
             },
             None,
             true,
@@ -1255,6 +1316,7 @@ mod tests {
                 agent: false,
                 command: None,
                 dev_server: None,
+                program_status: None,
             },
             None,
         );
@@ -1302,6 +1364,7 @@ mod tests {
             agent: false,
             command: None,
             dev_server: None,
+            program_status: None,
         };
         let earlier_stage = Shell {
             id: TerminalId("t-earlier".into()),
@@ -1314,6 +1377,7 @@ mod tests {
             agent: false,
             command: None,
             dev_server: None,
+            program_status: None,
         };
         let signin = Shell {
             id: TerminalId("t-signin".into()),
@@ -1326,6 +1390,7 @@ mod tests {
             agent: false,
             command: Some("claude login".into()),
             dev_server: None,
+            program_status: None,
         };
         let other_run = Shell {
             id: TerminalId("t-other-run".into()),
@@ -1338,6 +1403,7 @@ mod tests {
             agent: false,
             command: Some("cargo test".into()),
             dev_server: None,
+            program_status: None,
         };
         let other_dev = Shell {
             id: TerminalId("t-other-dev".into()),
@@ -1350,6 +1416,7 @@ mod tests {
             agent: false,
             command: Some("npm run dev".into()),
             dev_server: Some(DevServer { name: Some("web".into()), port: Some(5173), url: None }),
+            program_status: None,
         };
         let other_agent = Shell {
             id: TerminalId("agent-w1240".into()),
@@ -1362,6 +1429,7 @@ mod tests {
             agent: true,
             command: None,
             dev_server: None,
+            program_status: None,
         };
 
         assert!(visible_to_session(&unowned_stage, &current));

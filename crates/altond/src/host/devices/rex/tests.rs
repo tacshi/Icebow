@@ -1552,4 +1552,22 @@ fn select_program_status_prefers_finished_root_over_stale_child_blocked_and_fall
         select_program_status(&multi_blocked),
         (Some("blocked".into()), Some("question".into()), Some("Latest prompt".into()))
     );
+
+    // `error` takes precedence over `working`, while `blocked` still takes precedence over `error`.
+    let working_and_error = vec![
+        json!({ "state": "working", "message": "Running checks" }),
+        json!({ "id": "step/2", "state": "error", "detail": "Exit 101: tests failed" }),
+    ];
+    assert_eq!(
+        select_program_status(&working_and_error),
+        (Some("error".into()), None, Some("Exit 101: tests failed".into()))
+    );
+    let error_and_blocked = vec![
+        json!({ "id": "step/1", "state": "error", "detail": "Build failed" }),
+        json!({ "id": "step/2", "state": "blocked", "kind": "permission", "detail": "Retry?" }),
+    ];
+    assert_eq!(
+        select_program_status(&error_and_blocked),
+        (Some("blocked".into()), Some("permission".into()), Some("Retry?".into()))
+    );
 }
