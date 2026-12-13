@@ -35,13 +35,12 @@ unsafe extern "C" {}
 const SPEECH_NOT_DETERMINED: isize = 0;
 const SPEECH_AUTHORIZED: isize = 3;
 
-// AVAudioSessionRecordPermission FourCC values
-const RECORD_UNDETERMINED: usize = 0x756e_6474; // 'undt'
-const RECORD_GRANTED: usize = 0x6772_616e; // 'gran'
+// AVAudioApplicationRecordPermission / AVAudioSessionRecordPermission FourCC values
+const RECORD_UNDETERMINED: usize = u32::from_be_bytes(*b"undt") as usize;
+const RECORD_GRANTED: usize = u32::from_be_bytes(*b"grnt") as usize;
 
-// AVAudioSessionCategoryOptions
-const OPTION_DUCK_OTHERS: usize = 0x2;
-const OPTION_ALLOW_BLUETOOTH: usize = 0x4;
+// AVAudioSessionCategoryOptions (valid with AVAudioSessionCategoryRecord)
+const OPTION_ALLOW_BLUETOOTH_HFP: usize = 0x4;
 
 // AVAudioSessionSetActiveOptions
 const NOTIFY_OTHERS_ON_DEACTIVATION: usize = 1;
@@ -130,7 +129,7 @@ fn check_mic_permission(generation: u64, tx: UnboundedSender<Event>) {
         let _ = tx.send(Event::Error("Audio session could not be opened.".to_owned()));
         return;
     };
-    let permission: usize = unsafe { msg_send![&*session, recordPermission] };
+    let permission = current_record_permission(&session);
     match permission {
         RECORD_GRANTED => {
             if let Err(why) = begin_recording(generation, &session, tx.clone()) {
@@ -165,13 +164,34 @@ fn check_mic_permission(generation: u64, tx: UnboundedSender<Event>) {
                     }
                 });
             });
-            unsafe {
-                let _: () = msg_send![&*session, requestRecordPermission: &*block];
-            }
+            request_record_permission(&session, &block);
         }
         _ => {
             let _ =
                 tx.send(Event::Error("Allow Microphone access in iOS Settings to dictate into the Line.".to_owned()));
+        }
+    }
+}
+
+fn current_record_permission(session: &AnyObject) -> usize {
+    if let Some(app_cls) = AnyClass::get(c"AVAudioApplication") {
+        let app: Option<Retained<AnyObject>> = unsafe { msg_send![app_cls, sharedInstance] };
+        if let Some(app) = app {
+            let raw: isize = unsafe { msg_send![&*app, recordPermission] };
+            return raw as usize;
+        }
+    }
+    unsafe { msg_send![session, recordPermission] }
+}
+
+fn request_record_permission(session: &AnyObject, block: &block2::Block<dyn Fn(Bool)>) {
+    if let Some(app_cls) = AnyClass::get(c"AVAudioApplication") {
+        unsafe {
+            let _: () = msg_send![app_cls, requestRecordPermissionWithCompletionHandler: block];
+        }
+    } else {
+        unsafe {
+            let _: () = msg_send![session, requestRecordPermission: block];
         }
     }
 }
@@ -185,7 +205,7 @@ fn begin_recording(generation: u64, session: &AnyObject, tx: UnboundedSender<Eve
             session,
             setCategory: category,
             mode: mode,
-            options: OPTION_DUCK_OTHERS | OPTION_ALLOW_BLUETOOTH,
+            options: OPTION_ALLOW_BLUETOOTH_HFP,
             error: &mut err
         ]
     };
@@ -215,7 +235,6 @@ fn begin_recording(generation: u64, session: &AnyObject, tx: UnboundedSender<Eve
     let recognizer = recognizer.ok_or("Speech recognition is not available for your current language.")?;
     let available: Bool = unsafe { msg_send![&*recognizer, isAvailable] };
     if !available.as_bool() {
-        deactivate_session(session);
         return Err("Speech recognition is currently unavailable.".to_owned());
     }
 
@@ -239,13 +258,11 @@ fn begin_recording(generation: u64, session: &AnyObject, tx: UnboundedSender<Eve
 
     let input_node: Option<Retained<AnyObject>> = unsafe { msg_send![&*engine, inputNode] };
     let Some(input_node) = input_node else {
-        deactivate_session(session);
         return Err("No microphone input is available on this device.".to_owned());
     };
     let input_format: Option<Retained<AnyObject>> = unsafe { msg_send![&*input_node, inputFormatForBus: 0_usize] };
     let output_format: Option<Retained<AnyObject>> = unsafe { msg_send![&*input_node, outputFormatForBus: 0_usize] };
     let (Some(input_format), Some(output_format)) = (input_format, output_format) else {
-        deactivate_session(session);
         return Err("No microphone audio format is available.".to_owned());
     };
     let in_rate: f64 = unsafe { msg_send![&*input_format, sampleRate] };
@@ -253,11 +270,9 @@ fn begin_recording(generation: u64, session: &AnyObject, tx: UnboundedSender<Eve
     let out_rate: f64 = unsafe { msg_send![&*output_format, sampleRate] };
     let out_channels: u32 = unsafe { msg_send![&*output_format, channelCount] };
     if in_rate <= 0.0 || in_channels == 0 || out_rate <= 0.0 || out_channels == 0 {
-        deactivate_session(session);
         return Err("No microphone is available on this device.".to_owned());
     }
     if (in_rate - out_rate).abs() > 0.5 {
-        deactivate_session(session);
         return Err("Microphone audio route is switching sample rates; try again.".to_owned());
     }
 
@@ -358,7 +373,6 @@ fn begin_recording(generation: u64, session: &AnyObject, tx: UnboundedSender<Eve
         unsafe {
             let _: () = msg_send![&*input_node, removeTapOnBus: 0_usize];
         }
-        deactivate_session(session);
         return Err("Could not start speech recognition.".to_owned());
     };
 
@@ -372,7 +386,6 @@ fn begin_recording(generation: u64, session: &AnyObject, tx: UnboundedSender<Eve
             let _: () = msg_send![&*input_node, removeTapOnBus: 0_usize];
             let _: () = msg_send![&*task, cancel];
         }
-        deactivate_session(session);
         return Err(error_message(err, "Could not start listening from the microphone."));
     }
 
