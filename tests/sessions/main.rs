@@ -1909,3 +1909,33 @@ fn starting_a_new_session_on_a_phone_keeps_one_page_when_the_host_assigns_its_id
     assert_eq!(phone.screen().id("id:feed")?, second_feed);
     Ok(())
 }
+
+#[test]
+fn visible_done_sessions_sync_before_opening_so_clicking_never_flashes_an_empty_response() -> Result<(), String> {
+    let bench = Bench::new("visible-sync");
+    let host = bench.host(5);
+    {
+        let mut creator = bench.on(nsh_core::platform::Os::MacOs, PANES);
+        creator.wait_for("Nothing here yet")?;
+        say(&mut creator, "List the products")?;
+        creator.wait_for(FOLDED)?;
+    }
+
+    // Reopen a brand new app window where w1 is listed in Done, never opened yet.
+    let mut app = bench.on(nsh_core::platform::Os::MacOs, PANES);
+    app.wait_for("id:session-w1")?;
+    // Allow proactive visible-session sync to finish while w1 is still unopened.
+    std::thread::sleep(Duration::from_millis(250));
+    app.settle();
+
+    // Stop the host BEFORE clicking w1: if w1 was not already synced while visible in the inbox,
+    // clicking it could never retrieve its answer.
+    drop(host);
+    app.press("id:session-w1")?;
+    app.wait_for(FOLDED)?;
+    assert!(
+        app.screen().count("text:/^Opening/")? == 0,
+        "already-visible Done session must render its synced conversation immediately"
+    );
+    Ok(())
+}

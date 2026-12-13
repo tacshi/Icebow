@@ -225,7 +225,10 @@ impl Host {
     }
 
     fn should_retain_steps(sessions: &[SessionSummary], open_now: Option<&SessionId>, id: &SessionId) -> bool {
-        open_now == Some(id) || sessions.iter().any(|s| s.id == *id && !s.archived)
+        // Retain steps for every session the host still knows (including archived ones the user
+        // opened) so `Host.steps` stays in lockstep with `alton-client`'s watched set and reopening
+        // a previously synced session never misses its timeline.
+        open_now == Some(id) || Self::is_session_known(sessions, id)
     }
 
     fn prune_session_caches(&self, sessions: &[SessionSummary]) {

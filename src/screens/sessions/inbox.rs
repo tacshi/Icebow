@@ -2,7 +2,14 @@
 //! person, it is pinned, it works, it is done or settled), and the row that shows it, with what can
 //! be done to it from there.
 
-use std::rc::Rc;
+use std::{
+    cell::Cell,
+    collections::{HashMap, HashSet},
+    hash::Hash,
+    path::PathBuf,
+    rc::Rc,
+    time::Duration,
+};
 
 use alton_proto::{Call, CiState, PrOffer, RexHostDetail, RexHostState, SessionId, SessionState, SessionSummary};
 use nsh_base::theme;
@@ -21,6 +28,13 @@ use crate::{
 };
 
 const INBOX_PAGE_CAP: usize = 60;
+/// Maximum number of visible sessions proactively synced per host. Kept well below `alton-client`'s
+/// `MAX_WATCHED` (96) so explicitly opened sessions, Glance tiles, and Beside sessions never cause
+/// watch-eviction thrashing against the inbox set.
+const VISIBLE_SYNC_CAP: usize = 48;
+/// Maximum number of search matches proactively synced per host after the user pauses typing.
+const SEARCH_SYNC_CAP: usize = 16;
+const SEARCH_SYNC_DEBOUNCE: Duration = Duration::from_millis(200);
 
 type Holds = fn(Desk, &Listed) -> bool;
 
@@ -364,7 +378,169 @@ pub(super) fn inbox(desk: Desk, rex_open: rex::Open) -> (impl IntoElement, impl 
     let groups =
         view().child(view().gap_3().style_when(looking, |s| s.hidden()).child(groups)).child(when(looking, results));
     let folds = view().style_when(looking, |s| s.hidden()).child(folds);
+
+    // Proactively sync visible sessions across all hosts so opening any listed session renders its
+    // full latest timeline immediately instead of flashing an empty response while loading.
+    let debounced_found: Signal<Option<Vec<(PathBuf, SessionId)>>> = signal(None);
+    let search_sync_gen = Rc::new(Cell::new(0u64));
+    effect(move || {
+        let next = found.with(|list| list.as_ref().map(|items| items.iter().map(Listed::key).collect::<Vec<_>>()));
+        let epoch = search_sync_gen.get().wrapping_add(1);
+        search_sync_gen.set(epoch);
+        match next {
+            None => debounced_found.set(None),
+            Some(keys) => {
+                let gen_ref = Rc::clone(&search_sync_gen);
+                drop(spawn(async move {
+                    timer(SEARCH_SYNC_DEBOUNCE).await;
+                    if gen_ref.get() == epoch {
+                        let _ = debounced_found.try_set(Some(keys));
+                    }
+                }));
+            }
+        }
+    });
+    let sync_targets = computed(move || {
+        let all = desk.sessions();
+        let mut open_ids: Vec<(PathBuf, SessionId)> = Vec::new();
+        let current = desk.current();
+        if let Some(open) = current.open_session() {
+            open_ids.push((current.place().home().clone(), open.id));
+        }
+        if let Some((beside_host, beside_id)) = desk.stage().beside() {
+            open_ids.push((beside_host.place().home().clone(), beside_id));
+        }
+        let settled_visible = on_alton() && desk.settled_open().get() && !looking();
+        let found_keys = debounced_found.get();
+        let pairs: Vec<(PathBuf, &SessionSummary)> =
+            all.iter().map(|listed| (listed.host.place().home().clone(), &listed.session)).collect();
+        visible_sessions_to_sync(
+            &pairs,
+            &open_ids,
+            settled_visible,
+            show_all_done.get(),
+            show_all_settled.get(),
+            found_keys.as_deref(),
+            VISIBLE_SYNC_CAP,
+        )
+    });
+    effect(move || {
+        let targets = sync_targets.get();
+        untracked(|| {
+            let hosts = desk.hosts();
+            for (home, id) in targets {
+                if let Some(host) = hosts.iter().find(|h| *h.place().home() == home) {
+                    host.follow(&id);
+                }
+            }
+        });
+    });
+
     (groups, folds)
+}
+
+/// Selects the ordered list of `(host, session_id)` pairs that should be proactively watched so
+/// every visible session in the sidebar is already synced before the user opens it.
+///
+/// Priority per host (up to `per_host_cap` per host):
+/// 1. Currently open and Beside sessions, plus their non-archived sidecars
+/// 2. Needs you
+/// 3. Working (newest begun first, matching the UI)
+/// 4. Pinned
+/// 5. Search results (when searching, up to `SEARCH_SYNC_CAP` per host)
+/// 6. Visible Done sessions
+/// 7. Visible Settled sessions (only when the Settled fold is expanded and not searching)
+fn visible_sessions_to_sync<K: Clone + Eq + Hash>(
+    sessions: &[(K, &SessionSummary)],
+    open_ids: &[(K, SessionId)],
+    settled_visible: bool,
+    show_all_done: bool,
+    show_all_settled: bool,
+    found: Option<&[(K, SessionId)]>,
+    per_host_cap: usize,
+) -> Vec<(K, SessionId)> {
+    let mut out: Vec<(K, SessionId)> = Vec::new();
+    let mut seen: HashSet<(K, SessionId)> = HashSet::new();
+    let mut per_host: HashMap<K, usize> = HashMap::new();
+    let mut push = |host: &K, id: &SessionId| -> bool {
+        let count = per_host.entry(host.clone()).or_insert(0);
+        if *count >= per_host_cap {
+            return false;
+        }
+        let key = (host.clone(), id.clone());
+        if seen.insert(key.clone()) {
+            *count += 1;
+            out.push(key);
+            true
+        } else {
+            false
+        }
+    };
+
+    // 1. Open and Beside sessions + their non-archived sidecars.
+    for (host, id) in open_ids {
+        push(host, id);
+    }
+    for (host, session) in sessions {
+        if !session.archived
+            && let Some(role) = &session.role
+            && open_ids.iter().any(|(open_host, open_id)| open_host == host && *open_id == role.parent)
+        {
+            push(host, &session.id);
+        }
+    }
+
+    // 2. Needs you.
+    for (host, session) in sessions {
+        if session.role.is_none() && needs_you(session) {
+            push(host, &session.id);
+        }
+    }
+
+    // 3. Working (newest begun first).
+    let mut working: Vec<&(K, &SessionSummary)> =
+        sessions.iter().filter(|(_, session)| session.role.is_none() && in_working(session)).collect();
+    working.sort_by_key(|(_, session)| std::cmp::Reverse(session_begun(session)));
+    for (host, session) in working {
+        push(host, &session.id);
+    }
+
+    // 4. Pinned.
+    for (host, session) in sessions {
+        if session.role.is_none() && in_pinned(session) {
+            push(host, &session.id);
+        }
+    }
+
+    // 5. Search results (when searching), capped per host.
+    if let Some(matches) = found {
+        let mut search_per_host: HashMap<K, usize> = HashMap::new();
+        for (host, id) in matches {
+            let used = search_per_host.entry(host.clone()).or_insert(0);
+            if *used >= SEARCH_SYNC_CAP {
+                continue;
+            }
+            if push(host, id) {
+                *used += 1;
+            }
+        }
+    }
+
+    // 6. Visible Done sessions.
+    let done_limit = if show_all_done { usize::MAX } else { INBOX_PAGE_CAP };
+    for (host, session) in sessions.iter().filter(|(_, s)| s.role.is_none() && in_done(s)).take(done_limit) {
+        push(host, &session.id);
+    }
+
+    // 7. Visible Settled sessions (only when expanded and not searching).
+    if settled_visible && found.is_none() {
+        let settled_limit = if show_all_settled { usize::MAX } else { INBOX_PAGE_CAP };
+        for (host, session) in sessions.iter().filter(|(_, s)| s.role.is_none() && in_settled(s)).take(settled_limit) {
+            push(host, &session.id);
+        }
+    }
+
+    out
 }
 
 /// Whether a session is listed under Needs you.
@@ -843,5 +1019,73 @@ mod tests {
 
         let archived_pinned = SessionSummary { archived: true, ..pinned_done };
         assert!(!in_pinned(&archived_pinned));
+    }
+
+    #[test]
+    fn visible_sessions_to_sync_skips_collapsed_settled_prioritizes_active_and_caps_per_host() {
+        let mk = |id: &str, state: SessionState, settled: bool, pinned: bool, created_ms: u64| SessionSummary {
+            state,
+            settled,
+            pinned,
+            created_ms,
+            ..gone(&SessionId(id.into()))
+        };
+        let waiting = mk("w-wait", SessionState::Waiting, false, false, 10);
+        let work_old = mk("w-work-old", SessionState::Running, false, false, 20);
+        let work_new = mk("w-work-new", SessionState::Running, false, false, 50);
+        let pinned = mk("w-pin", SessionState::Done, false, true, 15);
+        let done_mac = mk("w-done-mac", SessionState::Done, false, false, 30);
+        let done_pc = mk("w199", SessionState::Done, false, false, 40);
+        let settled_pc = mk("w-settled", SessionState::Done, true, false, 5);
+        let sidecar = SessionSummary {
+            role: Some(alton_proto::SessionSidecar {
+                agent_id: "codex-acp".into(),
+                handle: "codex".into(),
+                label: "Codex".into(),
+                parent: SessionId("w-work-new".into()),
+                access: alton_proto::SidecarAccess::ReadOnly,
+                model: None,
+            }),
+            ..mk("w-sidecar", SessionState::Done, false, false, 51)
+        };
+        let sessions = vec![
+            ("mac", &done_mac),
+            ("pc", &settled_pc),
+            ("pc", &done_pc),
+            ("mac", &work_old),
+            ("mac", &pinned),
+            ("mac", &waiting),
+            ("mac", &work_new),
+            ("mac", &sidecar),
+        ];
+        let open = vec![("mac", SessionId("w-work-new".into()))];
+
+        // Settled collapsed: synced in strict priority order, settled skipped, remote pc done included.
+        let collapsed = visible_sessions_to_sync(&sessions, &open, false, false, false, None, 48);
+        let ids: Vec<(&str, &str)> = collapsed.iter().map(|(h, id)| (*h, id.0.as_str())).collect();
+        assert_eq!(
+            ids,
+            vec![
+                ("mac", "w-work-new"),
+                ("mac", "w-sidecar"),
+                ("mac", "w-wait"),
+                ("mac", "w-work-old"),
+                ("mac", "w-pin"),
+                ("mac", "w-done-mac"),
+                ("pc", "w199"),
+            ]
+        );
+
+        // Settled expanded: settled session is now included.
+        let expanded = visible_sessions_to_sync(&sessions, &open, true, false, false, None, 48);
+        assert!(expanded.iter().any(|(h, id)| *h == "pc" && id.0 == "w-settled"));
+
+        // Search results take priority over Done even when Done is crowded and Settled is collapsed.
+        let found = vec![("pc", SessionId("w-settled".into()))];
+        let searched = visible_sessions_to_sync(&sessions, &open, false, false, false, Some(&found), 2);
+        let pc_ids: Vec<&str> = searched.iter().filter(|(h, _)| *h == "pc").map(|(_, id)| id.0.as_str()).collect();
+        assert_eq!(pc_ids, vec!["w-settled", "w199"]);
+        let mac_count = searched.iter().filter(|(h, _)| *h == "mac").count();
+        assert_eq!(mac_count, 2, "per-host cap must bound each host independently");
     }
 }
