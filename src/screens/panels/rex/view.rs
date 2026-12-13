@@ -18,8 +18,8 @@ use crate::{
     screens::{settings, terminal::keys},
     ui::{
         Corner, FolderBrowser, INSTANT, Icon, Ink, Listing, MinimapPulse, STRONG, Size, SwipeRule, TerminalDockTab,
-        Type, Variant, button, corner, gh_meta_pill, hint_on, icon, icon_of, icon_text_button, ink, label, note,
-        path_line, pressable, small, small_icon_button, small_icon_button_of, swipe_committed, swipe_exit,
+        Type, Variant, button, compact, corner, gh_meta_pill, hint_on, icon, icon_of, icon_text_button, ink, label,
+        note, path_line, pressable, small, small_icon_button, small_icon_button_of, swipe_committed, swipe_exit,
         swipe_spring, system_menu, terminal_minimap_hud, terminal_tab_dock,
     },
 };
@@ -474,60 +474,17 @@ fn detail_pane(desk: Desk, host: Host, open: Open, target: RexTarget) -> impl In
         }]
     });
     let adding_pane = computed(move || cache.with(|c| c.adding_pane));
-    let tabs_active_block = target.block_id.clone();
     let add_target = target.clone();
-    let do_add_pane = Rc::new(move || {
+    let do_add_pane: Rc<dyn Fn()> = Rc::new(move || {
         let cwd = snapshot_memo.with_untracked(|s| {
             s.as_ref().and_then(|snap| snap.pwd.as_deref().map(clean_rex_pwd).filter(|p| !p.is_empty()))
         });
-        host.rex_add_pane(
-            add_target.host_id.clone(),
-            add_target.session_id.clone(),
-            Some(add_target.block_id.clone()),
-            cwd,
-        );
+        add_pane_for_target(host, &add_target, cwd);
     });
     let close_active_block = target.block_id.clone();
-    let do_close_pane = Rc::new(move |closed: RexTarget| {
-        if closed.block_id == close_active_block {
-            let panes = session_tabs_memo.get_untracked();
-            if let Some(pos) = panes.iter().position(|p| p.target.block_id == closed.block_id) {
-                let next = pos.checked_sub(1).and_then(|i| panes.get(i)).or_else(|| panes.get(pos + 1));
-                if let Some(sibling) = next {
-                    open.pick(desk, host, sibling.target.clone());
-                } else {
-                    open.close();
-                }
-            } else {
-                open.close();
-            }
-        }
-        host.rex_close_pane(closed.host_id, closed.session_id, closed.block_id);
-    });
-
-    let desktop_add = do_add_pane.clone();
-    let desktop_close = do_close_pane.clone();
-    let pane_tabs = is_desktop().then(move || {
-        let desktop_add = desktop_add.clone();
-        let desktop_close = desktop_close.clone();
-        dynamic(move || {
-            let panes = session_tabs_memo.get();
-            let active_block = tabs_active_block.clone();
-            let on_add = desktop_add.clone();
-            let on_close = desktop_close.clone();
-            untracked(move || {
-                pane_tabs_bar(
-                    panes,
-                    active_block,
-                    move || adding_pane.get(),
-                    move |picked| {
-                        open.pick(desk, host, picked);
-                    },
-                    move || on_add(),
-                    move |closed| on_close(closed),
-                )
-            })
-        })
+    let do_close_pane: Rc<dyn Fn(RexTarget)> = Rc::new(move |closed: RexTarget| {
+        let panes = session_tabs_memo.get_untracked();
+        close_pane_for_session(desk, host, open, &panes, &close_active_block, closed);
     });
 
     let strip_target = target.clone();
@@ -685,20 +642,16 @@ fn detail_pane(desk: Desk, host: Host, open: Open, target: RexTarget) -> impl In
         {
             let retry_target = retry_target.clone();
             return Some(
-                view()
-                    .absolute()
-                    .inset(px(0.0))
-                    .items_center()
-                    .justify_center()
-                    .bg(|| theme().background)
-                    .child(empty_state_with_action(err, "Reconnect", move || {
+                view().absolute().inset(px(0.0)).items_center().justify_center().bg(|| theme().background).child(
+                    empty_state_with_action(err, "Reconnect", move || {
                         host.rex_refresh_stream(
                             retry_target.host_id.clone(),
                             retry_target.session_id.clone(),
                             retry_target.block_id.clone(),
                             Some(DEFAULT_READ_LINES),
                         );
-                    })),
+                    }),
+                ),
             );
         }
         if cache.with(|c| c.pane_loading) && snapshot.is_none() {
@@ -747,18 +700,16 @@ fn detail_pane(desk: Desk, host: Host, open: Open, target: RexTarget) -> impl In
                         .number_of_lines(2_u32)
                         .text_color(|| theme().destructive),
                 )
-                .child(
-                    button(Variant::Default, Size::Sm, "Reconnect")
-                        .test_id("rex-stream-reconnect")
-                        .on_press(move || {
-                            host.rex_refresh_stream(
-                                retry_target.host_id.clone(),
-                                retry_target.session_id.clone(),
-                                retry_target.block_id.clone(),
-                                Some(DEFAULT_READ_LINES),
-                            );
-                        }),
-                ),
+                .child(button(Variant::Default, Size::Sm, "Reconnect").test_id("rex-stream-reconnect").on_press(
+                    move || {
+                        host.rex_refresh_stream(
+                            retry_target.host_id.clone(),
+                            retry_target.session_id.clone(),
+                            retry_target.block_id.clone(),
+                            Some(DEFAULT_READ_LINES),
+                        );
+                    },
+                )),
         )
     });
 
@@ -964,7 +915,6 @@ fn detail_pane(desk: Desk, host: Host, open: Open, target: RexTarget) -> impl In
         .min_w(px(0.0))
         .min_h(px(0.0))
         .bg(|| theme().background)
-        .child(pane_tabs)
         .child(context_strip)
         .child(stream_error_strip)
         .child(attention_strip)
@@ -973,9 +923,101 @@ fn detail_pane(desk: Desk, host: Host, open: Open, target: RexTarget) -> impl In
         .child(mobile_keys)
 }
 
-/// Horizontal Alton-style tab strip for switching, creating (`+`), and closing (`×`) panes
-/// within a Rex session.
-pub(super) fn pane_tabs_bar(
+fn add_pane_for_target(host: Host, target: &RexTarget, cwd: Option<String>) {
+    host.rex_add_pane(target.host_id.clone(), target.session_id.clone(), Some(target.block_id.clone()), cwd);
+}
+
+fn close_pane_for_session(
+    desk: Desk,
+    host: Host,
+    open: Open,
+    panes: &[RexPaneRow],
+    active_block_id: &str,
+    closed: RexTarget,
+) {
+    if closed.block_id == active_block_id {
+        if let Some(pos) = panes.iter().position(|p| p.target.block_id == closed.block_id) {
+            let next = pos.checked_sub(1).and_then(|i| panes.get(i)).or_else(|| panes.get(pos + 1));
+            if let Some(sibling) = next {
+                open.pick(desk, host, sibling.target.clone());
+            } else {
+                open.close();
+            }
+        } else {
+            open.close();
+        }
+    }
+    host.rex_close_pane(closed.host_id, closed.session_id, closed.block_id);
+}
+
+/// Inline Rex pane controls mounted in Alton's desktop window bar right beside the session title:
+/// collapses to a quiet `+` button when the session has a single pane, and expands into inline
+/// pane tabs + `+` once 2+ panes exist.
+pub(in crate::screens) fn top_bar_panes(desk: Desk, open: Open) -> impl IntoElement {
+    dynamic(move || {
+        if desk.glancing() {
+            return None;
+        }
+        let (host, target) = open.picked()?;
+        let panes = host.rex_cache().with(|c| {
+            let listed = c
+                .list
+                .as_ref()
+                .map(|list| session_panes(list, &target.host_id, &target.host_label, &target.session_id))
+                .unwrap_or_default();
+            if !listed.is_empty() {
+                return listed;
+            }
+            let snap = c.pane.as_ref().filter(|p| {
+                (p.host_id == target.host_id || p.host.eq_ignore_ascii_case(&target.host_label))
+                    && p.session_id == target.session_id
+                    && p.block_id == target.block_id
+            });
+            vec![RexPaneRow {
+                target: target.clone(),
+                title: snap.and_then(|s| s.title.clone()),
+                pwd: snap.and_then(|s| s.pwd.as_deref().map(clean_rex_pwd).filter(|p| !p.is_empty())),
+                program_state: snap.and_then(|s| s.program_state.clone()),
+                program_kind: snap.and_then(|s| s.program_kind.clone()),
+                program_detail: snap.and_then(|s| s.program_detail.clone()),
+            }]
+        });
+        let active_block = target.block_id.clone();
+        let add_target = target.clone();
+        let panes_for_close = panes.clone();
+        let close_active = active_block.clone();
+        Some(untracked(move || {
+            top_bar_panes_strip(
+                panes,
+                active_block,
+                move || host.rex_cache().with(|c| c.adding_pane),
+                move |picked| {
+                    open.pick(desk, host, picked);
+                },
+                move || {
+                    let cwd = host.rex_cache().with_untracked(|c| {
+                        c.pane
+                            .as_ref()
+                            .filter(|p| {
+                                (p.host_id == add_target.host_id || p.host.eq_ignore_ascii_case(&add_target.host_label))
+                                    && p.session_id == add_target.session_id
+                                    && p.block_id == add_target.block_id
+                            })
+                            .and_then(|s| s.pwd.as_deref().map(clean_rex_pwd).filter(|p| !p.is_empty()))
+                    });
+                    add_pane_for_target(host, &add_target, cwd);
+                },
+                move |closed| {
+                    close_pane_for_session(desk, host, open, &panes_for_close, &close_active, closed);
+                },
+            )
+        }))
+    })
+}
+
+/// Pure desktop top-bar pane strip: a single `+` button when 1 pane exists, or a hairline divider,
+/// horizontally scrollable `nsh_base::tabs()` strip, and pinned `+` button for 2+ panes.
+pub(super) fn top_bar_panes_strip(
     panes: Vec<RexPaneRow>,
     active_block_id: String,
     adding: impl Fn() -> bool + Copy + 'static,
@@ -983,13 +1025,18 @@ pub(super) fn pane_tabs_bar(
     on_add: impl Fn() + 'static,
     on_close: impl Fn(RexTarget) + Clone + 'static,
 ) -> View {
-    let titles = disambiguate_pane_titles(&panes);
-    let desktop = is_desktop();
-    let bar_h = if desktop { 34.0 } else { 42.0 };
-    let tab_h = if desktop { 26.0 } else { 32.0 };
-    let close_sz = if desktop { 20.0 } else { 24.0 };
-    let pad_x = if desktop { 14.0 } else { 10.0 };
+    let add_btn = small_icon_button(Icon::Plus, || "New pane".into())
+        .size(px(26.0))
+        .flex_shrink_0()
+        .test_id("rex-pane-add")
+        .disabled(adding)
+        .on_press(on_add);
 
+    if panes.len() <= 1 {
+        return view().flex_row().items_center().flex_shrink_0().window_drag(false).child(add_btn);
+    }
+
+    let titles = disambiguate_pane_titles(&panes);
     let tabs =
         panes.into_iter().zip(titles).map(move |(pane, title)| {
             let is_selected = pane.target.block_id == active_block_id;
@@ -1013,7 +1060,7 @@ pub(super) fn pane_tabs_bar(
             };
 
             let close_btn = small_icon_button(Icon::Close, || "Close this pane".into())
-                .size(px(close_sz))
+                .size(px(20.0))
                 .test_id(&close_key)
                 .on_press(move || on_close(close_target.clone()));
 
@@ -1022,10 +1069,10 @@ pub(super) fn pane_tabs_bar(
                 .flex_row()
                 .items_center()
                 .gap_1()
-                .h(px(tab_h))
-                .pl_2p5()
+                .h(px(26.0))
+                .pl_2()
                 .pr_1()
-                .max_w(px(210.0))
+                .max_w(px(176.0))
                 .flex_shrink_0()
                 .overflow_hidden()
                 .rounded(|| corner(Corner::Small))
@@ -1036,6 +1083,7 @@ pub(super) fn pane_tabs_bar(
                 .hover(move |s| {
                     if is_selected { s } else { s.text_color(|| theme().foreground).bg(|| theme().muted.opacity(0.55)) }
                 })
+                .active(|s| s.bg(|| theme().border.opacity(0.7)))
                 .focus_visible(|s| s.outline(px(2.0)).outline_color(|| theme().ring).outline_offset(px(1.0)))
                 .test_id(&test_key)
                 .accessibility_label(move || Some(spoken.clone()))
@@ -1051,9 +1099,6 @@ pub(super) fn pane_tabs_bar(
                 .child(close_btn)
         });
 
-    let add_btn =
-        small_icon_button(Icon::Plus, || "New pane".into()).test_id("rex-pane-add").disabled(adding).on_press(on_add);
-
     let tab_list = base_tabs()
         .orientation(Some(Axis::Horizontal))
         .accessibility_label("Session panes")
@@ -1063,23 +1108,27 @@ pub(super) fn pane_tabs_bar(
         .gap_1()
         .children(tabs);
 
+    let sep = (!compact()).then(|| {
+        view()
+            .w(px(1.0))
+            .h(px(16.0))
+            .mx_0p5()
+            .flex_shrink_0()
+            .bg(|| theme().border.opacity(0.75))
+            .pointer_events(PointerEvents::None)
+    });
+
     view()
-        .flex_shrink_0()
-        .h(px(bar_h))
-        .px(px(pad_x))
-        .justify_center()
-        .border_b_1()
-        .border_color(|| theme().border.opacity(0.65))
-        .bg(|| theme().background)
+        .flex_row()
+        .items_center()
+        .gap_1()
+        .flex_shrink(2.0)
+        .min_w(px(0.0))
+        .window_drag(false)
         .test_id("rex-pane-tabs")
-        .child(
-            scroll()
-                .horizontal()
-                .flex_1()
-                .min_w(px(0.0))
-                .label("Session panes")
-                .child(view().flex_row().items_center().gap_1().child(tab_list).child(add_btn)),
-        )
+        .child(sep)
+        .child(scroll().horizontal().flex_shrink(1.0).min_w(px(0.0)).label("Session panes").child(tab_list))
+        .child(add_btn)
 }
 
 /// Builds the mobile `•••` pane menu sections (session pane switcher plus pane actions, including

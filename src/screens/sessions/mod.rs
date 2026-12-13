@@ -273,7 +273,7 @@ fn top(
         if desk.glancing() {
             return BarTitle::plain(glance::title(desk));
         }
-        if let Some(rex_title) = ways.rex.bar_title() {
+        if let Some(rex_title) = ways.rex.desktop_bar_title() {
             return rex_title;
         }
         match host().shown_session() {
@@ -355,8 +355,13 @@ fn top(
         .child(screen)
         .child(tools)
         .child(gear);
+    let rex_panes = rex::top_bar_panes(desk, ways.rex);
     let quiet = move || host().shown_session().is_none() && !ways.rex.is_active() && !desk.glancing();
-    if split { bar_row(lead, title, quiet, trail).into_element() } else { bar(lead, title, quiet, trail) }
+    if split {
+        bar_row(lead, title, quiet, rex_panes, trail).into_element()
+    } else {
+        bar(lead, title, quiet, rex_panes, trail)
+    }
 }
 
 /// The tools that open the terminal and the simulator in the Right Stage.
