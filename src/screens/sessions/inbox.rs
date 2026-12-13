@@ -19,10 +19,11 @@ use super::{super::panels::rex, chrome::any_rex_shown};
 use crate::{
     desk::{Desk, Listed, begun as session_begun},
     host::Host,
+    keybindings::{ActionId, Keybindings, RemoteMode, RemoteNavHandlers, RemoteNavPriority},
     timeline::{self, brief},
     ui::{
-        Act, Face, Icon, Origin, RowSwipes, SessionRow, Size, SwipeAct, SwipeTone, Tone, Type, Variant, button, fold,
-        group, label, offering,
+        Act, Corner, Face, Icon, Ink, Origin, RowSwipes, STRONG, SessionRow, Size, SwipeAct, SwipeTone, Tone, Type,
+        Variant, button, corner, fold, group, icon, ink, label, mono, offering,
     },
 };
 
@@ -59,7 +60,110 @@ impl ListedRex {
     }
 }
 
+#[derive(Clone, PartialEq, Eq, Hash)]
+enum NavKey {
+    NewSession,
+    NewInRepo,
+    Session(PathBuf, SessionId),
+    Rex(String, String, String),
+}
+
+#[derive(Clone, Copy)]
+struct RemoteSidebarNav {
+    kb: Keybindings,
+    cursor: Signal<Option<NavKey>>,
+    refs: Stored<HashMap<NavKey, ElementRef>>,
+}
+
+impl RemoteSidebarNav {
+    fn new(kb: Keybindings) -> Self {
+        Self { kb, cursor: signal(None), refs: stored(HashMap::new()) }
+    }
+
+    fn active(self) -> bool {
+        self.kb.remote_mode() == RemoteMode::Navigate
+    }
+
+    fn is_focused(self, key: &NavKey) -> bool {
+        self.active() && self.cursor.with(|cur| cur.as_ref() == Some(key))
+    }
+
+    fn wrap(self, key: NavKey, content: impl IntoElement) -> AnyElement {
+        let row_ref = element_ref();
+        let stored_key = stored(key.clone());
+        self.refs.with(|map| {
+            map.insert(key, row_ref);
+        });
+        cleanup(move || {
+            let _ = self.refs.try_with(|map| {
+                let k = stored_key.get();
+                if map.get(&k) == Some(&row_ref) {
+                    map.remove(&k);
+                }
+            });
+        });
+        let focused = move || self.is_focused(&stored_key.get());
+        view()
+            .element_ref(&row_ref)
+            .rounded(|| corner(Corner::Medium))
+            .style_when(focused, |s| s.bg(|| ink(Ink::Selection)).border_1().border_color(|| ink(Ink::Live)))
+            .child(content)
+            .into_element()
+    }
+
+    fn reveal(self, key: &NavKey) {
+        let target = self.refs.with(|map| map.get(key).copied());
+        if let Some(row_ref) = target {
+            row_ref.reveal(RevealOptions::default().vertical(ScrollAlignment::Nearest).animated(false));
+        }
+    }
+
+    fn focus(self, key: Option<NavKey>) {
+        self.cursor.set(key.clone());
+        if let Some(k) = key {
+            self.reveal(&k);
+        }
+    }
+
+    fn step(self, items: &[NavKey], delta: isize) -> bool {
+        if items.is_empty() {
+            return false;
+        }
+        let cur_idx = self.cursor.with_untracked(|cur| cur.as_ref().and_then(|k| items.iter().position(|x| x == k)));
+        let next_idx = match cur_idx {
+            Some(idx) => (idx as isize + delta).rem_euclid(items.len() as isize) as usize,
+            None if delta >= 0 => 0,
+            None => items.len() - 1,
+        };
+        let target = items[next_idx].clone();
+        self.focus(Some(target));
+        true
+    }
+
+    fn current_or_first(self, items: &[NavKey]) -> Option<NavKey> {
+        self.cursor.get_untracked().or_else(|| items.first().cloned())
+    }
+}
+
 pub(super) fn inbox(desk: Desk, rex_open: rex::Open) -> (impl IntoElement, impl IntoElement) {
+    build_inbox(desk, rex_open, None)
+}
+
+pub(super) fn desktop_inbox(
+    desk: Desk,
+    rex_open: rex::Open,
+    on_open_repos: impl Fn() + 'static,
+) -> (impl IntoElement, impl IntoElement) {
+    build_inbox(desk, rex_open, Some(Rc::new(on_open_repos)))
+}
+
+fn build_inbox(
+    desk: Desk,
+    rex_open: rex::Open,
+    on_open_repos: Option<Rc<dyn Fn()>>,
+) -> (impl IntoElement, impl IntoElement) {
+    let kb = desk.keybindings();
+    let nav = RemoteSidebarNav::new(kb);
     let open_row: Signal<Option<String>> = signal(None);
     let all_sessions = computed(move || {
         desk.sessions().into_iter().filter(|listed| listed.session.role.is_none()).collect::<Vec<_>>()
@@ -109,14 +213,18 @@ pub(super) fn inbox(desk: Desk, rex_open: rex::Open) -> (impl IntoElement, impl 
     let rex_row = move |item: ReadSignal<ListedRex>, _: ReadSignal<usize>| {
         dynamic(move || {
             let known = item.get();
-            untracked(|| rex::sidebar_session_row(desk, known.host, rex_open, known.row).into_element())
+            let (h, rid, sid) = known.key();
+            untracked(|| {
+                let row = rex::sidebar_session_row(desk, known.host, rex_open, known.row);
+                nav.wrap(NavKey::Rex(h, rid, sid), row)
+            })
         })
     };
     let held = move |holds: Holds| {
         move || all_sessions.with(|all| all.iter().filter(|listed| holds(desk, listed)).cloned().collect::<Vec<_>>())
     };
     let rows =
-        move |holds: Holds, in_pinned: bool| each(held(holds), Listed::key, listed_row(desk, open_row, in_pinned));
+        move |holds: Holds, in_pinned: bool| each(held(holds), Listed::key, listed_row(desk, open_row, in_pinned, nav));
     let begun = move |holds: Holds| {
         move || {
             let mut all = held(holds)();
@@ -156,7 +264,7 @@ pub(super) fn inbox(desk: Desk, rex_open: rex::Open) -> (impl IntoElement, impl 
             let total = count(holds)();
             (!show_all.get() && total > INBOX_PAGE_CAP).then(|| total - INBOX_PAGE_CAP)
         };
-        view().child(each(items, Listed::key, listed_row(desk, open_row, false))).child(when(
+        view().child(each(items, Listed::key, listed_row(desk, open_row, false, nav))).child(when(
             move || more().is_some(),
             move || {
                 view().pt_1().items_center().child(
@@ -168,8 +276,80 @@ pub(super) fn inbox(desk: Desk, rex_open: rex::Open) -> (impl IntoElement, impl 
             },
         ))
     };
+    let open_repos_for_row = on_open_repos.clone();
+    let remote_new_row =
+        when(
+            move || nav.active() && desk.current().has_host(),
+            move || {
+                let new_row =
+                    nsh_base::button()
+                        .w_full()
+                        .flex_row()
+                        .items_center()
+                        .justify_between()
+                        .gap_2()
+                        .px_2p5()
+                        .py_2()
+                        .rounded(|| corner(Corner::Medium))
+                        .border_1()
+                        .border_color(|| theme().border)
+                        .bg(|| theme().card)
+                        .test_id("remote-nav-new-session")
+                        .on_press(move || {
+                            kb.dispatch_action(ActionId::SessionNew);
+                            kb.set_remote_mode(RemoteMode::Session);
+                        })
+                        .child(
+                            view()
+                                .flex_row()
+                                .items_center()
+                                .gap_2()
+                                .child(view().text_color(|| ink(Ink::Live)).child(icon(Icon::Compose, 14.0)))
+                                .child(label("New session", Type::Step).font_weight(STRONG)),
+                        )
+                        .child(view().px_1p5().py_0p5().rounded_full().bg(|| theme().muted).child(
+                            mono("OK", Type::Micro).font_weight(STRONG).text_color(|| theme().muted_foreground),
+                        ));
+                let open_repos_btn = open_repos_for_row.clone();
+                let repo_row =
+                    nsh_base::button()
+                        .w_full()
+                        .flex_row()
+                        .items_center()
+                        .justify_between()
+                        .gap_2()
+                        .px_2p5()
+                        .py_2()
+                        .rounded(|| corner(Corner::Medium))
+                        .border_1()
+                        .border_color(|| theme().border)
+                        .bg(|| theme().card)
+                        .test_id("remote-nav-new-repo")
+                        .on_press(move || {
+                            if let Some(cb) = open_repos_btn.as_ref() {
+                                cb();
+                            }
+                        })
+                        .child(
+                            view()
+                                .flex_row()
+                                .items_center()
+                                .gap_2()
+                                .child(view().text_color(|| theme().muted_foreground).child(icon(Icon::Folder, 14.0)))
+                                .child(label("New in repo\u{2026}", Type::Step).font_weight(STRONG)),
+                        )
+                        .child(view().px_1p5().py_0p5().rounded_full().bg(|| theme().muted).child(
+                            mono("OK", Type::Micro).font_weight(STRONG).text_color(|| theme().muted_foreground),
+                        ));
+                view()
+                    .gap_1p5()
+                    .child(nav.wrap(NavKey::NewSession, new_row))
+                    .child(nav.wrap(NavKey::NewInRepo, repo_row))
+            },
+        );
     let groups = view()
         .gap_3()
+        .child(remote_new_row)
         .child(when(
             move || needs_total() > 0,
             move || {
@@ -186,7 +366,7 @@ pub(super) fn inbox(desk: Desk, rex_open: rex::Open) -> (impl IntoElement, impl 
             move || working_total() > 0,
             move || {
                 let body = view()
-                    .child(each(begun(working), Listed::key, listed_row(desk, open_row, false)))
+                    .child(each(begun(working), Listed::key, listed_row(desk, open_row, false, nav)))
                     .child(each(move || working_rex.get(), ListedRex::key, rex_row));
                 group("Working", Tone::Live, working_total, None, body)
             },
@@ -249,7 +429,7 @@ pub(super) fn inbox(desk: Desk, rex_open: rex::Open) -> (impl IntoElement, impl 
     };
     let results = move || {
         let session_rows =
-            each(move || found.get().unwrap_or_default(), Listed::key, listed_row(desk, open_row, false));
+            each(move || found.get().unwrap_or_default(), Listed::key, listed_row(desk, open_row, false, nav));
         let rex_rows = each(move || found_rex.get().unwrap_or_default(), ListedRex::key, rex_row);
         let content = view().child(session_rows).child(rex_rows);
         group("Found", Tone::Neutral, matches, Some("No session matches"), content)
@@ -314,6 +494,179 @@ pub(super) fn inbox(desk: Desk, rex_open: rex::Open) -> (impl IntoElement, impl 
             }
         });
     });
+
+    if is_desktop()
+        && let Some(open_repos) = on_open_repos
+    {
+        let nav_items = computed(move || {
+            let mut out: Vec<NavKey> = Vec::new();
+            if desk.current().has_host() {
+                out.push(NavKey::NewSession);
+                out.push(NavKey::NewInRepo);
+            }
+            if looking() {
+                for item in found.get().unwrap_or_default() {
+                    let (home, id) = item.key();
+                    out.push(NavKey::Session(home, id));
+                }
+                for item in found_rex.get().unwrap_or_default() {
+                    let (h, rid, sid) = item.key();
+                    out.push(NavKey::Rex(h, rid, sid));
+                }
+                return out;
+            }
+            let push_alton = |list: Vec<Listed>, dst: &mut Vec<NavKey>| {
+                for item in list {
+                    let (home, id) = item.key();
+                    dst.push(NavKey::Session(home, id));
+                }
+            };
+            let push_rex = |list: Vec<ListedRex>, dst: &mut Vec<NavKey>| {
+                for item in list {
+                    let (h, rid, sid) = item.key();
+                    dst.push(NavKey::Rex(h, rid, sid));
+                }
+            };
+            push_alton(held(needs)(), &mut out);
+            push_rex(needs_rex.get(), &mut out);
+            push_alton(held(pinned)(), &mut out);
+            push_alton(begun(working)(), &mut out);
+            push_rex(working_rex.get(), &mut out);
+            let done_items = held(done)();
+            let done_cap = if show_all_done.get() { done_items.len() } else { INBOX_PAGE_CAP };
+            push_alton(done_items.into_iter().take(done_cap).collect(), &mut out);
+            push_rex(done_rex.get(), &mut out);
+            push_rex(idle_rex.get(), &mut out);
+            if desk.settled_open().get() {
+                let settled_items = held(settled_shown)();
+                let settled_cap = if show_all_settled.get() { settled_items.len() } else { INBOX_PAGE_CAP };
+                push_alton(settled_items.into_iter().take(settled_cap).collect(), &mut out);
+            }
+            out
+        });
+
+        let was_nav = Cell::new(false);
+        effect(move || {
+            let active = nav.active();
+            if active && !was_nav.replace(true) {
+                untracked(|| {
+                    let items = nav_items.get_untracked();
+                    let current = if let Some((host, target)) = rex_open.picked() {
+                        Some(NavKey::Rex(host.key().to_string(), target.host_id, target.session_id))
+                    } else {
+                        let host = desk.current();
+                        host.open_session().map(|s| NavKey::Session(host.place().home().clone(), s.id))
+                    };
+                    let initial = current.filter(|k| items.contains(k)).or_else(|| items.first().cloned());
+                    nav.focus(initial);
+                });
+            } else if !active {
+                was_nav.set(false);
+            }
+        });
+
+        let step_nav = move |delta: isize| -> bool {
+            let items = nav_items.get_untracked();
+            nav.step(&items, delta)
+        };
+
+        let open_repos_for_ok = Rc::clone(&open_repos);
+        let activate_nav = move || -> bool {
+            let items = nav_items.get_untracked();
+            let Some(target) = nav.current_or_first(&items) else { return false };
+            match target {
+                NavKey::NewSession => {
+                    kb.set_remote_mode(RemoteMode::Session);
+                    kb.dispatch_action(ActionId::SessionNew)
+                }
+                NavKey::NewInRepo => {
+                    open_repos_for_ok();
+                    true
+                }
+                NavKey::Session(home, id) => {
+                    if let Some(host) = untracked(|| desk.hosts()).into_iter().find(|h| *h.place().home() == home) {
+                        rex_open.close();
+                        desk.open_on(&host, &id);
+                        kb.set_remote_mode(RemoteMode::Session);
+                        true
+                    } else {
+                        false
+                    }
+                }
+                NavKey::Rex(host_key, rex_host_id, rex_session_id) => {
+                    let found_item = all_rex
+                        .get_untracked()
+                        .into_iter()
+                        .find(|item| item.key() == (host_key.clone(), rex_host_id.clone(), rex_session_id.clone()));
+                    if let Some(item) = found_item {
+                        rex_open.pick_session(desk, item.host, &item.row);
+                        kb.set_remote_mode(RemoteMode::Session);
+                        true
+                    } else {
+                        false
+                    }
+                }
+            }
+        };
+
+        let open_repos_for_hold = Rc::clone(&open_repos);
+        let hold_ok_nav = move || -> bool {
+            let items = nav_items.get_untracked();
+            let Some(target) = nav.current_or_first(&items) else { return false };
+            match target {
+                NavKey::NewSession | NavKey::NewInRepo => {
+                    open_repos_for_hold();
+                    true
+                }
+                NavKey::Session(home, id) => {
+                    let Some(host) = untracked(|| desk.hosts()).into_iter().find(|h| *h.place().home() == home) else {
+                        return false;
+                    };
+                    let Some(session) = untracked(|| host.session(&id)) else {
+                        return false;
+                    };
+                    if ended(&session) && !session.settled && !session.archived {
+                        host.command(Call::Settle { session: id });
+                    } else if !session.archived {
+                        host.command(Call::Pin { session: id, pinned: !session.pinned });
+                    }
+                    true
+                }
+                NavKey::Rex(..) => false,
+            }
+        };
+
+        let open_repos_for_right = Rc::clone(&open_repos);
+        kb.register_remote_nav(
+            RemoteNavPriority::Surface,
+            move || kb.remote_mode() == RemoteMode::Navigate && !desk.glancing(),
+            RemoteNavHandlers {
+                up: Some(Rc::new(move || step_nav(-1))),
+                down: Some(Rc::new(move || step_nav(1))),
+                right: Some(Rc::new(move || {
+                    let items = nav_items.get_untracked();
+                    if nav.current_or_first(&items) == Some(NavKey::NewInRepo) {
+                        open_repos_for_right();
+                    } else {
+                        kb.set_remote_mode(RemoteMode::Session);
+                    }
+                    true
+                })),
+                ok: Some(Rc::new(activate_nav)),
+                hold_ok: Some(Rc::new(hold_ok_nav)),
+                back: Some(Rc::new(move || {
+                    kb.set_remote_mode(RemoteMode::Session);
+                    true
+                })),
+                mic_press: Some(Rc::new(move || {
+                    kb.set_remote_mode(RemoteMode::Session);
+                    let _ = kb.dispatch_action(ActionId::SessionNew);
+                    false
+                })),
+                ..RemoteNavHandlers::default()
+            },
+        );
+    }
 
     (groups, folds)
 }
@@ -630,10 +983,13 @@ fn listed_row(
     desk: Desk,
     open_row: Signal<Option<String>>,
     in_pinned: bool,
+    nav: RemoteSidebarNav,
 ) -> impl Fn(ReadSignal<Listed>, ReadSignal<usize>) -> AnyElement + Copy {
     move |row, _| {
         row.with_untracked(|known| {
-            listed(desk, known.host, known.session.id.clone(), open_row, in_pinned).into_element()
+            let (home, id) = known.key();
+            let el = listed(desk, known.host, id.clone(), open_row, in_pinned);
+            nav.wrap(NavKey::Session(home, id), el)
         })
     }
 }

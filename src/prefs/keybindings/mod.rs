@@ -14,7 +14,8 @@ pub(crate) use binding::{Binding, GlyphStyle, key_event_to_binding};
 pub(crate) use binding::{PadButton, PadChord, RemoteButton, RemoteTrigger};
 pub(crate) use catalog::{ActionGroup, ActionId, Preset};
 pub(crate) use dispatch::{
-    CardHandlers, CardPriority, Keybindings, current_keybindings, enable_hardware_input, hardware_input_enabled,
+    CardHandlers, CardPriority, Keybindings, RemoteMode, RemoteNavHandlers, RemoteNavPriority, current_keybindings,
+    enable_hardware_input, hardware_input_enabled,
 };
 #[cfg(test)]
 pub(crate) use gamepad::GamepadInfo;

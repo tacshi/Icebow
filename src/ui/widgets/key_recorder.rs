@@ -5,10 +5,10 @@ use nsh_base::theme;
 use nsh_core::{KeyCapture, KeyEvent, platform::Os, prelude::*};
 
 use crate::{
-    keybindings::{ActionId, Binding, Keybindings, Preset, key_event_to_binding},
+    keybindings::{ActionId, Binding, Keybindings, Preset, RemoteMode, key_event_to_binding},
     ui::{
-        Corner, INSTANT, Icon, Ink, STRONG, Size, Type, Variant, button, corner, icon, label, mono, overlay_presence,
-        palette_closes, palette_opens, small_icon_button,
+        BAR, Corner, INSTANT, Icon, Ink, STRONG, Size, Type, Variant, button, corner, icon, label, mono,
+        overlay_presence, palette_closes, palette_opens, small_icon_button,
     },
 };
 
@@ -480,29 +480,197 @@ pub(crate) fn remote_connected_banner(kb: Keybindings) -> impl IntoElement {
     )
 }
 
+fn mode_segment(kb: Keybindings, target: RemoteMode, text_override: impl Fn() -> SharedString + 'static) -> View {
+    let active = move || !kb.remote_paused() && kb.remote_mode() == target;
+    let bg = move || {
+        if !active() {
+            return theme().card.opacity(0.0);
+        }
+        match target {
+            RemoteMode::Navigate => crate::ui::ink(Ink::Live),
+            RemoteMode::Stage => crate::ui::ink(Ink::Attention),
+            RemoteMode::Session => theme().muted,
+        }
+    };
+    let fg = move || {
+        if !active() {
+            return theme().muted_foreground;
+        }
+        match target {
+            RemoteMode::Navigate | RemoteMode::Stage => theme().primary_foreground,
+            RemoteMode::Session => theme().foreground,
+        }
+    };
+    view()
+        .px_2()
+        .py_0p5()
+        .rounded_full()
+        .bg(bg)
+        .child(label(text_override, Type::Micro).font_weight(STRONG).text_color(fg))
+}
+
+/// Floating segmented TV remote mode indicator tucked cleanly at top-right.
+/// Stays minimal in `Session` mode and expands concise contextual D-pad hints in `Navigate`,
+/// `Stage`, `New session`, or `Paused` states.
+pub(crate) fn remote_mode_indicator(
+    kb: Keybindings,
+    is_new_session: impl Fn() -> bool + Copy + 'static,
+    stage_open: impl Fn() -> bool + Copy + 'static,
+    on_cycle_mode: impl Fn() + Copy + 'static,
+) -> impl IntoElement {
+    when(
+        move || kb.show_remote_mode_indicator(),
+        move || {
+            let is_navigate = move || !kb.remote_paused() && kb.remote_mode() == RemoteMode::Navigate;
+            let is_stage = move || !kb.remote_paused() && kb.remote_mode() == RemoteMode::Stage;
+            let show_stage_seg = move || stage_open() || is_stage();
+            let expanded = move || kb.remote_paused() || kb.remote_mode() != RemoteMode::Session || is_new_session();
+            let hints = move || -> SharedString {
+                if kb.remote_paused() {
+                    SharedString::from("Remote paused \u{00b7} Hold \u{23fb} to resume")
+                } else {
+                    match kb.remote_mode() {
+                        RemoteMode::Session if is_new_session() => SharedString::from(
+                            "\u{25c0} Agent \u{00b7} \u{25b6} Branch \u{00b7} \u{25b2}\u{25bc}/\u{2261} Repos \u{00b7} Hold Mic Speak",
+                        ),
+                        RemoteMode::Session => SharedString::from("Hold \u{2302}"),
+                        RemoteMode::Navigate => SharedString::from(
+                            "\u{25b2}\u{25bc} Pick \u{00b7} OK Open \u{00b7} \u{25b6} Session \u{00b7} Hold Mic New \u{00b7} < Back",
+                        ),
+                        RemoteMode::Stage => SharedString::from(
+                            "\u{25b2}\u{25bc} Scroll \u{00b7} \u{25c0}\u{25b6} Tabs \u{00b7} OK Act \u{00b7} < Back",
+                        ),
+                    }
+                }
+            };
+            let border_col = move || {
+                if is_navigate() {
+                    crate::ui::ink(Ink::Live).opacity(0.65)
+                } else if is_stage() {
+                    crate::ui::ink(Ink::Attention).opacity(0.65)
+                } else {
+                    theme().border
+                }
+            };
+            let icon_col = move || {
+                if is_navigate() {
+                    crate::ui::ink(Ink::Live)
+                } else if is_stage() {
+                    crate::ui::ink(Ink::Attention)
+                } else {
+                    theme().muted_foreground
+                }
+            };
+            let session_label = move || {
+                if kb.remote_mode() == RemoteMode::Session && is_new_session() {
+                    SharedString::from("New session")
+                } else {
+                    SharedString::from("Session")
+                }
+            };
+            let mode_name = move || {
+                if kb.remote_paused() {
+                    SharedString::from("Paused")
+                } else {
+                    SharedString::from(kb.remote_mode().label())
+                }
+            };
+            let segments = when(
+                move || !kb.remote_paused(),
+                move || {
+                    view()
+                        .flex_row()
+                        .items_center()
+                        .gap_0p5()
+                        .child(mode_segment(kb, RemoteMode::Session, session_label))
+                        .child(mode_segment(kb, RemoteMode::Navigate, || SharedString::from("Navigate")))
+                        .child(when(show_stage_seg, move || {
+                            mode_segment(kb, RemoteMode::Stage, || SharedString::from("Stage"))
+                        }))
+                },
+            );
+            let paused_chip = when(
+                move || kb.remote_paused(),
+                move || {
+                    view()
+                        .px_2()
+                        .py_0p5()
+                        .rounded_full()
+                        .bg(|| theme().muted)
+                        .child(label("Paused", Type::Micro).font_weight(STRONG).text_color(|| theme().foreground))
+                },
+            );
+            let top_row = view()
+                .flex_row()
+                .items_center()
+                .gap_1p5()
+                .child(view().flex_shrink_0().text_color(icon_col).child(icon(Icon::Remote, 13.0)))
+                .child(segments)
+                .child(paused_chip)
+                .child(when(
+                    move || !expanded(),
+                    move || label("Hold \u{2302}", Type::Micro).pl_0p5().text_color(|| theme().muted_foreground),
+                ));
+            let detail_row = when(expanded, move || {
+                label(hints, Type::Meta).text_color(|| theme().muted_foreground).number_of_lines(1_u32)
+            });
+            view()
+                .absolute()
+                .left_0()
+                .right_0()
+                .top(px(BAR + 6.0))
+                .pr_3()
+                .items_end()
+                .pointer_events(PointerEvents::BoxNone)
+                .child(
+                    nsh_base::button()
+                        .items_end()
+                        .gap_1()
+                        .pl_2p5()
+                        .pr_2p5()
+                        .py_1()
+                        .style_when(expanded, |s| s.rounded(|| corner(Corner::Large)).py_1p5().px_3())
+                        .style_when(move || !expanded(), |s| s.rounded_full())
+                        .border_1()
+                        .border_color(border_col)
+                        .bg(|| theme().card)
+                        .shadow_md()
+                        .test_id("remote-mode-indicator")
+                        .accessibility_label(move || {
+                            Some(SharedString::from(format!("TV remote mode: {}", mode_name())))
+                        })
+                        .on_press(on_cycle_mode)
+                        .child(top_row)
+                        .child(detail_row),
+                )
+        },
+    )
+}
+
+fn hud_legend_row(keys: &'static str, desc: impl Fn() -> SharedString + 'static) -> View {
+    view()
+        .flex_row()
+        .items_center()
+        .justify_between()
+        .gap_3()
+        .py_1p5()
+        .child(
+            view()
+                .px_2()
+                .py_0p5()
+                .rounded_full()
+                .border_1()
+                .border_color(|| theme().border)
+                .bg(|| theme().muted)
+                .child(mono(keys, Type::Micro).font_weight(STRONG).text_color(|| theme().foreground)),
+        )
+        .child(label(desc, Type::Step).text_color(|| theme().muted_foreground).flex_1().text_right())
+}
+
 /// Translucent on-screen TV remote button cheat sheet toggled by holding Menu (`ActionId::NavRemoteHud`).
 pub(crate) fn remote_hud_overlay(kb: Keybindings) -> impl IntoElement {
     let is_open = move || kb.remote_hud_open();
     let (card_motion, backdrop_motion, on_screen) = overlay_presence(is_open, palette_opens, palette_closes);
-    let legend_row = |keys: &'static str, desc: &'static str| {
-        view()
-            .flex_row()
-            .items_center()
-            .justify_between()
-            .gap_3()
-            .py_1p5()
-            .child(
-                view()
-                    .px_2()
-                    .py_0p5()
-                    .rounded_full()
-                    .border_1()
-                    .border_color(|| theme().border)
-                    .bg(|| theme().muted)
-                    .child(mono(keys, Type::Micro).font_weight(STRONG).text_color(|| theme().foreground)),
-            )
-            .child(label(desc, Type::Step).text_color(|| theme().muted_foreground).flex_1().text_right())
-    };
     when(on_screen, move || {
         let close = move || kb.set_remote_hud_open(false);
         let status_text = move || -> SharedString {
@@ -516,6 +684,40 @@ pub(crate) fn remote_hud_overlay(kb: Keybindings) -> impl IntoElement {
                 }
             } else {
                 SharedString::from("TV Remote controls")
+            }
+        };
+        let mode_label = move || SharedString::from(format!("{} mode", kb.remote_mode().label()));
+        let mode_chip_bg = move || match kb.remote_mode() {
+            RemoteMode::Navigate => crate::ui::ink(Ink::Live),
+            RemoteMode::Stage => crate::ui::ink(Ink::Attention),
+            RemoteMode::Session => theme().muted,
+        };
+        let mode_chip_fg = move || match kb.remote_mode() {
+            RemoteMode::Navigate | RemoteMode::Stage => theme().primary_foreground,
+            RemoteMode::Session => theme().foreground,
+        };
+        let dpad_desc = move || -> SharedString {
+            match kb.remote_mode() {
+                RemoteMode::Session => SharedString::from("Scroll feed / Question options & pages"),
+                RemoteMode::Navigate => {
+                    SharedString::from("\u{25b2}\u{25bc} Pick session or new \u{00b7} \u{25b6} Back to Session")
+                }
+                RemoteMode::Stage => {
+                    SharedString::from("\u{25b2}\u{25bc} Scroll Stage \u{00b7} \u{25c0}\u{25b6} Switch Stage tabs")
+                }
+            }
+        };
+        let ok_desc = move || -> SharedString {
+            match kb.remote_mode() {
+                RemoteMode::Session => SharedString::from("Approve or send draft / Allow always"),
+                RemoteMode::Navigate => SharedString::from("Open session / Settle or pin"),
+                RemoteMode::Stage => SharedString::from("Approve plan or toggle zoom"),
+            }
+        };
+        let mic_desc = move || -> SharedString {
+            match kb.remote_mode() {
+                RemoteMode::Navigate => SharedString::from("Voice-start a new session"),
+                _ => SharedString::from("Talk into remote mic (release to finish)"),
             }
         };
         view()
@@ -537,7 +739,7 @@ pub(crate) fn remote_hud_overlay(kb: Keybindings) -> impl IntoElement {
                 view()
                     .bind_motion(&card_motion)
                     .w_full()
-                    .max_w(px(420.0))
+                    .max_w(px(440.0))
                     .p_4()
                     .gap_2()
                     .rounded(|| corner(Corner::Large))
@@ -560,7 +762,10 @@ pub(crate) fn remote_hud_overlay(kb: Keybindings) -> impl IntoElement {
                                     .child(
                                         view().text_color(|| crate::ui::ink(Ink::Live)).child(icon(Icon::Remote, 15.0)),
                                     )
-                                    .child(label("TV Remote Guide", Type::Body).font_weight(STRONG)),
+                                    .child(label("TV Remote Guide", Type::Body).font_weight(STRONG))
+                                    .child(view().px_2().py_0p5().rounded_full().bg(mode_chip_bg).child(
+                                        label(mode_label, Type::Micro).font_weight(STRONG).text_color(mode_chip_fg),
+                                    )),
                             )
                             .child(small_icon_button(Icon::Close, || SharedString::from("Close")).on_press(close)),
                     )
@@ -568,14 +773,30 @@ pub(crate) fn remote_hud_overlay(kb: Keybindings) -> impl IntoElement {
                     .child(
                         view()
                             .mt_1()
-                            .child(legend_row("Hold Mic", "Talk into remote mic (release to finish)"))
-                            .child(legend_row("OK / Hold OK", "Approve or send draft / Allow always"))
-                            .child(legend_row("< / Hold <", "Reject, dismiss, or discard / Never allow"))
-                            .child(legend_row("+ / \u{2212}", "Next waiting session / Previous session"))
-                            .child(legend_row("\u{2302} / Hold \u{2302}", "Toggle Glance / Jump to waiting"))
-                            .child(legend_row("\u{2261} / Hold \u{2261}", "Inspect card details / Toggle this guide"))
-                            .child(legend_row("TV / Hold TV", "Toggle Right Stage / Split Stage"))
-                            .child(legend_row("\u{23fb} / Hold \u{23fb}", "Stop agent / Pause remote (pocket lock)")),
+                            .child(hud_legend_row("Hold \u{2302}", || {
+                                SharedString::from("Toggle Navigate mode (browse sessions)")
+                            }))
+                            .child(hud_legend_row("TV / Hold TV", || {
+                                SharedString::from("Toggle Right Stage / Stage scroll mode")
+                            }))
+                            .child(hud_legend_row("\u{25b2}\u{25bc}\u{25c0}\u{25b6}", dpad_desc))
+                            .child(hud_legend_row("OK / Hold OK", ok_desc))
+                            .child(hud_legend_row("Hold Mic", mic_desc))
+                            .child(hud_legend_row("< / Hold <", || {
+                                SharedString::from("Exit mode, reject, or dismiss / Never allow")
+                            }))
+                            .child(hud_legend_row("\u{2261} / Hold \u{2261}", || {
+                                SharedString::from("Palette (Repos on New) or inspect / Guide")
+                            }))
+                            .child(hud_legend_row("\u{2302}", || {
+                                SharedString::from("Toggle Glance (D-pad + OK to open tile)")
+                            }))
+                            .child(hud_legend_row("+ / \u{2212}", || {
+                                SharedString::from("Next waiting (or next) session / Previous")
+                            }))
+                            .child(hud_legend_row("\u{23fb} / Hold \u{23fb}", || {
+                                SharedString::from("Stop agent / Pause remote (pocket lock)")
+                            })),
                     ),
             )
     })

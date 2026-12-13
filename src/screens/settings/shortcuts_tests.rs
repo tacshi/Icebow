@@ -14,11 +14,11 @@ use super::shortcuts::shortcuts_view;
 use crate::{
     keybindings::{
         ActionId, BadgeMode, Binding, CardHandlers, CardPriority, GamepadInfo, GlyphStyle, Keybindings,
-        KeybindingsConfig, PadButton, PadChord, Preset, RemoteButton, RemoteInfo, RemoteTrigger,
+        KeybindingsConfig, PadButton, PadChord, Preset, RemoteButton, RemoteInfo, RemoteMode, RemoteTrigger,
     },
     ui::{
         Size as ButtonSize, Variant, action_button, bindable, controller_connected_banner, quick_bind_overlay,
-        remote_connected_banner,
+        remote_connected_banner, remote_hud_overlay, remote_mode_indicator,
     },
 };
 
@@ -138,9 +138,12 @@ fn tv_remote_and_gamepad_presets_enable_couch_mode_and_expected_bindings() {
     assert!(cfg.has_any_remote_bindings(Os::Windows));
     assert!(!cfg.has_any_gamepad_bindings(Os::Windows));
     let next_waiting = cfg.bindings_for(ActionId::SessionNextWaiting, Os::Windows);
+    assert_eq!(next_waiting, vec![Binding::remote(RemoteButton::VolUp), Binding::key("pagedown")]);
+    assert_eq!(cfg.bindings_for(ActionId::RemoteCycleMode, Os::MacOs), vec![Binding::remote_hold(RemoteButton::Home)]);
+    assert_eq!(cfg.bindings_for(ActionId::RemoteStageMode, Os::MacOs), vec![Binding::remote_hold(RemoteButton::Tv)]);
     assert_eq!(
-        next_waiting,
-        vec![Binding::remote(RemoteButton::VolUp), Binding::remote_hold(RemoteButton::Home), Binding::key("pagedown")]
+        cfg.bindings_for(ActionId::NavPaletteSessions, Os::MacOs),
+        vec![Binding::remote(RemoteButton::Menu), Binding::key("mod+k")]
     );
     // Mic button on Xiaomi remotes emits HID F5 — StageToggleTerminal must not bind F5.
     assert_eq!(cfg.bindings_for(ActionId::StageToggleTerminal, Os::MacOs), vec![Binding::remote(RemoteButton::Tv)]);
@@ -329,4 +332,85 @@ fn settings_shortcuts_prompts_on_native_tv_remote_and_records_remote_buttons() {
     app.press("id:sim-remote-hold-tv").unwrap();
     app.wait_for("text:Hold TV").unwrap();
     app.wait_for("text:Custom").unwrap();
+}
+
+#[test]
+fn remote_mode_indicator_and_hud_reflect_active_mode_changes() {
+    #[component]
+    fn ModeVisualHarness() -> impl IntoElement {
+        nsh_core::element::desktop::window().id("main").open(true).content(move || {
+            let mut cfg = KeybindingsConfig::default();
+            cfg.apply_preset(Preset::TvRemote);
+            let kb = Keybindings::in_memory(cfg);
+            provide_context(kb);
+            kb.register_action(ActionId::RemoteCycleMode, move || {
+                kb.toggle_remote_navigate();
+                true
+            });
+            kb.register_action(ActionId::RemoteStageMode, move || {
+                kb.toggle_remote_stage();
+                true
+            });
+            kb.register_action(ActionId::NavRemoteHud, move || {
+                kb.toggle_remote_hud();
+                true
+            });
+            let hold_home = nsh_base::button()
+                .test_id("sim-hold-home")
+                .on_press(move || {
+                    kb.handle_remote_trigger(RemoteTrigger::hold(RemoteButton::Home), false);
+                })
+                .child(text("HoldHome"));
+            let hold_tv = nsh_base::button()
+                .test_id("sim-hold-tv")
+                .on_press(move || {
+                    kb.handle_remote_trigger(RemoteTrigger::hold(RemoteButton::Tv), false);
+                })
+                .child(text("HoldTv"));
+            let hold_menu = nsh_base::button()
+                .test_id("sim-hold-menu")
+                .on_press(move || {
+                    kb.handle_remote_trigger(RemoteTrigger::hold(RemoteButton::Menu), false);
+                })
+                .child(text("HoldMenu"));
+            view()
+                .relative()
+                .flex_1()
+                .child(view().flex_row().gap_2().child(hold_home).child(hold_tv).child(hold_menu))
+                .child(remote_mode_indicator(
+                    kb,
+                    || false,
+                    || true,
+                    move || {
+                        kb.cycle_remote_mode(true);
+                    },
+                ))
+                .child(remote_hud_overlay(kb))
+        })
+    }
+
+    let mut config = EngineConfig::new(Root::of::<ModeVisualHarness>());
+    config.environment.os = Os::MacOs;
+    config.viewport = Size::new(Points(760.0), Points(680.0));
+    let mut app = Headless::start(config).unwrap();
+
+    // TV Remote preset shows the compact segmented mode indicator in Session mode right away.
+    app.wait_for("id:remote-mode-indicator").unwrap();
+    app.wait_for("text:Session").unwrap();
+    app.wait_for("text:Hold ⌂").unwrap();
+
+    // Hold Home switches directly to Navigate mode and expands Navigate hints.
+    app.press("id:sim-hold-home").unwrap();
+    app.wait_for("text:/▶ Session/").unwrap();
+
+    // Hold Menu opens the mode-aware Remote HUD showing "Navigate mode".
+    app.press("id:sim-hold-menu").unwrap();
+    app.wait_for("id:remote-hud-overlay").unwrap();
+    app.wait_for("text:Navigate mode").unwrap();
+
+    // Close the HUD overlay via its close button, then Hold TV jumps straight into Stage mode.
+    app.press("label:Close").unwrap();
+    app.press("id:sim-hold-tv").unwrap();
+    app.wait_for("text:/Scroll/").unwrap();
+    assert_eq!(RemoteMode::Stage.label(), "Stage");
 }

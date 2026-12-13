@@ -1,6 +1,6 @@
 use std::rc::Rc;
 
-use alton_proto::{Quote, SessionId};
+use alton_proto::{Base, Branching, Quote, SessionId};
 use nsh_base::theme;
 use nsh_core::{keymap::When, prelude::*};
 
@@ -23,7 +23,7 @@ use chrome::{
 };
 use feed::open_session_link;
 use files::looked_at;
-use inbox::inbox;
+use inbox::{desktop_inbox, inbox};
 use pages::{column, pane, quiet_head};
 
 use super::{
@@ -40,14 +40,14 @@ use super::{
 use crate::{
     desk::{Desk, DeskRequest},
     host::Host,
-    keybindings::ActionId,
+    keybindings::{ActionId, RemoteMode, RemoteNavHandlers, RemoteNavPriority},
     stage::SurfaceId,
     ui::{
         BarTitle, HostGlowInput, Icon, Ink, LineField, OpenLink, PaneSwipes, QuoteCover, STRONG, Top, Type,
         action_tooltip, away_mark, bar, bar_row, bindable, border_glow, controller_connected_banner, for_form, frame,
         frame_with_swipes, hint_on, ink, label, leave_room_underneath, list_head, panes, pressable, quick_bind_overlay,
-        remote_connected_banner, remote_hud_overlay, resolve_glow, side_list, side_search, sidebar_icon_button,
-        small_icon_button, stack, stacked, steps_aside, toast, way_button,
+        remote_connected_banner, remote_hud_overlay, remote_mode_indicator, resolve_glow, side_list, side_search,
+        sidebar_icon_button, small_icon_button, stack, stacked, steps_aside, toast, way_button,
     },
 };
 
@@ -553,6 +553,17 @@ fn screen(desk: Desk, open: Open, ways: Ways) -> impl IntoElement {
             untracked(|| part(host))
         })
     };
+    let cycle_remote_mode = move || {
+        let kb = desk.keybindings();
+        let next = kb.cycle_remote_mode(untracked(|| right_stage.is_open()));
+        if next == RemoteMode::Navigate {
+            desk.set_glancing(false);
+            if panes() && !untracked(|| desk.side()) {
+                desk.set_side(None);
+            }
+        }
+    };
+    let is_new_session = move || desk.current().open_session().is_none() && !ways.rex.is_active() && !desk.glancing();
     let cover = view()
         .absolute()
         .inset(px(0.0))
@@ -585,6 +596,22 @@ fn screen(desk: Desk, open: Open, ways: Ways) -> impl IntoElement {
         ))
         .child(quick_bind_overlay(desk.keybindings()))
         .child(remote_hud_overlay(desk.keybindings()))
+        .child(when(
+            move || {
+                !ways.over()
+                    && !desk.keybindings().remote_hud_open()
+                    && desk.keybindings().remote_prompt().is_none()
+                    && desk.keybindings().pad_prompt().is_none()
+            },
+            move || {
+                remote_mode_indicator(
+                    desk.keybindings(),
+                    is_new_session,
+                    move || right_stage.is_open(),
+                    cycle_remote_mode,
+                )
+            },
+        ))
         .child(when(move || !ways.over(), move || controller_connected_banner(desk.keybindings())))
         .child(when(
             move || !ways.over() && desk.keybindings().pad_prompt().is_none(),
@@ -633,9 +660,101 @@ fn screen(desk: Desk, open: Open, ways: Ways) -> impl IntoElement {
             kb.toggle_remote_hud();
             true
         });
+        kb.register_action(ActionId::RemoteCycleMode, move || {
+            if kb.remote_hud_open() {
+                kb.set_remote_hud_open(false);
+            }
+            let next = kb.toggle_remote_navigate();
+            if next == RemoteMode::Navigate {
+                desk.set_glancing(false);
+                if panes() && !untracked(|| desk.side()) {
+                    desk.set_side(None);
+                }
+            }
+            true
+        });
+        kb.register_action(ActionId::RemoteStageMode, move || {
+            if kb.remote_hud_open() {
+                kb.set_remote_hud_open(false);
+            }
+            desk.set_glancing(false);
+            if !untracked(|| right_stage.is_open()) {
+                if !right_stage.reopen_last() {
+                    let _ = kb.dispatch_action(ActionId::StageToggleTerminal);
+                }
+                if untracked(|| right_stage.is_open()) {
+                    kb.set_remote_mode(RemoteMode::Stage);
+                    return true;
+                }
+                return false;
+            }
+            kb.toggle_remote_stage();
+            true
+        });
+        effect(move || {
+            if !right_stage.is_open() && kb.remote_mode_untracked() == RemoteMode::Stage {
+                kb.set_remote_mode(RemoteMode::Session);
+            }
+        });
+        // Blank New Session screen: Up/Down open Repos picker, Left cycles agent, Right toggles worktree branching.
+        kb.register_remote_nav(
+            RemoteNavPriority::Surface,
+            move || kb.remote_mode() == RemoteMode::Session && is_new_session() && !ways.over(),
+            RemoteNavHandlers {
+                up: Some(Rc::new(move || {
+                    ways.palette.set(Some(palette::Mode::Repos));
+                    true
+                })),
+                down: Some(Rc::new(move || {
+                    ways.palette.set(Some(palette::Mode::Repos));
+                    true
+                })),
+                left: Some(Rc::new(move || cycle_new_session_agent(desk))),
+                right: Some(Rc::new(move || toggle_new_session_branching(desk))),
+                ..RemoteNavHandlers::default()
+            },
+        );
+        // Right Stage mode: Up/Down scroll active Stage surface, Left/Right switch tabs, OK acts/zooms.
+        kb.register_remote_nav(
+            RemoteNavPriority::Surface,
+            move || kb.remote_mode() == RemoteMode::Stage && right_stage.is_open() && !ways.over() && !desk.glancing(),
+            RemoteNavHandlers {
+                up: Some(Rc::new(move || {
+                    let _ = kb.scroll_stage(-240.0);
+                    true
+                })),
+                down: Some(Rc::new(move || {
+                    let _ = kb.scroll_stage(240.0);
+                    true
+                })),
+                left: Some(Rc::new(move || {
+                    right_stage.cycle(-1, panes());
+                    true
+                })),
+                right: Some(Rc::new(move || {
+                    right_stage.cycle(1, panes());
+                    true
+                })),
+                ok: Some(Rc::new(move || {
+                    if !kb.dispatch_action(ActionId::CardPrimary) {
+                        right_stage.toggle_full();
+                    }
+                    true
+                })),
+                back: Some(Rc::new(move || {
+                    kb.set_remote_mode(RemoteMode::Session);
+                    true
+                })),
+                ..RemoteNavHandlers::default()
+            },
+        );
         kb.register_action(ActionId::NavDismiss, move || {
             if kb.remote_hud_open() {
                 kb.set_remote_hud_open(false);
+                return true;
+            }
+            if kb.remote_mode_untracked() != RemoteMode::Session && !ways.over() && !desk.glancing() {
+                kb.set_remote_mode(RemoteMode::Session);
                 return true;
             }
             ways.escape();
@@ -688,7 +807,12 @@ fn screen(desk: Desk, open: Open, ways: Ways) -> impl IntoElement {
             true
         });
         kb.register_action(ActionId::NavPaletteSessions, move || {
-            ways.palette.set(Some(palette::Mode::All));
+            let mode = if untracked(is_new_session) && !untracked(|| ways.over()) {
+                palette::Mode::Repos
+            } else {
+                palette::Mode::All
+            };
+            ways.palette.set(Some(mode));
             true
         });
         kb.register_action(ActionId::NavGlance, move || {
@@ -731,7 +855,7 @@ fn screen(desk: Desk, open: Open, ways: Ways) -> impl IntoElement {
             rex::open_default(desk, target_host, ways.rex, blocked_host.is_some());
             true
         });
-        kb.register_action(ActionId::SessionNextWaiting, move || desk.open_next_waiting());
+        kb.register_action(ActionId::SessionNextWaiting, move || desk.open_next_waiting() || desk.step_session(1));
         kb.register_action(ActionId::SessionNext, move || desk.step_session(1));
         kb.register_action(ActionId::SessionPrev, move || desk.step_session(-1));
         kb.register_action(ActionId::SessionSettle, move || {
@@ -862,8 +986,15 @@ fn screen(desk: Desk, open: Open, ways: Ways) -> impl IntoElement {
         let lead = sidebar_controls(desk, field, ways.composing, ways.rex, side_shown).into_element();
         let right_bar = top(desk, field, open, ways, finder, terminal_host, true);
         let pane = glance::over(desk, ways.rex, pane(desk, field, ways.gh, ways.rex, composing, open));
-        let (groups, folds) = inbox(desk, ways.rex);
-        let side = side_list(side_head(desk, finder), groups, folds, side_foot(desk, open, ways.gh));
+        let (groups, folds) = desktop_inbox(desk, ways.rex, move || ways.palette.set(Some(palette::Mode::Repos)));
+        let side = view()
+            .flex_1()
+            .min_h(px(0.0))
+            .style_when(
+                move || desk.keybindings().remote_mode() == RemoteMode::Navigate,
+                |s| s.border_r(px(2.0)).border_color(|| ink(Ink::Live)),
+            )
+            .child(side_list(side_head(desk, finder), groups, folds, side_foot(desk, open, ways.gh)));
         let line = steps_aside(move || desk.glancing() || ways.rex.is_active(), line);
         let docked_stage = stage::docked(desk, move || beside(desk), field);
         frame(
@@ -1045,6 +1176,34 @@ fn rex_blocked_pill(desk: Desk, rex_open: rex::Open) -> impl IntoElement {
             bindable(ActionId::NavRex, pill)
         },
     )
+}
+
+fn cycle_new_session_agent(desk: Desk) -> bool {
+    let host = untracked(|| desk.current());
+    let agents = untracked(|| host.agents());
+    if agents.len() < 2 {
+        return false;
+    }
+    let usual = untracked(|| host.settings().and_then(|s| s.taking));
+    let usual_id = agents.iter().find(|a| Some(&a.name) == usual.as_ref()).map(|a| a.id.clone());
+    let current_id = untracked(|| host.next_agent()).or_else(|| usual_id.clone());
+    let cur_idx = current_id.as_deref().and_then(|id| agents.iter().position(|a| a.id == id)).unwrap_or(0);
+    let next = &agents[(cur_idx + 1) % agents.len()];
+    host.choose_agent(Some(next.id.clone()).filter(|id| Some(id) != usual_id.as_ref()));
+    true
+}
+
+fn toggle_new_session_branching(desk: Desk) -> bool {
+    let host = untracked(|| desk.current());
+    if !untracked(|| host.can_branch()) {
+        return false;
+    }
+    let next = match untracked(|| host.branching()) {
+        Branching::Here => Branching::New { from: Base::Trunk },
+        _ => Branching::Here,
+    };
+    host.choose_branching(next);
+    true
 }
 
 #[cfg(test)]

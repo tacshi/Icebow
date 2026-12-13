@@ -894,6 +894,17 @@ fn changed(host: Host, ctx: SurfaceContext, state: ChangesState) -> impl IntoEle
         .child(empty_net)
         .child(view().flex_1().min_h(px(0.0)).child(shown_diff));
 
+    if let Some(kb) = crate::keybindings::current_keybindings() {
+        kb.set_stage_scroll(move |delta: f32| {
+            let dir = if delta >= 0.0 { 1 } else { -1 };
+            if let Some(p) = untracked(place)
+                && let Some(target) = step_file(&p.files, selected_file.get_untracked().as_deref(), dir)
+            {
+                choose_file(Some(target));
+            }
+        });
+    }
+
     let body = view().flex_1().min_h(px(0.0)).flex_row().child(sidebar).child(diff_pane);
 
     view().flex_1().min_h(px(0.0)).child(controls).child(mobile_stepper).child(body)

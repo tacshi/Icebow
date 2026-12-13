@@ -1,6 +1,8 @@
 //! A session as a tile of Glance: its row's top line and its title, then what it is doing or
 //! asks, what its agent said last, how far through its to-dos it is, and where it runs.
 
+use std::rc::Rc;
+
 use alton_proto::SessionState;
 use nsh_base::theme;
 use nsh_core::prelude::*;
@@ -50,6 +52,8 @@ pub fn glanced(of: impl Fn() -> Glanced + 'static, spot: Spot, on_press: impl Fn
         (move || face.with(|face| face.computer.clone()), move || face.with(|face| face.agents.clone()));
     let branch = move || face.with(custom_worktree_branch);
     let holds = move || face.with(|face| face.holds.clone());
+    let on_press: Rc<dyn Fn()> = Rc::new(on_press);
+    spot.register_activate(Rc::clone(&on_press));
     let tile = view()
         .role(AccessibilityRole::Button)
         .focusable(true)
@@ -67,6 +71,7 @@ pub fn glanced(of: impl Fn() -> Glanced + 'static, spot: Spot, on_press: impl Fn
         .style_when(move || state() != SessionState::Waiting, |s| s.group_hover(|s| s.bg(|| theme().muted)))
         .style_when(move || state() == SessionState::Waiting, |s| s.bg(|| tokens::ink(Ink::AttentionWash)))
         .style_when(move || spot.came_from(), |s| s.border_color(|| theme().ring))
+        .style_when(move || spot.is_focused(), focus_ring)
         .active(|s| s.scale(motion::press_scale(false)))
         .focus_visible(|s| focus_ring(s).opacity(1.0))
         .accessible(true)
@@ -74,7 +79,7 @@ pub fn glanced(of: impl Fn() -> Glanced + 'static, spot: Spot, on_press: impl Fn
         .element_ref(&spot.reach())
         .on_focus(move || spot.took_focus())
         .on_blur(move || spot.lost_focus())
-        .on_press(on_press)
+        .on_press(move || on_press())
         .child(top_line(
             face,
             Type::Meta,
