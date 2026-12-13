@@ -424,7 +424,11 @@ mod platform {
 mod platform {
     use std::ffi::{CStr, c_char, c_int, c_void};
 
-    use objc2::{msg_send, runtime::AnyObject};
+    use objc2::{
+        msg_send,
+        rc::{Retained, autoreleasepool},
+        runtime::AnyObject,
+    };
 
     use super::{GamepadInfo, PadSnapshot, bit};
     use crate::keybindings::binding::{GlyphStyle, PadButton};
@@ -450,100 +454,68 @@ mod platform {
             if !self.loaded {
                 return PadSnapshot::default();
             }
-            let Some(cls) = objc2::runtime::AnyClass::get(c"GCController") else {
-                return PadSnapshot::default();
-            };
-            unsafe {
-                let controllers: *mut AnyObject = msg_send![cls, controllers];
-                if controllers.is_null() {
+            autoreleasepool(|_| {
+                let Some(cls) = objc2::runtime::AnyClass::get(c"GCController") else {
                     return PadSnapshot::default();
-                }
-                let count: usize = msg_send![controllers, count];
-                if count == 0 {
-                    return PadSnapshot::default();
-                }
-                let pad: *mut AnyObject = msg_send![controllers, objectAtIndex: 0_usize];
-                if pad.is_null() {
-                    return PadSnapshot::default();
-                }
-                let name = ns_string(msg_send![pad, vendorName])
-                    .or_else(|| ns_string(msg_send![pad, productCategory]))
-                    .unwrap_or_else(|| "Controller".to_owned());
-                let style = GlyphStyle::detect(&name);
-                let mut mask = 0_u16;
-                let mut scroll_y = 0.0_f32;
-                let ext: *mut AnyObject = msg_send![pad, extendedGamepad];
-                if !ext.is_null() {
-                    if is_pressed(msg_send![ext, buttonA]) {
-                        mask |= bit(PadButton::South);
+                };
+                unsafe {
+                    let controllers: Option<Retained<AnyObject>> = msg_send![cls, controllers];
+                    let Some(controllers) = controllers else {
+                        return PadSnapshot::default();
+                    };
+                    let count: usize = msg_send![&*controllers, count];
+                    if count == 0 {
+                        return PadSnapshot::default();
                     }
-                    if is_pressed(msg_send![ext, buttonB]) {
-                        mask |= bit(PadButton::East);
-                    }
-                    if is_pressed(msg_send![ext, buttonX]) {
-                        mask |= bit(PadButton::West);
-                    }
-                    if is_pressed(msg_send![ext, buttonY]) {
-                        mask |= bit(PadButton::North);
-                    }
-                    if is_pressed(msg_send![ext, leftShoulder]) {
-                        mask |= bit(PadButton::Lb);
-                    }
-                    if is_pressed(msg_send![ext, rightShoulder]) {
-                        mask |= bit(PadButton::Rb);
-                    }
-                    if is_pressed(msg_send![ext, leftTrigger]) {
-                        mask |= bit(PadButton::Lt);
-                    }
-                    if is_pressed(msg_send![ext, rightTrigger]) {
-                        mask |= bit(PadButton::Rt);
-                    }
-                    if is_pressed(msg_send![ext, buttonMenu]) {
-                        mask |= bit(PadButton::Start);
-                    }
-                    if is_pressed(msg_send![ext, buttonOptions]) {
-                        mask |= bit(PadButton::Select);
-                    }
-                    if is_pressed(msg_send![ext, leftThumbstickButton]) {
-                        mask |= bit(PadButton::L3);
-                    }
-                    if is_pressed(msg_send![ext, rightThumbstickButton]) {
-                        mask |= bit(PadButton::R3);
-                    }
-                    let dpad: *mut AnyObject = msg_send![ext, dpad];
-                    if !dpad.is_null() {
-                        if is_pressed(msg_send![dpad, up]) {
-                            mask |= bit(PadButton::DpadUp);
-                        }
-                        if is_pressed(msg_send![dpad, down]) {
-                            mask |= bit(PadButton::DpadDown);
-                        }
-                        if is_pressed(msg_send![dpad, left]) {
-                            mask |= bit(PadButton::DpadLeft);
-                        }
-                        if is_pressed(msg_send![dpad, right]) {
-                            mask |= bit(PadButton::DpadRight);
-                        }
-                    }
-                    let rstick: *mut AnyObject = msg_send![ext, rightThumbstick];
-                    let lstick: *mut AnyObject = msg_send![ext, leftThumbstick];
-                    let ry = -axis_value(rstick, false);
-                    let ly = -axis_value(lstick, false);
-                    scroll_y = if ry.abs() > ly.abs() { ry } else { ly };
-                } else {
-                    // Apple TV Siri Remote / microGamepad fallback
-                    let micro: *mut AnyObject = msg_send![pad, microGamepad];
-                    if !micro.is_null() {
-                        if is_pressed(msg_send![micro, buttonA]) {
+                    let pad: Option<Retained<AnyObject>> = msg_send![&*controllers, objectAtIndex: 0_usize];
+                    let Some(pad) = pad else {
+                        return PadSnapshot::default();
+                    };
+                    let name = ns_string(msg_send![&*pad, vendorName])
+                        .or_else(|| ns_string(msg_send![&*pad, productCategory]))
+                        .unwrap_or_else(|| "Controller".to_owned());
+                    let style = GlyphStyle::detect(&name);
+                    let mut mask = 0_u16;
+                    let mut scroll_y = 0.0_f32;
+                    let ext: Option<Retained<AnyObject>> = msg_send![&*pad, extendedGamepad];
+                    if let Some(ext) = ext {
+                        if is_pressed(msg_send![&*ext, buttonA]) {
                             mask |= bit(PadButton::South);
                         }
-                        if is_pressed(msg_send![micro, buttonX]) {
-                            mask |= bit(PadButton::West);
-                        }
-                        if is_pressed(msg_send![micro, buttonMenu]) {
+                        if is_pressed(msg_send![&*ext, buttonB]) {
                             mask |= bit(PadButton::East);
                         }
-                        let dpad: *mut AnyObject = msg_send![micro, dpad];
+                        if is_pressed(msg_send![&*ext, buttonX]) {
+                            mask |= bit(PadButton::West);
+                        }
+                        if is_pressed(msg_send![&*ext, buttonY]) {
+                            mask |= bit(PadButton::North);
+                        }
+                        if is_pressed(msg_send![&*ext, leftShoulder]) {
+                            mask |= bit(PadButton::Lb);
+                        }
+                        if is_pressed(msg_send![&*ext, rightShoulder]) {
+                            mask |= bit(PadButton::Rb);
+                        }
+                        if is_pressed(msg_send![&*ext, leftTrigger]) {
+                            mask |= bit(PadButton::Lt);
+                        }
+                        if is_pressed(msg_send![&*ext, rightTrigger]) {
+                            mask |= bit(PadButton::Rt);
+                        }
+                        if is_pressed(msg_send![&*ext, buttonMenu]) {
+                            mask |= bit(PadButton::Start);
+                        }
+                        if is_pressed(msg_send![&*ext, buttonOptions]) {
+                            mask |= bit(PadButton::Select);
+                        }
+                        if is_pressed(msg_send![&*ext, leftThumbstickButton]) {
+                            mask |= bit(PadButton::L3);
+                        }
+                        if is_pressed(msg_send![&*ext, rightThumbstickButton]) {
+                            mask |= bit(PadButton::R3);
+                        }
+                        let dpad: *mut AnyObject = msg_send![&*ext, dpad];
                         if !dpad.is_null() {
                             if is_pressed(msg_send![dpad, up]) {
                                 mask |= bit(PadButton::DpadUp);
@@ -558,10 +530,44 @@ mod platform {
                                 mask |= bit(PadButton::DpadRight);
                             }
                         }
+                        let rstick: *mut AnyObject = msg_send![&*ext, rightThumbstick];
+                        let lstick: *mut AnyObject = msg_send![&*ext, leftThumbstick];
+                        let ry = -axis_value(rstick, false);
+                        let ly = -axis_value(lstick, false);
+                        scroll_y = if ry.abs() > ly.abs() { ry } else { ly };
+                    } else {
+                        // Apple TV Siri Remote / microGamepad fallback
+                        let micro: Option<Retained<AnyObject>> = msg_send![&*pad, microGamepad];
+                        if let Some(micro) = micro {
+                            if is_pressed(msg_send![&*micro, buttonA]) {
+                                mask |= bit(PadButton::South);
+                            }
+                            if is_pressed(msg_send![&*micro, buttonX]) {
+                                mask |= bit(PadButton::West);
+                            }
+                            if is_pressed(msg_send![&*micro, buttonMenu]) {
+                                mask |= bit(PadButton::East);
+                            }
+                            let dpad: *mut AnyObject = msg_send![&*micro, dpad];
+                            if !dpad.is_null() {
+                                if is_pressed(msg_send![dpad, up]) {
+                                    mask |= bit(PadButton::DpadUp);
+                                }
+                                if is_pressed(msg_send![dpad, down]) {
+                                    mask |= bit(PadButton::DpadDown);
+                                }
+                                if is_pressed(msg_send![dpad, left]) {
+                                    mask |= bit(PadButton::DpadLeft);
+                                }
+                                if is_pressed(msg_send![dpad, right]) {
+                                    mask |= bit(PadButton::DpadRight);
+                                }
+                            }
+                        }
                     }
+                    PadSnapshot { info: Some(GamepadInfo { name, style }), buttons: mask, scroll_y }
                 }
-                PadSnapshot { info: Some(GamepadInfo { name, style }), buttons: mask, scroll_y }
-            }
+            })
         }
     }
 

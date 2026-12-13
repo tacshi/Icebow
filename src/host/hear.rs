@@ -156,14 +156,25 @@ impl Host {
         }) {
             self.github.update(GitHubCache::reset_on_disconnect);
         }
-        if self.rex.with_untracked(|r| r.list_loading || r.pane_loading || r.pane_live || r.sending || r.starting) {
+        if self.rex.with_untracked(|r| {
+            r.list_loading || r.pane_loading || r.pane_live || r.sending || r.starting || r.adding_pane
+        }) {
             self.rex.update(RexCache::reset_on_disconnect);
         }
     }
 
     fn resubscribe_on_reconnect(&self) {
         if let Some(shown) = self.shown.get_untracked() {
+            let all_turns = self
+                .patched
+                .with_untracked(|p| p.as_ref().filter(|p| p.session == shown.session).is_some_and(|p| p.all_turns));
+            self.ask(Call::Patch { session: shown.session.clone(), turn: None, all_turns, project: None, file: None });
             self.ask(Call::Open { session: shown.session });
+        }
+        if let Some(opened) = self.opened_file.get_untracked()
+            && opened.loaded.is_none()
+        {
+            self.ask(Call::ReadFile { session: opened.session, path: opened.path });
         }
         if let Some(files) = self.files.get_untracked() {
             self.ask(files.asks());

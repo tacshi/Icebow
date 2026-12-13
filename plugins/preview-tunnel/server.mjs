@@ -8,14 +8,34 @@ const detectedServers = new Map(); // `${session}:${port}` -> { session, port, n
 
 function hasBinary(bin) {
   const probe = process.platform === 'win32' ? 'where' : 'which';
-  const res = spawnSync(probe, [bin], { stdio: 'ignore' });
+  const res = spawnSync(probe, [bin], { stdio: 'ignore', timeout: 1500 });
   return res.status === 0;
 }
 
-const providers = {
-  cloudflared: hasBinary('cloudflared'),
-  tailscale: hasBinary('tailscale'),
-};
+function isTailscaleReady() {
+  if (!hasBinary('tailscale')) return false;
+  try {
+    const res = spawnSync('tailscale', ['status', '--json'], {
+      stdio: ['ignore', 'pipe', 'ignore'],
+      timeout: 1500,
+      encoding: 'utf8',
+    });
+    if (res.status !== 0 || !res.stdout) return false;
+    const parsed = JSON.parse(res.stdout);
+    return Boolean(parsed && parsed.BackendState === 'Running');
+  } catch {
+    return false;
+  }
+}
+
+function detectProviders() {
+  return {
+    cloudflared: hasBinary('cloudflared'),
+    tailscale: isTailscaleReady(),
+  };
+}
+
+const providers = detectProviders();
 
 function hostCall(method, params) {
   return new Promise((resolve, reject) => {
@@ -67,9 +87,9 @@ function stopTunnel(port) {
   }
   if (entry.provider === 'tailscale') {
     try {
-      spawnSync('tailscale', ['funnel', '--https=443', 'off'], { stdio: 'ignore', timeout: 2000 });
+      spawnSync('tailscale', ['funnel', `--https=${entry.port}`, 'off'], { stdio: 'ignore', timeout: 2000 });
     } catch {
-      // Best-effort Tailscale funnel teardown.
+      // Best-effort Tailscale funnel teardown for this specific port.
     }
   }
   return true;
@@ -200,7 +220,7 @@ function startCloudflared(port, label, session) {
 
 function startTailscale(port, label, session) {
   return new Promise((resolve, reject) => {
-    const child = spawn('tailscale', ['funnel', String(port)], {
+    const child = spawn('tailscale', ['funnel', `--https=${port}`, String(port)], {
       stdio: ['ignore', 'pipe', 'pipe'],
     });
     const entry = {
@@ -342,6 +362,31 @@ async function handleHook(event, payload) {
 }
 
 const rl = createInterface({ input: process.stdin, crlfDelay: Infinity });
+let inFlight = 0;
+let stdinClosed = false;
+let shuttingDown = false;
+
+function shutdownAndExit() {
+  if (shuttingDown) return;
+  shuttingDown = true;
+  stopAllTunnels();
+  process.exit(0);
+}
+
+function maybeExitOnEof() {
+  if (stdinClosed && inFlight === 0) {
+    shutdownAndExit();
+  }
+}
+
+rl.on('close', () => {
+  stdinClosed = true;
+  maybeExitOnEof();
+});
+process.stdin.on('end', () => {
+  stdinClosed = true;
+  maybeExitOnEof();
+});
 
 rl.on('line', async (line) => {
   if (!line.trim()) return;
@@ -360,6 +405,7 @@ rl.on('line', async (line) => {
     return;
   }
 
+  inFlight += 1;
   const reply = (result) => {
     process.stdout.write(JSON.stringify({ jsonrpc: '2.0', id: frame.id, result }) + '\n');
   };
@@ -394,16 +440,17 @@ rl.on('line', async (line) => {
     } else if (frame.method === 'plugin.shutdown') {
       stopAllTunnels();
       reply({ ok: true });
-      setTimeout(() => process.exit(0), 30);
+      setTimeout(() => shutdownAndExit(), 30);
     } else {
       fail(new Error(`Unsupported RPC: ${frame.method}`));
     }
   } catch (err) {
     fail(err);
+  } finally {
+    inFlight -= 1;
+    maybeExitOnEof();
   }
 });
 
-process.on('SIGTERM', () => {
-  stopAllTunnels();
-  process.exit(0);
-});
+process.on('SIGTERM', shutdownAndExit);
+process.on('SIGINT', shutdownAndExit);

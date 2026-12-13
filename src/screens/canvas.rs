@@ -229,12 +229,44 @@ pub(crate) fn prepare_html_with_context(raw_html: &str, state: &Value, theme: &V
     prepare_canvas_html(raw_html, &bootstrap)
 }
 
+/// Formats a host-scoped Canvas `"send"` event payload into an attributed composer [`alton_proto::Quote`]
+/// so the user explicitly reviews and approves sending it rather than silently dispatching `Call::Send`.
+fn format_canvas_send_quote(canvas_id: &str, payload: &Value) -> Option<alton_proto::Quote> {
+    let body = match payload {
+        Value::Null => return None,
+        Value::String(s) => {
+            let trimmed = s.trim();
+            if trimmed.is_empty() {
+                return None;
+            }
+            trimmed.to_owned()
+        }
+        other => other.to_string(),
+    };
+    Some(alton_proto::Quote::from(format!("[Canvas `{canvas_id}`]: {body}").as_str()))
+}
+
 /// Builds the pre-content JS shim exposing `window.alton` and applying Alton's theme tokens.
 pub(crate) fn bridge_script(initial_state: &Value, initial_theme: &Value) -> String {
     let state_js = js_json(initial_state);
     let theme_js = js_json(initial_theme);
     format!(
         r#"(function() {{
+  const post = window.nsh && typeof window.nsh.postMessage === 'function'
+    ? window.nsh.postMessage.bind(window.nsh)
+    : null;
+  try {{
+    Object.defineProperty(window, 'nsh', {{ value: undefined, configurable: false, writable: false }});
+  }} catch (_) {{
+    try {{ delete window.nsh; window.nsh = undefined; }} catch (_) {{}}
+  }}
+  for (const rtc of ['RTCPeerConnection', 'webkitRTCPeerConnection', 'mozRTCPeerConnection']) {{
+    try {{
+      Object.defineProperty(window, rtc, {{ value: undefined, configurable: false, writable: false }});
+    }} catch (_) {{
+      try {{ window[rtc] = undefined; }} catch (_) {{}}
+    }}
+  }}
   const stateListeners = new Set();
   const themeListeners = new Set();
   let nextCallId = 0;
@@ -275,19 +307,19 @@ pub(crate) fn bridge_script(initial_state: &Value, initial_theme: &Value) -> Str
       return () => themeListeners.delete(fn);
     }},
     emit(action, payload) {{
-      if (window.nsh && typeof window.nsh.postMessage === 'function') {{
-        window.nsh.postMessage(JSON.stringify({{ type: 'event', action: String(action || ''), payload: payload === undefined ? null : payload }}));
+      if (post) {{
+        post(JSON.stringify({{ type: 'event', action: String(action || ''), payload: payload === undefined ? null : payload }}));
       }}
     }},
     setState(patch) {{
       alton.state = merge(alton.state, patch);
-      if (window.nsh && typeof window.nsh.postMessage === 'function') {{
-        window.nsh.postMessage(JSON.stringify({{ type: 'state', patch: patch === undefined ? null : patch }}));
+      if (post) {{
+        post(JSON.stringify({{ type: 'state', patch: patch === undefined ? null : patch }}));
       }}
     }},
     call(method, params) {{
       return new Promise((resolve, reject) => {{
-        if (!window.nsh || typeof window.nsh.postMessage !== 'function') {{
+        if (!post) {{
           reject(new Error('Alton bridge is unavailable'));
           return;
         }}
@@ -298,7 +330,7 @@ pub(crate) fn bridge_script(initial_state: &Value, initial_theme: &Value) -> Str
           }}
         }}, 30000);
         pendingCalls.set(callId, {{ resolve, reject, timer }});
-        window.nsh.postMessage(JSON.stringify({{
+        post(JSON.stringify({{
           type: 'call',
           callId,
           method: String(method || ''),
@@ -412,7 +444,7 @@ impl Surface for CanvasSurface {
         }
     }
 
-    fn body(&self, _ctx: SurfaceContext) -> AnyElement {
+    fn body(&self, ctx: SurfaceContext) -> AnyElement {
         let host = self.host;
         let scope = self.scope.clone();
         let producer = self.producer.clone();
@@ -598,17 +630,13 @@ impl Surface for CanvasSurface {
                                 payload,
                             });
                             if let Some(send_payload) = send_payload
+                                && let Some(quote) = format_canvas_send_quote(&msg_id, &send_payload)
                                 && let Some(active) = untracked(|| host.open_session())
                             {
-                                let text = match &send_payload {
-                                    Value::String(s) if !s.trim().is_empty() => s.trim().to_owned(),
-                                    other => format!("[Canvas `{msg_id}`]: {other}"),
-                                };
-                                host.ask(Call::Send(alton_proto::Saying {
-                                    text,
-                                    session: Some(active.id),
-                                    ..alton_proto::Saying::default()
-                                }));
+                                host.ask_about(&active.id, quote);
+                                if is_desktop() {
+                                    ctx.field.focus();
+                                }
                             }
                         }
                     }
@@ -1219,5 +1247,33 @@ mod tests {
         assert!(script.contains("window.__altonResolveCall = function(callId, ok, payload)"));
         assert!(script.contains("k === '__proto__' || k === 'constructor' || k === 'prototype'"));
         assert!(OFFLINE_CSP.contains("form-action 'none';"));
+    }
+
+    #[test]
+    fn bridge_script_neutralizes_webrtc_and_hides_raw_nsh_post_message() {
+        let script = bridge_script(&json!({}), &json!({ "dark": true }));
+        assert!(script.contains("window.nsh.postMessage.bind(window.nsh)"));
+        assert!(script.contains(
+            "Object.defineProperty(window, 'nsh', { value: undefined, configurable: false, writable: false })"
+        ));
+        assert!(script.contains("'RTCPeerConnection'"));
+        assert!(script.contains("'webkitRTCPeerConnection'"));
+        assert!(script.contains(
+            "Object.defineProperty(window, rtc, { value: undefined, configurable: false, writable: false })"
+        ));
+    }
+
+    #[test]
+    fn canvas_send_event_stages_attributed_quote_and_ignores_blank_payloads() {
+        assert_eq!(
+            format_canvas_send_quote("deploy-board", &json!("  ship v1.2  ")),
+            Some(alton_proto::Quote::from("[Canvas `deploy-board`]: ship v1.2"))
+        );
+        assert_eq!(
+            format_canvas_send_quote("deploy-board", &json!({ "step": 2 })),
+            Some(alton_proto::Quote::from("[Canvas `deploy-board`]: {\"step\":2}"))
+        );
+        assert_eq!(format_canvas_send_quote("deploy-board", &Value::Null), None);
+        assert_eq!(format_canvas_send_quote("deploy-board", &json!("   ")), None);
     }
 }

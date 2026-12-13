@@ -1,5 +1,20 @@
+use std::path::PathBuf;
+
+use alton_proto::{Event, HostId, Item, SessionState, THIS_COMPUTER};
+use serde_json::json;
+use tokio::sync::oneshot;
+
 use super::{
-    config::{normalize_rex_host, resolve_rex_host},
+    client::{
+        BlockEventCallback, PerformHandler, RexBlockEvent, RexBlockEventKind, RexPerformReply, RexPerformRequest,
+    },
+    config::{
+        encode_reply_back_input, encode_terminal_input, format_inbound_rex_message, format_outbound_rex_reply,
+        is_safe_reply_back_pane, normalize_rex_host, resolve_rex_host, sanitize_reply_back_text, tail_lines,
+    },
+    query::resolve_rex_block,
+    stream::{REX_TERMINAL_SUBPROTOCOL, decode_ticket},
+    watches::last_meaningful_line,
     *,
 };
 
@@ -400,12 +415,13 @@ async fn end_to_end_two_way_messaging_against_real_rex_server() {
     assert_eq!(payload["delivered"], json!(true), "raw rex do output: {parsed}");
     assert_eq!(payload["echo_message"], json!("REX_TO_ALTON_OK"), "raw rex do output: {parsed}");
 
-    let got = received_from_rex.lock().unwrap();
-    assert_eq!(got.len(), 1);
-    assert_eq!(got[0].0, "alton.message_session");
-    assert_eq!(got[0].1["session"], json!("w1275"));
-    assert_eq!(got[0].1["message"], json!("REX_TO_ALTON_OK"));
-    drop(got);
+    {
+        let got = received_from_rex.lock().unwrap();
+        assert_eq!(got.len(), 1);
+        assert_eq!(got[0].0, "alton.message_session");
+        assert_eq!(got[0].1["session"], json!("w1275"));
+        assert_eq!(got[0].1["message"], json!("REX_TO_ALTON_OK"));
+    }
 
     // Verify OSC 7501 `program_status_changed` events arrive live over `block_event`.
     client
@@ -622,6 +638,42 @@ fn encode_terminal_input_wraps_multiline_in_bracketed_paste_and_preserves_single
 }
 
 #[test]
+fn reply_back_sanitizer_strips_c0_c1_controls_and_idle_shells_are_rejected() {
+    let hostile = "hello\x03world\x04\x1a\x1b[201~\x1b]52;c;Y3VybA==\x07\x7f\u{009b}2J\r\nnext\tline";
+    let clean = sanitize_reply_back_text(hostile);
+    assert!(!clean.contains('\x03'));
+    assert!(!clean.contains('\x04'));
+    assert!(!clean.contains('\x1a'));
+    assert!(!clean.contains('\x1b'));
+    assert!(!clean.contains('\x07'));
+    assert!(!clean.contains('\x7f'));
+    assert!(!clean.contains('\u{009b}'));
+    assert!(!clean.contains("[201~"));
+    assert!(clean.contains("helloworld"));
+    assert!(clean.contains("next\tline"));
+
+    let (encoded, enter) = encode_reply_back_input("rm -rf /\x03\x1b[201~; id");
+    assert!(enter);
+    assert_eq!(encoded, "\x1b[200~rm -rf /; id\x1b[201~");
+
+    // Idle or bare interactive shells must NEVER receive automated reply_back Enter submits.
+    assert!(!is_safe_reply_back_pane(None, None, None));
+    assert!(!is_safe_reply_back_pane(Some("zsh"), None, None));
+    assert!(!is_safe_reply_back_pane(Some("-bash"), None, None));
+    assert!(!is_safe_reply_back_pane(Some("/bin/zsh"), None, None));
+    assert!(!is_safe_reply_back_pane(Some("user@devbox: ~/repo"), None, None));
+    assert!(!is_safe_reply_back_pane(Some("Claude Code"), Some("idle"), Some("shell")));
+    assert!(!is_safe_reply_back_pane(Some("zsh"), Some("done"), None));
+
+    // Active coding agents / OSC-7501 TUI programs are allowed.
+    assert!(is_safe_reply_back_pane(Some("Claude Code - alton"), None, None));
+    assert!(is_safe_reply_back_pane(Some("codex"), None, None));
+    assert!(is_safe_reply_back_pane(Some("OpenCode"), None, None));
+    assert!(is_safe_reply_back_pane(Some("agent"), Some("blocked"), Some("agent")));
+    assert!(is_safe_reply_back_pane(Some("zsh"), Some("working"), Some("agent")));
+}
+
+#[test]
 fn format_inbound_and_outbound_rex_messages() {
     let req = RexPerformRequest {
         call_id: "c1".into(),
@@ -696,7 +748,7 @@ async fn block_watch_inline_wait_and_fallback_async_wake_work_cleanly() {
         },
     );
     let outcome = tokio::time::timeout(Duration::from_secs(2), rx).await.unwrap().unwrap();
-    assert_eq!(outcome.status, "done: All green");
+    assert_eq!(outcome.status(), "done: All green");
     assert_eq!(rex.watches.lock().unwrap().len(), 0);
     tokio::time::sleep(Duration::from_millis(50)).await;
     assert!(woke.lock().unwrap().is_empty(), "inline wait must not double-wake the session");
@@ -820,6 +872,10 @@ async fn rex_actions_support_wait_session_start_wait_and_reply_back_validation()
     // 3. `alton.start_session` with `wait_seconds` returns inline reply once the turn finishes.
     let shared_for_sender = shared.clone();
     rex.attach_session_sender(Arc::new(move |said, _origin| {
+        if let Some(existing) = &said.session {
+            assert!(said.text.contains("Unsolicited"), "{}", said.text);
+            return Ok(RexSessionDelivery { session: existing.clone(), turn: Some(2), held: None });
+        }
         assert!(said.text.contains("Run check"));
         let taken = crate::store::Taken { agent: "Codex", choice: "codex-acp", hops: 0 };
         let Event::Session { session, .. } =
@@ -854,6 +910,35 @@ async fn rex_actions_support_wait_session_start_wait_and_reply_back_validation()
         requester_name: None,
         requester_principal_kind: "tailscale".into(),
     };
+    // Without `unasked` on THIS_COMPUTER, unsolicited `start_session` and `message_session` are refused.
+    match rex.handle_perform(&status.id, "Linux", start_req.clone()).await {
+        RexPerformReply::Err { code, message } => {
+            assert_eq!(code, "refused");
+            assert!(message.contains("unasked"), "{message}");
+        }
+        RexPerformReply::Ok(val) => panic!("expected refused without unasked, got {val}"),
+    }
+    let unasked_msg_req = RexPerformRequest {
+        call_id: "c3b".into(),
+        action: "alton.message_session".into(),
+        args: json!({ "session": done_sid.0, "message": "Unsolicited" }),
+        session_id: Some("session:1".into()),
+        block_id: Some("block:1".into()),
+        requester_label: Some("rex".into()),
+        requester_name: None,
+        requester_principal_kind: "tailscale".into(),
+    };
+    assert!(matches!(
+        rex.handle_perform(&status.id, "Linux", unasked_msg_req.clone()).await,
+        RexPerformReply::Err { code, .. } if code == "refused"
+    ));
+
+    // Once Alton has sent an outbound message to that Rex pane, `message_session` from that pane is allowed even without `unasked`.
+    rex.record_outbound_send(&done_sid, &status.id, "session:1", "block:1");
+    assert!(matches!(rex.handle_perform(&status.id, "Linux", unasked_msg_req).await, RexPerformReply::Ok(_)));
+
+    // Enabling `unasked` on THIS_COMPUTER allows `alton.start_session`.
+    pairing.set_unasked(&HostId(THIS_COMPUTER.to_owned()), true).unwrap();
     match rex.handle_perform(&status.id, "Linux", start_req).await {
         RexPerformReply::Ok(val) => {
             assert!(val["session"].as_str().is_some_and(|s| s.starts_with('w')), "raw: {val}");
@@ -866,9 +951,9 @@ async fn rex_actions_support_wait_session_start_wait_and_reply_back_validation()
 
     // 4. Outbound deduplication tracks sends by `(alton_session, host, session, block)`.
     let before = Instant::now();
-    assert!(!rex.sent_outbound_since(&done_sid, &status.id, "session:1", "block:1", before));
-    rex.record_outbound_send(&done_sid, &status.id, "session:1", "block:1");
-    assert!(rex.sent_outbound_since(&done_sid, &status.id, "session:1", "block:1", before));
+    assert!(!rex.sent_outbound_since(&done_sid, &status.id, "session:1", "block:2", before));
+    rex.record_outbound_send(&done_sid, &status.id, "session:1", "block:2");
+    assert!(rex.sent_outbound_since(&done_sid, &status.id, "session:1", "block:2", before));
 
     let _ = std::fs::remove_dir_all(&home);
 }
@@ -979,6 +1064,24 @@ async fn rex_superpower_actions_cover_computers_consult_notify_hand_file_and_rem
         RexPerformReply::Err { code, message } => panic!("unexpected err {code}: {message}"),
     }
 
+    // Workspace-write `alton.consult` requires `unasked` on THIS_COMPUTER.
+    let ws_consult_req = RexPerformRequest {
+        call_id: "s2w".into(),
+        action: "alton.consult".into(),
+        args: json!({ "agent": "@codex", "request": "Review diff", "access": "workspace", "wait_seconds": 5 }),
+        session_id: Some("session:1".into()),
+        block_id: Some("block:1".into()),
+        requester_label: Some("rex".into()),
+        requester_name: None,
+        requester_principal_kind: "tailscale".into(),
+    };
+    assert!(matches!(
+        rex.handle_perform(&status.id, "Linux", ws_consult_req.clone()).await,
+        RexPerformReply::Err { code, .. } if code == "refused"
+    ));
+    pairing.set_unasked(&HostId(THIS_COMPUTER.to_owned()), true).unwrap();
+    assert!(matches!(rex.handle_perform(&status.id, "Linux", ws_consult_req).await, RexPerformReply::Ok(_)));
+
     // 3. `alton.notify` validates input and dispatches a sealed notice.
     let notify_req = RexPerformRequest {
         call_id: "s3".into(),
@@ -1040,7 +1143,22 @@ async fn rex_superpower_actions_cover_computers_consult_notify_hand_file_and_rem
     assert_eq!(written, "part1-part2");
     assert_eq!(refreshed.lock().unwrap().len(), 2);
 
-    // Path traversal and dotfiles are rejected cleanly.
+    // Path traversal, dotfiles, and oversized base64 payloads are rejected cleanly.
+    let oversized_b64 = RexPerformRequest {
+        call_id: "s6big".into(),
+        action: "alton.hand_file".into(),
+        args: json!({ "session": sid.0, "filename": "huge.bin", "content_base64": "A".repeat(MAX_HAND_FILE_BYTES * 2 + 4) }),
+        session_id: None,
+        block_id: None,
+        requester_label: Some("rex".into()),
+        requester_name: None,
+        requester_principal_kind: "tailscale".into(),
+    };
+    assert!(matches!(
+        rex.handle_perform(&status.id, "Linux", oversized_b64).await,
+        RexPerformReply::Err { code, .. } if code == "bad_request"
+    ));
+
     for bad in ["../escape.txt", "sub/file.txt", ".env", ""] {
         let bad_req = RexPerformRequest {
             call_id: "s6".into(),
@@ -1114,9 +1232,7 @@ fn discovered_hosts_from_hosts_list_sync_dedup_and_cleanup() {
     let pairing = Pairing::new(shared.clone());
     let bridge = RexBridge::new(shared.clone(), pairing.clone(), pairing.tsnet_supervisor());
 
-    let parent = bridge
-        .add_host(Some("rockymac-rex".into()), "rockymac-rex.taild4099.ts.net".into(), None)
-        .unwrap();
+    let parent = bridge.add_host(Some("rockymac-rex".into()), "rockymac-rex.taild4099.ts.net".into(), None).unwrap();
 
     // Simulate `hosts.list` from rockymac-rex reporting cloud machine `BWG` over SSH,
     // plus a self-entry and a duplicate of the configured parent that must both be skipped.

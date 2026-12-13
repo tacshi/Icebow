@@ -1408,13 +1408,11 @@ impl Sessions {
                     Ended::Now | Ended::Before => self.release(session).map(drop),
                 })
             }
-            Did::Asked(request) => {
-                self.asking.put(session, request.clone(), Answer::Agent).map(|asked| {
-                    if !asked {
-                        self.decline(session, &request);
-                    }
-                })
-            }
+            Did::Asked(request) => self.asking.put(session, request.clone(), Answer::Agent).map(|asked| {
+                if !asked {
+                    self.decline(session, &request);
+                }
+            }),
             Did::Saying(text) => {
                 self.tell(Change::Saying { session: session.clone(), text });
                 Ok(())

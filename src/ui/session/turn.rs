@@ -235,9 +235,11 @@ fn reply_acts(
         view().child(copy_act(whole)).child(forks).child(when_said(move || reply().map_or(0, |reply| reply.at), now)),
         shown,
     );
-    let send_main = use_context::<RoleCards>()
-        .and_then(|roles| roles.send_to_main)
-        .map(|send| when(move || !whole().trim().is_empty(), move || send_to_main_act(whole, send.clone())));
+    let send_main = use_context::<RoleCards>().map(|roles| {
+        let has_main = roles.has_main;
+        let send = roles.send_to_main;
+        when(move || has_main() && !whole().trim().is_empty(), move || send_to_main_act(whole, send.clone()))
+    });
     view().flex_row().items_center().gap_2().pt_0p5().child(send_main).child(secondary)
 }
 
@@ -672,23 +674,32 @@ fn going(work_at: usize, stretch: impl Fn() -> Work + Copy + 'static, unfolded: 
 /// person left them when the conversation is drawn anew, as when they come back to its session;
 /// without it, each is left alone again then.
 #[derive(Clone, Copy)]
-pub struct Unfolded(pub Signal<Folds>);
+pub struct Unfolded(Memo<Signal<Folds>>);
 
 impl Unfolded {
+    pub fn dynamic(resolve: impl Fn() -> Signal<Folds> + 'static) -> Self {
+        Self(computed(resolve))
+    }
+
+    fn local() -> Self {
+        let folds = signal(Folds::default());
+        Self(computed(move || folds))
+    }
+
     fn open(self, at: usize, live: bool) -> bool {
-        self.0.with(|folds| folds.open(at, live))
+        self.0.get().with(|folds| folds.open(at, live))
     }
 
     fn fold(self, at: usize, live: bool) {
-        self.0.update(|folds| folds.turn(at, live));
+        self.0.get_untracked().update(|folds| folds.turn(at, live));
     }
 
     fn step_open(self, key: &StepKey) -> bool {
-        self.0.with(|folds| folds.step_open(key))
+        self.0.get().with(|folds| folds.step_open(key))
     }
 
     fn fold_step(self, key: StepKey) {
-        self.0.update(|folds| folds.turn_step(key));
+        self.0.get_untracked().update(|folds| folds.turn_step(key));
     }
 }
 
@@ -806,7 +817,7 @@ pub fn history(
             None => on_look(shown, at),
         }
     };
-    let unfolded = use_context::<Unfolded>().unwrap_or_else(|| Unfolded(signal(Folds::default())));
+    let unfolded = use_context::<Unfolded>().unwrap_or_else(Unfolded::local);
     words::provide(sessions, Rc::new(on_look));
     provide_context(parts());
     let window_limit = signal(120usize);

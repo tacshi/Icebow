@@ -94,7 +94,7 @@ pub fn host_name(home: &Path) -> Option<String> {
 }
 
 pub fn keep_host_name(home: &Path, name: &str) {
-    let _ = std::fs::write(named(home), name.trim());
+    let _ = crate::carrier::write_private(&named(home), name.trim().as_bytes());
 }
 
 fn keep_paired(
@@ -143,7 +143,7 @@ fn screen(home: &Path) -> std::path::PathBuf {
 }
 
 pub fn keep_screen(home: &Path, device: &DeviceId) {
-    let _ = std::fs::write(screen(home), &device.0);
+    let _ = crate::carrier::write_private(&screen(home), device.0.as_bytes());
 }
 
 pub fn screen_of(home: &Path) -> Option<DeviceId> {
@@ -154,6 +154,7 @@ pub fn screen_of(home: &Path) -> Option<DeviceId> {
 pub fn unpair(home: &Path) {
     let _ = std::fs::remove_file(kept(home));
     let _ = std::fs::remove_file(named(home));
+    let _ = std::fs::remove_file(screen(home));
 }
 
 #[cfg(test)]
@@ -219,5 +220,30 @@ mod tests {
         reader.join().unwrap();
         let _ = std::fs::remove_dir_all(&home);
         assert!(!missed.load(Ordering::SeqCst), "concurrent reader observed missing or partial host.json");
+    }
+
+    #[test]
+    fn keep_screen_and_host_name_write_privately_and_unpair_removes_screen() {
+        let home = folder("unpair-screen");
+        let host = HostId("a".repeat(64));
+        let screen_dev = DeviceId("b".repeat(64));
+        pair_with(&home, &host, &["127.0.0.1:4433".to_owned()], "  Studio Mac  ").unwrap();
+        keep_screen(&home, &screen_dev);
+
+        assert_eq!(host_name(&home).as_deref(), Some("Studio Mac"));
+        assert_eq!(screen_of(&home), Some(screen_dev));
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            assert_eq!(std::fs::metadata(named(&home)).unwrap().permissions().mode() & 0o777, 0o600);
+            assert_eq!(std::fs::metadata(screen(&home)).unwrap().permissions().mode() & 0o777, 0o600);
+        }
+
+        unpair(&home);
+        assert!(!paired(&home));
+        assert_eq!(host_name(&home), None);
+        assert_eq!(screen_of(&home), None);
+        assert!(!screen(&home).exists());
+        let _ = std::fs::remove_dir_all(&home);
     }
 }

@@ -66,16 +66,11 @@ pub(crate) fn supports(id: &str) -> bool {
 }
 
 /// Asks an agent for its current quota snapshot when supported.
-pub(crate) async fn ask(
-    id: &str,
-    server: &[String],
-    prefer_global: bool,
-    cli_override: Option<&str>,
-) -> QuotaOutcome {
+pub(crate) async fn ask(id: &str, server: &[String], prefer_global: bool, cli_override: Option<&str>) -> QuotaOutcome {
     match id {
-        CODEX => codex(server, prefer_global, cli_override)
-            .await
-            .map_or(QuotaOutcome::Unavailable, QuotaOutcome::Available),
+        CODEX => {
+            codex(server, prefer_global, cli_override).await.map_or(QuotaOutcome::Unavailable, QuotaOutcome::Available)
+        }
         CLAUDE => claude(server, prefer_global, cli_override).await,
         AGY => antigravity(server).await,
         _ => QuotaOutcome::Unsupported,

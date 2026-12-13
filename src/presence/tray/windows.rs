@@ -20,14 +20,15 @@ use windows::{
             },
             WindowsAndMessaging::{
                 AppendMenuW, CreateIconIndirect, CreatePopupMenu, CreateWindowExW, DefWindowProcW, DestroyIcon,
-                DestroyMenu, DispatchMessageW, GetCursorPos, GetMessageW, HICON, HMENU, HWND_MESSAGE, ICONINFO,
-                MENU_ITEM_FLAGS, MF_CHECKED, MF_GRAYED, MF_POPUP, MF_SEPARATOR, MF_STRING, MF_UNCHECKED, MSG,
-                PostMessageW, RegisterClassW, SetForegroundWindow, TPM_BOTTOMALIGN, TPM_LEFTALIGN, TPM_RETURNCMD,
-                TPM_RIGHTBUTTON, TrackPopupMenu, TranslateMessage, WM_APP, WM_LBUTTONUP, WM_RBUTTONUP, WNDCLASSW,
+                DestroyMenu, DispatchMessageW, GetCursorPos, GetMessageW, HICON, HMENU, ICONINFO, MENU_ITEM_FLAGS,
+                MF_CHECKED, MF_GRAYED, MF_POPUP, MF_SEPARATOR, MF_STRING, MF_UNCHECKED, MSG, PostMessageW,
+                RegisterClassW, RegisterWindowMessageW, SetForegroundWindow, TPM_BOTTOMALIGN, TPM_LEFTALIGN,
+                TPM_RETURNCMD, TPM_RIGHTBUTTON, TrackPopupMenu, TranslateMessage, WM_APP, WM_LBUTTONUP, WM_RBUTTONUP,
+                WNDCLASSW,
             },
         },
     },
-    core::PCWSTR,
+    core::{PCWSTR, w},
 };
 
 use super::{TrayAction, TrayState, TrayTone, emit, keep_awake_label};
@@ -35,6 +36,11 @@ use super::{TrayAction, TrayState, TrayTone, emit, keep_awake_label};
 const WM_TRAY_CALLBACK: u32 = WM_APP + 1;
 const WM_TRAY_UPDATE: u32 = WM_APP + 2;
 const ICON_ID: u32 = 1;
+
+fn taskbar_created_msg() -> u32 {
+    static MSG_ID: OnceLock<u32> = OnceLock::new();
+    *MSG_ID.get_or_init(|| unsafe { RegisterWindowMessageW(w!("TaskbarCreated")) })
+}
 
 struct SharedState {
     latest: Mutex<Option<TrayState>>,
@@ -301,6 +307,19 @@ unsafe extern "system" fn wnd_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam:
             }
             LRESULT(0)
         }
+        other if other != 0 && other == taskbar_created_msg() => {
+            let existing = LOCAL.with(|local| {
+                let mut local = local.borrow_mut();
+                local.added = false;
+                local.state.clone()
+            });
+            if let Some(state) = existing
+                && state.visible
+            {
+                apply_state(hwnd, state);
+            }
+            LRESULT(0)
+        }
         _ => unsafe { DefWindowProcW(hwnd, msg, wparam, lparam) },
     }))
     .unwrap_or(LRESULT(0))
@@ -317,6 +336,7 @@ fn run_loop() {
             ..Default::default()
         };
         RegisterClassW(&wc);
+        let _ = taskbar_created_msg();
         let Ok(hwnd) = CreateWindowExW(
             Default::default(),
             PCWSTR(class_name.as_ptr()),
@@ -326,7 +346,7 @@ fn run_loop() {
             0,
             0,
             0,
-            Some(HWND_MESSAGE),
+            None,
             None,
             Some(instance.into()),
             None,

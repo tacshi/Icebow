@@ -268,10 +268,14 @@ fn opened_feed_live(
             move || asked.get(),
             |request| request.id.clone(),
             move |request, _| {
-                let request = request.get_untracked();
-                let session = untracked(of);
-                let place = request_place(desk, host, &session.projects);
-                requests::asks(desk, host, session.id, request, place)
+                dynamic(move || {
+                    let request = request.get();
+                    untracked(|| {
+                        let session = of();
+                        let place = request_place(desk, host, &session.projects);
+                        requests::asks(desk, host, session.id, request, place).into_element()
+                    })
+                })
             },
         )
     };
@@ -547,7 +551,7 @@ fn opened_feed_live(
     );
     let quoting = Quoting::new();
     provide_context(quoting);
-    provide_context(Unfolded(host.unfolded(&untracked(id))));
+    provide_context(Unfolded::dynamic(move || host.unfolded(&id())));
     provide_context(RoleCards {
         status: Rc::new(move |child: &SessionId| {
             let summary = host.session(child)?;
@@ -559,20 +563,20 @@ fn opened_feed_live(
             })
         }),
         open: Rc::new(move |child: &SessionId| desk.stage().open_beside(untracked(|| desk.current()), &host, child)),
-        send_to_main: untracked(of).role.map(|role| {
-            let parent = role.parent;
-            let handle = role.handle;
-            Rc::new(move |words: &str| {
-                let trimmed = words.trim();
-                if trimmed.is_empty() {
-                    return;
-                }
-                host.ask_about(&parent, alton_proto::Quote::sidecar(&handle, trimmed));
-                field.focus();
-                if !panes() {
-                    desk.stage().close();
-                }
-            }) as Rc<dyn Fn(&str)>
+        has_main: Rc::new(move || of().role.is_some()),
+        send_to_main: Rc::new(move |words: &str| {
+            let trimmed = words.trim();
+            if trimmed.is_empty() {
+                return;
+            }
+            let Some(role) = untracked(of).role else {
+                return;
+            };
+            host.ask_about(&role.parent, alton_proto::Quote::sidecar(&role.handle, trimmed));
+            field.focus();
+            if !panes() {
+                desk.stage().close();
+            }
         }),
     });
     let draft_hint = when(

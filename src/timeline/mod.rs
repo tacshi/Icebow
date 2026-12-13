@@ -968,7 +968,14 @@ mod tests {
         let with_kind = glimpse(&[tool_step], true, None);
         assert_eq!(with_kind.doing.as_deref(), Some("Read Docs from NSH"));
         assert_eq!(with_kind.doing_kind, Some(StepKind::Tool));
-        let busy_override = glimpse(&[Step { detail: Some(StepDetail { kind: Some(StepKind::Tool), ..StepDetail::default() }), ..step(By::Agent, "Read Docs", 0) }], true, Some("Thinking\u{2026}"));
+        let busy_override = glimpse(
+            &[Step {
+                detail: Some(StepDetail { kind: Some(StepKind::Tool), ..StepDetail::default() }),
+                ..step(By::Agent, "Read Docs", 0)
+            }],
+            true,
+            Some("Thinking\u{2026}"),
+        );
         assert_eq!(busy_override.doing_kind, None, "busy override clears previous step's structured kind");
     }
 

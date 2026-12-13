@@ -127,11 +127,17 @@ impl HostBridge for HostPluginBridge {
     }
 
     fn workspace_roots(&self) -> Vec<PathBuf> {
-        let mut roots = vec![self.shared.home().join("worktrees")];
+        let wt = self.shared.home().join("worktrees");
+        let _ = std::fs::create_dir_all(&wt);
+        let mut roots = vec![wt];
         if let Ok(projects) = self.shared.store().projects() {
             roots.extend(projects.into_iter().map(|p| PathBuf::from(p.path)));
         }
         roots
+    }
+
+    fn session_folders(&self, session: &SessionId) -> Vec<PathBuf> {
+        self.shared.store().folders(session).unwrap_or_default()
     }
 
     fn set_session_origin(&self, session: &SessionId, plugin: Option<&str>) -> Result<()> {
@@ -535,6 +541,10 @@ impl Host {
         self.plugins.is_plugin_peer_pid(pid)
     }
 
+    pub(crate) fn is_agent_peer_pid(&self, pid: u32) -> bool {
+        crate::agent::is_agent_peer_pid(pid)
+    }
+
     /// Looks again for the agents installed on this machine, in the background.
     pub(crate) fn look_for_agents(&self) {
         self.setup.look_for_agents();
@@ -667,9 +677,7 @@ impl Host {
                 "built_in_plugins": self.plugins.built_in_catalog(),
             })),
             Call::AddPlugin { path } => {
-                if matches!(plugins::parse_install_target(&path)?, plugins::InstallTarget::LocalDir(_)) {
-                    own_screen(screen, "Local plugins are installed")?;
-                }
+                own_screen(screen, "Plugins are installed")?;
                 let summary = self.plugins.add_from_spec(&path).await?;
                 self.shared.tell(Change::Settings);
                 Ok(json!({ "plugin": summary, "plugins": self.plugins.list() }))
@@ -710,6 +718,9 @@ impl Host {
                 Ok(json!({ "preview": preview }))
             }
             Call::ApplyPluginUpdate { plugin, expected_hash } => {
+                if !self.plugins.is_built_in_update(&plugin) {
+                    own_screen(screen, "Third-party plugin updates are applied")?;
+                }
                 let summary = self.plugins.apply_update(&plugin, &expected_hash).await?;
                 self.shared.tell(Change::Settings);
                 Ok(json!({ "plugin": summary, "plugins": self.plugins.list() }))
@@ -944,14 +955,17 @@ impl Host {
             Call::ListJobs {} => Ok(json!({ "jobs": self.jobs.running_summaries() })),
             Call::RexList { host } => self.rex.list(host.as_deref()).await,
             Call::RexAddHost { label, host, port } => {
+                own_screen(screen, "Rex hosts are configured")?;
                 let status = self.rex.add_host(label, host, port)?;
                 Ok(json!({ "rex_host": status }))
             }
             Call::RexRemoveHost { id } => {
+                own_screen(screen, "Rex hosts are configured")?;
                 self.rex.remove_host(&id)?;
                 Ok(Value::Null)
             }
             Call::RexSetEnabled { id, enabled } => {
+                own_screen(screen, "Rex hosts are configured")?;
                 let status = self.rex.set_enabled(&id, enabled)?;
                 Ok(json!({ "rex_host": status }))
             }
@@ -1588,6 +1602,25 @@ mod tests {
             .await
             .unwrap_err();
         assert!(secret_err.to_string().contains("host's own screen"), "{secret_err}");
+
+        let add_remote_err = host
+            .answer_on(Call::AddPlugin { path: "github:acme/demo".into() }, None, Screen::Elsewhere)
+            .await
+            .unwrap_err();
+        assert!(add_remote_err.to_string().contains("host's own screen"), "{add_remote_err}");
+
+        for blocked_call in [
+            Call::RexAddHost { label: Some("Box".into()), host: "rex.tail1234.ts.net".into(), port: None },
+            Call::RexRemoveHost { id: "rex".into() },
+            Call::RexSetEnabled { id: "rex".into(), enabled: false },
+            Call::Set { key: "guardian".into(), value: "true".into() },
+            Call::Set { key: "tailscale_embedded".into(), value: "on".into() },
+            Call::Set { key: "tailscale_login".into(), value: String::new() },
+            Call::Set { key: "tailscale_logout".into(), value: String::new() },
+        ] {
+            let err = host.answer_on(blocked_call, None, Screen::Elsewhere).await.unwrap_err();
+            assert!(err.to_string().contains("host's own screen"), "{err}");
+        }
 
         host.plugins.shutdown().await;
         let _ = std::fs::remove_dir_all(&tmp);

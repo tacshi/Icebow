@@ -2,10 +2,11 @@ use std::{
     cell::RefCell,
     path::{Path, PathBuf},
     sync::{Arc, Mutex},
+    time::Duration,
 };
 
 use block2::RcBlock;
-use nsh_core::{element::run_on_main_thread, picker::PickRequest, platform::Appearance};
+use nsh_core::{element::run_on_main_thread, picker::PickRequest, platform::Appearance, prelude::timer};
 use objc2::{
     DefinedClass, MainThreadMarker, MainThreadOnly, define_class, msg_send,
     rc::{Allocated, Retained},
@@ -85,6 +86,9 @@ pub(super) async fn choose(folder: PathBuf, taken: Vec<String>, look: Appearance
             let Some(top) = nsh_platform_ios::presenting_controller(mtm) else {
                 return Some((folder, taken, tx));
             };
+            if top.presentedViewController().is_some() || top.isBeingDismissed() || top.isBeingPresented() {
+                return Some((folder, taken, tx));
+            }
             if let Err(why) = present(mtm, &top, folder, taken, look, tx) {
                 log::warn!("gallery picker: {why}");
             }
@@ -93,7 +97,10 @@ pub(super) async fn choose(folder: PathBuf, taken: Vec<String>, look: Appearance
         .await;
         match step {
             Ok(None) => return rx.await.unwrap_or(Ok(None)),
-            Ok(Some(retry)) => state = Some(retry),
+            Ok(Some(retry)) => {
+                state = Some(retry);
+                timer(Duration::from_millis(30)).await;
+            }
             Err(why) => return Err(format!("The photo library could not open: {why}")),
         }
     }
@@ -153,8 +160,24 @@ fn present(
         if let Some(sheet) = picker.presentationController() {
             let _: () = msg_send![&sheet, setDelegate: &*delegate];
         }
-        SHOWN.with_borrow_mut(|shown| shown.push(delegate));
-        top.presentViewController_animated_completion(&picker, true, None);
+        SHOWN.with_borrow_mut(|shown| shown.push(delegate.clone()));
+        let picker_check = picker.clone();
+        let delegate_check = delegate.clone();
+        let on_presented = RcBlock::new(move || {
+            if picker_check.presentingViewController().is_none() {
+                if let Some(reply) = delegate_check.ivars().reply.borrow_mut().take() {
+                    let _ = reply.send(Ok(Some(Vec::new())));
+                }
+                delegate_check.forget();
+            }
+        });
+        top.presentViewController_animated_completion(&picker, true, Some(&on_presented));
+        if picker.presentingViewController().is_none() && !picker.isBeingPresented() {
+            if let Some(reply) = delegate.ivars().reply.borrow_mut().take() {
+                let _ = reply.send(Ok(Some(Vec::new())));
+            }
+            delegate.forget();
+        }
     }
     Ok(())
 }

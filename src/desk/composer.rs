@@ -216,9 +216,7 @@ pub(super) fn pick_bare_session<H>(
         return Some((host, session));
     }
     let has_own = candidates.iter().any(|(_, _, is_own)| *is_own);
-    if has_own
-        && let Some(ctx_ts) = context_updated_ms.filter(|&ts| ts > 0)
-    {
+    if has_own && let Some(ctx_ts) = context_updated_ms.filter(|&ts| ts > 0) {
         let cutoff = ctx_ts.saturating_add(BARE_SESSION_CLOCK_SKEW_MS);
         candidates.retain(|(_, session, is_own)| {
             *is_own || {
@@ -458,10 +456,8 @@ pub(super) fn provider_offer_rank(offer: &ProviderOffer, asked: &str) -> Option<
         {
             return Some((0, Some((choice.value.clone(), choice.name.clone()))));
         }
-        if let Some(choice) = opt
-            .choices
-            .iter()
-            .find(|c| c.value.to_lowercase().contains(asked) || c.name.to_lowercase().contains(asked))
+        if let Some(choice) =
+            opt.choices.iter().find(|c| c.value.to_lowercase().contains(asked) || c.name.to_lowercase().contains(asked))
         {
             return Some((1, Some((choice.value.clone(), choice.name.clone()))));
         }
@@ -666,10 +662,7 @@ impl Desk {
     /// Current inline sidecar overrides for `agent_id` (falling back to defaults when unset or
     /// belonging to another provider).
     pub(crate) fn sidecar_draft_for(&self, agent_id: &str) -> SidecarDraft {
-        self.sidecar_draft
-            .get()
-            .filter(|d| d.agent_id == agent_id)
-            .unwrap_or_else(|| SidecarDraft::for_agent(agent_id))
+        self.sidecar_draft.get().filter(|d| d.agent_id == agent_id).unwrap_or_else(|| SidecarDraft::for_agent(agent_id))
     }
 
     /// Updates inline sidecar overrides for `agent_id` from the route bar or `@model` completion.

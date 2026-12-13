@@ -32,8 +32,10 @@ export default {
     if (request.method !== "POST") {
       return Response.json({ error: "POST only" }, { status: 405 });
     }
-    if (env.PUSH_TOKEN && !authorized(request, env.PUSH_TOKEN)) {
-      return Response.json({ error: "unauthorized" }, { status: 401 });
+    if (env.PUSH_TOKEN !== undefined && env.PUSH_TOKEN !== null) {
+      if (typeof env.PUSH_TOKEN !== "string" || !(await authorized(request, env.PUSH_TOKEN))) {
+        return Response.json({ error: "unauthorized" }, { status: 401 });
+      }
     }
     const raw = await readBoundedBody(request, MAX_BODY);
     if (raw === null) {
@@ -51,9 +53,13 @@ export default {
     }
     const ip = request.headers.get("cf-connecting-ip") ?? "local";
     if (env.RATE_LIMITER && typeof env.RATE_LIMITER.limit === "function") {
-      const { success } = await env.RATE_LIMITER.limit({ key: `${ip}:${notice.token.slice(0, 16)}` });
-      if (!success) {
+      const byIp = await env.RATE_LIMITER.limit({ key: `ip:${ip.toLowerCase()}` });
+      if (!byIp?.success) {
         return Response.json({ error: "too many push requests" }, { status: 429 });
+      }
+      const byToken = await env.RATE_LIMITER.limit({ key: `tok:${notice.token.slice(0, 32).toLowerCase()}` });
+      if (!byToken?.success) {
+        return Response.json({ error: "too many push requests for this token" }, { status: 429 });
       }
     }
     if (!allowWindowBurst(ipWindows, ip, IP_BURST_LIMIT)) {
@@ -105,8 +111,15 @@ function allowWindowBurst(windows, rawKey, limit) {
     if (cur) {
       windows.delete(key);
     } else if (windows.size >= MAX_RATE_WINDOWS) {
-      const oldest = windows.keys().next().value;
-      if (oldest !== undefined) windows.delete(oldest);
+      for (const [k, entry] of windows) {
+        if (now - entry.since >= TOKEN_BURST_WINDOW_MS) {
+          windows.delete(k);
+        }
+      }
+      if (windows.size >= MAX_RATE_WINDOWS) {
+        const oldest = windows.keys().next().value;
+        if (oldest !== undefined) windows.delete(oldest);
+      }
     }
     windows.set(key, { since: now, count: 1 });
     return true;
@@ -120,16 +133,38 @@ function allowTokenBurst(token) {
   return allowWindowBurst(tokenWindows, token, TOKEN_BURST_LIMIT);
 }
 
-function authorized(request, expected) {
+async function authorized(request, expected) {
+  if (typeof expected !== "string") return false;
+  const cleanExpected = expected.trim();
+  if (!cleanExpected) return false;
   const header = request.headers.get("authorization") ?? "";
   const match = header.match(/^bearer\s+(.+)$/i);
   if (!match) return false;
-  const a = bytes(match[1]);
-  const b = bytes(expected);
+  const cleanGiven = match[1].trim();
+  if (!cleanGiven) return false;
+  const [digestA, digestB] = await Promise.all([
+    crypto.subtle.digest("SHA-256", bytes(cleanGiven)),
+    crypto.subtle.digest("SHA-256", bytes(cleanExpected)),
+  ]);
+  if (typeof crypto.subtle.timingSafeEqual === "function") {
+    return crypto.subtle.timingSafeEqual(digestA, digestB);
+  }
+  const a = new Uint8Array(digestA);
+  const b = new Uint8Array(digestB);
   if (a.length !== b.length) return false;
   let diff = 0;
   for (let i = 0; i < a.length; i++) diff |= a[i] ^ b[i];
   return diff === 0;
+}
+
+function isValidSealedBase64(value) {
+  return (
+    typeof value === "string" &&
+    value.length > 0 &&
+    value.length <= 5500 &&
+    value.length % 4 === 0 &&
+    /^[A-Za-z0-9+/]+={0,2}$/.test(value)
+  );
 }
 
 function isPlainObject(value) {
@@ -151,7 +186,15 @@ function fault(notice) {
   ) {
     return "payload: interactive actions must be sealed";
   }
-  if (bytes(JSON.stringify(payload)).length > LARGEST) return `payload: at most ${LARGEST} bytes`;
+  if (payload.sealed !== undefined && !isValidSealedBase64(payload.sealed)) {
+    return "payload.sealed: non-empty base64, at most 5500 characters";
+  }
+  if (
+    bytes(JSON.stringify(payload)).length > LARGEST ||
+    bytes(JSON.stringify(sanitizeOutgoingPayload(payload))).length > LARGEST
+  ) {
+    return `payload: at most ${LARGEST} bytes`;
+  }
   if (collapse !== undefined && (typeof collapse !== "string" || !/^[\x20-\x7e]{0,64}$/.test(collapse))) {
     return "collapse: printable ASCII, at most 64 bytes";
   }
@@ -171,7 +214,10 @@ function sanitizeOutgoingPayload(payload) {
     ...(hasSealed ? { "mutable-content": 1 } : {}),
   };
   const out = { aps };
-  if (typeof payload.opens === "string" && (payload.opens === "session" || payload.opens === "screen")) {
+  if (
+    typeof payload.opens === "string" &&
+    (payload.opens === "session" || payload.opens === "screen" || payload.opens === "rex")
+  ) {
     out.opens = payload.opens;
   }
   if (typeof payload.host === "string" && /^[\x20-\x7e]{1,128}$/.test(payload.host)) {
@@ -188,8 +234,9 @@ function sanitizeOutgoingPayload(payload) {
 
 async function deliver(env, { token, sandbox, payload, collapse }) {
   const outgoing = sanitizeOutgoingPayload(payload);
+  const jwt = await bearer(env);
   const headers = {
-    authorization: `bearer ${await bearer(env)}`,
+    authorization: `bearer ${jwt}`,
     "apns-topic": TOPIC,
     "apns-push-type": "alert",
     "apns-priority": "10",
@@ -202,10 +249,14 @@ async function deliver(env, { token, sandbox, payload, collapse }) {
     body: JSON.stringify(outgoing),
     signal: AbortSignal.timeout(10_000),
   });
-  if (sent.status === 403) {
+  const reason = sent.ok ? undefined : (await sent.json().catch(() => ({}))).reason;
+  if (
+    sent.status === 403 &&
+    (reason === "ExpiredProviderToken" || reason === "InvalidProviderToken" || !reason) &&
+    signed.token === jwt
+  ) {
     signed = { untilMs: 0, cacheKey: "", token: "", inflight: null };
   }
-  const reason = sent.ok ? undefined : (await sent.json().catch(() => ({}))).reason;
   if (!sent.ok) console.log(`APNs answered ${sent.status} ${reason ?? ""}`);
   return { status: sent.status, reason, gone: sent.status === 410 || GONE.has(reason) };
 }

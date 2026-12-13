@@ -296,11 +296,7 @@ async fn discover_remote_rex_socket(target: &str) -> Result<String> {
 
 /// Parses a Rex endpoint string (from `rex.json`, UI input, or Rex `hosts.list`) into a typed
 /// transport target.
-pub(super) fn parse_rex_endpoint(
-    raw: &str,
-    default_port: u16,
-    magic_dns_suffix: Option<&str>,
-) -> Result<RexEndpoint> {
+pub(super) fn parse_rex_endpoint(raw: &str, default_port: u16, magic_dns_suffix: Option<&str>) -> Result<RexEndpoint> {
     let s = raw.trim();
     if s.is_empty() {
         bail!("Enter a Rex Tailscale hostname or endpoint (e.g. rex.your-tailnet.ts.net or ssh://user@host).");
@@ -663,10 +659,8 @@ fn is_tailscale_host(host: &str, magic_dns_suffix: Option<&str>) -> bool {
 }
 
 fn has_explicit_port(raw: &str) -> bool {
-    let without_scheme = ["https://", "http://", "wss://", "ws://"]
-        .into_iter()
-        .find_map(|p| strip_scheme_ci(raw, p))
-        .unwrap_or(raw);
+    let without_scheme =
+        ["https://", "http://", "wss://", "ws://"].into_iter().find_map(|p| strip_scheme_ci(raw, p)).unwrap_or(raw);
     let authority = without_scheme.split(['/', '?', '#']).next().unwrap_or("");
     if authority.starts_with('[') { authority.contains("]:") } else { authority.contains(':') }
 }

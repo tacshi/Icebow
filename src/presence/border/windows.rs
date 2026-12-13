@@ -141,7 +141,7 @@ fn run_loop() {
         }
         let _ = PostMessageW(Some(hwnd), WM_BORDER_UPDATE, WPARAM(0), LPARAM(0));
         let mut msg = MSG::default();
-        while GetMessageW(&mut msg, None, 0, 0).as_bool() {
+        while GetMessageW(&mut msg, None, 0, 0).0 > 0 {
             let _ = TranslateMessage(&msg);
             DispatchMessageW(&msg);
         }

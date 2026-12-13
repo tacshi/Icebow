@@ -1285,9 +1285,7 @@ mod sidecars {
 
     use super::common::{Person, connected, device, home, scripted_agent, sessions_when, until};
     use alton_client::{By, Update};
-    use alton_proto::{
-        Call, ConsultSidecar, Quote, Saying, SessionState, SidecarAccess, SidecarContextMode,
-    };
+    use alton_proto::{Call, ConsultSidecar, Quote, Saying, SessionState, SidecarAccess, SidecarContextMode};
     use altond::{Config, KnownAgent, Running};
 
     fn sidecar_host(home: &Path) -> Running {
@@ -1593,10 +1591,8 @@ mod sidecars {
             list.iter().any(|s| s.id == parent && s.turns == 1 && s.state == SessionState::Done)
         });
 
-        let quote = Quote::sidecar(
-            "codex",
-            "Yes \u{2014} there are **4 design blockers** and \u{2018}edge cases\u{2019}.",
-        );
+        let quote =
+            Quote::sidecar("codex", "Yes \u{2014} there are **4 design blockers** and \u{2018}edge cases\u{2019}.");
         assert!(client.does(Call::Send(Saying {
             session: Some(parent.clone()),
             text: String::new(),

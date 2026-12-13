@@ -137,6 +137,12 @@ enum Asking {
     Other,
 }
 
+enum BestEffortSend {
+    Sent,
+    Full,
+    Disconnected,
+}
+
 impl Shared {
     fn encode_req(&self, id: u64, call: Call) -> Option<Vec<u8>> {
         let value = serde_json::to_value(Frame::Req { id, call }).ok()?;
@@ -157,13 +163,20 @@ impl Shared {
         }
     }
 
-    fn ask_best_effort(&self, call: Call) -> bool {
+    fn ask_best_effort(&self, call: Call) -> BestEffortSend {
         let id = self.next_id.fetch_add(1, Ordering::Relaxed);
-        let Some(bytes) = self.encode_req(id, call) else { return false };
+        let Some(bytes) = self.encode_req(id, call) else { return BestEffortSend::Disconnected };
         let out = self.out.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
-        let Some(out) = out.as_ref() else { return false };
-        let Some(send) = &out.send else { return false };
-        send.try_send(bytes).is_ok()
+        let Some(out) = out.as_ref() else { return BestEffortSend::Disconnected };
+        let Some(send) = &out.send else { return BestEffortSend::Disconnected };
+        match send.try_send(bytes) {
+            Ok(()) => BestEffortSend::Sent,
+            Err(std::sync::mpsc::TrySendError::Full(_)) => BestEffortSend::Full,
+            Err(std::sync::mpsc::TrySendError::Disconnected(_)) => {
+                (out.hang_up)();
+                BestEffortSend::Disconnected
+            }
+        }
     }
 
     fn ask(&self, call: Call) -> bool {
@@ -613,10 +626,15 @@ impl Keeper {
     }
 
     fn connection(&mut self) -> Result<Link, String> {
-        let Line { read: mut stream, write, hang_up, way } = match self.reach() {
+        let line = match self.reach() {
             Ok(line) => line,
             Err(link) => return Ok(link),
         };
+        self.run_line(line)
+    }
+
+    fn run_line(&mut self, line: Line) -> Result<Link, String> {
+        let Line { read: mut stream, write, hang_up, way } = line;
         let hang_up: Arc<dyn Fn() + Send + Sync> = hang_up.into();
         let mut write = write;
         let (send, queued) = std::sync::mpsc::sync_channel::<Vec<u8>>(256);
@@ -706,10 +724,11 @@ impl Keeper {
             out.send = Some(send);
         }
         self.shared.heard.fetch_add(1, Ordering::Relaxed);
-        emit(&self.hear, Update::Link(Link::Connected));
         match &self.subscribe {
             SubscribeMode::Full => {
-                self.shared.ask(Call::Subscribe { cursor: self.sessions.cursor() });
+                if !self.shared.ask(Call::Subscribe { cursor: self.sessions.cursor() }) {
+                    return Err("The connection to the host was lost.".to_owned());
+                }
                 self.shared.act(Call::Devices {});
                 self.shared.act(Call::Terminals {});
                 let following = self.shared.following.lock().unwrap_or_else(|poisoned| poisoned.into_inner()).clone();
@@ -722,10 +741,13 @@ impl Keeper {
                 }
             }
             SubscribeMode::Light { session } => {
-                if self.shared.light_errand.load(Ordering::Relaxed) {
-                    self.shared.ask(Call::SubscribeLight { session: session.clone() });
+                let subscribed = if self.shared.light_errand.load(Ordering::Relaxed) {
+                    self.shared.ask(Call::SubscribeLight { session: session.clone() })
                 } else {
-                    self.shared.ask(Call::Subscribe { cursor: self.sessions.cursor() });
+                    self.shared.ask(Call::Subscribe { cursor: self.sessions.cursor() })
+                };
+                if !subscribed {
+                    return Err("The connection to the host was lost.".to_owned());
                 }
             }
             SubscribeMode::None => {}
@@ -733,12 +755,35 @@ impl Keeper {
         let watched = self.shared.watched.lock().unwrap_or_else(|poisoned| poisoned.into_inner()).clone();
         let watched_set: std::collections::HashSet<&SessionId> = watched.iter().collect();
         self.timelines.retain(|s, _| watched_set.contains(s));
-        for session in watched {
-            let cursor = self.timelines.get(&session).and_then(|timeline| timeline.cursor);
-            if !self.shared.ask_best_effort(Call::Watch { session, cursor }) {
-                break;
+        let mut unsent_watched: Vec<SessionId> = Vec::new();
+        let mut queue_full = false;
+        for session in watched.iter().rev() {
+            if queue_full {
+                unsent_watched.push(session.clone());
+                continue;
+            }
+            let cursor = self.timelines.get(session).and_then(|timeline| timeline.cursor);
+            match self.shared.ask_best_effort(Call::Watch { session: session.clone(), cursor }) {
+                BestEffortSend::Sent => {}
+                BestEffortSend::Full => {
+                    queue_full = true;
+                    unsent_watched.push(session.clone());
+                }
+                BestEffortSend::Disconnected => {
+                    return Err("The connection to the host was lost.".to_owned());
+                }
             }
         }
+        if !unsent_watched.is_empty() {
+            let drop_set: std::collections::HashSet<&SessionId> = unsent_watched.iter().collect();
+            self.shared
+                .watched
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner())
+                .retain(|s| !drop_set.contains(s));
+            self.timelines.retain(|s, _| !drop_set.contains(s));
+        }
+        emit(&self.hear, Update::Link(Link::Connected));
         loop {
             let frame = next(&mut stream, &mut reader)?;
             self.shared.heard.fetch_add(1, Ordering::Relaxed);
@@ -1465,5 +1510,94 @@ mod tests {
         });
         closed.recv_timeout(Duration::from_secs(4)).expect("backpressure blocked the caller");
         sender.join().unwrap();
+    }
+
+    #[test]
+    fn subscribe_and_watch_are_queued_before_link_connected_callbacks_run() {
+        let (peer_read, client_write) = std::io::pipe().unwrap();
+        let (client_read, mut peer_write) = std::io::pipe().unwrap();
+        let mut peer_read = peer_read;
+
+        let host = Host::Here(PathBuf::from("/tmp/alton-pipe-test"));
+        let shared = Arc::new(Shared {
+            out: Mutex::new(None),
+            code: Mutex::new(None),
+            next_id: AtomicU64::new(1),
+            watched: Mutex::new(vec![SessionId("w1".into())]),
+            following: Mutex::new(Vec::new()),
+            pushed: Mutex::new(None),
+            asked: Mutex::new(Vec::new()),
+            closed: AtomicBool::new(false),
+            doors: Doors::default(),
+            heard: AtomicU64::new(0),
+            again: AtomicBool::new(false),
+            compress: AtomicBool::new(false),
+            light_errand: AtomicBool::new(false),
+        });
+        let client = Client { host: host.clone(), shared: Arc::clone(&shared) };
+        let client_for_cb = Client { host: host.clone(), shared: Arc::clone(&shared) };
+        let (tx_connected, rx_connected) = mpsc::channel();
+
+        let mut keeper = Keeper {
+            host,
+            subscribe: SubscribeMode::Full,
+            shared,
+            hear: Arc::new(Mutex::new(Box::new(move |event| {
+                if matches!(event, Update::Link(Link::Connected)) {
+                    assert!(client_for_cb.ask(Call::Settings {}));
+                    let _ = tx_connected.send(());
+                }
+            }))),
+            sessions: Sessions::default(),
+            timelines: HashMap::new(),
+            dialed: None,
+        };
+
+        let runner = std::thread::spawn(move || {
+            let line = Line {
+                read: Box::new(client_read),
+                write: Box::new(client_write),
+                hang_up: Box::new(|| {}),
+                way: None,
+            };
+            let _ = keeper.run_line(line);
+        });
+
+        let mut reader = Reader::default();
+        assert!(matches!(next(&mut peer_read, &mut reader), Ok(Frame::Hello(_))));
+        let hello = serde_json::to_value(Frame::Hello(Hello::ours("test"))).unwrap();
+        peer_write.write_all(&try_encode_wire(&hello, false).unwrap()).unwrap();
+
+        rx_connected.recv_timeout(Duration::from_secs(3)).unwrap();
+
+        // Read frames until we see `Call::Settings` and verify `Call::Subscribe` and `Call::Watch` preceded it.
+        let mut saw_subscribe = false;
+        let mut saw_watch = false;
+        let mut saw_settings = false;
+        for _ in 0..8 {
+            if let Ok(Frame::Req { call, .. }) = next(&mut peer_read, &mut reader) {
+                match call {
+                    Call::Subscribe { .. } => {
+                        assert!(!saw_settings, "Call::Subscribe must arrive before Link::Connected requests");
+                        saw_subscribe = true;
+                    }
+                    Call::Watch { session, .. } if session.0 == "w1" => {
+                        assert!(saw_subscribe, "Call::Watch must follow Call::Subscribe");
+                        assert!(!saw_settings, "initial Call::Watch must precede Link::Connected requests");
+                        saw_watch = true;
+                    }
+                    Call::Settings {} => {
+                        saw_settings = true;
+                        break;
+                    }
+                    _ => {}
+                }
+            }
+        }
+        assert!(saw_subscribe && saw_watch && saw_settings);
+        client.close();
+        drop(peer_write);
+        drop(peer_read);
+        runner.join().unwrap();
     }
 }

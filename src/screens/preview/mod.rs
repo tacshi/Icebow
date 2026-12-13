@@ -479,12 +479,12 @@ pub(crate) const INSPECTOR_SHIM: &str = r#"(function() {
     ev.preventDefault();
     ev.stopPropagation();
     const el = document.elementFromPoint(ev.clientX, ev.clientY);
-    setPicking(false);
     if (el && !isIgnored(el)) {
       const info = describeElement(el, true);
       lastPicked = info;
       post({ type: 'picked', element: info });
     }
+    setPicking(false);
   }
 
   function onPickKey(ev) {
@@ -672,6 +672,16 @@ fn js_json(value: &Value) -> String {
 
 fn is_loopback_preview_url(url: &str) -> bool {
     parse_loopback_http_url(url).is_some()
+}
+
+fn is_viewing_session(desk: Desk, host: Host, session: &alton_proto::SessionId) -> bool {
+    (desk.current() == host && host.open_session().is_some_and(|s| s.id == *session))
+        || desk.stage().is_beside(&host, session)
+}
+
+fn can_handle_preview_command(desk: Desk, host: Host, session: &alton_proto::SessionId) -> bool {
+    is_viewing_session(desk, host, session)
+        || (desk.current() == host && !host.elsewhere() && host.open_session().is_none())
 }
 
 /// Formats a loopback URL concisely for the Stage address bar (`localhost:5173/dashboard`).
@@ -899,7 +909,8 @@ impl PreviewSurface {
 
 impl Surface for PreviewSurface {
     fn spec(&self) -> SurfaceSpec {
-        let stage = self.desk.stage();
+        let desk = self.desk;
+        let stage = desk.stage();
         let page_title = self.page_title;
         let title = computed(move || {
             let t = page_title.get();
@@ -928,7 +939,8 @@ impl Surface for PreviewSurface {
     }
 
     fn header_leading(&self, _ctx: SurfaceContext) -> Option<AnyElement> {
-        let stage = self.desk.stage();
+        let desk = self.desk;
+        let stage = desk.stage();
         let web_ref = self.web_ref;
         let can_go_back = self.can_go_back;
         let can_go_forward = self.can_go_forward;
@@ -1037,7 +1049,8 @@ impl Surface for PreviewSurface {
     }
 
     fn header_tools(&self, ctx: SurfaceContext) -> Option<AnyElement> {
-        let stage = self.desk.stage();
+        let desk = self.desk;
+        let stage = desk.stage();
         let web_ref = self.web_ref;
         let picking = self.picking;
         let error_count = self.error_count;
@@ -1158,7 +1171,8 @@ impl Surface for PreviewSurface {
     }
 
     fn body(&self, ctx: SurfaceContext) -> AnyElement {
-        let stage = self.desk.stage();
+        let desk = self.desk;
+        let stage = desk.stage();
         let web_ref = self.web_ref;
         let target_url = self.target_url;
         let bar_text = self.bar_text;
@@ -1265,6 +1279,14 @@ impl Surface for PreviewSurface {
                             req_id,
                             false,
                             json!("Refused: live preview belongs to a different session."),
+                        );
+                        return;
+                    }
+                    if !can_handle_preview_command(desk, host, &entry_session) {
+                        host.reply_preview(
+                            req_id,
+                            false,
+                            json!("Refused: live preview session is not currently in view."),
                         );
                         return;
                     }
@@ -1486,9 +1508,14 @@ impl Surface for PreviewSurface {
                                     error_count.set(count);
                                 }
                                 Some("picking") => {
-                                    picking.set(parsed["active"].as_bool().unwrap_or(false));
+                                    if !parsed["active"].as_bool().unwrap_or(false) {
+                                        picking.set(false);
+                                    }
                                 }
                                 Some("picked") => {
+                                    if !picking.get_untracked() {
+                                        return;
+                                    }
                                     picking.set(false);
                                     if let Some(open) = stage.opened_preview()
                                         && let Some(session) =
@@ -1526,12 +1553,7 @@ pub(crate) fn sync_preview(desk: Desk) {
             for entry in commands.into_iter().filter(|c| c.seq > last_seen) {
                 newest = newest.max(entry.seq);
                 if let PreviewCommand::Open { url, focus } = entry.command {
-                    let should_handle = untracked(|| {
-                        let open_session = host.open_session().map(|s| s.id);
-                        let viewing_session = open_session.as_ref() == Some(&entry.session);
-                        let current_host = desk.current() == host;
-                        viewing_session || (current_host && !host.elsewhere())
-                    });
+                    let should_handle = untracked(|| can_handle_preview_command(desk, host, &entry.session));
                     if should_handle {
                         untracked(|| {
                             let open_stage = focus == PreviewFocus::Auto;

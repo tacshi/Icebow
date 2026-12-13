@@ -14,6 +14,7 @@ fn main() -> ! {
     let mut log_options = nsh_platform_apple::unified_log::Options::default();
     log_options.development = cfg!(debug_assertions);
     nsh_platform_apple::unified_log::install(log_options);
+    alton::enable_hardware_input();
     platform::set_ui_sets(vec![
         nsh_base::registry(),
         nsh_extra::registry(),
@@ -41,6 +42,7 @@ fn main() -> ! {
 #[cfg(any(target_os = "linux", target_os = "macos", target_os = "windows"))]
 fn main() -> impl std::process::Termination {
     env_logger::init();
+    alton::enable_hardware_input();
     platform::set_ui_sets(vec![
         nsh_base::registry(),
         nsh_extra::registry(),

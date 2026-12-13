@@ -31,7 +31,7 @@ impl Gate for OnLink {
     }
 
     fn allows_local_peer_pid(&self, pid: u32) -> bool {
-        !self.0.is_plugin_peer_pid(pid)
+        !self.0.is_plugin_peer_pid(pid) && !self.0.is_agent_peer_pid(pid)
     }
 }
 

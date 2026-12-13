@@ -39,7 +39,7 @@ const MAX_NOTES_CHARS: usize = 1000;
 
 /// Parsed user-supplied install target for `Call::AddPlugin { path }`.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub(crate) enum InstallTarget {
+enum InstallTarget {
     LocalDir(PathBuf),
     GitHub { repo: String, subdir: Option<String> },
     RemoteUrl { url: String },
@@ -140,7 +140,7 @@ pub(super) fn is_newer_version(current: &str, candidate: &str) -> bool {
 }
 
 /// Parses `AddPlugin { path }` into a local directory, GitHub repo, or remote release JSON URL.
-pub(crate) fn parse_install_target(raw: &str) -> Result<InstallTarget> {
+fn parse_install_target(raw: &str) -> Result<InstallTarget> {
     let trimmed = raw.trim();
     if trimmed.is_empty() {
         bail!("Plugin source cannot be empty.");
@@ -187,27 +187,36 @@ pub(crate) fn parse_install_target(raw: &str) -> Result<InstallTarget> {
     Ok(InstallTarget::LocalDir(PathBuf::from(trimmed)))
 }
 
-async fn ensure_safe_destination(url: &reqwest::Url, policy: FetchPolicy) -> Result<()> {
+async fn ensure_safe_destination(
+    url: &reqwest::Url,
+    policy: FetchPolicy,
+) -> Result<Option<(String, Vec<std::net::SocketAddr>)>> {
     match policy {
         FetchPolicy::Strict => {
             let host = url.host_str().context("URL missing host")?.trim_start_matches('[').trim_end_matches(']');
             let port = url.port_or_known_default().unwrap_or(443);
-            let addrs =
-                tokio::net::lookup_host((host, port)).await.with_context(|| format!("could not resolve `{host}`"))?;
-            let mut saw_any = false;
-            for addr in addrs {
-                saw_any = true;
+            if let Ok(ip) = host.parse::<std::net::IpAddr>() {
+                if is_blocked_ip(ip) {
+                    bail!("Refusing to fetch plugin update from private/local address `{ip}`.");
+                }
+                return Ok(None);
+            }
+            let resolved: Vec<std::net::SocketAddr> = tokio::net::lookup_host((host, port))
+                .await
+                .with_context(|| format!("could not resolve `{host}`"))?
+                .collect();
+            if resolved.is_empty() {
+                bail!("Could not resolve host `{host}`.");
+            }
+            for addr in &resolved {
                 if is_blocked_ip(addr.ip()) {
                     bail!("Refusing to fetch plugin update from private/local address `{}`.", addr.ip());
                 }
             }
-            if !saw_any {
-                bail!("Could not resolve host `{host}`.");
-            }
-            Ok(())
+            Ok(Some((host.to_owned(), resolved)))
         }
         #[cfg(test)]
-        FetchPolicy::AllowLoopbackHttp => Ok(()),
+        FetchPolicy::AllowLoopbackHttp => Ok(None),
     }
 }
 
@@ -227,8 +236,9 @@ async fn read_bounded_body(mut resp: reqwest::Response, max_bytes: usize) -> Res
     Ok(buf)
 }
 
-/// Performs an SSRF-safe GET request with manual redirect validation on every hop (disabling
-/// `reqwest` automatic redirects so a server cannot 302 into `http://` or private/loopback IPs).
+/// Performs an SSRF-safe GET request with manual redirect validation and DNS pinning on every hop
+/// (disabling `reqwest` automatic redirects and pinning validated `SocketAddr`s so a server cannot
+/// 302 or DNS-rebind into `http://` or private/loopback IPs).
 async fn http_get_safe(
     raw_url: &str,
     accept: Option<&str>,
@@ -237,11 +247,14 @@ async fn http_get_safe(
     max_bytes: usize,
     policy: FetchPolicy,
 ) -> Result<(StatusCode, HeaderMap, Vec<u8>)> {
-    let client = crate::http::client_no_redirect(timeout)?;
     let mut cur_url = validate_url_syntax(raw_url, policy)?;
 
     for hop in 0..=MAX_REDIRECT_HOPS {
-        ensure_safe_destination(&cur_url, policy).await?;
+        let pinned = ensure_safe_destination(&cur_url, policy).await?;
+        let client = crate::http::client_no_redirect_pinned(
+            timeout,
+            pinned.as_ref().map(|(host, addrs)| (host.as_str(), addrs.as_slice())),
+        )?;
         let mut req = client.get(cur_url.clone()).header("User-Agent", "altond");
         if let Some(acc) = accept {
             req = req.header("Accept", acc);
@@ -728,7 +741,7 @@ impl PluginManager {
     /// non-built-in source.
     pub(super) fn sync_built_ins(&self) {
         let mut st = self.state.lock().unwrap_or_else(|p| p.into_inner());
-        let mut changed = st.take_migrated();
+        let mut changed = false;
         let now = now_unix_ms();
 
         // 1. Retire built-ins removed from the bundled catalog.

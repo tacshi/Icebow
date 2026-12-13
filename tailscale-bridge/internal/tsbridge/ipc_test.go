@@ -8,11 +8,15 @@ import (
 	"fmt"
 	"io"
 	"net"
+	"net/netip"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
 	"time"
+
+	"tailscale.com/ipn"
+	"tailscale.com/ipn/ipnstate"
 )
 
 type mockDialer struct {
@@ -393,4 +397,198 @@ func dialTestTarget(dialAddr, token, target string) error {
 		return fmt.Errorf("%s", resp.Error)
 	}
 	return nil
+}
+
+func TestAllowedTargetsBeforeMagicSuffixLearned(t *testing.T) {
+	echoLn, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer echoLn.Close()
+	go func() {
+		for {
+			c, err := echoLn.Accept()
+			if err != nil {
+				return
+			}
+			_ = c.Close()
+		}
+	}()
+
+	updates := make(chan StatusSnapshot, 16)
+	node := NewNode(func(s StatusSnapshot) {
+		updates <- s
+	}, func(string, ...any) {})
+	fc := newFakeIPNClient(&ipnstate.Status{BackendState: "Starting"})
+	watchCtx, watchCancel := context.WithCancel(context.Background())
+	node.mu.Lock()
+	node.gen = 1
+	gen := node.gen
+	node.mu.Unlock()
+	node.bgWG.Add(1)
+	go func() {
+		defer node.bgWG.Done()
+		node.watchLoop(watchCtx, gen, fc, Config{Hostname: "alton-mac"})
+	}()
+	defer func() {
+		watchCancel()
+		node.bgWG.Wait()
+	}()
+
+	mock := &mockDialer{dialTarget: echoLn.Addr().String()}
+	inR, inW := io.Pipe()
+	outR, outW := io.Pipe()
+	ctrl := NewTestController(outW, mock)
+	ctrl.magicSuffixFn = node.MagicDNSSuffix
+	done := make(chan struct{})
+	go func() {
+		ctrl.Run(inR)
+		close(done)
+	}()
+
+	outScan := bufio.NewScanner(outR)
+	send := func(req ControlRequest) ControlResponse {
+		t.Helper()
+		raw, _ := json.Marshal(req)
+		if _, err := inW.Write(append(raw, '\n')); err != nil {
+			t.Fatal(err)
+		}
+		if !outScan.Scan() {
+			t.Fatalf("missing response for op %q", req.Op)
+		}
+		var resp ControlResponse
+		if err := json.Unmarshal(outScan.Bytes(), &resp); err != nil {
+			t.Fatalf("decode response for op %q: %v", req.Op, err)
+		}
+		return resp
+	}
+
+	token := "headscale-dial-token"
+	startResp := send(ControlRequest{
+		ID:         1,
+		Op:         "start",
+		DialListen: "tcp:127.0.0.1:0",
+		DialToken:  token,
+	})
+	if !startResp.OK || startResp.DialAddr == "" {
+		t.Fatalf("start failed: %+v", startResp)
+	}
+
+	// Set custom Headscale target BEFORE watchLoop has learned MagicDNSSuffix.
+	if got := node.MagicDNSSuffix(); got != "" {
+		t.Fatalf("expected empty initial MagicDNSSuffix, got %q", got)
+	}
+	allowResp := send(ControlRequest{
+		ID:             2,
+		Op:             "set_allowed_targets",
+		AllowedTargets: []string{"Host.Corp.Example.:443"},
+	})
+	if !allowResp.OK {
+		t.Fatalf("set_allowed_targets failed: %+v", allowResp)
+	}
+
+	// Before MagicDNSSuffix is learned, non-.ts.net domains are still rejected.
+	if err := dialTestTarget(startResp.DialAddr, token, "host.corp.example:443"); err == nil {
+		t.Fatal("expected custom domain to be rejected before MagicDNSSuffix is learned")
+	}
+
+	// Simulate watchLoop learning CurrentTailnet.MagicDNSSuffix = "corp.example".
+	fc.setStatus(&ipnstate.Status{
+		BackendState: "Running",
+		Self: &ipnstate.PeerStatus{
+			TailscaleIPs: []netip.Addr{netip.MustParseAddr("100.64.0.10")},
+			DNSName:      "alton-mac.corp.example.",
+		},
+		CurrentTailnet: &ipnstate.TailnetStatus{
+			Name:           "corp.example",
+			MagicDNSSuffix: "corp.example.",
+		},
+	})
+	fc.events <- ipn.Notify{State: statePtr(ipn.Running)}
+	waitForStatus(t, updates, func(s StatusSnapshot) bool { return s.State == "running" })
+
+	if got := node.MagicDNSSuffix(); got != "corp.example" {
+		t.Fatalf("expected learned MagicDNSSuffix corp.example, got %q", got)
+	}
+
+	// Without resending set_allowed_targets, host.corp.example:443 must now succeed.
+	if err := dialTestTarget(startResp.DialAddr, token, "host.corp.example:443"); err != nil {
+		t.Fatalf("expected pre-registered Headscale target to succeed once suffix learned: %v", err)
+	}
+	// Non-allowlisted port or host on the same suffix must still be rejected.
+	if err := dialTestTarget(startResp.DialAddr, token, "host.corp.example:22"); err == nil {
+		t.Fatal("expected non-allowlisted port 22 to be rejected")
+	}
+	if err := dialTestTarget(startResp.DialAddr, token, "other.corp.example:443"); err == nil {
+		t.Fatal("expected non-allowlisted host on port 443 to be rejected")
+	}
+
+	_ = inW.Close()
+	<-done
+}
+
+func TestPipeBidirectionalAllowsActiveStreamPastHalfCloseIdleTimeout(t *testing.T) {
+	// Active response streaming longer than idleTimeout after client half-close must succeed.
+	backendLn, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer backendLn.Close()
+	go func() {
+		srv, err := backendLn.Accept()
+		if err != nil {
+			return
+		}
+		defer srv.Close()
+		_, _ = io.ReadAll(srv) // wait for half-close FIN
+		for i := 0; i < 6; i++ {
+			time.Sleep(25 * time.Millisecond)
+			if _, err := srv.Write([]byte("chunk\n")); err != nil {
+				return
+			}
+		}
+	}()
+
+	proxyLn, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer proxyLn.Close()
+	pipeDone := make(chan struct{})
+	go func() {
+		defer close(pipeDone)
+		a, err := proxyLn.Accept()
+		if err != nil {
+			return
+		}
+		defer a.Close()
+		b, err := net.Dial("tcp", backendLn.Addr().String())
+		if err != nil {
+			return
+		}
+		defer b.Close()
+		// Total stream takes ~150ms (> 70ms idleTimeout), but each chunk arrives every 25ms (< 70ms).
+		pipeBidirectionalWithIdleTimeout(a, b, 70*time.Millisecond)
+	}()
+
+	client, err := net.Dial("tcp", proxyLn.Addr().String())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer client.Close()
+	if _, err := client.Write([]byte("req")); err != nil {
+		t.Fatal(err)
+	}
+	if tc, ok := client.(*net.TCPConn); ok {
+		_ = tc.CloseWrite()
+	}
+	got, err := io.ReadAll(client)
+	if err != nil {
+		t.Fatalf("read streamed response: %v", err)
+	}
+	want := strings.Repeat("chunk\n", 6)
+	if string(got) != want {
+		t.Fatalf("expected full streamed response %q, got %q", want, string(got))
+	}
+	<-pipeDone
 }

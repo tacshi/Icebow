@@ -154,12 +154,225 @@ test("rotating APNS_KEY with identical PEM footer mints a fresh JWT immediately"
   await service.fetch(post({ token: tokB, sandbox: true, payload }), rotatedEnv);
   assert.notEqual(secondSent[0].init.headers.authorization, firstSent[0].init.headers.authorization);
   const [head, claims, sig] = secondSent[0].init.headers.authorization.replace(/^bearer /, "").split(".");
-  assert.ok(
-    await crypto.subtle.verify(
-      { name: "ECDSA", hash: "SHA-256" },
-      pair2.publicKey,
-      Buffer.from(sig, "base64url"),
-      new TextEncoder().encode(`${head}.${claims}`),
-    ),
+    assert.ok(
+      await crypto.subtle.verify(
+        { name: "ECDSA", hash: "SHA-256" },
+        pair2.publicKey,
+        Buffer.from(sig, "base64url"),
+        new TextEncoder().encode(`${head}.${claims}`),
+      ),
+    );
+  });
+
+test("opens: rex is preserved in the sanitized outgoing APNs payload", async () => {
+  const rexTok = "11".repeat(32);
+  const sent = apns(200);
+  const rexPayload = {
+    aps: { alert: { title: "Rex", body: "Ready" } },
+    opens: "rex",
+    host: "h1",
+    sealed: "c2VhbGVk",
+  };
+  const req = new Request("https://push.test/v1/push", {
+    method: "POST",
+    headers: { "cf-connecting-ip": "198.51.100.10" },
+    body: JSON.stringify({ token: rexTok, sandbox: true, payload: rexPayload }),
+  });
+  const res = await service.fetch(req, env);
+  assert.equal(res.status, 200);
+  assert.equal(JSON.parse(sent[0].init.body).opens, "rex");
+});
+
+test("403 JWT invalidation only clears matching provider-token failures without clobbering newer JWTs", async () => {
+  const tok1 = "21".repeat(32);
+  const tok2 = "22".repeat(32);
+  const ipHeaders = { "cf-connecting-ip": "198.51.100.20" };
+
+  // Seed a cached token for `env`.
+  const seeded = apns(200);
+  await service.fetch(
+    new Request("https://push.test/v1/push", {
+      method: "POST",
+      headers: ipHeaders,
+      body: JSON.stringify({ token: tok1, sandbox: true, payload }),
+    }),
+    env,
   );
+  const initialAuth = seeded[0].init.headers.authorization;
+
+  // Non-provider-token 403 reason must not invalidate the cached JWT.
+  apns(403, "BadCertificateEnvironment");
+  await service.fetch(
+    new Request("https://push.test/v1/push", {
+      method: "POST",
+      headers: ipHeaders,
+      body: JSON.stringify({ token: tok1, sandbox: true, payload }),
+    }),
+    env,
+  );
+  const afterNonToken403 = apns(200);
+  await service.fetch(
+    new Request("https://push.test/v1/push", {
+      method: "POST",
+      headers: ipHeaders,
+      body: JSON.stringify({ token: tok1, sandbox: true, payload }),
+    }),
+    env,
+  );
+  assert.equal(afterNonToken403[0].init.headers.authorization, initialAuth);
+
+  // Concurrent stale 403 returning after a newer token was minted must not clobber the newer token.
+  const pairNew = await crypto.subtle.generateKey({ name: "ECDSA", namedCurve: "P-256" }, true, ["sign", "verify"]);
+  const pkcs8New = Buffer.from(await crypto.subtle.exportKey("pkcs8", pairNew.privateKey)).toString("base64");
+  const newerEnv = {
+    ...env,
+    APNS_KEY_ID: "KEY9999999",
+    APNS_KEY: `-----BEGIN PRIVATE KEY-----\n${pkcs8New}\n-----END PRIVATE KEY-----\n`,
+  };
+
+  let releaseStale403;
+  const stale403Gate = new Promise((resolve) => {
+    releaseStale403 = resolve;
+  });
+  let firstCall = true;
+  const observedAuths = [];
+  globalThis.fetch = async (_url, init) => {
+    observedAuths.push(init.headers.authorization);
+    if (firstCall) {
+      firstCall = false;
+      await stale403Gate;
+      return Response.json({ reason: "ExpiredProviderToken" }, { status: 403 });
+    }
+    return new Response(null, { status: 200 });
+  };
+
+  const stalePromise = service.fetch(
+    new Request("https://push.test/v1/push", {
+      method: "POST",
+      headers: ipHeaders,
+      body: JSON.stringify({ token: tok1, sandbox: true, payload }),
+    }),
+    env,
+  );
+  // Wait a microtask so stalePromise enters fetch() with initialAuth, then mint newerEnv's JWT.
+  await new Promise((r) => setTimeout(r, 10));
+  await service.fetch(
+    new Request("https://push.test/v1/push", {
+      method: "POST",
+      headers: ipHeaders,
+      body: JSON.stringify({ token: tok2, sandbox: true, payload }),
+    }),
+    newerEnv,
+  );
+  const newerAuth = observedAuths[1];
+  assert.notEqual(newerAuth, initialAuth);
+
+  // Let the stale 403 complete; it must NOT clear `newerAuth`.
+  releaseStale403();
+  const staleRes = await stalePromise;
+  assert.deepEqual(await staleRes.json(), { status: 403, reason: "ExpiredProviderToken", gone: false });
+
+  const afterRace = apns(200);
+  await service.fetch(
+    new Request("https://push.test/v1/push", {
+      method: "POST",
+      headers: ipHeaders,
+      body: JSON.stringify({ token: tok2, sandbox: true, payload }),
+    }),
+    newerEnv,
+  );
+  assert.equal(afterRace[0].init.headers.authorization, newerAuth);
+});
+
+test("empty or whitespace PUSH_TOKEN fails closed and trimmed bearer tokens validate safely", async () => {
+  const tokAuth = "33".repeat(32);
+  const sent = apns(200);
+  for (const blank of ["", "   ", "\t\n "]) {
+    const blankEnv = { ...env, PUSH_TOKEN: blank };
+    const unauth = await service.fetch(post({ token: tokAuth, sandbox: true, payload }), blankEnv);
+    assert.equal(unauth.status, 401);
+    const spaceBearer = new Request("https://push.test/v1/push", {
+      method: "POST",
+      headers: { authorization: `Bearer ${blank}` },
+      body: JSON.stringify({ token: tokAuth, sandbox: true, payload }),
+    });
+    assert.equal((await service.fetch(spaceBearer, blankEnv)).status, 401);
+  }
+  assert.equal(sent.length, 0);
+
+  const paddedEnv = { ...env, PUSH_TOKEN: "  padded-secret-token\n" };
+  const okReq = new Request("https://push.test/v1/push", {
+    method: "POST",
+    headers: {
+      authorization: "Bearer   padded-secret-token  ",
+      "cf-connecting-ip": "198.51.100.30",
+    },
+    body: JSON.stringify({ token: tokAuth, sandbox: true, payload }),
+  });
+  assert.equal((await service.fetch(okReq, paddedEnv)).status, 200);
+  assert.equal(sent.length, 1);
+});
+
+test("outgoing 4096-byte APNs cap and sealed base64 format are enforced before APNs delivery", async () => {
+  const tokCap = "44".repeat(32);
+  const sent = apns(200);
+
+  // Incoming JSON is ~4023 bytes (< 4096), but sanitized outgoing JSON adds alert/sound/mutable-content (> 4096).
+  const sneakyOversize = { aps: {}, sealed: "A".repeat(4000) };
+  assert.ok(new TextEncoder().encode(JSON.stringify(sneakyOversize)).length <= 4096);
+  const overRes = await service.fetch(post({ token: tokCap, sandbox: true, payload: sneakyOversize }), env);
+  assert.equal(overRes.status, 400);
+
+  // Malformed or empty `sealed` values are rejected.
+  for (const badSealed of ["", "not-base64!", "abc", 123]) {
+    const res = await service.fetch(
+      post({ token: tokCap, sandbox: true, payload: { aps: {}, sealed: badSealed } }),
+      env,
+    );
+    assert.equal(res.status, 400);
+  }
+  assert.equal(sent.length, 0);
+});
+
+test("RATE_LIMITER enforces separate per-IP and per-token keys", async () => {
+  apns(200);
+  const counts = new Map();
+  const limitedEnv = {
+    ...env,
+    RATE_LIMITER: {
+      async limit({ key }) {
+        const next = (counts.get(key) ?? 0) + 1;
+        counts.set(key, next);
+        return { success: next <= 2 };
+      },
+    },
+  };
+
+  // Same IP rotating random tokens still trips `ip:...` on the 3rd call.
+  for (let i = 1; i <= 3; i++) {
+    const randTok = i.toString(16).padStart(2, "0").repeat(32);
+    const res = await service.fetch(
+      new Request("https://push.test/v1/push", {
+        method: "POST",
+        headers: { "cf-connecting-ip": "198.51.100.40" },
+        body: JSON.stringify({ token: randTok, sandbox: true, payload }),
+      }),
+      limitedEnv,
+    );
+    assert.equal(res.status, i <= 2 ? 200 : 429);
+  }
+
+  // Distinct IPs targeting the same device token still trip `tok:...` on the 3rd call.
+  const sharedTok = "55".repeat(32);
+  for (let i = 1; i <= 3; i++) {
+    const res = await service.fetch(
+      new Request("https://push.test/v1/push", {
+        method: "POST",
+        headers: { "cf-connecting-ip": `198.51.100.${50 + i}` },
+        body: JSON.stringify({ token: sharedTok, sandbox: true, payload }),
+      }),
+      limitedEnv,
+    );
+    assert.equal(res.status, i <= 2 ? 200 : 429);
+  }
 });

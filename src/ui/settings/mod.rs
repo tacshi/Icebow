@@ -1,29 +1,13 @@
-mod choices;
-mod fields;
-mod instructions;
-mod key_recorder;
-mod projects;
-mod rows;
-
-pub use choices::{Pick, PickStyle, SegmentedStyle, Way, pick, scope_pick, segmented, swatches, ways};
-pub(crate) use fields::{MaskedFieldCopy, masked_secret_field};
-pub use fields::{kept_field, kept_words, quiet_kept_field};
-pub use instructions::{habits, workings};
-pub(crate) use key_recorder::{
-    binding_chips, controller_connected_banner, key_recorder, quick_bind_overlay, remote_connected_banner,
-    remote_hud_overlay,
-};
-pub use projects::{FolderBrowser, Kept, Listing, Projects};
-pub(super) use rows::pill;
-pub use rows::{
-    Allowance, allowances, group_of, listed, note, row_button, rule, setting, setting_with_status, spaced, status_note,
-    toggle,
-};
+pub(in crate::ui) mod choices;
+pub(in crate::ui) mod fields;
+pub(in crate::ui) mod instructions;
+pub(in crate::ui) mod projects;
+pub(in crate::ui) mod rows;
 
 use nsh_base::{tab, tabs, theme};
 use nsh_core::{element::IntoChild, geometry::Axis, keymap::When, prelude::*};
 
-use self::rows::card;
+use self::rows::{card, note};
 use super::{
     button::{focus_ring, glyph_tile, icon_button},
     icons::{Icon, icon},

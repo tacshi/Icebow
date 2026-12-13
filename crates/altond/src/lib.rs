@@ -10,8 +10,9 @@ pub mod rex_mcp;
 mod router;
 mod serve;
 mod store;
-mod time;
 mod vouch;
+
+pub(crate) use machine::time;
 
 use std::{
     fmt,

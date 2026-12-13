@@ -7,8 +7,7 @@ use super::{
     composer::{
         ProviderOffer, asked_for, finish_staged, found_by, fresh_slot, merge_non_empty_offers, named_offer_rank,
         pasted_name, pick_bare_session, pick_empty_offers, picked_name, provider_offer_rank, session_mention_rank,
-        session_offer_tier,
-        without_active_at_query, written_in,
+        session_offer_tier, without_active_at_query, written_in,
     },
     found_in,
     hosts::{
@@ -438,22 +437,32 @@ fn bare_session_reference_prefers_active_or_recent_cross_machine_session() {
     // 1. Working remote w191 beats an old settled local w191.
     let local_old = make("w191", alton_proto::SessionState::Done, true, false, OLD_MS, OLD_MS);
     let remote_working = make("w191", alton_proto::SessionState::Running, false, false, RECENT_MS, NOW_MS);
-    let picked = pick_bare_session(vec![("RockyMac", local_old.clone(), true), ("ROCKYPC", remote_working.clone(), false)], None);
+    let picked = pick_bare_session(
+        vec![("RockyMac", local_old.clone(), true), ("ROCKYPC", remote_working.clone(), false)],
+        None,
+    );
     assert_eq!(picked.map(|(h, _)| h), Some("ROCKYPC"));
 
     // 2. Even after remote w191 finishes and settles, it still beats a months-old local w191.
     let remote_settled = make("w191", alton_proto::SessionState::Done, true, false, RECENT_MS, NOW_MS);
-    let picked = pick_bare_session(vec![("RockyMac", local_old.clone(), true), ("ROCKYPC", remote_settled, false)], Some(NOW_MS));
+    let picked = pick_bare_session(
+        vec![("RockyMac", local_old.clone(), true), ("ROCKYPC", remote_settled, false)],
+        Some(NOW_MS),
+    );
     assert_eq!(picked.map(|(h, _)| h), Some("ROCKYPC"));
 
     // 3. When both hosts have an active working session with the same id, own host wins.
     let local_working = make("w5", alton_proto::SessionState::Running, false, false, RECENT_MS, RECENT_MS);
     let remote_working_newer = make("w5", alton_proto::SessionState::Running, false, false, RECENT_MS, NOW_MS);
-    let picked = pick_bare_session(vec![("RockyMac", local_working, true), ("ROCKYPC", remote_working_newer, false)], None);
+    let picked =
+        pick_bare_session(vec![("RockyMac", local_working, true), ("ROCKYPC", remote_working_newer, false)], None);
     assert_eq!(picked.map(|(h, _)| h), Some("RockyMac"));
 
     // 4. Historical session from OLD_MS cannot resolve bare w191 to a remote session created months later.
-    let picked = pick_bare_session(vec![("RockyMac", local_old.clone(), true), ("ROCKYPC", remote_working.clone(), false)], Some(OLD_MS + 60_000));
+    let picked = pick_bare_session(
+        vec![("RockyMac", local_old.clone(), true), ("ROCKYPC", remote_working.clone(), false)],
+        Some(OLD_MS + 60_000),
+    );
     assert_eq!(picked.map(|(h, _)| h), Some("RockyMac"));
 
     // 5. Only remote has the id: resolves to remote.
@@ -541,10 +550,7 @@ fn provider_offer_rank_matches_handle_alias_and_cached_model_names() {
     assert_eq!(provider_offer_rank(&claude, ""), Some((1, None)));
     assert_eq!(provider_offer_rank(&claude, "cl"), Some((0, None)));
     assert_eq!(provider_offer_rank(&agy, "agy"), Some((0, None)));
-    assert_eq!(
-        provider_offer_rank(&claude, "opus"),
-        Some((0, Some(("opus-4-6".into(), "Opus 4.6".into()))))
-    );
+    assert_eq!(provider_offer_rank(&claude, "opus"), Some((0, Some(("opus-4-6".into(), "Opus 4.6".into())))));
     assert_eq!(provider_offer_rank(&claude, "gpt"), None);
 }
 

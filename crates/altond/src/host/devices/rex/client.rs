@@ -37,6 +37,7 @@ pub(super) const REX_CONTROL_PROTOCOL: &str = "rex.control.v1";
 pub(super) const REX_API_REVISION: u64 = 31;
 pub(super) const REX_API_MIN_REVISION: u64 = 1;
 const DEFAULT_MAX_MESSAGE_BYTES: usize = 65_536;
+const MAX_NEGOTIATED_MESSAGE_BYTES: usize = 16 * 1024 * 1024;
 const MAX_REPLY_ERROR_BYTES: usize = 4096;
 const PING_INTERVAL: Duration = Duration::from_secs(90);
 
@@ -207,8 +208,8 @@ impl RexClient {
         req.headers_mut().insert(SEC_WEBSOCKET_PROTOCOL, HeaderValue::from_static(REX_CONTROL_PROTOCOL));
 
         let mut ws_cfg = WebSocketConfig::default();
-        ws_cfg.max_message_size = Some(4 * 1024 * 1024);
-        ws_cfg.max_frame_size = Some(4 * 1024 * 1024);
+        ws_cfg.max_message_size = Some(MAX_NEGOTIATED_MESSAGE_BYTES);
+        ws_cfg.max_frame_size = Some(MAX_NEGOTIATED_MESSAGE_BYTES);
 
         let (mut ws, resp) = client_async_with_config(req, stream, Some(ws_cfg))
             .await
@@ -262,9 +263,11 @@ impl RexClient {
                         if v["protocol"].as_str() != Some(REX_CONTROL_PROTOCOL) {
                             bail!("unexpected Rex protocol {:?}", v["protocol"]);
                         }
-                        let max_bytes =
-                            v["limits"]["max_message_bytes"].as_u64().unwrap_or(DEFAULT_MAX_MESSAGE_BYTES as u64)
-                                as usize;
+                        let raw_max_bytes =
+                            v["limits"]["max_message_bytes"].as_u64().unwrap_or(DEFAULT_MAX_MESSAGE_BYTES as u64);
+                        let max_bytes = usize::try_from(raw_max_bytes)
+                            .unwrap_or(MAX_NEGOTIATED_MESSAGE_BYTES)
+                            .clamp(DEFAULT_MAX_MESSAGE_BYTES, MAX_NEGOTIATED_MESSAGE_BYTES);
                         return Ok(RexWelcome {
                             client_id: v["client"]["id"].as_str().map(str::to_owned),
                             client_label: preferred_label.to_owned(),
@@ -273,7 +276,7 @@ impl RexClient {
                                 .as_str()
                                 .filter(|s| !s.is_empty())
                                 .map(str::to_owned),
-                            max_message_bytes: max_bytes.max(DEFAULT_MAX_MESSAGE_BYTES),
+                            max_message_bytes: max_bytes,
                         });
                     }
                     Message::Ping(payload) => {
@@ -336,6 +339,9 @@ impl RexClient {
                         let Some(frame) = incoming else { break };
                         match frame {
                             Ok(Message::Text(text)) => {
+                                if text.len() > loop_client.max_message_bytes {
+                                    continue;
+                                }
                                 let Ok(msg) = serde_json::from_str::<Value>(&text) else {
                                     continue;
                                 };

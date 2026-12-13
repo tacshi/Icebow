@@ -4,7 +4,9 @@ use alton_proto::{RexHostDetail, RexHostState};
 use nsh_base::{input, theme};
 use nsh_core::prelude::*;
 
-use super::{DEFAULT_READ_LINES, Open, RexPaneRow, RexRowState, RexSessionRow, continue_in_alton, host_icon, pane_title};
+use super::{
+    DEFAULT_READ_LINES, Open, RexPaneRow, RexRowState, RexSessionRow, continue_in_alton, host_icon, pane_title,
+};
 use crate::{
     desk::Desk,
     host::Host,

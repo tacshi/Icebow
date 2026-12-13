@@ -41,7 +41,19 @@ const CONTEXT_ITEMS: [(SidecarContextMode, &str, &str); 4] = [
 
 /// Quiet 2-chip inline routing bar shown at the top of the Line when a draft starts with
 /// `@provider`.
-pub struct SidecarRouteBar<Handle, Agent, ModelLabel, Models, Efforts, Access, Context, PickModel, PickEffort, PickAccess, PickContext> {
+pub struct SidecarRouteBar<
+    Handle,
+    Agent,
+    ModelLabel,
+    Models,
+    Efforts,
+    Access,
+    Context,
+    PickModel,
+    PickEffort,
+    PickAccess,
+    PickContext,
+> {
     pub handle: Handle,
     pub agent_name: Agent,
     pub model_label: ModelLabel,
@@ -56,7 +68,19 @@ pub struct SidecarRouteBar<Handle, Agent, ModelLabel, Models, Efforts, Access, C
 }
 
 impl<Handle, Agent, ModelLabel, Models, Efforts, Access, Context, PickModel, PickEffort, PickAccess, PickContext>
-    SidecarRouteBar<Handle, Agent, ModelLabel, Models, Efforts, Access, Context, PickModel, PickEffort, PickAccess, PickContext>
+    SidecarRouteBar<
+        Handle,
+        Agent,
+        ModelLabel,
+        Models,
+        Efforts,
+        Access,
+        Context,
+        PickModel,
+        PickEffort,
+        PickAccess,
+        PickContext,
+    >
 where
     Handle: Fn() -> SharedString + Copy + 'static,
     Agent: Fn() -> SharedString + Copy + 'static,
@@ -108,34 +132,18 @@ where
         let has_model_menu = computed(move || !models().is_empty() || !efforts().is_empty());
         let model_picker = when(
             move || has_model_menu.get(),
-            move || {
-                build_model_picker(
-                    handle,
-                    model_label,
-                    models,
-                    efforts,
-                    on_pick_model,
-                    on_pick_effort,
-                )
-            },
+            move || build_model_picker(handle, model_label, models, efforts, on_pick_model, on_pick_effort),
         );
 
         let access_picker = build_access_picker(handle, access, context_mode, on_pick_access, on_pick_context);
 
-        let destination = view()
-            .flex_row()
-            .flex_shrink(1.0)
-            .min_w(px(0.0))
-            .items_center()
-            .gap_1()
-            .child(dot())
-            .child(
-                label("Right pane", Type::Meta)
-                    .number_of_lines(1)
-                    .flex_shrink(1.0)
-                    .min_w(px(0.0))
-                    .text_color(|| theme().muted_foreground),
-            );
+        let destination = view().flex_row().flex_shrink(1.0).min_w(px(0.0)).items_center().gap_1().child(dot()).child(
+            label("Right pane", Type::Meta)
+                .number_of_lines(1)
+                .flex_shrink(1.0)
+                .min_w(px(0.0))
+                .text_color(|| theme().muted_foreground),
+        );
 
         view()
             .gap_1p5()
@@ -243,11 +251,7 @@ fn build_model_picker(
                     }))
                     .child(when(
                         move || !about().is_empty(),
-                        move || {
-                            label(about, Type::Micro)
-                                .number_of_lines(1)
-                                .text_color(|| theme().muted_foreground)
-                        },
+                        move || label(about, Type::Micro).number_of_lines(1).text_color(|| theme().muted_foreground),
                     )),
             )
             .child(tick(15.0, chosen))
@@ -261,20 +265,22 @@ fn build_model_picker(
             .child(when(
                 move || has_models,
                 move || {
-                    view()
-                        .gap_0p5()
-                        .child(heading("Model"))
-                        .child(each(models, |c: &SidecarOptionChoice| c.key.clone(), move |c, _| option_row(c, false)))
+                    view().gap_0p5().child(heading("Model")).child(each(
+                        models,
+                        |c: &SidecarOptionChoice| c.key.clone(),
+                        move |c, _| option_row(c, false),
+                    ))
                 },
             ))
             .child(when(move || has_models && has_efforts, section_rule))
             .child(when(
                 move || has_efforts,
                 move || {
-                    view()
-                        .gap_0p5()
-                        .child(heading("Reasoning effort"))
-                        .child(each(efforts, |c: &SidecarOptionChoice| c.key.clone(), move |c, _| option_row(c, true)))
+                    view().gap_0p5().child(heading("Reasoning effort")).child(each(
+                        efforts,
+                        |c: &SidecarOptionChoice| c.key.clone(),
+                        move |c, _| option_row(c, true),
+                    ))
                 },
             ));
         let scrolled = scroll().max_h(px(LIST_MAX_H)).label("Model and effort").child(body);
@@ -499,8 +505,18 @@ mod tests {
             SidecarOptionChoice { key: "o3".into(), name: "o3".into(), about: SharedString::default(), chosen: false },
         ];
         let efforts = [
-            SidecarOptionChoice { key: "".into(), name: "Default".into(), about: SharedString::default(), chosen: false },
-            SidecarOptionChoice { key: "high".into(), name: "High".into(), about: SharedString::default(), chosen: true },
+            SidecarOptionChoice {
+                key: "".into(),
+                name: "Default".into(),
+                about: SharedString::default(),
+                chosen: false,
+            },
+            SidecarOptionChoice {
+                key: "high".into(),
+                name: "High".into(),
+                about: SharedString::default(),
+                chosen: true,
+            },
         ];
         let model_sections = model_menu_items(&models, &efforts);
         assert_eq!(model_sections.len(), 2);

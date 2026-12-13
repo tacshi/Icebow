@@ -164,8 +164,8 @@ fn prose_ranges(words: &str) -> Vec<Range<usize>> {
                 while i + run < len && bytes[i + run] == ch {
                     run += 1;
                 }
-                let info_has_backtick = ch == b'`'
-                    && bytes[i + run..].iter().take_while(|&&b| b != b'\n').any(|&b| b == b'`');
+                let info_has_backtick =
+                    ch == b'`' && bytes[i + run..].iter().take_while(|&&b| b != b'\n').any(|&b| b == b'`');
                 if run >= 3 && !info_has_backtick {
                     close_prose(&mut ranges, &mut prose_start, line_start);
                     fence = Some((ch, run));
@@ -635,9 +635,7 @@ mod tests {
     fn qualify_sessions_rewrites_only_bare_prose_mentions_that_resolve_elsewhere() {
         let computers: Vec<SharedString> = vec!["ROCKYPC".into(), "RockyMac".into()];
         let text = "Something you mentioned is being changed in w191 now (keep `w191`, [w191](https://example.com), w191 on RockyMac, and w1274)";
-        let qualified = qualify_sessions(text, &computers, |name| {
-            (name.id == "w191").then(|| "ROCKYPC".to_owned())
-        });
+        let qualified = qualify_sessions(text, &computers, |name| (name.id == "w191").then(|| "ROCKYPC".to_owned()));
         assert_eq!(
             qualified,
             "Something you mentioned is being changed in w191 on ROCKYPC now (keep `w191`, [w191](https://example.com), w191 on RockyMac, and w1274)"

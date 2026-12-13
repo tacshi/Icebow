@@ -78,6 +78,7 @@ struct Active {
     task: Retained<AnyObject>,
     tx: UnboundedSender<Event>,
     cancelled: Arc<AtomicBool>,
+    finishing: Arc<AtomicBool>,
 }
 
 thread_local! {
@@ -128,6 +129,7 @@ pub(super) fn finish() {
         ACTIVE.with_borrow(|slot| {
             if let Some(active) = slot.as_ref() {
                 active.cancelled.store(true, Ordering::SeqCst);
+                active.finishing.store(true, Ordering::Release);
                 unsafe {
                     if let Some(engine) = active.engine.as_ref() {
                         let input_node: Option<Retained<AnyObject>> = msg_send![&**engine, inputNode];
@@ -286,39 +288,55 @@ fn start_recognition_task(
     tx: UnboundedSender<Event>,
 ) -> Result<Retained<AnyObject>, String> {
     let result_block = RcBlock::new(move |result: *mut AnyObject, error: *mut NSError| {
-        let transcript = if !result.is_null() {
+        let result_null = result.is_null();
+        let error_null = error.is_null();
+        let (is_final, text) = if !result_null {
             unsafe {
+                let is_final: Bool = msg_send![result, isFinal];
                 let best: Option<Retained<AnyObject>> = msg_send![result, bestTranscription];
                 let text = best.and_then(|t| {
                     let s: Option<Retained<NSString>> = msg_send![&*t, formattedString];
                     s.map(|ns| ns.to_string())
                 });
-                let is_final: Bool = msg_send![result, isFinal];
-                text.map(|t| (t, is_final.as_bool()))
+                (is_final.as_bool(), text)
             }
         } else {
-            None
+            (false, None)
         };
-        let err_msg = (!error.is_null()).then(|| error_message(error, "Speech recognition stopped."));
+        let err_msg = (!error_null).then(|| error_message(error, "Speech recognition stopped."));
         let tx_main = tx.clone();
         DispatchQueue::main().exec_async(move || {
-            let is_current = ACTIVE.with_borrow(|active| active.as_ref().is_some_and(|a| a.generation == generation));
-            if let Some((text, is_final)) = transcript {
-                if is_final {
+            let (is_current, is_finishing) = ACTIVE.with_borrow(|active| {
+                active
+                    .as_ref()
+                    .filter(|a| a.generation == generation)
+                    .map_or((false, false), |a| (true, a.finishing.load(Ordering::Acquire)))
+            });
+            if is_final {
+                if let Some(text) = text {
                     let _ = tx_main.send(Event::Final(text));
-                    if is_current {
-                        stop_on_main(false);
-                    }
-                    return;
-                } else if is_current {
-                    let _ = tx_main.send(Event::Partial(text));
                 }
+                if is_current {
+                    stop_on_main(false);
+                }
+                let _ = tx_main.send(Event::Stopped);
+                return;
+            }
+            if let Some(text) = text
+                && is_current
+            {
+                let _ = tx_main.send(Event::Partial(text));
             }
             if let Some(msg) = err_msg
                 && is_current
             {
                 let _ = tx_main.send(Event::Error(msg));
                 stop_on_main(false);
+                return;
+            }
+            if result_null && error_null && is_current && is_finishing {
+                stop_on_main(false);
+                let _ = tx_main.send(Event::Stopped);
             }
         });
     });
@@ -343,6 +361,8 @@ fn begin_external_pcm(
     let task = start_recognition_task(generation, &recognizer, &request, tx.clone())?;
     let cancelled = Arc::new(AtomicBool::new(false));
     let cancelled_thread = Arc::clone(&cancelled);
+    let finishing = Arc::new(AtomicBool::new(false));
+    let finishing_thread = Arc::clone(&finishing);
     let send_req = SendRequest(request.clone());
     let tx_level = tx.clone();
 
@@ -386,6 +406,7 @@ fn begin_external_pcm(
                 let _ = tx_level.send(Event::Level(samples_level(&chunk)));
             }
         }
+        finishing_thread.store(true, Ordering::Release);
         unsafe {
             send_req.end_audio();
         }
@@ -393,7 +414,8 @@ fn begin_external_pcm(
 
     let _ = tx.send(Event::Started);
     ACTIVE.with_borrow_mut(|slot| {
-        *slot = Some(Active { generation, _recognizer: recognizer, engine: None, request, task, tx, cancelled });
+        *slot =
+            Some(Active { generation, _recognizer: recognizer, engine: None, request, task, tx, cancelled, finishing });
     });
     Ok(())
 }
@@ -411,14 +433,20 @@ fn begin_system_mic(generation: u64, tx: UnboundedSender<Event>) -> Result<(), S
     let Some(input_node) = input_node else {
         return Err("No microphone input is available on this Mac.".to_owned());
     };
-    let format: Option<Retained<AnyObject>> = unsafe { msg_send![&*input_node, outputFormatForBus: 0_usize] };
-    let Some(format) = format else {
+    let input_format: Option<Retained<AnyObject>> = unsafe { msg_send![&*input_node, inputFormatForBus: 0_usize] };
+    let output_format: Option<Retained<AnyObject>> = unsafe { msg_send![&*input_node, outputFormatForBus: 0_usize] };
+    let (Some(input_format), Some(output_format)) = (input_format, output_format) else {
         return Err("No microphone audio format is available.".to_owned());
     };
-    let sample_rate: f64 = unsafe { msg_send![&*format, sampleRate] };
-    let channels: u32 = unsafe { msg_send![&*format, channelCount] };
-    if sample_rate <= 0.0 || channels == 0 {
+    let in_rate: f64 = unsafe { msg_send![&*input_format, sampleRate] };
+    let in_channels: u32 = unsafe { msg_send![&*input_format, channelCount] };
+    let out_rate: f64 = unsafe { msg_send![&*output_format, sampleRate] };
+    let out_channels: u32 = unsafe { msg_send![&*output_format, channelCount] };
+    if in_rate <= 0.0 || in_channels == 0 || out_rate <= 0.0 || out_channels == 0 {
         return Err("No microphone is available on this Mac.".to_owned());
+    }
+    if (in_rate - out_rate).abs() > 0.5 {
+        return Err("Microphone audio device is switching sample rates; try again.".to_owned());
     }
 
     let tap_request = request.clone();
@@ -439,11 +467,12 @@ fn begin_system_mic(generation: u64, tx: UnboundedSender<Event>) -> Result<(), S
         }
     });
     unsafe {
+        let _: () = msg_send![&*input_node, removeTapOnBus: 0_usize];
         let _: () = msg_send![
             &*input_node,
             installTapOnBus: 0_usize,
             bufferSize: 1024_u32,
-            format: None::<&AnyObject>,
+            format: Some(&*output_format),
             block: &*tap_block
         ];
     }
@@ -481,6 +510,7 @@ fn begin_system_mic(generation: u64, tx: UnboundedSender<Event>) -> Result<(), S
             task,
             tx,
             cancelled: Arc::new(AtomicBool::new(false)),
+            finishing: Arc::new(AtomicBool::new(false)),
         });
     });
     Ok(())
@@ -522,6 +552,7 @@ fn stop_on_main(notify: bool) {
     let active = ACTIVE.with_borrow_mut(Option::take);
     let Some(active) = active else { return };
     active.cancelled.store(true, Ordering::SeqCst);
+    active.finishing.store(true, Ordering::Release);
     unsafe {
         if let Some(engine) = active.engine.as_ref() {
             let input_node: Option<Retained<AnyObject>> = msg_send![&**engine, inputNode];

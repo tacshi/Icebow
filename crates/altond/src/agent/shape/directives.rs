@@ -65,6 +65,7 @@ enum Completed {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
+#[allow(clippy::large_enum_variant)]
 enum MatchState {
     Partial,
     Complete(Completed),

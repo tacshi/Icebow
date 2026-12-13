@@ -81,7 +81,7 @@ fn a_settled_session_fades_until_pointed_at_or_opened() -> Result<(), String> {
     app.press("label:New session")?;
     app.press("label:Settled: 1, folded")?;
     app.wait_for(TIDY)?;
-    shows(&mut app, 0.5, "a settled session to fade")?;
+    shows(&mut app, 0.78, "a settled session to fade")?;
     app.hover(TIDY)?;
     shows(&mut app, 1.0, "a settled session pointed at to show in full")?;
     app.press(TIDY)?;

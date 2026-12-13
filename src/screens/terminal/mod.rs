@@ -27,11 +27,6 @@ pub(crate) fn emulators() {
     provide_context(ghostty::factory());
 }
 
-/// Whether this build links `libghostty-vt` and can decode binary `GHOSTSNP` Rex snapshots.
-pub(crate) const fn supports_snapshot() -> bool {
-    cfg!(any(target_os = "macos", target_os = "ios", target_os = "windows"))
-}
-
 const HEAD: f32 = 34.0;
 const GRIP: f32 = 6.0;
 const GUTTER: f32 = 6.0;
@@ -1166,7 +1161,7 @@ fn body(
     let dock_tabs = computed(move || dock_tabs_for(shells, titles));
     if !is_desktop() {
         let prev_tabs = Cell::new(Option::<(usize, usize)>::None);
-        let pulse_map = minimap.clone();
+        let pulse_map = minimap;
         effect(move || {
             let count = shells.heads().len();
             let shown = shells.shown_tab();
@@ -1191,9 +1186,9 @@ fn body(
         ))
         .child(each(dividers, |divider: &Divider| divider.path.clone(), move |divider, _| grip(shells, divider, room)));
 
-    let hud_minimap = minimap.clone();
+    let hud_minimap = minimap;
     let minimap_overlay = (!is_desktop()).then(move || {
-        let hud_vis = hud_minimap.clone();
+        let hud_vis = hud_minimap;
         terminal_minimap_hud(
             move || dock_tabs.get(),
             move || preview_tab.get().unwrap_or_else(|| shells.shown_tab()),
@@ -1216,8 +1211,8 @@ fn body(
         .child(minimap_overlay);
 
     let panes_area = if !is_desktop() {
-        let start_map = minimap.clone();
-        let end_map = minimap.clone();
+        let start_map = minimap;
+        let end_map = minimap;
         panes_area
             .test_id("terminal-pager")
             .pan_values(Some(&drag_x), None)
@@ -1271,7 +1266,7 @@ fn body(
                             width,
                             SwipeRule::HORIZONTAL_TAB.flick_velocity,
                         );
-                        let settle_map = end_map.clone();
+                        let settle_map = end_map;
                         spawn(async move {
                             let _ = drag_x.timing(dest_x, ms, easing).await;
                             shells.show_tab(next_tab);
@@ -1304,7 +1299,7 @@ fn body(
     };
 
     let mobile_dock = (!is_desktop()).then(move || {
-        let peek_map = stored(minimap.clone());
+        let peek_map = stored(minimap);
         terminal_tab_dock(
             move || dock_tabs.get(),
             move || shells.shown_tab(),

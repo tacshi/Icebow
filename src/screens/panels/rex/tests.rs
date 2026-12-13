@@ -461,12 +461,10 @@ fn new_pane_form_renders_cleanly_on_phone_width_and_submits() -> Result<(), Box<
     #[component]
     fn NewPaneBench() -> impl IntoElement {
         let log = STARTED.get().unwrap().clone();
-        let no_remote: Option<(fn() -> Option<Listing>, fn(Option<SharedString>))> = None;
+        type RemotePicker = (fn() -> Option<Listing>, fn(Option<SharedString>));
+        let no_remote: Option<RemotePicker> = None;
         view().w(px(390.0)).h(px(640.0)).child(new_pane_form(
-            vec![
-                ("studio".into(), "Studio".into(), None),
-                ("bwg".into(), "BWG".into(), Some("cloud".into())),
-            ],
+            vec![("studio".into(), "Studio".into(), None), ("bwg".into(), "BWG".into(), Some("cloud".into()))],
             None,
             vec![
                 FolderChoice { name: "Alton".into(), path: "/Users/dev/Alton".into(), display: "~/Alton".into() },
@@ -1423,10 +1421,7 @@ fn new_pane_form_preselects_initial_rex_host_and_submits_it() -> Result<(), Box<
         let log = CHOSEN.get().unwrap().clone();
         let no_remote: Option<(fn() -> Option<Listing>, fn(Option<SharedString>))> = None;
         view().w(px(520.0)).h(px(640.0)).child(new_pane_form(
-            vec![
-                ("studio".into(), "Studio".into(), None),
-                ("bwg".into(), "BWG".into(), Some("cloud".into())),
-            ],
+            vec![("studio".into(), "Studio".into(), None), ("bwg".into(), "BWG".into(), Some("cloud".into()))],
             Some("bwg".into()),
             Vec::new(),
             false,

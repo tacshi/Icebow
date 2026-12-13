@@ -108,7 +108,7 @@ fn new_pane_view(desk: Desk, host: Host, open: Open, initial_rex_host: Option<St
                 },
             );
         }
-        let remote_browser = use_remote_browser.then(|| FolderBrowser {
+        let remote_browser = use_remote_browser.then_some(FolderBrowser {
             listing: move || host.listing().map(Listing::from),
             on_open: move |path: Option<SharedString>| host.browse(path.map(|p| p.to_string())),
             on_take: move |_: SharedString| {},
@@ -889,7 +889,7 @@ fn detail_pane(desk: Desk, host: Host, open: Open, target: RexTarget) -> impl In
     let surface_width = signal(360.0_f32);
 
     if !is_desktop() {
-        let pulse_map = minimap.clone();
+        let pulse_map = minimap;
         let prev_count = Cell::new(0_usize);
         effect(move || {
             let count = session_tabs_memo.with(Vec::len);
@@ -900,9 +900,9 @@ fn detail_pane(desk: Desk, host: Host, open: Open, target: RexTarget) -> impl In
         });
     }
 
-    let hud_map = minimap.clone();
+    let hud_map = minimap;
     let minimap_overlay = (!is_desktop()).then(move || {
-        let hud_vis = hud_map.clone();
+        let hud_vis = hud_map;
         terminal_minimap_hud(
             move || dock_tabs.get(),
             move || preview_index.get().unwrap_or_else(|| active_index.get()),
@@ -935,8 +935,8 @@ fn detail_pane(desk: Desk, host: Host, open: Open, target: RexTarget) -> impl In
         .child(minimap_overlay);
 
     let terminal_surface = if !is_desktop() {
-        let start_map = minimap.clone();
-        let end_map = minimap.clone();
+        let start_map = minimap;
+        let end_map = minimap;
         terminal_surface
             .test_id("rex-terminal-pager")
             .pan_values(Some(&drag_x), None)
@@ -989,7 +989,7 @@ fn detail_pane(desk: Desk, host: Host, open: Open, target: RexTarget) -> impl In
                             width,
                             SwipeRule::HORIZONTAL_TAB.flick_velocity,
                         );
-                        let settle_map = end_map.clone();
+                        let settle_map = end_map;
                         spawn(async move {
                             let _ = drag_x.timing(dest_x, ms, easing).await;
                             drag_x.set(0.0);
@@ -1019,7 +1019,7 @@ fn detail_pane(desk: Desk, host: Host, open: Open, target: RexTarget) -> impl In
     };
 
     let mobile_dock = (!is_desktop()).then(move || {
-        let peek_map = stored(minimap.clone());
+        let peek_map = stored(minimap);
         let add_fn = stored(do_add_pane.clone());
         terminal_tab_dock(
             move || dock_tabs.get(),

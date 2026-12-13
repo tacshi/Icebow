@@ -65,12 +65,14 @@ struct TailscaleCache {
     initialized: bool,
 }
 
+type ExtraTsnetTargetsFn = Arc<dyn Fn() -> Vec<String> + Send + Sync>;
+
 pub(in crate::host) struct Pairing {
     shared: Arc<Shared>,
     trusted: Devices,
     linked: RwLock<Option<alton_link::Linked>>,
     tsnet: Arc<alton_link::TsnetSupervisor>,
-    extra_tsnet_targets: Mutex<Option<Arc<dyn Fn() -> Vec<String> + Send + Sync>>>,
+    extra_tsnet_targets: Mutex<Option<ExtraTsnetTargetsFn>>,
     tsnet_ops: tokio::sync::Mutex<()>,
     relays_changed: Arc<tokio::sync::Notify>,
     tailscale: Mutex<TailscaleCache>,

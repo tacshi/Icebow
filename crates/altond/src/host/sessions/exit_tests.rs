@@ -64,8 +64,7 @@ fn default_branching_isolates_human_sessions_from_trunk_and_keeps_agent_helpers_
 fn context_disables_github_remote_job_and_rex_tools_only_when_unavailable() {
     let mut none = Vec::new();
     super::extend_context_disabled_tools(&mut none, false, false, false);
-    for &tool in
-        crate::agent::GITHUB_TOOLS.iter().chain(crate::agent::REMOTE_JOB_TOOLS).chain(crate::agent::REX_TOOLS)
+    for &tool in crate::agent::GITHUB_TOOLS.iter().chain(crate::agent::REMOTE_JOB_TOOLS).chain(crate::agent::REX_TOOLS)
     {
         assert!(none.iter().any(|name| name == tool), "expected {tool} disabled: {none:?}");
     }

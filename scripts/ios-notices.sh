@@ -13,11 +13,18 @@ name=AltonNotices
 appex="$app/PlugIns/$name.appex"
 
 if [[ "$identity" == - ]]; then
-  sdk=iphonesimulator platform=iPhoneSimulator target=arm64-apple-ios15.0-simulator
+  host_arch="$(uname -m)"
+  case "$host_arch" in
+    arm64|aarch64) arch=arm64 ;;
+    x86_64) arch=x86_64 ;;
+    *) die "unsupported Mac architecture for iOS Simulator: $host_arch" ;;
+  esac
+  sdk=iphonesimulator platform=iPhoneSimulator target="${arch}-apple-ios15.0-simulator"
   # A simulator reads an app's entitlements from its program, not from an ad hoc signature.
   linked=(-Xlinker -sectcreate -Xlinker __TEXT -Xlinker __entitlements -Xlinker "$notices/$name.entitlements")
 else
   [[ -f "$profile" ]] || die "the notice extension needs a development profile for $APP_ID.notices"
+  arch=arm64
   sdk=iphoneos platform=iPhoneOS target=arm64-apple-ios15.0
   linked=()
 fi
@@ -25,7 +32,7 @@ fi
 rm -rf "$appex"
 mkdir -p "$appex"
 sdk_build="$(xcrun --sdk "$sdk" --show-sdk-build-version 2>/dev/null || echo unknown)"
-cache="$OUT/ios-cache/$sdk-$sdk_build"
+cache="$OUT/ios-cache/$sdk-$sdk_build-$arch"
 bin="$cache/$name"
 needs_build=false
 if [[ ! -f "$bin" || "$notices/NotificationService.swift" -nt "$bin" ]]; then
@@ -42,8 +49,12 @@ if [[ "$needs_build" == true ]]; then
   mv "$tmp" "$bin"
 fi
 cp "$bin" "$appex/$name"
-sed -e "s/__VERSION__/$VERSION/" -e "s/__BUILD__/$(nsh_json build)/" -e "s/__PLATFORM__/$platform/" \
-  -e "s/__SDK__/$sdk/" "$notices/Info.plist" >"$appex/Info.plist"
+build="$(python3 -c 'import json,sys; d=json.load(open(sys.argv[1])); v=d.get("build"); print(d["version"] if v in (None, "") else v)' "$ROOT/nsh.json")"
+cp "$notices/Info.plist" "$appex/Info.plist"
+plutil -replace CFBundleShortVersionString -string "$VERSION" "$appex/Info.plist"
+plutil -replace CFBundleVersion -string "$build" "$appex/Info.plist"
+plutil -replace CFBundleSupportedPlatforms -json "[\"$platform\"]" "$appex/Info.plist"
+plutil -replace DTPlatformName -string "$sdk" "$appex/Info.plist"
 
 if [[ "$identity" == - ]]; then
   codesign --force --sign - "$appex"

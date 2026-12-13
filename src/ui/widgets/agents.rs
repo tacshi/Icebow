@@ -11,7 +11,7 @@ use crate::ui::{
     button::{TILE, focus_ring, glyph_tile, hint_on},
     icons::{Icon, icon, icon_of},
     motion,
-    settings::{pill, row_button, toggle},
+    settings::rows::{pill, row_button, toggle},
     text::{STRONG, Type, label, mono},
     tokens::{self, Corner, Ink},
     widgets::quota::{glance_text_for, quota_glance_for},

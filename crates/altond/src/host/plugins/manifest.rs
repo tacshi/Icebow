@@ -177,8 +177,6 @@ pub(super) struct PluginsState {
     plugins: BTreeMap<String, PluginRecord>,
     #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
     dismissed_builtins: BTreeSet<String>,
-    #[serde(skip)]
-    migrated: bool,
 }
 
 impl PluginsState {
@@ -189,11 +187,8 @@ impl PluginsState {
         else {
             return Self::default();
         };
-        let mut state = Self {
-            plugins: raw.plugins,
-            dismissed_builtins: raw.dismissed_builtins,
-            migrated: !raw.disabled.is_empty() || !raw.seeded_builtins.is_empty(),
-        };
+        let migrated = !raw.disabled.is_empty() || !raw.seeded_builtins.is_empty();
+        let mut state = Self { plugins: raw.plugins, dismissed_builtins: raw.dismissed_builtins };
         for id in raw.seeded_builtins {
             if !plugins_root.join(&id).exists() {
                 state.dismissed_builtins.insert(id);
@@ -217,11 +212,10 @@ impl PluginsState {
                 ..PluginRecord::default()
             });
         }
+        if migrated {
+            let _ = state.save(plugins_root);
+        }
         state
-    }
-
-    pub(super) fn take_migrated(&mut self) -> bool {
-        std::mem::take(&mut self.migrated)
     }
 
     pub(super) fn save(&self, plugins_root: &Path) -> Result<()> {

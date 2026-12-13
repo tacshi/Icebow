@@ -156,7 +156,7 @@ impl Host {
             r.pane_error = None;
             r.pane_live = true;
         });
-        let vt_only = !crate::screens::terminal_supports_snapshot();
+        let vt_only = !crate::terminal::supports_snapshot();
         let (cols, rows) = known_viewport.map_or((None, None), |(c, r)| (Some(c), Some(r)));
         if !self.ask(Call::RexWatch {
             host: Some(host),
@@ -216,7 +216,7 @@ impl Host {
                 session: Some(key.1.clone()),
                 block: Some(key.2.clone()),
                 lines: None,
-                vt_only: !crate::screens::terminal_supports_snapshot(),
+                vt_only: !crate::terminal::supports_snapshot(),
                 cols: Some(cols),
                 rows: Some(rows),
                 update_viewport: true,

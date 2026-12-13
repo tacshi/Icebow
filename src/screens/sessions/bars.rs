@@ -46,6 +46,7 @@ fn screen_symbol(host: Host) -> &'static str {
 }
 
 impl Bars {
+    #[allow(clippy::too_many_arguments)]
     pub(super) fn new(
         desk: Desk,
         field: LineField,

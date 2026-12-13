@@ -9,6 +9,7 @@ use std::{
         Arc,
         atomic::{AtomicU64, Ordering},
     },
+    time::Instant,
 };
 
 use nsh_core::{
@@ -28,6 +29,15 @@ use super::{
 };
 
 static NEXT_REG_ID: AtomicU64 = AtomicU64::new(1);
+static HARDWARE_INPUT_ENABLED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+pub(crate) fn enable_hardware_input() {
+    HARDWARE_INPUT_ENABLED.store(true, Ordering::Relaxed);
+}
+
+pub(crate) fn hardware_input_enabled() -> bool {
+    HARDWARE_INPUT_ENABLED.load(Ordering::Relaxed)
+}
 
 fn next_id() -> u64 {
     NEXT_REG_ID.fetch_add(1, Ordering::Relaxed)
@@ -154,7 +164,7 @@ impl Keybindings {
     pub(crate) fn start(folder: PathBuf) -> Self {
         let initial = KeybindingsConfig::read(&folder);
         let kb = Self::from_config(initial, Some(folder));
-        if is_desktop() {
+        if is_desktop() && HARDWARE_INPUT_ENABLED.load(Ordering::Relaxed) {
             super::macos_beep::install();
             kb.spawn_gamepad_loop();
             kb.spawn_remote_loop();
@@ -931,9 +941,21 @@ impl Keybindings {
         let Some(target) = Binding::parse(raw_stroke, current_os) else {
             return false;
         };
+        if let Some(stroke) = target.keystroke(current_os)
+            && self.should_suppress_remote_keystroke(stroke)
+        {
+            return false;
+        }
         self.last_input.set(LastInput::Keyboard);
         self.used_shortcut.set(true);
         self.dispatch_trigger(&target, false)
+    }
+
+    fn should_suppress_remote_keystroke(self, stroke: Keystroke) -> bool {
+        let now = Instant::now();
+        self.remote_control
+            .try_with(|slot| slot.as_ref().is_some_and(|control| control.should_suppress_keystroke(stroke, now)))
+            .unwrap_or(false)
     }
 
     /// Dispatches a gamepad chord (or forwards it to the active live recorder).
@@ -1264,5 +1286,61 @@ mod tests {
         config.viewport = Size::new(Points(400.0), Points(300.0));
         let _app = Headless::start(config).unwrap();
         assert_eq!(hit_check.load(Ordering::SeqCst), 0);
+    }
+
+    #[test]
+    fn remote_hold_ok_suppresses_leaked_enter_keystroke_so_hold_fires_secondary() {
+        static PRIMARY_HITS: AtomicUsize = AtomicUsize::new(0);
+        static SECONDARY_HITS: AtomicUsize = AtomicUsize::new(0);
+        PRIMARY_HITS.store(0, Ordering::SeqCst);
+        SECONDARY_HITS.store(0, Ordering::SeqCst);
+
+        #[component]
+        fn HoldHarness() -> impl IntoElement {
+            let mut cfg = KeybindingsConfig { arrival_guard_ms: 0, ..KeybindingsConfig::default() };
+            cfg.apply_preset(Preset::TvRemote);
+            let kb = Keybindings::in_memory(cfg);
+            let control = RemoteControl::for_test();
+            kb.remote_control.replace(Some(Arc::clone(&control)));
+
+            kb.register_card(
+                CardPriority::Request,
+                CardHandlers {
+                    primary: Some(Rc::new(|| {
+                        PRIMARY_HITS.fetch_add(1, Ordering::SeqCst);
+                        true
+                    })),
+                    secondary: Some(Rc::new(|| {
+                        SECONDARY_HITS.fetch_add(1, Ordering::SeqCst);
+                        true
+                    })),
+                    ..CardHandlers::default()
+                },
+            );
+
+            // Simulate pressing and holding OK on an unseized BLE remote (HID 0x07:0x28 = Return).
+            // Even if macOS delivers the leaked Enter KeyDown into NSH (e.g. without Accessibility
+            // permission for CGEventTap), dispatch_keystroke must ignore it so Hold OK can fire
+            // CardSecondary ("Allow, always") instead of premature CardPrimary ("Allow").
+            control.record_hid_input(0x07, 0x28, true, Instant::now());
+            assert!(!kb.dispatch_keystroke("enter"));
+            assert_eq!(PRIMARY_HITS.load(Ordering::SeqCst), 0);
+
+            assert!(kb.handle_remote_trigger(RemoteTrigger::hold(RemoteButton::Ok), false));
+            assert_eq!(PRIMARY_HITS.load(Ordering::SeqCst), 0);
+            assert_eq!(SECONDARY_HITS.load(Ordering::SeqCst), 1);
+
+            // Once the remote is no longer suppressing Return, a real keyboard Enter works normally.
+            control.clear_suppressor();
+            assert!(kb.dispatch_keystroke("enter"));
+            assert_eq!(PRIMARY_HITS.load(Ordering::SeqCst), 1);
+
+            nsh_core::element::desktop::window().id("main").open(true).content(view)
+        }
+
+        let mut config = EngineConfig::new(Root::of::<HoldHarness>());
+        config.environment.os = Os::MacOs;
+        config.viewport = Size::new(Points(400.0), Points(300.0));
+        let _app = Headless::start(config).unwrap();
     }
 }

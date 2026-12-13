@@ -340,13 +340,11 @@ impl Chipping<'_> {
         let mut read = Vec::new();
         let mut from = 0;
         for name in names::names_in(words, self.computers) {
-            let Some(chip) = (self.known)(&name.id, name.on.as_deref())
-                .and_then(|named| {
-                    let on = name.on.as_deref().or(named.on.as_deref()).map(|on| (ON, on));
-                    let given: Vec<(&str, &str)> = std::iter::once((ID, name.id.as_str())).chain(on).collect();
-                    self.atom(SESSION, &given, marks.clone())
-                })
-            else {
+            let Some(chip) = (self.known)(&name.id, name.on.as_deref()).and_then(|named| {
+                let on = name.on.as_deref().or(named.on.as_deref()).map(|on| (ON, on));
+                let given: Vec<(&str, &str)> = std::iter::once((ID, name.id.as_str())).chain(on).collect();
+                self.atom(SESSION, &given, marks.clone())
+            }) else {
                 continue;
             };
             if name.at.start > from {
@@ -691,7 +689,11 @@ impl PluginSpec for WatchTypedSpace {
         PluginKey::new("composer-typed-space")
     }
 
-    fn init_state(&self, _config: &EditorStateConfig, _state: &EditorState) -> Option<nsh_base::rich_editor::state::PluginState> {
+    fn init_state(
+        &self,
+        _config: &EditorStateConfig,
+        _state: &EditorState,
+    ) -> Option<nsh_base::rich_editor::state::PluginState> {
         Some(Arc::new(()))
     }
 
@@ -1765,7 +1767,14 @@ mod tests {
         // Reverting a 2-char `[w1] ` chip back to plain `w1 ` does NOT falsely trigger `WatchTypedSpace`.
         let flag = Arc::new(AtomicBool::new(false));
         let chip = atom(&schema, SESSION, &[(ID, "w1")], Vec::new()).unwrap();
-        let para = schema.node(&MarkdownNames::default().paragraph, None, Fragment::from(vec![chip, schema.text(" ", Vec::new())]), Vec::new()).unwrap();
+        let para = schema
+            .node(
+                &MarkdownNames::default().paragraph,
+                None,
+                Fragment::from(vec![chip, schema.text(" ", Vec::new())]),
+                Vec::new(),
+            )
+            .unwrap();
         let doc = schema.node("doc", None, Fragment::from(vec![para]), Vec::new()).unwrap();
         let state = EditorState::create(
             EditorStateConfig::new(schema.clone())

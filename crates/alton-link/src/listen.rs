@@ -76,7 +76,8 @@ const SELF_PROBE_WAIT: Duration = Duration::from_secs(15);
 const UNTRUSTED_CONNECTIONS: usize = 32;
 const TSNET_HANDSHAKE_SLOTS: usize = UNTRUSTED_CONNECTIONS * 2;
 const UNTRUSTED_STREAMS: usize = 4;
-const TRUSTED_STREAMS: usize = 128;
+const TRUSTED_STREAMS: usize = 256;
+const TRUSTED_TCP_STREAMS: usize = 192;
 const PORT_REBIND_DELAYS: &[Duration] =
     &[Duration::from_millis(50), Duration::from_millis(100), Duration::from_millis(150), Duration::from_millis(200)];
 
@@ -101,6 +102,23 @@ impl TailscaleAdvert {
 }
 
 type OsTailnetMap = HashMap<IpAddr, (String, tokio::task::JoinHandle<()>)>;
+type PeerDialLockMap = HashMap<HostId, Arc<tokio::sync::Mutex<()>>>;
+
+struct PeerDialGuard<'a> {
+    locks: &'a Mutex<PeerDialLockMap>,
+    peer: HostId,
+    guard: Option<tokio::sync::OwnedMutexGuard<()>>,
+}
+
+impl Drop for PeerDialGuard<'_> {
+    fn drop(&mut self) {
+        drop(self.guard.take());
+        let mut map = self.locks.lock().unwrap_or_else(|e| e.into_inner());
+        if map.get(&self.peer).is_some_and(|lock| Arc::strong_count(lock) == 1) {
+            map.remove(&self.peer);
+        }
+    }
+}
 
 #[derive(Clone)]
 pub struct Linked {
@@ -108,7 +126,8 @@ pub struct Linked {
     home: Option<PathBuf>,
     endpoint: iroh::Endpoint,
     secret: iroh::SecretKey,
-    tailscale_peer_ep: Arc<tokio::sync::Mutex<Option<iroh::Endpoint>>>,
+    peer_endpoints: Arc<tokio::sync::Mutex<HashMap<String, iroh::Endpoint>>>,
+    peer_dial_locks: Arc<Mutex<PeerDialLockMap>>,
     relays: Relays,
     proxy: ProxySettings,
     gate: Arc<dyn Gate>,
@@ -221,19 +240,33 @@ impl Linked {
         (taken[0] == 1).then_some((send, recv))
     }
 
+    async fn lock_peer_dial(&self, peer: &HostId) -> PeerDialGuard<'_> {
+        let lock = {
+            let mut map = self.peer_dial_locks.lock().unwrap_or_else(|e| e.into_inner());
+            map.retain(|_, existing| Arc::strong_count(existing) > 1);
+            map.entry(peer.clone()).or_insert_with(|| Arc::new(tokio::sync::Mutex::new(()))).clone()
+        };
+        let guard = lock.lock_owned().await;
+        PeerDialGuard { locks: &self.peer_dial_locks, peer: peer.clone(), guard: Some(guard) }
+    }
+
     async fn peer_endpoint_for(&self, peer_relays: &Relays) -> Option<iroh::Endpoint> {
-        if *peer_relays == Relays::Tailscale && matches!(self.relays, Relays::Public | Relays::Own(_)) {
-            let mut slot = self.tailscale_peer_ep.lock().await;
-            if let Some(ep) = slot.as_ref()
-                && !ep.is_closed()
-            {
-                return Some(ep.clone());
-            }
-            let ep = carrier::endpoint(self.secret.clone(), false, &Relays::Tailscale, None).await.ok()?;
-            *slot = Some(ep.clone());
-            return Some(ep);
+        if *peer_relays == self.relays || *peer_relays == Relays::Off {
+            return Some(self.endpoint.clone());
         }
-        Some(self.endpoint.clone())
+        let key = peer_relays.name().to_owned();
+        let mut map = self.peer_endpoints.lock().await;
+        map.retain(|_, ep| !ep.is_closed());
+        if let Some(ep) = map.get(&key) {
+            return Some(ep.clone());
+        }
+        let ep = if *peer_relays == Relays::Public {
+            carrier::public_client_endpoint(self.secret.clone(), true).await.ok()?
+        } else {
+            carrier::endpoint(self.secret.clone(), false, peer_relays, None).await.ok()?
+        };
+        map.insert(key, ep.clone());
+        Some(ep)
     }
 
     async fn dial_peer_conn(&self, peer: &HostId, reach: &[String], budget: Duration) -> Option<LinkConn> {
@@ -308,7 +341,15 @@ impl Linked {
     /// once established (`Open::Reverse`), both computers can open `Open::Control`, `Open::Tcp`, and
     /// `Open::Probe` streams in either direction over that single connection.
     pub async fn ensure_peer_link(&self, peer: &HostId, reach: &[String]) -> bool {
-        if *peer == self.host || !self.gate.trusts(&DeviceId(peer.0.clone())) {
+        let device = DeviceId(peer.0.clone());
+        if *peer == self.host || !self.gate.trusts(&device) {
+            return false;
+        }
+        if self.live_peer_connection(peer).is_some() {
+            return true;
+        }
+        let _dial_guard = self.lock_peer_dial(peer).await;
+        if !self.gate.trusts(&device) {
             return false;
         }
         if self.live_peer_connection(peer).is_some() {
@@ -317,7 +358,6 @@ impl Linked {
         let peer_relays = relays::relays_of(reach);
         let mut conn = self.dial_peer_conn(peer, reach, RELAY_WAIT).await;
         if conn.is_none()
-            && matches!(self.relays, Relays::Public)
             && peer_relays == Relays::Public
             && let (Some(dial_ep), Ok(addr)) =
                 (self.peer_endpoint_for(&peer_relays).await, carrier::resolve_address(peer, reach).await)
@@ -345,16 +385,33 @@ impl Linked {
             return false;
         }
         let stable_id = connection.stable_id();
-        self.outbound_peers.lock().unwrap_or_else(|e| e.into_inner()).insert(peer.clone(), connection.clone());
+        self.connections.lock().unwrap_or_else(|e| e.into_inner()).insert(stable_id, connection.clone());
+        let replaced =
+            self.outbound_peers.lock().unwrap_or_else(|e| e.into_inner()).insert(peer.clone(), connection.clone());
+        if let Some(old) = replaced
+            && old.stable_id() != stable_id
+        {
+            old.close(0, b"replaced");
+        }
+        if !self.gate.trusts(&device) {
+            self.connections.lock().unwrap_or_else(|e| e.into_inner()).remove(&stable_id);
+            let mut outbound = self.outbound_peers.lock().unwrap_or_else(|e| e.into_inner());
+            if outbound.get(peer).is_some_and(|c| c.stable_id() == stable_id) {
+                outbound.remove(peer);
+            }
+            drop(outbound);
+            connection.close(0, b"device removed");
+            return false;
+        }
         let linked = self.clone();
         let peer_id = peer.clone();
-        let device = DeviceId(peer.0.clone());
         let door = Door {
             gate: self.gate.clone(),
             linked: self.clone(),
             untrusted: Arc::new(tokio::sync::Semaphore::new(UNTRUSTED_CONNECTIONS)),
         };
         let limit = Arc::new(tokio::sync::Semaphore::new(TRUSTED_STREAMS));
+        let tcp_limit = Arc::new(tokio::sync::Semaphore::new(TRUSTED_TCP_STREAMS));
         tokio::spawn(async move {
             // Hold `send` and `recv` open for the lifetime of the reverse link so the remote side's
             // `Open::Reverse` handler detects disconnect cleanly when the connection drops.
@@ -362,16 +419,21 @@ impl Linked {
             let _presence = PeerPresenceGuard::enter(linked.gate.clone(), device.clone());
             while linked.gate.trusts(&device) {
                 let Ok((s, r)) = connection.accept_bi().await else { break };
-                let Ok(permit) = limit.clone().try_acquire_owned() else {
-                    connection.close(0, b"too many streams");
+                let Ok(permit) = limit.clone().acquire_owned().await else {
                     break;
                 };
-                let (door_c, dev_c, conn_c) = (door.clone(), device.clone(), connection.clone());
+                if !linked.gate.trusts(&device) {
+                    connection.close(0, b"device removed");
+                    break;
+                }
+                let (door_c, dev_c, conn_c, tcp_c) =
+                    (door.clone(), device.clone(), connection.clone(), tcp_limit.clone());
                 tokio::spawn(async move {
                     let _permit = permit;
-                    let _ = door_c.stream(&conn_c, dev_c, s, r).await;
+                    let _ = door_c.stream(&conn_c, dev_c, s, r, &tcp_c).await;
                 });
             }
+            linked.connections.lock().unwrap_or_else(|e| e.into_inner()).remove(&stable_id);
             let mut map = linked.outbound_peers.lock().unwrap_or_else(|e| e.into_inner());
             if map.get(&peer_id).is_some_and(|c| c.stable_id() == stable_id) {
                 map.remove(&peer_id);
@@ -666,10 +728,12 @@ impl Listening {
         for (_, conn) in linked.connections.lock().unwrap_or_else(|e| e.into_inner()).drain() {
             conn.close(0, b"closing");
         }
-        if let Some(ep) = linked.tailscale_peer_ep.lock().await.take() {
+        let peer_eps: Vec<iroh::Endpoint> = linked.peer_endpoints.lock().await.drain().map(|(_, ep)| ep).collect();
+        for ep in peer_eps {
             ep.close().await;
         }
         let _ = router.shutdown().await;
+        linked.endpoint.close().await;
         drop(router);
         drop(linked);
         let wait = Duration::from_secs(1);
@@ -725,6 +789,7 @@ impl Door {
         }
         let cap = if trusted { TRUSTED_STREAMS } else { UNTRUSTED_STREAMS };
         let mut limit = Arc::new(tokio::sync::Semaphore::new(cap));
+        let tcp_limit = Arc::new(tokio::sync::Semaphore::new(TRUSTED_TCP_STREAMS));
         loop {
             if !trusted && self.gate.trusts(&device) {
                 self.linked.connections.lock().unwrap_or_else(|e| e.into_inner()).insert(id, connection.clone());
@@ -750,14 +815,25 @@ impl Door {
                 }
             };
             let Some((send, recv)) = accepted else { break };
-            let Ok(permit) = limit.clone().try_acquire_owned() else {
-                connection.close(0, b"too many streams");
-                break;
+            let permit = if trusted {
+                let Ok(permit) = limit.clone().acquire_owned().await else { break };
+                if !self.gate.trusts(&device) {
+                    connection.close(0, b"device removed");
+                    break;
+                }
+                permit
+            } else {
+                let Ok(permit) = limit.clone().try_acquire_owned() else {
+                    connection.close(0, b"too many streams");
+                    break;
+                };
+                permit
             };
-            let (door, device, connection) = (self.clone(), device.clone(), connection.clone());
+            let (door, device, connection, tcp_limit) =
+                (self.clone(), device.clone(), connection.clone(), tcp_limit.clone());
             tokio::spawn(async move {
                 let _permit = permit;
-                let _ = door.stream(&connection, device, send, recv).await;
+                let _ = door.stream(&connection, device, send, recv, &tcp_limit).await;
             });
         }
         if trusted {
@@ -771,6 +847,7 @@ impl Door {
         device: DeviceId,
         mut send: LinkSend,
         mut recv: LinkRecv,
+        tcp_limit: &Arc<tokio::sync::Semaphore>,
     ) -> Result<()> {
         let open = match tokio::time::timeout(OPEN_WAIT, carrier::recv_open(&mut recv)).await {
             Ok(Ok(open)) => open,
@@ -807,11 +884,26 @@ impl Door {
                 send.write_all(&[1]).await?;
                 let peer = HostId(device.0.clone());
                 let stable_id = connection.stable_id();
-                self.linked
+                let replaced = self
+                    .linked
                     .reverse_peers
                     .lock()
                     .unwrap_or_else(|e| e.into_inner())
                     .insert(peer.clone(), connection.clone());
+                if let Some(old) = replaced
+                    && old.stable_id() != stable_id
+                {
+                    old.close(0, b"replaced");
+                }
+                if !self.gate.trusts(&device) {
+                    let mut map = self.linked.reverse_peers.lock().unwrap_or_else(|e| e.into_inner());
+                    if map.get(&peer).is_some_and(|c| c.stable_id() == stable_id) {
+                        map.remove(&peer);
+                    }
+                    drop(map);
+                    connection.close(0, b"device removed");
+                    return Ok(());
+                }
                 let _presence = PeerPresenceGuard::enter(self.gate.clone(), device);
                 let mut buf = [0u8; 1];
                 tokio::select! {
@@ -839,6 +931,11 @@ impl Door {
                     }
                     bail!("that port is not open to this device");
                 }
+                let Ok(Ok(_tcp_permit)) =
+                    tokio::time::timeout(LOCAL_CONNECT_WAIT, tcp_limit.clone().acquire_owned()).await
+                else {
+                    bail!("too many concurrent tunnel streams");
+                };
                 let mut result = tokio::time::timeout(LOCAL_CONNECT_WAIT, connect_loopback(port))
                     .await
                     .context("timed out reaching that port")?
@@ -949,7 +1046,8 @@ async fn listen_with_options(
         home: key.parent().map(Path::to_path_buf),
         endpoint: endpoint.clone(),
         secret: secret.clone(),
-        tailscale_peer_ep: Arc::new(tokio::sync::Mutex::new(None)),
+        peer_endpoints: Arc::new(tokio::sync::Mutex::new(HashMap::new())),
+        peer_dial_locks: Arc::default(),
         relays: relays.clone(),
         proxy: active_proxy,
         gate: gate.clone(),
@@ -1383,6 +1481,117 @@ mod tests {
             assert_eq!(std::fs::read_to_string(&port_file).unwrap().trim(), new_port.to_string());
             fallback.close().await;
             drop(blocker);
+        });
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    struct DynamicTrustGate {
+        trusted: Mutex<std::collections::HashSet<DeviceId>>,
+    }
+
+    impl DynamicTrustGate {
+        fn new() -> Self {
+            Self { trusted: Mutex::new(std::collections::HashSet::new()) }
+        }
+
+        fn allow(&self, id: DeviceId) {
+            self.trusted.lock().unwrap_or_else(|e| e.into_inner()).insert(id);
+        }
+
+        fn revoke(&self, id: &DeviceId) {
+            self.trusted.lock().unwrap_or_else(|e| e.into_inner()).remove(id);
+        }
+    }
+
+    impl Gate for DynamicTrustGate {
+        fn trusts(&self, device: &DeviceId) -> bool {
+            self.trusted.lock().unwrap_or_else(|e| e.into_inner()).contains(device)
+        }
+
+        fn trust(&self, _device: &DeviceId, _name: &str) -> bool {
+            false
+        }
+
+        fn speak(
+            &self,
+            _device: DeviceId,
+            mut hears: Hears,
+            mut says: Says,
+        ) -> Pin<Box<dyn Future<Output = ()> + Send>> {
+            Box::pin(async move {
+                let _ = tokio::io::copy(&mut hears, &mut says).await;
+            })
+        }
+
+        fn opens(&self, device: &DeviceId, _port: u16) -> bool {
+            self.trusts(device)
+        }
+    }
+
+    #[test]
+    fn cross_mode_peer_dialing_deduplicates_tracks_connections_and_closes_on_disconnect() {
+        let dir = std::env::temp_dir().join(format!("alton-listen-cross-peer-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let dir_a = dir.join("host_a");
+        let dir_b = dir.join("host_b");
+        std::fs::create_dir_all(&dir_a).unwrap();
+        std::fs::create_dir_all(&dir_b).unwrap();
+
+        carrier::runtime().block_on(async {
+            let mut cfg = ServerConfig::default();
+            cfg.relay = Some(RelayConfig::new("127.0.0.1:0".parse::<SocketAddr>().unwrap()));
+            let server = Server::spawn(cfg).await.expect("spawn relay");
+            let relay_url = format!("http://{}", server.http_addr().unwrap());
+
+            let gate_a = Arc::new(DynamicTrustGate::new());
+            let gate_b = Arc::new(DynamicTrustGate::new());
+
+            // Host A runs in `Relays::Tailscale` mode; Host B runs in `Relays::Own(relay_url)` mode.
+            let listen_a = listen(&dir_a.join("host.key"), gate_a.clone(), &Relays::Tailscale).await.unwrap();
+            let listen_b =
+                listen(&dir_b.join("host.key"), gate_b.clone(), &Relays::Own(relay_url.clone())).await.unwrap();
+            let linked_a = listen_a.linked();
+            let linked_b = listen_b.linked();
+            let _ = linked_b.reach().await;
+
+            gate_a.allow(DeviceId(linked_b.host.0.clone()));
+            gate_b.allow(DeviceId(linked_a.host.0.clone()));
+
+            // Advertise ONLY the relay URL for Host B (no direct IP addrs), forcing Host A (`Relays::Tailscale`)
+            // to dial via a cached client endpoint configured for Host B's `Relays::Own`.
+            let relay_only_reach = vec![relay_url.clone()];
+            let (r1, r2, r3) = tokio::join!(
+                linked_a.ensure_peer_link(&linked_b.host, &relay_only_reach),
+                linked_a.ensure_peer_link(&linked_b.host, &relay_only_reach),
+                linked_a.ensure_peer_link(&linked_b.host, &relay_only_reach),
+            );
+            assert!(r1 && r2 && r3, "cross-mode ensure_peer_link must succeed");
+            assert_eq!(
+                linked_a.active_connections(),
+                1,
+                "concurrent ensure_peer_link calls must deduplicate to a single registered connection"
+            );
+            assert_eq!(linked_b.active_connections(), 1);
+
+            // Disconnecting Host B on Host A must immediately tear down the outbound peer connection.
+            let dev_b = DeviceId(linked_b.host.0.clone());
+            gate_a.revoke(&dev_b);
+            linked_a.disconnect(&dev_b);
+
+            let mut cleared = false;
+            for _ in 0..40 {
+                if linked_a.active_connections() == 0 && linked_b.active_connections() == 0 {
+                    cleared = true;
+                    break;
+                }
+                tokio::time::sleep(Duration::from_millis(25)).await;
+            }
+            assert!(cleared, "disconnect must close outbound peer connections on both hosts");
+
+            listen_a.close().await;
+            listen_b.close().await;
+            let _ = server.shutdown().await;
         });
 
         let _ = std::fs::remove_dir_all(&dir);

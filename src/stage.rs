@@ -966,9 +966,13 @@ impl Stage {
                      preview its local servers here."
                 ));
             }
-            let local_port = host
-                .forward_port(remote_port)
-                .ok_or_else(|| format!("Could not tunnel port {remote_port} from {}.", host.computer_name()))?;
+            let local_port =
+                if let Some(existing) = host.tunnels().into_iter().find(|t| t.remote == remote_port).map(|t| t.local) {
+                    existing
+                } else {
+                    host.forward_port(remote_port)
+                        .ok_or_else(|| format!("Could not tunnel port {remote_port} from {}.", host.computer_name()))?
+                };
             (format!("http://127.0.0.1:{local_port}{rest}"), Some(remote_port), Some(local_port))
         } else {
             (logical_url.clone(), None, None)

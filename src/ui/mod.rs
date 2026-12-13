@@ -9,7 +9,6 @@ mod motion;
 mod session;
 mod settings;
 mod status;
-mod terminal;
 mod text;
 mod tokens;
 mod widgets;
@@ -62,16 +61,19 @@ pub(crate) use session::{
     turn::{Unfolded, history, reading, reading_document},
 };
 pub(crate) use settings::{
-    Allowance, FolderBrowser, HostStatus, Kept, Listing, MaskedFieldCopy, Part, Pick, PickStyle, Projects,
-    SegmentedStyle, Way, allowances, binding_chips, controller_connected_banner, group_of, grouped_page, habits,
-    kept_field, kept_words, key_recorder, listed, masked_secret_field, note, pick, quick_bind_overlay,
-    quiet_kept_field, remote_connected_banner, remote_hud_overlay, row_button, rule, scope_pick, segmented, setting,
-    setting_with_status, settings_frame, settings_list, spaced, status_note, swatches, toggle, ways, workings,
+    HostStatus, Part,
+    choices::{Pick, PickStyle, SegmentedStyle, Way, pick, scope_pick, segmented, swatches, ways},
+    fields::{MaskedFieldCopy, kept_field, kept_words, masked_secret_field, quiet_kept_field},
+    grouped_page,
+    instructions::{habits, workings},
+    projects::{FolderBrowser, Kept, Listing, Projects},
+    rows::{
+        Allowance, allowances, group_of, listed, note, row_button, rule, setting, setting_with_status, spaced,
+        status_note, toggle,
+    },
+    settings_frame, settings_list,
 };
 pub(crate) use status::{Tone, away_mark, project_mark, tell_projects_apart};
-pub(crate) use terminal::{
-    MinimapPulse, TerminalDockTab, TerminalMiniPane, terminal_minimap_hud, terminal_stack_icon, terminal_tab_dock,
-};
 pub(crate) use text::{STRONG, Type, label, mono, path_line, printout, quoted};
 pub(crate) use tokens::{
     Brand, Corner, Ink, MARGIN, WIDE_STAGE_BREAKPOINT, across_width, compact, corner, fingers, floating, grouped,
@@ -79,6 +81,10 @@ pub(crate) use tokens::{
 };
 pub(crate) use widgets::agents::{AgentRow, agent_list, agent_split};
 pub(crate) use widgets::glow::{HostGlowInput, border_glow, resolve_glow};
+pub(crate) use widgets::key_recorder::{
+    binding_chips, controller_connected_banner, key_recorder, quick_bind_overlay, remote_connected_banner,
+    remote_hud_overlay,
+};
 pub(crate) use widgets::open::open_in;
 pub(crate) use widgets::plugins::{
     plugin_install_bar, plugin_scorecard_strip, plugin_secret_field, plugin_source_card, plugin_update_box,
@@ -86,5 +92,8 @@ pub(crate) use widgets::plugins::{
 pub(crate) use widgets::quota::{
     QuotaEntry, QuotaTone, UseTicketAction, quota_button_spoken, quota_details_with, quota_sheet, quota_strip,
     quota_subtitle,
+};
+pub(crate) use widgets::terminal::{
+    MinimapPulse, TerminalDockTab, TerminalMiniPane, terminal_minimap_hud, terminal_stack_icon, terminal_tab_dock,
 };
 pub(crate) use widgets::tunnels::{TunnelRow, tunnels_card};

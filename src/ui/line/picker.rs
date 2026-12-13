@@ -7,7 +7,7 @@ use crate::ui::{
     icons::{Icon, icon, icon_of},
     layout::{PageBar, keyed_search, stack, stacked},
     motion,
-    settings::{FolderBrowser, Listing},
+    settings::projects::{FolderBrowser, Listing},
     status::{Reach, computer_glyph, project_mark},
     text::{STRONG, Type, label, path_line},
     tokens::{self, Corner, Ink},
@@ -710,9 +710,10 @@ where
                 .child(search_bar)
                 .child(selected_strip)
                 .child(
-                    scroll().max_h(px(SECTIONS)).label("Where to work").child(
-                        view().gap_0p5().child(just_chat).child(empty).child(active_list).child(other_section),
-                    ),
+                    scroll()
+                        .max_h(px(SECTIONS))
+                        .label("Where to work")
+                        .child(view().gap_0p5().child(just_chat).child(empty).child(active_list).child(other_section)),
                 )
                 .child(adding)
         };
@@ -889,12 +890,8 @@ where
         if !is_desktop() {
             let sheet_view = move || {
                 let done = BarButton::new("done-machine", Icon::Check, "checkmark", || "Done".into(), close);
-                let body = view()
-                    .flex_1()
-                    .min_h(px(0.0))
-                    .px_safe_area()
-                    .pb_safe_area()
-                    .child(view().p_4().child(rows()));
+                let body =
+                    view().flex_1().min_h(px(0.0)).px_safe_area().pb_safe_area().child(view().p_4().child(rows()));
                 let page = stacked("machine", Some(PageBar::new(|| "Machine".into()).trail([done])), || {}, body);
                 dialog()
                     .presentation(ModalPresentation::FormSheet)
@@ -1006,13 +1003,10 @@ fn chat_machine_pill(
     let active = move || picked() && machine.with(|m| m.chosen);
     let scale = motion::press_scale(false);
     let desktop = is_desktop();
-    let label_node = label(name, Type::Meta)
-        .number_of_lines(1)
-        .max_w(px(120.0))
-        .style_when(active, |s| s.font_weight(STRONG));
-    let check = when(active, || {
-        view().flex_shrink_0().text_color(|| tokens::ink(Ink::Live)).child(icon(Icon::Check, 13.0))
-    });
+    let label_node =
+        label(name, Type::Meta).number_of_lines(1).max_w(px(120.0)).style_when(active, |s| s.font_weight(STRONG));
+    let check =
+        when(active, || view().flex_shrink_0().text_color(|| tokens::ink(Ink::Live)).child(icon(Icon::Check, 13.0)));
     let mut pill = nsh_base::button()
         .test_id(&format!("just-chat-machine-{key}"))
         .h(px(tokens::small()))
@@ -1025,13 +1019,7 @@ fn chat_machine_pill(
         .border_1()
         .border_color(move || if active() { tokens::ink(Ink::Live) } else { theme().border })
         .bg(move || if active() { tokens::ink(Ink::LiveWash) } else { theme().card.opacity(0.75) })
-        .text_color(move || {
-            if active() || here() {
-                theme().foreground
-            } else {
-                theme().muted_foreground
-            }
-        })
+        .text_color(move || if active() || here() { theme().foreground } else { theme().muted_foreground })
         .transition_all()
         .duration(motion::INSTANT)
         .ease_out()
@@ -1136,12 +1124,7 @@ fn chat_machine_overflow(
     if !is_desktop() {
         let sheet_view = move || {
             let done = BarButton::new("done-chat-machines", Icon::Check, "checkmark", || "Done".into(), close);
-            let body = view()
-                .flex_1()
-                .min_h(px(0.0))
-                .px_safe_area()
-                .pb_safe_area()
-                .child(view().p_4().child(rows()));
+            let body = view().flex_1().min_h(px(0.0)).px_safe_area().pb_safe_area().child(view().p_4().child(rows()));
             let page =
                 stacked("chat-machines", Some(PageBar::new(|| "Just chat on".into()).trail([done])), || {}, body);
             dialog()
@@ -1233,13 +1216,7 @@ pub fn just_chat_row(
                 .transition_all()
                 .duration(motion::INSTANT)
                 .ease_out()
-                .hover(move |s| {
-                    if picked() {
-                        s.bg(|| theme().muted.opacity(0.45))
-                    } else {
-                        s.bg(|| theme().muted)
-                    }
-                })
+                .hover(move |s| if picked() { s.bg(|| theme().muted.opacity(0.45)) } else { s.bg(|| theme().muted) })
                 .active(|s| s.bg(|| theme().border))
                 .focus_visible(focus_ring)
                 .selected(picked)
@@ -1279,19 +1256,14 @@ pub fn just_chat_row(
                     .duration(motion::INSTANT)
                     .ease_out()
                     .style_when(picked, |s| s.bg(|| tokens::ink(Ink::Selection)))
-                    .child(view().flex_row().items_center().child(main).child(key_hint.map(|h| view().pr_1p5().child(h))))
+                    .child(
+                        view().flex_row().items_center().child(main).child(key_hint.map(|h| view().pr_1p5().child(h))),
+                    )
                     .child(view().px_1p5().child(pills))
                     .into_element();
             }
 
-            let trail = view()
-                .flex_row()
-                .flex_shrink_0()
-                .items_center()
-                .gap_2()
-                .pr_1p5()
-                .child(pills)
-                .child(key_hint);
+            let trail = view().flex_row().flex_shrink_0().items_center().gap_2().pr_1p5().child(pills).child(key_hint);
 
             view()
                 .test_id("just-chat-row")
@@ -1749,9 +1721,7 @@ mod tests {
                 })
             };
             let status = text(move || {
-                let active = computers
-                    .with(|list| active_computer(list).map(|c| c.name.clone()))
-                    .unwrap_or_default();
+                let active = computers.with(|list| active_computer(list).map(|c| c.name.clone())).unwrap_or_default();
                 let mode = if folderless.get() { "Just chat" } else { "Project" };
                 SharedString::from(format!("State: {active} · {mode}"))
             });
@@ -1763,14 +1733,7 @@ mod tests {
                 move || folderless.set(true),
                 on_choose,
             );
-            view()
-                .size_full()
-                .p_6()
-                .gap_4()
-                .justify_end()
-                .child(status)
-                .child(machine)
-                .child(row)
+            view().size_full().p_6().gap_4().justify_end().child(status).child(machine).child(row)
         };
         nsh_core::element::desktop::window().id("main").open(true).content(content)
     }
@@ -1865,13 +1828,7 @@ mod tests {
     fn SingleMachineChatBench() -> impl IntoElement {
         let folderless = signal(false);
         let machines = move || {
-            vec![ChatMachine {
-                key: "mac".into(),
-                name: "This Mac".into(),
-                here: true,
-                says: "".into(),
-                chosen: true,
-            }]
+            vec![ChatMachine { key: "mac".into(), name: "This Mac".into(), here: true, says: "".into(), chosen: true }]
         };
         let content = move || {
             let status = text(move || if folderless.get() { "Mode: Just chat" } else { "Mode: Project" });

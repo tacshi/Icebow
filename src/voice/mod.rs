@@ -31,7 +31,8 @@ pub(crate) enum Event {
 
 /// Whether this device supports built-in voice input (iOS, Android, and macOS).
 pub(crate) fn available() -> bool {
-    cfg!(any(target_os = "ios", target_os = "android", target_os = "macos"))
+    (cfg!(target_os = "android") || crate::keybindings::hardware_input_enabled())
+        && cfg!(any(target_os = "ios", target_os = "android", target_os = "macos"))
 }
 
 /// Starts a new dictation session from the device microphone, returning live transcript events.

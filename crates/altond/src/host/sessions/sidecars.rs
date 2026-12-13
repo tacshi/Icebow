@@ -204,8 +204,7 @@ impl Sessions {
         {
             return Ok((offer, handle));
         }
-        let available: Vec<String> =
-            handles.iter().map(|h| format!("@{} ({})", h.handle, h.name)).collect();
+        let available: Vec<String> = handles.iter().map(|h| format!("@{} ({})", h.handle, h.name)).collect();
         let trimmed = query.trim().trim_start_matches('@');
         if available.is_empty() {
             bail!("No installed and enabled providers are available on this computer.");
@@ -255,12 +254,7 @@ impl Sessions {
         Ok(id)
     }
 
-    fn build_sidecar_context_pack(
-        &self,
-        parent: &SessionId,
-        mode: SidecarContextMode,
-        folders: &[PathBuf],
-    ) -> String {
+    fn build_sidecar_context_pack(&self, parent: &SessionId, mode: SidecarContextMode, folders: &[PathBuf]) -> String {
         match resolve_context_mode(mode, folders) {
             SidecarContextMode::Auto => String::new(),
             SidecarContextMode::RepoOnly => {
@@ -295,10 +289,7 @@ impl Sessions {
             SidecarContextMode::RecentSummary => {
                 let (opening, conversation) = {
                     let store = self.store();
-                    let opening = store
-                        .opening(parent)
-                        .map(|(text, files)| recap::Opening { text, files })
-                        .ok();
+                    let opening = store.opening(parent).map(|(text, files)| recap::Opening { text, files }).ok();
                     let conv = store.conversation(parent).unwrap_or_default();
                     (opening, conv)
                 };
@@ -359,20 +350,15 @@ impl Sessions {
         let folders = self.folders(&parent)?;
         let effective_context = resolve_context_mode(req.context_mode, &folders);
 
-        let resolved_model_name = req
-            .model
-            .as_deref()
-            .map(str::trim)
-            .filter(|m| !m.is_empty())
-            .map(|wanted| {
-                offer
-                    .options
-                    .iter()
-                    .find(|o| o.kind() == Some(OptionKind::Model))
-                    .and_then(|opt| match_option_choice(opt, wanted))
-                    .map(|c| c.name.clone())
-                    .unwrap_or_else(|| wanted.to_owned())
-            });
+        let resolved_model_name = req.model.as_deref().map(str::trim).filter(|m| !m.is_empty()).map(|wanted| {
+            offer
+                .options
+                .iter()
+                .find(|o| o.kind() == Some(OptionKind::Model))
+                .and_then(|opt| match_option_choice(opt, wanted))
+                .map(|c| c.name.clone())
+                .unwrap_or_else(|| wanted.to_owned())
+        });
 
         let existing = self.bound_sidecar(&parent, &offer.id, &agent_name, req.access)?;
         let (child, of, asked_for_sidecar) = if let Some(child_id) = existing {
@@ -403,9 +389,7 @@ impl Sessions {
                 Taken { agent: &agent_name, choice: &choice, hops: 0 },
                 &sidecar_meta,
             )?;
-            let Event::Session { session: child_summary, .. } = &started else {
-                bail!("a new sidecar is a session")
-            };
+            let Event::Session { session: child_summary, .. } = &started else { bail!("a new sidecar is a session") };
             let child_id = child_summary.id.clone();
             bind_sidecar_child(&self.shared, &parent, &offer.id, &child_id)?;
             let title = format!("{} (@{})", offer.name, handle.handle);
@@ -893,7 +877,10 @@ mod tests {
         let _ = std::fs::remove_dir_all(&base);
         std::fs::create_dir_all(&base).unwrap();
 
-        assert_eq!(resolve_context_mode(SidecarContextMode::Auto, std::slice::from_ref(&base)), SidecarContextMode::RecentSummary);
+        assert_eq!(
+            resolve_context_mode(SidecarContextMode::Auto, std::slice::from_ref(&base)),
+            SidecarContextMode::RecentSummary
+        );
 
         let git = |args: &[&str]| {
             let done = Command::new("git").args(args).current_dir(&base).output().unwrap();
@@ -902,11 +889,20 @@ mod tests {
         git(&["init", "-q"]);
         git(&["-c", "user.name=t", "-c", "user.email=t@t", "commit", "-q", "--allow-empty", "-m", "start"]);
 
-        assert_eq!(resolve_context_mode(SidecarContextMode::Auto, std::slice::from_ref(&base)), SidecarContextMode::RepoOnly);
+        assert_eq!(
+            resolve_context_mode(SidecarContextMode::Auto, std::slice::from_ref(&base)),
+            SidecarContextMode::RepoOnly
+        );
 
         std::fs::write(base.join("fresh.rs"), "fn fresh() {}\n").unwrap();
-        assert_eq!(resolve_context_mode(SidecarContextMode::Auto, std::slice::from_ref(&base)), SidecarContextMode::DiffAndGoal);
-        assert_eq!(resolve_context_mode(SidecarContextMode::RepoOnly, std::slice::from_ref(&base)), SidecarContextMode::RepoOnly);
+        assert_eq!(
+            resolve_context_mode(SidecarContextMode::Auto, std::slice::from_ref(&base)),
+            SidecarContextMode::DiffAndGoal
+        );
+        assert_eq!(
+            resolve_context_mode(SidecarContextMode::RepoOnly, std::slice::from_ref(&base)),
+            SidecarContextMode::RepoOnly
+        );
 
         let _ = std::fs::remove_dir_all(&base);
     }

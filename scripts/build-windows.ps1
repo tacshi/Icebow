@@ -257,9 +257,18 @@ function Add-Signatures([string[]]$Files) {
         if ($PfxPath) {
             if ($env:ALTON_WIN_SIGN_PASSWORD) {
                 $securePw = ConvertTo-SecureString -String $env:ALTON_WIN_SIGN_PASSWORD -AsPlainText -Force
-                $certObj = Import-PfxCertificate -FilePath $PfxPath -CertStoreLocation 'Cert:\CurrentUser\My' -Password $securePw
-                $importedCertPath = "Cert:\CurrentUser\My\$($certObj.Thumbprint)"
-                $signArgs += '/sha1', $certObj.Thumbprint
+                $pfxCert = (Get-PfxData -FilePath $PfxPath -Password $securePw).EndEntityCertificates | Select-Object -First 1
+                if (-not $pfxCert -or -not $pfxCert.Thumbprint) {
+                    Stop-Build "could not read a signing certificate thumbprint from $PfxPath"
+                }
+                $thumbprint = $pfxCert.Thumbprint
+                $existingPath = "Cert:\CurrentUser\My\$thumbprint"
+                if (-not (Test-Path -LiteralPath $existingPath)) {
+                    $certObj = Import-PfxCertificate -FilePath $PfxPath -CertStoreLocation 'Cert:\CurrentUser\My' -Password $securePw
+                    $thumbprint = $certObj.Thumbprint
+                    $importedCertPath = "Cert:\CurrentUser\My\$thumbprint"
+                }
+                $signArgs += '/sha1', $thumbprint
             } else {
                 $signArgs += '/f', $PfxPath
             }
@@ -268,7 +277,11 @@ function Add-Signatures([string[]]$Files) {
         if ($Mode -eq 'release') { Invoke-Logged $SignTool (@('verify', '/pa') + $Files) }
     } finally {
         if ($importedCertPath -and (Test-Path -LiteralPath $importedCertPath)) {
-            Remove-Item -LiteralPath $importedCertPath -Force -ErrorAction SilentlyContinue
+            try {
+                Remove-Item -LiteralPath $importedCertPath -DeleteKey -Force -ErrorAction Stop
+            } catch {
+                Remove-Item -LiteralPath $importedCertPath -Force -ErrorAction SilentlyContinue
+            }
         }
     }
 }
@@ -366,7 +379,7 @@ try {
     $TsnetExe = Join-Path $Built 'alton-tsnet.exe'
     if (Test-Path -LiteralPath $TsnetDir -PathType Container) {
         if (Get-Command go -ErrorAction SilentlyContinue) {
-            $GoArch = if ($env:PROCESSOR_ARCHITECTURE -eq 'ARM64') { 'arm64' } else { 'amd64' }
+            $GoArch = if ($Arch -eq 'arm64') { 'arm64' } else { 'amd64' }
             Write-Host "Building built-in Tailscale helper, alton-tsnet.exe ($GoArch)"
             $prevCgo = $env:CGO_ENABLED
             $prevGoos = $env:GOOS

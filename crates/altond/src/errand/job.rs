@@ -97,16 +97,12 @@ fn is_inline_script(command: &str) -> bool {
         return true;
     }
     let lower = trimmed.to_ascii_lowercase();
-    if trimmed.contains('\n')
+    trimmed.contains('\n')
         && (lower.contains("python -c")
             || lower.contains("python3 -c")
             || lower.contains("node -e")
             || lower.starts_with("import ")
             || lower.starts_with("from "))
-    {
-        return true;
-    }
-    false
 }
 
 fn is_header_echo(segment: &str) -> bool {

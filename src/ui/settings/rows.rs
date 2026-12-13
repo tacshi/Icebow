@@ -151,7 +151,7 @@ pub fn toggle(
 }
 
 /// A compact live status line tucked inside a setting row's description column.
-pub fn inline_status(live: impl Fn() -> bool + Copy + 'static, says: impl IntoReactive<SharedString>) -> View {
+fn inline_status(live: impl Fn() -> bool + Copy + 'static, says: impl IntoReactive<SharedString>) -> View {
     view()
         .pt_0p5()
         .flex_row()

@@ -1128,9 +1128,7 @@ pub struct RexStartOutcome {
 /// `file://RockyMac.local/Users/shibang` or `file:///C:/Users/dev`) into a clean filesystem path.
 pub fn clean_rex_pwd(raw: &str) -> String {
     let trimmed = raw.trim();
-    let Some(rest) = trimmed.strip_prefix("file://").or_else(|| {
-        trimmed.len().checked_sub(7).filter(|_| trimmed[..7].eq_ignore_ascii_case("file://")).map(|_| &trimmed[7..])
-    }) else {
+    let Some(rest) = trimmed.get(..7).filter(|head| head.eq_ignore_ascii_case("file://")).map(|_| &trimmed[7..]) else {
         return trimmed.to_owned();
     };
     let path_part = if rest.starts_with('/') {
@@ -1794,5 +1792,10 @@ mod tests {
         assert_eq!(clean_rex_pwd("file:///C:/Users/dev"), "C:/Users/dev");
         assert_eq!(clean_rex_pwd("~/code/alton"), "~/code/alton");
         assert_eq!(clean_rex_pwd("/Users/shibang/code"), "/Users/shibang/code");
+        // Multi-byte UTF-8 paths where byte index 7 falls inside a multi-byte codepoint:
+        assert_eq!(clean_rex_pwd("/home/日本"), "/home/日本");
+        assert_eq!(clean_rex_pwd("~/项目/测试"), "~/项目/测试");
+        assert_eq!(clean_rex_pwd("FILE://RockyMac.local/Users/日本"), "/Users/日本");
+        assert_eq!(clean_rex_pwd("file://RockyMac.local/Users/%E6%97%A5%E6%9C%AC"), "/Users/日本");
     }
 }

@@ -11,7 +11,7 @@ use std::{
 
 use alton_client::{By, Client, Step, Update};
 use alton_proto::{Call, ChoiceKind, Project, Quote, Request, SessionId, SessionState, SessionSummary, TaskState};
-use common::{connected, device, home, host, host_with, host_with_agent, scripted_agent, sessions_when, until, Person};
+use common::{Person, connected, device, home, host, host_with, host_with_agent, scripted_agent, sessions_when, until};
 
 fn real(path: &Path) -> PathBuf {
     let path = path.canonicalize().unwrap();

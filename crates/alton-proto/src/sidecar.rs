@@ -280,7 +280,10 @@ mod tests {
 
         assert_eq!(resolve_provider_handle("@agy", &handles).map(|h| h.agent_id.as_str()), Some("agy"));
         assert_eq!(resolve_provider_handle("antigravity", &handles).map(|h| h.agent_id.as_str()), Some("agy"));
-        assert_eq!(resolve_provider_handle("Claude Code", &handles).map(|h| h.agent_id.as_str()), Some("claude-agent-acp"));
+        assert_eq!(
+            resolve_provider_handle("Claude Code", &handles).map(|h| h.agent_id.as_str()),
+            Some("claude-agent-acp")
+        );
         assert_eq!(resolve_provider_handle("codex-acp", &handles).map(|h| h.agent_id.as_str()), Some("codex-acp"));
         assert_eq!(resolve_provider_handle("@codex-2", &handles).map(|h| h.agent_id.as_str()), Some("codex"));
         assert_eq!(resolve_provider_handle("", &handles), None);

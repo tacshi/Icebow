@@ -11,7 +11,7 @@ use std::time::Duration;
 use nsh_base::{tab, tabs, theme};
 use nsh_core::{geometry::Axis, prelude::*};
 
-use super::{
+use crate::ui::{
     button::{focus_ring, frosted},
     icons::{Icon, icon, icon_of},
     motion,
