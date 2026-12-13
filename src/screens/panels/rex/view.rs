@@ -65,9 +65,9 @@ pub(in crate::screens) fn main_view(desk: Desk, open: Open) -> impl IntoElement 
 fn new_pane_view(desk: Desk, host: Host, open: Open) -> View {
     let state = computed(move || {
         let folders: Vec<FolderChoice> = host
-            .projects_added()
+            .projects_by_recent()
             .into_iter()
-            .map(|p| {
+            .map(|(p, _)| {
                 let display = host.written(&p.path).to_string();
                 FolderChoice { name: p.name, path: p.path, display }
             })

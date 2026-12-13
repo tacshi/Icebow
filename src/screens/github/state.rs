@@ -299,9 +299,9 @@ pub(super) fn fetch_detail(host: Host, project: ProjectId, kind: GitHubKind, num
     }
 }
 
-/// The host's projects on GitHub.
+/// The host's projects on GitHub, most recently worked in first.
 pub(super) fn on_github(host: Host) -> Vec<Project> {
-    host.projects().into_iter().filter_map(|(p, _)| p.github.then_some(p)).collect()
+    host.projects_by_recent().into_iter().filter_map(|(p, _)| p.github.then_some(p)).collect()
 }
 
 pub(super) fn project_name(host: Host, project: &ProjectId) -> SharedString {
