@@ -1,0 +1,556 @@
+<!doctype html>
+<html>
+<head>
+  <title>LayerFS Sandboxes</title>
+  <style>
+    [hidden] {
+      display: none !important;
+    }
+    html, body {
+      max-width: 100%;
+      overflow-x: hidden;
+    }
+    body {
+      padding: 16px;
+      display: flex;
+      flex-direction: column;
+      gap: 12px;
+    }
+    .header {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+      flex-wrap: wrap;
+      min-width: 0;
+    }
+    .title {
+      font-size: 15px;
+      font-weight: 600;
+      letter-spacing: -0.01em;
+    }
+    .badges {
+      display: flex;
+      gap: 6px;
+      flex-wrap: wrap;
+      align-items: center;
+    }
+    .pill {
+      display: inline-flex;
+      align-items: center;
+      font-size: 11px;
+      padding: 3px 8px;
+      border-radius: 999px;
+      background: var(--alton-muted);
+      color: var(--alton-muted-fg);
+      border: 1px solid var(--alton-border);
+      white-space: nowrap;
+      flex-shrink: 0;
+    }
+    .pill.ready {
+      color: var(--alton-fg);
+      font-weight: 500;
+    }
+    .pill.warn {
+      color: #d97706;
+      border-color: rgba(217, 119, 6, 0.35);
+    }
+    .stack {
+      display: flex;
+      flex-direction: column;
+      gap: 10px;
+      min-width: 0;
+    }
+    .card {
+      background: var(--alton-card);
+      border: 1px solid var(--alton-border);
+      border-radius: 10px;
+      padding: 12px;
+      display: flex;
+      flex-direction: column;
+      gap: 10px;
+      min-width: 0;
+      max-width: 100%;
+    }
+    .section-title {
+      font-size: 12px;
+      font-weight: 600;
+      color: var(--alton-fg);
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+    }
+    .row {
+      display: flex;
+      gap: 8px;
+      align-items: center;
+      flex-wrap: wrap;
+      min-width: 0;
+    }
+    .item-row {
+      display: flex;
+      gap: 10px;
+      align-items: flex-start;
+      justify-content: space-between;
+      min-width: 0;
+      padding-top: 8px;
+      border-top: 1px solid var(--alton-border);
+    }
+    .item-row:first-of-type {
+      padding-top: 0;
+      border-top: none;
+    }
+    .item-info {
+      flex: 1 1 0;
+      min-width: 0;
+      display: flex;
+      flex-direction: column;
+      gap: 3px;
+    }
+    .item-label {
+      font-size: 12.5px;
+      font-weight: 600;
+      overflow-wrap: anywhere;
+      word-break: break-word;
+    }
+    .meta {
+      font-size: 11.5px;
+      color: var(--alton-muted-fg);
+      min-width: 0;
+      overflow-wrap: anywhere;
+      word-break: break-word;
+    }
+    .collision {
+      font-size: 11.5px;
+      color: #d97706;
+      overflow-wrap: anywhere;
+      word-break: break-word;
+    }
+    input, select {
+      background: var(--alton-bg);
+      color: var(--alton-fg);
+      border: 1px solid var(--alton-border);
+      border-radius: 7px;
+      height: 34px;
+      padding: 0 10px;
+      font-size: 12.5px;
+      font-family: inherit;
+      line-height: 1.35;
+      min-width: 0;
+      -webkit-appearance: none;
+      appearance: none;
+    }
+    input:focus, select:focus {
+      outline: none;
+      border-color: var(--alton-accent);
+    }
+    select option {
+      background: var(--alton-card);
+      color: var(--alton-fg);
+    }
+    input[type="text"] {
+      flex: 1 1 110px;
+      min-width: 0;
+    }
+    .select-wrap {
+      position: relative;
+      display: inline-flex;
+      align-items: center;
+      flex-shrink: 0;
+    }
+    .select-wrap select {
+      padding-right: 28px;
+      cursor: pointer;
+    }
+    .select-wrap svg {
+      position: absolute;
+      right: 9px;
+      width: 12px;
+      height: 12px;
+      color: var(--alton-muted-fg);
+      pointer-events: none;
+    }
+    button {
+      background: var(--alton-accent);
+      color: var(--alton-accent-fg);
+      border: 1px solid transparent;
+      border-radius: 7px;
+      height: 34px;
+      padding: 0 12px;
+      font-size: 12.5px;
+      font-weight: 600;
+      font-family: inherit;
+      line-height: 1;
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      cursor: pointer;
+      white-space: nowrap;
+      flex-shrink: 0;
+      -webkit-appearance: none;
+      appearance: none;
+    }
+    button:hover:not(:disabled) {
+      opacity: 0.9;
+    }
+    button:focus-visible {
+      outline: 2px solid var(--alton-accent);
+      outline-offset: 1px;
+    }
+    button.ghost {
+      background: var(--alton-muted);
+      color: var(--alton-fg);
+      border-color: var(--alton-border);
+      height: 28px;
+      padding: 0 10px;
+      font-size: 11.5px;
+      font-weight: 500;
+    }
+    button:disabled {
+      opacity: 0.45;
+      cursor: not-allowed;
+    }
+    .actions {
+      display: flex;
+      gap: 6px;
+      flex-wrap: wrap;
+      flex-shrink: 0;
+    }
+    .code-box {
+      font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+      font-size: 11px;
+      line-height: 1.45;
+      padding: 10px;
+      border-radius: 7px;
+      background: var(--alton-muted);
+      border: 1px solid var(--alton-border);
+      max-height: 210px;
+      overflow-x: auto;
+      overflow-y: auto;
+      white-space: pre;
+      margin: 0;
+    }
+    .error {
+      font-size: 12px;
+      line-height: 1.45;
+      color: #ef4444;
+      padding: 8px 10px;
+      border-radius: 7px;
+      border: 1px solid var(--alton-border);
+      background: var(--alton-muted);
+      overflow-wrap: anywhere;
+      word-break: break-word;
+    }
+  </style>
+</head>
+<body>
+  <div class="header">
+    <div class="title">LayerFS Sandboxes</div>
+    <div class="badges">
+      <div class="badges" id="binaries"></div>
+      <button id="refreshBtn" class="ghost" type="button">Refresh</button>
+    </div>
+  </div>
+
+  <div id="errorBox" class="error" hidden></div>
+
+  <div class="card">
+    <div class="section-title">
+      <span>Stores &amp; Telemetry</span>
+      <span class="meta" id="homeRoot"></span>
+    </div>
+    <div id="storesList" class="stack"></div>
+    <div id="traceSummary" class="meta" hidden></div>
+  </div>
+
+  <div id="leasesCard" class="card" hidden>
+    <div class="section-title">
+      <span>Publish-Turn Queue</span>
+    </div>
+    <div id="leasesList" class="stack"></div>
+  </div>
+
+  <div class="card">
+    <div class="section-title">
+      <span>Swarm Task Branches</span>
+      <span class="meta" id="taskCount"></span>
+    </div>
+    <div id="tasksList" class="stack"></div>
+  </div>
+
+  <div class="card">
+    <div class="section-title">
+      <span>Workflow CLI Recipe</span>
+    </div>
+    <div class="row">
+      <div class="select-wrap">
+        <select id="stageSelect" aria-label="Workflow stage">
+          <option value="init">Init Project</option>
+          <option value="rust_main_build">Rust Warm Build</option>
+          <option value="task_loop">Task Edit &amp; Test</option>
+          <option value="deliver_to_worktree">Deliver to Worktree</option>
+          <option value="sync_upstream">Sync Upstream</option>
+        </select>
+        <svg viewBox="0 0 12 12" fill="none" aria-hidden="true">
+          <path d="M3 4.5L6 7.5L9 4.5" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/>
+        </svg>
+      </div>
+      <input id="projInput" type="text" placeholder="store/project (optional)" aria-label="LayerFS project">
+      <input id="branchInput" type="text" placeholder="branch (feat-1)" aria-label="LayerFS branch">
+      <button id="genBtn" type="button">Generate</button>
+    </div>
+    <pre id="recipeBox" class="code-box" hidden></pre>
+  </div>
+
+  <script>
+    const errorBox = document.getElementById('errorBox');
+    const refreshBtn = document.getElementById('refreshBtn');
+    const genBtn = document.getElementById('genBtn');
+    const recipeBox = document.getElementById('recipeBox');
+
+    function showError(msg) {
+      if (!msg) {
+        errorBox.hidden = true;
+        errorBox.textContent = '';
+        return;
+      }
+      errorBox.hidden = false;
+      errorBox.textContent = msg;
+    }
+
+    function formatBytes(bytes) {
+      const n = Number(bytes) || 0;
+      if (n < 1024) return n + ' B';
+      if (n < 1024 * 1024) return (n / 1024).toFixed(1) + ' KiB';
+      if (n < 1024 * 1024 * 1024) return (n / (1024 * 1024)).toFixed(1) + ' MiB';
+      return (n / (1024 * 1024 * 1024)).toFixed(2) + ' GiB';
+    }
+
+    async function refreshStatus() {
+      showError('');
+      refreshBtn.disabled = true;
+      try {
+        const res = await window.alton.call('status', {});
+        if (res) render(res);
+      } catch (err) {
+        showError(err.message || String(err));
+      } finally {
+        refreshBtn.disabled = false;
+      }
+    }
+
+    refreshBtn.addEventListener('click', refreshStatus);
+
+    genBtn.addEventListener('click', async () => {
+      showError('');
+      genBtn.disabled = true;
+      try {
+        const stage = document.getElementById('stageSelect').value;
+        const project = document.getElementById('projInput').value.trim();
+        const branch = document.getElementById('branchInput').value.trim();
+        const res = await window.alton.call('plan_workflow', { stage, project, branch });
+        recipeBox.textContent = res?.script || '';
+        recipeBox.hidden = !res?.script;
+      } catch (err) {
+        showError(err.message || String(err));
+      } finally {
+        genBtn.disabled = false;
+      }
+    });
+
+    function render(state) {
+      const s = state || {};
+      const bins = s.binaries || {};
+      const binsEl = document.getElementById('binaries');
+      binsEl.innerHTML = '';
+
+      const verShort = s.layerfsVersion?.commit
+        ? ' ' + String(s.layerfsVersion.commit).slice(0, 8)
+        : '';
+      const checks = [
+        ['layerfs' + verShort, Boolean(bins.layerfs)],
+        ['docker', Boolean(bins.docker)],
+        ['jq', Boolean(bins.jq)],
+      ];
+      if (bins.appleContainer) checks.push(['apple-container', true]);
+      if (bins.lima) checks.push(['lima', true]);
+      if (s.pgConfigured) checks.push(['postgres', true]);
+
+      for (const [label, ok] of checks) {
+        const pill = document.createElement('span');
+        pill.className = 'pill' + (ok ? ' ready' : '');
+        pill.textContent = label + (ok ? '' : ' missing');
+        binsEl.appendChild(pill);
+      }
+
+      const home = s.home || {};
+      document.getElementById('homeRoot').textContent = home.root
+        ? home.root + (home.initialized ? '' : ' (uninitialized)')
+        : '';
+
+      const storesEl = document.getElementById('storesList');
+      storesEl.innerHTML = '';
+      const stores = Array.isArray(home.stores) ? home.stores : [];
+      const sandboxes = Array.isArray(home.sandboxes) ? home.sandboxes : [];
+      if (stores.length === 0) {
+        const empty = document.createElement('div');
+        empty.className = 'meta';
+        empty.textContent = 'No LayerFS Stores detected yet. Run /layerfs-init in a session or generate an Init recipe below.';
+        storesEl.appendChild(empty);
+      } else {
+        for (const st of stores) {
+          const row = document.createElement('div');
+          row.className = 'item-row';
+          const info = document.createElement('div');
+          info.className = 'item-info';
+          const lbl = document.createElement('div');
+          lbl.className = 'item-label';
+          lbl.textContent = st.name;
+          const meta = document.createElement('div');
+          meta.className = 'meta';
+          const parts = [st.kind.toUpperCase()];
+          if (st.kind === 'sqlite') parts.push(formatBytes(st.physicalBytes) + ' on disk');
+          if (st.userVersion != null) parts.push('schema v' + st.userVersion);
+          meta.textContent = parts.join(' · ');
+          info.appendChild(lbl);
+          info.appendChild(meta);
+          row.appendChild(info);
+          storesEl.appendChild(row);
+        }
+      }
+
+      const traceEl = document.getElementById('traceSummary');
+      const traceParts = [];
+      if (sandboxes.length > 0) {
+        traceParts.push('Sandboxes: ' + sandboxes.map((x) => x.machine + '/' + x.name).join(', '));
+      }
+      if (home.trace && home.trace.calls > 0) {
+        traceParts.push(
+          `Recent trace: ${home.trace.calls} calls · median ${home.trace.medianMs} ms · ${home.trace.refused} refused`,
+        );
+      }
+      traceEl.hidden = traceParts.length === 0;
+      traceEl.textContent = traceParts.join(' · ');
+
+      const leases = Array.isArray(s.leases) ? s.leases : [];
+      const leasesCard = document.getElementById('leasesCard');
+      const leasesEl = document.getElementById('leasesList');
+      leasesEl.innerHTML = '';
+      leasesCard.hidden = leases.length === 0;
+      for (const lease of leases) {
+        const row = document.createElement('div');
+        row.className = 'item-row';
+        const info = document.createElement('div');
+        info.className = 'item-info';
+        const lbl = document.createElement('div');
+        lbl.className = 'item-label';
+        lbl.textContent = `${lease.project} -> ${lease.branch}`;
+        const meta = document.createElement('div');
+        meta.className = 'meta';
+        const waitCount = Array.isArray(lease.waiters) ? lease.waiters.length : 0;
+        meta.textContent = `Held by ${lease.holder_caller} · ${lease.remaining_secs}s left${waitCount ? ' · ' + waitCount + ' waiting' : ''}`;
+        info.appendChild(lbl);
+        info.appendChild(meta);
+        const btn = document.createElement('button');
+        btn.className = 'ghost';
+        btn.type = 'button';
+        btn.textContent = 'Force Release';
+        btn.onclick = async () => {
+          showError('');
+          try {
+            await window.alton.call('release_publish_turn', { project: lease.project, force: true });
+          } catch (err) {
+            showError(err.message || String(err));
+          }
+        };
+        row.appendChild(info);
+        row.appendChild(btn);
+        leasesEl.appendChild(row);
+      }
+
+      const tasks = Array.isArray(s.tasks) ? s.tasks : [];
+      document.getElementById('taskCount').textContent = tasks.length ? `${tasks.length} tracked` : '';
+      const tasksEl = document.getElementById('tasksList');
+      tasksEl.innerHTML = '';
+      if (tasks.length === 0) {
+        const empty = document.createElement('div');
+        empty.className = 'meta';
+        empty.textContent = 'No swarm task branches registered yet. Agents call plugin_layerfs__register_task or /layerfs-swarm.';
+        tasksEl.appendChild(empty);
+      } else {
+        for (const t of tasks) {
+          const row = document.createElement('div');
+          row.className = 'item-row';
+          const info = document.createElement('div');
+          info.className = 'item-info';
+          const lbl = document.createElement('div');
+          lbl.className = 'item-label';
+          lbl.textContent = `${t.project}@${t.branch}`;
+          const meta = document.createElement('div');
+          meta.className = 'meta';
+          const parts = [t.status, `sandbox:${t.sandbox || 'work'}`];
+          if (t.session) parts.push(t.session);
+          if (Array.isArray(t.owned_paths) && t.owned_paths.length > 0) {
+            parts.push('paths: ' + t.owned_paths.join(', '));
+          }
+          meta.textContent = parts.join(' · ');
+          info.appendChild(lbl);
+          info.appendChild(meta);
+
+          if (Array.isArray(t.collisions) && t.collisions.length > 0) {
+            const warn = document.createElement('div');
+            warn.className = 'collision';
+            warn.textContent = 'Overlap with ' + t.collisions.map((c) => c.branch).join(', ');
+            info.appendChild(warn);
+          }
+
+          const actions = document.createElement('div');
+          actions.className = 'actions';
+          if (t.status !== 'delivered') {
+            const doneBtn = document.createElement('button');
+            doneBtn.className = 'ghost';
+            doneBtn.type = 'button';
+            doneBtn.textContent = 'Delivered';
+            doneBtn.onclick = async () => {
+              showError('');
+              try {
+                await window.alton.call('update_task_status', { id: t.id, status: 'delivered' });
+              } catch (err) {
+                showError(err.message || String(err));
+              }
+            };
+            actions.appendChild(doneBtn);
+          }
+          const rmBtn = document.createElement('button');
+          rmBtn.className = 'ghost';
+          rmBtn.type = 'button';
+          rmBtn.textContent = 'Remove';
+          rmBtn.onclick = async () => {
+            showError('');
+            try {
+              await window.alton.call('remove_task', { id: t.id });
+            } catch (err) {
+              showError(err.message || String(err));
+            }
+          };
+          actions.appendChild(rmBtn);
+
+          row.appendChild(info);
+          row.appendChild(actions);
+          tasksEl.appendChild(row);
+        }
+      }
+    }
+
+    render(window.alton.state);
+    window.alton.onState(render);
+    window.alton
+      .call('status', {})
+      .then((res) => {
+        if (res && res.binaries) render(res);
+      })
+      .catch(() => {});
+  </script>
+</body>
+</html>
