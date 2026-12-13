@@ -132,6 +132,7 @@ fn is_allowed_agent_local_call(call: &Call) -> bool {
             | Call::Consult(_)
             | Call::ListSidecars { .. }
             | Call::ReadSidecar { .. }
+            | Call::ReadMain { .. }
             | Call::GitHubLink { .. }
             | Call::GitHubWatchPr { .. }
             | Call::GitHubCiLogs { .. }

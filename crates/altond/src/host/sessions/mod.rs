@@ -661,11 +661,24 @@ impl Sessions {
         if let Some(asker) = &said.from {
             asked = format!("{}\n\n{asked}", attached::asked_by(asker));
         }
+        let sidecar_sync = if said.session.is_some() {
+            self.prepare_sidecar_followup(&session, None).map_err(fail_back)?
+        } else {
+            None
+        };
+        if let Some(ref sync) = sidecar_sync
+            && !sync.addon.is_empty()
+        {
+            asked = format!("{}\n\nUser request:\n{asked}", sync.addon);
+        }
         if let Some(turn) = steering {
             let steered = self.live().get(&session).is_some_and(|live| {
                 live.asks.send(Ask::Steer { turn, text: asked.clone(), files: files.clone() }).is_ok()
             });
             if steered {
+                if let Some(ref sync) = sidecar_sync {
+                    self.commit_sidecar_sync(sync);
+                }
                 return Ok(Sent { session, turn: Some(turn), held: None });
             }
             // The live agent closed before the steer reached it; start a fresh turn instead of
@@ -680,12 +693,18 @@ impl Sessions {
             self.ask(&session, &asked, files, Some(of), origin_plugin.clone()).inspect_err(|why| {
                 let _ = self.asking.end(&session, SessionState::Stopped, &why.to_string());
             })?;
+            if let Some(ref sync) = sidecar_sync {
+                self.commit_sidecar_sync(sync);
+            }
             return Ok(Sent { session, turn: Some(turn), held: None });
         }
         let turn = self.store().turn(&session);
         let turn = turn.map_err(fail_back)?;
         let (turn_of, ask) = self.turn_ask(&session, &asked, files, of, origin_plugin).map_err(fail_back)?;
         self.hand(&session, turn_of, ask, prepare).map_err(fail_back)?;
+        if let Some(ref sync) = sidecar_sync {
+            self.commit_sidecar_sync(sync);
+        }
         Ok(Sent { session, turn: Some(turn), held: None })
     }
 
@@ -959,6 +978,12 @@ impl Sessions {
                     disabled_tools.push(name);
                 }
             }
+        } else {
+            for &name in agent::SIDECAR_ONLY_TOOLS {
+                if !disabled_tools.iter().any(|existing| existing == name) {
+                    disabled_tools.push(name.to_owned());
+                }
+            }
         }
         self.apply_context_disabled_tools(&mut disabled_tools, github);
         let start = Start {
@@ -1067,6 +1092,12 @@ impl Sessions {
             for name in sidecar_disabled {
                 if !disabled_tools.contains(&name) {
                     disabled_tools.push(name);
+                }
+            }
+        } else {
+            for &name in agent::SIDECAR_ONLY_TOOLS {
+                if !disabled_tools.iter().any(|existing| existing == name) {
+                    disabled_tools.push(name.to_owned());
                 }
             }
         }

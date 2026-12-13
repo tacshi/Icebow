@@ -596,6 +596,7 @@ impl Host {
             Call::ReadSidecar { session, agent, include_history } => {
                 sessions.read_sidecar(&session, &agent, include_history)
             }
+            Call::ReadMain { session, include_history } => sessions.read_main(&session, include_history),
             Call::SyncConfig { config } => setup.sync_config(&config).map(done),
             Call::Describe { session } => sessions.describe(&session),
             Call::Prefer { session, option, value } => sessions.prefer(&session, &option, &value).map(done),
