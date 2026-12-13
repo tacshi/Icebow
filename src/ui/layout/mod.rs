@@ -46,8 +46,10 @@ struct Underneath {
     /// How far above the bottom a home page holds the Line, in its middle: 0 at the bottom.
     lift: Signal<f32>,
     /// True while the bottom composer has stepped aside (e.g. Glance or Rex is active), so the
-    /// touch-screen fade veil does not paint over the active page's own bottom controls.
+    /// bottom fade/blur veils do not paint over the active page's own bottom controls.
     aside: Signal<bool>,
+    /// Measured height of the scope row under the Line (0 when no Line with a scope row is shown).
+    scope_height: Signal<f32>,
 }
 
 /// How far down the system's bar reaches over the pages (phones, tablets): where the content of a
@@ -84,14 +86,21 @@ pub fn leave_room_underneath() {
         kept: stored(Vec::new()),
         lift: signal(0.0),
         aside: signal(false),
+        scope_height: signal(0.0),
     });
     provide_context(Overhead(signal(0.0)));
 }
 
 /// Signal tracking whether the bottom composer (`Line`) has stepped aside (e.g. for Glance or Rex)
-/// so the frame's touch fade veil hides instead of covering the active page's bottom toolbar.
+/// so the frame's bottom fade/blur veils hide instead of covering the active page's bottom toolbar.
 pub(crate) fn foot_aside_signal() -> Option<Signal<bool>> {
     use_context::<Underneath>().map(|room| room.aside)
+}
+
+/// Signal holding the measured height of the Line's bottom scope row so desktop can paint a
+/// full-width blurred backdrop behind it.
+pub(crate) fn line_scope_height_signal() -> Option<Signal<f32>> {
+    use_context::<Underneath>().map(|room| room.scope_height)
 }
 
 pub fn room_below() -> impl Fn() -> f32 + Copy {
@@ -334,6 +343,14 @@ pub const BAR: f32 = 44.0;
 /// How far above the Line what scrolls under it starts to fade.
 const FADE: f32 = 28.0;
 
+/// Desktop blur backdrop behind the Line's bottom scope row: tucks behind the composer card's
+/// bottom rounded corners (`Corner::Largest` = 20px) and spans through the 4px gap, scope row,
+/// and bottom inset so scrolling transcript text blurs softly beneath it.
+const SCOPE_BLUR_GAP: f32 = 4.0;
+const SCOPE_BLUR_OVERLAP: f32 = 20.0;
+const SCOPE_BLUR_RADIUS: f32 = 12.0;
+const SCOPE_BLUR_TINT: f32 = 0.72;
+
 /// What a bar names at its middle: a title, and optionally the project it belongs to, whose
 /// prefix (`Alton/`) wears that project's colour (or a Rex server prefix with a Rex mark).
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -536,6 +553,34 @@ fn touch_line_fade() -> Option<View> {
             .gradient_via(|| theme().background)
             .gradient_via_position(Percentage(0.25))
             .gradient_to(|| theme().background)
+    })
+}
+
+fn desktop_scope_blur(
+    scope_height: impl Fn() -> f32 + Copy + 'static,
+    hidden: impl Fn() -> bool + Copy + 'static,
+    inset: f32,
+) -> Option<View> {
+    is_desktop().then(|| {
+        view()
+            .test_id("desktop-scope-blur")
+            .absolute()
+            .left_0()
+            .right_0()
+            .bottom_0()
+            .style_with(move |s| s.h(px(scope_height() + SCOPE_BLUR_GAP + SCOPE_BLUR_OVERLAP + inset)))
+            .style_when(hidden, |s| s.hidden())
+            .pointer_events(PointerEvents::None)
+            .bg(|| theme().background.opacity(SCOPE_BLUR_TINT))
+            .backdrop_blur(px(SCOPE_BLUR_RADIUS))
+            .mask_linear(
+                deg(180.0),
+                vec![
+                    ColorStop::from((transparent_black(), px(0.0))),
+                    ColorStop::from((black(), px(SCOPE_BLUR_OVERLAP))),
+                    ColorStop::from((black(), percentage(1.0))),
+                ],
+            )
     })
 }
 
@@ -891,6 +936,10 @@ pub fn frame_with_swipes<B: IntoChild<T>, T, I, P, S, O, F, C>(
             }
         });
     let fade = touch_line_fade().map(|v| v.test_id("touch-line-fade").style_when(foot_aside, |s| s.hidden()));
+    let scope_height = move || room.map_or(0.0, |room| room.scope_height.get());
+    let hide_scope_blur =
+        move || foot_aside() || room.is_some_and(|room| room.lift.get() > 0.0) || scope_height() <= 0.0;
+    let scope_blur = desktop_scope_blur(scope_height, hide_scope_blur, inset);
     let lifted = element_ref();
     if let Some(room) = room {
         let was = std::cell::Cell::new(false);
@@ -909,6 +958,7 @@ pub fn frame_with_swipes<B: IntoChild<T>, T, I, P, S, O, F, C>(
         .pointer_events(PointerEvents::BoxNone)
         .element_ref(&lifted)
         .child(fade)
+        .child(scope_blur)
         .child(over)
         .child(foot);
     let all = match top {

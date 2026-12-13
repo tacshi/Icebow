@@ -619,7 +619,27 @@ where
         let line = line.gap_1().child(about).child(over).child(field).child(controls);
         match scope {
             Some(scope) => {
-                view().gap_1().child(line).child(view().flex_row().items_center().min_w(px(0.0)).px_1p5().child(scope))
+                let scope_height = super::layout::line_scope_height_signal();
+                if let Some(sig) = scope_height {
+                    cleanup(move || {
+                        let _ = sig.try_set(0.0);
+                    });
+                }
+                let row = view()
+                    .flex_row()
+                    .items_center()
+                    .min_w(px(0.0))
+                    .px_1p5()
+                    .on_layout(move |bounds: &Bounds<Points>| {
+                        if let Some(sig) = scope_height {
+                            let h = bounds.size.height.0;
+                            if (sig.get_untracked() - h).abs() > 0.5 {
+                                sig.set(h);
+                            }
+                        }
+                    })
+                    .child(scope);
+                view().gap_1().child(line).child(row)
             }
             None => line,
         }

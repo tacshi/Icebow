@@ -674,3 +674,113 @@ fn stepped_aside_composer_hides_buttons_so_rex_clicks_never_hit_alton_controls()
     app.wait_for("text:rex:2 composer:1")?;
     Ok(())
 }
+
+#[test]
+fn desktop_scope_blur_covers_scope_row_and_hides_when_stepped_aside() -> Result<(), String> {
+    use nsh_core::platform::Os;
+    use nsh_engine::{EngineConfig, Root};
+    use nsh_testing::Headless;
+
+    use crate::ui::{Line, LineField, Size as ButtonSize, Variant, button, place_mark, session::steps_aside};
+
+    #[component]
+    fn DesktopScopeBlurBench() -> impl IntoElement {
+        let aside = signal(false);
+        let scope_hits = signal(0_usize);
+
+        nsh_core::element::desktop::window().id("main").open(true).content(move || {
+            leave_room_underneath();
+            let scope = view()
+                .flex_1()
+                .flex_row()
+                .items_center()
+                .justify_between()
+                .child(place_mark(|| None, || vec!["Alton".into()], || Some("w1314".into())).test_id("scope-place"))
+                .child(
+                    button(Variant::Ghost, ButtonSize::Sm, "20%")
+                        .test_id("scope-meter")
+                        .on_press(move || scope_hits.update(|n| *n += 1)),
+                );
+            let line = Line {
+                draft: signal(String::new()),
+                quotes: signal(Vec::new()),
+                predicts: || None,
+                asks: || "Add instructions while the agent works\u{2026}",
+                field: LineField::default(),
+                ready: || true,
+                on_send: |_| {},
+                on_talk: None,
+                talking: None,
+                voice_level: None,
+                stop: None,
+                over: None,
+                has_files: None,
+                on_files: None,
+                on_choose_files: None,
+                takes_return: None,
+                naming: None,
+                picture_at: None,
+                spell_check: None,
+            }
+            .build(None::<View>, None::<View>, Some(scope));
+
+            let foot = steps_aside(move || aside.get(), line);
+            let toggle = button(Variant::Ghost, ButtonSize::Md, "Toggle aside")
+                .on_press(move || aside.update(|v| *v = !*v))
+                .test_id("toggle-scope-blur-aside");
+            let pane = view().flex_1().child(label(move || format!("hits:{}", scope_hits.get()), Type::Body));
+
+            frame(
+                Top::Own(toggle),
+                view().flex_1(),
+                pane,
+                || false,
+                None::<View>,
+                || false,
+                None::<View>,
+                foot,
+                None::<View>,
+            )
+        })
+    }
+
+    let mut cfg = EngineConfig::new(Root::of::<DesktopScopeBlurBench>());
+    cfg.environment.os = Os::MacOs;
+    cfg.environment.reduce_motion = true;
+    cfg.viewport = Size::new(Points(900.0), Points(600.0));
+    let mut app = Headless::start(cfg).map_err(|e| e.to_string())?;
+    app.wait_for("id:scope-place")?;
+    app.wait_for("id:desktop-scope-blur")?;
+
+    let blur = app.screen().layout("id:desktop-scope-blur")?.ok_or("missing desktop-scope-blur")?.bounds;
+    let place = app.screen().layout("id:scope-place")?.ok_or("missing scope-place")?.bounds;
+    let meter = app.screen().layout("id:scope-meter")?.ok_or("missing scope-meter")?.bounds;
+
+    assert!(blur.size.width.0 >= 899.5, "scope blur must span the full pane width: {blur:?}");
+    assert!(
+        blur.origin.y.0 <= place.origin.y.0 - SCOPE_BLUR_GAP - 1.0,
+        "scope blur ({blur:?}) must start above the scope row ({place:?}) to cover the composer's bottom corners"
+    );
+    assert!(
+        blur.origin.y.0 + blur.size.height.0 >= 599.5,
+        "scope blur ({blur:?}) must reach the bottom edge of the pane"
+    );
+    assert!(
+        blur.origin.y.0 <= meter.origin.y.0
+            && blur.origin.y.0 + blur.size.height.0 >= meter.origin.y.0 + meter.size.height.0,
+        "scope blur ({blur:?}) must cover the trailing meter chip ({meter:?})"
+    );
+
+    // Non-interactive blur must not intercept presses on scope-row controls.
+    app.press("id:scope-meter")?;
+    app.wait_for("text:hits:1")?;
+
+    // Stepping aside hides the scope blur so it never paints over Glance/Rex bottom controls.
+    app.press("id:toggle-scope-blur-aside")?;
+    let hidden = app.screen().layout("id:desktop-scope-blur")?.map(|l| l.bounds);
+    assert!(
+        hidden.is_none_or(|b| b.size.width.0 <= 0.0 || b.size.height.0 <= 0.0),
+        "desktop-scope-blur must hide when stepped aside: {hidden:?}"
+    );
+    Ok(())
+}
