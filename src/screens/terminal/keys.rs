@@ -1,11 +1,187 @@
-use std::{cell::Cell, rc::Rc, time::Duration};
+use std::{
+    cell::Cell,
+    rc::Rc,
+    sync::atomic::{AtomicU64, Ordering},
+    time::Duration,
+};
 
 use nsh_core::prelude::*;
 
 use crate::{
     terminal::Shells,
-    ui::{Icon, key_bar_divider, key_bar_frame, key_button, key_circle_button, key_direction_wheel, key_toggle_button},
+    ui::{
+        Icon, key_bar_divider, key_bar_frame, key_bar_frame_with_target, key_button, key_circle_button,
+        key_direction_wheel, key_toggle_button,
+    },
 };
+
+/// Minimum keyboard height treated as an on-screen software keyboard rather than iPadOS's
+/// compact hardware-keyboard input-assistant strip (~44–65pt). Matches `HOME_KEYBOARD_COLLAPSE`
+/// in `ui::layout::pages`.
+pub(crate) const SOFT_KEYBOARD_MIN_HEIGHT: f32 = 120.0;
+
+/// True when an on-screen software keyboard is up (excluding compact hardware-keyboard assistant
+/// strips on iPadOS).
+pub(crate) fn soft_keyboard_visible() -> bool {
+    keyboard_height().0 >= SOFT_KEYBOARD_MIN_HEIGHT
+}
+
+static NEXT_TARGET_ID: AtomicU64 = AtomicU64::new(1);
+
+/// Registration for an interactive terminal surface participating in the single shared mobile
+/// key bar.
+#[derive(Clone)]
+pub(crate) struct TerminalKeyTarget {
+    id: u64,
+    label: Rc<dyn Fn() -> SharedString>,
+    send: Rc<dyn Fn(&str)>,
+    app_cursor: Rc<dyn Fn() -> bool>,
+    can_accept: Rc<dyn Fn() -> bool>,
+}
+
+impl PartialEq for TerminalKeyTarget {
+    fn eq(&self, other: &Self) -> bool {
+        self.id == other.id
+    }
+}
+
+impl Eq for TerminalKeyTarget {}
+
+impl TerminalKeyTarget {
+    pub(crate) fn new(
+        label: impl Fn() -> SharedString + 'static,
+        send: impl Fn(&str) + 'static,
+        app_cursor: impl Fn() -> bool + 'static,
+        can_accept: impl Fn() -> bool + 'static,
+    ) -> Self {
+        Self {
+            id: NEXT_TARGET_ID.fetch_add(1, Ordering::Relaxed),
+            label: Rc::new(label),
+            send: Rc::new(send),
+            app_cursor: Rc::new(app_cursor),
+            can_accept: Rc::new(can_accept),
+        }
+    }
+}
+
+/// Workspace-scoped coordinator for the single shared mobile terminal key bar.
+///
+/// Provided once at the sessions root so that at most one accessory key bar appears above the
+/// software keyboard even when two terminals (e.g. Rex and the Right Stage) are open side by side
+/// on iPad, automatically following keyboard focus and clearing sticky modifiers on handoff.
+#[derive(Clone, Copy)]
+pub(crate) struct TerminalKeys {
+    active: Signal<Option<TerminalKeyTarget>>,
+    retained: Signal<Option<TerminalKeyTarget>>,
+    bar_focused: Signal<bool>,
+    modifiers: Signal<Modifiers>,
+}
+
+impl TerminalKeys {
+    pub(crate) fn provide() -> Self {
+        let hub = Self {
+            active: signal(None),
+            retained: signal(None),
+            bar_focused: signal(false),
+            modifiers: signal(Modifiers::default()),
+        };
+        provide_context(hub);
+        hub
+    }
+
+    pub(crate) fn current() -> Option<Self> {
+        use_context::<Self>()
+    }
+
+    pub(crate) fn modifiers(self) -> Signal<Modifiers> {
+        self.modifiers
+    }
+
+    pub(crate) fn clear_modifiers_if_active(self, id: u64) {
+        let is_active = self.active.with_untracked(|cur| cur.as_ref().is_some_and(|c| c.id == id));
+        if is_active {
+            self.modifiers.set(Modifiers::default());
+        }
+    }
+
+    pub(crate) fn focus(self, target: TerminalKeyTarget) {
+        let switching = self.retained.with_untracked(|prev| prev.as_ref().is_some_and(|p| p.id != target.id));
+        if switching {
+            self.modifiers.set(Modifiers::default());
+        }
+        self.active.set(Some(target.clone()));
+        self.retained.set(Some(target));
+    }
+
+    pub(crate) fn blur(self, id: u64) {
+        let is_active = self.active.with_untracked(|cur| cur.as_ref().is_some_and(|c| c.id == id));
+        if is_active {
+            self.active.set(None);
+        }
+    }
+
+    pub(crate) fn unregister(self, id: u64) {
+        let is_active = self.active.with_untracked(|cur| cur.as_ref().is_some_and(|c| c.id == id));
+        if is_active {
+            self.active.set(None);
+            self.modifiers.set(Modifiers::default());
+        }
+        let is_retained = self.retained.with_untracked(|cur| cur.as_ref().is_some_and(|c| c.id == id));
+        if is_retained {
+            self.retained.set(None);
+        }
+    }
+
+    /// Binds a terminal wrapper's focus lifecycle to this shared key bar hub and returns the
+    /// registered target id.
+    pub(crate) fn bind(self, host_ref: ElementRef, target: TerminalKeyTarget) -> u64 {
+        let id = target.id;
+        host_ref.on_focus_in(move || self.focus(target.clone()));
+        host_ref.on_focus_out(move || self.blur(id));
+        cleanup(move || self.unregister(id));
+        id
+    }
+
+    fn current_target(self) -> Option<TerminalKeyTarget> {
+        self.active.get().or_else(|| self.bar_focused.get().then(|| self.retained.get()).flatten())
+    }
+
+    fn current_target_untracked(self) -> Option<TerminalKeyTarget> {
+        self.active
+            .get_untracked()
+            .or_else(|| self.bar_focused.get_untracked().then(|| self.retained.get_untracked()).flatten())
+    }
+
+    /// Renders the single shared accessory bar above the software keyboard whenever a bound
+    /// interactive terminal holds focus and an on-screen software keyboard is visible.
+    pub(crate) fn shared_bar(self) -> impl IntoElement {
+        let bar_ref = element_ref();
+        bar_ref.on_focus_in(move || self.bar_focused.set(true));
+        bar_ref.on_focus_out(move || self.bar_focused.set(false));
+
+        let sink = KeySink {
+            send: Rc::new(move |bytes: &str| {
+                if let Some(target) = self.current_target_untracked()
+                    && untracked(|| (target.can_accept)())
+                {
+                    (target.send)(bytes);
+                }
+            }),
+            app_cursor: Rc::new(move || {
+                self.current_target_untracked().is_some_and(|target| untracked(|| (target.app_cursor)()))
+            }),
+        };
+        let target_label = move || self.current_target().map(|target| (target.label)()).unwrap_or_default();
+        let visible = computed(move || {
+            soft_keyboard_visible() && self.current_target().is_some_and(|target| (target.can_accept)())
+        });
+        dynamic(move || {
+            visible.get().then(|| {
+                visible_bar_with_target(sink.clone(), self.modifiers, Some(target_label)).element_ref(&bar_ref)
+            })
+        })
+    }
+}
 
 const WHEEL_DEADZONE: f32 = 7.0;
 const WHEEL_MAX_TRAVEL: f32 = 12.0;
@@ -421,18 +597,26 @@ pub(super) fn bar(shells: Shells, modifiers: Signal<Modifiers>) -> impl IntoElem
     bar_for(move |bytes| shells.send_to_focused(bytes), move || shells.focused_application_cursor(), modifiers)
 }
 
-/// Generic mobile terminal accessory bar reusable by any interactive terminal surface.
+/// Generic mobile terminal accessory bar reusable by any interactive terminal surface when
+/// mounted standalone outside a shared [`TerminalKeys`] workspace.
 pub(crate) fn bar_for(
     send: impl Fn(&str) + 'static,
     app_cursor: impl Fn() -> bool + 'static,
     modifiers: Signal<Modifiers>,
 ) -> impl IntoElement {
     let sink = KeySink { send: Rc::new(send), app_cursor: Rc::new(app_cursor) };
-    let visible = computed(|| keyboard_height().0 > 0.0);
+    let visible = computed(soft_keyboard_visible);
     dynamic(move || visible.get().then(|| visible_bar(sink.clone(), modifiers)))
 }
 
 fn visible_bar(sink: KeySink, modifiers: Signal<Modifiers>) -> View {
+    visible_bar_with_target(sink, modifiers, None::<fn() -> SharedString>)
+}
+
+fn visible_bar_with_target<F>(sink: KeySink, modifiers: Signal<Modifiers>, target: Option<F>) -> View
+where
+    F: Fn() -> SharedString + Copy + 'static,
+{
     let hide_keyboard = key_circle_button(|| Icon::ChevronDown, || "Hide keyboard".into(), dismiss_keyboard);
 
     let ctrl = key_toggle_button("Ctrl", "Control", move || modifiers.get().ctrl)
@@ -467,7 +651,11 @@ fn visible_bar(sink: KeySink, modifiers: Signal<Modifiers>) -> View {
 
     let wheel = direction_wheel(sink, modifiers);
 
-    key_bar_frame(keys, wheel, hide_keyboard)
+    if let Some(target_label) = target {
+        key_bar_frame_with_target(Some(target_label), keys, wheel, hide_keyboard)
+    } else {
+        key_bar_frame(keys, wheel, hide_keyboard)
+    }
 }
 
 #[cfg(test)]
@@ -576,5 +764,138 @@ mod tests {
         assert_eq!(wheel_tap_direction(38.0, 22.0, 44.0), Some(WheelDir::Right));
         assert_eq!(wheel_tap_direction(22.0, 6.0, 44.0), Some(WheelDir::Up));
         assert_eq!(wheel_tap_direction(22.0, 38.0, 44.0), Some(WheelDir::Down));
+    }
+
+    #[test]
+    fn shared_ipad_key_bar_follows_focus_and_ignores_hardware_keyboard_assistant_strip()
+    -> Result<(), Box<dyn std::error::Error>> {
+        use std::sync::{Arc, Mutex, OnceLock};
+
+        use nsh_core::{geometry::Points, platform::Os};
+        use nsh_engine::{EngineConfig, Root};
+        use nsh_testing::Headless;
+
+        use crate::ui::{
+            PageBar, Top, frame, leave_room_underneath, provide_keyboard_accessory, stack, stacked, steps_aside,
+        };
+
+        static LEFT_SENT: OnceLock<Arc<Mutex<Vec<String>>>> = OnceLock::new();
+        static RIGHT_SENT: OnceLock<Arc<Mutex<Vec<String>>>> = OnceLock::new();
+        let left_sent = LEFT_SENT.get_or_init(|| Arc::new(Mutex::new(Vec::new()))).clone();
+        let right_sent = RIGHT_SENT.get_or_init(|| Arc::new(Mutex::new(Vec::new()))).clone();
+        left_sent.lock().unwrap().clear();
+        right_sent.lock().unwrap().clear();
+
+        #[component]
+        fn SharedIpadKeyBarBench() -> impl IntoElement {
+            leave_room_underneath();
+            let hub = TerminalKeys::provide();
+            provide_keyboard_accessory(move || hub.shared_bar());
+
+            let left_log = LEFT_SENT.get().unwrap().clone();
+            let right_log = RIGHT_SENT.get().unwrap().clone();
+
+            let left_ref = element_ref();
+            hub.bind(
+                left_ref,
+                TerminalKeyTarget::new(
+                    || "Alton \u{00b7} shell".into(),
+                    move |bytes| left_log.lock().unwrap().push(bytes.to_owned()),
+                    || false,
+                    || true,
+                ),
+            );
+            let right_ref = element_ref();
+            hub.bind(
+                right_ref,
+                TerminalKeyTarget::new(
+                    || "ROCKYPC \u{00b7} Alton".into(),
+                    move |bytes| right_log.lock().unwrap().push(bytes.to_owned()),
+                    || false,
+                    || true,
+                ),
+            );
+
+            let left_pane = view()
+                .element_ref(&left_ref)
+                .flex_1()
+                .min_w(px(0.0))
+                .min_h(px(0.0))
+                .child(nsh_base::terminal().test_id("left-term").flex_1().min_h(px(0.0)));
+            let right_stage = view()
+                .element_ref(&right_ref)
+                .w(px(420.0))
+                .flex_shrink_0()
+                .min_h(px(0.0))
+                .child(nsh_base::terminal().test_id("right-term").flex_1().min_h(px(0.0)));
+            let sidebar = view().flex_1().child(nsh_base::input().test_id("sidebar-search").placeholder("Search"));
+
+            let side = stacked("side", Some(PageBar::new(|| "Sessions".into())), || {}, sidebar);
+            let pane = stacked("pane", Some(PageBar::new(|| "Alton \u{00b7} shell".into())), || {}, left_pane);
+            let foot = steps_aside(|| true, view().h(px(56.0)));
+            frame(
+                Top::<View>::System,
+                stack(side, None::<View>),
+                stack(pane, None::<View>),
+                || true,
+                right_stage,
+                || false,
+                None::<View>,
+                foot,
+                None::<View>,
+            )
+        }
+
+        let mut config = EngineConfig::new(Root::of::<SharedIpadKeyBarBench>());
+        config.environment.os = Os::Ios;
+        config.environment.keyboard_height = Points(55.0);
+        config.viewport = nsh_core::Size::new(Points(1376.0), Points(1032.0));
+        let mut app = Headless::start(config).map_err(|e| e.to_string())?;
+        app.wait_for("id:left-term")?;
+        app.wait_for("id:right-term")?;
+
+        // Hardware keyboard input-assistant strip (~55pt < 120pt): key bar stays hidden even after focusing.
+        app.press("id:left-term")?;
+        assert!(
+            app.screen().layout("id:terminal-key-bar")?.is_none(),
+            "key bar must stay hidden when only the iPadOS hardware-keyboard strip is up"
+        );
+
+        // Full software keyboard (327pt): single shared key bar appears for the focused left terminal.
+        app.set_environment("Show software keyboard", |env| env.keyboard_height = Points(327.0))?;
+        app.wait_for("id:terminal-key-bar")?;
+        let bar = app.screen().layout("id:terminal-key-bar")?.ok_or("missing shared key bar")?.bounds;
+        assert!(
+            bar.origin.y.0 + bar.size.height.0 <= 1032.0 - 327.0 + 0.5,
+            "shared key bar must sit above software keyboard: {bar:?}"
+        );
+        let screen = app.screen();
+        let target_texts = screen.texts();
+        assert!(
+            target_texts.iter().any(|t| t.contains("Alton \u{00b7} shell")),
+            "shared key bar should identify focused left terminal: {target_texts:?}"
+        );
+
+        app.press("Escape")?;
+        assert_eq!(*left_sent.lock().unwrap(), vec!["\x1b"]);
+        assert!(right_sent.lock().unwrap().is_empty());
+
+        // Arm Ctrl, then switch focus to the right terminal: Ctrl clears and Tab goes to right terminal only.
+        app.press("Control")?;
+        app.press("id:right-term")?;
+        let screen = app.screen();
+        let target_texts = screen.texts();
+        assert!(
+            target_texts.iter().any(|t| t.contains("ROCKYPC \u{00b7} Alton")),
+            "shared key bar should switch target label to focused right terminal: {target_texts:?}"
+        );
+        app.press("Tab")?;
+        assert_eq!(*left_sent.lock().unwrap(), vec!["\x1b"]);
+        assert_eq!(*right_sent.lock().unwrap(), vec!["\t"]);
+
+        // Focusing a non-terminal input (sidebar search) hides the shared key bar even with keyboard up.
+        app.type_text("id:sidebar-search", "alton")?;
+        app.wait_for_gone("id:terminal-key-bar", std::time::Duration::from_secs(1))?;
+        Ok(())
     }
 }

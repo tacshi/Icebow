@@ -1361,7 +1361,54 @@ pub fn key_direction_wheel(
 /// a horizontally scrollable key pill on the left, the circular direction wheel beside it, and a
 /// circular keyboard dismiss button on the trailing edge.
 pub fn key_bar_frame<K, W, T>(keys: impl IntoChild<K>, wheel: impl IntoChild<W>, trailing: impl IntoChild<T>) -> View {
+    key_bar_frame_with_target(None::<fn() -> SharedString>, keys, wheel, trailing)
+}
+
+/// Shared floating Liquid Glass / frosted accessory bar with an optional leading target badge
+/// shown on multi-pane tablet layouts (`panes()`) so users always know which terminal receives
+/// keys from the single shared bar.
+pub fn key_bar_frame_with_target<F, K, W, T>(
+    target: Option<F>,
+    keys: impl IntoChild<K>,
+    wheel: impl IntoChild<W>,
+    trailing: impl IntoChild<T>,
+) -> View
+where
+    F: Fn() -> SharedString + Copy + 'static,
+{
     let side = tokens::touch_target();
+    let target_chip = target.map(|label_fn| {
+        when(
+            move || tokens::panes() && !label_fn().is_empty(),
+            move || {
+                view()
+                    .flex_row()
+                    .flex_shrink_0()
+                    .items_center()
+                    .gap_1p5()
+                    .pl_3()
+                    .pr_1()
+                    .max_w(px(184.0))
+                    .pointer_events(PointerEvents::None)
+                    .test_id("terminal-key-bar-target")
+                    .child(
+                        view()
+                            .flex_shrink_0()
+                            .text_color(|| theme().muted_foreground)
+                            .child(icon(Icon::Terminal, 13.0)),
+                    )
+                    .child(
+                        label(label_fn, Type::Meta)
+                            .font_weight(FontWeight::MEDIUM)
+                            .number_of_lines(1)
+                            .flex_shrink(1.0)
+                            .min_w(px(0.0))
+                            .text_color(|| theme().muted_foreground),
+                    )
+                    .child(key_bar_divider())
+            },
+        )
+    });
     let rail = scroll()
         .horizontal()
         .flex_1()
@@ -1379,6 +1426,7 @@ pub fn key_bar_frame<K, W, T>(keys: impl IntoChild<K>, wheel: impl IntoChild<W>,
             .items_center()
             .rounded_full()
             .overflow_hidden()
+            .child(target_chip)
             .child(rail)
             .child(
                 // Surface-tinted edge fade rather than a masked `backdrop_blur` inside iOS
@@ -1398,18 +1446,25 @@ pub fn key_bar_frame<K, W, T>(keys: impl IntoChild<K>, wheel: impl IntoChild<W>,
                     .gradient_to(|| theme().card.opacity(0.92)),
             ),
     );
-    view()
+    let row = view()
         .flex_row()
-        .flex_shrink_0()
+        .w_full()
         .items_center()
         .gap_2()
+        .style_when(tokens::panes, |s| s.max_w(px(880.0)))
+        .child(pill)
+        .child(wheel)
+        .child(trailing);
+    view()
+        .flex_shrink_0()
+        .w_full()
+        .items_center()
         .px_2p5()
         .py_1p5()
         .bg(|| theme().background)
+        .style_when(tokens::panes, |s| s.border_t_1().border_color(|| theme().border.opacity(0.5)))
         .test_id("terminal-key-bar")
-        .child(pill)
-        .child(wheel)
-        .child(trailing)
+        .child(row)
 }
 
 #[cfg(test)]

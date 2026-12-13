@@ -17,8 +17,8 @@ use crate::{
     terminal::{Across, Divider, Shells, Slot, Start, TabHead, Way},
     ui::{
         BarButton, Corner, INSTANT, Icon, Ink, LineField, MinimapPulse, SwipeRule, TerminalDockTab, TerminalMiniPane,
-        Type, corner, icon_of, ink, label, small_icon_button, swipe_committed, swipe_exit, swipe_spring, system_menu,
-        terminal_minimap_hud, terminal_stack_icon, terminal_tab_dock, tool_button,
+        Type, corner, icon_of, ink, label, panes, small_icon_button, swipe_committed, swipe_exit, swipe_spring,
+        system_menu, terminal_minimap_hud, terminal_stack_icon, terminal_tab_dock, terminal_tab_switcher, tool_button,
     },
 };
 
@@ -780,6 +780,11 @@ fn tools_bar(desk: Desk, active_host: Memo<Host>, visit: Rc<dyn Fn(&SessionId)>)
                 .into_element()
             })
         });
+        let tablet_add = when(panes, move || {
+            small_icon_button(Icon::Plus, || "New shell".into())
+                .test_id("terminal-tab-add")
+                .on_press(move || active_host.get_untracked().shells().new_tab(start()))
+        });
         return view()
             .flex_row()
             .items_center()
@@ -789,6 +794,7 @@ fn tools_bar(desk: Desk, active_host: Memo<Host>, visit: Rc<dyn Fn(&SessionId)>)
                 let visit = visit.clone();
                 untracked(|| elsewhere(host, visit).into_element())
             }))
+            .child(tablet_add)
             .child(more_menu);
     }
 
@@ -1189,24 +1195,21 @@ fn dock_tabs_for(shells: Shells, titles: Memo<Vec<SharedString>>) -> Vec<Termina
 }
 
 fn body(
+    desk: Desk,
+    host: Host,
     stage: Stage,
     shells: Shells,
     start: impl Fn() -> Start + Copy + 'static,
     on_quote: Rc<dyn Fn(Quote)>,
 ) -> impl IntoElement {
     let room = signal(Size { width: Points(0.0), height: Points(0.0) });
-    let modifiers = signal(keys::Modifiers::default());
+    let shared_keys = keys::TerminalKeys::current();
+    let modifiers = shared_keys.map_or_else(|| signal(keys::Modifiers::default()), keys::TerminalKeys::modifiers);
     let drag_x = animated_value(0.0);
     let dragging = signal(false);
     let settling = signal(false);
     let preview_tab = signal(Option::<usize>::None);
     let minimap = MinimapPulse::new();
-
-    effect(move || {
-        let _ = shells.focused_pane();
-        let _ = shells.is_visible();
-        modifiers.set(keys::Modifiers::default());
-    });
 
     let titles = computed(move || resolved_titles(shells));
     let dock_tabs = computed(move || dock_tabs_for(shells, titles));
@@ -1247,7 +1250,39 @@ fn body(
         )
     });
 
+    let panes_ref = element_ref();
+    let bound_target_id = (!is_desktop()).then_some(shared_keys).flatten().map(|hub| {
+        hub.bind(
+            panes_ref,
+            keys::TerminalKeyTarget::new(
+                move || {
+                    let shown = shells.shown_tab();
+                    let tab = titles.with(|all| all.get(shown).cloned()).unwrap_or_else(|| "Terminal".into());
+                    if desk.several() {
+                        SharedString::from(format!("{} \u{00b7} {tab}", host.computer_name()))
+                    } else {
+                        tab
+                    }
+                },
+                move |bytes| shells.send_to_focused(bytes),
+                move || shells.focused_application_cursor(),
+                move || !shells.focused_is_agent() && shells.is_visible(),
+            ),
+        )
+    });
+
+    effect(move || {
+        let _ = shells.focused_pane();
+        let _ = shells.is_visible();
+        if let (Some(hub), Some(id)) = (shared_keys, bound_target_id) {
+            hub.clear_modifiers_if_active(id);
+        } else if shared_keys.is_none() {
+            modifiers.set(keys::Modifiers::default());
+        }
+    });
+
     let panes_area = view()
+        .element_ref(&panes_ref)
         .flex_1()
         .min_h(px(0.0))
         .relative()
@@ -1351,20 +1386,45 @@ fn body(
 
     let mobile_dock = (!is_desktop()).then(move || {
         let peek_map = stored(minimap);
-        terminal_tab_dock(
-            move || dock_tabs.get(),
-            move || shells.shown_tab(),
-            || false,
-            "Shells",
-            "New shell",
-            "terminal-tab-add",
-            move |index| shells.show_tab(index),
-            move |_| peek_map.with(|m| m.pulse()),
-            move || shells.new_tab(start()),
-        )
+        let on_select = move |index| shells.show_tab(index);
+        let on_active = move |_| peek_map.with(|m| m.pulse());
+        let on_add = move || shells.new_tab(start());
+        // On multi-pane tablet layouts (`panes()`), `+` lives in the Stage terminal header so the
+        // bottom stays clean with 1 tab; show only the tab switcher pill when 2+ tabs exist and
+        // the software keyboard is closed. On phone, keep `+` in the bottom dock when idle and
+        // hide the single-tab `+` while typing to reclaim terminal rows.
+        dynamic(move || {
+            let multiple = dock_tabs.with(Vec::len) > 1;
+            let typing = keys::soft_keyboard_visible();
+            if panes() {
+                (multiple && !typing).then(|| {
+                    terminal_tab_switcher(
+                        move || dock_tabs.get(),
+                        move || shells.shown_tab(),
+                        "Shells",
+                        on_select,
+                        on_active,
+                    )
+                })
+            } else {
+                (multiple || !typing).then(|| {
+                    terminal_tab_dock(
+                        move || dock_tabs.get(),
+                        move || shells.shown_tab(),
+                        || false,
+                        "Shells",
+                        "New shell",
+                        "terminal-tab-add",
+                        on_select,
+                        on_active,
+                        on_add,
+                    )
+                })
+            }
+        })
     });
-    let mobile_keys =
-        (!is_desktop()).then(|| when(move || !shells.focused_is_agent(), move || keys::bar(shells, modifiers)));
+    let mobile_keys = (!is_desktop() && shared_keys.is_none())
+        .then(|| when(move || !shells.focused_is_agent(), move || keys::bar(shells, modifiers)));
     view().flex_1().min_h(px(0.0)).child(panes_area).child(mobile_dock).child(mobile_keys)
 }
 
@@ -1507,7 +1567,7 @@ impl Surface for TerminalSurface {
                         .inset(px(0.0))
                         .overflow_hidden()
                         .style_when(move || active_host.get() != host, |s| s.hidden())
-                        .child(body(ctx.stage, host.shells(), start, on_quote))
+                        .child(body(desk, host, ctx.stage, host.shells(), start, on_quote))
                 },
             ))
             .into_element()
