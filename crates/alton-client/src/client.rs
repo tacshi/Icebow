@@ -1017,6 +1017,9 @@ impl Keeper {
                                     timeline.steps.push(Step { compacted: Some(info), ..step(label, By::Compacted) });
                                 }
                             }
+                            Item::CompletionReview { answer, accepted } => {
+                                timeline.steps.push(step(String::new(), By::CompletionReview { answer, accepted }));
+                            }
                             Item::Unknown => continue,
                         }
                         if !timeline.replaying {

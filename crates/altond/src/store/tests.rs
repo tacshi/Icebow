@@ -1076,3 +1076,42 @@ fn goals_survive_restart_and_guard_completion_and_membership() {
     assert!(store.summary(&SessionId("w1".into())).unwrap().is_some());
     std::fs::remove_dir_all(folder).unwrap();
 }
+
+#[test]
+fn completion_review_is_bound_to_the_answer_and_does_not_settle_work() {
+    let (folder, mut store) = fresh("completion-review");
+    let id = begun(&mut store, "Test it").id;
+    let (answer, _) = store.append(&id, &reply("Done").1, None).unwrap().unwrap();
+    let accept = |s: &mut Store| s.review_completion(&id, 1, answer.seq.0, 0, true);
+    assert!(accept(&mut store).is_err());
+    store.settle(&id, SessionState::Done, "Done").unwrap();
+    assert!(store.review_completion(&id, 1, 999, 0, true).is_err());
+    let accepted = accept(&mut store).unwrap();
+    assert!(accept(&mut store).is_err());
+    drop(store);
+    let mut store = Store::open(&folder.join("state.sqlite")).unwrap();
+    assert!(!store.summary(&id).unwrap().unwrap().settled);
+    let items = store.items_after(&id, Some(answer.seq)).unwrap();
+    assert!(matches!(items[0].item, Item::CompletionReview { accepted: true, .. }));
+    store.review_completion(&id, 1, answer.seq.0, accepted.seq.0, false).unwrap();
+    store.again(&id, said("Try again").1, "Starting", Taken { agent: "", choice: "", hops: 0 }, None).unwrap();
+    store.settle(&id, SessionState::Done, "Done").unwrap();
+    assert!(accept(&mut store).is_err());
+    std::fs::remove_dir_all(folder).unwrap();
+}
+
+#[test]
+fn completion_review_file_totals_keep_the_original_turn_until_changed() {
+    let (folder, mut store) = fresh("completion-files");
+    let id = begun(&mut store, "Export").id;
+    let mut file = HandedFile { name: "export".into(), bytes: 2, at: String::new(), place: String::new() };
+    store.handed(&id, std::slice::from_ref(&file)).unwrap();
+    store.settle(&id, SessionState::Done, "Done").unwrap();
+    store.again(&id, said("Explain").1, "Starting", Taken { agent: "", choice: "", hops: 0 }, None).unwrap();
+    assert!(store.handed(&id, std::slice::from_ref(&file)).unwrap().is_none());
+    assert_eq!(store.summary(&id).unwrap().unwrap().handed.unwrap().changed_turn, Some(1));
+    file.bytes = 3;
+    store.handed(&id, &[file]).unwrap();
+    assert_eq!(store.summary(&id).unwrap().unwrap().handed.unwrap().changed_turn, Some(2));
+    std::fs::remove_dir_all(folder).unwrap();
+}

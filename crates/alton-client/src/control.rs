@@ -504,6 +504,7 @@ fn step_to_entry(step: Step) -> Option<LogEntry> {
         By::Canvas => "canvas",
         By::PluginCard => "plugin card",
         By::Role => "role",
+        By::CompletionReview { .. } => return None,
         By::Spawned => "spawned",
         By::Picture => "picture",
         By::Mentions | By::Todos => return None,

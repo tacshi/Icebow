@@ -476,6 +476,9 @@ pub struct Held {
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Handed {
+    /// Last turn in which the host observed a change in the session file totals.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub changed_turn: Option<u64>,
     pub files: u32,
     #[serde(default)]
     pub bytes: u64,

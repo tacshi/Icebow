@@ -622,6 +622,9 @@ impl Host {
                 let sessions = sessions.clone();
                 tokio::task::spawn_blocking(move || sessions.attach(id.as_deref(), &name, at, &data.0)).await?
             }
+            Call::ReviewCompletion { session, turn, answer, previous, accepted } => {
+                sessions.review_completion(&session, turn, answer, previous, accepted).map(done)
+            }
             Call::Settle { session } => sessions.settle_explicit(&session).map(done),
             Call::SettleHelper { session } => sessions.settle_helper(&session).map(done),
             Call::Archive { session, archived } => sessions.archive(&session, archived).map(done),

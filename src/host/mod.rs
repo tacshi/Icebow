@@ -1187,6 +1187,22 @@ impl Host {
         is_syncing_session_steps(session, has_steps, started_here)
     }
 
+    pub(crate) fn answer_accepted(&self, session: &SessionSummary) -> bool {
+        session.state == SessionState::Done
+            && self.steps.with(|all| {
+                all.get(&session.id).is_some_and(|steps| {
+                    let mut recent = steps.iter().rev().take_while(|s| s.by != alton_client::By::Person);
+                    let review = recent
+                        .find(|s| matches!(s.by, alton_client::By::Answer | alton_client::By::CompletionReview { .. }));
+                    matches!(review.map(|s| s.by), Some(alton_client::By::CompletionReview { accepted: true, .. }))
+                })
+            })
+    }
+
+    pub(crate) fn completion(&self, session: &SessionId) -> Option<timeline::completion::Completion> {
+        self.steps.with(|all| timeline::completion::report(all.get(session)?))
+    }
+
     pub(crate) fn timeline(&self, session: &SessionSummary) -> Vec<Block> {
         let now = self.timeline_now(session);
         let first = Self::initial_said(session);

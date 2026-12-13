@@ -177,6 +177,7 @@ fn detail(desk: Desk, host: Host, p: &Project, g: &Goal, picking: Signal<bool>, 
             let state = match s.state {
                 SessionState::Waiting => "Needs you",
                 SessionState::Running => "Working",
+                SessionState::Done if host.answer_accepted(&s) => "Accepted",
                 SessionState::Done => "Done",
                 SessionState::Stopped => "Stopped",
             };

@@ -410,6 +410,7 @@ impl Sessions {
                 | Item::Rewound { .. }
                 | Item::Compacted { .. }
                 | Item::Withdrawn { .. }
+                | Item::CompletionReview { .. }
                 | Item::Unknown => {}
             }
         }
@@ -1819,6 +1820,19 @@ impl Sessions {
             self.tell(Change::Item { session: session.clone(), timed });
             self.tell(Change::Shell(event));
         }
+        Ok(())
+    }
+
+    pub(super) fn review_completion(
+        &self,
+        session: &SessionId,
+        turn: u64,
+        answer: u64,
+        previous: u64,
+        accepted: bool,
+    ) -> Result<()> {
+        let timed = self.store().review_completion(session, turn, answer, previous, accepted)?;
+        self.tell(Change::Item { session: session.clone(), timed });
         Ok(())
     }
 

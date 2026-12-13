@@ -298,7 +298,11 @@ pub(super) fn push_agent(mut history: Vec<String>, agent: &str) -> Vec<String> {
 }
 
 pub(super) fn summed(files: &[HandedFile]) -> Option<Handed> {
-    (!files.is_empty()).then(|| Handed { files: files.len() as u32, bytes: files.iter().map(|file| file.bytes).sum() })
+    (!files.is_empty()).then(|| Handed {
+        changed_turn: None,
+        files: files.len() as u32,
+        bytes: files.iter().map(|file| file.bytes).sum(),
+    })
 }
 
 pub(super) fn summary(row: &rusqlite::Row<'_>) -> rusqlite::Result<SessionSummary> {

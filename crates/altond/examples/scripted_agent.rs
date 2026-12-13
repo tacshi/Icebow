@@ -674,7 +674,7 @@ test tides ... ok
         self.says("I'll look around first.");
         self.update(json!({ "sessionUpdate": "plan", "entries": [{ "content": "Look at the folder", "status": "in_progress" }] }));
         self.tool("t-read", "read", "Read", "Read README.md");
-        self.tool("t-run", "execute", "Terminal", "ls");
+        self.tool("t-list", "execute", "Terminal", "ls");
         if asked.contains("screenshot") {
             let shot = std::path::Path::new(&self.place).join("shot.png");
             let read = json!({ "file_path": shot.to_string_lossy() });

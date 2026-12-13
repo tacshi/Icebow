@@ -92,13 +92,12 @@ impl RemoteSidebarNav {
         let row_ref = element_ref();
         let stored_key = stored(key.clone());
         self.refs.with(|map| {
-            map.insert(key, row_ref);
+            map.insert(key.clone(), row_ref);
         });
         cleanup(move || {
             let _ = self.refs.try_with(|map| {
-                let k = stored_key.get();
-                if map.get(&k) == Some(&row_ref) {
-                    map.remove(&k);
+                if map.get(&key) == Some(&row_ref) {
+                    map.remove(&key);
                 }
             });
         });
@@ -1033,7 +1032,11 @@ pub(super) fn face(
             computer,
             remote: desk.several() && host.elsewhere(),
             agents: session_agents(&session),
-            when: when_line(&session, host.now_ms()),
+            when: if shown_state(&session) == SessionState::Done && host.answer_accepted(&session) {
+                "Accepted".into()
+            } else {
+                when_line(&session, host.now_ms())
+            },
             settles: acts(&session, muted, false).iter().any(|act| act.key == SETTLE),
             recedes: !session.pinned && resting(&session) && (session.settled || session.archived),
             holds: session.claims.iter().map(|claim| claim.what.as_str()).collect::<Vec<_>>().join(", ").into(),

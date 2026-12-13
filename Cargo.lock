@@ -105,6 +105,7 @@ dependencies = [
  "rqrr",
  "serde",
  "serde_json",
+ "shell-words",
  "tokio",
  "windows",
 ]

@@ -203,6 +203,8 @@ pub enum Call {
         at: u64,
         data: Bytes,
     },
+    #[serde(rename = "sessions.reviewCompletion")]
+    ReviewCompletion { session: SessionId, turn: u64, answer: u64, previous: u64, accepted: bool },
     #[serde(rename = "sessions.settle")]
     Settle { session: SessionId },
     /// Settles a helper session started by another session when its parent settles, only if it is
@@ -1432,6 +1434,10 @@ impl StepDetail {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "item", rename_all = "snake_case")]
 pub enum Item {
+    CompletionReview {
+        answer: u64,
+        accepted: bool,
+    },
     Step {
         text: String,
         #[serde(default, skip_serializing_if = "is_false")]

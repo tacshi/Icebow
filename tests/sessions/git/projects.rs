@@ -320,3 +320,53 @@ fn goals_choose_one_project_before_showing_the_title_field() -> Result<(), Strin
     app.press("Confirm delete goal")?;
     app.wait_for("id:new-goal")
 }
+
+#[test]
+fn completion_review_accepts_only_the_current_answer_and_keeps_the_session_open() -> Result<(), String> {
+    let bench = Bench::new("completion-review");
+    let _host = bench.host_with_agent();
+    let mut app = bench.touch(PHONE);
+    app.wait_for("Nothing here yet")?;
+    say(&mut app, "Please run the tests")?;
+    app.wait_for("id:completion-review")?;
+    app.press("id:completion-review")?;
+    app.press("id:completion-accept")?;
+    app.wait_for("Undo acceptance")?;
+    app.press("Undo acceptance")?;
+    app.wait_for("Accept answer")?;
+    app.press("Accept answer")?;
+    app.wait_for("Undo acceptance")?;
+    say(&mut app, "Review again")?;
+    app.wait_for("text:/turn 2/")?;
+    assert_eq!(app.screen().count("id:completion-review")?, 0);
+    Ok(())
+}
+
+#[test]
+fn completion_review_skips_project_questions() -> Result<(), String> {
+    let bench = Bench::new("completion-question");
+    let _host = bench.host(5);
+    bench.project("storefront");
+    let mut app = bench.touch(PHONE);
+    app.wait_for("Nothing here yet")?;
+    say(&mut app, "Where is checkout?")?;
+    app.wait_for("text:/^Nothing was done/")?;
+    assert_eq!(app.screen().count("id:completion-review")?, 0);
+    Ok(())
+}
+
+#[test]
+fn completion_review_shows_the_recorded_command_and_exit_on_desktop() -> Result<(), String> {
+    let bench = Bench::new("completion-command");
+    let _host = bench.host_with_agent();
+    let mut app = bench.mac(PANES);
+    app.wait_for("Nothing here yet")?;
+    say(&mut app, "Please run the tests")?;
+    app.wait_for("id:completion-review")?;
+    app.press("id:completion-review")?;
+    app.wait_for("Test · Exit 0")?;
+    app.press("Accept answer")?;
+    app.wait_for("id:inbox >> text:Accepted")?;
+    app.wait_for("text:/test tides \\.\\.\\. ok/")?;
+    Ok(())
+}
