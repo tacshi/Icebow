@@ -24,6 +24,8 @@ use crate::{
 
 /// The GitHub button's glyph on iOS, the one Alton draws elsewhere: SF Symbols has no pull request.
 static PULL_REQUEST: std::sync::LazyLock<String> = std::sync::LazyLock::new(|| Icon::PullRequest.bar_symbol());
+/// The Rex button's glyph on iOS: the monochrome Rex mark drawn everywhere else in Alton.
+static REX_MARK: std::sync::LazyLock<String> = std::sync::LazyLock::new(|| Icon::Rex.bar_symbol());
 
 /// What the system's bar over the list and over a session holds (phones and tablets).
 #[derive(Clone, Copy)]
@@ -213,10 +215,10 @@ impl Bars {
                 SharedString::from("Show Rex in list")
             }
         };
-        BarButton::new("open-rex", Icon::Rex, "hexagon", name, move || toggle_rex_sidebar(desk))
+        BarButton::new("open-rex", Icon::Rex, &REX_MARK, name, move || toggle_rex_sidebar(desk))
             .shown_when(move || any_rex_shown(desk))
-            .open_while(move || desk.prefs().rex_in_sidebar(), "hexagon.fill")
-            .waiting(move || rex_total_blocked_count(desk) > 0, "hexagon.fill")
+            .open_while(move || desk.prefs().rex_in_sidebar(), &REX_MARK)
+            .waiting(move || rex_total_blocked_count(desk) > 0, &REX_MARK)
     }
 
     fn quota(self) -> BarButton {
