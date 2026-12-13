@@ -34,6 +34,56 @@ pub(crate) use link::listen;
 
 const SENT_AT_ONCE: usize = 256 * 1024;
 const OUTPUT_QUEUE: usize = 32;
+const MAX_WATCHING: usize = 128;
+const REPLAY_FLUSH_BYTES: usize = 64 * 1024;
+
+/// LRU-bounded set of sessions watched by a single client connection, keeping each session's last
+/// delivered timeline sequence number.
+struct WatchedSessions {
+    entries: HashMap<SessionId, Seq>,
+    order: Vec<SessionId>,
+    cap: usize,
+}
+
+impl Default for WatchedSessions {
+    fn default() -> Self {
+        Self::with_cap(MAX_WATCHING)
+    }
+}
+
+impl WatchedSessions {
+    fn with_cap(cap: usize) -> Self {
+        Self { entries: HashMap::new(), order: Vec::new(), cap }
+    }
+
+    fn get(&self, session: &SessionId) -> Option<Seq> {
+        self.entries.get(session).copied()
+    }
+
+    fn contains(&self, session: &SessionId) -> bool {
+        self.entries.contains_key(session)
+    }
+
+    fn touch(&mut self, session: SessionId, seq: Seq) {
+        if let Some(pos) = self.order.iter().position(|id| id == &session) {
+            let kept = self.order.remove(pos);
+            self.order.push(kept);
+            self.entries.insert(session, seq);
+            return;
+        }
+        while self.entries.len() >= self.cap {
+            let Some(oldest) = self.order.first().cloned() else { break };
+            self.order.remove(0);
+            self.entries.remove(&oldest);
+        }
+        self.order.push(session.clone());
+        self.entries.insert(session, seq);
+    }
+
+    fn snapshot(&self) -> Vec<(SessionId, Seq)> {
+        self.order.iter().rev().filter_map(|id| self.entries.get(id).map(|&seq| (id.clone(), seq))).collect()
+    }
+}
 
 fn screen_input(call: &Call) -> Option<ScreenInput> {
     match call {
@@ -578,7 +628,7 @@ pub(crate) async fn accept(door: LocalDoor, host: Arc<Host>, terminals: Arc<Term
             shell_light: None,
             ui_registered: false,
             preview_open: false,
-            watching: HashMap::new(),
+            watching: WatchedSessions::default(),
             following: Following::default(),
         };
         tokio::spawn(async move { drop(own.run().await) });
@@ -611,7 +661,7 @@ pub(crate) async fn serve(
         shell_light: None,
         ui_registered: false,
         preview_open: false,
-        watching: HashMap::new(),
+        watching: WatchedSessions::default(),
         following: Following::default(),
     };
     connection.run().await
@@ -653,7 +703,7 @@ struct Connection {
     shell_light: Option<Option<SessionId>>,
     ui_registered: bool,
     preview_open: bool,
-    watching: HashMap<SessionId, Seq>,
+    watching: WatchedSessions,
     following: Following,
 }
 
@@ -667,19 +717,18 @@ impl Drop for Connection {
 }
 
 impl Connection {
-    async fn send(&mut self, frame: &Frame) -> Result<()> {
+    fn encode_frame(&self, frame: &Frame, out: &mut Vec<u8>) -> Result<()> {
         let mut wire = vec![0; 4];
         serde_json::to_writer(&mut wire, frame)?;
         let length = wire.len() - 4;
         if length <= alton_proto::MAX_FRAME {
             if self.compress {
                 let framed = encode_wire_bytes(&wire[4..], true)?;
-                self.write.write_all(&framed).await?;
+                out.extend_from_slice(&framed);
             } else {
                 wire[..4].copy_from_slice(&(length as u32).to_be_bytes());
-                self.write.write_all(&wire).await?;
+                out.extend_from_slice(&wire);
             }
-            self.write.flush().await?;
             return Ok(());
         }
         match frame {
@@ -688,7 +737,7 @@ impl Connection {
             Frame::Res { id, .. } => {
                 let refused =
                     Frame::Res { id: *id, answer: Answer::Error("This response is too large to send.".into()) };
-                self.write.write_all(&try_encode_wire(&serde_json::to_value(refused)?, false)?).await?;
+                out.extend_from_slice(&try_encode_wire(&serde_json::to_value(refused)?, false)?);
                 return Ok(());
             }
             Frame::Item { session, seq, at, .. } => {
@@ -702,14 +751,14 @@ impl Connection {
                         detail: None,
                     },
                 };
-                self.write.write_all(&try_encode_wire(&serde_json::to_value(fallback)?, false)?).await?;
+                out.extend_from_slice(&try_encode_wire(&serde_json::to_value(fallback)?, false)?);
                 return Ok(());
             }
             _ => bail!("This response exceeds the protocol frame limit."),
         }
         if matches!(frame, Frame::Event(_)) && !self.event_parts {
             let bye = Frame::Bye { reason: "Update this app to read the host's session history.".into() };
-            self.write.write_all(&try_encode_wire(&serde_json::to_value(bye)?, false)?).await?;
+            out.extend_from_slice(&try_encode_wire(&serde_json::to_value(bye)?, false)?);
             bail!("The client cannot receive a paged event.")
         }
         let mut rest = std::str::from_utf8(&wire[4..])?;
@@ -725,10 +774,31 @@ impl Connection {
                 Frame::EventPart { text, last }
             };
             let encoded = try_encode_wire(&serde_json::to_value(part)?, self.compress)?;
-            self.write.write_all(&encoded).await?;
+            out.extend_from_slice(&encoded);
             rest = remaining;
         }
         Ok(())
+    }
+
+    async fn flush_batch(&mut self, batch: &mut Vec<u8>, flush: bool) -> Result<()> {
+        if !batch.is_empty() {
+            self.write.write_all(batch).await?;
+            batch.clear();
+        }
+        if flush {
+            self.write.flush().await?;
+        }
+        Ok(())
+    }
+
+    async fn send(&mut self, frame: &Frame) -> Result<()> {
+        let mut batch = Vec::new();
+        let encoded = self.encode_frame(frame, &mut batch);
+        if !batch.is_empty() {
+            self.write.write_all(&batch).await?;
+            self.write.flush().await?;
+        }
+        encoded
     }
 
     async fn next(read: &mut Hears, reader: &mut Reader) -> Result<Incoming> {
@@ -1173,20 +1243,22 @@ impl Connection {
             }
             Call::Watch { session, cursor } => {
                 self.host.look_handed(&session);
-                let last = self.replay(&session, cursor).await?;
-                self.send(&Frame::Busy { session: session.clone(), text: self.host.busy(&session) }).await?;
+                let mut batch = Vec::new();
+                let last = self.replay_into(&session, cursor, &mut batch).await?;
+                self.encode_frame(
+                    &Frame::Busy { session: session.clone(), text: self.host.busy(&session) },
+                    &mut batch,
+                )?;
                 if let Ok(canvases) = self.host.canvases_for(Some(&session)) {
                     for canvas in canvases {
-                        self.send(&Frame::Canvas { canvas: Box::new(canvas) }).await?;
+                        self.encode_frame(&Frame::Canvas { canvas: Box::new(canvas) }, &mut batch)?;
+                        if batch.len() >= REPLAY_FLUSH_BYTES {
+                            self.flush_batch(&mut batch, false).await?;
+                        }
                     }
                 }
-                if self.watching.len() >= 128
-                    && !self.watching.contains_key(&session)
-                    && let Some(evict) = self.watching.keys().next().cloned()
-                {
-                    self.watching.remove(&evict);
-                }
-                self.watching.insert(session, last);
+                self.flush_batch(&mut batch, true).await?;
+                self.watching.touch(session, last);
                 Ok(json!({ "seq": last }))
             }
             call @ (Call::Draw { .. }
@@ -1330,29 +1402,23 @@ impl Connection {
                 }
             }
             Change::Item { session, timed } => {
-                if let Some(&heard) = self.watching.get(&session) {
+                if let Some(heard) = self.watching.get(&session) {
                     if timed.seq == heard.next() {
-                        self.watching.insert(session.clone(), timed.seq);
+                        self.watching.touch(session.clone(), timed.seq);
                         self.send(&timed.frame(session)).await?;
                     } else if timed.seq > heard {
                         let last = self.replay(&session, Some(heard)).await?;
-                        if self.watching.len() >= 128
-                            && !self.watching.contains_key(&session)
-                            && let Some(evict) = self.watching.keys().next().cloned()
-                        {
-                            self.watching.remove(&evict);
-                        }
-                        self.watching.insert(session, last);
+                        self.watching.touch(session, last);
                     }
                 }
             }
             Change::Saying { session, text } => {
-                if self.watching.contains_key(&session) {
+                if self.watching.contains(&session) {
                     self.send(&Frame::Saying { session, text }).await?;
                 }
             }
             Change::Busy { session, text } => {
-                if self.watching.contains_key(&session) {
+                if self.watching.contains(&session) {
                     self.send(&Frame::Busy { session, text }).await?;
                 }
             }
@@ -1370,7 +1436,7 @@ impl Connection {
             }
             Change::Canvas(canvas) => {
                 let send = match canvas.scope.session_id() {
-                    Some(session) => self.watching.contains_key(session),
+                    Some(session) => self.watching.contains(session),
                     None => true,
                 };
                 if send {
@@ -1379,7 +1445,7 @@ impl Connection {
             }
             Change::CanvasRemoved { scope, producer, id } => {
                 let send = match scope.session_id() {
-                    Some(session) => self.watching.contains_key(session),
+                    Some(session) => self.watching.contains(session),
                     None => true,
                 };
                 if send {
@@ -1400,17 +1466,27 @@ impl Connection {
         Ok(())
     }
 
-    async fn replay(&mut self, session: &SessionId, cursor: Option<Seq>) -> Result<Seq> {
+    async fn replay_into(&mut self, session: &SessionId, cursor: Option<Seq>, batch: &mut Vec<u8>) -> Result<Seq> {
         let mut last = cursor.unwrap_or(Seq(0));
         let items = self.host.items_after(session, cursor)?;
         if !items.is_empty() {
-            self.send(&Frame::Replay { session: session.clone(), finished: false }).await?;
+            self.encode_frame(&Frame::Replay { session: session.clone(), finished: false }, batch)?;
             for timed in items {
                 last = timed.seq;
-                self.send(&timed.frame(session.clone())).await?;
+                self.encode_frame(&timed.frame(session.clone()), batch)?;
+                if batch.len() >= REPLAY_FLUSH_BYTES {
+                    self.flush_batch(batch, false).await?;
+                }
             }
-            self.send(&Frame::Replay { session: session.clone(), finished: true }).await?;
+            self.encode_frame(&Frame::Replay { session: session.clone(), finished: true }, batch)?;
         }
+        Ok(last)
+    }
+
+    async fn replay(&mut self, session: &SessionId, cursor: Option<Seq>) -> Result<Seq> {
+        let mut batch = Vec::new();
+        let last = self.replay_into(session, cursor, &mut batch).await?;
+        self.flush_batch(&mut batch, true).await?;
         Ok(last)
     }
 
@@ -1429,14 +1505,19 @@ impl Connection {
             self.send(&Frame::Asking { asking: asking.is_asking(), at_computer: asking.at_computer() }).await?;
         }
         self.send(&Frame::Activity(self.host.activity())).await?;
-        for (session, heard) in self.watching.clone() {
-            let last = self.replay(&session, Some(heard)).await?;
+        for (session, heard) in self.watching.snapshot() {
+            let mut batch = Vec::new();
+            let last = self.replay_into(&session, Some(heard), &mut batch).await?;
             if let Ok(canvases) = self.host.canvases_for(Some(&session)) {
                 for canvas in canvases {
-                    self.send(&Frame::Canvas { canvas: Box::new(canvas) }).await?;
+                    self.encode_frame(&Frame::Canvas { canvas: Box::new(canvas) }, &mut batch)?;
+                    if batch.len() >= REPLAY_FLUSH_BYTES {
+                        self.flush_batch(&mut batch, false).await?;
+                    }
                 }
             }
-            self.watching.insert(session, last);
+            self.flush_batch(&mut batch, true).await?;
+            self.watching.touch(session, last);
         }
         Ok(())
     }
@@ -1541,5 +1622,23 @@ mod tests {
         ] {
             assert!(is_allowed_agent_local_call(&allowed), "must allow {allowed:?}");
         }
+    }
+
+    #[test]
+    fn watched_sessions_evict_least_recently_touched_and_keep_mru_first() {
+        let mut watched = WatchedSessions::with_cap(3);
+        let s = |id: &str| SessionId(id.into());
+        watched.touch(s("w1"), Seq(1));
+        watched.touch(s("w2"), Seq(2));
+        watched.touch(s("w3"), Seq(3));
+        // Refresh w1 so w2 becomes the least recently used session.
+        watched.touch(s("w1"), Seq(4));
+        watched.touch(s("w4"), Seq(5));
+        assert!(watched.contains(&s("w1")));
+        assert!(!watched.contains(&s("w2")), "oldest untouched session must be evicted");
+        assert!(watched.contains(&s("w3")));
+        assert!(watched.contains(&s("w4")));
+        assert_eq!(watched.get(&s("w1")), Some(Seq(4)));
+        assert_eq!(watched.snapshot(), vec![(s("w4"), Seq(5)), (s("w1"), Seq(4)), (s("w3"), Seq(3))]);
     }
 }

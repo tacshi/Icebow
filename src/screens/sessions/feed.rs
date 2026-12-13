@@ -21,7 +21,7 @@ use crate::{
     ui::{
         Icon, LineField, Mentions, Named, OpenLink, QuotaTone, Quoting, RoleCardStatus, RoleCards, Size, Unfolded,
         Variant, Waiting, action_button, bindable, button, following, following_in_stage, history, icon_action_button,
-        note, offer_card, panes, row, stopped_strip, unfolded, waiting_list,
+        note, offer_card, panes, row, stopped_strip, unfolded, waiting, waiting_list,
     },
 };
 
@@ -251,7 +251,16 @@ fn opened_feed_live(
     let of = move || host.session(&id()).unwrap_or_else(|| gone(&id()));
     let state = move || of().state;
     let live = move || matches!(state(), SessionState::Running | SessionState::Waiting);
-    let blocks = computed(move || host.timeline(&of()));
+    let syncing = computed(move || host.is_syncing_steps(&of()));
+    effect(move || {
+        if syncing.get() && host.connected() {
+            let sid = id();
+            if !sid.0.is_empty() {
+                untracked(|| host.follow(&sid));
+            }
+        }
+    });
+    let blocks = computed(move || if syncing.get() { Vec::new() } else { host.timeline(&of()) });
     let sent_along = computed(move || of().attached.map_or(0, |attached| attached.files));
     let pictured = computed(move || host.shows_pictures(&id()));
     effect(move || {
@@ -596,6 +605,7 @@ fn opened_feed_live(
     );
     let detail = view()
         .gap_4()
+        .style_when(move || syncing.get(), |s| s.hidden())
         .child(draft_hint)
         .child(history(
             move || blocks.get(),
@@ -643,11 +653,18 @@ fn opened_feed_live(
         .child(queued(host, id, live));
     let hide_latest =
         move || quoting.active() || (!in_stage && desk.drafts().quotes().with(|quotes| !quotes.is_empty()));
-    if in_stage {
+    let feed = if in_stage {
         following_in_stage(unfolded(detail), sent, live, hide_latest).into_element()
     } else {
         following(unfolded(detail), sent, live, hide_latest).into_element()
-    }
+    };
+    view()
+        .flex_1()
+        .min_h(px(0.0))
+        .relative()
+        .child(feed)
+        .child(when(move || syncing.get(), || waiting("Opening\u{2026}")))
+        .into_element()
 }
 
 fn queued(

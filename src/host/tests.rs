@@ -438,3 +438,29 @@ fn sort_projects_by_recent_orders_by_latest_session_or_added_time_and_preserves_
         ]
     );
 }
+
+#[test]
+fn is_syncing_session_steps_waits_for_unsynced_existing_sessions_but_not_optimistic_starts() {
+    let mut base = pending_start(1, true).summary;
+    // Optimistic placeholder before host assigns an id is never treated as syncing.
+    assert!(!is_syncing_session_steps(&base, false, false));
+
+    // Promoted local start stays on its optimistic feed while turn 1 runs.
+    base.id = SessionId("w200".into());
+    base.state = SessionState::Running;
+    base.turns = 1;
+    assert!(!is_syncing_session_steps(&base, false, true));
+
+    // A remote/existing session with turns > 0 and no steps yet IS syncing.
+    assert!(is_syncing_session_steps(&base, false, false));
+    base.state = SessionState::Done;
+    assert!(is_syncing_session_steps(&base, false, false));
+    assert!(is_syncing_session_steps(&base, false, true), "done session still waits for steps until synced");
+
+    // Once Update::Steps lands, syncing finishes.
+    assert!(!is_syncing_session_steps(&base, true, false));
+
+    // Draft / gone sessions with 0 turns do not wait for steps.
+    base.turns = 0;
+    assert!(!is_syncing_session_steps(&base, false, false));
+}
