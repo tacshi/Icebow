@@ -411,7 +411,10 @@ impl Agent {
             said.split_once("delegate to ").and_then(|(_, rest)| rest.split_once(": ")).map(|(computer, request)| {
                 ("start_session".to_owned(), json!({ "computer": computer.trim(), "request": request.trim() }))
             });
-        let used = said.lines().filter_map(|line| {
+        // A coordinator request can be followed by goal context in a separate paragraph.
+        let instructions =
+            if asked.starts_with("use alton.") { asked.split("\n\n").next().unwrap_or_default() } else { said };
+        let used = instructions.lines().filter_map(|line| {
             let (_, rest) = line.split_once("use alton.")?;
             let (tool, given) = rest.split_once(' ')?;
             Some((tool.to_owned(), serde_json::from_str::<Value>(given.trim()).ok()?))

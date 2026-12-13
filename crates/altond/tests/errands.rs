@@ -679,3 +679,99 @@ fn light_errand_rpcs_avoid_full_history_and_strip_command_catalogs() {
     assert_eq!(seeded[0].id, target_id);
     drop(light_one);
 }
+
+#[test]
+fn orchestration_routes_separate_requests_and_links_approved_local_workers() {
+    let (home, _host, own, updates) = on_its_own("orchestration");
+    let folder = home.join("workspace");
+    std::fs::create_dir_all(&folder).unwrap();
+    for args in [vec!["init", "-b", "main"], vec!["commit", "--allow-empty", "-m", "initial"]] {
+        assert!(
+            std::process::Command::new("git")
+                .current_dir(&folder)
+                .args(["-c", "user.name=Test", "-c", "user.email=test@example.org", "-c", "commit.gpgsign=false"])
+                .args(args)
+                .output()
+                .unwrap()
+                .status
+                .success()
+        );
+    }
+    let checkout = home.join("worktrees/w1/workspace");
+    assert!(own.add_project(folder.to_str().unwrap()));
+    let project = alton_proto::ProjectId("p1".into());
+    assert!(own.does(Call::EditGoal {
+        project: project.clone(),
+        id: 0,
+        edit: alton_proto::GoalEdit::Create("Release".into())
+    }));
+    let args = serde_json::json!({"request":"Look around","folders":[checkout],"agent":"Wren"});
+    let other = serde_json::json!({"request":"Tidy up","folders":[folder],"agent":"Quill"});
+    let launch = || {
+        Call::Send(Saying {
+            projects: vec![project.clone()],
+            goal: Some(1),
+            coordinate: true,
+            text: format!("use alton.start_session {args}\nuse alton.start_session {other}"),
+            ..Default::default()
+        })
+    };
+    assert!(own.does(launch()));
+    let (parent, first) = asked(&updates);
+    assert!(own.choose(&parent, &first.id, "ask"));
+    let next = sessions_when(&updates, |sessions| {
+        sessions.iter().any(|s| s.id == parent && s.request.as_ref().is_some_and(|r| r.id != first.id))
+    });
+    let second = find(&next, &parent).request.unwrap();
+    assert_ne!(first.what, second.what);
+    assert!(own.choose(&parent, &second.id, "ask"));
+    sessions_when(&updates, |sessions| both_done(sessions) && find(sessions, &parent).state == SessionState::Done);
+    let earlier = steps(&home, &parent, 1);
+    assert!(earlier.iter().any(|line| line.starts_with("**Asked.** It is done, on The Mac.")), "{earlier:?}");
+    let message = last_message(&home, &parent);
+    assert!(message.starts_with("**Asked.** It is done, on The Mac."), "{message}");
+    let (_peer, events) = device(&home);
+    let linked = until(&events, |event| match event {
+        Update::Projects(projects) => projects.iter().find(|p| p.id == project)?.goals.first().cloned(),
+        _ => None,
+    });
+    let db = rusqlite::Connection::open(home.join("state.sqlite")).unwrap();
+    let (path, made): (String, bool) = db
+        .query_row(
+            "SELECT p.path,p.made FROM session_projects p JOIN sessions s ON p.session_id=s.id
+         WHERE s.title='Look around'",
+            [],
+            |r| Ok((r.get(0)?, r.get(1)?)),
+        )
+        .unwrap();
+    assert_eq!(Path::new(&path).canonicalize().unwrap(), checkout.canonicalize().unwrap());
+    assert!(!made);
+    assert_eq!(db.query_row("SELECT count(*) FROM projects", [], |r| r.get::<_, i64>(0)).unwrap(), 1);
+    assert_eq!(linked.coordinator, Some(parent));
+    assert_eq!(linked.sessions.len(), 3);
+    assert!(!linked.completed);
+}
+
+#[test]
+fn orchestration_preserves_partial_results_when_one_worker_is_refused() {
+    let (home, _host, own, updates) = on_its_own("orchestration-refusal");
+    let look = serde_json::json!({"request":"Look around"});
+    let tidy = serde_json::json!({"request":"Tidy up"});
+    assert!(own.send(&format!("use alton.start_session {look}\nuse alton.start_session {tidy}"), &[], None, None));
+    let (parent, first) = asked(&updates);
+    let decide =
+        |r: &Request| own.choose(&parent, &r.id, if r.what.as_deref() == Some("Look around") { "ask" } else { "no" });
+    assert!(decide(&first));
+    let next = sessions_when(&updates, |sessions| {
+        sessions.iter().any(|s| s.id == parent && s.request.as_ref().is_some_and(|r| r.id != first.id))
+    });
+    let second = find(&next, &parent).request.unwrap();
+    assert!(decide(&second));
+    let done =
+        sessions_when(&updates, |sessions| sessions.iter().any(|s| s.id == parent && s.state == SessionState::Done));
+    assert!(done.iter().any(|s| s.title == "Look around"));
+    assert!(!done.iter().any(|s| s.title == "Tidy up"));
+    let result = last_message(&home, &parent);
+    assert!(steps(&home, &parent, 1).iter().any(|line| line.starts_with("**Asked.** It is done, on The Mac.")));
+    assert!(result.contains("The person said no"), "{result}");
+}

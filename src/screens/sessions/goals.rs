@@ -1,11 +1,17 @@
 use crate::{
     desk::Desk,
     host::Host,
-    keybindings::ActionId,
     ui::{STRONG, Size, Type, Variant, button, label, quiet_kept_field},
 };
 use alton_proto::{Call, Goal, GoalEdit, Project, SessionState};
 use nsh_core::prelude::*;
+
+#[derive(Clone, Copy)]
+pub(super) struct Composer {
+    pub field: crate::ui::LineField,
+    pub composing: Signal<bool>,
+    pub rex: super::rex::Open,
+}
 
 fn row(title: String, action: impl Fn() + 'static) -> impl IntoElement {
     button(Variant::Ghost, Size::Md, SharedString::from(title)).w_full().justify_start().on_press(action)
@@ -157,19 +163,47 @@ fn detail(desk: Desk, host: Host, p: &Project, g: &Goal, picking: Signal<bool>, 
         body = body.child(label(SharedString::from(g.objective.clone()), Type::Step));
     }
     if open {
-        body = body.child(button(Variant::Primary, Size::Md, "New session for goal").test_id("goal-session").on_press(
-            move || {
-                batch(|| {
-                    desk.show(&host);
-                    desk.keybindings().dispatch_action(ActionId::SessionNew);
-                    desk.start_in(&host, &project.get());
-                    host.select_goal(Some(id));
-                });
-            },
-        ));
+        let coordinator = stored(g.coordinator.clone());
+        let active = move || {
+            coordinator
+                .get()
+                .and_then(|sid| host.session(&sid))
+                .is_some_and(|s| matches!(s.state, SessionState::Running | SessionState::Waiting))
+        };
+        let composer = use_context::<Composer>().expect("session composer");
+        let prepare = move |coordinate| {
+            batch(|| {
+                desk.show(&host);
+                super::new_session(desk, composer.field, composer.composing, composer.rex);
+                desk.start_in(&host, &project.get());
+                host.select_goal(Some((id, coordinate)));
+            })
+        };
+        body = body.child(
+            button(Variant::Primary, Size::Md, move || {
+                SharedString::from(if active() { "Open coordinator" } else { "Run goal" })
+            })
+            .test_id("run-goal")
+            .disabled(move || !host.connected())
+            .on_press(move || {
+                if active()
+                    && let Some(session) = coordinator.get()
+                {
+                    desk.open_on(&host, &session);
+                    return;
+                }
+                prepare(true);
+            }),
+        );
+        body = body.child(
+            button(Variant::Default, Size::Md, "New session for goal")
+                .test_id("goal-session")
+                .on_press(move || prepare(false)),
+        );
     }
     for session in &g.sessions {
         let sid = stored(session.clone());
+        let coordinator = g.coordinator.as_ref() == Some(session);
         body = body.child(dynamic(move || {
             let Some(s) = host.session(&sid.get()) else {
                 return label(SharedString::from(sid.get().0), Type::Meta).into_element();
@@ -189,7 +223,9 @@ fn detail(desk: Desk, host: Host, p: &Project, g: &Goal, picking: Signal<bool>, 
                 Some(alton_proto::CiState::Merged) => " · Merged",
                 _ => "",
             };
-            row(format!("{state}{ci}{files} · {}", s.title), move || desk.open_on(&host, &sid.get())).into_element()
+            let role = if coordinator { "Coordinator · " } else { "" };
+            row(format!("{role}{state}{ci}{files} · {}", s.title), move || desk.open_on(&host, &sid.get()))
+                .into_element()
         }));
     }
     if open {
@@ -273,8 +309,14 @@ pub(super) fn composer(desk: Desk) -> impl IntoElement {
         let session = host.open_session();
         for p in host.projects_added() {
             for g in p.goals {
-                if draft == Some(g.id) {
-                    body = body.child(row(format!("Goal · {} · Unlink", g.title), move || host.select_goal(None)));
+                if let Some((id, coordinate)) = draft
+                    && id == g.id
+                {
+                    let mode = if coordinate { "Coordinate" } else { "Goal" };
+                    body = body.child(row(format!("{mode} · {} · Unlink", g.title), move || host.select_goal(None)));
+                    if coordinate && !g.objective.is_empty() {
+                        body = body.child(label(SharedString::from(g.objective), Type::Step));
+                    }
                 } else if session.as_ref().is_some_and(|s| g.sessions.contains(&s.id)) {
                     body = body
                         .child(label(SharedString::from(format!("Goal · {} · {}", g.title, progress(&g))), Type::Meta));

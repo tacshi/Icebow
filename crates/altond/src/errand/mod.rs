@@ -649,7 +649,10 @@ async fn run(host: Arc<Host>, entry: Arc<Entry>, mut aim: Aim, text: String, fro
         );
     }
     host.step(&entry.session, &aim.asked(&text));
+    // Goal ids and project paths are local to a host. Never forward either association to a peer.
+    let goal = if entry.here && aim.to.is_none() { host.delegated_goal(&entry.session, &aim.folders) } else { None };
     let said = Saying {
+        goal,
         text,
         session: aim.to.clone(),
         folders: aim.folders.clone(),

@@ -44,9 +44,14 @@ pub(crate) struct Begun {
     pub said: u64,
 }
 
-/// What a new session opens with, besides its places.
+pub(crate) enum GoalStart {
+    Member(i64),
+    Coordinator(i64),
+    Worker(i64, Vec<(usize, Worktree)>),
+}
+
 struct Opening<'a> {
-    goal: Option<i64>,
+    goal: Option<GoalStart>,
     title: &'a str,
     says: &'a str,
     taken: Taken<'a>,
@@ -648,7 +653,7 @@ impl Store {
         projects: &[Project],
         taken: Taken<'_>,
         from: Option<&Asker>,
-        goal: Option<i64>,
+        goal: Option<GoalStart>,
     ) -> Result<Event> {
         let asked_by = from.map(serde_json::to_string).transpose()?;
         self.open_session(

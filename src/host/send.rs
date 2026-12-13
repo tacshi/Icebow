@@ -468,11 +468,11 @@ impl Host {
         self.home.with(|home| home.as_deref().map_or_else(|| path.to_owned(), |home| from_home(path, home))).into()
     }
 
-    pub(crate) fn select_goal(&self, goal: Option<i64>) {
+    pub(crate) fn select_goal(&self, goal: Option<(i64, bool)>) {
         self.draft_goal.set(goal);
     }
 
-    pub(crate) fn selected_goal(&self) -> Option<i64> {
+    pub(crate) fn selected_goal(&self) -> Option<(i64, bool)> {
         self.draft_goal.get()
     }
 
@@ -841,7 +841,8 @@ impl Host {
         let (mentions, there) = Self::partition_pointed(pointed, &home);
         let said = move |files: Vec<String>, brought: Vec<Brought>| {
             let saying = Saying {
-                goal,
+                goal: goal.map(|(id, _)| id),
+                coordinate: goal.is_some_and(|(_, coordinate)| coordinate),
                 text,
                 projects,
                 session: open.clone(),

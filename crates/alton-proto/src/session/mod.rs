@@ -510,6 +510,8 @@ pub struct Opener {
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Goal {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub coordinator: Option<SessionId>,
     pub id: i64,
     pub title: String,
     #[serde(default, skip_serializing_if = "String::is_empty")]

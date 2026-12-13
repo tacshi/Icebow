@@ -48,7 +48,28 @@ fn link(tx: &Transaction<'_>, goal: &mut Goal, session: SessionId) -> Result<()>
     Ok(())
 }
 
-pub(super) fn link_new(tx: &Transaction<'_>, id: i64, session: i64) -> Result<()> {
+pub(super) fn link_new(tx: &Transaction<'_>, start: GoalStart, session: i64) -> Result<()> {
+    if let GoalStart::Worker(_, shared) = &start {
+        for (position, tree) in shared {
+            let changed = tx.execute(
+                "UPDATE session_projects SET path=?3, origin=path, branch=?4, made=0
+                 WHERE session_id=?1 AND position=?2 AND path=?5",
+                params![
+                    session,
+                    *position as i64,
+                    tree.at.to_string_lossy(),
+                    tree.branch,
+                    tree.origin.to_string_lossy()
+                ],
+            )?;
+            if changed != 1 {
+                bail!("The worker checkout changed. Refresh the project and retry.")
+            }
+        }
+    }
+    let id = match start {
+        GoalStart::Member(id) | GoalStart::Coordinator(id) | GoalStart::Worker(id, _) => id,
+    };
     let data: String = tx
         .query_row("SELECT data FROM goals WHERE id=?", [id], |r| r.get(0))
         .optional()?
@@ -57,7 +78,21 @@ pub(super) fn link_new(tx: &Transaction<'_>, id: i64, session: i64) -> Result<()
     if goal.completed {
         bail!("Reopen this goal first.")
     }
-    link(tx, &mut goal, SessionId(format!("w{session}")))?;
+    let session = SessionId(format!("w{session}"));
+    if matches!(start, GoalStart::Coordinator(_)) {
+        if let Some(previous) = &goal.coordinator {
+            let active: bool = tx.query_row(
+                "SELECT EXISTS(SELECT 1 FROM sessions WHERE id=? AND state IN ('running','waiting'))",
+                [row(previous)?],
+                |r| r.get(0),
+            )?;
+            if active {
+                bail!("This goal already has a running coordinator.")
+            }
+        }
+        goal.coordinator = Some(session.clone());
+    }
+    link(tx, &mut goal, session)?;
     save(tx, &goal)
 }
 
@@ -70,19 +105,55 @@ fn clean(text: String) -> Result<String> {
 }
 
 impl Store {
+    pub(crate) fn delegated_goal(&self, parent: &SessionId, folders: &[PathBuf]) -> Result<Option<i64>> {
+        let mut stmt = self.db.prepare(
+            "SELECT g.data,p.path,p.origin FROM session_projects p
+             JOIN goals g ON g.project_path=COALESCE(p.origin,p.path)
+             JOIN projects root ON root.path=g.project_path WHERE p.session_id=?",
+        )?;
+        let mut found = None;
+        let mut rows = stmt.query([row(parent)?])?;
+        while let Some(r) = rows.next()? {
+            let path = PathBuf::from(r.get::<_, String>(1)?);
+            let origin = r.get::<_, Option<String>>(2)?.map(PathBuf::from);
+            if !origin.is_some_and(|p| folders.contains(&p))
+                && !folders.iter().any(|f| crate::projects::matches_checkout(&path, f))
+            {
+                continue;
+            }
+            let goal: Goal = serde_json::from_str(&r.get::<_, String>(0)?)?;
+            if goal.completed || !goal.sessions.contains(parent) {
+                continue;
+            }
+            if found.is_some_and(|id| id != goal.id) {
+                return Ok(None);
+            }
+            found = Some(goal.id);
+        }
+        Ok(found)
+    }
+
     pub(crate) fn goal_context(&self, session: &SessionId) -> Result<String> {
         let mut stmt = self.db.prepare(
-            "SELECT data FROM goals WHERE project_path IN (
+            "SELECT data, project_path FROM goals WHERE project_path IN (
                 SELECT COALESCE(origin,path) FROM session_projects WHERE session_id=?)
              AND project_path IN (SELECT path FROM projects) ORDER BY id",
         )?;
         let mut lines = Vec::new();
-        for data in stmt.query_map([row(session)?], |r| r.get::<_, String>(0))? {
-            let g: Goal = serde_json::from_str(&data?)?;
+        for data in stmt.query_map([row(session)?], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?)))? {
+            let (data, path) = data?;
+            let g: Goal = serde_json::from_str(&data)?;
             if !g.completed && g.sessions.contains(session) {
                 let mut line = format!("- {}", g.title);
                 if !g.objective.is_empty() {
                     line.push_str(&format!(" — {}", g.objective));
+                }
+                if g.coordinator.as_ref() == Some(session) {
+                    let linked = g.sessions.iter().filter(|s| *s != session).map(|s| s.0.as_str()).collect::<Vec<_>>();
+                    line.push_str(&format!("\nBaseline checkout: {path}"));
+                    if !linked.is_empty() {
+                        line.push_str(&format!("\nLinked sessions: {}", linked.join(", ")));
+                    }
                 }
                 lines.push(line);
             }
@@ -113,6 +184,7 @@ impl Store {
                     &Goal {
                         id: tx.last_insert_rowid(),
                         title,
+                        coordinator: None,
                         objective: String::new(),
                         sessions: vec![],
                         completed: false,
@@ -135,7 +207,12 @@ impl Store {
                     Objective(s) => g.objective = if s.trim().is_empty() { String::new() } else { clean(s)? },
                     Completed(done) => g.completed = done,
                     Session(s, true) => link(&tx, &mut g, s)?,
-                    Session(s, false) => g.sessions.retain(|v| *v != s),
+                    Session(s, false) => {
+                        if g.coordinator.as_ref() == Some(&s) {
+                            g.coordinator = None;
+                        }
+                        g.sessions.retain(|v| *v != s)
+                    }
                     Create(_) | Delete => unreachable!(),
                 }
                 save(&tx, &g)?;

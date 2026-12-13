@@ -706,7 +706,7 @@ pub(crate) struct Host {
     sessions_heard: Signal<bool>,
     flush_drafts_after_snapshot: Stored<bool>,
     projects: Signal<Vec<Project>>,
-    draft_goal: Signal<Option<i64>>,
+    draft_goal: Signal<Option<(i64, bool)>>,
     chosen: Signal<Vec<ProjectId>>,
     chosen_used: Signal<bool>,
     agent: Signal<Option<String>>,

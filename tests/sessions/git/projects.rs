@@ -370,3 +370,29 @@ fn completion_review_shows_the_recorded_command_and_exit_on_desktop() -> Result<
     app.wait_for("text:/test tides \\.\\.\\. ok/")?;
     Ok(())
 }
+
+#[test]
+fn orchestration_starts_from_a_goal_on_phone() -> Result<(), String> {
+    let bench = Bench::new("goal-run");
+    let _host = bench.host_with_agent();
+    bench.project("storefront");
+    alton_client::ask_once(
+        &bench.home,
+        alton_proto::Call::EditGoal {
+            project: alton_proto::ProjectId("p1".into()),
+            id: 0,
+            edit: alton_proto::GoalEdit::Create("Review checkout".into()),
+        },
+    )
+    .unwrap();
+    let mut app = bench.touch(PHONE);
+    app.wait_for("id:goals")?;
+    app.press("id:goals")?;
+    app.press("Open · Review checkout")?;
+    app.press("id:run-goal")?;
+    app.wait_for("Coordinate · Review checkout · Unlink")?;
+    assert_eq!(app.screen().count("text:/Looked\\./")?, 0);
+    say(&mut app, "Inspect checkout before editing")?;
+    app.wait_for("Goal · Review checkout · Open")?;
+    app.wait_for("text:/Looked\\./")
+}

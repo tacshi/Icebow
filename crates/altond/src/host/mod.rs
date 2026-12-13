@@ -1301,6 +1301,14 @@ impl Host {
         self.sessions.items_after(session, cursor)
     }
 
+    pub(crate) fn delegated_goal(&self, parent: &SessionId, folders: &[String]) -> Option<i64> {
+        if folders.is_empty() {
+            return None;
+        }
+        let paths = folders.iter().filter_map(|f| crate::projects::look(f).ok()).map(|f| f.path).collect::<Vec<_>>();
+        self.shared.store().delegated_goal(parent, &paths).ok().flatten()
+    }
+
     pub(crate) fn summary(&self, session: &SessionId) -> Result<Option<SessionSummary>> {
         self.sessions.summary(session)
     }
