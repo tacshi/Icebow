@@ -354,3 +354,161 @@ fn stacked_page_constrains_tall_scroll_content_and_keeps_footer_on_screen() -> R
     app.wait_for("text:continued")?;
     Ok(())
 }
+
+#[test]
+fn stepped_aside_foot_overlay_does_not_block_taps_on_bottom_pane_dock() -> Result<(), String> {
+    use nsh_engine::{EngineConfig, Root};
+    use nsh_testing::Headless;
+
+    use crate::ui::{Icon, TerminalDockTab, steps_aside, terminal_tab_dock};
+
+    #[component]
+    fn IpadRexDockBench() -> impl IntoElement {
+        leave_room_underneath();
+        let active = signal(0_usize);
+        let added = signal(0_usize);
+        let tabs = computed(|| {
+            vec![
+                TerminalDockTab {
+                    key: "p1".into(),
+                    title: "shell 1".into(),
+                    icon: Icon::Terminal,
+                    status_dot: None,
+                    pinned: false,
+                    panes: 1,
+                    split_rects: Vec::new(),
+                    test_id: Some("ipad-dock-tab-0".into()),
+                },
+                TerminalDockTab {
+                    key: "p2".into(),
+                    title: "shell 2".into(),
+                    icon: Icon::Terminal,
+                    status_dot: None,
+                    pinned: false,
+                    panes: 1,
+                    split_rects: Vec::new(),
+                    test_id: Some("ipad-dock-tab-1".into()),
+                },
+            ]
+        });
+        let dock = terminal_tab_dock(
+            move || tabs.get(),
+            move || active.get(),
+            || false,
+            "Session panes",
+            "New pane",
+            "ipad-dock-add",
+            move |idx| active.set(idx),
+            |_| {},
+            move || added.update(|n| *n += 1),
+        );
+        let pane_body = view()
+            .flex_1()
+            .min_h(px(0.0))
+            .child(view().flex_1().child(label(move || format!("active:{} added:{}", active.get(), added.get()), Type::Body)))
+            .child(dock);
+        let side = stack(stacked("side", Some(PageBar::new(|| "Sessions".into())), || {}, view().flex_1()), None::<View>);
+        let pane = stack(stacked("pane", Some(PageBar::new(|| "crisp-atoll".into())), || {}, pane_body), None::<View>);
+        let foot = steps_aside(|| true, view().h(px(72.0)));
+        frame(
+            Top::<View>::System,
+            side,
+            pane,
+            || true,
+            None::<View>,
+            || false,
+            None::<View>,
+            foot,
+            None::<View>,
+        )
+    }
+
+    let mut config = EngineConfig::new(Root::of::<IpadRexDockBench>());
+    config.environment.os = nsh_core::platform::Os::Ios;
+    config.environment.keyboard_height = Points(0.0);
+    config.viewport = Size::new(Points(1376.0), Points(1032.0));
+    let mut app = Headless::start(config).map_err(|e| e.to_string())?;
+    app.wait_for("id:ipad-dock-tab-1")?;
+    app.wait_for("id:ipad-dock-add")?;
+
+    // Tapping the second pane tab and `+` button at the bottom of the right pane must pass
+    // through the stepped-aside composer overlay (`below` / `foot`).
+    app.press("id:ipad-dock-tab-1")?;
+    app.wait_for("text:active:1 added:0")?;
+    app.press("id:ipad-dock-add")?;
+    app.wait_for("text:active:1 added:1")?;
+
+    // Verify phone single-pane layout with keyboard closed as well.
+    #[component]
+    fn PhoneRexDockBench() -> impl IntoElement {
+        leave_room_underneath();
+        let active = signal(0_usize);
+        let added = signal(0_usize);
+        let tabs = computed(|| {
+            vec![
+                TerminalDockTab {
+                    key: "p1".into(),
+                    title: "shell 1".into(),
+                    icon: Icon::Terminal,
+                    status_dot: None,
+                    pinned: false,
+                    panes: 1,
+                    split_rects: Vec::new(),
+                    test_id: Some("phone-dock-tab-0".into()),
+                },
+                TerminalDockTab {
+                    key: "p2".into(),
+                    title: "shell 2".into(),
+                    icon: Icon::Terminal,
+                    status_dot: None,
+                    pinned: false,
+                    panes: 1,
+                    split_rects: Vec::new(),
+                    test_id: Some("phone-dock-tab-1".into()),
+                },
+            ]
+        });
+        let dock = terminal_tab_dock(
+            move || tabs.get(),
+            move || active.get(),
+            || false,
+            "Session panes",
+            "New pane",
+            "phone-dock-add",
+            move |idx| active.set(idx),
+            |_| {},
+            move || added.update(|n| *n += 1),
+        );
+        let rex_body = view()
+            .flex_1()
+            .min_h(px(0.0))
+            .child(view().flex_1().child(label(move || format!("phone:{} added:{}", active.get(), added.get()), Type::Body)))
+            .child(dock);
+        let under = stacked("under", None, || {}, view().flex_1());
+        let over = stacked("rex", Some(PageBar::new(|| "crisp-atoll".into())), || {}, rex_body);
+        let foot = steps_aside(|| true, view().h(px(72.0)));
+        frame(
+            Top::<View>::System,
+            stack(under, Some(over)),
+            None::<View>,
+            || true,
+            None::<View>,
+            || false,
+            None::<View>,
+            foot,
+            None::<View>,
+        )
+    }
+
+    let mut phone_cfg = EngineConfig::new(Root::of::<PhoneRexDockBench>());
+    phone_cfg.environment.os = nsh_core::platform::Os::Ios;
+    phone_cfg.environment.keyboard_height = Points(0.0);
+    phone_cfg.viewport = Size::new(Points(390.0), Points(844.0));
+    let mut phone = Headless::start(phone_cfg).map_err(|e| e.to_string())?;
+    phone.wait_for("id:phone-dock-tab-1")?;
+    phone.press("id:phone-dock-tab-1")?;
+    phone.wait_for("text:phone:1 added:0")?;
+    phone.press("id:phone-dock-add")?;
+    phone.wait_for("text:phone:1 added:1")?;
+    Ok(())
+}
