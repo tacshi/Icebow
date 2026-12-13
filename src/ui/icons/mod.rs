@@ -385,7 +385,7 @@ impl Icon {
                 r#"<path d="M21 12v3a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h7"/><path d="M15 3h6v6"/><path d="m13 11 8-8"/>"#
             }
             Icon::Rex => {
-                r#"<path d="M21 16V8a2 2 0 0 0-1-1.73l-7-4a2 2 0 0 0-2 0l-7 4A2 2 0 0 0 3 8v8a2 2 0 0 0 1 1.73l7 4a2 2 0 0 0 2 0l7-4A2 2 0 0 0 21 16z"/><path d="m9 10 2.5 2L9 14"/><line x1="13" x2="16" y1="14" y2="14"/>"#
+                r#"<path stroke="none" fill="currentColor" fill-rule="evenodd" d="M9.38 1.5C7.96 1.73 9.06 4.06 7.41 4.13C6.64 4.16 6.16 3.43 5.44 3.55C3.36 3.91 5.92 6.17 4.22 7.07C3.44 7.49 1.58 6.92 1.82 8.38C2 9.46 3.47 9.74 3.33 11.01C3.21 12.11 1.85 11.81 1.81 12.98C1.76 14.53 4.42 14.03 3.89 15.61C3.7 16.16 3.03 16.35 2.87 16.93C2.51 18.22 4.34 18.28 4.78 19.18C5.74 21.16 7.84 22.55 10.04 22.5C12.2 22.46 14.38 20.95 15.05 18.9C13.6 18.55 12.25 18.25 11.13 17.58C13.95 17.24 16.93 16.68 19.24 14.82C20.81 13.56 22.1 11.74 22.19 9.7C22.3 7.3 20.65 5.16 18.58 4.03C16.34 2.8 13.81 2.7 11.35 2.8C10.74 2.31 10.25 1.36 9.38 1.5ZM9.13 10.59C10 10.47 10.83 11.28 10.98 12.4C11.14 13.52 10.57 14.53 9.71 14.65C8.84 14.77 8.01 13.96 7.86 12.84C7.7 11.72 8.27 10.71 9.13 10.59Z"/>"#
             }
             Icon::More => {
                 r#"<circle cx="12" cy="12" r="1.2" fill="currentColor"/><circle cx="19" cy="12" r="1.2" fill="currentColor"/><circle cx="5" cy="12" r="1.2" fill="currentColor"/>"#
@@ -402,7 +402,7 @@ impl Icon {
     pub fn bar_symbol(self) -> String {
         format!(
             r##"<svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="#000" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round">{}</svg>"##,
-            self.body()
+            self.body().replace("currentColor", "#000")
         )
     }
 }
@@ -520,6 +520,26 @@ mod tests {
             right_foot[3] > 200 && right_foot[2] > right_foot[0],
             "lower foot should carry blue base: {right_foot:?}"
         );
+    }
+
+    #[test]
+    fn rex_logo_is_monochrome_and_keeps_eye_and_mouth_cutouts_transparent() {
+        let body = Icon::Rex.body();
+        assert!(body.contains(r#"stroke="none""#), "Rex logo must suppress outer stroke");
+        assert!(body.contains(r#"fill="currentColor""#), "Rex logo should inherit desaturated monochrome text color");
+        let markup = Icon::Rex.bar_symbol();
+        assert!(!markup.contains("currentColor"), "bar_symbol should resolve currentColor for template tinting");
+        let drawing = nsh_core::svg::drawing(&markup).expect("valid Rex vector drawing");
+        assert!(!drawing.ops.is_empty());
+        let raster = nsh_core::svg::rasterize_scaled(markup.as_bytes(), 1.0).expect("valid 24x24 Rex raster");
+        assert_eq!((raster.width, raster.height), (24, 24));
+        let alpha_at = |x: u32, y: u32| -> u8 { raster.pixels[((y * 24 + x) * 4 + 3) as usize] };
+        assert_eq!(alpha_at(1, 1), 0, "top-left corner outside logo must be transparent");
+        assert_eq!(alpha_at(22, 22), 0, "bottom-right corner outside logo must be transparent");
+        assert_eq!(alpha_at(9, 12), 0, "eye cutout must be transparent");
+        assert_eq!(alpha_at(16, 18), 0, "mouth notch must be transparent");
+        assert!(alpha_at(15, 10) > 200, "snout interior must be opaque");
+        assert!(alpha_at(10, 20) > 200, "lower jaw interior must be opaque");
     }
 
     #[test]
