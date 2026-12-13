@@ -3,6 +3,13 @@
 <head>
   <title>Repo Memory</title>
   <style>
+    [hidden] {
+      display: none !important;
+    }
+    html, body {
+      max-width: 100%;
+      overflow-x: hidden;
+    }
     body {
       padding: 16px;
       display: flex;
@@ -17,47 +24,118 @@
       display: flex;
       flex-direction: column;
       gap: 8px;
+      min-width: 0;
+      max-width: 100%;
     }
     .row {
       display: flex;
       gap: 8px;
       align-items: center;
+      min-width: 0;
     }
-    select, input, textarea {
+    .row-between {
+      justify-content: space-between;
+    }
+    input, select, textarea {
       background: var(--alton-bg);
       color: var(--alton-fg);
       border: 1px solid var(--alton-border);
       border-radius: 7px;
-      padding: 7px 10px;
       font-size: 12.5px;
       font-family: inherit;
+      line-height: 1.35;
+      min-width: 0;
+      -webkit-appearance: none;
+      appearance: none;
     }
-    textarea, input {
+    input, select {
+      height: 34px;
+      padding: 0 10px;
+    }
+    input, textarea {
+      flex: 1 1 0;
       width: 100%;
+    }
+    textarea {
+      padding: 8px 10px;
+      resize: vertical;
+      min-height: 54px;
+    }
+    input:focus, select:focus, textarea:focus {
+      outline: none;
+      border-color: var(--alton-accent);
+    }
+    input:disabled, select:disabled, textarea:disabled {
+      opacity: 0.55;
+      cursor: not-allowed;
+    }
+    select option {
+      background: var(--alton-card);
+      color: var(--alton-fg);
+    }
+    .select-wrap {
+      position: relative;
+      display: inline-flex;
+      align-items: center;
+      flex-shrink: 0;
+    }
+    .select-wrap select {
+      padding-right: 28px;
+      cursor: pointer;
+    }
+    .select-wrap svg {
+      position: absolute;
+      right: 9px;
+      width: 12px;
+      height: 12px;
+      color: var(--alton-muted-fg);
+      pointer-events: none;
     }
     button {
       background: var(--alton-accent);
       color: var(--alton-accent-fg);
-      border: none;
+      border: 1px solid transparent;
       border-radius: 7px;
-      padding: 7px 12px;
+      height: 34px;
+      padding: 0 12px;
       font-size: 12.5px;
       font-weight: 600;
+      font-family: inherit;
+      line-height: 1;
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
       cursor: pointer;
       white-space: nowrap;
+      flex-shrink: 0;
+      -webkit-appearance: none;
+      appearance: none;
+    }
+    button:hover:not(:disabled) {
+      opacity: 0.9;
+    }
+    button:focus-visible {
+      outline: 2px solid var(--alton-accent);
+      outline-offset: 1px;
+    }
+    button:disabled {
+      opacity: 0.45;
+      cursor: not-allowed;
     }
     button.ghost {
       background: var(--alton-muted);
       color: var(--alton-fg);
-      border: 1px solid var(--alton-border);
+      border-color: var(--alton-border);
       font-weight: 500;
-      padding: 5px 9px;
+      height: 28px;
+      padding: 0 10px;
       font-size: 11.5px;
     }
     .list {
       display: flex;
       flex-direction: column;
       gap: 8px;
+      min-width: 0;
     }
     .item {
       background: var(--alton-card);
@@ -68,9 +146,23 @@
       justify-content: space-between;
       align-items: flex-start;
       gap: 10px;
+      min-width: 0;
+      max-width: 100%;
+    }
+    .item-main {
+      flex: 1 1 0;
+      min-width: 0;
+    }
+    .item-head {
+      display: flex;
+      align-items: center;
+      gap: 6px;
+      flex-wrap: wrap;
+      min-width: 0;
     }
     .badge {
-      display: inline-block;
+      display: inline-flex;
+      align-items: center;
       font-size: 11px;
       font-weight: 600;
       padding: 2px 7px;
@@ -78,35 +170,49 @@
       background: var(--alton-muted);
       color: var(--alton-fg);
       border: 1px solid var(--alton-border);
-      margin-right: 6px;
+      white-space: nowrap;
+      flex-shrink: 0;
     }
     .text {
       font-size: 12.5px;
       line-height: 1.45;
-      margin-top: 4px;
+      margin-top: 5px;
+      overflow-wrap: anywhere;
+      word-break: break-word;
     }
     .meta {
       font-size: 11.5px;
       color: var(--alton-muted-fg);
+      min-width: 0;
+      overflow-wrap: anywhere;
+      word-break: break-word;
+    }
+    .meta.error {
+      color: #ef4444;
     }
   </style>
 </head>
 <body>
   <div class="card">
     <div class="row">
-      <select id="kindSelect">
-        <option value="pitfall">Pitfall</option>
-        <option value="convention">Convention</option>
-        <option value="note">Note</option>
-      </select>
+      <div class="select-wrap">
+        <select id="kindSelect" aria-label="Note category">
+          <option value="pitfall">Pitfall</option>
+          <option value="convention">Convention</option>
+          <option value="note">Note</option>
+        </select>
+        <svg viewBox="0 0 12 12" fill="none" aria-hidden="true">
+          <path d="M3 4.5L6 7.5L9 4.5" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/>
+        </svg>
+      </div>
       <input id="tagsInput" type="text" placeholder="Tags (comma-separated, optional)">
     </div>
     <div class="row">
       <textarea id="noteInput" rows="2" placeholder="Record a repository pitfall or convention for future turns…"></textarea>
       <button id="saveBtn" type="button">Remember</button>
     </div>
-    <div class="row" style="justify-content: space-between;">
-      <span id="statusMeta" class="meta">0 notes</span>
+    <div class="row row-between">
+      <span id="statusMeta" class="meta">0 stored notes</span>
       <button id="clearAutoBtn" class="ghost" type="button">Clear auto notes</button>
     </div>
   </div>
@@ -117,43 +223,59 @@
     const kindEl = document.getElementById('kindSelect');
     const tagsEl = document.getElementById('tagsInput');
     const noteEl = document.getElementById('noteInput');
+    const saveBtn = document.getElementById('saveBtn');
+    const clearAutoBtn = document.getElementById('clearAutoBtn');
     const metaEl = document.getElementById('statusMeta');
     const listEl = document.getElementById('entriesList');
 
-    document.getElementById('saveBtn').onclick = async () => {
+    function setMeta(text, isError) {
+      metaEl.textContent = text;
+      metaEl.className = isError ? 'meta error' : 'meta';
+    }
+
+    saveBtn.onclick = async () => {
       const text = noteEl.value.trim();
       if (!text) return;
       const tags = tagsEl.value
         .split(',')
         .map((t) => t.trim())
         .filter(Boolean);
+      saveBtn.disabled = true;
       try {
         await window.alton.call('remember', { kind: kindEl.value, text, tags });
         noteEl.value = '';
         tagsEl.value = '';
       } catch (e) {
-        metaEl.textContent = e.message || String(e);
+        setMeta(e.message || String(e), true);
+      } finally {
+        saveBtn.disabled = false;
       }
     };
 
-    document.getElementById('clearAutoBtn').onclick = async () => {
+    clearAutoBtn.onclick = async () => {
+      clearAutoBtn.disabled = true;
       try {
         await window.alton.call('clear_auto', {});
       } catch (e) {
-        metaEl.textContent = e.message || String(e);
+        setMeta(e.message || String(e), true);
+      } finally {
+        clearAutoBtn.disabled = false;
       }
     };
 
     function render(state) {
       const entries = Array.isArray(state?.entries) ? state.entries : [];
-      metaEl.textContent = `${entries.length} stored ${entries.length === 1 ? 'note' : 'notes'}`;
+      setMeta(`${entries.length} stored ${entries.length === 1 ? 'note' : 'notes'}`, false);
       listEl.innerHTML = '';
       for (const entry of entries) {
         const row = document.createElement('div');
         row.className = 'item';
 
         const left = document.createElement('div');
+        left.className = 'item-main';
+
         const head = document.createElement('div');
+        head.className = 'item-head';
         const badge = document.createElement('span');
         badge.className = 'badge';
         badge.textContent = entry.kind || 'note';
@@ -177,7 +299,13 @@
         delBtn.type = 'button';
         delBtn.textContent = 'Forget';
         delBtn.onclick = async () => {
-          await window.alton.call('forget', { id: entry.id });
+          delBtn.disabled = true;
+          try {
+            await window.alton.call('forget', { id: entry.id });
+          } catch (e) {
+            setMeta(e.message || String(e), true);
+            delBtn.disabled = false;
+          }
         };
 
         row.appendChild(left);
