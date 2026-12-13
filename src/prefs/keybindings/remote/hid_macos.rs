@@ -482,7 +482,8 @@ struct OpaqueCGEvent {
 }
 
 unsafe impl objc2::encode::RefEncode for OpaqueCGEvent {
-    const ENCODING_REF: objc2::encode::Encoding = objc2::encode::Encoding::Struct("__CGEvent", &[]);
+    const ENCODING_REF: objc2::encode::Encoding =
+        objc2::encode::Encoding::Pointer(&objc2::encode::Encoding::Struct("__CGEvent", &[]));
 }
 
 unsafe extern "C" fn on_cgevent_tap(
@@ -526,7 +527,10 @@ unsafe extern "C" fn on_cgevent_tap(
         };
         if swallow { ptr::null_mut() } else { event }
     }))
-    .unwrap_or(event)
+    .unwrap_or_else(|_| {
+        log::warn!("remote CGEventTap callback panicked for event_type={event_type}");
+        event
+    })
 }
 
 fn decode_sys_defined(cg_event: *mut c_void) -> Option<(i16, isize)> {
@@ -628,4 +632,47 @@ unsafe fn device_string_prop(device: *mut c_void, key: &CStr) -> Option<String> 
     }
     let text = unsafe { CStr::from_ptr(buf.as_ptr().cast()) }.to_string_lossy().trim().to_owned();
     (!text.is_empty()).then_some(text)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn decode_sys_defined_reads_volume_aux_events_off_main_thread() {
+        let handle = std::thread::spawn(|| {
+            autoreleasepool(|_| {
+                use objc2_app_kit::{NSEvent, NSEventModifierFlags, NSEventType};
+                use objc2_core_foundation::CGPoint;
+
+                for (subtype, key_type, flags) in [
+                    (NX_SUBTYPE_AUX_CONTROL_BUTTONS, 0_isize, 0x0A_isize),
+                    (NX_SUBTYPE_AUX_CONTROL_BUTTONS, 0_isize, 0x0B_isize),
+                    (NX_SUBTYPE_AUX_CONTROL_BUTTONS, 1_isize, 0x0A_isize),
+                    (NX_SUBTYPE_AUX_CONTROL_BUTTONS, 1_isize, 0x0B_isize),
+                    (NX_SUBTYPE_POWER_KEY, 0_isize, 0_isize),
+                    (NX_SUBTYPE_SLEEP_EVENT, 0_isize, 0_isize),
+                ] {
+                    let data1 = (key_type << 16) | (flags << 8);
+                    let ev = NSEvent::otherEventWithType_location_modifierFlags_timestamp_windowNumber_context_subtype_data1_data2(
+                        NSEventType::SystemDefined,
+                        CGPoint::new(0.0, 0.0),
+                        NSEventModifierFlags::empty(),
+                        0.0,
+                        0,
+                        None,
+                        subtype,
+                        data1,
+                        -1,
+                    )
+                    .expect("synthetic NX_SYSDEFINED NSEvent");
+                    let cg: *const OpaqueCGEvent = unsafe { msg_send![&*ev, CGEvent] };
+                    assert!(!cg.is_null(), "NSEvent should yield a CGEvent");
+                    let decoded = decode_sys_defined(cg.cast_mut().cast());
+                    assert_eq!(decoded, Some((subtype, data1)));
+                }
+            });
+        });
+        handle.join().expect("decode_sys_defined panicked on background thread");
+    }
 }
