@@ -250,11 +250,25 @@ pub(in crate::screens) struct Open {
     active: Signal<Option<ActiveRex>>,
     prefer_blocked: Signal<Option<(Host, bool)>>,
     sidebar_tab: Signal<SidebarTab>,
+    focus_tick: Signal<u64>,
 }
 
 impl Open {
     pub(in crate::screens) fn new() -> Self {
-        Self { active: signal(None), prefer_blocked: signal(None), sidebar_tab: signal(SidebarTab::Alton) }
+        Self {
+            active: signal(None),
+            prefer_blocked: signal(None),
+            sidebar_tab: signal(SidebarTab::Alton),
+            focus_tick: signal(0),
+        }
+    }
+
+    pub(in crate::screens) fn focus_tick(self) -> u64 {
+        self.focus_tick.get()
+    }
+
+    pub(in crate::screens) fn refocus(self) {
+        self.focus_tick.update(|tick| *tick += 1);
     }
 
     pub(in crate::screens) fn tab(self) -> SidebarTab {
@@ -352,9 +366,6 @@ impl Open {
         let host_id = target.host_id.clone();
         let session_id = target.session_id.clone();
         let block_id = target.block_id.clone();
-        if !is_desktop() {
-            dismiss_keyboard();
-        }
         batch(|| {
             desk.set_glancing(false);
             for other in desk.hosts() {
@@ -366,6 +377,7 @@ impl Open {
             self.prefer_blocked.set(None);
             self.sidebar_tab.set(SidebarTab::Rex);
             self.active.set(Some(ActiveRex::Pane { host, target }));
+            self.refocus();
         });
         host.rex_watch(Some((host_id, session_id, block_id, Some(DEFAULT_READ_LINES))));
     }
