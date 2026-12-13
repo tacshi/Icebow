@@ -1369,3 +1369,35 @@ async fn end_to_end_hosts_list_discovery_and_unix_transport_against_real_rex_ser
     let _ = cloud_srv.kill().await;
     let _ = std::fs::remove_dir_all(&tmp);
 }
+
+#[test]
+fn select_program_status_prefers_finished_root_over_stale_child_blocked_and_falls_back_to_title() {
+    use super::query::select_program_status;
+
+    // Stale child `blocked` record must not override a root record that already finished (`done`/`idle`).
+    let records = vec![
+        json!({ "id": "tool/1", "state": "blocked", "kind": "permission", "message": "Old tool" }),
+        json!({ "id": "", "state": "done", "message": "Review complete" }),
+    ];
+    assert_eq!(select_program_status(&records), (Some("done".into()), None, Some("Review complete".into())));
+
+    // When root is still `working`, an active child `blocked` record surfaces with its prompt context.
+    let active_child = vec![
+        json!({ "state": "working", "message": "Running checks" }),
+        json!({ "id": "step/1", "state": "blocked", "kind": "permission", "title": "Approve deploy?" }),
+    ];
+    assert_eq!(
+        select_program_status(&active_child),
+        (Some("blocked".into()), Some("permission".into()), Some("Approve deploy?".into()))
+    );
+
+    // Multiple child `blocked` records pick the most recent one.
+    let multi_blocked = vec![
+        json!({ "id": "a", "state": "blocked", "kind": "permission", "message": "Older prompt" }),
+        json!({ "id": "b", "state": "blocked", "kind": "question", "message": "Latest prompt" }),
+    ];
+    assert_eq!(
+        select_program_status(&multi_blocked),
+        (Some("blocked".into()), Some("question".into()), Some("Latest prompt".into()))
+    );
+}

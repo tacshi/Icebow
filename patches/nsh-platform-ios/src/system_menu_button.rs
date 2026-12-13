@@ -11,7 +11,11 @@
 //! `accessibilityLabel`, with `accessibilityHint` describing its action):
 //! the app's content under it is drawn, not read twice.
 
-use std::{cell::Cell, ptr::NonNull, rc::Rc};
+use std::{
+    cell::{Cell, RefCell},
+    ptr::NonNull,
+    rc::Rc,
+};
 
 use block2::RcBlock;
 use dispatch2::{DispatchQueue, MainThreadBound};
@@ -19,13 +23,14 @@ use nsh_core::JsonValue;
 use objc2::{
     ClassType, MainThreadMarker, MainThreadOnly, define_class, msg_send,
     rc::{Retained, Weak},
+    runtime::ProtocolObject,
 };
 use objc2_foundation::{NSArray, NSObject, NSString};
 use objc2_ui_kit::{
     UIAction, UIButton, UIButtonType, UIColor, UIContextMenuConfiguration,
-    UIContextMenuInteraction, UIControl, UIImage, UIMenu, UIMenuElement, UIMenuElementAttributes,
-    UIMenuElementState, UIMenuOptions, UIPreviewParameters, UIResponder, UITargetedPreview, UIView,
-    UIWindow,
+    UIContextMenuInteraction, UIContextMenuInteractionAnimating, UIControl, UIImage, UIMenu,
+    UIMenuElement, UIMenuElementAttributes, UIMenuElementState, UIMenuOptions,
+    UIPreviewParameters, UIResponder, UITargetedPreview, UIView, UIWindow,
 };
 
 use crate::component::{ComponentContext, ComponentFactory, NativeComponent};
@@ -216,6 +221,46 @@ fn level(
     NSArray::from_retained_slice(&made)
 }
 
+thread_local! {
+    /// Active `NshMenuButton` pointers currently presenting a system `UIMenu` on the main thread.
+    static PRESENTING: RefCell<Vec<usize>> = const { RefCell::new(Vec::new()) };
+}
+
+/// Whether any `MenuButton` is currently presenting a system `UIMenu` on the main thread.
+pub(crate) fn is_presenting() -> bool {
+    PRESENTING.with(|list| !list.borrow().is_empty())
+}
+
+fn begin_presenting(button: &NshMenuButton) {
+    let key = button as *const NshMenuButton as usize;
+    PRESENTING.with(|list| {
+        let mut list = list.borrow_mut();
+        if !list.contains(&key) {
+            list.push(key);
+        }
+    });
+}
+
+fn end_presenting(button: &NshMenuButton) {
+    let key = button as *const NshMenuButton as usize;
+    let cleared = PRESENTING.with(|list| {
+        let mut list = list.borrow_mut();
+        let before = list.len();
+        list.retain(|&id| id != key);
+        before != list.len() && list.is_empty()
+    });
+    if cleared {
+        let mut cur = button.superview();
+        while let Some(view) = cur {
+            if let Some(root) = view.downcast_ref::<crate::surface::RootView>() {
+                root.system_menu_ended();
+                break;
+            }
+            cur = view.superview();
+        }
+    }
+}
+
 define_class!(
     /// The transparent button over a `MenuButton`'s content: inside its
     /// element it is all VoiceOver reaches.
@@ -248,6 +293,9 @@ define_class!(
         // attached here, unlike in `didMoveToWindow`.
         #[unsafe(method(willMoveToWindow:))]
         fn will_move_to_window(&self, window: Option<&UIWindow>) {
+            if window.is_none() {
+                end_presenting(self);
+            }
             if window.is_none()
                 && let Some(element) = self.superview().and_then(|c| c.superview())
             {
@@ -294,6 +342,46 @@ define_class!(
                 ]
             };
             self.trigger_preview().or(button)
+        }
+
+        // Track menu presentation lifecycle so transient keyboard hides while UIKit displays a
+        // `UIMenu` do not shift anchored layouts (such as lifted composers) away from the menu.
+        #[unsafe(method(contextMenuInteraction:willDisplayMenuForConfiguration:animator:))]
+        fn will_display_menu(
+            &self,
+            interaction: &UIContextMenuInteraction,
+            configuration: &UIContextMenuConfiguration,
+            animator: Option<&ProtocolObject<dyn UIContextMenuInteractionAnimating>>,
+        ) {
+            begin_presenting(self);
+            // SAFETY: calling UIControl's superclass implementation.
+            let () = unsafe {
+                msg_send![
+                    super(self),
+                    contextMenuInteraction: interaction,
+                    willDisplayMenuForConfiguration: configuration,
+                    animator: animator
+                ]
+            };
+        }
+
+        #[unsafe(method(contextMenuInteraction:willEndForConfiguration:animator:))]
+        fn will_end_menu(
+            &self,
+            interaction: &UIContextMenuInteraction,
+            configuration: &UIContextMenuConfiguration,
+            animator: Option<&ProtocolObject<dyn UIContextMenuInteractionAnimating>>,
+        ) {
+            // SAFETY: calling UIControl's superclass implementation.
+            let () = unsafe {
+                msg_send![
+                    super(self),
+                    contextMenuInteraction: interaction,
+                    willEndForConfiguration: configuration,
+                    animator: animator
+                ]
+            };
+            end_presenting(self);
         }
 
         // The menu goes back into the same view it came from.

@@ -450,4 +450,20 @@ mod tests {
         assert_eq!(tui.line(0).text(), "header");
         assert_eq!(tui.line(5).text(), "STATUS");
     }
+
+    #[test]
+    fn restore_snapshot_preserves_hidden_cursor_for_custom_tui_carets() {
+        let mut server = Ghostty::new(TerminalSize::new(48, 12), 100).unwrap();
+        // Full-screen TUIs like agy hide the hardware cursor (DECTCEM off) and draw their own
+        // reverse-video caret in the input box while printing a bottom status line ending at "high".
+        server.feed(b"\x1b[?25l> \x1b[7m \x1b[0m\r\n? for shortcuts   auto . Gemini . high");
+        assert!(server.cursor().is_none());
+
+        let snap = ghostty_vt::snapshot::encode(&server.term).unwrap();
+        let mut client = Ghostty::new(TerminalSize::new(48, 12), 100).unwrap();
+        let consumed = client.restore_snapshot(snap.as_ref()).unwrap().unwrap();
+        assert_eq!(consumed, snap.len());
+        assert!(client.cursor().is_none(), "restored snapshot must keep DECTCEM hidden");
+        assert!(client.line(1).text().ends_with("high"));
+    }
 }

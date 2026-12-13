@@ -160,6 +160,9 @@ pub(crate) struct RootViewIvars {
     /// The height over the view UIKit last reported of the keyboard, which
     /// it may not cover ([`RootView::keyboard_cover`]).
     keyboard_reported: Cell<f32>,
+    /// A keyboard height reduction deferred while a `MenuButton`'s system `UIMenu` is open so
+    /// anchored triggers stay pinned beside the menu until it closes.
+    keyboard_deferred: Cell<Option<crate::mount::KeyboardMotion>>,
     /// Whether the app is in use where the surface shows, as the
     /// notifications of its window's scene said last (the application's
     /// while it has none: [`RootView::observe_lifecycle`]).
@@ -417,6 +420,7 @@ impl RootView {
             on_hot_failed: Arc::new(MainThreadBound::new(RefCell::new(None), mtm)),
             keyboard: Cell::new((0.0, 250.0)),
             keyboard_reported: Cell::new(0.0),
+            keyboard_deferred: Cell::new(None),
             lifecycle: Cell::new(lifecycle(mtm)),
             environment: Cell::new(None),
             host: Cell::default(),
@@ -1028,7 +1032,23 @@ impl RootView {
             duration,
             start,
         };
-        self.cover(self.keyboard_cover(reported), motion);
+        let target = self.keyboard_cover(reported);
+        if crate::system_menu_button::is_presenting() && target < self.ivars().keyboard.get().0 {
+            self.ivars().keyboard_deferred.set(Some(motion));
+            return;
+        }
+        self.ivars().keyboard_deferred.set(None);
+        self.cover(target, motion);
+    }
+
+    /// Flushes any keyboard height reduction that was deferred while a system `UIMenu` was open.
+    pub(crate) fn system_menu_ended(&self) {
+        if let Some(motion) = self.ivars().keyboard_deferred.take() {
+            let target = self.keyboard_cover(self.ivars().keyboard_reported.get());
+            if (target - self.ivars().keyboard.get().0).abs() > 0.5 {
+                self.cover(target, motion);
+            }
+        }
     }
 
     /// A hardware keyboard was attached or detached: what the keyboard

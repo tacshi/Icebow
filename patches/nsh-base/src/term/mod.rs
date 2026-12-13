@@ -357,7 +357,15 @@ impl SinkText {
             .take_while(|(a, b)| a == b)
             .map(|(a, _)| a.len_utf8())
             .sum();
-        let typed = text[shared..].to_owned();
+        let mut typed = String::new();
+        // An in-place suffix edit (e.g. keyboard autocorrect / replacement sharing a non-empty
+        // prefix with what was already sent) must erase the replaced tail before sending the new
+        // suffix, whereas a full platform reset (`shared == 0`) sends only the new text.
+        if shared > 0 && shared < self.sent.len() {
+            let removed = self.sent[shared..].chars().count();
+            typed.extend(std::iter::repeat_n(BACKSPACE, removed));
+        }
+        typed.push_str(&text[shared..]);
         text.clone_into(&mut self.sent);
         typed
     }
@@ -580,10 +588,13 @@ impl Term {
     /// correct). An edit like the user's, reported as a change that only
     /// deletes, so nothing goes to the program.
     fn clear_input(&self) {
-        let typed = self.sink_text.borrow().sent.encode_utf16().count() as u32;
-        if typed > 0 {
+        let should_clear = {
+            let sink = self.sink_text.borrow();
+            !sink.composing && !sink.sent.is_empty()
+        };
+        if should_clear {
             self.sink_text.borrow_mut().clearing = true;
-            self.sink.set_selection(0, typed);
+            self.sink.set_selection(0, u32::MAX);
             self.sink.insert_text("");
         }
     }
@@ -1119,32 +1130,72 @@ fn text_width(text: &str) -> usize {
     text.chars().map(|c| c.width().unwrap_or(0)).sum()
 }
 
+/// Whether `c` is a block-element / mosaic graphic glyph (such as half-blocks `▀`/`▄` used to
+/// render pixel art and logos with adjacent 24-bit RGB foreground and background colors).
+fn is_block_graphic(c: char) -> bool {
+    matches!(c, '\u{2580}'..='\u{259F}' | '\u{1FB00}'..='\u{1FB3B}')
+}
+
+/// Whether `text` is drawn purely from block-element graphics (and whitespace), where forcing
+/// WCAG text contrast between `fg` and `bg` would distort adjacent pixel colors.
+fn is_graphic_run(text: &str) -> bool {
+    let mut saw_graphic = false;
+    for c in text.chars() {
+        if c.is_whitespace() {
+            continue;
+        }
+        if !is_block_graphic(c) {
+            return false;
+        }
+        saw_graphic = true;
+    }
+    saw_graphic
+}
+
 /// A run's text and cell colors, `None` the defaults, swapped when it is
 /// inverse (the defaults then the theme's, in either appearance). Text of a
 /// color of its own keeps [`LEAST_CONTRAST`] with its cell, or with the
 /// theme's background where the cell has none, in each appearance.
 fn colors(s: TerminalStyle) -> (Option<AdaptiveColor>, Option<AdaptiveColor>) {
+    colors_with_contrast(s, true)
+}
+
+fn colors_with_contrast(
+    s: TerminalStyle,
+    enforce_contrast: bool,
+) -> (Option<AdaptiveColor>, Option<AdaptiveColor>) {
     let theme = theme();
+    colors_for_theme(s, theme.foreground, theme.background, enforce_contrast)
+}
+
+fn colors_for_theme(
+    s: TerminalStyle,
+    default_fg: AdaptiveColor,
+    default_bg: AdaptiveColor,
+    enforce_contrast: bool,
+) -> (Option<AdaptiveColor>, Option<AdaptiveColor>) {
     let (fg, bg) = (s.fg.map(adaptive), s.bg.map(adaptive));
     let (fg, bg) = match s.inverse {
         false => (fg, bg),
-        true => (
-            Some(bg.unwrap_or(theme.background)),
-            Some(fg.unwrap_or(theme.foreground)),
-        ),
+        true => (Some(bg.unwrap_or(default_bg)), Some(fg.unwrap_or(default_fg))),
     };
-    let under = bg.unwrap_or(theme.background);
-    let fg = fg.map(|fg| AdaptiveColor {
-        light: readable(fg.light, under.light),
-        dark: readable(fg.dark, under.dark),
-    });
+    let fg = if enforce_contrast {
+        let under = bg.unwrap_or(default_bg);
+        fg.map(|fg| AdaptiveColor {
+            light: readable(fg.light, under.light),
+            dark: readable(fg.dark, under.dark),
+        })
+    } else {
+        fg
+    };
     (fg, bg)
 }
 
 fn run_view(run: TerminalRun) -> AnyElement {
     let s = run.style;
+    let graphic = is_graphic_run(&run.text);
     let mut el = text(run.text);
-    if let (Some(fg), _) = colors(s) {
+    if let (Some(fg), _) = colors_with_contrast(s, !graphic) {
         el = el.text_color(fg);
     }
     if s.bold {
@@ -1752,6 +1803,45 @@ mod tests {
         let red = color(TerminalColor::Indexed(1), &ANSI_LIGHT);
         assert_eq!(readable(red, paper), red);
         assert_eq!(readable(hex(0xe5e5e5), ink), hex(0xe5e5e5));
+    }
+
+    #[test]
+    fn block_graphic_runs_preserve_true_rgb_colors_without_contrast_crushing() {
+        assert!(is_graphic_run("▀▄█"));
+        assert!(is_graphic_run(" ▄▀▀▄ "));
+        assert!(!is_graphic_run(""));
+        assert!(!is_graphic_run("   "));
+        assert!(!is_graphic_run("Antigravity CLI"));
+        assert!(!is_graphic_run("▀ A"));
+
+        // Bright orange fg over red-orange bg (like the Antigravity CLI rainbow A logo):
+        // enforcing contrast would crush fg near black, whereas graphic runs keep exact RGB.
+        let style = TerminalStyle {
+            fg: Some(TerminalColor::Rgb(255, 160, 0)),
+            bg: Some(TerminalColor::Rgb(255, 80, 0)),
+            ..TerminalStyle::default()
+        };
+        let default_fg = AdaptiveColor { light: hex(0x141413), dark: hex(0xfaf9f6) };
+        let default_bg = AdaptiveColor { light: hex(0xfaf9f6), dark: hex(0x141413) };
+        let (crushed_fg, _) = colors_for_theme(style, default_fg, default_bg, true);
+        let (exact_fg, exact_bg) = colors_for_theme(style, default_fg, default_bg, false);
+        let expected_fg = color(TerminalColor::Rgb(255, 160, 0), &ANSI_LIGHT);
+        let expected_bg = color(TerminalColor::Rgb(255, 80, 0), &ANSI_LIGHT);
+        assert_eq!(exact_fg.unwrap().light, expected_fg);
+        assert_eq!(exact_bg.unwrap().light, expected_bg);
+        assert_ne!(crushed_fg.unwrap().light, expected_fg);
+    }
+
+    #[test]
+    fn suffix_replacement_erases_replaced_tail_before_sending_new_text() {
+        // An in-place suffix replacement (e.g. keyboard autocorrect rewriting "/model" to "/mod le")
+        // erases the replaced tail instead of appending " le" after "/model".
+        assert_eq!(
+            sent(&[Change("/model"), Change("/mod le")]),
+            ["/model", "\u{7f}\u{7f} le"]
+        );
+        // A full platform reset (`shared == 0`) still sends only the new text.
+        assert_eq!(sent(&[Change("ab"), Change("c")]), ["ab", "c"]);
     }
 
     #[test]

@@ -110,6 +110,9 @@ impl Host {
                 block: None,
                 lines: None,
                 vt_only: false,
+                cols: None,
+                rows: None,
+                update_viewport: false,
             });
             return;
         };
@@ -154,12 +157,16 @@ impl Host {
             r.pane_live = true;
         });
         let vt_only = !crate::screens::terminal_supports_snapshot();
+        let (cols, rows) = known_viewport.map_or((None, None), |(c, r)| (Some(c), Some(r)));
         if !self.ask(Call::RexWatch {
             host: Some(host),
             session: Some(session),
             block: Some(block),
             lines,
             vt_only,
+            cols,
+            rows,
+            update_viewport: false,
         }) {
             self.rex.update(|r| {
                 r.pane_live = false;
@@ -178,7 +185,11 @@ impl Host {
         }
     }
 
-    pub(crate) fn rex_mount_terminal(&self, key: (String, String, String), view: ComponentRef<nsh_base::Terminal>) -> u64 {
+    pub(crate) fn rex_mount_terminal(
+        &self,
+        key: (String, String, String),
+        view: ComponentRef<nsh_base::Terminal>,
+    ) -> u64 {
         let mount_id = self.rex_feed.with(|feed| feed.mount(key, view));
         self.rex_viewport_size.set(None);
         mount_id
@@ -192,9 +203,24 @@ impl Host {
 
     pub(crate) fn rex_terminal_sized(&self, mount_id: u64, key: &(String, String, String), cols: u16, rows: u16) {
         let signals = self.rex_feed_signals();
-        let resized = self.rex_feed.with(|feed| feed.sized(mount_id, cols, rows, signals));
-        if resized {
+        let outcome = self.rex_feed.with(|feed| feed.sized(mount_id, cols, rows, signals));
+        if outcome.resized {
             self.rex_resize(key.0.clone(), key.1.clone(), key.2.clone(), cols, rows);
+        } else if outcome.viewport_changed
+            && cols > 0
+            && rows > 0
+            && self.rex.with_untracked(|r| r.pane_live && r.pane_target.as_ref() == Some(key))
+        {
+            let _ = self.ask(Call::RexWatch {
+                host: Some(key.0.clone()),
+                session: Some(key.1.clone()),
+                block: Some(key.2.clone()),
+                lines: None,
+                vt_only: !crate::screens::terminal_supports_snapshot(),
+                cols: Some(cols),
+                rows: Some(rows),
+                update_viewport: true,
+            });
         }
     }
 
@@ -238,6 +264,28 @@ impl Host {
             return;
         }
         let _ = self.ask(Call::RexWrite { host, session, block, data: Bytes(data) });
+    }
+
+    /// Submits a composed text reply to a Rex terminal block via `Call::RexSend` (which wraps
+    /// multiline text in bracketed paste and pauses briefly before pressing Enter so TUI coding
+    /// agents submit cleanly).
+    pub(crate) fn rex_send(&self, host: String, session: String, block: String, message: String) {
+        if message.trim().is_empty() {
+            return;
+        }
+        if !self.ask(Call::RexSend {
+            host,
+            session,
+            block: Some(block),
+            message,
+            submit: true,
+            notify_on_done: false,
+            include_reply_hint: false,
+            from_session: None,
+            wait_seconds: 0,
+        }) {
+            self.say("The host did not hear that.");
+        }
     }
 
     pub(crate) fn rex_resize(&self, host: String, session: String, block: String, cols: u16, rows: u16) {

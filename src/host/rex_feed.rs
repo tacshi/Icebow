@@ -187,6 +187,15 @@ struct MountedTerminal {
     viewport_size: Option<(u16, u16)>,
 }
 
+/// Outcome of reporting a mounted terminal's measured viewport dimensions.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub(crate) struct SizedOutcome {
+    /// True when this client owns PTY sizing and should emit `Call::RexResize`.
+    pub resized: bool,
+    /// True when the measured viewport dimensions changed since the previous layout pass.
+    pub viewport_changed: bool,
+}
+
 /// Bridges incoming `Update::RexOutput` chunks into the currently mounted Rex terminal widget.
 pub(crate) struct RexTerminalFeed {
     target: Option<(String, String, String)>,
@@ -266,18 +275,18 @@ impl RexTerminalFeed {
     }
 
     /// Records the mounted terminal's viewport cell capacity `(cols, rows)`, flushes any queued
-    /// stream chunks, and returns `true` only when this Alton view currently owns sizing and the
-    /// server PTY should resize to match the new viewport.
-    pub(crate) fn sized(&mut self, mount_id: u64, cols: u16, rows: u16, signals: RexFeedSignals) -> bool {
+    /// stream chunks, and returns whether the viewport changed and whether this Alton view
+    /// currently owns sizing so the server PTY should resize to match the new viewport.
+    pub(crate) fn sized(&mut self, mount_id: u64, cols: u16, rows: u16, signals: RexFeedSignals) -> SizedOutcome {
         let Some(mounted) = self.mounted.as_mut().filter(|m| m.id == mount_id) else {
-            return false;
+            return SizedOutcome::default();
         };
         let next = (cols, rows);
         let prev_viewport = mounted.viewport_size;
         mounted.sized = true;
         mounted.viewport_size = Some(next);
         if self.target.as_ref() != Some(&mounted.key) {
-            return false;
+            return SizedOutcome::default();
         }
         if signals.viewport_size.get_untracked() != Some(next) {
             signals.viewport_size.set(Some(next));
@@ -285,7 +294,7 @@ impl RexTerminalFeed {
         self.flush(signals);
 
         if prev_viewport == Some(next) {
-            return false;
+            return SizedOutcome::default();
         }
         // Only resize the remote PTY on window/layout changes when this client already owns the
         // pane size (either claimed by interaction/Fit, or the server was previously matched to
@@ -293,9 +302,9 @@ impl RexTerminalFeed {
         let previously_in_sync = prev_viewport.is_some() && self.server_size == prev_viewport;
         if (self.claimed || previously_in_sync) && self.server_size != Some(next) {
             self.claimed = true;
-            return true;
+            return SizedOutcome { resized: true, viewport_changed: true };
         }
-        false
+        SizedOutcome { resized: false, viewport_changed: true }
     }
 
     /// Marks this Alton view as the active interacting client for `key` and returns the viewport
@@ -428,6 +437,10 @@ impl RexTerminalFeed {
                     self.record_server_size((cols, rows), false, signals);
                 }
                 api.reset();
+                // `format: "vt"` fallback snapshots dump styled text without cursor positioning or
+                // DECTCEM visibility state, so keep the hardware cursor hidden unless the payload
+                // explicitly enables it.
+                api.write_bytes(b"\x1b[?25l");
                 if data.is_empty() && !signals.ready.get_untracked() {
                     signals.ready.set(true);
                 }
@@ -600,7 +613,7 @@ mod tests {
             let key = ("rex".to_owned(), "session:1".to_owned(), "block:1".to_owned());
             let mut feed = RexTerminalFeed::default();
             let mount_id = feed.mount(key.clone(), component_ref::<Terminal>());
-            assert!(!feed.sized(mount_id, 46, 22, signals));
+            assert_eq!(feed.sized(mount_id, 46, 22, signals), SizedOutcome { resized: false, viewport_changed: true });
             assert_eq!(feed.viewport_size_for_target(), Some((46, 22)));
             assert_eq!(signals.viewport_size.get_untracked(), Some((46, 22)));
 

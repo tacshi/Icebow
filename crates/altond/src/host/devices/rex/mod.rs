@@ -11,6 +11,7 @@
 
 mod client;
 mod config;
+mod hub;
 mod query;
 mod stream;
 mod transport;
@@ -36,7 +37,9 @@ use serde_json::{Value, json};
 use tokio::sync::{Notify, broadcast, oneshot};
 
 pub(crate) use self::client::alton_client_actions;
-pub(crate) use self::transport::RexDataTarget;
+pub(crate) use self::hub::{
+    BlockKey as RexBlockKey, HubEvent as RexHubEvent, RexStreamGuard, RexStreamHub, RexStreamSubscription,
+};
 use self::{
     client::{
         BlockEventCallback, HostsChangedCallback, ListChangedCallback, PerformHandler, RexBlockEvent,
@@ -46,10 +49,11 @@ use self::{
         active_magic_dns_suffix, encode_terminal_input, format_inbound_rex_message, format_outbound_rex_reply,
         load_configs, make_rex_id, make_rex_id_among, save_configs, tail_lines,
     },
+    hub::{BoxFuture, OpenedStream, RexChunkStream, RexStreamBackend},
     query::{fetch_rex_sessions, fetch_terminal_meta, resolve_rex_block},
     stream::{BoxedRexStream, REX_TERMINAL_SUBPROTOCOL, RexTerminalStream, decode_ticket},
     transport::{
-        RexEndpoint, default_label_for_endpoint, dial_control, dial_data_hello, dial_data_resume,
+        RexDataTarget, RexEndpoint, default_label_for_endpoint, dial_control, dial_data_hello, dial_data_resume,
         normalize_rex_endpoint_input, parse_rex_endpoint,
     },
 };
@@ -78,6 +82,98 @@ impl RexLiveStream {
 
     pub(crate) async fn next_chunk(&mut self) -> Result<Option<Vec<u8>>> {
         self.stream.next_chunk().await
+    }
+}
+
+struct LiveStreamAdapter(RexLiveStream);
+
+impl RexChunkStream for LiveStreamAdapter {
+    fn next_chunk(&mut self) -> BoxFuture<'_, Result<Option<Vec<u8>>>> {
+        Box::pin(async move { self.0.next_chunk().await })
+    }
+
+    fn bytes_received(&self) -> u64 {
+        self.0.bytes_received()
+    }
+
+    fn reconnect_token(&self) -> [u8; 16] {
+        self.0.reconnect_token()
+    }
+}
+
+struct BridgeStreamBackend {
+    bridge: Weak<RexBridge>,
+}
+
+impl BridgeStreamBackend {
+    fn new(bridge: &Arc<RexBridge>) -> Arc<Self> {
+        Arc::new(Self { bridge: Arc::downgrade(bridge) })
+    }
+}
+
+impl RexStreamBackend for BridgeStreamBackend {
+    fn open_stream(&self, key: RexBlockKey) -> BoxFuture<'static, Result<OpenedStream>> {
+        let bridge = self.bridge.clone();
+        Box::pin(async move {
+            let Some(bridge) = bridge.upgrade() else {
+                bail!("Rex bridge shut down");
+            };
+            let blk = (!key.2.is_empty()).then_some(key.2.as_str());
+            let live = bridge.open_terminal_stream(&key.0, &key.1, blk).await?;
+            Ok(OpenedStream {
+                host_id: live.host_id.clone(),
+                session_id: live.session_id.clone(),
+                block_id: live.block_id.clone(),
+                target: live.target.clone(),
+                nonce: live.channel_nonce(),
+                stream: Box::new(LiveStreamAdapter(live)),
+            })
+        })
+    }
+
+    fn resume_stream(
+        &self,
+        key: RexBlockKey,
+        target: RexDataTarget,
+        reconnect_token: [u8; 16],
+        bytes_received: u64,
+    ) -> BoxFuture<'static, Result<OpenedStream>> {
+        let bridge = self.bridge.clone();
+        Box::pin(async move {
+            let Some(bridge) = bridge.upgrade() else {
+                bail!("Rex bridge shut down");
+            };
+            let live = bridge
+                .resume_terminal_stream(key.0, key.1, key.2, target, reconnect_token, bytes_received)
+                .await?;
+            Ok(OpenedStream {
+                host_id: live.host_id.clone(),
+                session_id: live.session_id.clone(),
+                block_id: live.block_id.clone(),
+                target: live.target.clone(),
+                nonce: live.channel_nonce(),
+                stream: Box::new(LiveStreamAdapter(live)),
+            })
+        })
+    }
+
+    fn read_vt_fallback(&self, key: RexBlockKey) -> BoxFuture<'static, Result<(RexBlockKey, Vec<u8>)>> {
+        let bridge = self.bridge.clone();
+        Box::pin(async move {
+            let Some(bridge) = bridge.upgrade() else {
+                bail!("Rex bridge shut down");
+            };
+            let blk = (!key.2.is_empty()).then_some(key.2.as_str());
+            let (h_id, s_id, b_id, vt) = bridge.read_vt_fallback(&key.0, &key.1, blk).await?;
+            Ok(((h_id, s_id, b_id), vt))
+        })
+    }
+
+    fn resize(&self, key: &RexBlockKey, cols: u16, rows: u16) -> Result<()> {
+        let Some(bridge) = self.bridge.upgrade() else {
+            return Ok(());
+        };
+        bridge.resize(&key.0, &key.1, &key.2, cols, rows)
     }
 }
 use super::{ActiveErrand, Pairing, Pushes};
@@ -270,6 +366,7 @@ pub(in crate::host) struct RexBridge {
     recent_outbound: Mutex<HashMap<(SessionId, String, String, String), Instant>>,
     blocked_pushed: Mutex<HashMap<(String, String, String), (Instant, String)>>,
     pane_events: broadcast::Sender<(String, String, String)>,
+    stream_hub: std::sync::OnceLock<Arc<RexStreamHub>>,
     config_notify: Arc<Notify>,
     list_refresh: Arc<Notify>,
     allow_anonymous_requesters: bool,
@@ -283,7 +380,7 @@ impl RexBridge {
             runtimes.insert(cfg.id.clone(), HostRuntime::default());
         }
         let (pane_events, _) = broadcast::channel(128);
-        Arc::new(Self {
+        let bridge = Arc::new(Self {
             shared,
             pairing,
             tsnet,
@@ -302,10 +399,33 @@ impl RexBridge {
             recent_outbound: Mutex::new(HashMap::new()),
             blocked_pushed: Mutex::new(HashMap::new()),
             pane_events,
+            stream_hub: std::sync::OnceLock::new(),
             config_notify: Arc::new(Notify::new()),
             list_refresh: Arc::new(Notify::new()),
             allow_anonymous_requesters: false,
-        })
+        });
+        let _ = bridge.stream_hub.set(RexStreamHub::new(BridgeStreamBackend::new(&bridge)));
+        bridge
+    }
+
+    pub(in crate::host) fn stream_hub(&self) -> Arc<RexStreamHub> {
+        self.stream_hub.get().expect("RexStreamHub initialized in RexBridge::new").clone()
+    }
+
+    /// Resolves a host query (`id`, `label`, or MagicDNS host) plus `(session, block)` into the
+    /// canonical key used by [`RexStreamHub`].
+    pub(in crate::host) fn watch_key(&self, host: &str, session: &str, block: Option<&str>) -> RexBlockKey {
+        (self.resolve_host_id(host), session.to_owned(), block.unwrap_or_default().to_owned())
+    }
+
+    fn resolve_host_id(&self, host_query: &str) -> String {
+        let query = host_query.trim();
+        if !query.is_empty()
+            && let Some(entry) = self.find_host(query)
+        {
+            return entry.id;
+        }
+        query.to_owned()
     }
 
     /// Triggers a coalesced Rex session/pane list refresh broadcast to all connected Alton clients.
@@ -1213,6 +1333,26 @@ impl RexBridge {
             }),
         )?;
         let _ = self.pane_events.send((cfg.id, session_id.to_owned(), block_id.to_owned()));
+        Ok(())
+    }
+
+    /// Requests a new column/row size for a Rex terminal block on the live control WebSocket and
+    /// records the owning watcher on [`RexStreamHub`] so departing watchers auto-fit whoever stays.
+    pub(in crate::host) fn resize_from(
+        &self,
+        host: &str,
+        session_id: &str,
+        block_id: &str,
+        cols: u16,
+        rows: u16,
+        watcher_id: Option<u64>,
+    ) -> Result<()> {
+        if cols == 0 || rows == 0 {
+            return Ok(());
+        }
+        self.resize(host, session_id, block_id, cols, rows)?;
+        let key = self.watch_key(host, session_id, Some(block_id));
+        self.stream_hub().record_resize(&key, watcher_id, (cols, rows));
         Ok(())
     }
 
