@@ -465,6 +465,16 @@ fn column<M>(content: impl IntoChild<M>) -> View {
     view().items_center().px(px(tokens::inset())).child(view().w_full().max_w(px(tokens::COLUMN)).child(content))
 }
 
+/// Like [`column`], for floating overlays over a pane: both the centering outer row and the
+/// centered max-width column pass empty-area touches through to the pane underneath.
+fn overlay_column<M>(content: impl IntoChild<M>) -> View {
+    view()
+        .items_center()
+        .px(px(tokens::inset()))
+        .pointer_events(PointerEvents::BoxNone)
+        .child(view().w_full().max_w(px(tokens::COLUMN)).pointer_events(PointerEvents::BoxNone).child(content))
+}
+
 /// What stands at the top of the frame: a single app-drawn bar, a split pair of pinned sidebar
 /// controls + detail bar row for a full-height desktop sidebar, or the system's over each page of
 /// the stacks (phones and tablets). Under the system's, the stacks reach the top of the screen, and
@@ -850,16 +860,20 @@ pub fn frame_with_swipes<B: IntoChild<T>, T, I, P, S, O, F, C>(
 ) -> View {
     let inset = tokens::inset();
     let room = use_context::<Underneath>();
-    let over =
-        column(view().relative().child(view().absolute().left_0().right_0().bottom(px(0.0)).child(over))).h(px(0.0));
+    let over = overlay_column(
+        view().relative().pointer_events(PointerEvents::BoxNone).child(
+            view().absolute().left_0().right_0().bottom(px(0.0)).pointer_events(PointerEvents::BoxNone).child(over),
+        ),
+    )
+    .h(px(0.0));
     let foot_aside = move || room.is_some_and(|room| room.aside.get());
     let edge = move || {
         if foot_aside() { None } else { room.and_then(|room| room.scrolls.with(|scrolls| scrolls.last().copied())) }
     };
-    let foot = column(foot)
+    let foot = overlay_column(foot)
         .pt_2()
         .pb(px(inset))
-        .pointer_events(PointerEvents::BoxNone)
+        .pointer_events(move || if foot_aside() { PointerEvents::None } else { PointerEvents::BoxNone })
         .scroll_edge_element(edge, ScrollEdge::Bottom)
         .on_layout(move |bounds: &Bounds<Points>| {
             if let Some(room) = room {
