@@ -46,6 +46,7 @@ pub(super) struct RexWelcome {
     pub client_id: Option<String>,
     pub client_label: String,
     pub reconnect_token: Option<String>,
+    pub server_host_id: Option<String>,
     pub max_message_bytes: usize,
 }
 
@@ -101,6 +102,7 @@ pub(super) type PerformHandler = Arc<
 pub(super) type SessionCountCallback = Arc<dyn Fn(usize) + Send + Sync>;
 pub(super) type BlockEventCallback = Arc<dyn Fn(RexBlockEvent) + Send + Sync>;
 pub(super) type ListChangedCallback = Arc<dyn Fn() + Send + Sync>;
+pub(super) type HostsChangedCallback = Arc<dyn Fn() + Send + Sync>;
 
 /// Live handle to one connected Rex control WebSocket.
 #[derive(Clone)]
@@ -127,6 +129,7 @@ impl RexClient {
         on_sessions: Option<SessionCountCallback>,
         on_block_event: Option<BlockEventCallback>,
         on_list_changed: Option<ListChangedCallback>,
+        on_hosts_changed: Option<HostsChangedCallback>,
     ) -> Result<(Self, tokio::task::JoinHandle<()>)>
     where
         S: AsyncRead + AsyncWrite + Unpin + Send + 'static,
@@ -144,12 +147,12 @@ impl RexClient {
             on_sessions,
             on_block_event,
             on_list_changed,
+            on_hosts_changed,
         )
         .await
     }
 
-    /// Connects to a Rex server over a plain stream (used in tests against local `rex server run`).
-    #[cfg(test)]
+    /// Connects to a Rex server over a plain stream (Unix socket, SSH-forwarded Unix socket, LAN HTTP, or tests).
     #[allow(clippy::too_many_arguments)]
     pub(super) async fn connect_plain<S>(
         stream: S,
@@ -162,11 +165,13 @@ impl RexClient {
         on_sessions: Option<SessionCountCallback>,
         on_block_event: Option<BlockEventCallback>,
         on_list_changed: Option<ListChangedCallback>,
+        on_hosts_changed: Option<HostsChangedCallback>,
     ) -> Result<(Self, tokio::task::JoinHandle<()>)>
     where
         S: AsyncRead + AsyncWrite + Unpin + Send + 'static,
     {
-        let uri = format!("ws://{host}:{port}/api/control");
+        let uri =
+            if port == 80 { format!("ws://{host}/api/control") } else { format!("ws://{host}:{port}/api/control") };
         Self::connect_stream(
             stream,
             &uri,
@@ -177,6 +182,7 @@ impl RexClient {
             on_sessions,
             on_block_event,
             on_list_changed,
+            on_hosts_changed,
         )
         .await
     }
@@ -192,6 +198,7 @@ impl RexClient {
         on_sessions: Option<SessionCountCallback>,
         on_block_event: Option<BlockEventCallback>,
         on_list_changed: Option<ListChangedCallback>,
+        on_hosts_changed: Option<HostsChangedCallback>,
     ) -> Result<(Self, tokio::task::JoinHandle<()>)>
     where
         S: AsyncRead + AsyncWrite + Unpin + Send + 'static,
@@ -262,6 +269,10 @@ impl RexClient {
                             client_id: v["client"]["id"].as_str().map(str::to_owned),
                             client_label: preferred_label.to_owned(),
                             reconnect_token: v["client"]["reconnect_token"].as_str().map(str::to_owned),
+                            server_host_id: v["server"]["host_id"]
+                                .as_str()
+                                .filter(|s| !s.is_empty())
+                                .map(str::to_owned),
                             max_message_bytes: max_bytes.max(DEFAULT_MAX_MESSAGE_BYTES),
                         });
                     }
@@ -300,6 +311,7 @@ impl RexClient {
         let loop_sessions = tracked_sessions.clone();
         let loop_on_sessions = on_sessions.clone();
         let loop_on_list_changed = on_list_changed.clone();
+        let loop_on_hosts_changed = on_hosts_changed.clone();
 
         let task = tokio::spawn(async move {
             let mut ping_tick = tokio::time::interval(PING_INTERVAL);
@@ -428,6 +440,11 @@ impl RexClient {
                                             }
                                             "session_label_changed" | "session_view_changed" => {
                                                 if let Some(cb) = &loop_on_list_changed {
+                                                    cb();
+                                                }
+                                            }
+                                            "hosts_changed" => {
+                                                if let Some(cb) = &loop_on_hosts_changed {
                                                     cb();
                                                 }
                                             }

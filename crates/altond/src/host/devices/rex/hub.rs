@@ -25,6 +25,8 @@ use anyhow::Result;
 use serde_json::Value;
 use tokio::sync::{Notify, mpsc};
 
+use super::transport::RexDataTarget;
+
 pub(crate) type BlockKey = (String, String, String);
 
 const CHUNK_CAP: usize = 64 * 1024;
@@ -55,8 +57,7 @@ pub(super) struct OpenedStream {
     pub host_id: String,
     pub session_id: String,
     pub block_id: String,
-    pub dial_host: String,
-    pub port: u16,
+    pub target: RexDataTarget,
     pub nonce: u64,
     pub stream: Box<dyn RexChunkStream>,
 }
@@ -66,8 +67,7 @@ pub(super) trait RexStreamBackend: Send + Sync + 'static {
     fn resume_stream(
         &self,
         key: BlockKey,
-        dial_host: String,
-        port: u16,
+        target: RexDataTarget,
         reconnect_token: [u8; 16],
         bytes_received: u64,
     ) -> BoxFuture<'static, Result<OpenedStream>>;
@@ -372,11 +372,11 @@ impl RexStreamHub {
         let hub = self.clone();
         tokio::spawn(async move {
             let mut backoff = INITIAL_BACKOFF;
-            let mut resume_state: Option<(BlockKey, String, u16, [u8; 16], u64)> = None;
+            let mut resume_state: Option<(BlockKey, RexDataTarget, [u8; 16], u64)> = None;
 
             loop {
-                let opened = if let Some((r_key, dial_host, port, token, offset)) = resume_state.take() {
-                    match hub.backend.resume_stream(r_key, dial_host, port, token, offset).await {
+                let opened = if let Some((r_key, target, token, offset)) = resume_state.take() {
+                    match hub.backend.resume_stream(r_key, target, token, offset).await {
                         Ok(stream) => Ok((stream, false)),
                         Err(_) => hub.backend.open_stream(key.clone()).await.map(|stream| (stream, true)),
                     }
@@ -391,8 +391,7 @@ impl RexStreamHub {
                         backoff = INITIAL_BACKOFF;
                         let resolved_key = (live.host_id.clone(), live.session_id.clone(), live.block_id.clone());
                         let nonce = live.nonce;
-                        let dial_host = live.dial_host.clone();
-                        let port = live.port;
+                        let target = live.target.clone();
 
                         if !hub.on_stream_opened(&key, generation, resolved_key.clone(), nonce, first_frame) {
                             return;
@@ -421,8 +420,7 @@ impl RexStreamHub {
                                             if live.stream.bytes_received() > 0 {
                                                 resume_state = Some((
                                                     resolved_key,
-                                                    dial_host,
-                                                    port,
+                                                    target,
                                                     live.stream.reconnect_token(),
                                                     live.stream.bytes_received(),
                                                 ));
@@ -858,8 +856,7 @@ mod tests {
                     host_id: key.0,
                     session_id: key.1,
                     block_id: key.2,
-                    dial_host: "rex.ts.net".into(),
-                    port: 443,
+                    target: RexDataTarget::Tailscale { dial_host: "rex.ts.net".into(), port: 443 },
                     nonce: 100 + idx as u64,
                     stream: Box::new(MockChunkStream { rx, bytes: 0 }),
                 })
@@ -869,8 +866,7 @@ mod tests {
         fn resume_stream(
             &self,
             _key: BlockKey,
-            _dial_host: String,
-            _port: u16,
+            _target: RexDataTarget,
             _reconnect_token: [u8; 16],
             _bytes_received: u64,
         ) -> BoxFuture<'static, Result<OpenedStream>> {

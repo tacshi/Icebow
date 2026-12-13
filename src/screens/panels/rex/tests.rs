@@ -5,7 +5,8 @@ use nsh_core::prelude::*;
 
 use super::{
     RexPaneRow, RexRowState, RexTarget, build_handoff_prompt, choose_initial_target, disambiguate_pane_titles,
-    flatten_panes, group_sessions, match_project_for_pwd, matches_query, matches_session_query, pane_subtitle,
+    flatten_panes, group_sessions, host_icon, idle_hosts, match_project_for_pwd, matches_query, matches_session_query,
+    offline_hosts, pane_subtitle,
     prompt::{BlockedMode, PromptAction, attention_caption, classify_blocked_prompt, encode_prompt_action},
     sidebar::{sidebar_pane_title, sidebar_session_title},
     status_badge,
@@ -71,6 +72,21 @@ fn sample_snapshot() -> RexListSnapshot {
                         },
                     ],
                 }],
+                ..RexHostDetail::default()
+            },
+            RexHostDetail {
+                id: "bwg".into(),
+                label: "BWG".into(),
+                host: "ssh://shibang@66.112.219.194".into(),
+                port: 443,
+                enabled: true,
+                notify_blocked: true,
+                state: RexHostState::Connected,
+                client_label: Some("alton".into()),
+                error: None,
+                sessions: Vec::new(),
+                icon: Some("cloud".into()),
+                discovered_from: Some("Studio".into()),
             },
             RexHostDetail {
                 id: "offline".into(),
@@ -83,6 +99,7 @@ fn sample_snapshot() -> RexListSnapshot {
                 client_label: None,
                 error: Some("reconnecting".into()),
                 sessions: Vec::new(),
+                ..RexHostDetail::default()
             },
         ],
         rex_reply_hint: String::new(),
@@ -446,7 +463,11 @@ fn new_pane_form_renders_cleanly_on_phone_width_and_submits() -> Result<(), Box<
         let log = STARTED.get().unwrap().clone();
         let no_remote: Option<(fn() -> Option<Listing>, fn(Option<SharedString>))> = None;
         view().w(px(390.0)).h(px(640.0)).child(new_pane_form(
-            vec![("studio".into(), "Studio".into()), ("linux".into(), "Linux".into())],
+            vec![
+                ("studio".into(), "Studio".into(), None),
+                ("bwg".into(), "BWG".into(), Some("cloud".into())),
+            ],
+            None,
             vec![
                 FolderChoice { name: "Alton".into(), path: "/Users/dev/Alton".into(), display: "~/Alton".into() },
                 FolderChoice { name: "Rex".into(), path: "/Users/dev/Rex".into(), display: "~/Rex".into() },
@@ -1367,5 +1388,63 @@ fn selecting_rex_session_autofocuses_terminal_on_ipad_and_desktop() -> Result<()
             "re-clicking an already-open Rex session must refocus terminal on {os:?}/{idiom:?}"
         );
     }
+    Ok(())
+}
+
+#[test]
+fn idle_hosts_surfaces_connected_zero_session_cloud_hosts_and_icons() {
+    let snap = sample_snapshot();
+    let idle = idle_hosts(&snap);
+    let ids: Vec<&str> = idle.iter().map(|h| h.id.as_str()).collect();
+    assert_eq!(ids, vec!["bwg"]);
+    assert_eq!(host_icon(idle[0].icon.as_deref()), crate::ui::Icon::Cloud);
+    assert_eq!(host_icon(Some("laptop")), crate::ui::Icon::Computer);
+    assert_eq!(host_icon(None), crate::ui::Icon::Rex);
+
+    let offline = offline_hosts(&snap);
+    let offline_ids: Vec<&str> = offline.iter().map(|h| h.id.as_str()).collect();
+    assert_eq!(offline_ids, vec!["offline"]);
+}
+
+#[test]
+fn new_pane_form_preselects_initial_rex_host_and_submits_it() -> Result<(), Box<dyn std::error::Error>> {
+    use std::sync::{Arc, Mutex, OnceLock};
+
+    use nsh_core::geometry::Points;
+    use nsh_engine::{EngineConfig, Root};
+    use nsh_testing::Headless;
+
+    static CHOSEN: OnceLock<Arc<Mutex<Vec<String>>>> = OnceLock::new();
+    let chosen = CHOSEN.get_or_init(|| Arc::new(Mutex::new(Vec::new()))).clone();
+    chosen.lock().unwrap().clear();
+
+    #[component]
+    fn PreselectedCloudBench() -> impl IntoElement {
+        let log = CHOSEN.get().unwrap().clone();
+        let no_remote: Option<(fn() -> Option<Listing>, fn(Option<SharedString>))> = None;
+        view().w(px(520.0)).h(px(640.0)).child(new_pane_form(
+            vec![
+                ("studio".into(), "Studio".into(), None),
+                ("bwg".into(), "BWG".into(), Some("cloud".into())),
+            ],
+            Some("bwg".into()),
+            Vec::new(),
+            false,
+            None,
+            None,
+            no_remote,
+            || {},
+            move |host, _, _, _| {
+                log.lock().unwrap().push(host);
+            },
+        ))
+    }
+
+    let mut config = EngineConfig::new(Root::of::<PreselectedCloudBench>());
+    config.viewport = nsh_core::Size::new(Points(520.0), Points(640.0));
+    let mut app = Headless::start(config).map_err(|e| e.to_string())?;
+    app.wait_for("id:rex-new-submit")?;
+    app.press("id:rex-new-submit")?;
+    assert_eq!(chosen.lock().unwrap().as_slice(), &["bwg"]);
     Ok(())
 }

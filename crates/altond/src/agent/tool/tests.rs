@@ -696,6 +696,7 @@ fn list_computers_and_rex_tool_schemas_surface_connected_rex_hosts_and_wait_seco
                 session_count: 2,
                 blocked_count: 1,
                 error: None,
+                ..Default::default()
             },
             alton_proto::RexHostStatus {
                 id: "gpu".into(),
@@ -710,6 +711,7 @@ fn list_computers_and_rex_tool_schemas_surface_connected_rex_hosts_and_wait_seco
                 session_count: 0,
                 blocked_count: 0,
                 error: None,
+                ..Default::default()
             },
         ],
         ..Described::default()

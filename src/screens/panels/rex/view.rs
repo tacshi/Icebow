@@ -10,7 +10,7 @@ use nsh_core::{file_dialog::OpenDialog, geometry::Axis, prelude::*};
 
 use super::{
     ActiveRex, DEFAULT_READ_LINES, Open, RexPaneRow, RexRowState, RexTarget, continue_in_alton,
-    disambiguate_pane_titles,
+    disambiguate_pane_titles, host_icon,
     prompt::{
         BlockedMode, PromptAction, attention_caption, blocked_signature, classify_blocked_prompt, encode_prompt_action,
     },
@@ -38,7 +38,7 @@ pub(super) struct FolderChoice {
 #[derive(Clone, PartialEq)]
 enum MainViewKey {
     Pane { host: Host, host_id: String, session_id: String, block_id: String },
-    Creating { host: Host },
+    Creating { host: Host, initial_rex_host: Option<String> },
     None,
 }
 
@@ -53,7 +53,7 @@ pub(in crate::screens) fn main_view(desk: Desk, open: Open) -> impl IntoElement 
             session_id: target.session_id,
             block_id: target.block_id,
         },
-        Some(ActiveRex::Creating { host }) => MainViewKey::Creating { host },
+        Some(ActiveRex::Creating { host, initial_rex_host }) => MainViewKey::Creating { host, initial_rex_host },
         None => MainViewKey::None,
     });
     view().flex_1().min_w(px(0.0)).min_h(px(0.0)).child(dynamic(move || match view_key.get() {
@@ -61,12 +61,14 @@ pub(in crate::screens) fn main_view(desk: Desk, open: Open) -> impl IntoElement 
             Some((host, target)) => detail_pane(desk, host, open, target).into_element(),
             None => view().flex_1().into_element(),
         }),
-        MainViewKey::Creating { host } => untracked(|| new_pane_view(desk, host, open)).into_element(),
+        MainViewKey::Creating { host, initial_rex_host } => {
+            untracked(|| new_pane_view(desk, host, open, initial_rex_host)).into_element()
+        }
         MainViewKey::None => view().flex_1().into_element(),
     }))
 }
 
-fn new_pane_view(desk: Desk, host: Host, open: Open) -> View {
+fn new_pane_view(desk: Desk, host: Host, open: Open, initial_rex_host: Option<String>) -> View {
     let state = computed(move || {
         let folders: Vec<FolderChoice> = host
             .projects_by_recent()
@@ -77,14 +79,14 @@ fn new_pane_view(desk: Desk, host: Host, open: Open) -> View {
             })
             .collect();
         host.rex_cache().with(|r| {
-            let hosts: Vec<(String, String)> = r
+            let hosts: Vec<(String, String, Option<String>)> = r
                 .list
                 .as_ref()
                 .map(|l| {
                     l.hosts
                         .iter()
                         .filter(|h| h.state == RexHostState::Connected)
-                        .map(|h| (h.id.clone(), h.label.clone()))
+                        .map(|h| (h.id.clone(), h.label.clone(), h.icon.clone()))
                         .collect()
                 })
                 .unwrap_or_default();
@@ -98,7 +100,7 @@ fn new_pane_view(desk: Desk, host: Host, open: Open) -> View {
         let (hosts, folders, starting, start_error) = state.get();
         if hosts.is_empty() {
             return empty_state_with_action(
-                "Connect a Rex server over built-in Tailscale first before starting a new pane.",
+                "Connect a Rex server first before starting a new pane.",
                 "Open Network settings",
                 move || {
                     open.close();
@@ -125,6 +127,7 @@ fn new_pane_view(desk: Desk, host: Host, open: Open) -> View {
         });
         new_pane_form(
             hosts,
+            initial_rex_host.clone(),
             folders,
             starting,
             start_error,
@@ -141,7 +144,8 @@ fn new_pane_view(desk: Desk, host: Host, open: Open) -> View {
 
 #[allow(clippy::too_many_arguments)]
 pub(super) fn new_pane_form<Said, BrowseOpen>(
-    hosts: Vec<(String, String)>,
+    hosts: Vec<(String, String, Option<String>)>,
+    initial_rex_host: Option<String>,
     folders: Vec<FolderChoice>,
     starting: bool,
     start_error: Option<String>,
@@ -154,7 +158,10 @@ where
     Said: Fn() -> Option<Listing> + Copy + 'static,
     BrowseOpen: Fn(Option<SharedString>) + Copy + 'static,
 {
-    let default_host = hosts.first().map(|(id, _)| id.clone()).unwrap_or_default();
+    let default_host = initial_rex_host
+        .filter(|want| hosts.iter().any(|(id, _, _)| id == want))
+        .or_else(|| hosts.first().map(|(id, _, _)| id.clone()))
+        .unwrap_or_default();
     let chosen_host = signal(default_host);
     let label_draft = signal(String::new());
     let cwd_draft = signal(String::new());
@@ -212,10 +219,11 @@ where
     };
 
     let host_picker = if hosts.len() > 1 {
-        let pills = hosts.into_iter().map(move |(id, host_label)| {
+        let pills = hosts.into_iter().map(move |(id, host_label, host_icon_name)| {
             let id_cmp = id.clone();
             let id_set = id.clone();
             let text = SharedString::from(host_label);
+            let glyph = host_icon(host_icon_name.as_deref());
             let active = computed(move || chosen_host.with(|cur| cur == &id_cmp));
             pressable()
                 .flex_row()
@@ -229,15 +237,16 @@ where
                 .bg(move || if active.get() { theme().muted } else { theme().card })
                 .hover(|s| s.bg(|| theme().muted.opacity(0.7)))
                 .on_press(move || chosen_host.set(id_set.clone()))
-                .child(view().size(px(6.0)).rounded_full().bg(|| ink(Ink::Live)))
+                .child(view().text_color(|| theme().muted_foreground).child(icon(glyph, 13.0)))
                 .child(label(move || text.clone(), Type::Meta).font_weight(STRONG).text_color(|| theme().foreground))
+                .child(view().size(px(6.0)).rounded_full().bg(|| ink(Ink::Live)))
         });
         view()
             .gap_1p5()
             .child(label("Server", Type::Meta).font_weight(STRONG).text_color(|| theme().foreground))
             .child(view().flex_row().flex_wrap().gap_2().children(pills))
     } else {
-        let host_name = SharedString::from(hosts.first().map(|(_, l)| l.clone()).unwrap_or_default());
+        let host_name = SharedString::from(hosts.first().map(|(_, l, _)| l.clone()).unwrap_or_default());
         view()
             .flex_row()
             .items_center()

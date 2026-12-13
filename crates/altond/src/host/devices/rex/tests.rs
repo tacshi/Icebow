@@ -1,4 +1,7 @@
-use super::*;
+use super::{
+    config::{normalize_rex_host, resolve_rex_host},
+    *,
+};
 
 #[test]
 fn normalize_and_resolve_rex_hostnames() {
@@ -250,6 +253,7 @@ async fn end_to_end_two_way_messaging_against_real_rex_server() {
         None,
         Some(on_block_event),
         Some(on_list_changed),
+        None,
     )
     .await
     .expect("connect RexClient to real rex server");
@@ -266,6 +270,7 @@ async fn end_to_end_two_way_messaging_against_real_rex_server() {
         "alton-studio",
         None,
         on_perform,
+        None,
         None,
         None,
         None,
@@ -441,6 +446,7 @@ async fn end_to_end_two_way_messaging_against_real_rex_server() {
         &host_status.id,
         RexHostState::Connected,
         Some(client.clone()),
+        Some(RexDataTarget::Http { host: "127.0.0.1".into(), port }),
         Some(client.welcome().clone()),
         None,
     );
@@ -1097,6 +1103,271 @@ async fn rex_superpower_actions_cover_computers_consult_notify_hand_file_and_rem
     }
 
     let _ = std::fs::remove_dir_all(&home);
+}
+
+#[test]
+fn discovered_hosts_from_hosts_list_sync_dedup_and_cleanup() {
+    let home = std::env::temp_dir().join(format!("alton-rex-disc-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&home);
+    std::fs::create_dir_all(&home).unwrap();
+    let shared = Shared::open(&home).unwrap();
+    let pairing = Pairing::new(shared.clone());
+    let bridge = RexBridge::new(shared.clone(), pairing.clone(), pairing.tsnet_supervisor());
+
+    let parent = bridge
+        .add_host(Some("rockymac-rex".into()), "rockymac-rex.taild4099.ts.net".into(), None)
+        .unwrap();
+
+    // Simulate `hosts.list` from rockymac-rex reporting cloud machine `BWG` over SSH,
+    // plus a self-entry and a duplicate of the configured parent that must both be skipped.
+    let raw = vec![
+        json!({
+            "id": "host:ed95def4-4daf-4e32-83eb-840542b5c69f",
+            "label": "BWG",
+            "icon": "cloud",
+            "endpoints": ["ssh://shibang@66.112.219.194"],
+            "updated_at": "2026-12-05T11:03:10.865161Z"
+        }),
+        json!({
+            "id": "host:self",
+            "label": "ThisMac",
+            "host_id": "self-server-uuid",
+            "endpoints": ["rockymac-rex.taild4099.ts.net"]
+        }),
+        json!({
+            "id": "host:dup",
+            "label": "rockymac-rex",
+            "endpoints": ["ssh://me@other"]
+        }),
+        json!({
+            "id": "host:tail",
+            "label": "Studio",
+            "endpoints": ["studio.taild4099.ts.net"]
+        }),
+    ];
+
+    bridge.apply_discovered_hosts(&parent.id, &parent.label, Some("self-server-uuid"), &raw);
+
+    let statuses = bridge.statuses();
+    assert_eq!(statuses.len(), 3, "expected parent + BWG + Studio: {statuses:?}");
+    let bwg = statuses.iter().find(|h| h.label == "BWG").expect("BWG discovered");
+    assert_eq!(bwg.id, "bwg");
+    assert_eq!(bwg.host, "ssh://shibang@66.112.219.194");
+    assert_eq!(bwg.icon.as_deref(), Some("cloud"));
+    assert_eq!(bwg.discovered_from.as_deref(), Some("rockymac-rex"));
+    assert!(bwg.enabled);
+    assert!(!alton_proto::rex_host_requires_tailscale(&bwg.host));
+
+    // Tailscale allowlist must include both the configured parent and the discovered Tailscale host,
+    // while ignoring the SSH host.
+    let allowed = bridge.allowed_tsnet_targets();
+    assert!(allowed.contains(&"rockymac-rex.taild4099.ts.net:443".to_owned()), "{allowed:?}");
+    assert!(allowed.contains(&"studio.taild4099.ts.net:443".to_owned()), "{allowed:?}");
+    assert!(!allowed.iter().any(|t| t.contains("66.112.219.194")), "{allowed:?}");
+
+    // Toggling enabled / notify_blocked on a discovered host works and survives subsequent syncs.
+    let paused = bridge.set_enabled("BWG", false).unwrap();
+    assert!(!paused.enabled);
+    let muted = bridge.set_notify_blocked("BWG", false).unwrap();
+    assert!(!muted.notify_blocked);
+    bridge.apply_discovered_hosts(&parent.id, &parent.label, Some("self-server-uuid"), &raw);
+    let bwg_after = bridge.statuses().into_iter().find(|h| h.label == "BWG").unwrap();
+    assert!(!bwg_after.enabled);
+    assert!(!bwg_after.notify_blocked);
+
+    // Removing Studio from hosts.list removes it from Alton too.
+    bridge.apply_discovered_hosts(&parent.id, &parent.label, Some("self-server-uuid"), &raw[..1]);
+    let after_prune = bridge.statuses();
+    assert_eq!(after_prune.len(), 2);
+    assert!(after_prune.iter().any(|h| h.label == "BWG"));
+    assert!(!after_prune.iter().any(|h| h.label == "Studio"));
+
+    // Removing the parent host also cleans up its discovered children.
+    bridge.remove_host(&parent.id).unwrap();
+    assert!(bridge.statuses().is_empty());
+
+    let _ = std::fs::remove_dir_all(&home);
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn end_to_end_hosts_list_discovery_and_unix_transport_against_real_rex_servers() {
+    let rex_bin = PathBuf::from("/Applications/Rex.app/Contents/Helpers/Rex Server.rex/Contents/MacOS/rex");
+    if !rex_bin.exists() {
+        return;
+    }
+
+    let probe = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let home_port = probe.local_addr().unwrap().port();
+    drop(probe);
+
+    let tmp = PathBuf::from(format!("/tmp/alton-rex-disc-e2e-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&tmp);
+    let home_dir = tmp.join("home");
+    let home_state = tmp.join("home-state");
+    let cloud_state = tmp.join("cloud-state");
+    let bridge_home = tmp.join("alton-home");
+    std::fs::create_dir_all(&home_dir).unwrap();
+    std::fs::create_dir_all(&home_state).unwrap();
+    std::fs::create_dir_all(&cloud_state).unwrap();
+    std::fs::create_dir_all(&bridge_home).unwrap();
+    let cloud_sock = tmp.join("cloud.sock");
+
+    let mut home_srv = tokio::process::Command::new(&rex_bin)
+        .args([
+            "server",
+            "run",
+            "--listen",
+            &format!("http://127.0.0.1:{home_port}"),
+            "--allow-anonymous",
+            "--restore=false",
+            "--state-dir",
+            home_state.to_str().unwrap(),
+            "--log-level",
+            "warn",
+        ])
+        .env("HOME", &home_dir)
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .kill_on_drop(true)
+        .spawn()
+        .expect("spawn home rex server");
+
+    let mut cloud_srv = tokio::process::Command::new(&rex_bin)
+        .args([
+            "server",
+            "run",
+            "--listen",
+            &format!("unix://{}", cloud_sock.display()),
+            "--restore=false",
+            "--state-dir",
+            cloud_state.to_str().unwrap(),
+            "--log-level",
+            "warn",
+        ])
+        .env("HOME", &home_dir)
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .kill_on_drop(true)
+        .spawn()
+        .expect("spawn cloud rex server");
+
+    // Wait for both real Rex servers to accept connections.
+    for _ in 0..50 {
+        if tokio::net::TcpStream::connect(("127.0.0.1", home_port)).await.is_ok() && cloud_sock.exists() {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+    assert!(cloud_sock.exists(), "cloud rex unix socket never appeared");
+
+    // Register the cloud server in the home Rex server's host list via `rex hosts add`.
+    let add_out = tokio::process::Command::new(&rex_bin)
+        .args([
+            "-S",
+            &format!("http://127.0.0.1:{home_port}"),
+            "api",
+            "call",
+            "hosts.put",
+            &json!({
+                "host": {
+                    "label": "BWG",
+                    "icon": "cloud",
+                    "endpoints": [format!("unix://{}", cloud_sock.display())]
+                }
+            })
+            .to_string(),
+        ])
+        .env("HOME", &home_dir)
+        .output()
+        .await
+        .expect("call hosts.put on home rex server");
+    assert!(
+        add_out.status.success(),
+        "hosts.put failed: stdout={} stderr={}",
+        String::from_utf8_lossy(&add_out.stdout),
+        String::from_utf8_lossy(&add_out.stderr)
+    );
+    let put_resp: Value = serde_json::from_slice(&add_out.stdout).expect("parse hosts.put JSON");
+    let bwg_entry_id = put_resp["host"]["id"].as_str().expect("hosts.put returned host.id").to_owned();
+
+    // Boot RexBridge with ONLY the home server configured (no Tailscale running!).
+    let shared = Shared::open(&bridge_home).unwrap();
+    let pairing = Pairing::new(shared.clone());
+    let bridge = RexBridge::new(shared.clone(), pairing.clone(), pairing.tsnet_supervisor());
+    bridge.begin();
+    bridge.add_host(Some("HomeMac".into()), format!("http://127.0.0.1:{home_port}"), None).unwrap();
+
+    // Wait for HomeMac to connect, discover BWG via `hosts.list`, and connect to BWG via unix://.
+    let mut bwg_connected = false;
+    for _ in 0..60 {
+        let statuses = bridge.statuses();
+        if statuses.iter().any(|h| {
+            h.label == "BWG"
+                && h.state == RexHostState::Connected
+                && h.icon.as_deref() == Some("cloud")
+                && h.discovered_from.as_deref() == Some("HomeMac")
+        }) {
+            bwg_connected = true;
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+    assert!(bwg_connected, "BWG never discovered & connected: {:?}", bridge.statuses());
+
+    // Start a session on discovered cloud host BWG and verify live terminal stream over Unix socket.
+    let started = bridge
+        .start("BWG", Some("cloud-job"), None, Some("echo HELLO_FROM_CLOUD"), false, false, None, 0)
+        .await
+        .expect("start session on discovered BWG");
+    let sid = started["session_id"].as_str().unwrap().to_owned();
+    let bid = started["block_id"].as_str().unwrap().to_owned();
+
+    let mut live = bridge.open_terminal_stream("BWG", &sid, Some(&bid)).await.expect("open live stream on BWG");
+    let first_chunk = tokio::time::timeout(Duration::from_secs(5), live.next_chunk())
+        .await
+        .expect("data chunk timeout")
+        .expect("data chunk ok")
+        .expect("non-empty data chunk");
+    assert!(!first_chunk.is_empty());
+
+    // Verify `list_snapshot` surfaces BWG with its new session and cloud metadata.
+    let snap = bridge.list_snapshot(Some("BWG")).await.expect("list_snapshot for BWG");
+    assert_eq!(snap.hosts.len(), 1);
+    assert_eq!(snap.hosts[0].label, "BWG");
+    assert_eq!(snap.hosts[0].icon.as_deref(), Some("cloud"));
+    assert_eq!(snap.hosts[0].discovered_from.as_deref(), Some("HomeMac"));
+    assert_eq!(snap.hosts[0].sessions.len(), 1);
+
+    // Remove BWG from home Rex server -> `hosts_changed` fires -> Alton drops BWG automatically.
+    let rm_out = tokio::process::Command::new(&rex_bin)
+        .args([
+            "-S",
+            &format!("http://127.0.0.1:{home_port}"),
+            "api",
+            "call",
+            "hosts.remove",
+            &json!({ "id": bwg_entry_id }).to_string(),
+        ])
+        .env("HOME", &home_dir)
+        .output()
+        .await
+        .expect("call hosts.remove on home rex server");
+    assert!(rm_out.status.success(), "hosts.remove failed: {}", String::from_utf8_lossy(&rm_out.stderr));
+
+    let mut bwg_removed = false;
+    for _ in 0..40 {
+        if !bridge.statuses().iter().any(|h| h.label == "BWG") {
+            bwg_removed = true;
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+    assert!(bwg_removed, "BWG was not removed after hosts_changed: {:?}", bridge.statuses());
+
+    let _ = home_srv.kill().await;
+    let _ = cloud_srv.kill().await;
+    let _ = std::fs::remove_dir_all(&tmp);
 }
 
 #[test]

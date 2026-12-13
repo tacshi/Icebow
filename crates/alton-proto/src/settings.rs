@@ -866,12 +866,13 @@ fn default_true() -> bool {
     true
 }
 
-/// Persisted configuration for one Rex server bridged over built-in Tailscale.
+/// Persisted configuration for one Rex server (Tailscale MagicDNS, `ssh://`, `unix://`, or HTTP/HTTPS).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct RexHostConfig {
     pub id: String,
     pub label: String,
-    /// Tailscale MagicDNS hostname (e.g. `rex.tail1234.ts.net`) or short node name on this tailnet.
+    /// Primary endpoint: Tailscale MagicDNS hostname (e.g. `rex.tail1234.ts.net`), short tailnet
+    /// node name, or an explicit Rex endpoint URI (`ssh://user@host`, `unix:///path`, `https://...`).
     pub host: String,
     #[serde(default = "default_rex_port", skip_serializing_if = "is_default_rex_port")]
     pub port: u16,
@@ -880,6 +881,39 @@ pub struct RexHostConfig {
     /// Whether OSC 7501 `blocked` pane transitions on this Rex server push phone notifications.
     #[serde(default = "default_true")]
     pub notify_blocked: bool,
+    /// Optional icon name (e.g. `"cloud"` from Rex's `hosts.list`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub icon: Option<String>,
+}
+
+/// Returns `true` when `host` is a Tailscale MagicDNS name or short tailnet node name that dials
+/// through Alton's built-in `tsnet` rather than `ssh://`, `unix://`, or direct HTTP/HTTPS.
+pub fn rex_host_requires_tailscale(host: &str) -> bool {
+    let trimmed = host.trim();
+    if trimmed.is_empty() {
+        return true;
+    }
+    let lower = trimmed.to_ascii_lowercase();
+    if lower.starts_with("ssh://")
+        || lower.starts_with("unix://")
+        || lower.starts_with('/')
+        || lower.starts_with("http://")
+        || lower.starts_with("ws://")
+    {
+        return false;
+    }
+    if let Some(rest) = lower.strip_prefix("https://").or_else(|| lower.strip_prefix("wss://")) {
+        let authority = rest.split(['/', '?', '#']).next().unwrap_or("");
+        let host_only = authority.rsplit_once(':').map_or(authority, |(h, _)| h).trim_end_matches('.');
+        return host_only.ends_with(".ts.net") || !host_only.contains('.');
+    }
+    let authority = lower.split(['/', '?', '#']).next().unwrap_or("");
+    let host_only = if authority.starts_with('[') {
+        authority.split(']').next().unwrap_or("").trim_start_matches('[')
+    } else {
+        authority.rsplit_once(':').map_or(authority, |(h, _)| h)
+    };
+    host_only.parse::<std::net::IpAddr>().is_err()
 }
 
 /// Live connection state of one Rex bridge target.
@@ -893,7 +927,7 @@ pub enum RexHostState {
     Error,
 }
 
-/// Live status snapshot of one configured Rex server.
+/// Live status snapshot of one configured or discovered Rex server.
 #[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
 pub struct RexHostStatus {
     pub id: String,
@@ -918,6 +952,12 @@ pub struct RexHostStatus {
     pub blocked_count: usize,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub error: Option<String>,
+    /// Optional Rex host icon hint (e.g. `"cloud"`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub icon: Option<String>,
+    /// Label of the parent Rex server that reported this host via `hosts.list`, if auto-discovered.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub discovered_from: Option<String>,
 }
 
 fn is_zero_usize(n: &usize) -> bool {
@@ -974,6 +1014,12 @@ pub struct RexHostDetail {
     pub error: Option<String>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub sessions: Vec<RexSessionInfo>,
+    /// Optional Rex host icon hint (e.g. `"cloud"`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub icon: Option<String>,
+    /// Label of the parent Rex server that reported this host via `hosts.list`, if auto-discovered.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub discovered_from: Option<String>,
 }
 
 /// Snapshot returned by `Call::RexList`.

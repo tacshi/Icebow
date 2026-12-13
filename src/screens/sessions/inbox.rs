@@ -84,6 +84,17 @@ pub(super) fn inbox(desk: Desk, rex_open: rex::Open) -> (impl IntoElement, impl 
                 .collect::<Vec<_>>()
         })
     });
+    let ready_rex = computed(move || -> Vec<(String, Host, RexHostDetail)> {
+        let mut out = Vec::new();
+        for host in desk.hosts() {
+            let Some(list) = host.rex_cache().with(|r| r.list.clone()) else { continue };
+            for detail in rex::idle_hosts(&list) {
+                let key = format!("{}:{}", host.key(), detail.id);
+                out.push((key, host, detail));
+            }
+        }
+        out
+    });
     let offline_rex = computed(move || -> Vec<(String, RexHostDetail)> {
         let mut out = Vec::new();
         for host in desk.hosts() {
@@ -123,6 +134,7 @@ pub(super) fn inbox(desk: Desk, rex_open: rex::Open) -> (impl IntoElement, impl 
     let blocked_rex_count = move || blocked_rex.with(Vec::len);
     let working_rex_count = move || working_rex.with(Vec::len);
     let other_rex_count = move || other_rex.with(Vec::len);
+    let ready_rex_count = move || ready_rex.with(Vec::len);
     let settled_shown: Holds = |desk, listed| {
         let open = desk.settled_open().get() || listed.host.is_open(&listed.session.id);
         in_settled(&listed.session) && open
@@ -251,7 +263,11 @@ pub(super) fn inbox(desk: Desk, rex_open: rex::Open) -> (impl IntoElement, impl 
         ))
         .child(when(show_rex_other_group, move || {
             let quiet_empty = when(
-                move || other_rex.with(Vec::is_empty) && offline_rex.with(Vec::is_empty),
+                move || {
+                    other_rex.with(Vec::is_empty)
+                        && ready_rex.with(Vec::is_empty)
+                        && offline_rex.with(Vec::is_empty)
+                },
                 move || label("No open sessions", Type::Meta).px_3p5().py_1().text_color(|| theme().muted_foreground),
             );
             let content = view().child(each(move || other_rex.get(), ListedRex::key, rex_row)).child(quiet_empty);
@@ -274,6 +290,21 @@ pub(super) fn inbox(desk: Desk, rex_open: rex::Open) -> (impl IntoElement, impl 
                         .test_id("new-rex-pane")
                         .on_press(start_new_rex),
                 )
+            },
+        ))
+        .child(when(
+            move || !ready_rex.with(Vec::is_empty),
+            move || {
+                let ready_list = each(
+                    move || ready_rex.get(),
+                    |(k, _, _)| k.clone(),
+                    move |entry, _| {
+                        entry.with_untracked(|(_, host, detail)| {
+                            rex::ready_host_row(desk, *host, rex_open, detail.clone()).into_element()
+                        })
+                    },
+                );
+                group("Servers", Tone::Neutral, ready_rex_count, None, ready_list)
             },
         ))
         .child(when(

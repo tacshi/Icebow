@@ -4,7 +4,7 @@ use alton_proto::{RexHostDetail, RexHostState};
 use nsh_base::{input, theme};
 use nsh_core::prelude::*;
 
-use super::{DEFAULT_READ_LINES, Open, RexPaneRow, RexRowState, RexSessionRow, continue_in_alton, pane_title};
+use super::{DEFAULT_READ_LINES, Open, RexPaneRow, RexRowState, RexSessionRow, continue_in_alton, host_icon, pane_title};
 use crate::{
     desk::Desk,
     host::Host,
@@ -71,6 +71,7 @@ pub(in crate::screens) fn sidebar_session_row(
         format!("{title_text}, {host_text}, {}", state_kind.label())
     });
 
+    let badge_icon = host_icon(row.host_icon.as_deref());
     let badge = view()
         .size(px(17.0))
         .flex_shrink_0()
@@ -79,7 +80,7 @@ pub(in crate::screens) fn sidebar_session_row(
         .rounded(|| corner(Corner::Small))
         .bg(move || state_kind.badge_bg())
         .text_color(move || state_kind.badge_fg())
-        .child(icon(Icon::Rex, 11.0));
+        .child(icon(badge_icon, 11.0));
 
     let count_el = pane_count_text.map(|txt| {
         label(move || txt.clone(), small)
@@ -292,8 +293,81 @@ pub(in crate::screens) fn sidebar_session_row(
     view().w_full().child(edit_card).child(normal_row)
 }
 
+/// Compact row for a connected Rex server that currently has zero open sessions (e.g. a remote
+/// cloud machine discovered via `hosts.list`), letting the user start a session on it in one tap.
+pub(in crate::screens) fn ready_host_row(desk: Desk, host: Host, open: Open, h: RexHostDetail) -> impl IntoElement {
+    let rex_host_id = h.id.clone();
+    let host_label = SharedString::from(if h.label.trim().is_empty() { h.id.clone() } else { h.label.clone() });
+    let spoken = SharedString::from(format!("{host_label}, connected, start new Rex session"));
+    let glyph = host_icon(h.icon.as_deref());
+    let key = format!("rex-ready-host-{}", h.id);
+    let wash = || if is_desktop() && panes() { ink(Ink::SidebarAccent) } else { theme().muted };
+    let touch = fingers();
+    let row_py = if touch { 8.0 } else { 6.0 };
+
+    nsh_base::button()
+        .w_full()
+        .items_stretch()
+        .px_2p5()
+        .py(px(row_py))
+        .rounded(|| corner(Corner::Medium))
+        .transition_all()
+        .duration(INSTANT)
+        .ease_out()
+        .hover(move |s| s.bg(move || wash().opacity(0.6)))
+        .active(|s| s.bg(|| theme().border))
+        .focus_visible(|s| s.outline(px(2.0)).outline_color(|| theme().ring).outline_offset(px(1.0)))
+        .test_id(&key)
+        .accessibility_label(move || Some(spoken.clone()))
+        .on_press(move || open.start_creating_for(desk, host, Some(rex_host_id.clone())))
+        .child(
+            view()
+                .flex_row()
+                .items_center()
+                .justify_between()
+                .gap_2()
+                .child(
+                    view()
+                        .flex_row()
+                        .flex_1()
+                        .min_w(px(0.0))
+                        .items_center()
+                        .gap_2()
+                        .child(
+                            view()
+                                .size(px(17.0))
+                                .flex_shrink_0()
+                                .items_center()
+                                .justify_center()
+                                .rounded(|| corner(Corner::Small))
+                                .bg(|| theme().muted)
+                                .text_color(|| theme().muted_foreground)
+                                .child(icon(glyph, 11.0)),
+                        )
+                        .child(
+                            label(move || host_label.clone(), if touch { Type::Title } else { Type::Body })
+                                .font_weight(STRONG)
+                                .number_of_lines(1_u32)
+                                .flex_shrink(1.0)
+                                .min_w(px(0.0))
+                                .text_color(|| theme().foreground),
+                        ),
+                )
+                .child(
+                    view()
+                        .flex_row()
+                        .flex_shrink_0()
+                        .items_center()
+                        .gap_1p5()
+                        .child(label("New session", Type::Micro).text_color(|| theme().muted_foreground))
+                        .child(view().size(px(6.0)).rounded_full().bg(|| ink(Ink::Live))),
+                ),
+        )
+}
+
 /// Compact offline/connecting server notice shown at the bottom of the sidebar `Rex` group.
 pub(in crate::screens) fn offline_host_row(desk: Desk, h: RexHostDetail) -> impl IntoElement {
+    let glyph = host_icon(h.icon.as_deref());
     let host_label = SharedString::from(h.label);
     let detail = SharedString::from(match (&h.state, &h.error) {
         (_, Some(err)) if !err.trim().is_empty() => err.clone(),
@@ -319,9 +393,18 @@ pub(in crate::screens) fn offline_host_row(desk: Desk, h: RexHostDetail) -> impl
                 .justify_between()
                 .gap_2()
                 .child(
-                    label(move || host_label.clone(), Type::Micro)
-                        .font_weight(STRONG)
-                        .text_color(|| theme().foreground),
+                    view()
+                        .flex_row()
+                        .items_center()
+                        .gap_1p5()
+                        .flex_shrink_0()
+                        .text_color(|| theme().muted_foreground)
+                        .child(icon(glyph, 11.0))
+                        .child(
+                            label(move || host_label.clone(), Type::Micro)
+                                .font_weight(STRONG)
+                                .text_color(|| theme().foreground),
+                        ),
                 )
                 .child(
                     label(move || detail.clone(), Type::Micro)
