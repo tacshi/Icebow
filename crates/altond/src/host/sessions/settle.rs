@@ -246,6 +246,7 @@ mod tests {
         SessionSummary {
             pinned: false,
             context_usage: None,
+            draft: None,
             id: SessionId("w2".into()),
             title: "Helper".into(),
             asked: None,

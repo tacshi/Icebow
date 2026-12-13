@@ -70,6 +70,7 @@ pub struct LineField {
     sync_draft: Stored<Option<Rc<dyn Fn()>>>,
     asked: Signal<Option<String>>,
     focused: Signal<bool>,
+    composing: Signal<bool>,
     returns: Signal<bool>,
     mounted: Signal<bool>,
     wants_focus: Signal<bool>,
@@ -83,6 +84,7 @@ impl Default for LineField {
             sync_draft: stored(None),
             asked: signal(None),
             focused: signal(false),
+            composing: signal(false),
             returns: signal(false),
             mounted: signal(false),
             wants_focus: signal(false),
@@ -111,6 +113,11 @@ impl LineField {
     /// Whether the Line has the keyboard.
     pub fn is_focused(&self) -> bool {
         self.focused.get()
+    }
+
+    /// Whether the Line currently has an active IME composition.
+    pub fn is_composing(&self) -> bool {
+        self.composing.get()
     }
 
     /// The `@` query immediately before the caret, if any.
@@ -1147,6 +1154,7 @@ impl Composer {
             .on_focus(move || handle.focused.set(true))
             .on_blur(move || handle.focused.set(false))
             .on_composition_change(move |composing: &bool| {
+                handle.composing.set(*composing);
                 look();
                 if *composing {
                     spell_cancel_compose();

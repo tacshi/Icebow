@@ -615,6 +615,14 @@ impl Host {
             Call::SettleHelper { session } => sessions.settle_helper(&session).map(done),
             Call::Archive { session, archived } => sessions.archive(&session, archived).map(done),
             Call::Pin { session, pinned } => sessions.pin(&session, pinned).map(done),
+            Call::Draft { session, text, origin } => {
+                let tag = if !origin.trim().is_empty() {
+                    origin.as_str()
+                } else {
+                    from.map_or("", |device| device.0.as_str())
+                };
+                sessions.set_draft(&session, &text, tag).map(done)
+            }
             Call::Choose { session, request, choice, override_agent, override_chosen } => {
                 sessions.choose(&session, &request, &choice, override_agent.as_deref(), &override_chosen).map(done)
             }

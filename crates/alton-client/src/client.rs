@@ -393,7 +393,7 @@ impl Client {
         match call {
             Call::Subscribe { .. } | Call::SubscribeLight { .. } => false,
             Call::Watch { session, .. } => self.shared.watch(&session),
-            Call::SettleHelper { .. } | Call::InFront {} => self.shared.ask(call),
+            Call::SettleHelper { .. } | Call::InFront {} | Call::Draft { .. } => self.shared.ask(call),
             Call::AttachTerminal { ref terminal } => {
                 self.shared.follow(terminal, true);
                 self.shared.act(call)

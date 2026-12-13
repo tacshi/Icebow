@@ -913,7 +913,7 @@ fn screen(desk: Desk, open: Open, ways: Ways) -> impl IntoElement {
             if let Some(session) = untracked(|| host.open_session())
                 && let Some(link) = session.links.iter().rev().find(|l| l.kind == alton_proto::GitHubKind::PullRequest)
             {
-                github::open_link(host, ways.gh, link, &session.projects);
+                github::open_link(host, ways.gh, link, &session);
                 true
             } else {
                 false

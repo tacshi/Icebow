@@ -625,6 +625,7 @@ mod tests {
                 role: None,
                 pinned: false,
                 context_usage: None,
+                draft: None,
             })
             .collect();
         sessions[13].state = SessionState::Waiting;

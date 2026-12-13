@@ -213,6 +213,15 @@ pub enum Call {
     Archive { session: SessionId, archived: bool },
     #[serde(rename = "sessions.pin")]
     Pin { session: SessionId, pinned: bool },
+    /// Updates or clears the unsent composer draft text synced across devices for `session`.
+    #[serde(rename = "sessions.draft")]
+    Draft {
+        session: SessionId,
+        #[serde(default)]
+        text: String,
+        #[serde(default)]
+        origin: String,
+    },
     #[serde(rename = "sessions.watchCi")]
     WatchCi { session: SessionId, watch: bool },
     #[serde(rename = "sessions.openPr")]

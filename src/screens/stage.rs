@@ -10,10 +10,12 @@ use nsh_core::{LayoutAnimation, LayoutCurve, LayoutTransition, prelude::*, time:
 
 use crate::{
     desk::Desk,
+    host::Host,
     keybindings::{ActionId, RemoteMode, current_keybindings},
     stage::{
-        MIN_SPLIT_TOTAL_HEIGHT, MIN_STAGE_WIDTH, Presentation, Shown, Stage, Surface, SurfaceContext, SurfaceId,
-        clamp_split_ratio, clamp_stage_width, should_park_side,
+        GitHubSurfaceProbe, MIN_SPLIT_TOTAL_HEIGHT, MIN_STAGE_WIDTH, Presentation, Shown, Stage, Surface,
+        SurfaceContext, SurfaceId, clamp_split_ratio, clamp_stage_width, should_close_github_surface,
+        should_close_session_surface, should_park_side,
     },
     ui::{
         BASE, Corner, INSTANT, Icon, Ink, LineField, MARGIN, SwipeRule, Type, across_width, arriving, compact, corner,
@@ -71,6 +73,96 @@ fn dragged(
         })
 }
 
+fn session_is_settled(host: Host, id: &alton_proto::SessionId) -> bool {
+    host.session(id).is_some_and(|s| s.settled || s.archived)
+}
+
+/// Closes any Right Stage surfaces owned by a settled/archived session (or a merged PR) that does
+/// not match the newly active `(host, session)`. Closing the last open surface automatically
+/// closes the Stage while leaving unrelated surfaces (Terminal, Simulator, etc.) open.
+fn close_settled_surfaces(
+    stage: Stage,
+    prev: Option<&(Host, alton_proto::SessionId)>,
+    active: Option<&(Host, alton_proto::SessionId)>,
+) {
+    let active_pair = active.map(|(h, id)| (h, id));
+    let prev_summary = prev.and_then(|(h, id)| h.session(id).map(|s| (*h, s)));
+    let active_summary = active.map(|(h, id)| (h, id, h.session(id)));
+
+    batch(|| {
+        if let Some(item) = stage.opened_github_item() {
+            let (repo, detail) = super::github::cached_detail(item.host, &item.project, item.kind, item.number);
+            let (linked, detail_merged) = match detail.as_ref() {
+                Some(alton_proto::GitHubDetail::Pull(p)) => {
+                    (p.summary.linked_sessions.as_slice(), p.summary.state.eq_ignore_ascii_case("merged"))
+                }
+                Some(alton_proto::GitHubDetail::Issue(i)) => (i.summary.linked_sessions.as_slice(), false),
+                None => (&[][..], false),
+            };
+            let probe = GitHubSurfaceProbe {
+                host: &item.host,
+                kind: item.kind,
+                number: item.number,
+                repo: &repo,
+                origin_session: item.session.as_ref(),
+                detail_linked_sessions: linked,
+                detail_merged,
+            };
+            let prev_ref = prev_summary.as_ref().map(|(h, s)| (h, s));
+            let active_ref = active_summary.as_ref().map(|(h, id, s)| (*h, *id, s.as_ref()));
+            if should_close_github_surface(&probe, prev_ref, active_ref, |id| item.host.session(id)) {
+                stage.close_opened_github_item();
+            }
+        }
+
+        if let Some((host, shown)) = stage.opened_changes()
+            && should_close_session_surface(
+                &host,
+                &shown.session,
+                session_is_settled(host, &shown.session),
+                active_pair,
+            )
+        {
+            stage.close_opened_changes();
+        }
+
+        if let Some((host, files)) = stage.opened_handed_files()
+            && should_close_session_surface(
+                &host,
+                &files.session,
+                session_is_settled(host, &files.session),
+                active_pair,
+            )
+        {
+            stage.close_opened_handed_files();
+        }
+
+        if let Some((host, file)) = stage.opened_file()
+            && should_close_session_surface(&host, &file.session, session_is_settled(host, &file.session), active_pair)
+        {
+            stage.close_opened_file();
+        }
+
+        if let Some((host, reviewed)) = stage.opened_plan()
+            && should_close_session_surface(
+                &host,
+                &reviewed.session,
+                session_is_settled(host, &reviewed.session),
+                active_pair,
+            )
+        {
+            stage.close_opened_plan();
+        }
+
+        if let Some(preview) = stage.opened_preview()
+            && let Some(owner) = preview.session.as_ref()
+            && should_close_session_surface(&preview.host, owner, session_is_settled(preview.host, owner), active_pair)
+        {
+            stage.close_opened_preview();
+        }
+    });
+}
+
 /// Coordinates auto-parking of the left Inbox sidebar, pruning unavailable/out-of-scope surfaces,
 /// and Stage-level desktop keyboard shortcuts.
 pub(crate) fn controller(desk: Desk) {
@@ -105,6 +197,24 @@ pub(crate) fn controller(desk: Desk) {
             let _ = spec.available.get();
         }
         untracked(|| stage.prune_unavailable(active_session.as_ref()));
+    });
+
+    // When switching away from a session (to another session, host, or Home), close any Right
+    // Stage surfaces belonging to a settled/archived session (or a merged PR) rather than the
+    // newly active session. If no other surfaces remain, Stage closes automatically.
+    let last_active = stored(None::<(Host, Option<alton_proto::SessionId>)>);
+    effect(move || {
+        let host = desk.current();
+        let (_, session_id) = host.line_of();
+        let now = (host, session_id);
+        let prev = last_active.with(|slot| slot.replace(now.clone()));
+        let Some(prev) = prev else { return };
+        if prev == now {
+            return;
+        }
+        let prev_session = prev.1.map(|id| (prev.0, id));
+        let next_session = now.1.map(|id| (now.0, id));
+        untracked(|| close_settled_surfaces(stage, prev_session.as_ref(), next_session.as_ref()));
     });
 
     // Clear Stage's companion session target when the user closes the Session surface via Stage's

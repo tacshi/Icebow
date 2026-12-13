@@ -658,6 +658,7 @@ fn opening_an_existing_database_migrates_missing_columns_idempotently() {
     assert_eq!(sessions.len(), 1);
     assert_eq!(sessions[0].title, "Existing work");
     assert!(sessions[0].context_usage.is_none());
+    assert!(sessions[0].draft.is_none());
 
     let (failed_seq, failed_attempts): (i64, i64) = store
         .db
@@ -679,6 +680,68 @@ fn opening_an_existing_database_migrates_missing_columns_idempotently() {
         panic!("expected snapshot event");
     };
     assert_eq!(sessions.len(), 1);
+
+    let _ = std::fs::remove_dir_all(&folder);
+}
+
+#[test]
+fn session_draft_persists_skips_noop_preserves_updated_ms_and_bounds_size() {
+    let folder = std::env::temp_dir().join(format!("alton-store-draft-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&folder);
+    std::fs::create_dir_all(&folder).unwrap();
+    let mut store = Store::open(&folder.join("state.sqlite")).unwrap();
+    let Event::Session { session: initial, .. } =
+        store.start("Draft work", "Running", &[], Taken { agent: "a", choice: "auto", hops: 0 }, None).unwrap()
+    else {
+        panic!("expected session event");
+    };
+    let session = initial.id.clone();
+    assert!(initial.draft.is_none());
+    let initial_updated = initial.updated_ms;
+
+    // Clearing an already-empty draft is a no-op.
+    assert!(store.set_draft(&session, "", "mac-1").unwrap().is_none());
+
+    // First write bumps rev to 1 without bumping session updated_ms.
+    let ev = store.set_draft(&session, "commit", "mac-1").unwrap().expect("expected session event");
+    let Event::Session { session: updated, .. } = ev else { panic!("expected session event") };
+    let draft = updated.draft.as_ref().expect("draft should be present");
+    assert_eq!(draft.text, "commit");
+    assert_eq!(draft.rev, 1);
+    assert_eq!(draft.origin, "mac-1");
+    assert_eq!(updated.updated_ms, initial_updated, "draft edits must not reorder session recency");
+
+    // Re-sending identical text is a no-op.
+    assert!(store.set_draft(&session, "commit", "mac-1").unwrap().is_none());
+
+    // Updating from another device bumps rev to 2.
+    let ev2 = store.set_draft(&session, "commit --amend", "ios-2").unwrap().expect("expected event");
+    let Event::Session { session: updated2, .. } = ev2 else { panic!("expected session event") };
+    let draft2 = updated2.draft.as_ref().unwrap();
+    assert_eq!(draft2.text, "commit --amend");
+    assert_eq!(draft2.rev, 2);
+    assert_eq!(draft2.origin, "ios-2");
+
+    // Clearing bumps rev to 3 with empty text and origin.
+    let ev3 = store.set_draft(&session, "", "").unwrap().expect("expected clear event");
+    let Event::Session { session: cleared, .. } = ev3 else { panic!("expected session event") };
+    let draft3 = cleared.draft.as_ref().unwrap();
+    assert_eq!(draft3.text, "");
+    assert_eq!(draft3.rev, 3);
+    assert_eq!(draft3.origin, "");
+
+    // Oversized draft is rejected without mutating stored state.
+    let huge = "x".repeat(alton_proto::MAX_DRAFT_BYTES + 1);
+    assert!(store.set_draft(&session, &huge, "mac-1").is_err());
+    assert_eq!(store.summary(&session).unwrap().unwrap().draft.unwrap().rev, 3);
+
+    // Long UTF-8 origin is truncated safely.
+    let long_origin = "é".repeat(100);
+    let ev4 = store.set_draft(&session, "short", &long_origin).unwrap().expect("expected event");
+    let Event::Session { session: trunc, .. } = ev4 else { panic!("expected session event") };
+    let origin = &trunc.draft.as_ref().unwrap().origin;
+    assert!(origin.len() <= 128);
+    assert!(!origin.is_empty());
 
     let _ = std::fs::remove_dir_all(&folder);
 }
