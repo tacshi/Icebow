@@ -8,6 +8,7 @@ use alton_proto::{
     AgentCommand, Base, Branching, Call, HandedFile, OptionKind, ProjectId, SessionId, SessionState, SidecarAccess,
     SidecarContextMode, active_option_name,
 };
+use nsh_base::theme;
 use nsh_core::prelude::*;
 
 use super::super::{github, settings, tray};
@@ -22,10 +23,11 @@ use crate::{
     timeline::{self, is_picture, is_video, naming},
     ui::{
         Adding, AgentMenu, Along, BranchChoice, BranchMenu, Choosable, Choosing, Computer, ContextMeter,
-        ContextNudgeBar, ContextSnapshot, FolderBrowser, Given, Icon, Line, LineField, Listing, MachinePicker, Offer,
-        Pick, Place, Shown, SidecarOptionChoice, SidecarRouteBar, Stop, Taker, WherePicker, add_menu, along_row,
-        compact, context_nudge_reason, fingers, offer_list, place_mark, quota_subtitle, quoted, small_icon_button,
-        todos_card, where_chip, where_chip_group, worktree_check,
+        ContextNudgeBar, ContextSnapshot, FolderBrowser, Given, Icon, Ink, Line, LineField, Listing, MachinePicker,
+        Offer, Pick, Place, Shown, SidecarOptionChoice, SidecarRouteBar, Size as ButtonSize, Stop, Taker, Type,
+        Variant, WherePicker, add_menu, along_row, button, compact, context_nudge_reason, fingers, icon, ink, label,
+        offer_list, place_mark, quota_subtitle, quoted, small_icon_button, todos_card, where_chip, where_chip_group,
+        worktree_check,
     },
     voice,
 };
@@ -35,14 +37,11 @@ fn runs(desk: Desk) -> impl IntoElement {
         let projects = desk.current().open_session().map(|session| session.projects).unwrap_or_default();
         projects.into_iter().map(SharedString::from).collect::<Vec<_>>()
     };
-    view()
-        .flex_row()
-        .flex_wrap()
-        .flex_shrink(1.0)
-        .min_w(px(0.0))
-        .items_center()
-        .gap_1p5()
-        .child(place_mark(move || other_computer(desk, desk.current()), names, move || desk.current().open_branch()))
+    view().flex_row().flex_wrap().flex_shrink(1.0).min_w(px(0.0)).items_center().gap_1p5().child(place_mark(
+        move || other_computer(desk, desk.current()),
+        names,
+        move || desk.current().open_branch(),
+    ))
 }
 
 fn where_to_work(desk: Desk) -> impl IntoElement {
@@ -115,17 +114,20 @@ fn where_to_work(desk: Desk) -> impl IntoElement {
         let current = desk.current();
         desk.hosts().into_iter().filter(|host| host.has_host() || *host == current).count() > 1
     });
-    let machine = when(move || several_machines.get(), move || {
-        MachinePicker {
-            computers: machines,
-            on_choose: move |computer: &SharedString| {
-                if let Some(host) = host_of(computer) {
-                    desk.work_on(&host);
-                }
-            },
-        }
-        .build()
-    });
+    let machine = when(
+        move || several_machines.get(),
+        move || {
+            MachinePicker {
+                computers: machines,
+                on_choose: move |computer: &SharedString| {
+                    if let Some(host) = host_of(computer) {
+                        desk.work_on(&host);
+                    }
+                },
+            }
+            .build()
+        },
+    );
     let chip = where_chip(
         move || (!several_machines.get()).then(|| other_computer(desk, desk.current())).flatten(),
         move || desk.current().chosen_names(),
@@ -136,14 +138,7 @@ fn where_to_work(desk: Desk) -> impl IntoElement {
         move || !desk.current().chose_none(),
         move || desk.current().work_in_no_folder(),
     );
-    view()
-        .flex_row()
-        .flex_shrink(1.0)
-        .min_w(px(0.0))
-        .items_center()
-        .gap(px(CHIP_GAP))
-        .child(machine)
-        .child(folder_chip)
+    view().flex_row().flex_shrink(1.0).min_w(px(0.0)).items_center().gap(px(CHIP_GAP)).child(machine).child(folder_chip)
 }
 
 const CHIP_GAP: f32 = 4.0;
@@ -823,9 +818,8 @@ fn sidecar_route_pill(desk: Desk) -> impl IntoElement {
     when(
         move || active.with(Option::is_some),
         move || {
-            let handle = move || {
-                active.with(|p| p.as_ref().map(|p| SharedString::from(p.handle.clone())).unwrap_or_default())
-            };
+            let handle =
+                move || active.with(|p| p.as_ref().map(|p| SharedString::from(p.handle.clone())).unwrap_or_default());
             let agent_name = move || {
                 active.with(|p| p.as_ref().map(|p| SharedString::from(p.agent.name.clone())).unwrap_or_default())
             };
@@ -985,14 +979,295 @@ pub(super) fn bar(
     let listening = signal(false);
     let starting = signal(false);
     let voice_level = signal(0.0_f32);
-    cleanup(move || {
+    let remote_holding = signal(false);
+    let remote_source: Signal<Option<&'static str>> = signal(None);
+    let remote_draft_ready = signal(false);
+    let auto_send_seq = signal(0_u64);
+    let auto_send_pending = signal(false);
+    let voice_run_id = stored(0_u64);
+    let kb = desk.keybindings();
+
+    let cancel_voice_all = move || {
+        remote_holding.set(false);
+        remote_source.set(None);
+        auto_send_pending.set(false);
+        auto_send_seq.update(|s| *s = s.wrapping_add(1));
         if listening.get_untracked() || starting.get_untracked() {
             listening.set(false);
             starting.set(false);
             voice_level.set(0.0);
+            kb.stop_remote_ble_mic();
             voice::stop();
         }
+    };
+
+    // Clear "dictated draft ready" pill once the draft is sent or cleared.
+    effect(move || {
+        let empty = desk.drafts().draft().with(|t| t.trim().is_empty());
+        if empty {
+            if remote_draft_ready.get_untracked() {
+                remote_draft_ready.set(false);
+            }
+            if auto_send_pending.get_untracked() {
+                auto_send_pending.set(false);
+                auto_send_seq.update(|s| *s = s.wrapping_add(1));
+            }
+        }
     });
+
+    cleanup(move || {
+        cancel_voice_all();
+    });
+
+    // Helper that consumes a `voice::Event` stream into the Line draft and handles post-dictation
+    // Confirm-with-OK vs Auto-Send behavior for remote walkie-talkie sessions.
+    let drive_voice = move |mut events: tokio::sync::mpsc::UnboundedReceiver<voice::Event>,
+                            prefix: String,
+                            from_remote: bool,
+                            run_id: u64| {
+        starting.set(true);
+        voice_level.set(0.0);
+        let draft = desk.drafts().draft();
+        spawn(async move {
+            let mut got_final = false;
+            while let Some(event) = events.recv().await {
+                if voice_run_id.with(|cur| *cur != run_id) {
+                    return;
+                }
+                match event {
+                    voice::Event::Started => {
+                        starting.set(false);
+                        listening.set(true);
+                    }
+                    voice::Event::Level(level) => {
+                        if listening.get_untracked() {
+                            voice_level.set(level);
+                        }
+                    }
+                    voice::Event::Partial(spoken) => {
+                        if listening.get_untracked() {
+                            draft.set(voice::merge_dictation(&prefix, &spoken));
+                        }
+                    }
+                    voice::Event::Final(spoken) => {
+                        let merged = voice::merge_dictation(&prefix, &spoken);
+                        draft.set(merged.clone());
+                        listening.set(false);
+                        starting.set(false);
+                        voice_level.set(0.0);
+                        remote_source.set(None);
+                        got_final = true;
+                        if from_remote && !merged.trim().is_empty() {
+                            match kb.remote_voice_release() {
+                                crate::keybindings::RemoteVoiceRelease::Confirm => {
+                                    remote_draft_ready.set(true);
+                                }
+                                crate::keybindings::RemoteVoiceRelease::AutoSend => {
+                                    let next_seq = auto_send_seq.get_untracked().wrapping_add(1);
+                                    auto_send_seq.set(next_seq);
+                                    auto_send_pending.set(true);
+                                    spawn(async move {
+                                        timer(std::time::Duration::from_millis(1200)).await;
+                                        if auto_send_seq.get_untracked() != next_seq
+                                            || !auto_send_pending.get_untracked()
+                                        {
+                                            return;
+                                        }
+                                        auto_send_pending.set(false);
+                                        let to_send = desk.drafts().draft().get_untracked().trim().to_owned();
+                                        if !to_send.is_empty() && untracked(|| host().can_send()) {
+                                            desk.drafts().draft().set(String::new());
+                                            desk.send(to_send);
+                                        }
+                                    });
+                                }
+                            }
+                        }
+                        break;
+                    }
+                    voice::Event::Stopped => {
+                        listening.set(false);
+                        starting.set(false);
+                        voice_level.set(0.0);
+                        remote_source.set(None);
+                        break;
+                    }
+                    voice::Event::Error(why) => {
+                        listening.set(false);
+                        starting.set(false);
+                        voice_level.set(0.0);
+                        remote_source.set(None);
+                        host().say(why);
+                        break;
+                    }
+                }
+            }
+            if voice_run_id.with(|cur| *cur == run_id) {
+                listening.set(false);
+                starting.set(false);
+                voice_level.set(0.0);
+                remote_source.set(None);
+                if from_remote
+                    && !got_final
+                    && !draft.get_untracked().trim().is_empty()
+                    && kb.remote_voice_release() == crate::keybindings::RemoteVoiceRelease::Confirm
+                {
+                    remote_draft_ready.set(true);
+                }
+            }
+        });
+    };
+
+    if is_desktop() && voice::available() {
+        let on_mic_press = move || {
+            if remote_holding.get_untracked() {
+                return;
+            }
+            auto_send_pending.set(false);
+            auto_send_seq.update(|s| *s = s.wrapping_add(1));
+            remote_draft_ready.set(false);
+            remote_holding.set(true);
+
+            let prefix = desk.drafts().draft().get_untracked();
+            let run_id = voice_run_id.with(|id| {
+                *id = id.wrapping_add(1);
+                *id
+            });
+
+            if let Some(mut ble_rx) = kb.start_remote_ble_mic() {
+                let (fwd_tx, fwd_rx) = tokio::sync::mpsc::unbounded_channel();
+                let got_audio = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+                let got_audio_pump = std::sync::Arc::clone(&got_audio);
+                spawn(async move {
+                    while let Some(chunk) = ble_rx.recv().await {
+                        got_audio_pump.store(true, std::sync::atomic::Ordering::Relaxed);
+                        if fwd_tx.send(chunk).is_err() {
+                            break;
+                        }
+                    }
+                });
+
+                match voice::start_pcm_stream(16_000.0, fwd_rx) {
+                    Ok(events) => {
+                        remote_source.set(Some("Remote mic"));
+                        drive_voice(events, prefix.clone(), true, run_id);
+                        // If BLE ATVV audio hasn't arrived within 450 ms (e.g. Bluetooth permission
+                        // pending or remote lacks ATVV), fall back seamlessly to the Mac mic.
+                        spawn(async move {
+                            timer(std::time::Duration::from_millis(450)).await;
+                            if got_audio.load(std::sync::atomic::Ordering::Relaxed)
+                                || !remote_holding.get_untracked()
+                                || voice_run_id.with(|cur| *cur != run_id)
+                            {
+                                return;
+                            }
+                            kb.stop_remote_ble_mic();
+                            voice::stop();
+                            let fallback_id = voice_run_id.with(|id| {
+                                *id = id.wrapping_add(1);
+                                *id
+                            });
+                            if let Ok(mac_events) = voice::start() {
+                                remote_source.set(Some("Mac mic"));
+                                drive_voice(mac_events, prefix, true, fallback_id);
+                            }
+                        });
+                        return;
+                    }
+                    Err(_) => {
+                        kb.stop_remote_ble_mic();
+                    }
+                }
+            }
+
+            match voice::start() {
+                Ok(events) => {
+                    remote_source.set(Some("Mac mic"));
+                    drive_voice(events, prefix, true, run_id);
+                }
+                Err(why) => {
+                    remote_holding.set(false);
+                    host().say(why);
+                }
+            }
+        };
+
+        let on_mic_release = move || {
+            if !remote_holding.get_untracked() {
+                return;
+            }
+            remote_holding.set(false);
+            kb.stop_remote_ble_mic();
+            voice::finish();
+        };
+
+        kb.set_remote_mic_handlers(on_mic_press, on_mic_release);
+    }
+
+    let remote_voice_pill = move || {
+        when(
+            move || remote_source.get().is_some() || auto_send_pending.get() || remote_draft_ready.get(),
+            move || {
+                let status_text = move || -> SharedString {
+                    if let Some(src) = remote_source.get() {
+                        SharedString::from(format!("Listening ({src}) \u{00b7} Release Mic to finish"))
+                    } else if auto_send_pending.get() {
+                        SharedString::from("Sending dictated prompt\u{2026}")
+                    } else {
+                        SharedString::from("Dictated \u{00b7} Tap OK to send")
+                    }
+                };
+                let is_live = move || remote_source.get().is_some() || auto_send_pending.get();
+                view()
+                    .flex_row()
+                    .items_center()
+                    .justify_between()
+                    .gap_2()
+                    .px_3()
+                    .py_1p5()
+                    .rounded_full()
+                    .border_1()
+                    .border_color(move || if is_live() { ink(Ink::Live).opacity(0.45) } else { theme().border })
+                    .bg(move || if is_live() { ink(Ink::LiveWash) } else { theme().card })
+                    .test_id("remote-voice-pill")
+                    .child(
+                        view()
+                            .flex_row()
+                            .items_center()
+                            .gap_1p5()
+                            .child(
+                                view()
+                                    .text_color(
+                                        move || {
+                                            if is_live() { ink(Ink::Live) } else { theme().muted_foreground }
+                                        },
+                                    )
+                                    .child(icon(Icon::Talk, 12.0)),
+                            )
+                            .child(
+                                label(status_text, Type::Meta)
+                                    .font_weight(FontWeight::MEDIUM)
+                                    .text_color(|| theme().foreground),
+                            ),
+                    )
+                    .child(when(
+                        move || auto_send_pending.get() || remote_draft_ready.get(),
+                        move || {
+                            button(Variant::Ghost, ButtonSize::Xs, move || {
+                                SharedString::from(if auto_send_pending.get() { "Cancel" } else { "Discard" })
+                            })
+                            .on_press(move || {
+                                auto_send_pending.set(false);
+                                auto_send_seq.update(|s| *s = s.wrapping_add(1));
+                                remote_draft_ready.set(false);
+                                desk.drafts().draft().set(String::new());
+                            })
+                        },
+                    ))
+            },
+        )
+    };
+
     let welcoming =
         move || host().shown_session().is_none() && !composing.get() && settings::welcome_step(desk).is_some();
     let show_line =
@@ -1001,62 +1276,16 @@ pub(super) fn bar(
         let talk_rc: Option<Rc<dyn Fn()>> = voice::available().then(|| {
             Rc::new(move || {
                 if listening.get_untracked() || starting.get_untracked() {
-                    listening.set(false);
-                    starting.set(false);
-                    voice_level.set(0.0);
-                    voice::stop();
+                    cancel_voice_all();
                     return;
                 }
                 let prefix = desk.drafts().draft().get_untracked();
+                let run_id = voice_run_id.with(|id| {
+                    *id = id.wrapping_add(1);
+                    *id
+                });
                 match voice::start() {
-                    Ok(mut events) => {
-                        starting.set(true);
-                        voice_level.set(0.0);
-                        let draft = desk.drafts().draft();
-                        spawn(async move {
-                            while let Some(event) = events.recv().await {
-                                match event {
-                                    voice::Event::Started => {
-                                        starting.set(false);
-                                        listening.set(true);
-                                    }
-                                    voice::Event::Level(level) => {
-                                        if listening.get_untracked() {
-                                            voice_level.set(level);
-                                        }
-                                    }
-                                    voice::Event::Partial(spoken) => {
-                                        if listening.get_untracked() {
-                                            draft.set(voice::merge_dictation(&prefix, &spoken));
-                                        }
-                                    }
-                                    voice::Event::Final(spoken) => {
-                                        draft.set(voice::merge_dictation(&prefix, &spoken));
-                                        listening.set(false);
-                                        starting.set(false);
-                                        voice_level.set(0.0);
-                                        break;
-                                    }
-                                    voice::Event::Stopped => {
-                                        listening.set(false);
-                                        starting.set(false);
-                                        voice_level.set(0.0);
-                                        break;
-                                    }
-                                    voice::Event::Error(why) => {
-                                        listening.set(false);
-                                        starting.set(false);
-                                        voice_level.set(0.0);
-                                        host().say(why);
-                                        break;
-                                    }
-                                }
-                            }
-                            listening.set(false);
-                            starting.set(false);
-                            voice_level.set(0.0);
-                        });
-                    }
+                    Ok(events) => drive_voice(events, prefix, false, run_id),
                     Err(why) => host().say(why),
                 }
             }) as Rc<dyn Fn()>
@@ -1067,6 +1296,20 @@ pub(super) fn bar(
                 true
             });
         }
+        // Back (<) cancels a pending remote auto-send or discards a freshly dictated draft.
+        desk.keybindings().register_action(crate::keybindings::ActionId::NavDismiss, move || {
+            if auto_send_pending.get_untracked() {
+                auto_send_pending.set(false);
+                auto_send_seq.update(|s| *s = s.wrapping_add(1));
+                return true;
+            }
+            if remote_draft_ready.get_untracked() {
+                remote_draft_ready.set(false);
+                desk.drafts().draft().set(String::new());
+                return true;
+            }
+            false
+        });
         let on_talk: Option<Box<dyn Fn()>> = talk_rc.map(|rc| Box::new(move || rc()) as Box<dyn Fn()>);
         Line {
             draft: desk.drafts().draft(),
@@ -1086,12 +1329,8 @@ pub(super) fn bar(
             field,
             ready: move || host().can_send(),
             on_send: move |text: String| {
-                if listening.get_untracked() || starting.get_untracked() {
-                    listening.set(false);
-                    starting.set(false);
-                    voice_level.set(0.0);
-                    voice::stop();
-                }
+                remote_draft_ready.set(false);
+                cancel_voice_all();
                 desk.send(text);
             },
             on_talk,
@@ -1109,6 +1348,7 @@ pub(super) fn bar(
             over: Some(
                 view()
                     .gap_1()
+                    .child(remote_voice_pill())
                     .child(context_nudge_pill(desk))
                     .child(sidecar_route_pill(desk))
                     .child(editing(desk))

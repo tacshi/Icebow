@@ -1,6 +1,7 @@
-//! Silences spurious macOS AppKit `NSBeep()` calls on unhandled copy probes and bare modifier
+//! Silences spurious macOS AppKit `NSBeep()` calls on unhandled copy probes, bare modifier
 //! transitions (for example, SelectionBar or PopClip triggering on `Option` and falling back to a
-//! synthetic `⌘C` when Alton's focused view has no active text selection).
+//! synthetic `⌘C` when Alton's focused view has no active text selection), and key repeats arriving
+//! while Alton has no key window (such as when minimized with a Bluetooth TV remote connected).
 //!
 //! All real copy paths (`RichEditor`, `Edit -> Copy`, `NshView::copy:`, `NSTextView::copy:`,
 //! `PictureViewer`, `WKWebView`) execute *before* AppKit reaches `NSResponder::noResponderFor:` or
@@ -37,11 +38,15 @@ pub(crate) fn should_silence_unhandled_key(
     key_code: u16,
     chars_ignoring_modifiers: Option<&str>,
     mods: KeyMods,
+    has_key_window: bool,
 ) -> bool {
     match kind {
         KeyEventKind::FlagsChanged => true,
         KeyEventKind::Other => false,
         KeyEventKind::KeyDown => {
+            if !has_key_window {
+                return true;
+            }
             if (KEY_CODE_MODIFIER_FIRST..=KEY_CODE_MODIFIER_LAST).contains(&key_code) {
                 return true;
             }
@@ -110,11 +115,13 @@ mod macos {
 
     fn current_event_should_silence() -> bool {
         let Some(mtm) = MainThreadMarker::new() else { return false };
-        let Some(event) = NSApplication::sharedApplication(mtm).currentEvent() else { return false };
-        event_should_silence(&event)
+        let app = NSApplication::sharedApplication(mtm);
+        let Some(event) = app.currentEvent() else { return false };
+        let has_key_window = app.keyWindow().is_some();
+        event_should_silence(&event, has_key_window)
     }
 
-    fn event_should_silence(event: &NSEvent) -> bool {
+    fn event_should_silence(event: &NSEvent, has_key_window: bool) -> bool {
         let kind = match event.r#type() {
             NSEventType::KeyDown => KeyEventKind::KeyDown,
             NSEventType::FlagsChanged => KeyEventKind::FlagsChanged,
@@ -136,7 +143,7 @@ mod macos {
         } else {
             None
         };
-        should_silence_unhandled_key(kind, key_code, chars.as_deref(), mods)
+        should_silence_unhandled_key(kind, key_code, chars.as_deref(), mods, has_key_window)
     }
 
     unsafe extern "C-unwind" fn no_responder_for(this: *mut AnyObject, cmd: Sel, event_selector: Sel) {
@@ -169,22 +176,43 @@ mod tests {
 
     #[test]
     fn silences_unhandled_copy_probes_and_modifier_events() {
-        assert!(should_silence_unhandled_key(KeyEventKind::KeyDown, KEY_CODE_C, Some("c"), CMD));
-        assert!(should_silence_unhandled_key(KeyEventKind::KeyDown, KEY_CODE_C, Some("c"), CMD_OPT));
+        assert!(should_silence_unhandled_key(KeyEventKind::KeyDown, KEY_CODE_C, Some("c"), CMD, true));
+        assert!(should_silence_unhandled_key(KeyEventKind::KeyDown, KEY_CODE_C, Some("c"), CMD_OPT, true));
         // Alternate keyboard layouts where `c` is at a different physical key code (e.g. Dvorak).
-        assert!(should_silence_unhandled_key(KeyEventKind::KeyDown, 0x22, Some("c"), CMD));
+        assert!(should_silence_unhandled_key(KeyEventKind::KeyDown, 0x22, Some("c"), CMD, true));
         // Bare Option / modifier transitions or synthetic modifier keyDowns never beep.
-        assert!(should_silence_unhandled_key(KeyEventKind::FlagsChanged, 0x3A, None, KeyMods { option: true, ..NONE }));
-        assert!(should_silence_unhandled_key(KeyEventKind::KeyDown, 0x3A, None, KeyMods { option: true, ..NONE }));
-        assert!(should_silence_unhandled_key(KeyEventKind::KeyDown, 0x3D, None, KeyMods { option: true, ..NONE }));
+        assert!(should_silence_unhandled_key(
+            KeyEventKind::FlagsChanged,
+            0x3A,
+            None,
+            KeyMods { option: true, ..NONE },
+            true
+        ));
+        assert!(should_silence_unhandled_key(
+            KeyEventKind::KeyDown,
+            0x3A,
+            None,
+            KeyMods { option: true, ..NONE },
+            true
+        ));
+        assert!(should_silence_unhandled_key(
+            KeyEventKind::KeyDown,
+            0x3D,
+            None,
+            KeyMods { option: true, ..NONE },
+            true
+        ));
+        // Unhandled key repeats while minimized (no key window) never beep.
+        assert!(should_silence_unhandled_key(KeyEventKind::KeyDown, 0x60, None, NONE, false));
     }
 
     #[test]
     fn preserves_normal_unhandled_keys() {
-        assert!(!should_silence_unhandled_key(KeyEventKind::KeyDown, 0x00, Some("a"), NONE));
-        assert!(!should_silence_unhandled_key(KeyEventKind::KeyDown, 0x00, Some("a"), CMD));
-        assert!(!should_silence_unhandled_key(KeyEventKind::KeyDown, KEY_CODE_C, Some("c"), CMD_SHIFT));
-        assert!(!should_silence_unhandled_key(KeyEventKind::KeyDown, KEY_CODE_C, Some("c"), NONE));
-        assert!(!should_silence_unhandled_key(KeyEventKind::Other, KEY_CODE_C, Some("c"), CMD));
+        assert!(!should_silence_unhandled_key(KeyEventKind::KeyDown, 0x00, Some("a"), NONE, true));
+        assert!(!should_silence_unhandled_key(KeyEventKind::KeyDown, 0x00, Some("a"), CMD, true));
+        assert!(!should_silence_unhandled_key(KeyEventKind::KeyDown, KEY_CODE_C, Some("c"), CMD_SHIFT, true));
+        assert!(!should_silence_unhandled_key(KeyEventKind::KeyDown, KEY_CODE_C, Some("c"), NONE, true));
+        assert!(!should_silence_unhandled_key(KeyEventKind::Other, KEY_CODE_C, Some("c"), CMD, true));
+        assert!(!should_silence_unhandled_key(KeyEventKind::Other, KEY_CODE_C, Some("c"), CMD, false));
     }
 }

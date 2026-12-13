@@ -191,11 +191,19 @@ pub fn action_badge(
         move || {
             let text = move || badge().map(|b| b.label).unwrap_or_default();
             let is_pad = move || badge().is_some_and(|b| b.is_gamepad);
+            let is_remote = move || badge().is_some_and(|b| b.is_remote);
+            let is_hw = move || is_pad() || is_remote();
             let pad_icon = when(is_pad, move || {
                 view()
                     .flex_shrink_0()
                     .text_color(move || if on_primary { theme().primary_foreground } else { theme().muted_foreground })
                     .child(icon(Icon::Gamepad, 10.0))
+            });
+            let remote_icon = when(is_remote, move || {
+                view()
+                    .flex_shrink_0()
+                    .text_color(move || if on_primary { theme().primary_foreground } else { theme().muted_foreground })
+                    .child(icon(Icon::Remote, 10.0))
             });
             let chip = view()
                 .flex_row()
@@ -207,17 +215,19 @@ pub fn action_badge(
                 .items_center()
                 .justify_center()
                 .border_1()
-                .style_when(is_pad, |s| s.px_1p5().rounded_full())
-                .style_when(move || !is_pad(), |s| s.px_1().rounded(|| tokens::corner(Corner::Small)));
+                .style_when(is_hw, |s| s.px_1p5().rounded_full())
+                .style_when(move || !is_hw(), |s| s.px_1().rounded(|| tokens::corner(Corner::Small)));
             if on_primary {
                 chip.border_color(|| theme().primary_foreground.opacity(0.35))
                     .bg(|| theme().primary_foreground.opacity(0.16))
                     .child(pad_icon)
+                    .child(remote_icon)
                     .child(mono(text, Type::Micro).text_color(|| theme().primary_foreground))
             } else {
                 chip.border_color(|| theme().border)
-                    .bg(move || if is_pad() { theme().muted } else { theme().background.opacity(0.85) })
+                    .bg(move || if is_hw() { theme().muted } else { theme().background.opacity(0.85) })
                     .child(pad_icon)
+                    .child(remote_icon)
                     .child(mono(text, Type::Micro).text_color(|| theme().muted_foreground))
             }
         },
