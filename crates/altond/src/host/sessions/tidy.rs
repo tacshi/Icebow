@@ -93,6 +93,10 @@ impl Sessions {
     }
 
     pub(super) fn clear_worktrees(self: &Arc<Self>, session: &SessionId) {
+        if self.retire_settled(session) {
+            return;
+        }
+        self.prune_empty_session_dirs(session);
         let (has_wt, raw_made) = {
             let store = self.store();
             let wt = !store.worktrees_left(session).unwrap_or_default().is_empty();
@@ -102,9 +106,6 @@ impl Sessions {
         let has_made = raw_made.iter().any(|place| files::is_repository(&place.folder));
         let links_merged = self.store().all_pull_links_merged(session);
         if !has_wt && !has_made && !links_merged {
-            return;
-        }
-        if self.retire_settled(session) {
             return;
         }
         let (host, session) = (Arc::downgrade(self), session.clone());
@@ -121,6 +122,7 @@ impl Sessions {
         let weak = Arc::downgrade(self);
         tokio::task::spawn_blocking(move || {
             let Some(host) = weak.upgrade() else { return };
+            host.sweep_empty_session_dirs();
             let ids = host.store().settled_to_tidy().unwrap_or_default();
             let mut repo_is: HashMap<PathBuf, bool> = HashMap::new();
             let mut repo_slugs: HashMap<PathBuf, Option<String>> = HashMap::new();

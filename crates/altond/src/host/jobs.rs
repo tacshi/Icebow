@@ -368,10 +368,16 @@ fn prepare_workdir(home: &Path, job_id: &str, folder: Option<&str>, sync: &JobSy
             };
             let target_folder = folder.map(Path::new);
             let result = bundle::unpack(home, job_id, target_folder, &bundle_path, patch_path.as_deref(), head);
-            // Best-effort cleanup of uploaded temporary bundle/patch files.
+            // Best-effort cleanup of uploaded temporary bundle/patch files and their now-empty folders.
             let _ = std::fs::remove_file(&bundle_path);
+            if let Some(parent) = bundle_path.parent() {
+                let _ = std::fs::remove_dir(parent);
+            }
             if let Some(p) = &patch_path {
                 let _ = std::fs::remove_file(p);
+                if let Some(parent) = p.parent() {
+                    let _ = std::fs::remove_dir(parent);
+                }
             }
             result
         }

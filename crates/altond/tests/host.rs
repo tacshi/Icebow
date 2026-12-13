@@ -198,7 +198,8 @@ fn a_failed_queued_message_keeps_its_text_and_can_be_retried() {
     drop(device);
     drop(first_host);
     let outbox = home.join("handed").join(&session.0);
-    std::fs::remove_dir(&outbox).unwrap();
+    let _ = std::fs::remove_dir(&outbox);
+    std::fs::create_dir_all(outbox.parent().unwrap()).unwrap();
     std::fs::write(&outbox, "a file where the directory should be").unwrap();
     let _host = host(&home, 10);
     let (device, updates) = common::device(&home);
@@ -599,4 +600,50 @@ fn binary_and_text_linked_files_can_be_read_and_downloaded_over_files_door() {
     assert_eq!(note_shown.bytes, "# Summary\nReady.\n".len() as u64);
     let saved_note = alton_client::save(note_from.as_deref().unwrap(), &note_shown.download, &downloads_dir).unwrap();
     assert_eq!(std::fs::read_to_string(saved_note).unwrap(), "# Summary\nReady.\n");
+}
+
+#[test]
+fn empty_session_folders_are_swept_on_startup_and_pruned_on_settle_while_handed_files_stay() {
+    let home = home("empty-session-dirs");
+    let stale_handed = home.join("handed").join("w999");
+    let stale_received = home.join("received").join("w999");
+    let kept_handed = home.join("handed").join("w998");
+    std::fs::create_dir_all(&stale_handed).unwrap();
+    std::fs::create_dir_all(&stale_received).unwrap();
+    std::fs::create_dir_all(&kept_handed).unwrap();
+    std::fs::write(kept_handed.join("artifact.txt"), b"keep").unwrap();
+
+    let _host = host(&home, 5);
+    assert!(!stale_handed.exists(), "stale empty handed dir should be swept on host startup");
+    assert!(!stale_received.exists(), "stale empty received dir should be swept on host startup");
+    assert!(kept_handed.join("artifact.txt").is_file(), "non-empty handed dir must survive startup sweep");
+
+    let (device, updates) = device(&home);
+    connected(&updates);
+
+    assert!(device.send("Look around", &[], None, None));
+    let plain =
+        sessions_when(&updates, |sessions| sessions.first().is_some_and(|session| session.state == SessionState::Done))
+            .remove(0);
+    let plain_handed = home.join("handed").join(&plain.id.0);
+    let plain_received = home.join("received").join(&plain.id.0);
+    assert!(plain_handed.is_dir(), "outbox exists while agent is live");
+    assert!(device.does(Call::Settle { session: plain.id.clone() }));
+    sessions_when(&updates, |sessions| sessions.iter().any(|s| s.id == plain.id && s.settled));
+    common::eventually(|| (!plain_handed.exists() && !plain_received.exists()).then_some(()));
+
+    assert!(device.send("Build it", &[], None, None));
+    let built = sessions_when(&updates, |sessions| {
+        sessions.iter().any(|session| session.id != plain.id && session.state == SessionState::Done)
+    })
+    .into_iter()
+    .find(|session| session.id != plain.id)
+    .unwrap();
+    let built_handed = home.join("handed").join(&built.id.0);
+    let built_received = home.join("received").join(&built.id.0);
+    std::fs::write(built_handed.join("build.txt"), b"ok").unwrap();
+    assert!(device.does(Call::Archive { session: built.id.clone(), archived: true }));
+    sessions_when(&updates, |sessions| sessions.iter().any(|s| s.id == built.id && s.archived));
+    common::eventually(|| (!built_received.exists()).then_some(()));
+    assert!(built_handed.join("build.txt").is_file(), "non-empty handed dir must stay after archive");
 }
