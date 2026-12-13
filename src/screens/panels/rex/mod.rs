@@ -19,7 +19,7 @@ use nsh_core::prelude::*;
 
 pub(in crate::screens) use self::{
     sidebar::{offline_host_row, sidebar_session_row},
-    view::main_view,
+    view::{main_view, top_bar_panes},
 };
 use crate::{
     desk::Desk,
@@ -54,9 +54,13 @@ impl RexTarget {
 
     /// Compact title for the window/page top bar where `host_label` already forms the `/` prefix.
     pub(in crate::screens) fn bar_pane_name(&self) -> String {
-        let sess = if self.session_label.is_empty() { &self.session_id } else { &self.session_label };
+        let sess = self.session_display();
         let blk = if self.block_label.is_empty() { &self.block_id } else { &self.block_label };
         if blk == sess || blk.is_empty() { sess.to_owned() } else { format!("{sess} \u{00b7} {blk}") }
+    }
+
+    pub(in crate::screens) fn session_display(&self) -> &str {
+        if self.session_label.is_empty() { &self.session_id } else { &self.session_label }
     }
 
     pub(in crate::screens) fn host_display(&self) -> &str {
@@ -280,6 +284,24 @@ impl Open {
 
     pub(in crate::screens) fn bar_title(self) -> Option<BarTitle> {
         self.active.with(|cur| cur.as_ref().map(ActiveRex::bar_title))
+    }
+
+    /// Title for the desktop window bar: omits the `· pane` suffix when 2+ panes are open because
+    /// the inline top-bar pane tabs sit directly beside the session name.
+    pub(in crate::screens) fn desktop_bar_title(self) -> Option<BarTitle> {
+        let cur = self.active.get()?;
+        match cur {
+            ActiveRex::Pane { host, target } => {
+                let multi = host.rex_cache().with(|c| {
+                    c.list.as_ref().is_some_and(|list| {
+                        session_panes(list, &target.host_id, &target.host_label, &target.session_id).len() > 1
+                    })
+                });
+                let text = if multi { target.session_display().to_owned() } else { target.bar_pane_name() };
+                Some(BarTitle::rex(target.host_display().to_owned(), text))
+            }
+            ActiveRex::Creating { .. } => Some(BarTitle::rex("Rex", "New pane")),
+        }
     }
 
     pub(in crate::screens) fn pick(self, desk: Desk, host: Host, target: RexTarget) {

@@ -418,20 +418,32 @@ fn bar_label(title: Memo<BarTitle>, step: Type, quiet: impl Fn() -> bool + 'stat
 /// How the top bar's content moves aside when macOS full-screen traffic lights come and go.
 const MAKE_ROOM: LayoutTransition = LayoutTransition::new(LayoutCurve::EaseOut, 180.0);
 
-/// The interior row of an app-drawn top bar (leading controls, left-aligned title, trailing tools).
-pub fn bar_row<L, T>(
+/// The interior row of an app-drawn top bar (leading controls, left-aligned title + optional
+/// inline controls, trailing tools).
+pub fn bar_row<L, E, T>(
     lead: impl IntoChild<L>,
     title: impl Fn() -> BarTitle + 'static,
     quiet: impl Fn() -> bool + 'static,
+    extra: impl IntoChild<E>,
     trail: impl IntoChild<T>,
 ) -> View {
     let title = computed(title);
     let quiet = computed(quiet);
     let has_title = move || title.with(|title| title.project.is_some() || !title.text.is_empty());
-    let middle = view().flex_1().min_w(px(0.0)).flex_row().items_center().pointer_events(PointerEvents::None).child(
-        (!tokens::compact())
-            .then(|| when(has_title, move || bar_label(title, Type::Step, move || quiet.get()).test_id("bar-title"))),
-    );
+    let title_el = (!tokens::compact()).then(|| {
+        when(has_title, move || {
+            bar_label(title, Type::Step, move || quiet.get()).pointer_events(PointerEvents::None).test_id("bar-title")
+        })
+    });
+    let middle = view()
+        .flex_1()
+        .min_w(px(0.0))
+        .flex_row()
+        .items_center()
+        .gap_1p5()
+        .pointer_events(PointerEvents::BoxNone)
+        .child(title_el)
+        .child(extra);
     let leading = view().flex_row().flex_shrink_0().items_center().child(lead);
     let trailing = view().flex_row().flex_shrink_0().items_center().gap_1().child(trail);
     view()
@@ -447,17 +459,18 @@ pub fn bar_row<L, T>(
         .child(trailing)
 }
 
-pub fn bar<L, T>(
+pub fn bar<L, E, T>(
     lead: impl IntoChild<L>,
     title: impl Fn() -> BarTitle + 'static,
     quiet: impl Fn() -> bool + 'static,
+    extra: impl IntoChild<E>,
     trail: impl IntoChild<T>,
 ) -> AnyElement {
     title_bar()
         .h(px(BAR))
         .border_b(px(1.0))
         .border_color(|| theme().border)
-        .child(bar_row(lead, title, quiet, trail))
+        .child(bar_row(lead, title, quiet, extra, trail))
         .into_element()
 }
 
@@ -860,11 +873,9 @@ pub fn frame_with_swipes<B: IntoChild<T>, T, I, P, S, O, F, C>(
 ) -> View {
     let inset = tokens::inset();
     let room = use_context::<Underneath>();
-    let over = overlay_column(
-        view().relative().pointer_events(PointerEvents::BoxNone).child(
-            view().absolute().left_0().right_0().bottom(px(0.0)).pointer_events(PointerEvents::BoxNone).child(over),
-        ),
-    )
+    let over = overlay_column(view().relative().pointer_events(PointerEvents::BoxNone).child(
+        view().absolute().left_0().right_0().bottom(px(0.0)).pointer_events(PointerEvents::BoxNone).child(over),
+    ))
     .h(px(0.0));
     let foot_aside = move || room.is_some_and(|room| room.aside.get());
     let edge = move || {

@@ -10,7 +10,7 @@ use super::{
     status_badge,
     view::{
         FolderChoice, blocked_attention_banner, context_strip_view, mobile_pane_menu_items, new_pane_form,
-        pane_tabs_bar,
+        top_bar_panes_strip,
     },
 };
 use crate::ui::{GitHubTone, Listing};
@@ -352,16 +352,18 @@ fn disambiguate_pane_titles_numbers_duplicates_and_preserves_distinct_names() {
 }
 
 #[test]
-fn pane_tabs_bar_renders_cleanly_on_phone_width_and_switches_adds_and_closes_panes()
+fn top_bar_panes_collapses_to_add_for_one_pane_and_renders_inline_tabs_for_multiple()
 -> Result<(), Box<dyn std::error::Error>> {
     use std::sync::{
         Arc, Mutex, OnceLock,
         atomic::{AtomicUsize, Ordering},
     };
 
-    use nsh_core::geometry::Points;
+    use nsh_core::{geometry::Points, platform::Os};
     use nsh_engine::{EngineConfig, Root};
     use nsh_testing::Headless;
+
+    use crate::ui::{BAR, BarTitle, bar_row};
 
     static PICKED: OnceLock<Arc<Mutex<Vec<String>>>> = OnceLock::new();
     static CLOSED: OnceLock<Arc<Mutex<Vec<String>>>> = OnceLock::new();
@@ -373,49 +375,163 @@ fn pane_tabs_bar_renders_cleanly_on_phone_width_and_switches_adds_and_closes_pan
     closed.lock().unwrap().clear();
     added.store(0, Ordering::Relaxed);
 
+    // 1. Single pane: bar shows `Studio / main · shell` + quiet `+`, no tab pills, ample drag space.
     #[component]
-    fn TabsBench() -> impl IntoElement {
-        let pick_log = PICKED.get().unwrap().clone();
-        let close_log = CLOSED.get().unwrap().clone();
-        let add_count = ADDED.get().unwrap().clone();
-        let sessions = group_sessions(&sample_snapshot());
-        let panes = sessions[0].panes.clone();
-        view().w(px(390.0)).child(pane_tabs_bar(
-            panes,
-            "block:idle".into(),
-            || false,
-            move |target| {
-                pick_log.lock().unwrap().push(target.block_id);
-            },
-            move || {
-                add_count.fetch_add(1, Ordering::Relaxed);
-            },
-            move |target| {
-                close_log.lock().unwrap().push(target.block_id);
-            },
-        ))
+    fn SinglePaneBarBench() -> impl IntoElement {
+        nsh_core::element::desktop::window().id("main").open(true).content(|| {
+            let add_count = ADDED.get().unwrap().clone();
+            let sessions = group_sessions(&sample_snapshot());
+            let one = vec![sessions[0].panes[0].clone()];
+            let extra = top_bar_panes_strip(
+                one,
+                "block:idle".into(),
+                || false,
+                |_| {},
+                move || {
+                    add_count.fetch_add(1, Ordering::Relaxed);
+                },
+                |_| {},
+            );
+            view().w(px(760.0)).h(px(BAR)).child(bar_row(
+                view().w(px(48.0)).h(px(28.0)).test_id("lead-slot"),
+                || BarTitle::rex("Studio", "main \u{00b7} shell"),
+                || false,
+                extra,
+                view().w(px(84.0)).h(px(28.0)).test_id("trail-slot"),
+            ))
+        })
     }
 
-    let mut config = EngineConfig::new(Root::of::<TabsBench>());
-    config.viewport = nsh_core::Size::new(Points(390.0), Points(80.0));
-    let mut app = Headless::start(config).map_err(|e| e.to_string())?;
-    app.wait_for("id:rex-pane-tab-block:idle")?;
+    let mut cfg1 = EngineConfig::new(Root::of::<SinglePaneBarBench>());
+    cfg1.environment.os = Os::MacOs;
+    cfg1.viewport = nsh_core::Size::new(Points(760.0), Points(64.0));
+    let mut app1 = Headless::start(cfg1).map_err(|e| e.to_string())?;
+    app1.wait_for("id:rex-pane-add")?;
 
-    let t1 = app.screen().layout("id:rex-pane-tab-block:idle")?.ok_or("missing tab 1")?.bounds;
-    let t2 = app.screen().layout("id:rex-pane-tab-block:blocked")?.ok_or("missing tab 2")?.bounds;
-    let t3 = app.screen().layout("id:rex-pane-tab-block:working")?.ok_or("missing tab 3")?.bounds;
-    let add = app.screen().layout("id:rex-pane-add")?.ok_or("missing add")?.bounds;
+    let title1 = app1.screen().layout("id:bar-title")?.ok_or("missing bar-title")?.bounds;
+    let add1 = app1.screen().layout("id:rex-pane-add")?.ok_or("missing single-pane +")?.bounds;
+    let trail1 = app1.screen().layout("id:trail-slot")?.ok_or("missing trail-slot")?.bounds;
+    assert!(app1.screen().layout("id:rex-pane-tabs")?.is_none(), "single pane must not render tab strip");
+    assert!(app1.screen().layout("id:rex-pane-tab-block:idle")?.is_none(), "single pane must not render tab pill");
+    assert!(
+        title1.origin.x.0 + title1.size.width.0 <= add1.origin.x.0 + 0.5,
+        "title and + overlap: {title1:?}, {add1:?}"
+    );
+    assert!(
+        add1.origin.x.0 + add1.size.width.0 + 40.0 <= trail1.origin.x.0,
+        "should leave empty window-drag space between + and trailing tools: {add1:?}, {trail1:?}"
+    );
+    app1.press("id:rex-pane-add")?;
+    assert_eq!(added.load(Ordering::Relaxed), 1);
+    drop(app1);
+
+    // 2. Multiple panes: inline tabs + `+` inside the 44px top bar beside `Studio / main`.
+    #[component]
+    fn MultiPaneBarBench() -> impl IntoElement {
+        nsh_core::element::desktop::window().id("main").open(true).content(|| {
+            let pick_log = PICKED.get().unwrap().clone();
+            let close_log = CLOSED.get().unwrap().clone();
+            let add_count = ADDED.get().unwrap().clone();
+            let sessions = group_sessions(&sample_snapshot());
+            let panes = sessions[0].panes.clone();
+            let extra = top_bar_panes_strip(
+                panes,
+                "block:idle".into(),
+                || false,
+                move |target| {
+                    pick_log.lock().unwrap().push(target.block_id);
+                },
+                move || {
+                    add_count.fetch_add(1, Ordering::Relaxed);
+                },
+                move |target| {
+                    close_log.lock().unwrap().push(target.block_id);
+                },
+            );
+            view().w(px(860.0)).h(px(BAR)).child(bar_row(
+                view().w(px(48.0)).h(px(28.0)).test_id("lead-slot"),
+                || BarTitle::rex("Studio", "main"),
+                || false,
+                extra,
+                view().w(px(84.0)).h(px(28.0)).test_id("trail-slot"),
+            ))
+        })
+    }
+
+    let mut cfg2 = EngineConfig::new(Root::of::<MultiPaneBarBench>());
+    cfg2.environment.os = Os::MacOs;
+    cfg2.viewport = nsh_core::Size::new(Points(860.0), Points(64.0));
+    let mut app2 = Headless::start(cfg2).map_err(|e| e.to_string())?;
+    app2.wait_for("id:rex-pane-tab-block:idle")?;
+
+    let title2 = app2.screen().layout("id:bar-title")?.ok_or("missing bar-title")?.bounds;
+    let t1 = app2.screen().layout("id:rex-pane-tab-block:idle")?.ok_or("missing tab 1")?.bounds;
+    let t2 = app2.screen().layout("id:rex-pane-tab-block:blocked")?.ok_or("missing tab 2")?.bounds;
+    let t3 = app2.screen().layout("id:rex-pane-tab-block:working")?.ok_or("missing tab 3")?.bounds;
+    let add2 = app2.screen().layout("id:rex-pane-add")?.ok_or("missing add")?.bounds;
+    let trail2 = app2.screen().layout("id:trail-slot")?.ok_or("missing trail-slot")?.bounds;
+
+    assert!(title2.origin.x.0 + title2.size.width.0 <= t1.origin.x.0 + 0.5, "Title and tab 1 overlap");
     assert!(t1.origin.x.0 + t1.size.width.0 <= t2.origin.x.0 + 0.5, "Tab 1 and 2 overlap: {t1:?}, {t2:?}");
     assert!(t2.origin.x.0 + t2.size.width.0 <= t3.origin.x.0 + 0.5, "Tab 2 and 3 overlap: {t2:?}, {t3:?}");
-    assert!(t3.origin.x.0 + t3.size.width.0 <= add.origin.x.0 + 0.5, "Tab 3 and + overlap: {t3:?}, {add:?}");
+    assert!(t3.origin.x.0 + t3.size.width.0 <= add2.origin.x.0 + 0.5, "Tab 3 and + overlap: {t3:?}, {add2:?}");
+    assert!(
+        add2.origin.x.0 + add2.size.width.0 <= trail2.origin.x.0 + 0.5,
+        "+ and trail overlap: {add2:?}, {trail2:?}"
+    );
+    assert!(t1.origin.y.0 + t1.size.height.0 <= BAR + 0.5, "Tabs must fit inside 44px bar: {t1:?}");
 
-    app.press("id:rex-pane-tab-block:blocked")?;
-    app.press("id:rex-pane-add")?;
-    app.press("id:rex-pane-close-block:working")?;
+    app2.press("id:rex-pane-tab-block:blocked")?;
+    app2.press("id:rex-pane-add")?;
+    app2.press("id:rex-pane-close-block:working")?;
 
     assert_eq!(picked.lock().unwrap().clone(), vec!["block:blocked".to_owned()]);
-    assert_eq!(added.load(Ordering::Relaxed), 1);
+    assert_eq!(added.load(Ordering::Relaxed), 2);
     assert_eq!(closed.lock().unwrap().clone(), vec!["block:working".to_owned()]);
+    drop(app2);
+
+    // 3. Narrow desktop bar with 5 tabs: tabs scroll cleanly without colliding with trailing tools.
+    #[component]
+    fn NarrowMultiPaneBarBench() -> impl IntoElement {
+        nsh_core::element::desktop::window().id("main").open(true).content(|| {
+            let base = group_sessions(&sample_snapshot())[0].panes.clone();
+            let mut five = base.clone();
+            for extra_idx in 4..=5 {
+                let mut p = base[0].clone();
+                p.target.block_id = format!("block:extra-{extra_idx}");
+                p.target.block_label = format!("server-{extra_idx}");
+                five.push(p);
+            }
+            let extra = top_bar_panes_strip(five, "block:idle".into(), || false, |_| {}, || {}, |_| {});
+            view().w(px(560.0)).h(px(BAR)).child(bar_row(
+                view().w(px(48.0)).h(px(28.0)).test_id("lead-slot"),
+                || BarTitle::rex("Studio", "main"),
+                || false,
+                extra,
+                view().w(px(84.0)).h(px(28.0)).test_id("trail-slot"),
+            ))
+        })
+    }
+
+    let mut cfg3 = EngineConfig::new(Root::of::<NarrowMultiPaneBarBench>());
+    cfg3.environment.os = Os::MacOs;
+    cfg3.viewport = nsh_core::Size::new(Points(560.0), Points(64.0));
+    let mut app3 = Headless::start(cfg3).map_err(|e| e.to_string())?;
+    app3.wait_for("id:rex-pane-add")?;
+
+    let title3 = app3.screen().layout("id:bar-title")?.ok_or("missing narrow bar-title")?.bounds;
+    let strip3 = app3.screen().layout("id:rex-pane-tabs")?.ok_or("missing narrow tabs strip")?.bounds;
+    let add3 = app3.screen().layout("id:rex-pane-add")?.ok_or("missing narrow +")?.bounds;
+    let trail3 = app3.screen().layout("id:trail-slot")?.ok_or("missing narrow trail")?.bounds;
+    assert!(title3.size.width.0 >= 40.0, "title should remain visible on narrow desktop: {title3:?}");
+    assert!(
+        strip3.origin.x.0 + strip3.size.width.0 <= trail3.origin.x.0 + 0.5,
+        "tabs strip must not overflow into trailing tools: {strip3:?}, {trail3:?}"
+    );
+    assert!(
+        add3.origin.x.0 + add3.size.width.0 <= trail3.origin.x.0 + 0.5,
+        "pinned + button must stay clear of trailing tools: {add3:?}, {trail3:?}"
+    );
     Ok(())
 }
 
