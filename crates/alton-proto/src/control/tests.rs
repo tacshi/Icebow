@@ -435,11 +435,17 @@ fn rex_start_watch_and_live_pane_frames_round_trip() {
             block: Some("block:1".into()),
             lines: Some(120),
             vt_only: false,
+            cols: None,
+            rows: None,
+            update_viewport: false,
         },
     };
     let encoded = wire(&watch);
     assert_eq!(encoded["method"], "rex.watch");
     assert!(encoded["params"].get("vt_only").is_none());
+    assert!(encoded["params"].get("cols").is_none());
+    assert!(encoded["params"].get("rows").is_none());
+    assert!(encoded["params"].get("update_viewport").is_none());
     assert_eq!(serde_json::from_value::<Frame>(encoded).unwrap(), watch);
 
     let watch_vt = Frame::Req {
@@ -450,10 +456,16 @@ fn rex_start_watch_and_live_pane_frames_round_trip() {
             block: Some("block:1".into()),
             lines: Some(120),
             vt_only: true,
+            cols: Some(132),
+            rows: Some(44),
+            update_viewport: true,
         },
     };
     let encoded = wire(&watch_vt);
     assert_eq!(encoded["params"]["vt_only"], true);
+    assert_eq!(encoded["params"]["cols"], 132);
+    assert_eq!(encoded["params"]["rows"], 44);
+    assert_eq!(encoded["params"]["update_viewport"], true);
     assert_eq!(serde_json::from_value::<Frame>(encoded).unwrap(), watch_vt);
 
     let pane = Frame::RexPane(Box::new(RexPaneSnapshot {

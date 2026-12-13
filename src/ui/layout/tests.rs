@@ -594,3 +594,83 @@ fn sidebar_tabs_switch_cleanly_on_desktop_and_meet_touch_targets_on_iphone() -> 
     phone.wait_for("text:active:rex")?;
     Ok(())
 }
+
+#[test]
+fn stepped_aside_composer_hides_buttons_so_rex_clicks_never_hit_alton_controls() -> Result<(), String> {
+    use nsh_core::platform::Os;
+    use nsh_engine::{EngineConfig, Root};
+    use nsh_testing::Headless;
+
+    use crate::ui::{Size as ButtonSize, Variant, button, session::steps_aside};
+
+    #[component]
+    fn SteppedAsideBench() -> impl IntoElement {
+        let aside = signal(true);
+        let rex_hits = signal(0_usize);
+        let composer_hits = signal(0_usize);
+
+        nsh_core::element::desktop::window().id("main").open(true).content(move || {
+            leave_room_underneath();
+            let rex_pane = view()
+                .flex_1()
+                .min_h(px(0.0))
+                .justify_end()
+                .child(
+                    button(Variant::Ghost, ButtonSize::Md, "Rex target")
+                        .on_press(move || rex_hits.update(|n| *n += 1))
+                        .h(px(72.0))
+                        .test_id("rex-under-target"),
+                )
+                .child(label(move || format!("rex:{} composer:{}", rex_hits.get(), composer_hits.get()), Type::Body));
+
+            let composer = button(Variant::Primary, ButtonSize::Md, "Alton model")
+                .on_press(move || composer_hits.update(|n| *n += 1))
+                .h(px(72.0))
+                .test_id("stepped-aside-model-btn");
+            let foot = steps_aside(move || aside.get(), composer);
+            let toggle = button(Variant::Ghost, ButtonSize::Md, "Toggle aside")
+                .on_press(move || aside.update(|v| *v = !*v))
+                .test_id("toggle-aside-btn");
+
+            frame(
+                Top::Own(toggle),
+                view().flex_1(),
+                rex_pane,
+                || false,
+                None::<View>,
+                || false,
+                None::<View>,
+                foot,
+                None::<View>,
+            )
+        })
+    }
+
+    let mut cfg = EngineConfig::new(Root::of::<SteppedAsideBench>());
+    cfg.environment.os = Os::MacOs;
+    cfg.environment.reduce_motion = true;
+    cfg.viewport = Size::new(Points(900.0), Points(600.0));
+    let mut app = Headless::start(cfg).map_err(|e| e.to_string())?;
+    app.wait_for("id:rex-under-target")?;
+
+    // Initially stepped aside: composer button must be hidden from layout and clicks hit Rex.
+    let hidden_bounds = app.screen().layout("id:stepped-aside-model-btn")?.map(|l| l.bounds);
+    assert!(
+        hidden_bounds.is_none_or(|b| b.size.width.0 <= 0.0 || b.size.height.0 <= 0.0),
+        "stepped-aside button must be hidden from layout: {hidden_bounds:?}"
+    );
+    app.press("id:rex-under-target")?;
+    app.wait_for("text:rex:1 composer:0")?;
+
+    // Stepping back in shows the composer button and restores hit-testing.
+    app.press("id:toggle-aside-btn")?;
+    app.wait_for("id:stepped-aside-model-btn")?;
+    app.press("id:stepped-aside-model-btn")?;
+    app.wait_for("text:rex:1 composer:1")?;
+
+    // Stepping aside again hides the composer button again.
+    app.press("id:toggle-aside-btn")?;
+    app.press("id:rex-under-target")?;
+    app.wait_for("text:rex:2 composer:1")?;
+    Ok(())
+}

@@ -34,7 +34,6 @@ use anyhow::{Result, bail};
 use serde_json::{Value, json};
 use tokio::sync::{broadcast, oneshot};
 
-pub(crate) use devices::{RexJobRequest, alton_client_actions};
 use self::{
     activity::Activity,
     claims::Claims,
@@ -59,6 +58,9 @@ use crate::{
     agent::{Agents, KnownAgent},
     machine::{editors::Editor, program::Program, screen, terminals::Terminals},
     store::Timed,
+};
+pub(crate) use devices::{
+    RexBlockKey, RexHubEvent, RexJobRequest, RexStreamGuard, RexStreamSubscription, alton_client_actions,
 };
 
 struct HostPluginBridge {
@@ -494,33 +496,30 @@ impl Host {
         self.rex.write_raw(host, session, block, data)
     }
 
-    pub(crate) fn rex_resize(&self, host: &str, session: &str, block: &str, cols: u16, rows: u16) -> Result<()> {
-        self.rex.resize(host, session, block, cols, rows)
-    }
-
-    pub(crate) async fn rex_open_terminal_stream(
+    pub(crate) fn rex_resize(
         &self,
         host: &str,
         session: &str,
-        block: Option<&str>,
-    ) -> Result<devices::RexLiveStream> {
-        self.rex.open_terminal_stream(host, session, block).await
+        block: &str,
+        cols: u16,
+        rows: u16,
+        watcher_id: Option<u64>,
+    ) -> Result<()> {
+        self.rex.resize_from(host, session, block, cols, rows, watcher_id)
     }
 
-    #[allow(clippy::too_many_arguments)]
-    pub(crate) async fn rex_resume_terminal_stream(
+    pub(crate) fn rex_watch_key(&self, host: &str, session: &str, block: Option<&str>) -> RexBlockKey {
+        self.rex.watch_key(host, session, block)
+    }
+
+    pub(crate) fn rex_subscribe_stream(
         &self,
-        host_id: String,
-        session_id: String,
-        block_id: String,
-        dial_host: String,
-        port: u16,
-        reconnect_token: [u8; 16],
-        bytes_received: u64,
-    ) -> Result<devices::RexLiveStream> {
-        self.rex
-            .resume_terminal_stream(host_id, session_id, block_id, dial_host, port, reconnect_token, bytes_received)
-            .await
+        key: RexBlockKey,
+        live: bool,
+        viewport: Option<(u16, u16)>,
+        force_refresh: bool,
+    ) -> RexStreamSubscription {
+        self.rex.stream_hub().subscribe(key, live, viewport, force_refresh)
     }
 
     pub(crate) async fn rex_read_vt_fallback(
