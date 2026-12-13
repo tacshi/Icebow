@@ -1128,6 +1128,84 @@ fn acp_v2_session_completes_via_state_update_and_renders_plan_update_todos() {
 }
 
 #[test]
+fn acp_v2_opens_with_stdio_mcp_server_applies_config_options_and_resumes_across_restart() {
+    let home = home("acp-v2-mcp-resume");
+    let mut cmd = scripted_agent();
+    cmd.push("--v2".into());
+    let start_host = |home: &Path, cmd: Vec<String>| {
+        altond::start(altond::Config {
+            home: home.to_path_buf(),
+            pace: std::time::Duration::ZERO,
+            agent: Some(cmd),
+            agents: Vec::new(),
+            editors: Vec::new(),
+            tool: Some(altond::Program::At(env!("CARGO_BIN_EXE_altond").into())),
+            link: false,
+            relays: Some(alton_link::Relays::Off),
+        })
+        .unwrap()
+    };
+    let first = start_host(&home, cmd.clone());
+    let (device, updates) = device(&home);
+    connected(&updates);
+    assert!(device.add_project(folder(&home, "storefront", true).to_str().unwrap()));
+    let storefront = projects_when(&updates, |projects| projects.len() == 1).remove(0);
+
+    // Opening with an Alton MCP server exercises strict ACP v2 `mcpServers[0].type == "stdio"`,
+    // inline `configOptions` with `configId`, and inline `availableCommands`.
+    device.send("First v2 turn", std::slice::from_ref(&storefront.id), None, None);
+    let session = started(&updates);
+    let mut saw_done = false;
+    let mut saw_v2_options = false;
+    let mut saw_v2_commands = false;
+    until(&updates, |update| {
+        match update {
+            Update::Settings(settings) => {
+                if settings.options.iter().any(|opt| opt.id == "model" && opt.current == "default") {
+                    saw_v2_options = true;
+                }
+                if settings.commands.iter().any(|c| c.name == "review") {
+                    saw_v2_commands = true;
+                }
+            }
+            Update::Sessions(sessions) => {
+                if let Some(known) = sessions.iter().find(|known| known.id == session) {
+                    if known.state == SessionState::Stopped {
+                        panic!("v2 session stopped unexpectedly: {}", known.says);
+                    }
+                    if known.state == SessionState::Done {
+                        saw_done = true;
+                    }
+                }
+            }
+            _ => {}
+        }
+        (saw_done && saw_v2_options && saw_v2_commands).then_some(())
+    });
+
+    // Switching model exercises strict ACP v2 `session/set_config_option` (`type: "id"`).
+    assert!(device.does(Call::Prefer { session: session.clone(), option: "model".into(), value: "large".into() }));
+    sessions_when(&updates, |sessions| {
+        sessions
+            .iter()
+            .any(|known| known.id == session && known.chosen.iter().any(|c| c.id == "model" && c.value == "large"))
+    });
+
+    // Restarting altond must re-attach via ACP v2 `session/resume` (with `mcpServers[0].type == "stdio"`)
+    // rather than failing with `-32602 Invalid params` or starting over.
+    drop(first);
+    let _second = start_host(&home, cmd);
+    connected(&updates);
+    device.send("Follow-up after restart", &[], Some(&session), None);
+    let reply = answer_of(&updates, &session, "Follow-up after restart");
+    assert!(
+        reply.contains("Resumed (remembered: First v2 turn). Set to: model large, mode ask."),
+        "expected resumed ACP v2 session with chosen model preserved: {reply}"
+    );
+    ended(&updates, &session, SessionState::Done);
+}
+
+#[test]
 fn strict_acp_v1_agent_rejecting_v2_falls_back_cleanly_to_v1() {
     let home = home("acp-strict-v1-fallback");
     let mut cmd = scripted_agent();

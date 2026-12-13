@@ -891,6 +891,11 @@ impl<F: Fn(u64, Did)> Runner<F> {
                 ("session/set_mode", json!({ "sessionId": session.id, "modeId": value }))
             } else if self.legacy_models && is_model_option(&self.options, &option) {
                 ("session/set_model", json!({ "sessionId": session.id, "modelId": value }))
+            } else if session.wire.dialect.is_v2() {
+                (
+                    "session/set_config_option",
+                    json!({ "sessionId": session.id, "configId": option, "type": "id", "value": value }),
+                )
             } else {
                 ("session/set_config_option", json!({ "sessionId": session.id, "configId": option, "value": value }))
             };
