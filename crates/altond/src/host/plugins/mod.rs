@@ -32,29 +32,18 @@ use std::{
 };
 
 use alton_proto::{
-    AgentQuota, BuiltInPlugin, CanvasFocus, CanvasScope, Opener, PluginProposal, PluginScheduleSummary,
-    PluginSecretStatus, PluginSourceInfo, PluginSourceItem, PluginSummary, PluginTier, PluginToolSpec,
-    PluginUpdateStatus, SessionId, valid_plugin_id, valid_source_item_id,
+    BuiltInPlugin, CanvasScope, PluginScheduleSummary, PluginSecretStatus, PluginSourceInfo, PluginSourceItem,
+    PluginSummary, PluginTier, PluginToolSpec, PluginUpdateStatus, SessionId, valid_plugin_id, valid_source_item_id,
 };
+#[cfg(test)]
+use alton_proto::{CanvasFocus, PluginProposal};
 use anyhow::{Context, Result, anyhow, bail};
 use serde_json::{Value, json};
 
 use super::shared::Shared;
 
-pub(crate) use self::{
-    extensions::{
-        PluginOpenTarget, PluginProviderEntry, StagedPluginProposal, build_plugin_delete_request,
-        build_plugin_save_request,
-    },
-    intercept::{PluginVerdict, SpawnInterceptPatch, TurnInterceptPatch, WorktreeSetupPatch},
-    subprocess::{CanvasMutation, CanvasUpsert, HostBridge},
-    updates::{InstallTarget, parse_install_target},
-};
 use self::{
-    extensions::{
-        ProviderQuotaStore, build_canvas_opener_state, build_provider_entry, execute_command_opener, opener_entry,
-        parse_plugin_opener_id, stage_plugin_proposal, synthesize_mcp_manifest_json,
-    },
+    extensions::ProviderQuotaStore,
     intercept::{
         CLASSIFY_INTERCEPT_TIMEOUT, COMPACT_INTERCEPT_TIMEOUT, CompactInterceptPatch, SPAWN_INTERCEPT_TIMEOUT,
         TURN_INTERCEPT_TIMEOUT, WORKTREE_SETUP_TIMEOUT, WORKTREE_TEARDOWN_TIMEOUT, parse_verdict,
@@ -74,6 +63,11 @@ use self::{
     },
     triggers::{Schedules, StoredSchedule, now_unix_ms},
     updates::{copy_plugin_source_to_staging, hash_plugin_dir},
+};
+pub(crate) use self::{
+    extensions::{PluginOpenTarget, build_plugin_delete_request, build_plugin_save_request},
+    intercept::{PluginVerdict, SpawnInterceptPatch, TurnInterceptPatch, WorktreeSetupPatch},
+    subprocess::{CanvasMutation, CanvasUpsert, HostBridge},
 };
 
 const AUTOCOMPLETE_TIMEOUT: Duration = Duration::from_millis(1_200);
@@ -504,7 +498,7 @@ impl PluginManager {
     pub(crate) fn open(home: &Path, bridge: Arc<dyn HostBridge>, shared: Arc<Shared>) -> Result<Arc<Self>> {
         let plugins_root = home.join("plugins");
         let data_root = plugins_root.join("data");
-        let secrets = Arc::new(SecretVault::open(&plugins_root)?);
+        let secrets = Arc::new(SecretVault::open_with_sealer(&plugins_root, sandbox::private_dir_sealer())?);
         let state = PluginsState::load(&plugins_root, builtin::is_built_in);
         let mgr = Arc::new(Self {
             alton_home: home.to_path_buf(),
@@ -926,26 +920,6 @@ impl PluginManager {
         Ok(self.slot_summary(&slot))
     }
 
-    pub(crate) async fn add_mcp_plugin(
-        &self,
-        id: &str,
-        name: Option<&str>,
-        command: &[String],
-        env: &BTreeMap<String, String>,
-        secret_env: &BTreeMap<String, String>,
-    ) -> Result<PluginSummary> {
-        let manifest_text = synthesize_mcp_manifest_json(id, name, command, env, secret_env)?;
-        std::fs::create_dir_all(&self.plugins_root)?;
-        let seq = INSTALL_SEQ.fetch_add(1, Ordering::Relaxed);
-        let staging = self.plugins_root.join(format!(".mcp-stage-{id}-{}-{seq}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&staging);
-        std::fs::create_dir_all(&staging)?;
-        std::fs::write(staging.join(MANIFEST_FILE), manifest_text)?;
-        let res = self.install_from_dir_with_source(&staging, PluginSource::Mcp, false).await;
-        let _ = std::fs::remove_dir_all(&staging);
-        res
-    }
-
     pub(crate) async fn install_built_in(&self, id: &str) -> Result<PluginSummary> {
         let trimmed = id.trim();
         if !valid_plugin_id(trimmed) {
@@ -962,20 +936,6 @@ impl PluginManager {
         let res = self.install_from_dir_with_source(&staging, PluginSource::BuiltIn, false).await;
         let _ = std::fs::remove_dir_all(&staging);
         res
-    }
-
-    pub(crate) fn stage_proposal(
-        &self,
-        proposal: &PluginProposal,
-        session_folders: &[PathBuf],
-    ) -> Result<StagedPluginProposal> {
-        let has_stored_secrets = self.secrets.has_any_for_plugin(proposal.id.trim());
-        stage_plugin_proposal(proposal, session_folders, &self.plugins_root, has_stored_secrets)
-    }
-
-    pub(crate) async fn apply_staged_proposal(&self, staged: StagedPluginProposal) -> Result<PluginSummary> {
-        let source = staged.manifest.update.as_ref().and_then(|u| u.to_source()).unwrap_or(PluginSource::Custom);
-        self.install_from_dir_with_source(&staged.dir, source, false).await
     }
 
     pub(crate) async fn remove(&self, id: &str) -> Result<bool> {
@@ -1085,129 +1045,6 @@ impl PluginManager {
             }
         }
         Ok(self.slot_summary(&slot))
-    }
-
-    pub(crate) fn record_provider_quota(&self, plugin: &str, agent_id: &str, quota: AgentQuota) -> Result<()> {
-        let slot = self.get_slot(plugin)?;
-        let clean_agent = agent_id.trim();
-        if !slot.manifest.providers.iter().any(|p| p.id == clean_agent) {
-            bail!(
-                "Plugin `{plugin}` cannot report quota for `{clean_agent}`; only providers declared in its own `manifest.providers` are allowed."
-            );
-        }
-        self.quotas.report(plugin, clean_agent, quota);
-        Ok(())
-    }
-
-    pub(crate) fn provider_entries(&self, disabled_agents: &HashSet<String>) -> Vec<PluginProviderEntry> {
-        let slots: Vec<Arc<PluginSlot>> = self
-            .slots
-            .read()
-            .unwrap_or_else(|p| p.into_inner())
-            .values()
-            .filter(|s| s.enabled && !s.manifest.providers.is_empty())
-            .cloned()
-            .collect();
-        let mut out = Vec::new();
-        for slot in slots {
-            for prov in &slot.manifest.providers {
-                let quota = self.quotas.get_for_plugin(&slot.manifest.id, &prov.id);
-                let is_disabled = disabled_agents.contains(&prov.id);
-                out.push(build_provider_entry(
-                    &slot.dir,
-                    &slot.manifest.id,
-                    &slot.manifest.name,
-                    prov,
-                    &self.secrets,
-                    quota,
-                    is_disabled,
-                ));
-            }
-        }
-        out
-    }
-
-    pub(crate) fn openers(&self, local_screen: bool) -> Vec<Opener> {
-        let slots: Vec<Arc<PluginSlot>> = self
-            .slots
-            .read()
-            .unwrap_or_else(|p| p.into_inner())
-            .values()
-            .filter(|s| s.enabled && !s.manifest.openers.is_empty())
-            .cloned()
-            .collect();
-        let mut out = Vec::new();
-        for slot in slots {
-            for op in &slot.manifest.openers {
-                if let Some(entry) = opener_entry(&slot.manifest.id, op, local_screen) {
-                    out.push(entry);
-                }
-            }
-        }
-        out
-    }
-
-    pub(crate) fn open_in(&self, opener_raw: &str, local_screen: bool, target: PluginOpenTarget<'_>) -> Result<bool> {
-        let Some((plugin_id, opener_id)) = parse_plugin_opener_id(opener_raw) else {
-            return Ok(false);
-        };
-        let slot = self.get_slot(plugin_id)?;
-        if !slot.enabled {
-            bail!("Plugin `{plugin_id}` is disabled.");
-        }
-        let opener = slot
-            .manifest
-            .openers
-            .iter()
-            .find(|o| o.id == opener_id)
-            .ok_or_else(|| anyhow!("Plugin `{plugin_id}` has no opener `{opener_id}`."))?;
-        if let Some(canvas_slug) = &opener.canvas {
-            let patch_state =
-                build_canvas_opener_state(target.session, target.worktree, target.changed_files, target.patch_text);
-            let existing = self.bridge.canvas_read(&CanvasScope::Host, plugin_id, canvas_slug, true);
-            match existing {
-                Ok(cur) => {
-                    let mut merged_state = cur.get("state").cloned().unwrap_or_else(|| json!({}));
-                    alton_proto::merge_json_state(&mut merged_state, patch_state);
-                    let html = cur["html"].as_str().unwrap_or_default().to_owned();
-                    let title = cur["title"].as_str().unwrap_or(opener.name.as_str()).to_owned();
-                    let _ = self.bridge.canvas_open(CanvasUpsert {
-                        scope: &CanvasScope::Host,
-                        producer: plugin_id,
-                        id: canvas_slug,
-                        title: &title,
-                        html: &html,
-                        state: &merged_state,
-                        focus: CanvasFocus::Auto,
-                    })?;
-                }
-                Err(_) => {
-                    let seed = slot
-                        .manifest
-                        .seed_canvases(&slot.dir)?
-                        .into_iter()
-                        .find(|c| &c.id == canvas_slug)
-                        .ok_or_else(|| anyhow!("Canvas `{canvas_slug}` not found in plugin `{plugin_id}`."))?;
-                    let mut merged_state = seed.state;
-                    alton_proto::merge_json_state(&mut merged_state, patch_state);
-                    let _ = self.bridge.canvas_open(CanvasUpsert {
-                        scope: &CanvasScope::Host,
-                        producer: plugin_id,
-                        id: canvas_slug,
-                        title: &seed.title,
-                        html: &seed.html,
-                        state: &merged_state,
-                        focus: CanvasFocus::Auto,
-                    })?;
-                }
-            }
-            return Ok(true);
-        }
-        if !local_screen {
-            bail!("Desktop command openers run on the host computer's own screen.");
-        }
-        execute_command_opener(&slot.dir, &opener.command, target.worktree, target.landings)?;
-        Ok(true)
     }
 
     /// Persists the `origin_plugin` (or `None` for human/non-plugin turns) when a session turn begins.
@@ -1464,6 +1301,36 @@ impl PluginManager {
         out
     }
 
+    pub(crate) fn is_built_in_update(&self, id: &str) -> bool {
+        let id = id.trim();
+        if let Some(staged) = self.staged_updates.lock().unwrap_or_else(|p| p.into_inner()).get(id) {
+            return staged.source == PluginSource::BuiltIn;
+        }
+        self.get_slot(id).is_ok_and(|slot| self.resolved_source(&slot) == PluginSource::BuiltIn)
+    }
+
+    fn resolved_folders_for(&self, session: Option<&SessionId>) -> Vec<String> {
+        if let Some(sid) = session {
+            let folders = self.bridge.session_folders(sid);
+            if !folders.is_empty() {
+                return folders.into_iter().map(|p| p.to_string_lossy().into_owned()).collect();
+            }
+        }
+        let bare_worktrees = self.alton_home.join("worktrees");
+        let canon_bare = std::fs::canonicalize(&bare_worktrees).unwrap_or_else(|_| bare_worktrees.clone());
+        self.bridge
+            .workspace_roots()
+            .into_iter()
+            .filter(|p| {
+                if *p == bare_worktrees {
+                    return false;
+                }
+                std::fs::canonicalize(p).map_or(true, |c| c != canon_bare)
+            })
+            .map(|p| p.to_string_lossy().into_owned())
+            .collect()
+    }
+
     pub(crate) async fn call_plugin(
         &self,
         id: &str,
@@ -1477,6 +1344,7 @@ impl PluginManager {
         if method.is_empty() {
             bail!("Plugin RPC `method` cannot be empty.");
         }
+        let folders_str = self.resolved_folders_for(session);
         slot.call_subprocess_bounded(
             &self.alton_home,
             &self.bridge,
@@ -1487,6 +1355,7 @@ impl PluginManager {
                 "params": params,
                 "session": session.map(|s| s.0.as_str()),
                 "canvas": canvas,
+                "folders": folders_str,
             }),
             CALL_TIMEOUT,
         )
@@ -1533,8 +1402,7 @@ impl PluginManager {
         if !is_registered {
             bail!("Plugin `{id}` does not expose a tool named `{tool}`.");
         }
-        let folders_str: Vec<String> =
-            self.bridge.workspace_roots().into_iter().map(|p| p.to_string_lossy().into_owned()).collect();
+        let folders_str = self.resolved_folders_for(Some(session));
         slot.call_subprocess_bounded(
             &self.alton_home,
             &self.bridge,

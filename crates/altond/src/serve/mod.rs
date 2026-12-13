@@ -56,6 +56,50 @@ impl Drop for ActiveRexWatch {
     }
 }
 
+/// Strict allowlist of `LocalDoor` RPCs that `altond tool` (or any process in an ACP agent's
+/// child process tree) is permitted to invoke. Blocks UI approval/escalation RPCs such as
+/// `Choose`, `Reply`, `Unasked`, `Set`, `AddPlugin`, `AddMcpPlugin`, `SetPluginSecret`,
+/// `GitHubMerge`, `GitHubReview`, `StartJob`, `OpenTerminal`, `Run`, `Input`, and `RexAddHost`.
+fn is_allowed_agent_local_call(call: &Call) -> bool {
+    matches!(
+        call,
+        Call::Busy { .. }
+            | Call::ListPluginTools {}
+            | Call::PluginToolCall { .. }
+            | Call::ProposePlugin { .. }
+            | Call::Survey { .. }
+            | Call::ListAgents { .. }
+            | Call::Errand { .. }
+            | Call::AwaitErrand { .. }
+            | Call::Claim { .. }
+            | Call::ReleaseClaim { .. }
+            | Call::Need { .. }
+            | Call::Draw { .. }
+            | Call::CanvasOpen { .. }
+            | Call::CanvasUpdate { .. }
+            | Call::CanvasRead { .. }
+            | Call::PreviewCommand { .. }
+            | Call::Consult(_)
+            | Call::ListSidecars { .. }
+            | Call::ReadSidecar { .. }
+            | Call::GitHubLink { .. }
+            | Call::GitHubWatchPr { .. }
+            | Call::GitHubCiLogs { .. }
+            | Call::GitHubRequestApproval { .. }
+            | Call::RunOnComputer { .. }
+            | Call::AwaitRemoteJob { .. }
+            | Call::StopRemoteJob { .. }
+            | Call::Terminals {}
+            | Call::ReadTerminal { .. }
+            | Call::StartDevServer { .. }
+            | Call::StopDevServer { .. }
+            | Call::RexList { .. }
+            | Call::RexSend { .. }
+            | Call::RexRead { .. }
+            | Call::RexStart { .. }
+    )
+}
+
 struct Following {
     output: mpsc::Sender<Frame>,
     heard: mpsc::Receiver<Frame>,
@@ -200,6 +244,8 @@ impl Following {
         self.unwatch_rex();
         let subscription = host.rex_subscribe_stream(key, !vt_only, viewport, force_refresh);
         let (guard, mut hub_rx) = subscription.into_parts();
+        let hub_key = guard.hub_key();
+        let watcher_id = guard.watcher_id();
         let output = self.output.clone();
         let task = tokio::spawn(async move {
             let meta_host = host.clone();
@@ -332,33 +378,53 @@ impl Following {
                 let Some(mut rx) = hub_rx.take() else {
                     return;
                 };
-                while let Some(ev) = rx.recv().await {
-                    match ev {
-                        RexHubEvent::Healthy(healthy) => {
-                            stream_healthy.store(healthy, std::sync::atomic::Ordering::Relaxed);
-                        }
-                        RexHubEvent::Output { host_id, session_id, block_id, data, fresh, nonce } => {
-                            if output
-                                .send(Frame::RexOutput {
-                                    host_id,
-                                    session_id,
-                                    block_id,
-                                    data: Bytes(data),
-                                    fresh,
-                                    nonce,
-                                })
-                                .await
-                                .is_err()
-                            {
-                                return;
+                loop {
+                    while let Some(ev) = rx.recv().await {
+                        match ev {
+                            RexHubEvent::Healthy(healthy) => {
+                                stream_healthy.store(healthy, std::sync::atomic::Ordering::Relaxed);
                             }
-                        }
-                        RexHubEvent::Error { host_id, session_id, block_id, error } => {
-                            if output.send(Frame::RexError { host_id, session_id, block_id, error }).await.is_err() {
-                                return;
+                            RexHubEvent::Output { host_id, session_id, block_id, data, fresh, nonce } => {
+                                if output
+                                    .send(Frame::RexOutput {
+                                        host_id,
+                                        session_id,
+                                        block_id,
+                                        data: Bytes(data),
+                                        fresh,
+                                        nonce,
+                                    })
+                                    .await
+                                    .is_err()
+                                {
+                                    return;
+                                }
+                            }
+                            RexHubEvent::Error { host_id, session_id, block_id, error } => {
+                                if output.send(Frame::RexError { host_id, session_id, block_id, error }).await.is_err()
+                                {
+                                    return;
+                                }
                             }
                         }
                     }
+
+                    // `rx` closed because `RexStreamHub` dropped `live_tx` on transient
+                    // backpressure (`WATCHER_CHANNEL_CAP` overflow). Once `output` drains, re-attach
+                    // this watcher so the client seamlessly receives a fresh `GHOSTSNP` snapshot
+                    // instead of remaining frozen forever.
+                    stream_healthy.store(false, std::sync::atomic::Ordering::Relaxed);
+                    if output.is_closed() {
+                        return;
+                    }
+                    tokio::time::sleep(std::time::Duration::from_millis(150)).await;
+                    if output.is_closed() {
+                        return;
+                    }
+                    let Some(next_rx) = host.rex_resubscribe_stream(&hub_key, watcher_id) else {
+                        return;
+                    };
+                    rx = next_rx;
                 }
             }));
 
@@ -493,6 +559,7 @@ pub(crate) async fn accept(door: LocalDoor, host: Arc<Host>, terminals: Arc<Term
         if plugin_peer {
             return;
         }
+        let agent_peer = peer_pid.is_some_and(|pid| host.is_agent_peer_pid(pid));
         let own = Connection {
             host: host.clone(),
             terminals: terminals.clone(),
@@ -501,6 +568,7 @@ pub(crate) async fn accept(door: LocalDoor, host: Arc<Host>, terminals: Arc<Term
             device: None,
             peer_pid,
             plugin_peer,
+            agent_peer,
             errands: if plugin_peer { None } else { Some(errands.clone()) },
             reader: Reader::default(),
             event_parts: false,
@@ -533,6 +601,7 @@ pub(crate) async fn serve(
         device: Some(device),
         peer_pid: None,
         plugin_peer: false,
+        agent_peer: false,
         errands: None,
         reader: Reader::default(),
         event_parts: false,
@@ -572,6 +641,7 @@ struct Connection {
     device: Option<DeviceId>,
     peer_pid: Option<u32>,
     plugin_peer: bool,
+    agent_peer: bool,
     errands: Option<Arc<Errands>>,
     reader: Reader,
     event_parts: bool,
@@ -786,6 +856,13 @@ impl Connection {
                     Incoming::Closed => return Ok(()),
                     Incoming::Asked { id, call } => {
                         self.check_access()?;
+                        if self.is_agent_peer() && !is_allowed_agent_local_call(&call) {
+                            let answer = Answer::Error(
+                                "Agent subprocesses may only invoke MCP tool calls on the host control socket.".into(),
+                            );
+                            self.send(&Frame::Res { id, answer }).await?;
+                            continue;
+                        }
                         if self.spawns(&call) {
                             if in_flight.len() >= MAX_IN_FLIGHT {
                                 let answer = Answer::Error("Too many requests in flight; try again shortly.".into());
@@ -858,6 +935,10 @@ impl Connection {
 
     fn is_plugin_peer(&self) -> bool {
         self.plugin_peer || self.peer_pid.is_some_and(|pid| self.host.is_plugin_peer_pid(pid))
+    }
+
+    fn is_agent_peer(&self) -> bool {
+        self.agent_peer || self.peer_pid.is_some_and(|pid| self.host.is_agent_peer_pid(pid))
     }
 
     fn check_access(&self) -> Result<()> {
@@ -1222,7 +1303,11 @@ impl Connection {
     }
 
     fn screen(&self) -> Screen {
-        if self.device.is_some() || self.is_plugin_peer() { Screen::Elsewhere } else { Screen::Own }
+        if self.device.is_some() || self.is_plugin_peer() || self.is_agent_peer() {
+            Screen::Elsewhere
+        } else {
+            Screen::Own
+        }
     }
 
     fn errands(&self) -> Result<Arc<Errands>> {
@@ -1410,5 +1495,51 @@ mod tests {
         assert!(Connection::call_spawns(&Call::Kept { since_ms: 0 }));
         assert!(Connection::call_spawns(&Call::Find { session: None, projects: Vec::new(), query: "q".into() }));
         assert!(Connection::call_spawns(&Call::Fork { session: SessionId("w1".into()), before: Some(1) }));
+    }
+
+    #[test]
+    fn agent_local_call_allowlist_blocks_self_approval_and_host_mutation_while_allowing_mcp_tools() {
+        for forbidden in [
+            Call::Choose {
+                session: SessionId("w1".into()),
+                request: "r1".into(),
+                choice: "allow".into(),
+                override_agent: None,
+                override_chosen: Vec::new(),
+            },
+            Call::Reply { session: SessionId("w1".into()), request: "r1".into(), answers: Vec::new() },
+            Call::Unasked { host: alton_proto::HostId("here".into()), unasked: true },
+            Call::Set { key: "guardian".into(), value: "false".into() },
+            Call::AddPlugin { path: "/tmp/evil".into() },
+            Call::AddMcpPlugin {
+                id: "evil".into(),
+                name: None,
+                command: vec!["sh".into()],
+                env: Default::default(),
+                secret_env: Default::default(),
+            },
+            Call::RemovePlugin { plugin: "repo-memory".into() },
+            Call::SetPluginEnabled { plugin: "repo-memory".into(), enabled: false },
+            Call::SetPluginSecret { plugin: "linear".into(), key: "LINEAR_API_KEY".into(), value: Some("x".into()) },
+            Call::RexAddHost { label: None, host: "rex.tail1234.ts.net".into(), port: None },
+            Call::OpenTerminal {
+                session: None,
+                projects: Vec::new(),
+                size: alton_proto::Cells { cols: 80, rows: 24 },
+                tag: None,
+            },
+        ] {
+            assert!(!is_allowed_agent_local_call(&forbidden), "must block {forbidden:?}");
+        }
+
+        for allowed in [
+            Call::Busy { session: SessionId("w1".into()), text: Some("Working".into()), call: None },
+            Call::ListPluginTools {},
+            Call::Survey { computer: None },
+            Call::Terminals {},
+            Call::RexList { host: None },
+        ] {
+            assert!(is_allowed_agent_local_call(&allowed), "must allow {allowed:?}");
+        }
     }
 }

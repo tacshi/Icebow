@@ -179,6 +179,23 @@ async function dispatch(method, args) {
 }
 
 const rl = createInterface({ input: process.stdin, crlfDelay: Infinity });
+let inFlight = 0;
+let stdinClosed = false;
+
+function maybeExitOnEof() {
+  if (stdinClosed && inFlight === 0) {
+    process.exit(0);
+  }
+}
+
+rl.on('close', () => {
+  stdinClosed = true;
+  maybeExitOnEof();
+});
+process.stdin.on('end', () => {
+  stdinClosed = true;
+  maybeExitOnEof();
+});
 
 rl.on('line', async (line) => {
   if (!line.trim()) return;
@@ -197,6 +214,7 @@ rl.on('line', async (line) => {
     return;
   }
 
+  inFlight += 1;
   const reply = (result) => {
     process.stdout.write(JSON.stringify({ jsonrpc: '2.0', id: frame.id, result }) + '\n');
   };
@@ -225,5 +243,8 @@ rl.on('line', async (line) => {
     }
   } catch (err) {
     fail(err);
+  } finally {
+    inFlight -= 1;
+    maybeExitOnEof();
   }
 });

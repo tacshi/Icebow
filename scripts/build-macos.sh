@@ -267,7 +267,7 @@ if [[ -x "$TSNET" ]]; then
   quiet codesign "${SIGNING[@]}" --identifier "$APP_ID.tsnet" "$TSNET"
 fi
 quiet codesign "${SIGNING[@]}" --identifier "$APP_ID.host"   --entitlements "$ROOT/packaging/macos/host.entitlements" "$HOST"
-quiet codesign "${SIGNING[@]}" --preserve-metadata=entitlements "$APP"
+quiet codesign "${SIGNING[@]}" --entitlements "$ROOT/packaging/macos/app.entitlements" "$APP"
 quiet codesign --verify --deep --strict "$APP"
 
 if [[ "$MODE" == debug ]]; then

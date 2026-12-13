@@ -7,7 +7,7 @@ use nsh_core::prelude::*;
 
 use crate::ui::{
     button::{Size, Variant, button},
-    settings::{MaskedFieldCopy, masked_secret_field},
+    settings::fields::{MaskedFieldCopy, masked_secret_field},
     text::{STRONG, Type, label},
     tokens::{self, Corner},
 };

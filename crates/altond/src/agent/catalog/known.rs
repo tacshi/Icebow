@@ -267,11 +267,10 @@ fn resolve_agent_with(
         }
     };
     let with_empty = |(path, command): (String, Vec<String>)| (path, command, BTreeMap::new());
-    let bridge = |active_source: AgentSource,
-                  (_, command, env): (String, Vec<String>, BTreeMap<String, String>),
-                  cli_path: String| {
-        make(active_source, (cli_path.clone(), command, env), Some(cli_path))
-    };
+    let bridge =
+        |active_source: AgentSource,
+         (_, command, env): (String, Vec<String>, BTreeMap<String, String>),
+         cli_path: String| { make(active_source, (cli_path.clone(), command, env), Some(cli_path)) };
     let mut needs_adapter = false;
     let resolved = match configured {
         AgentSource::Auto => {
@@ -507,8 +506,7 @@ impl Agents {
     }
 
     pub(crate) fn env_of(&self, id: &str) -> BTreeMap<String, String> {
-        let Some(resolved) =
-            self.known.iter().find(|agent| agent.id == id).and_then(|agent| self.resolve(agent))
+        let Some(resolved) = self.known.iter().find(|agent| agent.id == id).and_then(|agent| self.resolve(agent))
         else {
             return BTreeMap::new();
         };
@@ -545,8 +543,7 @@ impl Agents {
         let Some((name, server, prefer_global, cli_override)) = self.start_with_cli_pref(id) else {
             bail!("That agent is not installed on this computer.");
         };
-        let refreshed =
-            quota::use_reset_ticket(id, &server, prefer_global, cli_override.as_deref(), ticket_id).await?;
+        let refreshed = quota::use_reset_ticket(id, &server, prefer_global, cli_override.as_deref(), ticket_id).await?;
         let mut now = self.now();
         if let Some(snapshot) = refreshed {
             now.quotas.insert(id.to_owned(), snapshot);
@@ -599,11 +596,8 @@ impl Agents {
             let now = self.now();
             (now.installed.clone(), now.prefs.clone())
         };
-        let resolutions: Vec<AgentResolution> = self
-            .known
-            .iter()
-            .map(|agent| resolve_agent_live(agent, installed_map.get(&agent.id), &prefs))
-            .collect();
+        let resolutions: Vec<AgentResolution> =
+            self.known.iter().map(|agent| resolve_agent_live(agent, installed_map.get(&agent.id), &prefs)).collect();
         let now = self.now();
         let offer = |(agent, resolution): (&KnownAgent, AgentResolution)| {
             let installed = now.installed.get(&agent.id);
@@ -1152,14 +1146,8 @@ mod tests {
         let mut prefs_global = AgentPrefs::default();
         prefs_global.sources.insert("codex-acp".into(), AgentSource::Global);
         for prefs in [AgentPrefs::default(), prefs_global.clone()] {
-            let res = resolve_agent_with(
-                &codex_agent,
-                None,
-                &prefs,
-                Some("/opt/homebrew/bin/codex"),
-                |_| false,
-                |_, _| None,
-            );
+            let res =
+                resolve_agent_with(&codex_agent, None, &prefs, Some("/opt/homebrew/bin/codex"), |_| false, |_, _| None);
             assert!(res.global_found);
             assert_eq!(res.global_path, "/opt/homebrew/bin/codex");
             assert!(res.needs_adapter);
@@ -1235,14 +1223,8 @@ mod tests {
         let mut prefs_custom = AgentPrefs::default();
         prefs_custom.sources.insert("codex-acp".into(), AgentSource::Custom);
         prefs_custom.custom_paths.insert("codex-acp".into(), custom_codex_str.clone());
-        let custom_missing_adapter = resolve_agent_with(
-            &codex_agent,
-            None,
-            &prefs_custom,
-            None,
-            |p| p == custom_codex_str,
-            |_, _| None,
-        );
+        let custom_missing_adapter =
+            resolve_agent_with(&codex_agent, None, &prefs_custom, None, |p| p == custom_codex_str, |_, _| None);
         assert!(custom_missing_adapter.needs_adapter);
         assert!(custom_missing_adapter.resolved.is_none());
 

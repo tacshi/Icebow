@@ -37,9 +37,9 @@ const PKCS8_ED25519_PREFIX: [u8; 16] =
     [0x30, 0x2e, 0x02, 0x01, 0x00, 0x30, 0x05, 0x06, 0x03, 0x2b, 0x65, 0x70, 0x04, 0x22, 0x04, 0x20];
 const HANDSHAKE_TIMEOUT: Duration = Duration::from_secs(12);
 const CLOSE_GRACE: Duration = Duration::from_secs(2);
-const DEFAULT_MAX_STREAMS: usize = 128;
+const DEFAULT_MAX_STREAMS: usize = 256;
 const MAX_CONN_RECV_WINDOW: usize = DEFAULT_MAX_STREAMS * 256 * 1024;
-const INBOUND_CHANNEL_CAP: usize = 32;
+const INBOUND_CHANNEL_CAP: usize = DEFAULT_MAX_STREAMS;
 
 static NEXT_TSNET_CONN_ID: AtomicU64 = AtomicU64::new(1);
 
@@ -664,5 +664,49 @@ mod tests {
         let client = connect_mtls_yamux(client_io, &device_key, wrong_host.public(), None).await;
         assert!(client.is_err(), "client must reject mismatched HostId certificate");
         let _ = server.await;
+    }
+
+    #[tokio::test]
+    async fn yamux_inbound_burst_above_32_streams_never_drops_within_window() {
+        let host_key = SecretKey::generate();
+        let device_key = SecretKey::generate();
+        let (client_io, server_io) = tokio::io::duplex(256 * 1024);
+
+        let (client_conn, server_conn) = tokio::try_join!(
+            connect_mtls_yamux(client_io, &device_key, host_key.public(), None),
+            accept_mtls_yamux(server_io, &host_key, None),
+        )
+        .unwrap();
+
+        const BURST: usize = 80;
+        let mut client_readers = Vec::with_capacity(BURST);
+        for idx in 0..BURST {
+            let (mut cs, cr) = client_conn.open_bi().await.unwrap();
+            cs.write_all(&(idx as u32).to_be_bytes()).await.unwrap();
+            cs.finish().await.unwrap();
+            client_readers.push((idx as u32, cr));
+        }
+
+        // Let the yamux background driver enqueue all 80 inbound streams before server calls accept_bi().
+        tokio::time::sleep(Duration::from_millis(30)).await;
+
+        for _ in 0..BURST {
+            let (mut ss, mut sr) = tokio::time::timeout(Duration::from_secs(2), server_conn.accept_bi())
+                .await
+                .expect("inbound stream must not be dropped")
+                .unwrap();
+            let mut tag = [0u8; 4];
+            sr.read_exact(&mut tag).await.unwrap();
+            ss.write_all(&tag).await.unwrap();
+            ss.finish().await.unwrap();
+        }
+
+        for (expected, mut cr) in client_readers {
+            let mut echoed = [0u8; 4];
+            tokio::time::timeout(Duration::from_secs(2), cr.read_exact(&mut echoed)).await.unwrap().unwrap();
+            assert_eq!(u32::from_be_bytes(echoed), expected);
+        }
+
+        client_conn.close(b"done");
     }
 }

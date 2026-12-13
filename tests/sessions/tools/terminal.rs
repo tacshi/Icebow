@@ -6,7 +6,7 @@ fn on_a_computer_the_line_takes_the_keyboard_when_exit_or_hide_puts_the_terminal
     let _host = bench.host(5);
     let mut app = bench.mac(PANES);
     app.wait_for("Nothing here yet")?;
-    let (shells, a_while) = ("label:/^Terminal$/", GONE * 10);
+    let (shells, a_while) = ("label:/^Terminal($| \u{00b7} )/", GONE * 10);
     app.press("id:terminal-button")?;
     app.wait_until("a shell", a_while, |screen| screen.count("text:/Starting/").unwrap_or(1) == 0)?;
     assert_eq!(app.screen().count(shells)?, 2, "the button and its shell");
@@ -360,6 +360,10 @@ fn on_a_phone_the_terminal_shows_the_key_bar_and_sends_modifiers_arrows_and_symb
     phone.wait_for("id:terminal-button")?;
     phone.press("id:terminal-button")?;
     phone.wait_until("a shell", GONE * 10, |screen| screen.count("text:/Starting/").unwrap_or(1) == 0)?;
+    assert_eq!(phone.screen().count("id:terminal-key-bar")?, 0, "key bar stays hidden while software keyboard is down");
+    phone.set_environment("keyboard-up", |env: &mut nsh_core::platform::Environment| {
+        env.keyboard_height = Points(301.0);
+    })?;
     phone.wait_for("id:terminal-key-bar")?;
 
     let bar = phone.screen().layout("id:terminal-key-bar")?.ok_or("key bar not laid out")?.bounds;
@@ -369,12 +373,10 @@ fn on_a_phone_the_terminal_shows_the_key_bar_and_sends_modifiers_arrows_and_symb
         "label:Escape",
         "label:Tab",
         "label:Control",
+        "label:Alt",
         "label:Shift",
-        "label:Left arrow",
-        "label:Up arrow",
-        "label:Down arrow",
-        "label:Right arrow",
-        "label:Show keyboard",
+        "id:terminal-direction-wheel",
+        "label:Hide keyboard",
     ] {
         let key = phone.screen().layout(core)?.ok_or_else(|| format!("{core} not laid out"))?.bounds;
         assert!(
@@ -384,7 +386,6 @@ fn on_a_phone_the_terminal_shows_the_key_bar_and_sends_modifiers_arrows_and_symb
     }
 
     for extra in [
-        "label:Alt",
         "label:Home",
         "label:End",
         "label:Page Up",
@@ -397,12 +398,16 @@ fn on_a_phone_the_terminal_shows_the_key_bar_and_sends_modifiers_arrows_and_symb
         assert_eq!(phone.screen().count(extra)?, 1, "{extra} should be present in the key bar");
     }
 
-    // 1. Up arrow recalls history in the live shell.
+    // 1. Direction wheel drag up recalls history in the live shell.
     type_keys(&mut phone, "echo keybarok\n")?;
     phone.wait_for("text:/^keybarok$/")?;
-    phone.press("label:Up arrow")?;
+    phone.drag(
+        "id:terminal-direction-wheel",
+        nsh_engine::Point::new(Points(0.0), Points(-20.0)),
+        nsh_testing::DragOptions::default(),
+    )?;
     phone.press_keys(&["enter"])?;
-    phone.wait_until("Up arrow to re-run previous command", GONE * 10, |screen| {
+    phone.wait_until("Up direction wheel to re-run previous command", GONE * 10, |screen| {
         screen.count("text:/^keybarok$/").unwrap_or(0) >= 2
     })?;
 
@@ -414,9 +419,13 @@ fn on_a_phone_the_terminal_shows_the_key_bar_and_sends_modifiers_arrows_and_symb
     type_keys(&mut phone, "echo aftersigint\n")?;
     phone.wait_for_within("text:/^aftersigint$/", GONE * 10)?;
 
-    // 3. Left arrow + sticky Shift edits mid-line and uppercases the next character.
+    // 3. Direction wheel drag left + sticky Shift edits mid-line and uppercases the next character.
     type_keys(&mut phone, "echo ab")?;
-    phone.press("label:Left arrow")?;
+    phone.drag(
+        "id:terminal-direction-wheel",
+        nsh_engine::Point::new(Points(-20.0), Points(0.0)),
+        nsh_testing::DragOptions::default(),
+    )?;
     phone.press("label:Shift")?;
     phone.press_keys(&["x", "enter"])?;
     phone.wait_for_within("text:/^aXb$/", GONE * 10)?;
@@ -748,6 +757,10 @@ fn on_a_phone_the_terminal_uses_the_floating_tab_dock_minimap_and_horizontal_swi
     phone.wait_for("id:terminal-dock-tab-0")?;
     phone.wait_for("id:terminal-dock-tab-1")?;
     phone.wait_for("id:terminal-minimap-hud")?;
+    phone.set_environment("keyboard-up", |env: &mut nsh_core::platform::Environment| {
+        env.keyboard_height = Points(301.0);
+    })?;
+    phone.wait_for("id:terminal-key-bar")?;
 
     let pill = phone.screen().layout("id:terminal-tab-pill")?.ok_or("missing tab pill")?.bounds;
     let add = phone.screen().layout("id:terminal-tab-add")?.ok_or("missing tab add")?.bounds;

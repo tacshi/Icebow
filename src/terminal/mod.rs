@@ -10,6 +10,11 @@ use nsh_core::prelude::*;
 pub(crate) use self::layout::{Across, Divider, PaneId, Slot, TabHead, Way};
 use self::layout::{Tabs, in_scope};
 
+/// Whether this build links `libghostty-vt` and can decode binary `GHOSTSNP` Rex snapshots.
+pub(crate) const fn supports_snapshot() -> bool {
+    cfg!(any(target_os = "macos", target_os = "ios", target_os = "windows"))
+}
+
 /// Tracks DECCKM (`CSI ? 1 h` / `CSI ? 1 l`) and full reset (`ESC c`) across arbitrary PTY output
 /// chunks so arrow keys from the mobile key bar emit `ESC O x` when a program wants application
 /// cursor keys and `ESC [ x` otherwise.

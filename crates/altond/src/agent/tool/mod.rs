@@ -61,6 +61,87 @@ pub(crate) const REMOTE_JOB_TOOLS: &[&str] = &[RUN_ON_COMPUTER, REMOTE_JOB];
 pub(crate) const REX_TOOLS: &[&str] = &[LIST_REX, MESSAGE_REX, READ_REX, START_REX];
 
 const MCP: &str = "2025-06-18";
+const MAX_MCP_STDIN_LINE_BYTES: usize = 4 * 1024 * 1024;
+const MAX_CONCURRENT_TOOL_CALLS: usize = 32;
+
+struct ToolWorkerLimiter {
+    active: std::sync::Mutex<usize>,
+    cvar: std::sync::Condvar,
+}
+
+impl ToolWorkerLimiter {
+    fn new() -> std::sync::Arc<Self> {
+        std::sync::Arc::new(Self { active: std::sync::Mutex::new(0), cvar: std::sync::Condvar::new() })
+    }
+
+    fn acquire(self: &std::sync::Arc<Self>) -> ToolWorkerPermit {
+        let mut count = self.active.lock().unwrap_or_else(|e| e.into_inner());
+        while *count >= MAX_CONCURRENT_TOOL_CALLS {
+            count = self.cvar.wait(count).unwrap_or_else(|e| e.into_inner());
+        }
+        *count += 1;
+        ToolWorkerPermit { limiter: self.clone() }
+    }
+}
+
+struct ToolWorkerPermit {
+    limiter: std::sync::Arc<ToolWorkerLimiter>,
+}
+
+impl Drop for ToolWorkerPermit {
+    fn drop(&mut self) {
+        let mut count = self.limiter.active.lock().unwrap_or_else(|e| e.into_inner());
+        *count = count.saturating_sub(1);
+        self.limiter.cvar.notify_one();
+    }
+}
+
+fn read_bounded_tool_line<R: BufRead>(
+    reader: &mut R,
+    buf: &mut Vec<u8>,
+    max_bytes: usize,
+) -> std::io::Result<Option<bool>> {
+    buf.clear();
+    let mut overflowed = false;
+    loop {
+        let chunk = reader.fill_buf()?;
+        if chunk.is_empty() {
+            if buf.is_empty() && !overflowed {
+                return Ok(None);
+            }
+            if buf.last() == Some(&b'\r') {
+                buf.pop();
+            }
+            return Ok(Some(!overflowed));
+        }
+        if let Some(nl_pos) = chunk.iter().position(|&b| b == b'\n') {
+            let slice = &chunk[..nl_pos];
+            if !overflowed {
+                if buf.len().saturating_add(slice.len()) <= max_bytes {
+                    buf.extend_from_slice(slice);
+                    if buf.last() == Some(&b'\r') {
+                        buf.pop();
+                    }
+                } else {
+                    buf.clear();
+                    overflowed = true;
+                }
+            }
+            reader.consume(nl_pos + 1);
+            return Ok(Some(!overflowed));
+        }
+        let len = chunk.len();
+        if !overflowed {
+            if buf.len().saturating_add(len) <= max_bytes {
+                buf.extend_from_slice(chunk);
+            } else {
+                buf.clear();
+                overflowed = true;
+            }
+        }
+        reader.consume(len);
+    }
+}
 
 const BUSY: [(&str, &str); 34] = [
     (LIST, "Looking at your computers\u{2026}"),
@@ -381,9 +462,17 @@ pub fn serve_tools(home: &Path, session: &str) {
             }
         }
     });
-    for line in std::io::stdin().lock().lines() {
-        let Ok(line) = line else { break };
-        let Ok(message) = serde_json::from_str::<Value>(&line) else { continue };
+    let limiter = ToolWorkerLimiter::new();
+    let mut stdin = std::io::stdin().lock();
+    let mut line_buf = Vec::with_capacity(4096);
+    loop {
+        match read_bounded_tool_line(&mut stdin, &mut line_buf, MAX_MCP_STDIN_LINE_BYTES) {
+            Ok(Some(true)) => {}
+            Ok(Some(false)) => continue,
+            Ok(None) | Err(_) => break,
+        }
+        let Ok(line) = std::str::from_utf8(&line_buf) else { continue };
+        let Ok(message) = serde_json::from_str::<Value>(line) else { continue };
         let method = message["method"].as_str().unwrap_or_default();
         if method == "notifications/cancelled" {
             if let Some(req_id) = message["params"].get("requestId").filter(|id| !id.is_null()) {
@@ -392,12 +481,14 @@ pub fn serve_tools(home: &Path, session: &str) {
             continue;
         }
         if method == "tools/call" {
+            let permit = limiter.acquire();
             let tx = tx.clone();
             let home = home.clone();
             let session = session.clone();
             let disabled = disabled.clone();
             let cancelled = cancelled.clone();
             std::thread::spawn(move || {
+                let _permit = permit;
                 let req_key = message.get("id").filter(|id| !id.is_null()).map(Value::to_string);
                 if let Some(ref key) = req_key
                     && cancelled.lock().unwrap_or_else(|e| e.into_inner()).remove(key)

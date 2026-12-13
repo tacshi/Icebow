@@ -8,3 +8,4 @@ pub(crate) mod service;
 pub(crate) mod simulators;
 pub(crate) mod sleep;
 pub(crate) mod terminals;
+pub(crate) mod time;

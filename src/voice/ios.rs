@@ -5,7 +5,7 @@ use std::{
     cell::RefCell,
     sync::{
         Arc, OnceLock,
-        atomic::{AtomicU64, Ordering},
+        atomic::{AtomicBool, AtomicU64, Ordering},
     },
     time::Instant,
 };
@@ -57,6 +57,7 @@ struct Active {
     request: Retained<AnyObject>,
     task: Retained<AnyObject>,
     tx: UnboundedSender<Event>,
+    finishing: Arc<AtomicBool>,
 }
 
 thread_local! {
@@ -241,16 +242,23 @@ fn begin_recording(generation: u64, session: &AnyObject, tx: UnboundedSender<Eve
         deactivate_session(session);
         return Err("No microphone input is available on this device.".to_owned());
     };
-    let format: Option<Retained<AnyObject>> = unsafe { msg_send![&*input_node, outputFormatForBus: 0_usize] };
-    let Some(format) = format else {
+    let input_format: Option<Retained<AnyObject>> = unsafe { msg_send![&*input_node, inputFormatForBus: 0_usize] };
+    let output_format: Option<Retained<AnyObject>> = unsafe { msg_send![&*input_node, outputFormatForBus: 0_usize] };
+    let (Some(input_format), Some(output_format)) = (input_format, output_format) else {
         deactivate_session(session);
         return Err("No microphone audio format is available.".to_owned());
     };
-    let sample_rate: f64 = unsafe { msg_send![&*format, sampleRate] };
-    let channels: u32 = unsafe { msg_send![&*format, channelCount] };
-    if sample_rate <= 0.0 || channels == 0 {
+    let in_rate: f64 = unsafe { msg_send![&*input_format, sampleRate] };
+    let in_channels: u32 = unsafe { msg_send![&*input_format, channelCount] };
+    let out_rate: f64 = unsafe { msg_send![&*output_format, sampleRate] };
+    let out_channels: u32 = unsafe { msg_send![&*output_format, channelCount] };
+    if in_rate <= 0.0 || in_channels == 0 || out_rate <= 0.0 || out_channels == 0 {
         deactivate_session(session);
         return Err("No microphone is available on this device.".to_owned());
+    }
+    if (in_rate - out_rate).abs() > 0.5 {
+        deactivate_session(session);
+        return Err("Microphone audio route is switching sample rates; try again.".to_owned());
     }
 
     // Install audio tap forwarding PCM buffers to the speech request and emitting live mic levels.
@@ -273,11 +281,12 @@ fn begin_recording(generation: u64, session: &AnyObject, tx: UnboundedSender<Eve
         }
     });
     unsafe {
+        let _: () = msg_send![&*input_node, removeTapOnBus: 0_usize];
         let _: () = msg_send![
             &*input_node,
             installTapOnBus: 0_usize,
             bufferSize: 1024_u32,
-            format: None::<&AnyObject>,
+            format: Some(&*output_format),
             block: &*tap_block
         ];
     }
@@ -285,39 +294,55 @@ fn begin_recording(generation: u64, session: &AnyObject, tx: UnboundedSender<Eve
     // Start recognition task.
     let tx_task = tx.clone();
     let result_block = RcBlock::new(move |result: *mut AnyObject, error: *mut NSError| {
-        let transcript = if !result.is_null() {
+        let result_null = result.is_null();
+        let error_null = error.is_null();
+        let (is_final, text) = if !result_null {
             unsafe {
+                let is_final: Bool = msg_send![result, isFinal];
                 let best: Option<Retained<AnyObject>> = msg_send![result, bestTranscription];
                 let text = best.and_then(|t| {
                     let s: Option<Retained<NSString>> = msg_send![&*t, formattedString];
                     s.map(|ns| ns.to_string())
                 });
-                let is_final: Bool = msg_send![result, isFinal];
-                text.map(|t| (t, is_final.as_bool()))
+                (is_final.as_bool(), text)
             }
         } else {
-            None
+            (false, None)
         };
-        let err_msg = (!error.is_null()).then(|| error_message(error, "Speech recognition stopped."));
+        let err_msg = (!error_null).then(|| error_message(error, "Speech recognition stopped."));
         let tx_main = tx_task.clone();
         DispatchQueue::main().exec_async(move || {
-            let is_current = ACTIVE.with_borrow(|active| active.as_ref().is_some_and(|a| a.generation == generation));
-            if let Some((text, is_final)) = transcript {
-                if is_final {
+            let (is_current, is_finishing) = ACTIVE.with_borrow(|active| {
+                active
+                    .as_ref()
+                    .filter(|a| a.generation == generation)
+                    .map_or((false, false), |a| (true, a.finishing.load(Ordering::Acquire)))
+            });
+            if is_final {
+                if let Some(text) = text {
                     let _ = tx_main.send(Event::Final(text));
-                    if is_current {
-                        stop_on_main(false);
-                    }
-                    return;
-                } else if is_current {
-                    let _ = tx_main.send(Event::Partial(text));
                 }
+                if is_current {
+                    stop_on_main(false);
+                }
+                let _ = tx_main.send(Event::Stopped);
+                return;
+            }
+            if let Some(text) = text
+                && is_current
+            {
+                let _ = tx_main.send(Event::Partial(text));
             }
             if let Some(msg) = err_msg
                 && is_current
             {
                 let _ = tx_main.send(Event::Error(msg));
                 stop_on_main(false);
+                return;
+            }
+            if result_null && error_null && is_current && is_finishing {
+                stop_on_main(false);
+                let _ = tx_main.send(Event::Stopped);
             }
         });
     });
@@ -354,7 +379,15 @@ fn begin_recording(generation: u64, session: &AnyObject, tx: UnboundedSender<Eve
     session_guard.1 = false;
     let _ = tx.send(Event::Started);
     ACTIVE.with_borrow_mut(|slot| {
-        *slot = Some(Active { generation, _recognizer: recognizer, engine, request, task, tx });
+        *slot = Some(Active {
+            generation,
+            _recognizer: recognizer,
+            engine,
+            request,
+            task,
+            tx,
+            finishing: Arc::new(AtomicBool::new(false)),
+        });
     });
     Ok(())
 }
@@ -388,6 +421,7 @@ fn buffer_level(buffer: *mut AnyObject) -> f32 {
 fn stop_on_main(notify: bool) {
     let active = ACTIVE.with_borrow_mut(Option::take);
     let Some(active) = active else { return };
+    active.finishing.store(true, Ordering::Release);
     unsafe {
         let input_node: Option<Retained<AnyObject>> = msg_send![&*active.engine, inputNode];
         if let Some(node) = input_node {

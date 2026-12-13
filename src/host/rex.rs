@@ -156,7 +156,7 @@ impl Host {
             r.pane_error = None;
             r.pane_live = true;
         });
-        let vt_only = !crate::screens::terminal_supports_snapshot();
+        let vt_only = !crate::terminal::supports_snapshot();
         let (cols, rows) = known_viewport.map_or((None, None), |(c, r)| (Some(c), Some(r)));
         if !self.ask(Call::RexWatch {
             host: Some(host),
@@ -182,6 +182,7 @@ impl Host {
             unsupported: self.rex_stream_unsupported,
             server_size: self.rex_server_size,
             viewport_size: self.rex_viewport_size,
+            text_rev: self.rex_text_rev,
         }
     }
 
@@ -216,7 +217,7 @@ impl Host {
                 session: Some(key.1.clone()),
                 block: Some(key.2.clone()),
                 lines: None,
-                vt_only: !crate::screens::terminal_supports_snapshot(),
+                vt_only: !crate::terminal::supports_snapshot(),
                 cols: Some(cols),
                 rows: Some(rows),
                 update_viewport: true,
@@ -257,6 +258,10 @@ impl Host {
 
     pub(crate) fn rex_terminal_text(&self) -> Option<String> {
         self.rex_feed.with(|feed| feed.terminal_text())
+    }
+
+    pub(crate) fn rex_text_rev(&self) -> u64 {
+        self.rex_text_rev.get()
     }
 
     pub(crate) fn rex_write(&self, host: String, session: String, block: String, data: Vec<u8>) {

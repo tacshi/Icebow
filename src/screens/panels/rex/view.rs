@@ -108,7 +108,7 @@ fn new_pane_view(desk: Desk, host: Host, open: Open, initial_rex_host: Option<St
                 },
             );
         }
-        let remote_browser = use_remote_browser.then(|| FolderBrowser {
+        let remote_browser = use_remote_browser.then_some(FolderBrowser {
             listing: move || host.listing().map(Listing::from),
             on_open: move |path: Option<SharedString>| host.browse(path.map(|p| p.to_string())),
             on_take: move |_: SharedString| {},
@@ -611,6 +611,7 @@ fn detail_pane(desk: Desk, host: Host, open: Open, target: RexTarget) -> impl In
         if !is_blocked.get() {
             return None;
         }
+        let _ = host.rex_text_rev();
         snapshot_memo.with(|s| {
             let snap = s.as_ref()?;
             let kind = snap.program_kind.as_deref();
@@ -648,6 +649,7 @@ fn detail_pane(desk: Desk, host: Host, open: Open, target: RexTarget) -> impl In
     let blocked_write = send_bytes.clone();
     let blocked_reply = send_reply.clone();
     let blocked_alive = alive.clone();
+    let blocked_target_key = target_key.clone();
     let attention_strip = dynamic(move || {
         let (sig, caption, mode) = blocked_state.get()?;
         if dismissed_sig.with(|d| d.as_deref() == Some(sig.as_str())) {
@@ -661,6 +663,7 @@ fn detail_pane(desk: Desk, host: Host, open: Open, target: RexTarget) -> impl In
         let write_choice = blocked_write.clone();
         let send_text = blocked_reply.clone();
         let alive_choice = blocked_alive.clone();
+        let choice_target_key = blocked_target_key.clone();
         let callbacks = AttentionCallbacks {
             on_write_raw: Rc::new(move |bytes: &str| {
                 write_raw(bytes);
@@ -682,12 +685,19 @@ fn detail_pane(desk: Desk, host: Host, open: Open, target: RexTarget) -> impl In
                 if let Some(first) = steps.first() {
                     write_choice(first);
                 }
-                if let Some(second) = steps.get(1).cloned() {
+                for (offset, step) in steps.into_iter().skip(1).enumerate() {
+                    let delay_ms = ((offset + 1) as u64) * 35;
                     let write_later = write_choice.clone();
                     let alive_later = alive_choice.clone();
-                    set_timeout(std::time::Duration::from_millis(40), move || {
-                        if alive_later.get() {
-                            write_later(&second);
+                    let expected_key = choice_target_key.clone();
+                    set_timeout(std::time::Duration::from_millis(delay_ms), move || {
+                        let still_same_pane = alive_later.get()
+                            && untracked(|| {
+                                is_blocked.get()
+                                    && open.picked().is_some_and(|(h, t)| h == host && t.key() == expected_key)
+                            });
+                        if still_same_pane {
+                            write_later(&step);
                         }
                     });
                 }
@@ -889,7 +899,7 @@ fn detail_pane(desk: Desk, host: Host, open: Open, target: RexTarget) -> impl In
     let surface_width = signal(360.0_f32);
 
     if !is_desktop() {
-        let pulse_map = minimap.clone();
+        let pulse_map = minimap;
         let prev_count = Cell::new(0_usize);
         effect(move || {
             let count = session_tabs_memo.with(Vec::len);
@@ -900,9 +910,9 @@ fn detail_pane(desk: Desk, host: Host, open: Open, target: RexTarget) -> impl In
         });
     }
 
-    let hud_map = minimap.clone();
+    let hud_map = minimap;
     let minimap_overlay = (!is_desktop()).then(move || {
-        let hud_vis = hud_map.clone();
+        let hud_vis = hud_map;
         terminal_minimap_hud(
             move || dock_tabs.get(),
             move || preview_index.get().unwrap_or_else(|| active_index.get()),
@@ -935,8 +945,8 @@ fn detail_pane(desk: Desk, host: Host, open: Open, target: RexTarget) -> impl In
         .child(minimap_overlay);
 
     let terminal_surface = if !is_desktop() {
-        let start_map = minimap.clone();
-        let end_map = minimap.clone();
+        let start_map = minimap;
+        let end_map = minimap;
         terminal_surface
             .test_id("rex-terminal-pager")
             .pan_values(Some(&drag_x), None)
@@ -989,7 +999,7 @@ fn detail_pane(desk: Desk, host: Host, open: Open, target: RexTarget) -> impl In
                             width,
                             SwipeRule::HORIZONTAL_TAB.flick_velocity,
                         );
-                        let settle_map = end_map.clone();
+                        let settle_map = end_map;
                         spawn(async move {
                             let _ = drag_x.timing(dest_x, ms, easing).await;
                             drag_x.set(0.0);
@@ -1019,7 +1029,7 @@ fn detail_pane(desk: Desk, host: Host, open: Open, target: RexTarget) -> impl In
     };
 
     let mobile_dock = (!is_desktop()).then(move || {
-        let peek_map = stored(minimap.clone());
+        let peek_map = stored(minimap);
         let add_fn = stored(do_add_pane.clone());
         terminal_tab_dock(
             move || dock_tabs.get(),

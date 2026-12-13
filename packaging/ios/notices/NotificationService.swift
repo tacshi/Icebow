@@ -10,21 +10,40 @@ final class NotificationService: UNNotificationServiceExtension {
     /// The group whose folder holds the master key, shared with the app (`notices.key`).
     static let group = "group.app.capyvibe.alton"
 
+    private static let strippedActionKeys = [
+        "sealed", "request", "allow", "deny", "verified", "alton_local", "home",
+    ]
+
+    private let lock = NSLock()
     private var contentHandler: ((UNNotificationContent) -> Void)?
     private var sanitizedFallback: UNMutableNotificationContent?
+
+    private func takeContentHandler() -> ((UNNotificationContent) -> Void)? {
+        lock.lock()
+        defer { lock.unlock() }
+        let handler = contentHandler
+        contentHandler = nil
+        sanitizedFallback = nil
+        return handler
+    }
 
     override func didReceive(
         _ request: UNNotificationRequest,
         withContentHandler contentHandler: @escaping (UNNotificationContent) -> Void
     ) {
-        self.contentHandler = contentHandler
-        guard let content = request.content.mutableCopy() as? UNMutableNotificationContent else {
+        guard let fallbackContent = request.content.mutableCopy() as? UNMutableNotificationContent,
+              let content = request.content.mutableCopy() as? UNMutableNotificationContent
+        else {
             contentHandler(request.content)
             return
         }
         let masterKey = Self.loadMasterKey()
-        let fallback = Self.stripped(content, hasMasterKey: masterKey != nil)
-        self.sanitizedFallback = (fallback.mutableCopy() as? UNMutableNotificationContent)
+        let fallback = Self.stripped(fallbackContent, hasMasterKey: masterKey != nil)
+
+        lock.lock()
+        self.contentHandler = contentHandler
+        self.sanitizedFallback = (fallback.mutableCopy() as? UNMutableNotificationContent) ?? fallback
+        lock.unlock()
 
         guard let masterKey,
               let aad = Self.aad(for: request.content.userInfo),
@@ -37,16 +56,16 @@ final class NotificationService: UNNotificationServiceExtension {
                   aad: aad
               )
         else {
-            contentHandler(fallback)
+            takeContentHandler()?(fallback)
             return
         }
 
         content.title = told["title"] as? String ?? "Alton"
         content.body = told["body"] as? String ?? "A session has news."
-        var info = Self.stripped(
-            (request.content.mutableCopy() as? UNMutableNotificationContent) ?? content,
-            hasMasterKey: false
-        ).userInfo
+        var info = request.content.userInfo
+        for key in Self.strippedActionKeys {
+            info.removeValue(forKey: key)
+        }
         if let category = told["category"] as? String,
            let session = info["session"] as? String,
            let reqId = told["request"] as? String,
@@ -70,26 +89,31 @@ final class NotificationService: UNNotificationServiceExtension {
             content.categoryIdentifier = ""
         }
         content.userInfo = info
-        contentHandler(content)
+        takeContentHandler()?(content)
     }
 
     override func serviceExtensionTimeWillExpire() {
-        if let contentHandler, let sanitizedFallback {
-            contentHandler(sanitizedFallback)
+        lock.lock()
+        let fallback = sanitizedFallback
+        lock.unlock()
+        if let fallback, let handler = takeContentHandler() {
+            handler(fallback)
         }
     }
 
     /// Removes unauthenticated interactive-action fields from cleartext APNs `userInfo`.
-    /// When `hasMasterKey` is true (decryption failed or timed out on a keyed device), also resets
-    /// alert text to the generic sealed notice and strips unverified `opens`/`host`/`session`
-    /// routing keys so forged pushes cannot phish or deep-link into sessions.
+    /// When `hasMasterKey` is true or a `"sealed"` payload is present (including Before-First-Unlock
+    /// when `notices.key` cannot yet be read), also resets alert text to the generic sealed notice
+    /// and strips unverified `opens`/`host`/`session` routing keys so forged pushes cannot phish or
+    /// deep-link into sessions.
     static func stripped(_ content: UNMutableNotificationContent, hasMasterKey: Bool) -> UNMutableNotificationContent {
+        let hasSealed = content.userInfo["sealed"] != nil
         content.categoryIdentifier = ""
         var info = content.userInfo
-        for key in ["sealed", "request", "allow", "deny", "verified", "alton_local", "home"] {
+        for key in strippedActionKeys {
             info.removeValue(forKey: key)
         }
-        if hasMasterKey {
+        if hasMasterKey || hasSealed {
             content.title = "Alton"
             content.body = "A session has news."
             for key in ["opens", "host", "session"] {

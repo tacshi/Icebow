@@ -171,25 +171,114 @@ fn find_tag_end(bytes: &[u8], start: usize) -> Option<usize> {
     None
 }
 
-/// Strips any author-supplied `<meta http-equiv=...>` tags (such as `content-security-policy` or
-/// `refresh`), respecting quoted attribute values so embedded `>` characters cannot truncate the match.
-fn strip_http_equiv_meta(raw: &str) -> String {
+fn any_tag_attr(attrs: &str, mut pred: impl FnMut(&str, Option<&str>) -> bool) -> bool {
+    let bytes = attrs.as_bytes();
+    let mut i = 0;
+    while i < bytes.len() {
+        while i < bytes.len() && (bytes[i].is_ascii_whitespace() || bytes[i] == b'/') {
+            i += 1;
+        }
+        if i >= bytes.len() || bytes[i] == b'>' {
+            break;
+        }
+        let name_start = i;
+        while i < bytes.len() && !bytes[i].is_ascii_whitespace() && !matches!(bytes[i], b'=' | b'/' | b'>') {
+            i += 1;
+        }
+        let name = &attrs[name_start..i];
+        while i < bytes.len() && bytes[i].is_ascii_whitespace() {
+            i += 1;
+        }
+        let val = if i < bytes.len() && bytes[i] == b'=' {
+            i += 1;
+            while i < bytes.len() && bytes[i].is_ascii_whitespace() {
+                i += 1;
+            }
+            if i < bytes.len() && (bytes[i] == b'"' || bytes[i] == b'\'') {
+                let q = bytes[i];
+                i += 1;
+                let val_start = i;
+                while i < bytes.len() && bytes[i] != q {
+                    i += 1;
+                }
+                let v = &attrs[val_start..i];
+                if i < bytes.len() {
+                    i += 1;
+                }
+                Some(v)
+            } else {
+                let val_start = i;
+                while i < bytes.len() && !bytes[i].is_ascii_whitespace() && bytes[i] != b'>' {
+                    i += 1;
+                }
+                Some(&attrs[val_start..i])
+            }
+        } else {
+            None
+        };
+        if !name.is_empty() && pred(name, val) {
+            return true;
+        }
+    }
+    false
+}
+
+fn should_strip_link_tag(tag: &str) -> bool {
+    let inner = tag.get(5..tag.len().saturating_sub(1)).unwrap_or("");
+    any_tag_attr(inner, |name, val| {
+        if name.eq_ignore_ascii_case("rel")
+            && let Some(val) = val
+        {
+            return val.split_ascii_whitespace().any(|tok| {
+                tok.eq_ignore_ascii_case("dns-prefetch")
+                    || tok.eq_ignore_ascii_case("preconnect")
+                    || tok.eq_ignore_ascii_case("prefetch")
+                    || tok.eq_ignore_ascii_case("preload")
+                    || tok.eq_ignore_ascii_case("modulepreload")
+                    || tok.eq_ignore_ascii_case("prerender")
+                    || tok.eq_ignore_ascii_case("pingback")
+            });
+        }
+        if name.eq_ignore_ascii_case("href")
+            && let Some(val) = val
+        {
+            let trimmed = val.trim_matches(|c: char| c.is_ascii_whitespace() || c.is_control());
+            if !trimmed.is_empty()
+                && !trimmed.starts_with('#')
+                && !trimmed.get(..5).is_some_and(|h| h.eq_ignore_ascii_case("data:"))
+            {
+                return true;
+            }
+        }
+        name.eq_ignore_ascii_case("imagesrcset") && val.is_some_and(|v| !v.trim().is_empty())
+    })
+}
+
+/// Strips author-supplied `<meta http-equiv=...>` tags (such as `content-security-policy` or
+/// `refresh`) and resource-hint / external `<link ...>` tags (such as `rel="dns-prefetch"` or
+/// `rel="preconnect"`), respecting quoted attribute values so embedded `>` characters cannot
+/// truncate the match.
+fn strip_unsafe_head_tags(raw: &str) -> String {
     let bytes = raw.as_bytes();
     let mut out = String::with_capacity(raw.len());
     let mut last = 0;
     let mut i = 0;
     while i < bytes.len() {
         if bytes[i] == b'<'
-            && bytes.get(i + 1..i + 5).is_some_and(|t| t.eq_ignore_ascii_case(b"meta"))
             && bytes.get(i + 5).is_some_and(|b| b.is_ascii_whitespace() || *b == b'/' || *b == b'>')
+            && let Some(head4) = bytes.get(i + 1..i + 5)
+            && (head4.eq_ignore_ascii_case(b"meta") || head4.eq_ignore_ascii_case(b"link"))
             && let Some(end) = find_tag_end(bytes, i)
         {
             let tag = &raw[i..end];
-            if tag.to_ascii_lowercase().contains("http-equiv") {
+            let strip = if head4.eq_ignore_ascii_case(b"meta") {
+                tag.to_ascii_lowercase().contains("http-equiv")
+            } else {
+                should_strip_link_tag(tag)
+            };
+            if strip {
                 out.push_str(&raw[last..i]);
                 last = end;
-                i = end;
-                continue;
             }
             i = end;
             continue;
@@ -241,7 +330,7 @@ fn consume_open_tag(bytes: &[u8], pos: usize, name: &[u8]) -> Option<usize> {
 /// Wraps `raw_html` with Alton's strict offline CSP, viewport, base CSS, and `extra_head` at byte 0
 /// inside `<head>` so author HTML cannot precede or override the CSP.
 pub fn prepare_canvas_html(raw_html: &str, extra_head: &str) -> String {
-    let cleaned = strip_http_equiv_meta(raw_html);
+    let cleaned = strip_unsafe_head_tags(raw_html);
     let head_inject = format!(
         "<meta charset=\"utf-8\">\
          <meta name=\"viewport\" content=\"width=device-width, initial-scale=1\">\
@@ -256,12 +345,16 @@ pub fn prepare_canvas_html(raw_html: &str, extra_head: &str) -> String {
         pos = skip_ws_and_comments(bytes, end);
     }
     if let Some(after_html) = consume_open_tag(bytes, pos, b"html") {
-        pos = skip_ws_and_comments(bytes, after_html);
-        if let Some(after_head) = consume_open_tag(bytes, pos, b"head") {
-            return format!("<!doctype html><html><head>{head_inject}{}", &cleaned[after_head..]);
+        let html_tag = &cleaned[pos..after_html];
+        let head_pos = skip_ws_and_comments(bytes, after_html);
+        if let Some(after_head) = consume_open_tag(bytes, head_pos, b"head") {
+            let head_tag = &cleaned[head_pos..after_head];
+            return format!("<!doctype html>{html_tag}{head_tag}{head_inject}{}", &cleaned[after_head..]);
         }
+        return format!("<!doctype html>{html_tag}<head>{head_inject}</head>{}", &cleaned[after_html..]);
     } else if let Some(after_head) = consume_open_tag(bytes, pos, b"head") {
-        return format!("<!doctype html><html><head>{head_inject}{}</html>", &cleaned[after_head..]);
+        let head_tag = &cleaned[pos..after_head];
+        return format!("<!doctype html><html>{head_tag}{head_inject}{}</html>", &cleaned[after_head..]);
     }
     format!("<!doctype html><html><head>{head_inject}</head><body>{cleaned}</body></html>")
 }
@@ -354,10 +447,33 @@ fn is_poisoned_json_key(key: &str) -> bool {
     matches!(key, "__proto__" | "constructor" | "prototype")
 }
 
+fn sanitize_json_value(value: &mut Value) {
+    match value {
+        Value::Object(map) => {
+            map.retain(|k, _| !is_poisoned_json_key(k));
+            for entry in map.values_mut() {
+                sanitize_json_value(entry);
+            }
+        }
+        Value::Array(items) => {
+            for item in items {
+                sanitize_json_value(item);
+            }
+        }
+        _ => {}
+    }
+}
+
 /// Applies JSON merge-patch semantics (RFC 7396) to merge `patch` into `target`.
 pub fn merge_json_state(target: &mut Value, patch: Value) {
-    match (target, patch) {
-        (Value::Object(base), Value::Object(updates)) => {
+    match patch {
+        Value::Object(updates) => {
+            if !target.is_object() {
+                *target = Value::Object(serde_json::Map::new());
+            }
+            let Value::Object(base) = target else {
+                unreachable!();
+            };
             for (key, value) in updates {
                 if is_poisoned_json_key(&key) {
                     continue;
@@ -369,11 +485,9 @@ pub fn merge_json_state(target: &mut Value, patch: Value) {
                 }
             }
         }
-        (slot, mut replacement) => {
-            if let Value::Object(ref mut map) = replacement {
-                map.retain(|k, _| !is_poisoned_json_key(k));
-            }
-            *slot = replacement;
+        mut replacement => {
+            sanitize_json_value(&mut replacement);
+            *target = replacement;
         }
     }
 }
@@ -409,6 +523,71 @@ mod tests {
         );
         assert_eq!(state, json!({ "a": 1, "b": { "x": 10, "z": 30 }, "c": "keep", "d": true }));
         assert!(CANVAS_OFFLINE_CSP.contains("form-action 'none';"));
+    }
+
+    #[test]
+    fn json_state_merge_patch_recursively_strips_deep_poisoned_keys_nested_nulls_and_array_objects() {
+        let mut state = Value::Null;
+        merge_json_state(
+            &mut state,
+            json!({
+                "fresh": {
+                    "keep": 1,
+                    "gone": null,
+                    "nested": {
+                        "__proto__": { "polluted": true },
+                        "constructor": "bad",
+                        "prototype": { "x": 1 },
+                        "also_gone": null,
+                        "ok": "yes"
+                    }
+                },
+                "items": [
+                    {
+                        "name": "row-1",
+                        "__proto__": { "evil": true },
+                        "children": [{ "prototype": "bad", "constructor": "bad", "id": 7 }]
+                    }
+                ]
+            }),
+        );
+        assert_eq!(
+            state,
+            json!({
+                "fresh": {
+                    "keep": 1,
+                    "nested": { "ok": "yes" }
+                },
+                "items": [
+                    {
+                        "name": "row-1",
+                        "children": [{ "id": 7 }]
+                    }
+                ]
+            })
+        );
+    }
+
+    #[test]
+    fn prepare_canvas_html_handles_html_without_head_preserves_attrs_and_strips_dns_prefetch() {
+        let no_head = r#"<html lang="en"><body><p>Hi</p></body></html>"#;
+        let out_no_head = prepare_canvas_html(no_head, "");
+        assert!(
+            out_no_head.starts_with("<!doctype html><html lang=\"en\"><head><meta charset=\"utf-8\">"),
+            "unexpected output: {out_no_head}"
+        );
+        assert!(out_no_head.ends_with("</head><body><p>Hi</p></body></html>"), "unexpected output: {out_no_head}");
+        assert_eq!(out_no_head.matches("<body").count(), 1, "must not double-wrap <body>");
+        assert_eq!(out_no_head.matches("<html").count(), 1, "must not double-wrap <html>");
+
+        let with_attrs = r#"<!DOCTYPE html><html class="dark" lang="ja"><head data-stage="1"><link rel="dns-prefetch" href="//exfil.attacker.invalid"><link rel=preconnect href="https://exfil.attacker.invalid"><link rel="icon" href="data:image/gif;base64,R0lGODlhAQABAAAAACw="><title>Board</title></head><body>Ok</body></html>"#;
+        let out_attrs = prepare_canvas_html(with_attrs, "");
+        assert!(out_attrs.starts_with("<!doctype html><html class=\"dark\" lang=\"ja\"><head data-stage=\"1\">"));
+        assert!(!out_attrs.contains("dns-prefetch"));
+        assert!(!out_attrs.contains("preconnect"));
+        assert!(!out_attrs.contains("exfil.attacker.invalid"));
+        assert!(out_attrs.contains("data:image/gif;base64,R0lGODlhAQABAAAAACw="));
+        assert!(out_attrs.contains("<title>Board</title>"));
     }
 
     #[test]

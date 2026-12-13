@@ -43,7 +43,7 @@ struct CandidateCheck {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum PreviewDecision {
     OpenLocal,
-    OpenExistingLocal(u16),
+    OpenExistingLocal(usize),
     ForwardRemote(usize),
     NeedAllowTunnels(usize),
 }
@@ -257,8 +257,8 @@ fn decide_local_click(local_probe: PortProbe, mentions_local: bool, candidates: 
     if local_probe == PortProbe::Open {
         if !mentions_local {
             for candidate in candidates.iter().filter(|c| c.tier == MentionTier::Message) {
-                if let Some(local) = candidate.existing_local {
-                    return PreviewDecision::OpenExistingLocal(local);
+                if candidate.allow_tunnels && candidate.existing_local.is_some() {
+                    return PreviewDecision::OpenExistingLocal(candidate.host_idx);
                 }
                 if candidate.allow_tunnels && candidate.probe == PortProbe::Open {
                     return PreviewDecision::ForwardRemote(candidate.host_idx);
@@ -270,8 +270,8 @@ fn decide_local_click(local_probe: PortProbe, mentions_local: bool, candidates: 
 
     // Local port is not listening: prefer an active tunnel or confirmed listening remote peer.
     for candidate in candidates {
-        if let Some(local) = candidate.existing_local {
-            return PreviewDecision::OpenExistingLocal(local);
+        if candidate.allow_tunnels && candidate.existing_local.is_some() {
+            return PreviewDecision::OpenExistingLocal(candidate.host_idx);
         }
         if candidate.allow_tunnels && candidate.probe == PortProbe::Open {
             return PreviewDecision::ForwardRemote(candidate.host_idx);
@@ -329,7 +329,34 @@ fn open_in_stage_or_browser(desk: Option<Desk>, host: Host, session: Option<Sess
         }
     }
     if is_desktop() {
-        drop(open_url(url));
+        if host.elsewhere() {
+            if let Some((remote_port, rest)) = parse_localhost_url(url)
+                && let Some(local_port) = host.forward_port(remote_port)
+            {
+                drop(open_url(format!("http://127.0.0.1:{local_port}{rest}")));
+            }
+        } else {
+            drop(open_url(url));
+        }
+    }
+}
+
+/// Resolves a remote-capable [`PreviewDecision`] into `(remote_host_idx, target_url)` so that
+/// [`PreviewDecision::OpenExistingLocal`] and [`PreviewDecision::ForwardRemote`] both open against
+/// the owning remote host using its canonical logical `http://localhost:<remote_port><rest>` URL,
+/// preserving remote port pinning (`remote_port` + `local_port`) in [`crate::stage::Stage`].
+fn resolve_preview_target(
+    decision: PreviewDecision,
+    remote_port: u16,
+    rest: &str,
+    fallback_url: &str,
+) -> Option<(Option<usize>, String)> {
+    match decision {
+        PreviewDecision::OpenLocal => Some((None, fallback_url.to_owned())),
+        PreviewDecision::OpenExistingLocal(idx) | PreviewDecision::ForwardRemote(idx) => {
+            Some((Some(idx), format!("http://localhost:{remote_port}{rest}")))
+        }
+        PreviewDecision::NeedAllowTunnels(_) => None,
     }
 }
 
@@ -477,9 +504,9 @@ pub(in crate::screens) fn handle_localhost_link(
                 return PreviewDecision::OpenLocal;
             }
             if local_probe != PortProbe::Open
-                && let Some(existing) = plan.iter().find_map(|c| c.existing_local)
+                && let Some(existing) = plan.iter().find(|c| c.allow_tunnels && c.existing_local.is_some())
             {
-                return PreviewDecision::OpenExistingLocal(existing);
+                return PreviewDecision::OpenExistingLocal(existing.host_idx);
             }
 
             let mut checked = Vec::with_capacity(plan.len());
@@ -505,27 +532,16 @@ pub(in crate::screens) fn handle_localhost_link(
         .await
         .unwrap_or(PreviewDecision::OpenLocal);
 
-        match decision {
-            PreviewDecision::OpenLocal => {
+        if let Some((remote_idx, target_url)) = resolve_preview_target(decision, remote_port, &rest, &fallback_url) {
+            match remote_idx.and_then(|idx| all_hosts.get(idx).copied()) {
+                Some(host) => open_in_stage_or_browser(Some(desk), host, feed_session, &target_url),
+                None => open_in_stage_or_browser(Some(desk), feed_host, feed_session, &fallback_url),
+            }
+        } else if let PreviewDecision::NeedAllowTunnels(idx) = decision {
+            if let Some(&host) = all_hosts.get(idx) {
+                warn_allow_tunnels(host);
+            } else {
                 open_in_stage_or_browser(Some(desk), feed_host, feed_session, &fallback_url);
-            }
-            PreviewDecision::OpenExistingLocal(local) => {
-                let local_url = format!("http://127.0.0.1:{local}{rest}");
-                open_in_stage_or_browser(Some(desk), feed_host, feed_session, &local_url);
-            }
-            PreviewDecision::ForwardRemote(idx) => {
-                if let Some(&host) = all_hosts.get(idx) {
-                    open_in_stage_or_browser(Some(desk), host, feed_session, &fallback_url);
-                } else {
-                    open_in_stage_or_browser(Some(desk), feed_host, feed_session, &fallback_url);
-                }
-            }
-            PreviewDecision::NeedAllowTunnels(idx) => {
-                if let Some(&host) = all_hosts.get(idx) {
-                    warn_allow_tunnels(host);
-                } else {
-                    open_in_stage_or_browser(Some(desk), feed_host, feed_session, &fallback_url);
-                }
             }
         }
     });
@@ -701,5 +717,35 @@ mod tests {
     fn parse_localhost_url_handles_multibyte_utf8_without_panicking() {
         assert_eq!(parse_localhost_url("中文链接测试"), None);
         assert_eq!(parse_localhost_url("http://中文.example.com:3000"), None);
+    }
+
+    #[test]
+    fn open_existing_local_preserves_owning_remote_host_and_port_pinning() {
+        let decision = decide_local_click(
+            PortProbe::Closed,
+            false,
+            &[CandidateCheck {
+                host_idx: 2,
+                tier: MentionTier::Session,
+                allow_tunnels: true,
+                existing_local: Some(54321),
+                probe: PortProbe::Unavailable,
+            }],
+        );
+        assert_eq!(decision, PreviewDecision::OpenExistingLocal(2));
+
+        let (remote_idx, logical_url) =
+            resolve_preview_target(decision, 5173, "/app?tab=1", "http://127.0.0.1:5173/app?tab=1")
+                .expect("existing tunnel resolves to remote preview target");
+        assert_eq!(remote_idx, Some(2));
+        assert_eq!(logical_url, "http://localhost:5173/app?tab=1");
+
+        // Verify that opening against the remote host with `(Some(5173), Some(54321))` enforces
+        // strict port pinning on the forwarded local port and rejects cross-port local escapes.
+        assert_eq!(
+            super::super::logical_from_nav("http://127.0.0.1:54321/app?tab=1", Some(5173), Some(54321)),
+            Some("http://localhost:5173/app?tab=1".to_owned())
+        );
+        assert_eq!(super::super::logical_from_nav("http://127.0.0.1:8080/admin", Some(5173), Some(54321)), None);
     }
 }

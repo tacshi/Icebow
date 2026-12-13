@@ -2,9 +2,10 @@ mod preflight;
 mod token;
 
 use std::{
-    net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr, UdpSocket},
-    path::PathBuf,
+    net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr, TcpListener, TcpStream, UdpSocket},
+    path::{Path, PathBuf},
     sync::Arc,
+    time::Duration,
 };
 
 use anyhow::{Context, Result};
@@ -45,25 +46,20 @@ impl Relay {
         let mut relay = match &self.listens {
             Listens::Plain(address) => RelayConfig::new(*address),
             Listens::Named { domain, contact } => {
+                let certs_dir = prepare_cert_cache_dir(&self.home)?;
                 let provider = Arc::new(rustls::crypto::ring::default_provider());
                 let tls = rustls::ServerConfig::builder_with_provider(provider)
                     .with_safe_default_protocol_versions()
                     .context("no TLS version to serve with")?
                     .with_no_client_auth();
-                let mut acme = AcmeConfig::letsencrypt(true)
-                    .domains(vec![domain.clone()])
-                    .cache_path(self.home.join("certificates"));
+                let mut acme = AcmeConfig::letsencrypt(true).domains(vec![domain.clone()]).cache_path(certs_dir);
                 if let Some(contact) = contact {
                     acme = acme.contact(vec![format!("mailto:{contact}")]);
                 }
                 let certificate = CertConfig::LetsEncrypt { acme_config: acme, server_config_builder: tls };
                 let force_v4 = cfg!(any(windows, target_os = "openbsd"))
                     || std::env::var_os("ALTON_RELAY_BIND_IPV4").is_some_and(|v| v == "1" || v == "true");
-                let bind_ip: IpAddr = if force_v4 || UdpSocket::bind((Ipv6Addr::UNSPECIFIED, 0)).is_err() {
-                    IpAddr::V4(Ipv4Addr::UNSPECIFIED)
-                } else {
-                    IpAddr::V6(Ipv6Addr::UNSPECIFIED)
-                };
+                let bind_ip = select_named_bind_ip(force_v4);
                 preflight::check_named_ports(bind_ip, DEFAULT_RELAY_QUIC_PORT)?;
                 for warning in preflight::check_domain_dns(domain).await {
                     eprintln!("alton-relay: warning: {warning}");
@@ -83,6 +79,57 @@ impl Relay {
         };
         Ok((server, address))
     }
+}
+
+fn prepare_cert_cache_dir(home: &Path) -> Result<PathBuf> {
+    std::fs::create_dir_all(home).with_context(|| format!("could not make {}", home.display()))?;
+    let certs_dir = home.join("certificates");
+    std::fs::create_dir_all(&certs_dir).with_context(|| format!("could not make {}", certs_dir.display()))?;
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(home, std::fs::Permissions::from_mode(0o700))
+            .with_context(|| format!("could not secure {}", home.display()))?;
+        std::fs::set_permissions(&certs_dir, std::fs::Permissions::from_mode(0o700))
+            .with_context(|| format!("could not secure {}", certs_dir.display()))?;
+    }
+    Ok(certs_dir)
+}
+
+fn select_named_bind_ip(force_v4: bool) -> IpAddr {
+    if !force_v4 && supports_dual_stack_ipv6() {
+        IpAddr::V6(Ipv6Addr::UNSPECIFIED)
+    } else {
+        IpAddr::V4(Ipv4Addr::UNSPECIFIED)
+    }
+}
+
+/// Probes whether binding `[::]` accepts both IPv6 and IPv4 traffic on this kernel.
+///
+/// If `[::]:0` cannot bind, or if `IPV6_V6ONLY` defaults to `1` (probed by checking whether
+/// `127.0.0.1:<port>` can also bind the same port and `[::]:<port>` refuses IPv4 loopback
+/// connections), falls back to `0.0.0.0`.
+fn supports_dual_stack_ipv6() -> bool {
+    let Ok(v6_tcp) = TcpListener::bind((Ipv6Addr::UNSPECIFIED, 0)) else {
+        return false;
+    };
+    let Ok(_v6_udp) = UdpSocket::bind((Ipv6Addr::UNSPECIFIED, 0)) else {
+        return false;
+    };
+    let Ok(addr) = v6_tcp.local_addr() else {
+        return false;
+    };
+    let port = addr.port();
+    if let Ok(v4_probe) = TcpListener::bind((Ipv4Addr::LOCALHOST, port)) {
+        // On Linux/Windows/FreeBSD/OpenBSD with IPV6_V6ONLY=1, `127.0.0.1:port` binds because
+        // `[::]:port` did not claim IPv4. On BSD/macOS, `SO_REUSEADDR` can also allow binding a
+        // specific IP over wildcard `[::]`, so drop `v4_probe` and verify whether `[::]:port`
+        // actually answers an IPv4 loopback connection.
+        drop(v4_probe);
+        return TcpStream::connect_timeout(&SocketAddr::from((Ipv4Addr::LOCALHOST, port)), Duration::from_millis(100))
+            .is_ok();
+    }
+    true
 }
 
 /// Where a relay keeps its token and certificates. Windows names the person's folder `USERPROFILE`
@@ -187,5 +234,33 @@ mod tests {
         assert_eq!(home_in(None, some("/home/ada"), some("C:/Users/Ada")), PathBuf::from("/home/ada/.alton-relay"));
         assert_eq!(home_in(None, None, some("C:/Users/Ada")), PathBuf::from("C:/Users/Ada/.alton-relay"));
         assert_eq!(home_in(None, some(""), some("C:/Users/Ada")), PathBuf::from("C:/Users/Ada/.alton-relay"));
+    }
+
+    #[test]
+    fn prepare_cert_cache_dir_locks_down_home_and_certificates_directories() {
+        let home = std::env::temp_dir().join(format!("mf-relay-certs-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&home);
+        std::fs::create_dir_all(&home).unwrap();
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            std::fs::set_permissions(&home, std::fs::Permissions::from_mode(0o755)).unwrap();
+        }
+        let certs = prepare_cert_cache_dir(&home).unwrap();
+        assert!(certs.is_dir());
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            assert_eq!(std::fs::metadata(&home).unwrap().permissions().mode() & 0o777, 0o700);
+            assert_eq!(std::fs::metadata(&certs).unwrap().permissions().mode() & 0o777, 0o700);
+        }
+        let _ = std::fs::remove_dir_all(&home);
+    }
+
+    #[test]
+    fn select_named_bind_ip_respects_force_v4_and_probes_dual_stack() {
+        assert_eq!(select_named_bind_ip(true), IpAddr::V4(Ipv4Addr::UNSPECIFIED));
+        let chosen = select_named_bind_ip(false);
+        assert!(matches!(chosen, IpAddr::V4(Ipv4Addr::UNSPECIFIED) | IpAddr::V6(Ipv6Addr::UNSPECIFIED)));
     }
 }

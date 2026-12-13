@@ -304,7 +304,9 @@ impl Agent {
         }
         if asked.contains("missing plan model once") {
             if self.model_sets < 2 {
-                self.says("\u{26a0} failed to construct executor: plan model not specified; you must specify a valid model");
+                self.says(
+                    "\u{26a0} failed to construct executor: plan model not specified; you must specify a valid model",
+                );
             } else {
                 self.says("Recovered after model re-apply.");
             }
@@ -312,7 +314,9 @@ impl Agent {
             return;
         }
         if asked.contains("missing plan model always") {
-            self.says("\u{26a0} failed to construct executor: plan model not specified; you must specify a valid model");
+            self.says(
+                "\u{26a0} failed to construct executor: plan model not specified; you must specify a valid model",
+            );
             answer(id, json!({ "stopReason": "end_turn" }));
             return;
         }

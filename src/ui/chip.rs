@@ -84,22 +84,15 @@ pub fn machine_chip(
         .flex_shrink_0()
         .rounded_full()
         .bg(move || if here() { tokens::ink(Ink::Live) } else { theme().muted_foreground.opacity(0.45) });
-    let body = view()
-        .flex_row()
-        .flex_shrink(1.0)
-        .min_w(px(0.0))
-        .items_center()
-        .gap_1p5()
-        .child(dot)
-        .child(
-            label(name, Type::Step)
-                .font_weight(STRONG)
-                .number_of_lines(1)
-                .flex_shrink(1.0)
-                .min_w(px(0.0))
-                .max_w(px(140.0))
-                .text_color(move || if here() { theme().foreground } else { theme().muted_foreground }),
-        );
+    let body = view().flex_row().flex_shrink(1.0).min_w(px(0.0)).items_center().gap_1p5().child(dot).child(
+        label(name, Type::Step)
+            .font_weight(STRONG)
+            .number_of_lines(1)
+            .flex_shrink(1.0)
+            .min_w(px(0.0))
+            .max_w(px(140.0))
+            .text_color(move || if here() { theme().foreground } else { theme().muted_foreground }),
+    );
     backed(menu_chip(None, body, spoken))
         .test_id("machine-chip")
         .active(|s| s.bg(|| theme().border.opacity(0.65)))

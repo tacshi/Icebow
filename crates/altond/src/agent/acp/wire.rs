@@ -2,13 +2,13 @@
 //! framing, dialect negotiation, and structured error refusal handling.
 
 use std::{
-    collections::VecDeque,
+    collections::{HashSet, VecDeque},
     ffi::OsString,
     io::{Read as _, Seek as _, SeekFrom},
     path::{Path, PathBuf},
     process::Stdio,
     sync::{
-        Arc, Mutex,
+        Arc, Mutex, OnceLock,
         atomic::{AtomicU64, Ordering},
     },
     time::Duration,
@@ -17,7 +17,7 @@ use std::{
 use anyhow::{Context, Result, bail};
 use serde_json::{Value, json};
 use tokio::{
-    io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader, Lines},
+    io::{AsyncBufReadExt, AsyncRead, AsyncReadExt, AsyncWriteExt, BufReader},
     process::{Child, ChildStdin, ChildStdout, Command},
 };
 
@@ -31,7 +31,195 @@ pub(super) const OPEN: Duration = Duration::from_secs(120);
 const STDERR_CAP: usize = 4096;
 const STDERR_HINT: usize = 240;
 const CLI_LOG_TAIL_BYTES: u64 = 32 * 1024;
+const MAX_ACP_STDOUT_LINE_BYTES: usize = 16 * 1024 * 1024;
 static CLI_LOG_SEQ: AtomicU64 = AtomicU64::new(1);
+static ACTIVE_AGENT_PIDS: OnceLock<Mutex<HashSet<u32>>> = OnceLock::new();
+
+fn active_agent_pids() -> &'static Mutex<HashSet<u32>> {
+    ACTIVE_AGENT_PIDS.get_or_init(|| Mutex::new(HashSet::new()))
+}
+
+fn register_agent_pid(pid: Option<u32>) {
+    if let Some(p) = pid {
+        active_agent_pids().lock().unwrap_or_else(|e| e.into_inner()).insert(p);
+    }
+}
+
+fn unregister_agent_pid(pid: Option<u32>) {
+    if let Some(p) = pid {
+        active_agent_pids().lock().unwrap_or_else(|e| e.into_inner()).remove(&p);
+    }
+}
+
+#[cfg(target_os = "macos")]
+fn parent_pid_of(pid: u32) -> Option<u32> {
+    let raw_pid = libc::c_int::try_from(pid).ok()?;
+    let mut info: libc::proc_bsdinfo = unsafe { std::mem::zeroed() };
+    let size = std::mem::size_of::<libc::proc_bsdinfo>() as libc::c_int;
+    let ret = unsafe {
+        libc::proc_pidinfo(
+            raw_pid,
+            libc::PROC_PIDTBSDINFO,
+            0,
+            std::ptr::addr_of_mut!(info).cast::<libc::c_void>(),
+            size,
+        )
+    };
+    if ret == size && info.pbi_ppid > 0 { Some(info.pbi_ppid) } else { None }
+}
+
+#[cfg(target_os = "linux")]
+fn parent_pid_of(pid: u32) -> Option<u32> {
+    let stat = std::fs::read_to_string(format!("/proc/{pid}/stat")).ok()?;
+    let after_comm = stat.rsplit_once(')')?.1;
+    let ppid = after_comm.split_whitespace().nth(1)?.parse::<u32>().ok()?;
+    (ppid > 0).then_some(ppid)
+}
+
+#[cfg(all(unix, not(any(target_os = "macos", target_os = "linux"))))]
+fn parent_pid_of(_pid: u32) -> Option<u32> {
+    None
+}
+
+#[cfg(windows)]
+fn windows_process_parents() -> std::collections::HashMap<u32, u32> {
+    use windows_sys::Win32::{
+        Foundation::{CloseHandle, INVALID_HANDLE_VALUE},
+        System::Diagnostics::ToolHelp::{
+            CreateToolhelp32Snapshot, PROCESSENTRY32W, Process32FirstW, Process32NextW, TH32CS_SNAPPROCESS,
+        },
+    };
+    let mut map = std::collections::HashMap::new();
+    let snap = unsafe { CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0) };
+    if snap == INVALID_HANDLE_VALUE || snap.is_null() {
+        return map;
+    }
+    let mut entry: PROCESSENTRY32W = unsafe { std::mem::zeroed() };
+    entry.dwSize = std::mem::size_of::<PROCESSENTRY32W>() as u32;
+    if unsafe { Process32FirstW(snap, &mut entry) } != 0 {
+        loop {
+            map.insert(entry.th32ProcessID, entry.th32ParentProcessID);
+            if unsafe { Process32NextW(snap, &mut entry) } == 0 {
+                break;
+            }
+        }
+    }
+    unsafe {
+        CloseHandle(snap);
+    }
+    map
+}
+
+/// Returns true when `peer_pid` belongs to a live ACP agent subprocess or any descendant in its
+/// process group / parent-PID chain (excluding `altond`'s own PID).
+pub(crate) fn is_agent_peer_pid(peer_pid: u32) -> bool {
+    let self_pid = std::process::id();
+    if peer_pid == 0 || peer_pid == self_pid {
+        return false;
+    }
+    let snapshot: HashSet<u32> = {
+        let guard = active_agent_pids().lock().unwrap_or_else(|e| e.into_inner());
+        if guard.is_empty() {
+            return false;
+        }
+        if guard.contains(&peer_pid) {
+            return true;
+        }
+        guard.clone()
+    };
+
+    #[cfg(unix)]
+    {
+        if let Ok(raw) = libc::pid_t::try_from(peer_pid) {
+            let pgid = unsafe { libc::getpgid(raw) };
+            if pgid > 0
+                && let Ok(pgid_u32) = u32::try_from(pgid)
+                && snapshot.contains(&pgid_u32)
+            {
+                return true;
+            }
+        }
+        let mut cur = peer_pid;
+        for _ in 0..24 {
+            let Some(ppid) = parent_pid_of(cur) else { break };
+            if ppid <= 1 || ppid == cur || ppid == self_pid {
+                break;
+            }
+            if snapshot.contains(&ppid) {
+                return true;
+            }
+            cur = ppid;
+        }
+    }
+
+    #[cfg(windows)]
+    {
+        let parents = windows_process_parents();
+        let mut cur = peer_pid;
+        for _ in 0..24 {
+            let Some(&ppid) = parents.get(&cur) else { break };
+            if ppid == 0 || ppid == cur || ppid == self_pid {
+                break;
+            }
+            if snapshot.contains(&ppid) {
+                return true;
+            }
+            cur = ppid;
+        }
+    }
+
+    false
+}
+
+/// Reads a single `\n`-terminated JSON-RPC line into `buf` up to `max_bytes`, draining oversized
+/// frames without unbounded allocation (`Ok(Some(false))` = oversized frame skipped,
+/// `Ok(Some(true))` = bounded line ready in `buf`, `Ok(None)` = EOF).
+async fn read_bounded_acp_line<R: AsyncRead + Unpin>(
+    reader: &mut BufReader<R>,
+    buf: &mut Vec<u8>,
+    max_bytes: usize,
+) -> std::io::Result<Option<bool>> {
+    buf.clear();
+    let mut overflowed = false;
+    loop {
+        let chunk = reader.fill_buf().await?;
+        if chunk.is_empty() {
+            if buf.is_empty() && !overflowed {
+                return Ok(None);
+            }
+            if buf.last() == Some(&b'\r') {
+                buf.pop();
+            }
+            return Ok(Some(!overflowed));
+        }
+        if let Some(nl_pos) = chunk.iter().position(|&b| b == b'\n') {
+            let slice = &chunk[..nl_pos];
+            if !overflowed {
+                if buf.len().saturating_add(slice.len()) <= max_bytes {
+                    buf.extend_from_slice(slice);
+                    if buf.last() == Some(&b'\r') {
+                        buf.pop();
+                    }
+                } else {
+                    buf.clear();
+                    overflowed = true;
+                }
+            }
+            reader.consume(nl_pos + 1);
+            return Ok(Some(!overflowed));
+        }
+        let len = chunk.len();
+        if !overflowed {
+            if buf.len().saturating_add(len) <= max_bytes {
+                buf.extend_from_slice(chunk);
+            } else {
+                buf.clear();
+                overflowed = true;
+            }
+        }
+        reader.consume(len);
+    }
+}
 
 fn is_agy_acp_command(program: &str, arguments: &[String]) -> bool {
     let base = program.rsplit(['/', '\\']).next().unwrap_or(program);
@@ -150,10 +338,12 @@ pub(super) fn trim_tail(text: &str, max_chars: usize) -> String {
 
 pub(super) struct Wire {
     _child: Child,
+    child_pid: Option<u32>,
     #[cfg(windows)]
     _tree: Option<crate::machine::terminals::job::Tree>,
     stdin: ChildStdin,
-    lines: Lines<BufReader<ChildStdout>>,
+    stdout: BufReader<ChildStdout>,
+    line_buf: Vec<u8>,
     stderr: Arc<Mutex<String>>,
     next_id: u64,
     log: Option<std::fs::File>,
@@ -228,7 +418,7 @@ impl Drop for Wire {
             tree.end();
         }
         #[cfg(unix)]
-        if let Some(pid) = self._child.id().and_then(|pid| i32::try_from(pid).ok()) {
+        if let Some(pid) = self.child_pid.and_then(|pid| i32::try_from(pid).ok()) {
             unsafe extern "C" {
                 fn kill(pid: i32, sig: i32) -> i32;
             }
@@ -236,6 +426,7 @@ impl Drop for Wire {
                 kill(-pid, 9);
             }
         }
+        unregister_agent_pid(self.child_pid);
         if let Some(path) = self.cli_log.take() {
             let _ = std::fs::remove_file(path);
         }
@@ -270,10 +461,12 @@ impl Wire {
             child.current_dir(folder);
         }
         let mut child = child.spawn().with_context(|| format!("`{program}` could not be started"))?;
+        let child_pid = child.id();
+        register_agent_pid(child_pid);
         #[cfg(windows)]
-        let tree = crate::machine::terminals::job::Tree::of(child.id());
+        let tree = crate::machine::terminals::job::Tree::of(child_pid);
         let stdin = child.stdin.take().context("the agent has no input")?;
-        let lines = BufReader::new(child.stdout.take().context("the agent has no output")?).lines();
+        let stdout = BufReader::new(child.stdout.take().context("the agent has no output")?);
         let stderr = Arc::new(Mutex::new(String::new()));
         if let Some(mut err) = child.stderr.take() {
             let buf = Arc::clone(&stderr);
@@ -300,10 +493,12 @@ impl Wire {
             .and_then(|path| std::fs::OpenOptions::new().create(true).append(true).open(path).ok());
         Ok(Self {
             _child: child,
+            child_pid,
             #[cfg(windows)]
             _tree: tree,
             stdin,
-            lines,
+            stdout,
+            line_buf: Vec::with_capacity(4096),
             stderr,
             next_id: 1,
             log,
@@ -361,15 +556,20 @@ impl Wire {
 
     async fn read(&mut self) -> Result<Heard> {
         loop {
-            let Some(line) = self.lines.next_line().await? else {
-                if self.stderr_hint().is_none() {
-                    tokio::time::sleep(Duration::from_millis(25)).await;
+            match read_bounded_acp_line(&mut self.stdout, &mut self.line_buf, MAX_ACP_STDOUT_LINE_BYTES).await? {
+                None => {
+                    if self.stderr_hint().is_none() {
+                        tokio::time::sleep(Duration::from_millis(25)).await;
+                    }
+                    match self.stderr_hint() {
+                        Some(detail) => bail!("The agent stopped unexpectedly: {detail}"),
+                        None => bail!("The agent stopped unexpectedly."),
+                    }
                 }
-                match self.stderr_hint() {
-                    Some(detail) => bail!("The agent stopped unexpectedly: {detail}"),
-                    None => bail!("The agent stopped unexpectedly."),
-                }
-            };
+                Some(false) => continue,
+                Some(true) => {}
+            }
+            let Ok(line) = std::str::from_utf8(&self.line_buf).map(str::to_owned) else { continue };
             self.note("<-", &line);
             let Ok(message) = serde_json::from_str::<Value>(&line) else { continue };
             let Some(method) = message["method"].as_str() else {
@@ -516,5 +716,32 @@ E1212 09:38:41.029 233 errorreport.go:282] failed to construct executor: plan mo
 W1212 09:38:40.798 16 cache.go:269] Cache(loadCodeAssistResponse): Singleflight refresh failed: error getting token source: You are not logged into Antigravity.
 ";
         assert_eq!(extract_agy_backend_error(signed_out_log).as_deref(), Some("You are not logged into Antigravity."));
+    }
+
+    #[tokio::test]
+    async fn read_bounded_acp_line_skips_oversized_frames_and_tracks_agent_child_pids() {
+        let payload = b"{\"ok\":1}\nTOO_BIG_0123456789\n{\"ok\":2}\r\n";
+        let mut reader = BufReader::new(&payload[..]);
+        let mut buf = Vec::new();
+        assert_eq!(read_bounded_acp_line(&mut reader, &mut buf, 12).await.unwrap(), Some(true));
+        assert_eq!(buf, b"{\"ok\":1}");
+        assert_eq!(read_bounded_acp_line(&mut reader, &mut buf, 12).await.unwrap(), Some(false));
+        assert_eq!(read_bounded_acp_line(&mut reader, &mut buf, 12).await.unwrap(), Some(true));
+        assert_eq!(buf, b"{\"ok\":2}");
+        assert_eq!(read_bounded_acp_line(&mut reader, &mut buf, 12).await.unwrap(), None);
+
+        // Spawn a nested shell child and verify `is_agent_peer_pid` detects both the registered
+        // root PID and its grandchild while never matching `altond`'s own PID.
+        #[cfg(unix)]
+        {
+            let mut parent = Command::new("/bin/sh").args(["-c", "sleep 5"]).process_group(0).spawn().unwrap();
+            let parent_pid = parent.id().unwrap();
+            register_agent_pid(Some(parent_pid));
+            assert!(is_agent_peer_pid(parent_pid));
+            assert!(!is_agent_peer_pid(std::process::id()));
+            let _ = parent.kill().await;
+            unregister_agent_pid(Some(parent_pid));
+            assert!(!is_agent_peer_pid(parent_pid));
+        }
     }
 }

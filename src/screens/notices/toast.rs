@@ -94,7 +94,11 @@ mod tests {
         let toast = xml(&notice, &answers);
         assert!(toast.contains("<text>Tides &amp; &lt;moon&gt;</text>"), "{toast}");
         assert!(toast.contains(&format!("launch=\"{}\"", hex(&notice.id))), "{toast}");
-        assert!(toast.contains(&format!("content=\"Allow once\" arguments=\"{}\"", hex(&answers.named("allow_once")))));
-        assert!(toast.contains(&format!("content=\"Deny\" arguments=\"{}\"", hex(&answers.named("reject")))));
+        let allow_named = answers.named("allow_once");
+        let deny_named = answers.named("reject");
+        assert!(allow_named.contains(super::super::local_notice_token()));
+        assert!(super::super::answer_naming(&allow_named).is_some());
+        assert!(toast.contains(&format!("content=\"Allow once\" arguments=\"{}\"", hex(&allow_named))));
+        assert!(toast.contains(&format!("content=\"Deny\" arguments=\"{}\"", hex(&deny_named))));
     }
 }

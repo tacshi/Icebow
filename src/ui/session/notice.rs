@@ -99,6 +99,7 @@ pub struct RoleCardStatus {
 }
 
 type RoleStatusFn = Rc<dyn Fn(&SessionId) -> Option<RoleCardStatus>>;
+type HasMainFn = Rc<dyn Fn() -> bool>;
 type SendToMainFn = Rc<dyn Fn(&str)>;
 
 /// How sidecar cards in a timeline learn of their sidecars and open them beside the chat.
@@ -106,9 +107,11 @@ type SendToMainFn = Rc<dyn Fn(&str)>;
 pub struct RoleCards {
     pub status: RoleStatusFn,
     pub open: Rc<dyn Fn(&SessionId)>,
-    /// When the timeline is a `@provider` sidecar, hands a reply's words back to the parent main
-    /// session's composer as a quoted draft. `None` on non-sidecar timelines.
-    pub send_to_main: Option<SendToMainFn>,
+    /// Whether the timeline currently belongs to a `@provider` sidecar whose replies can be
+    /// handed back to the parent main session's composer. Evaluated reactively.
+    pub has_main: HasMainFn,
+    /// Hands a sidecar reply's words back to the parent main session's composer as a quoted draft.
+    pub send_to_main: SendToMainFn,
 }
 
 /// A `@provider` sidecar's card in the main timeline, in PR Watch's grammar: `@codex`, its
@@ -123,8 +126,8 @@ pub(super) fn role_notice(card: &RoleCard, status: Option<&RoleCardStatus>) -> A
     };
     let says = status.map(|status| status.says.clone()).filter(|says| !says.trim().is_empty());
     let read_only = status.is_none_or(|status| status.read_only);
-    let subject = (!card.agent.is_empty() && !card.agent.eq_ignore_ascii_case(&card.handle))
-        .then(|| card.agent.clone());
+    let subject =
+        (!card.agent.is_empty() && !card.agent.eq_ignore_ascii_case(&card.handle)).then(|| card.agent.clone());
     let icon = if card.agent.is_empty() { Icon::At } else { Icon::of_agent(&card.agent) };
     AutomatedNotice {
         source: SharedString::from(format!("@{}", card.handle)),
@@ -374,10 +377,7 @@ fn card_action_button(
 ) -> AnyElement {
     let scale = motion::press_scale(false);
     let viewing = move || action() == CardAction::Viewing;
-    let lead = when(
-        move || action() == CardAction::Viewing,
-        || icon(Icon::SideBySide, 12.0),
-    );
+    let lead = when(move || action() == CardAction::Viewing, || icon(Icon::SideBySide, 12.0));
     let trail = when(
         move || action() == CardAction::Open,
         || view().text_color(|| theme().muted_foreground).child(icon(Icon::ChevronRight, 12.0)),

@@ -1406,6 +1406,9 @@ impl Setup {
     pub(super) async fn set_async(&self, key: &str, value: &str, screen: Screen) -> Result<()> {
         match key {
             TAILSCALE_EMBEDDED => {
+                if screen == Screen::Elsewhere {
+                    bail!("A host's settings are changed on the host's own screen.");
+                }
                 let on = match value.trim().to_ascii_lowercase().as_str() {
                     "true" | "1" | "on" => true,
                     "false" | "0" | "off" | "" => false,
@@ -1415,6 +1418,9 @@ impl Setup {
                 self.pairing.set_tsnet_enabled(on, listen).await
             }
             TAILSCALE_LOGIN => {
+                if screen == Screen::Elsewhere {
+                    bail!("A host's settings are changed on the host's own screen.");
+                }
                 let req = if value.trim().is_empty() {
                     TailscaleLoginRequest::default()
                 } else {
@@ -1424,7 +1430,12 @@ impl Setup {
                 let listen = self.relays().as_deref() == Some("tailscale");
                 self.pairing.tsnet_login(req, listen).await
             }
-            TAILSCALE_LOGOUT => self.pairing.tsnet_logout().await,
+            TAILSCALE_LOGOUT => {
+                if screen == Screen::Elsewhere {
+                    bail!("A host's settings are changed on the host's own screen.");
+                }
+                self.pairing.tsnet_logout().await
+            }
             _ => self.set(key, value, screen),
         }
     }
@@ -1455,13 +1466,6 @@ impl Setup {
             }
             self.tell(Change::Settings);
             return Ok(());
-        }
-        if key == GUARDIAN {
-            return match value {
-                "true" | "1" | "on" => self.set_setting(GUARDIAN, "true"),
-                "false" | "0" | "off" | "" => self.unset_setting(GUARDIAN),
-                other => bail!("Guardian must be on or off, not {other}."),
-            };
         }
         if key == AUTO_FAILOVER {
             return match value {
@@ -1523,6 +1527,13 @@ impl Setup {
         }
         if screen == Screen::Elsewhere {
             bail!("A host's settings are changed on the host's own screen.")
+        }
+        if key == GUARDIAN {
+            return match value {
+                "true" | "1" | "on" => self.set_setting(GUARDIAN, "true"),
+                "false" | "0" | "off" | "" => self.unset_setting(GUARDIAN),
+                other => bail!("Guardian must be on or off, not {other}."),
+            };
         }
         if let Some(id) = key.strip_prefix(AGENT_SOURCE) {
             if !self.agents.knows(id) {

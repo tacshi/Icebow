@@ -15,7 +15,7 @@ use std::{
     ffi::{CStr, c_char, c_void},
     ptr,
     sync::{
-        Arc,
+        Arc, Mutex,
         atomic::{AtomicBool, Ordering},
     },
     time::Instant,
@@ -164,7 +164,6 @@ struct HidContext {
     reconfigure_dirty: Arc<AtomicBool>,
     run_loop: *mut c_void,
     tracker: RemoteTracker,
-    suppressor: EventSuppressor,
     devices: Vec<OpenRemote>,
     events_buf: Vec<RemoteEvent>,
     event_tap: *mut c_void,
@@ -228,7 +227,7 @@ impl HidContext {
                 self.event_tap_enabled = true;
             }
         } else {
-            self.suppressor.clear();
+            self.control.clear_suppressor();
             if !self.event_tap.is_null() && self.event_tap_enabled {
                 unsafe { CGEventTapEnable(self.event_tap, false) };
                 self.event_tap_enabled = false;
@@ -268,7 +267,7 @@ impl HidContext {
         if !want_seize {
             self.control.stop_ble_mic();
             if changed {
-                self.suppressor.clear();
+                self.control.clear_suppressor();
             }
         }
         self.sync_event_tap(context);
@@ -288,6 +287,7 @@ pub(super) fn start(
         app_active: AtomicBool::new(true),
         wake_on_power: AtomicBool::new(wake_on_power),
         paused: AtomicBool::new(false),
+        suppressor: Mutex::new(EventSuppressor::default()),
         notify_reconfigure: Box::new(move || {
             dirty_for_cb.store(true, Ordering::SeqCst);
         }),
@@ -313,7 +313,6 @@ fn run_hid_loop(tx: UnboundedSender<RemoteEvent>, control: Arc<RemoteControl>, r
             reconfigure_dirty,
             run_loop,
             tracker: RemoteTracker::default(),
-            suppressor: EventSuppressor::default(),
             devices: Vec::new(),
             events_buf: Vec::with_capacity(8),
             event_tap: ptr::null_mut(),
@@ -463,9 +462,10 @@ unsafe extern "C" fn on_input_value(context: *mut c_void, _result: i32, _sender:
     };
     let now = Instant::now();
     // Record every HID press/release (including unmapped media/system keys like Mute) before button
-    // mapping so the session CGEventTap swallows all OS actions originating from the remote.
+    // mapping so both the session CGEventTap and app-level keystroke dispatch ignore OS events
+    // originating from the remote.
     if ctx.control.should_seize() {
-        ctx.suppressor.on_hid_input(usage_page, usage, pressed, now);
+        ctx.control.record_hid_input(usage_page, usage, pressed, now);
     }
     let Some(button) = map_hid_usage(usage_page, usage) else {
         return;
@@ -476,51 +476,64 @@ unsafe extern "C" fn on_input_value(context: *mut c_void, _result: i32, _sender:
     ctx.flush_events();
 }
 
+#[repr(C)]
+struct OpaqueCGEvent {
+    _priv: [u8; 0],
+}
+
+unsafe impl objc2::encode::RefEncode for OpaqueCGEvent {
+    const ENCODING_REF: objc2::encode::Encoding = objc2::encode::Encoding::Struct("__CGEvent", &[]);
+}
+
 unsafe extern "C" fn on_cgevent_tap(
     _proxy: *mut c_void,
     event_type: u32,
     event: *mut c_void,
     user_info: *mut c_void,
 ) -> *mut c_void {
-    if user_info.is_null() {
-        return event;
-    }
-    let ctx = unsafe { &mut *user_info.cast::<HidContext>() };
-    if event_type == K_CG_EVENT_TAP_DISABLED_BY_TIMEOUT || event_type == K_CG_EVENT_TAP_DISABLED_BY_USER_INPUT {
-        if !ctx.event_tap.is_null() && ctx.needs_event_tap() {
-            unsafe { CGEventTapEnable(ctx.event_tap, true) };
-            ctx.event_tap_enabled = true;
+    std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        if user_info.is_null() {
+            return event;
         }
-        return event;
-    }
-    if event.is_null() || !ctx.needs_event_tap() {
-        return event;
-    }
-    let now = Instant::now();
-    let swallow = match event_type {
-        K_CG_EVENT_KEY_DOWN | K_CG_EVENT_KEY_UP => {
-            let keycode = unsafe { CGEventGetIntegerValueField(event, K_CG_KEYBOARD_EVENT_KEYCODE) } as u16;
-            ctx.suppressor.should_suppress(SuppressedEvent::KeyCode(keycode), now)
+        let ctx = unsafe { &mut *user_info.cast::<HidContext>() };
+        if event_type == K_CG_EVENT_TAP_DISABLED_BY_TIMEOUT || event_type == K_CG_EVENT_TAP_DISABLED_BY_USER_INPUT {
+            if !ctx.event_tap.is_null() && ctx.needs_event_tap() {
+                unsafe { CGEventTapEnable(ctx.event_tap, true) };
+                ctx.event_tap_enabled = true;
+            }
+            return event;
         }
-        K_CG_EVENT_SYS_DEFINED => match decode_sys_defined(event) {
-            Some((NX_SUBTYPE_AUX_CONTROL_BUTTONS, data1)) => {
-                let key_type = ((data1 as usize) >> 16) & 0xFFFF;
-                ctx.suppressor.should_suppress(SuppressedEvent::AuxKey(key_type as u32), now)
+        if event.is_null() || !ctx.needs_event_tap() {
+            return event;
+        }
+        let now = Instant::now();
+        let swallow = match event_type {
+            K_CG_EVENT_KEY_DOWN | K_CG_EVENT_KEY_UP => {
+                let keycode = unsafe { CGEventGetIntegerValueField(event, K_CG_KEYBOARD_EVENT_KEYCODE) } as u16;
+                ctx.control.should_suppress_event(SuppressedEvent::KeyCode(keycode), now)
             }
-            Some((NX_SUBTYPE_POWER_KEY | NX_SUBTYPE_SLEEP_EVENT, _)) => {
-                ctx.suppressor.should_suppress(SuppressedEvent::PowerSleep, now)
-            }
+            K_CG_EVENT_SYS_DEFINED => match decode_sys_defined(event) {
+                Some((NX_SUBTYPE_AUX_CONTROL_BUTTONS, data1)) => {
+                    let key_type = ((data1 as usize) >> 16) & 0xFFFF;
+                    ctx.control.should_suppress_event(SuppressedEvent::AuxKey(key_type as u32), now)
+                }
+                Some((NX_SUBTYPE_POWER_KEY | NX_SUBTYPE_SLEEP_EVENT, _)) => {
+                    ctx.control.should_suppress_event(SuppressedEvent::PowerSleep, now)
+                }
+                _ => false,
+            },
             _ => false,
-        },
-        _ => false,
-    };
-    if swallow { ptr::null_mut() } else { event }
+        };
+        if swallow { ptr::null_mut() } else { event }
+    }))
+    .unwrap_or(event)
 }
 
 fn decode_sys_defined(cg_event: *mut c_void) -> Option<(i16, isize)> {
     autoreleasepool(|_| {
         let cls = AnyClass::get(c"NSEvent")?;
-        let ns_event: *mut AnyObject = unsafe { msg_send![cls, eventWithCGEvent: cg_event] };
+        let typed_event: *const OpaqueCGEvent = cg_event.cast();
+        let ns_event: *mut AnyObject = unsafe { msg_send![cls, eventWithCGEvent: typed_event] };
         if ns_event.is_null() {
             return None;
         }
@@ -547,9 +560,9 @@ unsafe extern "C" fn on_timer_tick(_timer: *mut c_void, info: *mut c_void) {
     }
     let app_active = ctx.control.app_active();
     if !app_active {
-        ctx.suppressor.clear();
+        ctx.control.clear_suppressor();
     } else {
-        ctx.suppressor.prune(now);
+        ctx.control.prune_suppressor(now);
     }
     ctx.tracker.tick(now, app_active, &mut ctx.events_buf);
     ctx.flush_events();

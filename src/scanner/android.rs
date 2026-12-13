@@ -213,6 +213,18 @@ impl Shared {
         }
     }
 
+    /// Detaches any `SurfaceTextureListener` from `self.view` before dropping its JNI proxy.
+    fn clear_listener(&self, env: &mut JNIEnv<'_>) {
+        let null = JObject::null();
+        let _ = env.call_method(
+            self.view.as_obj(),
+            "setSurfaceTextureListener",
+            "(Landroid/view/TextureView$SurfaceTextureListener;)V",
+            &[JValue::Object(&null)],
+        );
+        let _ = env.exception_clear();
+    }
+
     /// Lets the camera go: when the view goes, or its surface does.
     fn close(&self, env: &mut JNIEnv<'_>, state: &mut State) {
         if let Some(camera) = state.camera.take() {
@@ -324,7 +336,9 @@ fn surface_listener(shared: &Arc<Shared>, env: &mut JNIEnv<'_>) -> JniResult<Pro
     let yes = env.new_global_ref(yes)?;
     let shared = Arc::downgrade(shared);
     proxy::implement(env, &["android.view.TextureView$SurfaceTextureListener"], move |env, method, args| {
-        let Some(shared) = shared.upgrade() else { return Ok(None) };
+        let Some(shared) = shared.upgrade() else {
+            return Ok((method == "onSurfaceTextureDestroyed").then(|| yes.clone()));
+        };
         match method {
             "onSurfaceTextureAvailable" => {
                 let surface = env.get_object_array_element(args, 0)?;
@@ -461,6 +475,7 @@ impl NativeComponent for Scanner {
     fn set_prop(&mut self, _env: &mut JNIEnv<'_>, _name: &str, _value: Option<&JsonValue>) {}
 
     fn destroy(&mut self, env: &mut JNIEnv<'_>) {
+        self.shared.clear_listener(env);
         let mut state = self.shared.state();
         state.stopped = true;
         self.shared.close(env, &mut state);
@@ -469,11 +484,17 @@ impl NativeComponent for Scanner {
 
 impl Drop for Scanner {
     fn drop(&mut self) {
-        let mut state = self.shared.state();
-        if state.camera.is_some() {
+        let needs_cleanup = {
+            let mut state = self.shared.state();
+            let needs = !state.stopped || state.camera.is_some();
             state.stopped = true;
+            needs
+        };
+        if needs_cleanup {
             let shared = &self.shared;
             let _ = nsh::with_env(|env| {
+                shared.clear_listener(env);
+                let mut state = shared.state();
                 shared.close(env, &mut state);
                 Ok(())
             });

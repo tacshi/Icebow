@@ -189,9 +189,15 @@ Esc to cancel · ↑/↓ to choose\n";
     );
     assert_eq!(
         encode_prompt_action(&PromptAction::TuiSelect { delta: 2 }, true),
-        vec!["\x1bOB\x1bOB".to_owned(), "\r".to_owned()]
+        vec!["\x1bOB".to_owned(), "\x1bOB".to_owned(), "\r".to_owned()]
     );
     assert_eq!(encode_prompt_action(&PromptAction::TuiSelect { delta: 0 }, false), vec!["\r".to_owned()]);
+    assert_eq!(
+        super::prompt::strip_ansi(
+            "\x1b_rex1;42;{\"type\":\"resize\"}\x1b\\\x1bPtmux;\x1b\\line1\x1b[12\nProceed? [y/N]"
+        ),
+        "line1\nProceed? [y/N]"
+    );
 
     // 3. Classic [y/N] (N default -> neither primary) vs [Y/n] (Y default -> Send y primary).
     let yn_safe = classify_blocked_prompt(Some("permission"), None, Some("Remove 4 worktrees? [y/N] "));
@@ -461,12 +467,10 @@ fn new_pane_form_renders_cleanly_on_phone_width_and_submits() -> Result<(), Box<
     #[component]
     fn NewPaneBench() -> impl IntoElement {
         let log = STARTED.get().unwrap().clone();
-        let no_remote: Option<(fn() -> Option<Listing>, fn(Option<SharedString>))> = None;
+        type RemotePicker = (fn() -> Option<Listing>, fn(Option<SharedString>));
+        let no_remote: Option<RemotePicker> = None;
         view().w(px(390.0)).h(px(640.0)).child(new_pane_form(
-            vec![
-                ("studio".into(), "Studio".into(), None),
-                ("bwg".into(), "BWG".into(), Some("cloud".into())),
-            ],
+            vec![("studio".into(), "Studio".into(), None), ("bwg".into(), "BWG".into(), Some("cloud".into()))],
             None,
             vec![
                 FolderChoice { name: "Alton".into(), path: "/Users/dev/Alton".into(), display: "~/Alton".into() },
@@ -1420,13 +1424,11 @@ fn new_pane_form_preselects_initial_rex_host_and_submits_it() -> Result<(), Box<
 
     #[component]
     fn PreselectedCloudBench() -> impl IntoElement {
+        type NoRemoteBrowser = Option<(fn() -> Option<Listing>, fn(Option<SharedString>))>;
         let log = CHOSEN.get().unwrap().clone();
-        let no_remote: Option<(fn() -> Option<Listing>, fn(Option<SharedString>))> = None;
+        let no_remote: NoRemoteBrowser = None;
         view().w(px(520.0)).h(px(640.0)).child(new_pane_form(
-            vec![
-                ("studio".into(), "Studio".into(), None),
-                ("bwg".into(), "BWG".into(), Some("cloud".into())),
-            ],
+            vec![("studio".into(), "Studio".into(), None), ("bwg".into(), "BWG".into(), Some("cloud".into()))],
             Some("bwg".into()),
             Vec::new(),
             false,

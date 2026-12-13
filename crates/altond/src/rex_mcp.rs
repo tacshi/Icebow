@@ -14,6 +14,87 @@ use std::{
 use serde_json::{Value, json};
 
 const MCP_PROTOCOL: &str = "2025-06-18";
+const MAX_MCP_STDIN_LINE_BYTES: usize = 4 * 1024 * 1024;
+const MAX_CONCURRENT_TOOL_CALLS: usize = 32;
+
+struct WorkerLimiter {
+    active: std::sync::Mutex<usize>,
+    cvar: std::sync::Condvar,
+}
+
+impl WorkerLimiter {
+    fn new() -> std::sync::Arc<Self> {
+        std::sync::Arc::new(Self { active: std::sync::Mutex::new(0), cvar: std::sync::Condvar::new() })
+    }
+
+    fn acquire(self: &std::sync::Arc<Self>) -> WorkerPermit {
+        let mut count = self.active.lock().unwrap_or_else(|e| e.into_inner());
+        while *count >= MAX_CONCURRENT_TOOL_CALLS {
+            count = self.cvar.wait(count).unwrap_or_else(|e| e.into_inner());
+        }
+        *count += 1;
+        WorkerPermit { limiter: self.clone() }
+    }
+}
+
+struct WorkerPermit {
+    limiter: std::sync::Arc<WorkerLimiter>,
+}
+
+impl Drop for WorkerPermit {
+    fn drop(&mut self) {
+        let mut count = self.limiter.active.lock().unwrap_or_else(|e| e.into_inner());
+        *count = count.saturating_sub(1);
+        self.limiter.cvar.notify_one();
+    }
+}
+
+fn read_bounded_stdin_line<R: BufRead>(
+    reader: &mut R,
+    buf: &mut Vec<u8>,
+    max_bytes: usize,
+) -> std::io::Result<Option<bool>> {
+    buf.clear();
+    let mut overflowed = false;
+    loop {
+        let chunk = reader.fill_buf()?;
+        if chunk.is_empty() {
+            if buf.is_empty() && !overflowed {
+                return Ok(None);
+            }
+            if buf.last() == Some(&b'\r') {
+                buf.pop();
+            }
+            return Ok(Some(!overflowed));
+        }
+        if let Some(nl_pos) = chunk.iter().position(|&b| b == b'\n') {
+            let slice = &chunk[..nl_pos];
+            if !overflowed {
+                if buf.len().saturating_add(slice.len()) <= max_bytes {
+                    buf.extend_from_slice(slice);
+                    if buf.last() == Some(&b'\r') {
+                        buf.pop();
+                    }
+                } else {
+                    buf.clear();
+                    overflowed = true;
+                }
+            }
+            reader.consume(nl_pos + 1);
+            return Ok(Some(!overflowed));
+        }
+        let len = chunk.len();
+        if !overflowed {
+            if buf.len().saturating_add(len) <= max_bytes {
+                buf.extend_from_slice(chunk);
+            } else {
+                buf.clear();
+                overflowed = true;
+            }
+        }
+        reader.consume(len);
+    }
+}
 
 /// Configuration for the stdio MCP bridge that tunnels over `rex -C <client_label>`.
 #[derive(Debug, Clone)]
@@ -42,8 +123,16 @@ pub fn serve_rex_mcp(cfg: RexMcpConfig) {
         }
     });
 
-    for line in std::io::stdin().lock().lines() {
-        let Ok(line) = line else { break };
+    let limiter = WorkerLimiter::new();
+    let mut stdin = std::io::stdin().lock();
+    let mut line_buf = Vec::with_capacity(4096);
+    loop {
+        match read_bounded_stdin_line(&mut stdin, &mut line_buf, MAX_MCP_STDIN_LINE_BYTES) {
+            Ok(Some(true)) => {}
+            Ok(Some(false)) => continue,
+            Ok(None) | Err(_) => break,
+        }
+        let Ok(line) = std::str::from_utf8(&line_buf) else { continue };
         let trimmed = line.trim();
         if trimmed.is_empty() {
             continue;
@@ -52,9 +141,11 @@ pub fn serve_rex_mcp(cfg: RexMcpConfig) {
         let method = message["method"].as_str().unwrap_or_default();
 
         if method == "tools/call" {
+            let permit = limiter.acquire();
             let tx = tx.clone();
             let cfg = cfg.clone();
             std::thread::spawn(move || {
+                let _permit = permit;
                 let reply =
                     handle_message(&message, || discover_tools(&cfg), |tool, args| invoke_tool(&cfg, tool, args));
                 if let Some(reply) = reply {
@@ -220,8 +311,11 @@ fn invoke_tool(cfg: &RexMcpConfig, tool_name: &str, args: &Value) -> Result<Stri
     let mut child = cmd
         .spawn()
         .map_err(|e| format!("Failed to launch `{}`: {e}. Ensure `rex` is installed and in PATH.", bin.display()))?;
-    if let Some(mut stdin) = child.stdin.take() {
-        stdin.write_all(&payload_bytes).map_err(|e| format!("write args to rex stdin: {e}"))?;
+    let mut write_err = None;
+    if let Some(mut stdin) = child.stdin.take()
+        && let Err(e) = stdin.write_all(&payload_bytes)
+    {
+        write_err = Some(format!("write args to rex stdin: {e}"));
     }
     let output = child.wait_with_output().map_err(|e| format!("wait for rex CLI: {e}"))?;
     let stdout = String::from_utf8_lossy(&output.stdout).trim().to_owned();
@@ -232,10 +326,15 @@ fn invoke_tool(cfg: &RexMcpConfig, tool_name: &str, args: &Value) -> Result<Stri
             stderr
         } else if !stdout.is_empty() {
             stdout
+        } else if let Some(err) = write_err {
+            err
         } else {
             format!("rex exited with status {}", output.status)
         };
         return Err(detail);
+    }
+    if let Some(err) = write_err {
+        return Err(err);
     }
     if stdout.is_empty() {
         return Ok("{}".to_owned());

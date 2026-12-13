@@ -81,15 +81,12 @@ mod system {
     fn key() -> Option<String> {
         let dir = shared()?;
         let kept = dir.join("notices.key");
-        let key = match std::fs::read(&kept) {
-            Ok(key) if key.len() == 32 => key,
-            _ => {
-                let mut made = vec![0; 32];
-                getrandom::fill(&mut made).ok()?;
-                write_protected_atomic(&dir, &kept, &made)?;
-                made
-            }
-        };
+        let key = super::read_or_create_master_key(&kept, || {
+            let mut made = vec![0; 32];
+            getrandom::fill(&mut made).ok()?;
+            write_protected_atomic(&dir, &kept, &made)?;
+            Some(made)
+        })?;
         Some(hex(&key))
     }
 
@@ -170,6 +167,28 @@ mod system {
     }
 }
 
+/// Reads an existing 32-byte `notices.key` or initializes one via `create_and_write` **only** when
+/// `std::fs::read` fails with [`std::io::ErrorKind::NotFound`], never overwriting an existing key
+/// on transient I/O or Before-First-Unlock permission errors.
+#[cfg(any(target_os = "ios", test))]
+fn read_or_create_master_key(
+    kept: &std::path::Path,
+    create_and_write: impl FnOnce() -> Option<Vec<u8>>,
+) -> Option<Vec<u8>> {
+    match std::fs::read(kept) {
+        Ok(key) if key.len() == 32 => Some(key),
+        Ok(bad) => {
+            log::warn!("notices: existing notices.key had unexpected length ({} bytes)", bad.len());
+            None
+        }
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => create_and_write(),
+        Err(why) => {
+            log::warn!("notices: could not read notices.key: {why}");
+            None
+        }
+    }
+}
+
 /// Whether a provisioning profile, as signed, grants the development environment of Apple's push
 /// service.
 fn grants_development(profile: &[u8]) -> bool {
@@ -196,5 +215,42 @@ mod tests {
         assert!(grants_development(&signed("development")));
         assert!(!grants_development(&signed("production")));
         assert!(!grants_development(b"<key>get-task-allow</key><true/>"));
+    }
+
+    #[test]
+    fn master_key_is_created_only_when_not_found_and_never_overwritten_on_read_errors() {
+        let dir = std::env::temp_dir().join(format!("alton-notices-key-test-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let kept = dir.join("notices.key");
+
+        // 1. Missing file (`NotFound`) invokes creator once.
+        let initial = vec![0x42_u8; 32];
+        let created = read_or_create_master_key(&kept, || {
+            std::fs::write(&kept, &initial).unwrap();
+            Some(initial.clone())
+        });
+        assert_eq!(created.as_deref(), Some(initial.as_slice()));
+
+        // 2. Existing 32-byte key is returned directly without invoking creator.
+        let second = read_or_create_master_key(&kept, || panic!("must not overwrite existing key"));
+        assert_eq!(second.as_deref(), Some(initial.as_slice()));
+
+        // 3. Transient / permission error (`PermissionDenied`) returns `None` without overwriting.
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            std::fs::set_permissions(&kept, std::fs::Permissions::from_mode(0o000)).unwrap();
+            let unreadable = read_or_create_master_key(&kept, || {
+                panic!("must not generate/overwrite notices.key on PermissionDenied")
+            });
+            std::fs::set_permissions(&kept, std::fs::Permissions::from_mode(0o600)).unwrap();
+            // When running as non-root, reading mode 000 fails with PermissionDenied -> None.
+            if unreadable.is_none() {
+                assert_eq!(std::fs::read(&kept).unwrap(), initial);
+            }
+        }
+
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

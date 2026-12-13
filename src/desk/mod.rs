@@ -14,7 +14,7 @@ use alton_proto::{Call, HostId, Project, ProjectId, SessionId, SessionSummary, S
 use nsh_core::prelude::*;
 
 pub(crate) use self::composer::{Along, AttachKind, Offered, ProviderOffer, SidecarDraft};
-#[cfg(any(target_os = "macos", target_os = "ios"))]
+#[cfg(target_os = "ios")]
 pub(crate) use self::hosts::home_of;
 use self::{
     composer::{PASTED, clear_pasted},

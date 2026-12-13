@@ -86,7 +86,11 @@ where
         let sock_path = peer_bridge_socket(&home);
         let _ = std::fs::remove_file(&sock_path);
         let Ok(std_listener) = std::os::unix::net::UnixListener::bind(&sock_path) else { return None };
-        let _ = std::fs::set_permissions(&sock_path, std::fs::Permissions::from_mode(0o600));
+        if std::fs::set_permissions(&sock_path, std::fs::Permissions::from_mode(0o600)).is_err() {
+            drop(std_listener);
+            let _ = std::fs::remove_file(&sock_path);
+            return None;
+        }
         if std_listener.set_nonblocking(true).is_err() {
             let _ = std::fs::remove_file(&sock_path);
             return None;
@@ -108,7 +112,13 @@ where
                             tokio::time::sleep(Duration::from_millis(50)).await;
                             continue;
                         };
-                        let peer_pid = stream.peer_cred().ok().and_then(|c| c.pid()).and_then(|p| u32::try_from(p).ok());
+                        let Ok(cred) = stream.peer_cred() else {
+                            continue;
+                        };
+                        if cred.uid() != unsafe { libc::geteuid() } {
+                            continue;
+                        }
+                        let peer_pid = cred.pid().and_then(|p| u32::try_from(p).ok());
                         if peer_pid.is_some_and(|pid| !allows_pid(pid)) {
                             continue;
                         }

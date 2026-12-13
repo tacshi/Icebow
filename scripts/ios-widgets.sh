@@ -14,11 +14,18 @@ name=AltonWidgets
 appex="$app/PlugIns/$name.appex"
 
 if [[ "$identity" == - ]]; then
-  sdk=iphonesimulator platform=iPhoneSimulator target=arm64-apple-ios16.0-simulator
+  host_arch="$(uname -m)"
+  case "$host_arch" in
+    arm64|aarch64) arch=arm64 ;;
+    x86_64) arch=x86_64 ;;
+    *) die "unsupported Mac architecture for iOS Simulator: $host_arch" ;;
+  esac
+  sdk=iphonesimulator platform=iPhoneSimulator target="${arch}-apple-ios16.0-simulator"
   # A simulator reads an app's entitlements from its program, not from an ad hoc signature.
   linked=(-Xlinker -sectcreate -Xlinker __TEXT -Xlinker __entitlements -Xlinker "$widgets/$name.entitlements")
 else
   [[ -f "$profile" ]] || die "the widgets extension needs a development profile for $APP_ID.widgets"
+  arch=arm64
   sdk=iphoneos platform=iPhoneOS target=arm64-apple-ios16.0
   linked=()
 fi
@@ -26,7 +33,7 @@ fi
 rm -rf "$appex"
 mkdir -p "$appex"
 sdk_build="$(xcrun --sdk "$sdk" --show-sdk-build-version 2>/dev/null || echo unknown)"
-cache="$OUT/ios-cache/$sdk-$sdk_build"
+cache="$OUT/ios-cache/$sdk-$sdk_build-$arch"
 bin="$cache/$name"
 needs_build=false
 if [[ ! -f "$bin" || "$widgets/AltonQuotaWidget.swift" -nt "$bin" ]]; then
@@ -44,8 +51,12 @@ if [[ "$needs_build" == true ]]; then
   mv "$tmp" "$bin"
 fi
 cp "$bin" "$appex/$name"
-sed -e "s/__VERSION__/$VERSION/" -e "s/__BUILD__/$(nsh_json build)/" -e "s/__PLATFORM__/$platform/" \
-  -e "s/__SDK__/$sdk/" "$widgets/Info.plist" >"$appex/Info.plist"
+build="$(python3 -c 'import json,sys; d=json.load(open(sys.argv[1])); v=d.get("build"); print(d["version"] if v in (None, "") else v)' "$ROOT/nsh.json")"
+cp "$widgets/Info.plist" "$appex/Info.plist"
+plutil -replace CFBundleShortVersionString -string "$VERSION" "$appex/Info.plist"
+plutil -replace CFBundleVersion -string "$build" "$appex/Info.plist"
+plutil -replace CFBundleSupportedPlatforms -json "[\"$platform\"]" "$appex/Info.plist"
+plutil -replace DTPlatformName -string "$sdk" "$appex/Info.plist"
 
 # WidgetKit's reload is Swift only: the app loads this framework by name to call it.
 reload=AltonWidgetReload
@@ -68,7 +79,7 @@ plutil -insert CFBundleExecutable -string "$reload" "$framework/Info.plist"
 plutil -insert CFBundleIdentifier -string "$APP_ID.widgetreload" "$framework/Info.plist"
 plutil -insert CFBundlePackageType -string FMWK "$framework/Info.plist"
 plutil -insert CFBundleShortVersionString -string "$VERSION" "$framework/Info.plist"
-plutil -insert CFBundleVersion -string "$(nsh_json build)" "$framework/Info.plist"
+plutil -insert CFBundleVersion -string "$build" "$framework/Info.plist"
 plutil -insert CFBundleSupportedPlatforms -json "[\"$platform\"]" "$framework/Info.plist"
 plutil -insert MinimumOSVersion -string 16.0 "$framework/Info.plist"
 codesign --force --sign "$identity" "$framework"

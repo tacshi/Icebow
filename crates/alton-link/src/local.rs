@@ -89,13 +89,82 @@ fn loopback(home: &Path) -> PathBuf {
     home.join("altond.local")
 }
 
+fn lock_file(home: &Path) -> PathBuf {
+    home.join("altond.lock")
+}
+
+struct LocalLock {
+    _file: std::fs::File,
+}
+
+impl LocalLock {
+    fn acquire(home: &Path) -> Result<Self> {
+        let path = lock_file(home);
+
+        #[cfg(unix)]
+        let file = {
+            use std::os::unix::{fs::OpenOptionsExt, io::AsRawFd};
+            let file = std::fs::OpenOptions::new()
+                .read(true)
+                .write(true)
+                .create(true)
+                .truncate(false)
+                .mode(0o600)
+                .open(&path)
+                .with_context(|| format!("could not open {}", path.display()))?;
+            let rc = unsafe { libc::flock(file.as_raw_fd(), libc::LOCK_EX | libc::LOCK_NB) };
+            if rc != 0 {
+                let err = std::io::Error::last_os_error();
+                if err.raw_os_error() == Some(libc::EWOULDBLOCK) || err.raw_os_error() == Some(libc::EAGAIN) {
+                    bail!("An Alton host is already running here ({}).", home.display());
+                }
+                return Err(err).with_context(|| format!("could not lock {}", path.display()));
+            }
+            file
+        };
+
+        #[cfg(windows)]
+        let file = {
+            use std::os::windows::fs::OpenOptionsExt;
+            match std::fs::OpenOptions::new()
+                .read(true)
+                .write(true)
+                .create(true)
+                .truncate(false)
+                .share_mode(0)
+                .open(&path)
+            {
+                Ok(f) => f,
+                Err(err) if err.raw_os_error() == Some(32) || err.raw_os_error() == Some(33) => {
+                    bail!("An Alton host is already running here ({}).", home.display());
+                }
+                Err(err) => return Err(err).with_context(|| format!("could not lock {}", path.display())),
+            }
+        };
+
+        #[cfg(not(any(unix, windows)))]
+        let file = std::fs::OpenOptions::new()
+            .read(true)
+            .write(true)
+            .create(true)
+            .truncate(false)
+            .open(&path)
+            .with_context(|| format!("could not open {}", path.display()))?;
+
+        Ok(Self { _file: file })
+    }
+}
+
 enum Listener {
     #[cfg(unix)]
     Socket(std::os::unix::net::UnixListener),
     Loopback(std::net::TcpListener, String),
 }
 
-pub struct LocalDoor(Listener);
+pub struct LocalDoor {
+    listener: Listener,
+    _lock: LocalLock,
+}
 
 pub fn open_locally(home: &Path, how: Local) -> Result<LocalDoor> {
     std::fs::create_dir_all(home).with_context(|| format!("could not make {}", home.display()))?;
@@ -104,6 +173,7 @@ pub fn open_locally(home: &Path, how: Local) -> Result<LocalDoor> {
         use std::os::unix::fs::PermissionsExt;
         std::fs::set_permissions(home, std::fs::Permissions::from_mode(0o700))?;
     }
+    let lock = LocalLock::acquire(home)?;
     if reach_locally(home).is_ok() {
         bail!("An Alton host is already running here ({}).", home.display())
     }
@@ -119,7 +189,7 @@ pub fn open_locally(home: &Path, how: Local) -> Result<LocalDoor> {
                 .with_context(|| format!("could not listen on {}", socket.display()))?;
             std::fs::set_permissions(&socket, std::fs::Permissions::from_mode(0o600))?;
             listener.set_nonblocking(true)?;
-            Ok(LocalDoor(Listener::Socket(listener)))
+            Ok(LocalDoor { listener: Listener::Socket(listener), _lock: lock })
         }
         Local::Loopback => {
             let listener = std::net::TcpListener::bind((Ipv4Addr::LOCALHOST, 0))
@@ -127,18 +197,20 @@ pub fn open_locally(home: &Path, how: Local) -> Result<LocalDoor> {
             listener.set_nonblocking(true)?;
             let kept = Loopback { port: listener.local_addr()?.port(), secret: carrier::secret() };
             write_loopback(&loopback(home), &kept)?;
-            Ok(LocalDoor(Listener::Loopback(listener, kept.secret)))
+            Ok(LocalDoor { listener: Listener::Loopback(listener, kept.secret), _lock: lock })
         }
     }
 }
 
 impl LocalDoor {
     pub async fn answer(self, speak: impl Fn(Hears, Says, Option<u32>) + Send + Sync + 'static) -> Result<()> {
-        match self.0 {
+        let Self { listener, _lock: keep_lock } = self;
+        match listener {
             #[cfg(unix)]
             Listener::Socket(listener) => {
                 let listener = tokio::net::UnixListener::from_std(listener)?;
                 loop {
+                    let _ = &keep_lock;
                     let (stream, _) = match listener.accept().await {
                         Ok(accepted) => accepted,
                         Err(_) => {
@@ -146,7 +218,13 @@ impl LocalDoor {
                             continue;
                         }
                     };
-                    let peer_pid = stream.peer_cred().ok().and_then(|c| c.pid()).and_then(|p| u32::try_from(p).ok());
+                    let Ok(cred) = stream.peer_cred() else {
+                        continue;
+                    };
+                    if cred.uid() != unsafe { libc::geteuid() } {
+                        continue;
+                    }
+                    let peer_pid = cred.pid().and_then(|p| u32::try_from(p).ok());
                     let (read, write) = stream.into_split();
                     speak(Box::new(read), Box::new(write), peer_pid);
                 }
@@ -156,6 +234,7 @@ impl LocalDoor {
                 let speak = std::sync::Arc::new(speak);
                 let handshakes = std::sync::Arc::new(tokio::sync::Semaphore::new(64));
                 loop {
+                    let _ = &keep_lock;
                     let (mut stream, _) = match listener.accept().await {
                         Ok(accepted) => accepted,
                         Err(_) => {
@@ -330,5 +409,23 @@ mod tests {
         reader.join().unwrap();
         let _ = std::fs::remove_dir_all(&home);
         assert!(!saw_corrupt.load(Ordering::SeqCst), "altond.local was observed empty or invalid during open_locally");
+    }
+
+    #[test]
+    fn lockfile_prevents_racing_open_locally_from_clobbering_live_door_and_releases_on_drop() {
+        let home = folder("lock-race");
+        // Even before `door.answer(...)` starts serving handshakes on loopback, `altond.lock`
+        // must block a second `open_locally` from overwriting `altond.local` (or unlinking `altond.sock`).
+        let first = open_locally(&home, Local::Loopback).expect("first open_locally");
+        let original = std::fs::read(loopback(&home)).expect("altond.local written");
+        assert!(open_locally(&home, Local::Loopback).is_err(), "racing open_locally must fail while lock held");
+        assert_eq!(std::fs::read(loopback(&home)).unwrap(), original, "altond.local must not be overwritten");
+        #[cfg(unix)]
+        assert!(open_locally(&home, Local::Socket).is_err(), "racing Socket open_locally must also fail");
+
+        drop(first);
+        let second = open_locally(&home, Local::Loopback).expect("reopen after LocalDoor dropped");
+        drop(second);
+        let _ = std::fs::remove_dir_all(&home);
     }
 }

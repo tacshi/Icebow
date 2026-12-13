@@ -15,18 +15,27 @@ function withStorageLock(fn) {
 
 function repoScopeFromFolders(folders) {
   if (!Array.isArray(folders) || folders.length === 0) return 'default';
-  const raw = String(folders[0] || '').trim().replace(/\\/g, '/').replace(/\/+$/, '');
-  if (!raw) return 'default';
-  const wtMatch = raw.match(/\/worktrees\/[^/]+\/([^/]+)$/i);
-  if (wtMatch && wtMatch[1]) return wtMatch[1].toLowerCase();
-  const base = raw.split('/').filter(Boolean).pop();
-  return base ? base.toLowerCase() : 'default';
+  for (const item of folders) {
+    const raw = String(item || '').trim().replace(/\\/g, '/').replace(/\/+$/, '');
+    if (!raw) continue;
+    const wtMatch = raw.match(/\/worktrees\/[^/]+\/([^/]+)$/i);
+    if (wtMatch && wtMatch[1]) {
+      const repo = wtMatch[1].toLowerCase();
+      if (repo && repo !== 'worktrees' && repo !== 'general') return repo;
+    }
+    const base = raw.split('/').filter(Boolean).pop()?.toLowerCase();
+    if (base && base !== 'worktrees' && base !== 'general') {
+      return base;
+    }
+  }
+  return 'default';
 }
 
 function entryMatchesScope(entry, scope) {
+  if (!scope || scope === 'default') return true;
   const entryScope = entry.repo || 'default';
-  if (scope === 'default') return entryScope === 'default';
-  return entryScope === scope;
+  if (entryScope === scope) return true;
+  return entryScope === 'default' && !entry.auto;
 }
 
 function hostCall(method, params) {
@@ -273,6 +282,23 @@ async function handleIntercept(params) {
 }
 
 const rl = createInterface({ input: process.stdin, crlfDelay: Infinity });
+let inFlight = 0;
+let stdinClosed = false;
+
+function maybeExitOnEof() {
+  if (stdinClosed && inFlight === 0) {
+    process.exit(0);
+  }
+}
+
+rl.on('close', () => {
+  stdinClosed = true;
+  maybeExitOnEof();
+});
+process.stdin.on('end', () => {
+  stdinClosed = true;
+  maybeExitOnEof();
+});
 
 rl.on('line', async (line) => {
   if (!line.trim()) return;
@@ -291,6 +317,7 @@ rl.on('line', async (line) => {
     return;
   }
 
+  inFlight += 1;
   const reply = (result) => {
     process.stdout.write(JSON.stringify({ jsonrpc: '2.0', id: frame.id, result }) + '\n');
   };
@@ -323,5 +350,8 @@ rl.on('line', async (line) => {
     }
   } catch (err) {
     fail(err);
+  } finally {
+    inFlight -= 1;
+    maybeExitOnEof();
   }
 });

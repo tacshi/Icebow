@@ -11,10 +11,17 @@ pub(crate) fn client(timeout: Duration) -> Result<reqwest::Client> {
     client_for(&alton_link::proxy(), timeout)
 }
 
-/// Builds a `reqwest::Client` with automatic HTTP redirects disabled so callers can validate each
-/// redirect target (e.g., SSRF guards) before connecting.
-pub(crate) fn client_no_redirect(timeout: Duration) -> Result<reqwest::Client> {
-    Ok(client_builder_for(&alton_link::proxy(), timeout)?.redirect(reqwest::redirect::Policy::none()).build()?)
+/// Builds a `reqwest::Client` with automatic HTTP redirects disabled and optional pre-validated
+/// DNS addresses pinned (`resolve_to_addrs`) so SSRF checks cannot be bypassed by DNS rebinding.
+pub(crate) fn client_no_redirect_pinned(
+    timeout: Duration,
+    pinned: Option<(&str, &[std::net::SocketAddr])>,
+) -> Result<reqwest::Client> {
+    let mut builder = client_builder_for(&alton_link::proxy(), timeout)?.redirect(reqwest::redirect::Policy::none());
+    if let Some((host, addrs)) = pinned {
+        builder = builder.resolve_to_addrs(host, addrs);
+    }
+    Ok(builder.build()?)
 }
 
 /// Applies the host's active proxy environment variables to a `tokio::process::Command`.

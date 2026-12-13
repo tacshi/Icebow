@@ -30,9 +30,11 @@ impl History {
     pub(crate) fn start(desk: Desk, rex: rex::Open) -> Self {
         let history = Self { desk, rex, places: signal(Places::new(untracked(|| opened(desk, rex)))) };
         effect(move || {
+            let now = opened(desk, rex);
             let mut places = history.places.get_untracked();
-            places.visit(opened(desk, rex));
-            history.places.set(places);
+            if places.visit(now) {
+                history.places.set(places);
+            }
         });
         history
     }
@@ -106,15 +108,16 @@ impl<T: Clone + PartialEq> Places<T> {
         Self { shown: vec![now], at: 0 }
     }
 
-    fn visit(&mut self, now: T) {
+    fn visit(&mut self, now: T) -> bool {
         if self.shown[self.at] == now {
-            return;
+            return false;
         }
         self.shown.truncate(self.at + 1);
         self.shown.push(now);
         let over = self.shown.len().saturating_sub(KEPT);
         self.shown.drain(..over);
         self.at = self.shown.len() - 1;
+        true
     }
 
     fn can(&self, go: Go, shows: impl Fn(&T) -> bool) -> bool {
@@ -161,8 +164,9 @@ mod tests {
     #[test]
     fn a_place_shown_again_at_once_is_one_place() {
         let mut places = Places::new('-');
-        places.visit('a');
-        places.visit('a');
+        assert!(!places.visit('-'));
+        assert!(places.visit('a'));
+        assert!(!places.visit('a'));
         assert_eq!(places.step(Go::Back, all), Some('-'));
     }
 

@@ -150,13 +150,14 @@ pub(super) fn blocked_signature(
 }
 
 /// Encodes `PromptAction` into one or more sequential PTY writes, respecting DECCKM
-/// `application_cursor` mode for arrow keys.
+/// `application_cursor` mode for arrow keys. Multi-row movements emit individual arrow steps so
+/// TUI event loops never drop or coalesce concatenated escape sequences before `\r`.
 pub(super) fn encode_prompt_action(action: &PromptAction, application_cursor: bool) -> Vec<String> {
     match action {
         PromptAction::Raw(bytes) => vec![bytes.clone()],
         PromptAction::TuiSelect { delta } => {
-            let mut steps = Vec::new();
-            let count = delta.unsigned_abs() as usize;
+            let count = delta.unsigned_abs().min(8);
+            let mut steps = Vec::with_capacity(count + 1);
             if count > 0 {
                 let arrow = match (*delta < 0, application_cursor) {
                     (true, true) => "\x1bOA",
@@ -164,7 +165,9 @@ pub(super) fn encode_prompt_action(action: &PromptAction, application_cursor: bo
                     (false, true) => "\x1bOB",
                     (false, false) => "\x1b[B",
                 };
-                steps.push(arrow.repeat(count));
+                for _ in 0..count {
+                    steps.push(arrow.to_owned());
+                }
             }
             steps.push("\r".to_owned());
             steps
@@ -182,7 +185,7 @@ fn active_tail_lines(raw: &str, max_lines: usize) -> Vec<String> {
     non_empty
 }
 
-fn strip_ansi(input: &str) -> String {
+pub(super) fn strip_ansi(input: &str) -> String {
     let mut out = String::with_capacity(input.len());
     let mut chars = input.chars().peekable();
     while let Some(ch) = chars.next() {
@@ -190,27 +193,35 @@ fn strip_ansi(input: &str) -> String {
             match chars.peek().copied() {
                 Some('[') => {
                     chars.next();
-                    for c in chars.by_ref() {
-                        if ('@'..='~').contains(&c) {
+                    while let Some(&c) = chars.peek() {
+                        if (' '..='?').contains(&c) {
+                            chars.next();
+                        } else if ('@'..='~').contains(&c) {
+                            chars.next();
+                            break;
+                        } else {
+                            // Malformed or aborted CSI (e.g. newline); stop without swallowing text.
                             break;
                         }
                     }
                 }
-                Some(']') => {
+                // OSC (`]`), APC (`_`), DCS (`P`), PM (`^`), SOS (`X`) control strings terminated by BEL or ST.
+                Some(']' | '_' | 'P' | '^' | 'X') => {
                     chars.next();
                     while let Some(c) = chars.next() {
-                        if c == '\x07' || (c == '\x1b' && chars.peek() == Some(&'\\')) {
-                            if c == '\x1b' {
-                                chars.next();
-                            }
+                        if c == '\x07' || c == '\u{009c}' {
+                            break;
+                        }
+                        if c == '\x1b' && chars.peek() == Some(&'\\') {
+                            chars.next();
                             break;
                         }
                     }
                 }
-                Some(_) => {
+                Some(c) if !c.is_control() => {
                     chars.next();
                 }
-                None => {}
+                _ => {}
             }
         } else {
             out.push(ch);

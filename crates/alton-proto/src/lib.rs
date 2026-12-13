@@ -1,4 +1,3 @@
-mod canvas;
 mod control;
 mod device;
 mod errand;
@@ -6,19 +5,14 @@ mod files;
 mod git;
 mod id;
 mod plugin;
-mod preview;
 mod session;
 mod settings;
 mod sidecar;
+mod stage;
 mod sync;
 mod terminal;
 mod wire;
 
-pub use canvas::{
-    CANVAS_BASE_CSS, CANVAS_OFFLINE_CSP, CANVAS_PRODUCER_AGENT, Canvas, CanvasEvent, CanvasFocus, CanvasPatch,
-    CanvasScope, CanvasShareResult, MAX_CANVAS_HTML, MAX_CANVAS_STATE, build_standalone_canvas_html, merge_json_state,
-    prepare_canvas_html, valid_canvas_slug,
-};
 pub use control::{
     Answer, Brought, Call, ConsultSidecar, Delivery, Frame, Item, Mention, Point, Quote, Saying, StepDetail, StepFile,
     StepKind, StepStatus, StepSubagent, Todo, TodoState,
@@ -48,9 +42,6 @@ pub use plugin::{
     PluginUpdatePreview, PluginUpdateStatus, decode_plugin_tool_name, encode_plugin_tool_name, valid_plugin_id,
     valid_plugin_tool_name, valid_source_item_id,
 };
-pub use preview::{
-    MAX_PREVIEW_RESULT, PreviewActKind, PreviewCommand, PreviewFocus, normalize_loopback_url, parse_loopback_http_url,
-};
 pub use session::notice;
 pub use session::{
     Asker, Changes, Choice, ChoiceKind, Ci, CiState, Claim, CompactMode, CompactionStatus, CompactionTrigger,
@@ -70,6 +61,17 @@ pub use settings::{
 pub use sidecar::{
     ProviderHandle, SidecarAccess, SidecarContextMode, provider_handle, provider_handles, resolve_provider_handle,
     valid_sidecar_handle,
+};
+pub use stage::{
+    canvas::{
+        CANVAS_BASE_CSS, CANVAS_OFFLINE_CSP, CANVAS_PRODUCER_AGENT, Canvas, CanvasEvent, CanvasFocus, CanvasPatch,
+        CanvasScope, CanvasShareResult, MAX_CANVAS_HTML, MAX_CANVAS_STATE, build_standalone_canvas_html,
+        merge_json_state, prepare_canvas_html, valid_canvas_slug,
+    },
+    preview::{
+        MAX_PREVIEW_RESULT, PreviewActKind, PreviewCommand, PreviewFocus, normalize_loopback_url,
+        parse_loopback_http_url,
+    },
 };
 pub use sync::{SharedConfig, SyncedPiece, SyncedText};
 pub use terminal::{Cells, DevServer, Ran, Shell, TerminalId, compact_viewport_repaints};

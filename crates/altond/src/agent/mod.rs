@@ -25,7 +25,7 @@ use alton_proto::{
 };
 use tokio::sync::mpsc::UnboundedReceiver;
 
-pub(crate) use acp::{Probed, TerminalLogin};
+pub(crate) use acp::{Probed, TerminalLogin, is_agent_peer_pid};
 pub(crate) use browser::Browser;
 pub(crate) use catalog::{Account, AgentPrefs, Agents, Login, command_line, own_login};
 pub use catalog::{KnownAgent, Listing, profiles};

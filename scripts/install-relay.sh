@@ -64,6 +64,102 @@ die() {
     exit 1
 }
 
+is_valid_token() {
+    val="$1"
+    [ -n "$val" ] || return 1
+    case "$val" in
+        invite_*) return 1 ;;
+    esac
+    bad_tok_pat='*[!][A-Za-z0-9!()*+,.<=>^_{}~-]*'
+    (
+        LC_ALL=C
+        export LC_ALL
+        case "$val" in
+            $bad_tok_pat) exit 1 ;;
+        esac
+    )
+}
+
+is_valid_domain() {
+    val="$1"
+    [ -n "$val" ] && [ "${#val}" -le 253 ] || return 1
+    (
+        LC_ALL=C
+        export LC_ALL
+        case "$val" in
+            *.*) ;;
+            *) exit 1 ;;
+        esac
+        case "$val" in
+            .*|*.|-*|*-|*..*|*.-*|*-.*|*[!A-Za-z0-9.-]*) exit 1 ;;
+        esac
+    )
+}
+
+is_valid_email() {
+    val="$1"
+    [ -n "$val" ] && [ "${#val}" -le 254 ] || return 1
+    bad_email_pat='*[!A-Za-z0-9.!#%+/=?^_{}~@-]*'
+    (
+        LC_ALL=C
+        export LC_ALL
+        case "$val" in
+            ?*@?*) ;;
+            *) exit 1 ;;
+        esac
+        case "$val" in
+            $bad_email_pat) exit 1 ;;
+        esac
+    )
+}
+
+is_valid_plain_addr() {
+    val="$1"
+    [ -n "$val" ] || return 1
+    (
+        LC_ALL=C
+        export LC_ALL
+        case "$val" in
+            *:*) ;;
+            *) exit 1 ;;
+        esac
+        host="${val%:*}"
+        port="${val##*:}"
+        [ -n "$host" ] && [ -n "$port" ] || exit 1
+        case "$port" in
+            *[!0-9]*) exit 1 ;;
+        esac
+        [ "$port" -ge 1 ] && [ "$port" -le 65535 ] || exit 1
+        case "$host" in
+            \[*\])
+                inner="${host#\[}"
+                inner="${inner%\]}"
+                [ -n "$inner" ] || exit 1
+                case "$inner" in
+                    *[!0-9A-Fa-f:.]*) exit 1 ;;
+                esac
+                ;;
+            *)
+                case "$host" in
+                    :*|*:*|*[!A-Za-z0-9._-]*) exit 1 ;;
+                esac
+                ;;
+        esac
+    )
+}
+
+is_valid_version_tag() {
+    val="$1"
+    [ -n "$val" ] || return 1
+    (
+        LC_ALL=C
+        export LC_ALL
+        case "$val" in
+            .*|-*|*[!A-Za-z0-9._-]*) exit 1 ;;
+        esac
+    )
+}
+
 while [ "$#" -gt 0 ]; do
     case "$1" in
         --version)
@@ -147,25 +243,25 @@ if [ -z "$PLAIN_ADDR" ] && [ -z "$DOMAIN" ]; then
 fi
 
 if [ -n "$DOMAIN" ]; then
-    case "$DOMAIN" in
-        *.* ) ;;
-        * ) die "domain must be a fully qualified hostname (for example relay.example.com)" ;;
-    esac
+    is_valid_domain "$DOMAIN" || die "domain must be a valid fully qualified hostname (for example relay.example.com)"
 fi
 
 if [ -n "$EMAIL" ]; then
-    case "$EMAIL" in
-        *@* ) ;;
-        * ) die "contact email must contain '@': $EMAIL" ;;
-    esac
+    is_valid_email "$EMAIL" || die "invalid contact email: $EMAIL"
+fi
+
+if [ -n "$PLAIN_ADDR" ]; then
+    is_valid_plain_addr "$PLAIN_ADDR" || die "--plain must be a valid host:port (for example 127.0.0.1:8080)"
 fi
 
 if [ -n "$FIXED_TOKEN" ]; then
     case "$FIXED_TOKEN" in
-        invite_* ) die "--token cannot start with invite_" ;;
-        *"@"*|*"/"*|*" "*|*"	"* ) die "--token cannot contain '@', '/', or whitespace" ;;
+        invite_*) die "--token cannot start with invite_" ;;
     esac
+    is_valid_token "$FIXED_TOKEN" || die "--token must contain only ASCII graphic characters without whitespace, '@', '/', ':', '?', '#', '%', or shell quotes/operators"
 fi
+
+is_valid_version_tag "$VERSION" || die "invalid --version tag: $VERSION"
 
 detect_arch() {
     case "$(uname -m)" in
@@ -207,6 +303,26 @@ preflight_named() {
     fi
 }
 
+compute_sha256() {
+    file="$1"
+    if command -v sha256sum >/dev/null 2>&1; then
+        sha256sum "$file" | awk '{print tolower($1)}'
+    elif command -v shasum >/dev/null 2>&1; then
+        shasum -a 256 "$file" | awk '{print tolower($1)}'
+    else
+        die "sha256sum or shasum is required to verify downloaded binaries"
+    fi
+}
+
+is_sha256_hex() {
+    val="$1"
+    [ "${#val}" -eq 64 ] || return 1
+    case "$val" in
+        *[!0-9a-fA-F]*) return 1 ;;
+    esac
+    return 0
+}
+
 install_binary() {
     if [ -n "$LOCAL_BIN" ]; then
         [ -f "$LOCAL_BIN" ] || die "binary not found: $LOCAL_BIN"
@@ -226,16 +342,16 @@ install_binary() {
         die "could not download ${base_url}/${asset}. Check that release '${VERSION}' exists on github.com/${REPO}, or pass --bin /path/to/alton-relay."
     fi
 
-    if command -v sha256sum >/dev/null 2>&1; then
-        if download_file "${base_url}/SHA256SUMS" "${tmp_dir}/SHA256SUMS" 2>/dev/null; then
-            expected="$(awk -v name="$asset" '$2 == name || $2 == "*" name {print $1; exit}' "${tmp_dir}/SHA256SUMS")"
-            if [ -n "$expected" ]; then
-                actual="$(sha256sum "${tmp_dir}/${asset}" | awk '{print $1}')"
-                [ "$actual" = "$expected" ] || die "SHA256 mismatch for ${asset} (expected ${expected}, got ${actual})"
-                say "verified SHA256 checksum"
-            fi
-        fi
+    if ! download_file "${base_url}/SHA256SUMS" "${tmp_dir}/SHA256SUMS"; then
+        die "could not download ${base_url}/SHA256SUMS to verify ${asset}"
     fi
+    expected="$(awk -v name="$asset" '$2 == name || $2 == "*" name {print tolower($1); exit}' "${tmp_dir}/SHA256SUMS")"
+    if ! is_sha256_hex "$expected"; then
+        die "SHA256SUMS has no valid 64-hex SHA256 digest for ${asset}"
+    fi
+    actual="$(compute_sha256 "${tmp_dir}/${asset}")"
+    [ "$actual" = "$expected" ] || die "SHA256 mismatch for ${asset} (expected ${expected}, got ${actual})"
+    say "verified SHA256 checksum"
 
     install -m 0755 "${tmp_dir}/${asset}" "$BIN_PATH"
     rm -rf "$tmp_dir"
@@ -273,8 +389,10 @@ chown "$SERVICE_USER:$SERVICE_USER" "$DATA_DIR"
 chmod 700 "$DATA_DIR"
 
 if [ -n "$FIXED_TOKEN" ]; then
-    umask 077
-    printf 'ALTON_RELAY_TOKEN=%s\n' "$FIXED_TOKEN" > "$ENV_FILE"
+    (
+        umask 077
+        printf 'ALTON_RELAY_TOKEN=%s\n' "$FIXED_TOKEN" > "$ENV_FILE"
+    )
     chown root:"$SERVICE_USER" "$ENV_FILE"
     chmod 640 "$ENV_FILE"
 fi
@@ -314,6 +432,7 @@ RestartSec=5
 [Install]
 WantedBy=multi-user.target
 EOF
+chmod 644 "$SERVICE_FILE"
 
 [ -n "$DOMAIN" ] && configure_firewall
 
@@ -329,14 +448,41 @@ if ! systemctl is-active --quiet alton-relay; then
     exit 1
 fi
 
-if [ -f "$ENV_FILE" ]; then
-    # shellcheck disable=SC1090
-    . "$ENV_FILE"
-    export ALTON_RELAY_TOKEN
+EFFECTIVE_TOKEN=""
+if [ -n "$FIXED_TOKEN" ]; then
+    EFFECTIVE_TOKEN="$FIXED_TOKEN"
+elif [ -f "$ENV_FILE" ]; then
+    parsed_token="$(sed -n 's/^[[:space:]]*ALTON_RELAY_TOKEN=//p' "$ENV_FILE" | tail -n 1 | tr -d '\r')"
+    if [ -n "$parsed_token" ]; then
+        is_valid_token "$parsed_token" || die "invalid ALTON_RELAY_TOKEN in $ENV_FILE"
+        EFFECTIVE_TOKEN="$parsed_token"
+    fi
 fi
 
+print_relay_address() {
+    if command -v runuser >/dev/null 2>&1; then
+        if [ -n "$EFFECTIVE_TOKEN" ]; then
+            runuser -u "$SERVICE_USER" -- env ALTON_RELAY_HOME="$DATA_DIR" ALTON_RELAY_TOKEN="$EFFECTIVE_TOKEN" "$BIN_PATH" --print-address "$@"
+        else
+            runuser -u "$SERVICE_USER" -- env ALTON_RELAY_HOME="$DATA_DIR" "$BIN_PATH" --print-address "$@"
+        fi
+    elif command -v su >/dev/null 2>&1; then
+        su -s /bin/sh "$SERVICE_USER" -c 'home="$1"; tok="$2"; bin="$3"; shift 3; if [ -n "$tok" ]; then ALTON_RELAY_HOME="$home" ALTON_RELAY_TOKEN="$tok" exec "$bin" --print-address "$@"; else ALTON_RELAY_HOME="$home" exec "$bin" --print-address "$@"; fi' sh "$DATA_DIR" "$EFFECTIVE_TOKEN" "$BIN_PATH" "$@"
+    else
+        if [ -n "$EFFECTIVE_TOKEN" ]; then
+            ALTON_RELAY_HOME="$DATA_DIR" ALTON_RELAY_TOKEN="$EFFECTIVE_TOKEN" "$BIN_PATH" --print-address "$@"
+        else
+            ALTON_RELAY_HOME="$DATA_DIR" "$BIN_PATH" --print-address "$@"
+        fi
+    fi
+}
+
 if [ -n "$PLAIN_ADDR" ]; then
-    RELAY_ADDR="$(ALTON_RELAY_HOME="$DATA_DIR" "$BIN_PATH" --print-address --plain "$PLAIN_ADDR")"
+    RELAY_ADDR="$(print_relay_address --plain "$PLAIN_ADDR")"
+    if [ -f "$DATA_DIR/token" ]; then
+        chown "$SERVICE_USER:$SERVICE_USER" "$DATA_DIR/token"
+        chmod 600 "$DATA_DIR/token"
+    fi
     PLAIN_TOKEN="${RELAY_ADDR#http://}"
     PLAIN_TOKEN="${PLAIN_TOKEN%%@*}"
     printf '\n'
@@ -344,7 +490,11 @@ if [ -n "$PLAIN_ADDR" ]; then
     say "point your TLS proxy at http://${PLAIN_ADDR} (with WebSocket upgrade headers), then paste:"
     printf '\n  https://%s@<your-proxy-domain>\n\n' "$PLAIN_TOKEN"
 else
-    RELAY_ADDR="$(ALTON_RELAY_HOME="$DATA_DIR" "$BIN_PATH" --print-address "$DOMAIN")"
+    RELAY_ADDR="$(print_relay_address "$DOMAIN")"
+    if [ -f "$DATA_DIR/token" ]; then
+        chown "$SERVICE_USER:$SERVICE_USER" "$DATA_DIR/token"
+        chmod 600 "$DATA_DIR/token"
+    fi
     printf '\n'
     say "running and enabled on boot."
     say "paste this address into Alton -> Settings -> Network -> Through a relay of your own:"

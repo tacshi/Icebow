@@ -250,9 +250,8 @@ impl Surface for SessionSurface {
             };
             untracked(|| {
                 let role_meta = host.session(&id).and_then(|s| s.role);
-                let switcher = role_meta
-                    .as_ref()
-                    .map(|sidecar| sidecar_switcher(desk, host, sidecar.parent.clone(), id.clone()));
+                let switcher =
+                    role_meta.as_ref().map(|sidecar| sidecar_switcher(desk, host, sidecar.parent.clone(), id.clone()));
                 let feed = opened_feed(desk, host, id.clone(), field, gh, true);
                 let reply_placeholder = role_meta
                     .as_ref()
@@ -322,10 +321,7 @@ fn sidecar_switcher(desk: Desk, host: Host, parent: SessionId, active: SessionId
                         .rounded(|| corner(Corner::Small))
                         .transition_colors()
                         .duration(INSTANT)
-                        .style_when(
-                            move || is_active,
-                            |s| s.bg(|| theme().muted).text_color(|| theme().foreground),
-                        )
+                        .style_when(move || is_active, |s| s.bg(|| theme().muted).text_color(|| theme().foreground))
                         .style_when(
                             move || !is_active,
                             |s| s.bg(|| theme().background).text_color(|| theme().muted_foreground),

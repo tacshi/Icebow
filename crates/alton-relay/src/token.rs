@@ -23,16 +23,26 @@ pub(crate) fn resolved(home: &Path) -> Result<String> {
     kept_or_env(home, env_token.as_deref())
 }
 
+fn validate_token(token: &str, source: &str) -> Result<()> {
+    if token.is_empty() {
+        bail!("{source} cannot be empty");
+    }
+    if token.starts_with("invite_") {
+        bail!("{source} cannot start with `invite_`");
+    }
+    if !token.bytes().all(|b| b.is_ascii_graphic() && !matches!(b, b'@' | b'/' | b':' | b'?' | b'#' | b'%')) {
+        bail!(
+            "{source} must contain only ASCII graphic characters without `@`, `/`, `:`, `?`, `#`, `%`, or whitespace"
+        );
+    }
+    Ok(())
+}
+
 pub(crate) fn kept_or_env(home: &Path, env_token: Option<&str>) -> Result<String> {
     if let Some(raw) = env_token {
         let token = raw.trim();
         if !token.is_empty() {
-            if token.starts_with("invite_") {
-                bail!("ALTON_RELAY_TOKEN cannot start with `invite_`");
-            }
-            if token.chars().any(|c| c == '@' || c == '/' || c.is_whitespace() || c.is_control()) {
-                bail!("ALTON_RELAY_TOKEN cannot contain `@`, `/`, or whitespace");
-            }
+            validate_token(token, "ALTON_RELAY_TOKEN")?;
             return Ok(token.to_owned());
         }
     }
@@ -44,6 +54,7 @@ pub(crate) fn kept(home: &Path) -> Result<String> {
     if let Ok(kept) = std::fs::read_to_string(&path) {
         let kept = kept.trim();
         if !kept.is_empty() {
+            validate_token(kept, &format!("relay token in {}", path.display()))?;
             #[cfg(unix)]
             {
                 use std::os::unix::fs::PermissionsExt;
@@ -182,11 +193,24 @@ mod tests {
 
         assert!(kept_or_env(&home, Some("bad@token")).is_err());
         assert!(kept_or_env(&home, Some("bad/token")).is_err());
+        assert!(kept_or_env(&home, Some("bad:token")).is_err());
+        assert!(kept_or_env(&home, Some("bad?token")).is_err());
+        assert!(kept_or_env(&home, Some("bad#token")).is_err());
+        assert!(kept_or_env(&home, Some("bad%20token")).is_err());
         assert!(kept_or_env(&home, Some("bad token")).is_err());
         assert!(kept_or_env(&home, Some("invite_10_abcd")).is_err());
 
         let fallback = kept_or_env(&home, Some("   ")).unwrap();
         assert_eq!(fallback.len(), 32);
+
+        // Disk tokens must obey the exact same character and prefix validation rules.
+        for bad in ["invite_99_deadbeef", "user:pass", "bad@disk", "bad/disk", "bad?disk", "bad#disk", "bad%25", "a b"]
+        {
+            std::fs::write(home.join("token"), bad).unwrap();
+            assert!(kept(&home).is_err(), "disk token `{bad}` must be rejected");
+        }
+        std::fs::write(home.join("token"), "mounted-secret_token.1\n").unwrap();
+        assert_eq!(kept(&home).unwrap(), "mounted-secret_token.1");
         let _ = std::fs::remove_dir_all(&home);
     }
 }

@@ -29,6 +29,21 @@ jobs:
             runner: ubuntu-24.04-arm
     runs-on: ${{ matrix.runner }}
     steps:
+      - name: Validate release tag
+        env:
+          INPUT_TAG: ${{ inputs.tag }}
+          GITHUB_REF_FULL: ${{ github.ref }}
+          REF_NAME: ${{ github.ref_name }}
+        run: |
+          TAG="$INPUT_TAG"
+          if [ -z "$TAG" ] && [[ "$GITHUB_REF_FULL" == refs/tags/relay-v* ]]; then
+            TAG="$REF_NAME"
+          fi
+          if [ -n "$TAG" ] && ! [[ "$TAG" =~ ^relay-v[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?$ ]]; then
+            echo "::error::Invalid relay release tag: $TAG" >&2
+            exit 1
+          fi
+
       - name: Checkout repository
         uses: actions/checkout@v4
 
@@ -47,12 +62,18 @@ jobs:
         with:
           key: alton-relay-${{ matrix.target }}
 
+      - name: Test alton-relay
+        run: cargo test --locked -p alton-relay
+
       - name: Build static alton-relay (${{ matrix.arch }})
+        env:
+          TARGET: ${{ matrix.target }}
+          ARCH: ${{ matrix.arch }}
         run: |
-          cargo build --release -p alton-relay --target "${{ matrix.target }}" --locked
-          strip "target/${{ matrix.target }}/release/alton-relay"
+          cargo build --release -p alton-relay --target "$TARGET" --locked
+          strip "target/${TARGET}/release/alton-relay"
           mkdir -p dist
-          cp "target/${{ matrix.target }}/release/alton-relay" "dist/alton-relay-linux-${{ matrix.arch }}"
+          cp "target/${TARGET}/release/alton-relay" "dist/alton-relay-linux-${ARCH}"
 
       - name: Upload binary artifact
         uses: actions/upload-artifact@v4
@@ -64,6 +85,36 @@ jobs:
     needs: build-binaries
     runs-on: ubuntu-24.04
     steps:
+      - name: Resolve and validate release tag
+        id: tag
+        env:
+          INPUT_TAG: ${{ inputs.tag }}
+          GITHUB_REF_FULL: ${{ github.ref }}
+          REF_NAME: ${{ github.ref_name }}
+        run: |
+          TAG="$INPUT_TAG"
+          if [ -z "$TAG" ] && [[ "$GITHUB_REF_FULL" == refs/tags/relay-v* ]]; then
+            TAG="$REF_NAME"
+          fi
+          IS_PRERELEASE="false"
+          UPDATE_LATEST="true"
+          if [ -n "$TAG" ]; then
+            if ! [[ "$TAG" =~ ^relay-v[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?$ ]]; then
+              echo "::error::Invalid relay release tag: $TAG" >&2
+              exit 1
+            fi
+            CLEAN_VER="${TAG#relay-v}"
+            if [[ "$CLEAN_VER" == *-* ]]; then
+              IS_PRERELEASE="true"
+              UPDATE_LATEST="false"
+            fi
+          fi
+          {
+            echo "tag=${TAG}"
+            echo "prerelease=${IS_PRERELEASE}"
+            echo "update_latest=${UPDATE_LATEST}"
+          } >> "$GITHUB_OUTPUT"
+
       - name: Download built binaries
         uses: actions/download-artifact@v4
         with:
@@ -78,19 +129,22 @@ jobs:
           cat SHA256SUMS
 
       - name: Publish versioned GitHub Release
-        if: startsWith(github.ref, 'refs/tags/relay-v') || inputs.tag != ''
+        if: steps.tag.outputs.tag != ''
         env:
           GH_TOKEN: ${{ github.token }}
           GH_REPO: ${{ github.repository }}
-          TAG: ${{ inputs.tag != '' && inputs.tag || github.ref_name }}
+          TAG: ${{ steps.tag.outputs.tag }}
+          IS_PRERELEASE: ${{ steps.tag.outputs.prerelease }}
         run: |
           gh release create "$TAG" dist/alton-relay-linux-amd64 dist/alton-relay-linux-arm64 dist/SHA256SUMS \
             --title "alton-relay $TAG" \
             --notes "Static Linux binaries for \`alton-relay\` (amd64 and arm64)." \
+            --prerelease="$IS_PRERELEASE" \
             --latest=false \
           || gh release upload "$TAG" dist/alton-relay-linux-amd64 dist/alton-relay-linux-arm64 dist/SHA256SUMS --clobber
 
       - name: Update rolling relay-latest release
+        if: steps.tag.outputs.update_latest == 'true'
         env:
           GH_TOKEN: ${{ github.token }}
           GH_REPO: ${{ github.repository }}
@@ -127,14 +181,31 @@ jobs:
 
       - name: Compute image tags
         id: meta
+        env:
+          INPUT_TAG: ${{ inputs.tag }}
+          GITHUB_REF_FULL: ${{ github.ref }}
+          REF_NAME: ${{ github.ref_name }}
+          REPO_OWNER: ${{ github.repository_owner }}
         run: |
-          OWNER_LOWER="$(printf '%s' "${{ github.repository_owner }}" | tr '[:upper:]' '[:lower:]')"
+          OWNER_LOWER="$(printf '%s' "$REPO_OWNER" | tr '[:upper:]' '[:lower:]')"
           IMAGE="ghcr.io/${OWNER_LOWER}/alton-relay"
-          TAGS="${IMAGE}:latest"
-          VERSION_TAG="${{ inputs.tag != '' && inputs.tag || (startsWith(github.ref, 'refs/tags/relay-v') && github.ref_name || '') }}"
+          VERSION_TAG="$INPUT_TAG"
+          if [ -z "$VERSION_TAG" ] && [[ "$GITHUB_REF_FULL" == refs/tags/relay-v* ]]; then
+            VERSION_TAG="$REF_NAME"
+          fi
           if [ -n "$VERSION_TAG" ]; then
+            if ! [[ "$VERSION_TAG" =~ ^relay-v[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?$ ]]; then
+              echo "::error::Invalid relay release tag: $VERSION_TAG" >&2
+              exit 1
+            fi
             CLEAN_VER="${VERSION_TAG#relay-v}"
-            TAGS="${TAGS},${IMAGE}:${CLEAN_VER}"
+            if [[ "$CLEAN_VER" == *-* ]]; then
+              TAGS="${IMAGE}:${CLEAN_VER}"
+            else
+              TAGS="${IMAGE}:latest,${IMAGE}:${CLEAN_VER}"
+            fi
+          else
+            TAGS="${IMAGE}:latest"
           fi
           echo "tags=${TAGS}" >> "$GITHUB_OUTPUT"
 

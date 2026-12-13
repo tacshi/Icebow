@@ -17,40 +17,13 @@ use objc2::{
 use objc2_foundation::{NSArray, NSBundle, NSDictionary, NSError, NSSet, NSString};
 use tokio::sync::mpsc::{UnboundedReceiver, UnboundedSender, unbounded_channel};
 
-use super::{ALLOW, Answers, DENY, Heard, Of};
+use super::{ALLOW, Answers, DENY, Heard, Of, constant_time_eq_hex, local_notice_token};
 
 const ALLOWS: &str = "app.capyvibe.alton.allow";
 const DENIES: &str = "app.capyvibe.alton.deny";
 const UNLOCKED: usize = 1;
 const DESTRUCTIVE: usize = 2;
 const KEYS: [&str; 6] = ["home", "session", "request", "allow", "deny", "alton_local"];
-
-fn local_notice_token() -> &'static str {
-    static TOKEN: OnceLock<String> = OnceLock::new();
-    TOKEN.get_or_init(|| {
-        unsafe extern "C" {
-            fn arc4random_buf(buf: *mut std::ffi::c_void, nbytes: usize);
-        }
-        let mut raw = [0u8; 32];
-        unsafe {
-            arc4random_buf(raw.as_mut_ptr().cast(), raw.len());
-        }
-        raw.iter().map(|b| format!("{b:02x}")).collect()
-    })
-}
-
-fn constant_time_eq_hex(a: &str, b: &str) -> bool {
-    let ab = a.as_bytes();
-    let bb = b.as_bytes();
-    if ab.len() != bb.len() || ab.is_empty() {
-        return false;
-    }
-    let mut diff = 0u8;
-    for (x, y) in ab.iter().zip(bb.iter()) {
-        diff |= x ^ y;
-    }
-    diff == 0
-}
 
 fn is_verified_local_notice(notification: &ForeignNotification) -> bool {
     if notification.user_info.get("aps").is_some() {
@@ -151,8 +124,13 @@ impl ForeignNotificationHandler for Hears {
     fn answered(&self, notification: &ForeignNotification, action: &str) {
         type Home = Box<dyn Fn() -> Option<std::path::PathBuf> + Send>;
         let asked = match Opens::read(&notification.user_info) {
+            #[cfg(not(target_os = "ios"))]
+            Some(Opens::Session { session, answers: Some(_), .. }) => {
+                log::warn!("notices: rejected pushed interactive action on macOS for {}", session.0);
+                return;
+            }
+            #[cfg(target_os = "ios")]
             Some(Opens::Session { host, session, answers: Some(answers) }) => {
-                #[cfg(target_os = "ios")]
                 if !super::push_token::verify_pushed_answers(
                     &host,
                     &session,

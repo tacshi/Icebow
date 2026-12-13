@@ -30,6 +30,8 @@ const LOCAL_PROBE_WAIT: Duration = Duration::from_millis(250);
 const REMOTE_PROBE_WAIT: Duration = Duration::from_secs(3);
 /// How long a dial to a loopback port tries IPv4 alone before trying IPv6 beside it.
 const LOOPBACK_IPV4_HEAD_START: Duration = Duration::from_millis(50);
+const ASYNC_REBIND_RETRY_DELAYS: &[Duration] =
+    &[Duration::from_millis(2), Duration::from_millis(3), Duration::from_millis(5), Duration::from_millis(5)];
 
 /// Result of checking whether a loopback TCP port is listening on a host.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -163,6 +165,7 @@ struct Door {
     local: u16,
     remap: bool,
     task: JoinHandle<()>,
+    dropped: std::sync::mpsc::Receiver<()>,
 }
 
 pub struct Doors {
@@ -237,15 +240,18 @@ impl Doors {
         {
             return Ok(door.local);
         }
-        if let Some(previous) = open.remove(&remote) {
+        let can_block = tokio::runtime::Handle::try_current().is_err();
+        let mut retry_in_use = false;
+        if let Some(mut previous) = open.remove(&remote) {
+            retry_in_use = !can_block && previous.local == remote;
             previous.task.abort();
-            if tokio::runtime::Handle::try_current().is_err() {
-                let _ = runtime().block_on(previous.task);
+            if can_block {
+                let _ = runtime().block_on(&mut previous.task);
+            } else {
+                let _ = previous.dropped.recv_timeout(Duration::from_millis(20));
             }
         }
-        let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, remote)).or_else(|err| {
-            if err.kind() == io::ErrorKind::AddrInUse { TcpListener::bind((Ipv4Addr::LOCALHOST, 0)) } else { Err(err) }
-        })?;
+        let listener = bind_loopback_preferring(remote, retry_in_use)?;
         let door = self.door(listener, remote, remap)?;
         let local = door.local;
         open.insert(remote, door);
@@ -266,15 +272,10 @@ impl Doors {
             door.task.abort();
             if can_block {
                 let _ = runtime().block_on(&mut door.task);
+            } else {
+                let _ = door.dropped.recv_timeout(Duration::from_millis(20));
             }
-            match TcpListener::bind((Ipv4Addr::LOCALHOST, door.local))
-                .or_else(|err| {
-                    if err.kind() == io::ErrorKind::AddrInUse {
-                        TcpListener::bind((Ipv4Addr::LOCALHOST, 0))
-                    } else {
-                        Err(err)
-                    }
-                })
+            match bind_loopback_preferring(door.local, !can_block)
                 .and_then(|again| self.door(again, *remote, door.remap))
             {
                 Ok(again) => {
@@ -291,9 +292,28 @@ impl Doors {
         listener.set_nonblocking(true)?;
         let _runtime = runtime().enter();
         let listener = tokio::net::TcpListener::from_std(listener)?;
-        let task = runtime().spawn(serve(listener, remote, local, remap, self.way.subscribe()));
-        Ok(Door { local, remap, task })
+        let (drop_tx, dropped) = std::sync::mpsc::sync_channel(0);
+        let task = runtime().spawn(serve(listener, remote, local, remap, self.way.subscribe(), drop_tx));
+        Ok(Door { local, remap, task, dropped })
     }
+}
+
+fn bind_loopback_preferring(preferred: u16, retry_addr_in_use: bool) -> io::Result<TcpListener> {
+    let delays = if retry_addr_in_use { ASYNC_REBIND_RETRY_DELAYS } else { &[] };
+    for attempt in 0..=delays.len() {
+        match TcpListener::bind((Ipv4Addr::LOCALHOST, preferred)) {
+            Ok(listener) => return Ok(listener),
+            Err(err) if err.kind() == io::ErrorKind::AddrInUse => {
+                if let Some(&delay) = delays.get(attempt) {
+                    std::thread::sleep(delay);
+                    continue;
+                }
+                return TcpListener::bind((Ipv4Addr::LOCALHOST, 0));
+            }
+            Err(err) => return Err(err),
+        }
+    }
+    TcpListener::bind((Ipv4Addr::LOCALHOST, 0))
 }
 
 impl Drop for Doors {
@@ -309,9 +329,11 @@ async fn serve(
     local: u16,
     remap: bool,
     way: watch::Receiver<Option<WayInner>>,
+    _drop_guard: std::sync::mpsc::SyncSender<()>,
 ) {
     let limit = std::sync::Arc::new(tokio::sync::Semaphore::new(128));
     loop {
+        let _ = &_drop_guard;
         match listener.accept().await {
             Ok((here, _)) => {
                 let Ok(permit) = limit.clone().try_acquire_owned() else {
@@ -457,5 +479,24 @@ mod tests {
         (line.hang_up)();
         runtime().block_on(listening.close());
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn reopen_and_remap_inside_async_runtime_preserve_local_port() {
+        let reserved = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
+        let port = reserved.local_addr().unwrap().port();
+        drop(reserved);
+
+        runtime().block_on(async {
+            let doors = Doors::default();
+            let first = doors.forward(port).unwrap();
+            assert_eq!(first, port);
+            for _ in 0..15 {
+                doors.reopen();
+                assert_eq!(doors.forward(port).unwrap(), first, "reopen inside Tokio runtime must retain local port");
+            }
+            // Switching `remap` (`forward` -> `to`) inside a Tokio runtime must also reclaim `port`.
+            assert_eq!(doors.to(port).unwrap(), first);
+        });
     }
 }

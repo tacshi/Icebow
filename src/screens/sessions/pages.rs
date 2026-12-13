@@ -181,6 +181,7 @@ fn filling(desk: Desk) -> Showing {
     if desk.has_sessions() || any_rex_shown(desk) { Showing::Sessions } else { showing(desk.current()) }
 }
 
+#[allow(clippy::too_many_arguments)]
 pub(super) fn column(
     desk: Desk,
     field: LineField,

@@ -16,6 +16,13 @@ mod voice;
 
 pub(crate) use remote::{looking, simulator, unlock};
 
+/// Enables physical desktop gamepad, HID TV remote, and AppKit beep-suppression hooks for the
+/// real desktop application (skipped during headless test runs so attached hardware cannot
+/// interfere with simulated screens).
+pub fn enable_hardware_input() {
+    keybindings::enable_hardware_input();
+}
+
 use nsh_core::{
     desktop::{TitleBarOptions, TitleBarStyle, WindowAttributes, WindowPlacement},
     element::desktop::{WindowRef, current_window, on_reopen, window as app_window},

@@ -269,11 +269,7 @@ pub fn send_to_session(
     let (sent_turn, queued) = loop {
         match recv_until(&updates, connect_deadline)? {
             Update::Link(Link::Connected) if !asked => {
-                let saying = Saying {
-                    text: prompt.to_owned(),
-                    session: Some(session.clone()),
-                    ..Saying::default()
-                };
+                let saying = Saying { text: prompt.to_owned(), session: Some(session.clone()), ..Saying::default() };
                 if !client.ask(Call::Send(saying)) {
                     return Err("The host did not take the message.".to_owned());
                 }

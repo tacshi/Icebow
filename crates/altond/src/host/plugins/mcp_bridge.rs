@@ -77,6 +77,7 @@ impl McpBridgeProcess {
         let roots = ctx.bridge.workspace_roots();
         let sbx_paths = SandboxPaths { alton_home, plugin_dir, data_dir: ctx.storage.dir(), workspace_roots: &roots };
         let spawned = sandbox::spawn_child(&SpawnConfig {
+            plugin_id: &ctx.plugin_id,
             program,
             args,
             current_dir: plugin_dir,

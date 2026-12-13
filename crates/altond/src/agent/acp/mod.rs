@@ -18,13 +18,16 @@ use serde_json::{Value, json};
 use tokio::sync::mpsc::UnboundedReceiver;
 
 pub(super) use self::session::fork;
-pub(crate) use self::session::{Probed, TerminalLogin, probe, works};
 use self::{
     compact::CompactKind,
     guess::Guess,
     permissions::{Pending, ToolCalls},
     session::{apply_mode_update, is_mode_option, is_model_option, open},
     wire::{HELLO, Heard, Refused, Wire, unable},
+};
+pub(crate) use self::{
+    session::{Probed, TerminalLogin, probe, works},
+    wire::is_agent_peer_pid,
 };
 use super::{
     Ask, Before, Did, Start,

@@ -391,7 +391,7 @@ pub(crate) fn controller_connected_banner(kb: Keybindings) -> impl IntoElement {
     when(
         move || kb.pad_prompt().is_some(),
         move || {
-            let arrives = motion().entering(super::super::motion::line_arrives());
+            let arrives = motion().entering(crate::ui::motion::line_arrives());
             let title = move || {
                 kb.pad_prompt()
                     .map(|info| SharedString::from(format!("{} connected", info.name)))
@@ -440,7 +440,7 @@ pub(crate) fn remote_connected_banner(kb: Keybindings) -> impl IntoElement {
     when(
         move || kb.remote_prompt().is_some(),
         move || {
-            let arrives = motion().entering(super::super::motion::line_arrives());
+            let arrives = motion().entering(crate::ui::motion::line_arrives());
             let title = move || match kb.remote_prompt() {
                 Some(info) if info.has_mic => SharedString::from(format!("{} connected \u{00b7} Mic ready", info.name)),
                 Some(info) => SharedString::from(format!("{} connected", info.name)),

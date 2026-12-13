@@ -8,12 +8,13 @@
 use std::{
     collections::HashMap,
     sync::{
-        Arc,
+        Arc, Mutex,
         atomic::{AtomicBool, Ordering},
     },
     time::{Duration, Instant},
 };
 
+use nsh_core::keymap::{Key, Keystroke};
 use tokio::sync::mpsc::UnboundedReceiver;
 
 use super::binding::{RemoteButton, RemoteTrigger};
@@ -68,6 +69,7 @@ pub(crate) struct RemoteControl {
     app_active: AtomicBool,
     wake_on_power: AtomicBool,
     paused: AtomicBool,
+    suppressor: Mutex<EventSuppressor>,
     #[cfg(target_os = "macos")]
     notify_reconfigure: Box<dyn Fn() + Send + Sync>,
     #[cfg(target_os = "macos")]
@@ -82,6 +84,22 @@ impl RemoteControl {
             app_active: AtomicBool::new(true),
             wake_on_power: AtomicBool::new(false),
             paused: AtomicBool::new(false),
+            suppressor: Mutex::new(EventSuppressor::default()),
+        })
+    }
+
+    #[cfg(test)]
+    pub(crate) fn for_test() -> Arc<Self> {
+        Arc::new(Self {
+            exclusive: AtomicBool::new(true),
+            app_active: AtomicBool::new(true),
+            wake_on_power: AtomicBool::new(false),
+            paused: AtomicBool::new(false),
+            suppressor: Mutex::new(EventSuppressor::default()),
+            #[cfg(target_os = "macos")]
+            notify_reconfigure: Box::new(|| {}),
+            #[cfg(target_os = "macos")]
+            atvv: atvv_macos::AtvvClient::new(),
         })
     }
 
@@ -107,12 +125,18 @@ impl RemoteControl {
 
     pub(crate) fn set_exclusive(&self, on: bool) {
         if self.exclusive.swap(on, Ordering::SeqCst) != on {
+            if !self.should_seize() {
+                self.clear_suppressor();
+            }
             self.reconfigure();
         }
     }
 
     pub(crate) fn set_app_active(&self, active: bool) {
         if self.app_active.swap(active, Ordering::SeqCst) != active {
+            if !self.should_seize() {
+                self.clear_suppressor();
+            }
             self.reconfigure();
         }
     }
@@ -125,7 +149,47 @@ impl RemoteControl {
 
     pub(crate) fn set_paused(&self, paused: bool) {
         if self.paused.swap(paused, Ordering::SeqCst) != paused {
+            if !self.should_seize() {
+                self.clear_suppressor();
+            }
             self.reconfigure();
+        }
+    }
+
+    pub(crate) fn record_hid_input(&self, usage_page: u32, usage: u32, pressed: bool, now: Instant) {
+        if let Ok(mut sup) = self.suppressor.lock() {
+            sup.on_hid_input(usage_page, usage, pressed, now);
+        }
+    }
+
+    pub(crate) fn should_suppress_event(&self, event: SuppressedEvent, now: Instant) -> bool {
+        self.should_seize() && self.suppressor.lock().map(|sup| sup.should_suppress(event, now)).unwrap_or(false)
+    }
+
+    /// Returns whether a keyboard keystroke arriving in the app UI matches a button currently
+    /// held (or just released) on the native HID remote, preventing unseized BLE remotes from
+    /// firing immediate keyDown tap shortcuts (like `Enter` -> `Allow`) before a long-press hold
+    /// (`Hold OK` -> `Allow, always`) can register.
+    pub(crate) fn should_suppress_keystroke(&self, stroke: Keystroke, now: Instant) -> bool {
+        if !self.should_seize() {
+            return false;
+        }
+        let candidates = keystroke_to_suppressed_events(stroke);
+        if candidates.is_empty() {
+            return false;
+        }
+        self.suppressor.lock().map(|sup| candidates.iter().any(|&ev| sup.should_suppress(ev, now))).unwrap_or(false)
+    }
+
+    pub(crate) fn prune_suppressor(&self, now: Instant) {
+        if let Ok(mut sup) = self.suppressor.lock() {
+            sup.prune(now);
+        }
+    }
+
+    pub(crate) fn clear_suppressor(&self) {
+        if let Ok(mut sup) = self.suppressor.lock() {
+            sup.clear();
         }
     }
 
@@ -478,26 +542,28 @@ pub(crate) fn hid_usage_to_suppressed_events(usage_page: u32, usage: u32) -> &'s
     use SuppressedEvent::{AuxKey, KeyCode, PowerSleep};
     match (usage_page, usage) {
         // HID Keyboard/Keypad Page (0x07)
-        (0x07, 0x28) => &[KeyCode(0x24)],         // Return (OK)
-        (0x07, 0x29) => &[KeyCode(0x35)],         // Escape (Back)
-        (0x07, 0x2A) => &[KeyCode(0x33)],         // Backspace / Delete (Back)
-        (0x07, 0x3A) => &[KeyCode(0x7A)],         // F1
-        (0x07, 0x3B) => &[KeyCode(0x78)],         // F2
-        (0x07, 0x3C) => &[KeyCode(0x63)],         // F3
-        (0x07, 0x3D) => &[KeyCode(0x76)],         // F4
-        (0x07, 0x3E) => &[KeyCode(0x60)],         // F5 (Xiaomi Mic)
-        (0x07, 0x45) => &[KeyCode(0x6F)],         // F12
-        (0x07, 0x4A) => &[KeyCode(0x73)],         // Home
-        (0x07, 0x4F) => &[KeyCode(0x7C)],         // RightArrow
-        (0x07, 0x50) => &[KeyCode(0x7B)],         // LeftArrow
-        (0x07, 0x51) => &[KeyCode(0x7D)],         // DownArrow
-        (0x07, 0x52) => &[KeyCode(0x7E)],         // UpArrow
-        (0x07, 0x58) => &[KeyCode(0x4C)],         // Keypad Enter (OK)
-        (0x07, 0x65) => &[KeyCode(0x6E)],         // Application / Menu
-        (0x07, 0x66) => &[AuxKey(6), PowerSleep], // Keyboard Power
-        (0x07, 0x7F) => &[AuxKey(7)],             // Keyboard Mute
-        (0x07, 0x80) => &[AuxKey(0)],             // Keyboard Volume Up
-        (0x07, 0x81) => &[AuxKey(1)],             // Keyboard Volume Down
+        (0x07, 0x28) => &[KeyCode(0x24)],                // Return (OK)
+        (0x07, 0x29) => &[KeyCode(0x35)],                // Escape (Back)
+        (0x07, 0x2A) => &[KeyCode(0x33)],                // Backspace / Delete (Back)
+        (0x07, 0x3A) => &[KeyCode(0x7A)],                // F1
+        (0x07, 0x3B) => &[KeyCode(0x78)],                // F2
+        (0x07, 0x3C) => &[KeyCode(0x63)],                // F3
+        (0x07, 0x3D) => &[KeyCode(0x76)],                // F4
+        (0x07, 0x3E) => &[KeyCode(0x60)],                // F5 (Xiaomi Mic)
+        (0x07, 0x45) => &[KeyCode(0x6F)],                // F12
+        (0x07, 0x4A) => &[KeyCode(0x73)],                // Home
+        (0x07, 0x4F) => &[KeyCode(0x7C)],                // RightArrow
+        (0x07, 0x50) => &[KeyCode(0x7B)],                // LeftArrow
+        (0x07, 0x51) => &[KeyCode(0x7D)],                // DownArrow
+        (0x07, 0x52) => &[KeyCode(0x7E)],                // UpArrow
+        (0x07, 0x58) => &[KeyCode(0x4C)],                // Keypad Enter (OK)
+        (0x07, 0x65) => &[KeyCode(0x6E)],                // Application / Menu
+        (0x07, 0x66) => &[AuxKey(6), PowerSleep],        // Keyboard Power
+        (0x07, 0x77) => &[KeyCode(0x24), KeyCode(0x4C)], // Select (OK)
+        (0x07, 0x7F) => &[AuxKey(7)],                    // Keyboard Mute
+        (0x07, 0x80) => &[AuxKey(0)],                    // Keyboard Volume Up
+        (0x07, 0x81) => &[AuxKey(1)],                    // Keyboard Volume Down
+        (0x07, 0xF1) => &[KeyCode(0x35), KeyCode(0x33)], // Android Back
 
         // HID Consumer Control Page (0x0C)
         (0x0C, 0x0030 | 0x0032) => &[AuxKey(6), PowerSleep], // Power / Sleep
@@ -523,6 +589,34 @@ pub(crate) fn hid_usage_to_suppressed_events(usage_page: u32, usage: u32) -> &'s
         (0x01, 0x0092) => &[KeyCode(0x7C)],
         (0x01, 0x0093) => &[KeyCode(0x7B)],
 
+        _ => &[],
+    }
+}
+
+/// Maps an unmodified NSH [`Keystroke`] back to the [`SuppressedEvent`] keycode(s) emitted by a
+/// TV remote's HID keyboard interface so app-level key dispatch ignores leaked remote keystrokes
+/// even when macOS Accessibility (`CGEventTap`) is unavailable.
+pub(crate) fn keystroke_to_suppressed_events(stroke: Keystroke) -> &'static [SuppressedEvent] {
+    let m = stroke.modifiers;
+    if m.cmd || m.ctrl || m.alt || m.shift || m.alt_graph {
+        return &[];
+    }
+    use SuppressedEvent::KeyCode;
+    match stroke.key {
+        Key::Enter => &[KeyCode(0x24), KeyCode(0x4C)],
+        Key::Escape => &[KeyCode(0x35)],
+        Key::Backspace => &[KeyCode(0x33)],
+        Key::Home => &[KeyCode(0x73)],
+        Key::Up => &[KeyCode(0x7E)],
+        Key::Down => &[KeyCode(0x7D)],
+        Key::Left => &[KeyCode(0x7B)],
+        Key::Right => &[KeyCode(0x7C)],
+        Key::F(1) => &[KeyCode(0x7A)],
+        Key::F(2) => &[KeyCode(0x78)],
+        Key::F(3) => &[KeyCode(0x63)],
+        Key::F(4) => &[KeyCode(0x76)],
+        Key::F(5) => &[KeyCode(0x60)],
+        Key::F(12) => &[KeyCode(0x6F)],
         _ => &[],
     }
 }

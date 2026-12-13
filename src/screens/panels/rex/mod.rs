@@ -441,27 +441,242 @@ impl Open {
             self.prefer_blocked.set(None);
         });
     }
+
+    fn open_default(self, desk: Desk, host: Host, jump_to_blocked: bool) {
+        self.set_tab(SidebarTab::Rex);
+        let cached = untracked(|| {
+            host.rex_cache().with_untracked(|cache| {
+                let list = cache.list.as_ref()?;
+                let rows = flatten_panes(list);
+                Some((choose_initial_target(&rows, jump_to_blocked, true), !list.hosts.is_empty()))
+            })
+        });
+        host.rex_refresh_list(None);
+        match cached {
+            Some((Some(target), _)) => self.pick(desk, host, target),
+            Some((None, true)) => self.start_creating(desk, host),
+            _ => {
+                self.prefer_blocked.set(Some((host, jump_to_blocked)));
+            }
+        }
+    }
+
+    fn sync(self, desk: Desk) {
+        // 1. Opening any Alton session clears the active Rex view and follows the selection back to Alton.
+        let shown_session = computed(move || {
+            let host = desk.current();
+            host.shown_page().map(|page| page.key(host))
+        });
+        effect(move || {
+            if shown_session.get().is_some() {
+                untracked(|| {
+                    if self.is_active() {
+                        self.close();
+                    }
+                    self.set_tab(SidebarTab::Alton);
+                });
+            }
+        });
+
+        // 2. Keep the active Rex pane live-watched while shown, and stop cleanly when switching/closing.
+        let watched_host: Stored<Option<Host>> = stored(None);
+        effect(move || {
+            let cur = self.active();
+            let connected = cur.as_ref().is_some_and(|a| a.host().connected());
+            untracked(|| {
+                let prev = watched_host.get();
+                match cur {
+                    Some(ActiveRex::Pane { host, target }) if connected => {
+                        if let Some(old) = prev
+                            && old != host
+                        {
+                            old.rex_watch(None);
+                        }
+                        let _ = watched_host.replace(Some(host));
+                        host.rex_watch(Some((
+                            target.host_id,
+                            target.session_id,
+                            target.block_id,
+                            Some(DEFAULT_READ_LINES),
+                        )));
+                    }
+                    _ => {
+                        if let Some(old) = watched_host.replace(None) {
+                            old.rex_watch(None);
+                        }
+                    }
+                }
+            });
+        });
+        cleanup(move || {
+            if let Some(old) = watched_host.replace(None) {
+                old.rex_watch(None);
+            }
+        });
+
+        // 3. Auto-select a freshly started Rex pane as soon as `Call::RexStart` completes.
+        let seen_start_seq: Stored<Option<(Host, u64)>> = stored(None);
+        effect(move || {
+            let cur_creating = self.active.with(|cur| match cur {
+                Some(ActiveRex::Creating { host, .. }) => Some(*host),
+                _ => None,
+            });
+            let Some(host) = cur_creating else {
+                untracked(|| {
+                    let _ = seen_start_seq.replace(None);
+                });
+                return;
+            };
+            let (seq, started) = host.rex_cache().with(|r| (r.start_seq, r.last_started.clone()));
+            untracked(|| {
+                let prev = seen_start_seq.get();
+                match prev {
+                    Some((prev_host, prev_seq)) if prev_host == host => {
+                        if seq > prev_seq {
+                            let _ = seen_start_seq.replace(Some((host, seq)));
+                            if let Some(started) = started {
+                                let target = RexTarget {
+                                    host_id: if started.host_id.is_empty() {
+                                        started.host.clone()
+                                    } else {
+                                        started.host_id.clone()
+                                    },
+                                    host_label: started.host,
+                                    session_id: started.session_id,
+                                    session_label: started.session_label,
+                                    block_id: started.block_id,
+                                    block_label: started.block_label,
+                                };
+                                self.pick(desk, host, target);
+                            }
+                        }
+                    }
+                    _ => {
+                        let _ = seen_start_seq.replace(Some((host, seq)));
+                    }
+                }
+            });
+        });
+
+        // 3b. Auto-select a freshly added pane when `+` is pressed inside the active Rex session.
+        let seen_added_seq: Stored<Option<(Host, u64)>> = stored(None);
+        effect(move || {
+            let cur_pane = self.active.with(|cur| match cur {
+                Some(ActiveRex::Pane { host, target }) => {
+                    Some((*host, target.host_id.clone(), target.session_id.clone()))
+                }
+                _ => None,
+            });
+            let Some((host, active_host_id, active_session_id)) = cur_pane else {
+                untracked(|| {
+                    let _ = seen_added_seq.replace(None);
+                });
+                return;
+            };
+            let (seq, added) = host.rex_cache().with(|r| (r.added_seq, r.last_added.clone()));
+            untracked(|| {
+                let prev = seen_added_seq.get();
+                match prev {
+                    Some((prev_host, prev_seq)) if prev_host == host => {
+                        if seq > prev_seq {
+                            let _ = seen_added_seq.replace(Some((host, seq)));
+                            if let Some(added) = added
+                                && added.session_id == active_session_id
+                                && (added.host_id == active_host_id || added.host.eq_ignore_ascii_case(&active_host_id))
+                            {
+                                let target = RexTarget {
+                                    host_id: if added.host_id.is_empty() {
+                                        added.host.clone()
+                                    } else {
+                                        added.host_id.clone()
+                                    },
+                                    host_label: added.host,
+                                    session_id: added.session_id,
+                                    session_label: added.session_label,
+                                    block_id: added.block_id,
+                                    block_label: added.block_label,
+                                };
+                                self.pick(desk, host, target);
+                            }
+                        }
+                    }
+                    _ => {
+                        let _ = seen_added_seq.replace(Some((host, seq)));
+                    }
+                }
+            });
+        });
+
+        // 4. Resolve deferred `open_default` once the Rex list arrives.
+        effect(move || {
+            let Some((host, jump_to_blocked)) = self.prefer_blocked.get() else { return };
+            let list = host.rex_cache().with(|r| r.list.clone());
+            let Some(list) = list else { return };
+            untracked(|| {
+                let rows = flatten_panes(&list);
+                if let Some(target) = choose_initial_target(&rows, jump_to_blocked, true) {
+                    self.pick(desk, host, target);
+                } else {
+                    self.start_creating(desk, host);
+                }
+            });
+        });
+
+        // 5. Keep the Rex list warm whenever any Rex host is configured so the Rex tab and its live
+        // count stay immediate without waiting for a click.
+        effect(move || {
+            let hosts = desk.hosts();
+            let mut any_shown = false;
+            for host in hosts {
+                if host.rex_shown() {
+                    any_shown = true;
+                    let should_load = host.connected()
+                        && host.rex_cache().with(|r| r.list.is_none() && !r.list_loading && r.list_error.is_none());
+                    if should_load {
+                        untracked(|| host.rex_refresh_list(None));
+                    }
+                }
+            }
+            if !any_shown {
+                untracked(|| self.set_tab(SidebarTab::Alton));
+            }
+        });
+
+        // 6. Keep the active Rex pane's session/block labels in sync when renamed from this or another client.
+        effect(move || {
+            let Some((host, cur_target)) = self.picked() else { return };
+            let updated = host.rex_cache().with(|r| {
+                let list = r.list.as_ref()?;
+                let h = list
+                    .hosts
+                    .iter()
+                    .find(|h| h.id == cur_target.host_id || h.label.eq_ignore_ascii_case(&cur_target.host_label))?;
+                let s = h.sessions.iter().find(|s| s.session_id == cur_target.session_id)?;
+                let b = s.blocks.iter().find(|b| b.block_id == cur_target.block_id);
+                let next_sess = s.label.clone();
+                let next_blk = b.map(|blk| blk.label.clone()).unwrap_or_else(|| cur_target.block_label.clone());
+                if next_sess != cur_target.session_label || next_blk != cur_target.block_label {
+                    let mut next = cur_target.clone();
+                    next.session_label = next_sess;
+                    next.block_label = next_blk;
+                    Some(next)
+                } else {
+                    None
+                }
+            });
+            if let Some(next_target) = updated {
+                untracked(|| {
+                    self.active.set(Some(ActiveRex::Pane { host, target: next_target }));
+                });
+            }
+        });
+    }
 }
 
 /// Opens a Rex pane directly in Alton's main view, refreshing the live list and switching the
 /// sidebar to the Rex tab. Falls back to the **New Rex pane** form if no panes exist yet.
 pub(in crate::screens) fn open_default(desk: Desk, host: Host, open: Open, jump_to_blocked: bool) {
-    open.set_tab(SidebarTab::Rex);
-    let cached = untracked(|| {
-        host.rex_cache().with_untracked(|cache| {
-            let list = cache.list.as_ref()?;
-            let rows = flatten_panes(list);
-            Some((choose_initial_target(&rows, jump_to_blocked, true), !list.hosts.is_empty()))
-        })
-    });
-    host.rex_refresh_list(None);
-    match cached {
-        Some((Some(target), _)) => open.pick(desk, host, target),
-        Some((None, true)) => open.start_creating(desk, host),
-        _ => {
-            open.prefer_blocked.set(Some((host, jump_to_blocked)));
-        }
-    }
+    open.open_default(desk, host, jump_to_blocked);
 }
 
 /// Opens a specific Rex pane directly in Alton's main view (used from Glance tiles, Command
@@ -483,212 +698,7 @@ pub(in crate::screens) fn close(open: Open) {
 /// - keeps the Rex list warm whenever any Rex host is configured so the Rex tab is instant;
 /// - returns the sidebar to Alton if all Rex hosts are removed or hidden.
 pub(in crate::screens) fn sync(desk: Desk, open: Open) {
-    // 1. Opening any Alton session clears the active Rex view and follows the selection back to Alton.
-    let shown_session = computed(move || {
-        let host = desk.current();
-        host.shown_page().map(|page| page.key(host))
-    });
-    effect(move || {
-        if shown_session.get().is_some() {
-            untracked(|| {
-                if open.is_active() {
-                    open.close();
-                }
-                open.set_tab(SidebarTab::Alton);
-            });
-        }
-    });
-
-    // 2. Keep the active Rex pane live-watched while shown, and stop cleanly when switching/closing.
-    let watched_host: Stored<Option<Host>> = stored(None);
-    effect(move || {
-        let cur = open.active();
-        let connected = cur.as_ref().is_some_and(|a| a.host().connected());
-        untracked(|| {
-            let prev = watched_host.get();
-            match cur {
-                Some(ActiveRex::Pane { host, target }) if connected => {
-                    if let Some(old) = prev
-                        && old != host
-                    {
-                        old.rex_watch(None);
-                    }
-                    let _ = watched_host.replace(Some(host));
-                    host.rex_watch(Some((
-                        target.host_id,
-                        target.session_id,
-                        target.block_id,
-                        Some(DEFAULT_READ_LINES),
-                    )));
-                }
-                _ => {
-                    if let Some(old) = watched_host.replace(None) {
-                        old.rex_watch(None);
-                    }
-                }
-            }
-        });
-    });
-    cleanup(move || {
-        if let Some(old) = watched_host.replace(None) {
-            old.rex_watch(None);
-        }
-    });
-
-    // 3. Auto-select a freshly started Rex pane as soon as `Call::RexStart` completes.
-    let seen_start_seq: Stored<Option<(Host, u64)>> = stored(None);
-    effect(move || {
-        let cur_creating = open.active.with(|cur| match cur {
-            Some(ActiveRex::Creating { host, .. }) => Some(*host),
-            _ => None,
-        });
-        let Some(host) = cur_creating else {
-            untracked(|| {
-                let _ = seen_start_seq.replace(None);
-            });
-            return;
-        };
-        let (seq, started) = host.rex_cache().with(|r| (r.start_seq, r.last_started.clone()));
-        untracked(|| {
-            let prev = seen_start_seq.get();
-            match prev {
-                Some((prev_host, prev_seq)) if prev_host == host => {
-                    if seq > prev_seq {
-                        let _ = seen_start_seq.replace(Some((host, seq)));
-                        if let Some(started) = started {
-                            let target = RexTarget {
-                                host_id: if started.host_id.is_empty() {
-                                    started.host.clone()
-                                } else {
-                                    started.host_id.clone()
-                                },
-                                host_label: started.host,
-                                session_id: started.session_id,
-                                session_label: started.session_label,
-                                block_id: started.block_id,
-                                block_label: started.block_label,
-                            };
-                            open.pick(desk, host, target);
-                        }
-                    }
-                }
-                _ => {
-                    let _ = seen_start_seq.replace(Some((host, seq)));
-                }
-            }
-        });
-    });
-
-    // 3b. Auto-select a freshly added pane when `+` is pressed inside the active Rex session.
-    let seen_added_seq: Stored<Option<(Host, u64)>> = stored(None);
-    effect(move || {
-        let cur_pane = open.active.with(|cur| match cur {
-            Some(ActiveRex::Pane { host, target }) => Some((*host, target.host_id.clone(), target.session_id.clone())),
-            _ => None,
-        });
-        let Some((host, active_host_id, active_session_id)) = cur_pane else {
-            untracked(|| {
-                let _ = seen_added_seq.replace(None);
-            });
-            return;
-        };
-        let (seq, added) = host.rex_cache().with(|r| (r.added_seq, r.last_added.clone()));
-        untracked(|| {
-            let prev = seen_added_seq.get();
-            match prev {
-                Some((prev_host, prev_seq)) if prev_host == host => {
-                    if seq > prev_seq {
-                        let _ = seen_added_seq.replace(Some((host, seq)));
-                        if let Some(added) = added
-                            && added.session_id == active_session_id
-                            && (added.host_id == active_host_id || added.host.eq_ignore_ascii_case(&active_host_id))
-                        {
-                            let target = RexTarget {
-                                host_id: if added.host_id.is_empty() {
-                                    added.host.clone()
-                                } else {
-                                    added.host_id.clone()
-                                },
-                                host_label: added.host,
-                                session_id: added.session_id,
-                                session_label: added.session_label,
-                                block_id: added.block_id,
-                                block_label: added.block_label,
-                            };
-                            open.pick(desk, host, target);
-                        }
-                    }
-                }
-                _ => {
-                    let _ = seen_added_seq.replace(Some((host, seq)));
-                }
-            }
-        });
-    });
-
-    // 4. Resolve deferred `open_default` once the Rex list arrives.
-    effect(move || {
-        let Some((host, jump_to_blocked)) = open.prefer_blocked.get() else { return };
-        let list = host.rex_cache().with(|r| r.list.clone());
-        let Some(list) = list else { return };
-        untracked(|| {
-            let rows = flatten_panes(&list);
-            if let Some(target) = choose_initial_target(&rows, jump_to_blocked, true) {
-                open.pick(desk, host, target);
-            } else {
-                open.start_creating(desk, host);
-            }
-        });
-    });
-
-    // 5. Keep the Rex list warm whenever any Rex host is configured so the Rex tab and its live
-    // count stay immediate without waiting for a click.
-    effect(move || {
-        let hosts = desk.hosts();
-        let mut any_shown = false;
-        for host in hosts {
-            if host.rex_shown() {
-                any_shown = true;
-                let should_load = host.connected()
-                    && host.rex_cache().with(|r| r.list.is_none() && !r.list_loading && r.list_error.is_none());
-                if should_load {
-                    untracked(|| host.rex_refresh_list(None));
-                }
-            }
-        }
-        if !any_shown {
-            untracked(|| open.set_tab(SidebarTab::Alton));
-        }
-    });
-
-    // 6. Keep the active Rex pane's session/block labels in sync when renamed from this or another client.
-    effect(move || {
-        let Some((host, cur_target)) = open.picked() else { return };
-        let updated = host.rex_cache().with(|r| {
-            let list = r.list.as_ref()?;
-            let h = list
-                .hosts
-                .iter()
-                .find(|h| h.id == cur_target.host_id || h.label.eq_ignore_ascii_case(&cur_target.host_label))?;
-            let s = h.sessions.iter().find(|s| s.session_id == cur_target.session_id)?;
-            let b = s.blocks.iter().find(|b| b.block_id == cur_target.block_id);
-            let next_sess = s.label.clone();
-            let next_blk = b.map(|blk| blk.label.clone()).unwrap_or_else(|| cur_target.block_label.clone());
-            if next_sess != cur_target.session_label || next_blk != cur_target.block_label {
-                let mut next = cur_target.clone();
-                next.session_label = next_sess;
-                next.block_label = next_blk;
-                Some(next)
-            } else {
-                None
-            }
-        });
-        if let Some(next_target) = updated {
-            untracked(|| {
-                open.active.set(Some(ActiveRex::Pane { host, target: next_target }));
-            });
-        }
-    });
+    open.sync(desk);
 }
 
 pub(super) fn continue_in_alton(
@@ -726,7 +736,8 @@ pub(super) fn continue_in_alton(
 }
 
 /// Case-insensitive multi-token search matcher shared by the sidebar search and palette.
-pub(in crate::screens) fn matches_query(row: &RexPaneRow, query: &str) -> bool {
+#[cfg(test)]
+pub(super) fn matches_query(row: &RexPaneRow, query: &str) -> bool {
     let tokens: Vec<String> = query.split_whitespace().map(|t| t.to_ascii_lowercase()).collect();
     if tokens.is_empty() {
         return true;
@@ -1013,10 +1024,10 @@ pub(super) fn choose_initial_target(
     jump_to_blocked: bool,
     side_by_side: bool,
 ) -> Option<RexTarget> {
-    if let Some(blocked) = rows.iter().find(|r| r.is_blocked()) {
-        if jump_to_blocked || side_by_side {
-            return Some(blocked.target.clone());
-        }
+    if let Some(blocked) = rows.iter().find(|r| r.is_blocked())
+        && (jump_to_blocked || side_by_side)
+    {
+        return Some(blocked.target.clone());
     }
     if side_by_side { rows.first().map(|r| r.target.clone()) } else { None }
 }

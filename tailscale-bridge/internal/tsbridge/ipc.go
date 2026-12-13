@@ -17,12 +17,14 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 )
 
 const (
 	maxControlLineBytes = 256 * 1024
 	maxDialHeaderBytes  = 4 * 1024
+	maxConcurrentConns  = 128
 	dialHeaderTimeout   = 5 * time.Second
 	dialConnectTimeout  = 15 * time.Second
 	forwardDialTimeout  = 5 * time.Second
@@ -180,21 +182,26 @@ func isTailnetDNSName(lower string, extraSuffix string) bool {
 // Controller manages the private stdin/stdout control loop, restricted dial listener, and
 // authenticated inbound forwarder for a Dialer/Node.
 type Controller struct {
-	node         *Node
-	dialer       Dialer
-	outMu        sync.Mutex
-	out          io.Writer
-	mu           sync.Mutex
-	dialLn       net.Listener
-	dialUnix     string
-	dialToken    []byte
-	altonPort    uint16
-	allowed      map[string]struct{}
-	deniedPID    map[int]struct{}
-	tsLn         net.Listener
-	tsStop       chan struct{}
-	shutdownOnce sync.Once
-	logf         func(string, ...any)
+	node          *Node
+	dialer        Dialer
+	magicSuffixFn func() string
+	outMu         sync.Mutex
+	out           io.Writer
+	mu            sync.Mutex
+	dialLn        net.Listener
+	dialUnix      string
+	dialStop      chan struct{}
+	dialToken     []byte
+	altonPort     uint16
+	rawAllowed    []string
+	allowed       map[string]struct{}
+	deniedPID     map[int]struct{}
+	tsLn          net.Listener
+	tsStop        chan struct{}
+	dialSem       chan struct{}
+	inboundSem    chan struct{}
+	shutdownOnce  sync.Once
+	logf          func(string, ...any)
 }
 
 // NewController creates a Controller backed by a real tsnet Node.
@@ -203,11 +210,13 @@ func NewController(out io.Writer, logf func(string, ...any)) *Controller {
 		logf = log.Printf
 	}
 	c := &Controller{
-		out:       out,
-		altonPort: DefaultAltonPort,
-		allowed:   make(map[string]struct{}),
-		deniedPID: make(map[int]struct{}),
-		logf:      logf,
+		out:        out,
+		altonPort:  DefaultAltonPort,
+		allowed:    make(map[string]struct{}),
+		deniedPID:  make(map[int]struct{}),
+		dialSem:    make(chan struct{}, maxConcurrentConns),
+		inboundSem: make(chan struct{}, maxConcurrentConns),
+		logf:       logf,
 	}
 	c.node = NewNode(func(snap StatusSnapshot) {
 		c.writeJSON(ControlResponse{Event: "status", Status: &snap})
@@ -219,12 +228,32 @@ func NewController(out io.Writer, logf func(string, ...any)) *Controller {
 // NewTestController creates a Controller backed by a custom Dialer (for unit tests).
 func NewTestController(out io.Writer, dialer Dialer) *Controller {
 	return &Controller{
-		dialer:    dialer,
-		out:       out,
-		altonPort: DefaultAltonPort,
-		allowed:   make(map[string]struct{}),
-		deniedPID: make(map[int]struct{}),
-		logf:      func(string, ...any) {},
+		dialer:     dialer,
+		out:        out,
+		altonPort:  DefaultAltonPort,
+		allowed:    make(map[string]struct{}),
+		deniedPID:  make(map[int]struct{}),
+		dialSem:    make(chan struct{}, maxConcurrentConns),
+		inboundSem: make(chan struct{}, maxConcurrentConns),
+		logf:       func(string, ...any) {},
+	}
+}
+
+func acquireConnSlot(sem chan struct{}, stop <-chan struct{}) bool {
+	if sem == nil {
+		return true
+	}
+	select {
+	case sem <- struct{}{}:
+		return true
+	case <-stop:
+		return false
+	}
+}
+
+func releaseConnSlot(sem chan struct{}) {
+	if sem != nil {
+		<-sem
 	}
 }
 
@@ -390,7 +419,14 @@ func (c *Controller) acceptInboundLoop(ln net.Listener, forwardAddr, forwardToke
 			time.Sleep(50 * time.Millisecond)
 			continue
 		}
-		go forwardInboundConn(remoteConn, forwardAddr, forwardToken)
+		if !acquireConnSlot(c.inboundSem, stop) {
+			_ = remoteConn.Close()
+			return
+		}
+		go func(conn net.Conn) {
+			defer releaseConnSlot(c.inboundSem)
+			forwardInboundConn(conn, forwardAddr, forwardToken)
+		}(remoteConn)
 	}
 }
 
@@ -457,8 +493,17 @@ func (c *Controller) startDialListener(spec string) (string, error) {
 		if err := os.MkdirAll(parent, 0o700); err != nil {
 			return "", fmt.Errorf("create dial unix dir %s: %w", parent, err)
 		}
-		_ = os.Chmod(parent, 0o700)
-		_ = os.Remove(path)
+		if err := os.Chmod(parent, 0o700); err != nil {
+			return "", fmt.Errorf("chmod dial unix dir %s: %w", parent, err)
+		}
+		if info, err := os.Lstat(parent); err != nil {
+			return "", fmt.Errorf("stat dial unix dir %s: %w", parent, err)
+		} else if !info.IsDir() {
+			return "", fmt.Errorf("dial unix dir %s is not a directory", parent)
+		}
+		if err := os.Remove(path); err != nil && !errors.Is(err, os.ErrNotExist) {
+			return "", fmt.Errorf("remove stale dial unix %s: %w", path, err)
+		}
 		ln, err = net.Listen("unix", path)
 		if err != nil {
 			return "", fmt.Errorf("listen dial unix %s: %w", path, err)
@@ -483,29 +528,43 @@ func (c *Controller) startDialListener(spec string) (string, error) {
 		}
 	}
 
+	stop := make(chan struct{})
 	c.mu.Lock()
 	c.dialLn = ln
 	c.dialUnix = unixPath
+	c.dialStop = stop
 	c.mu.Unlock()
 
-	go c.acceptDialLoop(ln)
+	go c.acceptDialLoop(ln, stop)
 	if unixPath != "" {
 		return "unix:" + unixPath, nil
 	}
 	return "tcp:" + ln.Addr().String(), nil
 }
 
-func (c *Controller) acceptDialLoop(ln net.Listener) {
+func (c *Controller) acceptDialLoop(ln net.Listener, stop chan struct{}) {
 	for {
 		conn, err := ln.Accept()
 		if err != nil {
+			select {
+			case <-stop:
+				return
+			default:
+			}
 			if errors.Is(err, net.ErrClosed) {
 				return
 			}
 			time.Sleep(50 * time.Millisecond)
 			continue
 		}
-		go c.handleDialConn(conn)
+		if !acquireConnSlot(c.dialSem, stop) {
+			_ = conn.Close()
+			return
+		}
+		go func(cConn net.Conn) {
+			defer releaseConnSlot(c.dialSem)
+			c.handleDialConn(cConn)
+		}(conn)
 	}
 }
 
@@ -581,32 +640,61 @@ func writeDialResponse(conn net.Conn, resp dialResponse) bool {
 	return err == nil
 }
 
+type halfCloseIdleReader struct {
+	conn        net.Conn
+	idleTimeout time.Duration
+	draining    atomic.Bool
+}
+
+func (r *halfCloseIdleReader) startDrain() {
+	r.draining.Store(true)
+	_ = r.conn.SetReadDeadline(time.Now().Add(r.idleTimeout))
+}
+
+func (r *halfCloseIdleReader) Read(p []byte) (int, error) {
+	if r.draining.Load() {
+		_ = r.conn.SetReadDeadline(time.Now().Add(r.idleTimeout))
+	}
+	n, err := r.conn.Read(p)
+	if n > 0 && r.draining.Load() {
+		_ = r.conn.SetReadDeadline(time.Now().Add(r.idleTimeout))
+	}
+	return n, err
+}
+
 func pipeBidirectional(a, b net.Conn) {
+	pipeBidirectionalWithIdleTimeout(a, b, halfCloseDrainLimit)
+}
+
+func pipeBidirectionalWithIdleTimeout(a, b net.Conn, idleTimeout time.Duration) {
+	ra := &halfCloseIdleReader{conn: a, idleTimeout: idleTimeout}
+	rb := &halfCloseIdleReader{conn: b, idleTimeout: idleTimeout}
 	var wg sync.WaitGroup
 	wg.Add(2)
-	copyOne := func(dst, src net.Conn) {
+	copyOne := func(dst net.Conn, src *halfCloseIdleReader, peerReader *halfCloseIdleReader) {
 		defer wg.Done()
 		_, err := io.Copy(dst, src)
 		if err != nil {
 			_ = dst.Close()
-			_ = src.Close()
+			_ = src.conn.Close()
 			return
 		}
 		if cw, ok := dst.(interface{ CloseWrite() error }); ok {
 			if cwErr := cw.CloseWrite(); cwErr != nil {
 				_ = dst.Close()
-				_ = src.Close()
+				_ = src.conn.Close()
 				return
 			}
-			// Bound how long the opposite direction can linger after half-close on a blackholed peer.
-			_ = dst.SetReadDeadline(time.Now().Add(halfCloseDrainLimit))
+			// Bound how long the opposite direction can stay idle after half-close on a blackholed
+			// peer, while refreshing the deadline on each chunk of an active response.
+			peerReader.startDrain()
 		} else {
 			_ = dst.Close()
-			_ = src.Close()
+			_ = src.conn.Close()
 		}
 	}
-	go copyOne(b, a)
-	go copyOne(a, b)
+	go copyOne(b, ra, rb)
+	go copyOne(a, rb, ra)
 	wg.Wait()
 }
 
@@ -621,6 +709,9 @@ func (c *Controller) validDialToken(given string) bool {
 }
 
 func (c *Controller) magicSuffix() string {
+	if c.magicSuffixFn != nil {
+		return c.magicSuffixFn()
+	}
 	if c.node == nil {
 		return ""
 	}
@@ -628,18 +719,28 @@ func (c *Controller) magicSuffix() string {
 }
 
 func (c *Controller) validateTarget(addr string) (string, error) {
+	suffix := c.magicSuffix()
 	c.mu.Lock()
 	altonPort := c.altonPort
-	allowed := make(map[string]struct{}, len(c.allowed))
+	rawAllowed := make([]string, len(c.rawAllowed))
+	copy(rawAllowed, c.rawAllowed)
+	allowed := make(map[string]struct{}, len(c.allowed)+len(c.rawAllowed))
 	for k := range c.allowed {
 		allowed[k] = struct{}{}
 	}
 	c.mu.Unlock()
-	return validateDialTargetWithSuffix(addr, altonPort, allowed, c.magicSuffix())
+	for _, raw := range rawAllowed {
+		if canonical, _, _, err := CanonicalizeTailnetTarget(raw, suffix); err == nil {
+			allowed[canonical] = struct{}{}
+		}
+	}
+	return validateDialTargetWithSuffix(addr, altonPort, allowed, suffix)
 }
 
 func (c *Controller) setAllowedTargets(targets []string) {
 	suffix := c.magicSuffix()
+	rawCopy := make([]string, len(targets))
+	copy(rawCopy, targets)
 	next := make(map[string]struct{}, len(targets))
 	for _, raw := range targets {
 		canonical, _, _, err := CanonicalizeTailnetTarget(raw, suffix)
@@ -648,6 +749,7 @@ func (c *Controller) setAllowedTargets(targets []string) {
 		}
 	}
 	c.mu.Lock()
+	c.rawAllowed = rawCopy
 	c.allowed = next
 	c.mu.Unlock()
 }
@@ -697,9 +799,14 @@ func (c *Controller) stopDialListener() {
 	c.mu.Lock()
 	ln := c.dialLn
 	unixPath := c.dialUnix
+	stop := c.dialStop
 	c.dialLn = nil
 	c.dialUnix = ""
+	c.dialStop = nil
 	c.mu.Unlock()
+	if stop != nil {
+		close(stop)
+	}
 	if ln != nil {
 		_ = ln.Close()
 	}

@@ -201,6 +201,10 @@ pub(crate) trait HostBridge: Send + Sync + 'static {
         Vec::new()
     }
 
+    fn session_folders(&self, _session: &SessionId) -> Vec<PathBuf> {
+        Vec::new()
+    }
+
     fn set_session_origin(&self, _session: &SessionId, _plugin: Option<&str>) -> Result<()> {
         Ok(())
     }
@@ -295,6 +299,7 @@ impl PluginProcess {
             ("ALTON_PLUGIN_PROTOCOL", PROTOCOL_VERSION.to_owned()),
         ];
         let spawned = sandbox::spawn_child(&SpawnConfig {
+            plugin_id: &ctx.plugin_id,
             program,
             args,
             current_dir: plugin_dir,

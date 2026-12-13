@@ -253,10 +253,7 @@ mod tests {
         {
             let link = bin.join("codex-acp");
             std::os::unix::fs::symlink(&entry, &link).unwrap();
-            assert_eq!(
-                bundled_codex_version(&[link.to_string_lossy().into_owned()]).as_deref(),
-                Some("0.176.1")
-            );
+            assert_eq!(bundled_codex_version(&[link.to_string_lossy().into_owned()]).as_deref(), Some("0.176.1"));
         }
 
         // Direct node invocation with entrypoint as second arg.
@@ -307,10 +304,7 @@ mod tests {
         let newer_bin = dir.join("codex-newer");
         write_script(&newer_bin, "#!/bin/sh\necho 'codex-cli 0.177.1'\n");
         assert!(is_codex_cli(&newer_bin));
-        assert_eq!(
-            newer_global_codex_with(&server, &newer_bin).as_deref(),
-            Some(newer_bin.to_string_lossy().as_ref())
-        );
+        assert_eq!(newer_global_codex_with(&server, &newer_bin).as_deref(), Some(newer_bin.to_string_lossy().as_ref()));
 
         // Symlink retargeting (like `brew upgrade codex`) invalidates the version cache.
         let v_old = dir.join("cellar-0.176.1");

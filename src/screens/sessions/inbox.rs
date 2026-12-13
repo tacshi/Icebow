@@ -264,9 +264,7 @@ pub(super) fn inbox(desk: Desk, rex_open: rex::Open) -> (impl IntoElement, impl 
         .child(when(show_rex_other_group, move || {
             let quiet_empty = when(
                 move || {
-                    other_rex.with(Vec::is_empty)
-                        && ready_rex.with(Vec::is_empty)
-                        && offline_rex.with(Vec::is_empty)
+                    other_rex.with(Vec::is_empty) && ready_rex.with(Vec::is_empty) && offline_rex.with(Vec::is_empty)
                 },
                 move || label("No open sessions", Type::Meta).px_3p5().py_1().text_color(|| theme().muted_foreground),
             );
@@ -299,8 +297,9 @@ pub(super) fn inbox(desk: Desk, rex_open: rex::Open) -> (impl IntoElement, impl 
                     move || ready_rex.get(),
                     |(k, _, _)| k.clone(),
                     move |entry, _| {
-                        entry.with_untracked(|(_, host, detail)| {
-                            rex::ready_host_row(desk, *host, rex_open, detail.clone()).into_element()
+                        dynamic(move || {
+                            let (host, detail) = entry.with(|(_, host, detail)| (*host, detail.clone()));
+                            untracked(|| rex::ready_host_row(desk, host, rex_open, detail).into_element())
                         })
                     },
                 );
@@ -314,7 +313,10 @@ pub(super) fn inbox(desk: Desk, rex_open: rex::Open) -> (impl IntoElement, impl 
                     move || offline_rex.get(),
                     |(k, _)| k.clone(),
                     move |entry, _| {
-                        entry.with_untracked(|(_, detail)| rex::offline_host_row(desk, detail.clone()).into_element())
+                        dynamic(move || {
+                            let detail = entry.with(|(_, detail)| detail.clone());
+                            untracked(|| rex::offline_host_row(desk, detail).into_element())
+                        })
                     },
                 );
                 view().pt_1().px_1().gap_1().child(offline_list)

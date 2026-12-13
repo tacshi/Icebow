@@ -1,6 +1,7 @@
 use std::{
     collections::{HashMap, HashSet},
     path::PathBuf,
+    sync::OnceLock,
 };
 
 use alton_proto::{
@@ -68,22 +69,92 @@ impl Of {
 /// see its host's screen.
 #[derive(Debug, Clone, PartialEq, Eq)]
 enum Heard {
-    Open { of: Of, session: SessionId },
-    Choose { of: Of, session: SessionId, request: String, choice: String },
-    Look { of: Of },
+    Open {
+        of: Of,
+        session: SessionId,
+    },
+    Choose {
+        of: Of,
+        session: SessionId,
+        request: String,
+        choice: String,
+    },
+    Look {
+        of: Of,
+    },
     #[cfg_attr(not(any(target_os = "macos", target_os = "ios")), allow(dead_code))]
-    Rex { of: Of },
+    Rex {
+        of: Of,
+    },
 }
 
 const ALLOW: &str = "Allow once";
 const DENY: &str = "Deny";
 const BETWEEN: char = '\u{1f}';
 
+pub(super) fn local_notice_token() -> &'static str {
+    static TOKEN: OnceLock<String> = OnceLock::new();
+    TOKEN.get_or_init(|| {
+        let mut raw = [0u8; 32];
+        #[cfg(any(target_os = "macos", target_os = "ios"))]
+        {
+            unsafe extern "C" {
+                fn arc4random_buf(buf: *mut std::ffi::c_void, nbytes: usize);
+            }
+            unsafe {
+                arc4random_buf(raw.as_mut_ptr().cast(), raw.len());
+            }
+        }
+        #[cfg(windows)]
+        {
+            const BCRYPT_USE_SYSTEM_PREFERRED_RNG: u32 = 0x0000_0002;
+            #[link(name = "bcrypt")]
+            unsafe extern "system" {
+                fn BCryptGenRandom(
+                    h_algorithm: *mut std::ffi::c_void,
+                    pb_buffer: *mut u8,
+                    cb_buffer: u32,
+                    dw_flags: u32,
+                ) -> i32;
+            }
+            let status = unsafe {
+                BCryptGenRandom(
+                    std::ptr::null_mut(),
+                    raw.as_mut_ptr(),
+                    raw.len() as u32,
+                    BCRYPT_USE_SYSTEM_PREFERRED_RNG,
+                )
+            };
+            assert_eq!(status, 0, "BCryptGenRandom failed: {status:#x}");
+        }
+        #[cfg(all(unix, not(any(target_os = "macos", target_os = "ios"))))]
+        {
+            use std::io::Read;
+            let mut file = std::fs::File::open("/dev/urandom").expect("/dev/urandom unavailable");
+            file.read_exact(&mut raw).expect("failed to read /dev/urandom");
+        }
+        raw.iter().map(|b| format!("{b:02x}")).collect()
+    })
+}
+
+pub(super) fn constant_time_eq_hex(a: &str, b: &str) -> bool {
+    let ab = a.as_bytes();
+    let bb = b.as_bytes();
+    if ab.len() != bb.len() || ab.is_empty() {
+        return false;
+    }
+    let mut diff = 0u8;
+    for (x, y) in ab.iter().zip(bb.iter()) {
+        diff |= x ^ y;
+    }
+    diff == 0
+}
+
 impl Answers {
     #[cfg(any(target_os = "windows", test))]
     fn named(&self, choice: &str) -> String {
         let home = self.home.to_string_lossy();
-        ["answer", choice, &self.request, &self.session.0, &home].join(&BETWEEN.to_string())
+        ["answer", local_notice_token(), choice, &self.request, &self.session.0, &home].join(&BETWEEN.to_string())
     }
 }
 
@@ -92,7 +163,15 @@ fn answer_naming(id: &str) -> Option<Heard> {
     if parts.next()? != "answer" {
         return None;
     }
+    let token = parts.next()?;
+    if !constant_time_eq_hex(token, local_notice_token()) {
+        log::warn!("notices: rejected unverified toast action");
+        return None;
+    }
     let (choice, request, session, home) = (parts.next()?, parts.next()?, parts.next()?, parts.next()?);
+    if parts.next().is_some() {
+        return None;
+    }
     let session = SessionId(session.to_owned());
     let (of, request, choice) = (Of::Home(PathBuf::from(home)), request.to_owned(), choice.to_owned());
     Some(Heard::Choose { of, session, request, choice })
@@ -460,6 +539,22 @@ mod tests {
         };
         assert_eq!(answer_naming(&answers.named(&answers.allow)), Some(chosen("allow_once")));
         assert_eq!(answer_naming(&answers.named(&answers.deny)), Some(chosen("reject")));
+        assert_eq!(local_notice_token().len(), 64);
+        assert!(answers.named(&answers.allow).contains(local_notice_token()));
+        // Forged toast arguments without the per-process 256-bit token or with a wrong token must be rejected.
+        let without_token =
+            ["answer", "allow_once", "r1", "w12", "/Users/ada/.alton/hosts/the studio: PC"].join(&BETWEEN.to_string());
+        let wrong_token = [
+            "answer",
+            "0000000000000000000000000000000000000000000000000000000000000000",
+            "allow_once",
+            "r1",
+            "w12",
+            "/Users/ada/.alton/hosts/the studio: PC",
+        ]
+        .join(&BETWEEN.to_string());
+        assert_eq!(answer_naming(&without_token), None);
+        assert_eq!(answer_naming(&wrong_token), None);
         assert_eq!(answer_naming("session:w12:/Users/ada/.alton"), None);
     }
 

@@ -105,9 +105,7 @@ fn now(seen: Memo<Glanced>, state: impl Fn() -> SessionState + Copy + 'static) -
     let mark = |stands: TileMark| match stands {
         TileMark::Running(kind) => running_glyph(kind),
         TileMark::Waiting => view().size(px(7.0)).rounded_full().bg(|| tokens::ink(Ink::Attention)).into_element(),
-        TileMark::Done => {
-            view().text_color(|| tokens::ink(Ink::Success)).child(icon(Icon::Check, 14.0)).into_element()
-        }
+        TileMark::Done => view().text_color(|| tokens::ink(Ink::Success)).child(icon(Icon::Check, 14.0)).into_element(),
         TileMark::Stopped => view().size(px(7.0)).rounded(px(1.5)).bg(|| theme().muted_foreground).into_element(),
     };
     let shown = computed(move || match state() {

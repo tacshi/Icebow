@@ -2,25 +2,26 @@
 //! openers (`Call::OpenIn`), MCP manifest synthesis, and Creator Mode (`propose_plugin`) staging.
 
 use std::{
-    collections::{BTreeMap, HashMap},
+    collections::{BTreeMap, HashMap, HashSet},
     path::{Path, PathBuf},
     process::Stdio,
     sync::{
-        Mutex,
+        Arc, Mutex,
         atomic::{AtomicU64, Ordering},
     },
 };
 
 use alton_proto::{
-    AgentOffer, AgentQuota, Choice, ChoiceKind, FileChangeKind, Opener, PluginProposal, PluginSummary, PluginTier,
-    Request, RequestDetail, SessionId, valid_plugin_id,
+    AgentOffer, AgentQuota, CanvasFocus, CanvasScope, Choice, ChoiceKind, FileChangeKind, Opener, PluginProposal,
+    PluginSummary, PluginTier, Request, RequestDetail, SessionId, valid_plugin_id,
 };
-use anyhow::{Context, Result, bail};
+use anyhow::{Context, Result, anyhow, bail};
 use serde_json::{Value, json};
 
 use super::{
+    CanvasUpsert, INSTALL_SEQ, PluginManager, PluginSlot,
     intercept::is_valid_manifest_env_key,
-    manifest::{DeclaredOpener, DeclaredProvider, MANIFEST_FILE, PluginManifest, is_safe_relative},
+    manifest::{DeclaredOpener, DeclaredProvider, MANIFEST_FILE, PluginManifest, PluginSource, is_safe_relative},
     secrets::SecretVault,
     triggers::now_unix_ms,
 };
@@ -532,6 +533,24 @@ fn resolve_session_source_dir(raw: &str, session_folders: &[PathBuf]) -> Result<
 }
 
 fn describe_fs_mode(mode: &str) -> &'static str {
+    #[cfg(windows)]
+    {
+        return match mode {
+            "worktree_read" => {
+                "worktree_read (Windows Low-IL restricted token: reads host/worktrees; writes only plugin data + %TEMP%; ~/.alton & sibling plugins sealed)"
+            }
+            "worktree_write" => {
+                "worktree_write (Windows Low-IL restricted token: reads host/worktrees; writes plugin data + %TEMP% unless worktrees allow Low-IL writes; ~/.alton & sibling plugins sealed)"
+            }
+            "host" => {
+                "host (Windows Low-IL restricted token: reads host filesystem; writes Low-IL writable dirs + plugin data; ~/.alton & sibling plugins sealed)"
+            }
+            _ => {
+                "none (Windows AppContainer or Low-IL restricted token: writes only plugin data + %TEMP%; ~/.alton & sibling plugins sealed)"
+            }
+        };
+    }
+    #[cfg(not(windows))]
     match mode {
         "worktree_read" => "worktree_read (reads system + session worktrees; writes only plugin data + /tmp)",
         "worktree_write" => "worktree_write (reads/writes session worktrees + plugin data)",
@@ -683,5 +702,164 @@ pub(crate) fn build_plugin_delete_request(existing: &PluginSummary, summary: &st
         questions: Vec::new(),
         details: Vec::new(),
         errand: None,
+    }
+}
+
+impl PluginManager {
+    pub(crate) async fn add_mcp_plugin(
+        &self,
+        id: &str,
+        name: Option<&str>,
+        command: &[String],
+        env: &BTreeMap<String, String>,
+        secret_env: &BTreeMap<String, String>,
+    ) -> Result<PluginSummary> {
+        let manifest_text = synthesize_mcp_manifest_json(id, name, command, env, secret_env)?;
+        std::fs::create_dir_all(&self.plugins_root)?;
+        let seq = INSTALL_SEQ.fetch_add(1, Ordering::Relaxed);
+        let staging = self.plugins_root.join(format!(".mcp-stage-{id}-{}-{seq}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&staging);
+        std::fs::create_dir_all(&staging)?;
+        std::fs::write(staging.join(MANIFEST_FILE), manifest_text)?;
+        let res = self.install_from_dir_with_source(&staging, PluginSource::Mcp, false).await;
+        let _ = std::fs::remove_dir_all(&staging);
+        res
+    }
+
+    pub(crate) fn stage_proposal(
+        &self,
+        proposal: &PluginProposal,
+        session_folders: &[PathBuf],
+    ) -> Result<StagedPluginProposal> {
+        let has_stored_secrets = self.secrets.has_any_for_plugin(proposal.id.trim());
+        stage_plugin_proposal(proposal, session_folders, &self.plugins_root, has_stored_secrets)
+    }
+
+    pub(crate) async fn apply_staged_proposal(&self, staged: StagedPluginProposal) -> Result<PluginSummary> {
+        let source = staged.manifest.update.as_ref().and_then(|u| u.to_source()).unwrap_or(PluginSource::Custom);
+        self.install_from_dir_with_source(&staged.dir, source, false).await
+    }
+
+    pub(crate) fn record_provider_quota(&self, plugin: &str, agent_id: &str, quota: AgentQuota) -> Result<()> {
+        let slot = self.get_slot(plugin)?;
+        let clean_agent = agent_id.trim();
+        if !slot.manifest.providers.iter().any(|p| p.id == clean_agent) {
+            bail!(
+                "Plugin `{plugin}` cannot report quota for `{clean_agent}`; only providers declared in its own `manifest.providers` are allowed."
+            );
+        }
+        self.quotas.report(plugin, clean_agent, quota);
+        Ok(())
+    }
+
+    pub(crate) fn provider_entries(&self, disabled_agents: &HashSet<String>) -> Vec<PluginProviderEntry> {
+        let slots: Vec<Arc<PluginSlot>> = self
+            .slots
+            .read()
+            .unwrap_or_else(|p| p.into_inner())
+            .values()
+            .filter(|s| s.enabled && !s.manifest.providers.is_empty())
+            .cloned()
+            .collect();
+        let mut out = Vec::new();
+        for slot in slots {
+            for prov in &slot.manifest.providers {
+                let quota = self.quotas.get_for_plugin(&slot.manifest.id, &prov.id);
+                let is_disabled = disabled_agents.contains(&prov.id);
+                out.push(build_provider_entry(
+                    &slot.dir,
+                    &slot.manifest.id,
+                    &slot.manifest.name,
+                    prov,
+                    &self.secrets,
+                    quota,
+                    is_disabled,
+                ));
+            }
+        }
+        out
+    }
+
+    pub(crate) fn openers(&self, local_screen: bool) -> Vec<Opener> {
+        let slots: Vec<Arc<PluginSlot>> = self
+            .slots
+            .read()
+            .unwrap_or_else(|p| p.into_inner())
+            .values()
+            .filter(|s| s.enabled && !s.manifest.openers.is_empty())
+            .cloned()
+            .collect();
+        let mut out = Vec::new();
+        for slot in slots {
+            for op in &slot.manifest.openers {
+                if let Some(entry) = opener_entry(&slot.manifest.id, op, local_screen) {
+                    out.push(entry);
+                }
+            }
+        }
+        out
+    }
+
+    pub(crate) fn open_in(&self, opener_raw: &str, local_screen: bool, target: PluginOpenTarget<'_>) -> Result<bool> {
+        let Some((plugin_id, opener_id)) = parse_plugin_opener_id(opener_raw) else {
+            return Ok(false);
+        };
+        let slot = self.get_slot(plugin_id)?;
+        if !slot.enabled {
+            bail!("Plugin `{plugin_id}` is disabled.");
+        }
+        let opener = slot
+            .manifest
+            .openers
+            .iter()
+            .find(|o| o.id == opener_id)
+            .ok_or_else(|| anyhow!("Plugin `{plugin_id}` has no opener `{opener_id}`."))?;
+        if let Some(canvas_slug) = &opener.canvas {
+            let patch_state =
+                build_canvas_opener_state(target.session, target.worktree, target.changed_files, target.patch_text);
+            let existing = self.bridge.canvas_read(&CanvasScope::Host, plugin_id, canvas_slug, true);
+            match existing {
+                Ok(cur) => {
+                    let mut merged_state = cur.get("state").cloned().unwrap_or_else(|| json!({}));
+                    alton_proto::merge_json_state(&mut merged_state, patch_state);
+                    let html = cur["html"].as_str().unwrap_or_default().to_owned();
+                    let title = cur["title"].as_str().unwrap_or(opener.name.as_str()).to_owned();
+                    let _ = self.bridge.canvas_open(CanvasUpsert {
+                        scope: &CanvasScope::Host,
+                        producer: plugin_id,
+                        id: canvas_slug,
+                        title: &title,
+                        html: &html,
+                        state: &merged_state,
+                        focus: CanvasFocus::Auto,
+                    })?;
+                }
+                Err(_) => {
+                    let seed = slot
+                        .manifest
+                        .seed_canvases(&slot.dir)?
+                        .into_iter()
+                        .find(|c| &c.id == canvas_slug)
+                        .ok_or_else(|| anyhow!("Canvas `{canvas_slug}` not found in plugin `{plugin_id}`."))?;
+                    let mut merged_state = seed.state;
+                    alton_proto::merge_json_state(&mut merged_state, patch_state);
+                    let _ = self.bridge.canvas_open(CanvasUpsert {
+                        scope: &CanvasScope::Host,
+                        producer: plugin_id,
+                        id: canvas_slug,
+                        title: &seed.title,
+                        html: &seed.html,
+                        state: &merged_state,
+                        focus: CanvasFocus::Auto,
+                    })?;
+                }
+            }
+            return Ok(true);
+        }
+        if !local_screen {
+            bail!("Desktop command openers run on the host computer's own screen.");
+        }
+        execute_command_opener(&slot.dir, &opener.command, target.worktree, target.landings)?;
+        Ok(true)
     }
 }

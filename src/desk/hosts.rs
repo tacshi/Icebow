@@ -26,7 +26,7 @@ pub(super) fn keeps(phone: bool) -> PathBuf {
 pub(super) static KEPT: std::sync::OnceLock<PathBuf> = std::sync::OnceLock::new();
 
 /// The folder this device keeps the host `id` in, once a desk has started.
-#[cfg(any(target_os = "macos", target_os = "ios"))]
+#[cfg(target_os = "ios")]
 pub(crate) fn home_of(id: &HostId) -> Option<PathBuf> {
     let home = KEPT.get()?;
     let kept = std::iter::once(home.clone()).chain(alton_link::others(home));

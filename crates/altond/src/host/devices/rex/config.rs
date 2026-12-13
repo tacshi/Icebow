@@ -1,13 +1,18 @@
 //! Rex host configuration persistence, hostname normalization, and message formatting helpers.
 
-use std::path::{Path, PathBuf};
+use std::{
+    collections::HashMap,
+    path::{Path, PathBuf},
+};
 
 use alton_proto::{EmbeddedTailscaleStatus, RexHostConfig};
 use anyhow::{Context, Result, bail};
+use serde::{Deserialize, Serialize};
 
 use super::client::RexPerformRequest;
 
 const REX_CONFIG_FILE: &str = "rex.json";
+const REX_DISCOVERED_OVERRIDES_FILE: &str = "rex-discovered.json";
 const BRACKETED_PASTE_START: &str = "\x1b[200~";
 const BRACKETED_PASTE_END: &str = "\x1b[201~";
 
@@ -55,6 +60,104 @@ pub(super) fn format_inbound_rex_message(
     format!("{header}\n\n{body}{reply_hint}")
 }
 
+/// Strips terminal control bytes (C0 `\x00..=\x08`, `\x0b..=\x0c`, `\x0e..=\x1f`, DEL `\x7f`,
+/// C1 `\u{0080}..=\u{009f}`, and embedded bracketed-paste markers) from untrusted automated
+/// `reply_back` text so prompt-injected agent output cannot send Ctrl-C, Ctrl-D, Ctrl-Z, or raw
+/// ANSI/OSC escape sequences to a Rex terminal.
+pub(super) fn sanitize_reply_back_text(raw: &str) -> String {
+    let stripped = raw
+        .replace(BRACKETED_PASTE_START, "")
+        .replace(BRACKETED_PASTE_END, "")
+        .replace("\r\n", "\n")
+        .replace('\r', "\n");
+    stripped
+        .chars()
+        .filter(
+            |&c| !matches!(c, '\x00'..='\x08' | '\x0b'..='\x0c' | '\x0e'..='\x1f' | '\x7f' | '\u{0080}'..='\u{009f}'),
+        )
+        .collect()
+}
+
+/// Encodes sanitized automated `reply_back` text strictly inside bracketed paste markers.
+pub(super) fn encode_reply_back_input(text: &str) -> (String, bool) {
+    let clean = sanitize_reply_back_text(text);
+    let body = clean.trim_end_matches('\n');
+    if body.is_empty() {
+        return (String::new(), false);
+    }
+    (format!("{BRACKETED_PASTE_START}{body}{BRACKETED_PASTE_END}"), true)
+}
+
+fn is_shell_program_name(name: &str) -> bool {
+    let base = name.trim().rsplit(['/', '\\']).next().unwrap_or(name).trim_start_matches('-').to_ascii_lowercase();
+    matches!(
+        base.as_str(),
+        "shell"
+            | "sh"
+            | "bash"
+            | "zsh"
+            | "fish"
+            | "nu"
+            | "nushell"
+            | "pwsh"
+            | "pwsh.exe"
+            | "powershell"
+            | "powershell.exe"
+            | "cmd"
+            | "cmd.exe"
+            | "dash"
+            | "ksh"
+            | "tcsh"
+            | "csh"
+    )
+}
+
+fn is_bare_shell_title(title: &str) -> bool {
+    let trimmed = title.trim();
+    if trimmed.is_empty() {
+        return false;
+    }
+    if is_shell_program_name(trimmed) {
+        return true;
+    }
+    let first_token = trimmed.split_whitespace().next().unwrap_or(trimmed);
+    is_shell_program_name(first_token)
+}
+
+fn title_looks_like_coding_agent(title: &str) -> bool {
+    let low = title.to_ascii_lowercase();
+    const KNOWN_AGENTS: &[&str] =
+        &["claude", "codex", "opencode", "aider", "gemini", "amp", "goose", "cursor", "antigravity", "agy", "alton"];
+    low.split(|c: char| !c.is_ascii_alphanumeric()).filter(|tok| !tok.is_empty()).any(|tok| KNOWN_AGENTS.contains(&tok))
+}
+
+/// Verifies whether a Rex terminal pane is actively running a TUI / coding agent expecting a reply
+/// rather than an idle interactive shell prompt where submitting text + `\r` would execute shell commands.
+pub(super) fn is_safe_reply_back_pane(
+    title: Option<&str>,
+    program_state: Option<&str>,
+    program_kind: Option<&str>,
+) -> bool {
+    if let Some(kind) = program_kind.map(str::trim).filter(|s| !s.is_empty())
+        && is_shell_program_name(kind)
+    {
+        return false;
+    }
+    let bare_shell_title = title.is_some_and(is_bare_shell_title);
+    if let Some(state) = program_state.map(str::trim).filter(|s| !s.is_empty()) {
+        let state_low = state.to_ascii_lowercase();
+        let has_non_shell_kind = program_kind.map(str::trim).is_some_and(|k| !k.is_empty());
+        if bare_shell_title && !has_non_shell_kind {
+            return false;
+        }
+        return matches!(state_low.as_str(), "working" | "blocked" | "waiting" | "idle" | "done");
+    }
+    matches!(
+        title.map(str::trim).filter(|s| !s.is_empty()),
+        Some(t) if !bare_shell_title && title_looks_like_coding_agent(t)
+    )
+}
+
 /// Formats an Alton session's completed reply for automatic `reply_back` delivery into a Rex pane.
 pub(super) fn format_outbound_rex_reply(
     computer: Option<&str>,
@@ -63,11 +166,16 @@ pub(super) fn format_outbound_rex_reply(
     reply_text: Option<&str>,
     active_client_label: &str,
 ) -> String {
-    let where_str = computer.map(str::trim).filter(|s| !s.is_empty()).unwrap_or("Alton");
-    let header = format!("[From Alton ({where_str} · session {alton_session_id} · {state})]");
-    let body = reply_text.map(str::trim).filter(|s| !s.is_empty()).unwrap_or("(no text reply)");
+    let clean_computer = computer.map(sanitize_reply_back_text);
+    let where_str = clean_computer.as_deref().map(str::trim).filter(|s| !s.is_empty()).unwrap_or("Alton");
+    let clean_session = sanitize_reply_back_text(alton_session_id);
+    let clean_state = sanitize_reply_back_text(state);
+    let clean_label = sanitize_reply_back_text(active_client_label);
+    let clean_reply = reply_text.map(sanitize_reply_back_text);
+    let header = format!("[From Alton ({where_str} · session {clean_session} · {clean_state})]");
+    let body = clean_reply.as_deref().map(str::trim).filter(|s| !s.is_empty()).unwrap_or("(no text reply)");
     format!(
-        "{header}\n\n{body}\n\n(To continue this thread, run: rex -C {active_client_label} do alton.message_session session={alton_session_id} message=\"...\" reply_back=true --json)"
+        "{header}\n\n{body}\n\n(To continue this thread, run: rex -C {clean_label} do alton.message_session session={clean_session} message=\"...\" reply_back=true --json)"
     )
 }
 
@@ -201,8 +309,25 @@ pub(super) fn make_rex_id(host: &str, existing: &[RexHostConfig]) -> String {
     make_rex_id_among(host, &ids)
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub(super) struct DiscoveredHostOverride {
+    pub enabled: bool,
+    pub notify_blocked: bool,
+}
+
+pub(super) fn discovered_override_key(parent_id: &str, rex_entry_id: Option<&str>, label: &str) -> String {
+    match rex_entry_id.map(str::trim).filter(|s| !s.is_empty()) {
+        Some(entry_id) => format!("{parent_id}::id:{entry_id}"),
+        None => format!("{parent_id}::label:{}", label.trim().to_ascii_lowercase()),
+    }
+}
+
 fn config_path(home: &Path) -> PathBuf {
     home.join(REX_CONFIG_FILE)
+}
+
+fn discovered_overrides_path(home: &Path) -> PathBuf {
+    home.join(REX_DISCOVERED_OVERRIDES_FILE)
 }
 
 pub(super) fn load_configs(home: &Path) -> Vec<RexHostConfig> {
@@ -210,11 +335,28 @@ pub(super) fn load_configs(home: &Path) -> Vec<RexHostConfig> {
 }
 
 pub(super) fn save_configs(home: &Path, configs: &[RexHostConfig]) -> Result<()> {
-    let path = config_path(home);
+    write_private_json(&config_path(home), configs)
+}
+
+pub(super) fn load_discovered_overrides(home: &Path) -> HashMap<String, DiscoveredHostOverride> {
+    std::fs::read(discovered_overrides_path(home))
+        .ok()
+        .and_then(|bytes| serde_json::from_slice(&bytes).ok())
+        .unwrap_or_default()
+}
+
+pub(super) fn save_discovered_overrides(
+    home: &Path,
+    overrides: &HashMap<String, DiscoveredHostOverride>,
+) -> Result<()> {
+    write_private_json(&discovered_overrides_path(home), overrides)
+}
+
+fn write_private_json<T: Serialize + ?Sized>(path: &Path, value: &T) -> Result<()> {
     if let Some(parent) = path.parent() {
         std::fs::create_dir_all(parent)?;
     }
-    let bytes = serde_json::to_vec_pretty(configs)?;
+    let bytes = serde_json::to_vec_pretty(value)?;
     let tmp = path.with_extension(format!("json.tmp.{}", std::process::id()));
     #[cfg(unix)]
     {
@@ -228,6 +370,6 @@ pub(super) fn save_configs(home: &Path, configs: &[RexHostConfig]) -> Result<()>
     }
     #[cfg(not(unix))]
     std::fs::write(&tmp, &bytes)?;
-    std::fs::rename(&tmp, &path).with_context(|| format!("write {}", path.display()))?;
+    std::fs::rename(&tmp, path).with_context(|| format!("write {}", path.display()))?;
     Ok(())
 }

@@ -8,7 +8,7 @@ use crate::ui::{
     chip::{agent_chip, agent_spoken, unpraised},
     icons::{Icon, icon, icon_of},
     motion,
-    settings::Pick,
+    settings::choices::Pick,
     text::{STRONG, Type, label},
     tokens::{self, Corner, Ink},
     widgets::quota::quota_glance,

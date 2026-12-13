@@ -52,23 +52,31 @@ fn service_name(plugin_id: &str) -> String {
     format!("app.capyvibe.alton.plugin.{plugin_id}")
 }
 
+pub(super) type DirSealer = fn(&Path) -> Result<()>;
+
 /// Manages configured secret metadata (`index.json`) and secret values in the OS Keychain
 /// (with a `0600` local vault fallback inside `<ALTON_HOME>/plugins/secrets`, masked from all plugins).
 pub(super) struct SecretVault {
     root: PathBuf,
+    sealer: Option<DirSealer>,
     configured: Mutex<BTreeMap<String, BTreeSet<String>>>,
 }
 
 impl SecretVault {
+    #[cfg(test)]
     pub(super) fn open(plugins_root: &Path) -> Result<Self> {
+        Self::open_with_sealer(plugins_root, None)
+    }
+
+    pub(super) fn open_with_sealer(plugins_root: &Path, sealer: Option<DirSealer>) -> Result<Self> {
         let root = plugins_root.join("secrets");
-        ensure_private_dir(&root)?;
+        ensure_private_dir(&root, sealer)?;
         let index_path = root.join(INDEX_FILE);
         let configured = std::fs::read_to_string(&index_path)
             .ok()
             .and_then(|raw| serde_json::from_str(&raw).ok())
             .unwrap_or_default();
-        Ok(Self { root, configured: Mutex::new(configured) })
+        Ok(Self { root, sealer, configured: Mutex::new(configured) })
     }
 
     pub(super) fn is_configured(&self, plugin_id: &str, key: &str) -> bool {
@@ -171,7 +179,7 @@ impl SecretVault {
     }
 
     fn write_file_secret(&self, plugin_id: &str, key: &str, value: Option<&str>) -> Result<()> {
-        ensure_private_dir(&self.root)?;
+        ensure_private_dir(&self.root, self.sealer)?;
         let dst = self.plugin_vault_path(plugin_id);
         let mut map: BTreeMap<String, String> =
             std::fs::read_to_string(&dst).ok().and_then(|raw| serde_json::from_str(&raw).ok()).unwrap_or_default();
@@ -201,7 +209,7 @@ impl SecretVault {
     }
 
     fn save_index(&self, map: &BTreeMap<String, BTreeSet<String>>) -> Result<()> {
-        ensure_private_dir(&self.root)?;
+        ensure_private_dir(&self.root, self.sealer)?;
         let dst = self.root.join(INDEX_FILE);
         let seq = VAULT_TMP_SEQ.fetch_add(1, Ordering::Relaxed);
         let tmp = self.root.join(format!("index.json.tmp.{}.{seq}", std::process::id()));
@@ -211,16 +219,15 @@ impl SecretVault {
     }
 }
 
-fn ensure_private_dir(dir: &Path) -> Result<()> {
+fn ensure_private_dir(dir: &Path, sealer: Option<DirSealer>) -> Result<()> {
     std::fs::create_dir_all(dir).with_context(|| format!("could not create {}", dir.display()))?;
     #[cfg(unix)]
     {
         use std::os::unix::fs::PermissionsExt;
         let _ = std::fs::set_permissions(dir, std::fs::Permissions::from_mode(0o700));
     }
-    #[cfg(windows)]
-    {
-        let _ = super::sandbox::seal_private_dir(dir);
+    if let Some(seal) = sealer {
+        let _ = seal(dir);
     }
     Ok(())
 }

@@ -117,8 +117,9 @@ fn run_all(phase: &str, commands: &[String], origin: &Path, at: &Path, branch: &
 fn run_one(phase: &str, script: &str, origin: &Path, at: &Path, branch: &str, timeout: Duration) -> Result<()> {
     #[cfg(unix)]
     let mut command = {
+        use std::os::unix::process::CommandExt;
         let mut c = Command::new("sh");
-        c.arg("-c").arg(script);
+        c.arg("-c").arg(script).process_group(0);
         c
     };
     #[cfg(windows)]
@@ -154,7 +155,7 @@ fn run_one(phase: &str, script: &str, origin: &Path, at: &Path, branch: &str, ti
             Ok(Some(status)) => break status,
             Ok(None) => {
                 if started.elapsed() >= timeout {
-                    let _ = child.kill();
+                    kill_hook_process(&mut child);
                     let _ = child.wait();
                     let _ = stdout_reader.join();
                     let _ = stderr_reader.join();
@@ -163,7 +164,7 @@ fn run_one(phase: &str, script: &str, origin: &Path, at: &Path, branch: &str, ti
                 std::thread::sleep(POLL);
             }
             Err(why) => {
-                let _ = child.kill();
+                kill_hook_process(&mut child);
                 let _ = child.wait();
                 let _ = stdout_reader.join();
                 let _ = stderr_reader.join();
@@ -185,10 +186,23 @@ fn run_one(phase: &str, script: &str, origin: &Path, at: &Path, branch: &str, ti
     bail!("worktree {phase} hook `{script}` exited with {status}: {detail}");
 }
 
+fn kill_hook_process(child: &mut std::process::Child) {
+    #[cfg(unix)]
+    if let Ok(pgid) = libc::pid_t::try_from(child.id())
+        && pgid > 0
+    {
+        unsafe {
+            libc::kill(-pgid, libc::SIGKILL);
+        }
+    }
+    let _ = child.kill();
+}
+
 fn read_limited<R: Read>(reader: Option<R>) -> String {
-    let Some(reader) = reader else { return String::new() };
+    let Some(mut reader) = reader else { return String::new() };
     let mut buf = Vec::new();
-    let _ = reader.take(64 * 1024).read_to_end(&mut buf);
+    let _ = (&mut reader).take(64 * 1024).read_to_end(&mut buf);
+    let _ = std::io::copy(&mut reader, &mut std::io::sink());
     String::from_utf8_lossy(&buf).into_owned()
 }
 
@@ -202,4 +216,39 @@ fn tail_text(text: &str) -> String {
         start += 1;
     }
     format!("...{}", &trimmed[start..])
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn hook_printing_over_128_kib_succeeds_without_sigpipe_and_timeout_kills_process_group() {
+        let tmp = std::env::temp_dir().join(format!("alton-hooks-test-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&tmp);
+        std::fs::create_dir_all(&tmp).unwrap();
+
+        #[cfg(unix)]
+        {
+            // Write > 128 KiB to stdout and stderr; previously closing the pipe at 64 KiB killed the child via SIGPIPE.
+            run_one(
+                "setup",
+                "awk 'BEGIN { for (i = 0; i < 4000; i++) print \"0123456789abcdef0123456789abcdef0123456789\" }'",
+                &tmp,
+                &tmp,
+                "feat/test",
+                Duration::from_secs(10),
+            )
+            .expect("hook emitting > 128 KiB must not fail with SIGPIPE");
+
+            // Spawn a background child holding stdout open and verify timeout kills the entire process group promptly.
+            let started = Instant::now();
+            let err = run_one("setup", "(sleep 30) & wait", &tmp, &tmp, "feat/test", Duration::from_millis(120))
+                .expect_err("sleeping hook must time out");
+            assert!(err.to_string().contains("timed out"), "{err}");
+            assert!(started.elapsed() < Duration::from_secs(5), "process-group kill should prevent pipe-drain hang");
+        }
+
+        let _ = std::fs::remove_dir_all(&tmp);
+    }
 }

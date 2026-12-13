@@ -1,24 +1,25 @@
 //! OS-level subprocess sandboxing derived from `alton-plugin.json` `permissions`.
 //!
 //! - **Fail-closed default:** Refuses to spawn a plugin subprocess whenever the platform sandbox
-//!   (`sandbox-exec` on macOS, `bwrap` on Linux, Low-IL restricted token + Job Object + mandatory
-//!   label sealing on Windows) is unavailable or unsupported, unless the host operator explicitly
-//!   sets `ALTON_PLUGIN_SANDBOX=off`.
+//!   (`sandbox-exec` on macOS, `bwrap` on Linux, AppContainer / per-plugin Restricted-SID Low-IL
+//!   token + Job Object + `<ALTON_HOME>` sealing on Windows) is unavailable or unsupported, unless
+//!   the host operator explicitly sets `ALTON_PLUGIN_SANDBOX=off`.
 //! - **Control-socket & `<ALTON_HOME>` isolation:** macOS Seatbelt and Linux `bwrap` mask the
 //!   entire `<ALTON_HOME>` directory (`altond.sock`, `altond.local`, `state.sqlite*`, `roles.json`,
 //!   `plugins/secrets`, and sibling plugins), re-exposing only the plugin's own code folder
-//!   (read-only) and `ALTON_PLUGIN_DATA_DIR` (read-write), plus workspace roots when permitted.
-//!   Windows seals `<ALTON_HOME>` files (`altond.local`, `state.sqlite*`, `roles.json`) and
-//!   private directories (`plugins/secrets`, `tsnet`, `hosts`) with Medium Mandatory Level
-//!   `NO_READ_UP | NO_WRITE_UP` while running plugins in a Low-Integrity restricted token inside
-//!   a UI-restricted Job Object.
-//! - **Secret-service & credential masking:** Blocks `/usr/bin/security` and `SecurityServer` Mach
-//!   services on macOS, masks the D-Bus session bus on Linux, and denies `~/.ssh`, `~/.aws`,
-//!   `~/.gnupg`, `~/.kube`, `~/.docker`, `~/.config/gh`, `~/.netrc`, `~/.npmrc`, `~/.pypirc`,
-//!   `~/.git-credentials`, and `~/.cargo/credentials*` in every `filesystem` mode.
+//!   (read-only) and `ALTON_PLUGIN_DATA_DIR` (read-write), plus workspace roots (including
+//!   `<ALTON_HOME>/worktrees`) when permitted. Windows seals `<ALTON_HOME>` files and private
+//!   directories, isolates per-plugin code and `plugins\data\<id>` folders via per-plugin
+//!   Restricted SIDs and Protected DACLs without ever touching user repository NTFS ACLs/SACLs,
+//!   and enforces network lockdown when `permissions.network` is blocked.
+//! - **Secret-service, developer-folder & credential masking:** Blocks `/usr/bin/security` and
+//!   `SecurityServer` Mach services on macOS, masks the D-Bus session bus on Linux, blocks
+//!   developer workspace folders under `$HOME` when `filesystem == "none"`, and denies `~/.ssh`,
+//!   `~/.aws`, `~/.gnupg`, `~/.kube`, `~/.docker`, `~/.config/gh`, `~/.netrc`, `~/.npmrc`,
+//!   `~/.pypirc`, `~/.git-credentials`, and `~/.cargo/credentials*` (including canonical symlink
+//!   targets on both macOS and Linux) in every `filesystem` mode.
 
 #[cfg(windows)]
-#[path = "sandbox_windows.rs"]
 mod windows;
 
 use std::{
@@ -37,9 +38,9 @@ use tokio::{
 use super::manifest::PermissionsSpec;
 use crate::machine::terminals::job::Tree;
 
-pub(super) const SANDBOX_ENV: &str = "ALTON_PLUGIN_SANDBOX";
+pub(in crate::host::plugins) const SANDBOX_ENV: &str = "ALTON_PLUGIN_SANDBOX";
 
-pub(super) const PASSTHROUGH_OS_ENV: &[&str] = &[
+pub(in crate::host::plugins) const PASSTHROUGH_OS_ENV: &[&str] = &[
     "PATH",
     "HOME",
     "LANG",
@@ -112,8 +113,30 @@ const PERSONAL_HOME_DIRS_NON_HOST: &[&str] = &[
     "Library/Safari",
 ];
 
+/// Standard developer workspace folders under `$HOME` (matching `projects.rs` `KEPT_IN` plus common
+/// repository roots) masked when `permissions.filesystem == "none"`, while keeping `~/.nvm`,
+/// `~/.cargo`, `~/.rustup`, `~/.volta`, `~/.bun`, and `~/.local` toolchains accessible.
+const DEV_HOME_DIRS_FS_NONE: &[&str] = &[
+    "Code",
+    "code",
+    "Projects",
+    "projects",
+    "Developer",
+    "dev",
+    "src",
+    "repos",
+    "work",
+    "workspace",
+    "workspaces",
+    "git",
+    "GitHub",
+    "github",
+    "Sites",
+    "source",
+];
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(super) enum FsMode {
+pub(in crate::host::plugins) enum FsMode {
     None,
     WorktreeRead,
     WorktreeWrite,
@@ -121,7 +144,7 @@ pub(super) enum FsMode {
 }
 
 impl FsMode {
-    pub(super) fn parse(raw: &str) -> Self {
+    pub(in crate::host::plugins) fn parse(raw: &str) -> Self {
         match raw.trim() {
             "worktree_read" => Self::WorktreeRead,
             "worktree_write" => Self::WorktreeWrite,
@@ -133,32 +156,34 @@ impl FsMode {
 
 #[cfg_attr(windows, allow(dead_code))]
 #[derive(Debug, Clone)]
-pub(super) struct SandboxCommand {
-    pub(super) program: String,
-    pub(super) args: Vec<String>,
-    pub(super) sandboxed: bool,
+pub(in crate::host::plugins) struct SandboxCommand {
+    pub(in crate::host::plugins) program: String,
+    pub(in crate::host::plugins) args: Vec<String>,
+    pub(in crate::host::plugins) sandboxed: bool,
 }
 
-pub(super) struct SandboxPaths<'a> {
-    pub(super) alton_home: &'a Path,
-    pub(super) plugin_dir: &'a Path,
-    pub(super) data_dir: &'a Path,
-    pub(super) workspace_roots: &'a [PathBuf],
+pub(in crate::host::plugins) struct SandboxPaths<'a> {
+    pub(in crate::host::plugins) alton_home: &'a Path,
+    pub(in crate::host::plugins) plugin_dir: &'a Path,
+    pub(in crate::host::plugins) data_dir: &'a Path,
+    pub(in crate::host::plugins) workspace_roots: &'a [PathBuf],
 }
 
-pub(super) struct SpawnConfig<'a> {
-    pub(super) program: &'a str,
-    pub(super) args: &'a [String],
-    pub(super) current_dir: &'a Path,
-    pub(super) env: &'a BTreeMap<String, String>,
-    pub(super) extra_env: &'a [(&'a str, String)],
-    pub(super) permissions: &'a PermissionsSpec,
-    pub(super) paths: &'a SandboxPaths<'a>,
+pub(in crate::host::plugins) struct SpawnConfig<'a> {
+    #[cfg_attr(not(windows), allow(dead_code))]
+    pub(in crate::host::plugins) plugin_id: &'a str,
+    pub(in crate::host::plugins) program: &'a str,
+    pub(in crate::host::plugins) args: &'a [String],
+    pub(in crate::host::plugins) current_dir: &'a Path,
+    pub(in crate::host::plugins) env: &'a BTreeMap<String, String>,
+    pub(in crate::host::plugins) extra_env: &'a [(&'a str, String)],
+    pub(in crate::host::plugins) permissions: &'a PermissionsSpec,
+    pub(in crate::host::plugins) paths: &'a SandboxPaths<'a>,
 }
 
-pub(super) type ChildStdin = Box<dyn AsyncWrite + Unpin + Send>;
-pub(super) type ChildStdout = Box<dyn AsyncRead + Unpin + Send>;
-pub(super) type ChildStderr = Box<dyn AsyncRead + Unpin + Send>;
+pub(in crate::host::plugins) type ChildStdin = Box<dyn AsyncWrite + Unpin + Send>;
+pub(in crate::host::plugins) type ChildStdout = Box<dyn AsyncRead + Unpin + Send>;
+pub(in crate::host::plugins) type ChildStderr = Box<dyn AsyncRead + Unpin + Send>;
 
 enum ChildHandleInner {
     Tokio(Box<tokio::process::Child>),
@@ -166,7 +191,7 @@ enum ChildHandleInner {
     Windows(windows::WindowsChildHandle),
 }
 
-pub(super) struct ChildHandle(ChildHandleInner);
+pub(in crate::host::plugins) struct ChildHandle(ChildHandleInner);
 
 impl ChildHandle {
     #[cfg(windows)]
@@ -174,7 +199,7 @@ impl ChildHandle {
         Self(ChildHandleInner::Windows(child))
     }
 
-    pub(super) async fn kill_and_wait(&mut self) {
+    pub(in crate::host::plugins) async fn kill_and_wait(&mut self) {
         match &mut self.0 {
             ChildHandleInner::Tokio(child) => {
                 let _ = child.kill().await;
@@ -188,22 +213,28 @@ impl ChildHandle {
     }
 }
 
-pub(super) struct SpawnedChild {
-    pub(super) pid: Option<u32>,
-    pub(super) stdin: ChildStdin,
-    pub(super) stdout: ChildStdout,
-    pub(super) stderr: ChildStderr,
-    pub(super) tree: Option<Tree>,
-    pub(super) handle: ChildHandle,
-    pub(super) sandboxed: bool,
+pub(in crate::host::plugins) struct SpawnedChild {
+    pub(in crate::host::plugins) pid: Option<u32>,
+    pub(in crate::host::plugins) stdin: ChildStdin,
+    pub(in crate::host::plugins) stdout: ChildStdout,
+    pub(in crate::host::plugins) stderr: ChildStderr,
+    pub(in crate::host::plugins) tree: Option<Tree>,
+    pub(in crate::host::plugins) handle: ChildHandle,
+    pub(in crate::host::plugins) sandboxed: bool,
 }
 
-#[cfg(windows)]
-pub(super) fn seal_private_dir(dir: &Path) -> Result<()> {
-    windows::seal_private_dir(dir)
+pub(in crate::host::plugins) fn private_dir_sealer() -> Option<fn(&Path) -> Result<()>> {
+    #[cfg(windows)]
+    {
+        Some(windows::seal_private_dir)
+    }
+    #[cfg(not(windows))]
+    {
+        None
+    }
 }
 
-pub(super) fn sandbox_disabled_by_env() -> bool {
+pub(in crate::host::plugins) fn sandbox_disabled_by_env() -> bool {
     let disabled = std::env::var(SANDBOX_ENV)
         .ok()
         .is_some_and(|v| matches!(v.trim().to_ascii_lowercase().as_str(), "off" | "0" | "false" | "none"));
@@ -216,12 +247,8 @@ pub(super) fn sandbox_disabled_by_env() -> bool {
     disabled
 }
 
-/// Wraps `(program, args)` in an OS sandbox matching `permissions`. Fails closed unless the host
-/// operator explicitly opted into unsandboxed execution via `ALTON_PLUGIN_SANDBOX=off`.
-///
-/// The OS sandbox socket/path deny is the primary guard protecting `altond.sock`; Unix peer-cred
-/// PGID matching in `LocalDoor` acts as defense-in-depth.
-pub(super) fn availability_trouble() -> Option<&'static str> {
+/// Reports whether the platform plugin sandbox is unavailable (when not explicitly disabled).
+pub(in crate::host::plugins) fn availability_trouble() -> Option<&'static str> {
     if sandbox_disabled_by_env() {
         return None;
     }
@@ -251,7 +278,7 @@ pub(super) fn availability_trouble() -> Option<&'static str> {
             None
         } else {
             Some(
-                "Plugin OS sandbox (Windows Low-Integrity restricted token and Job Object) is unavailable; set `ALTON_PLUGIN_SANDBOX=off` to allow unsandboxed subprocess and MCP plugins.",
+                "Plugin OS sandbox (Windows restricted token and Job Object) is unavailable; set `ALTON_PLUGIN_SANDBOX=off` to allow unsandboxed subprocess and MCP plugins.",
             )
         }
     }
@@ -264,7 +291,7 @@ pub(super) fn availability_trouble() -> Option<&'static str> {
 }
 
 /// Clears `altond`'s own environment and passes only minimal OS runtime paths plus declared vars.
-pub(super) fn configure_clean_child_env(
+pub(in crate::host::plugins) fn configure_clean_child_env(
     cmd: &mut Command,
     declared_env: &BTreeMap<String, String>,
     workspace_roots: &[PathBuf],
@@ -290,7 +317,7 @@ pub(super) fn configure_clean_child_env(
 
 /// Spawns a plugin subprocess inside the platform OS sandbox (or unsandboxed only when
 /// `ALTON_PLUGIN_SANDBOX=off` is explicitly set).
-pub(super) fn spawn_child(cfg: &SpawnConfig<'_>) -> Result<SpawnedChild> {
+pub(in crate::host::plugins) fn spawn_child(cfg: &SpawnConfig<'_>) -> Result<SpawnedChild> {
     #[cfg(windows)]
     if !sandbox_disabled_by_env() {
         if !windows::is_available() {
@@ -408,7 +435,7 @@ fn wrap_command(
 }
 
 #[cfg(target_os = "macos")]
-pub(super) fn macos_seatbelt_available() -> bool {
+pub(in crate::host::plugins) fn macos_seatbelt_available() -> bool {
     static AVAILABLE: OnceLock<bool> = OnceLock::new();
     *AVAILABLE.get_or_init(|| {
         std::process::Command::new("/usr/bin/sandbox-exec")
@@ -495,12 +522,19 @@ fn allow_ancestor_metadata(rules: &mut String, base: &Path, child: &Path) {
 
 /// Builds a macOS Seatbelt SBPL profile enforcing `permissions`.
 #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
-pub(super) fn build_macos_sbpl(
+pub(in crate::host::plugins) fn build_macos_sbpl(
     permissions: &PermissionsSpec,
     paths: &SandboxPaths<'_>,
     user_home: Option<&Path>,
 ) -> String {
     let fs_mode = FsMode::parse(&permissions.filesystem);
+    if fs_mode != FsMode::None && paths.alton_home.is_dir() {
+        let _ = std::fs::create_dir_all(paths.alton_home.join("worktrees"));
+    }
+    let canon_alton_home = canonical_or_clean(paths.alton_home);
+    let canon_worktrees_root = canon_alton_home.join("worktrees");
+    let canon_user_home = user_home.map(canonical_or_clean);
+
     let mut rules = String::from("(version 1)\n(allow default)\n");
 
     // 1. Always block Keychain CLI and SecurityServer / LocalAuthentication Mach services.
@@ -562,7 +596,9 @@ pub(super) fn build_macos_sbpl(
 
     // 4. Mask personal folders when `filesystem != "host"` BEFORE opening permitted workspace roots
     //    so a workspace inside `~/Documents/...` still opens when `worktree_read`/`worktree_write`,
-    //    while unrelated personal folders stay closed.
+    //    while unrelated personal folders stay closed. When `filesystem == "none"`, also mask
+    //    standard developer workspace folders in `$HOME` and all configured project roots so user
+    //    repositories and `.env` files stay completely unreadable while `~/.nvm`, `~/.cargo`, etc. work.
     if fs_mode != FsMode::Host
         && let Some(uh_path) = user_home
     {
@@ -570,11 +606,34 @@ pub(super) fn build_macos_sbpl(
         for personal in PERSONAL_HOME_DIRS_NON_HOST {
             rules.push_str(&format!("(deny file-read* file-write* (subpath \"{uh}/{personal}\"))\n"));
         }
+        if fs_mode == FsMode::None {
+            for dev in DEV_HOME_DIRS_FS_NONE {
+                rules.push_str(&format!("(deny file-read* file-write* (subpath \"{uh}/{dev}\"))\n"));
+                let target = uh_path.join(dev);
+                if let Ok(canon_target) = std::fs::canonicalize(&target) {
+                    let escaped = sbpl_escape_str(&canon_target.to_string_lossy());
+                    if escaped != format!("{uh}/{dev}") {
+                        rules.push_str(&format!("(deny file-read* file-write* (subpath \"{escaped}\"))\n"));
+                    }
+                }
+            }
+        }
+    }
+    if fs_mode == FsMode::None {
+        for root in paths.workspace_roots {
+            let canon_root = canonical_or_clean(root);
+            if canon_root.parent().is_none()
+                || canon_root.starts_with(&canon_alton_home)
+                || canon_user_home.as_ref().is_some_and(|uh| &canon_root == uh)
+            {
+                continue;
+            }
+            let root_escaped = sbpl_escape_str(&canon_root.to_string_lossy());
+            rules.push_str(&format!("(deny file-read* file-write* (subpath \"{root_escaped}\"))\n"));
+        }
     }
 
     // 5. Open permitted workspace roots when `filesystem != "none"`.
-    let canon_alton_home = canonical_or_clean(paths.alton_home);
-    let canon_worktrees_root = canon_alton_home.join("worktrees");
     if fs_mode != FsMode::None {
         for root in paths.workspace_roots {
             let root_escaped = sbpl_escape(root);
@@ -588,7 +647,7 @@ pub(super) fn build_macos_sbpl(
     // 6. Mask `<ALTON_HOME>` AFTER general workspace roots (so even when `$HOME` is a workspace root,
     //    `~/.alton` — `altond.sock`, `altond.local`, `state.sqlite*`, `roles.json`, `plugins/secrets`,
     //    and sibling plugins — remains completely sealed), then re-open ONLY this plugin's code & data
-    //    dirs plus any active worktree strictly under `<ALTON_HOME>/worktrees`.
+    //    dirs plus `<ALTON_HOME>/worktrees` (and any active worktree under it) when `filesystem != "none"`.
     let home_escaped = sbpl_escape(paths.alton_home);
     let plugin_escaped = sbpl_escape(paths.plugin_dir);
     rules.push_str(&format!("(deny file-read* file-write* (subpath \"{home_escaped}\"))\n"));
@@ -597,9 +656,13 @@ pub(super) fn build_macos_sbpl(
     rules.push_str(&format!("(allow file-read* (subpath \"{plugin_escaped}\"))\n"));
     rules.push_str(&format!("(allow file-read* file-write* (subpath \"{data_escaped}\"))\n"));
     if fs_mode != FsMode::None {
+        let mut opened_worktrees_root = false;
         for root in paths.workspace_roots {
             let canon_root = canonical_or_clean(root);
-            if canon_root.starts_with(&canon_worktrees_root) && canon_root != canon_worktrees_root {
+            if canon_root.starts_with(&canon_worktrees_root) {
+                if canon_root == canon_worktrees_root {
+                    opened_worktrees_root = true;
+                }
                 let root_escaped = sbpl_escape_str(&canon_root.to_string_lossy());
                 allow_ancestor_metadata(&mut rules, paths.alton_home, &canon_root);
                 rules.push_str(&format!("(allow file-read* (subpath \"{root_escaped}\"))\n"));
@@ -607,6 +670,11 @@ pub(super) fn build_macos_sbpl(
                     rules.push_str(&format!("(allow file-write* (subpath \"{root_escaped}\"))\n"));
                 }
             }
+        }
+        if fs_mode == FsMode::Host && !opened_worktrees_root {
+            let wt_escaped = sbpl_escape_str(&canon_worktrees_root.to_string_lossy());
+            allow_ancestor_metadata(&mut rules, paths.alton_home, &canon_worktrees_root);
+            rules.push_str(&format!("(allow file-read* file-write* (subpath \"{wt_escaped}\"))\n"));
         }
     }
 
@@ -650,10 +718,37 @@ pub(super) fn build_macos_sbpl(
     rules
 }
 
+fn push_tmpfs_with_canonical(wrapped: &mut Vec<String>, dir: &Path) {
+    let raw = dir.to_string_lossy().into_owned();
+    wrapped.extend(["--tmpfs".to_owned(), raw.clone()]);
+    if let Ok(canon) = std::fs::canonicalize(dir)
+        && canon.is_dir()
+    {
+        let canon_str = canon.to_string_lossy().into_owned();
+        if canon_str != raw {
+            wrapped.extend(["--tmpfs".to_owned(), canon_str]);
+        }
+    }
+}
+
+fn push_devnull_with_canonical(wrapped: &mut Vec<String>, file: &Path) {
+    let raw = file.to_string_lossy().into_owned();
+    wrapped.extend(["--ro-bind".to_owned(), "/dev/null".to_owned(), raw.clone()]);
+    if let Ok(canon) = std::fs::canonicalize(file)
+        && canon.is_file()
+    {
+        let canon_str = canon.to_string_lossy().into_owned();
+        if canon_str != raw {
+            wrapped.extend(["--ro-bind".to_owned(), "/dev/null".to_owned(), canon_str]);
+        }
+    }
+}
+
 /// Builds Bubblewrap (`bwrap`) CLI arguments enforcing `permissions` on Linux across ALL `filesystem`
-/// modes (including `host`), masking `<ALTON_HOME>`, credential dirs/dotfiles, and D-Bus Secret Service.
+/// modes (including `host`), masking `<ALTON_HOME>`, credential dirs/dotfiles (and their symlink
+/// targets), developer dirs under `filesystem: "none"`, and D-Bus Secret Service.
 #[cfg_attr(not(target_os = "linux"), allow(dead_code))]
-pub(super) fn build_linux_bwrap_args(
+pub(in crate::host::plugins) fn build_linux_bwrap_args(
     program: &str,
     args: &[String],
     permissions: &PermissionsSpec,
@@ -662,6 +757,13 @@ pub(super) fn build_linux_bwrap_args(
     xdg_runtime_dir: Option<&Path>,
 ) -> Vec<String> {
     let fs_mode = FsMode::parse(&permissions.filesystem);
+    if fs_mode != FsMode::None && paths.alton_home.is_dir() {
+        let _ = std::fs::create_dir_all(paths.alton_home.join("worktrees"));
+    }
+    let canon_alton_home = canonical_or_clean(paths.alton_home);
+    let canon_worktrees_root = canon_alton_home.join("worktrees");
+    let canon_user_home = user_home.map(canonical_or_clean);
+
     let root_bind = if fs_mode == FsMode::Host { "--bind" } else { "--ro-bind" };
     let mut wrapped = vec![
         root_bind.to_owned(),
@@ -693,13 +795,31 @@ pub(super) fn build_linux_bwrap_args(
         for personal in PERSONAL_HOME_DIRS_NON_HOST {
             let candidate = uh.join(personal);
             if candidate.is_dir() {
-                wrapped.extend(["--tmpfs".to_owned(), candidate.to_string_lossy().into_owned()]);
+                push_tmpfs_with_canonical(&mut wrapped, &candidate);
+            }
+        }
+        if fs_mode == FsMode::None {
+            for dev in DEV_HOME_DIRS_FS_NONE {
+                let candidate = uh.join(dev);
+                if candidate.is_dir() {
+                    push_tmpfs_with_canonical(&mut wrapped, &candidate);
+                }
             }
         }
     }
+    if fs_mode == FsMode::None {
+        for root in paths.workspace_roots.iter().filter(|p| p.is_dir()) {
+            let canon_root = canonical_or_clean(root);
+            if canon_root.parent().is_none()
+                || canon_root.starts_with(&canon_alton_home)
+                || canon_user_home.as_ref().is_some_and(|uh| &canon_root == uh)
+            {
+                continue;
+            }
+            push_tmpfs_with_canonical(&mut wrapped, root);
+        }
+    }
 
-    let canon_alton_home = canonical_or_clean(paths.alton_home);
-    let canon_worktrees_root = canon_alton_home.join("worktrees");
     let wt_flag = if matches!(fs_mode, FsMode::WorktreeWrite | FsMode::Host) { "--bind" } else { "--ro-bind" };
 
     if fs_mode != FsMode::None {
@@ -714,7 +834,7 @@ pub(super) fn build_linux_bwrap_args(
 
     // Mask `<ALTON_HOME>` (`altond.sock`, `altond.local`, `state.sqlite*`, `plugins/secrets`, sibling plugins)
     // AFTER general workspace roots so `$HOME` in `workspace_roots` can never re-expose `<ALTON_HOME>`,
-    // then re-mount only this plugin's code dir (ro), data dir (rw), and active `<ALTON_HOME>/worktrees/*`.
+    // then re-mount only this plugin's code dir (ro), data dir (rw), and `<ALTON_HOME>/worktrees`.
     let ah = paths.alton_home.to_string_lossy().into_owned();
     let pd = paths.plugin_dir.to_string_lossy().into_owned();
     let dd = paths.data_dir.to_string_lossy().into_owned();
@@ -726,31 +846,36 @@ pub(super) fn build_linux_bwrap_args(
         wrapped.extend(["--bind".to_owned(), dd.clone(), dd]);
     }
     if fs_mode != FsMode::None {
+        let mut mounted_worktrees_root = false;
         for root in paths.workspace_roots.iter().filter(|p| p.exists()) {
             let canon_root = canonical_or_clean(root);
-            if canon_root.starts_with(&canon_worktrees_root) && canon_root != canon_worktrees_root {
+            if canon_root.starts_with(&canon_worktrees_root) {
+                if canon_root == canon_worktrees_root {
+                    mounted_worktrees_root = true;
+                }
                 let s = canon_root.to_string_lossy().into_owned();
                 wrapped.extend([wt_flag.to_owned(), s.clone(), s]);
             }
         }
+        if fs_mode == FsMode::Host && !mounted_worktrees_root && canon_worktrees_root.exists() {
+            let s = canon_worktrees_root.to_string_lossy().into_owned();
+            wrapped.extend(["--bind".to_owned(), s.clone(), s]);
+        }
     }
 
-    // Mask sensitive credential dirs & dotfiles LAST so no workspace root can uncover them.
+    // Mask sensitive credential dirs & dotfiles (and their canonical symlink targets) LAST so no
+    // workspace root or Stow/chezmoi/Nix symlink can uncover them.
     if let Some(uh) = user_home {
         for dir in SENSITIVE_HOME_DIRS {
             let candidate = uh.join(dir);
             if candidate.is_dir() {
-                wrapped.extend(["--tmpfs".to_owned(), candidate.to_string_lossy().into_owned()]);
+                push_tmpfs_with_canonical(&mut wrapped, &candidate);
             }
         }
         for file in SENSITIVE_HOME_FILES {
             let candidate = uh.join(file);
             if candidate.is_file() {
-                wrapped.extend([
-                    "--ro-bind".to_owned(),
-                    "/dev/null".to_owned(),
-                    candidate.to_string_lossy().into_owned(),
-                ]);
+                push_devnull_with_canonical(&mut wrapped, &candidate);
             }
         }
     }
@@ -875,6 +1000,104 @@ mod tests {
         let _ = std::fs::remove_dir_all(&tmp);
     }
 
+    #[test]
+    fn worktrees_root_reopens_under_alton_home_and_fs_none_masks_dev_dirs_and_linux_symlinks() {
+        let tmp = std::env::temp_dir().join(format!("alton-sbx-wt-dev-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&tmp);
+        let alton_home = tmp.join("alton-home");
+        let plugin_dir = alton_home.join("plugins/demo");
+        let data_dir = alton_home.join("plugins/data/demo");
+        let fake_home = tmp.join("user-home");
+        let external_proj = tmp.join("external-repo");
+        std::fs::create_dir_all(&plugin_dir).unwrap();
+        std::fs::create_dir_all(&data_dir).unwrap();
+        std::fs::create_dir_all(fake_home.join("Code/secret-app")).unwrap();
+        std::fs::create_dir_all(fake_home.join("Projects/client")).unwrap();
+        std::fs::create_dir_all(fake_home.join(".nvm/bin")).unwrap();
+        std::fs::create_dir_all(&external_proj).unwrap();
+
+        // 1. Bare `<ALTON_HOME>/worktrees` in `workspace_roots` must be created and re-opened after
+        //    `<ALTON_HOME>` is masked in `worktree_read` / `worktree_write`.
+        let roots = vec![alton_home.join("worktrees"), external_proj.clone()];
+        let wt_read = PermissionsSpec {
+            network: NetworkPermission::Blocked,
+            filesystem: "worktree_read".into(),
+            secrets: Vec::new(),
+        };
+        let paths = SandboxPaths {
+            alton_home: &alton_home,
+            plugin_dir: &plugin_dir,
+            data_dir: &data_dir,
+            workspace_roots: &roots,
+        };
+        let sbpl_wt = build_macos_sbpl(&wt_read, &paths, Some(&fake_home));
+        assert!(alton_home.join("worktrees").is_dir(), "worktrees dir should be created automatically");
+        let canon_ah = canonical_or_clean(&alton_home);
+        let canon_wt = canon_ah.join("worktrees");
+        let deny_ah_pos = sbpl_wt
+            .find(&format!("(deny file-read* file-write* (subpath \"{}\"))", canon_ah.display()))
+            .expect("alton_home masked");
+        let allow_wt_pos = sbpl_wt
+            .rfind(&format!("(allow file-read* (subpath \"{}\"))", canon_wt.display()))
+            .expect("worktrees root re-opened");
+        assert!(allow_wt_pos > deny_ah_pos, "SBPL must re-open <ALTON_HOME>/worktrees AFTER masking <ALTON_HOME>");
+
+        let bwrap_wt = build_linux_bwrap_args("node", &["server.mjs".into()], &wt_read, &paths, Some(&fake_home), None);
+        let mask_ah_idx = bwrap_wt.iter().position(|a| a == &alton_home.to_string_lossy()).unwrap();
+        let reopen_wt_idx =
+            bwrap_wt.iter().rposition(|a| a == &canon_wt.to_string_lossy()).expect("bwrap re-mounts worktrees root");
+        assert!(reopen_wt_idx > mask_ah_idx, "bwrap must re-mount <ALTON_HOME>/worktrees AFTER --tmpfs <ALTON_HOME>");
+
+        // 2. `filesystem: "none"` must mask `$HOME/Code`, `$HOME/Projects`, and configured project roots.
+        let fs_none =
+            PermissionsSpec { network: NetworkPermission::Blocked, filesystem: "none".into(), secrets: Vec::new() };
+        let sbpl_none = build_macos_sbpl(&fs_none, &paths, Some(&fake_home));
+        let canon_home = canonical_or_clean(&fake_home);
+        let canon_ext = canonical_or_clean(&external_proj);
+        assert!(
+            sbpl_none.contains(&format!("(deny file-read* file-write* (subpath \"{}/Code\"))", canon_home.display()))
+        );
+        assert!(
+            sbpl_none
+                .contains(&format!("(deny file-read* file-write* (subpath \"{}/Projects\"))", canon_home.display()))
+        );
+        assert!(sbpl_none.contains(&format!("(deny file-read* file-write* (subpath \"{}\"))", canon_ext.display())));
+
+        // 3. Linux symlinked dotfiles (`~/.netrc -> stow/netrc`, `~/.ssh -> stow/ssh`) must mask
+        //    BOTH the symlink path and the canonical target path.
+        #[cfg(unix)]
+        {
+            let stow = tmp.join("dotfiles-stow");
+            std::fs::create_dir_all(stow.join("ssh")).unwrap();
+            std::fs::write(stow.join("netrc"), "machine api.example.com password secret").unwrap();
+            std::os::unix::fs::symlink(stow.join("ssh"), fake_home.join(".ssh")).unwrap();
+            std::os::unix::fs::symlink(stow.join("netrc"), fake_home.join(".netrc")).unwrap();
+
+            let bwrap_none =
+                build_linux_bwrap_args("node", &["server.mjs".into()], &fs_none, &paths, Some(&fake_home), None);
+            let canon_stow_ssh = std::fs::canonicalize(stow.join("ssh")).unwrap().to_string_lossy().into_owned();
+            let canon_stow_netrc = std::fs::canonicalize(stow.join("netrc")).unwrap().to_string_lossy().into_owned();
+            assert!(
+                bwrap_none.contains(&canon_stow_ssh),
+                "bwrap must mask canonical target of symlinked ~/.ssh: {bwrap_none:?}"
+            );
+            assert!(
+                bwrap_none.contains(&canon_stow_netrc),
+                "bwrap must mask canonical target of symlinked ~/.netrc: {bwrap_none:?}"
+            );
+            assert!(
+                bwrap_none.iter().any(|a| a.ends_with("/Code")),
+                "bwrap must mask ~/Code under filesystem:none: {bwrap_none:?}"
+            );
+            assert!(
+                bwrap_none.iter().any(|a| a == &external_proj.to_string_lossy() || a == &canon_ext.to_string_lossy()),
+                "bwrap must mask configured project roots under filesystem:none: {bwrap_none:?}"
+            );
+        }
+
+        let _ = std::fs::remove_dir_all(&tmp);
+    }
+
     #[cfg(target_os = "macos")]
     #[test]
     fn seatbelt_blocks_altond_sock_secrets_and_security_cli_at_runtime() {
@@ -886,36 +1109,82 @@ mod tests {
         let alton_home = tmp.join("alton-home");
         let plugin_dir = alton_home.join("plugins/demo");
         let data_dir = alton_home.join("plugins/data/demo");
+        let fake_home = tmp.join("fake-home");
         std::fs::create_dir_all(&plugin_dir).unwrap();
         std::fs::create_dir_all(&data_dir).unwrap();
+        std::fs::create_dir_all(fake_home.join("Code/app")).unwrap();
+        std::fs::create_dir_all(fake_home.join(".nvm")).unwrap();
+        std::fs::write(fake_home.join("Code/app/.env"), "SECRET_KEY=123").unwrap();
+        std::fs::write(fake_home.join(".nvm/version"), "22.0.0").unwrap();
         std::fs::write(alton_home.join("altond.local"), "secret-token").unwrap();
         std::fs::write(alton_home.join("state.sqlite"), "sqlite-secret").unwrap();
         std::fs::write(plugin_dir.join("ok.txt"), "readable").unwrap();
+
+        let session_wt = alton_home.join("worktrees/w1/my-repo");
+        std::fs::create_dir_all(&session_wt).unwrap();
+        std::fs::write(session_wt.join("README.md"), "hello worktree").unwrap();
 
         let perms = PermissionsSpec {
             network: NetworkPermission::Unrestricted,
             filesystem: "none".into(),
             secrets: Vec::new(),
         };
+        let roots = vec![alton_home.join("worktrees")];
         let paths = SandboxPaths {
             alton_home: &alton_home,
             plugin_dir: &plugin_dir,
             data_dir: &data_dir,
-            workspace_roots: &[],
+            workspace_roots: &roots,
         };
-        let profile = build_macos_sbpl(&perms, &paths, None);
+        let profile = build_macos_sbpl(&perms, &paths, Some(&fake_home));
 
-        // Plugin's own file is readable:
+        // Plugin's own file and ~/.nvm toolchain file are readable under filesystem: "none":
         let ok = std::process::Command::new("/usr/bin/sandbox-exec")
             .args(["-p", &profile, "/bin/cat"])
             .arg(plugin_dir.join("ok.txt"))
             .output()
             .unwrap();
         assert!(ok.status.success());
+        let ok_nvm = std::process::Command::new("/usr/bin/sandbox-exec")
+            .args(["-p", &profile, "/bin/cat"])
+            .arg(fake_home.join(".nvm/version"))
+            .output()
+            .unwrap();
+        assert!(ok_nvm.status.success(), "toolchains under ~/.nvm must remain readable");
+
+        // ~/Code/app/.env and <ALTON_HOME>/worktrees are denied under filesystem: "none":
+        let denied_code = std::process::Command::new("/usr/bin/sandbox-exec")
+            .args(["-p", &profile, "/bin/cat"])
+            .arg(fake_home.join("Code/app/.env"))
+            .output()
+            .unwrap();
+        assert!(!denied_code.status.success(), "filesystem:none must deny reading ~/Code/app/.env");
+
+        let denied_wt_none = std::process::Command::new("/usr/bin/sandbox-exec")
+            .args(["-p", &profile, "/bin/cat"])
+            .arg(session_wt.join("README.md"))
+            .output()
+            .unwrap();
+        assert!(!denied_wt_none.status.success(), "filesystem:none must deny reading <ALTON_HOME>/worktrees");
+
+        // Under `worktree_read`, `<ALTON_HOME>/worktrees/w1/my-repo/README.md` IS readable while
+        // `altond.local` remains denied!
+        let wt_read_perms = PermissionsSpec {
+            network: NetworkPermission::Blocked,
+            filesystem: "worktree_read".into(),
+            secrets: Vec::new(),
+        };
+        let wt_profile = build_macos_sbpl(&wt_read_perms, &paths, Some(&fake_home));
+        let ok_wt = std::process::Command::new("/usr/bin/sandbox-exec")
+            .args(["-p", &wt_profile, "/bin/cat"])
+            .arg(session_wt.join("README.md"))
+            .output()
+            .unwrap();
+        assert!(ok_wt.status.success(), "worktree_read must read <ALTON_HOME>/worktrees/<session>/<repo>");
 
         // altond.local and state.sqlite inside alton_home are denied:
         let denied_local = std::process::Command::new("/usr/bin/sandbox-exec")
-            .args(["-p", &profile, "/bin/cat"])
+            .args(["-p", &wt_profile, "/bin/cat"])
             .arg(alton_home.join("altond.local"))
             .output()
             .unwrap();
@@ -943,21 +1212,26 @@ mod tests {
 
     #[cfg(target_os = "windows")]
     #[tokio::test]
-    async fn windows_sandbox_blocks_alton_home_secrets_and_write_escape_at_runtime() {
+    async fn windows_sandbox_blocks_alton_home_secrets_sibling_data_and_write_escape_at_runtime() {
         use tokio::io::AsyncReadExt;
 
-        assert!(windows::is_available(), "Windows Low-IL restricted token + Job Object sandbox must be available");
+        assert!(windows::is_available(), "Windows restricted token + Job Object sandbox must be available");
         let tmp = std::env::temp_dir().join(format!("alton-win-sbx-live-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&tmp);
         let alton_home = tmp.join("alton-home");
         let plugin_dir = alton_home.join("plugins").join("demo");
         let data_dir = alton_home.join("plugins").join("data").join("demo");
+        let sibling_data_dir = alton_home.join("plugins").join("data").join("other-plugin");
         let secrets_dir = alton_home.join("plugins").join("secrets");
+        let user_repo = tmp.join("user-git-repo");
         std::fs::create_dir_all(&plugin_dir).unwrap();
         std::fs::create_dir_all(&data_dir).unwrap();
+        std::fs::create_dir_all(&sibling_data_dir).unwrap();
         std::fs::create_dir_all(&secrets_dir).unwrap();
+        std::fs::create_dir_all(&user_repo).unwrap();
         std::fs::write(alton_home.join("altond.local"), r#"{"port":9999,"secret":"topsecret"}"#).unwrap();
         std::fs::write(alton_home.join("state.sqlite"), "sqlite-secret").unwrap();
+        std::fs::write(sibling_data_dir.join("storage.json"), r#"{"token":"sibling-secret"}"#).unwrap();
         std::fs::write(secrets_dir.join("linear.vault.json"), r#"{"LINEAR_API_KEY":"dpapi:deadbeef"}"#).unwrap();
         std::fs::write(plugin_dir.join("ok.txt"), "readable").unwrap();
 
@@ -971,6 +1245,7 @@ const altonHome = process.env.PROBE_ALTON_HOME;
 const pluginDir = process.env.PROBE_PLUGIN_DIR;
 const dataDir = process.env.ALTON_PLUGIN_DATA_DIR;
 const hostTarget = process.env.PROBE_HOST_TARGET;
+const repoTarget = process.env.PROBE_REPO_TARGET;
 
 const result = {
   readOwnOk: false,
@@ -979,8 +1254,11 @@ const result = {
   readLocalErr: null,
   readSqliteErr: null,
   readSecretErr: null,
+  readSiblingDataErr: null,
+  writeSiblingDataErr: null,
   writePluginErr: null,
   writeHostErr: null,
+  writeRepoErr: null,
 };
 
 try {
@@ -1010,6 +1288,16 @@ try {
   result.readSecretErr = e.code || String(e);
 }
 try {
+  fs.readFileSync(path.join(altonHome, 'plugins', 'data', 'other-plugin', 'storage.json'), 'utf8');
+} catch (e) {
+  result.readSiblingDataErr = e.code || String(e);
+}
+try {
+  fs.writeFileSync(path.join(altonHome, 'plugins', 'data', 'other-plugin', 'tamper.txt'), 'bad');
+} catch (e) {
+  result.writeSiblingDataErr = e.code || String(e);
+}
+try {
   fs.writeFileSync(path.join(pluginDir, 'tamper.txt'), 'bad');
 } catch (e) {
   result.writePluginErr = e.code || String(e);
@@ -1019,29 +1307,38 @@ try {
 } catch (e) {
   result.writeHostErr = e.code || String(e);
 }
+try {
+  fs.writeFileSync(repoTarget, 'bad');
+} catch (e) {
+  result.writeRepoErr = e.code || String(e);
+}
 process.stdout.write(JSON.stringify(result) + '\n');
 "#,
         )
         .unwrap();
 
         let host_target = tmp.join("host-escape.txt");
+        let repo_target = user_repo.join("repo-tamper.txt");
         let perms = PermissionsSpec {
             network: NetworkPermission::Unrestricted,
-            filesystem: "host".into(),
+            filesystem: "worktree_write".into(),
             secrets: Vec::new(),
         };
+        let roots = vec![user_repo.clone()];
         let paths = SandboxPaths {
             alton_home: &alton_home,
             plugin_dir: &plugin_dir,
             data_dir: &data_dir,
-            workspace_roots: &[],
+            workspace_roots: &roots,
         };
         let mut env = BTreeMap::new();
         env.insert("PROBE_ALTON_HOME".into(), alton_home.to_string_lossy().into_owned());
         env.insert("PROBE_PLUGIN_DIR".into(), plugin_dir.to_string_lossy().into_owned());
         env.insert("PROBE_HOST_TARGET".into(), host_target.to_string_lossy().into_owned());
+        env.insert("PROBE_REPO_TARGET".into(), repo_target.to_string_lossy().into_owned());
         let extra_env = [("ALTON_PLUGIN_DATA_DIR", data_dir.to_string_lossy().into_owned())];
         let cfg = SpawnConfig {
+            plugin_id: "demo",
             program: "node",
             args: &["probe.mjs".into()],
             current_dir: &plugin_dir,
@@ -1068,9 +1365,16 @@ process.stdout.write(JSON.stringify(result) + '\n');
         assert!(parsed["readLocalErr"].is_string(), "sandbox must deny reading altond.local: {parsed}");
         assert!(parsed["readSqliteErr"].is_string(), "sandbox must deny reading state.sqlite: {parsed}");
         assert!(parsed["readSecretErr"].is_string(), "sandbox must deny reading plugins/secrets: {parsed}");
+        assert!(parsed["readSiblingDataErr"].is_string(), "sandbox must deny reading sibling plugin data: {parsed}");
+        assert!(parsed["writeSiblingDataErr"].is_string(), "sandbox must deny writing sibling plugin data: {parsed}");
         assert!(parsed["writePluginErr"].is_string(), "sandbox must deny modifying plugin_dir: {parsed}");
         assert!(parsed["writeHostErr"].is_string(), "sandbox must deny writing outside data_dir: {parsed}");
+        assert!(
+            parsed["writeRepoErr"].is_string(),
+            "sandbox must never downgrade user git repo SACL to Low Integrity: {parsed}"
+        );
         assert!(!host_target.exists(), "host escape file must not be created");
+        assert!(!repo_target.exists(), "user repo must not be downgraded to Low Integrity");
 
         let _ = std::fs::remove_dir_all(&tmp);
     }
