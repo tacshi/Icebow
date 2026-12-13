@@ -21,7 +21,7 @@ use nsh_core::{
 use tokio::sync::mpsc::UnboundedReceiver;
 
 use super::{
-    binding::{Binding, GlyphStyle, PadChord, RemoteButton, RemoteTrigger},
+    binding::{Binding, GlyphStyle, PadChord, RemoteButton, RemoteGesture, RemoteTrigger},
     catalog::{ActionId, ActionScope, Preset},
     gamepad::{self, GamepadEvent, GamepadInfo},
     remote::{self, RemoteControl, RemoteEvent, RemoteInfo},
@@ -58,6 +58,52 @@ pub(crate) enum LastInput {
     Keyboard,
     Gamepad,
     Remote,
+}
+
+/// Active spatial zone while the TV remote is in [`RemoteMode::Navigate`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Default)]
+pub(crate) enum RemoteNavZone {
+    /// Left sessions sidebar (New session, sessions list, Rex panes).
+    #[default]
+    Sidebar = 0,
+    /// Center session pane (top toolbar & bottom PR / tray chips).
+    Session = 1,
+    /// Right Stage (Stage tabs, PR tabs & Merge / Review / Fix actions).
+    Stage = 2,
+}
+
+impl RemoteNavZone {
+    #[cfg(test)]
+    pub(crate) fn label(self) -> &'static str {
+        match self {
+            Self::Sidebar => "Sidebar",
+            Self::Session => "Pane",
+            Self::Stage => "Stage",
+        }
+    }
+}
+
+/// Reactive handle returned by [`Keybindings::register_remote_focus`] so a button or chip can
+/// highlight itself whenever it holds TV remote Navigate focus.
+#[derive(Clone, Copy)]
+pub(crate) struct RemoteFocusHandle {
+    kb: Keybindings,
+    id: u64,
+}
+
+impl RemoteFocusHandle {
+    pub(crate) fn is_focused(self) -> bool {
+        self.kb.is_remote_focused(self.id)
+    }
+}
+
+struct RemoteFocusEntry {
+    id: u64,
+    zone: RemoteNavZone,
+    row: u8,
+    order: u16,
+    preferred: bool,
+    on_activate: Rc<dyn Fn() -> bool>,
 }
 
 /// Active interaction mode for a TV remote, toggled with Hold Home (`ActionId::RemoteCycleMode`).
@@ -122,25 +168,27 @@ pub(crate) struct RemoteNavHandlers {
 impl RemoteNavHandlers {
     fn invoke(&self, trigger: RemoteTrigger, repeat: bool) -> bool {
         let call = |slot: &Option<Rc<dyn Fn() -> bool>>| slot.as_ref().is_some_and(|f| f());
-        match (trigger.button, trigger.hold) {
-            (RemoteButton::Up, false) => call(&self.up),
-            (RemoteButton::Down, false) => call(&self.down),
-            (RemoteButton::Left, false) if !repeat => call(&self.left),
-            (RemoteButton::Right, false) if !repeat => call(&self.right),
-            (RemoteButton::Left, true) if !repeat => call(&self.hold_left),
-            (RemoteButton::Right, true) if !repeat => call(&self.hold_right),
-            (RemoteButton::Ok, false) if !repeat => call(&self.ok),
-            (RemoteButton::Ok, true) if !repeat => call(&self.hold_ok),
-            (RemoteButton::Back, false) if !repeat => call(&self.back),
+        match (trigger.button, trigger.gesture) {
+            (RemoteButton::Up, RemoteGesture::Tap) => call(&self.up),
+            (RemoteButton::Down, RemoteGesture::Tap) => call(&self.down),
+            (RemoteButton::Left, RemoteGesture::Tap) if !repeat => call(&self.left),
+            (RemoteButton::Right, RemoteGesture::Tap) if !repeat => call(&self.right),
+            (RemoteButton::Left, RemoteGesture::Hold) if !repeat => call(&self.hold_left),
+            (RemoteButton::Right, RemoteGesture::Hold) if !repeat => call(&self.hold_right),
+            (RemoteButton::Ok, RemoteGesture::Tap) if !repeat => call(&self.ok),
+            (RemoteButton::Ok, RemoteGesture::Hold) if !repeat => call(&self.hold_ok),
+            (RemoteButton::Back, RemoteGesture::Tap) if !repeat => call(&self.back),
             _ => false,
         }
     }
 }
 
+type RemoteNavActive = Rc<dyn Fn() -> bool>;
+
 struct RemoteNavRegistration {
     id: u64,
     priority: RemoteNavPriority,
-    active: Rc<dyn Fn() -> bool>,
+    active: RemoteNavActive,
     handlers: RemoteNavHandlers,
 }
 
@@ -220,6 +268,11 @@ pub(crate) struct Keybindings {
     remote_paused: Signal<bool>,
     remote_hud_open: Signal<bool>,
     remote_mode: Signal<RemoteMode>,
+    remote_nav_zone: Signal<RemoteNavZone>,
+    remote_focused_id: Signal<Option<u64>>,
+    remote_focus_auto: Signal<bool>,
+    remote_focus_items: Stored<Vec<RemoteFocusEntry>>,
+    remote_focus_version: Signal<u64>,
     remote_nav_targets: Stored<Vec<RemoteNavRegistration>>,
     remote_control: Stored<Option<Arc<RemoteControl>>>,
     last_input: Signal<LastInput>,
@@ -242,6 +295,7 @@ pub(crate) struct Keybindings {
     on_blur_empty_composer: Stored<Option<Rc<dyn Fn()>>>,
     on_remote_mic_press: Stored<Option<Rc<dyn Fn()>>>,
     on_remote_mic_release: Stored<Option<Rc<dyn Fn()>>>,
+    on_remote_mic_double_tap: Stored<Option<Rc<dyn Fn()>>>,
     on_wake_app: Stored<Option<Rc<dyn Fn()>>>,
 }
 
@@ -282,6 +336,11 @@ impl Keybindings {
             remote_paused: signal(false),
             remote_hud_open: signal(false),
             remote_mode: signal(RemoteMode::Session),
+            remote_nav_zone: signal(RemoteNavZone::Sidebar),
+            remote_focused_id: signal(None),
+            remote_focus_auto: signal(true),
+            remote_focus_items: stored(Vec::new()),
+            remote_focus_version: signal(0),
             remote_nav_targets: stored(Vec::new()),
             remote_control: stored(None),
             last_input: signal(LastInput::Keyboard),
@@ -301,6 +360,7 @@ impl Keybindings {
             on_blur_empty_composer: stored(None),
             on_remote_mic_press: stored(None),
             on_remote_mic_release: stored(None),
+            on_remote_mic_double_tap: stored(None),
             on_wake_app: stored(None),
         }
     }
@@ -328,6 +388,9 @@ impl Keybindings {
                     }
                     RemoteEvent::MicReleased => {
                         self.handle_remote_mic(false);
+                    }
+                    RemoteEvent::MicDoubleTapped => {
+                        self.handle_remote_mic_double_tap();
                     }
                     RemoteEvent::PausedChanged(paused) => {
                         let _ = self.remote_paused.try_set(paused);
@@ -572,11 +635,18 @@ impl Keybindings {
         if self.remote_mode.get_untracked() != mode {
             self.remote_mode.set(mode);
         }
+        if mode == RemoteMode::Navigate {
+            self.remote_nav_zone.set(RemoteNavZone::Sidebar);
+            self.remote_focused_id.set(None);
+            self.remote_focus_auto.set(true);
+        } else {
+            self.remote_focused_id.set(None);
+        }
     }
 
     pub(crate) fn cycle_remote_mode(self, stage_open: bool) -> RemoteMode {
         let next = self.remote_mode.get_untracked().next(stage_open);
-        self.remote_mode.set(next);
+        self.set_remote_mode(next);
         next
     }
 
@@ -586,7 +656,7 @@ impl Keybindings {
             RemoteMode::Navigate => RemoteMode::Session,
             RemoteMode::Session | RemoteMode::Stage => RemoteMode::Navigate,
         };
-        self.remote_mode.set(next);
+        self.set_remote_mode(next);
         next
     }
 
@@ -596,8 +666,231 @@ impl Keybindings {
             RemoteMode::Stage => RemoteMode::Session,
             RemoteMode::Session | RemoteMode::Navigate => RemoteMode::Stage,
         };
-        self.remote_mode.set(next);
+        self.set_remote_mode(next);
         next
+    }
+
+    pub(crate) fn remote_nav_zone(self) -> RemoteNavZone {
+        self.remote_nav_zone.get()
+    }
+
+    pub(crate) fn remote_nav_zone_untracked(self) -> RemoteNavZone {
+        self.remote_nav_zone.get_untracked()
+    }
+
+    pub(crate) fn has_remote_focus_in_zone(self, zone: RemoteNavZone) -> bool {
+        let _ = self.remote_focus_version.get();
+        self.remote_focus_items.with(|items| items.iter().any(|item| item.zone == zone))
+    }
+
+    pub(crate) fn is_remote_focused(self, id: u64) -> bool {
+        self.remote_mode() == RemoteMode::Navigate && self.remote_focused_id.get() == Some(id)
+    }
+
+    /// Switches to `zone` inside Navigate mode, selecting its preferred (or first) focusable item.
+    pub(crate) fn set_remote_nav_zone(self, zone: RemoteNavZone) {
+        self.remote_nav_zone.set(zone);
+        self.remote_focus_auto.set(true);
+        if zone == RemoteNavZone::Sidebar {
+            self.remote_focused_id.set(None);
+        } else {
+            let next = self.pick_preferred_in_zone(zone);
+            self.remote_focused_id.set(next);
+        }
+    }
+
+    /// Enters Navigate mode directly in `zone` (for example, jumping onto PR actions in Right Stage
+    /// immediately after activating a PR chip).
+    pub(crate) fn focus_remote_zone(self, zone: RemoteNavZone) {
+        if self.remote_mode.get_untracked() != RemoteMode::Navigate {
+            self.remote_mode.set(RemoteMode::Navigate);
+        }
+        self.set_remote_nav_zone(zone);
+    }
+
+    /// Moves Navigate focus left (`dir < 0`) or right (`dir > 0`) across `Sidebar <-> Session <-> Stage`,
+    /// skipping empty non-sidebar zones. Returns `true` if focus moved to another zone.
+    pub(crate) fn step_remote_zone(self, dir: isize) -> bool {
+        let order = [RemoteNavZone::Sidebar, RemoteNavZone::Session, RemoteNavZone::Stage];
+        let cur = self.remote_nav_zone.get_untracked();
+        let Some(mut idx) = order.iter().position(|z| *z == cur).map(|i| i as isize) else {
+            return false;
+        };
+        loop {
+            idx += dir.signum();
+            if idx < 0 || idx >= order.len() as isize {
+                return false;
+            }
+            let candidate = order[idx as usize];
+            let has_items = candidate == RemoteNavZone::Sidebar
+                || self.remote_focus_items.with(|items| items.iter().any(|it| it.zone == candidate));
+            if has_items {
+                self.set_remote_nav_zone(candidate);
+                return true;
+            }
+        }
+    }
+
+    /// Registers a focusable control in `zone` for multi-zone TV remote Navigate mode, automatically
+    /// cleaning up on unmount and re-targeting focus if the active control unmounts.
+    pub(crate) fn register_remote_focus(
+        self,
+        zone: RemoteNavZone,
+        row: u8,
+        order: u16,
+        preferred: bool,
+        on_activate: impl Fn() -> bool + 'static,
+    ) -> RemoteFocusHandle {
+        let id = next_id();
+        self.remote_focus_items.with(|items| {
+            items.push(RemoteFocusEntry { id, zone, row, order, preferred, on_activate: Rc::new(on_activate) });
+        });
+        self.remote_focus_version.update(|v| *v = v.wrapping_add(1));
+
+        if self.remote_mode.get_untracked() == RemoteMode::Navigate && self.remote_nav_zone.get_untracked() == zone {
+            let cur = self.remote_focused_id.get_untracked();
+            let auto = self.remote_focus_auto.get_untracked();
+            let cur_is_preferred = cur.is_some_and(|cid| {
+                self.remote_focus_items.with(|items| items.iter().any(|it| it.id == cid && it.preferred))
+            });
+            if cur.is_none() || (auto && preferred && !cur_is_preferred) {
+                self.remote_focused_id.set(Some(id));
+            }
+        }
+
+        cleanup(move || {
+            let _ = self.remote_focus_items.try_with(|items| items.retain(|it| it.id != id));
+            if let Some(next_ver) = untracked(|| self.remote_focus_version.try_get()).map(|v| v.wrapping_add(1)) {
+                let _ = self.remote_focus_version.try_set(next_ver);
+            }
+            if untracked(|| self.remote_focused_id.try_get()).flatten() == Some(id) {
+                let active_zone = untracked(|| self.remote_nav_zone.try_get()).unwrap_or(RemoteNavZone::Sidebar);
+                let next = if active_zone == zone { self.pick_preferred_in_zone(zone) } else { None };
+                let _ = self.remote_focus_auto.try_set(true);
+                let _ = self.remote_focused_id.try_set(next);
+            }
+        });
+        RemoteFocusHandle { kb: self, id }
+    }
+
+    fn pick_preferred_in_zone(self, zone: RemoteNavZone) -> Option<u64> {
+        self.remote_focus_items
+            .try_with(|items| {
+                let mut in_zone: Vec<&RemoteFocusEntry> = items.iter().filter(|it| it.zone == zone).collect();
+                in_zone.sort_by_key(|it| (it.row, it.order, it.id));
+                in_zone.iter().find(|it| it.preferred).or_else(|| in_zone.first()).map(|it| it.id)
+            })
+            .flatten()
+    }
+
+    fn step_remote_focus_in_zone(self, zone: RemoteNavZone, dir_x: isize, dir_y: isize) -> bool {
+        let sorted: Vec<(u64, u8, u16, bool)> = self.remote_focus_items.with(|items| {
+            let mut list: Vec<(u64, u8, u16, bool)> =
+                items.iter().filter(|it| it.zone == zone).map(|it| (it.id, it.row, it.order, it.preferred)).collect();
+            list.sort_by_key(|&(_, row, order, id_pref)| (row, order, !id_pref));
+            list
+        });
+        if sorted.is_empty() {
+            if dir_x < 0 {
+                let _ = self.step_remote_zone(-1);
+            } else if dir_x > 0 {
+                let _ = self.step_remote_zone(1);
+            }
+            return true;
+        }
+        let cur_id = self.remote_focused_id.get_untracked().filter(|id| sorted.iter().any(|(it, ..)| it == id));
+        let cur_id = match cur_id {
+            Some(id) => id,
+            None => {
+                let first = sorted.iter().find(|it| it.3).or_else(|| sorted.first()).map(|it| it.0);
+                self.remote_focused_id.set(first);
+                return true;
+            }
+        };
+        let Some(&(_, cur_row, _, _)) = sorted.iter().find(|(id, ..)| *id == cur_id) else {
+            return true;
+        };
+
+        if dir_x != 0 {
+            let row_items: Vec<u64> = sorted.iter().filter(|(_, r, ..)| *r == cur_row).map(|(id, ..)| *id).collect();
+            let pos = row_items.iter().position(|id| *id == cur_id).unwrap_or(0);
+            if dir_x < 0 {
+                if pos > 0 {
+                    self.remote_focus_auto.set(false);
+                    self.remote_focused_id.set(Some(row_items[pos - 1]));
+                } else {
+                    let _ = self.step_remote_zone(-1);
+                }
+            } else if pos + 1 < row_items.len() {
+                self.remote_focus_auto.set(false);
+                self.remote_focused_id.set(Some(row_items[pos + 1]));
+            } else {
+                let _ = self.step_remote_zone(1);
+            }
+            return true;
+        }
+
+        if dir_y != 0 {
+            let mut rows: Vec<u8> = sorted.iter().map(|(_, r, ..)| *r).collect();
+            rows.dedup();
+            let r_pos = rows.iter().position(|r| *r == cur_row).unwrap_or(0);
+            let next_r_pos = (r_pos as isize + dir_y.signum()).clamp(0, rows.len().saturating_sub(1) as isize) as usize;
+            let next_row = rows[next_r_pos];
+            if next_row != cur_row {
+                let cur_row_items: Vec<u64> =
+                    sorted.iter().filter(|(_, r, ..)| *r == cur_row).map(|(id, ..)| *id).collect();
+                let col = cur_row_items.iter().position(|id| *id == cur_id).unwrap_or(0);
+                let next_row_items: Vec<u64> =
+                    sorted.iter().filter(|(_, r, ..)| *r == next_row).map(|(id, ..)| *id).collect();
+                let target = next_row_items[col.min(next_row_items.len().saturating_sub(1))];
+                self.remote_focus_auto.set(false);
+                self.remote_focused_id.set(Some(target));
+            }
+            return true;
+        }
+        true
+    }
+
+    fn handle_remote_focus_nav(self, trigger: RemoteTrigger, repeat: bool) -> bool {
+        if self.remote_mode.get_untracked() != RemoteMode::Navigate
+            || self.remote_nav_zone.get_untracked() == RemoteNavZone::Sidebar
+            || self.overlay_blocks_cards.get_untracked()
+        {
+            return false;
+        }
+        let zone = self.remote_nav_zone.get_untracked();
+        match (trigger.button, trigger.gesture) {
+            (RemoteButton::Up, RemoteGesture::Tap) => self.step_remote_focus_in_zone(zone, 0, -1),
+            (RemoteButton::Down, RemoteGesture::Tap) => self.step_remote_focus_in_zone(zone, 0, 1),
+            (RemoteButton::Left, RemoteGesture::Tap) if !repeat => self.step_remote_focus_in_zone(zone, -1, 0),
+            (RemoteButton::Right, RemoteGesture::Tap) if !repeat => self.step_remote_focus_in_zone(zone, 1, 0),
+            (RemoteButton::Right, RemoteGesture::DoubleTap) if !repeat => {
+                let _ = self.step_remote_focus_in_zone(zone, 1, 0);
+                let cur_zone = self.remote_nav_zone.get_untracked();
+                if cur_zone != RemoteNavZone::Sidebar {
+                    let _ = self.step_remote_focus_in_zone(cur_zone, 1, 0);
+                }
+                true
+            }
+            (RemoteButton::Ok, RemoteGesture::Tap) if !repeat => {
+                let target_id = self.remote_focused_id.get_untracked().or_else(|| self.pick_preferred_in_zone(zone));
+                let cb = target_id.and_then(|id| {
+                    self.remote_focus_items
+                        .with(|items| items.iter().find(|it| it.id == id).map(|it| it.on_activate.clone()))
+                });
+                if let Some(cb) = cb {
+                    let _ = cb();
+                }
+                true
+            }
+            (RemoteButton::Back, RemoteGesture::Tap) if !repeat => {
+                if !self.dispatch_card_action(ActionId::CardReject) {
+                    self.set_remote_mode(RemoteMode::Session);
+                }
+                true
+            }
+            _ => false,
+        }
     }
 
     /// Whether a TV remote is actively in use (connected, TV Remote preset, or last input was remote).
@@ -860,9 +1153,15 @@ impl Keybindings {
         self.on_blur_empty_composer.replace(Some(Rc::new(handler)));
     }
 
-    pub(crate) fn set_remote_mic_handlers(self, on_press: impl Fn() + 'static, on_release: impl Fn() + 'static) {
+    pub(crate) fn set_remote_mic_handlers(
+        self,
+        on_press: impl Fn() + 'static,
+        on_release: impl Fn() + 'static,
+        on_double_tap: impl Fn() + 'static,
+    ) {
         self.on_remote_mic_press.replace(Some(Rc::new(on_press)));
         self.on_remote_mic_release.replace(Some(Rc::new(on_release)));
+        self.on_remote_mic_double_tap.replace(Some(Rc::new(on_double_tap)));
     }
 
     pub(crate) fn set_wake_app_handler(self, handler: impl Fn() + 'static) {
@@ -1186,22 +1485,45 @@ impl Keybindings {
         self.dispatch_trigger(&Binding::Remote(trigger), repeat)
     }
 
-    fn active_remote_nav_handlers(self) -> Vec<RemoteNavHandlers> {
+    fn active_remote_nav_entries(self) -> Vec<(RemoteNavPriority, RemoteNavActive, RemoteNavHandlers)> {
         self.remote_nav_targets.with(|list| {
-            let mut active: Vec<(RemoteNavPriority, usize, RemoteNavHandlers)> = list
+            let mut active: Vec<(RemoteNavPriority, usize, RemoteNavActive, RemoteNavHandlers)> = list
                 .iter()
                 .enumerate()
                 .filter(|(_, reg)| untracked(|| (reg.active)()))
-                .map(|(idx, reg)| (reg.priority, idx, reg.handlers.clone()))
+                .map(|(idx, reg)| (reg.priority, idx, reg.active.clone(), reg.handlers.clone()))
                 .collect();
             active.sort_by_key(|a| std::cmp::Reverse((a.0, a.1)));
-            active.into_iter().map(|(_, _, h)| h).collect()
+            active.into_iter().map(|(prio, _, act, h)| (prio, act, h)).collect()
         })
     }
 
     fn dispatch_remote_nav(self, trigger: RemoteTrigger, repeat: bool) -> bool {
-        for handlers in self.active_remote_nav_handlers() {
-            if handlers.invoke(trigger, repeat) {
+        let entries = self.active_remote_nav_entries();
+        let dispatch_entry = |active: &RemoteNavActive, handlers: &RemoteNavHandlers| -> bool {
+            if trigger == RemoteTrigger::double_tap(RemoteButton::Right) && !repeat {
+                if handlers.invoke(RemoteTrigger::tap(RemoteButton::Right), false) {
+                    if untracked(|| active()) {
+                        let _ = handlers.invoke(RemoteTrigger::tap(RemoteButton::Right), false);
+                    }
+                    return true;
+                }
+                false
+            } else {
+                handlers.invoke(trigger, repeat)
+            }
+        };
+        // Overlay and Pane surfaces (Palette, Glance) always outrank Navigate zone focus.
+        for (priority, active, handlers) in &entries {
+            if *priority >= RemoteNavPriority::Pane && dispatch_entry(active, handlers) {
+                return true;
+            }
+        }
+        if self.handle_remote_focus_nav(trigger, repeat) {
+            return true;
+        }
+        for (priority, active, handlers) in &entries {
+            if *priority < RemoteNavPriority::Pane && dispatch_entry(active, handlers) {
                 return true;
             }
         }
@@ -1209,7 +1531,7 @@ impl Keybindings {
     }
 
     fn dispatch_remote_nav_mic(self, pressed: bool) -> bool {
-        for handlers in self.active_remote_nav_handlers() {
+        for (_, _, handlers) in self.active_remote_nav_entries() {
             let handled = if pressed {
                 handlers.mic_press.as_ref().is_some_and(|f| f())
             } else {
@@ -1261,6 +1583,35 @@ impl Keybindings {
                 false
             }
         })
+    }
+
+    /// Handles a double-tap on the remote's Microphone button (hands-free dictation toggle).
+    pub(crate) fn handle_remote_mic_double_tap(self) -> bool {
+        let _ = self.last_input.try_set(LastInput::Remote);
+        let _ = self.used_shortcut.try_set(true);
+        let capture = self.remote_capture.with(|slot| slot.as_ref().map(|(_, cb)| cb.clone()));
+        if let Some(cb) = capture {
+            cb(RemoteTrigger::double_tap(RemoteButton::Mic));
+            return true;
+        }
+        if self.is_recording.get_untracked() || self.quick_bind.with_untracked(Option::is_some) {
+            return false;
+        }
+        if self.dispatch_remote_nav_mic(true) {
+            return true;
+        }
+        let called = self.on_remote_mic_double_tap.with(|slot| {
+            if let Some(cb) = slot {
+                cb();
+                true
+            } else {
+                false
+            }
+        });
+        if called {
+            return true;
+        }
+        self.dispatch_trigger(&Binding::Remote(RemoteTrigger::double_tap(RemoteButton::Mic)), false)
     }
 
     fn dispatch_trigger(self, trigger: &Binding, repeat: bool) -> bool {
@@ -1655,6 +2006,9 @@ mod tests {
                     COMPOSER_MIC.fetch_add(1, Ordering::SeqCst);
                 },
                 || {},
+                || {
+                    COMPOSER_MIC.fetch_add(10, Ordering::SeqCst);
+                },
             );
             kb.register_remote_nav(
                 RemoteNavPriority::Surface,
@@ -1692,6 +2046,8 @@ mod tests {
             assert!(kb.handle_remote_mic(true));
             assert_eq!(NAV_MIC_PREP.load(Ordering::SeqCst), 1);
             assert_eq!(COMPOSER_MIC.load(Ordering::SeqCst), 1);
+            assert!(kb.handle_remote_mic_double_tap());
+            assert_eq!(COMPOSER_MIC.load(Ordering::SeqCst), 11);
 
             // Overlay active intercepts both Up and Mic exclusively.
             overlay_active.set(true);
@@ -1699,7 +2055,7 @@ mod tests {
             assert_eq!(OVERLAY_UP.load(Ordering::SeqCst), 1);
             assert_eq!(SURFACE_UP.load(Ordering::SeqCst), 1);
             assert!(kb.handle_remote_mic(true));
-            assert_eq!(COMPOSER_MIC.load(Ordering::SeqCst), 1);
+            assert_eq!(COMPOSER_MIC.load(Ordering::SeqCst), 11);
 
             nsh_core::element::desktop::window().id("main").open(true).content(view)
         }
