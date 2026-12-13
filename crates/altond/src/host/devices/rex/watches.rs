@@ -12,12 +12,21 @@ use serde_json::{Value, json};
 use tokio::sync::oneshot;
 
 use super::{
-    REX_BLOCKED_PUSH_COOLDOWN, REX_WATCH_TAIL_LINES, REX_WATCH_TTL, RexBridge,
+    REX_BLOCKED_PUSH_COOLDOWN, REX_WATCH_TAIL_LINES, REX_WATCH_TTL, RexBlockKey, RexBridge,
     client::{BlockEventCallback, RexBlockEvent, RexBlockEventKind, RexClient},
     config::tail_lines,
-    query::fetch_terminal_meta,
+    query::{fetch_terminal_meta, select_program_status},
 };
 use crate::host::devices::ActiveErrand;
+
+const REX_AUTH_SIGNING_IN_MAX_POLLS: usize = 20;
+
+pub(super) struct PendingBlockedPush {
+    token: u64,
+    state: String,
+    sig: String,
+    abort: tokio::task::AbortHandle,
+}
 
 #[derive(Debug, Clone)]
 pub(super) struct RexWatchOutcome {
@@ -53,6 +62,9 @@ struct WatchContext {
     alton_session: Option<SessionId>,
     session_label: String,
     block_label: String,
+    /// True when an Alton session is actively waiting on / auto-waking from this pane's
+    /// completion (`waiter.is_some()` or `wake_on_done && alton_session.is_some()`).
+    consumes_completion: bool,
 }
 
 struct WaitedRexWatch {
@@ -78,9 +90,26 @@ impl WaitedRexWatch {
 }
 
 impl RexBridge {
+    #[cfg(test)]
+    pub(super) fn set_blocked_push_timing(&self, hold: Duration, auth_poll: Duration) {
+        self.blocked_push_hold_ms.store(hold.as_millis() as u64, Ordering::Relaxed);
+        self.auth_signing_in_poll_ms.store(auth_poll.as_millis() as u64, Ordering::Relaxed);
+    }
+
     pub(super) fn clear_watches_for_host(&self, host_id: &str) {
-        let mut watches = self.watches.lock().unwrap_or_else(|e| e.into_inner());
-        watches.retain(|(h, _, _), _| h != host_id);
+        {
+            let mut watches = self.watches.lock().unwrap_or_else(|e| e.into_inner());
+            watches.retain(|(h, _, _), _| h != host_id);
+        }
+        let mut pending = self.blocked_pending.lock().unwrap_or_else(|e| e.into_inner());
+        pending.retain(|(h, _, _), entry| {
+            if h == host_id {
+                entry.abort.abort();
+                false
+            } else {
+                true
+            }
+        });
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -215,11 +244,11 @@ impl RexBridge {
                 alton_session: w.alton_session.clone(),
                 session_label: w.session_label.clone(),
                 block_label: w.block_label.clone(),
+                consumes_completion: w.waiter.is_some() || (w.wake_on_done && w.alton_session.is_some()),
             })
         };
 
-        self.update_blocked_tracking(host_id, &ev);
-        self.maybe_push_blocked(host_id, &ev, watch_snapshot.as_ref(), now);
+        self.handle_status_transition(host_id, &ev, watch_snapshot.as_ref(), now);
 
         let triggered: Option<(BlockWatch, String)> = {
             let mut watches = self.watches.lock().unwrap_or_else(|e| e.into_inner());
@@ -235,14 +264,24 @@ impl RexBridge {
                     } else if matches!(state.as_str(), "done" | "blocked" | "error")
                         || (state == "idle" && watch.saw_working)
                     {
-                        let mut desc = state.clone();
-                        if let Some(k) = kind {
-                            desc.push_str(&format!(" ({k})"));
+                        if state == "blocked"
+                            && alton_proto::notice::is_rex_transient_auth_progress(
+                                kind.as_deref(),
+                                detail.as_deref(),
+                                None,
+                            )
+                        {
+                            None
+                        } else {
+                            let mut desc = state.clone();
+                            if let Some(k) = kind {
+                                desc.push_str(&format!(" ({k})"));
+                            }
+                            if let Some(d) = detail {
+                                desc.push_str(&format!(": {d}"));
+                            }
+                            watches.remove(&key).map(|w| (w, desc))
                         }
-                        if let Some(d) = detail {
-                            desc.push_str(&format!(": {d}"));
-                        }
-                        watches.remove(&key).map(|w| (w, desc))
                     } else {
                         None
                     }
@@ -272,6 +311,16 @@ impl RexBridge {
                 Some(ref client) => fetch_watch_tail(client, &ev.session_id, &ev.block_id).await,
                 None => String::new(),
             };
+
+            if let RexBlockEventKind::ProgramStatus { state, kind, detail } = &ev.kind
+                && state == "blocked"
+                && !tail.is_empty()
+                && alton_proto::notice::is_rex_transient_auth_progress(kind.as_deref(), detail.as_deref(), Some(&tail))
+            {
+                let mut watches = bridge.watches.lock().unwrap_or_else(|e| e.into_inner());
+                watches.entry(key).or_insert(watch);
+                return;
+            }
 
             // If a synchronous `message_rex`/`start_rex` call is still waiting inline, hand it the
             // result directly. If it timed out concurrently, fall through to async session wake.
@@ -311,13 +360,6 @@ impl RexBridge {
         });
     }
 
-    /// Tracks currently blocked Rex blocks per host so `HostSettings.rex_hosts[*].blocked_count`
-    /// updates live for Alton's sidebar/top-bar attention badge without polling.
-    fn update_blocked_tracking(&self, host_id: &str, ev: &RexBlockEvent) {
-        let is_blocked = matches!(&ev.kind, RexBlockEventKind::ProgramStatus { state, .. } if state == "blocked");
-        self.set_blocked_block(host_id, ev.session_id.clone(), ev.block_id.clone(), is_blocked);
-    }
-
     pub(super) fn sync_blocked_from_sessions(&self, host_id: &str, sessions: &[RexSessionInfo]) {
         let mut live_blocked = HashSet::new();
         for sess in sessions {
@@ -330,10 +372,36 @@ impl RexBridge {
         self.replace_blocked_blocks(host_id, live_blocked, sessions.len());
     }
 
-    /// Sends an end-to-end encrypted phone push notification when any Rex pane transitions into
-    /// OSC 7501 `blocked` state (`permission`, `question`, `auth`, etc.), deduplicated per block
-    /// so heartbeats never spam the phone.
-    fn maybe_push_blocked(
+    fn cancel_pending_blocked(&self, key: &RexBlockKey) {
+        if let Some(entry) = self.blocked_pending.lock().unwrap_or_else(|e| e.into_inner()).remove(key) {
+            entry.abort.abort();
+        }
+    }
+
+    fn is_pending_blocked_current(&self, key: &RexBlockKey, token: u64) -> bool {
+        self.blocked_pending.lock().unwrap_or_else(|e| e.into_inner()).get(key).is_some_and(|e| e.token == token)
+    }
+
+    fn finish_pending_blocked(&self, key: &RexBlockKey, token: u64) -> bool {
+        let mut pending = self.blocked_pending.lock().unwrap_or_else(|e| e.into_inner());
+        if pending.get(key).is_some_and(|e| e.token == token) {
+            pending.remove(key);
+            true
+        } else {
+            false
+        }
+    }
+
+    /// Tracks currently blocked Rex blocks per host and schedules settled, deduplicated phone
+    /// push notifications when any Rex pane enters OSC 7501 `blocked` (`permission`, `question`,
+    /// `auth`), `done` (agent turn finished), or `error` state.
+    ///
+    /// Holds notifications briefly so sub-second flickers cancel cleanly when the pane returns to
+    /// `idle`/`working`, suppresses `kind=auth` while the terminal is actively rendering an
+    /// automatic background sign-in spinner (such as `agy`'s `⣿ Signing in...`), and skips
+    /// `done`/`error` pushes when an active Alton `BlockWatch` is already waking its parent
+    /// session for that completion.
+    fn handle_status_transition(
         self: &Arc<Self>,
         host_id: &str,
         ev: &RexBlockEvent,
@@ -341,55 +409,209 @@ impl RexBridge {
         now: Instant,
     ) {
         let key = (host_id.to_owned(), ev.session_id.clone(), ev.block_id.clone());
-        let (kind, detail) = match &ev.kind {
-            RexBlockEventKind::ProgramStatus { state, kind, detail } if state == "blocked" => {
-                (kind.clone(), detail.clone())
+        let (target_state, kind, detail) = match &ev.kind {
+            RexBlockEventKind::ProgramStatus { state, kind, detail }
+                if matches!(state.as_str(), "blocked" | "done" | "error") =>
+            {
+                (state.clone(), kind.clone(), detail.clone())
             }
             _ => {
+                self.cancel_pending_blocked(&key);
                 self.blocked_pushed.lock().unwrap_or_else(|e| e.into_inner()).remove(&key);
+                self.set_blocked_block(host_id, ev.session_id.clone(), ev.block_id.clone(), false);
                 return;
             }
         };
 
-        let host_cfg = self.find_host(host_id);
-        let Some(cfg) = host_cfg.filter(|c| c.enabled && c.notify_blocked) else {
-            return;
-        };
-        let Some(pushes) = self.pushes.get().and_then(Weak::upgrade) else {
-            return;
-        };
+        let is_blocked = target_state == "blocked";
+        if !is_blocked {
+            self.set_blocked_block(host_id, ev.session_id.clone(), ev.block_id.clone(), false);
+            if watch.is_some_and(|w| w.consumes_completion) {
+                self.cancel_pending_blocked(&key);
+                return;
+            }
+        }
 
-        let sig = format!("{}|{}", kind.as_deref().unwrap_or(""), detail.as_deref().unwrap_or(""));
-        {
-            let mut pushed = self.blocked_pushed.lock().unwrap_or_else(|e| e.into_inner());
-            if let Some((last_at, last_sig)) = pushed.get(&key)
-                && (*last_sig == sig || now.duration_since(*last_at) < REX_BLOCKED_PUSH_COOLDOWN)
+        let is_auth_like = is_blocked && kind.as_deref().is_some_and(|k| k.trim().eq_ignore_ascii_case("auth"));
+        let has_live_client = self.client_for_host(host_id).is_some();
+        let defer_badge = is_blocked
+            && (alton_proto::notice::is_rex_transient_auth_progress(kind.as_deref(), detail.as_deref(), None)
+                || (is_auth_like && has_live_client));
+        if is_blocked && !defer_badge {
+            self.set_blocked_block(host_id, ev.session_id.clone(), ev.block_id.clone(), true);
+        }
+
+        let host_cfg = self.find_host(host_id).filter(|c| c.enabled);
+        let want_push =
+            host_cfg.as_ref().is_some_and(|c| c.notify_blocked) && self.pushes.get().and_then(Weak::upgrade).is_some();
+        if !want_push && !defer_badge {
+            if !is_blocked {
+                self.cancel_pending_blocked(&key);
+            }
+            return;
+        }
+
+        let sig = format!("{target_state}|{}|{}", kind.as_deref().unwrap_or(""), detail.as_deref().unwrap_or(""));
+        if want_push && !defer_badge {
+            let pushed = self.blocked_pushed.lock().unwrap_or_else(|e| e.into_inner());
+            if let Some((last_at, last_state, last_sig)) = pushed.get(&key)
+                && *last_state == target_state
+                && (!is_blocked || *last_sig == sig || now.duration_since(*last_at) < REX_BLOCKED_PUSH_COOLDOWN)
             {
                 return;
             }
-            pushed.insert(key, (now, sig));
         }
 
+        let Ok(handle) = tokio::runtime::Handle::try_current() else {
+            return;
+        };
+
+        let mut pending = self.blocked_pending.lock().unwrap_or_else(|e| e.into_inner());
+        if pending.get(&key).is_some_and(|p| p.state == target_state && (!is_blocked || p.sig == sig)) {
+            return;
+        }
+        let token = self.blocked_seq.fetch_add(1, Ordering::Relaxed);
         let linked_session = watch.and_then(|w| w.alton_session.clone());
         let known_sess_label = watch.map(|w| w.session_label.clone()).filter(|s| !s.is_empty());
         let known_blk_label = watch.map(|w| w.block_label.clone()).filter(|s| !s.is_empty());
         let session_id = ev.session_id.clone();
         let block_id = ev.block_id.clone();
-        let host_label = cfg.label.clone();
-        let host_id = host_id.to_owned();
+        let host_id_owned = host_id.to_owned();
         let bridge = self.clone();
+        let task_key = key.clone();
+        let task_state = target_state.clone();
 
-        let Ok(handle) = tokio::runtime::Handle::try_current() else {
-            return;
-        };
-        handle.spawn(async move {
-            let client = bridge.client_for_host(&host_id);
+        let join = handle.spawn(async move {
+            let hold = Duration::from_millis(bridge.blocked_push_hold_ms.load(Ordering::Relaxed));
+            if !hold.is_zero() {
+                tokio::time::sleep(hold).await;
+            }
+
+            let mut effective_kind = kind;
+            let mut effective_detail = detail;
+            let mut screen_content: Option<String> = None;
+
+            let max_attempts = if is_blocked { REX_AUTH_SIGNING_IN_MAX_POLLS } else { 0 };
+            for attempt in 0..=max_attempts {
+                if !bridge.is_pending_blocked_current(&task_key, token) {
+                    return;
+                }
+                screen_content = None;
+                if let Some(client) = bridge.client_for_host(&host_id_owned) {
+                    let quick = Duration::from_secs(2);
+                    if let Ok(status_val) = client
+                        .call(
+                            "com.superlogical.terminal.program_status",
+                            json!({ "session_id": session_id, "block_id": block_id, "args": {} }),
+                            quick,
+                        )
+                        .await
+                        && let Some(records) = status_val["records"].as_array()
+                    {
+                        let (live_state, live_kind, live_detail) = select_program_status(records);
+                        if live_state.as_deref().is_none_or(|s| !s.eq_ignore_ascii_case(&task_state)) {
+                            bridge.finish_pending_blocked(&task_key, token);
+                            if is_blocked {
+                                bridge.set_blocked_block(&host_id_owned, session_id.clone(), block_id.clone(), false);
+                            }
+                            return;
+                        }
+                        if live_kind.is_some() {
+                            effective_kind = live_kind;
+                        }
+                        if live_detail.is_some() {
+                            effective_detail = live_detail;
+                        }
+                    }
+
+                    let need_screen = is_blocked
+                        && (effective_detail.as_deref().is_none_or(|d| d.trim().is_empty())
+                            || effective_kind
+                                .as_deref()
+                                .is_none_or(|k| k.trim().is_empty() || k.trim().eq_ignore_ascii_case("auth")));
+                    if need_screen
+                        && let Ok(fmt) = client
+                            .call(
+                                "com.superlogical.terminal.format",
+                                json!({
+                                    "session_id": session_id,
+                                    "block_id": block_id,
+                                    "args": { "format": "text", "trim": true, "unwrap": true },
+                                }),
+                                quick,
+                            )
+                            .await
+                        && let Some(content) = fmt["content"].as_str()
+                    {
+                        screen_content = Some(content.to_owned());
+                    }
+                }
+
+                if !bridge.is_pending_blocked_current(&task_key, token) {
+                    return;
+                }
+
+                if is_blocked
+                    && alton_proto::notice::is_rex_transient_auth_progress(
+                        effective_kind.as_deref(),
+                        effective_detail.as_deref(),
+                        screen_content.as_deref(),
+                    )
+                {
+                    bridge.set_blocked_block(&host_id_owned, session_id.clone(), block_id.clone(), false);
+                    if attempt >= REX_AUTH_SIGNING_IN_MAX_POLLS {
+                        bridge.finish_pending_blocked(&task_key, token);
+                        return;
+                    }
+                    let base_ms = bridge.auth_signing_in_poll_ms.load(Ordering::Relaxed);
+                    let wait_ms = if attempt < 8 { base_ms } else { base_ms.saturating_mul(2) };
+                    if wait_ms > 0 {
+                        tokio::time::sleep(Duration::from_millis(wait_ms)).await;
+                    }
+                    continue;
+                }
+
+                break;
+            }
+
+            if !bridge.finish_pending_blocked(&task_key, token) {
+                return;
+            }
+
+            if is_blocked {
+                bridge.set_blocked_block(&host_id_owned, session_id.clone(), block_id.clone(), true);
+                let _ = bridge.pane_events.send(task_key.clone());
+            }
+
+            let Some(cfg) = bridge.find_host(&host_id_owned).filter(|c| c.enabled && c.notify_blocked) else {
+                return;
+            };
+            let Some(pushes) = bridge.pushes.get().and_then(Weak::upgrade) else {
+                return;
+            };
+
+            let final_sig = format!(
+                "{task_state}|{}|{}",
+                effective_kind.as_deref().unwrap_or(""),
+                effective_detail.as_deref().unwrap_or("")
+            );
+            let push_now = Instant::now();
+            {
+                let mut pushed = bridge.blocked_pushed.lock().unwrap_or_else(|e| e.into_inner());
+                if let Some((last_at, last_state, last_sig)) = pushed.get(&task_key)
+                    && *last_state == task_state
+                    && (!is_blocked
+                        || *last_sig == final_sig
+                        || push_now.duration_since(*last_at) < REX_BLOCKED_PUSH_COOLDOWN)
+                {
+                    return;
+                }
+                pushed.insert(task_key, (push_now, task_state.clone(), final_sig));
+            }
 
             let mut session_label = known_sess_label;
             let mut block_label = known_blk_label;
-            let mut snippet: Option<String> = None;
-
-            if let Some(client) = client {
+            if let Some(client) = bridge.client_for_host(&host_id_owned) {
                 let quick = Duration::from_secs(2);
                 if session_label.is_none()
                     && let Ok(list) = client.call("session.list", json!({}), quick).await
@@ -414,32 +636,37 @@ impl RexBridge {
                         .filter(|s| !s.is_empty())
                         .map(ToOwned::to_owned);
                 }
-                if detail.as_deref().is_none_or(|d| d.trim().is_empty())
-                    && let Ok(fmt) = client
-                        .call(
-                            "com.superlogical.terminal.format",
-                            json!({
-                                "session_id": session_id,
-                                "block_id": block_id,
-                                "args": { "format": "text", "trim": true, "unwrap": true },
-                            }),
-                            quick,
-                        )
-                        .await
-                    && let Some(content) = fmt["content"].as_str()
-                {
-                    snippet = last_meaningful_line(content);
-                }
             }
 
-            let notice = alton_proto::notice::rex_blocked(
-                &host_label,
-                session_label.as_deref(),
-                block_label.as_deref(),
-                kind.as_deref(),
-                detail.as_deref(),
-                snippet.as_deref(),
-            );
+            let notice = match task_state.as_str() {
+                "done" => alton_proto::notice::rex_done(
+                    &cfg.label,
+                    session_label.as_deref(),
+                    block_label.as_deref(),
+                    effective_detail.as_deref(),
+                ),
+                "error" => alton_proto::notice::rex_error(
+                    &cfg.label,
+                    session_label.as_deref(),
+                    block_label.as_deref(),
+                    effective_detail.as_deref(),
+                ),
+                _ => {
+                    let snippet = if effective_detail.as_deref().is_none_or(|d| d.trim().is_empty()) {
+                        screen_content.as_deref().and_then(last_meaningful_line)
+                    } else {
+                        None
+                    };
+                    alton_proto::notice::rex_blocked(
+                        &cfg.label,
+                        session_label.as_deref(),
+                        block_label.as_deref(),
+                        effective_kind.as_deref(),
+                        effective_detail.as_deref(),
+                        snippet.as_deref(),
+                    )
+                }
+            };
             let short_block: String = block_id
                 .strip_prefix("block:")
                 .unwrap_or(&block_id)
@@ -450,6 +677,12 @@ impl RexBridge {
             let collapse_key = format!("rex-{short_block}");
             pushes.push_rex_blocked(notice, linked_session, Some(&collapse_key));
         });
+
+        if let Some(prev) =
+            pending.insert(key, PendingBlockedPush { token, state: target_state, sig, abort: join.abort_handle() })
+        {
+            prev.abort.abort();
+        }
     }
 }
 
@@ -477,4 +710,446 @@ async fn fetch_watch_tail(client: &RexClient, session_id: &str, block_id: &str) 
         .ok()
         .and_then(|v| v["content"].as_str().map(|s| tail_lines(s, REX_WATCH_TAIL_LINES)))
         .unwrap_or_default()
+}
+
+#[cfg(test)]
+mod tests {
+    use std::sync::Mutex;
+
+    use alton_proto::RexHostState;
+    use futures_util::{SinkExt, StreamExt};
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    use tokio_tungstenite::{
+        accept_hdr_async,
+        tungstenite::{
+            Message,
+            handshake::server::{Request, Response},
+            http::header::{HeaderValue, SEC_WEBSOCKET_PROTOCOL},
+        },
+    };
+
+    use super::*;
+    use crate::host::{
+        devices::{
+            Pairing, Pushes,
+            rex::{
+                REX_CLIENT_LABEL,
+                client::{PerformHandler, REX_CONTROL_PROTOCOL, RexPerformReply},
+                transport::RexDataTarget,
+            },
+        },
+        shared::Shared,
+    };
+
+    #[tokio::test]
+    #[allow(clippy::result_large_err)]
+    async fn agy_startup_signing_in_and_turn_completion_notifications() {
+        let home = std::env::temp_dir().join(format!("alton-rex-agy-signin-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&home);
+        std::fs::create_dir_all(&home).unwrap();
+        std::fs::write(home.join("host.key"), "09".repeat(32)).unwrap();
+
+        let shared = Shared::open(&home).unwrap();
+        let phone = alton_proto::DeviceId("phone-agy".into());
+        shared
+            .store()
+            .write(|tx| {
+                tx.execute("INSERT INTO devices (id, name, added_ms) VALUES (?1, 'iPhone', 1)", [&phone.0])?;
+                Ok(())
+            })
+            .unwrap();
+
+        let listener = tokio::net::TcpListener::bind(("127.0.0.1", 0)).await.unwrap();
+        let push_url = format!("http://{}/v1/push", listener.local_addr().unwrap());
+        let (push_tx, mut push_rx) = tokio::sync::mpsc::unbounded_channel::<Value>();
+        tokio::spawn(async move {
+            while let Ok((mut stream, _)) = listener.accept().await {
+                let mut buf = Vec::new();
+                let body = loop {
+                    let mut chunk = [0u8; 4096];
+                    let n = stream.read(&mut chunk).await.unwrap();
+                    if n == 0 {
+                        break Vec::new();
+                    }
+                    buf.extend_from_slice(&chunk[..n]);
+                    let mut headers = [httparse::EMPTY_HEADER; 32];
+                    let mut req = httparse::Request::new(&mut headers);
+                    if let Ok(httparse::Status::Complete(at)) = req.parse(&buf) {
+                        let len: usize = req
+                            .headers
+                            .iter()
+                            .find(|h| h.name.eq_ignore_ascii_case("content-length"))
+                            .and_then(|h| std::str::from_utf8(h.value).ok())
+                            .and_then(|s| s.parse().ok())
+                            .unwrap_or(0);
+                        if buf.len() >= at + len {
+                            break buf[at..at + len].to_vec();
+                        }
+                    }
+                };
+                if let Ok(v) = serde_json::from_slice::<Value>(&body) {
+                    let _ = push_tx.send(v);
+                }
+                let reply = r#"{"status":200,"gone":false}"#;
+                let resp = format!("HTTP/1.1 200 OK\r\ncontent-length: {}\r\n\r\n{reply}", reply.len());
+                let _ = stream.write_all(resp.as_bytes()).await;
+            }
+        });
+
+        let pushes = Pushes::new(shared.clone(), Some(push_url));
+        assert!(pushes.keep(&phone, &"cd".repeat(32), true, Some(&"3b".repeat(32))).unwrap());
+
+        let pairing = Pairing::new(shared.clone());
+        let rex = RexBridge::new(shared.clone(), pairing.clone(), pairing.tsnet_supervisor());
+        rex.attach_pushes(&pushes);
+        rex.set_blocked_push_timing(Duration::from_millis(40), Duration::from_millis(40));
+        let status = rex.add_host(Some("rockymac-rex".into()), "rockymac-rex.tail1234.ts.net".into(), None).unwrap();
+
+        // Shared mock Rex server state for session `s1` / block `b1` ("Alton" / "shell").
+        let mock_state =
+            Arc::new(Mutex::new((vec![json!({ "state": "idle" })], "shibang@rockymac Alton % ".to_owned())));
+        let srv_state = mock_state.clone();
+        let (client_io, server_io) = tokio::io::duplex(65_536);
+
+        let srv_task = tokio::spawn(async move {
+            let mut ws = accept_hdr_async(server_io, |_req: &Request, mut resp: Response| {
+                resp.headers_mut().insert(SEC_WEBSOCKET_PROTOCOL, HeaderValue::from_static(REX_CONTROL_PROTOCOL));
+                Ok(resp)
+            })
+            .await
+            .expect("accept mock rex ws");
+
+            let _hello = ws.next().await.expect("hello frame").expect("hello ok");
+            ws.send(Message::Text(
+                json!({
+                    "type": "welcome",
+                    "protocol": REX_CONTROL_PROTOCOL,
+                    "api_revision": 31,
+                    "client": { "id": "client:1" },
+                    "server": { "host_id": "host:rocky" },
+                })
+                .to_string()
+                .into(),
+            ))
+            .await
+            .unwrap();
+
+            while let Some(Ok(Message::Text(text))) = ws.next().await {
+                let req: Value = serde_json::from_str(&text).unwrap();
+                if req["type"].as_str() != Some("request") {
+                    continue;
+                }
+                let id = req["id"].as_str().unwrap_or_default().to_owned();
+                let method = req["method"].as_str().unwrap_or_default();
+                let result = match method {
+                    "client.keymap" => json!({}),
+                    "client.list" => json!({ "clients": [] }),
+                    "session.attach_all" => json!({ "sessions": [{ "session_id": "s1" }] }),
+                    "session.list" => json!({ "sessions": [{ "session_id": "s1", "label": "Alton" }] }),
+                    "session.list_blocks" => json!({
+                        "blocks": [{
+                            "block_id": "b1",
+                            "label": "shell",
+                            "creator_name": "com.superlogical.terminal",
+                        }]
+                    }),
+                    "session.view" => json!({
+                        "active_window_id": "w1",
+                        "windows": [{ "window_id": "w1", "focused_block_id": "b1" }],
+                    }),
+                    "com.superlogical.terminal.title" => json!({ "title": "agy" }),
+                    "com.superlogical.terminal.pwd" => json!({ "pwd": "/Users/shibang/Code/personal/rust/Alton" }),
+                    "com.superlogical.terminal.program_status" => {
+                        let records = srv_state.lock().unwrap().0.clone();
+                        json!({ "records": records })
+                    }
+                    "com.superlogical.terminal.format" => {
+                        let screen = srv_state.lock().unwrap().1.clone();
+                        json!({ "content": screen })
+                    }
+                    _ => json!({}),
+                };
+                let _ = ws
+                    .send(Message::Text(json!({ "type": "response", "id": id, "payload": result }).to_string().into()))
+                    .await;
+            }
+        });
+
+        let on_perform: PerformHandler =
+            Arc::new(|_req| Box::pin(async { RexPerformReply::Ok(json!({ "ok": true })) }));
+        let (client, client_task) = RexClient::connect_plain(
+            client_io,
+            "127.0.0.1",
+            0,
+            REX_CLIENT_LABEL,
+            "alton-mac",
+            None,
+            on_perform,
+            None,
+            Some(rex.make_block_event_handler(status.id.clone())),
+            None,
+            None,
+        )
+        .await
+        .expect("connect mock RexClient");
+
+        rex.set_host_state(
+            &status.id,
+            RexHostState::Connected,
+            Some(client.clone()),
+            Some(RexDataTarget::Http { host: "127.0.0.1".into(), port: 7500 }),
+            Some(client.welcome().clone()),
+            None,
+        );
+
+        let agy_boot_blocked = RexBlockEvent {
+            session_id: "s1".into(),
+            block_id: "b1".into(),
+            kind: RexBlockEventKind::ProgramStatus {
+                state: "blocked".into(),
+                kind: Some("auth".into()),
+                detail: Some("Sign in required".into()),
+            },
+        };
+        let agy_idle = RexBlockEvent {
+            session_id: "s1".into(),
+            block_id: "b1".into(),
+            kind: RexBlockEventKind::ProgramStatus { state: "idle".into(), kind: None, detail: None },
+        };
+
+        // 1. Slow automatic `agy` sign-in (`⣿ Signing in...` stays up across multiple hold + poll ticks,
+        //    then transitions to `idle`): must NOT push `Sign-in needed` or spike `blocked_count`, and
+        //    `read_snapshot` reports `working` rather than `blocked`.
+        {
+            let mut st = mock_state.lock().unwrap();
+            st.0 = vec![json!({ "state": "blocked", "kind": "auth", "msg": "Sign in required" })];
+            st.1 = "shibang@rockymac Alton % agy\n\u{28ff} Signing in...\n".to_owned();
+        }
+        rex.handle_block_event(&status.id, agy_boot_blocked.clone());
+        assert_eq!(rex.statuses()[0].blocked_count, 0);
+
+        let snap = rex.read_snapshot(&status.id, "s1", Some("b1"), Some(40)).await.unwrap();
+        assert_eq!(snap.program_state.as_deref(), Some("working"));
+        assert_eq!(snap.program_kind, None);
+
+        assert!(tokio::time::timeout(Duration::from_millis(180), push_rx.recv()).await.is_err());
+        assert_eq!(rex.statuses()[0].blocked_count, 0);
+
+        {
+            let mut st = mock_state.lock().unwrap();
+            st.0 = vec![json!({ "state": "idle" })];
+            st.1 = "shibang@rockymac Alton % agy\n> \n".to_owned();
+        }
+        rex.handle_block_event(&status.id, agy_idle);
+        assert!(tokio::time::timeout(Duration::from_millis(100), push_rx.recv()).await.is_err());
+        assert_eq!(rex.statuses()[0].blocked_count, 0);
+
+        // 2. Genuinely signed-out `agy`: boots with `⣿ Signing in...`, then switches screen to the
+        //    interactive sign-in menu without emitting a second OSC 7501 event -> pushes `Sign-in needed`
+        //    and raises `blocked_count` to 1.
+        {
+            let mut st = mock_state.lock().unwrap();
+            st.0 = vec![json!({ "state": "blocked", "kind": "auth", "msg": "Sign in required" })];
+            st.1 = "shibang@rockymac Alton % agy\n\u{28ff} Signing in...\n".to_owned();
+        }
+        rex.handle_block_event(&status.id, agy_boot_blocked);
+        assert!(tokio::time::timeout(Duration::from_millis(90), push_rx.recv()).await.is_err());
+        assert_eq!(rex.statuses()[0].blocked_count, 0);
+
+        {
+            let mut st = mock_state.lock().unwrap();
+            st.1 = "Welcome back! You are currently not signed in.\n\n\u{276f} 1. Continue with Google\n".to_owned();
+        }
+        let pushed = tokio::time::timeout(Duration::from_secs(2), push_rx.recv())
+            .await
+            .expect("expected push once interactive sign-in menu replaced Signing in...")
+            .expect("push payload");
+        assert!(pushed["collapse"].as_str().unwrap().starts_with("rex-b1@"));
+        assert_eq!(rex.statuses()[0].blocked_count, 1);
+
+        let push_key = [0x3bu8; 32];
+        let opened_auth = crate::host::devices::pushes::tests::open_sealed_push(&push_key, &pushed["payload"]);
+        assert_eq!(opened_auth["title"], "Rex \u{00b7} rockymac-rex / Alton");
+        assert_eq!(opened_auth["body"], "Sign-in needed \u{00b7} shell: Sign in required");
+
+        // 3. Agent turn completes (`working` -> `done` with final reply in `msg`): pushes `Done` notice
+        //    with the reply text, deduplicates a subsequent `done` title update, and cancels brief
+        //    `done` -> `working` flickers.
+        {
+            let mut st = mock_state.lock().unwrap();
+            st.0 = vec![json!({ "state": "working", "msg": "Running tests" })];
+        }
+        rex.handle_block_event(
+            &status.id,
+            RexBlockEvent {
+                session_id: "s1".into(),
+                block_id: "b1".into(),
+                kind: RexBlockEventKind::ProgramStatus {
+                    state: "working".into(),
+                    kind: None,
+                    detail: Some("Running tests".into()),
+                },
+            },
+        );
+        assert_eq!(rex.statuses()[0].blocked_count, 0);
+
+        {
+            let mut st = mock_state.lock().unwrap();
+            st.0 = vec![json!({
+                "state": "done",
+                "msg": "Started a new worktree and fixed the notification."
+            })];
+        }
+        rex.handle_block_event(
+            &status.id,
+            RexBlockEvent {
+                session_id: "s1".into(),
+                block_id: "b1".into(),
+                kind: RexBlockEventKind::ProgramStatus {
+                    state: "done".into(),
+                    kind: None,
+                    detail: Some("Started a new worktree and fixed the notification.".into()),
+                },
+            },
+        );
+        let done_push = tokio::time::timeout(Duration::from_secs(2), push_rx.recv())
+            .await
+            .expect("expected push after agent turn finished")
+            .expect("done push payload");
+        assert!(done_push["collapse"].as_str().unwrap().starts_with("rex-b1@"));
+        let opened_done = crate::host::devices::pushes::tests::open_sealed_push(&push_key, &done_push["payload"]);
+        assert_eq!(opened_done["title"], "Rex \u{00b7} rockymac-rex / Alton");
+        assert_eq!(opened_done["body"], "Done \u{00b7} shell: Started a new worktree and fixed the notification.");
+
+        // Duplicate `done` event (e.g. auto-generated conversation title arriving) must NOT double-push.
+        rex.handle_block_event(
+            &status.id,
+            RexBlockEvent {
+                session_id: "s1".into(),
+                block_id: "b1".into(),
+                kind: RexBlockEventKind::ProgramStatus {
+                    state: "done".into(),
+                    kind: None,
+                    detail: Some("Fix startup notification".into()),
+                },
+            },
+        );
+        assert!(tokio::time::timeout(Duration::from_millis(120), push_rx.recv()).await.is_err());
+
+        // Brief `done` -> `working` flicker within the settle hold cancels cleanly without pushing.
+        {
+            let mut st = mock_state.lock().unwrap();
+            st.0 = vec![json!({ "state": "working" })];
+        }
+        rex.handle_block_event(
+            &status.id,
+            RexBlockEvent {
+                session_id: "s1".into(),
+                block_id: "b1".into(),
+                kind: RexBlockEventKind::ProgramStatus { state: "working".into(), kind: None, detail: None },
+            },
+        );
+        {
+            let mut st = mock_state.lock().unwrap();
+            st.0 = vec![json!({ "state": "done", "msg": "Intermediate step" })];
+        }
+        rex.handle_block_event(
+            &status.id,
+            RexBlockEvent {
+                session_id: "s1".into(),
+                block_id: "b1".into(),
+                kind: RexBlockEventKind::ProgramStatus {
+                    state: "done".into(),
+                    kind: None,
+                    detail: Some("Intermediate step".into()),
+                },
+            },
+        );
+        {
+            let mut st = mock_state.lock().unwrap();
+            st.0 = vec![json!({ "state": "working" })];
+        }
+        rex.handle_block_event(
+            &status.id,
+            RexBlockEvent {
+                session_id: "s1".into(),
+                block_id: "b1".into(),
+                kind: RexBlockEventKind::ProgramStatus { state: "working".into(), kind: None, detail: None },
+            },
+        );
+        assert!(tokio::time::timeout(Duration::from_millis(120), push_rx.recv()).await.is_err());
+
+        // 4. Error state pushes an `Error` notification.
+        {
+            let mut st = mock_state.lock().unwrap();
+            st.0 = vec![json!({ "state": "error", "msg": "Agent stopped with an error" })];
+        }
+        rex.handle_block_event(
+            &status.id,
+            RexBlockEvent {
+                session_id: "s1".into(),
+                block_id: "b1".into(),
+                kind: RexBlockEventKind::ProgramStatus {
+                    state: "error".into(),
+                    kind: None,
+                    detail: Some("Agent stopped with an error".into()),
+                },
+            },
+        );
+        let err_push = tokio::time::timeout(Duration::from_secs(2), push_rx.recv())
+            .await
+            .expect("expected push when agent stops with an error")
+            .expect("error push payload");
+        let opened_err = crate::host::devices::pushes::tests::open_sealed_push(&push_key, &err_push["payload"]);
+        assert_eq!(opened_err["title"], "Rex \u{00b7} rockymac-rex / Alton");
+        assert_eq!(opened_err["body"], "Error \u{00b7} shell: Agent stopped with an error");
+
+        // 5. When an active Alton `BlockWatch` (`wake_on_done = true`) is already waking a parent
+        //    session for this pane's completion, Rex does NOT send a duplicate `Done` phone push.
+        {
+            let mut st = mock_state.lock().unwrap();
+            st.0 = vec![json!({ "state": "working" })];
+        }
+        rex.handle_block_event(
+            &status.id,
+            RexBlockEvent {
+                session_id: "s1".into(),
+                block_id: "b1".into(),
+                kind: RexBlockEventKind::ProgramStatus { state: "working".into(), kind: None, detail: None },
+            },
+        );
+        rex.arm_block_watch(
+            status.id.clone(),
+            "rockymac-rex".into(),
+            "s1".into(),
+            "Alton".into(),
+            "b1".into(),
+            "shell".into(),
+            Some(SessionId("w99".into())),
+            true,
+            None,
+        );
+        {
+            let mut st = mock_state.lock().unwrap();
+            st.0 = vec![json!({ "state": "done", "msg": "Handled by parent session" })];
+        }
+        rex.handle_block_event(
+            &status.id,
+            RexBlockEvent {
+                session_id: "s1".into(),
+                block_id: "b1".into(),
+                kind: RexBlockEventKind::ProgramStatus {
+                    state: "done".into(),
+                    kind: None,
+                    detail: Some("Handled by parent session".into()),
+                },
+            },
+        );
+        assert!(tokio::time::timeout(Duration::from_millis(120), push_rx.recv()).await.is_err());
+
+        client.close();
+        client_task.abort();
+        srv_task.abort();
+        let _ = std::fs::remove_dir_all(&home);
+    }
 }

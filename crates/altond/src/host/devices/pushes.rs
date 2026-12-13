@@ -574,7 +574,7 @@ async fn post(client: &reqwest::Client, url: &str, bearer: Option<&str>, notice:
 }
 
 #[cfg(test)]
-mod tests {
+pub(in crate::host::devices) mod tests {
     use alton_proto::notice::Seen;
     use tokio::{
         io::{AsyncReadExt, AsyncWriteExt},
@@ -649,6 +649,10 @@ mod tests {
 
     fn opened(key: &[u8; 32], payload: &Value) -> Value {
         try_open(key, payload).unwrap()
+    }
+
+    pub(in crate::host::devices) fn open_sealed_push(key: &[u8; 32], payload: &Value) -> Value {
+        opened(key, payload)
     }
 
     #[test]

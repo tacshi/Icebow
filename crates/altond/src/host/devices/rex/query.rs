@@ -79,10 +79,47 @@ pub(super) async fn fetch_terminal_meta(
         .and_then(|v| v["title"].as_str().map(str::trim).filter(|s| !s.is_empty()).map(ToOwned::to_owned));
     let pwd = pwd_res.ok().and_then(|v| v["pwd"].as_str().map(alton_proto::clean_rex_pwd).filter(|s| !s.is_empty()));
 
-    let (program_state, program_kind, program_detail) = status_res
+    let (mut program_state, mut program_kind, mut program_detail) = status_res
         .ok()
         .and_then(|v| v["records"].as_array().map(|records| select_program_status(records)))
         .unwrap_or((None, None, None));
+
+    if program_state.as_deref().is_some_and(|s| s.eq_ignore_ascii_case("blocked"))
+        && program_kind.as_deref().is_some_and(|k| k.is_empty() || k.eq_ignore_ascii_case("auth"))
+    {
+        let transient = if alton_proto::notice::is_rex_transient_auth_progress(
+            program_kind.as_deref(),
+            program_detail.as_deref(),
+            None,
+        ) {
+            true
+        } else if let Ok(fmt) = client
+            .call(
+                "com.superlogical.terminal.format",
+                json!({
+                    "session_id": session_id,
+                    "block_id": block_id,
+                    "args": { "format": "text", "trim": true, "unwrap": true },
+                }),
+                Duration::from_secs(2),
+            )
+            .await
+            && let Some(content) = fmt["content"].as_str()
+        {
+            alton_proto::notice::is_rex_transient_auth_progress(
+                program_kind.as_deref(),
+                program_detail.as_deref(),
+                Some(content),
+            )
+        } else {
+            false
+        };
+        if transient {
+            program_state = Some("working".to_owned());
+            program_kind = None;
+            program_detail = None;
+        }
+    }
 
     (title, pwd, program_state, program_kind, program_detail)
 }
@@ -100,7 +137,7 @@ fn record_state_norm(record: &Value) -> Option<String> {
 ///   child `blocked` or `working` record override it.
 /// - Otherwise prefer `blocked` (root first, else most recent), then `working`, then root, then
 ///   the first available record.
-/// - Falls back from `detail` -> `message` -> `title` so prompt context is preserved.
+/// - Falls back from `detail` -> `msg` -> `message` -> `title` so prompt context is preserved.
 pub(super) fn select_program_status(records: &[Value]) -> (Option<String>, Option<String>, Option<String>) {
     let root = records.iter().find(|r| is_root_status_record(r));
     let root_finished = root.and_then(record_state_norm).is_some_and(|st| matches!(st.as_str(), "done" | "idle"));
@@ -127,6 +164,7 @@ pub(super) fn select_program_status(records: &[Value]) -> (Option<String>, Optio
     let kind = chosen["kind"].as_str().map(str::trim).filter(|s| !s.is_empty()).map(str::to_owned);
     let detail = chosen["detail"]
         .as_str()
+        .or_else(|| chosen["msg"].as_str())
         .or_else(|| chosen["message"].as_str())
         .or_else(|| chosen["title"].as_str())
         .map(str::trim)
