@@ -769,7 +769,13 @@ fn docked_with(
 
     let above = room_above();
     let tablet_top = move || {
-        if !is_desktop() && !full() { px(above()) } else { px(0.0) }
+        if is_desktop() {
+            px(0.0)
+        } else if full() {
+            px(safe_area().top.0)
+        } else {
+            px(above().max(safe_area().top.0))
+        }
     };
 
     let drag_x = animated_value(0.0);
@@ -1357,6 +1363,69 @@ mod tests {
 
         app.press("id:toggle-stage")?;
         assert!(!ACTIVE.load(Ordering::SeqCst), "reduce_motion deactivates surface immediately on close");
+        let _ = std::fs::remove_dir_all(dir);
+        Ok(())
+    }
+
+    #[test]
+    fn tablet_fullscreen_stage_clears_top_safe_area_status_bar() -> Result<(), String> {
+        static ACTIVE: AtomicBool = AtomicBool::new(false);
+        ACTIVE.store(false, Ordering::SeqCst);
+        let dir = std::env::temp_dir().join(format!("alton-stage-ipad-test-{}", std::process::id()));
+
+        #[component]
+        fn TabletStageBench() -> impl IntoElement {
+            let dir = std::env::temp_dir().join(format!("alton-stage-ipad-test-{}", std::process::id()));
+            let prefs = Prefs::start(dir);
+            let glancing = signal(false);
+            let stage = Stage::new(prefs, glancing);
+            stage.register(TestSurface(&ACTIVE));
+            stage.open(SurfaceId::terminal());
+            let field = LineField::default();
+
+            let beside = view()
+                .flex_1()
+                .min_w(px(0.0))
+                .style_when(move || stage.is_full(), |s| s.hidden())
+                .test_id("beside")
+                .child(
+                    nsh_base::button()
+                        .test_id("toggle-full")
+                        .on_press(move || stage.toggle_full())
+                        .child(label("Full", Type::Body)),
+                );
+
+            view().flex_1().flex_row().min_h(px(0.0)).child(beside).child(docked_with(
+                stage,
+                move || glancing.get(),
+                || true,
+                field,
+            ))
+        }
+
+        let mut config = EngineConfig::new(Root::of::<TabletStageBench>());
+        config.environment.os = Os::Ios;
+        config.environment.safe_area = EdgeInsets { top: px(24.0), right: px(0.0), bottom: px(20.0), left: px(0.0) };
+        config.viewport = Size::new(Points(1180.0), Points(820.0));
+        let mut app = Headless::start(config).map_err(|e| e.to_string())?;
+        app.wait_for("id:test-surface-body")?;
+
+        // Docked: terminal pane stays below the 24pt iPad status bar even before Overhead reports.
+        let docked_body = app.screen().layout("id:test-surface-body")?.ok_or("docked body missing")?.bounds;
+        assert!(
+            docked_body.origin.y.0 >= 24.0 + HEAD - 0.5,
+            "docked tablet stage header must clear top safe area: {docked_body:?}"
+        );
+
+        // Fullscreen: terminal header still clears the 24pt iPad status bar instead of starting at y=0.
+        app.press("id:toggle-full")?;
+        app.wait_for("id:test-surface-body")?;
+        let full_body = app.screen().layout("id:test-surface-body")?.ok_or("full body missing")?.bounds;
+        assert!(
+            full_body.origin.y.0 >= 24.0 + HEAD - 0.5,
+            "fullscreen tablet stage header must clear top safe area: {full_body:?}"
+        );
+
         let _ = std::fs::remove_dir_all(dir);
         Ok(())
     }

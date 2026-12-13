@@ -170,6 +170,8 @@ fn contains_scrollback_clear(bytes: &[u8]) -> bool {
 
 impl TerminalEmulator for Ghostty {
     fn feed(&mut self, bytes: &[u8]) {
+        let compacted = alton_proto::compact_viewport_repaints(bytes, self.size.rows);
+        let bytes = compacted.as_ref();
         let before = self.scrolled_off();
         let cleared_history = contains_scrollback_clear(bytes);
         self.term.vt_write(bytes);
@@ -411,5 +413,41 @@ mod tests {
         desktop.feed(b"\x1b[1A\r> ok");
         assert_eq!(desktop.line(0).text(), "~ took 1m7s");
         assert!(desktop.line(1).text().starts_with("> ok"));
+    }
+
+    #[test]
+    fn conpty_fullscreen_repaints_do_not_overflow_smaller_viewports_into_scrollback() {
+        let mut full_out = b"\x1b[?25l\x1b[8;52;168t\x1b[HPS C:\\Users\\Rocky>\x1b[K\r\n".to_vec();
+        for _ in 0..50 {
+            full_out.extend_from_slice(b"\x1b[K\r\n");
+        }
+        full_out.extend_from_slice(b"\x1b[K\x1b[1;20H\x1b[?25h");
+
+        let mut dock_out = b"\x1b[?25l\x1b[HPS C:\\Users\\Rocky>\x1b[K\r\n".to_vec();
+        for _ in 0..47 {
+            dock_out.extend_from_slice(b"\x1b[K\r\n");
+        }
+        dock_out.extend_from_slice(b"\x1b[K\x1b[1;20H\x1b[?25h");
+
+        // Restoring from fullscreen (52 -> 49 rows) or keyboard-open (52 -> 24 rows) must not
+        // push duplicate prompts or empty lines into scrollback.
+        for rows in [49, 24] {
+            let mut emu = Ghostty::new(TerminalSize::new(55, rows), 5000).unwrap();
+            let mut replay =
+                b"\x1b[?9001h\x1b[?1004h\x1b[?25l\x1b[2J\x1b[m\x1b[HPS C:\\Users\\Rocky>\x1b[1C\x1b[?25h".to_vec();
+            replay.extend_from_slice(&full_out);
+            replay.extend_from_slice(&dock_out);
+            emu.feed(&replay);
+            assert_eq!(emu.scrolled_off(), 0, "expected no blank scrollback at {rows} rows");
+            assert_eq!(emu.line(0).text(), "PS C:\\Users\\Rocky>");
+            assert_eq!(emu.cursor().map(|cursor| (cursor.col, cursor.row)), Some((19, 0)));
+        }
+
+        // A partial-screen repaint (< rows) must still leave a bottom status bar intact.
+        let mut tui = Ghostty::new(TerminalSize::new(20, 6), 100).unwrap();
+        tui.feed(b"\x1b[6;1HSTATUS");
+        tui.feed(b"\x1b[?25l\x1b[Hheader\x1b[K\r\n\x1b[K\r\n\x1b[K\x1b[1;7H\x1b[?25h");
+        assert_eq!(tui.line(0).text(), "header");
+        assert_eq!(tui.line(5).text(), "STATUS");
     }
 }
