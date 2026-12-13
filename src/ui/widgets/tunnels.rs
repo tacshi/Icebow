@@ -10,7 +10,7 @@ use crate::ui::{
     button::{focus_ring, hint_on},
     icons::{Icon, icon},
     motion,
-    status::breathing_dot,
+    status::broadcast_arcs,
     text::{STRONG, Type, label, mono},
     tokens::{self, Corner, Ink},
 };
@@ -70,7 +70,7 @@ impl TunnelRow {
 ///
 /// Motion inventory:
 /// - Card arrival: `motion::result_arrives()` (fades/glides in; instant under reduced motion).
-/// - Live status: `breathing_dot(Ink::Success)` (still halo under reduced motion).
+/// - Live status: `broadcast_arcs(Ink::Success, 14.0)` (static graduated arcs under reduced motion).
 /// - Row open / stop / stop-all controls: `motion::INSTANT` hover/active transitions with press scale.
 pub fn tunnels_card(
     rows: impl Fn() -> Vec<TunnelRow> + Copy + 'static,
@@ -126,7 +126,7 @@ pub fn tunnels_card(
                         .flex_row()
                         .items_center()
                         .gap_1p5()
-                        .child(breathing_dot(Ink::Success))
+                        .child(broadcast_arcs(Ink::Success, 14.0))
                         .child(label("Tunnels", Type::Micro).font_weight(STRONG).text_color(|| theme().foreground))
                         .child(label(count, Type::Micro).tabular_nums().text_color(|| theme().muted_foreground)),
                 )

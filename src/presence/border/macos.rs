@@ -17,7 +17,7 @@ use objc2_foundation::NSTimer;
 
 use super::BorderMode;
 
-/// Breathing period in seconds (matches Tidal Drop's calm cadence).
+/// Breathing period in seconds for the calm display-edge perimeter pulse.
 const PERIOD_SECS: f64 = 2.8;
 const TICK_SECS: f64 = 1.0 / 30.0;
 

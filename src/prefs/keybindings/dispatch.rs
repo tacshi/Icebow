@@ -5,21 +5,26 @@ use std::{
     collections::HashMap,
     path::PathBuf,
     rc::Rc,
-    sync::atomic::{AtomicU64, Ordering},
+    sync::{
+        Arc,
+        atomic::{AtomicU64, Ordering},
+    },
 };
 
 use nsh_core::{
     keymap::{Keystroke, When},
-    platform::Os,
+    platform::{Lifecycle, Os},
     prelude::*,
     time::unix_ms,
 };
+use tokio::sync::mpsc::UnboundedReceiver;
 
 use super::{
-    binding::{Binding, GlyphStyle, PadChord},
+    binding::{Binding, GlyphStyle, PadChord, RemoteButton, RemoteTrigger},
     catalog::{ActionId, ActionScope, Preset},
     gamepad::{self, GamepadEvent, GamepadInfo},
-    store::{BadgeMode, KeybindingsConfig},
+    remote::{self, RemoteControl, RemoteEvent, RemoteInfo},
+    store::{BadgeMode, KeybindingsConfig, RemoteBackgroundMode, RemoteVoiceRelease},
 };
 
 static NEXT_REG_ID: AtomicU64 = AtomicU64::new(1);
@@ -33,14 +38,16 @@ fn next_id() -> u64 {
 pub(crate) struct ActionBadge {
     pub(crate) label: SharedString,
     pub(crate) is_gamepad: bool,
+    pub(crate) is_remote: bool,
 }
 
-/// Which input family the user interacted with most recently, used to choose between keyboard and
-/// controller badges when both are bound to an action.
+/// Which input family the user interacted with most recently, used to choose between keyboard,
+/// controller, and TV remote badges when multiple are bound to an action.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum LastInput {
     Keyboard,
     Gamepad,
+    Remote,
 }
 
 /// Priority tier for resolving which mounted interactive card receives `card.*` actions.
@@ -99,11 +106,12 @@ struct CardRegistration {
 
 type ActionHandler = Rc<dyn Fn() -> bool>;
 type PadCaptureCallback = Rc<dyn Fn(PadChord)>;
+type RemoteCaptureCallback = Rc<dyn Fn(RemoteTrigger)>;
 /// Scrolls the feed by the given number of points.
 type FeedScroll = Rc<dyn Fn(f32)>;
 
-/// Reactive, `Copy` handle for Alton's customizable keybindings, gamepad connection state, card
-/// action stack, and live recorder coordination.
+/// Reactive, `Copy` handle for Alton's customizable keybindings, gamepad & TV remote connection
+/// state, card action stack, and live recorder coordination.
 #[derive(Clone, Copy)]
 pub(crate) struct Keybindings {
     config: Signal<KeybindingsConfig>,
@@ -112,6 +120,12 @@ pub(crate) struct Keybindings {
     connected_pad: Signal<Option<GamepadInfo>>,
     /// Non-blocking prompt offered when a controller connects while no gamepad bindings are active.
     pad_prompt: Signal<Option<GamepadInfo>>,
+    connected_remote: Signal<Option<RemoteInfo>>,
+    /// Non-blocking prompt offered when a native HID TV remote connects while not on TV Remote.
+    remote_prompt: Signal<Option<RemoteInfo>>,
+    remote_paused: Signal<bool>,
+    remote_hud_open: Signal<bool>,
+    remote_control: Stored<Option<Arc<RemoteControl>>>,
     last_input: Signal<LastInput>,
     used_shortcut: Signal<bool>,
     overlay_blocks_cards: Signal<bool>,
@@ -119,6 +133,8 @@ pub(crate) struct Keybindings {
     quick_bind: Signal<Option<ActionId>>,
     /// Active gamepad capture listener while recording in Settings or Quick-Bind.
     pad_capture: Stored<Option<(u64, PadCaptureCallback)>>,
+    /// Active remote button capture listener while recording in Settings or Quick-Bind.
+    remote_capture: Stored<Option<(u64, RemoteCaptureCallback)>>,
     is_recording: Signal<bool>,
     handlers: Stored<HashMap<ActionId, Vec<(u64, ActionHandler)>>>,
     cards: Stored<Vec<CardRegistration>>,
@@ -127,17 +143,25 @@ pub(crate) struct Keybindings {
     feed_scroll: Stored<Option<FeedScroll>>,
     on_open_shortcuts: Stored<Option<Rc<dyn Fn()>>>,
     on_blur_empty_composer: Stored<Option<Rc<dyn Fn()>>>,
+    on_remote_mic_press: Stored<Option<Rc<dyn Fn()>>>,
+    on_remote_mic_release: Stored<Option<Rc<dyn Fn()>>>,
+    on_wake_app: Stored<Option<Rc<dyn Fn()>>>,
 }
 
 impl Keybindings {
-    /// Loads `keybindings.json` from `folder` and starts the desktop gamepad listener when
-    /// running on a real desktop session.
+    /// Loads `keybindings.json` from `folder` and starts the desktop gamepad + HID TV remote
+    /// listeners when running on a real desktop session.
     pub(crate) fn start(folder: PathBuf) -> Self {
         let initial = KeybindingsConfig::read(&folder);
         let kb = Self::from_config(initial, Some(folder));
         if is_desktop() {
             super::macos_beep::install();
             kb.spawn_gamepad_loop();
+            kb.spawn_remote_loop();
+            effect(move || {
+                let active = lifecycle() == Lifecycle::Active;
+                kb.sync_remote_lifecycle(active);
+            });
         }
         kb
     }
@@ -156,11 +180,17 @@ impl Keybindings {
             revision: signal(1),
             connected_pad: signal(None),
             pad_prompt: signal(None),
+            connected_remote: signal(None),
+            remote_prompt: signal(None),
+            remote_paused: signal(false),
+            remote_hud_open: signal(false),
+            remote_control: stored(None),
             last_input: signal(LastInput::Keyboard),
             used_shortcut: signal(false),
             overlay_blocks_cards: signal(false),
             quick_bind: signal(None),
             pad_capture: stored(None),
+            remote_capture: stored(None),
             is_recording: signal(false),
             handlers: stored(HashMap::new()),
             cards: stored(Vec::new()),
@@ -169,6 +199,89 @@ impl Keybindings {
             feed_scroll: stored(None),
             on_open_shortcuts: stored(None),
             on_blur_empty_composer: stored(None),
+            on_remote_mic_press: stored(None),
+            on_remote_mic_release: stored(None),
+            on_wake_app: stored(None),
+        }
+    }
+
+    fn spawn_remote_loop(self) {
+        let (exclusive, wake) = self.config.with_untracked(|cfg| {
+            (cfg.remote_exclusive, cfg.remote_background_mode == RemoteBackgroundMode::WakeOnPower)
+        });
+        let Some((mut rx, control)) = remote::start(exclusive, wake) else { return };
+        self.remote_control.replace(Some(control));
+        drop(spawn(async move {
+            while let Some(event) = rx.recv().await {
+                match event {
+                    RemoteEvent::Connected(info) => {
+                        self.handle_remote_connection(Some(info));
+                    }
+                    RemoteEvent::Disconnected => {
+                        self.handle_remote_connection(None);
+                    }
+                    RemoteEvent::Trigger { trigger, repeat } => {
+                        self.handle_remote_trigger(trigger, repeat);
+                    }
+                    RemoteEvent::MicPressed => {
+                        self.handle_remote_mic(true);
+                    }
+                    RemoteEvent::MicReleased => {
+                        self.handle_remote_mic(false);
+                    }
+                    RemoteEvent::PausedChanged(paused) => {
+                        let _ = self.remote_paused.try_set(paused);
+                    }
+                    RemoteEvent::WakeApp => {
+                        let _ = self.on_wake_app.try_with(|cb| {
+                            if let Some(cb) = cb {
+                                cb();
+                            }
+                        });
+                    }
+                }
+            }
+        }));
+    }
+
+    fn handle_remote_connection(self, info: Option<RemoteInfo>) {
+        match info {
+            Some(remote) => {
+                let _ = self.connected_remote.try_set(Some(remote.clone()));
+                let needs_prompt = untracked(|| {
+                    self.config
+                        .try_get()
+                        .is_some_and(|cfg| cfg.preset != Preset::TvRemote && !cfg.has_any_remote_bindings(current_os()))
+                });
+                if needs_prompt {
+                    let _ = self.remote_prompt.try_set(Some(remote));
+                }
+            }
+            None => {
+                let _ = self.connected_remote.try_set(None);
+                let _ = self.remote_prompt.try_set(None);
+                let _ = self.remote_paused.try_set(false);
+            }
+        }
+    }
+
+    #[cfg(test)]
+    pub(crate) fn simulate_remote_connection(self, info: Option<RemoteInfo>) {
+        self.handle_remote_connection(info);
+    }
+
+    fn sync_remote_lifecycle(self, active: bool) {
+        let _ = self.remote_control.try_with(|slot| {
+            if let Some(control) = slot {
+                control.set_app_active(active);
+            }
+        });
+        if !active {
+            let _ = self.on_remote_mic_release.try_with(|cb| {
+                if let Some(cb) = cb {
+                    cb();
+                }
+            });
         }
     }
 
@@ -208,9 +321,9 @@ impl Keybindings {
             Some(pad) => {
                 let _ = self.connected_pad.try_set(Some(pad.clone()));
                 let needs_prompt = untracked(|| {
-                    self.config.try_get().is_some_and(|cfg| {
-                        cfg.preset != Preset::Gamepad && !cfg.has_any_gamepad_bindings(current_os())
-                    })
+                    self.config
+                        .try_get()
+                        .is_some_and(|cfg| cfg.preset != Preset::Gamepad && !cfg.has_any_gamepad_bindings(current_os()))
                 });
                 if needs_prompt {
                     let _ = self.pad_prompt.try_set(Some(pad));
@@ -250,6 +363,9 @@ impl Keybindings {
         self.keep(|cfg| cfg.apply_preset(preset));
         if preset == Preset::Gamepad {
             self.pad_prompt.set(None);
+        }
+        if preset == Preset::TvRemote {
+            self.remote_prompt.set(None);
         }
     }
 
@@ -301,6 +417,106 @@ impl Keybindings {
         self.set_preset(Preset::Gamepad);
     }
 
+    pub(crate) fn connected_remote(self) -> Option<RemoteInfo> {
+        self.connected_remote.get()
+    }
+
+    pub(crate) fn remote_prompt(self) -> Option<RemoteInfo> {
+        self.remote_prompt.get()
+    }
+
+    pub(crate) fn dismiss_remote_prompt(self) {
+        self.remote_prompt.set(None);
+    }
+
+    pub(crate) fn accept_remote_prompt(self) {
+        self.set_preset(Preset::TvRemote);
+    }
+
+    pub(crate) fn remote_paused(self) -> bool {
+        self.remote_paused.get()
+    }
+
+    pub(crate) fn set_remote_paused(self, paused: bool) {
+        self.remote_paused.set(paused);
+        let _ = self.remote_control.try_with(|slot| {
+            if let Some(control) = slot {
+                control.set_paused(paused);
+            }
+        });
+    }
+
+    pub(crate) fn remote_hud_open(self) -> bool {
+        self.remote_hud_open.get()
+    }
+
+    pub(crate) fn set_remote_hud_open(self, open: bool) {
+        self.remote_hud_open.set(open);
+    }
+
+    pub(crate) fn toggle_remote_hud(self) {
+        let next = !self.remote_hud_open.get_untracked();
+        self.remote_hud_open.set(next);
+    }
+
+    pub(crate) fn remote_exclusive(self) -> bool {
+        self.config.with(|cfg| cfg.remote_exclusive)
+    }
+
+    pub(crate) fn set_remote_exclusive(self, on: bool) {
+        self.keep(|cfg| cfg.remote_exclusive = on);
+        let _ = self.remote_control.try_with(|slot| {
+            if let Some(control) = slot {
+                control.set_exclusive(on);
+            }
+        });
+    }
+
+    pub(crate) fn remote_voice_release(self) -> RemoteVoiceRelease {
+        self.config.with(|cfg| cfg.remote_voice_release)
+    }
+
+    pub(crate) fn set_remote_voice_release(self, mode: RemoteVoiceRelease) {
+        self.keep(|cfg| cfg.remote_voice_release = mode);
+    }
+
+    pub(crate) fn remote_background_mode(self) -> RemoteBackgroundMode {
+        self.config.with(|cfg| cfg.remote_background_mode)
+    }
+
+    pub(crate) fn set_remote_background_mode(self, mode: RemoteBackgroundMode) {
+        self.keep(|cfg| cfg.remote_background_mode = mode);
+        let _ = self.remote_control.try_with(|slot| {
+            if let Some(control) = slot {
+                control.set_wake_on_power(mode == RemoteBackgroundMode::WakeOnPower);
+            }
+        });
+    }
+
+    pub(crate) fn has_any_remote_bindings(self) -> bool {
+        let current_os = current_os();
+        self.config.with(|cfg| cfg.has_any_remote_bindings(current_os))
+    }
+
+    /// Whether TV remote hardware/mic controls are relevant in Settings.
+    pub(crate) fn show_remote_status(self) -> bool {
+        self.preset() == Preset::TvRemote
+            || self.connected_remote.with(Option::is_some)
+            || self.has_any_remote_bindings()
+    }
+
+    pub(crate) fn start_remote_ble_mic(self) -> Option<UnboundedReceiver<Vec<f32>>> {
+        self.remote_control.with(|slot| slot.as_ref().and_then(|c| c.start_ble_mic()))
+    }
+
+    pub(crate) fn stop_remote_ble_mic(self) {
+        let _ = self.remote_control.try_with(|slot| {
+            if let Some(control) = slot {
+                control.stop_ble_mic();
+            }
+        });
+    }
+
     pub(crate) fn has_any_gamepad_bindings(self) -> bool {
         let current_os = current_os();
         self.config.with(|cfg| cfg.has_any_gamepad_bindings(current_os))
@@ -344,9 +560,13 @@ impl Keybindings {
     pub(crate) fn add_binding(self, action: ActionId, binding: Binding, replace_conflicts: bool) {
         let current_os = current_os();
         let is_pad = binding.is_gamepad();
+        let is_remote = binding.is_remote();
         self.keep(|cfg| cfg.add_binding(action, binding, current_os, replace_conflicts));
         if is_pad {
             self.pad_prompt.set(None);
+        }
+        if is_remote {
+            self.remote_prompt.set(None);
         }
     }
 
@@ -383,6 +603,7 @@ impl Keybindings {
             BadgeMode::Off => false,
             BadgeMode::Auto => {
                 self.connected_pad.with(Option::is_some)
+                    || self.connected_remote.with(Option::is_some)
                     || self.preset() != Preset::Default
                     || self.has_any_overrides()
                     || self.used_shortcut.get()
@@ -390,8 +611,8 @@ impl Keybindings {
         }
     }
 
-    /// Best single display label + input kind for `action` (adapting between keyboard and gamepad
-    /// glyphs based on connected controller, active preset, and last-used input).
+    /// Best single display label + input kind for `action` (adapting between keyboard, gamepad,
+    /// and TV remote glyphs based on connected hardware, active preset, and last-used input).
     pub(crate) fn primary_badge_info(self, action: ActionId) -> Option<ActionBadge> {
         let current_os = current_os();
         let list = self.config.with(|cfg| cfg.bindings_for(action, current_os));
@@ -399,10 +620,18 @@ impl Keybindings {
             return None;
         }
         let pad_connected = self.connected_pad.with(Option::is_some);
-        let prefer_pad =
-            self.last_input.get() == LastInput::Gamepad || (pad_connected && self.preset() == Preset::Gamepad);
+        let remote_connected = self.connected_remote.with(Option::is_some);
+        let last = self.last_input.get();
+        let preset = self.preset();
+        let prefer_pad = last == LastInput::Gamepad || (pad_connected && preset == Preset::Gamepad);
+        let prefer_remote = !prefer_pad
+            && (last == LastInput::Remote
+                || preset == Preset::TvRemote
+                || (remote_connected && list.iter().any(Binding::is_remote)));
         let chosen = if prefer_pad {
             list.iter().find(|b| b.is_gamepad()).or_else(|| list.first())
+        } else if prefer_remote {
+            list.iter().find(|b| b.is_remote()).or_else(|| list.first())
         } else {
             list.iter().find(|b| b.is_key()).or_else(|| list.first())
         }?;
@@ -410,6 +639,7 @@ impl Keybindings {
         Some(ActionBadge {
             label: SharedString::from(chosen.display(current_os, style)),
             is_gamepad: chosen.is_gamepad(),
+            is_remote: chosen.is_remote(),
         })
     }
 
@@ -466,6 +696,15 @@ impl Keybindings {
         self.on_blur_empty_composer.replace(Some(Rc::new(handler)));
     }
 
+    pub(crate) fn set_remote_mic_handlers(self, on_press: impl Fn() + 'static, on_release: impl Fn() + 'static) {
+        self.on_remote_mic_press.replace(Some(Rc::new(on_press)));
+        self.on_remote_mic_release.replace(Some(Rc::new(on_release)));
+    }
+
+    pub(crate) fn set_wake_app_handler(self, handler: impl Fn() + 'static) {
+        self.on_wake_app.replace(Some(Rc::new(handler)));
+    }
+
     pub(crate) fn set_feed_scroll(self, handler: impl Fn(f32) + 'static) {
         let cb: FeedScroll = Rc::new(handler);
         self.feed_scroll.replace(Some(cb));
@@ -503,7 +742,29 @@ impl Keybindings {
                 false
             }
         });
-        if cleared {
+        if cleared && self.remote_capture.with(|slot| slot.is_none()) {
+            self.is_recording.set(false);
+        }
+    }
+
+    /// Registers a temporary native HID remote button capture callback while recording a binding.
+    pub(crate) fn start_remote_capture(self, on_trigger: impl Fn(RemoteTrigger) + 'static) -> u64 {
+        let id = next_id();
+        self.remote_capture.replace(Some((id, Rc::new(on_trigger))));
+        self.is_recording.set(true);
+        id
+    }
+
+    pub(crate) fn stop_remote_capture(self, id: u64) {
+        let cleared = self.remote_capture.with(|slot| {
+            if slot.as_ref().is_some_and(|(cur, _)| *cur == id) {
+                *slot = None;
+                true
+            } else {
+                false
+            }
+        });
+        if cleared && self.pad_capture.with(|slot| slot.is_none()) {
             self.is_recording.set(false);
         }
     }
@@ -690,6 +951,62 @@ impl Keybindings {
             return false;
         }
         self.dispatch_trigger(&Binding::Gamepad(chord), repeat)
+    }
+
+    /// Dispatches a native HID TV remote tap/hold trigger (or forwards it to the active live
+    /// recorder).
+    pub(crate) fn handle_remote_trigger(self, trigger: RemoteTrigger, repeat: bool) -> bool {
+        let _ = self.last_input.try_set(LastInput::Remote);
+        let _ = self.used_shortcut.try_set(true);
+        let capture = self.remote_capture.with(|slot| slot.as_ref().map(|(_, cb)| cb.clone()));
+        if let Some(cb) = capture {
+            if !repeat {
+                cb(trigger);
+            }
+            return true;
+        }
+        if self.is_recording.get_untracked() || self.quick_bind.with_untracked(Option::is_some) {
+            return false;
+        }
+        self.dispatch_trigger(&Binding::Remote(trigger), repeat)
+    }
+
+    /// Handles press/release edges of the remote's dedicated Microphone / Voice button.
+    pub(crate) fn handle_remote_mic(self, pressed: bool) -> bool {
+        let _ = self.last_input.try_set(LastInput::Remote);
+        let _ = self.used_shortcut.try_set(true);
+        let capture = self.remote_capture.with(|slot| slot.as_ref().map(|(_, cb)| cb.clone()));
+        if let Some(cb) = capture {
+            if pressed {
+                cb(RemoteTrigger::tap(RemoteButton::Mic));
+            }
+            return true;
+        }
+        if self.is_recording.get_untracked() || self.quick_bind.with_untracked(Option::is_some) {
+            return false;
+        }
+        if pressed {
+            let called = self.on_remote_mic_press.with(|slot| {
+                if let Some(cb) = slot {
+                    cb();
+                    true
+                } else {
+                    false
+                }
+            });
+            if called {
+                return true;
+            }
+            return self.dispatch_trigger(&Binding::Remote(RemoteTrigger::tap(RemoteButton::Mic)), false);
+        }
+        self.on_remote_mic_release.with(|slot| {
+            if let Some(cb) = slot {
+                cb();
+                true
+            } else {
+                false
+            }
+        })
     }
 
     fn dispatch_trigger(self, trigger: &Binding, repeat: bool) -> bool {

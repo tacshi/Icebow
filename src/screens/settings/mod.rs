@@ -103,7 +103,7 @@ fn parts(desk: Desk) -> Vec<Part> {
         "Instructions",
         Icon::Scroll,
         agents,
-        "words told agents system prompt habits tests tidy github your own",
+        "words told agents system prompt habits tests tidy github rex your own",
     ));
     parts.push(part(
         PERMISSIONS,

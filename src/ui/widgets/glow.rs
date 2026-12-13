@@ -5,10 +5,9 @@ use nsh_base::theme;
 use nsh_core::prelude::*;
 
 use crate::ui::{
-    icons::{Icon, icon_of},
     layout::BAR,
     motion,
-    status::tidal_drop,
+    status::{live_globe, live_screen},
     text::{Type, label},
     tokens::{self, Ink},
 };
@@ -33,13 +32,6 @@ impl GlowKind {
         match self {
             GlowKind::Computer => Ink::AttentionText,
             GlowKind::Browser => Ink::Live,
-        }
-    }
-
-    fn glyph(self) -> Icon {
-        match self {
-            GlowKind::Computer => Icon::Screen,
-            GlowKind::Browser => Icon::External,
         }
     }
 }
@@ -121,7 +113,14 @@ pub(crate) fn border_glow(
     when(
         move || current.with(Option::is_some),
         move || {
-            let kind = move || current.with(|g| g.as_ref().map_or(GlowKind::Browser, |g| g.kind));
+            let kind = computed(move || current.with(|g| g.as_ref().map_or(GlowKind::Browser, |g| g.kind)));
+            let live_mark = dynamic(move || {
+                let active_kind = kind.get();
+                untracked(|| match active_kind {
+                    GlowKind::Computer => live_screen(Ink::AttentionText, 14.0).into_element(),
+                    GlowKind::Browser => live_globe(Ink::Live, 13.0).into_element(),
+                })
+            });
 
             let pill = move || {
                 let pill_content = view()
@@ -135,16 +134,9 @@ pub(crate) fn border_glow(
                     .rounded_full()
                     .bg(|| theme().popover)
                     .border_1()
-                    .border_color(move || tokens::ink(kind().ink()))
+                    .border_color(move || tokens::ink(kind.get().ink()))
                     .shadow_md()
-                    .child(when(move || kind() == GlowKind::Computer, || tidal_drop(Ink::Attention)))
-                    .child(when(move || kind() == GlowKind::Browser, || tidal_drop(Ink::Live)))
-                    .child(
-                        view()
-                            .flex_shrink_0()
-                            .text_color(move || tokens::ink(kind().text_ink()))
-                            .child(icon_of(move || kind().glyph(), 12.0)),
-                    )
+                    .child(live_mark)
                     .child(
                         label(
                             move || current.with(|g| g.as_ref().map_or_else(SharedString::default, |g| g.text.clone())),
@@ -152,7 +144,7 @@ pub(crate) fn border_glow(
                         )
                         .flex_shrink(1.0)
                         .min_w(px(0.0))
-                        .text_color(move || tokens::ink(kind().text_ink()))
+                        .text_color(move || tokens::ink(kind.get().text_ink()))
                         .number_of_lines(1),
                     );
 

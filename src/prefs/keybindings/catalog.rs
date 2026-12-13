@@ -4,7 +4,7 @@
 use nsh_core::platform::Os;
 use serde::{Deserialize, Serialize};
 
-use super::binding::{Binding, PadButton};
+use super::binding::{Binding, PadButton, RemoteButton};
 
 /// Settings UI grouping for bindable actions.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -145,6 +145,7 @@ pub(crate) enum ActionId {
     NavSettings,
     NavGitHub,
     NavRex,
+    NavRemoteHud,
     FeedScrollUp,
     FeedScrollDown,
 
@@ -167,7 +168,7 @@ pub(crate) enum ActionId {
 }
 
 impl ActionId {
-    pub(crate) const ALL: [Self; 51] = [
+    pub(crate) const ALL: [Self; 52] = [
         // Card actions
         Self::CardPrimary,
         Self::CardSecondary,
@@ -206,6 +207,7 @@ impl ActionId {
         Self::NavSettings,
         Self::NavGitHub,
         Self::NavRex,
+        Self::NavRemoteHud,
         Self::FeedScrollUp,
         Self::FeedScrollDown,
         // Composer & voice
@@ -274,6 +276,7 @@ impl ActionId {
             Self::NavSettings => "nav.settings",
             Self::NavGitHub => "nav.github",
             Self::NavRex => "nav.rex",
+            Self::NavRemoteHud => "nav.remote_hud",
             Self::FeedScrollUp => "feed.scroll_up",
             Self::FeedScrollDown => "feed.scroll_down",
             Self::ComposerFocus => "composer.focus",
@@ -335,6 +338,7 @@ impl ActionId {
             Self::NavSettings => "Open Settings",
             Self::NavGitHub => "Open GitHub",
             Self::NavRex => "Toggle Rex",
+            Self::NavRemoteHud => "Toggle Remote HUD",
             Self::FeedScrollUp => "Scroll conversation up",
             Self::FeedScrollDown => "Scroll conversation down",
             Self::ComposerFocus => "Focus / blur composer",
@@ -391,6 +395,7 @@ impl ActionId {
             Self::NavSettings => "Open Alton Settings.",
             Self::NavGitHub => "Browse pull requests and issues.",
             Self::NavRex => "Switch between Alton and Rex tabs in the sidebar, or jump to a blocked pane.",
+            Self::NavRemoteHud => "Show or hide the on-screen TV remote button cheat sheet.",
             Self::FeedScrollUp => "Scroll the active conversation up.",
             Self::FeedScrollDown => "Scroll the active conversation down.",
             Self::ComposerFocus => "Move keyboard focus into or out of the Line composer.",
@@ -448,6 +453,7 @@ impl ActionId {
             | Self::NavSettings
             | Self::NavGitHub
             | Self::NavRex
+            | Self::NavRemoteHud
             | Self::FeedScrollUp
             | Self::FeedScrollDown => ActionGroup::Sessions,
 
@@ -626,6 +632,7 @@ fn default_keyboard(action: ActionId, os: Os) -> Vec<Binding> {
         ActionId::NavSettings => vec![k("mod+,")],
         ActionId::NavGitHub => Vec::new(),
         ActionId::NavRex => Vec::new(),
+        ActionId::NavRemoteHud => Vec::new(),
         ActionId::FeedScrollUp => vec![k("pageup")],
         ActionId::FeedScrollDown => vec![k("pagedown")],
 
@@ -703,26 +710,36 @@ fn default_gamepad(action: ActionId) -> Vec<Binding> {
 
 fn default_tv_remote(action: ActionId) -> Vec<Binding> {
     let k = Binding::key;
+    let r = Binding::remote;
+    let rh = Binding::remote_hold;
     match action {
-        ActionId::CardPrimary => vec![k("enter"), k("space")],
-        ActionId::CardSecondary => vec![k("f2"), k("0")],
-        ActionId::CardReject => vec![k("escape"), k("backspace")],
-        ActionId::CardInspect => vec![k("f4"), k("i")],
+        ActionId::CardPrimary => vec![r(RemoteButton::Ok), k("enter"), k("space")],
+        ActionId::CardSecondary => vec![rh(RemoteButton::Ok), k("f2"), k("0")],
+        ActionId::CardReject => vec![r(RemoteButton::Back), k("escape"), k("backspace")],
+        ActionId::CardRejectAlways => vec![rh(RemoteButton::Back)],
+        ActionId::CardInspect => vec![r(RemoteButton::Menu), k("f4"), k("i")],
         ActionId::CardChoice1 => vec![k("1")],
         ActionId::CardChoice2 => vec![k("2")],
         ActionId::CardChoice3 => vec![k("3")],
         ActionId::CardChoice4 => vec![k("4")],
         ActionId::CardChoice5 => vec![k("5")],
-        ActionId::CardPrevPage => vec![k("left")],
-        ActionId::CardNextPage => vec![k("right")],
+        ActionId::CardPrevPage => vec![r(RemoteButton::Left), k("left")],
+        ActionId::CardNextPage => vec![r(RemoteButton::Right), k("right")],
         ActionId::CardNextCard => vec![k("f3")],
-        ActionId::SessionNextWaiting => vec![k("pagedown")],
-        ActionId::SessionPrev => vec![k("pageup")],
-        ActionId::NavGlance => vec![k("f1"), k("home")],
-        ActionId::NavDismiss => vec![k("escape"), k("backspace")],
-        ActionId::FeedScrollUp => vec![k("up")],
-        ActionId::FeedScrollDown => vec![k("down")],
-        ActionId::StageToggleTerminal => vec![k("f5")],
+        ActionId::SessionNextWaiting => vec![r(RemoteButton::VolUp), rh(RemoteButton::Home), k("pagedown")],
+        ActionId::SessionPrev => vec![r(RemoteButton::VolDown), k("pageup")],
+        ActionId::NavGlance => vec![r(RemoteButton::Home), k("f1"), k("home")],
+        ActionId::NavDismiss => vec![r(RemoteButton::Back), k("escape"), k("backspace")],
+        ActionId::NavRemoteHud => vec![rh(RemoteButton::Menu)],
+        ActionId::FeedScrollUp => vec![r(RemoteButton::Up), k("up")],
+        ActionId::FeedScrollDown => vec![r(RemoteButton::Down), k("down")],
+        ActionId::ComposerSend => vec![r(RemoteButton::Ok)],
+        ActionId::ComposerStop => vec![r(RemoteButton::Power)],
+        ActionId::ComposerTalk => vec![r(RemoteButton::Mic)],
+        ActionId::StageToggleTerminal => vec![r(RemoteButton::Tv), k("f5")],
+        ActionId::StageToggleSplit => vec![rh(RemoteButton::Tv)],
+        ActionId::StageNextSurface => vec![rh(RemoteButton::Right)],
+        ActionId::StagePrevSurface => vec![rh(RemoteButton::Left)],
         _ => Vec::new(),
     }
 }

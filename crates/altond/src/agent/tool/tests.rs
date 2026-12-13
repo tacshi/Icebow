@@ -716,7 +716,9 @@ fn list_computers_and_rex_tool_schemas_surface_connected_rex_hosts_and_wait_seco
     };
     let text = listed(&[host]);
     assert!(
-        text.contains("  Rex servers: LinuxBox (connected, 2 sessions, 1 blocked, rex -C alton), GpuBox (connecting) (list_rex / message_rex)"),
+        text.contains(
+            "  Rex servers: LinuxBox (connected, 2 sessions, 1 blocked, rex -C alton), GpuBox (connecting) (list_rex, start_rex, message_rex, read_rex)"
+        ),
         "{text}"
     );
 }

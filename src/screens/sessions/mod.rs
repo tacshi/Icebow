@@ -45,8 +45,8 @@ use crate::{
         BarTitle, HostGlowInput, Icon, Ink, LineField, OpenLink, PaneSwipes, QuoteCover, STRONG, Top, Type,
         action_tooltip, away_mark, bar, bar_row, bindable, border_glow, controller_connected_banner, for_form, frame,
         frame_with_swipes, hint_on, ink, label, leave_room_underneath, list_head, panes, pressable, quick_bind_overlay,
-        resolve_glow, side_list, side_search, sidebar_icon_button, small_icon_button, stack, stacked, steps_aside,
-        toast, way_button,
+        remote_connected_banner, remote_hud_overlay, resolve_glow, side_list, side_search, sidebar_icon_button,
+        small_icon_button, stack, stacked, steps_aside, toast, way_button,
     },
 };
 
@@ -558,7 +558,12 @@ fn screen(desk: Desk, open: Open, ways: Ways) -> impl IntoElement {
             palette::Actions { desk, field, settings: open, gh: ways.gh, rex: ways.rex, composing, terminal_host },
         ))
         .child(quick_bind_overlay(desk.keybindings()))
+        .child(remote_hud_overlay(desk.keybindings()))
         .child(when(move || !ways.over(), move || controller_connected_banner(desk.keybindings())))
+        .child(when(
+            move || !ways.over() && desk.keybindings().pad_prompt().is_none(),
+            move || remote_connected_banner(desk.keybindings()),
+        ))
         .child(when(
             move || ways.over() && desk.trouble().is_some(),
             move || {
@@ -581,7 +586,7 @@ fn screen(desk: Desk, open: Open, ways: Ways) -> impl IntoElement {
         }
     });
     effect(move || {
-        let blocked = ways.covered() || kb.quick_bind_target().is_some();
+        let blocked = ways.covered() || kb.quick_bind_target().is_some() || kb.remote_hud_open();
         kb.set_overlay_blocks_cards(blocked);
     });
     terminal::toggle_keys(
@@ -594,7 +599,19 @@ fn screen(desk: Desk, open: Open, ways: Ways) -> impl IntoElement {
         field,
     );
     if is_desktop() {
+        let wake_win = nsh_core::element::desktop::current_window();
+        kb.set_wake_app_handler(move || {
+            wake_win.focus();
+        });
+        kb.register_action(ActionId::NavRemoteHud, move || {
+            kb.toggle_remote_hud();
+            true
+        });
         kb.register_action(ActionId::NavDismiss, move || {
+            if kb.remote_hud_open() {
+                kb.set_remote_hud_open(false);
+                return true;
+            }
             ways.escape();
             true
         });

@@ -56,8 +56,79 @@ impl BadgeMode {
     }
 }
 
+/// What happens when the user releases the TV remote's voice/microphone button.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub(crate) enum RemoteVoiceRelease {
+    /// Land the transcript in the Line so the user can review and tap OK to send (or Back to discard).
+    #[default]
+    Confirm,
+    /// Automatically send the transcript after a short 1.2 s cancelable countdown.
+    AutoSend,
+}
+
+impl RemoteVoiceRelease {
+    pub(crate) const ALL: [Self; 2] = [Self::Confirm, Self::AutoSend];
+
+    pub(crate) fn key(self) -> &'static str {
+        match self {
+            Self::Confirm => "confirm",
+            Self::AutoSend => "auto_send",
+        }
+    }
+
+    pub(crate) fn from_key(key: &str) -> Option<Self> {
+        Self::ALL.into_iter().find(|mode| mode.key() == key)
+    }
+
+    pub(crate) fn label(self) -> &'static str {
+        match self {
+            Self::Confirm => "Confirm with OK",
+            Self::AutoSend => "Auto-send",
+        }
+    }
+}
+
+/// How Alton behaves with a native HID TV remote while minimized or in the background.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub(crate) enum RemoteBackgroundMode {
+    /// Release HID capture cleanly while minimized/backgrounded so remote presses never interfere
+    /// or trigger macOS alert beeps.
+    #[default]
+    Pause,
+    /// Pause action dispatch while backgrounded, except tapping Power brings Alton back to front.
+    WakeOnPower,
+}
+
+impl RemoteBackgroundMode {
+    pub(crate) const ALL: [Self; 2] = [Self::Pause, Self::WakeOnPower];
+
+    pub(crate) fn key(self) -> &'static str {
+        match self {
+            Self::Pause => "pause",
+            Self::WakeOnPower => "wake_on_power",
+        }
+    }
+
+    pub(crate) fn from_key(key: &str) -> Option<Self> {
+        Self::ALL.into_iter().find(|mode| mode.key() == key)
+    }
+
+    pub(crate) fn label(self) -> &'static str {
+        match self {
+            Self::Pause => "Pause safely",
+            Self::WakeOnPower => "Power wakes",
+        }
+    }
+}
+
 fn default_arrival_guard_ms() -> u64 {
     DEFAULT_ARRIVAL_GUARD_MS
+}
+
+fn default_true() -> bool {
+    true
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -73,6 +144,16 @@ pub(crate) struct KeybindingsConfig {
     /// `card.secondary`, `card.reject`, etc.) can fire, preventing accidental blind approvals.
     #[serde(default = "default_arrival_guard_ms")]
     pub(crate) arrival_guard_ms: u64,
+    /// Seize supported BLE HID TV remotes exclusively while Alton is active so special buttons
+    /// (such as Xiaomi's `F5` mic button) never leak stuck keys or trigger macOS alert beeps.
+    #[serde(default = "default_true")]
+    pub(crate) remote_exclusive: bool,
+    /// Behavior when releasing the TV remote's voice button.
+    #[serde(default)]
+    pub(crate) remote_voice_release: RemoteVoiceRelease,
+    /// Behavior with the native HID TV remote while Alton is minimized or backgrounded.
+    #[serde(default)]
+    pub(crate) remote_background_mode: RemoteBackgroundMode,
     /// Per-action override lists keyed by `ActionId::id()`. Missing entries inherit the preset.
     /// An empty `Vec` means the user explicitly unbound the action.
     pub(crate) overrides: HashMap<String, Vec<Binding>>,
@@ -86,6 +167,9 @@ impl Default for KeybindingsConfig {
             glyph_style: GlyphStyle::Auto,
             couch_mode: false,
             arrival_guard_ms: DEFAULT_ARRIVAL_GUARD_MS,
+            remote_exclusive: true,
+            remote_voice_release: RemoteVoiceRelease::Confirm,
+            remote_background_mode: RemoteBackgroundMode::Pause,
             overrides: HashMap::new(),
         }
     }
@@ -136,9 +220,13 @@ impl KeybindingsConfig {
 
     /// Whether any action currently has a gamepad binding (from the active preset or overrides).
     pub(crate) fn has_any_gamepad_bindings(&self, os: Os) -> bool {
-        ActionId::ALL
-            .into_iter()
-            .any(|action| self.bindings_for(action, os).iter().any(Binding::is_gamepad))
+        ActionId::ALL.into_iter().any(|action| self.bindings_for(action, os).iter().any(Binding::is_gamepad))
+    }
+
+    /// Whether any action currently has a native HID remote binding (from the active preset or
+    /// overrides).
+    pub(crate) fn has_any_remote_bindings(&self, os: Os) -> bool {
+        ActionId::ALL.into_iter().any(|action| self.bindings_for(action, os).iter().any(Binding::is_remote))
     }
 
     /// Whether `action` has been customized away from the active preset's defaults.

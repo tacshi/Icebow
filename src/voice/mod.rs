@@ -1,5 +1,6 @@
-//! Phone-only voice dictation into the Line, backed by Apple's `Speech` + `AVFAudio` frameworks
-//! on iOS, Android's `SpeechRecognizer` on Android, and disabled on desktop platforms.
+//! Voice dictation into the Line, backed by Apple's `Speech` + `AVFAudio` frameworks
+//! on iOS and macOS (including external BLE TV remote PCM streams on macOS), and Android's
+//! `SpeechRecognizer` on Android.
 
 use tokio::sync::mpsc::UnboundedReceiver;
 
@@ -11,9 +12,13 @@ use android as system;
 mod ios;
 #[cfg(target_os = "ios")]
 use ios as system;
+#[cfg(target_os = "macos")]
+mod macos;
+#[cfg(target_os = "macos")]
+use macos as system;
 
 /// Live events emitted while dictation is active.
-#[cfg_attr(not(any(target_os = "ios", target_os = "android")), allow(dead_code))]
+#[cfg_attr(not(any(target_os = "ios", target_os = "android", target_os = "macos")), allow(dead_code))]
 #[derive(Debug, Clone, PartialEq)]
 pub(crate) enum Event {
     Started,
@@ -24,14 +29,41 @@ pub(crate) enum Event {
     Error(String),
 }
 
-/// Whether this device supports built-in voice input (iOS and Android phones/tablets).
+/// Whether this device supports built-in voice input (iOS, Android, and macOS).
 pub(crate) fn available() -> bool {
-    cfg!(any(target_os = "ios", target_os = "android"))
+    cfg!(any(target_os = "ios", target_os = "android", target_os = "macos"))
 }
 
-/// Starts a new dictation session, returning a receiver of live transcript events.
+/// Starts a new dictation session from the device microphone, returning live transcript events.
 pub(crate) fn start() -> Result<UnboundedReceiver<Event>, String> {
     system::start()
+}
+
+/// Starts a new dictation session fed by an external mono `f32` PCM stream (e.g. a 16 kHz BLE
+/// ATVV TV remote microphone on macOS).
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+pub(crate) fn start_pcm_stream(
+    sample_rate: f64,
+    pcm_rx: UnboundedReceiver<Vec<f32>>,
+) -> Result<UnboundedReceiver<Event>, String> {
+    #[cfg(target_os = "macos")]
+    {
+        macos::start_pcm_stream(sample_rate, pcm_rx)
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        let _ = (sample_rate, pcm_rx);
+        Err("External PCM voice dictation is only available on macOS.".to_owned())
+    }
+}
+
+/// Signals end-of-audio on an active dictation session so a final transcript can finish cleanly.
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+pub(crate) fn finish() {
+    #[cfg(target_os = "macos")]
+    macos::finish();
+    #[cfg(not(target_os = "macos"))]
+    stop();
 }
 
 /// Stops any active dictation session and releases the microphone.
@@ -51,14 +83,14 @@ pub(crate) fn merge_dictation(prefix: &str, spoken: &str) -> String {
     if prefix.ends_with(char::is_whitespace) { format!("{prefix}{spoken}") } else { format!("{prefix} {spoken}") }
 }
 
-#[cfg(not(any(target_os = "ios", target_os = "android")))]
+#[cfg(not(any(target_os = "ios", target_os = "android", target_os = "macos")))]
 mod system {
     use tokio::sync::mpsc::UnboundedReceiver;
 
     use super::Event;
 
     pub(super) fn start() -> Result<UnboundedReceiver<Event>, String> {
-        Err("Voice input is only built into Alton on iOS and Android.".to_owned())
+        Err("Voice input is only built into Alton on macOS, iOS, and Android.".to_owned())
     }
 
     pub(super) fn stop() {}

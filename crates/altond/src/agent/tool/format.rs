@@ -9,7 +9,9 @@ use alton_proto::{
 };
 use serde_json::Value;
 
-use super::{CLAIM, LIST_AGENTS, LIST_REX, MESSAGE, MESSAGE_REX, REMOTE_JOB, RUN_ON_COMPUTER, START, WAIT};
+use super::{
+    CLAIM, LIST_AGENTS, LIST_REX, MESSAGE, MESSAGE_REX, READ_REX, REMOTE_JOB, RUN_ON_COMPUTER, START, START_REX, WAIT,
+};
 
 pub(super) fn listed_terminals(shells: &[Shell]) -> String {
     if shells.is_empty() {
@@ -429,7 +431,10 @@ pub(super) fn listed_with_options(
             if !computer.rex_hosts.is_empty() {
                 let rex_list: Vec<String> = computer.rex_hosts.iter().map(rex_host_summary).collect();
                 if computer.here {
-                    told.push(format!("  Rex servers: {} ({LIST_REX} / {MESSAGE_REX})", rex_list.join(", ")));
+                    told.push(format!(
+                        "  Rex servers: {} ({LIST_REX}, {START_REX}, {MESSAGE_REX}, {READ_REX})",
+                        rex_list.join(", ")
+                    ));
                 } else {
                     told.push(format!("  Rex servers: {}", rex_list.join(", ")));
                 }

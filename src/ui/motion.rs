@@ -7,7 +7,6 @@ pub const BASE: f32 = 260.0;
 pub const ARRIVE: f32 = 520.0;
 const WAIT: f32 = 400.0;
 const BREATH: f32 = 1100.0;
-const TIDE: f32 = 2400.0;
 const FLOW: f32 = 1400.0;
 pub const SINK: f32 = 170.0;
 const PANEL_TRAVEL: f32 = 14.0;
@@ -162,77 +161,27 @@ pub fn wait_shows() -> MotionSpec {
     MotionSpec::new(KeyframeTiming::new(2.0 * WAIT).easing(OUT)).values(MotionChannel::Opacity, [0.0, 0.0, 1.0])
 }
 
-/// Number of linear segments per Tidal Drop cycle. A power of two that divides `TIDE` evenly
-/// (`2400 / 32 = 75ms`), so all four tracks share exact `f32` offsets with zero drift.
-const TIDE_STEPS: usize = 32;
-
-pub(super) const TIDE_HALO_SIZE: f32 = 13.0;
-pub(super) const TIDE_CORE_SIZE: f32 = 6.6;
-pub(super) const TIDE_NECK_SIZE: f32 = 5.0;
-pub(super) const TIDE_SATELLITE_SIZE: f32 = 4.8;
-
-fn tide_timing() -> KeyframeTiming {
-    // Smooth periodic curves are sampled densely and interpolated linearly so velocity never
-    // drops to zero at intermediate keyframes.
-    KeyframeTiming::new(TIDE).easing(Easing::Linear).infinite()
+/// Expanding hairline radar ring for [`super::status::radar_beacon`].
+pub fn radar_ring() -> MotionSpec {
+    let timing = KeyframeTiming::new(2100.0).easing(OUT).infinite();
+    MotionSpec::new(timing)
+        .values(MotionChannel::Scale, [0.46, 0.92, 1.04, 1.04])
+        .values(MotionChannel::Opacity, [0.65, 0.14, 0.0, 0.0])
 }
 
-struct TidePhase {
-    reach: f32,
-    dir_x: f32,
-    dir_y: f32,
-    settle: f32,
+/// Expanding hairline ping around the browser globe in the top live presence pill.
+pub fn globe_ping() -> MotionSpec {
+    let timing = KeyframeTiming::new(1900.0).easing(OUT).infinite();
+    MotionSpec::new(timing)
+        .values(MotionChannel::Scale, [0.76, 1.02, 1.08, 1.08])
+        .values(MotionChannel::Opacity, [0.46, 0.12, 0.0, 0.0])
 }
 
-fn tide_phase(t: f32) -> TidePhase {
-    let u = 0.5 * (1.0 - (TAU * t).cos());
-    let reach = u.powf(1.15);
-    let theta = -2.2 + TAU * t;
-    let (dir_y, dir_x) = theta.sin_cos();
-    let settle = (0.5 * (1.0 + (TAU * (t - 0.96)).cos())).powi(3);
-    TidePhase { reach, dir_x, dir_y, settle }
-}
-
-fn tide_samples(sample: impl Fn(TidePhase) -> f32) -> [f32; TIDE_STEPS + 1] {
-    let mut out = [0.0; TIDE_STEPS + 1];
-    for (i, slot) in out.iter_mut().enumerate() {
-        let t = if i == TIDE_STEPS { 0.0 } else { i as f32 / TIDE_STEPS as f32 };
-        *slot = sample(tide_phase(t));
-    }
-    out
-}
-
-/// The main droplet of Tidal Drop: gently counter-shifts as the lobe glides around it,
-/// and swells softly as the droplet settles back to round.
-pub fn tide_core() -> MotionSpec {
-    MotionSpec::new(tide_timing())
-        .values(MotionChannel::TranslateX, tide_samples(|p| -0.55 * p.reach * p.dir_x))
-        .values(MotionChannel::TranslateY, tide_samples(|p| -0.55 * p.reach * p.dir_y))
-        .values(MotionChannel::Scale, tide_samples(|p| 1.0 - 0.10 * p.reach + 0.05 * p.settle))
-}
-
-/// The companion lobe of Tidal Drop: emerges from inside the core, glides smoothly around its
-/// perimeter without ever detaching, and melts back in.
-pub fn tide_satellite() -> MotionSpec {
-    MotionSpec::new(tide_timing())
-        .values(MotionChannel::TranslateX, tide_samples(|p| 2.15 * p.reach * p.dir_x))
-        .values(MotionChannel::TranslateY, tide_samples(|p| 2.15 * p.reach * p.dir_y))
-        .values(MotionChannel::Scale, tide_samples(|p| 0.68 + 0.32 * p.reach))
-}
-
-/// The surface-tension bridge between core and lobe, keeping the silhouette unified and smooth.
-pub fn tide_neck() -> MotionSpec {
-    MotionSpec::new(tide_timing())
-        .values(MotionChannel::TranslateX, tide_samples(|p| (0.45 * -0.55 + 0.55 * 2.15) * p.reach * p.dir_x))
-        .values(MotionChannel::TranslateY, tide_samples(|p| (0.45 * -0.55 + 0.55 * 2.15) * p.reach * p.dir_y))
-        .values(MotionChannel::Scale, tide_samples(|p| 0.65 + 0.31 * p.reach))
-}
-
-/// The soft settle bloom around Tidal Drop as the lobe coalesces back into the core.
-pub fn tide_halo() -> MotionSpec {
-    MotionSpec::new(tide_timing())
-        .values(MotionChannel::Scale, tide_samples(|p| 0.56 + 0.42 * p.settle))
-        .values(MotionChannel::Opacity, tide_samples(|p| 0.10 + 0.18 * p.settle))
+/// Staggered opacity wave for the inner or outer arc pair of [`super::status::broadcast_arcs`].
+pub fn broadcast_arc(outer: bool) -> MotionSpec {
+    let timing = KeyframeTiming::new(1900.0).easing(STEP_SMOOTH).infinite();
+    let opacities = if outer { [0.16, 0.20, 0.95, 0.16] } else { [0.25, 1.0, 0.85, 0.25] };
+    MotionSpec::new(timing).values(MotionChannel::Opacity, opacities)
 }
 
 const STEP_ORBIT_STEPS: usize = 24;
@@ -714,39 +663,24 @@ mod tests {
     }
 
     #[test]
-    fn tidal_drop_tracks_loop_smoothly_and_never_split() {
-        let core = tide_core();
-        let sat = tide_satellite();
-        let neck = tide_neck();
-        let halo = tide_halo();
+    fn live_status_indicator_tracks_stay_bounded_and_wrap_cleanly() {
+        let ring = radar_ring();
+        let ring_scale = track_values(&ring, MotionChannel::Scale);
+        let ring_op = track_values(&ring, MotionChannel::Opacity);
+        assert_eq!(ring_op.last().copied(), Some(0.0), "radar ring fades out completely before looping");
+        assert!(ring_scale.into_iter().all(|s| (0.4..=1.1).contains(&s)), "radar ring stays inside its slot");
 
-        for spec in [&core, &sat, &neck, &halo] {
-            assert_eq!(spec.timing.easing, Easing::Linear, "linear segments prevent per-keyframe stuttering");
-            for (_, frames) in &spec.tracks {
-                assert_eq!(frames.len(), TIDE_STEPS + 1);
-                assert_eq!(frames.first().unwrap().value, frames.last().unwrap().value, "loop wraps seamlessly");
-            }
+        let ping = globe_ping();
+        let ping_op = track_values(&ping, MotionChannel::Opacity);
+        assert_eq!(ping_op.last().copied(), Some(0.0), "globe ping fades out completely before looping");
+        assert!(track_values(&ping, MotionChannel::Scale).into_iter().all(|s| (0.7..=1.12).contains(&s)));
+
+        for outer in [false, true] {
+            let arc = broadcast_arc(outer);
+            let op = track_values(&arc, MotionChannel::Opacity);
+            assert_eq!(op.first(), op.last(), "broadcast arc (outer={outer}) opacity wraps seamlessly");
+            assert!(op.into_iter().all(|o| (0.0..=1.0).contains(&o)));
         }
-
-        let cx = track_values(&core, MotionChannel::TranslateX);
-        let cy = track_values(&core, MotionChannel::TranslateY);
-        let cs = track_values(&core, MotionChannel::Scale);
-        let sx = track_values(&sat, MotionChannel::TranslateX);
-        let sy = track_values(&sat, MotionChannel::TranslateY);
-        let ss = track_values(&sat, MotionChannel::Scale);
-        let ns = track_values(&neck, MotionChannel::Scale);
-
-        for i in 0..=TIDE_STEPS {
-            let dist = (sx[i] - cx[i]).hypot(sy[i] - cy[i]);
-            let r_core = TIDE_CORE_SIZE * cs[i] / 2.0;
-            let r_sat = TIDE_SATELLITE_SIZE * ss[i] / 2.0;
-            let overlap = (r_core + r_sat) - dist;
-            assert!(overlap >= 2.0, "frame {i}: droplets must stay deeply overlapped (overlap={overlap:.2}px)");
-        }
-
-        // At rest (t = 0), lobe and bridge sit completely inside the core so the dot is a clean circle.
-        assert!(TIDE_SATELLITE_SIZE * ss[0] < TIDE_CORE_SIZE * cs[0]);
-        assert!(TIDE_NECK_SIZE * ns[0] < TIDE_CORE_SIZE * cs[0]);
     }
 
     #[test]

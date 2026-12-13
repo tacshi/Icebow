@@ -9,7 +9,10 @@ pub use choices::{Pick, PickStyle, SegmentedStyle, Way, pick, scope_pick, segmen
 pub(crate) use fields::{MaskedFieldCopy, masked_secret_field};
 pub use fields::{kept_field, kept_words, quiet_kept_field};
 pub use instructions::{habits, workings};
-pub(crate) use key_recorder::{binding_chips, controller_connected_banner, key_recorder, quick_bind_overlay};
+pub(crate) use key_recorder::{
+    binding_chips, controller_connected_banner, key_recorder, quick_bind_overlay, remote_connected_banner,
+    remote_hud_overlay,
+};
 pub use projects::{FolderBrowser, Kept, Listing, Projects};
 pub(super) use rows::pill;
 pub use rows::{
