@@ -60,6 +60,90 @@ pub(crate) enum LastInput {
     Remote,
 }
 
+/// Active interaction mode for a TV remote, toggled with Hold Home (`ActionId::RemoteCycleMode`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub(crate) enum RemoteMode {
+    /// Scroll the active conversation, answer cards, and dictate replies.
+    #[default]
+    Session,
+    /// Navigate the sessions sidebar with the D-pad, open sessions, or start a new session.
+    Navigate,
+    /// Scroll and cycle tabs inside the open Right Stage.
+    Stage,
+}
+
+impl RemoteMode {
+    pub(crate) fn label(self) -> &'static str {
+        match self {
+            Self::Session => "Session",
+            Self::Navigate => "Navigate",
+            Self::Stage => "Stage",
+        }
+    }
+
+    pub(crate) fn next(self, stage_open: bool) -> Self {
+        match self {
+            Self::Session => Self::Navigate,
+            Self::Navigate if stage_open => Self::Stage,
+            Self::Navigate | Self::Stage => Self::Session,
+        }
+    }
+}
+
+/// Priority tier for a mounted remote D-pad navigation surface. Higher priority intercepts remote
+/// directional, OK, Back, and optional Mic gestures first.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+pub(crate) enum RemoteNavPriority {
+    /// Active workspace mode or card-inline focus (Sidebar Navigate mode, Stage mode, question options, new session).
+    Surface = 1,
+    /// Full-pane takeover (Glance tile grid).
+    Pane = 2,
+    /// Modal overlay (Command Palette / Quick Switcher).
+    Overlay = 3,
+}
+
+/// Handlers for a mounted remote D-pad / OK / Back / Mic navigation target.
+/// Returning `true` consumes the trigger; returning `false` lets it fall through.
+#[derive(Clone, Default)]
+pub(crate) struct RemoteNavHandlers {
+    pub(crate) up: Option<Rc<dyn Fn() -> bool>>,
+    pub(crate) down: Option<Rc<dyn Fn() -> bool>>,
+    pub(crate) left: Option<Rc<dyn Fn() -> bool>>,
+    pub(crate) right: Option<Rc<dyn Fn() -> bool>>,
+    pub(crate) ok: Option<Rc<dyn Fn() -> bool>>,
+    pub(crate) hold_ok: Option<Rc<dyn Fn() -> bool>>,
+    pub(crate) back: Option<Rc<dyn Fn() -> bool>>,
+    pub(crate) hold_left: Option<Rc<dyn Fn() -> bool>>,
+    pub(crate) hold_right: Option<Rc<dyn Fn() -> bool>>,
+    pub(crate) mic_press: Option<Rc<dyn Fn() -> bool>>,
+    pub(crate) mic_release: Option<Rc<dyn Fn() -> bool>>,
+}
+
+impl RemoteNavHandlers {
+    fn invoke(&self, trigger: RemoteTrigger, repeat: bool) -> bool {
+        let call = |slot: &Option<Rc<dyn Fn() -> bool>>| slot.as_ref().is_some_and(|f| f());
+        match (trigger.button, trigger.hold) {
+            (RemoteButton::Up, false) => call(&self.up),
+            (RemoteButton::Down, false) => call(&self.down),
+            (RemoteButton::Left, false) if !repeat => call(&self.left),
+            (RemoteButton::Right, false) if !repeat => call(&self.right),
+            (RemoteButton::Left, true) if !repeat => call(&self.hold_left),
+            (RemoteButton::Right, true) if !repeat => call(&self.hold_right),
+            (RemoteButton::Ok, false) if !repeat => call(&self.ok),
+            (RemoteButton::Ok, true) if !repeat => call(&self.hold_ok),
+            (RemoteButton::Back, false) if !repeat => call(&self.back),
+            _ => false,
+        }
+    }
+}
+
+struct RemoteNavRegistration {
+    id: u64,
+    priority: RemoteNavPriority,
+    active: Rc<dyn Fn() -> bool>,
+    handlers: RemoteNavHandlers,
+}
+
 /// Priority tier for resolving which mounted interactive card receives `card.*` actions.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 pub(crate) enum CardPriority {
@@ -135,6 +219,8 @@ pub(crate) struct Keybindings {
     remote_prompt: Signal<Option<RemoteInfo>>,
     remote_paused: Signal<bool>,
     remote_hud_open: Signal<bool>,
+    remote_mode: Signal<RemoteMode>,
+    remote_nav_targets: Stored<Vec<RemoteNavRegistration>>,
     remote_control: Stored<Option<Arc<RemoteControl>>>,
     last_input: Signal<LastInput>,
     used_shortcut: Signal<bool>,
@@ -151,6 +237,7 @@ pub(crate) struct Keybindings {
     cards_version: Signal<u64>,
     selected_card: Signal<Option<u64>>,
     feed_scroll: Stored<Option<FeedScroll>>,
+    stage_scroll: Stored<Option<FeedScroll>>,
     on_open_shortcuts: Stored<Option<Rc<dyn Fn()>>>,
     on_blur_empty_composer: Stored<Option<Rc<dyn Fn()>>>,
     on_remote_mic_press: Stored<Option<Rc<dyn Fn()>>>,
@@ -194,6 +281,8 @@ impl Keybindings {
             remote_prompt: signal(None),
             remote_paused: signal(false),
             remote_hud_open: signal(false),
+            remote_mode: signal(RemoteMode::Session),
+            remote_nav_targets: stored(Vec::new()),
             remote_control: stored(None),
             last_input: signal(LastInput::Keyboard),
             used_shortcut: signal(false),
@@ -207,6 +296,7 @@ impl Keybindings {
             cards_version: signal(0),
             selected_card: signal(None),
             feed_scroll: stored(None),
+            stage_scroll: stored(None),
             on_open_shortcuts: stored(None),
             on_blur_empty_composer: stored(None),
             on_remote_mic_press: stored(None),
@@ -271,6 +361,7 @@ impl Keybindings {
                 let _ = self.connected_remote.try_set(None);
                 let _ = self.remote_prompt.try_set(None);
                 let _ = self.remote_paused.try_set(false);
+                let _ = self.remote_mode.try_set(RemoteMode::Session);
             }
         }
     }
@@ -467,6 +558,69 @@ impl Keybindings {
     pub(crate) fn toggle_remote_hud(self) {
         let next = !self.remote_hud_open.get_untracked();
         self.remote_hud_open.set(next);
+    }
+
+    pub(crate) fn remote_mode(self) -> RemoteMode {
+        self.remote_mode.get()
+    }
+
+    pub(crate) fn remote_mode_untracked(self) -> RemoteMode {
+        self.remote_mode.get_untracked()
+    }
+
+    pub(crate) fn set_remote_mode(self, mode: RemoteMode) {
+        if self.remote_mode.get_untracked() != mode {
+            self.remote_mode.set(mode);
+        }
+    }
+
+    pub(crate) fn cycle_remote_mode(self, stage_open: bool) -> RemoteMode {
+        let next = self.remote_mode.get_untracked().next(stage_open);
+        self.remote_mode.set(next);
+        next
+    }
+
+    /// Toggles `RemoteMode::Navigate` (from `Session` or `Stage` -> `Navigate`; from `Navigate` -> `Session`).
+    pub(crate) fn toggle_remote_navigate(self) -> RemoteMode {
+        let next = match self.remote_mode.get_untracked() {
+            RemoteMode::Navigate => RemoteMode::Session,
+            RemoteMode::Session | RemoteMode::Stage => RemoteMode::Navigate,
+        };
+        self.remote_mode.set(next);
+        next
+    }
+
+    /// Toggles `RemoteMode::Stage` (from `Session` or `Navigate` -> `Stage`; from `Stage` -> `Session`).
+    pub(crate) fn toggle_remote_stage(self) -> RemoteMode {
+        let next = match self.remote_mode.get_untracked() {
+            RemoteMode::Stage => RemoteMode::Session,
+            RemoteMode::Session | RemoteMode::Navigate => RemoteMode::Stage,
+        };
+        self.remote_mode.set(next);
+        next
+    }
+
+    /// Whether a TV remote is actively in use (connected, TV Remote preset, or last input was remote).
+    pub(crate) fn remote_active(self) -> bool {
+        self.connected_remote.with_untracked(Option::is_some)
+            || self.preset() == Preset::TvRemote
+            || self.last_input.get_untracked() == LastInput::Remote
+    }
+
+    pub(crate) fn last_input(self) -> LastInput {
+        self.last_input.get()
+    }
+
+    /// Whether the on-screen visual TV remote mode pill should be shown.
+    pub(crate) fn show_remote_mode_indicator(self) -> bool {
+        if !is_desktop() {
+            return false;
+        }
+        self.remote_mode() != RemoteMode::Session
+            || self.remote_paused()
+            || self.connected_remote.with(Option::is_some)
+            || self.preset() == Preset::TvRemote
+            || self.last_input() == LastInput::Remote
     }
 
     pub(crate) fn remote_exclusive(self) -> bool {
@@ -734,6 +888,42 @@ impl Keybindings {
         })
     }
 
+    pub(crate) fn set_stage_scroll(self, handler: impl Fn(f32) + 'static) {
+        let cb: FeedScroll = Rc::new(handler);
+        self.stage_scroll.replace(Some(cb));
+        cleanup(move || {
+            let _ = self.stage_scroll.try_with(|slot| *slot = None);
+        });
+    }
+
+    pub(crate) fn scroll_stage(self, delta: f32) -> bool {
+        self.stage_scroll.with(|cb| {
+            if let Some(cb) = cb {
+                cb(delta);
+                true
+            } else {
+                false
+            }
+        })
+    }
+
+    /// Registers a scoped remote D-pad navigation target (such as Glance, Palette, Navigate
+    /// sidebar, Stage mode, or multi-choice question options), automatically removed on `cleanup`.
+    pub(crate) fn register_remote_nav(
+        self,
+        priority: RemoteNavPriority,
+        active: impl Fn() -> bool + 'static,
+        handlers: RemoteNavHandlers,
+    ) -> u64 {
+        let id = next_id();
+        let reg = RemoteNavRegistration { id, priority, active: Rc::new(active), handlers };
+        self.remote_nav_targets.with(|list| list.push(reg));
+        cleanup(move || {
+            let _ = self.remote_nav_targets.try_with(|list| list.retain(|entry| entry.id != id));
+        });
+        id
+    }
+
     /// Registers a temporary gamepad capture callback while recording a new binding.
     /// Automatically cleans up when the owner drops or `stop_pad_capture` is called.
     pub(crate) fn start_pad_capture(self, on_chord: impl Fn(PadChord) + 'static) -> u64 {
@@ -990,7 +1180,46 @@ impl Keybindings {
         if self.is_recording.get_untracked() || self.quick_bind.with_untracked(Option::is_some) {
             return false;
         }
+        if self.dispatch_remote_nav(trigger, repeat) {
+            return true;
+        }
         self.dispatch_trigger(&Binding::Remote(trigger), repeat)
+    }
+
+    fn active_remote_nav_handlers(self) -> Vec<RemoteNavHandlers> {
+        self.remote_nav_targets.with(|list| {
+            let mut active: Vec<(RemoteNavPriority, usize, RemoteNavHandlers)> = list
+                .iter()
+                .enumerate()
+                .filter(|(_, reg)| untracked(|| (reg.active)()))
+                .map(|(idx, reg)| (reg.priority, idx, reg.handlers.clone()))
+                .collect();
+            active.sort_by_key(|a| std::cmp::Reverse((a.0, a.1)));
+            active.into_iter().map(|(_, _, h)| h).collect()
+        })
+    }
+
+    fn dispatch_remote_nav(self, trigger: RemoteTrigger, repeat: bool) -> bool {
+        for handlers in self.active_remote_nav_handlers() {
+            if handlers.invoke(trigger, repeat) {
+                return true;
+            }
+        }
+        false
+    }
+
+    fn dispatch_remote_nav_mic(self, pressed: bool) -> bool {
+        for handlers in self.active_remote_nav_handlers() {
+            let handled = if pressed {
+                handlers.mic_press.as_ref().is_some_and(|f| f())
+            } else {
+                handlers.mic_release.as_ref().is_some_and(|f| f())
+            };
+            if handled {
+                return true;
+            }
+        }
+        false
     }
 
     /// Handles press/release edges of the remote's dedicated Microphone / Voice button.
@@ -1006,6 +1235,9 @@ impl Keybindings {
         }
         if self.is_recording.get_untracked() || self.quick_bind.with_untracked(Option::is_some) {
             return false;
+        }
+        if self.dispatch_remote_nav_mic(pressed) {
+            return true;
         }
         if pressed {
             let called = self.on_remote_mic_press.with(|slot| {
@@ -1339,6 +1571,140 @@ mod tests {
         }
 
         let mut config = EngineConfig::new(Root::of::<HoldHarness>());
+        config.environment.os = Os::MacOs;
+        config.viewport = Size::new(Points(400.0), Points(300.0));
+        let _app = Headless::start(config).unwrap();
+    }
+
+    #[test]
+    fn remote_mode_cycles_nav_targets_respect_priority_and_menu_falls_back_to_palette() {
+        static PALETTE_HITS: AtomicUsize = AtomicUsize::new(0);
+        static INSPECT_HITS: AtomicUsize = AtomicUsize::new(0);
+        static CYCLE_HITS: AtomicUsize = AtomicUsize::new(0);
+        static SURFACE_UP: AtomicUsize = AtomicUsize::new(0);
+        static OVERLAY_UP: AtomicUsize = AtomicUsize::new(0);
+        static NAV_MIC_PREP: AtomicUsize = AtomicUsize::new(0);
+        static COMPOSER_MIC: AtomicUsize = AtomicUsize::new(0);
+        PALETTE_HITS.store(0, Ordering::SeqCst);
+        INSPECT_HITS.store(0, Ordering::SeqCst);
+        CYCLE_HITS.store(0, Ordering::SeqCst);
+        SURFACE_UP.store(0, Ordering::SeqCst);
+        OVERLAY_UP.store(0, Ordering::SeqCst);
+        NAV_MIC_PREP.store(0, Ordering::SeqCst);
+        COMPOSER_MIC.store(0, Ordering::SeqCst);
+
+        #[component]
+        fn ModeHarness() -> impl IntoElement {
+            let mut cfg = KeybindingsConfig { arrival_guard_ms: 0, ..KeybindingsConfig::default() };
+            cfg.apply_preset(Preset::TvRemote);
+            let kb = Keybindings::in_memory(cfg);
+
+            // Cycle mode without Stage: Session <-> Navigate.
+            assert_eq!(kb.remote_mode(), RemoteMode::Session);
+            assert_eq!(kb.cycle_remote_mode(false), RemoteMode::Navigate);
+            assert_eq!(kb.cycle_remote_mode(false), RemoteMode::Session);
+            // Cycle mode with Stage open: Session -> Navigate -> Stage -> Session.
+            assert_eq!(kb.cycle_remote_mode(true), RemoteMode::Navigate);
+            assert_eq!(kb.cycle_remote_mode(true), RemoteMode::Stage);
+            assert_eq!(kb.cycle_remote_mode(true), RemoteMode::Session);
+
+            // Direct mode toggles: Hold Home -> Navigate, Hold TV -> Stage.
+            assert_eq!(kb.toggle_remote_stage(), RemoteMode::Stage);
+            assert_eq!(kb.toggle_remote_navigate(), RemoteMode::Navigate);
+            assert_eq!(kb.toggle_remote_navigate(), RemoteMode::Session);
+            assert!(kb.remote_active());
+
+            // Hold Home triggers RemoteCycleMode.
+            kb.register_action(ActionId::RemoteCycleMode, move || {
+                CYCLE_HITS.fetch_add(1, Ordering::SeqCst);
+                kb.cycle_remote_mode(false);
+                true
+            });
+            assert!(kb.handle_remote_trigger(RemoteTrigger::hold(RemoteButton::Home), false));
+            assert_eq!(CYCLE_HITS.load(Ordering::SeqCst), 1);
+            assert_eq!(kb.remote_mode(), RemoteMode::Navigate);
+
+            // Tap Menu opens Palette when no inspectable card is mounted.
+            kb.register_action(ActionId::NavPaletteSessions, || {
+                PALETTE_HITS.fetch_add(1, Ordering::SeqCst);
+                true
+            });
+            assert!(kb.handle_remote_trigger(RemoteTrigger::tap(RemoteButton::Menu), false));
+            assert_eq!(PALETTE_HITS.load(Ordering::SeqCst), 1);
+            assert_eq!(INSPECT_HITS.load(Ordering::SeqCst), 0);
+
+            // With an inspectable card mounted, Tap Menu inspects the card instead of opening Palette.
+            kb.register_card(
+                CardPriority::Request,
+                CardHandlers {
+                    inspect: Some(Rc::new(|| {
+                        INSPECT_HITS.fetch_add(1, Ordering::SeqCst);
+                        true
+                    })),
+                    ..CardHandlers::default()
+                },
+            );
+            assert!(kb.handle_remote_trigger(RemoteTrigger::tap(RemoteButton::Menu), false));
+            assert_eq!(INSPECT_HITS.load(Ordering::SeqCst), 1);
+            assert_eq!(PALETTE_HITS.load(Ordering::SeqCst), 1);
+
+            // Overlay priority outranks Surface priority; returning false on mic_press falls through.
+            let overlay_active = signal(false);
+            kb.set_remote_mic_handlers(
+                || {
+                    COMPOSER_MIC.fetch_add(1, Ordering::SeqCst);
+                },
+                || {},
+            );
+            kb.register_remote_nav(
+                RemoteNavPriority::Surface,
+                move || kb.remote_mode() == RemoteMode::Navigate,
+                RemoteNavHandlers {
+                    up: Some(Rc::new(|| {
+                        SURFACE_UP.fetch_add(1, Ordering::SeqCst);
+                        true
+                    })),
+                    mic_press: Some(Rc::new(|| {
+                        NAV_MIC_PREP.fetch_add(1, Ordering::SeqCst);
+                        false
+                    })),
+                    ..RemoteNavHandlers::default()
+                },
+            );
+            kb.register_remote_nav(
+                RemoteNavPriority::Overlay,
+                move || overlay_active.get(),
+                RemoteNavHandlers {
+                    up: Some(Rc::new(|| {
+                        OVERLAY_UP.fetch_add(1, Ordering::SeqCst);
+                        true
+                    })),
+                    mic_press: Some(Rc::new(|| true)),
+                    ..RemoteNavHandlers::default()
+                },
+            );
+
+            assert!(kb.handle_remote_trigger(RemoteTrigger::tap(RemoteButton::Up), false));
+            assert_eq!(SURFACE_UP.load(Ordering::SeqCst), 1);
+            assert_eq!(OVERLAY_UP.load(Ordering::SeqCst), 0);
+
+            // Surface mic_press runs prep and falls through to composer mic handler.
+            assert!(kb.handle_remote_mic(true));
+            assert_eq!(NAV_MIC_PREP.load(Ordering::SeqCst), 1);
+            assert_eq!(COMPOSER_MIC.load(Ordering::SeqCst), 1);
+
+            // Overlay active intercepts both Up and Mic exclusively.
+            overlay_active.set(true);
+            assert!(kb.handle_remote_trigger(RemoteTrigger::tap(RemoteButton::Up), false));
+            assert_eq!(OVERLAY_UP.load(Ordering::SeqCst), 1);
+            assert_eq!(SURFACE_UP.load(Ordering::SeqCst), 1);
+            assert!(kb.handle_remote_mic(true));
+            assert_eq!(COMPOSER_MIC.load(Ordering::SeqCst), 1);
+
+            nsh_core::element::desktop::window().id("main").open(true).content(view)
+        }
+
+        let mut config = EngineConfig::new(Root::of::<ModeHarness>());
         config.environment.os = Os::MacOs;
         config.viewport = Size::new(Points(400.0), Points(300.0));
         let _app = Headless::start(config).unwrap();

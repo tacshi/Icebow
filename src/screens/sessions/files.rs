@@ -264,7 +264,28 @@ impl Surface for HandedFilesSurface {
                     .style_when(is_full, |s| s.max_w(px(COLUMN)).self_center().px_5().pt_3().pb_5())
                     .style_when(move || !is_full(), |s| s.px_3().py_2())
                     .child(each(files, known, file));
-                let list = scroll().flex_1().min_h(px(0.0)).label(called).child(rows);
+                let list_ref = element_ref();
+                let seen_y = std::rc::Rc::new(std::cell::Cell::new(0.0_f32));
+                let max_y = std::rc::Rc::new(std::cell::Cell::new(0.0_f32));
+                if let Some(kb) = crate::keybindings::current_keybindings() {
+                    let seen_scroll = std::rc::Rc::clone(&seen_y);
+                    let max_scroll = std::rc::Rc::clone(&max_y);
+                    kb.set_stage_scroll(move |delta: f32| {
+                        let next = (seen_scroll.get() + delta).clamp(0.0, max_scroll.get());
+                        seen_scroll.set(next);
+                        list_ref.scroll_to(Point::new(px(0.0), px(next)), false);
+                    });
+                }
+                let list = scroll()
+                    .flex_1()
+                    .min_h(px(0.0))
+                    .label(called)
+                    .element_ref(&list_ref)
+                    .on_scroll(move |moved: &ScrollEvent| {
+                        max_y.set((moved.content_size.height.0 - moved.size.height.0).max(0.0));
+                        seen_y.set(moved.offset.y.0);
+                    })
+                    .child(rows);
                 view()
                     .flex_1()
                     .min_h(px(0.0))

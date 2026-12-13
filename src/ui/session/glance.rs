@@ -2,13 +2,16 @@
 //! grows back out of as it closes, the nearest tiles rising first. What the tiles are, and which,
 //! is the screen's.
 
-use std::{cell::Cell, hash::Hash};
+use std::{cell::Cell, hash::Hash, rc::Rc};
 
 use nsh_core::{element::IntoChild, keymap::When, prelude::*};
 
-use crate::ui::{
-    layout::notice,
-    motion::{self, Frame},
+use crate::{
+    keybindings::{RemoteNavHandlers, RemoteNavPriority, current_keybindings},
+    ui::{
+        layout::notice,
+        motion::{self, Frame},
+    },
 };
 
 /// How tall a tile is, the same for all so that they line up in rows.
@@ -72,26 +75,47 @@ enum Way {
     Down,
 }
 
+type ReachEntry = (ReadSignal<usize>, ElementRef, Option<Rc<dyn Fn()>>);
+
 /// The tiles the arrow keys move the keyboard's focus among, by their places, and the one that
 /// holds it.
 #[derive(Clone, Copy)]
 struct Reaches {
-    all: Stored<Vec<(ReadSignal<usize>, ElementRef)>>,
+    all: Stored<Vec<ReachEntry>>,
     focused: Signal<Option<usize>>,
 }
 
 impl Reaches {
     /// Takes the focus `way` from the tile holding it, else to tile `from`, of `count` in `grid`.
-    fn step(self, way: Way, grid: Grid, count: usize, from: usize) {
+    fn step(self, way: Way, grid: Grid, count: usize, from: usize) -> bool {
         if count == 0 {
-            return;
+            return false;
         }
         let last = count - 1;
         let to = self.focused.get_untracked().map_or(from.min(last), |at| grid.moved(at.min(last), way, count));
-        let found = self.all.with(|all| all.iter().find(|(at, _)| at.get_untracked() == to).map(|(_, reach)| *reach));
+        self.focused.set(Some(to));
+        let found =
+            self.all.with(|all| all.iter().find(|(at, _, _)| at.get_untracked() == to).map(|(_, reach, _)| *reach));
         if let Some(reach) = found {
             reach.focus();
             reach.reveal(RevealOptions::default().vertical(ScrollAlignment::Nearest));
+        }
+        true
+    }
+
+    fn activate(self, count: usize, from: usize) -> bool {
+        if count == 0 {
+            return false;
+        }
+        let target = self.focused.get_untracked().unwrap_or(from).min(count - 1);
+        let cb = self
+            .all
+            .with(|all| all.iter().find(|(at, _, _)| at.get_untracked() == target).and_then(|(_, _, cb)| cb.clone()));
+        if let Some(cb) = cb {
+            cb();
+            true
+        } else {
+            false
         }
     }
 }
@@ -104,6 +128,7 @@ pub struct Spot {
     reach: ElementRef,
     at: ReadSignal<usize>,
     focused: Signal<Option<usize>>,
+    all: Stored<Vec<ReachEntry>>,
 }
 
 impl Spot {
@@ -111,8 +136,20 @@ impl Spot {
         self.came_from.get()
     }
 
+    pub(super) fn is_focused(self) -> bool {
+        self.focused.get() == Some(self.at.get())
+    }
+
     pub(super) fn reach(self) -> ElementRef {
         self.reach
+    }
+
+    pub(super) fn register_activate(self, on_activate: Rc<dyn Fn()>) {
+        self.all.with(|all| {
+            if let Some((_, _, slot)) = all.iter_mut().find(|(_, one, _)| *one == self.reach) {
+                *slot = Some(on_activate);
+            }
+        });
     }
 
     pub(super) fn took_focus(self) {
@@ -173,6 +210,7 @@ where
         scrolled.set(0.0);
         opened_on.replace(all.clone());
         came_from.set(from);
+        reaches.focused.set(at.or_else(|| (!all.is_empty()).then_some(0)));
         shown.set(true);
         let landing = at.map(|at| Grid::of(pane_frame().width).frame(at, 0.0));
         let went = match landing.filter(|frame| in_sight(*frame, pane_frame().height)) {
@@ -241,21 +279,44 @@ where
         let mine = key.clone();
         let marked = computed(move || came_from.with(|from| from.as_ref() == Some(&mine)));
         let reach = element_ref();
-        reaches.all.with(|all| all.push((place, reach)));
+        reaches.all.with(|all| all.push((place, reach, None)));
         cleanup(move || {
-            let _ = reaches.all.try_with(|all| all.retain(|(_, one)| *one != reach));
+            let _ = reaches.all.try_with(|all| all.retain(|(_, one, _)| *one != reach));
         });
-        let spot = Spot { came_from: marked, reach, at: place, focused: reaches.focused };
+        let spot = Spot { came_from: marked, reach, at: place, focused: reaches.focused, all: reaches.all };
         view().h(px(GLANCED)).bind_motion(&rises).child(tile(key, spot))
     };
+    let step_glance = move |way: Way| {
+        let all = tiles();
+        let from =
+            came_from.with_untracked(|from| from.as_ref().and_then(|from| all.iter().position(|one| one == from)));
+        reaches.step(way, Grid::of(room.get_untracked().0), all.len(), from.unwrap_or(0))
+    };
+    let activate_glance = move || {
+        let all = tiles();
+        let from =
+            came_from.with_untracked(|from| from.as_ref().and_then(|from| all.iter().position(|one| one == from)));
+        reaches.activate(all.len(), from.unwrap_or(0))
+    };
+    if let Some(kb) = current_keybindings() {
+        kb.register_remote_nav(
+            RemoteNavPriority::Pane,
+            move || up.get(),
+            RemoteNavHandlers {
+                up: Some(Rc::new(move || step_glance(Way::Up))),
+                down: Some(Rc::new(move || step_glance(Way::Down))),
+                left: Some(Rc::new(move || step_glance(Way::Left))),
+                right: Some(Rc::new(move || step_glance(Way::Right))),
+                ok: Some(Rc::new(activate_glance)),
+                ..RemoteNavHandlers::default()
+            },
+        );
+    }
     let layer = move || {
         let keys = KeyOptions { when: When::NotEditing, ..KeyOptions::default() };
         for (key, way) in [("left", Way::Left), ("right", Way::Right), ("up", Way::Up), ("down", Way::Down)] {
             on_key_with(key, keys, move |_| {
-                let all = tiles();
-                let from = came_from
-                    .with_untracked(|from| from.as_ref().and_then(|from| all.iter().position(|one| one == from)));
-                reaches.step(way, Grid::of(room.get_untracked().0), all.len(), from.unwrap_or(0));
+                let _ = step_glance(way);
             });
         }
         let laid = element_ref();

@@ -146,6 +146,8 @@ pub(crate) enum ActionId {
     NavGitHub,
     NavRex,
     NavRemoteHud,
+    RemoteCycleMode,
+    RemoteStageMode,
     FeedScrollUp,
     FeedScrollDown,
 
@@ -168,7 +170,7 @@ pub(crate) enum ActionId {
 }
 
 impl ActionId {
-    pub(crate) const ALL: [Self; 52] = [
+    pub(crate) const ALL: [Self; 54] = [
         // Card actions
         Self::CardPrimary,
         Self::CardSecondary,
@@ -208,6 +210,8 @@ impl ActionId {
         Self::NavGitHub,
         Self::NavRex,
         Self::NavRemoteHud,
+        Self::RemoteCycleMode,
+        Self::RemoteStageMode,
         Self::FeedScrollUp,
         Self::FeedScrollDown,
         // Composer & voice
@@ -277,6 +281,8 @@ impl ActionId {
             Self::NavGitHub => "nav.github",
             Self::NavRex => "nav.rex",
             Self::NavRemoteHud => "nav.remote_hud",
+            Self::RemoteCycleMode => "remote.cycle_mode",
+            Self::RemoteStageMode => "remote.stage_mode",
             Self::FeedScrollUp => "feed.scroll_up",
             Self::FeedScrollDown => "feed.scroll_down",
             Self::ComposerFocus => "composer.focus",
@@ -339,6 +345,8 @@ impl ActionId {
             Self::NavGitHub => "Open GitHub",
             Self::NavRex => "Toggle Rex",
             Self::NavRemoteHud => "Toggle Remote HUD",
+            Self::RemoteCycleMode => "Toggle Navigate mode (remote)",
+            Self::RemoteStageMode => "Toggle Stage mode (remote)",
             Self::FeedScrollUp => "Scroll conversation up",
             Self::FeedScrollDown => "Scroll conversation down",
             Self::ComposerFocus => "Focus / blur composer",
@@ -396,6 +404,8 @@ impl ActionId {
             Self::NavGitHub => "Browse pull requests and issues.",
             Self::NavRex => "Switch between Alton and Rex tabs in the sidebar, or jump to a blocked pane.",
             Self::NavRemoteHud => "Show or hide the on-screen TV remote button cheat sheet.",
+            Self::RemoteCycleMode => "Toggle TV remote Navigate mode for browsing sessions with the D-pad.",
+            Self::RemoteStageMode => "Toggle TV remote Stage mode for scrolling and switching tabs in Right Stage.",
             Self::FeedScrollUp => "Scroll the active conversation up.",
             Self::FeedScrollDown => "Scroll the active conversation down.",
             Self::ComposerFocus => "Move keyboard focus into or out of the Line composer.",
@@ -454,12 +464,14 @@ impl ActionId {
             | Self::NavGitHub
             | Self::NavRex
             | Self::NavRemoteHud
+            | Self::RemoteCycleMode
             | Self::FeedScrollUp
             | Self::FeedScrollDown => ActionGroup::Sessions,
 
             Self::ComposerFocus | Self::ComposerSend | Self::ComposerStop | Self::ComposerTalk => ActionGroup::Composer,
 
-            Self::StageToggleTerminal
+            Self::RemoteStageMode
+            | Self::StageToggleTerminal
             | Self::StageSplitTerminal
             | Self::StageZoomTerminal
             | Self::StageNextSurface
@@ -490,7 +502,7 @@ impl ActionId {
                 Self::StageSplitTerminal | Self::StageZoomTerminal | Self::TerminalNextTab | Self::TerminalPrevTab => {
                     ActionScope::Terminal
                 }
-                Self::StageToggleTerminal => ActionScope::Global,
+                Self::StageToggleTerminal | Self::RemoteStageMode => ActionScope::Global,
                 _ => ActionScope::Stage,
             },
         }
@@ -633,6 +645,8 @@ fn default_keyboard(action: ActionId, os: Os) -> Vec<Binding> {
         ActionId::NavGitHub => Vec::new(),
         ActionId::NavRex => Vec::new(),
         ActionId::NavRemoteHud => Vec::new(),
+        ActionId::RemoteCycleMode => Vec::new(),
+        ActionId::RemoteStageMode => Vec::new(),
         ActionId::FeedScrollUp => vec![k("pageup")],
         ActionId::FeedScrollDown => vec![k("pagedown")],
 
@@ -726,18 +740,20 @@ fn default_tv_remote(action: ActionId) -> Vec<Binding> {
         ActionId::CardPrevPage => vec![r(RemoteButton::Left), k("left")],
         ActionId::CardNextPage => vec![r(RemoteButton::Right), k("right")],
         ActionId::CardNextCard => vec![k("f3")],
-        ActionId::SessionNextWaiting => vec![r(RemoteButton::VolUp), rh(RemoteButton::Home), k("pagedown")],
+        ActionId::SessionNextWaiting => vec![r(RemoteButton::VolUp), k("pagedown")],
         ActionId::SessionPrev => vec![r(RemoteButton::VolDown), k("pageup")],
         ActionId::NavGlance => vec![r(RemoteButton::Home), k("f1"), k("home")],
         ActionId::NavDismiss => vec![r(RemoteButton::Back), k("escape"), k("backspace")],
+        ActionId::NavPaletteSessions => vec![r(RemoteButton::Menu), k("mod+k")],
         ActionId::NavRemoteHud => vec![rh(RemoteButton::Menu)],
+        ActionId::RemoteCycleMode => vec![rh(RemoteButton::Home)],
         ActionId::FeedScrollUp => vec![r(RemoteButton::Up), k("up")],
         ActionId::FeedScrollDown => vec![r(RemoteButton::Down), k("down")],
         ActionId::ComposerSend => vec![r(RemoteButton::Ok)],
         ActionId::ComposerStop => vec![r(RemoteButton::Power)],
         ActionId::ComposerTalk => vec![r(RemoteButton::Mic)],
         ActionId::StageToggleTerminal => vec![r(RemoteButton::Tv)],
-        ActionId::StageToggleSplit => vec![rh(RemoteButton::Tv)],
+        ActionId::RemoteStageMode => vec![rh(RemoteButton::Tv)],
         ActionId::StageNextSurface => vec![rh(RemoteButton::Right)],
         ActionId::StagePrevSurface => vec![rh(RemoteButton::Left)],
         _ => Vec::new(),

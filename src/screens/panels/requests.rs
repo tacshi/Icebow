@@ -9,7 +9,9 @@ use nsh_core::prelude::*;
 use crate::{
     desk::Desk,
     host::Host,
-    keybindings::{ActionId, CardHandlers, CardPriority, current_keybindings},
+    keybindings::{
+        ActionId, CardHandlers, CardPriority, RemoteMode, RemoteNavHandlers, RemoteNavPriority, current_keybindings,
+    },
     ui::{
         Answers, ErrandSelection, Size, Variant, action_button, asking_card, bindable, errand_request_body,
         plan_tile_bound, questions_form, request_card,
@@ -225,6 +227,7 @@ fn questions(host: Host, session: SessionId, request: Request, place: SharedStri
         .collect();
     let option_choices: Vec<Rc<dyn Fn() -> bool>> =
         (0..5).map(|idx| Rc::new(move || nav.toggle_option(idx)) as Rc<dyn Fn() -> bool>).collect();
+    let primary_for_hold = primary.clone();
     let handlers = CardHandlers {
         primary: Some(primary),
         reject: reject_handler,
@@ -236,6 +239,19 @@ fn questions(host: Host, session: SessionId, request: Request, place: SharedStri
     };
     let is_active = register_card_and_active(CardPriority::Request, handlers);
     effect(move || active_sig.set(is_active()));
+    if let Some(kb) = current_keybindings() {
+        kb.register_remote_nav(
+            RemoteNavPriority::Surface,
+            move || is_active() && kb.remote_mode() == RemoteMode::Session,
+            RemoteNavHandlers {
+                up: Some(Rc::new(move || nav.step_option(-1))),
+                down: Some(Rc::new(move || nav.step_option(1))),
+                ok: Some(Rc::new(move || nav.activate_focused_option())),
+                hold_ok: Some(Rc::new(move || primary_for_hold())),
+                ..RemoteNavHandlers::default()
+            },
+        );
+    }
     let choices: Vec<AnyElement> = std::iter::once(answer).chain(skips).collect();
     asking_card(SharedString::from(request.title), form, place, choices, Vec::new())
 }

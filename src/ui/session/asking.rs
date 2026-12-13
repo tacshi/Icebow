@@ -6,12 +6,12 @@ use nsh_base::{input, theme};
 use nsh_core::prelude::*;
 
 use crate::{
-    keybindings::ActionId,
+    keybindings::{ActionId, current_keybindings},
     ui::{
         button::{action_badge, bindable, focus_ring, small_icon_button},
         icons::{Icon, icon},
         motion,
-        text::{STRONG, Type, label},
+        text::{STRONG, Type, label, mono},
         tokens::{self, Corner},
     },
 };
@@ -234,7 +234,28 @@ fn option_row(
         .child(label(SharedString::from(option.name.clone()), Type::Step).font_weight(FontWeight::MEDIUM).text_pretty())
         .child(about);
     let name = option.name.clone();
-    let badge = ActionId::card_choice(index).map(|act| action_badge(act, false, active));
+    let focused_opt = move || active() && nav.is_option_focused(question_index, index);
+    let badge =
+        ActionId::card_choice(index).map(|act| when(move || !focused_opt(), move || action_badge(act, false, active)));
+    let ok_hint = when(focused_opt, move || {
+        let cue = move || -> SharedString {
+            if !many && picked() {
+                SharedString::from(if nav.is_last() { "OK Answer" } else { "OK Next" })
+            } else if many && picked() {
+                SharedString::from("OK Unpick")
+            } else {
+                SharedString::from("OK Pick")
+            }
+        };
+        let is_submit = move || !many && picked();
+        view()
+            .flex_shrink_0()
+            .px_2()
+            .py_0p5()
+            .rounded_full()
+            .bg(move || if is_submit() { theme().primary } else { tokens::ink(tokens::Ink::Live) })
+            .child(mono(cue, Type::Micro).font_weight(STRONG).text_color(|| theme().primary_foreground))
+    });
     let row = nsh_base::button()
         .flex_row()
         .items_start()
@@ -251,6 +272,9 @@ fn option_row(
         .ease_out()
         .hover(|s| s.bg(|| theme().muted))
         .style_when(picked, |s| s.border_color(|| theme().primary))
+        .style_when(focused_opt, |s| {
+            s.bg(|| tokens::ink(tokens::Ink::Selection)).border_color(|| tokens::ink(tokens::Ink::Live))
+        })
         .focus_visible(focus_ring)
         .accessibility_label(move || {
             let state = if picked() { ", picked" } else { "" };
@@ -261,6 +285,7 @@ fn option_row(
         })
         .child(mark(many, picked))
         .child(words)
+        .child(ok_hint)
         .child(badge);
     match ActionId::card_choice(index) {
         Some(act) => bindable(act, row),
@@ -305,9 +330,58 @@ pub struct QuestionNav {
     questions: Stored<Vec<Question>>,
     answers: Answers,
     at: Signal<usize>,
+    focused_option: Signal<Option<usize>>,
 }
 
 impl QuestionNav {
+    /// Whether `(question_index, option_index)` currently holds the remote/D-pad option cursor.
+    pub fn is_option_focused(self, question_index: usize, option_index: usize) -> bool {
+        self.at.get() == question_index && self.focused_option.get() == Some(option_index)
+    }
+
+    /// Number of selectable options on the currently visible question.
+    pub fn current_option_count(self) -> usize {
+        let idx = self.at.get_untracked();
+        self.questions.with(|qs| qs.get(idx).map_or(0, |q| q.options.len()))
+    }
+
+    /// Moves the remote/D-pad option highlight up (`-1`) or down (`+1`) on the current question.
+    /// Returns `false` if the current question has no options.
+    pub fn step_option(self, delta: isize) -> bool {
+        let count = self.current_option_count();
+        if count == 0 {
+            return false;
+        }
+        let next = match self.focused_option.get_untracked() {
+            Some(cur) => (cur as isize + delta).rem_euclid(count as isize) as usize,
+            None if delta >= 0 => 0,
+            None => count - 1,
+        };
+        self.focused_option.set(Some(next));
+        true
+    }
+
+    /// Toggles the currently highlighted option. On single-choice questions, tapping OK on an
+    /// already-picked option returns `false` so OK falls through to submit the card.
+    pub fn activate_focused_option(self) -> bool {
+        let Some(opt_idx) = self.focused_option.get_untracked() else {
+            return false;
+        };
+        let q_idx = self.at.get_untracked();
+        let meta = self.questions.with(|qs| {
+            let q = qs.get(q_idx)?;
+            let opt = q.options.get(opt_idx)?;
+            Some((q.id.clone(), q.many, opt.value.clone()))
+        });
+        let Some((qid, many, value)) = meta else {
+            return false;
+        };
+        if !many && untracked(|| self.answers.picks(&qid, &value)) {
+            return false;
+        }
+        self.pick_option(q_idx, &value)
+    }
+
     /// Whether the pager is currently on the final (or only) question.
     pub fn is_last(self) -> bool {
         let count = self.questions.with(|qs| qs.len());
@@ -317,6 +391,12 @@ impl QuestionNav {
     /// Whether the currently shown question has a valid answer.
     pub fn current_answered(self) -> bool {
         self.answers.answered(self.at.get())
+    }
+
+    fn reset_focus_for_page(self) {
+        let initial = (current_keybindings().is_some_and(|kb| kb.remote_active()) && self.current_option_count() > 0)
+            .then_some(0);
+        self.focused_option.set(initial);
     }
 
     /// Picks or toggles `value` on `question_index`, advancing to the next question when a
@@ -332,6 +412,7 @@ impl QuestionNav {
         let picked = self.answers.pick(&qid, many, value);
         if picked && !many && question_index + 1 < count && self.at.get_untracked() == question_index {
             self.at.set(question_index + 1);
+            self.reset_focus_for_page();
         }
         true
     }
@@ -351,6 +432,7 @@ impl QuestionNav {
             return false;
         }
         self.at.set(cur - 1);
+        self.reset_focus_for_page();
         true
     }
 
@@ -361,6 +443,7 @@ impl QuestionNav {
             return false;
         }
         self.at.set(cur + 1);
+        self.reset_focus_for_page();
         true
     }
 
@@ -379,6 +462,7 @@ impl QuestionNav {
         }
         self.answers.clear(&qid);
         self.at.set((cur + 1).min(count - 1));
+        self.reset_focus_for_page();
         true
     }
 }
@@ -430,7 +514,8 @@ pub fn questions_form(
 ) -> (View, QuestionNav) {
     let alone = questions.len() == 1;
     let at = signal(0usize);
-    let nav = QuestionNav { questions: stored(questions.to_vec()), answers, at };
+    let nav = QuestionNav { questions: stored(questions.to_vec()), answers, at, focused_option: signal(None) };
+    nav.reset_focus_for_page();
     let blocks: Vec<View> = questions
         .iter()
         .enumerate()
@@ -558,7 +643,8 @@ Then the tests."
         let questions =
             vec![single("q1", &["Alpha", "Beta"]), multi("q2", &["North", "South"]), single("q3", &["Yes", "No"])];
         let answers = Answers::to(&questions);
-        let nav = QuestionNav { questions: stored(questions), answers, at: signal(0usize) };
+        let nav =
+            QuestionNav { questions: stored(questions), answers, at: signal(0usize), focused_option: signal(None) };
 
         assert!(!nav.is_last());
         assert!(!nav.current_answered());
@@ -612,7 +698,8 @@ Then the tests."
             single("q2", &["Done"]),
         ];
         let answers = Answers::to(&questions);
-        let nav = QuestionNav { questions: stored(questions), answers, at: signal(0usize) };
+        let nav =
+            QuestionNav { questions: stored(questions), answers, at: signal(0usize), focused_option: signal(None) };
 
         assert!(!nav.current_answered());
         answers.write("count", "   ");
@@ -621,5 +708,51 @@ Then the tests."
         assert!(!nav.current_answered(), "invalid integer must not enable Next");
         answers.write("count", "42");
         assert!(nav.current_answered());
+    }
+
+    #[test]
+    fn remote_option_cursor_steps_wraps_toggles_and_falls_through_to_submit() {
+        let runtime = nsh_core::element::Runtime::default();
+        let _entered = runtime.enter();
+        let questions = vec![
+            single("q1", &["Alpha", "Beta"]),
+            multi("q2", &["North", "South"]),
+            Question { id: "free".into(), text: "Explain".into(), own: true, ..Question::default() },
+        ];
+        let answers = Answers::to(&questions);
+        let nav =
+            QuestionNav { questions: stored(questions), answers, at: signal(0usize), focused_option: signal(None) };
+
+        // Step down -> focuses option 0 ("Alpha"), step up -> wraps to option 1 ("Beta").
+        assert!(nav.step_option(1));
+        assert!(nav.is_option_focused(0, 0));
+        assert!(nav.step_option(-1));
+        assert!(nav.is_option_focused(0, 1));
+
+        // Activating focused single-choice option picks "Beta" and auto-advances to q2, clearing cursor.
+        assert!(nav.activate_focused_option());
+        assert!(answers.picks("q1", "Beta"));
+        assert_eq!(nav.at.get_untracked(), 1);
+        assert!(!nav.is_option_focused(1, 0));
+
+        // On multi-choice q2, stepping and activating toggles both options without advancing.
+        assert!(nav.step_option(1));
+        assert!(nav.activate_focused_option());
+        assert!(answers.picks("q2", "North"));
+        assert!(nav.step_option(1));
+        assert!(nav.activate_focused_option());
+        assert!(answers.picks("q2", "South"));
+        assert_eq!(nav.at.get_untracked(), 1);
+
+        // Going back to q1 and activating the already-picked option returns false so OK submits/advances.
+        assert!(nav.prev_page());
+        assert!(nav.step_option(-1)); // index 1 ("Beta", already picked)
+        assert!(!nav.activate_focused_option());
+
+        // Free-text question with no options returns false on step_option so D-pad scrolls the feed.
+        assert!(nav.next_page());
+        assert!(nav.next_page());
+        assert!(!nav.step_option(1));
+        assert!(!nav.activate_focused_option());
     }
 }

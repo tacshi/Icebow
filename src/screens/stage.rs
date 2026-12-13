@@ -11,7 +11,7 @@ use nsh_core::{LayoutAnimation, LayoutCurve, LayoutTransition, prelude::*, time:
 use crate::{
     desk::Desk,
     host::Host,
-    keybindings::ActionId,
+    keybindings::{ActionId, RemoteMode, current_keybindings},
     stage::{
         GitHubSurfaceProbe, MIN_SPLIT_TOTAL_HEIGHT, MIN_STAGE_WIDTH, Presentation, Shown, Stage, Surface,
         SurfaceContext, SurfaceId, clamp_split_ratio, clamp_stage_width, should_close_github_surface,
@@ -969,6 +969,8 @@ fn docked_with(
         .child(when(move || is_desktop() && visible.get() && !full(), resize_grip))
         .child(when(move || !is_desktop() && visible.get(), touch_close_edge));
 
+    let kb = current_keybindings();
+    let stage_remote_focused = move || kb.is_some_and(|kb| kb.remote_mode() == RemoteMode::Stage);
     let panel = view()
         .element_ref(&whole)
         .absolute()
@@ -981,6 +983,10 @@ fn docked_with(
         .pt(tablet_top)
         .style_when(full, |s| s.right(px(0.0)))
         .style_when(move || !full(), |s| s.border_l(px(1.0)).border_color(|| theme().border))
+        .style_when(
+            move || !full() && stage_remote_focused(),
+            |s| s.border_l(px(2.0)).border_color(|| ink(Ink::Attention)),
+        )
         .style_when(move || !visible.get(), |s| s.pointer_events(PointerEvents::None))
         .w(move || if full() { auto() } else { Length::from(px(width())) })
         .test_id("stage")

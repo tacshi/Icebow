@@ -83,7 +83,7 @@ pub(crate) use widgets::agents::{AgentRow, agent_list, agent_split};
 pub(crate) use widgets::glow::{HostGlowInput, border_glow, resolve_glow};
 pub(crate) use widgets::key_recorder::{
     binding_chips, controller_connected_banner, key_recorder, quick_bind_overlay, remote_connected_banner,
-    remote_hud_overlay,
+    remote_hud_overlay, remote_mode_indicator,
 };
 pub(crate) use widgets::open::open_in;
 pub(crate) use widgets::plugins::{
