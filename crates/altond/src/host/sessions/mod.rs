@@ -1061,7 +1061,7 @@ impl Sessions {
     }
 
     fn apply_context_disabled_tools(&self, disabled: &mut Vec<String>, github: bool) {
-        extend_context_disabled_tools(disabled, github, self.has_paired_computers());
+        extend_context_disabled_tools(disabled, github, self.has_paired_computers(), self.setup.has_rex_hosts());
     }
 
     async fn agent_exited(self: &Arc<Self>, session: SessionId, id: u64, browser: Option<agent::Browser>) {
@@ -1808,7 +1808,12 @@ impl Sessions {
     }
 }
 
-fn extend_context_disabled_tools(disabled: &mut Vec<String>, github: bool, has_paired_computers: bool) {
+fn extend_context_disabled_tools(
+    disabled: &mut Vec<String>,
+    github: bool,
+    has_paired_computers: bool,
+    has_rex_hosts: bool,
+) {
     let mut disable = |tools: &[&str]| {
         for &name in tools {
             if !disabled.iter().any(|existing| existing == name) {
@@ -1821,5 +1826,8 @@ fn extend_context_disabled_tools(disabled: &mut Vec<String>, github: bool, has_p
     }
     if !has_paired_computers {
         disable(agent::REMOTE_JOB_TOOLS);
+    }
+    if !has_rex_hosts {
+        disable(agent::REX_TOOLS);
     }
 }

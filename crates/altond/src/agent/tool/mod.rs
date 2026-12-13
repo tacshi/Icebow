@@ -58,6 +58,7 @@ const PROPOSE_PLUGIN: &str = plugin_mcp::PROPOSE_PLUGIN;
 
 pub(crate) const GITHUB_TOOLS: &[&str] = &[LINK_GITHUB, WATCH_PR, CI_LOGS, GH_APPROVAL];
 pub(crate) const REMOTE_JOB_TOOLS: &[&str] = &[RUN_ON_COMPUTER, REMOTE_JOB];
+pub(crate) const REX_TOOLS: &[&str] = &[LIST_REX, MESSAGE_REX, READ_REX, START_REX];
 
 const MCP: &str = "2025-06-18";
 
