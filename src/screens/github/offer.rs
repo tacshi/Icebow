@@ -64,7 +64,7 @@ pub(in crate::screens) fn act_on_offer(host: Host, open: Open, session: &Session
         }
         PrOffer::ReadyToMerge { pr, .. } => {
             if let Some(link) = session.links.iter().find(|l| l.kind == GitHubKind::PullRequest && l.number == *pr) {
-                open_link(host, open, link, &session.projects);
+                open_link(host, open, link, session);
             } else {
                 let url = session.pr_watch.as_ref().map(|w| w.url.clone()).unwrap_or_default();
                 let link = GitHubLink {
@@ -77,7 +77,7 @@ pub(in crate::screens) fn act_on_offer(host: Host, open: Open, session: &Session
                     head_sha: None,
                     draft: false,
                 };
-                open_link(host, open, &link, &session.projects);
+                open_link(host, open, &link, session);
             }
         }
         PrOffer::Unknown => {}
