@@ -993,6 +993,17 @@ pub enum Call {
         /// without `libghostty-vt`, such as Android and Linux).
         #[serde(default, skip_serializing_if = "is_false")]
         vt_only: bool,
+        /// Optional client viewport cell width so the daemon can auto-fit remaining watchers when
+        /// another watcher (e.g. a mobile phone) disconnects.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        cols: Option<u16>,
+        /// Optional client viewport cell height paired with `cols`.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        rows: Option<u16>,
+        /// When true, updates the active watcher's viewport dimensions in place without restarting
+        /// the live stream or replaying a fresh snapshot.
+        #[serde(default, skip_serializing_if = "is_false")]
+        update_viewport: bool,
     },
     /// Writes raw interactive keystrokes/bytes directly to a Rex terminal block.
     #[serde(rename = "rex.write")]
