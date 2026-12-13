@@ -572,11 +572,12 @@ impl Store {
     }
 
     /// Worktrees found on another branch than the one kept, switched or renamed in them: each keeps
-    /// the branch it is on now (clearing `made` when switched onto a pre-existing user branch), and
+    /// the branch it is on now (`keep_made = Some(true)` marks a session-created branch, `Some(false)`
+    /// marks a pre-existing user branch, and `None` preserves `made` when temporarily on trunk), and
     /// the sessions working in it are told again.
     pub(crate) fn worktree_branches_switched(
         &mut self,
-        switched: &[(SessionId, String, String, bool)],
+        switched: &[(SessionId, String, String, Option<bool>)],
     ) -> Result<Vec<Event>> {
         let tx = self.db.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
         let mut sessions = Vec::new();
@@ -585,7 +586,11 @@ impl Store {
             let updated = tx.execute(
                 "UPDATE session_projects
                  SET branch = ?3,
-                     made = CASE WHEN made != 0 AND ?4 THEN 1 ELSE 0 END
+                     made = CASE
+                         WHEN ?4 IS NULL THEN made
+                         WHEN ?4 != 0 THEN 1
+                         ELSE 0
+                     END
                  WHERE session_id = ?1 AND path = ?2 AND origin IS NOT NULL",
                 params![id, path, branch, *keep_made],
             )?;

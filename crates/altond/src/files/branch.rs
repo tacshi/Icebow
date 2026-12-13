@@ -97,6 +97,11 @@ impl RepoRefs {
     }
 }
 
+/// Whether `branch` is the repository's trunk (`main`, `master`, `trunk`, or `origin/HEAD`).
+pub(crate) fn is_trunk(folder: &Path, branch: &str) -> bool {
+    !branch.is_empty() && trunk(folder).as_deref() == Some(branch)
+}
+
 /// Whether `folder` is on its trunk (or detached / with no trunk yet), rather than on a branch of
 /// its own that the person checked out before starting a session.
 pub(crate) fn on_trunk(folder: &Path) -> bool {
@@ -450,10 +455,17 @@ pub(crate) fn tidy_landed_branch(
         if let Some(wt) = worktree_of(folder, &kept)
             && wt.join(".git").is_file()
             && !is_busy(&wt, busy)
-            && out(git(folder).args(["worktree", "remove", "--", &wt.to_string_lossy()])).is_ok()
-            && let Some(parent) = wt.parent()
         {
-            let _ = std::fs::remove_dir(parent);
+            let wt_str = wt.to_string_lossy();
+            let mut removed = out(git(folder).args(["worktree", "remove", "--", &wt_str]));
+            if removed.is_err() && can_force_remove_landed_worktree(&wt) {
+                removed = out(git(folder).args(["worktree", "remove", "--force", "--", &wt_str]));
+            }
+            if removed.is_ok()
+                && let Some(parent) = wt.parent()
+            {
+                let _ = std::fs::remove_dir(parent);
+            }
         }
         fast_forward_trunk(folder, Some(name), busy);
         if !in_a_worktree(folder, &kept) {
@@ -808,7 +820,11 @@ mod tests {
         assert!(extra.is_dir());
 
         std::fs::remove_file(extra.join("scratch.txt")).unwrap();
-        assert!(tidy_landed_branch(&repo, "fix-offer", Some(&head), true, &[]), "clean extra worktree and branch go");
+        std::fs::write(extra.join("Cargo.lock"), "disposable\n").unwrap();
+        assert!(
+            tidy_landed_branch(&repo, "fix-offer", Some(&head), true, &[]),
+            "landed extra worktree with disposable lockfile and branch go"
+        );
         assert!(!extra.exists(), "extra worktree directory is removed");
         assert!(!succeeds(git(&repo).args(["rev-parse", "--verify", "--quiet", "refs/heads/fix-offer"])));
         let _ = std::fs::remove_dir_all(home);

@@ -239,7 +239,7 @@ impl GitHub {
         }
         let by_head = self.shared.store().sessions_for_head(&merged_sha).unwrap_or_default();
         for s in by_head {
-            if !sessions.contains(&s) {
+            if !sessions.contains(&s) && self.shared.store().open_pull_links(&s).is_empty() {
                 sessions.push(s);
             }
         }
@@ -449,7 +449,7 @@ impl GitHub {
         match approval {
             GitHubApproval::Merge { number, expected_head_sha, method, .. } => {
                 let mut affected = self.merge_in(&folder, number, &expected_head_sha, method).await?;
-                if !affected.contains(session) {
+                if !affected.contains(session) && self.shared.store().open_pull_links(session).is_empty() {
                     affected.push(session.clone());
                 }
                 for s in &affected {

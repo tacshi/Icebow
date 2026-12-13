@@ -153,7 +153,13 @@ impl Sessions {
                         )
                     })
                     .collect();
-                let wt_needs = wts.iter().any(|wt| wt.at.is_dir() || wt.made);
+                let wt_needs = wts.iter().any(|wt| {
+                    wt.at.is_dir() || wt.made || {
+                        let refs =
+                            repo_refs.entry(wt.origin.clone()).or_insert_with(|| files::RepoRefs::of(&wt.origin));
+                        refs.trunk.as_deref() == Some(wt.branch.as_str()) || !refs.heads.contains_key(&wt.branch)
+                    }
+                });
                 let place_needs = places.iter().any(|p| {
                     let refs = repo_refs.entry(p.folder.clone()).or_insert_with(|| files::RepoRefs::of(&p.folder));
                     p.branches.iter().any(|b| refs.has_branch(b))
@@ -178,7 +184,7 @@ impl Sessions {
     }
 
     pub(super) async fn tidy_session(host: Arc<Self>, session: SessionId, ask_github: bool) {
-        let (left, raw_places, folders, created_ms) = {
+        let (mut left, raw_places, folders, created_ms) = {
             let store = host.store();
             if !store.is_settled_or_archived(&session).unwrap_or(false) {
                 return;
@@ -190,7 +196,63 @@ impl Sessions {
                 store.summary(&session).ok().flatten().map_or(0, |s| s.created_ms),
             )
         };
-        let made_places: Vec<crate::store::MadePlace> = if raw_places.is_empty() {
+        // Reconcile any branch switch that happened inside a worktree before `follow_worktrees`
+        // polled, preserving the previous branch for cleanup if it was session-made.
+        let mut extra_branches: HashMap<PathBuf, Vec<String>> = HashMap::new();
+        if !left.is_empty() {
+            let scan_session = session.clone();
+            let scan_wts = left.clone();
+            let (updated_wts, switches, prior_branches) = tokio::task::spawn_blocking(move || {
+                let mut updated = scan_wts;
+                let mut switches = Vec::new();
+                let mut prior: HashMap<PathBuf, Vec<String>> = HashMap::new();
+                for wt in &mut updated {
+                    if wt.at.is_dir()
+                        && let Some(actual) = files::on_branch(&wt.at)
+                        && actual != wt.branch
+                    {
+                        let keep_made = if files::is_trunk(&wt.origin, &actual) {
+                            None
+                        } else {
+                            Some(
+                                actual == scan_session.0
+                                    || files::branch_created_since(&wt.origin, &actual, &scan_session.0, created_ms),
+                            )
+                        };
+                        let new_made = keep_made.unwrap_or(wt.made);
+                        if wt.made {
+                            prior.entry(wt.origin.clone()).or_default().push(wt.branch.clone());
+                        }
+                        switches.push((
+                            scan_session.clone(),
+                            wt.at.to_string_lossy().into_owned(),
+                            actual.clone(),
+                            keep_made,
+                        ));
+                        wt.branch = actual;
+                        wt.made = new_made;
+                    }
+                }
+                (updated, switches, prior)
+            })
+            .await
+            .unwrap_or_else(|_| (left, Vec::new(), HashMap::new()));
+            left = updated_wts;
+            extra_branches = prior_branches;
+            if !switches.is_empty()
+                && let Ok(events) = host.store().worktree_branches_switched(&switches)
+            {
+                for event in events {
+                    host.tell(Change::Shell(event));
+                }
+            }
+        }
+        let raw_places = if !extra_branches.is_empty() {
+            host.store().made_places(&session).unwrap_or(raw_places)
+        } else {
+            raw_places
+        };
+        let mut made_places: Vec<crate::store::MadePlace> = if raw_places.is_empty() {
             Vec::new()
         } else {
             tokio::task::spawn_blocking(move || {
@@ -207,6 +269,16 @@ impl Sessions {
             .await
             .unwrap_or_default()
         };
+        for place in &mut made_places {
+            if let Some(extras) = extra_branches.get(&place.folder) {
+                for branch in extras {
+                    if !branch.is_empty() && !place.held_elsewhere.contains(branch) && !place.branches.contains(branch)
+                    {
+                        place.branches.push(branch.clone());
+                    }
+                }
+            }
+        }
         let links_merged = host.store().all_pull_links_merged(&session);
         if left.is_empty() && made_places.is_empty() && !links_merged {
             return;
@@ -237,6 +309,7 @@ impl Sessions {
 
         // What landed is asked before the worktrees lock is held, as GitHub and fetch may take seconds.
         let mut landed = HashMap::new();
+        let mut head_landed = std::collections::HashSet::new();
         let mut sync_folders: Vec<PathBuf> = Vec::new();
         if links_merged {
             for wt in &left {
@@ -258,7 +331,10 @@ impl Sessions {
                 if !sync_folders.contains(&worktree.origin) {
                     sync_folders.push(worktree.origin.clone());
                 }
+                head_landed.insert(worktree.at.clone());
                 landed.insert(worktree.at.clone(), branch);
+            } else if worktree.head_landed(&merged_shas, ask_github).await {
+                head_landed.insert(worktree.at.clone());
             }
         }
 
@@ -351,7 +427,7 @@ impl Sessions {
         for wt in &left {
             if let Some(reason) = host
                 .plugins
-                .intercept_worktree_teardown(&session, &wt.origin, &wt.at, &wt.branch, landed.contains_key(&wt.at))
+                .intercept_worktree_teardown(&session, &wt.origin, &wt.at, &wt.branch, head_landed.contains(&wt.at))
                 .await
             {
                 crate::host_log!("plugin worktree teardown blocked {}: {reason}", wt.at.display());
@@ -375,7 +451,8 @@ impl Sessions {
                     continue;
                 }
                 let landed_branch = landed.get(&worktree.at);
-                if !worktree.remove_settled(landed_branch.is_some()) {
+                let is_landed = landed_branch.is_some() || head_landed.contains(&worktree.at);
+                if !worktree.remove_settled(is_landed) {
                     continue;
                 }
                 let gone = worktree.forget_branch(landed_branch);
@@ -418,6 +495,7 @@ impl Sessions {
             self.tell(Change::Shell(event));
         }
         if archived {
+            self.settle_sidecar_children(session);
             let _ = self.stage.clear(session);
             self.clear_worktrees(session);
             let session_id = session.0.clone();

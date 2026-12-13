@@ -957,3 +957,86 @@ fn continuing_a_legacy_settled_session_without_settled_turns_keeps_it_done() {
 
     let _ = std::fs::remove_dir_all(&folder);
 }
+
+#[test]
+fn worktree_branches_switched_preserves_made_through_trunk_and_recovers_on_new_branch() {
+    let (folder, mut store) = fresh("wt-branch-switch-made");
+    let repo = folder.join("repo");
+    let wt_path = folder.join("worktrees/w1/repo");
+    let project = alton_proto::Project {
+        id: alton_proto::ProjectId("p1".into()),
+        name: "repo".into(),
+        path: repo.to_string_lossy().into_owned(),
+        repository: true,
+        branch: Some("main".into()),
+        github: false,
+        github_repo: None,
+        added_ms: 0,
+    };
+    let Event::Session { session, .. } =
+        store.start("Multi-PR work", "Running", &[project], Taken { agent: "a", choice: "", hops: 0 }, None).unwrap()
+    else {
+        panic!("expected session");
+    };
+    let wt = Worktree::of(&folder, &session.id.0, "repo", repo.clone());
+    store.work_apart(&session.id, 0, &wt).unwrap();
+    let wt_str = wt_path.to_string_lossy().into_owned();
+
+    // Switching temporarily onto trunk (`keep_made = None`) preserves `made = true`.
+    store.worktree_branches_switched(&[(session.id.clone(), wt_str.clone(), "main".into(), None)]).unwrap();
+    let current = store.worktrees(&session.id).unwrap();
+    assert_eq!(current.len(), 1);
+    assert_eq!(current[0].branch, "main");
+    assert!(current[0].made, "switching through trunk must not clear `made`");
+
+    // Switching onto a pre-existing user branch (`Some(false)`) clears `made` while on it.
+    store
+        .worktree_branches_switched(&[(session.id.clone(), wt_str.clone(), "user-branch".into(), Some(false))])
+        .unwrap();
+    assert!(!store.worktrees(&session.id).unwrap()[0].made);
+
+    // Creating/switching onto a fresh session branch (`Some(true)`) restores `made = true`.
+    store.worktree_branches_switched(&[(session.id.clone(), wt_str, "layerfs-plugin".into(), Some(true))]).unwrap();
+    let recovered = store.worktrees(&session.id).unwrap();
+    assert_eq!(recovered[0].branch, "layerfs-plugin");
+    assert!(recovered[0].made, "switching onto a newly created branch must restore `made`");
+
+    let _ = std::fs::remove_dir_all(&folder);
+}
+
+#[test]
+fn multi_pr_session_waits_for_all_open_prs_before_auto_settling() {
+    let (folder, mut store) = fresh("multi-pr-settle");
+    let session = begun(&mut store, "Two PRs in one session").id;
+    let pr = |number: u64, sha: &str| alton_proto::GitHubLink {
+        kind: alton_proto::GitHubKind::PullRequest,
+        repo: "ada/alton".into(),
+        number,
+        title: format!("PR #{number}"),
+        url: format!("https://github.com/ada/alton/pull/{number}"),
+        state: "open".into(),
+        head_sha: Some(sha.into()),
+        draft: false,
+    };
+    store.link_github_item(&session, &pr(388, "sha388")).unwrap();
+    store.link_github_item(&session, &pr(391, "sha391")).unwrap();
+    store.settle(&session, SessionState::Done, "Opened both PRs.").unwrap();
+
+    // Merging PR #388 updates its state, but does not auto-settle while PR #391 is still open.
+    let (settleable, events) = store
+        .update_github_link_state("ada/alton", alton_proto::GitHubKind::PullRequest, 388, "merged", Some("sha388"))
+        .unwrap();
+    assert!(settleable.is_empty(), "session must not settle while PR #391 is still open");
+    assert_eq!(events.len(), 1);
+    assert_eq!(store.open_pull_links(&session), vec![("ada/alton".to_owned(), 391)]);
+
+    // Once PR #391 also merges, the session becomes settleable.
+    let (settleable, events) = store
+        .update_github_link_state("ada/alton", alton_proto::GitHubKind::PullRequest, 391, "merged", Some("sha391"))
+        .unwrap();
+    assert_eq!(settleable, std::slice::from_ref(&session));
+    assert_eq!(events.len(), 1);
+    assert!(store.open_pull_links(&session).is_empty());
+
+    let _ = std::fs::remove_dir_all(&folder);
+}

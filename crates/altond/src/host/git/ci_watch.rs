@@ -770,7 +770,9 @@ impl CiWatch {
             if let Ok(ev) = cleared {
                 self.tell(Change::Shell(ev));
             }
-            on_merged(session.clone());
+            if linked_sessions.contains(session) || self.store().open_pull_links(session).is_empty() {
+                on_merged(session.clone());
+            }
             for other in linked_sessions {
                 if other != *session {
                     self.landed(&other);

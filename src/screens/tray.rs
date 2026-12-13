@@ -19,7 +19,8 @@ use crate::{
     timeline,
     ui::{
         BarButton, Corner, Icon, Ink, PullRequestChipStatus, Running, STRONG, Size, Type, Variant, button as ui_button,
-        corner, dialog_frame, glyph_tile, icon, icon_of, ink, label, pull_request_chip, running_chip, tile_row,
+        corner, dialog_frame, fingers, glyph_tile, icon, icon_of, ink, label, pull_request_chip, running_chip,
+        tile_row,
     },
 };
 
@@ -663,13 +664,19 @@ pub(super) fn sheet(host: Host, gh: github::Open) -> impl IntoElement {
 
 /// What runs now, beside where the session runs: the tasks its agent left running in the
 /// background, which open in Background Tasks, and the checks of a push, which open where they run.
-/// The pull request the session works on: the last one linked to it, or else the one whose checks
-/// it pushed.
-fn pull_request(session: &SessionSummary) -> Option<GitHubLink> {
-    let linked = session.links.iter().rev().find(|link| link.kind == GitHubKind::PullRequest).cloned();
-    linked.or_else(|| {
-        let pr = session.ci.as_ref()?.pr.as_ref()?;
-        Some(GitHubLink {
+/// All pull requests linked to the session, in order, plus any active checked or watched pull
+/// request not yet linked.
+fn pull_requests(session: &SessionSummary) -> Vec<GitHubLink> {
+    let mut all: Vec<GitHubLink> = Vec::new();
+    for link in session.links.iter().filter(|link| link.kind == GitHubKind::PullRequest) {
+        if !all.iter().any(|seen| seen.repo == link.repo && seen.number == link.number) {
+            all.push(link.clone());
+        }
+    }
+    if let Some(pr) = session.ci.as_ref().and_then(|ci| ci.pr.as_ref())
+        && !all.iter().any(|seen| seen.number == pr.number)
+    {
+        all.push(GitHubLink {
             kind: GitHubKind::PullRequest,
             number: pr.number,
             title: String::new(),
@@ -678,8 +685,23 @@ fn pull_request(session: &SessionSummary) -> Option<GitHubLink> {
             repo: String::new(),
             head_sha: None,
             draft: false,
-        })
-    })
+        });
+    }
+    if let Some(watch) = session.pr_watch.as_ref()
+        && !all.iter().any(|seen| seen.number == watch.number)
+    {
+        all.push(GitHubLink {
+            kind: GitHubKind::PullRequest,
+            number: watch.number,
+            title: String::new(),
+            url: watch.url.clone(),
+            state: "open".to_owned(),
+            repo: String::new(),
+            head_sha: (!watch.head_sha.is_empty()).then(|| watch.head_sha.clone()),
+            draft: false,
+        });
+    }
+    all
 }
 
 fn pull_request_chip_state(session: &SessionSummary, pr: &GitHubLink) -> (PullRequestChipStatus, String) {
@@ -717,8 +739,7 @@ fn pull_request_chip_state(session: &SessionSummary, pr: &GitHubLink) -> (PullRe
 fn running_checks(session: &SessionSummary) -> Option<Ci> {
     let ci = session.ci.as_ref().filter(|ci| ci.state == CiState::Running)?;
     if let Some(ci_pr) = &ci.pr
-        && let Some(pr) = pull_request(session)
-        && pr.number == ci_pr.number
+        && let Some(pr) = pull_requests(session).into_iter().find(|pr| pr.number == ci_pr.number)
     {
         let watch = session.pr_watch.as_ref().filter(|w| w.number == pr.number);
         let settled_offer = watch.and_then(|w| w.pending_offer.as_ref()).is_some_and(|offer| {
@@ -784,52 +805,77 @@ pub(super) fn running(host: Host, gh: github::Open, id: SessionId) -> impl IntoE
         },
     );
     let ci = computed(move || host.github_enabled().then(|| of().as_ref().and_then(running_checks)).flatten());
-    let pr = computed(move || host.github_enabled().then(|| of().as_ref().and_then(pull_request)).flatten());
-    let open_pr = move || {
-        if let Some(session) = untracked(of)
-            && let Some(link) = pull_request(&session)
-        {
-            github::open_link(host, gh, &link, &session);
-        }
-    };
+    let branch_ci = computed(move || ci.get().filter(|ci| ci.pr.is_none()));
+    let prs =
+        computed(
+            move || {
+                if host.github_enabled() { of().as_ref().map(pull_requests).unwrap_or_default() } else { Vec::new() }
+            },
+        );
     let checks = when(
-        move || ci.with(Option::is_some),
+        move || branch_ci.with(Option::is_some),
         move || {
-            let says = move || SharedString::from(ci.with(|ci| ci.as_ref().map(checks_running)).unwrap_or_default());
+            let says =
+                move || SharedString::from(branch_ci.with(|ci| ci.as_ref().map(checks_running)).unwrap_or_default());
             running_chip(Running::Checks, "Checks", says, || None).on_press(move || {
-                if pr.with_untracked(Option::is_some) {
-                    open_pr();
+                branch_ci.with_untracked(|ci| open_checks(ci.as_ref()));
+            })
+        },
+    );
+    let pr_chips = each(
+        move || prs.get(),
+        |pr: &GitHubLink| (pr.repo.clone(), pr.number),
+        move |entry, _| {
+            let pr_number = entry.with_untracked(|pr| pr.number);
+            let is_running = computed(move || {
+                ci.with(|ci| ci.as_ref().and_then(|c| c.pr.as_ref()).is_some_and(|p| p.number == pr_number))
+            });
+            let open_this = move || {
+                if let Some(session) = untracked(of) {
+                    let link = entry.get_untracked();
+                    github::open_link(host, gh, &link, &session);
+                }
+            };
+            dynamic(move || {
+                if is_running.get() {
+                    let says = move || {
+                        SharedString::from(
+                            ci.with(|ci| {
+                                ci.as_ref()
+                                    .filter(|c| c.pr.as_ref().is_some_and(|p| p.number == pr_number))
+                                    .map(checks_running)
+                            })
+                            .unwrap_or_else(|| format!("PR #{pr_number} \u{b7} Running")),
+                        )
+                    };
+                    running_chip(Running::Checks, "Checks", says, || None)
+                        .test_id("open-pull-request")
+                        .on_press(open_this)
+                        .into_element()
                 } else {
-                    ci.with_untracked(|ci| open_checks(ci.as_ref()));
+                    let chip = computed(move || {
+                        let link = entry.get();
+                        of().map(|session| pull_request_chip_state(&session, &link))
+                            .unwrap_or_else(|| (PullRequestChipStatus::Open, format!("PR #{}", link.number)))
+                    });
+                    let status = move || chip.with(|(status, _)| *status);
+                    let says = move || SharedString::from(chip.with(|(_, says)| says.clone()));
+                    pull_request_chip(status, says).test_id("open-pull-request").on_press(open_this).into_element()
                 }
             })
         },
     );
-    let quiet_pr = when(
-        move || ci.with(Option::is_none) && pr.with(Option::is_some),
-        move || {
-            let chip = computed(move || {
-                of().and_then(|session| {
-                    let link = pull_request(&session)?;
-                    Some(pull_request_chip_state(&session, &link))
-                })
-                .unwrap_or_else(|| (PullRequestChipStatus::Open, String::new()))
-            });
-            let status = move || chip.with(|(status, _)| *status);
-            let says = move || SharedString::from(chip.with(|(_, says)| says.clone()));
-            pull_request_chip(status, says).test_id("open-pull-request").on_press(open_pr)
-        },
-    );
     view()
         .flex_row()
+        .when(!fingers(), |row| row.flex_wrap().justify_end().gap_y_1())
         .flex_shrink(1.0)
         .min_w(px(0.0))
         .items_center()
-        .gap_x_2()
+        .gap_x_1p5()
         .child(dev_servers)
         .child(background)
         .child(checks)
-        .child(quiet_pr)
+        .child(pr_chips)
 }
 
 #[cfg(test)]
@@ -928,27 +974,38 @@ mod tests {
     }
 
     #[test]
-    fn the_pull_request_under_the_line_is_the_last_linked_or_else_the_one_checked() {
+    fn pull_requests_under_the_line_include_all_linked_prs_plus_unlinked_ci_or_watch_prs() {
         let mut session = session();
-        assert_eq!(pull_request(&session), None);
+        assert!(pull_requests(&session).is_empty());
         session.ci = Some(ci(CiState::Passed, Some(7)));
         assert_eq!(
-            pull_request(&session).map(|pr| (pr.number, pr.url)),
-            Some((7, "https://example.com/pull/7".into()))
+            pull_requests(&session).into_iter().map(|pr| (pr.number, pr.url)).collect::<Vec<_>>(),
+            vec![(7, "https://example.com/pull/7".into())]
         );
         let link = |kind, number| GitHubLink {
             kind,
             number,
             title: String::new(),
-            url: String::new(),
+            url: format!("https://example.com/pull/{number}"),
             state: "open".into(),
             repo: "o/r".into(),
             head_sha: None,
             draft: false,
         };
         session.links =
-            vec![link(GitHubKind::PullRequest, 67), link(GitHubKind::PullRequest, 68), link(GitHubKind::Issue, 9)];
-        assert_eq!(pull_request(&session).map(|pr| pr.number), Some(68));
+            vec![link(GitHubKind::PullRequest, 388), link(GitHubKind::PullRequest, 391), link(GitHubKind::Issue, 9)];
+        session.ci = Some(ci(CiState::Passed, Some(391)));
+        session.pr_watch = Some(PrWatchState { number: 391, ..Default::default() });
+        assert_eq!(
+            pull_requests(&session).into_iter().map(|pr| pr.number).collect::<Vec<_>>(),
+            vec![388, 391],
+            "all linked PRs display in order without duplicating ci.pr or pr_watch or including issues"
+        );
+
+        // An unlinked watched PR is also included alongside linked PRs.
+        session.pr_watch =
+            Some(PrWatchState { number: 400, url: "https://example.com/pull/400".into(), ..Default::default() });
+        assert_eq!(pull_requests(&session).into_iter().map(|pr| pr.number).collect::<Vec<_>>(), vec![388, 391, 400]);
     }
 
     #[test]
@@ -1149,6 +1206,45 @@ mod tests {
         assert_eq!(
             pull_request_chip_state(&session, &pr),
             (PullRequestChipStatus::Failed, "PR #144 \u{b7} Failed".into())
+        );
+    }
+
+    #[test]
+    fn running_checks_tracks_the_matching_pr_among_multiple_linked_prs() {
+        let mut session = session();
+        let pr1 = GitHubLink {
+            kind: GitHubKind::PullRequest,
+            number: 388,
+            title: "First PR".into(),
+            url: "https://example.com/pull/388".into(),
+            state: "merged".into(),
+            repo: "tacshi/Alton".into(),
+            head_sha: None,
+            draft: false,
+        };
+        let pr2 = GitHubLink {
+            kind: GitHubKind::PullRequest,
+            number: 391,
+            title: "Second PR".into(),
+            url: "https://example.com/pull/391".into(),
+            state: "open".into(),
+            repo: "tacshi/Alton".into(),
+            head_sha: None,
+            draft: false,
+        };
+        session.links = vec![pr1.clone(), pr2.clone()];
+
+        // Running CI for already-merged older PR #388 must still yield to its merged state even
+        // when PR #391 is linked after it.
+        session.ci = Some(ci(CiState::Running, Some(388)));
+        assert!(running_checks(&session).is_none(), "merged PR #388 must not stay Running behind PR #391");
+
+        // Running CI for open PR #391 stays Running while PR #388 keeps its Merged chip state.
+        session.ci = Some(ci(CiState::Running, Some(391)));
+        assert_eq!(running_checks(&session).and_then(|c| c.pr).map(|p| p.number), Some(391));
+        assert_eq!(
+            pull_request_chip_state(&session, &pr1),
+            (PullRequestChipStatus::Merged, "PR #388 \u{b7} Merged".into())
         );
     }
 
