@@ -1061,12 +1061,7 @@ fn screen(desk: Desk, open: Open, ways: Ways) -> impl IntoElement {
         let remote_pill =
             remote_mode_pill(desk.keybindings(), is_new_session, move || right_stage.is_open(), cycle_remote_mode)
                 .into_element();
-        let remote_strip = remote_mode_hint_strip(desk.keybindings(), is_new_session, move || {
-            !ways.over()
-                && !desk.keybindings().remote_hud_open()
-                && desk.keybindings().remote_prompt().is_none()
-                && desk.keybindings().pad_prompt().is_none()
-        });
+        let remote_strip = remote_mode_hint_strip(desk.keybindings(), is_new_session);
         let right_bar = remote_focus_scope(RemoteNavZone::Session, chrome_active, false, None, move || {
             top(desk, field, open, ways, finder, terminal_host, remote_pill, true)
         });
@@ -1108,12 +1103,7 @@ fn screen(desk: Desk, open: Open, ways: Ways) -> impl IntoElement {
         let remote_pill =
             remote_mode_pill(desk.keybindings(), is_new_session, move || right_stage.is_open(), cycle_remote_mode)
                 .into_element();
-        let remote_strip = remote_mode_hint_strip(desk.keybindings(), is_new_session, move || {
-            !ways.over()
-                && !desk.keybindings().remote_hud_open()
-                && desk.keybindings().remote_prompt().is_none()
-                && desk.keybindings().pad_prompt().is_none()
-        });
+        let remote_strip = remote_mode_hint_strip(desk.keybindings(), is_new_session);
         let bar = remote_focus_scope(
             RemoteNavZone::Session,
             move || !ways.over(),
