@@ -15,8 +15,9 @@ use crate::{
     host::Host,
     keybindings::{ActionId, NavZone},
     ui::{
-        BarTitle, Icon, LineField, NavFocusable, QuotaEntry, TunnelRow, Updates, Updating, action_tooltip, bindable,
-        foot_icon_button, panes, quota_sheet, quota_strip, tunnels_card, update_button,
+        BarTitle, Icon, LineField, NavFocusable, QuotaEntry, SidebarTabBadge, Tone, TunnelRow, Updates, Updating,
+        action_tooltip, bindable, foot_icon_button, panes, quota_sheet, quota_strip, sidebar_tabs, tunnels_card,
+        update_button,
     },
 };
 
@@ -151,6 +152,66 @@ pub(super) fn rex_total_blocked_count(desk: Desk) -> usize {
     desk.hosts().into_iter().map(|h| h.rex_blocked_count()).sum()
 }
 
+/// Effective sidebar tab: falls back to `Sessions` whenever no Rex server is configured.
+pub(super) fn effective_sidebar_tab(desk: Desk, rex_open: rex::Open) -> rex::SidebarTab {
+    if any_rex_shown(desk) { rex_open.sidebar_tab() } else { rex::SidebarTab::Sessions }
+}
+
+/// Computes the compact count badge for the `Rex` sidebar tab:
+/// 1. `Attention` count when any Rex session is `Blocked` or `Error` (falling back to
+///    `host.rex_blocked_count()` before the first list snapshot arrives);
+/// 2. `Live` count when any Rex session is `Working`;
+/// 3. Quiet `Neutral` total count when only `Done`/`Idle` sessions exist.
+pub(super) fn rex_tab_badge(desk: Desk, rex_open: rex::Open) -> Option<SidebarTabBadge> {
+    let mut attention = 0_usize;
+    let mut working = 0_usize;
+    let mut total = 0_usize;
+    for host in desk.hosts() {
+        let cached = host.rex_cache().with(|r| r.list.clone());
+        match cached {
+            Some(list) => {
+                for row in rex::group_sessions(&list) {
+                    total += 1;
+                    let state = rex_open.effective_session_state(host, &row);
+                    if state.is_attention() {
+                        attention += 1;
+                    } else if state == rex::RexRowState::Working {
+                        working += 1;
+                    }
+                }
+            }
+            None => {
+                attention += host.rex_blocked_count();
+            }
+        }
+    }
+    if attention > 0 {
+        Some(SidebarTabBadge { count: attention, tone: Tone::Attention })
+    } else if working > 0 {
+        Some(SidebarTabBadge { count: working, tone: Tone::Live })
+    } else if total > 0 {
+        Some(SidebarTabBadge { count: total, tone: Tone::Neutral })
+    } else {
+        None
+    }
+}
+
+/// Shared `Sessions | Rex` sidebar tab switcher, rendered only when a Rex server is configured.
+pub(super) fn sidebar_tab_bar(desk: Desk, rex_open: rex::Open) -> impl IntoElement {
+    when(
+        move || any_rex_shown(desk),
+        move || {
+            sidebar_tabs(
+                move || effective_sidebar_tab(desk, rex_open) == rex::SidebarTab::Rex,
+                move || rex_tab_badge(desk, rex_open),
+                move |on_rex| {
+                    rex_open.set_sidebar_tab(if on_rex { rex::SidebarTab::Rex } else { rex::SidebarTab::Sessions });
+                },
+            )
+        },
+    )
+}
+
 pub(super) fn open_search(desk: Desk, finder: ElementRef) {
     if !panes() {
         desk.current().close_session();
@@ -183,6 +244,7 @@ pub(super) fn new_session(desk: Desk, field: LineField, composing: Signal<bool>,
     batch(|| {
         desk.set_glancing(false);
         rex_open.close();
+        rex_open.set_sidebar_tab(rex::SidebarTab::Sessions);
         if !desk.current().connected()
             && let Some(connected) = desk.hosts().into_iter().find(|host| host.has_host() && host.connected())
         {

@@ -15,7 +15,10 @@ use alton_proto::{Call, SessionId, SessionState, SessionSummary};
 use nsh_base::theme;
 use nsh_core::prelude::*;
 
-use super::{super::panels::rex, chrome::any_rex_shown};
+use super::{
+    super::panels::rex,
+    chrome::{any_rex_shown, effective_sidebar_tab},
+};
 use crate::{
     desk::{Desk, Listed, begun as session_begun},
     host::Host,
@@ -24,7 +27,7 @@ use crate::{
     ui::{
         Act, Corner, Face, Icon, Ink, NestedSessionRow, Origin, RowSwipes, STRONG, SessionFold, SessionFoldTone,
         SessionRow, Size, SwipeAct, SwipeTone, Tone, Type, Variant, button, corner, fold, group, icon, ink, label,
-        mono, nested_tree, offering,
+        mono, nested_tree, offering, server_group, small_icon_button,
     },
 };
 
@@ -274,6 +277,18 @@ impl ListedRex {
     }
 }
 
+#[derive(Clone, PartialEq)]
+struct ListedRexServer {
+    host: Host,
+    group: rex::RexServerGroup,
+}
+
+impl ListedRexServer {
+    fn key(&self) -> (String, String) {
+        (self.host.key().to_string(), self.group.host_id.clone())
+    }
+}
+
 #[derive(Clone, PartialEq, Eq, Hash)]
 enum NavKey {
     NewSession,
@@ -416,57 +431,43 @@ fn build_inbox(
             })
             .collect::<Vec<_>>()
     });
-    let all_rex = computed(move || {
+    let on_rex_tab = computed(move || effective_sidebar_tab(desk, rex_open) == rex::SidebarTab::Rex);
+    let rex_servers = computed(move || {
         let mut out = Vec::new();
         for host in desk.hosts() {
             let Some(list) = host.rex_cache().with(|r| r.list.clone()) else { continue };
-            for row in rex::group_sessions(&list) {
-                out.push(ListedRex { host, row });
+            for server in rex::group_by_server(&list) {
+                out.push(ListedRexServer { host, group: server });
             }
         }
         out
     });
-    let needs_rex = computed(move || {
-        all_rex.with(|all| {
-            all.iter()
-                .filter(|item| rex_open.effective_session_state(item.host, &item.row).is_attention())
-                .cloned()
-                .collect::<Vec<_>>()
+    let rex_loading = computed(move || {
+        desk.hosts().into_iter().any(|host| host.rex_shown() && host.rex_cache().with(|r| r.list_loading))
+    });
+    let all_rex = computed(move || {
+        rex_servers.with(|servers| {
+            let mut out = Vec::new();
+            for sv in servers {
+                for row in &sv.group.sessions {
+                    out.push(ListedRex { host: sv.host, row: row.clone() });
+                }
+            }
+            out
         })
     });
-    let working_rex = computed(move || {
-        all_rex.with(|all| {
-            all.iter()
-                .filter(|item| rex_open.effective_session_state(item.host, &item.row) == rex::RexRowState::Working)
-                .cloned()
-                .collect::<Vec<_>>()
-        })
-    });
-    let done_rex = computed(move || {
-        all_rex.with(|all| {
-            all.iter()
-                .filter(|item| rex_open.effective_session_state(item.host, &item.row) == rex::RexRowState::Done)
-                .cloned()
-                .collect::<Vec<_>>()
-        })
-    });
-    let idle_rex = computed(move || {
-        all_rex.with(|all| {
-            all.iter()
-                .filter(|item| rex_open.effective_session_state(item.host, &item.row) == rex::RexRowState::Idle)
-                .cloned()
-                .collect::<Vec<_>>()
-        })
-    });
-    let rex_row = move |item: ReadSignal<ListedRex>, _: ReadSignal<usize>| {
-        dynamic(move || {
-            let known = item.get();
-            let (h, rid, sid) = known.key();
-            untracked(|| {
-                let row = rex::sidebar_session_row(desk, known.host, rex_open, known.row);
-                nav.wrap(NavKey::Rex(h, rid, sid), row)
+    let multi_rex_servers = computed(move || rex_servers.with(|servers| servers.len() > 1));
+    let rex_row = move |show_host: bool| {
+        move |item: ReadSignal<ListedRex>, _: ReadSignal<usize>| {
+            dynamic(move || {
+                let known = item.get();
+                let (h, rid, sid) = known.key();
+                untracked(|| {
+                    let row = rex::sidebar_session_row(desk, known.host, rex_open, known.row, show_host);
+                    nav.wrap(NavKey::Rex(h, rid, sid), row)
+                })
             })
-        })
+        }
     };
     let threads_in = move |bucket: InboxBucket| {
         move || all_threads.with(|all| all.iter().filter(|t| t.bucket == bucket).cloned().collect::<Vec<_>>())
@@ -485,15 +486,12 @@ fn build_inbox(
     };
     let bucket_count =
         move |bucket: InboxBucket| move || all_threads.with(|all| all.iter().filter(|t| t.bucket == bucket).count());
-    let needs_rex_count = move || needs_rex.with(Vec::len);
-    let working_rex_count = move || working_rex.with(Vec::len);
-    let done_rex_count = move || done_rex.with(Vec::len);
-    let idle_rex_count = move || idle_rex.with(Vec::len);
-    let needs_total = move || bucket_count(InboxBucket::NeedsYou)() + needs_rex_count();
-    let working_total = move || bucket_count(InboxBucket::Working)() + working_rex_count();
-    let done_total = move || bucket_count(InboxBucket::Done)() + done_rex_count();
-    let idle_total = idle_rex_count;
+    let needs_total = bucket_count(InboxBucket::NeedsYou);
+    let pinned_total = bucket_count(InboxBucket::Pinned);
+    let working_total = bucket_count(InboxBucket::Working);
+    let done_total = bucket_count(InboxBucket::Done);
     let settled_total = bucket_count(InboxBucket::Settled);
+    let active_alton_total = move || needs_total() + pinned_total() + working_total() + done_total();
     let settled_shown = move || {
         let open = desk.settled_open().get();
         all_threads.with(|all| {
@@ -608,42 +606,25 @@ fn build_inbox(
                     .child(nav.wrap(NavKey::NewInRepo, repo_row))
             },
         );
-    let groups = view()
+    let session_groups = view()
         .gap_3()
         .child(remote_new_row)
         .child(when(
             move || needs_total() > 0,
-            move || {
-                let body = view().child(thread_rows(InboxBucket::NeedsYou, false)).child(each(
-                    move || needs_rex.get(),
-                    ListedRex::key,
-                    rex_row,
-                ));
-                group("Needs you", Tone::Attention, needs_total, None, body)
-            },
+            move || group("Needs you", Tone::Attention, needs_total, None, thread_rows(InboxBucket::NeedsYou, false)),
         ))
         .child(when(
-            move || bucket_count(InboxBucket::Pinned)() > 0,
-            move || {
-                group(
-                    "Pinned",
-                    Tone::Neutral,
-                    bucket_count(InboxBucket::Pinned),
-                    None,
-                    thread_rows(InboxBucket::Pinned, true),
-                )
-            },
+            move || pinned_total() > 0,
+            move || group("Pinned", Tone::Neutral, pinned_total, None, thread_rows(InboxBucket::Pinned, true)),
         ))
         .child(when(
             move || working_total() > 0,
             move || {
-                let body = view()
-                    .child(each(
-                        working_threads,
-                        SessionThread::key,
-                        threaded_row(desk, rex_open, open_row, fold_overrides, false, nav),
-                    ))
-                    .child(each(move || working_rex.get(), ListedRex::key, rex_row));
+                let body = each(
+                    working_threads,
+                    SessionThread::key,
+                    threaded_row(desk, rex_open, open_row, fold_overrides, false, nav),
+                );
                 group("Working", Tone::Live, working_total, None, body)
             },
         ))
@@ -651,36 +632,76 @@ fn build_inbox(
             move || done_total() > 0,
             move || {
                 let done_source: Rc<dyn Fn() -> Vec<SessionThread>> = Rc::new(threads_in(InboxBucket::Done));
-                let body = view().child(capped_thread_rows(done_source, show_all_done)).child(each(
-                    move || done_rex.get(),
-                    ListedRex::key,
-                    rex_row,
-                ));
-                group("Done", Tone::Neutral, done_total, None, body)
+                group("Done", Tone::Neutral, done_total, None, capped_thread_rows(done_source, show_all_done))
             },
         ))
         .child(when(
-            move || all_sessions.with(Vec::is_empty) && !any_rex_shown(desk),
+            move || all_sessions.with(Vec::is_empty),
             move || label("No sessions yet", Type::Meta).px_3p5().py_2().text_color(|| theme().muted_foreground),
-        ));
-    let folds = view()
-        .gap_3()
+        ))
         .child(when(
-            move || idle_total() > 0,
-            move || {
-                let body = view().child(each(move || idle_rex.get(), ListedRex::key, rex_row));
-                group("Idle", Tone::Neutral, idle_total, None, body)
+            move || !all_sessions.with(Vec::is_empty) && active_alton_total() == 0,
+            move || label("All caught up", Type::Meta).px_3p5().py_2().text_color(|| theme().muted_foreground),
+        ));
+    let rex_groups = view()
+        .gap_3()
+        .child(each(
+            move || rex_servers.get(),
+            ListedRexServer::key,
+            move |item: ReadSignal<ListedRexServer>, _: ReadSignal<usize>| {
+                dynamic(move || {
+                    let sv = item.get();
+                    untracked(|| {
+                        let host = sv.host;
+                        let server_id = sv.group.host_id.clone();
+                        let server_name = SharedString::from(sv.group.display_name().to_owned());
+                        let add_tip = stored(SharedString::from(format!("New Rex session on {server_name}")));
+                        let add_btn = small_icon_button(Icon::Plus, move || add_tip.get())
+                            .test_id(&format!("rex-server-add-{server_id}"))
+                            .on_press(move || {
+                                rex_open.start_creating_for(desk, host, Some(server_id.clone()));
+                            });
+                        let count = sv.group.sessions.len();
+                        let rows = sv
+                            .group
+                            .sessions
+                            .into_iter()
+                            .map(|row| {
+                                let item = ListedRex { host, row };
+                                let (h, rid, sid) = item.key();
+                                let el = rex::sidebar_session_row(desk, host, rex_open, item.row, false);
+                                nav.wrap(NavKey::Rex(h, rid, sid), el)
+                            })
+                            .collect::<Vec<_>>();
+                        server_group(server_name, sv.group.connected, count, add_btn, Some("No sessions"), rows)
+                    })
+                })
             },
         ))
         .child(when(
-            move || settled_total() > 0,
+            move || rex_servers.with(Vec::is_empty),
             move || {
-                let open = move || desk.settled_open().get();
-                let settled_source: Rc<dyn Fn() -> Vec<SessionThread>> = Rc::new(settled_shown);
-                let body = view().child(capped_thread_rows(settled_source, show_all_settled));
-                fold("Settled", settled_total, open, move || desk.settled_open().update(|open| *open = !*open), body)
+                let text = move || {
+                    if rex_loading.get() {
+                        SharedString::from("Connecting to Rex\u{2026}")
+                    } else if any_rex_shown(desk) {
+                        SharedString::from("No connected Rex servers")
+                    } else {
+                        SharedString::from("No Rex servers configured")
+                    }
+                };
+                label(text, Type::Meta).px_3p5().py_2().text_color(|| theme().muted_foreground)
             },
         ));
+    let folds = view().gap_3().child(when(
+        move || !on_rex_tab.get() && settled_total() > 0,
+        move || {
+            let open = move || desk.settled_open().get();
+            let settled_source: Rc<dyn Fn() -> Vec<SessionThread>> = Rc::new(settled_shown);
+            let body = view().child(capped_thread_rows(settled_source, show_all_settled));
+            fold("Settled", settled_total, open, move || desk.settled_open().update(|open| *open = !*open), body)
+        },
+    ));
     let found = computed(move || desk.found());
     let found_rex = computed(move || {
         let query = desk.searching()?;
@@ -693,23 +714,37 @@ fn build_inbox(
         }))
     });
     let looking = move || found.with(Option::is_some);
-    let matches = move || {
-        found.with(|found| found.as_ref().map_or(0, Vec::len))
-            + found_rex.with(|found| found.as_ref().map_or(0, Vec::len))
-    };
+    let session_matches = move || found.with(|found| found.as_ref().map_or(0, Vec::len));
+    let rex_matches = move || found_rex.with(|found| found.as_ref().map_or(0, Vec::len));
     let results = move || {
-        let session_rows = each(
-            move || found.get().unwrap_or_default(),
-            Listed::key,
-            listed_row(desk, rex_open, open_row, false, nav),
-        );
-        let rex_rows = each(move || found_rex.get().unwrap_or_default(), ListedRex::key, rex_row);
-        let content = view().child(session_rows).child(rex_rows);
-        group("Found", Tone::Neutral, matches, Some("No session matches"), content)
+        dynamic(move || {
+            if on_rex_tab.get() {
+                let show_host = multi_rex_servers.get();
+                untracked(|| {
+                    let rex_rows =
+                        each(move || found_rex.get().unwrap_or_default(), ListedRex::key, rex_row(show_host));
+                    group("Found", Tone::Neutral, rex_matches, Some("No Rex session matches"), rex_rows).into_element()
+                })
+            } else {
+                untracked(|| {
+                    let session_rows = each(
+                        move || found.get().unwrap_or_default(),
+                        Listed::key,
+                        listed_row(desk, rex_open, open_row, false, nav),
+                    );
+                    group("Found", Tone::Neutral, session_matches, Some("No session matches"), session_rows)
+                        .into_element()
+                })
+            }
+        })
     };
-    let groups =
-        view().child(view().gap_3().style_when(looking, |s| s.hidden()).child(groups)).child(when(looking, results));
-    let folds = view().style_when(looking, |s| s.hidden()).child(folds);
+    let active_groups = view()
+        .child(view().style_when(move || on_rex_tab.get(), |s| s.hidden()).child(session_groups))
+        .child(view().style_when(move || !on_rex_tab.get(), |s| s.hidden()).child(rex_groups));
+    let groups = view()
+        .child(view().gap_3().style_when(looking, |s| s.hidden()).child(active_groups))
+        .child(when(looking, results));
+    let folds = view().style_when(move || looking() || on_rex_tab.get(), |s| s.hidden()).child(folds);
 
     // Proactively sync visible sessions across all hosts so opening any listed session renders its
     // full latest timeline immediately instead of flashing an empty response while loading.
@@ -773,6 +808,20 @@ fn build_inbox(
     {
         let nav_items = computed(move || {
             let mut out: Vec<NavKey> = Vec::new();
+            let push_rex = |list: Vec<ListedRex>, dst: &mut Vec<NavKey>| {
+                for item in list {
+                    let (h, rid, sid) = item.key();
+                    dst.push(NavKey::Rex(h, rid, sid));
+                }
+            };
+            if on_rex_tab.get() {
+                if looking() {
+                    push_rex(found_rex.get().unwrap_or_default(), &mut out);
+                } else {
+                    push_rex(all_rex.get(), &mut out);
+                }
+                return out;
+            }
             if desk.current().has_host() {
                 out.push(NavKey::NewSession);
                 out.push(NavKey::NewInRepo);
@@ -781,10 +830,6 @@ fn build_inbox(
                 for item in found.get().unwrap_or_default() {
                     let (home, id) = item.key();
                     out.push(NavKey::Session(home, id));
-                }
-                for item in found_rex.get().unwrap_or_default() {
-                    let (h, rid, sid) = item.key();
-                    out.push(NavKey::Rex(h, rid, sid));
                 }
                 return out;
             }
@@ -800,22 +845,12 @@ fn build_inbox(
                     }
                 }
             };
-            let push_rex = |list: Vec<ListedRex>, dst: &mut Vec<NavKey>| {
-                for item in list {
-                    let (h, rid, sid) = item.key();
-                    dst.push(NavKey::Rex(h, rid, sid));
-                }
-            };
             push_threads(threads_in(InboxBucket::NeedsYou)(), &mut out);
-            push_rex(needs_rex.get(), &mut out);
             push_threads(threads_in(InboxBucket::Pinned)(), &mut out);
             push_threads(working_threads(), &mut out);
-            push_rex(working_rex.get(), &mut out);
             let done_items = threads_in(InboxBucket::Done)();
             let done_cap = if show_all_done.get() { done_items.len() } else { INBOX_PAGE_CAP };
             push_threads(done_items.into_iter().take(done_cap).collect(), &mut out);
-            push_rex(done_rex.get(), &mut out);
-            push_rex(idle_rex.get(), &mut out);
             if desk.settled_open().get() {
                 let settled_items = settled_shown();
                 let settled_cap = if show_all_settled.get() { settled_items.len() } else { INBOX_PAGE_CAP };

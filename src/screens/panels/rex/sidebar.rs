@@ -1,25 +1,27 @@
-//! Flat, quiet Rex sidebar rows matching Alton's [`crate::ui::SessionRow`].
+//! Compact, server-grouped Rex sidebar rows for the `Rex` sidebar tab.
 
 use nsh_base::{input, theme};
 use nsh_core::prelude::*;
 
-use super::{
-    DEFAULT_READ_LINES, Open, RexPaneRow, RexRowState, RexSessionRow, continue_in_alton, host_icon, pane_title,
-};
+use super::{DEFAULT_READ_LINES, Open, RexPaneRow, RexRowState, RexSessionRow, continue_in_alton, pane_title};
 use crate::{
     desk::Desk,
     host::Host,
-    ui::{Act, Corner, INSTANT, Icon, Ink, STRONG, Type, corner, fingers, icon, ink, label, offering, panes},
+    ui::{Act, Corner, INSTANT, Icon, Ink, STRONG, Type, corner, fingers, ink, label, offering, panes},
 };
 
-/// One session-grouped Rex sidebar row styled to match Alton's [`crate::ui::SessionRow`] 1:1
-/// (shared adaptive 2/3-line rhythm, host badge + name on line 1 with `· N panes` only when `> 1`,
-/// silent `Idle` state with no redundant trailing dot, selection wash, hover state, and context menu).
+/// One compact session-grouped Rex sidebar row nested under its server header (or showing its
+/// host label inline when `show_host` is true, such as in cross-server search results).
+///
+/// Line 1: session title + optional `· N panes` + non-idle state label (`Blocked` / `Working` /
+/// `Error` / `Done`), with hover-revealed acknowledge action when applicable.
+/// Line 2: active OSC 7501 detail, working directory (`~/Code/...`), or pane title.
 pub(in crate::screens) fn sidebar_session_row(
     desk: Desk,
     host: Host,
     open: Open,
     row: RexSessionRow,
+    show_host: bool,
 ) -> impl IntoElement {
     let host_id = row.host_id.clone();
     let session_id = row.session_id.clone();
@@ -30,7 +32,7 @@ pub(in crate::screens) fn sidebar_session_row(
 
     let touch = fingers();
     let (step, line) = if touch { (Type::Title, 22.0) } else { (Type::Body, 20.0) };
-    let (small, head_h) = if touch { (Type::Step, 20.0) } else { (Type::Meta, 18.0) };
+    let (small, head_h) = if touch { (Type::Step, 22.0) } else { (Type::Meta, 20.0) };
 
     let state_kind = open.effective_session_state(host, &row);
     let can_ack = matches!(state_kind, RexRowState::Done | RexRowState::Error);
@@ -42,7 +44,12 @@ pub(in crate::screens) fn sidebar_session_row(
     } else {
         "Rex".to_owned()
     });
-    let count_text = (pane_count > 1).then(|| SharedString::from(format!("\u{00b7} {pane_count} panes")));
+    let meta_suffix = match (show_host, pane_count > 1) {
+        (true, true) => Some(SharedString::from(format!("\u{00b7} {host_text} \u{00b7} {pane_count} panes"))),
+        (true, false) => Some(SharedString::from(format!("\u{00b7} {host_text}"))),
+        (false, true) => Some(SharedString::from(format!("\u{00b7} {pane_count} panes"))),
+        (false, false) => None,
+    };
     let title_text = SharedString::from(sidebar_session_title(&row));
     let state_word = (state_kind != RexRowState::Idle).then(|| SharedString::from(state_kind.label()));
 
@@ -73,22 +80,11 @@ pub(in crate::screens) fn sidebar_session_row(
         format!("{title_text}, {host_text}, {}", state_kind.label())
     });
 
-    let badge_icon = host_icon(row.host_icon.as_deref());
-    let badge = view()
-        .size(px(18.0))
-        .flex_shrink_0()
-        .items_center()
-        .justify_center()
-        .rounded(|| corner(Corner::Small))
-        .bg(move || state_kind.badge_bg())
-        .text_color(move || state_kind.badge_fg())
-        .child(icon(badge_icon, 11.0));
-
-    let count_el = count_text.map(|txt| {
+    let suffix_el = meta_suffix.map(|txt| {
         label(move || txt.clone(), small)
             .flex_shrink_0()
             .number_of_lines(1_u32)
-            .text_color(|| theme().muted_foreground.opacity(0.75))
+            .text_color(|| theme().muted_foreground.opacity(0.8))
     });
 
     let state_el = state_word.map(|word| {
@@ -105,10 +101,9 @@ pub(in crate::screens) fn sidebar_session_row(
 
     let top = view()
         .flex_row()
-        .h(px(head_h))
+        .min_h(px(head_h))
         .items_center()
         .gap_2()
-        .child(badge)
         .child(
             view()
                 .flex_row()
@@ -117,13 +112,15 @@ pub(in crate::screens) fn sidebar_session_row(
                 .items_center()
                 .gap_1p5()
                 .child(
-                    label(move || host_text.clone(), small)
+                    label(move || title_text.clone(), step)
+                        .font_weight(STRONG)
+                        .line_height(px(line))
                         .number_of_lines(1_u32)
                         .flex_shrink(1.0)
                         .min_w(px(0.0))
-                        .text_color(|| theme().muted_foreground),
+                        .text_color(|| theme().foreground),
                 )
-                .child(count_el),
+                .child(suffix_el),
         )
         .child(state_el);
 
@@ -139,15 +136,9 @@ pub(in crate::screens) fn sidebar_session_row(
         let next = draft.get_untracked();
         host.rex_rename_session(rename_host_id.clone(), rename_session_id.clone(), next);
     };
-    let title = label(move || title_text.clone(), step)
-        .mt_1()
-        .font_weight(STRONG)
-        .line_height(px(line))
-        .number_of_lines(1_u32)
-        .text_color(|| theme().foreground);
 
     let bottom = (!sub_text.is_empty()).then(|| {
-        label(move || sub_text.clone(), small).mt_1().number_of_lines(1_u32).style_with(move |s| {
+        label(move || sub_text.clone(), small).mt_0p5().number_of_lines(1_u32).style_with(move |s| {
             if is_prompt_detail {
                 s.font_weight(FontWeight::MEDIUM).text_color(|| ink(Ink::AttentionText))
             } else {
@@ -182,7 +173,6 @@ pub(in crate::screens) fn sidebar_session_row(
             }
         })
         .child(top)
-        .child(title)
         .child(bottom);
 
     let ack_btn = can_ack.then(move || {

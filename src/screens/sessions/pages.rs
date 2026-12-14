@@ -13,7 +13,10 @@ use super::super::{
 };
 use super::{
     bars::Bars,
-    chrome::{Showing, WhereListed, agents_quota, any_rex_shown, link_note, on_computer, showing},
+    chrome::{
+        Showing, WhereListed, agents_quota, any_rex_shown, effective_sidebar_tab, link_note, on_computer, showing,
+        sidebar_tab_bar,
+    },
     feed::{opened, page_session_id},
     inbox::inbox,
 };
@@ -27,7 +30,7 @@ use crate::{
     ui::{
         ChatMachine, LineField, STRONG, Size, TILE, Type, Variant, button, column_list, home, home_around_line,
         just_chat_row, label, listing_with, note, notice, pairing, panes, path_line, picked_tile_row, project_mark,
-        row_button, rule, search_field, side_search, stack, stacked, suggestion, waiting,
+        row_button, rule, search_field, side_search_with, stack, stacked, suggestion, waiting,
     },
 };
 
@@ -63,11 +66,33 @@ fn search_head(desk: Desk, finder: ElementRef) -> impl IntoElement {
     )
 }
 
-/// Above the sessions on a phone or a tablet: the quiet search field, always at the top.
-pub(super) fn quiet_head(desk: Desk, finder: ElementRef) -> impl IntoElement {
+/// Above the sessions on a phone or a tablet: the `Sessions | Rex` tabs (when configured) and the
+/// quiet search field, always at the top.
+pub(super) fn quiet_head(desk: Desk, finder: ElementRef, rex_open: rex::Open) -> impl IntoElement {
     let typed = move || desk.searching().unwrap_or_default();
-    let search = side_search(finder, typed, move |typed| desk.set_search(Some(typed)), move || desk.set_search(None));
-    view().mt_1().mb_1p5().child(search)
+    let placeholder = move || {
+        if effective_sidebar_tab(desk, rex_open) == rex::SidebarTab::Rex {
+            SharedString::from("Search Rex")
+        } else {
+            SharedString::from("Search")
+        }
+    };
+    let named = move || {
+        if effective_sidebar_tab(desk, rex_open) == rex::SidebarTab::Rex {
+            SharedString::from("Search Rex sessions")
+        } else {
+            SharedString::from("Search sessions")
+        }
+    };
+    let search = side_search_with(
+        finder,
+        placeholder,
+        named,
+        typed,
+        move |typed| desk.set_search(Some(typed)),
+        move || desk.set_search(None),
+    );
+    view().gap_1p5().mt_1().mb_1p5().child(sidebar_tab_bar(desk, rex_open)).child(search)
 }
 
 const TRY: [&str; 3] = [
@@ -206,14 +231,16 @@ pub(super) fn column(
             return untracked(|| {
                 let (groups, folds) = inbox(desk, rex_open);
                 let head = if bars.is_some() {
-                    quiet_head(desk, finder).into_element()
+                    quiet_head(desk, finder, rex_open).into_element()
                 } else {
+                    let tabs =
+                        when(move || any_rex_shown(desk), move || view().mt_1().child(sidebar_tab_bar(desk, rex_open)));
                     let search = search_head(desk, finder);
                     let quota = when(
                         move || desk.searching().is_none() && desk.prefs().quota_strip(),
                         move || view().pb_1().child(agents_quota(desk, false)),
                     );
-                    view().gap_1p5().child(search).child(quota).into_element()
+                    view().gap_1p5().child(tabs).child(search).child(quota).into_element()
                 };
                 column_list(head, groups, folds).into_element()
             });

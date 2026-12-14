@@ -12,8 +12,8 @@ use super::super::{
     simulator, terminal, tray,
 };
 use super::chrome::{
-    any_rex_shown, away, away_for, bar_title, beside, list_away, new_session, new_session_label, quota_entries,
-    start_new_rex,
+    any_rex_shown, away, away_for, bar_title, beside, effective_sidebar_tab, list_away, new_session, new_session_label,
+    quota_entries, start_new_rex,
 };
 use crate::{
     desk::Desk,
@@ -224,16 +224,29 @@ impl Bars {
     }
 
     fn title(self) -> impl Fn() -> SharedString + Copy + 'static {
-        let desk = self.desk;
+        let Self { desk, rex, .. } = self;
         move || {
             if !desk.hosts().iter().any(Host::has_host) {
                 return SharedString::default();
             }
             match list_away(desk) {
                 away if !away.is_empty() => away,
+                _ if effective_sidebar_tab(desk, rex) == rex::SidebarTab::Rex => "Rex".into(),
                 _ => "Sessions".into(),
             }
         }
+    }
+
+    fn primary_fab(self) -> impl IntoElement {
+        let Self { desk, rex, .. } = self;
+        let on_rex = computed(move || effective_sidebar_tab(desk, rex) == rex::SidebarTab::Rex);
+        dynamic(move || {
+            if on_rex.get() {
+                untracked(|| capsule_button(self.new_rex())).into_element()
+            } else {
+                untracked(|| capsule_button(self.new_session())).into_element()
+            }
+        })
     }
 
     /// The list's bar on a phone: just its title; its controls sit in [`Bars::dock`] at the
@@ -243,8 +256,9 @@ impl Bars {
     }
 
     /// The list's buttons on a phone, down where the thumb is: utility actions in a floating
-    /// capsule on the leading side and New session as a matching round button on the trailing
-    /// side, while the list shows and the keyboard is down.
+    /// capsule on the leading side and one context-aware primary action (`New session` on
+    /// `Sessions`, `New Rex session` on `Rex`) on the trailing side, while the list shows and the
+    /// keyboard is down.
     pub(super) fn dock(self) -> impl IntoElement {
         let Self { desk, rex, composing, .. } = self;
         when(
@@ -263,14 +277,7 @@ impl Bars {
                     .gap_2()
                     .pointer_events(PointerEvents::BoxNone)
                     .child(capsule([self.settings(), self.github(), self.computer(), self.quota()]))
-                    .child(
-                        view()
-                            .flex_row()
-                            .items_center()
-                            .gap_2()
-                            .child(capsule_button(self.new_session()))
-                            .child(capsule_button(self.new_rex())),
-                    )
+                    .child(self.primary_fab())
             },
         )
     }
@@ -292,8 +299,8 @@ impl Bars {
     }
 
     /// The sidebar's controls on a tablet, down where the thumb is: utility actions in a floating
-    /// glass capsule on the leading side, and New session as a matching round glass button on the
-    /// trailing side.
+    /// glass capsule on the leading side, and one context-aware round glass button (`New session`
+    /// or `New Rex session`) on the trailing side.
     pub(super) fn side_dock(self) -> impl IntoElement {
         view()
             .flex_1()
@@ -302,14 +309,7 @@ impl Bars {
             .justify_between()
             .gap_2()
             .child(capsule([self.settings(), self.github()]))
-            .child(
-                view()
-                    .flex_row()
-                    .items_center()
-                    .gap_2()
-                    .child(capsule_button(self.new_session()))
-                    .child(capsule_button(self.new_rex())),
-            )
+            .child(self.primary_fab())
     }
 
     /// The open session beside the sessions (tablets): its title, the button
@@ -335,7 +335,6 @@ impl Bars {
         };
         let hidden = move || !beside(desk);
         let new = self.new_session().shown_when(move || desk.current().has_host() && hidden());
-        let new_rex = self.new_rex().shown_when(move || any_rex_shown(desk) && hidden());
         let open = move || {
             let host = desk.current();
             host.open_session().map(|session| (host, session.id))
@@ -350,7 +349,6 @@ impl Bars {
             simulator,
             terminal,
             new,
-            new_rex,
         ];
         PageBar::titled(title).lead(toggle).trail(trail)
     }

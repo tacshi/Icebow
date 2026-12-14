@@ -1,10 +1,11 @@
 use std::time::Duration;
 
-use nsh_base::{ButtonElement, Input, input, nav_page, nav_stack, theme, title_bar};
+use nsh_base::{ButtonElement, Input, input, nav_page, nav_stack, tab, tabs, theme, title_bar};
 use nsh_core::{
     LayoutAnimation, LayoutCurve, LayoutTransition, ModalPresentation, ScrollbarSetting, StatusBarSetting,
     StatusBarStyle,
     element::{IntoChild, Orientation, desktop::current_window},
+    geometry::Axis,
     prelude::*,
     time::unix_ms,
 };
@@ -17,6 +18,7 @@ use super::{
     text::{STRONG, Type, heading, label},
     tokens::{self, Corner, Ink},
 };
+use crate::keybindings::NavZone;
 
 pub fn for_form<E: IntoElement>(build: impl Fn() -> E + 'static) -> impl IntoElement {
     let form = computed(|| (tokens::compact(), tokens::panes()));
@@ -285,6 +287,244 @@ pub fn group<M>(
     content: impl IntoChild<M>,
 ) -> View {
     group_with_action(name, tone, count, None::<View>, empty, content)
+}
+
+/// A server-scoped section in the Rex sidebar tab: a status dot, server name, session count, and
+/// an optional trailing action (such as `+` to start a new session on that server).
+pub fn server_group<A, M>(
+    name: impl IntoReactive<SharedString>,
+    connected: bool,
+    count: usize,
+    action: impl IntoChild<A>,
+    empty: Option<&'static str>,
+    content: impl IntoChild<M>,
+) -> View {
+    let dot = view()
+        .size(px(6.0))
+        .flex_shrink_0()
+        .rounded_full()
+        .bg(move || if connected { tokens::ink(Ink::Success) } else { theme().muted_foreground.opacity(0.45) });
+    let head_left = view()
+        .flex_row()
+        .flex_1()
+        .min_w(px(0.0))
+        .items_center()
+        .gap_1p5()
+        .child(dot)
+        .child(
+            label(name, Type::Meta)
+                .font_weight(STRONG)
+                .number_of_lines(1_u32)
+                .flex_shrink(1.0)
+                .min_w(px(0.0))
+                .text_color(|| theme().muted_foreground),
+        )
+        .child((count > 0).then(|| {
+            label(SharedString::from(count.to_string()), Type::Meta)
+                .tabular_nums()
+                .flex_shrink_0()
+                .text_color(|| theme().muted_foreground)
+        }));
+    let head =
+        view().flex_row().items_center().justify_between().gap_2().px_2p5().py_1().child(head_left).child(action);
+    let none = (count == 0)
+        .then_some(empty)
+        .flatten()
+        .map(|words| label(words, Type::Meta).px_2p5().pb_1p5().text_color(|| theme().muted_foreground));
+    view().gap_0p5().child(head).child(content).child(none)
+}
+
+/// Optional compact count badge displayed on the `Rex` tab in [`sidebar_tabs`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct SidebarTabBadge {
+    pub count: usize,
+    pub tone: Tone,
+}
+
+/// Two-segment `Sessions | Rex` switcher for the top of the sidebar, with one sliding
+/// `Ink::SegmentActive` selection background and a status badge on `Rex`.
+pub fn sidebar_tabs(
+    rex_selected: impl Fn() -> bool + Copy + 'static,
+    rex_badge: impl Fn() -> Option<SidebarTabBadge> + Copy + 'static,
+    on_pick: impl Fn(bool) + Copy + 'static,
+) -> impl IntoElement {
+    let pad = 3.0_f32;
+    let seg_h = if is_desktop() && !tokens::fingers() { 26.0 } else { tokens::control() - pad * 2.0 };
+    let text_step = if is_desktop() && !tokens::fingers() { Type::Meta } else { Type::Step };
+    let inner_w = signal(0.0_f32);
+    let slide_x = animated_value(0.0_f32);
+    let initialized = std::cell::Cell::new(false);
+    let selected = computed(rex_selected);
+
+    effect(move || {
+        let on_rex = selected.get();
+        let half = (inner_w.get() / 2.0).max(0.0);
+        let target = if on_rex { half } else { 0.0 };
+        if half <= 0.0 {
+            return;
+        }
+        let first = !initialized.replace(true);
+        if first || reduce_motion() {
+            slide_x.set(target);
+        } else {
+            drop(spawn(async move {
+                let _ = slide_x.timing(target, motion::SINK, Easing::EaseInOut).await;
+            }));
+        }
+    });
+
+    let indicator = view()
+        .absolute()
+        .top(px(pad))
+        .bottom(px(pad))
+        .left(px(pad))
+        .pointer_events(PointerEvents::None)
+        .style_with(move |s| s.w(px((inner_w.get() / 2.0).max(0.0))))
+        .rounded(|| tokens::corner(Corner::Small))
+        .bg(|| tokens::ink(Ink::SegmentActive))
+        .shadow_sm()
+        .bind_translate_x(&slide_x);
+
+    let sessions_tab = tab()
+        .test_id("sidebar-tab-sessions")
+        .selected(move || !selected.get())
+        .accessibility_label("Sessions")
+        .on_press(move || on_pick(false))
+        .nav_focus_scoped(NavZone::Sidebar, 1, 10, false, move || {
+            on_pick(false);
+            true
+        })
+        .z_index(1)
+        .flex_1()
+        .min_w(px(0.0))
+        .h(px(seg_h))
+        .flex_row()
+        .items_center()
+        .justify_center()
+        .gap_1p5()
+        .px_2()
+        .rounded(|| tokens::corner(Corner::Small))
+        .text_color(|| theme().muted_foreground)
+        .transition_colors()
+        .duration(motion::INSTANT)
+        .ease_out()
+        .hover(|s| s.text_color(|| theme().foreground))
+        .focus_visible(focus_ring)
+        .style_when(move || !selected.get(), |s| s.text_color(|| theme().foreground))
+        .child(
+            label("Sessions", text_step)
+                .number_of_lines(1_u32)
+                .style_with(move |s| s.font_weight(if !selected.get() { STRONG } else { FontWeight::MEDIUM })),
+        );
+
+    let badge_memo = computed(rex_badge);
+    let badge_view = dynamic(move || {
+        let badge = badge_memo.get()?;
+        if badge.count == 0 {
+            return None;
+        }
+        let text_val = SharedString::from(badge.count.to_string());
+        Some(untracked(move || match badge.tone {
+            Tone::Attention => view()
+                .test_id("sidebar-tab-rex-badge")
+                .px_1p5()
+                .py_0p5()
+                .rounded_full()
+                .bg(|| tokens::ink(Ink::AttentionWash))
+                .child(
+                    label(text_val, Type::Micro)
+                        .tabular_nums()
+                        .font_weight(STRONG)
+                        .text_color(|| tokens::ink(Ink::AttentionText)),
+                )
+                .into_element(),
+            Tone::Live => view()
+                .test_id("sidebar-tab-rex-badge")
+                .px_1p5()
+                .py_0p5()
+                .rounded_full()
+                .bg(|| tokens::ink(Ink::LiveWash))
+                .child(
+                    label(text_val, Type::Micro)
+                        .tabular_nums()
+                        .font_weight(STRONG)
+                        .text_color(|| tokens::ink(Ink::Live)),
+                )
+                .into_element(),
+            Tone::Neutral => label(text_val, Type::Micro)
+                .test_id("sidebar-tab-rex-badge")
+                .tabular_nums()
+                .text_color(|| theme().muted_foreground)
+                .into_element(),
+        }))
+    });
+
+    let rex_spoken = move || match badge_memo.get() {
+        Some(SidebarTabBadge { count, tone: Tone::Attention }) if count > 0 => {
+            SharedString::from(format!("Rex, {count} need attention"))
+        }
+        Some(SidebarTabBadge { count, tone: Tone::Live }) if count > 0 => {
+            SharedString::from(format!("Rex, {count} working"))
+        }
+        Some(SidebarTabBadge { count, .. }) if count > 0 => SharedString::from(format!("Rex, {count}")),
+        _ => SharedString::from("Rex"),
+    };
+
+    let rex_tab = tab()
+        .test_id("sidebar-tab-rex")
+        .selected(move || selected.get())
+        .accessibility_label(move || Some(rex_spoken()))
+        .on_press(move || on_pick(true))
+        .nav_focus_scoped(NavZone::Sidebar, 1, 20, false, move || {
+            on_pick(true);
+            true
+        })
+        .z_index(1)
+        .flex_1()
+        .min_w(px(0.0))
+        .h(px(seg_h))
+        .flex_row()
+        .items_center()
+        .justify_center()
+        .gap_1p5()
+        .px_2()
+        .rounded(|| tokens::corner(Corner::Small))
+        .text_color(|| theme().muted_foreground)
+        .transition_colors()
+        .duration(motion::INSTANT)
+        .ease_out()
+        .hover(|s| s.text_color(|| theme().foreground))
+        .focus_visible(focus_ring)
+        .style_when(move || selected.get(), |s| s.text_color(|| theme().foreground))
+        .child(
+            label("Rex", text_step)
+                .number_of_lines(1_u32)
+                .style_with(move |s| s.font_weight(if selected.get() { STRONG } else { FontWeight::MEDIUM })),
+        )
+        .child(badge_view);
+
+    tabs()
+        .test_id("sidebar-tabs")
+        .orientation(Some(Axis::Horizontal))
+        .accessibility_label("Sidebar view")
+        .relative()
+        .flex_row()
+        .self_stretch()
+        .p(px(pad))
+        .rounded(|| tokens::corner(Corner::Medium))
+        .bg(|| tokens::ink(Ink::Segment))
+        .on_layout(move |bounds: &Bounds<Points>| {
+            let next = (bounds.size.width.0 - pad * 2.0).max(0.0);
+            if (inner_w.get_untracked() - next).abs() > 0.5 {
+                inner_w.set(next);
+                if selected.get_untracked() {
+                    slide_x.set(next / 2.0);
+                }
+            }
+        })
+        .child(indicator)
+        .child(sessions_tab)
+        .child(rex_tab)
 }
 
 fn group_with_action<A, M>(
@@ -1464,12 +1704,6 @@ pub fn column_list<H, G, D>(
     view().flex_1().min_h(px(0.0)).child(head).child(list)
 }
 
-/// The top of a list beside a page on a computer: its search field, and `tools` after it.
-pub fn list_head<S, T>(search: impl IntoChild<S>, tools: impl IntoChild<T>) -> View {
-    let search = view().flex_1().min_w(px(0.0)).child(search);
-    view().flex_row().items_center().gap_1().mt_1().mb_1p5().child(search).child(tools)
-}
-
 const SEARCHES: &str = "Search sessions";
 
 /// The frame of a field that searches a list, its glyph first.
@@ -1490,8 +1724,8 @@ fn search_frame() -> View {
 /// `on_key` hears the keys pressed in it.
 fn search_input(
     at: ElementRef,
-    asks: &'static str,
-    named: &'static str,
+    asks: impl IntoReactive<String>,
+    named: impl IntoReactive<SharedString>,
     typed: impl Fn() -> String + 'static,
     on_type: impl Fn(String) + 'static,
     on_key: impl Fn(&str) + 'static,
@@ -1543,16 +1777,27 @@ pub fn search_field(
         .child(stop_searching(on_end))
 }
 
-/// The field that searches the sessions list, always at its top: quiet until focused or typed in.
-pub fn side_search(
+/// The field that searches the sidebar list, always at its top: quiet until focused or typed in,
+/// with a reactive placeholder and screen-reader label (`Search` / `Search Rex`).
+pub fn side_search_with(
     at: ElementRef,
+    placeholder: impl Fn() -> SharedString + Copy + 'static,
+    named: impl Fn() -> SharedString + Copy + 'static,
     typed: impl Fn() -> String + Copy + 'static,
     on_type: impl Fn(String) + 'static,
     on_end: impl Fn() + Copy + 'static,
 ) -> View {
-    quiet_search(at, SEARCHES, typed, on_type, on_end).hover(|s| {
-        s.bg(|| if is_desktop() && tokens::panes() { tokens::ink(Ink::SidebarAccent) } else { theme().muted })
-    })
+    search_frame()
+        .border_color(|| theme().border.opacity(0.0))
+        .hover(|s| {
+            s.bg(|| if is_desktop() && tokens::panes() { tokens::ink(Ink::SidebarAccent) } else { theme().muted })
+        })
+        .focus_within(|s| s.bg(|| theme().card).border_color(|| theme().ring))
+        .child(
+            search_input(at, move || placeholder().to_string(), named, typed, on_type, escape_ends(on_end))
+                .submit_behavior(SubmitBehavior::Submit),
+        )
+        .child(when(move || !typed().is_empty(), move || stop_searching(on_end)))
 }
 
 /// A field that searches, called `named` for screen readers: quiet, its glyph and Search, until it

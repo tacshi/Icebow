@@ -2585,3 +2585,127 @@ fn picking_rex_session_keeps_current_and_stage_terminal_host_unchanged() -> Resu
     drop(app);
     result.lock().unwrap().take().ok_or_else(|| "bench did not record a result".to_owned())?
 }
+
+#[test]
+fn group_by_server_preserves_empty_connected_servers_and_sorts_by_urgency() {
+    let mut snap = sample_snapshot();
+    // Add an empty connected server (no sessions yet) and a disconnected server.
+    snap.hosts.push(RexHostDetail {
+        id: "empty-srv".into(),
+        label: "EmptyBox".into(),
+        state: RexHostState::Connected,
+        sessions: Vec::new(),
+        ..RexHostDetail::default()
+    });
+    snap.hosts.push(RexHostDetail {
+        id: "offline-srv".into(),
+        label: "OfflineBox".into(),
+        state: RexHostState::Disconnected,
+        sessions: Vec::new(),
+        ..RexHostDetail::default()
+    });
+    // Add a working session on BWG and an idle session on Studio.
+    snap.hosts[0].sessions.push(RexSessionInfo {
+        session_id: "sess:aaa-idle".into(),
+        label: "aaa-idle".into(),
+        blocks: vec![RexBlockInfo {
+            block_id: "blk:idle".into(),
+            label: "zsh".into(),
+            creator_name: "com.superlogical.terminal".into(),
+            program_state: Some("idle".into()),
+            ..RexBlockInfo::default()
+        }],
+        ..RexSessionInfo::default()
+    });
+    snap.hosts[1].sessions.push(RexSessionInfo {
+        session_id: "sess:work".into(),
+        label: "build".into(),
+        blocks: vec![RexBlockInfo {
+            block_id: "blk:work".into(),
+            label: "cargo".into(),
+            creator_name: "com.superlogical.terminal".into(),
+            program_state: Some("working".into()),
+            ..RexBlockInfo::default()
+        }],
+        ..RexSessionInfo::default()
+    });
+
+    let groups = super::group_by_server(&snap);
+    let ids: Vec<&str> = groups.iter().map(|g| g.host_id.as_str()).collect();
+    // Studio (blocked) > BWG (working) > EmptyBox (connected with 0 sessions); OfflineBox excluded.
+    assert_eq!(ids, vec!["studio", "bwg", "empty-srv"]);
+    assert_eq!(
+        groups[0].sessions.iter().map(|s| s.session_id.as_str()).collect::<Vec<_>>(),
+        vec!["sess:1", "sess:aaa-idle"]
+    );
+    assert_eq!(groups[2].sessions.len(), 0);
+}
+
+#[test]
+fn sidebar_tabs_switches_between_sessions_and_rex_and_renders_badges() -> Result<(), Box<dyn std::error::Error>> {
+    use std::sync::{Arc, Mutex, OnceLock};
+
+    use nsh_core::geometry::Points;
+    use nsh_engine::{EngineConfig, Root};
+    use nsh_testing::Headless;
+
+    use crate::ui::{Icon, SidebarTabBadge, Tone, server_group, sidebar_tabs, small_icon_button};
+
+    static ADDED: OnceLock<Arc<Mutex<Vec<String>>>> = OnceLock::new();
+    let added = ADDED.get_or_init(|| Arc::new(Mutex::new(Vec::new()))).clone();
+    added.lock().unwrap().clear();
+
+    #[component]
+    fn SidebarTabsBench() -> impl IntoElement {
+        let on_rex = signal(false);
+        let badge = signal(Some(SidebarTabBadge { count: 2, tone: Tone::Attention }));
+        let added = ADDED.get().unwrap().clone();
+        let added_for_btn = added.clone();
+
+        view()
+            .w(px(320.0))
+            .h(px(400.0))
+            .p_2()
+            .gap_2()
+            .child(sidebar_tabs(move || on_rex.get(), move || badge.get(), move |next| on_rex.set(next)))
+            .child(when(move || !on_rex.get(), move || view().test_id("sessions-body").child(text("All caught up"))))
+            .child(when(
+                move || on_rex.get(),
+                move || {
+                    let added_for_btn = added_for_btn.clone();
+                    let add = small_icon_button(Icon::Plus, || "New Rex session on rockymac-rex".into())
+                        .test_id("rex-server-add-rockymac")
+                        .on_press(move || {
+                            added_for_btn.lock().unwrap().push("rockymac".to_owned());
+                        });
+                    view().test_id("rex-body").child(server_group(
+                        "rockymac-rex",
+                        true,
+                        1,
+                        add,
+                        Some("No sessions"),
+                        text("default-session"),
+                    ))
+                },
+            ))
+    }
+
+    let mut cfg = EngineConfig::new(Root::of::<SidebarTabsBench>());
+    cfg.viewport = nsh_core::Size::new(Points(320.0), Points(400.0));
+    let mut app = Headless::start(cfg).map_err(|e| e.to_string())?;
+    app.wait_for("id:sidebar-tabs")?;
+    app.wait_for("id:sessions-body")?;
+    app.wait_for("id:sidebar-tab-rex-badge")?;
+
+    // Switch to Rex tab -> server header and inline `+` appear.
+    app.press("id:sidebar-tab-rex")?;
+    app.wait_for("id:rex-body")?;
+    app.wait_for("rockymac-rex")?;
+    app.press("id:rex-server-add-rockymac")?;
+    assert_eq!(added.lock().unwrap().as_slice(), &["rockymac"]);
+
+    // Switch back to Sessions tab -> Sessions body returns.
+    app.press("id:sidebar-tab-sessions")?;
+    app.wait_for("id:sessions-body")?;
+    Ok(())
+}
