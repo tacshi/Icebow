@@ -27,7 +27,7 @@ pub use notice::{RoleCardStatus, RoleCards};
 pub use tile::{Glanced, glanced};
 
 use super::{
-    button::{focus_ring, small_icon_button},
+    button::{focus_ring, hint_on, small_icon_button},
     icons::{Icon, icon, icon_of},
     motion,
     status::{session_badge_on, spoken},
@@ -43,6 +43,16 @@ pub struct Origin {
     pub spoken: SharedString,
 }
 
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct GoalMark {
+    /// The goal's title, shown in the badge's hover tooltip and spoken to screen readers.
+    pub title: SharedString,
+    /// True when this session is the goal's lead / coordinator session.
+    pub lead: bool,
+    /// True when the goal is already completed (renders more quietly).
+    pub completed: bool,
+}
+
 #[derive(Debug, Clone, PartialEq)]
 pub struct Face {
     pub state: SessionState,
@@ -53,6 +63,8 @@ pub struct Face {
     pub worktree_branch: Option<SharedString>,
     /// The session whose agent started this one, if created via `start_session`.
     pub from: Option<Origin>,
+    /// The goal this session belongs to, if any.
+    pub goal: Option<GoalMark>,
     pub title: SharedString,
     /// The computer it runs on.
     pub computer: SharedString,
@@ -98,12 +110,39 @@ pub(super) fn custom_worktree_branch(face: &Face) -> Option<SharedString> {
     (!is_own_worktree_branch(&face.id, branch)).then(|| branch.clone())
 }
 
+/// Spoken goal membership for screen readers (`lead for goal …`, `goal …`, `completed goal …`).
+pub(super) fn goal_spoken(goal: &GoalMark) -> String {
+    let title = goal.title.trim();
+    match (goal.completed, goal.lead, title.is_empty()) {
+        (true, _, true) => "completed goal".to_owned(),
+        (true, _, false) => format!("completed goal {title}"),
+        (false, true, true) => "goal lead".to_owned(),
+        (false, true, false) => format!("lead for goal {title}"),
+        (false, false, true) => "goal".to_owned(),
+        (false, false, false) => format!("goal {title}"),
+    }
+}
+
+/// Hover tooltip copy for the inline goal badge (`Lead · …`, `Goal · …`, `Completed goal · …`).
+fn goal_tooltip(goal: &GoalMark) -> SharedString {
+    let title = goal.title.trim();
+    SharedString::from(match (goal.completed, goal.lead, title.is_empty()) {
+        (true, _, true) => "Completed goal".to_owned(),
+        (true, _, false) => format!("Completed goal \u{00b7} {title}"),
+        (false, true, true) => "Goal lead".to_owned(),
+        (false, true, false) => format!("Lead \u{00b7} {title}"),
+        (false, false, true) => "Goal".to_owned(),
+        (false, false, false) => format!("Goal \u{00b7} {title}"),
+    })
+}
+
 /// What a row says to a screen reader: its title, its project and id, its worktree branch, and its
 /// state, as the row shows them, rather than every word on it run together.
 fn row_name(face: &Face) -> SharedString {
     let project = format!("{} {}", project_line(&face.folders), face.id);
     let branch = face.worktree_branch.as_deref().map(|b| format!("branch {b}")).unwrap_or_default();
     let from = face.from.as_ref().map_or("", |origin| origin.spoken.as_str());
+    let goal = face.goal.as_ref().map(goal_spoken).unwrap_or_default();
     let holds = if face.holds.is_empty() { String::new() } else { format!("holds {}", face.holds) };
     let pinned = if face.pinned { "pinned" } else { "" };
     let muted = if face.muted { "muted" } else { "" };
@@ -113,6 +152,7 @@ fn row_name(face: &Face) -> SharedString {
         project.trim(),
         branch.as_str(),
         from,
+        goal.as_str(),
         holds.as_str(),
         spoken(face.state),
         pinned,
@@ -531,6 +571,45 @@ impl<Of: Fn() -> Face + Copy + 'static> SessionRow<Of> {
     }
 }
 
+/// Compact inline goal badge sitting after the session ID in `top_line`: crosshair-only for linked
+/// sessions, soft live-teal `Lead` pill for an active goal's coordinator, and muted when completed.
+fn goal_badge(face: Memo<Face>, goal: Memo<Option<GoalMark>>) -> View {
+    let is_lead = move || goal.with(|g| g.as_ref().is_some_and(|g| g.lead));
+    let active_lead = move || goal.with(|g| g.as_ref().is_some_and(|g| g.lead && !g.completed));
+    let completed = move || goal.with(|g| g.as_ref().is_some_and(|g| g.completed));
+    let tip = move || goal.with(|g| g.as_ref().map(goal_tooltip).unwrap_or_default());
+    let fingers = tokens::fingers();
+    let height = if fingers { 18.0 } else { 16.0 };
+    let glyph = if fingers { 11.5 } else { 10.5 };
+    let text_line = if fingers { 13.0 } else { 12.0 };
+    let badge_id = untracked(|| {
+        let id = face.with(|face| face.id.clone());
+        if id.is_empty() { "goal-badge".to_owned() } else { format!("session-{id}-goal") }
+    });
+    view()
+        .test_id(&badge_id)
+        .flex_row()
+        .flex_shrink_0()
+        .items_center()
+        .justify_center()
+        .gap_0p5()
+        .h(px(height))
+        .rounded(px(4.0))
+        .border_1()
+        .style_with(move |s| if is_lead() { s.pl_1().pr_1p5() } else { s.px_1() })
+        .bg(move || if active_lead() { tokens::ink(Ink::LiveWash) } else { theme().foreground.opacity(0.06) })
+        .border_color(move || {
+            if active_lead() { tokens::ink(Ink::Live).opacity(0.25) } else { theme().foreground.opacity(0.12) }
+        })
+        .text_color(move || if active_lead() { tokens::ink(Ink::Live) } else { theme().muted_foreground })
+        .style_when(completed, |s| s.opacity(0.65))
+        .child(hint_on(tip, Placement::Top))
+        .child(icon(Icon::Crosshair, glyph).flex_shrink_0())
+        .child(when(is_lead, move || {
+            label("Lead", Type::Micro).font_weight(STRONG).line_height(px(text_line)).number_of_lines(1_u32)
+        }))
+}
+
 /// The top line of a session's row or tile: its mark, its project and id, and its trailing flags
 /// and time, which a row that settles fades together for its Settle button when pointed at.
 fn top_line(
@@ -553,6 +632,8 @@ fn top_line(
         .tabular_nums()
         .number_of_lines(1_u32)
         .text_color(|| theme().muted_foreground);
+    let goal = computed(move || face.with(|face| face.goal.clone()));
+    let goal_pill = when(move || goal.with(Option::is_some), move || goal_badge(face, goal));
     let from_id = move || face.with(|face| face.from.as_ref().map(|origin| origin.id.clone()));
     let origin = when(
         move || from_id().is_some(),
@@ -579,8 +660,16 @@ fn top_line(
             })
         },
     );
-    let named =
-        view().flex_row().flex_1().min_w(px(0.0)).items_center().gap_1p5().child(project).child(id).child(origin);
+    let named = view()
+        .flex_row()
+        .flex_1()
+        .min_w(px(0.0))
+        .items_center()
+        .gap_1p5()
+        .child(project)
+        .child(id)
+        .child(goal_pill)
+        .child(origin);
     let pinned = move || !hide_pin && face.with(|face| face.pinned);
     let pinned_icon = when(pinned, || {
         view().flex_shrink_0().text_color(|| theme().muted_foreground.opacity(0.75)).child(icon(Icon::Pin, 11.0))
@@ -1159,6 +1248,7 @@ mod tests {
             id: id.into(),
             worktree_branch: None,
             from,
+            goal: None,
             title: title.into(),
             computer: "This Mac".into(),
             remote: false,
@@ -1201,6 +1291,7 @@ mod tests {
                 id: "w115".into(),
                 worktree_branch: None,
                 from: Some(Origin { id: "w65".into(), spoken: "from w65 on ROCKYPC".into() }),
+                goal: None,
                 title: "Composer caret fix verification".into(),
                 computer: "This Mac".into(),
                 remote: false,
@@ -1219,6 +1310,7 @@ mod tests {
                 id: "w114".into(),
                 worktree_branch: None,
                 from: None,
+                goal: None,
                 title: "Onboarding experience design".into(),
                 computer: "This Mac".into(),
                 remote: false,
@@ -1267,6 +1359,7 @@ mod tests {
             id: id.into(),
             worktree_branch: worktree_branch.map(SharedString::from),
             from: None,
+            goal: None,
             title: "Refine hero spacing".into(),
             computer: "MacBook".into(),
             remote: false,
@@ -1305,6 +1398,7 @@ mod tests {
                     id: id.into(),
                     worktree_branch: worktree_branch.map(SharedString::from),
                     from: None,
+                    goal: None,
                     title: title.into(),
                     computer: "MacBook".into(),
                     remote: false,
@@ -1398,6 +1492,7 @@ mod tests {
                 id: "w159".into(),
                 worktree_branch: Some("w159".into()),
                 from: None,
+                goal: None,
                 title: "Fix W1174 Issues On RockyMac".into(),
                 computer: "This PC".into(),
                 remote: false,
@@ -1476,6 +1571,7 @@ mod tests {
                 id: "w1320".into(),
                 worktree_branch: Some("w1320".into()),
                 from: None,
+                goal: None,
                 title: "Adaptive two-line row".into(),
                 computer: "RockyMac".into(),
                 remote: false,
@@ -1494,6 +1590,7 @@ mod tests {
                 id: "w42".into(),
                 worktree_branch: None,
                 from: None,
+                goal: None,
                 title: "Fix Tailscale reconnect".into(),
                 computer: "Studio PC".into(),
                 remote: true,
@@ -1512,6 +1609,7 @@ mod tests {
                 id: "w1319".into(),
                 worktree_branch: None,
                 from: None,
+                goal: None,
                 title: "Hold screen verification".into(),
                 computer: "RockyMac".into(),
                 remote: false,
@@ -1530,6 +1628,7 @@ mod tests {
                 id: "w205".into(),
                 worktree_branch: Some("w205".into()),
                 from: None,
+                goal: None,
                 title: "Codex Task Planning Features".into(),
                 computer: "ROCKYPC".into(),
                 remote: true,
@@ -1602,6 +1701,7 @@ mod tests {
             id: "w1319".into(),
             worktree_branch: None,
             from: None,
+            goal: None,
             title: "Hold screen verification".into(),
             computer: "RockyMac".into(),
             remote: false,
@@ -1615,5 +1715,181 @@ mod tests {
             beside: false,
         };
         assert_eq!(row_name(&claimed_face), "Hold screen verification, Alton w1319, holds screen, Running");
+    }
+
+    #[test]
+    fn session_row_renders_inline_goal_badge_on_top_line_without_growing_row_height() {
+        use nsh_core::platform::Os;
+        use nsh_engine::{EngineConfig, Points, Root, Size};
+        use nsh_testing::Headless;
+
+        let mk = |id: &'static str, title: &'static str, from: Option<Origin>, goal: Option<GoalMark>| Face {
+            state: SessionState::Running,
+            folders: vec!["Alton".into()],
+            id: id.into(),
+            worktree_branch: None,
+            from,
+            goal,
+            title: title.into(),
+            computer: "RockyMac".into(),
+            remote: false,
+            agents: vec!["Antigravity".into()],
+            when: "5m".into(),
+            settles: false,
+            recedes: false,
+            holds: SharedString::default(),
+            muted: false,
+            pinned: false,
+            beside: false,
+        };
+
+        let plain = mk("w1365", "Fix multi-selection bug", None, None);
+        let linked = mk(
+            "w1366",
+            "Extract remote nav hooks",
+            Some(Origin { id: "w1340".into(), spoken: "from w1340".into() }),
+            Some(GoalMark { title: "Decouple TV remote into plugin".into(), lead: false, completed: false }),
+        );
+        let lead = mk(
+            "w1340",
+            "Decouple TV remote into plugin",
+            None,
+            Some(GoalMark { title: "Decouple TV remote into plugin".into(), lead: true, completed: false }),
+        );
+        let done_goal = mk(
+            "w1349",
+            "Goal mode navigation polish",
+            None,
+            Some(GoalMark { title: "Simplified Lead-first Goals UI".into(), lead: true, completed: true }),
+        );
+
+        assert_eq!(row_name(&plain), "Fix multi-selection bug, Alton w1365, Running");
+        assert_eq!(
+            row_name(&linked),
+            "Extract remote nav hooks, Alton w1366, from w1340, goal Decouple TV remote into plugin, Running"
+        );
+        assert_eq!(
+            row_name(&lead),
+            "Decouple TV remote into plugin, Alton w1340, lead for goal Decouple TV remote into plugin, Running"
+        );
+        assert_eq!(
+            row_name(&done_goal),
+            "Goal mode navigation polish, Alton w1349, completed goal Simplified Lead-first Goals UI, Running"
+        );
+        assert_eq!(goal_tooltip(linked.goal.as_ref().unwrap()), "Goal \u{00b7} Decouple TV remote into plugin");
+        assert_eq!(goal_tooltip(lead.goal.as_ref().unwrap()), "Lead \u{00b7} Decouple TV remote into plugin");
+        assert_eq!(
+            goal_tooltip(done_goal.goal.as_ref().unwrap()),
+            "Completed goal \u{00b7} Simplified Lead-first Goals UI"
+        );
+
+        #[component]
+        fn GoalBadgeHarness() -> impl IntoElement {
+            let mk_face = |id: &'static str,
+                           title: &'static str,
+                           from_id: Option<&'static str>,
+                           goal: Option<(&'static str, bool)>| {
+                move || Face {
+                    state: SessionState::Running,
+                    folders: vec!["Alton".into()],
+                    id: id.into(),
+                    worktree_branch: None,
+                    from: from_id.map(|fid| Origin { id: fid.into(), spoken: format!("from {fid}").into() }),
+                    goal: goal.map(|(gtitle, lead)| GoalMark { title: gtitle.into(), lead, completed: false }),
+                    title: title.into(),
+                    computer: "RockyMac".into(),
+                    remote: false,
+                    agents: vec!["Antigravity".into()],
+                    when: "5m".into(),
+                    settles: false,
+                    recedes: false,
+                    holds: SharedString::default(),
+                    muted: false,
+                    pinned: false,
+                    beside: false,
+                }
+            };
+            nsh_core::element::desktop::window().id("main").open(true).content(move || {
+                view()
+                    .flex_1()
+                    .w(px(286.0))
+                    .p_2()
+                    .gap_2()
+                    .child(SessionRow(mk_face("w1365", "Plain session", None, None)).listed(
+                        "session-w1365",
+                        || false,
+                        || {},
+                        || {},
+                    ))
+                    .child(
+                        SessionRow(mk_face(
+                            "w1366",
+                            "Linked goal worker",
+                            Some("w1340"),
+                            Some(("Decouple TV remote into plugin", false)),
+                        ))
+                        .listed("session-w1366", || true, || {}, || {}),
+                    )
+                    .child(
+                        SessionRow(mk_face(
+                            "w1340",
+                            "Lead goal session",
+                            None,
+                            Some(("Decouple TV remote into plugin", true)),
+                        ))
+                        .listed("session-w1340", || false, || {}, || {}),
+                    )
+            })
+        }
+
+        let mut config = EngineConfig::new(Root::of::<GoalBadgeHarness>());
+        config.environment.os = Os::MacOs;
+        config.viewport = Size::new(Points(310.0), Points(420.0));
+        let mut app = Headless::start(config).unwrap();
+        app.wait_for("id:session-w1365").unwrap();
+        app.wait_for("id:session-w1366-goal").unwrap();
+        app.wait_for("id:session-w1340-goal").unwrap();
+
+        assert_eq!(app.screen().count("id:session-w1365-goal").unwrap(), 0, "plain session renders no goal badge");
+        assert_eq!(app.screen().count("text:/^Lead$/").unwrap(), 1, "only the Lead session badge shows the Lead label");
+
+        let plain_row = app.screen().layout("id:session-w1365").unwrap().unwrap().bounds;
+        let linked_row = app.screen().layout("id:session-w1366").unwrap().unwrap().bounds;
+        let lead_row = app.screen().layout("id:session-w1340").unwrap().unwrap().bounds;
+        assert!(
+            (plain_row.size.height.0 - linked_row.size.height.0).abs() < 0.5,
+            "linked goal badge must keep 2-line row height: plain={}px linked={}px",
+            plain_row.size.height.0,
+            linked_row.size.height.0
+        );
+        assert!(
+            (plain_row.size.height.0 - lead_row.size.height.0).abs() < 0.5,
+            "lead goal badge must keep 2-line row height: plain={}px lead={}px",
+            plain_row.size.height.0,
+            lead_row.size.height.0
+        );
+
+        let linked_badge = app.screen().layout("id:session-w1366-goal").unwrap().unwrap().bounds;
+        let lead_badge = app.screen().layout("id:session-w1340-goal").unwrap().unwrap().bounds;
+        let linked_id = app.screen().layout("text:/^w1366$/").unwrap().unwrap().bounds;
+        let linked_origin = app.screen().layout("text:/^\\u{2190} w1340$/").unwrap().unwrap().bounds;
+        assert!(
+            linked_badge.origin.x.0 >= linked_id.origin.x.0 + linked_id.size.width.0 - 0.5,
+            "goal badge sits after the session id"
+        );
+        assert!(
+            linked_origin.origin.x.0 >= linked_badge.origin.x.0 + linked_badge.size.width.0 - 0.5,
+            "origin tag sits after the goal badge"
+        );
+        assert!(
+            lead_badge.size.width.0 > linked_badge.size.width.0,
+            "lead badge ({}px) is wider than icon-only linked badge ({}px)",
+            lead_badge.size.width.0,
+            linked_badge.size.width.0
+        );
+        assert!(
+            lead_badge.origin.x.0 + lead_badge.size.width.0 <= lead_row.origin.x.0 + lead_row.size.width.0,
+            "lead badge stays inside the 286px sidebar row"
+        );
     }
 }

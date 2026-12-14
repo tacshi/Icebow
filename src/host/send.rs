@@ -1,5 +1,36 @@
 use super::*;
 
+/// Lightweight goal membership summary for a session row or Glance tile.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct SessionGoal {
+    pub title: SharedString,
+    pub lead: bool,
+    pub completed: bool,
+}
+
+/// Finds the best goal matching `id` across `projects`, preferring open goals over completed ones
+/// and goals where `id` is the lead/coordinator over linked sessions.
+pub(super) fn pick_session_goal(projects: &[Project], id: &SessionId) -> Option<SessionGoal> {
+    let mut best: Option<((bool, bool), &alton_proto::Goal)> = None;
+    for project in projects {
+        for goal in &project.goals {
+            let lead = goal.coordinator.as_ref() == Some(id);
+            if !lead && !goal.sessions.contains(id) {
+                continue;
+            }
+            let rank = (!goal.completed, lead);
+            if best.is_none_or(|(best_rank, _)| rank > best_rank) {
+                best = Some((rank, goal));
+            }
+        }
+    }
+    best.map(|((_, lead), goal)| SessionGoal {
+        title: SharedString::from(goal.title.clone()),
+        lead,
+        completed: goal.completed,
+    })
+}
+
 /// Orders `projects` by when each was last used: the latest `updated_ms` across `sessions` working
 /// in that project, falling back to `project.added_ms` so a newly added folder counts as just used.
 /// Ties preserve their incoming order.
@@ -461,6 +492,11 @@ impl Host {
     /// Its projects, in the order it added them.
     pub(crate) fn projects_added(&self) -> Vec<Project> {
         self.projects.get()
+    }
+
+    /// The goal `id` belongs to, if any (reactive to project/goal updates).
+    pub(crate) fn session_goal(&self, id: &SessionId) -> Option<SessionGoal> {
+        self.projects.with(|all| pick_session_goal(all, id))
     }
 
     pub(crate) fn written(&self, path: &str) -> SharedString {
