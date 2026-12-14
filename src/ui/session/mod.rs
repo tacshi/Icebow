@@ -68,7 +68,8 @@ pub struct Face {
     pub title: SharedString,
     /// The computer it runs on.
     pub computer: SharedString,
-    /// True when the session runs on another paired computer (so the row names that machine).
+    /// True when the session runs on another paired computer (so the row emphasizes the remote
+    /// machine name and nested child rows show a host chip).
     pub remote: bool,
     /// Agents that have worked on this session, oldest first and ending with the active one.
     pub agents: Vec<SharedString>,
@@ -439,28 +440,16 @@ impl<Of: Fn() -> Face + Copy + 'static> SessionRow<Of> {
             .font_weight(STRONG)
             .line_height(px(line))
             .number_of_lines(1_u32);
-        let agents = move || face.with(|face| face.agents.clone());
-        let marks = computed(move || agent_icons(&agents()));
-        let by = dynamic(move || {
-            let icons = marks.get();
-            untracked(|| agent_stack(&icons))
-        });
         let fold_count = fold.as_ref().map(|f| Rc::clone(&f.count));
         let has_fold_pill = move || fold_count.as_ref().is_some_and(|c| c() > 0);
         let title_row = view()
             .mt_1()
             .flex_row()
             .items_center()
-            .gap_2()
             .style_when(has_fold_pill, move |s| s.pr(px(if fingers { 50.0 } else { 44.0 })))
             .text_color(|| theme().foreground)
-            .child(name)
-            .child(view().text_color(|| theme().muted_foreground).child(by));
-        let remote_computer =
-            move || face.with(|face| (face.remote && !face.computer.is_empty()).then(|| face.computer.clone()));
-        let branch = move || face.with(custom_worktree_branch);
-        let holds = move || face.with(|face| face.holds.clone());
-        let sub_line = row_meta(remote_computer, branch, holds, small);
+            .child(name);
+        let sub_line = row_meta(key, face, small, head);
         let fold_toggle = fold.map(|f| fold_toggle_button(key, f, fingers));
 
         let Some(swipes) = swipes.filter(|_| !is_desktop()) else {
@@ -1161,68 +1150,79 @@ fn claim_segment(
     )
 }
 
-/// Adaptive 3rd line for sidebar `SessionRow`: rendered only when the session runs on a remote
-/// computer, has a custom worktree branch, or holds an active resource claim. Plain local sessions
-/// collapse cleanly to 2 lines.
-fn row_meta(
-    remote_computer: impl Fn() -> Option<SharedString> + Copy + 'static,
-    branch: impl Fn() -> Option<SharedString> + Copy + 'static,
-    holds: impl Fn() -> SharedString + Copy + 'static,
-    size: Type,
-) -> impl IntoElement {
-    let has_any = move || remote_computer().is_some() || branch().is_some() || !holds().is_empty();
-    when(has_any, move || {
-        let on_remote = when(
-            move || remote_computer().is_some(),
-            move || {
-                view()
-                    .flex_row()
-                    .flex_shrink(1.0)
-                    .min_w(px(0.0))
-                    .items_center()
-                    .gap_1p5()
-                    .child(icon(Icon::Computer, 13.0).flex_shrink_0())
-                    .child(
-                        label(move || remote_computer().unwrap_or_default(), size)
-                            .number_of_lines(1_u32)
-                            .flex_shrink(1.0)
-                            .min_w(px(0.0)),
-                    )
-            },
-        );
-        let on_branch = when(
-            move || branch().is_some(),
-            move || {
-                let sep = when(move || remote_computer().is_some(), move || label("\u{00b7}", size).flex_shrink_0());
-                view()
-                    .flex_row()
-                    .flex_shrink(1.0)
-                    .min_w(px(0.0))
-                    .items_center()
-                    .gap_1()
-                    .child(sep)
-                    .child(icon(Icon::Branch, 11.0).flex_shrink_0())
-                    .child(
-                        label(move || branch().unwrap_or_default(), size)
-                            .number_of_lines(1_u32)
-                            .flex_shrink(1.0)
-                            .min_w(px(0.0)),
-                    )
-            },
-        );
-        let held = claim_segment(holds, move || remote_computer().is_some() || branch().is_some(), size);
+/// Third line for sidebar `SessionRow`: always rendered with the session's computer (muted for
+/// the local machine, slightly stronger contrast for remote hosts), any custom worktree branch
+/// and active resource claim on the left, and its provider icon stack on the right.
+fn row_meta(key: &str, face: Memo<Face>, size: Type, height: f32) -> View {
+    let computer = move || face.with(|face| face.computer.clone());
+    let remote = move || face.with(|face| face.remote);
+    let branch = move || face.with(custom_worktree_branch);
+    let holds = move || face.with(|face| face.holds.clone());
+    let agents = move || face.with(|face| face.agents.clone());
+    let has_computer = move || !computer().is_empty();
+    let on_computer = when(has_computer, move || {
         view()
-            .mt_1()
             .flex_row()
-            .flex_1()
+            .flex_shrink(1.0)
             .min_w(px(0.0))
             .items_center()
             .gap_1p5()
-            .text_color(|| theme().muted_foreground)
-            .child(on_remote)
-            .child(on_branch)
-            .child(held)
-    })
+            .style_with(move |s| {
+                if remote() {
+                    s.text_color(|| theme().foreground.opacity(0.85))
+                } else {
+                    s.text_color(|| theme().muted_foreground)
+                }
+            })
+            .child(icon(Icon::Computer, 13.0).flex_shrink_0())
+            .child(label(computer, size).number_of_lines(1_u32).flex_shrink(1.0).min_w(px(0.0)))
+    });
+    let on_branch = when(
+        move || branch().is_some(),
+        move || {
+            let sep = when(has_computer, move || label("\u{00b7}", size).flex_shrink_0());
+            view()
+                .flex_row()
+                .flex_shrink(1.0)
+                .min_w(px(0.0))
+                .items_center()
+                .gap_1()
+                .child(sep)
+                .child(icon(Icon::Branch, 11.0).flex_shrink_0())
+                .child(
+                    label(move || branch().unwrap_or_default(), size)
+                        .number_of_lines(1_u32)
+                        .flex_shrink(1.0)
+                        .min_w(px(0.0)),
+                )
+        },
+    );
+    let held = claim_segment(holds, move || has_computer() || branch().is_some(), size);
+    let left = view()
+        .flex_row()
+        .flex_1()
+        .min_w(px(0.0))
+        .items_center()
+        .gap_1p5()
+        .child(on_computer)
+        .child(on_branch)
+        .child(held);
+    let agents_id = stored(format!("{key}-agents"));
+    let marks = computed(move || agent_icons(&agents()));
+    let by = dynamic(move || {
+        let icons = marks.get();
+        let id = agents_id.get();
+        untracked(|| agent_stack(&icons).map(|stack| stack.test_id(&id)))
+    });
+    view()
+        .mt_1()
+        .h(px(height))
+        .flex_row()
+        .items_center()
+        .gap_2()
+        .text_color(|| theme().muted_foreground)
+        .child(left)
+        .child(by)
 }
 
 /// Where a session runs: its computer, any custom worktree branch and what it holds there, and its
@@ -1921,13 +1921,13 @@ mod tests {
     }
 
     #[test]
-    fn adaptive_two_line_session_row_hides_local_computer_and_shows_third_line_for_remote_or_branch() {
+    fn three_line_session_row_shows_local_and_remote_computers_with_trailing_provider_icon() {
         use nsh_core::platform::Os;
         use nsh_engine::{EngineConfig, Points, Root, Size};
         use nsh_testing::Headless;
 
         #[component]
-        fn AdaptiveRowHarness() -> impl IntoElement {
+        fn ThreeLineRowHarness() -> impl IntoElement {
             let local_plain = move || Face {
                 state: SessionState::Running,
                 folders: vec!["Alton".into()],
@@ -1935,8 +1935,8 @@ mod tests {
                 worktree_branch: Some("w1320".into()),
                 from: None,
                 goal: None,
-                title: "Adaptive two-line row".into(),
-                computer: "RockyMac".into(),
+                title: "Three-line local row".into(),
+                computer: "This Mac".into(),
                 remote: false,
                 agents: vec!["Antigravity".into()],
                 when: "1m".into(),
@@ -1974,7 +1974,7 @@ mod tests {
                 from: None,
                 goal: None,
                 title: "Hold screen verification".into(),
-                computer: "RockyMac".into(),
+                computer: "This Mac".into(),
                 remote: false,
                 agents: vec!["Claude Code".into()],
                 when: "5m".into(),
@@ -2017,7 +2017,7 @@ mod tests {
             })
         }
 
-        let mut config = EngineConfig::new(Root::of::<AdaptiveRowHarness>());
+        let mut config = EngineConfig::new(Root::of::<ThreeLineRowHarness>());
         config.environment.os = Os::MacOs;
         config.viewport = Size::new(Points(320.0), Points(500.0));
         let mut app = Headless::start(config).unwrap();
@@ -2026,7 +2026,7 @@ mod tests {
         app.wait_for("id:session-w1319").unwrap();
         app.wait_for("id:session-w205").unwrap();
 
-        assert_eq!(app.screen().count("text:/^RockyMac$/").unwrap(), 0, "local computer name must not repeat");
+        assert_eq!(app.screen().count("text:/^This Mac$/").unwrap(), 2, "local rows display This Mac on line 3");
         assert_eq!(app.screen().count("text:/^Studio PC$/").unwrap(), 1, "remote computer name must render on line 3");
         assert_eq!(
             app.screen().count("text:/^screen$/").unwrap(),
@@ -2042,20 +2042,42 @@ mod tests {
         assert_eq!(app.screen().count("text:/^iOS simulator$/").unwrap(), 1, "remote claim renders after middot");
         assert_eq!(
             app.screen().count("text:/^\\u{00b7}$/").unwrap(),
-            1,
-            "middots appear only between remote host and claim, not before a lone local claim"
+            2,
+            "middots appear between computer and claim on both local and remote claim rows"
         );
 
         let local_h = app.screen().layout("id:session-w1320").unwrap().unwrap().bounds.size.height.0;
         let remote_h = app.screen().layout("id:session-w42").unwrap().unwrap().bounds.size.height.0;
         let claim_h = app.screen().layout("id:session-w1319").unwrap().unwrap().bounds.size.height.0;
         assert!(
-            local_h + 10.0 < remote_h,
-            "plain 2-line local row ({local_h}px) must be meaningfully shorter than 3-line remote row ({remote_h}px)"
+            (local_h - remote_h).abs() < 0.5,
+            "local ({local_h}px) and remote ({remote_h}px) rows must share uniform 3-line height"
         );
         assert!(
-            local_h + 10.0 < claim_h,
-            "plain 2-line local row ({local_h}px) must be shorter than 3-line claim row ({claim_h}px)"
+            (local_h - claim_h).abs() < 0.5,
+            "local ({local_h}px) and claim ({claim_h}px) rows must share uniform 3-line height"
+        );
+
+        let title = app.screen().layout("text:/^Fix Tailscale reconnect$/").unwrap().unwrap().bounds;
+        let computer = app.screen().layout("text:/^Studio PC$/").unwrap().unwrap().bounds;
+        let provider = app.screen().layout("id:session-w42-agents").unwrap().unwrap().bounds;
+        assert!(
+            computer.origin.y.0 >= title.origin.y.0 + title.size.height.0 - 1.0,
+            "computer sits on line 3 below the title"
+        );
+        assert!(
+            provider.origin.y.0 >= title.origin.y.0 + title.size.height.0 - 1.0,
+            "provider icon sits on line 3 below the title, not on line 2"
+        );
+        assert!(
+            provider.origin.x.0 > computer.origin.x.0 + computer.size.width.0,
+            "provider icon sits to the right of the computer label on line 3"
+        );
+        let comp_mid_y = computer.origin.y.0 + computer.size.height.0 * 0.5;
+        let prov_mid_y = provider.origin.y.0 + provider.size.height.0 * 0.5;
+        assert!(
+            (comp_mid_y - prov_mid_y).abs() <= 2.0,
+            "provider icon vertically aligns with computer label on line 3: comp={comp_mid_y}px prov={prov_mid_y}px"
         );
 
         let claimed_face = Face {
@@ -2066,7 +2088,7 @@ mod tests {
             from: None,
             goal: None,
             title: "Hold screen verification".into(),
-            computer: "RockyMac".into(),
+            computer: "This Mac".into(),
             remote: false,
             agents: vec!["Claude Code".into()],
             when: "5m".into(),
@@ -2221,13 +2243,13 @@ mod tests {
         let lead_row = app.screen().layout("id:session-w1340").unwrap().unwrap().bounds;
         assert!(
             (plain_row.size.height.0 - linked_row.size.height.0).abs() < 0.5,
-            "linked goal badge must keep 2-line row height: plain={}px linked={}px",
+            "linked goal badge must keep 3-line row height: plain={}px linked={}px",
             plain_row.size.height.0,
             linked_row.size.height.0
         );
         assert!(
             (plain_row.size.height.0 - lead_row.size.height.0).abs() < 0.5,
-            "lead goal badge must keep 2-line row height: plain={}px lead={}px",
+            "lead goal badge must keep 3-line row height: plain={}px lead={}px",
             plain_row.size.height.0,
             lead_row.size.height.0
         );
