@@ -3,10 +3,9 @@ use crate::{
     host::Host,
     ui::{
         GoalCiTone, GoalLeadState, GoalSessionItem, GoalSessionTone, GoalTone, Size, Type, Variant, button, goal_card,
-        goal_completed_action, goal_composer_draft_pill, goal_composer_linked_pill, goal_detail_header, goal_divider,
-        goal_identity, goal_lead_action, goal_link_picker_row, goal_link_picker_tray, goal_linked_session_row,
-        goal_list_row, goal_project_option_row, goal_project_search, goal_sessions_header, goals_fold_header, label,
-        quiet_kept_field,
+        goal_complete_confirm_dialog, goal_completed_action, goal_composer_draft_pill, goal_composer_linked_pill,
+        goal_detail_header, goal_divider, goal_identity, goal_lead_action, goal_linked_session_row, goal_list_row,
+        goal_project_option_row, goal_project_search, goal_sessions_header, goals_fold_header, label, quiet_kept_field,
     },
 };
 use alton_proto::{Call, CiState, Goal, GoalEdit, Project, SessionState};
@@ -41,17 +40,21 @@ fn goal_summary(host: Host, goal: &Goal) -> (SharedString, GoalTone) {
     }
 }
 
-fn has_active_goal(desk: Desk) -> bool {
-    desk.projects().into_iter().any(|(host, p)| {
-        p.goals.iter().any(|g| {
-            !g.completed
-                && g.sessions
-                    .iter()
-                    .filter_map(|id| host.session(id))
-                    .filter(|s| !s.archived)
-                    .any(|s| matches!(crate::timeline::shown_state(&s), SessionState::Running | SessionState::Waiting))
+fn active_session_count(host: Host, goal: &Goal) -> usize {
+    goal.sessions
+        .iter()
+        .filter_map(|id| host.session(id))
+        .filter(|s| !s.archived)
+        .filter(|s| {
+            matches!(crate::timeline::shown_state(s), SessionState::Running | SessionState::Waiting) || s.retrying()
         })
-    })
+        .count()
+}
+
+fn has_active_goal(desk: Desk) -> bool {
+    desk.projects()
+        .into_iter()
+        .any(|(host, p)| p.goals.iter().any(|g| !g.completed && active_session_count(host, g) > 0))
 }
 
 fn project_display_name(desk: Desk, host: Host, p: &Project) -> SharedString {
@@ -111,8 +114,19 @@ pub(super) fn panel(desk: Desk) -> impl IntoElement {
     let creating = signal(false);
     let target = signal(None::<(SharedString, alton_proto::ProjectId)>);
     let pending_created = signal(None::<PendingCreatedGoal>);
-    let picking = signal(false);
+    let confirming_complete = signal(None::<(SharedString, alton_proto::ProjectId, i64)>);
     let editing = signal(false);
+    effect(move || {
+        let Some((host_key, project_id, goal_id)) = confirming_complete.get() else {
+            return;
+        };
+        let still_open = desk.projects().into_iter().any(|(host, p)| {
+            host.key() == host_key && p.id == project_id && p.goals.iter().any(|g| g.id == goal_id && !g.completed)
+        });
+        if !still_open {
+            confirming_complete.set(None);
+        }
+    });
     effect(move || {
         let Some(pending) = pending_created.get() else {
             return;
@@ -132,7 +146,7 @@ pub(super) fn panel(desk: Desk) -> impl IntoElement {
                 pending_created.set(None);
                 creating.set(false);
                 target.set(None);
-                picking.set(false);
+                confirming_complete.set(None);
                 editing.set(false);
                 chosen.set(Some((pending.host_key, id)));
             });
@@ -156,10 +170,12 @@ pub(super) fn panel(desk: Desk) -> impl IntoElement {
                         pending_created.set(None);
                         creating.set(false);
                         target.set(None);
+                        confirming_complete.set(None);
                     }
                 },
                 move || {
                     pending_created.set(None);
+                    confirming_complete.set(None);
                     if !expanded.get() {
                         expanded.set(true);
                         chosen.set(None);
@@ -186,81 +202,122 @@ pub(super) fn panel(desk: Desk) -> impl IntoElement {
                 desk.projects().iter().any(|(host, p)| host.key() == key && p.goals.iter().any(|g| g.id == id))
             });
 
-            view().gap_1().child(header).child(when(
-                move || expanded.get(),
+            let complete_dialog = when(
+                move || confirming_complete.get().is_some(),
                 move || {
-                    view()
-                        .child(when(
-                            move || showing_detail.get(),
-                            move || {
-                                dynamic(move || {
-                                    let Some((key, id)) = chosen.get() else {
-                                        return view().into_element();
-                                    };
-                                    for (host, p) in desk.projects() {
-                                        if host.key() == key
-                                            && let Some(g) = p.goals.iter().find(|g| g.id == id)
-                                        {
-                                            return detail(desk, host, &p, g, chosen, picking, editing).into_element();
-                                        }
-                                    }
-                                    view().into_element()
-                                })
-                            },
-                        ))
-                        .child(when(
-                            move || !showing_detail.get(),
-                            move || {
-                                view()
-                                    .gap_1p5()
-                                    .child(when(
-                                        move || creating.get(),
-                                        move || create_card(desk, creating, target, pending_created),
-                                    ))
-                                    .child(dynamic(move || {
-                                        let projects = desk.projects();
-                                        let mut rows = view().gap_0p5();
-                                        let mut any_goal = false;
-                                        for (host, p) in projects {
-                                            if p.goals.is_empty() {
-                                                continue;
-                                            }
-                                            let project_label = project_display_name(desk, host, &p);
-                                            let hue_key = p.name.clone();
-                                            for g in p.goals {
-                                                any_goal = true;
-                                                rows = rows.child(goal_row(
-                                                    host,
-                                                    project_label.clone(),
-                                                    hue_key.clone(),
-                                                    g,
-                                                    move |id| {
-                                                        pending_created.set(None);
-                                                        creating.set(false);
-                                                        target.set(None);
-                                                        picking.set(false);
-                                                        editing.set(false);
-                                                        chosen.set(Some((host.key(), id)));
-                                                    },
-                                                ));
-                                            }
-                                        }
-                                        if any_goal {
-                                            rows.into_element()
-                                        } else if !creating.get() {
-                                            label("No goals yet", Type::Meta)
-                                                .px_3()
-                                                .py_1()
-                                                .text_color(|| theme().muted_foreground)
-                                                .into_element()
-                                        } else {
-                                            view().into_element()
-                                        }
-                                    }))
-                            },
-                        ))
+                    let goal_info = move || {
+                        let (host_key, project_id, goal_id) = confirming_complete.get()?;
+                        desk.projects().into_iter().find_map(|(host, p)| {
+                            if host.key() != host_key || p.id != project_id {
+                                return None;
+                            }
+                            let goal = p.goals.into_iter().find(|g| g.id == goal_id)?;
+                            let active = active_session_count(host, &goal);
+                            Some((host, project_id.clone(), goal_id, SharedString::from(goal.title), active))
+                        })
+                    };
+                    goal_complete_confirm_dialog(
+                        move || goal_info().map(|(_, _, _, title, _)| title).unwrap_or_default(),
+                        move || goal_info().map(|(_, _, _, _, active)| active).unwrap_or(0),
+                        move || confirming_complete.set(None),
+                        move || {
+                            let target = untracked(goal_info);
+                            confirming_complete.set(None);
+                            if let Some((host, project_id, goal_id, _, _)) = target {
+                                if host.selected_goal().is_some_and(|(gid, _)| gid == goal_id) {
+                                    host.select_goal(None);
+                                }
+                                host.command(Call::EditGoal {
+                                    project: project_id,
+                                    id: goal_id,
+                                    edit: GoalEdit::Completed(true),
+                                });
+                            }
+                        },
+                    )
                 },
-            ))
+            );
+
+            view()
+                .gap_1()
+                .child(header)
+                .child(when(
+                    move || expanded.get(),
+                    move || {
+                        view()
+                            .child(when(
+                                move || showing_detail.get(),
+                                move || {
+                                    dynamic(move || {
+                                        let Some((key, id)) = chosen.get() else {
+                                            return view().into_element();
+                                        };
+                                        for (host, p) in desk.projects() {
+                                            if host.key() == key
+                                                && let Some(g) = p.goals.iter().find(|g| g.id == id)
+                                            {
+                                                return detail(desk, host, &p, g, chosen, confirming_complete, editing)
+                                                    .into_element();
+                                            }
+                                        }
+                                        view().into_element()
+                                    })
+                                },
+                            ))
+                            .child(when(
+                                move || !showing_detail.get(),
+                                move || {
+                                    view()
+                                        .gap_1p5()
+                                        .child(when(
+                                            move || creating.get(),
+                                            move || create_card(desk, creating, target, pending_created),
+                                        ))
+                                        .child(dynamic(move || {
+                                            let projects = desk.projects();
+                                            let mut rows = view().gap_0p5();
+                                            let mut any_goal = false;
+                                            for (host, p) in projects {
+                                                if p.goals.is_empty() {
+                                                    continue;
+                                                }
+                                                let project_label = project_display_name(desk, host, &p);
+                                                let hue_key = p.name.clone();
+                                                for g in p.goals {
+                                                    any_goal = true;
+                                                    rows = rows.child(goal_row(
+                                                        host,
+                                                        project_label.clone(),
+                                                        hue_key.clone(),
+                                                        g,
+                                                        move |id| {
+                                                            pending_created.set(None);
+                                                            creating.set(false);
+                                                            target.set(None);
+                                                            confirming_complete.set(None);
+                                                            editing.set(false);
+                                                            chosen.set(Some((host.key(), id)));
+                                                        },
+                                                    ));
+                                                }
+                                            }
+                                            if any_goal {
+                                                rows.into_element()
+                                            } else if !creating.get() {
+                                                label("No goals yet", Type::Meta)
+                                                    .px_3()
+                                                    .py_1()
+                                                    .text_color(|| theme().muted_foreground)
+                                                    .into_element()
+                                            } else {
+                                                view().into_element()
+                                            }
+                                        }))
+                                },
+                            ))
+                    },
+                ))
+                .child(complete_dialog)
         },
     )
 }
@@ -474,7 +531,7 @@ fn detail(
     p: &Project,
     g: &Goal,
     chosen: Signal<Option<(SharedString, i64)>>,
-    picking: Signal<bool>,
+    confirming_complete: Signal<Option<(SharedString, alton_proto::ProjectId, i64)>>,
     editing: Signal<bool>,
 ) -> View {
     use GoalEdit::*;
@@ -488,15 +545,16 @@ fn detail(
         open,
         move || editing.get(),
         move || {
-            picking.set(false);
+            confirming_complete.set(None);
             editing.set(false);
             chosen.set(None);
         },
         move || {
-            if open && host.selected_goal().is_some_and(|(gid, _)| gid == id) {
-                host.select_goal(None);
+            if open {
+                confirming_complete.set(Some((host.key(), project.get(), id)));
+            } else {
+                edit(Completed(false));
             }
-            edit(Completed(open));
         },
         move || editing.set(!editing.get()),
     );
@@ -553,13 +611,8 @@ fn detail(
 
     // Sessions sub-section (hidden when a completed goal has no linked sessions)
     if open || !g.sessions.is_empty() {
-        let mut sessions_col = view().gap_1().child(goal_sessions_header(
-            g.sessions.len(),
-            open,
-            move || picking.get(),
-            move || prepare(false),
-            move || picking.set(!picking.get()),
-        ));
+        let mut sessions_col =
+            view().gap_1().child(goal_sessions_header(g.sessions.len(), open, move || prepare(false)));
 
         if !g.sessions.is_empty() {
             let mut list = view().gap_0p5();
@@ -611,51 +664,6 @@ fn detail(
             sessions_col = sessions_col.child(list);
         }
 
-        if open {
-            let name = stored(p.name.clone());
-            let path = stored(p.path.clone());
-            let linked = stored(g.sessions.clone());
-            sessions_col = sessions_col.child(when(
-                move || picking.get(),
-                move || {
-                    dynamic(move || {
-                        let mut choices = view().gap_0p5();
-                        let mut any = false;
-                        for s in host.sessions().into_iter().filter(|s| {
-                            !s.archived
-                                && s.role.is_none()
-                                && (linked.get().contains(&s.id)
-                                    || if s.project_paths.is_empty() {
-                                        s.projects.contains(&name.get())
-                                    } else {
-                                        s.project_paths.contains(&path.get())
-                                    })
-                        }) {
-                            any = true;
-                            let is_linked = linked.get().contains(&s.id);
-                            let add = !is_linked;
-                            let sid = s.id.clone();
-                            choices = choices.child(goal_link_picker_row(
-                                SharedString::from(s.title),
-                                SharedString::from(s.id.0),
-                                is_linked,
-                                move || edit(Session(sid.clone(), add)),
-                            ));
-                        }
-                        if !any {
-                            choices = choices.child(
-                                label("No sessions in this project", Type::Meta)
-                                    .px_1p5()
-                                    .py_1()
-                                    .text_color(|| theme().muted_foreground),
-                            );
-                        }
-                        goal_link_picker_tray(choices)
-                    })
-                },
-            ));
-        }
-
         body = body.child(goal_divider()).child(sessions_col);
     }
 
@@ -701,6 +709,7 @@ fn detail(
                                 host.select_goal(None);
                             }
                             edit(Delete);
+                            confirming_complete.set(None);
                             editing.set(false);
                             chosen.set(None);
                         } else {

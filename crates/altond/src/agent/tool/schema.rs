@@ -67,11 +67,13 @@ pub(super) fn tools() -> Value {
         },
         {
             "name": START,
-            "description": "Starts a new session with its own agent (on another computer, in other folders, or with \
-                            another agent/model). Include full context—the new agent sees none of this chat—and ask \
-                            it to hand over any needed files. Supports resource-aware routing via agent: \"auto\" and \
-                            computer: \"auto\" (with optional `capability`). May prompt the person. Returns the reply, \
-                            or an errand id for wait_for_session after `seconds`.",
+            "description": "Starts a new independent session with its own agent (for delegating tasks under a goal, \
+                            working on another computer, in other folders, or with another agent/model). Sessions \
+                            started for a goal's project automatically link to that goal. Include full context—the \
+                            new agent sees none of this chat—and ask it to hand over any needed files. Supports \
+                            resource-aware routing via agent: \"auto\" and computer: \"auto\" (with optional \
+                            `capability`). May prompt the person. Returns the reply, or an errand id for \
+                            wait_for_session after `seconds`.",
             "inputSchema": {
                 "type": "object",
                 "properties": {

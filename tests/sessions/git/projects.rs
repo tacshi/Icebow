@@ -292,7 +292,17 @@ fn goals_on_phone_can_be_completed_without_bookkeeping() -> Result<(), String> {
     app.type_text("label:Objective", "Release checkout")?;
     app.press("Save")?;
     app.wait_for("text:Release checkout")?;
+    assert_eq!(app.screen().count("label:Link or unlink sessions")?, 0);
     app.press("Complete goal")?;
+    app.wait_for("id:complete-goal-dialog")?;
+    app.wait_for("text:Complete \u{201c}Launch\u{201d}?")?;
+    app.press("id:cancel-complete-goal")?;
+    app.wait_for_gone("id:complete-goal-dialog", GONE)?;
+    assert_eq!(app.screen().count("Reopen goal")?, 0);
+    app.press("Complete goal")?;
+    app.wait_for("id:confirm-complete-goal")?;
+    app.press("id:confirm-complete-goal")?;
+    app.wait_for_gone("id:complete-goal-dialog", GONE)?;
     app.wait_for("Reopen goal")?;
     app.press("Reopen goal")?;
     app.wait_for("Complete goal")
