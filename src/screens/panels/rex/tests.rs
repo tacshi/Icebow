@@ -13,7 +13,8 @@ use super::{
     status_badge,
     view::{
         AttentionCallbacks, FolderChoice, bind_terminal_autofocus, blocked_attention_banner, context_strip_view,
-        mobile_pane_menu_items, new_pane_form, should_show_context_strip, top_bar_panes_strip,
+        mobile_pane_menu_items, new_pane_form, pane_shows_continue_button, should_show_context_strip,
+        top_bar_panes_strip,
     },
 };
 use crate::ui::{GitHubTone, Listing};
@@ -1052,7 +1053,7 @@ fn context_strip_shows_quiet_ghost_continue_on_desktop_and_omits_it_inline_on_ip
     continued.store(0, Ordering::Relaxed);
     added.store(0, Ordering::Relaxed);
 
-    fn make_strip(width: f32) -> View {
+    fn make_strip(width: f32, show_continue: bool) -> View {
         let cont = CONTINUED.get().unwrap().clone();
         let add = ADDED.get().unwrap().clone();
         let copied = signal(false);
@@ -1061,6 +1062,7 @@ fn context_strip_shows_quiet_ghost_continue_on_desktop_and_omits_it_inline_on_ip
         let tabs = computed(move || panes.clone());
         view().w(px(width)).h(px(80.0)).child(context_strip_view(
             true,
+            show_continue,
             "~/code/alton".into(),
             false,
             false,
@@ -1088,17 +1090,22 @@ fn context_strip_shows_quiet_ghost_continue_on_desktop_and_omits_it_inline_on_ip
 
     #[component]
     fn DesktopContextStripBench() -> impl IntoElement {
-        nsh_core::element::desktop::window().id("main").open(true).content(|| make_strip(720.0))
+        nsh_core::element::desktop::window().id("main").open(true).content(|| make_strip(720.0, true))
+    }
+
+    #[component]
+    fn DesktopShellContextStripBench() -> impl IntoElement {
+        nsh_core::element::desktop::window().id("main").open(true).content(|| make_strip(720.0, false))
     }
 
     #[component]
     fn IosContextStripBench() -> impl IntoElement {
-        make_strip(390.0)
+        make_strip(390.0, true)
     }
 
     #[component]
     fn IpadContextStripBench() -> impl IntoElement {
-        make_strip(920.0)
+        make_strip(920.0, true)
     }
 
     let mut desktop_cfg = EngineConfig::new(Root::of::<DesktopContextStripBench>());
@@ -1118,6 +1125,20 @@ fn context_strip_shows_quiet_ghost_continue_on_desktop_and_omits_it_inline_on_ip
 
     desktop.press("id:rex-continue-alton")?;
     assert_eq!(continued.load(Ordering::Relaxed), 1);
+
+    // Desktop plain shell pane: inline Continue is hidden while Copy and Refresh stay intact.
+    let mut shell_cfg = EngineConfig::new(Root::of::<DesktopShellContextStripBench>());
+    shell_cfg.environment.os = Os::MacOs;
+    shell_cfg.viewport = nsh_core::Size::new(Points(720.0), Points(80.0));
+    let mut shell_desktop = Headless::start(shell_cfg).map_err(|e| e.to_string())?;
+    shell_desktop.wait_for("id:rex-copy-output")?;
+    assert!(
+        shell_desktop.screen().layout("id:rex-continue-alton")?.is_none(),
+        "Continue must be hidden inline on desktop for non-agent shell panes"
+    );
+    let shell_copy = shell_desktop.screen().layout("id:rex-copy-output")?.ok_or("missing shell copy")?.bounds;
+    let shell_refresh = shell_desktop.screen().layout("id:rex-refresh-pane")?.ok_or("missing shell refresh")?.bounds;
+    assert!(shell_copy.origin.x.0 + shell_copy.size.width.0 <= shell_refresh.origin.x.0 + 0.5);
 
     // iPhone: Continue is omitted from the inline strip (lives in the ••• menu) so pwd has room.
     let mut ios_cfg = EngineConfig::new(Root::of::<IosContextStripBench>());
@@ -1155,6 +1176,38 @@ fn context_strip_shows_quiet_ghost_continue_on_desktop_and_omits_it_inline_on_ip
     ipad.press("id:rex-pane-add")?;
     assert_eq!(added.load(Ordering::Relaxed), 1);
     Ok(())
+}
+
+#[test]
+fn pane_shows_continue_button_only_for_agent_panes() {
+    let sessions = group_sessions(&sample_snapshot());
+    let idle_shell = &sessions[0].panes[0];
+    let blocked_agent = &sessions[0].panes[1];
+    assert!(!pane_shows_continue_button(&idle_shell.target, Some(idle_shell), None));
+    assert!(pane_shows_continue_button(&blocked_agent.target, Some(blocked_agent), None));
+
+    // Snapshot fallback when active_pane row isn't loaded yet.
+    let shell_target = RexTarget {
+        host_id: "rockymac-rex".into(),
+        host_label: "rockymac-rex".into(),
+        session_id: "sess:1".into(),
+        session_label: "Alton".into(),
+        block_id: "block:1".into(),
+        block_label: "shell".into(),
+    };
+    let shell_snap = RexPaneSnapshot {
+        title: Some("shibang@RockyMac:~/Code/personal/rust/Alton".into()),
+        block_label: "shell".into(),
+        ..RexPaneSnapshot::default()
+    };
+    assert!(!pane_shows_continue_button(&shell_target, None, Some(&shell_snap)));
+
+    let agent_snap = RexPaneSnapshot {
+        title: Some("✳ Claude Code".into()),
+        block_label: "shell".into(),
+        ..RexPaneSnapshot::default()
+    };
+    assert!(pane_shows_continue_button(&shell_target, None, Some(&agent_snap)));
 }
 
 #[cfg(any(target_os = "macos", target_os = "ios", target_os = "windows"))]
@@ -1813,6 +1866,7 @@ fn desktop_context_strip_exposes_split_right_and_split_down_buttons() -> Result<
             let tabs = computed(move || panes.clone());
             view().w(px(720.0)).h(px(80.0)).child(context_strip_view(
                 true,
+                true,
                 "~/code/alton".into(),
                 false,
                 false,
@@ -1909,7 +1963,7 @@ fn split_pane_header_actions_expose_continue_copy_and_reconnect_on_desktop_and_o
         c.closed.store(0, Ordering::Relaxed);
     };
 
-    fn make_header(width: f32, zoomed: bool) -> View {
+    fn make_header(width: f32, zoomed: bool, show_continue: bool) -> View {
         let c = COUNTERS.get().unwrap();
         let copied = signal(false);
         let cont = c.continued.clone();
@@ -1922,6 +1976,7 @@ fn split_pane_header_actions_expose_continue_copy_and_reconnect_on_desktop_and_o
         let actions = PaneHeaderActions {
             block_id: "b1".into(),
             copied,
+            show_continue: Rc::new(move || show_continue),
             adding: Rc::new(|| false),
             loading: Rc::new(|| false),
             has_output: Rc::new(|| true),
@@ -1976,17 +2031,22 @@ fn split_pane_header_actions_expose_continue_copy_and_reconnect_on_desktop_and_o
 
     #[component]
     fn DesktopSplitPaneHeaderBench() -> impl IntoElement {
-        nsh_core::element::desktop::window().id("main").open(true).content(|| make_header(320.0, false))
+        nsh_core::element::desktop::window().id("main").open(true).content(|| make_header(320.0, false, true))
+    }
+
+    #[component]
+    fn DesktopSplitShellPaneHeaderBench() -> impl IntoElement {
+        nsh_core::element::desktop::window().id("main").open(true).content(|| make_header(320.0, false, false))
     }
 
     #[component]
     fn DesktopZoomedPaneHeaderBench() -> impl IntoElement {
-        nsh_core::element::desktop::window().id("main").open(true).content(|| make_header(720.0, true))
+        nsh_core::element::desktop::window().id("main").open(true).content(|| make_header(720.0, true, true))
     }
 
     #[component]
     fn IpadSplitPaneHeaderBench() -> impl IntoElement {
-        make_header(460.0, false)
+        make_header(460.0, false, true)
     }
 
     // Desktop split (narrow 320px pane): Continue, Copy, Reconnect, Split Right/Down, Zoom, Close fit without overlap.
@@ -2030,6 +2090,17 @@ fn split_pane_header_actions_expose_continue_copy_and_reconnect_on_desktop_and_o
     assert_eq!(c.split_down.load(Ordering::Relaxed), 1);
     assert_eq!(c.zoomed.load(Ordering::Relaxed), 1);
     assert_eq!(c.closed.load(Ordering::Relaxed), 1);
+
+    // Desktop split shell pane: omits Continue while keeping Copy, Reconnect, and layout controls.
+    reset();
+    let mut scfg = EngineConfig::new(Root::of::<DesktopSplitShellPaneHeaderBench>());
+    scfg.environment.os = Os::MacOs;
+    scfg.viewport = nsh_core::Size::new(Points(320.0), Points(60.0));
+    let mut shell_split = Headless::start(scfg).map_err(|e| e.to_string())?;
+    shell_split.wait_for("id:rex-pane-copy-b1")?;
+    assert!(shell_split.screen().layout("id:rex-pane-continue-b1")?.is_none());
+    assert!(shell_split.screen().layout("id:rex-pane-copy-b1")?.is_some());
+    assert!(shell_split.screen().layout("id:rex-pane-refresh-b1")?.is_some());
 
     // Desktop zoomed: Continue, Copy, Reconnect stay available beside Restore split & Close.
     reset();

@@ -607,9 +607,13 @@ fn rex_split_pane(
             let zoom_cb = on_zoom.clone();
             let close_cb = on_close.clone();
 
+            let show_continue = computed(move || {
+                slot.with(|s| super::view::pane_shows_continue_button(&s.pane.target, Some(&s.pane), None))
+            });
             let header_actions = PaneHeaderActions {
                 block_id: block_for_drag.clone(),
                 copied,
+                show_continue: Rc::new(move || show_continue.get()),
                 adding: Rc::new(move || cache.with(|c| c.adding_pane)),
                 loading: Rc::new(move || {
                     cache.with(|c| c.pane_loading && c.pane_target.as_ref() == Some(&loading_key))
@@ -736,6 +740,7 @@ fn rex_split_pane(
 pub(super) struct PaneHeaderActions {
     pub block_id: String,
     pub copied: Signal<bool>,
+    pub show_continue: Rc<dyn Fn() -> bool>,
     pub adding: Rc<dyn Fn() -> bool>,
     pub loading: Rc<dyn Fn() -> bool>,
     pub has_output: Rc<dyn Fn() -> bool>,
@@ -769,18 +774,19 @@ pub(super) fn pane_actions_view(
             let on_copy = a.on_copy.clone();
             let on_reconnect = a.on_reconnect.clone();
             let block_id = a.block_id.clone();
+            let continue_btn = (a.show_continue)().then(|| {
+                small_icon_button(Icon::MessageForward, || "Continue in Alton".into())
+                    .size(px(22.0))
+                    .test_id(&format!("rex-pane-continue-{block_id}"))
+                    .on_press(move || on_continue())
+            });
 
             view()
                 .flex_row()
                 .items_center()
                 .gap_0p5()
                 .flex_shrink_0()
-                .child(
-                    small_icon_button(Icon::MessageForward, || "Continue in Alton".into())
-                        .size(px(22.0))
-                        .test_id(&format!("rex-pane-continue-{block_id}"))
-                        .on_press(move || on_continue()),
-                )
+                .child(continue_btn)
                 .child(
                     small_icon_button_of(
                         move || if copied.get() { Icon::Check } else { Icon::Copy },
