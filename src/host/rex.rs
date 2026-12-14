@@ -440,7 +440,8 @@ impl Host {
 
     pub(crate) fn rex_terminal_sized(&self, mount_id: u64, key: &(String, String, String), cols: u16, rows: u16) {
         let signals = self.rex_feed_signals();
-        let outcome = self.rex_feed.with(|feed| feed.sized(mount_id, cols, rows, signals));
+        let outcome = self.rex_feed.with(|feed| feed.sized(mount_id, cols, rows));
+        outcome.signals.apply(signals);
         if outcome.resized {
             self.rex_resize(key.0.clone(), key.1.clone(), key.2.clone(), cols, rows);
         } else if outcome.viewport_changed

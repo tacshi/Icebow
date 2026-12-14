@@ -7,7 +7,10 @@ use super::{
     RexPaneRow, RexRowState, RexTarget, build_handoff_prompt, choose_initial_target, disambiguate_pane_titles,
     flatten_panes, group_sessions, host_icon, match_project_for_pwd, matches_query, matches_session_query,
     pane_subtitle,
-    prompt::{BlockedMode, PromptAction, attention_caption, classify_blocked_prompt, encode_prompt_action},
+    prompt::{
+        BlockedMode, BlockedPromptStabilizer, PromptAction, attention_caption, blocked_signature,
+        classify_blocked_prompt, encode_prompt_action, select_blocked_screen,
+    },
     sidebar::{sidebar_pane_title, sidebar_session_title},
     split::{PaneHeaderActions, pane_actions_view},
     status_badge,
@@ -2373,4 +2376,102 @@ fn phone_single_tab_add_button_stays_visible_with_keyboard_open_and_dismissed() 
     let add_closed = app.screen().layout("id:rex-pane-add")?.ok_or("missing + when keyboard dismissed")?.bounds;
     assert!(add_closed.origin.y.0 > add_open.origin.y.0, "+ drops down cleanly once keyboard dismisses");
     Ok(())
+}
+
+#[test]
+fn blocked_prompt_stabilizer_prevents_sigwinch_redraw_oscillation() {
+    let key = ("rockymac-rex".to_owned(), "session:1".to_owned(), "block:1".to_owned());
+    let detail_text = "Approve Bash: rex -C alton-rockymac do alton.message_session session=w1361";
+    let detail = Some(detail_text);
+    let full_agy = concat!(
+        "Run this command?\n",
+        "> 1. Yes, run command\n",
+        "  2. Yes, and always allow in this conversation for commands that start with 'rex'\n",
+        "  3. Yes, and always allow for commands that start with 'rex' (Persist to settings.json)\n",
+        "  4. No, cancel\n",
+        "\n",
+        "  ↑/↓ Navigate · tab Amend · ctrl+g edit/expand command\n",
+        "esc to cancel                                              auto · Gemini 4 Neon · high\n",
+    );
+    let cleared_mid_sigwinch =
+        "esc to cancel                                              auto · Gemini 4 Neon · high\n";
+    let partial_top_half = "\
+Command\n\
+────────────────────────────────────────────────────────────\n\
+Reason: The command sends a message to a pre-existing session.\n\
+Requesting permission for:\n\
+  rex -C alton-rockymac do alton.message_session session=w1361\n";
+
+    let mut stabilizer = BlockedPromptStabilizer::default();
+
+    // 1. Initial blocked prompt resolves to VerifiedChoices with 4 options.
+    let initial = stabilizer
+        .resolve(&key, Some("permission"), detail, Some(full_agy), Some(full_agy))
+        .expect("initial blocked state");
+    assert_eq!(initial.caption, format!("Permission \u{00b7} {detail_text}"));
+    match &initial.mode {
+        BlockedMode::VerifiedChoices { options } => {
+            assert_eq!(options.len(), 4);
+            assert!(options[0].is_primary);
+        }
+        other => panic!("expected VerifiedChoices, got {other:?}"),
+    }
+
+    // 2. Mid-SIGWINCH screen clear (only `esc to cancel` footer chrome left on live & snap)
+    //    must keep the exact same VerifiedChoices state (same mode, caption, and signature)
+    //    instead of downgrading to OpenReply and triggering a resize feedback loop.
+    let during_clear = stabilizer
+        .resolve(&key, Some("permission"), detail, Some(cleared_mid_sigwinch), Some(cleared_mid_sigwinch))
+        .expect("retained during clear");
+    assert_eq!(during_clear, initial);
+
+    // 3. Partial top-half repaint before the bottom selector lines arrive must also retain
+    //    VerifiedChoices with zero banner churn.
+    let during_partial = stabilizer
+        .resolve(&key, Some("permission"), detail, Some(partial_top_half), Some(cleared_mid_sigwinch))
+        .expect("retained during partial repaint");
+    assert_eq!(during_partial, initial);
+
+    // 4. Footer chrome text changes (e.g. timer or model suffix) must not churn blocked_signature.
+    let different_footer = full_agy.replace("auto · Gemini 4 Neon · high", "12s · Gemini 4 Neon · high");
+    assert_eq!(
+        blocked_signature(Some("permission"), detail, Some(full_agy)),
+        blocked_signature(Some("permission"), detail, Some(&different_footer))
+    );
+
+    // 5. Moving selection highlight in the TUI (`> 2.`) updates VerifiedChoices immediately.
+    let moved_agy = full_agy
+        .replace("> 1. Yes, run command", "  1. Yes, run command")
+        .replace("  2. Yes, and always allow in this conversation", "> 2. Yes, and always allow in this conversation");
+    let moved = stabilizer
+        .resolve(&key, Some("permission"), detail, Some(&moved_agy), Some(full_agy))
+        .expect("moved selection");
+    match &moved.mode {
+        BlockedMode::VerifiedChoices { options } => {
+            assert!(!options[0].is_primary);
+            assert!(options[1].is_primary);
+        }
+        other => panic!("expected updated VerifiedChoices, got {other:?}"),
+    }
+
+    // 6. Explicit open free-text prompt (e.g. user switched to free-text reply) cleanly
+    //    transitions back to OpenReply even under the same (kind, detail).
+    let open_prompt = "Amend command:\n> █\nesc to cancel\n";
+    let downgraded = stabilizer
+        .resolve(&key, Some("permission"), detail, Some(open_prompt), Some(open_prompt))
+        .expect("explicit open prompt");
+    assert_eq!(downgraded.mode, BlockedMode::OpenReply);
+
+    // 7. A new (kind, detail) prompt resets retained state immediately.
+    let _ = stabilizer.resolve(&key, Some("permission"), detail, Some(full_agy), Some(full_agy));
+    let next_prompt = stabilizer
+        .resolve(&key, Some("question"), Some("Which branch?"), Some(cleared_mid_sigwinch), None)
+        .expect("new question prompt");
+    assert_eq!(next_prompt.mode, BlockedMode::OpenReply);
+    assert_eq!(next_prompt.caption, "Question \u{00b7} Which branch?");
+
+    // 8. `select_blocked_screen` prefers meaningful snapshot text when live_text is chrome-only
+    //    (and prefers live_text when live_text is meaningful and snapshot is chrome-only).
+    assert_eq!(select_blocked_screen(Some(cleared_mid_sigwinch), Some(full_agy)), Some(full_agy));
+    assert_eq!(select_blocked_screen(Some(full_agy), Some(cleared_mid_sigwinch)), Some(full_agy));
 }

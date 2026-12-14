@@ -26,6 +26,33 @@ pub(crate) struct RexFeedSignals {
     pub text_rev: Signal<u64>,
 }
 
+/// Signal mutations accumulated while holding a mutable borrow on [`RexTerminalFeed`], applied
+/// only after the borrow is released so subscribers reading `rex_feed` can never re-enter it.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub(crate) struct RexFeedSignalDelta {
+    pub ready: Option<bool>,
+    pub unsupported: Option<bool>,
+    pub bump_text_rev: bool,
+}
+
+impl RexFeedSignalDelta {
+    pub(crate) fn apply(self, signals: RexFeedSignals) {
+        if let Some(ready) = self.ready
+            && signals.ready.get_untracked() != ready
+        {
+            signals.ready.set(ready);
+        }
+        if let Some(unsupported) = self.unsupported
+            && signals.unsupported.get_untracked() != unsupported
+        {
+            signals.unsupported.set(unsupported);
+        }
+        if self.bump_text_rev {
+            signals.text_rev.update(|n| *n = n.wrapping_add(1));
+        }
+    }
+}
+
 /// Ordered pieces extracted from a `rex.data.terminal.v1` byte stream so in-band server resize
 /// markers apply at the exact byte offset where the server PTY changed size.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -196,6 +223,8 @@ pub(crate) struct SizedOutcome {
     pub resized: bool,
     /// True when the measured viewport dimensions changed since the previous layout pass.
     pub viewport_changed: bool,
+    /// Pending signal updates from flushing buffered chunks on first layout.
+    pub signals: RexFeedSignalDelta,
 }
 
 struct PaneFeed {
@@ -271,7 +300,7 @@ impl PaneFeed {
         api: &TerminalApi,
         pieces: Vec<RexStreamPiece>,
         is_active: bool,
-        signals: RexFeedSignals,
+        delta: &mut RexFeedSignalDelta,
     ) {
         let mut wrote_bytes = false;
         for piece in pieces {
@@ -282,8 +311,8 @@ impl PaneFeed {
                         wrote_bytes = true;
                         if !self.ready {
                             self.ready = true;
-                            if is_active && !signals.ready.get_untracked() {
-                                signals.ready.set(true);
+                            if is_active {
+                                delta.ready = Some(true);
                             }
                         }
                     }
@@ -295,7 +324,7 @@ impl PaneFeed {
             }
         }
         if wrote_bytes {
-            signals.text_rev.update(|n| *n = n.wrapping_add(1));
+            delta.bump_text_rev = true;
         }
     }
 
@@ -306,13 +335,13 @@ impl PaneFeed {
         fresh: bool,
         nonce: Option<u64>,
         is_active: bool,
-        signals: RexFeedSignals,
+        delta: &mut RexFeedSignalDelta,
     ) {
         if fresh {
             if self.unsupported {
                 self.unsupported = false;
-                if is_active && signals.unsupported.get_untracked() {
-                    signals.unsupported.set(false);
+                if is_active {
+                    delta.unsupported = Some(false);
                 }
             }
             self.phase = if nonce.is_some() {
@@ -329,10 +358,10 @@ impl PaneFeed {
                 api.write_bytes(b"\x1b[?25l");
                 if data.is_empty() {
                     self.ready = true;
-                    if is_active && !signals.ready.get_untracked() {
-                        signals.ready.set(true);
+                    if is_active {
+                        delta.ready = Some(true);
                     }
-                    signals.text_rev.update(|n| *n = n.wrapping_add(1));
+                    delta.bump_text_rev = true;
                 }
                 StreamPhase::Streaming { apc: RexApcFilter::new(None) }
             };
@@ -343,7 +372,7 @@ impl PaneFeed {
                 let mut apc = RexApcFilter::new(nonce);
                 let pieces = apc.push_pieces(data);
                 self.phase = StreamPhase::Streaming { apc };
-                self.apply_pieces(api, pieces, is_active, signals);
+                self.apply_pieces(api, pieces, is_active, delta);
             }
             StreamPhase::AwaitingSnapshot { buf, nonce } => {
                 buf.extend_from_slice(data);
@@ -357,11 +386,11 @@ impl PaneFeed {
                         self.phase = StreamPhase::Streaming { apc };
                         self.record_server_size(snap_size, false);
                         self.ready = true;
-                        if is_active && !signals.ready.get_untracked() {
-                            signals.ready.set(true);
+                        if is_active {
+                            delta.ready = Some(true);
                         }
-                        signals.text_rev.update(|n| *n = n.wrapping_add(1));
-                        self.apply_pieces(api, pieces, is_active, signals);
+                        delta.bump_text_rev = true;
+                        self.apply_pieces(api, pieces, is_active, delta);
                     }
                     Ok(None) => {}
                     Err(()) => {
@@ -375,14 +404,14 @@ impl PaneFeed {
                             let mut apc = RexApcFilter::new(nonce);
                             let pieces = apc.push_pieces(&raw);
                             self.phase = StreamPhase::Streaming { apc };
-                            self.apply_pieces(api, pieces, is_active, signals);
+                            self.apply_pieces(api, pieces, is_active, delta);
                         } else {
                             buf.clear();
                             self.unsupported = true;
-                            if is_active && !signals.unsupported.get_untracked() {
-                                signals.unsupported.set(true);
+                            if is_active {
+                                delta.unsupported = Some(true);
                             }
-                            signals.text_rev.update(|n| *n = n.wrapping_add(1));
+                            delta.bump_text_rev = true;
                             self.phase = StreamPhase::Unsupported;
                         }
                     }
@@ -390,19 +419,21 @@ impl PaneFeed {
             }
             StreamPhase::Streaming { apc } => {
                 let pieces = apc.push_pieces(data);
-                self.apply_pieces(api, pieces, is_active, signals);
+                self.apply_pieces(api, pieces, is_active, delta);
             }
             StreamPhase::Unsupported => {}
         }
     }
 
-    fn flush(&mut self, is_active: bool, signals: RexFeedSignals) {
-        let Some(api) = self.api() else { return };
+    fn flush(&mut self, is_active: bool) -> RexFeedSignalDelta {
+        let Some(api) = self.api() else { return RexFeedSignalDelta::default() };
         let queued = std::mem::take(&mut self.waiting);
         self.waiting_bytes = 0;
+        let mut delta = RexFeedSignalDelta::default();
         for chunk in queued {
-            self.apply(&api, &chunk.data, chunk.fresh, chunk.nonce, is_active, signals);
+            self.apply(&api, &chunk.data, chunk.fresh, chunk.nonce, is_active, &mut delta);
         }
+        delta
     }
 }
 
@@ -468,17 +499,23 @@ impl RexTerminalFeed {
         self.panes.get(key).map_or((false, false), |p| (p.ready, p.unsupported))
     }
 
+    fn pane_for(&self, key: &RexKey) -> Option<&PaneFeed> {
+        self.panes
+            .get(key)
+            .or_else(|| self.panes.iter().find(|(k, _)| keys_match(k, &key.0, &key.1, &key.2)).map(|(_, p)| p))
+    }
+
     pub(crate) fn is_ready(&self, key: &RexKey) -> bool {
-        self.panes.get(key).is_some_and(|p| p.ready)
+        self.pane_for(key).is_some_and(|p| p.ready)
     }
 
     pub(crate) fn is_unsupported(&self, key: &RexKey) -> bool {
-        self.panes.get(key).is_some_and(|p| p.unsupported)
+        self.pane_for(key).is_some_and(|p| p.unsupported)
     }
 
     /// Returns the measured viewport size of `key` if mounted and watched.
     pub(crate) fn viewport_size_for(&self, key: &RexKey) -> Option<(u16, u16)> {
-        self.panes.get(key).filter(|p| p.watched).and_then(PaneFeed::viewport_size)
+        self.pane_for(key).filter(|p| p.watched).and_then(PaneFeed::viewport_size)
     }
 
     /// Returns the measured viewport size of the active focused pane.
@@ -527,7 +564,7 @@ impl RexTerminalFeed {
     /// Records a mounted terminal's viewport cell capacity `(cols, rows)`, flushes any queued
     /// stream chunks, and returns whether the viewport changed and whether this Alton view
     /// currently owns sizing so the server PTY should resize to match the new viewport.
-    pub(crate) fn sized(&mut self, mount_id: u64, cols: u16, rows: u16, signals: RexFeedSignals) -> SizedOutcome {
+    pub(crate) fn sized(&mut self, mount_id: u64, cols: u16, rows: u16) -> SizedOutcome {
         let Some((key, is_active)) = self.panes.iter().find_map(|(k, p)| {
             p.mounted.as_ref().filter(|m| m.id == mount_id).map(|_| (k.clone(), self.active_target.as_ref() == Some(k)))
         }) else {
@@ -545,24 +582,29 @@ impl RexTerminalFeed {
         if !pane.watched {
             return SizedOutcome::default();
         }
-        pane.flush(is_active, signals);
+        let signals = pane.flush(is_active);
 
         if prev_viewport == Some(next) {
-            return SizedOutcome::default();
+            return SizedOutcome { resized: false, viewport_changed: false, signals };
         }
         // Fit on first layout. After another client resizes, wait for local input to reclaim sizing.
         let previously_in_sync = prev_viewport.is_some() && pane.server_size == prev_viewport;
         if (prev_viewport.is_none() || pane.claimed || previously_in_sync) && pane.server_size != Some(next) {
             pane.claimed = true;
-            return SizedOutcome { resized: true, viewport_changed: true };
+            return SizedOutcome { resized: true, viewport_changed: true, signals };
         }
-        SizedOutcome { resized: false, viewport_changed: true }
+        SizedOutcome { resized: false, viewport_changed: true, signals }
     }
 
     /// Marks this Alton view as the active interacting client for `key` and returns the viewport
     /// size to send when the server grid differs.
     pub(crate) fn claim_size(&mut self, key: &RexKey) -> Option<(u16, u16)> {
-        let pane = self.panes.get_mut(key)?;
+        let matched = self
+            .panes
+            .contains_key(key)
+            .then(|| key.clone())
+            .or_else(|| self.panes.keys().find(|k| keys_match(k, &key.0, &key.1, &key.2)).cloned())?;
+        let pane = self.panes.get_mut(&matched)?;
         if !pane.watched {
             return None;
         }
@@ -579,7 +621,7 @@ impl RexTerminalFeed {
     }
 
     pub(crate) fn terminal_text_for(&self, key: &RexKey) -> Option<String> {
-        let text = self.panes.get(key)?.mounted.as_ref()?.view.api::<TerminalApi>()?.text();
+        let text = self.pane_for(key)?.mounted.as_ref()?.view.api::<TerminalApi>()?.text();
         let trimmed = text.trim_end_matches('\n').to_owned();
         (!trimmed.is_empty()).then_some(trimmed)
     }
@@ -593,22 +635,23 @@ impl RexTerminalFeed {
         data: Vec<u8>,
         fresh: bool,
         nonce: Option<u64>,
-        signals: RexFeedSignals,
-    ) {
+    ) -> RexFeedSignalDelta {
         let matched_key = self
             .panes
             .iter()
             .find(|(k, p)| p.watched && keys_match(k, host_id, session_id, block_id))
             .map(|(k, _)| k.clone());
         let Some(key) = matched_key else {
-            return;
+            return RexFeedSignalDelta::default();
         };
         let is_active = self.active_target.as_ref() == Some(&key);
         let Some(pane) = self.panes.get_mut(&key) else {
-            return;
+            return RexFeedSignalDelta::default();
         };
         if let Some(api) = pane.api() {
-            pane.apply(&api, &data, fresh, nonce, is_active, signals);
+            let mut delta = RexFeedSignalDelta::default();
+            pane.apply(&api, &data, fresh, nonce, is_active, &mut delta);
+            delta
         } else {
             if fresh {
                 pane.waiting.clear();
@@ -620,6 +663,7 @@ impl RexTerminalFeed {
                 let dropped = pane.waiting.remove(0);
                 pane.waiting_bytes = pane.waiting_bytes.saturating_sub(dropped.data.len());
             }
+            RexFeedSignalDelta::default()
         }
     }
 }
@@ -720,16 +764,18 @@ mod tests {
     #[test]
     fn reconnect_preserves_mounted_viewport_size_and_claim_size() {
         run_in_engine(|| {
-            let signals = RexFeedSignals { ready: signal(false), unsupported: signal(false), text_rev: signal(0) };
             let key = ("rex".to_owned(), "session:1".to_owned(), "block:1".to_owned());
             let mut feed = RexTerminalFeed::default();
             let mount_id = feed.mount(key.clone(), component_ref::<Terminal>());
-            assert_eq!(feed.sized(mount_id, 46, 22, signals), SizedOutcome { resized: true, viewport_changed: true });
-            assert_eq!(feed.sized(mount_id, 46, 22, signals), SizedOutcome::default());
+            assert_eq!(
+                feed.sized(mount_id, 46, 22),
+                SizedOutcome { resized: true, viewport_changed: true, signals: RexFeedSignalDelta::default() }
+            );
+            assert_eq!(feed.sized(mount_id, 46, 22), SizedOutcome::default());
             feed.panes.get_mut(&key).unwrap().record_server_size((120, 42), true);
-            assert!(!feed.sized(mount_id, 48, 22, signals).resized);
+            assert!(!feed.sized(mount_id, 48, 22).resized);
             assert_eq!(feed.claim_size(&key), Some((48, 22)));
-            assert!(feed.sized(mount_id, 46, 22, signals).resized);
+            assert!(feed.sized(mount_id, 46, 22).resized);
             assert_eq!(feed.viewport_size_for_target(), Some((46, 22)));
 
             // Disconnect clears stream target but keeps the mounted view's measured viewport.
@@ -774,11 +820,10 @@ mod tests {
     #[test]
     fn unsupported_snapshot_mode_claims_size_once_instead_of_every_keystroke() {
         run_in_engine(|| {
-            let signals = RexFeedSignals { ready: signal(false), unsupported: signal(false), text_rev: signal(0) };
             let key = ("rex".to_owned(), "session:1".to_owned(), "block:1".to_owned());
             let mut feed = RexTerminalFeed::default();
             let mount_id = feed.mount(key.clone(), component_ref::<Terminal>());
-            feed.sized(mount_id, 50, 20, signals);
+            feed.sized(mount_id, 50, 20);
             feed.panes.get_mut(&key).unwrap().phase = StreamPhase::Unsupported;
 
             assert_eq!(feed.claim_size(&key), Some((50, 20)));
@@ -789,7 +834,6 @@ mod tests {
     #[test]
     fn multi_pane_targets_track_independent_viewports_and_preserve_existing_streams_on_focus_change() {
         run_in_engine(|| {
-            let signals = RexFeedSignals { ready: signal(false), unsupported: signal(false), text_rev: signal(0) };
             let key_a = ("rex".to_owned(), "session:1".to_owned(), "block:a".to_owned());
             let key_b = ("rex".to_owned(), "session:1".to_owned(), "block:b".to_owned());
             let mut feed = RexTerminalFeed::default();
@@ -797,8 +841,8 @@ mod tests {
             assert!(feed.set_targets(Some(key_a.clone()), &[key_a.clone(), key_b.clone()], false));
             let id_a = feed.mount(key_a.clone(), component_ref::<Terminal>());
             let id_b = feed.mount(key_b.clone(), component_ref::<Terminal>());
-            assert!(feed.sized(id_a, 80, 30, signals).resized);
-            assert!(feed.sized(id_b, 60, 30, signals).resized);
+            assert!(feed.sized(id_a, 80, 30).resized);
+            assert!(feed.sized(id_b, 60, 30).resized);
             assert_eq!(feed.viewport_size_for(&key_a), Some((80, 30)));
             assert_eq!(feed.viewport_size_for(&key_b), Some((60, 30)));
 
@@ -806,6 +850,9 @@ mod tests {
             feed.set_targets(Some(key_b.clone()), &[key_a.clone(), key_b.clone()], false);
             assert_eq!(feed.viewport_size_for_target(), Some((60, 30)));
             assert_eq!(feed.viewport_size_for(&key_a), Some((80, 30)));
+            // Case-insensitive host_id lookup works consistently across feed queries.
+            let upper_a = ("REX".to_owned(), "session:1".to_owned(), "block:a".to_owned());
+            assert_eq!(feed.viewport_size_for(&upper_a), Some((80, 30)));
         });
     }
 }

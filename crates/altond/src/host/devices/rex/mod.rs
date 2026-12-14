@@ -360,6 +360,7 @@ pub(in crate::host) struct RexBridge {
     blocked_push_hold_ms: AtomicU64,
     auth_signing_in_poll_ms: AtomicU64,
     pane_events: broadcast::Sender<(String, String, String)>,
+    resize_events: broadcast::Sender<(String, String, String)>,
     stream_hub: std::sync::OnceLock<Arc<RexStreamHub>>,
     config_notify: Arc<Notify>,
     list_refresh: Arc<Notify>,
@@ -376,6 +377,7 @@ impl RexBridge {
             runtimes.insert(cfg.id.clone(), HostRuntime::default());
         }
         let (pane_events, _) = broadcast::channel(128);
+        let (resize_events, _) = broadcast::channel(128);
         let bridge = Arc::new(Self {
             shared,
             pairing,
@@ -401,6 +403,7 @@ impl RexBridge {
             blocked_push_hold_ms: AtomicU64::new(REX_BLOCKED_PUSH_HOLD_MS),
             auth_signing_in_poll_ms: AtomicU64::new(REX_AUTH_SIGNING_IN_POLL_MS),
             pane_events,
+            resize_events,
             stream_hub: std::sync::OnceLock::new(),
             config_notify: Arc::new(Notify::new()),
             list_refresh: Arc::new(Notify::new()),
@@ -439,6 +442,12 @@ impl RexBridge {
     /// Rex pane emits a terminal event or receives input from Alton.
     pub(in crate::host) fn subscribe_pane_events(&self) -> broadcast::Receiver<(String, String, String)> {
         self.pane_events.subscribe()
+    }
+
+    /// Subscribes to `(host_id, session_id, block_id)` resize notifications for `vt_only` fallback
+    /// watchers without triggering metadata snapshot polls mid-`SIGWINCH` redraw on live streams.
+    pub(in crate::host) fn subscribe_resize_events(&self) -> broadcast::Receiver<(String, String, String)> {
+        self.resize_events.subscribe()
     }
 
     pub(in crate::host) fn attach_session_sender(&self, sender: SessionSender) {

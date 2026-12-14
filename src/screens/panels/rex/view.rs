@@ -2,7 +2,11 @@
 //! terminal viewport (with mobile accessory key bar and blocked-state quick actions), and centered
 //! **New Rex pane** form.
 
-use std::{cell::Cell, collections::HashMap, rc::Rc};
+use std::{
+    cell::{Cell, RefCell},
+    collections::HashMap,
+    rc::Rc,
+};
 
 use alton_proto::{RexAddMode, RexLayoutNode, RexPaneSnapshot, RexSplitDirection, RexSplitSide, clean_rex_pwd};
 use nsh_base::{MenuButtonItem, TerminalApi, TerminalEvent, input, tab as base_tab, tabs as base_tabs, theme};
@@ -14,9 +18,7 @@ use super::{
     create::new_pane_view,
     default_float_bounds, disambiguate_pane_titles, disambiguate_window_titles, fallback_after_pane_close,
     fallback_after_window_close,
-    prompt::{
-        BlockedMode, PromptAction, attention_caption, blocked_signature, classify_blocked_prompt, encode_prompt_action,
-    },
+    prompt::{BlockedBannerState, BlockedMode, BlockedPromptStabilizer, PromptAction, encode_prompt_action},
     session_panes, session_windows,
     split::{bind_terminal_autofocus as bind_autofocus, empty_state_with_action, rex_split_stage},
 };
@@ -334,30 +336,29 @@ fn detail_session(desk: Desk, host: Host, open: Open, initial_target: RexTarget)
         }
     });
 
+    let blocked_stabilizer = Rc::new(RefCell::new(BlockedPromptStabilizer::default()));
     let blocked_state = computed(move || {
         if !is_blocked.get() {
+            blocked_stabilizer.borrow_mut().reset();
             return None;
         }
         let _ = host.rex_text_rev();
         let key = active_target.with(|t| t.key());
         snapshot_memo.with(|s| {
-            let snap = s.as_ref()?;
+            let Some(snap) = s.as_ref() else {
+                blocked_stabilizer.borrow_mut().reset();
+                return None;
+            };
             let kind = snap.program_kind.as_deref();
             let detail = snap.program_detail.as_deref();
             let live_text = host.rex_terminal_text_for(&key);
-            let screen = live_text.as_deref().or_else(|| (!snap.output.is_empty()).then_some(snap.output.as_str()));
-            if alton_proto::notice::is_rex_transient_auth_progress(kind, detail, screen) {
-                return None;
-            }
-            let mode = classify_blocked_prompt(kind, detail, screen);
-            let caption = attention_caption(kind, detail, &mode);
-            let sig = blocked_signature(kind, detail, screen);
-            Some((sig, caption, mode))
+            let snap_output = (!snap.output.is_empty()).then_some(snap.output.as_str());
+            blocked_stabilizer.borrow_mut().resolve(&key, kind, detail, live_text.as_deref(), snap_output)
         })
     });
 
     let quiet_current_blocked: Rc<dyn Fn()> = Rc::new(move || {
-        if let Some((sig, _, _)) = blocked_state.get_untracked() {
+        if let Some(BlockedBannerState { sig, .. }) = blocked_state.get_untracked() {
             dismissed_sig.set(Some(sig));
         }
     });
@@ -422,7 +423,7 @@ fn detail_session(desk: Desk, host: Host, open: Open, initial_target: RexTarget)
     let blocked_reply = send_reply_active;
     let blocked_alive = alive.clone();
     let attention_strip = dynamic(move || {
-        let (sig, caption, mode) = blocked_state.get()?;
+        let BlockedBannerState { sig, caption, mode } = blocked_state.get()?;
         if dismissed_sig.with(|d| d.as_deref() == Some(sig.as_str())) {
             return None;
         }

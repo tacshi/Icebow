@@ -388,6 +388,7 @@ impl Following {
                     let mut last_vt_fallback: Option<Vec<u8>> = None;
                     let mut last_error: Option<String> = None;
                     let mut vt_events = host.subscribe_rex_pane_events();
+                    let mut resize_events = host.subscribe_rex_resize_events();
                     let mut resolved_key: Option<(String, String, String)> = None;
 
                     loop {
@@ -474,6 +475,25 @@ impl Following {
                                         if matches {
                                             tokio::time::sleep(VT_EVENT_DEBOUNCE).await;
                                             while vt_events.try_recv().is_ok() {}
+                                            while resize_events.try_recv().is_ok() {}
+                                            true
+                                        } else {
+                                            false
+                                        }
+                                    }
+                                    Err(RecvError::Lagged(_)) => true,
+                                    Err(RecvError::Closed) => return,
+                                },
+                                ev = resize_events.recv() => match ev {
+                                    Ok((ev_host, ev_session, ev_block)) => {
+                                        let matches = match &resolved_key {
+                                            Some((h, s, b)) => ev_host == *h && ev_session == *s && ev_block == *b,
+                                            None => ev_session == session && block.as_deref().is_none_or(|b| b == ev_block),
+                                        };
+                                        if matches {
+                                            tokio::time::sleep(VT_EVENT_DEBOUNCE).await;
+                                            while vt_events.try_recv().is_ok() {}
+                                            while resize_events.try_recv().is_ok() {}
                                             true
                                         } else {
                                             false
