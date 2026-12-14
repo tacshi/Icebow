@@ -30,10 +30,10 @@ pub(super) use super::{
 use crate::{
     desk::Desk,
     host::Host,
-    keybindings::{ActionId, RemoteNavZone},
+    keybindings::{ActionId, NavZone},
     screens::terminal::keys,
     ui::{
-        Corner, INSTANT, Icon, Ink, MinimapPulse, RemoteFocusable, STRONG, Size, SwipeRule, TerminalDockTab,
+        Corner, INSTANT, Icon, Ink, MinimapPulse, NavFocusable, STRONG, Size, SwipeRule, TerminalDockTab,
         TerminalMiniPane, Type, Variant, action_tooltip, button, compact, corner, hint_on, icon, icon_of,
         icon_text_button, ink, label, panes, path_line, small, small_icon_button, small_icon_button_of,
         swipe_committed, swipe_exit, swipe_spring, system_menu, terminal_minimap_hud, terminal_tab_dock,
@@ -1098,8 +1098,8 @@ pub(super) fn top_bar_windows_strip(
         .test_id("rex-pane-add")
         .disabled(adding)
         .on_press(move || on_add())
-        .remote_focus_scoped_when(
-            RemoteNavZone::Session,
+        .nav_focus_scoped_when(
+            NavZone::Session,
             0,
             190,
             false,
@@ -1148,7 +1148,7 @@ pub(super) fn top_bar_windows_strip(
                 .size(px(20.0))
                 .test_id(&close_key)
                 .on_press(move || on_close(close_window.clone()))
-                .remote_focus_scoped(RemoteNavZone::Session, 0, order + 5, false, move || {
+                .nav_focus_scoped(NavZone::Session, 0, order + 5, false, move || {
                     on_close_remote(close_window_remote.clone());
                     true
                 });
@@ -1181,7 +1181,7 @@ pub(super) fn top_bar_windows_strip(
                         on_select(target.clone());
                     }
                 })
-                .remote_focus_scoped(RemoteNavZone::Session, 0, order, false, move || {
+                .nav_focus_scoped(NavZone::Session, 0, order, false, move || {
                     if let Some(ref target) = pick_target_remote {
                         on_select_remote(target.clone());
                     }
@@ -1481,7 +1481,7 @@ pub(super) fn context_strip_view(
             .child(hint_on("Continue in Alton", Placement::Bottom))
             .test_id("rex-continue-alton")
             .on_press(move || desktop_continue())
-            .remote_focus_scoped(RemoteNavZone::Session, 1, 100, true, move || {
+            .nav_focus_scoped(NavZone::Session, 1, 100, true, move || {
                 desktop_continue_remote();
                 true
             })
@@ -1494,8 +1494,8 @@ pub(super) fn context_strip_view(
             .test_id("rex-refresh-pane")
             .disabled(move || loading)
             .on_press(move || desktop_reconnect())
-            .remote_focus_scoped_when(
-                RemoteNavZone::Session,
+            .nav_focus_scoped_when(
+                NavZone::Session,
                 1,
                 120,
                 false,
@@ -1524,8 +1524,8 @@ pub(super) fn context_strip_view(
             .test_id("rex-split-right")
             .disabled(adding_pane)
             .on_press(move || desktop_split_r())
-            .remote_focus_scoped_when(
-                RemoteNavZone::Session,
+            .nav_focus_scoped_when(
+                NavZone::Session,
                 1,
                 140,
                 false,
@@ -1544,8 +1544,8 @@ pub(super) fn context_strip_view(
             .test_id("rex-split-down")
             .disabled(adding_pane)
             .on_press(move || desktop_split_d())
-            .remote_focus_scoped_when(
-                RemoteNavZone::Session,
+            .nav_focus_scoped_when(
+                NavZone::Session,
                 1,
                 160,
                 false,
@@ -1564,8 +1564,8 @@ pub(super) fn context_strip_view(
             .test_id("rex-float-pane")
             .disabled(move || !can_float)
             .on_press(move || desktop_float())
-            .remote_focus_scoped_when(
-                RemoteNavZone::Session,
+            .nav_focus_scoped_when(
+                NavZone::Session,
                 1,
                 180,
                 false,
@@ -1726,7 +1726,7 @@ pub(super) fn blocked_attention_banner(caption: String, mode: BlockedMode, callb
             small_icon_button(Icon::Close, || "Dismiss attention banner".into())
                 .test_id("rex-attention-dismiss")
                 .on_press(move || dismiss_cb())
-                .remote_focus_scoped(RemoteNavZone::Session, 2, 900, false, move || {
+                .nav_focus_scoped(NavZone::Session, 2, 900, false, move || {
                     dismiss_remote();
                     true
                 })
@@ -1754,8 +1754,8 @@ pub(super) fn blocked_attention_banner(caption: String, mode: BlockedMode, callb
                     button(Variant::Primary, btn_size, "Type in terminal")
                         .test_id("rex-auth-focus")
                         .on_press(move || focus_cb())
-                        .remote_focus_ring_scoped_when(
-                            RemoteNavZone::Session,
+                        .nav_focus_ring_scoped_when(
+                            NavZone::Session,
                             3,
                             10,
                             true,
@@ -1771,7 +1771,7 @@ pub(super) fn blocked_attention_banner(caption: String, mode: BlockedMode, callb
                         .test_id("rex-quick-ctrl-c")
                         .accessibility_label(|| Some("Cancel with Control C".into()))
                         .on_press(move || cancel_cb("\u{0003}"))
-                        .remote_focus_scoped(RemoteNavZone::Session, 3, 20, false, move || {
+                        .nav_focus_scoped(NavZone::Session, 3, 20, false, move || {
                             cancel_remote("\u{0003}");
                             true
                         }),
@@ -1800,8 +1800,8 @@ pub(super) fn blocked_attention_banner(caption: String, mode: BlockedMode, callb
                         .test_id(&format!("rex-choice-{idx}"))
                         .accessibility_label(move || Some(spoken.clone()))
                         .on_press(move || select_cb(&action))
-                        .remote_focus_ring_scoped_when(
-                            RemoteNavZone::Session,
+                        .nav_focus_ring_scoped_when(
+                            NavZone::Session,
                             3,
                             order,
                             opt.is_primary,
@@ -1822,7 +1822,7 @@ pub(super) fn blocked_attention_banner(caption: String, mode: BlockedMode, callb
                     button(Variant::Ghost, btn_size, "Reply\u{2026}")
                         .test_id("rex-reply-toggle")
                         .on_press(move || force_reply.set(true))
-                        .remote_focus_scoped(RemoteNavZone::Session, 3, 200, false, move || {
+                        .nav_focus_scoped(NavZone::Session, 3, 200, false, move || {
                             force_reply.set(true);
                             true
                         }),
@@ -1832,7 +1832,7 @@ pub(super) fn blocked_attention_banner(caption: String, mode: BlockedMode, callb
                         .test_id("rex-quick-esc")
                         .accessibility_label(|| Some("Send Escape".into()))
                         .on_press(move || esc_cb("\x1b"))
-                        .remote_focus_scoped(RemoteNavZone::Session, 3, 210, false, move || {
+                        .nav_focus_scoped(NavZone::Session, 3, 210, false, move || {
                             esc_remote("\x1b");
                             true
                         }),
@@ -1842,7 +1842,7 @@ pub(super) fn blocked_attention_banner(caption: String, mode: BlockedMode, callb
                         .test_id("rex-quick-ctrl-c")
                         .accessibility_label(|| Some("Send Control C".into()))
                         .on_press(move || ctrl_c_cb("\u{0003}"))
-                        .remote_focus_scoped(RemoteNavZone::Session, 3, 220, false, move || {
+                        .nav_focus_scoped(NavZone::Session, 3, 220, false, move || {
                             ctrl_c_remote("\u{0003}");
                             true
                         }),

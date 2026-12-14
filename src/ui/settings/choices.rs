@@ -9,9 +9,9 @@ use nsh_system_controls::{SegmentedControlItem, segmented_control};
 
 use super::rows::{card, row_button, setting};
 use crate::{
-    keybindings::{RemoteNavZone, current_remote_focus_scope, remote_focus_scope},
+    keybindings::{NavZone, current_focus_scope, focus_scope},
     ui::{
-        button::{RemoteFocusable, Size, focus_ring, system_menu},
+        button::{NavFocusable, Size, focus_ring, system_menu},
         icons::{Icon, icon},
         motion,
         text::{Type, label},
@@ -60,7 +60,7 @@ fn segmented_icon_bar(
             .selected(on)
             .accessibility_label(says)
             .on_press(move || on_choose(key))
-            .remote_focus_in_scope(2, 100, false, move || {
+            .nav_focus_in_scope(2, 100, false, move || {
                 on_choose(key);
                 true
             })
@@ -121,7 +121,7 @@ fn segmented_text_bar(
         tab()
             .selected(on)
             .on_press(move || on_choose(key))
-            .remote_focus_in_scope(2, 100, false, move || {
+            .nav_focus_in_scope(2, 100, false, move || {
                 on_choose(key);
                 true
             })
@@ -422,7 +422,7 @@ pub fn ways(
                 view().flex_shrink_0().pr(px(10.0)).child(
                     row_button(move || way.with(|way| way.act.clone()), false)
                         .on_press(move || on_act(&key))
-                        .remote_focus_in_trap(2, 200, false, move || {
+                        .nav_focus_in_trap(2, 200, false, move || {
                             on_act(&key_remote);
                             true
                         }),
@@ -448,7 +448,7 @@ pub fn ways(
             .disabled_style(|s| s.opacity(0.55))
             .accessibility_label(spoken)
             .on_press(move || on_choose(&key))
-            .remote_focus_in_trap_when(
+            .nav_focus_in_trap_when(
                 2,
                 100,
                 false,
@@ -630,7 +630,7 @@ fn pick_popover(
     } else {
         (Placement::Bottom, Align::End, 280.0)
     };
-    let parent_zone = current_remote_focus_scope().map_or(RemoteNavZone::Session, |s| s.zone);
+    let parent_zone = current_focus_scope().map_or(NavZone::Session, |s| s.zone);
     let list = move || {
         let row = move |one: ReadSignal<Pick>, idx: ReadSignal<usize>| {
             let key = one.with_untracked(|one| one.key.clone());
@@ -672,7 +672,7 @@ fn pick_popover(
                     listed.set(false);
                     on_pick(&key);
                 })
-                .remote_focus_scoped(parent_zone, row_num, 0, initial_chosen || row_num == 0, move || {
+                .nav_focus_scoped(parent_zone, row_num, 0, initial_chosen || row_num == 0, move || {
                     listed.set(false);
                     on_pick(&key_remote);
                     true
@@ -687,7 +687,7 @@ fn pick_popover(
                         .child(icon(Icon::Check, 16.0)),
                 )
         };
-        remote_focus_scope(
+        focus_scope(
             parent_zone,
             move || listed.get(),
             true,
@@ -710,7 +710,7 @@ fn pick_popover(
             },
         )
     };
-    let trigger = trigger.remote_focus_in_scope_when(
+    let trigger = trigger.nav_focus_in_scope_when(
         2,
         100,
         false,

@@ -11,14 +11,14 @@ use nsh_core::{LayoutAnimation, LayoutCurve, LayoutTransition, prelude::*, time:
 use crate::{
     desk::Desk,
     host::Host,
-    keybindings::{ActionId, RemoteMode, RemoteNavZone, current_keybindings, remote_focus_scope},
+    keybindings::{ActionId, NavMode, NavZone, current_keybindings, focus_scope},
     stage::{
         GitHubSurfaceProbe, MIN_SPLIT_TOTAL_HEIGHT, MIN_STAGE_WIDTH, Presentation, Shown, Stage, Surface,
         SurfaceContext, SurfaceId, clamp_split_ratio, clamp_stage_width, should_close_github_surface,
         should_close_session_surface, should_park_side,
     },
     ui::{
-        BASE, Corner, INSTANT, Icon, Ink, LineField, MARGIN, RemoteFocusable, SwipeRule, Type, across_width, arriving,
+        BASE, Corner, INSTANT, Icon, Ink, LineField, MARGIN, NavFocusable, SwipeRule, Type, across_width, arriving,
         compact, corner, icon_of, ink, label, panes, room_above, room_below, small_icon_button, stage_moves,
         swipe_committed, swipe_exit, swipe_spring, wide_stage,
     },
@@ -435,8 +435,8 @@ fn fill_button(stage: Stage, focusable: impl Fn() -> bool + Copy + 'static) -> i
         let full = stage.is_full();
         let (glyph, name) = if full { (Icon::Shrink, "Back to a window") } else { (Icon::Expand, "Fill the window") };
         untracked(|| {
-            tool(glyph, name).on_press(move || stage.toggle_full()).remote_focus_scoped_when(
-                RemoteNavZone::Stage,
+            tool(glyph, name).on_press(move || stage.toggle_full()).nav_focus_scoped_when(
+                NavZone::Stage,
                 0,
                 800,
                 false,
@@ -457,8 +457,8 @@ fn close_button(
 ) -> impl IntoElement {
     let on_close = std::rc::Rc::new(on_close);
     let close_for_remote = std::rc::Rc::clone(&on_close);
-    small_icon_button(Icon::Close, label_text).on_press(move || on_close()).remote_focus_scoped_when(
-        RemoteNavZone::Stage,
+    small_icon_button(Icon::Close, label_text).on_press(move || on_close()).nav_focus_scoped_when(
+        NavZone::Stage,
         0,
         900,
         false,
@@ -523,7 +523,7 @@ fn switcher_bar(
                 .accessibility_label(move || Some(title.get()))
                 .test_id(&tab_test_id)
                 .on_press(move || stage.focus_surface(switch_to.clone()))
-                .remote_focus_scoped_when(RemoteNavZone::Stage, 0, order, false, focusable, move || {
+                .nav_focus_scoped_when(NavZone::Stage, 0, order, false, focusable, move || {
                     stage.focus_surface(switch_remote.clone());
                     true
                 })
@@ -547,8 +547,8 @@ fn switcher_bar(
                     stage.toggle_split_below(candidate);
                 }
             };
-            small_icon_button(Icon::Stacked, || "Split below".into()).on_press(do_split).remote_focus_scoped_when(
-                RemoteNavZone::Stage,
+            small_icon_button(Icon::Stacked, || "Split below".into()).on_press(do_split).nav_focus_scoped_when(
+                NavZone::Stage,
                 0,
                 750,
                 false,
@@ -565,8 +565,8 @@ fn switcher_bar(
             animate_split();
             stage.unsplit();
         };
-        small_icon_button(Icon::Stacked, || "Unsplit panel".into()).on_press(do_unsplit).remote_focus_scoped_when(
-            RemoteNavZone::Stage,
+        small_icon_button(Icon::Stacked, || "Unsplit panel".into()).on_press(do_unsplit).nav_focus_scoped_when(
+            NavZone::Stage,
             0,
             750,
             false,
@@ -677,8 +677,8 @@ fn surface_pane(
         .style_when(move || owns_chrome.get(), |s| s.pointer_events(PointerEvents::BoxNone))
         .style_when(move || !active.get(), |s| s.hidden())
         .style_when(move || is_split_bottom.get(), |s| s.border_t(px(1.0)).border_color(|| theme().border.opacity(0.6)))
-        .child(remote_focus_scope(
-            RemoteNavZone::Stage,
+        .child(focus_scope(
+            NavZone::Stage,
             move || active.get(),
             false,
             None,
@@ -748,17 +748,10 @@ fn surface_pane(
                             };
                             small_icon_button(Icon::Stacked, || "Unsplit panel".into())
                                 .on_press(do_unsplit)
-                                .remote_focus_scoped_when(
-                                    RemoteNavZone::Stage,
-                                    0,
-                                    700,
-                                    false,
-                                    header_focusable,
-                                    move || {
-                                        do_unsplit();
-                                        true
-                                    },
-                                )
+                                .nav_focus_scoped_when(NavZone::Stage, 0, 700, false, header_focusable, move || {
+                                    do_unsplit();
+                                    true
+                                })
                         },
                     );
                     let fill = when(
@@ -1065,10 +1058,10 @@ fn docked_with(
         .child(when(move || !is_desktop() && visible.get(), touch_close_edge));
 
     let kb = current_keybindings();
-    let stage_remote_focused = move || kb.is_some_and(|kb| kb.remote_mode() == RemoteMode::Stage);
+    let stage_remote_focused = move || kb.is_some_and(|kb| kb.nav().mode() == NavMode::Stage);
     let stage_remote_nav = move || {
         kb.is_some_and(|kb| {
-            kb.remote_mode() == RemoteMode::Navigate && kb.remote_nav_zone() == crate::keybindings::RemoteNavZone::Stage
+            kb.nav().mode() == NavMode::Navigate && kb.nav().zone() == crate::keybindings::NavZone::Stage
         })
     };
     let panel = view()

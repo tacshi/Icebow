@@ -71,6 +71,7 @@ dependencies = [
  "alton-client",
  "alton-link",
  "alton-proto",
+ "alton-tv-remote",
  "altond",
  "block2",
  "dispatch2",
@@ -174,6 +175,19 @@ dependencies = [
  "iroh-relay",
  "rustls",
  "sha2 0.10.9",
+ "tokio",
+]
+
+[[package]]
+name = "alton-tv-remote"
+version = "0.1.0"
+dependencies = [
+ "dispatch2",
+ "log",
+ "objc2",
+ "objc2-app-kit",
+ "objc2-core-foundation",
+ "objc2-foundation",
  "tokio",
 ]
 

@@ -1295,10 +1295,11 @@ async fn built_in_plugins_seed_disabled_and_stay_deleted_across_restarts() {
     let mgr = PluginManager::open(&tmp, bridge.clone(), shared.clone()).unwrap();
 
     let catalog = mgr.built_in_catalog();
-    assert_eq!(catalog.len(), 5);
+    assert_eq!(catalog.len(), 6);
     assert!(!catalog.iter().any(|p| p.id == "ops-pulse" || p.id == "release-checklist"));
     assert!(catalog.iter().any(|p| p.id == "repo-memory"));
     assert!(catalog.iter().any(|p| p.id == "linear" && p.sources.contains(&"linear".to_owned())));
+    assert!(catalog.iter().any(|p| p.id == "tv-remote" && p.tier == PluginTier::Declarative));
 
     // Fresh host seeds only the 2 essential built-in plugins disabled, leaving optional ones installable.
     let seeded = mgr.list();
@@ -1338,6 +1339,17 @@ async fn built_in_plugins_seed_disabled_and_stay_deleted_across_restarts() {
     let optional = mgr2.install_built_in("sqlite-viewer").await.unwrap();
     assert!(optional.built_in);
     assert!(optional.enabled);
+
+    // Optional declarative `tv-remote` built-in installs on demand and persists its 3 config fields.
+    let tv = mgr2.install_built_in("tv-remote").await.unwrap();
+    assert!(tv.built_in);
+    assert!(tv.enabled);
+    assert_eq!(tv.tier, PluginTier::Declarative);
+    assert_eq!(tv.config_values.get("exclusive_capture"), Some(&json!(true)));
+    assert_eq!(tv.config_values.get("voice_release"), Some(&json!("confirm")));
+    assert_eq!(tv.config_values.get("background_mode"), Some(&json!("pause")));
+    let updated = mgr2.set_config("tv-remote", "voice_release", json!("auto_send")).await.unwrap();
+    assert_eq!(updated.config_values.get("voice_release"), Some(&json!("auto_send")));
 
     mgr2.shutdown().await;
     let _ = std::fs::remove_dir_all(&tmp);

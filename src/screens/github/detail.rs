@@ -14,15 +14,15 @@ use nsh_core::{keymap::When, prelude::*};
 
 use crate::{
     host::{GitHubAct, Host},
-    keybindings::{ActionId, CardHandlers, CardPriority, RemoteNavZone, current_keybindings},
+    keybindings::{ActionId, CardHandlers, CardPriority, NavZone, current_keybindings},
     stage::Presentation,
     timeline,
     ui::{
         GH_READING, GhCheckLogState, GhDetailTab, GitHubTone, Icon, Pick, PickStyle, STRONG, Size, SwipeRule, Type,
         Variant, action_button, button, gh_badge, gh_check_log_row, gh_check_row, gh_comment_card, gh_comment_composer,
         gh_detail_foot, gh_detail_head, gh_detail_tabs, gh_detail_tabs_in_stage, gh_file_diff_card, gh_merge_summary,
-        gh_meta_pill, gh_review_thread_card, gh_section_toggle, gh_session_link, gh_state, gh_status, label, pick,
-        remote_focus_ring, remote_focus_surface, swipe_committed, words_rise,
+        gh_meta_pill, gh_review_thread_card, gh_section_toggle, gh_session_link, gh_state, gh_status, label,
+        nav_focus_ring, nav_focus_surface, pick, swipe_committed, words_rise,
     },
 };
 
@@ -975,7 +975,7 @@ fn pull_offers(host: Host, mode: DetailMode, project: ProjectId, detail: &PullDe
             let method_focus = (in_stage && allowed_methods.with(|m| m.len() > 1))
                 .then(|| {
                     current_keybindings().map(|kb| {
-                        kb.register_remote_focus(RemoteNavZone::Stage, 2, 1, false, move || {
+                        kb.nav().register_focus(NavZone::Stage, 2, 1, false, move || {
                             if untracked(asked).is_some() {
                                 return false;
                             }
@@ -994,7 +994,7 @@ fn pull_offers(host: Host, mode: DetailMode, project: ProjectId, detail: &PullDe
             let method_control = allowed_methods.with(|m| m.len() > 1).then(|| {
                 view()
                     .rounded_md()
-                    .style_when(move || method_focus.is_some_and(|f| f.is_focused()), remote_focus_surface)
+                    .style_when(move || method_focus.is_some_and(|f| f.is_focused()), nav_focus_surface)
                     .child(pick(
                         PickStyle::Compact,
                         || "Merge method".into(),
@@ -1055,25 +1055,23 @@ fn pull_offers(host: Host, mode: DetailMode, project: ProjectId, detail: &PullDe
                 move || card_id.is_some_and(|id| current_keybindings().is_some_and(|kb| kb.is_active_card(id)));
             let confirm_focus = in_stage
                 .then(|| {
-                    current_keybindings()
-                        .map(|kb| kb.register_remote_focus(RemoteNavZone::Stage, 2, 0, true, do_confirm))
+                    current_keybindings().map(|kb| kb.nav().register_focus(NavZone::Stage, 2, 0, true, do_confirm))
                 })
                 .flatten();
             let cancel_focus = in_stage
                 .then(|| {
-                    current_keybindings()
-                        .map(|kb| kb.register_remote_focus(RemoteNavZone::Stage, 2, 2, false, do_cancel))
+                    current_keybindings().map(|kb| kb.nav().register_focus(NavZone::Stage, 2, 2, false, do_cancel))
                 })
                 .flatten();
             let says = move || if asked() == Some(GitHubAct::Merge) { "Merging\u{2026}" } else { "Confirm merge" };
             let confirm = action_button(Variant::Primary, Size::Sm, says, ActionId::CardPrimary, active)
-                .style_when(move || confirm_focus.is_some_and(|f| f.is_focused()), remote_focus_ring)
+                .style_when(move || confirm_focus.is_some_and(|f| f.is_focused()), nav_focus_ring)
                 .disabled(move || asked().is_some())
                 .on_press(move || {
                     let _ = do_confirm();
                 });
             let cancel = action_button(Variant::Default, Size::Sm, "Cancel", ActionId::CardReject, active)
-                .style_when(move || cancel_focus.is_some_and(|f| f.is_focused()), remote_focus_surface)
+                .style_when(move || cancel_focus.is_some_and(|f| f.is_focused()), nav_focus_surface)
                 .disabled(move || asked().is_some())
                 .on_press(move || {
                     let _ = do_cancel();
@@ -1125,27 +1123,25 @@ fn pull_offers(host: Host, mode: DetailMode, project: ProjectId, detail: &PullDe
             };
             let review_focus = in_stage
                 .then(|| {
-                    current_keybindings()
-                        .map(|kb| kb.register_remote_focus(RemoteNavZone::Stage, 2, 3, false, do_review))
+                    current_keybindings().map(|kb| kb.nav().register_focus(NavZone::Stage, 2, 3, false, do_review))
                 })
                 .flatten();
             let carry_focus = in_stage
                 .then(|| {
-                    current_keybindings().map(|kb| {
-                        kb.register_remote_focus(RemoteNavZone::Stage, 2, 2, !can_merge && !has_conflicts, do_carry)
-                    })
+                    current_keybindings()
+                        .map(|kb| kb.nav().register_focus(NavZone::Stage, 2, 2, !can_merge && !has_conflicts, do_carry))
                 })
                 .flatten();
             let review_btn = button(review_variant, Size::Sm, "Review PR")
                 .style_when(
                     move || review_focus.is_some_and(|f| f.is_focused()),
-                    if review_variant == Variant::Primary { remote_focus_ring } else { remote_focus_surface },
+                    if review_variant == Variant::Primary { nav_focus_ring } else { nav_focus_surface },
                 )
                 .on_press(move || {
                     let _ = do_review();
                 });
             let carry_btn = button(Variant::Default, Size::Sm, "Carry on / Fix")
-                .style_when(move || carry_focus.is_some_and(|f| f.is_focused()), remote_focus_surface)
+                .style_when(move || carry_focus.is_some_and(|f| f.is_focused()), nav_focus_surface)
                 .on_press(move || {
                     let _ = do_carry();
                 });
@@ -1182,25 +1178,24 @@ fn pull_offers(host: Host, mode: DetailMode, project: ProjectId, detail: &PullDe
             let conflict_focus = (in_stage && has_conflicts)
                 .then(|| {
                     current_keybindings()
-                        .map(|kb| kb.register_remote_focus(RemoteNavZone::Stage, 2, 1, true, resolve_conflicts))
+                        .map(|kb| kb.nav().register_focus(NavZone::Stage, 2, 1, true, resolve_conflicts))
                 })
                 .flatten();
             let merge_focus = (in_stage && can_merge)
                 .then(|| {
-                    current_keybindings()
-                        .map(|kb| kb.register_remote_focus(RemoteNavZone::Stage, 2, 0, true, open_merge))
+                    current_keybindings().map(|kb| kb.nav().register_focus(NavZone::Stage, 2, 0, true, open_merge))
                 })
                 .flatten();
             let conflict_btn = has_conflicts.then(|| {
                 action_button(Variant::Primary, Size::Sm, "Resolve conflicts", ActionId::CardPrimary, active)
-                    .style_when(move || conflict_focus.is_some_and(|f| f.is_focused()), remote_focus_ring)
+                    .style_when(move || conflict_focus.is_some_and(|f| f.is_focused()), nav_focus_ring)
                     .on_press(move || {
                         let _ = resolve_conflicts();
                     })
             });
             let merge_btn = can_merge.then(|| {
                 action_button(Variant::Primary, Size::Sm, "Merge PR", ActionId::CardPrimary, active)
-                    .style_when(move || merge_focus.is_some_and(|f| f.is_focused()), remote_focus_ring)
+                    .style_when(move || merge_focus.is_some_and(|f| f.is_focused()), nav_focus_ring)
                     .on_press(move || {
                         let _ = open_merge();
                     })

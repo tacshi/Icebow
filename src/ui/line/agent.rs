@@ -6,9 +6,9 @@ use nsh_core::prelude::*;
 
 use super::menu::tick;
 use crate::{
-    keybindings::{RemoteNavZone, remote_focus_scope},
+    keybindings::{NavZone, focus_scope},
     ui::{
-        button::{RemoteFocusable, focus_ring, system_menu},
+        button::{NavFocusable, focus_ring, system_menu},
         chip::{agent_chip, agent_spoken, unpraised},
         icons::{Icon, icon, icon_of},
         motion,
@@ -360,7 +360,7 @@ fn rail_tile(
         .accessibility_label(move || Some(spoken()))
         .child(tip(tip_text, Placement::Left))
         .on_press(move || on_press())
-        .remote_focus_scoped(RemoteNavZone::Session, 1, 0, false, move || {
+        .nav_focus_scoped(NavZone::Session, 1, 0, false, move || {
             on_press_remote();
             true
         })
@@ -401,7 +401,7 @@ fn segment_button(
         })
         .accessibility_label(move || Some(spoken()))
         .on_press(move || on_press())
-        .remote_focus_scoped(RemoteNavZone::Session, 4, 0, false, move || {
+        .nav_focus_scoped(NavZone::Session, 4, 0, false, move || {
             on_press_remote();
             true
         })
@@ -565,7 +565,7 @@ where
                         query.set(String::new());
                         starred.update(|on| *on = !*on);
                     })
-                    .remote_focus_scoped(RemoteNavZone::Session, 0, 10, false, move || {
+                    .nav_focus_scoped(NavZone::Session, 0, 10, false, move || {
                         query.set(String::new());
                         starred.update(|on| *on = !*on);
                         true
@@ -608,7 +608,7 @@ where
                             expanded_footer.set(None);
                             on_take(&key);
                         })
-                        .remote_focus_scoped(RemoteNavZone::Session, 0, 20, false, move || {
+                        .nav_focus_scoped(NavZone::Session, 0, 20, false, move || {
                             starred.set(false);
                             query.set(String::new());
                             expanded_footer.set(None);
@@ -876,8 +876,8 @@ where
                         let current = entry.get_untracked();
                         activate_entry(&current);
                     })
-                    .remote_focus_scoped(
-                        RemoteNavZone::Session,
+                    .nav_focus_scoped(
+                        NavZone::Session,
                         2,
                         index.get_untracked().min(u16::MAX as usize) as u16,
                         entry.with_untracked(|e| e.active),
@@ -922,7 +922,7 @@ where
                             })
                         })
                         .on_press(do_pin)
-                        .remote_focus_scoped(RemoteNavZone::Session, 2, 500, false, move || {
+                        .nav_focus_scoped(NavZone::Session, 2, 500, false, move || {
                             do_pin();
                             true
                         })
@@ -1043,8 +1043,8 @@ where
                             .style_when(is_chosen, |s| s.bg(|| tokens::ink(Ink::Selection)))
                             .accessibility_label(spoken)
                             .on_press(pick_choice)
-                            .remote_focus_scoped(
-                                RemoteNavZone::Session,
+                            .nav_focus_scoped(
+                                NavZone::Session,
                                 3,
                                 idx.get_untracked().min(u16::MAX as usize) as u16,
                                 false,
@@ -1276,7 +1276,7 @@ where
                             .style_when(is_open, |s| s.bg(|| theme().muted))
                             .accessibility_label(spoken)
                             .on_press(toggle_pill)
-                            .remote_focus_scoped(RemoteNavZone::Session, 4, 100, false, move || {
+                            .nav_focus_scoped(NavZone::Session, 4, 100, false, move || {
                                 toggle_pill();
                                 true
                             })
@@ -1369,7 +1369,7 @@ where
                                         motion::glides();
                                         expanded_footer.set(None);
                                     })
-                                    .remote_focus_scoped(RemoteNavZone::Session, 5, 100, is_chosen, move || {
+                                    .nav_focus_scoped(NavZone::Session, 5, 100, is_chosen, move || {
                                         on_choose(&opt_k_remote, &val_remote);
                                         motion::glides();
                                         expanded_footer.set(None);
@@ -1448,23 +1448,17 @@ where
                 .align(Align::Start)
                 .offset(px(8.0))
                 .margin(px(tokens::MARGIN))
-                .trigger(chip.remote_focus_scoped(
-                    crate::keybindings::RemoteNavZone::Session,
-                    1,
-                    200,
-                    false,
-                    move || {
-                        let next = !listed.get_untracked();
-                        if next {
-                            on_open();
-                        }
-                        listed.set(next);
-                        true
-                    },
-                ))
+                .trigger(chip.nav_focus_scoped(crate::keybindings::NavZone::Session, 1, 200, false, move || {
+                    let next = !listed.get_untracked();
+                    if next {
+                        on_open();
+                    }
+                    listed.set(next);
+                    true
+                }))
                 .child(dynamic(move || {
-                    remote_focus_scope(
-                        RemoteNavZone::Session,
+                    focus_scope(
+                        NavZone::Session,
                         move || listed.get(),
                         true,
                         Some(Rc::new(move || {

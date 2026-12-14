@@ -31,7 +31,7 @@ use workspace::{instructions, per_computer, permissions, projects};
 
 use crate::{
     desk::Desk,
-    keybindings::{RemoteNavZone, remote_focus_scope},
+    keybindings::{NavZone, focus_scope},
     ui::{
         BarButton, HostStatus, Icon, PageBar, Part, compact, grouped_here, grouped_page, overlay_presence, panes,
         result_closes, result_opens, settings_frame, settings_list, stack, stacked,
@@ -218,8 +218,8 @@ pub(crate) fn settings(desk: Desk, open: Open) -> AnyElement {
     });
     let (card_motion, backdrop_motion, on_screen) = overlay_presence(is_open, result_opens, result_closes);
     when(on_screen, move || {
-        remote_focus_scope(
-            RemoteNavZone::Session,
+        focus_scope(
+            NavZone::Session,
             is_open,
             true,
             Some(Rc::new(move || {

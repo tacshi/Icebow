@@ -15,11 +15,9 @@ use serde_json::{Value, json};
 use crate::{
     desk::Desk,
     host::Host,
-    keybindings::RemoteNavZone,
+    keybindings::NavZone,
     stage::{Presentation, Surface, SurfaceContext, SurfaceId, SurfaceScope, SurfaceSpec},
-    ui::{
-        Corner, INSTANT, Icon, RemoteFocusable, Size, Type, Variant, button, corner, icon_of, label, small_icon_button,
-    },
+    ui::{Corner, INSTANT, Icon, NavFocusable, Size, Type, Variant, button, corner, icon_of, label, small_icon_button},
 };
 
 mod localhost;
@@ -977,8 +975,8 @@ impl Surface for PreviewSurface {
             small_icon_button(Icon::ArrowLeft, || "Back".into())
                 .disabled(move || !can_go_back.get())
                 .on_press(move || web_ref.go_back())
-                .remote_focus_scoped_when(
-                    RemoteNavZone::Stage,
+                .nav_focus_scoped_when(
+                    NavZone::Stage,
                     0,
                     10,
                     false,
@@ -994,8 +992,8 @@ impl Surface for PreviewSurface {
             small_icon_button(Icon::ArrowRight, || "Forward".into())
                 .disabled(move || !can_go_forward.get())
                 .on_press(move || web_ref.go_forward())
-                .remote_focus_scoped_when(
-                    RemoteNavZone::Stage,
+                .nav_focus_scoped_when(
+                    NavZone::Stage,
                     0,
                     20,
                     false,
@@ -1032,7 +1030,7 @@ impl Surface for PreviewSurface {
                 if loading.get() { "Stop loading".into() } else { "Reload preview".into() }
             })
             .on_press(do_reload)
-            .remote_focus_scoped(RemoteNavZone::Stage, 0, 30, true, move || {
+            .nav_focus_scoped(NavZone::Stage, 0, 30, true, move || {
                 do_reload();
                 true
             }),
@@ -1129,7 +1127,7 @@ impl Surface for PreviewSurface {
                 })
                 .test_id("preview-pick-element")
                 .on_press(toggle_pick)
-                .remote_focus_scoped(RemoteNavZone::Stage, 0, 520, false, move || {
+                .nav_focus_scoped(NavZone::Stage, 0, 520, false, move || {
                     toggle_pick();
                     true
                 })
@@ -1187,7 +1185,7 @@ impl Surface for PreviewSurface {
                     })
                     .test_id("preview-errors-badge")
                     .on_press(quote_errors)
-                    .remote_focus_scoped(RemoteNavZone::Stage, 0, 500, false, move || {
+                    .nav_focus_scoped(NavZone::Stage, 0, 500, false, move || {
                         quote_errors();
                         true
                     })
@@ -1220,7 +1218,7 @@ impl Surface for PreviewSurface {
         let external_btn = small_icon_button(Icon::External, || SharedString::from("Open in system browser"))
             .test_id("preview-open-external")
             .on_press(open_external)
-            .remote_focus_scoped(RemoteNavZone::Stage, 0, 540, false, move || {
+            .nav_focus_scoped(NavZone::Stage, 0, 540, false, move || {
                 open_external();
                 true
             });

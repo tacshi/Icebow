@@ -7,11 +7,11 @@ use nsh_core::{desktop::WindowMode, element::desktop::current_window, prelude::*
 use crate::{
     desk::Desk,
     host::{Host, off_thread},
-    keybindings::{RemoteMode, RemoteNavZone, remote_focus_scope},
+    keybindings::{NavMode, NavZone, focus_scope},
     looking::Looking,
     ui::{
-        Corner, Icon, Ink, RemoteFocusable, Size, Type, Variant, animate_popover, button, check_option, corner,
-        filling, icon_button, icon_of, ink, label, picker_button, result_frame_with, screen_picture, secret_field,
+        Corner, Icon, Ink, NavFocusable, Size, Type, Variant, animate_popover, button, check_option, corner, filling,
+        icon_button, icon_of, ink, label, picker_button, result_frame_with, screen_picture, secret_field,
         small_icon_button, system_menu, waiting_icon_button,
     },
     unlock,
@@ -98,10 +98,10 @@ fn host_list(desk: Desk, active: Option<Host>, listed: Signal<bool>) -> impl Fn(
                 .test_id(&format!("look-at-screen-{}", host.key()))
                 .accessibility_label(move || Some(spoken()))
                 .on_press(pick_host)
-                .remote_focus_scoped(RemoteNavZone::Session, row_num, 0, chosen || row_num == 0, move || {
+                .nav_focus_scoped(NavZone::Session, row_num, 0, chosen || row_num == 0, move || {
                     pick_host();
                     if let Some(kb) = crate::keybindings::current_keybindings() {
-                        kb.set_remote_mode(RemoteMode::Session);
+                        kb.nav().set_mode(NavMode::Session);
                     }
                     true
                 })
@@ -124,8 +124,8 @@ fn host_list(desk: Desk, active: Option<Host>, listed: Signal<bool>) -> impl Fn(
                     || view().text_color(|| theme().foreground).child(icon_of(|| Icon::Check, 13.0)),
                 ))
         };
-        remote_focus_scope(
-            RemoteNavZone::Session,
+        focus_scope(
+            NavZone::Session,
             move || listed.get(),
             true,
             Some(Rc::new(move || {
@@ -160,7 +160,7 @@ pub(crate) fn toolbar_button(desk: Desk) -> impl IntoElement {
             let trigger = waiting_icon_button(Icon::Screen, move || button_name(desk), move || any_asking(desk))
                 .test_id("look-at-screen")
                 .selected(move || listed.get())
-                .remote_focus_scoped(crate::keybindings::RemoteNavZone::Session, 0, 400, false, move || {
+                .nav_focus_scoped(crate::keybindings::NavZone::Session, 0, 400, false, move || {
                     let hosts = untracked(|| screen_hosts(desk));
                     if hosts.len() == 1 {
                         listed.set(false);

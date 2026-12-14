@@ -5,9 +5,9 @@ use nsh_core::{LayoutAnimation, LayoutCurve, LayoutTransition, keymap::When, pla
 
 use super::LineField;
 use crate::{
-    keybindings::{RemoteNavZone, remote_focus_scope},
+    keybindings::{NavZone, focus_scope},
     ui::{
-        button::{LINE_BUTTON, RemoteFocusable, corner_icon_button, focus_ring, icon_button, system_menu},
+        button::{LINE_BUTTON, NavFocusable, corner_icon_button, focus_ring, icon_button, system_menu},
         icons::{Icon, icon},
         motion,
         text::{STRONG, Type, label},
@@ -298,7 +298,7 @@ pub fn add_menu(
             .focus_visible(focus_ring)
             .accessibility_label(way.says())
             .on_press(pick)
-            .remote_focus_scoped(RemoteNavZone::Session, row_num, 0, row_num == 0, move || {
+            .nav_focus_scoped(NavZone::Session, row_num, 0, row_num == 0, move || {
                 pick();
                 true
             })
@@ -307,8 +307,8 @@ pub fn add_menu(
             .child(way.keys().map(|keys| label(keys, Type::Micro).text_color(|| theme().muted_foreground)))
     };
     let list = move || {
-        remote_focus_scope(
-            RemoteNavZone::Session,
+        focus_scope(
+            NavZone::Session,
             move || listed.get(),
             true,
             Some(Rc::new(move || {
@@ -335,7 +335,7 @@ pub fn add_menu(
             untracked(|| {
                 plus(only.says())
                     .on_press(move || on_add(only))
-                    .remote_focus_scoped(crate::keybindings::RemoteNavZone::Session, 1, 100, false, move || {
+                    .nav_focus_scoped(crate::keybindings::NavZone::Session, 1, 100, false, move || {
                         on_add(only);
                         true
                     })
@@ -360,8 +360,8 @@ pub fn add_menu(
                     .align(Align::Start)
                     .offset(px(8.0))
                     .margin(px(tokens::MARGIN))
-                    .trigger(plus("Attach").selected(move || listed.get()).remote_focus_scoped(
-                        crate::keybindings::RemoteNavZone::Session,
+                    .trigger(plus("Attach").selected(move || listed.get()).nav_focus_scoped(
+                        crate::keybindings::NavZone::Session,
                         1,
                         100,
                         false,

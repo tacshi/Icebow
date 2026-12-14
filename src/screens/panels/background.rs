@@ -5,11 +5,9 @@ use nsh_core::{prelude::*, time::unix_ms};
 
 use crate::{
     host::Host,
-    keybindings::{RemoteNavZone, remote_focus_scope},
+    keybindings::{NavZone, focus_scope},
     timeline,
-    ui::{
-        Icon, Ink, RemoteFocusable, Type, dialog_frame, glyph_tile, ink, label, note, printout, row_button, tile_row,
-    },
+    ui::{Icon, Ink, NavFocusable, Type, dialog_frame, glyph_tile, ink, label, note, printout, row_button, tile_row},
 };
 
 const LOOK_AGAIN: Duration = Duration::from_secs(2);
@@ -121,7 +119,7 @@ pub(in crate::screens) fn background(host: Host) -> impl IntoElement {
                                             host.command(Call::StopTask { session, task: key.clone() });
                                         }
                                     })
-                                    .remote_focus_in_trap(row_num, 10, false, move || {
+                                    .nav_focus_in_trap(row_num, 10, false, move || {
                                         if let Some(session) = untracked(id) {
                                             host.command(Call::StopTask { session, task: key_remote.clone() });
                                         }
@@ -146,7 +144,7 @@ pub(in crate::screens) fn background(host: Host) -> impl IntoElement {
                         .px_2()
                         .accessibility_label(move || Some(SharedString::from(format!("Show what {} printed", name()))))
                         .on_press(move || host.look_at_task(Some(key.clone())))
-                        .remote_focus_in_trap(row_num, 0, row_num == 1, move || {
+                        .nav_focus_in_trap(row_num, 0, row_num == 1, move || {
                             host.look_at_task(Some(key_remote.clone()));
                             true
                         })
@@ -155,8 +153,8 @@ pub(in crate::screens) fn background(host: Host) -> impl IntoElement {
                 let shown = when(chosen, move || printed(host, task));
                 view().child(head).child(shown).into_element()
             };
-            remote_focus_scope(
-                RemoteNavZone::Session,
+            focus_scope(
+                NavZone::Session,
                 move || host.background().is_some(),
                 true,
                 Some(Rc::new(move || {

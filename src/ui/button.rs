@@ -76,16 +76,16 @@ pub(super) fn focus_ring(s: StyleRefinement) -> StyleRefinement {
     s.outline(px(2.0)).outline_color(|| theme().ring).outline_offset(px(2.0))
 }
 
-/// High-visibility `Ink::Live` focus outline shown on filled primary buttons focused by TV
-/// remote multi-zone Navigate mode.
-pub(crate) fn remote_focus_ring(s: StyleRefinement) -> StyleRefinement {
+/// High-visibility `Ink::Live` focus outline shown on filled primary buttons focused by spatial
+/// multi-zone Navigate mode.
+pub(crate) fn nav_focus_ring(s: StyleRefinement) -> StyleRefinement {
     s.outline(px(2.0)).outline_color(|| tokens::ink(Ink::Live)).outline_offset(px(2.0))
 }
 
 /// High-visibility inset `Ink::Live` ring and wash for chips, icon buttons, tabs, and non-primary
-/// controls focused by TV remote multi-zone Navigate mode. Drawn inside the control's bounds so
+/// controls focused by spatial multi-zone Navigate mode. Drawn inside the control's bounds so
 /// `overflow_hidden` parents and horizontal scroll strips never clip the focus indicator.
-pub(crate) fn remote_focus_surface(s: StyleRefinement) -> StyleRefinement {
+pub(crate) fn nav_focus_surface(s: StyleRefinement) -> StyleRefinement {
     s.bg(|| tokens::ink(Ink::LiveWash))
         .text_color(|| theme().foreground)
         .outline(px(2.0))
@@ -93,28 +93,28 @@ pub(crate) fn remote_focus_surface(s: StyleRefinement) -> StyleRefinement {
         .outline_offset(px(-2.0))
 }
 
-/// Extension helpers for wiring desktop `ButtonElement` controls into TV remote spatial Navigate
+/// Extension helpers for wiring desktop interactive controls into generalized spatial Navigate
 /// mode with automatic layout-bounds measurement, scroll-into-view, and focus highlight.
-pub(crate) trait RemoteFocusable: Sized {
-    /// Registers this button in TV remote Navigate mode using the nearest enclosing
-    /// [`crate::keybindings::RemoteFocusScope`] (falling back to `fallback_zone`), tracking live
-    /// layout bounds and scrolling into view on focus.
-    fn remote_focus_scoped(
+pub(crate) trait NavFocusable: Sized {
+    /// Registers this control in spatial Navigate mode using the nearest enclosing
+    /// [`crate::keybindings::FocusScope`] (falling back to `fallback_zone`), tracking live layout
+    /// bounds and scrolling into view on focus.
+    fn nav_focus_scoped(
         self,
-        fallback_zone: crate::keybindings::RemoteNavZone,
+        fallback_zone: crate::keybindings::NavZone,
         row: u8,
         order: u16,
         preferred: bool,
         on_activate: impl Fn() -> bool + 'static,
     ) -> Self {
-        self.remote_focus_scoped_when(fallback_zone, row, order, preferred, || true, on_activate)
+        self.nav_focus_scoped_when(fallback_zone, row, order, preferred, || true, on_activate)
     }
 
-    /// Same as [`Self::remote_focus_scoped`], gated by `enabled()` (combined with any enclosing
+    /// Same as [`Self::nav_focus_scoped`], gated by `enabled()` (combined with any enclosing
     /// scope's enabled gate).
-    fn remote_focus_scoped_when(
+    fn nav_focus_scoped_when(
         self,
-        fallback_zone: crate::keybindings::RemoteNavZone,
+        fallback_zone: crate::keybindings::NavZone,
         row: u8,
         order: u16,
         preferred: bool,
@@ -122,11 +122,11 @@ pub(crate) trait RemoteFocusable: Sized {
         on_activate: impl Fn() -> bool + 'static,
     ) -> Self;
 
-    /// Same as [`Self::remote_focus_scoped_when`], drawing an outer `Ink::Live` ring suited to
+    /// Same as [`Self::nav_focus_scoped_when`], drawing an outer `Ink::Live` ring suited to
     /// filled primary buttons (such as Send/Stop or Merge).
-    fn remote_focus_ring_scoped_when(
+    fn nav_focus_ring_scoped_when(
         self,
-        fallback_zone: crate::keybindings::RemoteNavZone,
+        fallback_zone: crate::keybindings::NavZone,
         row: u8,
         order: u16,
         preferred: bool,
@@ -135,20 +135,14 @@ pub(crate) trait RemoteFocusable: Sized {
     ) -> Self;
 
     /// Registers this control only when rendered inside an enclosing trapping
-    /// [`crate::keybindings::RemoteFocusScope`] (such as Settings, popovers, or modal dialogs),
+    /// [`crate::keybindings::FocusScope`] (such as Settings, popovers, or modal dialogs),
     /// leaving standalone/overlay uses (like Command Palette) untouched.
-    fn remote_focus_in_trap(
-        self,
-        row: u8,
-        order: u16,
-        preferred: bool,
-        on_activate: impl Fn() -> bool + 'static,
-    ) -> Self {
-        self.remote_focus_in_trap_when(row, order, preferred, || true, on_activate)
+    fn nav_focus_in_trap(self, row: u8, order: u16, preferred: bool, on_activate: impl Fn() -> bool + 'static) -> Self {
+        self.nav_focus_in_trap_when(row, order, preferred, || true, on_activate)
     }
 
-    /// Same as [`Self::remote_focus_in_trap`], additionally gated by `enabled()`.
-    fn remote_focus_in_trap_when(
+    /// Same as [`Self::nav_focus_in_trap`], additionally gated by `enabled()`.
+    fn nav_focus_in_trap_when(
         self,
         row: u8,
         order: u16,
@@ -156,16 +150,16 @@ pub(crate) trait RemoteFocusable: Sized {
         enabled: impl Fn() -> bool + 'static,
         on_activate: impl Fn() -> bool + 'static,
     ) -> Self {
-        if let Some(scope) = crate::keybindings::current_remote_focus_scope().filter(|s| s.trap) {
-            self.remote_focus_scoped_when(scope.zone, row, order, preferred, enabled, on_activate)
+        if let Some(scope) = crate::keybindings::current_focus_scope().filter(|s| s.trap) {
+            self.nav_focus_scoped_when(scope.zone, row, order, preferred, enabled, on_activate)
         } else {
             self
         }
     }
 
-    /// Same as [`Self::remote_focus_in_trap_when`], drawing an outer `Ink::Live` focus ring
+    /// Same as [`Self::nav_focus_in_trap_when`], drawing an outer `Ink::Live` focus ring
     /// suited to toggle switches and filled primary buttons.
-    fn remote_focus_ring_in_trap_when(
+    fn nav_focus_ring_in_trap_when(
         self,
         row: u8,
         order: u16,
@@ -173,28 +167,28 @@ pub(crate) trait RemoteFocusable: Sized {
         enabled: impl Fn() -> bool + 'static,
         on_activate: impl Fn() -> bool + 'static,
     ) -> Self {
-        if let Some(scope) = crate::keybindings::current_remote_focus_scope().filter(|s| s.trap) {
-            self.remote_focus_ring_scoped_when(scope.zone, row, order, preferred, enabled, on_activate)
+        if let Some(scope) = crate::keybindings::current_focus_scope().filter(|s| s.trap) {
+            self.nav_focus_ring_scoped_when(scope.zone, row, order, preferred, enabled, on_activate)
         } else {
             self
         }
     }
 
     /// Registers this control when rendered inside any enclosing
-    /// [`crate::keybindings::RemoteFocusScope`] (trapping modals, Stage surfaces, or scoped
-    /// panes), while leaving unscoped surfaces (like Command Palette) untouched.
-    fn remote_focus_in_scope(
+    /// [`crate::keybindings::FocusScope`] (trapping modals, Stage surfaces, or scoped panes),
+    /// while leaving unscoped surfaces (like Command Palette) untouched.
+    fn nav_focus_in_scope(
         self,
         row: u8,
         order: u16,
         preferred: bool,
         on_activate: impl Fn() -> bool + 'static,
     ) -> Self {
-        self.remote_focus_in_scope_when(row, order, preferred, || true, on_activate)
+        self.nav_focus_in_scope_when(row, order, preferred, || true, on_activate)
     }
 
-    /// Same as [`Self::remote_focus_in_scope`], additionally gated by `enabled()`.
-    fn remote_focus_in_scope_when(
+    /// Same as [`Self::nav_focus_in_scope`], additionally gated by `enabled()`.
+    fn nav_focus_in_scope_when(
         self,
         row: u8,
         order: u16,
@@ -202,21 +196,21 @@ pub(crate) trait RemoteFocusable: Sized {
         enabled: impl Fn() -> bool + 'static,
         on_activate: impl Fn() -> bool + 'static,
     ) -> Self {
-        if let Some(scope) = crate::keybindings::current_remote_focus_scope() {
-            self.remote_focus_scoped_when(scope.zone, row, order, preferred, enabled, on_activate)
+        if let Some(scope) = crate::keybindings::current_focus_scope() {
+            self.nav_focus_scoped_when(scope.zone, row, order, preferred, enabled, on_activate)
         } else {
             self
         }
     }
 }
 
-macro_rules! impl_remote_focusable {
+macro_rules! impl_nav_focusable {
     ($($elem:ty),+ $(,)?) => {
         $(
-            impl RemoteFocusable for $elem {
-                fn remote_focus_scoped_when(
+            impl NavFocusable for $elem {
+                fn nav_focus_scoped_when(
                     self,
-                    fallback_zone: crate::keybindings::RemoteNavZone,
+                    fallback_zone: crate::keybindings::NavZone,
                     row: u8,
                     order: u16,
                     preferred: bool,
@@ -230,7 +224,7 @@ macro_rules! impl_remote_focusable {
                         return self;
                     };
                     let el = element_ref();
-                    let handle = kb.register_remote_focus_scoped_when(
+                    let handle = kb.nav().register_focus_scoped_when(
                         fallback_zone,
                         row,
                         order,
@@ -242,12 +236,12 @@ macro_rules! impl_remote_focusable {
                     handle.measure_now();
                     self.element_ref(&el)
                         .on_layout(move |_: &Bounds<Points>| handle.measure_now())
-                        .style_when(move || handle.is_focused(), remote_focus_surface)
+                        .style_when(move || handle.is_focused(), nav_focus_surface)
                 }
 
-                fn remote_focus_ring_scoped_when(
+                fn nav_focus_ring_scoped_when(
                     self,
-                    fallback_zone: crate::keybindings::RemoteNavZone,
+                    fallback_zone: crate::keybindings::NavZone,
                     row: u8,
                     order: u16,
                     preferred: bool,
@@ -261,7 +255,7 @@ macro_rules! impl_remote_focusable {
                         return self;
                     };
                     let el = element_ref();
-                    let handle = kb.register_remote_focus_scoped_when(
+                    let handle = kb.nav().register_focus_scoped_when(
                         fallback_zone,
                         row,
                         order,
@@ -273,14 +267,14 @@ macro_rules! impl_remote_focusable {
                     handle.measure_now();
                     self.element_ref(&el)
                         .on_layout(move |_: &Bounds<Points>| handle.measure_now())
-                        .style_when(move || handle.is_focused(), remote_focus_ring)
+                        .style_when(move || handle.is_focused(), nav_focus_ring)
                 }
             }
         )+
     };
 }
 
-impl_remote_focusable!(ButtonElement, nsh_base::TabElement, nsh_base::SwitchElement);
+impl_nav_focusable!(ButtonElement, nsh_base::TabElement, nsh_base::SwitchElement);
 
 pub(super) fn mobile_hit_slop(height: f32, target: f32) -> EdgeInsets {
     let reach = ((target - height) / 2.0).max(0.0);
@@ -391,7 +385,7 @@ pub fn action_badge(
             return None;
         }
         let info = kb.primary_badge_info(action)?;
-        if info.is_remote && kb.remote_mode() == crate::keybindings::RemoteMode::Navigate {
+        if info.plugin_icon.is_some() && kb.nav().mode() == crate::keybindings::NavMode::Navigate {
             return None;
         }
         Some(info)
@@ -401,19 +395,25 @@ pub fn action_badge(
         move || {
             let text = move || badge().map(|b| b.label).unwrap_or_default();
             let is_pad = move || badge().is_some_and(|b| b.is_gamepad);
-            let is_remote = move || badge().is_some_and(|b| b.is_remote);
-            let is_hw = move || is_pad() || is_remote();
+            let plugin_icon = move || badge().and_then(|b| b.plugin_icon);
+            let is_hw = move || is_pad() || plugin_icon().is_some();
             let pad_icon = when(is_pad, move || {
                 view()
                     .flex_shrink_0()
                     .text_color(move || if on_primary { theme().primary_foreground } else { theme().muted_foreground })
                     .child(icon(Icon::Gamepad, 10.0))
             });
-            let remote_icon = when(is_remote, move || {
-                view()
-                    .flex_shrink_0()
-                    .text_color(move || if on_primary { theme().primary_foreground } else { theme().muted_foreground })
-                    .child(icon(Icon::Remote, 10.0))
+            let plug_icon = dynamic(move || {
+                plugin_icon().map(|ic| {
+                    view()
+                        .flex_shrink_0()
+                        .text_color(
+                            move || {
+                                if on_primary { theme().primary_foreground } else { theme().muted_foreground }
+                            },
+                        )
+                        .child(icon(ic, 10.0))
+                })
             });
             let chip = view()
                 .flex_row()
@@ -431,13 +431,13 @@ pub fn action_badge(
                 chip.border_color(|| theme().primary_foreground.opacity(0.35))
                     .bg(|| theme().primary_foreground.opacity(0.16))
                     .child(pad_icon)
-                    .child(remote_icon)
+                    .child(plug_icon)
                     .child(mono(text, Type::Micro).text_color(|| theme().primary_foreground))
             } else {
                 chip.border_color(|| theme().border)
                     .bg(move || if is_hw() { theme().muted } else { theme().background.opacity(0.85) })
                     .child(pad_icon)
-                    .child(remote_icon)
+                    .child(plug_icon)
                     .child(mono(text, Type::Micro).text_color(|| theme().muted_foreground))
             }
         },
@@ -823,7 +823,7 @@ pub fn update_button(stands: impl Fn() -> Updates + 'static, on_press: impl Fn()
                         .text_color(|| theme().foreground)
                     })
                     .on_press(on_press)
-                    .remote_focus_scoped(crate::keybindings::RemoteNavZone::Sidebar, 3, 30, false, move || {
+                    .nav_focus_scoped(crate::keybindings::NavZone::Sidebar, 3, 30, false, move || {
                         on_press();
                         true
                     })
@@ -849,7 +849,7 @@ pub fn update_button(stands: impl Fn() -> Updates + 'static, on_press: impl Fn()
                 .focus_visible(focus_ring)
                 .accessibility_label(|| Some(SharedString::from("Install updates")))
                 .on_press(on_press)
-                .remote_focus_scoped(crate::keybindings::RemoteNavZone::Sidebar, 3, 30, false, move || {
+                .nav_focus_scoped(crate::keybindings::NavZone::Sidebar, 3, 30, false, move || {
                     on_press();
                     true
                 })

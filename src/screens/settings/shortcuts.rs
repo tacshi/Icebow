@@ -1,13 +1,14 @@
-//! Settings → Shortcuts: keybinding profiles (Default, Gamepad, TV Remote), connected game
-//! controller status & legend style, couch/remote mode, card badge visibility, and live keyboard +
-//! gamepad binding editor.
+//! Settings → Shortcuts: keybinding profiles (Default, Gamepad, plus presets contributed by
+//! enabled input plugins), connected game controller status & legend style, couch mode, card badge
+//! visibility, and live keyboard + controller + plugin trigger editor.
 
 use nsh_base::{input, theme};
 use nsh_core::prelude::*;
 
 use crate::{
     desk::Desk,
-    keybindings::{ActionGroup, ActionId, BadgeMode, GlyphStyle, Preset, RemoteBackgroundMode, RemoteVoiceRelease},
+    keybindings::{ActionGroup, ActionId, BadgeMode, GlyphStyle, Preset},
+    plugins::DesktopPlugins,
     ui::{
         Corner, Icon, STRONG, SegmentedStyle, Size, Type, Variant, binding_chips, button, corner, group_of, icon,
         key_recorder, label, note, row_button, rule, segmented, setting, status_note, toggle,
@@ -15,37 +16,48 @@ use crate::{
 };
 
 pub(super) fn shortcuts(desk: Desk) -> impl IntoElement {
-    shortcuts_view(desk.keybindings())
+    shortcuts_view(desk.keybindings(), Some(desk.plugins()))
 }
 
-pub(crate) fn shortcuts_view(kb: crate::keybindings::Keybindings) -> impl IntoElement {
+pub(crate) fn shortcuts_view(kb: crate::keybindings::Keybindings, plugins: Option<DesktopPlugins>) -> impl IntoElement {
     let filter = signal(String::new());
     let recording_action: Signal<Option<ActionId>> = signal(None);
 
-    // Ensure recording flag stays cleared if Settings closes while a row recorder is active.
     cleanup(move || {
         kb.set_recording_flag(false);
     });
 
     // --- Profile & controller status -------------------------------------------------------
-    let presets = vec![
-        (Preset::Default.key(), None, Preset::Default.name()),
-        (Preset::Gamepad.key(), None, Preset::Gamepad.name()),
-        (Preset::TvRemote.key(), None, Preset::TvRemote.name()),
-    ];
-    let preset_control = segmented(
-        "Shortcut profile",
-        SegmentedStyle::Standard,
-        presets,
-        move || kb.preset().key(),
-        move |key| {
-            if let Some(preset) = Preset::from_key(key) {
-                recording_action.set(None);
-                kb.set_preset(preset);
-            }
-        },
-    );
-    let preset_about = move || SharedString::from(kb.preset().about());
+    let preset_control = dynamic(move || {
+        let mut presets: Vec<(&'static str, Option<Icon>, &'static str)> =
+            vec![("default", None, "Default"), ("gamepad", None, "Gamepad")];
+        for p in kb.plugin_presets() {
+            presets.push((p.key, None, p.name));
+        }
+        untracked(|| {
+            segmented(
+                "Shortcut profile",
+                SegmentedStyle::Standard,
+                presets,
+                move || {
+                    let eff = kb.effective_preset_key();
+                    if eff == "gamepad" {
+                        "gamepad"
+                    } else if let Some(p) = kb.plugin_presets().into_iter().find(|p| p.key == eff) {
+                        p.key
+                    } else {
+                        "default"
+                    }
+                },
+                move |key| {
+                    recording_action.set(None);
+                    kb.set_preset(Preset::from_key(key));
+                },
+            )
+            .into_element()
+        })
+    });
+    let preset_about = move || SharedString::from(kb.effective_preset_about());
 
     let pad_connected = move || kb.connected_pad().is_some();
     let pad_status = move || -> SharedString {
@@ -77,6 +89,8 @@ pub(crate) fn shortcuts_view(kb: crate::keybindings::Keybindings) -> impl IntoEl
             )
         },
     );
+
+    let plugin_status_rows = plugins.map(|p| p.shortcuts_status_rows(move || recording_action.set(None)));
 
     let glyph_options = vec![
         (GlyphStyle::Auto.key(), None, GlyphStyle::Auto.label()),
@@ -122,59 +136,12 @@ pub(crate) fn shortcuts_view(kb: crate::keybindings::Keybindings) -> impl IntoEl
         },
     );
 
-    let remote_connected = move || kb.connected_remote().is_some();
-    let remote_status = move || -> SharedString {
-        match kb.connected_remote() {
-            Some(info) if kb.remote_paused() => {
-                SharedString::from(format!("{} \u{00b7} Paused (Hold Power to resume)", info.name))
-            }
-            Some(info) if info.has_mic => {
-                SharedString::from(format!("{} \u{00b7} Connected (HID + BLE Mic ready)", info.name))
-            }
-            Some(info) => SharedString::from(format!("{} \u{00b7} Connected (HID)", info.name)),
-            None => SharedString::from("No native TV remote detected \u{00b7} Pair a Bluetooth TV remote anytime."),
-        }
-    };
-
-    let remote_status_row = when(
-        move || kb.show_remote_status(),
-        move || {
-            let switch_to_remote = when(
-                move || kb.connected_remote().is_some() && kb.preset() != Preset::TvRemote,
-                move || {
-                    button(Variant::Soft, Size::Xs, "Use TV Remote").test_id("shortcuts-use-remote").on_press(
-                        move || {
-                            recording_action.set(None);
-                            kb.accept_remote_prompt();
-                        },
-                    )
-                },
-            );
-            let pause_toggle = when(
-                move || kb.connected_remote().is_some(),
-                move || {
-                    button(Variant::Ghost, Size::Xs, move || {
-                        SharedString::from(if kb.remote_paused() { "Resume" } else { "Pause" })
-                    })
-                    .test_id("shortcuts-remote-pause")
-                    .on_press(move || kb.set_remote_paused(!kb.remote_paused()))
-                },
-            );
-            view().child(rule()).child(
-                status_note(remote_connected, remote_status)
-                    .test_id("shortcuts-remote-status")
-                    .child(pause_toggle)
-                    .child(switch_to_remote),
-            )
-        },
-    );
-
     let profile_group = group_of(
         "Profile",
         view()
             .child(setting("Preset", preset_about, preset_control, false))
             .child(controller_status_row)
-            .child(remote_status_row)
+            .child(plugin_status_rows)
             .child(glyph_row)
             .child(reset_all),
     );
@@ -198,11 +165,9 @@ pub(crate) fn shortcuts_view(kb: crate::keybindings::Keybindings) -> impl IntoEl
     );
     let badge_about = move || -> SharedString {
         if kb.show_controller_status() {
-            SharedString::from(
-                "Auto shows inline keycaps or controller badges once a controller, remote, or shortcut is used.",
-            )
+            SharedString::from("Auto shows inline keycaps or controller badges once a controller or shortcut is used.")
         } else {
-            SharedString::from("Auto shows inline keycaps on card buttons once a remote preset or shortcut is used.")
+            SharedString::from("Auto shows inline keycaps on card buttons once a shortcut or preset is used.")
         }
     };
 
@@ -227,68 +192,6 @@ pub(crate) fn shortcuts_view(kb: crate::keybindings::Keybindings) -> impl IntoEl
                     move |on| kb.set_arrival_guard_ms(if on { 300 } else { 0 }),
                 ),
                 false,
-            ))
-            .child(when(
-                move || kb.show_remote_status(),
-                move || {
-                    let voice_opts = vec![
-                        (RemoteVoiceRelease::Confirm.key(), None, RemoteVoiceRelease::Confirm.label()),
-                        (RemoteVoiceRelease::AutoSend.key(), None, RemoteVoiceRelease::AutoSend.label()),
-                    ];
-                    let voice_control = segmented(
-                        "Remote voice release",
-                        SegmentedStyle::Standard,
-                        voice_opts,
-                        move || kb.remote_voice_release().key(),
-                        move |key| {
-                            if let Some(mode) = RemoteVoiceRelease::from_key(key) {
-                                kb.set_remote_voice_release(mode);
-                            }
-                        },
-                    );
-                    let bg_opts = vec![
-                        (RemoteBackgroundMode::Pause.key(), None, RemoteBackgroundMode::Pause.label()),
-                        (RemoteBackgroundMode::WakeOnPower.key(), None, RemoteBackgroundMode::WakeOnPower.label()),
-                    ];
-                    let bg_control = segmented(
-                        "Remote while minimized",
-                        SegmentedStyle::Standard,
-                        bg_opts,
-                        move || kb.remote_background_mode().key(),
-                        move |key| {
-                            if let Some(mode) = RemoteBackgroundMode::from_key(key) {
-                                kb.set_remote_background_mode(mode);
-                            }
-                        },
-                    );
-                    view()
-                        .test_id("shortcuts-remote-options")
-                        .child(rule())
-                        .child(setting(
-                            "Exclusive remote capture",
-                            "Seize supported TV remotes while Alton is active so voice/media buttons never leak or beep.",
-                            toggle(
-                                "Exclusive remote capture",
-                                move || kb.remote_exclusive(),
-                                move |on| kb.set_remote_exclusive(on),
-                            ),
-                            false,
-                        ))
-                        .child(rule())
-                        .child(setting(
-                            "Remote voice button on release",
-                            "Review dictated text in the Line and tap OK to send, or auto-send after 1.2 s.",
-                            voice_control,
-                            false,
-                        ))
-                        .child(rule())
-                        .child(setting(
-                            "Remote while minimized",
-                            "Release the remote cleanly when Alton is minimized, or allow Power to bring Alton forward.",
-                            bg_control,
-                            false,
-                        ))
-                },
             )),
     );
 
@@ -328,13 +231,14 @@ pub(crate) fn shortcuts_view(kb: crate::keybindings::Keybindings) -> impl IntoEl
         let query = filter.get().trim().to_ascii_lowercase();
         let current_os = try_os().unwrap_or(nsh_core::platform::Os::Windows);
         let style = if query.is_empty() { GlyphStyle::Auto } else { kb.resolved_glyph_style() };
+        let _presets = kb.plugin_presets();
         untracked(|| {
             let mut rendered = Vec::new();
             for group in ActionGroup::ALL {
                 let actions: Vec<ActionId> = ActionId::ALL
                     .into_iter()
                     .filter(|&a| {
-                        if a.group() != group {
+                        if a.group() != group || !kb.action_visible(a) {
                             return false;
                         }
                         if query.is_empty() {
@@ -343,7 +247,7 @@ pub(crate) fn shortcuts_view(kb: crate::keybindings::Keybindings) -> impl IntoEl
                         let bindings_text: String = kb
                             .bindings_for(a)
                             .iter()
-                            .map(|b| format!("{} {}", b.canonical(), b.display(current_os, style)))
+                            .map(|b| format!("{} {}", b.canonical(), kb.format_binding(b, current_os, style)))
                             .collect::<Vec<_>>()
                             .join(" ");
                         let hay = format!("{} {} {} {}", a.label(), a.description(), a.id(), bindings_text)
