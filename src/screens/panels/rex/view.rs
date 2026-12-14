@@ -4,7 +4,7 @@
 
 use std::{cell::Cell, collections::HashMap, rc::Rc};
 
-use alton_proto::{RexAddMode, RexLayoutNode, RexPaneSnapshot, clean_rex_pwd};
+use alton_proto::{RexAddMode, RexLayoutNode, RexPaneSnapshot, RexSplitDirection, RexSplitSide, clean_rex_pwd};
 use nsh_base::{MenuButtonItem, TerminalApi, TerminalEvent, input, tab as base_tab, tabs as base_tabs, theme};
 use nsh_core::{geometry::Axis, prelude::*};
 
@@ -12,7 +12,8 @@ use super::{
     ActiveRex, DEFAULT_READ_LINES, Open, RexPaneRow, RexRowState, RexTarget, RexWindowView, compute_window_slots,
     continue_in_alton,
     create::new_pane_view,
-    disambiguate_pane_titles, disambiguate_window_titles, fallback_after_pane_close, fallback_after_window_close,
+    default_float_bounds, disambiguate_pane_titles, disambiguate_window_titles, fallback_after_pane_close,
+    fallback_after_window_close,
     prompt::{
         BlockedMode, PromptAction, attention_caption, blocked_signature, classify_blocked_prompt, encode_prompt_action,
     },
@@ -156,7 +157,8 @@ fn detail_session(desk: Desk, host: Host, open: Open, initial_target: RexTarget)
             label: String::new(),
             focused_block_id: Some(id.clone()),
             zoomed_block_id: None,
-            layout: RexLayoutNode::Block { block_id: id },
+            layout: Some(RexLayoutNode::Block { block_id: id }),
+            floating_layers: Vec::new(),
             panes: vec![RexPaneRow {
                 target: cur,
                 title: snap.as_ref().and_then(|s| s.title.clone()),
@@ -185,7 +187,8 @@ fn detail_session(desk: Desk, host: Host, open: Open, initial_target: RexTarget)
                     label: String::new(),
                     focused_block_id: Some(id.clone()),
                     zoomed_block_id: None,
-                    layout: RexLayoutNode::Block { block_id: id },
+                    layout: Some(RexLayoutNode::Block { block_id: id }),
+                    floating_layers: Vec::new(),
                     panes: vec![RexPaneRow {
                         target: cur,
                         title: None,
@@ -231,6 +234,47 @@ fn detail_session(desk: Desk, host: Host, open: Open, initial_target: RexTarget)
     let do_zoom_active: Rc<dyn Fn()> = Rc::new({
         let zoom = do_zoom_pane.clone();
         move || zoom(active_target.get_untracked())
+    });
+    let do_float_pane: Rc<dyn Fn(RexTarget)> = Rc::new(move |target: RexTarget| {
+        let win = active_window_memo.get_untracked();
+        if win.is_floating_block(&target.block_id) {
+            if let Some(anchor) = win.first_tiled_block_id() {
+                host.rex_move_pane(
+                    target.host_id,
+                    target.session_id,
+                    target.block_id,
+                    anchor,
+                    RexSplitDirection::Horizontal,
+                    RexSplitSide::After,
+                );
+            }
+        } else if win.tiled_pane_count() > 1 {
+            let bounds = default_float_bounds(win.floating_layers.len());
+            host.rex_float_pane(target.host_id, target.session_id, target.block_id, bounds);
+        }
+    });
+    let do_float_active: Rc<dyn Fn()> = Rc::new({
+        let float_pane = do_float_pane.clone();
+        move || float_pane(active_target.get_untracked())
+    });
+    let do_minimize_layer: Rc<dyn Fn(RexTarget, String)> = Rc::new(move |target: RexTarget, layer_id: String| {
+        let win = active_window_memo.get_untracked();
+        let next_focus = win
+            .first_tiled_block_id()
+            .and_then(|id| win.panes.iter().find(|p| p.target.block_id == id).map(|p| p.target.clone()));
+        host.rex_set_layer_state(target.host_id, target.session_id, layer_id, true, false);
+        if active_target.with_untracked(|cur| cur.block_id == target.block_id)
+            && let Some(next_target) = next_focus
+        {
+            open.focus_pane(desk, host, next_target);
+        }
+    });
+    let do_restore_layer: Rc<dyn Fn(RexTarget, String)> = Rc::new(move |target: RexTarget, layer_id: String| {
+        host.rex_set_layer_state(target.host_id.clone(), target.session_id.clone(), layer_id, false, true);
+        open.focus_pane(desk, host, target);
+    });
+    let do_raise_layer: Rc<dyn Fn(RexTarget, String)> = Rc::new(move |target: RexTarget, layer_id: String| {
+        host.rex_raise_layer(target.host_id, target.session_id, layer_id);
     });
     let do_close_pane: Rc<dyn Fn(RexTarget)> = Rc::new(move |closed: RexTarget| {
         let windows = session_windows_memo.get_untracked();
@@ -320,17 +364,21 @@ fn detail_session(desk: Desk, host: Host, open: Open, initial_target: RexTarget)
     let strip_add = do_add_window.clone();
     let strip_split_r = do_split_active_right;
     let strip_split_d = do_split_active_down;
+    let strip_float = do_float_active;
     let strip_zoom = do_zoom_active;
     let strip_close = do_close_pane.clone();
     let context_strip = dynamic(move || {
-        let (is_split, is_zoomed) = active_window_memo.with(|w| {
+        let cur_target = active_target.get();
+        let (is_split, is_zoomed, can_float) = active_window_memo.with(|w| {
             let split = w.panes.len() > 1;
-            (split, split && w.zoomed_block_id.is_some())
+            let tiled_count = w.tiled_pane_count();
+            let floating = w.is_floating_block(&cur_target.block_id);
+            let can_float = if floating { tiled_count >= 1 } else { tiled_count > 1 };
+            (split, split && w.zoomed_block_id.is_some(), can_float)
         });
         if !should_show_context_strip(is_desktop(), is_split, is_zoomed) {
             return None;
         }
-        let cur_target = active_target.get();
         let snapshot = snapshot_memo.get();
         let loading = cache.with(|c| c.pane_loading);
         let live = cache.with(|c| c.pane_live);
@@ -340,6 +388,7 @@ fn detail_session(desk: Desk, host: Host, open: Open, initial_target: RexTarget)
         let on_add = strip_add.clone();
         let on_split_r = strip_split_r.clone();
         let on_split_d = strip_split_d.clone();
+        let on_float = strip_float.clone();
         let on_zoom = strip_zoom.clone();
         let on_close = strip_close.clone();
         Some(untracked(|| {
@@ -354,12 +403,14 @@ fn detail_session(desk: Desk, host: Host, open: Open, initial_target: RexTarget)
                 show_continue,
                 is_split,
                 is_zoomed,
+                can_float,
                 copied,
                 adding_pane,
                 session_tabs_memo,
                 on_add,
                 on_split_r,
                 on_split_d,
+                on_float,
                 on_zoom,
                 on_close,
             )
@@ -469,6 +520,10 @@ fn detail_session(desk: Desk, host: Host, open: Open, initial_target: RexTarget)
             do_split_pane,
             do_close_pane,
             do_zoom_pane,
+            do_float_pane,
+            do_minimize_layer,
+            do_restore_layer,
+            do_raise_layer,
         ))
     } else {
         mobile_single_pane_pager(
@@ -885,23 +940,19 @@ fn mobile_single_pane_pager(
     };
     let on_active = move |_| peek_map.with(|m| m.pulse());
     let on_add = move || add_fn.with(|f| f());
-    let phone_dock = dynamic(move || {
-        let multiple = dock_tabs.with(Vec::len) > 1;
-        let typing = keys::soft_keyboard_visible();
-        (multiple || !typing).then(|| {
-            terminal_tab_dock(
-                move || dock_tabs.get(),
-                move || active_index.get(),
-                move || adding_pane.get(),
-                "Session panes",
-                "New tab",
-                "rex-pane-add",
-                on_select,
-                on_active,
-                on_add,
-            )
-        })
-    });
+    // Keep the floating `+` / tab dock visible above the key bar both while typing and when the
+    // keyboard is dismissed, matching Rex mobile.
+    let phone_dock = terminal_tab_dock(
+        move || dock_tabs.get(),
+        move || active_index.get(),
+        move || adding_pane.get(),
+        "Session panes",
+        "New tab",
+        "rex-pane-add",
+        on_select,
+        on_active,
+        on_add,
+    );
 
     view().flex_1().min_w(px(0.0)).min_h(px(0.0)).child(terminal_surface).child(phone_dock)
 }
@@ -984,7 +1035,8 @@ pub(in crate::screens) fn top_bar_panes(desk: Desk, open: Open) -> impl IntoElem
                 label: String::new(),
                 focused_block_id: Some(id.clone()),
                 zoomed_block_id: None,
-                layout: RexLayoutNode::Block { block_id: id },
+                layout: Some(RexLayoutNode::Block { block_id: id }),
+                floating_layers: Vec::new(),
                 panes: vec![RexPaneRow {
                     target: target.clone(),
                     title: snap.and_then(|s| s.title.clone()),
@@ -1167,7 +1219,8 @@ pub(super) fn top_bar_panes_strip(
                 label: String::new(),
                 focused_block_id: Some(id.clone()),
                 zoomed_block_id: None,
-                layout: RexLayoutNode::Block { block_id: id },
+                layout: Some(RexLayoutNode::Block { block_id: id }),
+                floating_layers: Vec::new(),
                 panes: vec![pane],
                 server_window: false,
             }
@@ -1247,8 +1300,8 @@ pub(super) fn pane_shows_continue_button(
 }
 
 /// Desktop hides the top context strip once the active window is split or zoomed because each
-/// pane header carries its own path, split/zoom/close controls, and pane actions (Continue, Copy,
-/// Reconnect). Mobile and tablet keep the strip for `+` and the `•••` pane menu.
+/// pane header carries its own path, pane tools (Continue, Reconnect), and layout controls
+/// (Split, Float, Zoom, Close). Mobile and tablet keep the strip for `+` and the `•••` pane menu.
 pub(super) fn should_show_context_strip(desktop: bool, is_split: bool, is_zoomed: bool) -> bool {
     !desktop || (!is_split && !is_zoomed)
 }
@@ -1265,12 +1318,14 @@ fn detail_context_strip(
     show_continue: bool,
     is_split: bool,
     is_zoomed: bool,
+    can_float: bool,
     copied: Signal<bool>,
     adding_pane: Memo<bool>,
     session_tabs: Memo<Vec<RexPaneRow>>,
     on_add_pane: Rc<dyn Fn()>,
     on_split_right: Rc<dyn Fn()>,
     on_split_down: Rc<dyn Fn()>,
+    on_float_pane: Rc<dyn Fn()>,
     on_zoom_pane: Rc<dyn Fn()>,
     on_close_pane: Rc<dyn Fn(RexTarget)>,
 ) -> View {
@@ -1331,6 +1386,7 @@ fn detail_context_strip(
         loading,
         is_split,
         is_zoomed,
+        can_float,
         copied,
         move || adding_pane.get(),
         has_output,
@@ -1343,6 +1399,7 @@ fn detail_context_strip(
         on_add_pane,
         on_split_right,
         on_split_down,
+        on_float_pane,
         on_zoom_pane,
         on_close_active,
     )
@@ -1356,6 +1413,7 @@ pub(super) fn context_strip_view(
     loading: bool,
     is_split: bool,
     is_zoomed: bool,
+    can_float: bool,
     copied: Signal<bool>,
     adding_pane: impl Fn() -> bool + Copy + 'static,
     has_output: impl Fn() -> bool + 'static,
@@ -1368,6 +1426,7 @@ pub(super) fn context_strip_view(
     on_add_pane: Rc<dyn Fn()>,
     on_split_right: Rc<dyn Fn()>,
     on_split_down: Rc<dyn Fn()>,
+    on_float_pane: Rc<dyn Fn()>,
     on_zoom_pane: Rc<dyn Fn()>,
     on_close_pane: Rc<dyn Fn()>,
 ) -> View {
@@ -1383,6 +1442,33 @@ pub(super) fn context_strip_view(
 
     let pwd_el = (!pwd_shared.is_empty())
         .then(|| path_line(move || pwd_shared.clone()).test_id("rex-context-pwd").flex_1().min_w(px(0.0)));
+
+    let desktop_continue = on_continue.clone();
+    let continue_btn = (is_desktop() && show_continue).then(move || {
+        icon_text_button(Variant::Ghost, Size::Xs, Icon::MessageForward, "Continue")
+            .accessibility_label(|| Some("Continue in Alton".into()))
+            .child(hint_on("Continue in Alton", Placement::Bottom))
+            .test_id("rex-continue-alton")
+            .on_press(move || desktop_continue())
+    });
+
+    let desktop_reconnect = on_reconnect.clone();
+    let refresh_btn = is_desktop().then(move || {
+        small_icon_button(Icon::Refresh, || "Reconnect terminal stream".into())
+            .test_id("rex-refresh-pane")
+            .disabled(move || loading)
+            .on_press(move || desktop_reconnect())
+    });
+
+    let split_sep = is_desktop().then(|| {
+        view()
+            .w(px(1.0))
+            .h(px(14.0))
+            .mx_0p5()
+            .flex_shrink_0()
+            .bg(|| theme().border.opacity(0.65))
+            .pointer_events(PointerEvents::None)
+    });
 
     let desktop_split_r = on_split_right.clone();
     let split_right_btn = is_desktop().then(move || {
@@ -1400,40 +1486,23 @@ pub(super) fn context_strip_view(
             .on_press(move || desktop_split_d())
     });
 
-    let split_sep = is_desktop().then(|| {
-        view()
-            .w(px(1.0))
-            .h(px(14.0))
-            .mx_0p5()
-            .flex_shrink_0()
-            .bg(|| theme().border.opacity(0.65))
-            .pointer_events(PointerEvents::None)
+    let desktop_float = on_float_pane;
+    let float_btn = is_desktop().then(move || {
+        small_icon_button(Icon::FloatPane, || "Float pane".into())
+            .test_id("rex-float-pane")
+            .disabled(move || !can_float)
+            .on_press(move || desktop_float())
     });
 
-    let copy_btn = small_icon_button_of(
-        move || if copied.get() { Icon::Check } else { Icon::Copy },
-        move || SharedString::from(if copied.get() { "Copied" } else { "Copy terminal output" }),
-    )
-    .style_when(move || copied.get(), |s| s.text_color(|| ink(Ink::Success)))
-    .test_id("rex-copy-output")
-    .disabled(move || !has_output())
-    .on_press(on_copy);
-
-    let desktop_continue = on_continue.clone();
-    let continue_btn = (is_desktop() && show_continue).then(move || {
-        icon_text_button(Variant::Ghost, Size::Xs, Icon::MessageForward, "Continue")
-            .accessibility_label(|| Some("Continue in Alton".into()))
-            .child(hint_on("Continue in Alton", Placement::Bottom))
-            .test_id("rex-continue-alton")
-            .on_press(move || desktop_continue())
-    });
-
-    let desktop_reconnect = on_reconnect.clone();
-    let refresh_btn = is_desktop().then(move || {
-        small_icon_button(Icon::Refresh, || "Reconnect terminal stream".into())
-            .test_id("rex-refresh-pane")
-            .disabled(move || loading)
-            .on_press(move || desktop_reconnect())
+    let mobile_copy_btn = (!is_desktop()).then(move || {
+        small_icon_button_of(
+            move || if copied.get() { Icon::Check } else { Icon::Copy },
+            move || SharedString::from(if copied.get() { "Copied" } else { "Copy terminal output" }),
+        )
+        .style_when(move || copied.get(), |s| s.text_color(|| ink(Ink::Success)))
+        .test_id("rex-copy-output")
+        .disabled(move || !has_output())
+        .on_press(on_copy)
     });
 
     let tablet_add = on_add_pane.clone();
@@ -1518,12 +1587,13 @@ pub(super) fn context_strip_view(
                 .items_center()
                 .flex_shrink_0()
                 .gap_1()
+                .child(continue_btn)
+                .child(refresh_btn)
+                .child(split_sep)
                 .child(split_right_btn)
                 .child(split_down_btn)
-                .child(split_sep)
-                .child(continue_btn)
-                .child(copy_btn)
-                .child(refresh_btn)
+                .child(float_btn)
+                .child(mobile_copy_btn)
                 .child(tablet_add_btn)
                 .child(mobile_panes_menu),
         )

@@ -1178,6 +1178,10 @@ impl Connection {
                 | Call::RexMovePane { .. }
                 | Call::RexSwapPanes { .. }
                 | Call::RexZoomPane { .. }
+                | Call::RexFloatPane { .. }
+                | Call::RexResizeLayer { .. }
+                | Call::RexRaiseLayer { .. }
+                | Call::RexSetLayerState { .. }
                 | Call::RexFocusPane { .. }
                 | Call::RexClosePane { .. }
                 | Call::RexCloseWindow { .. }

@@ -22,9 +22,9 @@ use nsh_base::theme;
 use nsh_core::{keymap::When, prelude::*};
 
 pub use self::layout::{
-    DropTarget, FocusDir, PaneSlot, RexWindowView, SplitDivider, compute_window_slots, disambiguate_window_titles,
-    fallback_after_pane_close, fallback_after_window_close, hit_test_drop_target, neighbor_in_direction,
-    session_windows,
+    DropTarget, FocusDir, PaneSlot, RexWindowView, SplitDivider, compute_window_slots, default_float_bounds,
+    disambiguate_window_titles, fallback_after_pane_close, fallback_after_window_close, hit_test_drop_target,
+    neighbor_in_direction, session_windows,
 };
 pub(in crate::screens) use self::{
     sidebar::{sidebar_session_row, sidebar_session_title},

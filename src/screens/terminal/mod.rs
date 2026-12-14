@@ -1415,12 +1415,12 @@ fn body(
         let on_add = move || shells.new_tab(start());
         // On multi-pane tablet layouts (`panes()`), `+` lives in the Stage terminal header so the
         // bottom stays clean with 1 tab; show only the tab switcher pill when 2+ tabs exist and
-        // the software keyboard is closed. On phone, keep `+` in the bottom dock when idle and
-        // hide the single-tab `+` while typing to reclaim terminal rows.
+        // the software keyboard is closed. On phone, keep the `+` / tab dock visible above the key
+        // bar both while typing and when the keyboard is dismissed, matching Rex mobile.
         dynamic(move || {
-            let multiple = dock_tabs.with(Vec::len) > 1;
-            let typing = keys::soft_keyboard_visible();
             if panes() {
+                let multiple = dock_tabs.with(Vec::len) > 1;
+                let typing = keys::soft_keyboard_visible();
                 (multiple && !typing).then(|| {
                     terminal_tab_switcher(
                         move || dock_tabs.get(),
@@ -1431,19 +1431,17 @@ fn body(
                     )
                 })
             } else {
-                (multiple || !typing).then(|| {
-                    terminal_tab_dock(
-                        move || dock_tabs.get(),
-                        move || shells.shown_tab(),
-                        || false,
-                        "Shells",
-                        "New shell",
-                        "terminal-tab-add",
-                        on_select,
-                        on_active,
-                        on_add,
-                    )
-                })
+                Some(terminal_tab_dock(
+                    move || dock_tabs.get(),
+                    move || shells.shown_tab(),
+                    || false,
+                    "Shells",
+                    "New shell",
+                    "terminal-tab-add",
+                    on_select,
+                    on_active,
+                    on_add,
+                ))
             }
         })
     });

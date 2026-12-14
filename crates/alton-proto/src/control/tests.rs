@@ -614,6 +614,54 @@ fn rex_start_watch_and_live_pane_frames_round_trip() {
     assert_eq!(encoded["method"], "rex.zoom_pane");
     assert_eq!(serde_json::from_value::<Frame>(encoded).unwrap(), zoom_pane);
 
+    let float_pane = Frame::Req {
+        id: 547,
+        call: Call::RexFloatPane {
+            host: "studio".into(),
+            session: "session:1".into(),
+            block: "block:2".into(),
+            bounds: [0.15, 0.12, 0.7, 0.72],
+        },
+    };
+    let encoded = wire(&float_pane);
+    assert_eq!(encoded["method"], "rex.float_pane");
+    assert_eq!(serde_json::from_value::<Frame>(encoded).unwrap(), float_pane);
+
+    let resize_layer = Frame::Req {
+        id: 548,
+        call: Call::RexResizeLayer {
+            host: "studio".into(),
+            session: "session:1".into(),
+            layer_id: "layer:2".into(),
+            bounds: [0.1, 0.1, 0.6, 0.6],
+        },
+    };
+    let encoded = wire(&resize_layer);
+    assert_eq!(encoded["method"], "rex.resize_layer");
+    assert_eq!(serde_json::from_value::<Frame>(encoded).unwrap(), resize_layer);
+
+    let raise_layer = Frame::Req {
+        id: 549,
+        call: Call::RexRaiseLayer { host: "studio".into(), session: "session:1".into(), layer_id: "layer:2".into() },
+    };
+    let encoded = wire(&raise_layer);
+    assert_eq!(encoded["method"], "rex.raise_layer");
+    assert_eq!(serde_json::from_value::<Frame>(encoded).unwrap(), raise_layer);
+
+    let set_layer_state = Frame::Req {
+        id: 550,
+        call: Call::RexSetLayerState {
+            host: "studio".into(),
+            session: "session:1".into(),
+            layer_id: "layer:2".into(),
+            minimized: true,
+            focus: false,
+        },
+    };
+    let encoded = wire(&set_layer_state);
+    assert_eq!(encoded["method"], "rex.set_layer_state");
+    assert_eq!(serde_json::from_value::<Frame>(encoded).unwrap(), set_layer_state);
+
     let focus_pane = Frame::Req {
         id: 545,
         call: Call::RexFocusPane { host: "studio".into(), session: "session:1".into(), block: "block:2".into() },

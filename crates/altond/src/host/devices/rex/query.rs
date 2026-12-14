@@ -2,7 +2,9 @@
 
 use std::{collections::HashSet, time::Duration};
 
-use alton_proto::{RexBlockInfo, RexLayoutNode, RexSessionInfo, RexSplitDirection, RexWindowInfo};
+use alton_proto::{
+    RexBlockInfo, RexFloatingLayerInfo, RexLayoutNode, RexSessionInfo, RexSplitDirection, RexWindowInfo,
+};
 use anyhow::{Result, bail};
 use serde_json::{Value, json};
 
@@ -87,8 +89,11 @@ pub(super) fn parse_session_view(view: &Value, terminal_ids: &HashSet<String>) -
             .map(ToOwned::to_owned);
 
         let layers = raw_win["layers"].as_array();
-        let tiled_layer =
-            layers.and_then(|list| list.iter().find(|l| l["kind"].as_str() == Some("tiled")).or_else(|| list.first()));
+        let tiled_layer = layers.and_then(|list| {
+            list.iter()
+                .find(|l| l["kind"].as_str() == Some("tiled"))
+                .or_else(|| list.iter().find(|l| l["kind"].as_str() != Some("floating")))
+        });
 
         let layout =
             tiled_layer.and_then(|layer| layer.get("layout")).and_then(|node| parse_layout_node(node, terminal_ids));
@@ -97,23 +102,108 @@ pub(super) fn parse_session_view(view: &Value, terminal_ids: &HashSet<String>) -
         if let Some(ref tree) = layout {
             collect_layout_block_ids(tree, &mut block_ids);
         } else if let Some(layer) = tiled_layer {
-            for blk in layer["blocks"].as_array().into_iter().flatten() {
-                if let Some(id) = blk["block_id"].as_str().map(str::trim).filter(|s| !s.is_empty())
-                    && (terminal_ids.is_empty() || terminal_ids.contains(id))
-                {
-                    block_ids.push(id.to_owned());
+            collect_layer_fallback_block_ids(layer, terminal_ids, &mut block_ids);
+        }
+        let tiled_count = block_ids.len();
+
+        let mut floating_layers = Vec::new();
+        for (idx, layer) in layers.into_iter().flatten().enumerate() {
+            if layer["kind"].as_str() != Some("floating") {
+                continue;
+            }
+            let layer_layout = layer.get("layout").and_then(|node| parse_layout_node(node, terminal_ids));
+            let mut layer_blocks = Vec::new();
+            if let Some(ref tree) = layer_layout {
+                collect_layout_block_ids(tree, &mut layer_blocks);
+            } else {
+                collect_layer_fallback_block_ids(layer, terminal_ids, &mut layer_blocks);
+            }
+            if layer_blocks.is_empty() {
+                continue;
+            }
+            let layer_id = layer["layer_id"]
+                .as_str()
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map(ToOwned::to_owned)
+                .unwrap_or_else(|| format!("floating:{window_id}:{idx}"));
+            let bounds = parse_layer_bounds(layer.get("bounds"));
+            let minimized = layer["state"].as_str().is_some_and(|s| s.eq_ignore_ascii_case("minimized"));
+            for id in &layer_blocks {
+                if !block_ids.iter().any(|existing| existing == id) {
+                    block_ids.push(id.clone());
                 }
             }
+            floating_layers.push(RexFloatingLayerInfo {
+                layer_id,
+                bounds,
+                minimized,
+                layout: layer_layout,
+                block_ids: layer_blocks,
+            });
         }
+
         if block_ids.is_empty() {
             continue;
         }
         let focused_block_id = focused_block_id.filter(|id| block_ids.iter().any(|b| b == id));
-        let zoomed_block_id = zoomed_block_id.filter(|id| block_ids.iter().any(|b| b == id));
+        let zoomed_block_id = zoomed_block_id.filter(|id| block_ids[..tiled_count].iter().any(|b| b == id));
 
-        windows.push(RexWindowInfo { window_id, label, focused_block_id, zoomed_block_id, layout, block_ids });
+        windows.push(RexWindowInfo {
+            window_id,
+            label,
+            focused_block_id,
+            zoomed_block_id,
+            layout,
+            block_ids,
+            floating_layers,
+        });
     }
     (active_window_id, windows)
+}
+
+fn collect_layer_fallback_block_ids(layer: &Value, terminal_ids: &HashSet<String>, out: &mut Vec<String>) {
+    for blk in layer["blocks"].as_array().into_iter().flatten() {
+        if let Some(id) = blk["block_id"].as_str().map(str::trim).filter(|s| !s.is_empty())
+            && (terminal_ids.is_empty() || terminal_ids.contains(id))
+            && !out.iter().any(|existing| existing == id)
+        {
+            out.push(id.to_owned());
+        }
+    }
+    if out.is_empty()
+        && let Some(id) = layer["block_id"].as_str().map(str::trim).filter(|s| !s.is_empty())
+        && (terminal_ids.is_empty() || terminal_ids.contains(id))
+    {
+        out.push(id.to_owned());
+    }
+}
+
+fn parse_layer_bounds(val: Option<&Value>) -> [f32; 4] {
+    let raw = val.and_then(|v| {
+        if let Some(arr) = v.as_array()
+            && arr.len() >= 4
+        {
+            return Some([
+                arr[0].as_f64()? as f32,
+                arr[1].as_f64()? as f32,
+                arr[2].as_f64()? as f32,
+                arr[3].as_f64()? as f32,
+            ]);
+        }
+        let obj = v.as_object()?;
+        let x = obj.get("x")?.as_f64()? as f32;
+        let y = obj.get("y")?.as_f64()? as f32;
+        let w = obj.get("w").or_else(|| obj.get("width"))?.as_f64()? as f32;
+        let h = obj.get("h").or_else(|| obj.get("height"))?.as_f64()? as f32;
+        Some([x, y, w, h])
+    });
+    let [x, y, w, h] = raw.unwrap_or([0.15, 0.12, 0.70, 0.72]);
+    let w = if w.is_finite() { w.clamp(0.10, 1.0) } else { 0.70 };
+    let h = if h.is_finite() { h.clamp(0.10, 1.0) } else { 0.72 };
+    let x = if x.is_finite() { x.clamp(0.0, (1.0 - w).max(0.0)) } else { 0.15 };
+    let y = if y.is_finite() { y.clamp(0.0, (1.0 - h).max(0.0)) } else { 0.12 };
+    [x, y, w, h]
 }
 
 fn parse_layout_node(node: &Value, terminal_ids: &HashSet<String>) -> Option<RexLayoutNode> {
@@ -407,5 +497,59 @@ mod tests {
                 after: Box::new(RexLayoutNode::Block { block_id: "block:b".into() }),
             })
         );
+        assert!(win.floating_layers.is_empty());
+    }
+
+    #[test]
+    fn parse_session_view_extracts_floating_layers_bounds_and_minimized_state() {
+        let view = json!({
+            "revision": 12,
+            "session_id": "session:1",
+            "active_window_id": "win:1",
+            "windows": [
+                {
+                    "window_id": "win:1",
+                    "label": "workspace",
+                    "focused_block_id": "block:f1",
+                    "layers": [
+                        {
+                            "layer_id": "layer:tiled",
+                            "kind": "tiled",
+                            "bounds": [0, 0, 1, 1],
+                            "layout": { "rect": [0, 0, 1, 1], "block_id": "block:a" }
+                        },
+                        {
+                            "layer_id": "layer:float1",
+                            "kind": "floating",
+                            "bounds": [0.15, 0.12, 0.7, 0.72],
+                            "layout": { "rect": [0, 0, 1, 1], "block_id": "block:f1" }
+                        },
+                        {
+                            "layer_id": "layer:float2",
+                            "kind": "floating",
+                            "state": "minimized",
+                            "bounds": { "x": 0.2, "y": 0.2, "w": 0.5, "h": 0.5 },
+                            "blocks": [{ "block_id": "block:f2" }]
+                        }
+                    ]
+                }
+            ]
+        });
+        let terminals: HashSet<String> =
+            ["block:a".to_owned(), "block:f1".to_owned(), "block:f2".to_owned()].into_iter().collect();
+        let (_, windows) = parse_session_view(&view, &terminals);
+        assert_eq!(windows.len(), 1);
+        let win = &windows[0];
+        assert_eq!(win.focused_block_id.as_deref(), Some("block:f1"));
+        assert_eq!(win.block_ids, vec!["block:a", "block:f1", "block:f2"]);
+        assert_eq!(win.floating_layers.len(), 2);
+        assert_eq!(win.floating_layers[0].layer_id, "layer:float1");
+        assert_eq!(win.floating_layers[0].bounds, [0.15, 0.12, 0.7, 0.72]);
+        assert!(!win.floating_layers[0].minimized);
+        assert_eq!(win.floating_layers[0].block_ids, vec!["block:f1"]);
+        assert_eq!(win.floating_layers[1].layer_id, "layer:float2");
+        assert_eq!(win.floating_layers[1].bounds, [0.2, 0.2, 0.5, 0.5]);
+        assert!(win.floating_layers[1].minimized);
+        assert_eq!(win.floating_layers[1].block_ids, vec!["block:f2"]);
     }
 }

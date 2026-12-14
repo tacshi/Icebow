@@ -577,6 +577,108 @@ impl RexBridge {
         Ok(resp)
     }
 
+    /// Moves a tiled block into a new floating layer (`session.float_block`).
+    pub(in crate::host) async fn float_pane(
+        self: &Arc<Self>,
+        host: &str,
+        session: &str,
+        block: &str,
+        bounds: [f32; 4],
+    ) -> Result<Value> {
+        let (_cfg, client) = self.connected_client(host)?;
+        let bounds = clamp_floating_bounds(bounds);
+        let resp = client
+            .call(
+                "session.float_block",
+                json!({
+                    "session_id": session,
+                    "block_id": block,
+                    "bounds": bounds,
+                }),
+                REX_RPC_TIMEOUT,
+            )
+            .await
+            .context("float Rex pane")?;
+        self.schedule_list_refresh();
+        Ok(resp)
+    }
+
+    /// Moves or resizes a floating layer (`session.resize_layer`).
+    pub(in crate::host) async fn resize_layer(
+        self: &Arc<Self>,
+        host: &str,
+        session: &str,
+        layer_id: &str,
+        bounds: [f32; 4],
+    ) -> Result<Value> {
+        let (_cfg, client) = self.connected_client(host)?;
+        let bounds = clamp_floating_bounds(bounds);
+        client
+            .call(
+                "session.resize_layer",
+                json!({
+                    "session_id": session,
+                    "layer_id": layer_id,
+                    "bounds": bounds,
+                }),
+                REX_RPC_TIMEOUT,
+            )
+            .await
+            .context("resize Rex floating layer")?;
+        self.schedule_list_refresh();
+        Ok(Value::Null)
+    }
+
+    /// Raises a floating layer to the front of its window (`session.raise_layer`).
+    pub(in crate::host) async fn raise_layer(
+        self: &Arc<Self>,
+        host: &str,
+        session: &str,
+        layer_id: &str,
+    ) -> Result<Value> {
+        let (_cfg, client) = self.connected_client(host)?;
+        client
+            .call(
+                "session.raise_layer",
+                json!({
+                    "session_id": session,
+                    "layer_id": layer_id,
+                }),
+                REX_RPC_TIMEOUT,
+            )
+            .await
+            .context("raise Rex floating layer")?;
+        self.schedule_list_refresh();
+        Ok(Value::Null)
+    }
+
+    /// Minimizes or restores a floating layer (`session.set_layer_state`).
+    pub(in crate::host) async fn set_layer_state(
+        self: &Arc<Self>,
+        host: &str,
+        session: &str,
+        layer_id: &str,
+        minimized: bool,
+        focus: bool,
+    ) -> Result<Value> {
+        let (_cfg, client) = self.connected_client(host)?;
+        client
+            .call(
+                "session.set_layer_state",
+                json!({
+                    "session_id": session,
+                    "layer_id": layer_id,
+                    "state": if minimized { "minimized" } else { "normal" },
+                    "focus": focus,
+                }),
+                REX_RPC_TIMEOUT,
+            )
+            .await
+            .context("update Rex floating layer state")?;
+        self.schedule_list_refresh();
+        Ok(Value::Null)
+    }
+
     /// Focuses a block and activates its window on the Rex server (`session.focus_block`).
     pub(in crate::host) async fn focus_pane(self: &Arc<Self>, host: &str, session: &str, block: &str) -> Result<Value> {
         let (_cfg, client) = self.connected_client(host)?;
@@ -902,6 +1004,14 @@ impl RexBridge {
         let content = resp["content"].as_str().unwrap_or_default().as_bytes().to_vec();
         Ok((cfg.id, target.session_id, target.block_id, content))
     }
+}
+
+fn clamp_floating_bounds([x, y, w, h]: [f32; 4]) -> [f32; 4] {
+    let w = if w.is_finite() { w.clamp(0.15, 1.0) } else { 0.70 };
+    let h = if h.is_finite() { h.clamp(0.15, 1.0) } else { 0.72 };
+    let x = if x.is_finite() { x.clamp(0.0, (1.0 - w).max(0.0)) } else { 0.15 };
+    let y = if y.is_finite() { y.clamp(0.0, (1.0 - h).max(0.0)) } else { 0.12 };
+    [x, y, w, h]
 }
 
 async fn write_terminal_message(
