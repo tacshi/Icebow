@@ -1,6 +1,8 @@
 //! Inline Quick-Bind modal opened by right-clicking any bindable button ("Bind key…"), plus
 //! the reusable live key + gamepad recorder control shared with Settings → Shortcuts.
 
+use std::{cell::Cell, time::Duration};
+
 use nsh_base::theme;
 use nsh_core::{KeyCapture, KeyEvent, platform::Os, prelude::*};
 
@@ -8,7 +10,7 @@ use crate::{
     keybindings::{ActionId, Binding, Keybindings, Preset, RemoteMode, RemoteNavZone, key_event_to_binding},
     ui::{
         Corner, INSTANT, Icon, Ink, STRONG, Size, Type, Variant, button, corner, icon, label, mono, overlay_presence,
-        palette_closes, palette_opens, small_icon_button,
+        palette_closes, palette_opens, remote_strip_arrives, remote_strip_moves, small_icon_button,
     },
 };
 
@@ -626,122 +628,194 @@ pub(crate) fn remote_mode_pill(
     )
 }
 
+const REMOTE_HINT_STRIP_H: f32 = 28.0;
+
 /// Slim docked contextual D-pad hint strip placed directly below the top bar whenever TV remote
-/// mode is expanded (`New session`, `Navigate`, `Stage`, or `Paused`). Collapses completely in
-/// normal `Session` mode and never overlaps workspace or Right Stage headers.
+/// mode is expanded (`New session`, `Navigate`, `Stage`, or `Paused`). Collapses smoothly in
+/// normal `Session` mode and stays docked behind `cover_layer` overlays so opening or closing
+/// palettes, dialogs, or the TV Remote Guide never shifts the workspace underneath.
 pub(crate) fn remote_mode_hint_strip(
     kb: Keybindings,
     is_new_session: impl Fn() -> bool + Copy + 'static,
-    visible: impl Fn() -> bool + Copy + 'static,
 ) -> impl IntoElement {
-    when(
-        move || visible() && kb.show_remote_mode_indicator() && remote_mode_expanded(kb, is_new_session),
-        move || {
-            let zone_label = move || -> SharedString {
-                if kb.remote_paused() {
-                    SharedString::from("Paused")
-                } else {
-                    match kb.remote_mode() {
-                        RemoteMode::Session => SharedString::from("New session"),
-                        RemoteMode::Navigate => match kb.remote_nav_zone() {
-                            RemoteNavZone::Sidebar => SharedString::from("Navigate \u{00b7} Sidebar"),
-                            RemoteNavZone::Session => SharedString::from("Navigate \u{00b7} Pane"),
-                            RemoteNavZone::Stage => SharedString::from("Navigate \u{00b7} Stage"),
-                        },
-                        RemoteMode::Stage => SharedString::from("Stage"),
+    let expanded = computed(move || kb.show_remote_mode_indicator() && remote_mode_expanded(kb, is_new_session));
+    let on_screen = signal(untracked(|| expanded.get()));
+    let animate_enter = stored(false);
+    let slot_ref = element_ref();
+    let hide_gen = stored(0_u64);
+    let was = Cell::new(None::<bool>);
+    effect(move || {
+        let shown = expanded.get();
+        let Some(was_shown) = was.replace(Some(shown)) else {
+            return;
+        };
+        if shown == was_shown {
+            return;
+        }
+        untracked(|| {
+            let epoch = hide_gen.with(|g| {
+                *g = g.wrapping_add(1);
+                *g
+            });
+            let animated = !reduce_motion();
+            if animated {
+                remote_strip_moves(slot_ref, shown);
+            }
+            if shown {
+                animate_enter.replace(animated && !on_screen.get_untracked());
+                on_screen.set(true);
+            } else if !animated {
+                on_screen.set(false);
+            } else {
+                drop(set_timeout(Duration::from_millis(INSTANT as u64), move || {
+                    let current = hide_gen.try_with(|g| *g);
+                    if current == Some(epoch) && !expanded.get_untracked() {
+                        let _ = on_screen.try_set(false);
                     }
-                }
-            };
-            let hints = move || -> SharedString {
-                if kb.remote_paused() {
-                    SharedString::from("Remote paused \u{00b7} Hold \u{23fb} to resume")
-                } else {
-                    match kb.remote_mode() {
-                        RemoteMode::Session => SharedString::from(
-                            "\u{25c0} Agent \u{00b7} \u{25b6} Branch \u{00b7} \u{25b2}\u{25bc}/\u{2261} Repos \u{00b7} Hold Mic Speak",
-                        ),
-                        RemoteMode::Navigate => {
-                            if kb.has_active_trap_scope() {
-                                SharedString::from(
-                                    "\u{25b2}\u{25bc}\u{25c0}\u{25b6} Pick \u{00b7} OK Select \u{00b7} < Close",
-                                )
-                            } else {
-                                match kb.remote_nav_zone() {
-                                    RemoteNavZone::Sidebar => {
-                                        if kb.has_remote_focused_item() {
-                                            SharedString::from(
-                                                "\u{25c0}\u{25b6} Controls \u{00b7} \u{25b2}\u{25bc} List \u{00b7} OK Act \u{00b7} < Back",
-                                            )
-                                        } else if kb.has_remote_focus_in_zone(RemoteNavZone::Session) {
-                                            SharedString::from(
-                                                "\u{25b2}\u{25bc} Pick \u{00b7} \u{25b6} Pane \u{00b7} OK Open \u{00b7} < Back",
-                                            )
-                                        } else if kb.has_remote_focus_in_zone(RemoteNavZone::Stage) {
-                                            SharedString::from(
-                                                "\u{25b2}\u{25bc} Pick \u{00b7} \u{25b6} Stage \u{00b7} OK Open \u{00b7} < Back",
-                                            )
-                                        } else {
-                                            SharedString::from("\u{25b2}\u{25bc} Pick \u{00b7} OK Open \u{00b7} < Back")
+                }));
+            }
+        });
+    });
+
+    view()
+        .element_ref(&slot_ref)
+        .relative()
+        .flex_shrink_0()
+        .overflow_hidden()
+        .accessibility_elements_hidden(move || !expanded.get())
+        .style_with(move |s| {
+            if expanded.get() {
+                s.h(px(REMOTE_HINT_STRIP_H))
+            } else {
+                s.h(px(0.0)).pointer_events(PointerEvents::None)
+            }
+        })
+        .child(when(
+            move || on_screen.get(),
+            move || {
+                let zone_label = move || -> SharedString {
+                    if kb.remote_paused() {
+                        SharedString::from("Paused")
+                    } else {
+                        match kb.remote_mode() {
+                            RemoteMode::Session => SharedString::from("New session"),
+                            RemoteMode::Navigate => match kb.remote_nav_zone() {
+                                RemoteNavZone::Sidebar => SharedString::from("Navigate \u{00b7} Sidebar"),
+                                RemoteNavZone::Session => SharedString::from("Navigate \u{00b7} Pane"),
+                                RemoteNavZone::Stage => SharedString::from("Navigate \u{00b7} Stage"),
+                            },
+                            RemoteMode::Stage => SharedString::from("Stage"),
+                        }
+                    }
+                };
+                let hints = move || -> SharedString {
+                    if kb.remote_paused() {
+                        SharedString::from("Remote paused \u{00b7} Hold \u{23fb} to resume")
+                    } else {
+                        match kb.remote_mode() {
+                            RemoteMode::Session => SharedString::from(
+                                "\u{25c0} Agent \u{00b7} \u{25b6} Branch \u{00b7} \u{25b2}\u{25bc}/\u{2261} Repos \u{00b7} Hold Mic Speak",
+                            ),
+                            RemoteMode::Navigate => {
+                                if kb.has_active_trap_scope() {
+                                    SharedString::from(
+                                        "\u{25b2}\u{25bc}\u{25c0}\u{25b6} Pick \u{00b7} OK Select \u{00b7} < Close",
+                                    )
+                                } else {
+                                    match kb.remote_nav_zone() {
+                                        RemoteNavZone::Sidebar => {
+                                            if kb.has_remote_focused_item() {
+                                                SharedString::from(
+                                                    "\u{25c0}\u{25b6} Controls \u{00b7} \u{25b2}\u{25bc} List \u{00b7} OK Act \u{00b7} < Back",
+                                                )
+                                            } else if kb.has_remote_focus_in_zone(RemoteNavZone::Session) {
+                                                SharedString::from(
+                                                    "\u{25b2}\u{25bc} Pick \u{00b7} \u{25b6} Pane \u{00b7} OK Open \u{00b7} < Back",
+                                                )
+                                            } else if kb.has_remote_focus_in_zone(RemoteNavZone::Stage) {
+                                                SharedString::from(
+                                                    "\u{25b2}\u{25bc} Pick \u{00b7} \u{25b6} Stage \u{00b7} OK Open \u{00b7} < Back",
+                                                )
+                                            } else {
+                                                SharedString::from("\u{25b2}\u{25bc} Pick \u{00b7} OK Open \u{00b7} < Back")
+                                            }
                                         }
-                                    }
-                                    RemoteNavZone::Session => {
-                                        if kb.has_remote_focus_in_zone(RemoteNavZone::Stage) {
-                                            SharedString::from(
-                                                "\u{25c0} Sidebar \u{00b7} \u{25b2}\u{25bc}\u{25c0}\u{25b6} Controls \u{00b7} \u{25b6} Stage \u{00b7} OK Act",
-                                            )
-                                        } else {
-                                            SharedString::from(
-                                                "\u{25c0} Sidebar \u{00b7} \u{25b2}\u{25bc}\u{25c0}\u{25b6} Controls \u{00b7} OK Act \u{00b7} < Back",
-                                            )
+                                        RemoteNavZone::Session => {
+                                            if kb.has_remote_focus_in_zone(RemoteNavZone::Stage) {
+                                                SharedString::from(
+                                                    "\u{25c0} Sidebar \u{00b7} \u{25b2}\u{25bc}\u{25c0}\u{25b6} Controls \u{00b7} \u{25b6} Stage \u{00b7} OK Act",
+                                                )
+                                            } else {
+                                                SharedString::from(
+                                                    "\u{25c0} Sidebar \u{00b7} \u{25b2}\u{25bc}\u{25c0}\u{25b6} Controls \u{00b7} OK Act \u{00b7} < Back",
+                                                )
+                                            }
                                         }
+                                        RemoteNavZone::Stage => SharedString::from(
+                                            "\u{25c0} Pane \u{00b7} \u{25b2}\u{25bc} Sections \u{00b7} \u{25c0}\u{25b6} Pick \u{00b7} OK Act",
+                                        ),
                                     }
-                                    RemoteNavZone::Stage => SharedString::from(
-                                        "\u{25c0} Pane \u{00b7} \u{25b2}\u{25bc} Sections \u{00b7} \u{25c0}\u{25b6} Pick \u{00b7} OK Act",
-                                    ),
                                 }
                             }
+                            RemoteMode::Stage => SharedString::from(
+                                "\u{25b2}\u{25bc} Scroll \u{00b7} \u{25c0}\u{25b6} Tabs \u{00b7} OK Act \u{00b7} < Back",
+                            ),
                         }
-                        RemoteMode::Stage => SharedString::from(
-                            "\u{25b2}\u{25bc} Scroll \u{00b7} \u{25c0}\u{25b6} Tabs \u{00b7} OK Act \u{00b7} < Back",
-                        ),
                     }
-                }
-            };
-            view()
-                .flex_row()
-                .flex_shrink_0()
-                .items_center()
-                .justify_between()
-                .gap_3()
-                .min_h(px(26.0))
-                .px_3()
-                .py_1()
-                .border_b(px(1.0))
-                .border_color(|| theme().border.opacity(0.6))
-                .test_id("remote-mode-hint-strip")
-                .child(
-                    view()
-                        .flex_row()
-                        .flex_shrink_0()
-                        .items_center()
-                        .gap_1p5()
-                        .child(
-                            view()
-                                .flex_shrink_0()
-                                .text_color(move || remote_mode_icon_color(kb))
-                                .child(icon(Icon::Remote, 12.0)),
-                        )
-                        .child(label(zone_label, Type::Micro).font_weight(STRONG).text_color(|| theme().foreground)),
-                )
-                .child(
-                    label(hints, Type::Micro)
-                        .text_color(|| theme().muted_foreground)
-                        .number_of_lines(1_u32)
-                        .flex_shrink(1.0)
-                        .min_w_0(),
-                )
-        },
-    )
+                };
+                let content = view()
+                    .flex_1()
+                    .min_w_0()
+                    .flex_row()
+                    .items_center()
+                    .justify_between()
+                    .gap_3()
+                    .child(
+                        view()
+                            .flex_row()
+                            .flex_shrink_0()
+                            .items_center()
+                            .gap_1p5()
+                            .child(
+                                view()
+                                    .flex_shrink_0()
+                                    .text_color(move || remote_mode_icon_color(kb))
+                                    .child(icon(Icon::Remote, 12.0)),
+                            )
+                            .child(label(zone_label, Type::Micro).font_weight(STRONG).text_color(|| theme().foreground)),
+                    )
+                    .child(
+                        label(hints, Type::Micro)
+                            .text_color(|| theme().muted_foreground)
+                            .number_of_lines(1_u32)
+                            .flex_shrink(1.0)
+                            .min_w_0(),
+                    );
+                let content = if animate_enter.get() {
+                    let arrives = motion().entering(remote_strip_arrives());
+                    content.bind_motion(&arrives)
+                } else {
+                    content
+                };
+                view()
+                    .absolute()
+                    .left_0()
+                    .right_0()
+                    .bottom_0()
+                    .h(px(REMOTE_HINT_STRIP_H))
+                    .flex_row()
+                    .items_center()
+                    .px_3()
+                    .border_b(px(1.0))
+                    .border_color(|| theme().border.opacity(0.6))
+                    .transition_opacity()
+                    .duration(INSTANT)
+                    .ease_in()
+                    .opacity(move || if expanded.get() { 1.0_f32 } else { 0.0_f32 })
+                    .test_id("remote-mode-hint-strip")
+                    .child(content)
+            },
+        ))
 }
 
 fn hud_legend_row(keys: &'static str, desc: impl Fn() -> SharedString + 'static) -> View {

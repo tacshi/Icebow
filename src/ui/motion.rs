@@ -483,6 +483,8 @@ pub fn words_rise() -> MotionSpec {
 
 const GLIDE: LayoutTransition = LayoutTransition::new(LayoutCurve::EaseInEaseOut, BASE);
 const SIDEBAR: LayoutTransition = LayoutTransition::new(LayoutCurve::Bezier([0.32, 0.72, 0.0, 1.0]), BASE);
+const REMOTE_STRIP_OPEN: LayoutTransition = LayoutTransition::new(LayoutCurve::Bezier([0.32, 0.72, 0.0, 1.0]), SINK);
+const REMOTE_STRIP_CLOSE: LayoutTransition = LayoutTransition::new(LayoutCurve::EaseIn, INSTANT);
 
 thread_local! {
     /// Wall-clock deadline (`unix_ms`) while a docked side pane (sessions sidebar or Right Stage)
@@ -528,6 +530,18 @@ pub fn stage_moves(slot: ElementRef) {
         mark_pane_animating();
         slot.animate_layout(SIDEBAR);
     }
+}
+
+/// The docked TV remote hint strip sliding out from or tucking back up under the top bar.
+pub fn remote_strip_moves(slot: ElementRef, opening: bool) {
+    if !reduce_motion() {
+        slot.animate_layout(if opening { REMOTE_STRIP_OPEN } else { REMOTE_STRIP_CLOSE });
+    }
+}
+
+/// Content fading gently in as the docked TV remote hint strip slides open.
+pub fn remote_strip_arrives() -> MotionSpec {
+    MotionSpec::new(KeyframeTiming::new(INSTANT).easing(OUT)).values(MotionChannel::Opacity, [0.0, 1.0])
 }
 
 /// The tiles of Glance that stay gliding into the places of those that go in the next change of

@@ -568,9 +568,9 @@ pub fn frame<B: IntoChild<T>, T, I, P, S, O, F, C>(
 }
 
 #[allow(clippy::too_many_arguments)]
-pub fn frame_with_sub<B: IntoChild<T>, T, U, I, P, S, O, F, C>(
+pub fn frame_with_sub<B: IntoChild<T>, T, I, P, S, O, F, C>(
     top: Top<B>,
-    sub: impl IntoChild<U>,
+    sub: impl IntoElement,
     inbox: impl IntoChild<I>,
     pane: impl IntoChild<P>,
     side: impl Fn() -> bool + Copy + 'static,
@@ -582,7 +582,7 @@ pub fn frame_with_sub<B: IntoChild<T>, T, U, I, P, S, O, F, C>(
 ) -> View {
     frame_inner(
         top,
-        Some(view().flex_shrink_0().child(sub).into_element()),
+        Some(sub.into_element()),
         inbox,
         pane,
         side,

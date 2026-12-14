@@ -407,7 +407,7 @@ fn remote_mode_indicator_and_hud_reflect_active_mode_changes() {
                         kb.cycle_remote_mode(true);
                     },
                 ));
-            let strip = remote_mode_hint_strip(kb, || false, move || !kb.remote_hud_open());
+            let strip = remote_mode_hint_strip(kb, || false);
             let workspace = view().flex_1().test_id("mock-stage").child(text("Stage header"));
             view().relative().flex_1().child(bar).child(strip).child(workspace).child(remote_hud_overlay(kb))
         })
@@ -447,11 +447,16 @@ fn remote_mode_indicator_and_hud_reflect_active_mode_changes() {
         "docked hint strip never overlaps Stage/workspace: strip={strip_bounds:?}, stage={stage_after:?}"
     );
 
-    // Hold Menu opens the mode-aware Remote HUD showing "Navigate mode".
+    // Hold Menu opens the mode-aware Remote HUD showing "Navigate mode"; the docked strip stays
+    // in place behind the modal scrim so the workspace underneath never jumps vertically.
     app.press("id:sim-hold-menu").unwrap();
     app.wait_for("id:remote-hud-overlay").unwrap();
     app.wait_for("text:Navigate mode").unwrap();
-    assert!(app.screen().layout("id:remote-mode-hint-strip").unwrap().is_none());
+    let stage_under_hud = app.screen().layout("id:mock-stage").unwrap().unwrap().bounds;
+    assert!(
+        (stage_under_hud.origin.y.0 - stage_after.origin.y.0).abs() <= 0.5,
+        "opening modal overlay must not shift workspace beneath strip: before={stage_after:?}, under_hud={stage_under_hud:?}"
+    );
 
     // Close the HUD overlay via its close button, then Hold TV jumps straight into Stage mode.
     app.press("label:Close").unwrap();
@@ -459,6 +464,15 @@ fn remote_mode_indicator_and_hud_reflect_active_mode_changes() {
     app.wait_for("id:remote-mode-hint-strip").unwrap();
     app.wait_for("text:/Scroll/").unwrap();
     assert_eq!(RemoteMode::Stage.label(), "Stage");
+
+    // Returning to normal Session mode collapses the docked strip slot back to zero height.
+    app.press("id:sim-hold-tv").unwrap();
+    app.wait_for("text:Hold ⌂").unwrap();
+    let stage_collapsed = app.screen().layout("id:mock-stage").unwrap().unwrap().bounds;
+    assert!(
+        (stage_collapsed.origin.y.0 - BAR).abs() <= 0.5,
+        "workspace returns right below top bar in Session mode: {stage_collapsed:?}"
+    );
 }
 
 #[test]
@@ -1096,7 +1110,7 @@ fn tv_remote_gated_focus_skips_hidden_stage_and_hides_card_ok_badges_in_navigate
 
             view()
                 .gap_1()
-                .child(remote_mode_hint_strip(kb, || false, || true))
+                .child(remote_mode_hint_strip(kb, || false))
                 .child(card_btn)
                 .child(pr_chip)
                 .child(
