@@ -922,6 +922,23 @@ fn tools_bar(desk: Desk, active_host: Memo<Host>, visit: Rc<dyn Fn(&SessionId)>)
         )
 }
 
+/// Returns the safe `http://` or `https://` URL covering byte `offset` in a terminal row,
+/// stripping trailing sentence punctuation and unbalanced closing brackets.
+pub(crate) fn terminal_url_at(line: &str, offset: usize) -> Option<&str> {
+    let range = nsh_base::terminal_url_range(line, offset)?;
+    let url = &line[range];
+    crate::ui::is_safe_http_url(url).then_some(url)
+}
+
+/// Opens the URL under a terminal Command-click (or Ctrl-click on Windows/Linux) in the OS browser.
+pub(crate) fn open_command_click(event: &TerminalEvent) {
+    if let TerminalEvent::CommandClick(line, offset) = event
+        && let Some(url) = terminal_url_at(line, *offset as usize)
+    {
+        drop(open_url(url.to_owned()));
+    }
+}
+
 /// A pane's terminal as it is drawn: the same while its shell starts, to be measured, and once it
 /// shows the shell, so that the shell starts at the size it is shown at. It answers nothing the shell
 /// asks of its terminal: the host does, once, whichever devices show the shell.
@@ -1080,6 +1097,7 @@ fn shell_view(
                         shells.typed(&typing, data);
                     }
                 })
+                .on_command_click(open_command_click)
                 .on_resize(move |event: &TerminalEvent| {
                     if let Some(size) = cells_of(event) {
                         shells.sized(&sizing, size);
@@ -1756,5 +1774,105 @@ mod tests {
             terminal_quote_text("\n  257 |   add_action(\"Open\");   \n      |   ----------   \n\n"),
             "  257 |   add_action(\"Open\");\n      |   ----------"
         );
+    }
+
+    #[test]
+    fn terminal_screen_command_click_opens_links_on_apple_and_ctrl_click_on_windows()
+    -> Result<(), Box<dyn std::error::Error>> {
+        use std::sync::{Mutex, OnceLock};
+
+        use nsh_base::TerminalApi;
+        use nsh_core::platform::Os;
+        use nsh_engine::{EngineConfig, Root};
+        use nsh_testing::Headless;
+
+        fn hits() -> &'static Mutex<Vec<String>> {
+            static HITS: OnceLock<Mutex<Vec<String>>> = OnceLock::new();
+            HITS.get_or_init(|| Mutex::new(Vec::new()))
+        }
+
+        #[component]
+        fn TerminalLinkBench() -> impl IntoElement {
+            emulators();
+            nsh_core::element::desktop::window().id("main").open(true).content(|| {
+                let term = component_ref::<nsh_base::Terminal>();
+                // Mirrors `shell_view` inside a positioned Stage pane: offset from window origin
+                // and wrapped in `.selectable(true)` for selection quoting.
+                view().pl(px(120.0)).pt(px(40.0)).w(px(640.0)).h(px(200.0)).child(
+                    view().flex_1().min_h(px(0.0)).selectable(true).test_id("shell-link-pane").child(
+                        screen()
+                            .component_ref(&term)
+                            .on_resize(move |_: &TerminalEvent| {
+                                let api = term.api::<TerminalApi>().unwrap();
+                                api.write_bytes(
+                                    b"1. Open this link in your browser\r\n   \x1b[34mhttps://auth.openai.com/codex/device\x1b[0m",
+                                );
+                            })
+                            .on_command_click(move |event: &TerminalEvent| {
+                                if let TerminalEvent::CommandClick(line, offset) = event
+                                    && let Some(url) = terminal_url_at(line, *offset as usize)
+                                {
+                                    hits().lock().unwrap().push(url.to_owned());
+                                }
+                            }),
+                    ),
+                )
+            })
+        }
+
+        // macOS: Cmd+hover underlines only the URL; Cmd+click opens it; plain/Ctrl hover & click do not.
+        hits().lock().unwrap().clear();
+        let mut mac_cfg = EngineConfig::new(Root::of::<TerminalLinkBench>());
+        mac_cfg.environment.os = Os::MacOs;
+        mac_cfg.viewport = Size::new(Points(800.0), Points(300.0));
+        let mut mac = Headless::start(mac_cfg).map_err(|e| e.to_string())?;
+        let link = "text:/codex\\/device/";
+        let plain = "text:/Open this link/";
+        let underline = "id:terminal-link-underline";
+        mac.wait_for(link)?;
+        mac.hover(link)?;
+        assert_eq!(mac.screen().count(underline)?, 0, "plain hover should not underline");
+        mac.hold_keys("cmd", true)?;
+        mac.hover(link)?;
+        assert_eq!(mac.screen().count(underline)?, 1, "Cmd+hover over URL should underline");
+        let bar = mac.screen().layout(underline)?.ok_or("missing link underline")?.bounds;
+        assert!(bar.size.width.0 > 100.0, "underline should span URL width: {bar:?}");
+        assert!((bar.size.height.0 - 1.0).abs() < 0.1, "underline should be 1pt tall: {bar:?}");
+        mac.press(link)?;
+        mac.hover(plain)?;
+        assert_eq!(mac.screen().count(underline)?, 0, "Cmd+hover over plain text should clear underline");
+        mac.press(plain)?;
+        mac.hover(link)?;
+        assert_eq!(mac.screen().count(underline)?, 1);
+        mac.hold_keys("cmd", false)?;
+        mac.hover(link)?;
+        assert_eq!(mac.screen().count(underline)?, 0, "releasing Cmd should clear underline");
+        mac.press(link)?;
+        mac.hold_keys("ctrl", true)?;
+        mac.hover(link)?;
+        assert_eq!(mac.screen().count(underline)?, 0, "Ctrl+hover on macOS should not underline");
+        mac.press(link)?;
+        mac.hold_keys("ctrl", false)?;
+        assert_eq!(hits().lock().unwrap().as_slice(), ["https://auth.openai.com/codex/device"]);
+
+        // Windows: Ctrl+hover underlines and Ctrl+click opens the URL; plain hover/click do not.
+        hits().lock().unwrap().clear();
+        let mut win_cfg = EngineConfig::new(Root::of::<TerminalLinkBench>());
+        win_cfg.environment.os = Os::Windows;
+        win_cfg.viewport = Size::new(Points(800.0), Points(300.0));
+        let mut win = Headless::start(win_cfg).map_err(|e| e.to_string())?;
+        win.wait_for(link)?;
+        win.hover(link)?;
+        assert_eq!(win.screen().count(underline)?, 0);
+        win.hold_keys("ctrl", true)?;
+        win.hover(link)?;
+        assert_eq!(win.screen().count(underline)?, 1, "Ctrl+hover on Windows should underline");
+        win.press(link)?;
+        win.hold_keys("ctrl", false)?;
+        win.hover(link)?;
+        assert_eq!(win.screen().count(underline)?, 0, "releasing Ctrl on Windows should clear underline");
+        win.press(link)?;
+        assert_eq!(hits().lock().unwrap().as_slice(), ["https://auth.openai.com/codex/device"]);
+        Ok(())
     }
 }

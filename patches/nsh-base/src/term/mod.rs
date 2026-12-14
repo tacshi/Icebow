@@ -197,6 +197,84 @@ impl TerminalApi {
     }
 }
 
+/// A safe `http://` or `https://` URL under the pointer while the platform link-open modifier is
+/// held (`Cmd` on Apple platforms, `Ctrl`/`Cmd` elsewhere).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct HoveredLink {
+    row: usize,
+    start_col: usize,
+    end_col: usize,
+    style: TerminalStyle,
+}
+
+fn is_safe_http_url(url: &str) -> bool {
+    let trimmed = url.trim();
+    if trimmed.is_empty() || trimmed.bytes().any(|b| b.is_ascii_control()) {
+        return false;
+    }
+    let rest = if trimmed.get(..8).is_some_and(|p| p.eq_ignore_ascii_case("https://")) {
+        &trimmed[8..]
+    } else if trimmed.get(..7).is_some_and(|p| p.eq_ignore_ascii_case("http://")) {
+        &trimmed[7..]
+    } else {
+        return false;
+    };
+    let host = rest.split(['/', '?', '#']).next().unwrap_or("");
+    !host.is_empty() && !host.chars().any(char::is_whitespace)
+}
+
+/// Returns the byte range of the safe `http://` or `https://` URL covering byte `offset` in a
+/// rendered terminal row, stripping trailing sentence punctuation and unbalanced closing brackets.
+pub fn terminal_url_range(line: &str, offset: usize) -> Option<std::ops::Range<usize>> {
+    let start = line
+        .to_ascii_lowercase()
+        .rmatch_indices("http")
+        .find_map(|(i, _)| {
+            if i > offset {
+                return None;
+            }
+            is_safe_http_url(line[i..].split_whitespace().next()?).then_some(i)
+        })?;
+    let mut url = line[start..]
+        .split(|c: char| c.is_whitespace() || matches!(c, '<' | '>' | '"' | '\'' | '`'))
+        .next()?;
+    loop {
+        url = url.trim_end_matches(['.', ',', ';', ':', '!', '?']);
+        let close = url.chars().next_back()?;
+        let open = match close {
+            ')' => '(',
+            ']' => '[',
+            '}' => '{',
+            _ => break,
+        };
+        if url.matches(open).count() >= url.matches(close).count() {
+            break;
+        }
+        url = &url[..url.len() - 1];
+    }
+    (offset < start + url.len() && is_safe_http_url(url)).then_some(start..start + url.len())
+}
+
+fn mod_click_held(modifiers: nsh_core::keymap::Modifiers) -> bool {
+    if apple_keys() {
+        modifiers.cmd
+    } else {
+        modifiers.ctrl || modifiers.cmd
+    }
+}
+
+fn style_at_byte(runs: &[TerminalRun], byte_offset: usize) -> TerminalStyle {
+    let mut at = 0usize;
+    for run in runs {
+        let next = at + run.text.len();
+        if byte_offset < next {
+            return run.style;
+        }
+        at = next;
+    }
+    TerminalStyle::default()
+}
+
 #[derive(Clone)]
 struct Term {
     emu: Rc<RefCell<Box<dyn TerminalEmulator>>>,
@@ -232,6 +310,8 @@ struct Term {
     viewport_rows: Memo<usize>,
     /// What of the hidden input's text was sent.
     sink_text: Rc<RefCell<SinkText>>,
+    /// The URL currently hovered with the platform link-open modifier held.
+    hovered_link: Signal<Option<HoveredLink>>,
 }
 
 /// What the hidden input's text held and what of it the program has, so
@@ -620,6 +700,88 @@ impl Term {
         self.send_input(&keys::encode_paste(text, bracketed));
     }
 
+    fn hit_cell(
+        &self,
+        position: Point<Points>,
+        scroll_y: f32,
+        cell_width: Points,
+        line_height: Points,
+    ) -> Option<(usize, String, usize)> {
+        let frame = self.rows_frame.get_untracked();
+        let x = position.x.0 - frame.origin.x.0;
+        let y = position.y.0 - frame.origin.y.0;
+        if x < 0.0
+            || y < 0.0
+            || x >= frame.size.width.0
+            || y >= frame.size.height.0
+            || cell_width.0 <= 0.0
+            || line_height.0 <= 0.0
+        {
+            return None;
+        }
+        let row = ((y + scroll_y).max(0.0) / line_height.0) as usize;
+        let col = (x / cell_width.0) as usize;
+        let line: String = {
+            let emu = self.emu.borrow();
+            if row >= emu.line_count() {
+                return None;
+            }
+            emu.line(row).runs.into_iter().map(|run| run.text).collect()
+        };
+        let mut end = 0;
+        for (offset, ch) in line.char_indices() {
+            end += unicode_width::UnicodeWidthChar::width(ch).unwrap_or(0);
+            if col < end {
+                return Some((row, line, offset));
+            }
+        }
+        None
+    }
+
+    fn hovered_link_at_row_offset(&self, row: usize, offset: usize) -> Option<HoveredLink> {
+        let runs = {
+            let emu = self.emu.borrow();
+            if row >= emu.line_count() {
+                return None;
+            }
+            emu.line(row).runs
+        };
+        let line: String = runs.iter().map(|run| run.text.as_str()).collect();
+        let range = terminal_url_range(&line, offset)?;
+        let start_col = text_width(&line[..range.start]);
+        let end_col = text_width(&line[..range.end]);
+        (end_col > start_col).then(|| HoveredLink {
+            row,
+            start_col,
+            end_col,
+            style: style_at_byte(&runs, range.start),
+        })
+    }
+
+    fn hovered_link_at_row_col(&self, row: usize, col: usize) -> Option<HoveredLink> {
+        let line: String = {
+            let emu = self.emu.borrow();
+            if row >= emu.line_count() {
+                return None;
+            }
+            emu.line(row).runs.into_iter().map(|run| run.text).collect()
+        };
+        let mut end = 0;
+        for (offset, ch) in line.char_indices() {
+            end += unicode_width::UnicodeWidthChar::width(ch).unwrap_or(0);
+            if col < end {
+                return self.hovered_link_at_row_offset(row, offset);
+            }
+        }
+        None
+    }
+
+    fn set_hovered_link(&self, next: Option<HoveredLink>) {
+        if self.hovered_link.get_untracked() != next {
+            self.hovered_link.set(next);
+        }
+    }
+
     fn bind_keys(&self, leaves_on_escape: Prop<bool>) {
         let term = self.clone();
         effect(move || {
@@ -761,6 +923,7 @@ pub fn Terminal(props: TerminalProps, cx: Scope<TerminalEvent>) -> impl IntoElem
         rows_frame,
         viewport_rows,
         sink_text: Rc::default(),
+        hovered_link: signal(None),
     };
     cx.methods(TerminalApi { term: term.clone() });
     term.bind_keys(props.leaves_on_escape);
@@ -770,6 +933,20 @@ pub fn Terminal(props: TerminalProps, cx: Scope<TerminalEvent>) -> impl IntoElem
         effect(move || {
             let (cw, lh) = (cell_width.get(), lh.get());
             fit_cells(&term, term.rows_frame.get_untracked(), cw, lh);
+        });
+    }
+    {
+        let term = term.clone();
+        effect(move || {
+            term.rev.get();
+            untracked(|| {
+                let Some(current) = term.hovered_link.get_untracked() else {
+                    return;
+                };
+                if term.hovered_link_at_row_col(current.row, current.start_col) != Some(current) {
+                    term.set_hovered_link(None);
+                }
+            });
         });
     }
 
@@ -788,6 +965,8 @@ pub fn Terminal(props: TerminalProps, cx: Scope<TerminalEvent>) -> impl IntoElem
     let scroll_at_end = term.at_end.clone();
     let scroll_y = Rc::new(Cell::new(0.0));
     let press_scroll_y = scroll_y.clone();
+    let move_scroll_y = scroll_y.clone();
+    let scroll_term = term.clone();
     let rows = list(count, move |at| {
         row(row_term.clone(), props, font, cell_width, lh, at)
     })
@@ -803,6 +982,9 @@ pub fn Terminal(props: TerminalProps, cx: Scope<TerminalEvent>) -> impl IntoElem
         let at = moved.offset.y.0;
         scroll_y.set(at);
         let (prev_y, prev_content_h, prev_view_h) = seen_scroll.replace((at, content_h, view_h));
+        if (at - prev_y).abs() > 0.5 {
+            scroll_term.set_hovered_link(None);
+        }
         let went_up = at < prev_y - 1.0;
         let same_geometry =
             (content_h - prev_content_h).abs() <= 0.5 && (view_h - prev_view_h).abs() <= 0.5;
@@ -820,39 +1002,54 @@ pub fn Terminal(props: TerminalProps, cx: Scope<TerminalEvent>) -> impl IntoElem
     // Android), so the terminal never got it.
     .keyboard_taps(KeyboardTaps::Always);
 
-    let (layout_term, press_term) = (term.clone(), term.clone());
+    let (layout_term, press_term, move_term, leave_term, cursor_term) = (
+        term.clone(),
+        term.clone(),
+        term.clone(),
+        term.clone(),
+        term.clone(),
+    );
     view()
         .overflow_hidden()
         .font_family(family)
         .text_size(move || Length::from(props.font_size.get()))
         .text_color(move || theme().foreground)
+        .style_when(
+            move || cursor_term.hovered_link.get().is_some(),
+            |s| s.cursor(Cursor::Pointer),
+        )
+        .on_mouse_move(move |event: &MouseEvent| {
+            let next = if mod_click_held(event.modifiers) {
+                move_term
+                    .hit_cell(
+                        event.position,
+                        move_scroll_y.get(),
+                        cell_width.get_untracked(),
+                        lh.get_untracked(),
+                    )
+                    .and_then(|(row, _, offset)| move_term.hovered_link_at_row_offset(row, offset))
+            } else {
+                None
+            };
+            move_term.set_hovered_link(next);
+        })
+        .on_mouse_leave(move |_: &MouseEvent| {
+            leave_term.set_hovered_link(None);
+        })
         .on_press(move |event: &PressEvent| {
             press_term.sink.focus();
-            if !event.modifiers.cmd || event.clicks != 1 {
+            if !mod_click_held(event.modifiers) || event.clicks != 1 {
                 return;
             }
-            let frame = press_term.rows_frame.get_untracked();
-            let x = event.position.x.0 - frame.origin.x.0;
-            let y = event.position.y.0 - frame.origin.y.0;
-            if x < 0.0 || y < 0.0 || x >= frame.size.width.0 || y >= frame.size.height.0 {
-                return;
-            }
-            let row = ((y + press_scroll_y.get()) / lh.get_untracked().0) as usize;
-            let col = (x / cell_width.get_untracked().0) as usize;
-            let line: String = {
-                let emu = press_term.emu.borrow();
-                if row >= emu.line_count() {
-                    return;
-                }
-                emu.line(row).runs.into_iter().map(|run| run.text).collect()
-            };
-            let mut end = 0;
-            for (offset, ch) in line.char_indices() {
-                end += unicode_width::UnicodeWidthChar::width(ch).unwrap_or(0);
-                if col < end {
-                    press_term.cx.emit(TerminalEvent::CommandClick(line.into(), offset as u32));
-                    break;
-                }
+            if let Some((_, line, offset)) = press_term.hit_cell(
+                event.position,
+                press_scroll_y.get(),
+                cell_width.get_untracked(),
+                lh.get_untracked(),
+            ) {
+                press_term
+                    .cx
+                    .emit(TerminalEvent::CommandClick(line.into(), offset as u32));
             }
         })
         // A press focuses the sink: Tab goes to the sink, not to the box.
@@ -931,6 +1128,10 @@ fn row(
         let cursor = emu.cursor()?;
         (at.index() == first_screen + cursor.row as usize).then_some(cursor.col)
     });
+    let row_link = {
+        let hovered_link = term.hovered_link;
+        computed(move || hovered_link.get().filter(|link| link.row == at.index()))
+    };
     let backgrounds = line;
     view()
         .h(move || Length::from(lh.get()))
@@ -1003,6 +1204,10 @@ fn row(
                                 .absolute()
                                 .left(px(part.x))
                                 .when(part.spacing != 0.0, |t| t.letter_spacing(px(part.spacing)))
+                                .style_when(
+                                    move || row_link.get().is_some(),
+                                    |s| s.cursor(Cursor::Pointer),
+                                )
                                 .children(part.runs.into_iter().map(run_view).collect::<Vec<_>>())
                                 .into_element()
                         })
@@ -1010,6 +1215,41 @@ fn row(
                 )
                 .into_element()
         }))
+        // Underline a URL under the pointer while the link-open modifier is held.
+        .child(when(
+            move || row_link.get().is_some(),
+            move || {
+                view()
+                    .absolute()
+                    .left(move || {
+                        let start = row_link.get().map_or(0, |link| link.start_col);
+                        Length::from(cell_width.get() * start as f32)
+                    })
+                    .w(move || {
+                        let cols = row_link
+                            .get()
+                            .map_or(0, |link| link.end_col.saturating_sub(link.start_col));
+                        Length::from(cell_width.get() * cols as f32)
+                    })
+                    .top(move || {
+                        let row_h = lh.get().0;
+                        let font_h = props.font_size.get().0 * text_scale();
+                        let under = (row_h / 2.0 + font_h * 0.45).min(row_h - 1.0).max(0.0);
+                        Length::from(px(under))
+                    })
+                    .h(px(1.0))
+                    .pointer_events(PointerEvents::None)
+                    .accessibility_elements_hidden(true)
+                    .test_id("terminal-link-underline")
+                    .bg(move || {
+                        let style =
+                            row_link.get().map_or_else(TerminalStyle::default, |link| link.style);
+                        colors_with_contrast(style, true)
+                            .0
+                            .unwrap_or_else(|| theme().foreground)
+                    })
+            },
+        ))
         // What an input method is composing, over the cells from the cursor
         // on, underlined as platforms mark it, on the theme's background.
         .child(when(
