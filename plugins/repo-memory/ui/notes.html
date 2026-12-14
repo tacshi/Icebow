@@ -35,6 +35,7 @@
     }
     .row-between {
       justify-content: space-between;
+      flex-wrap: wrap;
     }
     input, select, textarea {
       background: var(--alton-bg);
@@ -51,6 +52,11 @@
     input, select {
       height: 34px;
       padding: 0 10px;
+    }
+    select.compact {
+      height: 28px;
+      font-size: 11.5px;
+      padding: 0 26px 0 9px;
     }
     input, textarea {
       flex: 1 1 0;
@@ -173,6 +179,11 @@
       white-space: nowrap;
       flex-shrink: 0;
     }
+    .badge.subtle {
+      font-weight: 500;
+      color: var(--alton-muted-fg);
+      background: transparent;
+    }
     .text {
       font-size: 12.5px;
       line-height: 1.45;
@@ -199,6 +210,7 @@
         <select id="kindSelect" aria-label="Note category">
           <option value="pitfall">Pitfall</option>
           <option value="convention">Convention</option>
+          <option value="decision">Decision</option>
           <option value="note">Note</option>
         </select>
         <svg viewBox="0 0 12 12" fill="none" aria-hidden="true">
@@ -208,12 +220,22 @@
       <input id="tagsInput" type="text" placeholder="Tags (comma-separated, optional)">
     </div>
     <div class="row">
-      <textarea id="noteInput" rows="2" placeholder="Record a repository pitfall or convention for future turns…"></textarea>
+      <textarea id="noteInput" rows="2" placeholder="Record a repository pitfall, convention, or decision for future sessions…"></textarea>
       <button id="saveBtn" type="button">Remember</button>
     </div>
     <div class="row row-between">
       <span id="statusMeta" class="meta">0 stored notes</span>
-      <button id="clearAutoBtn" class="ghost" type="button">Clear auto notes</button>
+      <div class="row">
+        <div class="select-wrap">
+          <select id="repoFilter" class="compact" aria-label="Project scope">
+            <option value="">All projects (General)</option>
+          </select>
+          <svg viewBox="0 0 12 12" fill="none" aria-hidden="true">
+            <path d="M3 4.5L6 7.5L9 4.5" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/>
+          </svg>
+        </div>
+        <button id="clearAutoBtn" class="ghost" type="button">Clear auto notes</button>
+      </div>
     </div>
   </div>
 
@@ -225,13 +247,23 @@
     const noteEl = document.getElementById('noteInput');
     const saveBtn = document.getElementById('saveBtn');
     const clearAutoBtn = document.getElementById('clearAutoBtn');
+    const repoFilterEl = document.getElementById('repoFilter');
     const metaEl = document.getElementById('statusMeta');
     const listEl = document.getElementById('entriesList');
+
+    let latestState = window.alton.state || {};
+    let selectedRepo = '';
+    let currentRepos = [];
 
     function setMeta(text, isError) {
       metaEl.textContent = text;
       metaEl.className = isError ? 'meta error' : 'meta';
     }
+
+    repoFilterEl.onchange = () => {
+      selectedRepo = repoFilterEl.value;
+      render(latestState);
+    };
 
     saveBtn.onclick = async () => {
       const text = noteEl.value.trim();
@@ -242,7 +274,12 @@
         .filter(Boolean);
       saveBtn.disabled = true;
       try {
-        await window.alton.call('remember', { kind: kindEl.value, text, tags });
+        await window.alton.call('remember', {
+          kind: kindEl.value,
+          text,
+          tags,
+          repo: selectedRepo || 'default',
+        });
         noteEl.value = '';
         tagsEl.value = '';
       } catch (e) {
@@ -255,7 +292,7 @@
     clearAutoBtn.onclick = async () => {
       clearAutoBtn.disabled = true;
       try {
-        await window.alton.call('clear_auto', {});
+        await window.alton.call('clear_auto', selectedRepo ? { repo: selectedRepo } : {});
       } catch (e) {
         setMeta(e.message || String(e), true);
       } finally {
@@ -263,9 +300,53 @@
       }
     };
 
+    function syncRepoOptions(entries, repos) {
+      const rawItems = Array.isArray(repos) && repos.length > 0
+        ? repos
+        : [...new Set(entries.map((e) => e.repo || 'default'))].map((key) => ({
+            key,
+            label: key === 'default' ? 'General' : key.split('/').filter(Boolean).pop() || key,
+            aliases: [key],
+          }));
+      currentRepos = rawItems.filter((r) => r.key && r.key !== 'default');
+      repoFilterEl.innerHTML = '';
+      const allOpt = document.createElement('option');
+      allOpt.value = '';
+      allOpt.textContent = 'All projects (General)';
+      repoFilterEl.appendChild(allOpt);
+      for (const repo of currentRepos) {
+        const opt = document.createElement('option');
+        opt.value = repo.key;
+        opt.textContent = repo.label || repo.key;
+        repoFilterEl.appendChild(opt);
+      }
+      if (selectedRepo && !currentRepos.some((r) => r.key === selectedRepo)) {
+        selectedRepo = '';
+      }
+      repoFilterEl.value = selectedRepo;
+    }
+
+    function entryMatchesSelectedRepo(entry, targetKey) {
+      if (!targetKey) return true;
+      const repoObj = currentRepos.find((r) => r.key === targetKey);
+      const aliases = new Set(Array.isArray(repoObj?.aliases) ? repoObj.aliases : [targetKey]);
+      aliases.add(targetKey);
+      const entryKeys = [entry.repo || 'default', entry.repoPath, entry.repoSlug].filter(Boolean);
+      if (entryKeys.includes('default') && !entry.auto) return true;
+      return entryKeys.some((k) => aliases.has(k));
+    }
+
     function render(state) {
-      const entries = Array.isArray(state?.entries) ? state.entries : [];
-      setMeta(`${entries.length} stored ${entries.length === 1 ? 'note' : 'notes'}`, false);
+      latestState = state || {};
+      const allEntries = Array.isArray(latestState.entries) ? latestState.entries : [];
+      syncRepoOptions(allEntries, latestState.repos);
+      const entries = selectedRepo
+        ? allEntries.filter((e) => entryMatchesSelectedRepo(e, selectedRepo))
+        : allEntries;
+      const countText = selectedRepo
+        ? `${entries.length} of ${allEntries.length} ${allEntries.length === 1 ? 'note' : 'notes'}`
+        : `${entries.length} stored ${entries.length === 1 ? 'note' : 'notes'}`;
+      setMeta(countText, false);
       listEl.innerHTML = '';
       for (const entry of entries) {
         const row = document.createElement('div');
@@ -280,6 +361,19 @@
         badge.className = 'badge';
         badge.textContent = entry.kind || 'note';
         head.appendChild(badge);
+        if (entry.verified) {
+          const verified = document.createElement('span');
+          verified.className = 'badge';
+          verified.textContent = 'accepted';
+          head.appendChild(verified);
+        }
+        const repoLabel = entry.repoLabel || (entry.repo && entry.repo !== 'default' ? entry.repo.split('/').pop() : '');
+        if (repoLabel) {
+          const repoBadge = document.createElement('span');
+          repoBadge.className = 'badge subtle';
+          repoBadge.textContent = repoLabel;
+          head.appendChild(repoBadge);
+        }
         if (entry.session) {
           const sess = document.createElement('span');
           sess.className = 'meta';
@@ -316,6 +410,7 @@
 
     render(window.alton.state);
     window.alton.onState(render);
+    window.alton.call('sync', {}).catch(() => {});
   </script>
 </body>
 </html>

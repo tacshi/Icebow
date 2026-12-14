@@ -337,6 +337,20 @@ impl Agent {
             answer(id, json!({ "stopReason": "end_turn" }));
             return;
         }
+        // Given "fail always", its session fails each prompt from then on, also once picked up again
+        // by a new process, as a provider that keeps being overloaded would.
+        let failing = kept(&self.session).with_extension("failing");
+        if asked.contains("fail always") && !asked.contains("Continue where the previous agent stopped") {
+            if let Some(folder) = failing.parent() {
+                let _ = std::fs::create_dir_all(folder);
+            }
+            let _ = std::fs::write(&failing, "");
+        }
+        if failing.exists() {
+            let error = json!({ "code": -32603, "message": "Internal error: Overloaded" });
+            send(&json!({ "jsonrpc": "2.0", "id": id, "error": error }));
+            return;
+        }
         if asked.contains("confirm model") {
             self.says(&format!("Model set calls: {} ({})", self.model_sets, self.model));
             answer(id, json!({ "stopReason": "end_turn" }));
@@ -442,7 +456,10 @@ impl Agent {
             said.split_once("delegate to ").and_then(|(_, rest)| rest.split_once(": ")).map(|(computer, request)| {
                 ("start_session".to_owned(), json!({ "computer": computer.trim(), "request": request.trim() }))
             });
-        let used = said.lines().filter_map(|line| {
+        // A coordinator request can be followed by goal context in a separate paragraph.
+        let instructions =
+            if asked.starts_with("use alton.") { asked.split("\n\n").next().unwrap_or_default() } else { said };
+        let used = instructions.lines().filter_map(|line| {
             let (_, rest) = line.split_once("use alton.")?;
             let (tool, given) = rest.split_once(' ')?;
             Some((tool.to_owned(), serde_json::from_str::<Value>(given.trim()).ok()?))
@@ -474,8 +491,25 @@ impl Agent {
             let built = std::path::Path::new(outbox).join(format!("tide tables {}.txt", self.turns));
             let _ = std::fs::write(built, format!("Built in turn {}.\n", self.turns));
         }
+        if asked.contains("note before crash") {
+            let notes = std::path::Path::new(&self.place).join("notes.txt");
+            let _ = std::fs::write(&notes, format!("Noted before crash in turn {}.\n", self.turns));
+        }
+        if asked.contains("speak before crash") {
+            self.says("Partial aborted output from crashed turn.");
+            std::process::exit(3);
+        }
         if asked.contains("crash") {
             std::process::exit(3);
+        }
+        if asked.contains("your previous turn stopped before it finished")
+            && earlier.contains("delegate after crash")
+            && let Some((program, arguments)) = &self.tools
+        {
+            let out = use_tool(program, arguments, "start_session", json!({ "request": "Too far" }), true);
+            self.says(&format!("Retry delegation: {}", out.unwrap_or_else(|e| e)));
+            answer(id, json!({ "stopReason": "end_turn" }));
+            return;
         }
         if asked.contains("propose") {
             self.propose(id);
@@ -705,7 +739,7 @@ test tides ... ok
         self.says("I'll look around first.");
         self.update(json!({ "sessionUpdate": "plan", "entries": [{ "content": "Look at the folder", "status": "in_progress" }] }));
         self.tool("t-read", "read", "Read", "Read README.md");
-        self.tool("t-run", "execute", "Terminal", "ls");
+        self.tool("t-list", "execute", "Terminal", "ls");
         if asked.contains("screenshot") {
             let shot = std::path::Path::new(&self.place).join("shot.png");
             let read = json!({ "file_path": shot.to_string_lossy() });

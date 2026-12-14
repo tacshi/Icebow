@@ -34,6 +34,10 @@ pub(super) fn tools() -> Value {
                         "type": "string",
                         "description": "Computer name (or \"here\") to inspect just one computer; omit for all."
                     },
+                    "capability": {
+                        "type": "string",
+                        "description": "Optional capability/platform filter (e.g. \"cuda\", \"ios-sim\", \"docker\", \"metal\", \"macos\", \"linux\")."
+                    },
                     "running_only": {
                         "type": "boolean",
                         "description": "Return only status/config, running sessions, active remote jobs, and claims (omits projects and finished sessions)."
@@ -64,13 +68,21 @@ pub(super) fn tools() -> Value {
             "name": START,
             "description": "Starts a new session with its own agent (on another computer, in other folders, or with \
                             another agent/model). Include full context—the new agent sees none of this chat—and ask \
-                            it to hand over any needed files. May prompt the person. Returns the reply, or an errand \
-                            id for wait_for_session after `seconds`.",
+                            it to hand over any needed files. Supports resource-aware routing via agent: \"auto\" and \
+                            computer: \"auto\" (with optional `capability`). May prompt the person. Returns the reply, \
+                            or an errand id for wait_for_session after `seconds`.",
             "inputSchema": {
                 "type": "object",
                 "properties": {
                     "request": { "type": "string", "description": "Full task instructions." },
-                    "computer": computer,
+                    "computer": {
+                        "type": "string",
+                        "description": "Computer name from list_computers, \"auto\" to pick the best online computer by capability/load/quota, or omit for this computer."
+                    },
+                    "capability": {
+                        "type": "string",
+                        "description": "Required computer capability/platform (e.g. \"cuda\", \"ios-sim\", \"docker\", \"metal\"). Combine with computer: \"auto\" to route across paired computers, or omit computer to require it on this computer."
+                    },
                     "folders": {
                         "type": "array",
                         "items": { "type": "string" },
@@ -78,7 +90,7 @@ pub(super) fn tools() -> Value {
                     },
                     "agent": {
                         "type": "string",
-                        "description": "Provider name/ID from list_agents; omit for default."
+                        "description": "Provider name/ID from list_agents, \"auto\" to pick the healthiest/least-loaded provider with headroom, or omit for default."
                     },
                     "model": {
                         "type": "string",

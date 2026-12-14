@@ -16,6 +16,8 @@ use crate::{files::Worktree, projects::Folder};
 mod ci;
 mod claims;
 mod github;
+mod goals;
+mod intelligence;
 pub(crate) mod plugins;
 mod schema;
 mod sessions;
@@ -43,8 +45,14 @@ pub(crate) struct Begun {
     pub said: u64,
 }
 
-/// What a new session opens with, besides its places.
+pub(crate) enum GoalStart {
+    Member(i64),
+    Coordinator(i64),
+    Worker(i64, Vec<(usize, Worktree)>),
+}
+
 struct Opening<'a> {
+    goal: Option<GoalStart>,
     title: &'a str,
     says: &'a str,
     taken: Taken<'a>,
@@ -96,6 +104,16 @@ pub(crate) struct Left {
     pub files: u32,
     pub branch: Option<String>,
     pub head: Option<String>,
+}
+
+/// A session whose turn the host's stopping interrupted.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct Interrupted {
+    pub session: SessionId,
+    /// When it last moved.
+    pub moved_ms: u64,
+    /// Its agent worked then, rather than waited on the person.
+    pub worked: bool,
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -258,7 +276,7 @@ pub(super) fn state_named(name: &str) -> SessionState {
 const BETWEEN: char = '\u{1f}';
 
 pub(super) const SUMMARY: &str = "SELECT id, title, state, says, updated_ms,
-    (SELECT group_concat(name, char(31)) FROM (SELECT name FROM session_projects WHERE session_id = sessions.id ORDER BY position)),
+    (SELECT group_concat(name, char(31)) FROM (SELECT COALESCE(projects.name, session_projects.name) AS name FROM session_projects LEFT JOIN projects ON projects.path = COALESCE(session_projects.origin, session_projects.path) WHERE session_id = sessions.id ORDER BY position)),
     settled, next, request, changes, handed, attached, chosen, held, coalesce(agent, ''), since_ms, archived, turns,
     created_ms, tasks, ci, CASE WHEN asked IS NOT title THEN asked END, forks,
     (SELECT branch FROM session_projects WHERE session_id = sessions.id ORDER BY position LIMIT 1),
@@ -276,7 +294,8 @@ pub(super) const SUMMARY: &str = "SELECT id, title, state, says, updated_ms,
             'title', title, 'url', url, 'canvas', canvas))
         FROM (SELECT plugin, item_id, kind_label, title, url, canvas
               FROM session_plugin_links WHERE session_id = sessions.id ORDER BY linked_ms)),
-    context_usage, draft
+    context_usage, draft, recovery,
+    (SELECT group_concat(root, char(31)) FROM (SELECT COALESCE(origin, path) AS root FROM session_projects WHERE session_id = sessions.id ORDER BY position))
     FROM sessions";
 
 fn agents_from(kept: Option<String>) -> Vec<String> {
@@ -296,7 +315,11 @@ pub(super) fn push_agent(mut history: Vec<String>, agent: &str) -> Vec<String> {
 }
 
 pub(super) fn summed(files: &[HandedFile]) -> Option<Handed> {
-    (!files.is_empty()).then(|| Handed { files: files.len() as u32, bytes: files.iter().map(|file| file.bytes).sum() })
+    (!files.is_empty()).then(|| Handed {
+        changed_turn: None,
+        files: files.len() as u32,
+        bytes: files.iter().map(|file| file.bytes).sum(),
+    })
 }
 
 pub(super) fn summary(row: &rusqlite::Row<'_>) -> rusqlite::Result<SessionSummary> {
@@ -309,6 +332,10 @@ pub(super) fn summary(row: &rusqlite::Row<'_>) -> rusqlite::Result<SessionSummar
         asked: row.get(21)?,
         forks: row.get(22)?,
         projects: projects.map(|names| names.split(BETWEEN).map(str::to_owned).collect()).unwrap_or_default(),
+        project_paths: row
+            .get::<_, Option<String>>(36)?
+            .map(|paths| paths.split(BETWEEN).map(str::to_owned).collect())
+            .unwrap_or_default(),
         state: state_named(&row.get::<_, String>(2)?),
         says: row.get(3)?,
         updated_ms: row.get::<_, i64>(4)? as u64,
@@ -354,6 +381,7 @@ pub(super) fn summary(row: &rusqlite::Row<'_>) -> rusqlite::Result<SessionSummar
         pinned: row.get(31)?,
         context_usage: row.get::<_, Option<String>>(33)?.and_then(|kept| serde_json::from_str(&kept).ok()),
         draft: row.get::<_, Option<String>>(34)?.and_then(|kept| serde_json::from_str(&kept).ok()),
+        recovery: row.get::<_, Option<String>>(35)?.and_then(|kept| serde_json::from_str(&kept).ok()),
     })
 }
 
@@ -411,6 +439,7 @@ fn project(row: &rusqlite::Row<'_>) -> rusqlite::Result<Project> {
         repository,
         branch: None,
         github,
+        goals: Vec::new(),
         github_repo: None,
         added_ms: row.get::<_, i64>(5)? as u64,
     })
@@ -418,7 +447,8 @@ fn project(row: &rusqlite::Row<'_>) -> rusqlite::Result<Project> {
 
 fn projects(db: &Connection, branches: &HashMap<String, Repository>) -> rusqlite::Result<Vec<Project>> {
     let mut all = db.prepare("SELECT id, name, path, repository, github, added_ms FROM projects ORDER BY id")?;
-    let all = all.query_map([], project)?.collect::<rusqlite::Result<Vec<_>>>()?;
+    let mut all = all.query_map([], project)?.collect::<rusqlite::Result<Vec<_>>>()?;
+    goals::load(db, &mut all)?;
     let seen = |mut project: Project| {
         if let Some(repository) = branches.get(&project.path) {
             project.branch.clone_from(&repository.branch);
@@ -621,6 +651,7 @@ impl Store {
         Ok(Some(event))
     }
 
+    #[cfg(test)]
     pub(crate) fn start(
         &mut self,
         title: &str,
@@ -629,8 +660,23 @@ impl Store {
         taken: Taken<'_>,
         from: Option<&Asker>,
     ) -> Result<Event> {
+        self.start_for_goal(title, says, projects, taken, from, None)
+    }
+
+    pub(crate) fn start_for_goal(
+        &mut self,
+        title: &str,
+        says: &str,
+        projects: &[Project],
+        taken: Taken<'_>,
+        from: Option<&Asker>,
+        goal: Option<GoalStart>,
+    ) -> Result<Event> {
         let asked_by = from.map(serde_json::to_string).transpose()?;
-        self.open_session(Opening { title, says, taken, asked: true, asked_by, role: None }, &chosen_places(projects))
+        self.open_session(
+            Opening { goal, title, says, taken, asked: true, asked_by, role: None },
+            &chosen_places(projects),
+        )
     }
 
     /// Creates a draft parent session (`turns = 0`, resting in `done` state) when the user opens a
@@ -642,7 +688,7 @@ impl Store {
         projects: &[Project],
         taken: Taken<'_>,
     ) -> Result<Event> {
-        let opening = Opening { title, says, taken, asked: false, asked_by: None, role: None };
+        let opening = Opening { goal: None, title, says, taken, asked: false, asked_by: None, role: None };
         self.open_session(opening, &chosen_places(projects))
     }
 
@@ -659,13 +705,13 @@ impl Store {
         let shared: Vec<_> =
             places.iter().map(|place| (place.name.clone(), place.path.display().to_string(), false)).collect();
         let role = Some(serde_json::to_string(role)?);
-        self.open_session(Opening { title, says, taken, asked: true, asked_by: None, role }, &shared)
+        self.open_session(Opening { goal: None, title, says, taken, asked: true, asked_by: None, role }, &shared)
     }
 
     /// A new session in `places` (name, path, and whether the session made it): asked, it starts
     /// running its first turn; not, it rests as a draft with none.
     fn open_session(&mut self, opening: Opening<'_>, places: &[(String, String, bool)]) -> Result<Event> {
-        let Opening { title, says, taken, asked, asked_by, role } = opening;
+        let Opening { goal, title, says, taken, asked, asked_by, role } = opening;
         let tx = self.db.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
         let now = now_ms();
         let agents = push_agent(Vec::new(), taken.agent);
@@ -682,6 +728,9 @@ impl Store {
                 "INSERT INTO session_projects (session_id, position, name, path, made) VALUES (?1, ?2, ?3, ?4, ?5)",
                 params![id, position as i64, name, path, made],
             )?;
+        }
+        if let Some(goal) = goal {
+            goals::link_new(&tx, goal, id)?;
         }
         let event = changed(&tx, id)?;
         tx.commit()?;
@@ -712,19 +761,36 @@ impl Store {
             tx.query_row("SELECT agents FROM sessions WHERE id = ?1", [id], |r| r.get(0)).optional()?.flatten();
         let history = push_agent(agents_from(prior), taken.agent);
         let kept_agents = (!history.is_empty()).then(|| serde_json::to_string(&history)).transpose()?;
+        let continues = !matches!(said, Item::Said { .. });
         let place = tx
             .query_row(
                 "UPDATE sessions SET state = 'running', settled = 0,
                  settled_turns = CASE WHEN settled != 0 THEN turns ELSE settled_turns END,
                  next = NULL, items = items + 1, turns = turns + 1,
-                 says = ?2, updated_ms = ?3, since_ms = ?3, agent = ?4, agents = coalesce(?6, agents), archived = 0,
+                 says = ?2, updated_ms = ?3,
+                 since_ms = CASE WHEN ?7 AND since_ms > 0 THEN since_ms ELSE ?3 END,
+                 agent = ?4, agents = coalesce(?6, agents), archived = 0,
                  hops = ?5, paused = NULL
                  WHERE id = ?1 AND state NOT IN ('running', 'waiting') RETURNING items",
-                params![id, says, now_ms(), taken.agent, taken.hops, kept_agents],
+                params![id, says, now_ms(), taken.agent, taken.hops, kept_agents, continues],
                 seq,
             )
             .optional()?;
         let Some(place) = place else { return Ok(None) };
+        if continues {
+            let (turn, raw_handed): (i64, Option<String>) =
+                tx.query_row("SELECT turns, handed FROM sessions WHERE id = ?1", [id], |r| Ok((r.get(0)?, r.get(1)?)))?;
+            let turn = turn as u64;
+            if let Some(mut handed) = raw_handed.and_then(|s| serde_json::from_str::<alton_proto::Handed>(&s).ok())
+                && handed.changed_turn.unwrap_or(1) + 1 == turn
+            {
+                handed.changed_turn = Some(turn);
+                tx.execute(
+                    "UPDATE sessions SET handed = ?2 WHERE id = ?1",
+                    params![id, serde_json::to_string(&handed)?],
+                )?;
+            }
+        }
         if let Some(queued) = queued {
             let mut held = held_in(&tx, id)?;
             if held.first().and_then(|entry| entry["id"].as_str()) != Some(queued) {
@@ -762,7 +828,7 @@ impl Store {
                  settled_turns = CASE WHEN settled != 0 THEN turns ELSE settled_turns END,
                  next = NULL, items = items + 1, turns = turns + 1,
                  says = ?2, updated_ms = ?3, since_ms = ?3, agent = ?4, agents = coalesce(?6, agents), archived = 0,
-                 hops = ?5, paused = NULL
+                 hops = ?5, paused = NULL, recovery = NULL
                  WHERE id = ?1 AND state NOT IN ('running', 'waiting') RETURNING items",
                 params![id, says, now_ms(), taken.agent, taken.hops, kept_agents],
                 seq,
@@ -968,7 +1034,7 @@ fn parse_paused_row(found: rusqlite::Result<(i64, String)>) -> Option<(SessionId
 
 fn update_resting_agent(db: &Connection, id: i64, name: &str, choice: &str) -> Result<bool> {
     let switched = db.execute(
-        "UPDATE sessions SET agent = ?2, agent_choice = ?3, agent_session = NULL, forks = 0, paused = NULL
+        "UPDATE sessions SET agent = ?2, agent_choice = ?3, agent_session = NULL, forks = 0, paused = NULL, recovery = NULL
          WHERE id = ?1 AND state NOT IN ('running', 'waiting')",
         params![id, name, choice],
     )?;

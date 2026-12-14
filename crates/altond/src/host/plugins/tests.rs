@@ -12,6 +12,8 @@ use crate::host::shared::Shared;
 pub(super) struct FakeBridge {
     pub(super) canvases: Mutex<HashMap<(CanvasScope, String, String), Canvas>>,
     pub(super) session_origins: Mutex<HashMap<SessionId, String>>,
+    pub(super) session_projects: Mutex<HashMap<SessionId, Vec<Value>>>,
+    pub(super) host_projects: Mutex<Vec<Value>>,
     pub(super) cards: Mutex<Vec<(SessionId, alton_proto::Item)>>,
     pub(super) links: Mutex<Vec<(SessionId, PluginLink)>>,
     pub(super) wakes: Mutex<Vec<(String, String, String)>>,
@@ -83,6 +85,14 @@ impl HostBridge for FakeBridge {
 
     fn session_get(&self, _session: &SessionId) -> Result<Option<alton_proto::SessionSummary>> {
         Ok(None)
+    }
+
+    fn session_projects(&self, session: &SessionId) -> Vec<Value> {
+        self.session_projects.lock().unwrap().get(session).cloned().unwrap_or_default()
+    }
+
+    fn all_projects(&self) -> Vec<Value> {
+        self.host_projects.lock().unwrap().clone()
     }
 
     fn set_session_origin(&self, session: &SessionId, plugin: Option<&str>) -> Result<()> {
@@ -303,7 +313,7 @@ async fn repo_memory_indexes_outbox_events_prunes_rewinds_and_injects_turn_conte
     let (mgr, _) = open_manager(&tmp, bridge.clone());
     let summary = mgr.add_from_dir(&repo_mem_dir).await.unwrap();
     assert_eq!(summary.id, "repo-memory");
-    assert_eq!(summary.interceptors, vec!["session.turn.before"]);
+    assert_eq!(summary.interceptors, vec!["session.compact.before", "session.turn.before"]);
 
     let empty_patch = mgr.intercept_turn_before(&SessionId("w1".into()), 1, "Fix tests", &[], None).await;
     assert_eq!(empty_patch.apply_to_prompt("Fix tests".into()), "Fix tests");
@@ -348,7 +358,16 @@ async fn repo_memory_indexes_outbox_events_prunes_rewinds_and_injects_turn_conte
     mgr.drain_outbox_once().await;
     assert_eq!(mgr.outbox.pending("repo-memory", 10).unwrap().len(), 0);
 
-    let patch = mgr.intercept_turn_before(&w1, 3, "Check outbox cursor behavior", &[], None).await;
+    // `w1` sees pinned pitfalls and active CI failures, without self-echoing its own turn summary;
+    // sibling session `w2` receives `w1`'s contextual turn summary as well.
+    let self_patch = mgr.intercept_turn_before(&w1, 3, "Check outbox cursor behavior", &[], None).await;
+    let self_decorated = self_patch.apply_to_prompt("Check outbox cursor behavior".into());
+    assert!(self_decorated.contains("Claim Alton's target folder before running cargo."));
+    assert!(self_decorated.contains("PR #88 (abcdef1) failed CI checks: clippy, structure"));
+    assert!(!self_decorated.contains("Refactored outbox cursor replay logic."), "must not self-echo: {self_decorated}");
+
+    let w2 = SessionId("w2".into());
+    let patch = mgr.intercept_turn_before(&w2, 1, "Check outbox cursor behavior", &[], None).await;
     let decorated = patch.apply_to_prompt("Check outbox cursor behavior".into());
     assert!(decorated.contains("<plugin_context plugin=\"repo-memory\">"));
     assert!(decorated.contains("Claim Alton's target folder before running cargo."));
@@ -361,6 +380,272 @@ async fn repo_memory_indexes_outbox_events_prunes_rewinds_and_injects_turn_conte
     let texts: Vec<&str> = recalled["entries"].as_array().unwrap().iter().filter_map(|e| e["text"].as_str()).collect();
     assert!(texts.iter().any(|t| t.contains("Claim Alton's target folder")));
     assert!(!texts.iter().any(|t| t.contains("Refactored outbox cursor replay logic.")));
+
+    mgr.shutdown().await;
+    let _ = std::fs::remove_dir_all(&tmp);
+}
+
+#[tokio::test]
+async fn repo_memory_scopes_by_project_resolves_ci_deduplicates_turns_and_preserves_on_compact() {
+    allow_unsandboxed_plugins_on_unsupported_os();
+    let tmp = std::env::temp_dir().join(format!("alton-repo-mem-v2-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&tmp);
+    let repo_mem_dir = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+        .parent()
+        .and_then(|p| p.parent())
+        .expect("workspace root")
+        .join("plugins/repo-memory");
+
+    let bridge = Arc::new(FakeBridge::default());
+    let w_acme = SessionId("w10".into());
+    let w_acme_sib = SessionId("w12".into());
+    let w_beta = SessionId("w11".into());
+    // Simulate startup BEFORE `branches::watch` discovers `slug` on `w_acme`, while `w_acme_sib`
+    // runs AFTER `slug` is populated — both must share one unified project memory!
+    let proj_acme_no_slug = json!([{ "path": "/code/acme/app", "name": "app" }]);
+    let proj_acme = json!([{ "path": "/code/acme/app", "name": "app", "slug": "acme/app" }]);
+    let proj_beta = json!([{ "path": "/code/beta/app", "name": "app", "slug": "beta/app" }]);
+    bridge.session_projects.lock().unwrap().insert(w_acme.clone(), proj_acme_no_slug.as_array().unwrap().clone());
+    bridge.session_projects.lock().unwrap().insert(w_acme_sib.clone(), proj_acme.as_array().unwrap().clone());
+    bridge.session_projects.lock().unwrap().insert(w_beta.clone(), proj_beta.as_array().unwrap().clone());
+    *bridge.host_projects.lock().unwrap() = vec![proj_acme[0].clone(), proj_beta[0].clone()];
+
+    let (mgr, _) = open_manager(&tmp, bridge.clone());
+    mgr.add_from_dir(&repo_mem_dir).await.unwrap();
+
+    // 1. Same-basename projects stay isolated, while pre-slug and post-slug sessions in Acme share memory.
+    mgr.call_tool(
+        &w_acme,
+        "repo-memory",
+        "remember",
+        json!({ "kind": "decision", "text": "Use SQLite WAL mode in Acme app.", "tags": ["sqlite"] }),
+    )
+    .await
+    .unwrap();
+    // Now `branches::watch` populates `slug` for `w_acme` too.
+    bridge.session_projects.lock().unwrap().insert(w_acme.clone(), proj_acme.as_array().unwrap().clone());
+
+    mgr.call_tool(
+        &w_beta,
+        "repo-memory",
+        "remember",
+        json!({ "kind": "pitfall", "text": "Beta app requires Redis 7.", "tags": ["redis"] }),
+    )
+    .await
+    .unwrap();
+
+    // Host Stage Canvas (`session = None`): `repo: "default"` stays global instead of collapsing onto `all_projects[0]`,
+    // and explicit `repo: "/code/beta/app"` targets Beta app directly.
+    mgr.call_plugin(
+        "repo-memory",
+        None,
+        Some("notes"),
+        "remember",
+        json!({ "kind": "convention", "text": "Include repro steps in PR descriptions.", "repo": "default" }),
+    )
+    .await
+    .unwrap();
+    mgr.call_plugin(
+        "repo-memory",
+        None,
+        Some("notes"),
+        "remember",
+        json!({ "kind": "note", "text": "Beta deploy window is Tuesdays.", "repo": "/code/beta/app" }),
+    )
+    .await
+    .unwrap();
+
+    let acme_recall = mgr.call_tool(&w_acme_sib, "repo-memory", "recall", json!({})).await.unwrap();
+    let acme_texts: Vec<&str> =
+        acme_recall["entries"].as_array().unwrap().iter().filter_map(|e| e["text"].as_str()).collect();
+    assert!(acme_texts.iter().any(|t| t.contains("SQLite WAL")), "pre-slug note matched post-slug: {acme_texts:?}");
+    assert!(acme_texts.iter().any(|t| t.contains("Include repro steps")), "global note visible: {acme_texts:?}");
+    assert!(!acme_texts.iter().any(|t| t.contains("Redis 7")), "same-basename collision: {acme_texts:?}");
+    assert!(!acme_texts.iter().any(|t| t.contains("Beta deploy window")), "Stage target isolated: {acme_texts:?}");
+
+    let beta_recall = mgr.call_tool(&w_beta, "repo-memory", "recall", json!({})).await.unwrap();
+    let beta_texts: Vec<&str> =
+        beta_recall["entries"].as_array().unwrap().iter().filter_map(|e| e["text"].as_str()).collect();
+    assert!(beta_texts.iter().any(|t| t.contains("Beta deploy window")), "{beta_texts:?}");
+    assert!(!beta_texts.iter().any(|t| t.contains("SQLite WAL")), "{beta_texts:?}");
+
+    // 2. CI failure is recorded, replaced on retry, and cleared on ci.passed; sibling sees accepted turn summary.
+    mgr.emit_hook(
+        "ci.failed",
+        Some(&w_acme),
+        json!({
+            "session": "w10",
+            "pr": 55,
+            "failed_checks": ["clippy"],
+            "head_sha": "1111111",
+            "projects": proj_acme,
+        }),
+    );
+    mgr.emit_hook(
+        "ci.failed",
+        Some(&w_acme),
+        json!({
+            "session": "w10",
+            "pr": 55,
+            "failed_checks": ["rustfmt"],
+            "head_sha": "2222222",
+            "projects": proj_acme,
+        }),
+    );
+    mgr.emit_hook(
+        "session.turn.after",
+        Some(&w_acme),
+        json!({
+            "session": "w10",
+            "turn": 1,
+            "finished": true,
+            "files_changed": 2,
+            "says": "Implemented SQLite cache.",
+            "checks": [{ "kind": "Test", "command": "cargo test", "passed": true }],
+            "projects": proj_acme,
+        }),
+    );
+    mgr.emit_hook(
+        "completion.accepted",
+        Some(&w_acme),
+        json!({
+            "session": "w10",
+            "turn": 1,
+            "accepted": true,
+            "says": "Implemented SQLite cache.",
+            "files_changed": 2,
+            "checks": [{ "kind": "Test", "command": "cargo test", "passed": true }],
+            "projects": proj_acme,
+        }),
+    );
+    mgr.drain_outbox_once().await;
+
+    // Sibling `w_acme_sib` gets `w_acme`'s accepted turn summary; `w_acme` itself does not self-echo it.
+    let first_turn = mgr.intercept_turn_before(&w_acme_sib, 1, "Inspect SQLite cache", &[], None).await;
+    let first_prompt = first_turn.apply_to_prompt("Inspect SQLite cache".into());
+    assert!(first_prompt.contains("Use SQLite WAL mode"), "{first_prompt}");
+    assert!(first_prompt.contains("PR #55 (2222222) failed CI checks: rustfmt"), "{first_prompt}");
+    assert!(!first_prompt.contains("1111111"), "older PR failure should be replaced: {first_prompt}");
+    assert!(
+        first_prompt.contains("[turn_summary · accepted]") && first_prompt.contains("cargo test"),
+        "{first_prompt}"
+    );
+
+    // 3. Consecutive turn with identical selected memory does not repeat <plugin_context>, even after `w_acme_sib` edits files!
+    mgr.emit_hook(
+        "session.turn.after",
+        Some(&w_acme_sib),
+        json!({
+            "session": "w12",
+            "turn": 1,
+            "finished": true,
+            "files_changed": 1,
+            "says": "Tweaked SQLite cache TTL.",
+            "projects": proj_acme,
+        }),
+    );
+    mgr.drain_outbox_once().await;
+    let repeat_turn = mgr.intercept_turn_before(&w_acme_sib, 2, "Inspect SQLite cache", &[], None).await;
+    assert_eq!(repeat_turn.apply_to_prompt("commit".into()), "commit");
+
+    // 4. Undoing acceptance (`accepted: false`) clears `verified` (`· accepted`) immediately.
+    mgr.emit_hook(
+        "completion.accepted",
+        Some(&w_acme),
+        json!({
+            "session": "w10",
+            "turn": 1,
+            "accepted": false,
+            "says": "Implemented SQLite cache.",
+            "files_changed": 2,
+            "projects": proj_acme,
+        }),
+    );
+    mgr.drain_outbox_once().await;
+    let unaccepted = mgr.intercept_turn_before(&w_acme_sib, 3, "Inspect SQLite cache", &[], None).await;
+    let unaccepted_prompt = unaccepted.apply_to_prompt("Inspect SQLite cache".into());
+    assert!(unaccepted_prompt.contains("[turn_summary] Implemented SQLite cache."), "{unaccepted_prompt}");
+    assert!(!unaccepted_prompt.contains("· accepted"), "undo must clear accepted tag: {unaccepted_prompt}");
+
+    // 5. session.compact.before preserves pinned project notes, and session.compacted refreshes injection.
+    let compact_patch = mgr
+        .intercept_compact_before(&w_acme_sib, alton_proto::CompactMode::Auto, None, Some(100_000), Some(200_000), &[])
+        .await;
+    let compact_text = compact_patch.apply_to_instructions(None).unwrap_or_default();
+    assert!(compact_text.contains("[decision] Use SQLite WAL mode in Acme app."), "{compact_text}");
+
+    // 6. Resolving CI clears PR #55 failure, and compaction allows re-injecting the fresh memory.
+    mgr.emit_hook(
+        "ci.passed",
+        Some(&w_acme),
+        json!({ "session": "w10", "pr": 55, "head_sha": "3333333", "projects": proj_acme }),
+    );
+    mgr.emit_hook(
+        "session.compacted",
+        Some(&w_acme_sib),
+        json!({
+            "session": "w12",
+            "status": "completed",
+            "summary": "Cache layer ready; next add migration tests.",
+            "projects": proj_acme,
+        }),
+    );
+    mgr.drain_outbox_once().await;
+
+    let after_compact = mgr.intercept_turn_before(&w_acme_sib, 4, "Add migration tests", &[], None).await;
+    let after_prompt = after_compact.apply_to_prompt("Add migration tests".into());
+    assert!(after_prompt.contains("Use SQLite WAL mode"), "re-injected after compaction: {after_prompt}");
+    assert!(!after_prompt.contains("PR #55"), "resolved CI failure must not linger: {after_prompt}");
+    assert!(!after_prompt.contains("Cache layer ready"), "own compaction summary not self-echoed: {after_prompt}");
+
+    // Sibling `w_acme` DOES recall `w_acme_sib`'s compaction summary when relevant.
+    let sib_compact = mgr.intercept_turn_before(&w_acme, 2, "Add migration tests", &[], None).await;
+    let sib_prompt = sib_compact.apply_to_prompt("Add migration tests".into());
+    assert!(sib_prompt.contains("Cache layer ready"), "sibling sees compaction takeaway: {sib_prompt}");
+
+    // 7. Defense-in-depth check redaction + scoped `clear_auto`:
+    //    Emit an auto summary on Beta with an inline secret in `checks`, verify redaction, then run
+    //    `clear_auto` scoped to Acme and verify Beta's auto summary and Acme's manual note survive.
+    mgr.emit_hook(
+        "session.turn.after",
+        Some(&w_beta),
+        json!({
+            "session": "w11",
+            "turn": 1,
+            "finished": true,
+            "files_changed": 1,
+            "says": "Validated Redis failover.",
+            "checks": [{
+                "kind": "Test",
+                "command": "REDIS_URL=redis://user:s3cr3t@cache.local:6379 pytest --token=sk-live1234567890",
+                "passed": true
+            }],
+            "projects": [{ "path": "/code/beta/app", "name": "app (beta)", "slug": "beta/app" }],
+        }),
+    );
+    mgr.drain_outbox_once().await;
+
+    let beta_before_clear = mgr.call_tool(&w_beta, "repo-memory", "recall", json!({})).await.unwrap();
+    let beta_dump = beta_before_clear.to_string();
+    assert!(beta_dump.contains("pytest --token=[REDACTED]"), "{beta_dump}");
+    assert!(!beta_dump.contains("s3cr3t") && !beta_dump.contains("sk-live"), "secrets must be redacted: {beta_dump}");
+
+    mgr.call_plugin("repo-memory", None, Some("notes"), "clear_auto", json!({ "repo": "/code/acme/app" }))
+        .await
+        .unwrap();
+    let acme_after_clear = mgr.call_tool(&w_acme, "repo-memory", "recall", json!({})).await.unwrap();
+    let acme_entries = acme_after_clear["entries"].as_array().unwrap();
+    assert!(acme_entries.iter().all(|e| e["auto"] != true), "Acme auto notes must be cleared: {acme_entries:?}");
+    assert!(acme_entries.iter().any(|e| e["text"].as_str().unwrap_or_default().contains("SQLite WAL")));
+
+    let beta_after_clear = mgr.call_tool(&w_beta, "repo-memory", "recall", json!({})).await.unwrap();
+    let beta_entries = beta_after_clear["entries"].as_array().unwrap();
+    assert!(
+        beta_entries
+            .iter()
+            .any(|e| e["auto"] == true && e["text"].as_str().unwrap_or_default().contains("Redis failover")),
+        "Beta auto notes must survive Acme-scoped clear_auto: {beta_entries:?}"
+    );
 
     mgr.shutdown().await;
     let _ = std::fs::remove_dir_all(&tmp);
@@ -1042,7 +1327,7 @@ async fn built_in_plugins_seed_disabled_and_stay_deleted_across_restarts() {
     let mgr = PluginManager::open(&tmp, bridge.clone(), shared.clone()).unwrap();
 
     let catalog = mgr.built_in_catalog();
-    assert_eq!(catalog.len(), 4);
+    assert_eq!(catalog.len(), 5);
     assert!(!catalog.iter().any(|p| p.id == "ops-pulse" || p.id == "release-checklist"));
     assert!(catalog.iter().any(|p| p.id == "repo-memory"));
     assert!(catalog.iter().any(|p| p.id == "linear" && p.sources.contains(&"linear".to_owned())));

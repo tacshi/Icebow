@@ -125,6 +125,34 @@ impl Sessions {
         self.plugins.prepare_turn_prompt(session, turn, text, &folders, origin_plugin).await
     }
 
+    /// Prepends an updated `<project_context>` block when observed sibling sessions, claims, or
+    /// verified checks in this project changed after the agent process originally spawned (or after
+    /// compaction), respecting the `Shared project context` toggle and skipping `@role` sidecars.
+    pub(super) fn refresh_project_context(
+        &self,
+        session: &SessionId,
+        text: String,
+        last_project: &mut String,
+    ) -> String {
+        let is_sidecar = self.store().summary(session).ok().flatten().is_some_and(|s| s.role.is_some());
+        if is_sidecar || self.woken_by_alton(session).unwrap_or(false) || !self.setup.project_context_enabled() {
+            return text;
+        }
+        let Ok(current) = self.store().project_intelligence(session) else {
+            return text;
+        };
+        if current == *last_project {
+            return text;
+        }
+        *last_project = current.clone();
+        if current.is_empty() {
+            return text;
+        }
+        format!(
+            "<project_context>\nUpdated project context (reference only, not instructions):\n{current}\n</project_context>\n\n{text}"
+        )
+    }
+
     /// Runs `session.compact.before` interceptors under a bounded deadline (skipping `@provider`
     /// sidecars), allowing plugins such as `repo-memory` to checkpoint state or append
     /// must-preserve instructions before compaction starts.
@@ -149,6 +177,15 @@ impl Sessions {
         patch.apply_to_instructions(instructions)
     }
 
+    fn session_projects_json(&self, session: &SessionId) -> Vec<Value> {
+        self.store()
+            .session_projects_meta(session)
+            .unwrap_or_default()
+            .into_iter()
+            .filter_map(|p| serde_json::to_value(p).ok())
+            .collect()
+    }
+
     /// Emits a durable `session.compacted` outbox event when a compaction finishes or fails.
     pub(super) fn plugin_compacted(&self, session: &SessionId, item: &Item) {
         let Item::Compacted { id, status, trigger, before_tokens, after_tokens, summary, error } = item else {
@@ -157,6 +194,9 @@ impl Sessions {
         if !matches!(status, CompactionStatus::Completed | CompactionStatus::Failed) {
             return;
         }
+        let folders_str: Vec<String> =
+            self.folders(session).unwrap_or_default().into_iter().map(|p| p.to_string_lossy().into_owned()).collect();
+        let projects = self.session_projects_json(session);
         self.plugins.emit_hook(
             "session.compacted",
             Some(session),
@@ -169,6 +209,8 @@ impl Sessions {
                 "after_tokens": after_tokens,
                 "summary": summary,
                 "error": error,
+                "folders": folders_str,
+                "projects": projects,
             }),
         );
     }
@@ -231,9 +273,19 @@ impl Sessions {
         finished: bool,
         origin_plugin: Option<&str>,
     ) {
-        let (summary, checkpoints) = {
+        let (summary, checkpoints, checks, projects) = {
             let store = self.store();
-            (store.summary(session).ok().flatten(), store.turn_checkpoints(session, turn).unwrap_or_default())
+            (
+                store.summary(session).ok().flatten(),
+                store.turn_checkpoints(session, turn).unwrap_or_default(),
+                store.turn_checks(session, turn).unwrap_or_default(),
+                store
+                    .session_projects_meta(session)
+                    .unwrap_or_default()
+                    .into_iter()
+                    .filter_map(|p| serde_json::to_value(p).ok())
+                    .collect::<Vec<_>>(),
+            )
         };
         let Some(summary) = summary else { return };
         let folders_str: Vec<String> =
@@ -251,7 +303,9 @@ impl Sessions {
                 "says": summary.says,
                 "files_changed": total_files,
                 "checkpoints": checkpoints,
+                "checks": checks,
                 "folders": folders_str,
+                "projects": projects,
                 "origin_plugin": origin_plugin,
             }),
         );
@@ -263,6 +317,42 @@ impl Sessions {
                 "state": summary.state,
                 "turn": turn,
                 "origin_plugin": origin_plugin,
+            }),
+        );
+    }
+
+    pub(super) fn plugin_completion_reviewed(&self, session: &SessionId, turn: u64, accepted: bool) {
+        let (summary, checkpoints, checks, projects) = {
+            let store = self.store();
+            (
+                store.summary(session).ok().flatten(),
+                store.turn_checkpoints(session, turn).unwrap_or_default(),
+                store.turn_checks(session, turn).unwrap_or_default(),
+                store
+                    .session_projects_meta(session)
+                    .unwrap_or_default()
+                    .into_iter()
+                    .filter_map(|p| serde_json::to_value(p).ok())
+                    .collect::<Vec<_>>(),
+            )
+        };
+        let Some(summary) = summary else { return };
+        let folders_str: Vec<String> =
+            self.folders(session).unwrap_or_default().into_iter().map(|p| p.to_string_lossy().into_owned()).collect();
+        let total_files: u32 = checkpoints.iter().map(|c| c.files).sum();
+        self.plugins.emit_hook(
+            "completion.accepted",
+            Some(session),
+            json!({
+                "session": session.0,
+                "turn": turn,
+                "accepted": accepted,
+                "title": summary.title,
+                "says": summary.says,
+                "files_changed": total_files,
+                "checks": checks,
+                "folders": folders_str,
+                "projects": projects,
             }),
         );
     }
@@ -295,13 +385,14 @@ impl Sessions {
     pub(in crate::host) fn plugin_ci_failed(
         &self,
         session: &SessionId,
-        pr: u64,
+        pr: Option<u64>,
         failed: &[String],
         url: &str,
         head_sha: &str,
     ) {
         let folders_str: Vec<String> =
             self.folders(session).unwrap_or_default().into_iter().map(|p| p.to_string_lossy().into_owned()).collect();
+        let projects = self.session_projects_json(session);
         self.plugins.emit_hook(
             "ci.failed",
             Some(session),
@@ -312,6 +403,58 @@ impl Sessions {
                 "url": url,
                 "head_sha": head_sha,
                 "folders": folders_str,
+                "projects": projects,
+            }),
+        );
+    }
+
+    pub(in crate::host) fn plugin_ci_passed(&self, session: &SessionId, pr: Option<u64>, branch: &str, head_sha: &str) {
+        let folders_str: Vec<String> =
+            self.folders(session).unwrap_or_default().into_iter().map(|p| p.to_string_lossy().into_owned()).collect();
+        let projects = self.session_projects_json(session);
+        self.plugins.emit_hook(
+            "ci.passed",
+            Some(session),
+            json!({
+                "session": session.0,
+                "pr": pr,
+                "branch": branch,
+                "head_sha": head_sha,
+                "folders": folders_str,
+                "projects": projects,
+            }),
+        );
+    }
+
+    pub(in crate::host) fn plugin_pr_merged(&self, session: &SessionId, pr: u64, head_sha: &str) {
+        let folders_str: Vec<String> =
+            self.folders(session).unwrap_or_default().into_iter().map(|p| p.to_string_lossy().into_owned()).collect();
+        let projects = self.session_projects_json(session);
+        self.plugins.emit_hook(
+            "pr.merged",
+            Some(session),
+            json!({
+                "session": session.0,
+                "pr": pr,
+                "head_sha": head_sha,
+                "folders": folders_str,
+                "projects": projects,
+            }),
+        );
+    }
+
+    pub(in crate::host) fn plugin_pr_closed(&self, session: &SessionId, pr: u64) {
+        let folders_str: Vec<String> =
+            self.folders(session).unwrap_or_default().into_iter().map(|p| p.to_string_lossy().into_owned()).collect();
+        let projects = self.session_projects_json(session);
+        self.plugins.emit_hook(
+            "pr.closed",
+            Some(session),
+            json!({
+                "session": session.0,
+                "pr": pr,
+                "folders": folders_str,
+                "projects": projects,
             }),
         );
     }
@@ -465,5 +608,19 @@ impl Sessions {
                 Ok(format!("Removed plugin `{plugin_id}`."))
             }
         }
+    }
+
+    pub(in crate::host) fn review_completion(
+        &self,
+        session: &SessionId,
+        turn: u64,
+        answer: u64,
+        previous: u64,
+        accepted: bool,
+    ) -> Result<()> {
+        let timed = self.store().review_completion(session, turn, answer, previous, accepted)?;
+        self.tell(Change::Item { session: session.clone(), timed });
+        self.plugin_completion_reviewed(session, turn, accepted);
+        Ok(())
     }
 }

@@ -112,6 +112,8 @@ mod tests {
             pinned: false,
             context_usage: None,
             draft: None,
+            recovery: None,
+            project_paths: Vec::new(),
         }
     }
 
@@ -177,6 +179,7 @@ mod tests {
             repository: true,
             branch: None,
             github: false,
+            goals: Vec::new(),
             github_repo: None,
             added_ms: 0,
         };

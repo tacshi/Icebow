@@ -38,7 +38,10 @@ use self::{
     activity::Activity,
     claims::Claims,
     devices::{Pairing, Pushes, RexBridge, RexSessionDelivery},
-    git::{branches, ci_watch::CiWatch},
+    git::{
+        branches,
+        ci_watch::{CiHook, CiWatch},
+    },
     github::GitHub,
     jobs::{Jobs, StartRequest},
     plugins::{CanvasMutation, CanvasUpsert, HostBridge, PluginManager},
@@ -109,6 +112,21 @@ impl HostBridge for HostPluginBridge {
         self.stage.close(scope, producer, id)
     }
 
+    fn goals_list(&self) -> Result<Value> {
+        let projects = self.shared.store().projects()?;
+        Ok(Value::Array(projects.into_iter().map(|p| json!({"project":p.id,"name":p.name,"goals":p.goals})).collect()))
+    }
+
+    fn goal_edit(&self, project: ProjectId, id: i64, edit: alton_proto::GoalEdit) -> Result<()> {
+        let deleted = matches!(edit, alton_proto::GoalEdit::Delete);
+        let event = self.shared.store().edit_goal(&project, id, edit)?;
+        self.shared.tell(Change::Shell(event));
+        if deleted && let Some(mgr) = self.plugins.get().and_then(std::sync::Weak::upgrade) {
+            mgr.on_goal_deleted(id);
+        }
+        Ok(())
+    }
+
     fn sessions_list(&self) -> Result<Vec<SessionSummary>> {
         match self.shared.store().snapshot()? {
             Event::Snapshot { sessions, .. } => Ok(sessions),
@@ -138,6 +156,26 @@ impl HostBridge for HostPluginBridge {
 
     fn session_folders(&self, session: &SessionId) -> Vec<PathBuf> {
         self.shared.store().folders(session).unwrap_or_default()
+    }
+
+    fn session_projects(&self, session: &SessionId) -> Vec<Value> {
+        self.shared
+            .store()
+            .session_projects_meta(session)
+            .unwrap_or_default()
+            .into_iter()
+            .filter_map(|p| serde_json::to_value(p).ok())
+            .collect()
+    }
+
+    fn all_projects(&self) -> Vec<Value> {
+        self.shared
+            .store()
+            .all_projects_meta()
+            .unwrap_or_default()
+            .into_iter()
+            .filter_map(|p| serde_json::to_value(p).ok())
+            .collect()
     }
 
     fn set_session_origin(&self, session: &SessionId, plugin: Option<&str>) -> Result<()> {
@@ -395,7 +433,7 @@ impl Host {
         self.sessions.watch_kept();
         let wake_sessions = Arc::downgrade(&self.sessions);
         let settle_sessions = Arc::downgrade(&self.sessions);
-        let ci_fail_sessions = Arc::downgrade(&self.sessions);
+        let ci_hook_sessions = Arc::downgrade(&self.sessions);
         self.ci.watch(
             move |session, prompt| {
                 if let Some(sessions) = wake_sessions.upgrade() {
@@ -408,15 +446,22 @@ impl Host {
                     let _ = sessions.settle_seen(&session);
                 }
             },
-            move |failure| {
-                if let Some(sessions) = ci_fail_sessions.upgrade() {
-                    sessions.plugin_ci_failed(
-                        &failure.session,
-                        failure.pr,
-                        &failure.failed,
-                        &failure.url,
-                        &failure.head_sha,
-                    );
+            move |hook| {
+                if let Some(sessions) = ci_hook_sessions.upgrade() {
+                    match hook {
+                        CiHook::Failed { session, pr, failed, url, head_sha } => {
+                            sessions.plugin_ci_failed(&session, pr, &failed, &url, &head_sha);
+                        }
+                        CiHook::Passed { session, pr, branch, head_sha } => {
+                            sessions.plugin_ci_passed(&session, pr, &branch, &head_sha);
+                        }
+                        CiHook::PrMerged { session, pr, head_sha } => {
+                            sessions.plugin_pr_merged(&session, pr, &head_sha);
+                        }
+                        CiHook::PrClosed { session, pr } => {
+                            sessions.plugin_pr_closed(&session, pr);
+                        }
+                    }
                 }
             },
         );
@@ -612,6 +657,9 @@ impl Host {
                 let sessions = sessions.clone();
                 tokio::task::spawn_blocking(move || sessions.attach(id.as_deref(), &name, at, &data.0)).await?
             }
+            Call::ReviewCompletion { session, turn, answer, previous, accepted } => {
+                sessions.review_completion(&session, turn, answer, previous, accepted).map(done)
+            }
             Call::Settle { session } => sessions.settle_explicit(&session).map(done),
             Call::SettleHelper { session } => sessions.settle_helper(&session).map(done),
             Call::Archive { session, archived } => sessions.archive(&session, archived).map(done),
@@ -799,6 +847,14 @@ impl Host {
             }
             Call::Kept { since_ms } => Ok(json!({ "kept": sessions.kept(since_ms).await? })),
             Call::BringIn { since_ms, folders, passed } => sessions.bring_in(since_ms, folders, passed).map(done),
+            Call::EditGoal { project, id, edit } => {
+                let deleted = matches!(edit, alton_proto::GoalEdit::Delete);
+                sessions.edit_goal(&project, id, edit)?;
+                if deleted {
+                    self.plugins.on_goal_deleted(id);
+                }
+                Ok(Value::Null)
+            }
             Call::AddProject { path } => sessions.add_project(&path).map(done),
             Call::Folders { path } => Ok(json!({ "listing": sessions.list_folders(path).await? })),
             Call::Branches { project } => Ok(json!({ "branches": sessions.branches(&project).await? })),
@@ -1299,6 +1355,14 @@ impl Host {
         self.sessions.items_after(session, cursor)
     }
 
+    pub(crate) fn delegated_goal(&self, parent: &SessionId, folders: &[String]) -> Option<i64> {
+        if folders.is_empty() {
+            return None;
+        }
+        let paths = folders.iter().filter_map(|f| crate::projects::look(f).ok()).map(|f| f.path).collect::<Vec<_>>();
+        self.shared.store().delegated_goal(parent, &paths).ok().flatten()
+    }
+
     pub(crate) fn summary(&self, session: &SessionId) -> Result<Option<SessionSummary>> {
         self.sessions.summary(session)
     }
@@ -1434,6 +1498,10 @@ impl Host {
         self.setup.allow_tunnels()
     }
 
+    pub(crate) fn active_agent_load(&self) -> std::collections::HashMap<String, usize> {
+        self.setup.active_agent_load()
+    }
+
     pub(crate) fn settings(&self) -> HostSettings {
         let mut s = self.setup.settings();
         s.supports_plugins = true;
@@ -1551,6 +1619,64 @@ impl Host {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    async fn goals_plugin_shares_tracking_between_agent_and_stage() {
+        plugins::allow_unsandboxed_plugins_on_unsupported_os();
+        let tmp = std::env::temp_dir().join(format!("alton-goals-plugin-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&tmp);
+        std::fs::create_dir_all(tmp.join("demo")).unwrap();
+        let host = Host::open(&tmp, Duration::ZERO, None, Vec::new(), Vec::new(), None, Arc::new(Terminals::default()))
+            .unwrap();
+        host.answer_on(Call::AddProject { path: tmp.join("demo").display().to_string() }, None, Screen::Elsewhere)
+            .await
+            .unwrap();
+        let mgr = &host.plugins;
+        mgr.install_built_in("goals").await.unwrap();
+        mgr.set_enabled("goals", true).await.unwrap();
+        let session = SessionId("w1".into());
+        mgr.call_tool(&session, "goals", "manage", json!({"action":"create","project":"p1","text":"Launch"}))
+            .await
+            .unwrap();
+        mgr.call_tool(&session, "goals", "track", json!({"action":"criterion","goal":1,"text":"Build passes"}))
+            .await
+            .unwrap();
+        let board = mgr.call_plugin("goals", None, Some("board"), "list", json!({})).await.unwrap();
+        let goal = &board[0]["goals"][0];
+        assert_eq!(goal["title"], "Launch");
+        let entry = &goal["entries"][0];
+        assert_eq!(entry["text"], "Build passes");
+        mgr.call_plugin("goals", None, Some("board"), "track", json!({"action":"check","goal":1,"entry":entry["id"]}))
+            .await
+            .unwrap();
+        mgr.set_enabled("goals", false).await.unwrap();
+        mgr.set_enabled("goals", true).await.unwrap();
+        let result = mgr.call_tool(&session, "goals", "list", json!({})).await.unwrap();
+        let board: Value = serde_json::from_str(result["text"].as_str().unwrap()).unwrap();
+        assert_eq!(board[0]["goals"][0]["entries"][0]["met"], true);
+
+        // Deleting a goal cleans up `goal-<id>` (and dangling dependency pointers) even while disabled.
+        mgr.call_tool(&session, "goals", "manage", json!({"action":"create","project":"p1","text":"Follow-up"}))
+            .await
+            .unwrap();
+        mgr.call_tool(&session, "goals", "track", json!({"action":"dependency","goal":2,"target":1})).await.unwrap();
+        mgr.set_enabled("goals", false).await.unwrap();
+        host.answer_on(
+            Call::EditGoal { project: ProjectId("p1".into()), id: 1, edit: alton_proto::GoalEdit::Delete },
+            None,
+            Screen::Own,
+        )
+        .await
+        .unwrap();
+        mgr.set_enabled("goals", true).await.unwrap();
+        let after_del = mgr.call_plugin("goals", None, Some("board"), "list", json!({})).await.unwrap();
+        assert_eq!(after_del[0]["goals"].as_array().unwrap().len(), 1);
+        assert_eq!(after_del[0]["goals"][0]["id"], 2);
+        assert!(after_del[0]["goals"][0]["entries"].as_array().unwrap().is_empty());
+
+        host.shutdown().await;
+        let _ = std::fs::remove_dir_all(tmp);
+    }
 
     #[tokio::test]
     async fn paired_devices_can_toggle_reload_remove_and_restore_plugins_while_installs_and_secrets_stay_own_screen() {

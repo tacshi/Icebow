@@ -97,6 +97,10 @@ pub struct DescribedConfig {
     /// Whether paused sessions automatically fail over to another healthy agent.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub auto_failover: bool,
+    /// Whether new sessions use automatic resource-aware agent routing (`AGENT_AUTO`) rather than a
+    /// pinned default provider.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub auto_agent: bool,
     /// Enabled host plugin names installed on this computer.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub plugins: Vec<String>,

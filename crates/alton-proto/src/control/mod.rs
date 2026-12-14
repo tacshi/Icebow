@@ -1,3 +1,5 @@
+pub mod checks;
+
 use std::collections::BTreeMap;
 
 use serde::{Deserialize, Serialize};
@@ -210,6 +212,8 @@ pub enum Call {
         at: u64,
         data: Bytes,
     },
+    #[serde(rename = "sessions.reviewCompletion")]
+    ReviewCompletion { session: SessionId, turn: u64, answer: u64, previous: u64, accepted: bool },
     #[serde(rename = "sessions.settle")]
     Settle { session: SessionId },
     /// Settles a helper session started by another session when its parent settles, only if it is
@@ -380,6 +384,8 @@ pub enum Call {
         #[serde(default)]
         then: Option<Saying>,
     },
+    #[serde(rename = "goals.edit")]
+    EditGoal { project: ProjectId, id: i64, edit: crate::GoalEdit },
     #[serde(rename = "projects.add")]
     AddProject { path: String },
     #[serde(rename = "projects.remove")]
@@ -713,6 +719,8 @@ pub enum Call {
         session: SessionId,
         #[serde(default)]
         computer: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        capability: Option<String>,
         text: String,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         to: Option<SessionId>,
@@ -1225,6 +1233,10 @@ mod quotes {
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Saying {
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub coordinate: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub goal: Option<i64>,
     pub text: String,
     #[serde(default)]
     pub projects: Vec<ProjectId>,
@@ -1484,6 +1496,10 @@ impl StepDetail {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "item", rename_all = "snake_case")]
 pub enum Item {
+    CompletionReview {
+        answer: u64,
+        accepted: bool,
+    },
     Step {
         text: String,
         #[serde(default, skip_serializing_if = "is_false")]

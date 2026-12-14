@@ -7,6 +7,7 @@ use nsh_core::{element::IntoChild, prelude::*};
 
 mod asking;
 mod compaction;
+pub(crate) use step::completion::{CompletionAction, completion_card};
 mod drawing;
 mod errand;
 mod glance;

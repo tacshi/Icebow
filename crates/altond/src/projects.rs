@@ -38,6 +38,11 @@ pub(crate) struct Folder {
     pub slug: Option<String>,
 }
 
+/// A worktree path can retain the host's spelling of a symlinked home (e.g. /var on macOS).
+pub(crate) fn matches_checkout(stored: &Path, canonical: &Path) -> bool {
+    stored == canonical || stored.canonicalize().map(plain).is_ok_and(|path| path == canonical)
+}
+
 pub(crate) fn look(path: &str) -> Result<Folder> {
     let asked = path.trim();
     let rest = asked.strip_prefix("~/").or_else(|| asked.strip_prefix("~\\"));

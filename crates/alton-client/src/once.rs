@@ -223,6 +223,26 @@ pub fn brief_settings(host: &Host, timeout: Duration) -> Result<Option<HostSetti
         .map_err(|_| "That computer did not return valid host settings.".to_owned())
 }
 
+/// Fetches brief [`HostSettings`] and compact [`Described`] overview over a single connection when
+/// the remote host supports lightweight errands, avoiding a second dial/handshake round-trip.
+pub fn brief_settings_and_overview(
+    host: &Host,
+    timeout: Duration,
+) -> Result<Option<(HostSettings, Option<Described>)>, String> {
+    let mut asking = Asking::open_with_timeout(host, timeout)?;
+    if !asking.light_errand {
+        return Ok(None);
+    }
+    let said = asking.ask_with_timeout(Call::BriefSettings {}, timeout)?;
+    let settings: HostSettings = serde_json::from_value(said["settings"].clone())
+        .map_err(|_| "That computer did not return valid host settings.".to_owned())?;
+    let overview = asking
+        .ask_with_timeout(Call::PeerOverview {}, timeout)
+        .ok()
+        .and_then(|res| serde_json::from_value::<Described>(res["described"].clone()).ok());
+    Ok(Some((settings, overview)))
+}
+
 pub fn describe(host: &Host, session: &SessionId) -> Result<(String, String), String> {
     let said = Asking::open(host)?.ask(Call::Describe { session: session.clone() })?;
     match (said["title"].as_str(), said["told"].as_str()) {

@@ -169,6 +169,7 @@ impl Sessions {
         if matches!(summary.state, SessionState::Running | SessionState::Waiting) {
             bail!("It is working: compact once it is done, or stop it first.");
         }
+        self.forget_recovery(session);
         let before_tokens = summary.context_usage.as_ref().map(|u| u.used);
         let compaction_id = format!("c-{}", self.starts.fetch_add(1, Ordering::Relaxed) + 1);
         let trigger =

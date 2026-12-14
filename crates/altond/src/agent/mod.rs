@@ -27,7 +27,7 @@ use tokio::sync::mpsc::UnboundedReceiver;
 
 pub(crate) use acp::{Probed, TerminalLogin, is_agent_peer_pid};
 pub(crate) use browser::Browser;
-pub(crate) use catalog::{Account, AgentPrefs, Agents, Login, command_line, own_login};
+pub(crate) use catalog::{Account, AgentPrefs, Agents, Login, command_line, own_login, routing};
 pub use catalog::{KnownAgent, Listing, profiles};
 pub(crate) use desktop::Desktop;
 pub(crate) use dialect::Dialect;
@@ -38,7 +38,9 @@ pub(crate) use out::Out;
 pub(crate) use shape::{ALLOW_WHILE_PLANNING, DirectivePiece, cap_step_output, opening, split_directives};
 pub(crate) use tasks::{Listed, live, printed};
 pub use tool::serve_tools;
-pub(crate) use tool::{GITHUB_TOOLS, REMOTE_JOB_TOOLS, REX_TOOLS, SIDECAR_ONLY_TOOLS, sync_plugin_tool_policies};
+pub(crate) use tool::{
+    ANON_CALL_PREFIX, GITHUB_TOOLS, REMOTE_JOB_TOOLS, REX_TOOLS, SIDECAR_ONLY_TOOLS, sync_plugin_tool_policies,
+};
 
 pub(crate) async fn run(
     command: Option<Vec<String>>,
@@ -340,5 +342,8 @@ pub(crate) enum Did {
         out: Out,
         said: String,
     },
-    Failed(String),
+    Failed {
+        why: String,
+        retryable: bool,
+    },
 }

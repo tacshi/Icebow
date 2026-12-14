@@ -95,7 +95,8 @@ fn nothing(
                     field.focus();
                 })
             };
-            let tries = view().gap_2().child(TRY.into_iter().map(offer).collect::<Vec<_>>());
+            let tries =
+                view().gap_2().child(super::goals::panel(desk)).child(TRY.into_iter().map(offer).collect::<Vec<_>>());
             home("Nothing here yet", tries).into_element()
         }
         Showing::NoHost => dynamic(move || match desk.start_failed() {
@@ -177,7 +178,11 @@ fn nothing(
 }
 
 fn filling(desk: Desk) -> Showing {
-    if desk.has_sessions() || any_rex_shown(desk) { Showing::Sessions } else { showing(desk.current()) }
+    if desk.has_sessions() || any_rex_shown(desk) || desk.projects().iter().any(|(_, p)| !p.goals.is_empty()) {
+        Showing::Sessions
+    } else {
+        showing(desk.current())
+    }
 }
 
 #[allow(clippy::too_many_arguments)]

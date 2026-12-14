@@ -1331,6 +1331,13 @@ impl PluginManager {
             .collect()
     }
 
+    fn resolved_projects_for(&self, session: Option<&SessionId>) -> Vec<Value> {
+        match session {
+            Some(sid) => self.bridge.session_projects(sid),
+            None => Vec::new(),
+        }
+    }
+
     pub(crate) async fn call_plugin(
         &self,
         id: &str,
@@ -1345,6 +1352,8 @@ impl PluginManager {
             bail!("Plugin RPC `method` cannot be empty.");
         }
         let folders_str = self.resolved_folders_for(session);
+        let projects = self.resolved_projects_for(session);
+        let all_projects = self.bridge.all_projects();
         slot.call_subprocess_bounded(
             &self.alton_home,
             &self.bridge,
@@ -1356,6 +1365,8 @@ impl PluginManager {
                 "session": session.map(|s| s.0.as_str()),
                 "canvas": canvas,
                 "folders": folders_str,
+                "projects": projects,
+                "all_projects": all_projects,
             }),
             CALL_TIMEOUT,
         )
@@ -1403,6 +1414,7 @@ impl PluginManager {
             bail!("Plugin `{id}` does not expose a tool named `{tool}`.");
         }
         let folders_str = self.resolved_folders_for(Some(session));
+        let projects = self.resolved_projects_for(Some(session));
         slot.call_subprocess_bounded(
             &self.alton_home,
             &self.bridge,
@@ -1413,6 +1425,7 @@ impl PluginManager {
                 "arguments": arguments,
                 "session": session.0,
                 "folders": folders_str,
+                "projects": projects,
             }),
             CALL_TIMEOUT,
         )
@@ -1467,6 +1480,45 @@ impl PluginManager {
         let active_hook_plugins: Vec<String> =
             self.hook_subscribed_slots().into_iter().map(|s| s.manifest.id.clone()).collect();
         let _ = self.outbox.add(event, session, &payload, &active_hook_plugins);
+    }
+
+    /// Cleans up `goal-<id>` state (and dangling dependency pointers) in the bundled `goals` plugin's
+    /// key-value store even when `goals` is currently disabled, and emits `goal.deleted` for live hooks.
+    pub(crate) fn on_goal_deleted(&self, goal_id: i64) {
+        let storage =
+            self.slots.read().unwrap_or_else(|p| p.into_inner()).get("goals").map(|slot| slot.storage.clone()).or_else(
+                || {
+                    self.data_root
+                        .join("goals")
+                        .exists()
+                        .then(|| PluginStorage::open(&self.data_root, "goals").ok().map(Arc::new))
+                        .flatten()
+                },
+            );
+        if let Some(storage) = storage {
+            let _ = storage.delete(&format!("goal-{goal_id}"));
+            if let Some(entries) = storage.list().as_object() {
+                for (key, value) in entries {
+                    let Some(list) = value.as_array() else { continue };
+                    if !key.starts_with("goal-") {
+                        continue;
+                    }
+                    let filtered: Vec<Value> = list
+                        .iter()
+                        .filter(|e| {
+                            !(e.get("kind").and_then(Value::as_str) == Some("dependency")
+                                && e.get("target").and_then(Value::as_i64) == Some(goal_id))
+                        })
+                        .cloned()
+                        .collect();
+                    if filtered.len() != list.len() {
+                        let next = if filtered.is_empty() { Value::Null } else { Value::Array(filtered) };
+                        let _ = storage.set(key, next);
+                    }
+                }
+            }
+        }
+        self.emit_hook("goal.deleted", None, json!({ "goal": goal_id }));
     }
 
     pub(super) async fn drain_outbox_once(&self) {
@@ -1701,11 +1753,13 @@ impl PluginManager {
             return out;
         }
         let folders_str: Vec<String> = folders.iter().map(|f| f.to_string_lossy().into_owned()).collect();
+        let projects = self.bridge.session_projects(session);
         let payload = json!({
             "session": session.0,
             "turn": turn,
             "text": text,
             "folders": folders_str,
+            "projects": projects,
             "origin_plugin": origin_plugin,
         });
         for slot in slots {
@@ -1744,6 +1798,7 @@ impl PluginManager {
             return out;
         }
         let folders_str: Vec<String> = folders.iter().map(|f| f.to_string_lossy().into_owned()).collect();
+        let projects = self.bridge.session_projects(session);
         let payload = json!({
             "session": session.0,
             "mode": mode,
@@ -1751,6 +1806,7 @@ impl PluginManager {
             "used_tokens": used_tokens,
             "context_window": context_window,
             "folders": folders_str,
+            "projects": projects,
         });
         for slot in slots {
             if let Ok(Some(res)) = slot

@@ -1,9 +1,10 @@
+pub(crate) mod completion;
 pub(crate) mod naming;
 
 use alton_client::{By, Step};
 use alton_proto::{
-    CompactMode, CompactionStatus, CompactionTrigger, HandedFile, Mention, PluginCardAction, PluginCardTone, Quote,
-    SessionId, SessionSummary, StepDetail, StepKind, Task, TaskState, Todo,
+    CiState, CompactMode, CompactionStatus, CompactionTrigger, HandedFile, Mention, PluginCardAction, PluginCardTone,
+    PrOffer, Quote, SessionId, SessionState, SessionSummary, StepDetail, StepKind, Task, TaskState, Todo,
 };
 use nsh_core::prelude::SharedString;
 
@@ -13,6 +14,30 @@ pub(crate) fn live(task: &Task) -> bool {
 
 pub(crate) fn in_background(session: &SessionSummary) -> usize {
     session.tasks.iter().filter(|task| live(task)).count()
+}
+
+/// How the list shows a session: one whose turn ended and that offers the person something to say
+/// yes or no to waits for them, as one that asks does, until they settle or archive it; one whose
+/// agent left something running in the background still works, as one Alton is about to retry
+/// does; one Alton gave up retrying needs the person.
+pub(crate) fn shown_state(session: &SessionSummary) -> SessionState {
+    let put_away = session.settled || session.archived;
+    match session.state {
+        SessionState::Stopped if session.retrying() && !put_away => SessionState::Running,
+        SessionState::Stopped if session.gave_up() => SessionState::Waiting,
+        SessionState::Done | SessionState::Stopped if offers(session) && !put_away => SessionState::Waiting,
+        SessionState::Done | SessionState::Stopped if in_background(session) > 0 => SessionState::Running,
+        state => state,
+    }
+}
+
+/// Whether a session offers what waits on the person's yes or no: to watch the CI of its push, to
+/// open a pull request for its branch, or what the watch on its pull request found, such as checks
+/// to fix or a merge to confirm.
+fn offers(session: &SessionSummary) -> bool {
+    let pushed = session.ci.as_ref().is_some_and(|ci| matches!(ci.state, CiState::Offered | CiState::PrOffered));
+    let watched = session.pr_watch.as_ref().and_then(|watch| watch.pending_offer.as_ref());
+    pushed || watched.is_some_and(|offer| !matches!(offer, PrOffer::Unknown))
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -522,7 +547,9 @@ pub(crate) fn glimpse(steps: &[Step], live: bool, busy: Option<&str>) -> Glimpse
 pub(crate) fn pinned_todos(steps: &[Step], live: bool) -> Vec<Todo> {
     let last = |steps: &[Step]| steps.iter().rev().find(|step| step.by == By::Todos).map(|step| step.todos.clone());
     let left = |todos: Vec<Todo>| {
-        if todos.iter().any(|todo| !matches!(todo.state, alton_proto::TodoState::Done | alton_proto::TodoState::Skipped))
+        if todos
+            .iter()
+            .any(|todo| !matches!(todo.state, alton_proto::TodoState::Done | alton_proto::TodoState::Skipped))
         {
             todos
         } else {
@@ -838,6 +865,7 @@ fn record_step(built: &mut Building, step: &Step, attached: Option<&Attached>, i
             }
             built.mark(step.at);
         }
+        By::CompletionReview { .. } => {}
         By::Agent => built.step(&step.text, step.detail.as_ref()),
         By::Moment => built.work.push(Entry::Moment(step.text.clone().into())),
         By::Compacted => {
@@ -915,6 +943,39 @@ mod tests {
     use alton_proto::TodoState;
 
     use super::*;
+
+    #[test]
+    fn completion_review_uses_command_evidence_instead_of_message_claims() {
+        use alton_proto::StepStatus;
+        let cmd = |code, status| Step {
+            detail: Some(StepDetail {
+                command: Some("cargo test".into()),
+                kind: Some(StepKind::Command),
+                status,
+                exit_code: code,
+                ..Default::default()
+            }),
+            ..step(By::Agent, "Run tests", 1)
+        };
+        let steps = [
+            cmd(Some(0), StepStatus::Done),
+            step(By::Person, "Run again", 2),
+            cmd(Some(101), StepStatus::Done),
+            cmd(None, StepStatus::Done),
+            cmd(Some(0), StepStatus::Running),
+            cmd(Some(0), StepStatus::Done),
+            Step { seq: 7, ..step(By::Answer, "All tests passed", 7) },
+            Step { seq: 8, ..step(By::CompletionReview { answer: 6, accepted: true }, "", 8) },
+        ];
+        let report = completion::report(&steps).unwrap();
+        assert_eq!(report.checks.len(), 4);
+        assert!(report.checks[0].failed());
+        assert!(!report.checks[1].succeeded());
+        assert!(!report.checks[2].succeeded());
+        assert!(report.checks[3].succeeded());
+        assert!(!report.accepted);
+        assert!(completion::report(&steps[..6]).is_none());
+    }
 
     fn step(by: By, text: &str, at: u64) -> Step {
         Step {

@@ -963,6 +963,8 @@ mod tests {
             pinned: false,
             context_usage: None,
             draft: None,
+            recovery: None,
+            project_paths: Vec::new(),
             id: SessionId("w1".into()),
             title: "Tide parser".into(),
             asked: None,
@@ -1013,11 +1015,11 @@ mod tests {
     fn a_session_lists_what_it_made_ran_and_was_given_in_an_order_that_stays() {
         let mut session = session();
         assert!(rows(&session).is_empty(), "nothing to list, so no button");
-        session.attached = Some(Handed { files: 1, bytes: 10 });
+        session.attached = Some(Handed { changed_turn: None, files: 1, bytes: 10 });
         session.tasks =
             vec![task("b1", "npm run dev", TaskState::Running, 1), task("b2", "Build", TaskState::Completed, 1)];
         session.ci = Some(ci(CiState::Passed, Some(12)));
-        session.handed = Some(Handed { files: 2, bytes: 10 });
+        session.handed = Some(Handed { changed_turn: None, files: 2, bytes: 10 });
         session.changes = Some(Changes { turn: 3, files: 4, projects: vec!["tide-tables".into()] });
         let said: Vec<(String, String, bool)> =
             rows(&session).into_iter().map(|row| (row.kind.name().to_string(), row.says, row.live)).collect();

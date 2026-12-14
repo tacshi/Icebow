@@ -249,6 +249,155 @@ fn a_session_sent_for_shows_what_was_said_while_its_folder_is_still_being_made()
 }
 
 #[test]
+fn goals_start_a_linked_session_from_the_inbox() -> Result<(), String> {
+    let bench = Bench::new("goal-inbox");
+    let _host = bench.host(5);
+    let mut app = bench.mac(PANES);
+    app.wait_for("Nothing here yet")?;
+    bench.project("storefront");
+    app.wait_for("id:inbox >> id:goals")?;
+    app.press("id:inbox >> id:goals")?;
+    app.press("id:new-goal")?;
+    app.type_text("label:New goal", "Ship storefront")?;
+    app.press("Save")?;
+    app.wait_for("Open · Ship storefront")?;
+    app.press("Open · Ship storefront")?;
+    app.press("id:goal-session")?;
+    app.wait_for("Goal · Ship storefront · Unlink")?;
+    say(&mut app, "Review the changes")?;
+    app.wait_for("text:/^Nothing was done/")?;
+    app.wait_for("Goal · Ship storefront · Open")?;
+    Ok(())
+}
+
+#[test]
+fn goals_on_phone_can_be_completed_without_bookkeeping() -> Result<(), String> {
+    let bench = Bench::new("goals-phone");
+    let _host = bench.host(5);
+    bench.project("storefront");
+    alton_client::ask_once(
+        &bench.home,
+        alton_proto::Call::EditGoal {
+            project: alton_proto::ProjectId("p1".into()),
+            id: 0,
+            edit: alton_proto::GoalEdit::Create("Launch".into()),
+        },
+    )
+    .unwrap();
+    let mut app = bench.touch(PHONE);
+    app.wait_for("id:goals")?;
+    app.press("id:goals")?;
+    app.press("Open · Launch")?;
+    app.press("Edit goal")?;
+    app.type_text("label:Objective", "Release checkout")?;
+    app.press("Save")?;
+    app.wait_for("text:Release checkout")?;
+    app.press("Complete goal")?;
+    app.wait_for("Reopen goal")?;
+    app.press("Reopen goal")?;
+    app.wait_for("Complete goal")
+}
+
+#[test]
+fn goals_choose_one_project_before_showing_the_title_field() -> Result<(), String> {
+    let bench = Bench::new("goal-picker");
+    let _host = bench.host(5);
+    bench.project("storefront");
+    bench.project("billing");
+    let mut app = bench.mac(PANES);
+    app.wait_for("id:inbox >> id:goals")?;
+    app.press("id:inbox >> id:goals")?;
+    app.press("id:new-goal")?;
+    app.press("id:inbox >> text:billing")?;
+    app.wait_for("label:New goal")?;
+    assert_eq!(app.screen().count("label:New goal")?, 1);
+    app.type_text("label:New goal", "Invoices")?;
+    app.press("Save")?;
+    app.wait_for("Open · Invoices")?;
+    app.press("Open · Invoices")?;
+    app.press("Edit goal")?;
+    app.press("Delete goal")?;
+    app.press("Confirm delete goal")?;
+    app.wait_for("id:new-goal")
+}
+
+#[test]
+fn completion_review_accepts_only_the_current_answer_and_keeps_the_session_open() -> Result<(), String> {
+    let bench = Bench::new("completion-review");
+    let _host = bench.host_with_agent();
+    let mut app = bench.touch(PHONE);
+    app.wait_for("Nothing here yet")?;
+    say(&mut app, "Please run the tests")?;
+    app.wait_for("id:completion-review")?;
+    app.press("id:completion-review")?;
+    app.press("id:completion-accept")?;
+    app.wait_for("Undo acceptance")?;
+    app.press("Undo acceptance")?;
+    app.wait_for("Accept answer")?;
+    app.press("Accept answer")?;
+    app.wait_for("Undo acceptance")?;
+    say(&mut app, "Review again")?;
+    app.wait_for("text:/turn 2/")?;
+    assert_eq!(app.screen().count("id:completion-review")?, 0);
+    Ok(())
+}
+
+#[test]
+fn completion_review_skips_project_questions() -> Result<(), String> {
+    let bench = Bench::new("completion-question");
+    let _host = bench.host(5);
+    bench.project("storefront");
+    let mut app = bench.touch(PHONE);
+    app.wait_for("Nothing here yet")?;
+    say(&mut app, "Where is checkout?")?;
+    app.wait_for("text:/^Nothing was done/")?;
+    assert_eq!(app.screen().count("id:completion-review")?, 0);
+    Ok(())
+}
+
+#[test]
+fn completion_review_shows_the_recorded_command_and_exit_on_desktop() -> Result<(), String> {
+    let bench = Bench::new("completion-command");
+    let _host = bench.host_with_agent();
+    let mut app = bench.mac(PANES);
+    app.wait_for("Nothing here yet")?;
+    say(&mut app, "Please run the tests")?;
+    app.wait_for("id:completion-review")?;
+    app.press("id:completion-review")?;
+    app.wait_for("Test · Exit 0")?;
+    app.press("Accept answer")?;
+    app.wait_for("id:inbox >> text:Accepted")?;
+    app.wait_for("text:/test tides \\.\\.\\. ok/")?;
+    Ok(())
+}
+
+#[test]
+fn orchestration_starts_from_a_goal_on_phone() -> Result<(), String> {
+    let bench = Bench::new("goal-run");
+    let _host = bench.host_with_agent();
+    bench.project("storefront");
+    alton_client::ask_once(
+        &bench.home,
+        alton_proto::Call::EditGoal {
+            project: alton_proto::ProjectId("p1".into()),
+            id: 0,
+            edit: alton_proto::GoalEdit::Create("Review checkout".into()),
+        },
+    )
+    .unwrap();
+    let mut app = bench.touch(PHONE);
+    app.wait_for("id:goals")?;
+    app.press("id:goals")?;
+    app.press("Open · Review checkout")?;
+    app.press("id:run-goal")?;
+    app.wait_for("Coordinate · Review checkout · Unlink")?;
+    assert_eq!(app.screen().count("text:/Looked\\./")?, 0);
+    say(&mut app, "Inspect checkout before editing")?;
+    app.wait_for("Goal · Review checkout · Open")?;
+    app.wait_for("text:/Looked\\./")
+}
+
+#[test]
 fn switching_machines_keeps_a_shared_project_and_falls_back_to_just_chat() -> Result<(), String> {
     let bench_a = Bench::new("switch-proj-a");
     let home_b = std::env::temp_dir().join(format!("mf-app-switch-proj-b-{}", std::process::id()));

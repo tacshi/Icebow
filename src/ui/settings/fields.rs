@@ -40,10 +40,12 @@ where
     }
 
     fn keep(self) {
-        if let Some(text) = self.typed.get_untracked().filter(|_| self.differs()) {
+        let changed = self.typed.get_untracked().filter(|_| self.differs());
+        // Saving can remove the field and dispose its local signals.
+        self.let_go();
+        if let Some(text) = changed {
             (self.on_keep)(text.trim().to_owned());
         }
-        self.let_go();
         dismiss_keyboard();
     }
 

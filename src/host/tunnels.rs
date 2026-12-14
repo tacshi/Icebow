@@ -382,6 +382,44 @@ impl Host {
             }
         });
     }
+
+    pub(crate) fn tunnels(&self) -> Vec<Tunnel> {
+        self.tunnels.get()
+    }
+
+    fn upsert_tunnel(all: &mut Vec<Tunnel>, remote: u16, local: u16) {
+        if let Some(existing) = all.iter_mut().find(|t| t.remote == remote) {
+            existing.local = local;
+        } else {
+            all.push(Tunnel { remote, local });
+        }
+    }
+
+    pub(crate) fn forward_port(&self, remote: u16) -> Option<u16> {
+        let result = self.client.with(|client| client.forward(remote));
+        match result {
+            Ok(local) => {
+                self.tunnels.update(|all| Self::upsert_tunnel(all, remote, local));
+                self.tunnel_watch.with(|watch| watch.opened(remote));
+                self.ensure_tunnel_watch();
+                Some(local)
+            }
+            Err(why) => {
+                self.say(why);
+                None
+            }
+        }
+    }
+
+    pub(crate) fn stop_forward(&self, remote: u16) {
+        self.client.with(|client| client.stop_forward(remote));
+        self.tunnel_watch.with(|watch| watch.removed(remote));
+        self.tunnels.update(|all| all.retain(|t| t.remote != remote));
+    }
+
+    pub(crate) fn port_prober(&self) -> alton_client::PortProber {
+        self.client.with(|client| client.port_prober())
+    }
 }
 
 #[cfg(test)]
