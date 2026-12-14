@@ -571,25 +571,6 @@ pub(super) fn button(host: impl Fn() -> Host + Copy + 'static, gh: github::Open)
                     .child(header)
                     .child(view().p_1p5().child(lines(host(), gh, of, move || open.set(false))))
             };
-            let trigger_focus = crate::keybindings::current_keybindings().map(|kb| {
-                kb.register_remote_focus(crate::keybindings::RemoteNavZone::Session, 0, 100, false, move || {
-                    let h = untracked(host);
-                    if let Some(session) = untracked(session) {
-                        if session.changes.as_ref().is_some_and(|c| c.files > 0) {
-                            h.open_changes(&session.id);
-                            kb.focus_remote_zone(crate::keybindings::RemoteNavZone::Stage);
-                            return true;
-                        }
-                        if let Some(link) = session.links.iter().rev().find(|l| l.kind == GitHubKind::PullRequest) {
-                            github::open_link(h, gh, link, &session);
-                            kb.focus_remote_zone(crate::keybindings::RemoteNavZone::Stage);
-                            return true;
-                        }
-                    }
-                    open.set(!open.get_untracked());
-                    true
-                })
-            });
             let trigger = crate::ui::pressable()
                 .flex_row()
                 .items_center()
@@ -600,7 +581,6 @@ pub(super) fn button(host: impl Fn() -> Host + Copy + 'static, gh: github::Open)
                 .text_color(|| theme().muted_foreground)
                 .hover(|s| s.bg(|| theme().muted).text_color(|| theme().foreground))
                 .style_when(move || open.get(), |s| s.bg(|| theme().muted).text_color(|| theme().foreground))
-                .style_when(move || trigger_focus.is_some_and(|f| f.is_focused()), crate::ui::remote_focus_ring)
                 .test_id("open-results")
                 .accessibility_label(move || {
                     let (count, tone) = summary.get();

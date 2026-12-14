@@ -17,8 +17,8 @@ use crate::{
         KeybindingsConfig, PadButton, PadChord, Preset, RemoteButton, RemoteInfo, RemoteMode, RemoteTrigger,
     },
     ui::{
-        Size as ButtonSize, Variant, action_button, bindable, controller_connected_banner, quick_bind_overlay,
-        remote_connected_banner, remote_hud_overlay, remote_mode_indicator,
+        BAR, Size as ButtonSize, Variant, action_button, bindable, controller_connected_banner, quick_bind_overlay,
+        remote_connected_banner, remote_hud_overlay, remote_mode_hint_strip, remote_mode_pill,
     },
 };
 
@@ -390,19 +390,24 @@ fn remote_mode_indicator_and_hud_reflect_active_mode_changes() {
                     kb.handle_remote_trigger(RemoteTrigger::hold(RemoteButton::Menu), false);
                 })
                 .child(text("HoldMenu"));
-            view()
-                .relative()
-                .flex_1()
+            let bar = view()
+                .flex_row()
+                .items_center()
+                .justify_between()
+                .h(px(BAR))
+                .px_3()
                 .child(view().flex_row().gap_2().child(hold_home).child(hold_tv).child(hold_menu))
-                .child(remote_mode_indicator(
+                .child(remote_mode_pill(
                     kb,
                     || false,
                     || true,
                     move || {
                         kb.cycle_remote_mode(true);
                     },
-                ))
-                .child(remote_hud_overlay(kb))
+                ));
+            let strip = remote_mode_hint_strip(kb, || false, move || !kb.remote_hud_open());
+            let workspace = view().flex_1().test_id("mock-stage").child(text("Stage header"));
+            view().relative().flex_1().child(bar).child(strip).child(workspace).child(remote_hud_overlay(kb))
         })
     }
 
@@ -411,25 +416,73 @@ fn remote_mode_indicator_and_hud_reflect_active_mode_changes() {
     config.viewport = Size::new(Points(760.0), Points(680.0));
     let mut app = Headless::start(config).unwrap();
 
-    // TV Remote preset shows the compact segmented mode indicator in Session mode right away.
+    // TV Remote preset shows the compact single-row mode pill inside the 44px top bar right away,
+    // with no docked hint strip in normal Session mode.
     app.wait_for("id:remote-mode-indicator").unwrap();
     app.wait_for("text:Session").unwrap();
     app.wait_for("text:Hold ⌂").unwrap();
+    assert!(app.screen().layout("id:remote-mode-hint-strip").unwrap().is_none());
+    let pill_bounds = app.screen().layout("id:remote-mode-indicator").unwrap().unwrap().bounds;
+    let stage_bounds = app.screen().layout("id:mock-stage").unwrap().unwrap().bounds;
+    assert!(
+        pill_bounds.origin.y.0 + pill_bounds.size.height.0 <= BAR + 0.5,
+        "remote pill fits inside 44px top bar: {pill_bounds:?}"
+    );
+    assert!(
+        (stage_bounds.origin.y.0 - BAR).abs() <= 0.5,
+        "workspace starts right below top bar in Session mode: {stage_bounds:?}"
+    );
 
-    // Hold Home switches directly to Navigate mode and expands Navigate hints.
+    // Hold Home switches directly to Navigate mode and docks the hint strip strictly above workspace.
     app.press("id:sim-hold-home").unwrap();
-    app.wait_for("text:/▶ Session/").unwrap();
+    app.wait_for("id:remote-mode-hint-strip").unwrap();
+    app.wait_for("text:Navigate · Sidebar").unwrap();
+    app.wait_for("text:/OK Open/").unwrap();
+    let strip_bounds = app.screen().layout("id:remote-mode-hint-strip").unwrap().unwrap().bounds;
+    let stage_after = app.screen().layout("id:mock-stage").unwrap().unwrap().bounds;
+    assert!(
+        strip_bounds.origin.y.0 + strip_bounds.size.height.0 <= stage_after.origin.y.0 + 0.5,
+        "docked hint strip never overlaps Stage/workspace: strip={strip_bounds:?}, stage={stage_after:?}"
+    );
 
     // Hold Menu opens the mode-aware Remote HUD showing "Navigate mode".
     app.press("id:sim-hold-menu").unwrap();
     app.wait_for("id:remote-hud-overlay").unwrap();
     app.wait_for("text:Navigate mode").unwrap();
+    assert!(app.screen().layout("id:remote-mode-hint-strip").unwrap().is_none());
 
     // Close the HUD overlay via its close button, then Hold TV jumps straight into Stage mode.
     app.press("label:Close").unwrap();
     app.press("id:sim-hold-tv").unwrap();
+    app.wait_for("id:remote-mode-hint-strip").unwrap();
     app.wait_for("text:/Scroll/").unwrap();
     assert_eq!(RemoteMode::Stage.label(), "Stage");
+}
+
+#[test]
+fn top_bar_palette_button_is_excluded_from_remote_navigate_focus() {
+    #[component]
+    fn TopBarFocusHarness() -> impl IntoElement {
+        nsh_core::element::desktop::window().id("main").open(true).content(move || {
+            let mut cfg = KeybindingsConfig { arrival_guard_ms: 0, ..KeybindingsConfig::default() };
+            cfg.apply_preset(Preset::TvRemote);
+            let kb = Keybindings::in_memory(cfg);
+            provide_context(kb);
+            let palette_open = signal(None);
+            let has_session_focus = move || kb.has_remote_focus_in_zone(crate::keybindings::RemoteNavZone::Session);
+            view()
+                .flex_row()
+                .child(crate::screens::palette::button(palette_open))
+                .child(text(move || format!("session_focus:{}", has_session_focus())))
+        })
+    }
+
+    let mut config = EngineConfig::new(Root::of::<TopBarFocusHarness>());
+    config.environment.os = Os::MacOs;
+    config.viewport = Size::new(Points(760.0), Points(480.0));
+    let mut app = Headless::start(config).unwrap();
+    app.wait_for("id:open-palette").unwrap();
+    app.wait_for("text:session_focus:false").unwrap();
 }
 
 #[test]

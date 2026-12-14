@@ -7,8 +7,8 @@ use nsh_core::{KeyCapture, KeyEvent, platform::Os, prelude::*};
 use crate::{
     keybindings::{ActionId, Binding, Keybindings, Preset, RemoteMode, RemoteNavZone, key_event_to_binding},
     ui::{
-        BAR, Corner, INSTANT, Icon, Ink, STRONG, Size, Type, Variant, button, corner, icon, label, mono,
-        overlay_presence, palette_closes, palette_opens, small_icon_button,
+        Corner, INSTANT, Icon, Ink, STRONG, Size, Type, Variant, button, corner, icon, label, mono, overlay_presence,
+        palette_closes, palette_opens, small_icon_button,
     },
 };
 
@@ -497,7 +497,8 @@ fn mode_segment(kb: Keybindings, target: RemoteMode, text_override: impl Fn() ->
             return theme().muted_foreground;
         }
         match target {
-            RemoteMode::Navigate | RemoteMode::Stage => theme().primary_foreground,
+            RemoteMode::Navigate => theme().primary_foreground,
+            RemoteMode::Stage => theme().color("attention-foreground").unwrap_or_else(|| theme().primary_foreground),
             RemoteMode::Session => theme().foreground,
         }
     };
@@ -509,10 +510,24 @@ fn mode_segment(kb: Keybindings, target: RemoteMode, text_override: impl Fn() ->
         .child(label(text_override, Type::Micro).font_weight(STRONG).text_color(fg))
 }
 
-/// Floating segmented TV remote mode indicator tucked cleanly at top-right.
-/// Stays minimal in `Session` mode and expands concise contextual D-pad hints in `Navigate`,
-/// `Stage`, `New session`, or `Paused` states.
-pub(crate) fn remote_mode_indicator(
+fn remote_mode_expanded(kb: Keybindings, is_new_session: impl Fn() -> bool) -> bool {
+    kb.remote_paused() || kb.remote_mode() != RemoteMode::Session || is_new_session()
+}
+
+fn remote_mode_icon_color(kb: Keybindings) -> AdaptiveColor {
+    if !kb.remote_paused() && kb.remote_mode() == RemoteMode::Navigate {
+        crate::ui::ink(Ink::Live)
+    } else if !kb.remote_paused() && kb.remote_mode() == RemoteMode::Stage {
+        crate::ui::ink(Ink::AttentionText)
+    } else {
+        theme().muted_foreground
+    }
+}
+
+/// Compact single-row TV remote mode pill hosted inside the 44px desktop top bar.
+/// Stays flat and unobtrusive beside the trailing toolbar controls; contextual D-pad hints live
+/// in [`remote_mode_hint_strip`] directly below the top bar whenever expanded.
+pub(crate) fn remote_mode_pill(
     kb: Keybindings,
     is_new_session: impl Fn() -> bool + Copy + 'static,
     stage_open: impl Fn() -> bool + Copy + 'static,
@@ -524,57 +539,14 @@ pub(crate) fn remote_mode_indicator(
             let is_navigate = move || !kb.remote_paused() && kb.remote_mode() == RemoteMode::Navigate;
             let is_stage = move || !kb.remote_paused() && kb.remote_mode() == RemoteMode::Stage;
             let show_stage_seg = move || stage_open() || is_stage();
-            let expanded = move || kb.remote_paused() || kb.remote_mode() != RemoteMode::Session || is_new_session();
-            let hints = move || -> SharedString {
-                if kb.remote_paused() {
-                    SharedString::from("Remote paused \u{00b7} Hold \u{23fb} to resume")
-                } else {
-                    match kb.remote_mode() {
-                        RemoteMode::Session if is_new_session() => SharedString::from(
-                            "\u{25c0} Agent \u{00b7} \u{25b6} Branch \u{00b7} \u{25b2}\u{25bc}/\u{2261} Repos \u{00b7} Hold Mic Speak",
-                        ),
-                        RemoteMode::Session => SharedString::from("Hold \u{2302}"),
-                        RemoteMode::Navigate => match kb.remote_nav_zone() {
-                            RemoteNavZone::Sidebar => SharedString::from(
-                                "Sidebar \u{00b7} \u{25b2}\u{25bc} Pick \u{00b7} \u{25b6} Session \u{00b7} OK Open \u{00b7} < Back",
-                            ),
-                            RemoteNavZone::Session => {
-                                if kb.has_remote_focus_in_zone(RemoteNavZone::Stage) {
-                                    SharedString::from(
-                                        "Pane \u{00b7} \u{25c0} Sidebar \u{00b7} \u{25b2}\u{25bc} Bars \u{00b7} \u{25b6} Stage \u{00b7} OK Open",
-                                    )
-                                } else {
-                                    SharedString::from(
-                                        "Pane \u{00b7} \u{25c0} Sidebar \u{00b7} \u{25b2}\u{25bc} Bars \u{00b7} \u{25c0}\u{25b6} Pick \u{00b7} OK Open",
-                                    )
-                                }
-                            }
-                            RemoteNavZone::Stage => SharedString::from(
-                                "Stage \u{00b7} \u{25c0} Pane \u{00b7} \u{25b2}\u{25bc} Sections \u{00b7} \u{25c0}\u{25b6} Pick \u{00b7} OK Act",
-                            ),
-                        },
-                        RemoteMode::Stage => SharedString::from(
-                            "\u{25b2}\u{25bc} Scroll \u{00b7} \u{25c0}\u{25b6} Tabs \u{00b7} OK Act \u{00b7} < Back",
-                        ),
-                    }
-                }
-            };
+            let expanded = move || remote_mode_expanded(kb, is_new_session);
             let border_col = move || {
                 if is_navigate() {
                     crate::ui::ink(Ink::Live).opacity(0.65)
                 } else if is_stage() {
-                    crate::ui::ink(Ink::Attention).opacity(0.65)
+                    crate::ui::ink(Ink::Attention).opacity(0.75)
                 } else {
                     theme().border
-                }
-            };
-            let icon_col = move || {
-                if is_navigate() {
-                    crate::ui::ink(Ink::Live)
-                } else if is_stage() {
-                    crate::ui::ink(Ink::Attention)
-                } else {
-                    theme().muted_foreground
                 }
             };
             let session_label = move || {
@@ -616,48 +588,166 @@ pub(crate) fn remote_mode_indicator(
                         .child(label("Paused", Type::Micro).font_weight(STRONG).text_color(|| theme().foreground))
                 },
             );
-            let top_row = view()
-                .flex_row()
-                .items_center()
-                .gap_1p5()
-                .child(view().flex_shrink_0().text_color(icon_col).child(icon(Icon::Remote, 13.0)))
-                .child(segments)
-                .child(paused_chip)
-                .child(when(
-                    move || !expanded(),
-                    move || label("Hold \u{2302}", Type::Micro).pl_0p5().text_color(|| theme().muted_foreground),
-                ));
-            let detail_row = when(expanded, move || {
-                label(hints, Type::Meta).text_color(|| theme().muted_foreground).number_of_lines(1_u32)
-            });
+            view().flex_shrink_0().mr_1().window_drag(false).child(
+                crate::ui::pressable()
+                    .flex_row()
+                    .items_center()
+                    .flex_shrink_0()
+                    .gap_1p5()
+                    .h(px(26.0))
+                    .pl_2()
+                    .pr_1p5()
+                    .rounded_full()
+                    .border_1()
+                    .border_color(border_col)
+                    .bg(|| theme().card)
+                    .transition_colors()
+                    .duration(INSTANT)
+                    .ease_out()
+                    .hover(|s| s.border_color(|| theme().muted_foreground.opacity(0.65)))
+                    .active(|s| s.bg(|| theme().muted))
+                    .test_id("remote-mode-indicator")
+                    .accessibility_label(move || Some(SharedString::from(format!("TV remote mode: {}", mode_name()))))
+                    .on_press(on_cycle_mode)
+                    .child(
+                        view()
+                            .flex_shrink_0()
+                            .text_color(move || remote_mode_icon_color(kb))
+                            .child(icon(Icon::Remote, 13.0)),
+                    )
+                    .child(segments)
+                    .child(paused_chip)
+                    .child(when(
+                        move || !expanded(),
+                        move || label("Hold \u{2302}", Type::Micro).px_0p5().text_color(|| theme().muted_foreground),
+                    )),
+            )
+        },
+    )
+}
+
+/// Slim docked contextual D-pad hint strip placed directly below the top bar whenever TV remote
+/// mode is expanded (`New session`, `Navigate`, `Stage`, or `Paused`). Collapses completely in
+/// normal `Session` mode and never overlaps workspace or Right Stage headers.
+pub(crate) fn remote_mode_hint_strip(
+    kb: Keybindings,
+    is_new_session: impl Fn() -> bool + Copy + 'static,
+    visible: impl Fn() -> bool + Copy + 'static,
+) -> impl IntoElement {
+    when(
+        move || visible() && kb.show_remote_mode_indicator() && remote_mode_expanded(kb, is_new_session),
+        move || {
+            let is_navigate = move || !kb.remote_paused() && kb.remote_mode() == RemoteMode::Navigate;
+            let is_stage = move || !kb.remote_paused() && kb.remote_mode() == RemoteMode::Stage;
+            let zone_label = move || -> SharedString {
+                if kb.remote_paused() {
+                    SharedString::from("Paused")
+                } else {
+                    match kb.remote_mode() {
+                        RemoteMode::Session => SharedString::from("New session"),
+                        RemoteMode::Navigate => match kb.remote_nav_zone() {
+                            RemoteNavZone::Sidebar => SharedString::from("Navigate \u{00b7} Sidebar"),
+                            RemoteNavZone::Session => SharedString::from("Navigate \u{00b7} Pane"),
+                            RemoteNavZone::Stage => SharedString::from("Navigate \u{00b7} Stage"),
+                        },
+                        RemoteMode::Stage => SharedString::from("Stage"),
+                    }
+                }
+            };
+            let hints = move || -> SharedString {
+                if kb.remote_paused() {
+                    SharedString::from("Remote paused \u{00b7} Hold \u{23fb} to resume")
+                } else {
+                    match kb.remote_mode() {
+                        RemoteMode::Session => SharedString::from(
+                            "\u{25c0} Agent \u{00b7} \u{25b6} Branch \u{00b7} \u{25b2}\u{25bc}/\u{2261} Repos \u{00b7} Hold Mic Speak",
+                        ),
+                        RemoteMode::Navigate => match kb.remote_nav_zone() {
+                            RemoteNavZone::Sidebar => {
+                                if kb.has_remote_focus_in_zone(RemoteNavZone::Session) {
+                                    SharedString::from(
+                                        "\u{25b2}\u{25bc} Pick \u{00b7} \u{25b6} Pane \u{00b7} OK Open \u{00b7} < Back",
+                                    )
+                                } else if kb.has_remote_focus_in_zone(RemoteNavZone::Stage) {
+                                    SharedString::from(
+                                        "\u{25b2}\u{25bc} Pick \u{00b7} \u{25b6} Stage \u{00b7} OK Open \u{00b7} < Back",
+                                    )
+                                } else {
+                                    SharedString::from("\u{25b2}\u{25bc} Pick \u{00b7} OK Open \u{00b7} < Back")
+                                }
+                            }
+                            RemoteNavZone::Session => {
+                                if kb.has_remote_focus_in_zone(RemoteNavZone::Stage) {
+                                    SharedString::from(
+                                        "\u{25c0} Sidebar \u{00b7} \u{25c0}\u{25b6} Pick \u{00b7} \u{25b6} Stage \u{00b7} OK Open",
+                                    )
+                                } else {
+                                    SharedString::from(
+                                        "\u{25c0} Sidebar \u{00b7} \u{25c0}\u{25b6} Pick \u{00b7} OK Open \u{00b7} < Back",
+                                    )
+                                }
+                            }
+                            RemoteNavZone::Stage => SharedString::from(
+                                "\u{25c0} Pane \u{00b7} \u{25b2}\u{25bc} Sections \u{00b7} \u{25c0}\u{25b6} Pick \u{00b7} OK Act",
+                            ),
+                        },
+                        RemoteMode::Stage => SharedString::from(
+                            "\u{25b2}\u{25bc} Scroll \u{00b7} \u{25c0}\u{25b6} Tabs \u{00b7} OK Act \u{00b7} < Back",
+                        ),
+                    }
+                }
+            };
+            let strip_bg = move || {
+                if is_navigate() {
+                    crate::ui::ink(Ink::LiveWash).opacity(0.45)
+                } else if is_stage() {
+                    crate::ui::ink(Ink::AttentionWash).opacity(0.55)
+                } else {
+                    theme().muted.opacity(0.5)
+                }
+            };
+            let strip_border = move || {
+                if is_navigate() {
+                    crate::ui::ink(Ink::Live).opacity(0.25)
+                } else if is_stage() {
+                    crate::ui::ink(Ink::Attention).opacity(0.35)
+                } else {
+                    theme().border
+                }
+            };
             view()
-                .absolute()
-                .left_0()
-                .right_0()
-                .top(px(BAR + 6.0))
-                .pr_3()
-                .items_end()
-                .pointer_events(PointerEvents::BoxNone)
+                .flex_row()
+                .flex_shrink_0()
+                .items_center()
+                .justify_between()
+                .gap_3()
+                .min_h(px(26.0))
+                .px_3()
+                .py_1()
+                .bg(strip_bg)
+                .border_b(px(1.0))
+                .border_color(strip_border)
+                .test_id("remote-mode-hint-strip")
                 .child(
-                    nsh_base::button()
-                        .items_end()
-                        .gap_1()
-                        .pl_2p5()
-                        .pr_2p5()
-                        .py_1()
-                        .style_when(expanded, |s| s.rounded(|| corner(Corner::Large)).py_1p5().px_3())
-                        .style_when(move || !expanded(), |s| s.rounded_full())
-                        .border_1()
-                        .border_color(border_col)
-                        .bg(|| theme().card)
-                        .shadow_md()
-                        .test_id("remote-mode-indicator")
-                        .accessibility_label(move || {
-                            Some(SharedString::from(format!("TV remote mode: {}", mode_name())))
-                        })
-                        .on_press(on_cycle_mode)
-                        .child(top_row)
-                        .child(detail_row),
+                    view()
+                        .flex_row()
+                        .flex_shrink_0()
+                        .items_center()
+                        .gap_1p5()
+                        .child(
+                            view()
+                                .flex_shrink_0()
+                                .text_color(move || remote_mode_icon_color(kb))
+                                .child(icon(Icon::Remote, 12.0)),
+                        )
+                        .child(label(zone_label, Type::Micro).font_weight(STRONG).text_color(|| theme().foreground)),
+                )
+                .child(
+                    label(hints, Type::Micro)
+                        .text_color(|| theme().muted_foreground)
+                        .number_of_lines(1_u32)
+                        .flex_shrink(1.0)
+                        .min_w_0(),
                 )
         },
     )

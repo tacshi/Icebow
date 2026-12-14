@@ -564,7 +564,35 @@ pub fn frame<B: IntoChild<T>, T, I, P, S, O, F, C>(
     foot: impl IntoChild<F>,
     cover: impl IntoChild<C>,
 ) -> View {
-    frame_with_swipes(top, inbox, pane, side, stage, stage_full, over, foot, cover, PaneSwipes::default())
+    frame_inner(top, None, inbox, pane, side, stage, stage_full, over, foot, cover, PaneSwipes::default())
+}
+
+#[allow(clippy::too_many_arguments)]
+pub fn frame_with_sub<B: IntoChild<T>, T, U, I, P, S, O, F, C>(
+    top: Top<B>,
+    sub: impl IntoChild<U>,
+    inbox: impl IntoChild<I>,
+    pane: impl IntoChild<P>,
+    side: impl Fn() -> bool + Copy + 'static,
+    stage: impl IntoChild<S>,
+    stage_full: impl Fn() -> bool + Copy + 'static,
+    over: impl IntoChild<O>,
+    foot: impl IntoChild<F>,
+    cover: impl IntoChild<C>,
+) -> View {
+    frame_inner(
+        top,
+        Some(view().flex_shrink_0().child(sub).into_element()),
+        inbox,
+        pane,
+        side,
+        stage,
+        stage_full,
+        over,
+        foot,
+        cover,
+        PaneSwipes::default(),
+    )
 }
 
 fn touch_line_fade() -> Option<View> {
@@ -733,17 +761,25 @@ fn stage_reveal_edge(
     })
 }
 
-fn wrap_top_bar<B: IntoChild<T>, T, C>(top: Top<B>, body: View, cover: impl IntoChild<C>) -> View {
+fn wrap_top_bar<B: IntoChild<T>, T, C>(
+    top: Top<B>,
+    sub: Option<AnyElement>,
+    body: View,
+    cover: impl IntoChild<C>,
+) -> View {
+    let sub_wrap = sub.map(|el| view().flex_shrink_0().style_when(squeezed(), |s| s.hidden()).child(el));
     match top {
         Top::Own(bar) => {
             let bar = view().flex_shrink_0().style_when(squeezed(), |s| s.hidden()).child(bar);
-            let body = view().flex_1().min_h(px(0.0)).relative().child(body).child(cover);
+            let stacked_body = view().flex_1().min_h(px(0.0)).child(sub_wrap).child(body);
+            let body = view().flex_1().min_h(px(0.0)).relative().child(stacked_body).child(cover);
             view().flex_1().min_h(px(0.0)).pt_safe_area().child(bar).child(body)
         }
         Top::Split { pane, .. } => {
             let bar = title_bar().h(px(BAR)).border_b(px(1.0)).border_color(|| theme().border).child(pane);
             let bar = view().flex_shrink_0().style_when(squeezed(), |s| s.hidden()).child(bar);
-            let body = view().flex_1().min_h(px(0.0)).relative().child(body).child(cover);
+            let stacked_body = view().flex_1().min_h(px(0.0)).child(sub_wrap).child(body);
+            let body = view().flex_1().min_h(px(0.0)).relative().child(stacked_body).child(cover);
             view().flex_1().min_h(px(0.0)).pt_safe_area().child(bar).child(body)
         }
         Top::System => {
@@ -758,6 +794,7 @@ fn wrap_top_bar<B: IntoChild<T>, T, C>(top: Top<B>, body: View, cover: impl Into
 fn split_frame<B: IntoChild<T>, T, I, P, S, C>(
     lead: B,
     pane_row: B,
+    sub: Option<AnyElement>,
     inbox: impl IntoChild<I>,
     pane: impl IntoChild<P>,
     side: impl Fn() -> bool + Copy + 'static,
@@ -916,7 +953,8 @@ fn split_frame<B: IntoChild<T>, T, I, P, S, C>(
         .child(sidebar_edge)
         .child(stage_edge);
     let content = view().flex_1().min_h(px(0.0)).flex_row().child(beside).child(stage);
-    let workspace = view().flex_1().min_w(px(0.0)).min_h(px(0.0)).child(pane_top).child(content);
+    let sub_wrap = sub.map(|el| view().flex_shrink_0().style_when(squeezed_bar, |s| s.hidden()).child(el));
+    let workspace = view().flex_1().min_w(px(0.0)).min_h(px(0.0)).child(pane_top).child(sub_wrap).child(content);
     let split = view().flex_1().min_h(px(0.0)).flex_row().child(list).child(workspace);
     let cover_layer = view()
         .z_index(2)
@@ -933,6 +971,23 @@ fn split_frame<B: IntoChild<T>, T, I, P, S, C>(
 #[allow(clippy::too_many_arguments)]
 pub fn frame_with_swipes<B: IntoChild<T>, T, I, P, S, O, F, C>(
     top: Top<B>,
+    inbox: impl IntoChild<I>,
+    pane: impl IntoChild<P>,
+    side: impl Fn() -> bool + Copy + 'static,
+    stage: impl IntoChild<S>,
+    stage_full: impl Fn() -> bool + Copy + 'static,
+    over: impl IntoChild<O>,
+    foot: impl IntoChild<F>,
+    cover: impl IntoChild<C>,
+    swipes: PaneSwipes,
+) -> View {
+    frame_inner(top, None, inbox, pane, side, stage, stage_full, over, foot, cover, swipes)
+}
+
+#[allow(clippy::too_many_arguments)]
+fn frame_inner<B: IntoChild<T>, T, I, P, S, O, F, C>(
+    top: Top<B>,
+    sub: Option<AnyElement>,
     inbox: impl IntoChild<I>,
     pane: impl IntoChild<P>,
     side: impl Fn() -> bool + Copy + 'static,
@@ -991,7 +1046,7 @@ pub fn frame_with_swipes<B: IntoChild<T>, T, I, P, S, O, F, C>(
         .child(foot);
     let all = match top {
         Top::Split { lead, pane: pane_row } if tokens::panes() => {
-            split_frame(lead, pane_row, inbox, pane, side, stage, stage_full, below, cover, swipes)
+            split_frame(lead, pane_row, sub, inbox, pane, side, stage, stage_full, below, cover, swipes)
         }
         top => {
             let body = if tokens::panes() {
@@ -1023,7 +1078,7 @@ pub fn frame_with_swipes<B: IntoChild<T>, T, I, P, S, O, F, C>(
                     .child(view().flex_1().min_h(px(0.0)).child(inbox))
                     .child(below)
             };
-            wrap_top_bar(top, body, cover)
+            wrap_top_bar(top, sub, body, cover)
         }
     };
     let shown = || keyboard_height().0 > 0.0;
