@@ -1419,7 +1419,7 @@ pub fn dialog_frame_with<T, B>(
         .into_element()
 }
 
-const INBOX: f32 = 300.0;
+const INBOX: f32 = 320.0;
 
 fn ends() -> View {
     view().min_h(relative(1.0)).pt_1().justify_between().gap_3()

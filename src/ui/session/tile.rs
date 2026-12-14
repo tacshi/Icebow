@@ -86,6 +86,7 @@ pub fn glanced(of: impl Fn() -> Glanced + 'static, spot: Spot, on_press: impl Fn
             18.0,
             move || if state() == SessionState::Waiting { tokens::ink(Ink::AttentionWash) } else { theme().card },
             false,
+            None,
         ))
         .child(title)
         .child(now(seen, state))

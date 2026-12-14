@@ -355,11 +355,12 @@ pub fn goal_inbox_row(
     view().relative().group().child(row_btn).child(toggle_btn)
 }
 
-/// Indented vertical thread container for nested member sessions under an expanded Goal inbox row.
+/// Indented vertical thread container (`12px` left margin) for nested member sessions under an
+/// expanded Goal inbox row, matching session parent-child [`crate::ui::nested_tree`].
 pub fn goal_nested_tree<M>(content: impl IntoChild<M>) -> View {
     view()
-        .ml(px(18.0))
-        .pl_2p5()
+        .ml(px(12.0))
+        .pl(px(7.0))
         .mt_0p5()
         .mb_1()
         .border_l(px(1.5))
