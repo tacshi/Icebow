@@ -723,7 +723,21 @@ fn desktop_scope_blur_covers_scope_row_and_hides_when_stepped_aside() -> Result<
     let place = app.screen().layout("id:scope-place")?.ok_or("missing scope-place")?.bounds;
     let meter = app.screen().layout("id:scope-meter")?.ok_or("missing scope-meter")?.bounds;
 
-    assert!(blur.size.width.0 >= 899.5, "scope blur must span the full pane width: {blur:?}");
+    let expected_x = (900.0 - tokens::COLUMN) * 0.5;
+    assert!(
+        (blur.size.width.0 - tokens::COLUMN).abs() <= 1.0 && (blur.origin.x.0 - expected_x).abs() <= 1.0,
+        "scope blur must align to the centered content column ({expected_x}..{}): {blur:?}",
+        expected_x + tokens::COLUMN
+    );
+    assert!(
+        blur.origin.x.0 <= place.origin.x.0 + 0.5
+            && blur.origin.x.0 + blur.size.width.0 >= meter.origin.x.0 + meter.size.width.0 - 0.5,
+        "scope blur ({blur:?}) must span horizontally across the scope row ({place:?} .. {meter:?})"
+    );
+    assert!(
+        blur.origin.x.0 + blur.size.width.0 <= 900.0 - tokens::inset() + 0.5,
+        "scope blur ({blur:?}) must not extend to the pane's right edge over the scrollbar"
+    );
     assert!(
         blur.origin.y.0 <= place.origin.y.0 - SCOPE_BLUR_GAP - 1.0,
         "scope blur ({blur:?}) must start above the scope row ({place:?}) to cover the composer's bottom corners"
@@ -748,6 +762,22 @@ fn desktop_scope_blur_covers_scope_row_and_hides_when_stepped_aside() -> Result<
     assert!(
         hidden.is_none_or(|b| b.size.width.0 <= 0.0 || b.size.height.0 <= 0.0),
         "desktop-scope-blur must hide when stepped aside: {hidden:?}"
+    );
+
+    // In a narrow pane (below COLUMN + 2 * inset), the blur still stays inset from both edges so
+    // the right-edge scrollbar remains unaffected.
+    let mut narrow_cfg = EngineConfig::new(Root::of::<DesktopScopeBlurBench>());
+    narrow_cfg.environment.os = Os::MacOs;
+    narrow_cfg.environment.reduce_motion = true;
+    narrow_cfg.viewport = Size::new(Points(500.0), Points(600.0));
+    let mut narrow_app = Headless::start(narrow_cfg).map_err(|e| e.to_string())?;
+    narrow_app.wait_for("id:scope-place")?;
+    narrow_app.wait_for("id:desktop-scope-blur")?;
+    let narrow_blur = narrow_app.screen().layout("id:desktop-scope-blur")?.ok_or("missing desktop-scope-blur")?.bounds;
+    assert!(
+        (narrow_blur.origin.x.0 - tokens::inset()).abs() <= 1.0
+            && (narrow_blur.size.width.0 - (500.0 - 2.0 * tokens::inset())).abs() <= 1.0,
+        "narrow-pane scope blur must stay inset from both edges to keep the scrollbar clear: {narrow_blur:?}"
     );
     Ok(())
 }
