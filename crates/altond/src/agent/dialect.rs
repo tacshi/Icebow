@@ -26,8 +26,8 @@ pub(super) enum Steering {
     Waits,
     /// Through `_session/steering` (e.g., Claude Code and Codex ACP adapters).
     Request,
-    /// Through a prompt of its own (e.g., Antigravity): the prompt before it ends at once and
-    /// work continues in the new prompt.
+    /// Through a prompt of its own (Antigravity, or ACP v2 agents without `_session/steering`
+    /// such as Claude Code): sending `session/prompt` while a turn runs steers the active turn.
     Prompt,
 }
 
@@ -83,13 +83,14 @@ impl Dialect {
         let caps = if agent["capabilities"].is_object() { &agent["capabilities"] } else { &agent["agentCapabilities"] };
         let agy_meta = &caps["_meta"]["antigravity"];
         let is_antigravity = agy_meta.is_object();
-        let steering = if agent["_meta"]["steering"]["supported"] == true {
-            Steering::Request
-        } else if is_antigravity {
-            Steering::Prompt
-        } else {
-            Steering::Waits
-        };
+        let steering =
+            if agent["_meta"]["steering"]["supported"] == true || caps["_meta"]["steering"]["supported"] == true {
+                Steering::Request
+            } else if is_antigravity || protocol_version >= 2 {
+                Steering::Prompt
+            } else {
+                Steering::Waits
+            };
         let guessing = if is_antigravity {
             Guessing::Aside
         } else if steering == Steering::Request {
@@ -334,13 +335,30 @@ mod tests {
                     "compaction": {}
                 }
             },
-            "info": { "name": "codex-acp", "version": "3.0.0" }
+            "info": { "name": "@agentclientprotocol/claude-agent-acp", "version": "0.117.1" }
         });
         let d = Dialect::from_initialize(&v2);
         assert!(d.is_v2());
         assert_eq!(d.protocol_version, 2);
         assert!(d.images);
         assert!(d.native_compact_rpc);
+        assert_eq!(d.steering, Steering::Prompt, "ACP v2 agents without _meta.steering steer via session/prompt");
+
+        let v2_with_meta_steering = json!({
+            "protocolVersion": 2,
+            "capabilities": { "session": { "prompt": { "image": {} } } },
+            "_meta": { "steering": { "supported": true } }
+        });
+        assert_eq!(Dialect::from_initialize(&v2_with_meta_steering).steering, Steering::Request);
+
+        let v2_caps_meta_steering = json!({
+            "protocolVersion": 2,
+            "capabilities": {
+                "session": { "prompt": { "image": {} } },
+                "_meta": { "steering": { "supported": true } }
+            }
+        });
+        assert_eq!(Dialect::from_initialize(&v2_caps_meta_steering).steering, Steering::Request);
 
         let v2_obj_image = json!({
             "protocolVersion": 2,
@@ -349,7 +367,9 @@ mod tests {
         assert!(Dialect::from_initialize(&v2_obj_image).images);
 
         let v1 = json!({ "protocolVersion": 1, "agentCapabilities": {} });
-        assert!(!Dialect::from_initialize(&v1).is_v2());
+        let d_v1 = Dialect::from_initialize(&v1);
+        assert!(!d_v1.is_v2());
+        assert_eq!(d_v1.steering, Steering::Waits);
 
         // Custom profile CODEX_CONFIG without compaction thresholds must preserve `tools.update_plan.enabled`.
         let cmd = vec!["codex-acp".to_owned()];
@@ -360,8 +380,7 @@ mod tests {
         assert_eq!(parsed["tools"]["update_plan"]["enabled"], true);
 
         // Explicit user override of `tools.update_plan.enabled` is respected.
-        let explicit_off =
-            vec![("CODEX_CONFIG", OsString::from(r#"{"tools":{"update_plan":{"enabled":false}}}"#))];
+        let explicit_off = vec![("CODEX_CONFIG", OsString::from(r#"{"tools":{"update_plan":{"enabled":false}}}"#))];
         let merged_off: BTreeMap<String, OsString> =
             Dialect::merge_spawn_env(&cmd, &explicit_off).into_iter().collect();
         let parsed_off: Value = serde_json::from_str(merged_off["CODEX_CONFIG"].to_str().unwrap()).unwrap();

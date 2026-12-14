@@ -244,3 +244,113 @@ async fn agent_exit_settles_stuck_running_session_and_guard_recovers_from_panic(
     drop(host);
     let _ = std::fs::remove_dir_all(home);
 }
+
+#[tokio::test]
+async fn did_steers_true_drains_held_startup_messages_into_running_turn() {
+    let home = std::env::temp_dir().join(format!("alton-steer-held-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&home);
+    std::fs::create_dir_all(&home).unwrap();
+    let host =
+        crate::host::Host::open(&home, Duration::ZERO, None, vec![], vec![], None, Arc::new(Terminals::default()))
+            .unwrap();
+    let sessions = &host.sessions;
+
+    // 1. A Running session whose agent is still opening (`steers: false`) holds a follow-up, then
+    //    drains and steers it immediately once `Did::Steers(true)` arrives.
+    let session = sessions.begin("Startup steer", "", &[], AGENT_AUTO, 0, None).unwrap();
+    let (asks, mut rx) = mpsc::unbounded_channel();
+    sessions.live().insert(
+        session.clone(),
+        Live {
+            id: 7,
+            name: "Antigravity".into(),
+            asks,
+            turn: 1,
+            steers: false,
+            outputs: HashMap::new(),
+            busy: Busy::default(),
+            words: agent::Words::default(),
+            compaction: None,
+            compaction_guard: compact::CompactionGuard::default(),
+        },
+    );
+    let sent = sessions
+        .send(
+            &Saying {
+                session: Some(session.clone()),
+                text: "Also check these screenshots".into(),
+                ..Saying::default()
+            },
+            Screen::Own,
+        )
+        .unwrap();
+    let held_id = sent.held.expect("message sent before Did::Steers(true) is held");
+    assert_eq!(sessions.store().summary(&session).unwrap().unwrap().held.len(), 1);
+    assert!(rx.try_recv().is_err(), "held message must not reach agent before steering is known");
+
+    sessions.did(&session, 7, 1, Did::Steers(true));
+
+    assert!(
+        sessions.store().summary(&session).unwrap().unwrap().held.is_empty(),
+        "held startup message must drain as soon as steering becomes available"
+    );
+    let ask = rx.try_recv().expect("drained message must be sent as Ask::Steer");
+    match ask {
+        Ask::Steer { turn, text, .. } => {
+            assert_eq!(turn, 1);
+            assert!(text.contains("Also check these screenshots"), "{text}");
+        }
+        other => panic!("expected Ask::Steer, got {other:?}"),
+    }
+    let items = sessions.store().conversation(&session).unwrap();
+    assert!(
+        items.iter().any(|timed| matches!(
+            &timed.item,
+            Item::Said { delivery: Some(d), text, .. } if d.held == held_id && d.turn == 1 && text == "Also check these screenshots"
+        )),
+        "steered held item must carry delivery metadata: {items:?}"
+    );
+
+    // 2. A session Waiting on a permission/plan card must NOT drain held messages on Did::Steers.
+    let waiting = sessions.begin("Waiting card", "", &[], AGENT_AUTO, 0, None).unwrap();
+    let (asks2, mut rx2) = mpsc::unbounded_channel();
+    sessions.live().insert(
+        waiting.clone(),
+        Live {
+            id: 8,
+            name: "Antigravity".into(),
+            asks: asks2,
+            turn: 1,
+            steers: false,
+            outputs: HashMap::new(),
+            busy: Busy::default(),
+            words: agent::Words::default(),
+            compaction: None,
+            compaction_guard: compact::CompactionGuard::default(),
+        },
+    );
+    let request = Request {
+        id: "perm-1".into(),
+        title: "Run command?".into(),
+        what: None,
+        details: Vec::new(),
+        plan: None,
+        choices: vec![alton_proto::Choice { id: "yes".into(), name: "Allow".into(), kind: ChoiceKind::AllowOnce }],
+        questions: Vec::new(),
+        errand: None,
+    };
+    let _ = sessions.asking.put(&waiting, request, super::Answer::Agent).unwrap();
+    let held_waiting = sessions
+        .send(
+            &Saying { session: Some(waiting.clone()), text: "Wait for card".into(), ..Saying::default() },
+            Screen::Own,
+        )
+        .unwrap();
+    assert!(held_waiting.held.is_some());
+    sessions.did(&waiting, 8, 1, Did::Steers(true));
+    assert_eq!(sessions.store().summary(&waiting).unwrap().unwrap().held.len(), 1);
+    assert!(rx2.try_recv().is_err());
+
+    drop(host);
+    let _ = std::fs::remove_dir_all(home);
+}

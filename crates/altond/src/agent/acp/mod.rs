@@ -390,15 +390,21 @@ pub(super) enum PromptWait {
     /// ACP v1: waiting for the blocking `session/prompt` RPC answer (`id`).
     Response(u64),
     /// ACP v2: `session/prompt` acknowledges insertion (`ack: Some(id)` -> `None`), and the
-    /// foreground turn finishes when an idle `state_update` arrives.
-    State { ack: Option<u64>, saw_active: bool },
+    /// foreground turn finishes when an idle `state_update` arrives. When `steered` is true, an
+    /// `idle` update from the preceding prompt arriving before `ack` clears does not finish the
+    /// turn prematurely.
+    State { ack: Option<u64>, saw_active: bool, steered: bool },
     /// Current prompt finished; draining any `follow` / `steering` messages before idle.
     Draining,
 }
 
 impl PromptWait {
     pub(super) fn start(asked: u64, is_v2: bool) -> Self {
-        if is_v2 { Self::State { ack: Some(asked), saw_active: false } } else { Self::Response(asked) }
+        if is_v2 { Self::State { ack: Some(asked), saw_active: false, steered: false } } else { Self::Response(asked) }
+    }
+
+    fn steer(asked: u64, is_v2: bool) -> Self {
+        if is_v2 { Self::State { ack: Some(asked), saw_active: false, steered: true } } else { Self::Response(asked) }
     }
 
     fn matches_answer(self, id: u64) -> bool {
@@ -417,7 +423,8 @@ impl PromptWait {
 
     fn should_finish_on_idle(self, update: &Value) -> bool {
         match self {
-            Self::State { ack, saw_active } => {
+            Self::State { ack: Some(_), steered: true, .. } => false,
+            Self::State { ack, saw_active, .. } => {
                 ack.is_none() || saw_active || update.get("stopReason").is_some_and(|v| !v.is_null())
             }
             Self::Response(_) | Self::Draining => false,
@@ -1451,11 +1458,29 @@ impl<F: Fn(u64, Did)> Runner<F> {
                         let session = self.session.as_mut().context("a turn runs in an open agent")?;
                         let is_v2 = session.wire.dialect.is_v2();
                         let asked = session.wire.say(&session.id, said.prompt(session.wire.dialect.images)).await?;
-                        *wait = PromptWait::start(asked, is_v2);
+                        *wait = PromptWait::steer(asked, is_v2);
                         Ok(())
                     }
                     (Doing::OnItsOwn { .. }, Some(Steering::Prompt)) if !stopping && self.pending.is_empty() => {
                         self.steer_on_its_own(said).await
+                    }
+                    (Doing::Idle | Doing::Guessing { .. }, _)
+                        if !stopping && self.waiting.front().is_some_and(|front| front.turn == turn) =>
+                    {
+                        if let Some(front) = self.waiting.front_mut() {
+                            if !said.text.is_empty() {
+                                if !front.text.is_empty() {
+                                    front.text.push_str("\n\n");
+                                }
+                                front.text.push_str(&said.text);
+                            }
+                            for file in said.files {
+                                if !front.files.contains(&file) {
+                                    front.files.push(file);
+                                }
+                            }
+                        }
+                        Ok(())
                     }
                     (Doing::Prompted { wait, .. }, _) if wait.is_active() && !stopping && !self.pending.is_empty() => {
                         self.follow.push_back(said);
@@ -2051,5 +2076,130 @@ mod tests {
             unable(&anyhow::Error::new(err)),
             Some((crate::agent::Out::Refused, "Authentication required".into()))
         );
+    }
+
+    #[tokio::test]
+    async fn acp_v2_steered_prompt_ignores_stale_idle_before_ack_and_merges_pre_turn_steer() {
+        let emitted = std::sync::Arc::new(std::sync::Mutex::new(Vec::<Did>::new()));
+        let record = {
+            let emitted = emitted.clone();
+            move |_turn: u64, did: Did| emitted.lock().unwrap().push(did)
+        };
+        let words = crate::agent::Words::default();
+        let speaking = Speaking::new(words.clone(), None);
+        let mut runner = Runner {
+            command: Vec::new(),
+            start: Start {
+                folders: Vec::new(),
+                agent_session: None,
+                outbox: std::path::PathBuf::new(),
+                inbox: std::path::PathBuf::new(),
+                attached: std::path::PathBuf::new(),
+                tool: None,
+                allowed: Vec::new(),
+                browser: None,
+                desktop: None,
+                told: String::new(),
+                before: None,
+                guardian: false,
+                read_only: false,
+                env: std::collections::BTreeMap::new(),
+                disabled_tools: Vec::new(),
+                classifier: None,
+                words,
+            },
+            did: record,
+            session: None,
+            options: Vec::new(),
+            commands: Vec::new(),
+            legacy_modes: false,
+            legacy_models: false,
+            chosen: VecDeque::new(),
+            choosing: None,
+            tasks: Tasks::default(),
+            ran: Ran::default(),
+            tool_calls: ToolCalls::default(),
+            waiting: VecDeque::new(),
+            pending_compact: None,
+            steering: HashMap::new(),
+            follow: VecDeque::new(),
+            doing: Doing::Prompted { turn: 1, wait: PromptWait::steer(12, true), speaking },
+            last: 1,
+            answering: None,
+            open: true,
+            pending: Vec::new(),
+            asked_for: 0,
+            allowed: Allowed::new(Vec::new()),
+            stopping: None,
+            allowed_while_planning: false,
+            before: None,
+            last_said: String::new(),
+            last_replied: String::new(),
+            opening_guesser: None,
+            cancelling_guesser: None,
+            read_only_denied: None,
+            read_only_continuations: 0,
+            plan_answered: false,
+            confirm_model: false,
+            desired_model: None,
+            active_said: None,
+            retried_model_turn: None,
+            last_model_error: None,
+        };
+
+        // A stale `idle` from the preceding cycle arriving before the steered prompt's `{ messageId }`
+        // ack must not finish the turn prematurely.
+        runner
+            .updated(None, &json!({ "sessionUpdate": "state_update", "state": "idle", "stopReason": "end_turn" }))
+            .await
+            .unwrap();
+        assert!(matches!(runner.doing, Doing::Prompted { wait: PromptWait::State { ack: Some(12), .. }, .. }));
+
+        // Once the steered prompt is acknowledged, streaming + idle finishes the turn.
+        runner.answered(12, Ok(json!({ "messageId": "usr_2" }))).await.unwrap();
+        runner
+            .updated(
+                None,
+                &json!({
+                    "sessionUpdate": "agent_message",
+                    "messageId": "msg_2",
+                    "content": [{ "type": "text", "text": "Steered via v2." }]
+                }),
+            )
+            .await
+            .unwrap();
+        runner
+            .updated(None, &json!({ "sessionUpdate": "state_update", "state": "idle", "stopReason": "end_turn" }))
+            .await
+            .unwrap();
+        assert!(matches!(runner.doing, Doing::Idle));
+        assert!(
+            emitted.lock().unwrap().iter().any(|d| matches!(d, Did::Finished(t) if t == "Steered via v2.")),
+            "{:?}",
+            emitted.lock().unwrap()
+        );
+
+        // An `Ask::Steer` arriving while Turn 2 is still waiting to start (e.g. during startup
+        // `confirm_model` option confirmation) merges into that pending turn rather than queueing a
+        // separate follow-up turn.
+        runner.waiting.push_back(Said {
+            turn: 2,
+            of: Some(1),
+            text: "Initial ask".into(),
+            files: vec![std::path::PathBuf::from("a.png")],
+            wakes: false,
+        });
+        runner
+            .asked(Ask::Steer {
+                turn: 2,
+                text: "Extra context".into(),
+                files: vec![std::path::PathBuf::from("b.png"), std::path::PathBuf::from("a.png")],
+            })
+            .await
+            .unwrap();
+        assert_eq!(runner.waiting.len(), 1);
+        let merged = runner.waiting.front().unwrap();
+        assert_eq!(merged.text, "Initial ask\n\nExtra context");
+        assert_eq!(merged.files, vec![std::path::PathBuf::from("a.png"), std::path::PathBuf::from("b.png")]);
     }
 }

@@ -9,7 +9,7 @@ use rusqlite::{Connection, OptionalExtension, Transaction, params};
 
 use super::{
     Brought, Grown, Kept, Landing, Left, RawMadePlace, SUMMARY, Store, Then, Timed, add, as_it_stands, bump, changed,
-    now_ms, push_agent, put, put_said, row, seq, state_name, state_named, summary, summed,
+    held_in, now_ms, push_agent, put, put_said, row, seq, state_name, state_named, summary, summed, write_held,
 };
 use crate::{attached, files::Worktree};
 
@@ -350,9 +350,31 @@ impl Store {
         said: &Item,
         hops: u32,
     ) -> Result<Option<(Vec<Timed>, Event)>> {
+        self.steer_with_queue(session, before, said.clone(), hops, None)
+    }
+
+    pub(crate) fn steer_held(
+        &mut self,
+        session: &SessionId,
+        before: Option<&Item>,
+        said: Item,
+        hops: u32,
+        queued: &str,
+    ) -> Result<Option<(Vec<Timed>, Event)>> {
+        self.steer_with_queue(session, before, said, hops, Some(queued))
+    }
+
+    fn steer_with_queue(
+        &mut self,
+        session: &SessionId,
+        before: Option<&Item>,
+        said: Item,
+        hops: u32,
+        queued: Option<&str>,
+    ) -> Result<Option<(Vec<Timed>, Event)>> {
         let id = row(session)?;
         let tx = self.db.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
-        let Some(recorded) = record_steered_items(&tx, id, before, said, hops)? else { return Ok(None) };
+        let Some(recorded) = record_steered_items(&tx, id, before, said, hops, queued)? else { return Ok(None) };
         let event = changed(&tx, id)?;
         tx.commit()?;
         Ok(Some((recorded, event)))
@@ -1140,24 +1162,40 @@ fn record_steered_items(
     tx: &Transaction<'_>,
     id: i64,
     before: Option<&Item>,
-    said: &Item,
+    mut said: Item,
     hops: u32,
+    queued: Option<&str>,
 ) -> Result<Option<Vec<Timed>>> {
+    let mut held_after = None;
+    if let Some(queued) = queued {
+        let mut held = held_in(tx, id)?;
+        if held.first().and_then(|entry| entry["id"].as_str()) != Some(queued) {
+            return Ok(None);
+        }
+        held.remove(0);
+        held_after = Some(held);
+    }
     let added = 1 + i64::from(before.is_some());
-    let place = tx
-        .query_row(
-            "UPDATE sessions SET items = items + ?4, updated_ms = ?2, hops = ?3
-             WHERE id = ?1 AND state IN ('running', 'waiting') RETURNING items",
-            params![id, now_ms(), hops, added],
-            seq,
-        )
-        .optional()?;
-    let Some(place) = place else { return Ok(None) };
+    let sql = if queued.is_some() {
+        "UPDATE sessions SET items = items + ?4, updated_ms = ?2, hops = ?3
+         WHERE id = ?1 AND state = 'running' RETURNING items, turns"
+    } else {
+        "UPDATE sessions SET items = items + ?4, updated_ms = ?2, hops = ?3
+         WHERE id = ?1 AND state IN ('running', 'waiting') RETURNING items, turns"
+    };
+    let updated: Option<(Seq, i64)> =
+        tx.query_row(sql, params![id, now_ms(), hops, added], |row| Ok((seq(row)?, row.get(1)?))).optional()?;
+    let Some((place, turn)) = updated else { return Ok(None) };
+    if let (Some(queued), Some(held)) = (queued, held_after) {
+        let Item::Said { delivery, .. } = &mut said else { bail!("Only a message can leave the queue.") };
+        *delivery = Some(alton_proto::Delivery { held: queued.to_owned(), turn: turn as u64 });
+        write_held(tx, id, &held)?;
+    }
     let mut recorded = Vec::with_capacity(added as usize);
     if let Some(before) = before {
         recorded.push(put(tx, id, Seq(place.0 - 1), before)?);
     }
-    recorded.push(put(tx, id, place, said)?);
+    recorded.push(put(tx, id, place, &said)?);
     Ok(Some(recorded))
 }
 

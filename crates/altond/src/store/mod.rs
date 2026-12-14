@@ -831,6 +831,17 @@ impl Store {
         Ok(held_from(held).into_iter().next())
     }
 
+    pub(crate) fn next_held_running(&self, session: &SessionId) -> Result<Option<Value>> {
+        let held: Option<String> = self
+            .db
+            .query_row("SELECT held FROM sessions WHERE id = ?1 AND state = 'running'", [row(session)?], |row| {
+                row.get(0)
+            })
+            .optional()?
+            .flatten();
+        Ok(held_from(held).into_iter().next())
+    }
+
     pub(crate) fn held_error(
         &mut self,
         session: &SessionId,
