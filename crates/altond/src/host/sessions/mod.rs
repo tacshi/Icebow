@@ -460,7 +460,6 @@ impl Sessions {
         queue: QueueMode<'_, '_>,
         origin_plugin: Option<String>,
     ) -> Result<Sent> {
-        let text = said.text.trim();
         let about: Vec<Quote> = said
             .about
             .iter()
@@ -470,6 +469,16 @@ impl Sessions {
         let replied = said.session.is_some() && about.iter().any(|quote| !quote.reply.is_empty());
         let has_sidecar_quote = about.iter().any(|quote| quote.quoted_sidecar().is_some());
         let has_files = said.files.iter().any(|file| !file.trim().is_empty());
+        let starts_goal = said.coordinate && said.goal.is_some();
+        let goal_title;
+        let text = match said.text.trim() {
+            "" if starts_goal && !replied && !has_sidecar_quote && !has_files => {
+                let goal_id = said.goal.expect("checked above");
+                goal_title = self.store().goal_title(goal_id)?.context("Goal no longer available.")?;
+                goal_title.trim()
+            }
+            trimmed => trimmed,
+        };
         if text.is_empty() && !replied && !has_sidecar_quote && !has_files {
             bail!("There was nothing to do: the request was empty.")
         }
@@ -701,10 +710,11 @@ impl Sessions {
         let files: Vec<PathBuf> = files.into_iter().chain(quoted).collect();
         let mut asked = attached::asked_about(&told_about, text);
         if said.coordinate {
+            if !asked.is_empty() {
+                asked.push_str("\n\n");
+            }
             asked.push_str(
-                r#"
-
-You are the lead agent for this goal. Ask the person clarifying questions if anything is unclear, and use update_goal to record the clarified objective or mark the goal complete (complete: true) once finished. Use start_session, list_computers, and list_agents whenever delegating helps."#,
+                "You are the lead agent for this goal. Ask the person clarifying questions if anything is unclear, and use update_goal to record the clarified objective or mark the goal complete (complete: true) once finished. Use start_session, list_computers, and list_agents whenever delegating helps.",
             );
         }
         if let Some(ran) = &said.ran {

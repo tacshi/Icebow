@@ -821,6 +821,38 @@ fn orchestration_routes_separate_requests_and_links_approved_local_workers() {
 }
 
 #[test]
+fn goal_coordinator_can_start_with_empty_text() {
+    let (home, _host, own, updates) = on_its_own("goal-coordinator-empty-text");
+    let folder = home.join("workspace");
+    std::fs::create_dir_all(&folder).unwrap();
+    assert!(own.add_project(folder.to_str().unwrap()));
+    let project = alton_proto::ProjectId("p1".into());
+    assert!(own.does(Call::EditGoal {
+        project: project.clone(),
+        id: 0,
+        edit: alton_proto::GoalEdit::Create("Decouple TV remote".into()),
+    }));
+    assert!(own.does(Call::Send(Saying {
+        projects: vec![project.clone()],
+        goal: Some(1),
+        coordinate: true,
+        text: String::new(),
+        ..Default::default()
+    })));
+    let done = sessions_when(&updates, |sessions| {
+        sessions.iter().any(|s| s.title == "Decouple TV remote" && s.state == SessionState::Done)
+    });
+    let lead = done.iter().find(|s| s.title == "Decouple TV remote").expect("lead session");
+    let (_peer, events) = device(&home);
+    let goal = until(&events, |event| match event {
+        Update::Projects(projects) => projects.iter().find(|p| p.id == project)?.goals.first().cloned(),
+        _ => None,
+    });
+    assert_eq!(goal.coordinator, Some(lead.id.clone()));
+    assert!(goal.sessions.contains(&lead.id));
+}
+
+#[test]
 fn orchestration_preserves_partial_results_when_one_worker_is_refused() {
     let (home, _host, own, updates) = on_its_own("orchestration-refusal");
     let look = serde_json::json!({"request":"Look around"});

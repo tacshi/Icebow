@@ -1485,6 +1485,7 @@ pub(super) fn bar(
             let text = desk.drafts().draft().get_untracked().trim().to_owned();
             let has_extra = untracked(|| {
                 desk.drafts().has_attached()
+                    || host().coordinating_goal()
                     || desk.drafts().quotes().with_untracked(|quotes| {
                         quotes.iter().any(|q| !q.reply.trim().is_empty() || q.quoted_sidecar().is_some())
                     })
@@ -1606,7 +1607,7 @@ pub(super) fn bar(
                     .child(goes_along(desk, field))
                     .into_element(),
             ),
-            has_files: Some(Box::new(move || desk.drafts().has_attached())),
+            has_files: Some(Box::new(move || desk.drafts().has_attached() || host().coordinating_goal())),
             on_files: Some(Box::new(move |given: Given| {
                 desk.drafts().attach(given.found);
                 desk.paste(given.made, given.too_large);
