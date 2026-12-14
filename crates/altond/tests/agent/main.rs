@@ -583,6 +583,27 @@ fn antigravity_recycles_process_and_retries_on_unknown_model_key() {
     let stopped = ended(&updates, &failed, SessionState::Stopped);
     assert!(stopped.says.contains("MODEL_PLACEHOLDER_M427"), "got: {}", stopped.says);
     assert!(stopped.says.contains("no longer recognizes the selected model"), "got: {}", stopped.says);
+
+    // Mid-turn `⚠ agent executor error: ... Service Unavailable` (e.g. VPN drop) is treated as a
+    // retryable turn failure instead of a completed reply, and recovers automatically once VPN returns.
+    device.send("vpn down mid turn once", std::slice::from_ref(&storefront.id), None, None);
+    let recovered = started(&updates);
+    let reply = answer_of(&updates, &recovered, "Recovered after VPN came back.");
+    assert_eq!(reply, "Recovered after VPN came back.");
+    ended(&updates, &recovered, SessionState::Done);
+
+    // Persistent `Service Unavailable` exhausts retries and leaves a clean, URL-free stopped summary.
+    device.send("vpn down always", std::slice::from_ref(&storefront.id), None, None);
+    let offline = started(&updates);
+    let stopped = sessions_when(&updates, |sessions| sessions.iter().any(|s| s.id == offline && s.gave_up()))
+        .into_iter()
+        .find(|s| s.id == offline)
+        .expect("offline session summary");
+    assert_eq!(stopped.state, SessionState::Stopped);
+    assert!(stopped.says.contains("Service Unavailable"), "got: {}", stopped.says);
+    assert!(stopped.says.contains("VPN"), "got: {}", stopped.says);
+    assert!(!stopped.says.contains("https://"), "raw URL must not leak: {}", stopped.says);
+    assert!(!stopped.says.contains('\u{26a0}'), "raw warning glyph must not leak: {}", stopped.says);
 }
 
 #[test]

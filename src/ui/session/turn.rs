@@ -1,6 +1,9 @@
 use std::{rc::Rc, time::Duration};
 
-use alton_proto::{HandedFile, Mention, Quote, SessionId, StepStatus};
+use alton_proto::{
+    HandedFile, Mention, Quote, SessionId, StepStatus,
+    session_error::{AgentError, AgentErrorKind, parse_executor_error},
+};
 use nsh_base::{
     ButtonElement, TextViewElement, TextViewPart, TextViewParts, text_view,
     text_view::{CustomNode, MarkdownOptions},
@@ -12,6 +15,7 @@ use super::{
     asking::plan_tile,
     compaction::compaction_divider,
     drawing::{WIDE, drawn, flowchart, flowcharts},
+    error_card::executor_error_card,
     notice::{AutomatedNotice, RoleCards, Tone, automated_card, parse_automated, role_notice, spawned_notice},
     plugin_card::plugin_card,
     prose::{numbered_code_blocks, quotable, runnable},
@@ -279,6 +283,7 @@ fn styled(shown: TextViewElement) -> TextViewElement {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 enum Look {
     Words,
+    Error,
     Step,
     Pictures,
     Subagents,
@@ -298,6 +303,7 @@ enum Line {
 impl Line {
     fn look(&self) -> Look {
         match self {
+            Line::Entry(Entry::Note(words)) if parse_executor_error(words).is_some() => Look::Error,
             Line::Entry(Entry::Note(_)) => Look::Words,
             Line::Entry(Entry::Step { .. } | Entry::Moment(_)) => Look::Step,
             Line::Entry(Entry::Todos(_)) => Look::Todos,
@@ -375,6 +381,17 @@ where
         match line.with_untracked(|((_, look), _)| *look) {
             Look::Words => {
                 return view().bind_motion(&arrives).py_1().child(note(words, acts.ask, acts.run)).into_element();
+            }
+            Look::Error => {
+                let err = move || {
+                    let raw = words();
+                    parse_executor_error(&raw).unwrap_or_else(|| fallback_agent_error(&raw))
+                };
+                return view()
+                    .bind_motion(&arrives)
+                    .py_1()
+                    .child(executor_error_card(err, view(), signal(false)))
+                    .into_element();
             }
             Look::Pictures => {
                 let run = move || {
@@ -736,12 +753,27 @@ enum Shape {
     Automated,
     Work,
     Answer,
+    Error,
     Visual,
     Canvas,
     PluginCard,
     Role,
     Spawned,
     Compacted,
+}
+
+fn fallback_agent_error(raw: &str) -> AgentError {
+    let trimmed = raw.trim().to_owned();
+    AgentError {
+        kind: AgentErrorKind::Other,
+        title: "Agent request failed".to_owned(),
+        badge: None,
+        guidance: trimmed.clone(),
+        host: None,
+        summary: trimmed.clone(),
+        detail: (!trimmed.is_empty()).then_some(trimmed),
+        retryable: false,
+    }
 }
 
 fn is_automated(said: &Said) -> bool {
@@ -758,6 +790,7 @@ fn shape(block: &Block) -> Shape {
         Block::Said(said) if is_automated(said) => Shape::Automated,
         Block::Said(_) => Shape::Said,
         Block::Work(_) => Shape::Work,
+        Block::Answer(answer) if parse_executor_error(&answer.text).is_some() => Shape::Error,
         Block::Answer(_) => Shape::Answer,
         Block::Visual(_) => Shape::Visual,
         Block::Canvas(_) => Shape::Canvas,
@@ -867,6 +900,19 @@ pub fn history(
                     .child(answer(words, on_ask, on_run))
                     .child(acts);
                 swipe_to_quote(body, words, on_ask, "swipe-quote-answer").into_element()
+            }
+            Shape::Error => {
+                let answer_of = move || {
+                    block.with(|(_, block)| if let Block::Answer(answer) = block { Some(answer.clone()) } else { None })
+                };
+                let err = move || {
+                    let text = answer_of().map(|answer: Answer| answer.text).unwrap_or_default();
+                    parse_executor_error(&text).unwrap_or_else(|| fallback_agent_error(&text))
+                };
+                let reply = move || answer_of().and_then(|answer| answer.reply);
+                let shown = signal(false);
+                let acts = view().child(when(move || reply().is_some(), move || reply_acts(reply, now, shown, on_go)));
+                executor_error_card(err, acts, shown).into_element()
             }
             Shape::Visual => {
                 let shown = move || {
@@ -1401,5 +1447,14 @@ mod tests {
         let open = gathered(0, work.shown(true), false);
         assert_eq!(open[2], (2, Line::Pictures(vec![picture("phone.png")])), "a step shown between parts them");
         assert_eq!(open[4], (4, Line::Pictures(vec![picture("tablet.png")])));
+    }
+
+    #[test]
+    fn executor_error_answers_and_notes_route_to_error_shape_and_look() {
+        let raw = "\u{26a0} agent executor error: generating and executing: request failed: Post \"https://daily-cloudcode-pa.googleapis.com/v1internal:streamGenerateContent?alt=sse\": Service Unavailable";
+        assert_eq!(shape(&Block::Answer(Answer { text: raw.into(), reply: None })), Shape::Error);
+        assert_eq!(shape(&Block::Answer(Answer { text: "All tests passed.".into(), reply: None })), Shape::Answer);
+        assert_eq!(Line::Entry(Entry::Note(raw.into())).look(), Look::Error);
+        assert_eq!(Line::Entry(Entry::Note("Compiling now.".into())).look(), Look::Words);
     }
 }
