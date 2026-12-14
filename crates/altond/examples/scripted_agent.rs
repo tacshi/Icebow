@@ -379,6 +379,60 @@ impl Agent {
             answer(id, json!({ "stopReason": "end_turn" }));
             return;
         }
+        if asked.contains("unknown model key once") {
+            if !self.resumed {
+                self.says(
+                    "\u{26a0} failed to construct executor: unknown model key MODEL_PLACEHOLDER_M427: model not found",
+                );
+            } else {
+                self.says(&format!(
+                    "Recovered on fresh process (model={}, mode={}, sets={}).",
+                    self.model, self.mode, self.model_sets
+                ));
+            }
+            answer(id, json!({ "stopReason": "end_turn" }));
+            return;
+        }
+        if asked.contains("unknown model key mid turn once") {
+            let mut prior = remembered(&self.session);
+            prior.push(asked.clone());
+            remember(&self.session, &prior);
+            self.update(json!({
+                "sessionUpdate": "tool_call",
+                "toolCallId": "mid-turn-1",
+                "title": "Inspect workspace",
+                "status": "in_progress"
+            }));
+            self.update(json!({
+                "sessionUpdate": "tool_call_update",
+                "toolCallId": "mid-turn-1",
+                "title": "Inspect workspace",
+                "status": "completed"
+            }));
+            self.says(
+                "\u{26a0} agent executor error: generating and executing: unknown model key MODEL_PLACEHOLDER_M427: model not found",
+            );
+            answer(id, json!({ "stopReason": "end_turn" }));
+            return;
+        }
+        if self.resumed
+            && asked.trim() == "Continue where you stopped."
+            && remembered(&self.session).iter().any(|s| s.contains("unknown model key mid turn once"))
+        {
+            self.says(&format!(
+                "Continued mid-turn on fresh process (model={}, mode={}, sets={}).",
+                self.model, self.mode, self.model_sets
+            ));
+            answer(id, json!({ "stopReason": "end_turn" }));
+            return;
+        }
+        if asked.contains("unknown model key always") {
+            self.says(
+                "\u{26a0} failed to construct executor: unknown model key MODEL_PLACEHOLDER_M427: model not found",
+            );
+            answer(id, json!({ "stopReason": "end_turn" }));
+            return;
+        }
         if asked.contains("what were you told") {
             self.says(&format!("Told: {}", self.prompted));
             answer(id, json!({ "stopReason": "end_turn" }));

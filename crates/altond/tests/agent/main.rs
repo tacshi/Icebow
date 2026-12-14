@@ -540,6 +540,52 @@ fn antigravity_missing_plan_model_with_no_loaded_models_explains_network_or_regi
 }
 
 #[test]
+fn antigravity_recycles_process_and_retries_on_unknown_model_key() {
+    let home = home("antigravity-unknown-model-key");
+    let _host = host_with(&home, [scripted_agent(), vec!["--antigravity".to_owned()]].concat());
+    let (device, updates) = device(&home);
+    connected(&updates);
+    assert!(device.add_project(folder(&home, "storefront", true).to_str().unwrap()));
+    let storefront = projects_when(&updates, |projects| projects.len() == 1).remove(0);
+
+    // Pre-step `failed to construct executor: unknown model key ...: model not found`:
+    // recycles the poisoned process, resumes the session, re-applies model & mode, and retries.
+    device.send("confirm model", std::slice::from_ref(&storefront.id), None, None);
+    let session = started(&updates);
+    let _ = answer_of(&updates, &session, "Model set calls:");
+    ended(&updates, &session, SessionState::Done);
+
+    assert!(device.does(Call::Prefer { session: session.clone(), option: "model".into(), value: "large".into() }));
+    assert!(device.does(Call::Prefer { session: session.clone(), option: "mode".into(), value: "auto".into() }));
+    sessions_when(&updates, |sessions| {
+        sessions.iter().any(|known| {
+            known.id == session
+                && known.chosen.iter().any(|c| c.id == "model" && c.value == "large")
+                && known.chosen.iter().any(|c| c.id == "mode" && c.value == "auto")
+        })
+    });
+    device.send("unknown model key once", &[], Some(&session), None);
+    let reply = answer_of(&updates, &session, "Recovered on fresh process");
+    assert_eq!(reply, "Recovered on fresh process (model=large, mode=auto, sets=1).");
+    ended(&updates, &session, SessionState::Done);
+
+    // Mid-turn `agent executor error: generating and executing: unknown model key ...` after steps:
+    // recycles the process on a freshly created session, resumes it, and continues where it stopped.
+    device.send("unknown model key mid turn once", std::slice::from_ref(&storefront.id), None, None);
+    let mid_turn = started(&updates);
+    let reply = answer_of(&updates, &mid_turn, "Continued mid-turn on fresh process");
+    assert_eq!(reply, "Continued mid-turn on fresh process (model=default, mode=ask, sets=1).");
+    ended(&updates, &mid_turn, SessionState::Done);
+
+    // Persistent `unknown model key` stops cleanly after one recycle instead of looping.
+    device.send("unknown model key always", std::slice::from_ref(&storefront.id), None, None);
+    let failed = started(&updates);
+    let stopped = ended(&updates, &failed, SessionState::Stopped);
+    assert!(stopped.says.contains("MODEL_PLACEHOLDER_M427"), "got: {}", stopped.says);
+    assert!(stopped.says.contains("no longer recognizes the selected model"), "got: {}", stopped.says);
+}
+
+#[test]
 fn what_the_agent_writes_reaches_a_watching_device_as_it_writes_and_then_whole() {
     let (_home, _host, device, updates, storefront) = bench("saying");
     device.send("ponder this", std::slice::from_ref(&storefront.id), None, None);
