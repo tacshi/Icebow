@@ -433,19 +433,23 @@ fn rex_start_watch_and_live_pane_frames_round_trip() {
             host: Some("studio".into()),
             session: Some("session:1".into()),
             block: Some("block:1".into()),
+            blocks: Vec::new(),
             lines: Some(120),
             vt_only: false,
             cols: None,
             rows: None,
             update_viewport: false,
+            force_refresh: false,
         },
     };
     let encoded = wire(&watch);
     assert_eq!(encoded["method"], "rex.watch");
+    assert!(encoded["params"].get("blocks").is_none());
     assert!(encoded["params"].get("vt_only").is_none());
     assert!(encoded["params"].get("cols").is_none());
     assert!(encoded["params"].get("rows").is_none());
     assert!(encoded["params"].get("update_viewport").is_none());
+    assert!(encoded["params"].get("force_refresh").is_none());
     assert_eq!(serde_json::from_value::<Frame>(encoded).unwrap(), watch);
 
     let watch_vt = Frame::Req {
@@ -454,18 +458,22 @@ fn rex_start_watch_and_live_pane_frames_round_trip() {
             host: Some("studio".into()),
             session: Some("session:1".into()),
             block: Some("block:1".into()),
+            blocks: vec!["block:1".into(), "block:2".into()],
             lines: Some(120),
             vt_only: true,
             cols: Some(132),
             rows: Some(44),
             update_viewport: true,
+            force_refresh: true,
         },
     };
     let encoded = wire(&watch_vt);
+    assert_eq!(encoded["params"]["blocks"], serde_json::json!(["block:1", "block:2"]));
     assert_eq!(encoded["params"]["vt_only"], true);
     assert_eq!(encoded["params"]["cols"], 132);
     assert_eq!(encoded["params"]["rows"], 44);
     assert_eq!(encoded["params"]["update_viewport"], true);
+    assert_eq!(encoded["params"]["force_refresh"], true);
     assert_eq!(serde_json::from_value::<Frame>(encoded).unwrap(), watch_vt);
 
     let pane = Frame::RexPane(Box::new(RexPaneSnapshot {
@@ -542,11 +550,85 @@ fn rex_start_watch_and_live_pane_frames_round_trip() {
             session: "session:1".into(),
             anchor_block: Some("block:1".into()),
             cwd: Some("/Users/dev".into()),
+            mode: crate::RexAddMode::SplitRight,
         },
     };
     let encoded = wire(&add_pane);
     assert_eq!(encoded["method"], "rex.add_pane");
+    assert_eq!(encoded["params"]["mode"], "split_right");
     assert_eq!(serde_json::from_value::<Frame>(encoded).unwrap(), add_pane);
+
+    let resize_split = Frame::Req {
+        id: 541,
+        call: Call::RexResizeSplit {
+            host: "studio".into(),
+            session: "session:1".into(),
+            before_block: "block:1".into(),
+            after_block: "block:2".into(),
+            direction: crate::RexSplitDirection::Horizontal,
+            ratio: 0.625,
+        },
+    };
+    let encoded = wire(&resize_split);
+    assert_eq!(encoded["method"], "rex.resize_split");
+    assert_eq!(serde_json::from_value::<Frame>(encoded).unwrap(), resize_split);
+
+    let move_pane = Frame::Req {
+        id: 542,
+        call: Call::RexMovePane {
+            host: "studio".into(),
+            session: "session:1".into(),
+            block: "block:2".into(),
+            anchor_block: "block:1".into(),
+            direction: crate::RexSplitDirection::Vertical,
+            side: crate::RexSplitSide::Before,
+        },
+    };
+    let encoded = wire(&move_pane);
+    assert_eq!(encoded["method"], "rex.move_pane");
+    assert_eq!(serde_json::from_value::<Frame>(encoded).unwrap(), move_pane);
+
+    let swap_panes = Frame::Req {
+        id: 543,
+        call: Call::RexSwapPanes {
+            host: "studio".into(),
+            session: "session:1".into(),
+            block: "block:1".into(),
+            other_block: "block:2".into(),
+        },
+    };
+    let encoded = wire(&swap_panes);
+    assert_eq!(encoded["method"], "rex.swap_panes");
+    assert_eq!(serde_json::from_value::<Frame>(encoded).unwrap(), swap_panes);
+
+    let zoom_pane = Frame::Req {
+        id: 544,
+        call: Call::RexZoomPane {
+            host: "studio".into(),
+            session: "session:1".into(),
+            block: "block:1".into(),
+            zoom: Some(true),
+        },
+    };
+    let encoded = wire(&zoom_pane);
+    assert_eq!(encoded["method"], "rex.zoom_pane");
+    assert_eq!(serde_json::from_value::<Frame>(encoded).unwrap(), zoom_pane);
+
+    let focus_pane = Frame::Req {
+        id: 545,
+        call: Call::RexFocusPane { host: "studio".into(), session: "session:1".into(), block: "block:2".into() },
+    };
+    let encoded = wire(&focus_pane);
+    assert_eq!(encoded["method"], "rex.focus_pane");
+    assert_eq!(serde_json::from_value::<Frame>(encoded).unwrap(), focus_pane);
+
+    let close_window = Frame::Req {
+        id: 546,
+        call: Call::RexCloseWindow { host: "studio".into(), session: "session:1".into(), window: "window:1".into() },
+    };
+    let encoded = wire(&close_window);
+    assert_eq!(encoded["method"], "rex.close_window");
+    assert_eq!(serde_json::from_value::<Frame>(encoded).unwrap(), close_window);
 
     let close_pane = Frame::Req {
         id: 55,

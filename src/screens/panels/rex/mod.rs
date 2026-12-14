@@ -5,8 +5,11 @@
 //! **New Rex pane** form—directly into Alton's borderless, theme-consistent main view with sticky
 //! bottom scroll, one-tap quick replies, and **Continue in Alton** handoff.
 
+mod create;
+mod layout;
 mod prompt;
 mod sidebar;
+mod split;
 mod view;
 
 #[cfg(test)]
@@ -14,10 +17,15 @@ mod tests;
 
 use std::collections::HashMap;
 
-use alton_proto::{ProjectId, RexBlockInfo, RexHostState, RexListSnapshot, RexPaneSnapshot, clean_rex_pwd};
+use alton_proto::{ProjectId, RexAddMode, RexBlockInfo, RexHostState, RexListSnapshot, RexPaneSnapshot, clean_rex_pwd};
 use nsh_base::theme;
-use nsh_core::prelude::*;
+use nsh_core::{keymap::When, prelude::*};
 
+pub use self::layout::{
+    DropTarget, FocusDir, PaneSlot, RexWindowView, SplitDivider, compute_window_slots, disambiguate_window_titles,
+    fallback_after_pane_close, fallback_after_window_close, hit_test_drop_target, neighbor_in_direction,
+    session_windows,
+};
 pub(in crate::screens) use self::{
     sidebar::{sidebar_session_row, sidebar_session_title},
     view::{main_view, top_bar_panes},
@@ -25,6 +33,7 @@ pub(in crate::screens) use self::{
 use crate::{
     desk::Desk,
     host::Host,
+    stage::SurfaceId,
     ui::{BarTitle, GitHubTone, Icon, Ink, ink},
 };
 
@@ -357,6 +366,7 @@ pub(in crate::screens) struct Open {
     active: Signal<Option<ActiveRex>>,
     prefer_blocked: Signal<Option<(Host, bool)>>,
     focus_tick: Signal<u64>,
+    has_focus: Signal<bool>,
     acked: Signal<AckedRexStates>,
 }
 
@@ -366,8 +376,19 @@ impl Open {
             active: signal(None),
             prefer_blocked: signal(None),
             focus_tick: signal(0),
+            has_focus: signal(false),
             acked: signal(AckedRexStates::default()),
         }
+    }
+
+    pub(super) fn mark_focused(self, focused: bool) {
+        if self.has_focus.get_untracked() != focused {
+            self.has_focus.set(focused);
+        }
+    }
+
+    pub(super) fn is_focused(self) -> bool {
+        self.has_focus.get_untracked()
     }
 
     pub(in crate::screens) fn effective_session_state(self, host: Host, session: &RexSessionRow) -> RexRowState {
@@ -455,28 +476,48 @@ impl Open {
         self.active.with(|cur| cur.as_ref().map(ActiveRex::bar_title))
     }
 
-    /// Title for the desktop window bar: omits the `· pane` suffix when 2+ panes are open because
-    /// the inline top-bar pane tabs sit directly beside the session name.
+    /// Title for the desktop window bar: omits the `· pane` suffix when 2+ window tabs are open
+    /// because the inline top-bar window tabs sit directly beside the session name.
     pub(in crate::screens) fn desktop_bar_title(self) -> Option<BarTitle> {
         let cur = self.active.get()?;
         match cur {
             ActiveRex::Pane { host, target } => {
-                let multi = host.rex_cache().with(|c| {
+                let multi_windows = host.rex_cache().with(|c| {
                     c.list.as_ref().is_some_and(|list| {
-                        session_panes(list, &target.host_id, &target.host_label, &target.session_id).len() > 1
+                        session_windows(list, &target.host_id, &target.host_label, &target.session_id).len() > 1
                     })
                 });
-                let text = if multi { target.session_display().to_owned() } else { target.bar_pane_name() };
+                let text = if multi_windows { target.session_display().to_owned() } else { target.bar_pane_name() };
                 Some(BarTitle::rex(target.host_display().to_owned(), text))
             }
             ActiveRex::Creating { .. } => Some(BarTitle::rex("Rex", "New pane")),
         }
     }
 
+    fn visible_blocks_for(host: Host, target: &RexTarget) -> Vec<String> {
+        if !is_desktop() && !crate::ui::panes() {
+            return vec![target.block_id.clone()];
+        }
+        host.rex_cache().with_untracked(|c| {
+            let Some(list) = c.list.as_ref() else {
+                return vec![target.block_id.clone()];
+            };
+            let windows = session_windows(list, &target.host_id, &target.host_label, &target.session_id);
+            if let Some(win) = windows.into_iter().find(|w| w.contains_block(&target.block_id)) {
+                let ids: Vec<String> = win.panes.into_iter().map(|p| p.target.block_id).collect();
+                if !ids.is_empty() {
+                    return ids;
+                }
+            }
+            vec![target.block_id.clone()]
+        })
+    }
+
     pub(in crate::screens) fn pick(self, desk: Desk, host: Host, target: RexTarget) {
         let host_id = target.host_id.clone();
         let session_id = target.session_id.clone();
         let block_id = target.block_id.clone();
+        let blocks = Self::visible_blocks_for(host, &target);
         batch(|| {
             desk.set_glancing(false);
             for other in desk.hosts() {
@@ -487,9 +528,126 @@ impl Open {
             }
             self.prefer_blocked.set(None);
             self.active.set(Some(ActiveRex::Pane { host, target }));
+            self.mark_focused(true);
             self.refocus();
         });
-        host.rex_watch(Some((host_id, session_id, block_id, Some(DEFAULT_READ_LINES))));
+        host.rex_watch_window(Some((host_id, session_id, block_id, blocks, Some(DEFAULT_READ_LINES))));
+    }
+
+    /// Picks a pane inside the active Rex session and notifies the Rex server (`session.focus_block`)
+    /// so focus stays mirrored across Alton and native Rex clients.
+    pub(super) fn focus_pane(self, desk: Desk, host: Host, target: RexTarget) {
+        let host_id = target.host_id.clone();
+        let session_id = target.session_id.clone();
+        let block_id = target.block_id.clone();
+        self.pick(desk, host, target);
+        host.rex_focus_pane(host_id, session_id, block_id);
+    }
+
+    /// Creates a new window (`Cmd+T` / `+`) or directional split (`Cmd+D` / `Cmd+Shift+D`) from
+    /// the active Rex pane, inheriting its working directory.
+    pub(in crate::screens) fn add_pane(self, mode: RexAddMode) -> bool {
+        let Some((host, target)) = untracked(|| self.picked()) else {
+            return false;
+        };
+        let cwd = host.rex_cache().with_untracked(|c| {
+            let key = target.key();
+            c.panes
+                .get(&key)
+                .or(c.pane.as_ref())
+                .and_then(|s| s.pwd.as_deref().map(clean_rex_pwd).filter(|p| !p.is_empty()))
+                .or_else(|| {
+                    c.list.as_ref().and_then(|list| {
+                        session_panes(list, &target.host_id, &target.host_label, &target.session_id)
+                            .into_iter()
+                            .find(|p| p.target.block_id == target.block_id)
+                            .and_then(|p| p.pwd)
+                    })
+                })
+        });
+        host.rex_add_pane(target.host_id, target.session_id, Some(target.block_id), cwd, mode);
+        true
+    }
+
+    /// Toggles zoom (`Cmd+Shift+Enter`) on the focused split pane in the active Rex window.
+    pub(in crate::screens) fn toggle_zoom(self) -> bool {
+        let Some((host, target)) = untracked(|| self.picked()) else {
+            return false;
+        };
+        let can_zoom = host.rex_cache().with_untracked(|c| {
+            let Some(list) = c.list.as_ref() else {
+                return false;
+            };
+            session_windows(list, &target.host_id, &target.host_label, &target.session_id)
+                .into_iter()
+                .find(|w| w.contains_block(&target.block_id))
+                .is_some_and(|w| w.panes.len() > 1 || w.zoomed_block_id.is_some())
+        });
+        if !can_zoom {
+            return false;
+        }
+        host.rex_zoom_pane(target.host_id, target.session_id, target.block_id, None);
+        true
+    }
+
+    /// Switches to the next or previous Rex window tab (`Ctrl+PageDown` / `Ctrl+PageUp`).
+    pub(super) fn step_window(self, desk: Desk, delta: isize) -> bool {
+        let Some((host, target)) = untracked(|| self.picked()) else {
+            return false;
+        };
+        let next = host.rex_cache().with_untracked(|c| {
+            let list = c.list.as_ref()?;
+            let windows = session_windows(list, &target.host_id, &target.host_label, &target.session_id);
+            if windows.len() < 2 {
+                return None;
+            }
+            let cur_idx = windows.iter().position(|w| w.contains_block(&target.block_id)).unwrap_or(0);
+            let next_idx = (cur_idx as isize + delta).rem_euclid(windows.len() as isize) as usize;
+            windows.get(next_idx)?.primary_pane().map(|p| p.target.clone())
+        });
+        if let Some(next_target) = next {
+            self.focus_pane(desk, host, next_target);
+            true
+        } else {
+            false
+        }
+    }
+
+    /// Moves keyboard focus to the nearest split pane in `dir` (`Ctrl+Shift+Arrow`).
+    pub(super) fn focus_direction(self, desk: Desk, dir: FocusDir) -> bool {
+        let Some((host, target)) = untracked(|| self.picked()) else {
+            return false;
+        };
+        let next = host.rex_cache().with_untracked(|c| {
+            let list = c.list.as_ref()?;
+            let windows = session_windows(list, &target.host_id, &target.host_label, &target.session_id);
+            let win = windows.into_iter().find(|w| w.contains_block(&target.block_id))?;
+            if win.panes.len() < 2 || win.zoomed_block_id.is_some() {
+                return None;
+            }
+            let (slots, _) = compute_window_slots(&win, &target.block_id);
+            neighbor_in_direction(&slots, &target.block_id, dir)
+        });
+        if let Some(next_target) = next {
+            self.focus_pane(desk, host, next_target);
+            true
+        } else {
+            false
+        }
+    }
+
+    /// Returns whether Rex currently owns terminal shortcuts (`Cmd+T`, `Cmd+D`, `Cmd+Shift+D`,
+    /// `Cmd+Shift+Enter`, `Ctrl+PageUp/Down`, `Ctrl+Shift+Arrows`).
+    pub(in crate::screens) fn owns_terminal_shortcuts(self, desk: Desk) -> bool {
+        untracked(|| {
+            if self.picked().is_none() || desk.glancing() || desk.stage().is_full() {
+                return false;
+            }
+            if !desk.stage().is_surface_visible(&SurfaceId::terminal()) {
+                return true;
+            }
+            self.is_focused()
+        })
     }
 
     pub(in crate::screens) fn start_creating(self, desk: Desk, host: Host) {
@@ -571,11 +729,33 @@ impl Open {
             }
         });
 
-        // 2. Keep the active Rex pane live-watched while shown, and stop cleanly when switching/closing.
+        // 2. Keep all visible split panes in the active Rex window live-watched while shown, and
+        // stop cleanly when switching/closing.
         let watched_host: Stored<Option<Host>> = stored(None);
         effect(move || {
             let cur = self.active();
             let connected = cur.as_ref().is_some_and(|a| a.host().connected());
+            let visible_blocks = match &cur {
+                Some(ActiveRex::Pane { host, target }) if connected => {
+                    if !is_desktop() && !crate::ui::panes() {
+                        vec![target.block_id.clone()]
+                    } else {
+                        host.rex_cache().with(|c| {
+                            c.list
+                                .as_ref()
+                                .and_then(|list| {
+                                    session_windows(list, &target.host_id, &target.host_label, &target.session_id)
+                                        .into_iter()
+                                        .find(|w| w.contains_block(&target.block_id))
+                                        .map(|w| w.panes.into_iter().map(|p| p.target.block_id).collect::<Vec<_>>())
+                                })
+                                .filter(|ids| !ids.is_empty())
+                                .unwrap_or_else(|| vec![target.block_id.clone()])
+                        })
+                    }
+                }
+                _ => Vec::new(),
+            };
             untracked(|| {
                 let prev = watched_host.get();
                 match cur {
@@ -586,10 +766,11 @@ impl Open {
                             old.rex_watch(None);
                         }
                         let _ = watched_host.replace(Some(host));
-                        host.rex_watch(Some((
+                        host.rex_watch_window(Some((
                             target.host_id,
                             target.session_id,
                             target.block_id,
+                            visible_blocks,
                             Some(DEFAULT_READ_LINES),
                         )));
                     }
@@ -604,6 +785,17 @@ impl Open {
         cleanup(move || {
             if let Some(old) = watched_host.replace(None) {
                 old.rex_watch(None);
+            }
+        });
+
+        // 2b. Yield terminal shortcut ownership to Right Stage Terminal whenever Stage explicitly
+        // focuses its terminal surface.
+        let last_stage_focus = std::cell::Cell::new(untracked(|| desk.stage().focus_tick()));
+        effect(move || {
+            let tick = desk.stage().focus_tick();
+            let term_visible = desk.stage().is_surface_visible(&SurfaceId::terminal());
+            if last_stage_focus.replace(tick) != tick && term_visible {
+                untracked(|| self.mark_focused(false));
             }
         });
 
@@ -735,12 +927,14 @@ impl Open {
                 if !r.pane_exited || r.pane_target.as_ref() != Some(&target.key()) {
                     return None;
                 }
-                let panes = r
-                    .list
-                    .as_ref()
-                    .map(|list| session_panes(list, &target.host_id, &target.host_label, &target.session_id))
-                    .unwrap_or_default();
-                Some(sibling_after_close(&panes, &target.block_id))
+                let next = r.list.as_ref().and_then(|list| {
+                    let windows = session_windows(list, &target.host_id, &target.host_label, &target.session_id);
+                    fallback_after_pane_close(&windows, &target.block_id).or_else(|| {
+                        let panes = session_panes(list, &target.host_id, &target.host_label, &target.session_id);
+                        sibling_after_close(&panes, &target.block_id)
+                    })
+                });
+                Some(next)
             });
             if let Some(next) = exited {
                 untracked(|| {
@@ -822,9 +1016,52 @@ pub(in crate::screens) fn close(open: Open) {
     open.close();
 }
 
+/// Registers desktop keyboard shortcuts (`Cmd+T`, `Cmd+D`, `Cmd+Shift+D`, `Cmd+Shift+Enter`,
+/// `Ctrl+PageUp/Down`, and `Ctrl+Shift+Arrows`) for Rex when a Rex pane owns terminal focus.
+pub(in crate::screens) fn bind_keys(desk: Desk, open: Open) {
+    if !is_desktop() {
+        return;
+    }
+    let first = KeyOptions { over_focused: true.into(), when: When::Always, ..KeyOptions::default() };
+    let dirs = [
+        ("ctrl+shift+left", FocusDir::Left),
+        ("ctrl+shift+right", FocusDir::Right),
+        ("ctrl+shift+up", FocusDir::Up),
+        ("ctrl+shift+down", FocusDir::Down),
+    ];
+    for (key, dir) in dirs {
+        on_key_with(key, first, move |_| {
+            if open.owns_terminal_shortcuts(desk) {
+                open.focus_direction(desk, dir);
+            }
+        });
+    }
+    if let Some(kb) = crate::keybindings::current_keybindings() {
+        use crate::keybindings::ActionId;
+        kb.register_action(ActionId::TerminalNewTab, move || {
+            open.owns_terminal_shortcuts(desk) && open.add_pane(RexAddMode::Window)
+        });
+        kb.register_action(ActionId::StageSplitTerminal, move || {
+            open.owns_terminal_shortcuts(desk) && open.add_pane(RexAddMode::SplitRight)
+        });
+        kb.register_action(ActionId::StageSplitTerminalDown, move || {
+            open.owns_terminal_shortcuts(desk) && open.add_pane(RexAddMode::SplitDown)
+        });
+        kb.register_action(ActionId::StageZoomTerminal, move || {
+            open.owns_terminal_shortcuts(desk) && open.toggle_zoom()
+        });
+        kb.register_action(ActionId::TerminalNextTab, move || {
+            open.owns_terminal_shortcuts(desk) && open.step_window(desk, 1)
+        });
+        kb.register_action(ActionId::TerminalPrevTab, move || {
+            open.owns_terminal_shortcuts(desk) && open.step_window(desk, -1)
+        });
+    }
+}
+
 /// Reactive lifecycle controller mounted once on the sessions screen:
 /// - hands the main view back whenever an Alton session opens;
-/// - keeps `host.rex_watch(...)` live while a Rex pane is shown in the main view;
+/// - keeps `host.rex_watch_window(...)` live while a Rex window is shown in the main view;
 /// - auto-selects newly created Rex panes and deferred `open_default` targets;
 /// - keeps the Rex list warm whenever any Rex host is configured.
 pub(in crate::screens) fn sync(desk: Desk, open: Open) {
@@ -1094,18 +1331,17 @@ pub(super) fn session_panes(
     Vec::new()
 }
 
+pub(super) fn pane_tab_base_title(row: &RexPaneRow) -> String {
+    let base = sidebar::sidebar_pane_title(row);
+    if base.is_empty() { "shell".to_owned() } else { base }
+}
+
 /// Computes crisp, disambiguated tab labels for all panes in a Rex session: distinct names stay as
 /// given, while identical names (like multiple `zsh ~` or `shell` panes) are numbered (`shell 1`,
 /// `shell 2`, ...).
 pub(super) fn disambiguate_pane_titles(panes: &[RexPaneRow]) -> Vec<String> {
     use std::collections::HashMap;
-    let bases: Vec<String> = panes
-        .iter()
-        .map(|row| {
-            let base = sidebar::sidebar_pane_title(row);
-            if base.is_empty() { "shell".to_owned() } else { base }
-        })
-        .collect();
+    let bases: Vec<String> = panes.iter().map(pane_tab_base_title).collect();
     let mut counts: HashMap<&str, usize> = HashMap::new();
     for base in &bases {
         *counts.entry(base.as_str()).or_default() += 1;
@@ -1125,7 +1361,7 @@ pub(super) fn disambiguate_pane_titles(panes: &[RexPaneRow]) -> Vec<String> {
         .collect()
 }
 
-fn is_terminal_block(blk: &RexBlockInfo) -> bool {
+pub(super) fn is_terminal_block(blk: &RexBlockInfo) -> bool {
     blk.creator_name.is_empty() || blk.creator_name == "com.superlogical.terminal"
 }
 

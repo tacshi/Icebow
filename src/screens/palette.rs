@@ -86,7 +86,9 @@ enum CommandId {
     NewSession,
     ToggleTerminal,
     OpenDevPreview,
+    NewTerminalTab,
     SplitTerminalRight,
+    SplitTerminalDown,
     ZoomTerminalPane,
     ToggleGlance,
     OpenGitHub,
@@ -393,7 +395,9 @@ fn command_action(cmd: CommandId) -> Option<ActionId> {
     match cmd {
         CommandId::NewSession => Some(ActionId::SessionNew),
         CommandId::ToggleTerminal => Some(ActionId::StageToggleTerminal),
+        CommandId::NewTerminalTab => Some(ActionId::TerminalNewTab),
         CommandId::SplitTerminalRight => Some(ActionId::StageSplitTerminal),
+        CommandId::SplitTerminalDown => Some(ActionId::StageSplitTerminalDown),
         CommandId::ZoomTerminalPane => Some(ActionId::StageZoomTerminal),
         CommandId::ToggleGlance => Some(ActionId::NavGlance),
         CommandId::OpenGitHub => Some(ActionId::NavGitHub),
@@ -441,12 +445,28 @@ fn build_commands(
             CommandId::ToggleTerminal,
         ),
         cmd(
+            "new-tab",
+            "New Terminal Tab",
+            "Open a new terminal tab or Rex window",
+            "⌘T",
+            Icon::Plus,
+            CommandId::NewTerminalTab,
+        ),
+        cmd(
             "split",
             "Split Terminal Right",
-            "Split the focused terminal pane side by side",
+            "Split the focused terminal or Rex pane side by side",
             "⌘D",
             Icon::SideBySide,
             CommandId::SplitTerminalRight,
+        ),
+        cmd(
+            "split-down",
+            "Split Terminal Down",
+            "Split the focused terminal or Rex pane top to bottom",
+            "⌘⇧D",
+            Icon::Stacked,
+            CommandId::SplitTerminalDown,
         ),
         cmd(
             "zoom",
@@ -782,17 +802,34 @@ fn run_entry(entry: &Entry, actions: Actions, hosts: &[Host]) {
                     host.say(why);
                 }
             }
-            CommandId::SplitTerminalRight => {
-                let host = terminal_host.get_untracked().unwrap_or_else(|| desk.current());
-                if !desk.stage().is_surface_open(&SurfaceId::terminal()) {
-                    desk.stage().toggle(SurfaceId::terminal());
+            CommandId::NewTerminalTab | CommandId::SplitTerminalRight | CommandId::SplitTerminalDown => {
+                let mode = match cmd {
+                    CommandId::NewTerminalTab => alton_proto::RexAddMode::Window,
+                    CommandId::SplitTerminalDown => alton_proto::RexAddMode::SplitDown,
+                    _ => alton_proto::RexAddMode::SplitRight,
+                };
+                if rex_open.owns_terminal_shortcuts(desk) {
+                    rex_open.add_pane(mode);
+                } else {
+                    let host = terminal_host.get_untracked().unwrap_or_else(|| desk.current());
+                    if !desk.stage().is_surface_open(&SurfaceId::terminal()) {
+                        desk.stage().toggle(SurfaceId::terminal());
+                    }
+                    let start = if host == desk.current() { host.shell_start() } else { Start::default() };
+                    match mode {
+                        alton_proto::RexAddMode::Window => host.shells().new_tab(start),
+                        alton_proto::RexAddMode::SplitRight => host.shells().split(Across::Right, start),
+                        alton_proto::RexAddMode::SplitDown => host.shells().split(Across::Down, start),
+                    }
                 }
-                let start = if host == desk.current() { host.shell_start() } else { Start::default() };
-                host.shells().split(Across::Right, start);
             }
             CommandId::ZoomTerminalPane => {
-                let host = terminal_host.get_untracked().unwrap_or_else(|| desk.current());
-                host.shells().toggle_zoom_focused();
+                if rex_open.owns_terminal_shortcuts(desk) {
+                    rex_open.toggle_zoom();
+                } else {
+                    let host = terminal_host.get_untracked().unwrap_or_else(|| desk.current());
+                    host.shells().toggle_zoom_focused();
+                }
             }
             CommandId::ToggleGlance => desk.set_glancing(!untracked(|| desk.glancing())),
             CommandId::OpenGitHub => github::open_default(desk.current(), gh),

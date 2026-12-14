@@ -1,8 +1,8 @@
 //! Read-only Rex session/block discovery and metadata resolution over `rex.control.v1`.
 
-use std::time::Duration;
+use std::{collections::HashSet, time::Duration};
 
-use alton_proto::{RexBlockInfo, RexSessionInfo};
+use alton_proto::{RexBlockInfo, RexLayoutNode, RexSessionInfo, RexSplitDirection, RexWindowInfo};
 use anyhow::{Result, bail};
 use serde_json::{Value, json};
 
@@ -25,12 +25,14 @@ pub(super) async fn fetch_rex_sessions(client: &RexClient) -> Result<Vec<RexSess
             continue;
         };
         let label = raw["label"].as_str().unwrap_or_default().to_owned();
-        let blocks_val = client
-            .call("session.list_blocks", json!({ "session_id": session_id }), REX_RPC_TIMEOUT)
-            .await
-            .unwrap_or_else(|_| json!({ "blocks": [] }));
+        let (blocks_res, view_res) = tokio::join!(
+            client.call("session.list_blocks", json!({ "session_id": session_id }), REX_RPC_TIMEOUT),
+            client.call("session.view", json!({ "session_id": session_id }), REX_RPC_TIMEOUT),
+        );
+        let blocks_val = blocks_res.unwrap_or_else(|_| json!({ "blocks": [] }));
 
         let mut blocks = Vec::new();
+        let mut terminal_ids = HashSet::new();
         for blk in blocks_val["blocks"].as_array().into_iter().flatten() {
             let Some(block_id) = blk["block_id"].as_str().map(str::to_owned) else {
                 continue;
@@ -39,6 +41,7 @@ pub(super) async fn fetch_rex_sessions(client: &RexClient) -> Result<Vec<RexSess
             let creator_name = blk["creator_name"].as_str().unwrap_or_default().to_owned();
             let (title, pwd, program_state, program_kind, program_detail) =
                 if creator_name == "com.superlogical.terminal" {
+                    terminal_ids.insert(block_id.clone());
                     fetch_terminal_meta(client, &session_id, &block_id).await
                 } else {
                     (None, None, None, None, None)
@@ -55,9 +58,97 @@ pub(super) async fn fetch_rex_sessions(client: &RexClient) -> Result<Vec<RexSess
             });
         }
 
-        out.push(RexSessionInfo { session_id, label, blocks });
+        let (active_window_id, windows) =
+            view_res.ok().map(|view| parse_session_view(&view, &terminal_ids)).unwrap_or_else(|| (None, Vec::new()));
+
+        out.push(RexSessionInfo { session_id, label, blocks, active_window_id, windows });
     }
     Ok(out)
+}
+
+pub(super) fn parse_session_view(view: &Value, terminal_ids: &HashSet<String>) -> (Option<String>, Vec<RexWindowInfo>) {
+    let active_window_id =
+        view["active_window_id"].as_str().map(str::trim).filter(|s| !s.is_empty()).map(ToOwned::to_owned);
+    let mut windows = Vec::new();
+    for raw_win in view["windows"].as_array().into_iter().flatten() {
+        let Some(window_id) =
+            raw_win["window_id"].as_str().map(str::trim).filter(|s| !s.is_empty()).map(ToOwned::to_owned)
+        else {
+            continue;
+        };
+        let label = raw_win["label"].as_str().unwrap_or_default().to_owned();
+        let focused_block_id =
+            raw_win["focused_block_id"].as_str().map(str::trim).filter(|s| !s.is_empty()).map(ToOwned::to_owned);
+        let zoomed_block_id = raw_win["tiled_zoomed_block_id"]
+            .as_str()
+            .or_else(|| raw_win["zoomed_block_id"].as_str())
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(ToOwned::to_owned);
+
+        let layers = raw_win["layers"].as_array();
+        let tiled_layer =
+            layers.and_then(|list| list.iter().find(|l| l["kind"].as_str() == Some("tiled")).or_else(|| list.first()));
+
+        let layout =
+            tiled_layer.and_then(|layer| layer.get("layout")).and_then(|node| parse_layout_node(node, terminal_ids));
+
+        let mut block_ids = Vec::new();
+        if let Some(ref tree) = layout {
+            collect_layout_block_ids(tree, &mut block_ids);
+        } else if let Some(layer) = tiled_layer {
+            for blk in layer["blocks"].as_array().into_iter().flatten() {
+                if let Some(id) = blk["block_id"].as_str().map(str::trim).filter(|s| !s.is_empty())
+                    && (terminal_ids.is_empty() || terminal_ids.contains(id))
+                {
+                    block_ids.push(id.to_owned());
+                }
+            }
+        }
+        if block_ids.is_empty() {
+            continue;
+        }
+        let focused_block_id = focused_block_id.filter(|id| block_ids.iter().any(|b| b == id));
+        let zoomed_block_id = zoomed_block_id.filter(|id| block_ids.iter().any(|b| b == id));
+
+        windows.push(RexWindowInfo { window_id, label, focused_block_id, zoomed_block_id, layout, block_ids });
+    }
+    (active_window_id, windows)
+}
+
+fn parse_layout_node(node: &Value, terminal_ids: &HashSet<String>) -> Option<RexLayoutNode> {
+    if let Some(block_id) = node["block_id"].as_str().map(str::trim).filter(|s| !s.is_empty()) {
+        if !terminal_ids.is_empty() && !terminal_ids.contains(block_id) {
+            return None;
+        }
+        return Some(RexLayoutNode::Block { block_id: block_id.to_owned() });
+    }
+    let split = node.get("split")?.as_object()?;
+    let direction = match split.get("direction").and_then(Value::as_str) {
+        Some("vertical") => RexSplitDirection::Vertical,
+        _ => RexSplitDirection::Horizontal,
+    };
+    let ratio = split.get("ratio").and_then(Value::as_f64).map(|r| (r as f32).clamp(0.05, 0.95)).unwrap_or(0.5);
+    let split_id = split.get("split_id").and_then(Value::as_str).unwrap_or_default().to_owned();
+    let before = split.get("before").and_then(|n| parse_layout_node(n, terminal_ids));
+    let after = split.get("after").and_then(|n| parse_layout_node(n, terminal_ids));
+    match (before, after) {
+        (Some(before), Some(after)) => {
+            Some(RexLayoutNode::Split { split_id, direction, ratio, before: Box::new(before), after: Box::new(after) })
+        }
+        (Some(only), None) | (None, Some(only)) => Some(only),
+        (None, None) => None,
+    }
+}
+
+fn collect_layout_block_ids(node: &RexLayoutNode, out: &mut Vec<String>) {
+    match node {
+        RexLayoutNode::Block { block_id } => out.push(block_id.clone()),
+        RexLayoutNode::Split { before, after, .. } => {
+            collect_layout_block_ids(before, out);
+            collect_layout_block_ids(after, out);
+        }
+    }
 }
 
 pub(super) async fn fetch_terminal_meta(
@@ -248,4 +339,73 @@ pub(super) async fn resolve_rex_block(
         block_id: chosen["block_id"].as_str().unwrap_or_default().to_owned(),
         block_label: chosen["label"].as_str().unwrap_or_default().to_owned(),
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn parse_session_view_extracts_nested_splits_zoom_and_prunes_non_terminals() {
+        let view = json!({
+            "revision": 9,
+            "session_id": "session:1",
+            "active_window_id": "win:1",
+            "windows": [
+                {
+                    "window_id": "win:1",
+                    "label": "workspace",
+                    "focused_block_id": "block:b",
+                    "tiled_zoomed_block_id": "block:b",
+                    "layers": [
+                        {
+                            "layer_id": "layer:1",
+                            "kind": "tiled",
+                            "bounds": [0, 0, 1, 1],
+                            "layout": {
+                                "rect": [0, 0, 1, 1],
+                                "split": {
+                                    "split_id": "split:root",
+                                    "direction": "horizontal",
+                                    "ratio": 0.4,
+                                    "before": { "rect": [0, 0, 0.4, 1], "block_id": "block:a" },
+                                    "after": {
+                                        "rect": [0.4, 0, 0.6, 1],
+                                        "split": {
+                                            "split_id": "split:right",
+                                            "direction": "vertical",
+                                            "ratio": 0.5,
+                                            "before": { "rect": [0.4, 0, 0.6, 0.5], "block_id": "block:b" },
+                                            "after": { "rect": [0.4, 0.5, 0.6, 0.5], "block_id": "block:nonterm" }
+                                        }
+                                    }
+                                }
+                            },
+                            "blocks": []
+                        }
+                    ]
+                }
+            ]
+        });
+        let terminals: HashSet<String> = ["block:a".to_owned(), "block:b".to_owned()].into_iter().collect();
+        let (active, windows) = parse_session_view(&view, &terminals);
+        assert_eq!(active.as_deref(), Some("win:1"));
+        assert_eq!(windows.len(), 1);
+        let win = &windows[0];
+        assert_eq!(win.label, "workspace");
+        assert_eq!(win.focused_block_id.as_deref(), Some("block:b"));
+        assert_eq!(win.zoomed_block_id.as_deref(), Some("block:b"));
+        assert_eq!(win.block_ids, vec!["block:a", "block:b"]);
+        // Non-terminal block was pruned, collapsing the right-hand vertical split into block:b.
+        assert_eq!(
+            win.layout,
+            Some(RexLayoutNode::Split {
+                split_id: "split:root".into(),
+                direction: RexSplitDirection::Horizontal,
+                ratio: 0.4,
+                before: Box::new(RexLayoutNode::Block { block_id: "block:a".into() }),
+                after: Box::new(RexLayoutNode::Block { block_id: "block:b".into() }),
+            })
+        );
+    }
 }

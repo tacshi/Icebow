@@ -697,6 +697,10 @@ impl Host {
                 blk.program_kind = pane.program_kind.clone();
                 blk.program_detail = pane.program_detail.clone();
             }
+            let key = (pane.host_id.clone(), pane.session_id.clone(), pane.block_id.clone());
+            r.pane_errors.remove(&key);
+            r.pane_exited_keys.remove(&key);
+            r.panes.insert(key, pane.clone());
             let matches = r.pane_target.as_ref().is_none_or(|(host, sess, blk)| {
                 (*host == pane.host_id || host.eq_ignore_ascii_case(&pane.host))
                     && *sess == pane.session_id
@@ -723,16 +727,38 @@ impl Host {
         self.rex_feed.with(|feed| {
             feed.take(&host_id, &session_id, &block_id, data, fresh, nonce, signals);
         });
-        if self.rex.with_untracked(|r| r.pane_loading || r.pane_error.is_some()) {
+        let key = (host_id, session_id, block_id);
+        let clear_primary = self.rex.with_untracked(|r| {
+            r.pane_errors.contains_key(&key)
+                || r.pane_target.as_ref().is_some_and(|(h, s, b)| {
+                    (*h == key.0 || h.eq_ignore_ascii_case(&key.0)) && *s == key.1 && *b == key.2
+                }) && (r.pane_loading || r.pane_error.is_some())
+        });
+        if clear_primary {
             self.rex.update(|r| {
-                r.pane_loading = false;
-                r.pane_error = None;
+                r.pane_errors.remove(&key);
+                if r.pane_target.as_ref().is_some_and(|(h, s, b)| {
+                    (*h == key.0 || h.eq_ignore_ascii_case(&key.0)) && *s == key.1 && *b == key.2
+                }) {
+                    r.pane_loading = false;
+                    r.pane_error = None;
+                }
             });
         }
     }
 
     fn hear_rex_error(&self, host_id: String, session_id: String, block_id: String, error: String) {
         self.rex.update(|r| {
+            let gone = r.pane_live && super::rex::pane_gone(&error, &session_id, &block_id);
+            if !block_id.is_empty() {
+                let key = (host_id.clone(), session_id.clone(), block_id.clone());
+                if gone {
+                    r.pane_exited_keys.insert(key.clone());
+                    r.pane_errors.remove(&key);
+                } else {
+                    r.pane_errors.insert(key, error.clone());
+                }
+            }
             let matches = r.pane_target.as_ref().is_none_or(|(host, sess, blk)| {
                 (*host == host_id || host.eq_ignore_ascii_case(&host_id))
                     && *sess == session_id
@@ -740,8 +766,8 @@ impl Host {
             });
             if matches {
                 r.pane_loading = false;
-                r.pane_exited = r.pane_live && super::rex::pane_gone(&error, &session_id, &block_id);
-                r.pane_error = (!r.pane_exited).then_some(error);
+                r.pane_exited = gone;
+                r.pane_error = (!gone).then_some(error);
             }
         });
     }

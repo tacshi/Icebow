@@ -155,20 +155,20 @@ struct Following {
     output: mpsc::Sender<Frame>,
     heard: mpsc::Receiver<Frame>,
     tasks: HashMap<TerminalId, JoinHandle<()>>,
-    rex_watch: Option<ActiveRexWatch>,
+    rex_watches: HashMap<RexBlockKey, ActiveRexWatch>,
 }
 
 impl Default for Following {
     fn default() -> Self {
         let (output, heard) = mpsc::channel(OUTPUT_QUEUE);
-        Self { output, heard, tasks: HashMap::new(), rex_watch: None }
+        Self { output, heard, tasks: HashMap::new(), rex_watches: HashMap::new() }
     }
 }
 
 impl Drop for Following {
     fn drop(&mut self) {
         self.tasks.values().for_each(JoinHandle::abort);
-        self.rex_watch.take();
+        self.rex_watches.clear();
     }
 }
 
@@ -262,37 +262,101 @@ impl Following {
     }
 
     fn unwatch_rex(&mut self) {
-        self.rex_watch.take();
+        self.rex_watches.clear();
     }
 
     fn rex_watcher_id_for(&self, key: &RexBlockKey) -> Option<u64> {
-        self.rex_watch.as_ref().and_then(|w| w.guard.watcher_id_for(key))
+        self.rex_watches.values().find_map(|w| w.guard.watcher_id_for(key))
     }
 
     fn update_rex_viewport(&self, key: &RexBlockKey, viewport: Option<(u16, u16)>) -> bool {
-        let Some(active) = self.rex_watch.as_ref() else {
-            return false;
-        };
-        match viewport {
-            Some((cols, rows)) => active.guard.update_viewport_for(key, cols, rows),
-            None => active.guard.matches(key),
+        for active in self.rex_watches.values() {
+            let matched = match viewport {
+                Some((cols, rows)) => active.guard.update_viewport_for(key, cols, rows),
+                None => active.guard.matches(key),
+            };
+            if matched {
+                return true;
+            }
         }
+        false
     }
 
     #[allow(clippy::too_many_arguments)]
-    fn watch_rex(
+    fn watch_rex_blocks(
         &mut self,
         host: Arc<Host>,
         rex_host: String,
         session: String,
-        block: Option<String>,
+        primary_block: Option<String>,
+        blocks: Vec<String>,
         lines: Option<usize>,
         vt_only: bool,
         viewport: Option<(u16, u16)>,
+        force_refresh: bool,
     ) {
-        let key = host.rex_watch_key(&rex_host, &session, block.as_deref());
-        let force_refresh = self.rex_watch.as_ref().is_some_and(|w| w.guard.matches(&key) && w.vt_only == vt_only);
-        self.unwatch_rex();
+        let mut desired_blocks: Vec<Option<String>> = Vec::new();
+        for blk in blocks {
+            let trimmed = blk.trim();
+            if !trimmed.is_empty() && !desired_blocks.iter().any(|b| b.as_deref() == Some(trimmed)) {
+                desired_blocks.push(Some(trimmed.to_owned()));
+            }
+        }
+        if let Some(ref primary) = primary_block {
+            let trimmed = primary.trim();
+            if !trimmed.is_empty() && !desired_blocks.iter().any(|b| b.as_deref() == Some(trimmed)) {
+                desired_blocks.insert(0, Some(trimmed.to_owned()));
+            }
+        }
+        if desired_blocks.is_empty() {
+            desired_blocks.push(primary_block.clone());
+        }
+
+        let desired_entries: Vec<(RexBlockKey, Option<String>)> = desired_blocks
+            .into_iter()
+            .map(|blk| (host.rex_watch_key(&rex_host, &session, blk.as_deref()), blk))
+            .collect();
+
+        // Keep watches that are still desired unless `force_refresh` or `vt_only` changed.
+        self.rex_watches.retain(|existing_key, watch| {
+            !force_refresh
+                && watch.vt_only == vt_only
+                && desired_entries.iter().any(|(wanted, _)| watch.guard.matches(wanted) || existing_key == wanted)
+        });
+
+        for (key, block) in desired_entries {
+            if self.rex_watches.values().any(|w| w.guard.matches(&key)) {
+                continue;
+            }
+            let block_viewport = if block == primary_block { viewport } else { None };
+            let active = self.spawn_rex_watch(
+                host.clone(),
+                rex_host.clone(),
+                session.clone(),
+                block,
+                key.clone(),
+                lines,
+                vt_only,
+                block_viewport,
+                force_refresh,
+            );
+            self.rex_watches.insert(key, active);
+        }
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn spawn_rex_watch(
+        &self,
+        host: Arc<Host>,
+        rex_host: String,
+        session: String,
+        block: Option<String>,
+        key: RexBlockKey,
+        lines: Option<usize>,
+        vt_only: bool,
+        viewport: Option<(u16, u16)>,
+        force_refresh: bool,
+    ) -> ActiveRexWatch {
         let subscription = host.rex_subscribe_stream(key, !vt_only, viewport, force_refresh);
         let (guard, mut hub_rx) = subscription.into_parts();
         let hub_key = guard.hub_key();
@@ -544,7 +608,7 @@ impl Following {
                 }
             }
         });
-        self.rex_watch = Some(ActiveRexWatch { guard, vt_only, task });
+        ActiveRexWatch { guard, vt_only, task }
     }
 }
 
@@ -1110,7 +1174,13 @@ impl Connection {
                 | Call::RexRead { .. }
                 | Call::RexStart { .. }
                 | Call::RexAddPane { .. }
+                | Call::RexResizeSplit { .. }
+                | Call::RexMovePane { .. }
+                | Call::RexSwapPanes { .. }
+                | Call::RexZoomPane { .. }
+                | Call::RexFocusPane { .. }
                 | Call::RexClosePane { .. }
+                | Call::RexCloseWindow { .. }
                 | Call::RexRenameSession { .. }
                 | Call::RexTailnetPeers {}
         ) || matches!(
@@ -1319,7 +1389,18 @@ impl Connection {
                 self.following.stop(&terminal);
                 self.terminals.close(&terminal).map(|()| Value::Null)
             }
-            Call::RexWatch { host, session, block, lines, vt_only, cols, rows, update_viewport } => {
+            Call::RexWatch {
+                host,
+                session,
+                block,
+                blocks,
+                lines,
+                vt_only,
+                cols,
+                rows,
+                update_viewport,
+                force_refresh,
+            } => {
                 let viewport = cols.zip(rows).filter(|&(c, r)| c > 0 && r > 0);
                 match (host, session) {
                     (Some(rex_host), Some(session)) if !session.trim().is_empty() => {
@@ -1327,14 +1408,16 @@ impl Connection {
                             let key = self.host.rex_watch_key(&rex_host, &session, block.as_deref());
                             self.following.update_rex_viewport(&key, viewport);
                         } else {
-                            self.following.watch_rex(
+                            self.following.watch_rex_blocks(
                                 self.host.clone(),
                                 rex_host,
                                 session,
                                 block,
+                                blocks,
                                 lines,
                                 vt_only,
                                 viewport,
+                                force_refresh,
                             );
                         }
                     }

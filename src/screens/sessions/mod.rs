@@ -641,6 +641,7 @@ fn screen(desk: Desk, open: Open, ways: Ways) -> impl IntoElement {
         },
         field,
     );
+    rex::bind_keys(desk, ways.rex);
     if is_desktop() {
         let wake_win = nsh_core::element::desktop::current_window();
         kb.set_wake_app_handler(move || {

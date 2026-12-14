@@ -71,6 +71,7 @@ fn sample_snapshot() -> RexListSnapshot {
                             ..RexBlockInfo::default()
                         },
                     ],
+                    ..RexSessionInfo::default()
                 }],
                 ..RexHostDetail::default()
             },
@@ -1015,17 +1016,17 @@ fn mobile_terminal_tab_dock_and_minimap_stay_above_key_bar_and_keyboard() -> Res
 fn mobile_pane_menu_places_continue_in_alton_first_in_actions() {
     let sessions = group_sessions(&sample_snapshot());
     let panes = sessions[0].panes.clone();
-    let sections = mobile_pane_menu_items(&panes, "block:blocked", true);
+    let sections = mobile_pane_menu_items(&panes, "block:blocked", true, false, false);
     assert_eq!(sections.len(), 2);
     assert_eq!(sections[0].label, "Panes");
     assert_eq!(sections[1].label, "Actions");
 
     let ids: Vec<&str> = sections[1].items.iter().map(|it| it.id.as_str()).collect();
-    assert_eq!(ids, vec!["act:continue", "act:add", "act:reconnect", "act:close"]);
+    assert_eq!(ids, vec!["act:continue", "act:add", "act:split-right", "act:split-down", "act:reconnect", "act:close"]);
     assert_eq!(sections[1].items[0].label, "Continue in Alton");
     assert_eq!(sections[1].items[0].icon.as_deref(), Some("arrow.up.right.square"));
-    assert!(sections[1].items[2].disabled);
-    assert!(sections[1].items[3].destructive);
+    assert!(sections[1].items[4].disabled);
+    assert!(sections[1].items[5].destructive);
 }
 
 #[test]
@@ -1061,6 +1062,8 @@ fn context_strip_shows_quiet_ghost_continue_on_desktop_and_omits_it_inline_on_ip
             true,
             "~/code/alton".into(),
             false,
+            false,
+            false,
             copied,
             || false,
             || true,
@@ -1075,6 +1078,9 @@ fn context_strip_shows_quiet_ghost_continue_on_desktop_and_omits_it_inline_on_ip
             Rc::new(move || {
                 add.fetch_add(1, Ordering::Relaxed);
             }),
+            Rc::new(|| {}),
+            Rc::new(|| {}),
+            Rc::new(|| {}),
             Rc::new(|| {}),
         ))
     }
@@ -1425,6 +1431,7 @@ fn group_sessions_preserves_host_icons_and_maps_defaults() {
             program_state: Some("idle".into()),
             ..RexBlockInfo::default()
         }],
+        ..RexSessionInfo::default()
     });
     snap.hosts[1].sessions.push(RexSessionInfo {
         session_id: "sess:deploy".into(),
@@ -1445,6 +1452,7 @@ fn group_sessions_preserves_host_icons_and_maps_defaults() {
                 ..RexBlockInfo::default()
             },
         ],
+        ..RexSessionInfo::default()
     });
 
     let sessions = group_sessions(&snap);
@@ -1520,6 +1528,7 @@ fn acked_rex_states_settle_done_to_idle_and_repromote_after_new_run() {
                     program_detail: Some("All tests passed".into()),
                     ..RexBlockInfo::default()
                 }],
+                ..RexSessionInfo::default()
             }],
             ..RexHostDetail::default()
         }],
@@ -1636,5 +1645,208 @@ fn rex_command_click_maps_scrolled_terminal_cells_to_url() -> Result<(), Box<dyn
     app.hold_keys("cmd", false)?;
     app.press_at(term, point(px(110.0), px(67.0)))?;
     assert_eq!(HITS.load(Ordering::Relaxed), 1);
+    Ok(())
+}
+
+#[test]
+fn split_layout_computes_slots_dividers_zoom_and_spatial_neighbors() {
+    use alton_proto::{RexLayoutNode, RexSplitDirection, RexWindowInfo};
+
+    let mut snap = sample_snapshot();
+    snap.hosts[0].sessions[0].active_window_id = Some("win:1".into());
+    snap.hosts[0].sessions[0].windows = vec![
+        RexWindowInfo {
+            window_id: "win:1".into(),
+            label: "Window 1234abcd".into(),
+            focused_block_id: Some("block:blocked".into()),
+            zoomed_block_id: None,
+            layout: Some(RexLayoutNode::Split {
+                split_id: "split:h".into(),
+                direction: RexSplitDirection::Horizontal,
+                ratio: 0.4,
+                before: Box::new(RexLayoutNode::Block { block_id: "block:idle".into() }),
+                after: Box::new(RexLayoutNode::Split {
+                    split_id: "split:v".into(),
+                    direction: RexSplitDirection::Vertical,
+                    ratio: 0.5,
+                    before: Box::new(RexLayoutNode::Block { block_id: "block:working".into() }),
+                    after: Box::new(RexLayoutNode::Block { block_id: "block:blocked".into() }),
+                }),
+            }),
+            block_ids: vec!["block:idle".into(), "block:working".into(), "block:blocked".into()],
+        },
+        RexWindowInfo {
+            window_id: "win:2".into(),
+            label: "logs".into(),
+            focused_block_id: Some("block:idle".into()),
+            zoomed_block_id: None,
+            layout: Some(RexLayoutNode::Block { block_id: "block:idle".into() }),
+            block_ids: vec!["block:idle".into()],
+        },
+    ];
+
+    let windows = super::session_windows(&snap, "studio", "Studio", "sess:1");
+    assert_eq!(windows.len(), 2);
+
+    // Window titles ignore default `Window <hex>` labels and append `+N` for split windows.
+    let titles = super::disambiguate_window_titles(&windows);
+    assert_eq!(titles[0], "claude +2");
+    assert_eq!(titles[1], "logs");
+
+    let (slots, dividers) = super::compute_window_slots(&windows[0], "block:blocked");
+    assert_eq!(slots.len(), 3);
+    assert_eq!(dividers.len(), 2);
+    assert_eq!(dividers[0].direction, RexSplitDirection::Horizontal);
+    assert_eq!(dividers[0].before_block_id, "block:idle");
+    assert_eq!(dividers[0].after_block_id, "block:working");
+    assert_eq!(dividers[1].direction, RexSplitDirection::Vertical);
+    assert_eq!(dividers[1].before_block_id, "block:working");
+    assert_eq!(dividers[1].after_block_id, "block:blocked");
+
+    // Spatial focus moves cleanly left/right/up/down.
+    assert_eq!(
+        super::neighbor_in_direction(&slots, "block:blocked", super::FocusDir::Up).map(|t| t.block_id),
+        Some("block:working".into())
+    );
+    assert_eq!(
+        super::neighbor_in_direction(&slots, "block:blocked", super::FocusDir::Left).map(|t| t.block_id),
+        Some("block:idle".into())
+    );
+    assert_eq!(
+        super::neighbor_in_direction(&slots, "block:idle", super::FocusDir::Right).map(|t| t.block_id),
+        Some("block:working".into())
+    );
+
+    // Zoomed state hides sibling panes and clears dividers while preserving `split = true`.
+    let mut zoomed_win = windows[0].clone();
+    zoomed_win.zoomed_block_id = Some("block:blocked".into());
+    let (z_slots, z_divs) = super::compute_window_slots(&zoomed_win, "block:blocked");
+    assert!(z_divs.is_empty());
+    let visible: Vec<_> = z_slots.iter().filter(|s| s.visible).collect();
+    assert_eq!(visible.len(), 1);
+    assert_eq!(visible[0].pane.target.block_id, "block:blocked");
+    assert!(visible[0].zoomed);
+    assert!(visible[0].split);
+    assert_eq!(visible[0].rect, super::layout::Rect::WHOLE);
+}
+
+#[test]
+fn drop_zone_hit_test_detects_all_five_zones_and_ignores_self() {
+    use alton_proto::{RexLayoutNode, RexSplitDirection, RexWindowInfo};
+
+    let mut snap = sample_snapshot();
+    snap.hosts[0].sessions[0].windows = vec![RexWindowInfo {
+        window_id: "win:1".into(),
+        label: String::new(),
+        focused_block_id: Some("block:idle".into()),
+        zoomed_block_id: None,
+        layout: Some(RexLayoutNode::Split {
+            split_id: "split:h".into(),
+            direction: RexSplitDirection::Horizontal,
+            ratio: 0.5,
+            before: Box::new(RexLayoutNode::Block { block_id: "block:idle".into() }),
+            after: Box::new(RexLayoutNode::Block { block_id: "block:working".into() }),
+        }),
+        block_ids: vec!["block:idle".into(), "block:working".into()],
+    }];
+    let windows = super::session_windows(&snap, "studio", "Studio", "sess:1");
+    let (slots, _) = super::compute_window_slots(&windows[0], "block:idle");
+
+    // Hovering over the dragged pane itself yields no drop target.
+    assert!(super::hit_test_drop_target(&slots, "block:idle", 0.25, 0.5).is_none());
+
+    // Hovering over the right pane's 5 zones: Left, Right, Top, Bottom, Center (Swap).
+    let left = super::hit_test_drop_target(&slots, "block:idle", 0.55, 0.5).unwrap();
+    assert_eq!(left.anchor_block_id, "block:working");
+    assert_eq!(left.zone, super::layout::DropZone::Left);
+    assert!((left.preview_rect.x - 0.5).abs() < 0.001);
+    assert!((left.preview_rect.w - 0.25).abs() < 0.001);
+
+    let right = super::hit_test_drop_target(&slots, "block:idle", 0.95, 0.5).unwrap();
+    assert_eq!(right.zone, super::layout::DropZone::Right);
+    assert!((right.preview_rect.x - 0.75).abs() < 0.001);
+
+    let top = super::hit_test_drop_target(&slots, "block:idle", 0.75, 0.1).unwrap();
+    assert_eq!(top.zone, super::layout::DropZone::Top);
+    assert!((top.preview_rect.h - 0.5).abs() < 0.001);
+
+    let bottom = super::hit_test_drop_target(&slots, "block:idle", 0.75, 0.9).unwrap();
+    assert_eq!(bottom.zone, super::layout::DropZone::Bottom);
+    assert!((bottom.preview_rect.y - 0.5).abs() < 0.001);
+
+    let swap = super::hit_test_drop_target(&slots, "block:idle", 0.75, 0.5).unwrap();
+    assert_eq!(swap.zone, super::layout::DropZone::Swap);
+    assert!((swap.preview_rect.w - 0.5).abs() < 0.001);
+    assert!((swap.preview_rect.h - 1.0).abs() < 0.001);
+}
+
+#[test]
+fn desktop_context_strip_exposes_split_right_and_split_down_buttons() -> Result<(), Box<dyn std::error::Error>> {
+    use std::{
+        rc::Rc,
+        sync::{
+            Arc, OnceLock,
+            atomic::{AtomicUsize, Ordering},
+        },
+    };
+
+    use nsh_core::{geometry::Points, platform::Os};
+    use nsh_engine::{EngineConfig, Root};
+    use nsh_testing::Headless;
+
+    static SPLIT_R: OnceLock<Arc<AtomicUsize>> = OnceLock::new();
+    static SPLIT_D: OnceLock<Arc<AtomicUsize>> = OnceLock::new();
+    let split_r = SPLIT_R.get_or_init(|| Arc::new(AtomicUsize::new(0))).clone();
+    let split_d = SPLIT_D.get_or_init(|| Arc::new(AtomicUsize::new(0))).clone();
+    split_r.store(0, Ordering::Relaxed);
+    split_d.store(0, Ordering::Relaxed);
+
+    #[component]
+    fn SplitButtonsBench() -> impl IntoElement {
+        nsh_core::element::desktop::window().id("main").open(true).content(|| {
+            let sr = SPLIT_R.get().unwrap().clone();
+            let sd = SPLIT_D.get().unwrap().clone();
+            let copied = signal(false);
+            let sessions = group_sessions(&sample_snapshot());
+            let panes = sessions[0].panes.clone();
+            let tabs = computed(move || panes.clone());
+            view().w(px(720.0)).h(px(80.0)).child(context_strip_view(
+                true,
+                "~/code/alton".into(),
+                false,
+                false,
+                false,
+                copied,
+                || false,
+                || true,
+                || {},
+                Rc::new(|| {}),
+                Rc::new(|| {}),
+                "block:idle".into(),
+                tabs,
+                Rc::new(|_| {}),
+                Rc::new(|| {}),
+                Rc::new(move || {
+                    sr.fetch_add(1, Ordering::Relaxed);
+                }),
+                Rc::new(move || {
+                    sd.fetch_add(1, Ordering::Relaxed);
+                }),
+                Rc::new(|| {}),
+                Rc::new(|| {}),
+            ))
+        })
+    }
+
+    let mut cfg = EngineConfig::new(Root::of::<SplitButtonsBench>());
+    cfg.environment.os = Os::MacOs;
+    cfg.viewport = nsh_core::Size::new(Points(720.0), Points(120.0));
+    let mut app = Headless::start(cfg).map_err(|e| e.to_string())?;
+    app.wait_for("id:rex-split-right")?;
+    app.wait_for("id:rex-split-down")?;
+    app.press("id:rex-split-right")?;
+    app.press("id:rex-split-down")?;
+    assert_eq!(split_r.load(Ordering::Relaxed), 1);
+    assert_eq!(split_d.load(Ordering::Relaxed), 1);
     Ok(())
 }

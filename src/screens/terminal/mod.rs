@@ -180,6 +180,14 @@ pub(crate) fn toggle_keys(
             }
             true
         });
+        kb.register_action(ActionId::TerminalNewTab, move || {
+            if visible() {
+                shells().new_tab(start());
+                true
+            } else {
+                false
+            }
+        });
         kb.register_action(ActionId::TerminalNextTab, move || {
             if visible() {
                 shells().step_tab(1);
@@ -199,6 +207,14 @@ pub(crate) fn toggle_keys(
         kb.register_action(ActionId::StageSplitTerminal, move || {
             if visible() {
                 shells().split(Across::Right, start());
+                true
+            } else {
+                false
+            }
+        });
+        kb.register_action(ActionId::StageSplitTerminalDown, move || {
+            if visible() {
+                shells().split(Across::Down, start());
                 true
             } else {
                 false
@@ -709,7 +725,6 @@ fn leading_bar(desk: Desk, active_host: Memo<Host>, on_pick: Rc<dyn Fn(Host)>) -
             .child(active_summary);
     }
 
-    let tool = |glyph: Icon, name: &'static str| small_icon_button(glyph, move || name.into());
     let tabs = scroll().horizontal().flex_1().min_w(px(0.0)).label("Shells").child(
         view()
             .flex_row()
@@ -740,7 +755,11 @@ fn leading_bar(desk: Desk, active_host: Memo<Host>, on_pick: Rc<dyn Fn(Host)>) -
                 })
             }))
             .child(
-                tool(Icon::Plus, "New shell").on_press(move || active_host.get_untracked().shells().new_tab(start())),
+                small_icon_button(
+                    Icon::Plus,
+                    crate::ui::action_tooltip(|| "New shell".into(), crate::keybindings::ActionId::TerminalNewTab),
+                )
+                .on_press(move || active_host.get_untracked().shells().new_tab(start())),
             ),
     );
     view()
@@ -798,7 +817,6 @@ fn tools_bar(desk: Desk, active_host: Memo<Host>, visit: Rc<dyn Fn(&SessionId)>)
             .child(more_menu);
     }
 
-    let tool = |glyph: Icon, name: &'static str| small_icon_button(glyph, move || name.into());
     view()
         .flex_row()
         .items_center()
@@ -809,12 +827,18 @@ fn tools_bar(desk: Desk, active_host: Memo<Host>, visit: Rc<dyn Fn(&SessionId)>)
             untracked(|| elsewhere(host, visit).into_element())
         }))
         .child(
-            tool(Icon::SideBySide, "Split right")
-                .on_press(move || active_host.get_untracked().shells().split(Across::Right, start())),
+            small_icon_button(
+                Icon::SideBySide,
+                crate::ui::action_tooltip(|| "Split right".into(), crate::keybindings::ActionId::StageSplitTerminal),
+            )
+            .on_press(move || active_host.get_untracked().shells().split(Across::Right, start())),
         )
         .child(
-            tool(Icon::Stacked, "Split down")
-                .on_press(move || active_host.get_untracked().shells().split(Across::Down, start())),
+            small_icon_button(
+                Icon::Stacked,
+                crate::ui::action_tooltip(|| "Split down".into(), crate::keybindings::ActionId::StageSplitTerminalDown),
+            )
+            .on_press(move || active_host.get_untracked().shells().split(Across::Down, start())),
         )
 }
 

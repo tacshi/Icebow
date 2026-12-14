@@ -573,7 +573,7 @@ async fn end_to_end_two_way_messaging_against_real_rex_server() {
     // events, `rename_session` updates the session label, and `close_pane` removes the added pane.
     let changes_before_add = list_changes.load(std::sync::atomic::Ordering::SeqCst);
     let added = bridge
-        .add_pane(&host_status.id, &started_sid, Some(&started_bid), work_dir.to_str())
+        .add_pane(&host_status.id, &started_sid, Some(&started_bid), work_dir.to_str(), alton_proto::RexAddMode::Window)
         .await
         .expect("RexBridge::add_pane against real Rex server");
     let added_bid = added["block_id"].as_str().expect("added block_id").to_owned();
