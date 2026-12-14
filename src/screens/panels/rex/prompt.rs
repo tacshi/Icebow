@@ -43,6 +43,109 @@ pub(super) enum BlockedMode {
     OpenReply,
 }
 
+/// Stable identity of one OSC 7501 `blocked` prompt on a specific Rex pane.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(super) struct BlockedPromptIdentity {
+    pub pane_key: (String, String, String),
+    pub kind: Option<String>,
+    pub detail: Option<String>,
+}
+
+/// Stabilized attention banner state for a blocked Rex pane.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(super) struct BlockedBannerState {
+    pub sig: String,
+    pub caption: String,
+    pub mode: BlockedMode,
+}
+
+/// Retains verified choice controls across transient `SIGWINCH` screen clears and partial TUI
+/// repaints for the same OSC 7501 `(pane_key, kind, detail)` prompt, preventing resize ↔ redraw
+/// height oscillation between [`BlockedMode::VerifiedChoices`] and [`BlockedMode::OpenReply`].
+#[derive(Debug, Default)]
+pub(super) struct BlockedPromptStabilizer {
+    last: Option<(BlockedPromptIdentity, BlockedBannerState)>,
+}
+
+impl BlockedPromptStabilizer {
+    pub(super) fn reset(&mut self) {
+        self.last = None;
+    }
+
+    pub(super) fn resolve(
+        &mut self,
+        pane_key: &(String, String, String),
+        program_kind: Option<&str>,
+        program_detail: Option<&str>,
+        live_text: Option<&str>,
+        snap_output: Option<&str>,
+    ) -> Option<BlockedBannerState> {
+        let identity = BlockedPromptIdentity {
+            pane_key: pane_key.clone(),
+            kind: program_kind.map(|s| s.trim().to_ascii_lowercase()).filter(|s| !s.is_empty()),
+            detail: program_detail.map(|s| s.trim().to_owned()).filter(|s| !s.is_empty()),
+        };
+        if self.last.as_ref().is_some_and(|(prev_id, _)| prev_id != &identity) {
+            self.last = None;
+        }
+
+        let screen = select_blocked_screen(live_text, snap_output);
+        if alton_proto::notice::is_rex_transient_auth_progress(program_kind, program_detail, screen) {
+            self.last = None;
+            return None;
+        }
+
+        let mode = classify_blocked_prompt(program_kind, program_detail, screen);
+        if let Some((_, prev)) = &self.last
+            && matches!(prev.mode, BlockedMode::VerifiedChoices { .. })
+            && matches!(mode, BlockedMode::OpenReply)
+            && !is_open_freetext_screen(screen)
+        {
+            return Some(prev.clone());
+        }
+
+        let caption = attention_caption(program_kind, program_detail, &mode);
+        let sig = blocked_signature(program_kind, program_detail, screen);
+        let next = BlockedBannerState { sig, caption, mode };
+        self.last = Some((identity, next.clone()));
+        Some(next)
+    }
+}
+
+/// True when `screen_text` contains at least one meaningful line after stripping trailing
+/// separator rules and TUI footer hints (such as `esc to cancel`).
+pub(super) fn has_meaningful_screen_content(screen_text: Option<&str>) -> bool {
+    let Some(raw) = screen_text else {
+        return false;
+    };
+    let tail = active_tail_lines(raw, 20);
+    !trim_trailing_chrome(&tail).is_empty()
+}
+
+/// Picks the best screen text between the live emulator buffer and the latest server snapshot,
+/// avoiding transient mid-redraw empty/chrome-only frames when the other source has real content.
+pub(super) fn select_blocked_screen<'a>(live_text: Option<&'a str>, snap_output: Option<&'a str>) -> Option<&'a str> {
+    let live = live_text.filter(|s| !s.trim().is_empty());
+    let snap = snap_output.filter(|s| !s.trim().is_empty());
+    if has_meaningful_screen_content(live) {
+        live
+    } else if has_meaningful_screen_content(snap) {
+        snap
+    } else {
+        live.or(snap)
+    }
+}
+
+/// True when the active bottom meaningful line is an explicit open free-text prompt (`>`, `❯`, `$`).
+pub(super) fn is_open_freetext_screen(screen_text: Option<&str>) -> bool {
+    let Some(raw) = screen_text else {
+        return false;
+    };
+    let tail = active_tail_lines(raw, 20);
+    let meaningful = trim_trailing_chrome(&tail);
+    meaningful.last().is_some_and(|line| is_open_freetext_prompt(line))
+}
+
 /// Classifies how Alton should present controls for a `blocked` Rex pane.
 ///
 /// Safety invariants:
@@ -142,8 +245,11 @@ pub(super) fn blocked_signature(
     let detail = program_detail.map(str::trim).unwrap_or("");
     let tail = screen_text
         .map(|s| {
-            let lines = active_tail_lines(s, 4);
-            lines.join("\n")
+            let raw_tail = active_tail_lines(s, 20);
+            let meaningful = trim_trailing_chrome(&raw_tail);
+            let source = if meaningful.is_empty() { &raw_tail } else { &meaningful };
+            let start = source.len().saturating_sub(4);
+            source[start..].join("\n")
         })
         .unwrap_or_default();
     format!("{kind}|{detail}|{tail}")

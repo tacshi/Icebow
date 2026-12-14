@@ -914,7 +914,7 @@ impl RexBridge {
                 },
             }),
         )?;
-        let _ = self.pane_events.send((cfg.id, session_id.to_owned(), block_id.to_owned()));
+        let _ = self.resize_events.send((cfg.id, session_id.to_owned(), block_id.to_owned()));
         Ok(())
     }
 
