@@ -3,8 +3,8 @@ pub(crate) mod naming;
 
 use alton_client::{By, Step};
 use alton_proto::{
-    CompactMode, CompactionStatus, CompactionTrigger, HandedFile, Mention, PluginCardAction, PluginCardTone, Quote,
-    SessionId, SessionSummary, StepDetail, StepKind, Task, TaskState, Todo,
+    CiState, CompactMode, CompactionStatus, CompactionTrigger, HandedFile, Mention, PluginCardAction, PluginCardTone,
+    PrOffer, Quote, SessionId, SessionState, SessionSummary, StepDetail, StepKind, Task, TaskState, Todo,
 };
 use nsh_core::prelude::SharedString;
 
@@ -14,6 +14,30 @@ pub(crate) fn live(task: &Task) -> bool {
 
 pub(crate) fn in_background(session: &SessionSummary) -> usize {
     session.tasks.iter().filter(|task| live(task)).count()
+}
+
+/// How the list shows a session: one whose turn ended and that offers the person something to say
+/// yes or no to waits for them, as one that asks does, until they settle or archive it; one whose
+/// agent left something running in the background still works, as one Alton is about to retry
+/// does; one Alton gave up retrying needs the person.
+pub(crate) fn shown_state(session: &SessionSummary) -> SessionState {
+    let put_away = session.settled || session.archived;
+    match session.state {
+        SessionState::Stopped if session.retrying() && !put_away => SessionState::Running,
+        SessionState::Stopped if session.gave_up() => SessionState::Waiting,
+        SessionState::Done | SessionState::Stopped if offers(session) && !put_away => SessionState::Waiting,
+        SessionState::Done | SessionState::Stopped if in_background(session) > 0 => SessionState::Running,
+        state => state,
+    }
+}
+
+/// Whether a session offers what waits on the person's yes or no: to watch the CI of its push, to
+/// open a pull request for its branch, or what the watch on its pull request found, such as checks
+/// to fix or a merge to confirm.
+fn offers(session: &SessionSummary) -> bool {
+    let pushed = session.ci.as_ref().is_some_and(|ci| matches!(ci.state, CiState::Offered | CiState::PrOffered));
+    let watched = session.pr_watch.as_ref().and_then(|watch| watch.pending_offer.as_ref());
+    pushed || watched.is_some_and(|offer| !matches!(offer, PrOffer::Unknown))
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq)]

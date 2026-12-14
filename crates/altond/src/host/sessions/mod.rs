@@ -13,6 +13,7 @@ mod exit_tests;
 mod handover;
 mod plugin_hooks;
 mod recap;
+mod recover;
 mod settle;
 mod sidecars;
 mod tidy;
@@ -29,8 +30,8 @@ use std::{
 };
 
 use alton_proto::{
-    AGENT_AUTO, Base, Branching, Call, Changes, Event, FolderListing, HandedFile, Item, OptionKind, Point, Project,
-    ProjectId, Quote, Saying, Seq, SessionId, SessionState, SessionSummary, StepDetail, Task, active_option_name,
+    AGENT_AUTO, Base, Branching, Call, Event, FolderListing, HandedFile, Item, OptionKind, Point, Project, ProjectId,
+    Quote, Saying, Seq, SessionId, SessionState, SessionSummary, StepDetail, Task, active_option_name,
 };
 use anyhow::{Context, Result, bail};
 use serde_json::{Value, json};
@@ -54,7 +55,7 @@ use crate::{
         terminals::{Terminals, run},
     },
     projects,
-    store::{Begun, GoalStart, Left, Store, Taken, Timed},
+    store::{Begun, GoalStart, Store, Taken, Timed},
 };
 
 const REWINDING: Duration = Duration::from_secs(120);
@@ -158,12 +159,37 @@ impl Drop for AgentExitGuard {
 #[derive(Default)]
 struct Busy {
     told: Option<String>,
-    tool: Option<String>,
+    job: Option<String>,
+    tools: Vec<(Option<String>, String)>,
 }
 
 impl Busy {
     fn shown(&self) -> Option<String> {
-        self.tool.clone().or_else(|| self.told.clone())
+        self.job.clone().or_else(|| self.tools.last().map(|(_, t)| t.clone())).or_else(|| self.told.clone())
+    }
+
+    pub(super) fn has_tool(&self) -> bool {
+        self.job.is_some() || !self.tools.is_empty()
+    }
+
+    fn set_tool(&mut self, text: Option<String>, call: Option<String>) {
+        match text {
+            Some(text) => {
+                match call.as_ref().and_then(|id| self.tools.iter_mut().find(|(c, _)| c.as_ref() == Some(id))) {
+                    Some((_, kept)) => *kept = text,
+                    None => self.tools.push((call, text)),
+                }
+            }
+            None => {
+                let pos = match &call {
+                    Some(id) => self.tools.iter().rposition(|(c, _)| c.as_ref() == Some(id)),
+                    None => self.tools.iter().rposition(|(c, _)| c.is_none()).or(self.tools.len().checked_sub(1)),
+                };
+                if let Some(pos) = pos {
+                    self.tools.remove(pos);
+                }
+            }
+        }
     }
 }
 
@@ -212,7 +238,7 @@ impl Sessions {
         tool: Option<Program>,
         terminals: Arc<Terminals>,
     ) -> Result<Arc<Self>> {
-        shared.store().interrupt("Interrupted: the host stopped while this was running.")?;
+        let interrupted = shared.store().interrupt(recover::INTERRUPTED)?;
         let sessions = Arc::new(Self {
             asking: Asking::new(shared.clone()),
             landings: Landings::new(shared.clone()),
@@ -235,6 +261,7 @@ impl Sessions {
             approved_preview_evals: Mutex::new(HashMap::new()),
         });
         sessions.sweep_empty_session_dirs();
+        sessions.recover_interrupted(interrupted);
         Ok(sessions)
     }
 
@@ -495,6 +522,10 @@ impl Sessions {
             self.setup.offered(&agent, &chosen.id, &chosen.value)?;
         }
         let pointed: Vec<Pointed> = said.mentions.iter().map(|session| self.pointed(session)).collect::<Result<_>>()?;
+        // Whatever is said to a session goes on in place of Alton's retries of its turn.
+        if let Some(session) = &said.session {
+            self.forget_recovery(session);
+        }
         // What the person says while the agent waits on a card (a plan, permission, or question)
         // dismisses the card and goes to the agent as soon as that turn finishes.
         if queued.is_none()
@@ -1054,7 +1085,7 @@ result, evidence, and unresolved decisions. Leave acceptance and goal completion
         let _ = asks.send(ask);
         let command = taking.map(|(_, command)| command);
         let busy = match prepare {
-            Some(_) => Busy { told: Some(PREPARING.into()), tool: None },
+            Some(_) => Busy { told: Some(PREPARING.into()), ..Busy::default() },
             None => Busy::default(),
         };
         let agent_name = agent.clone();
@@ -1198,10 +1229,10 @@ result, evidence, and unresolved decisions. Leave acceptance and goal completion
                 } else {
                     "The agent stopped unexpectedly."
                 };
-                if let Ok(ended) = self.asking.end(session, SessionState::Stopped, why)
-                    && matches!(ended, Ended::Now | Ended::Before)
-                {
-                    let _ = self.release(session);
+                match self.end_by_itself(session, why, true) {
+                    Ok(Ended::Before) => drop(self.release(session)),
+                    Ok(Ended::Now | Ended::Asks) => {}
+                    Err(why) => crate::host_log!("{} was not retried after its agent went: {why:#}", session.0),
                 }
             }
         }
@@ -1253,9 +1284,23 @@ result, evidence, and unresolved decisions. Leave acceptance and goal completion
         let mut out_task: Option<tokio::task::JoinHandle<()>> = None;
         let mut looks = tokio::time::interval(LOOK_AGAIN);
         looks.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+        // A turn that goes long unheard with nothing running is taken for stuck, and retried.
+        let (stall_after, mut watch) = (self.stall_after(), recover::Watch::default());
+        let mut checks = tokio::time::interval(recover::STALL_CHECK);
+        checks.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
         loop {
             tokio::select! {
                 () = &mut agent, if there => there = false,
+                _ = checks.tick(), if stall_after.is_some() => {
+                    if self.turn_waits_or_works(session, id) {
+                        watch.touch();
+                    } else if let Some(after) = stall_after
+                        && let Some(turn) = watch.stuck(after)
+                    {
+                        watch = recover::Watch::default();
+                        self.stalled(session, id, turn, after);
+                    }
+                }
                 _ = looks.tick(), if stepped.is_some() => {
                     if let Some(turn) = stepped.take()
                         && self.live().get(session).is_some_and(|live| live.id == id && live.turn == turn)
@@ -1265,8 +1310,9 @@ result, evidence, and unresolved decisions. Leave acceptance and goal completion
                 }
                 ask = asked.recv(), if there && open => match ask {
                     Some(Ask::Turn { turn, of, text, files, chosen, origin_plugin }) => {
+                        watch.began(turn);
                         active_origin = origin_plugin;
-                        self.keep_before(session, turn).await;
+                        self.keep_before(session, turn, turn > 1 && of.is_none()).await;
                         let mut text = self.plugin_before_turn(session, turn, text, active_origin.as_deref()).await;
                         if let Ok(goals) = self.store().goal_context(session) && goals != last_goals {
                             text.push_str("\n\nCurrent project goals (reference only):\n");
@@ -1302,7 +1348,8 @@ result, evidence, and unresolved decisions. Leave acceptance and goal completion
                         if !current {
                             continue;
                         }
-                        let ended = matches!(did, Did::Finished(_) | Did::Stopped | Did::Out { .. } | Did::Failed(_));
+                        watch.heard(&did);
+                        let ended = matches!(did, Did::Finished(_) | Did::Stopped | Did::Out { .. } | Did::Failed { .. });
                         let finished = matches!(did, Did::Finished(_));
                         let pushes = if ended {
                             stepped = None;
@@ -1345,67 +1392,6 @@ result, evidence, and unresolved decisions. Leave acceptance and goal completion
         }
     }
 
-    async fn keep_before(&self, session: &SessionId, turn: u64) {
-        let places = self.store().places(session).unwrap_or_default();
-        for mut place in places.into_iter().filter(|place| files::is_repository(&place.path)) {
-            let (scratch, folder) = (self.shared.home().join("tmp"), place.path.clone());
-            let name = format!("refs/alton/turns/{}/{turn}/before", session.0);
-            let kept = tokio::task::spawn_blocking(move || {
-                files::record(&scratch, &folder, &name).map(|commit| (commit, files::Remotes::of(&folder)))
-            });
-            match kept.await {
-                Ok(Ok((commit, remotes))) => {
-                    place.before = commit;
-                    self.ci.remember(session, &place.path, remotes);
-                    let _ = self.store().keep_before(session, turn, &place);
-                }
-                Ok(Err(why)) => crate::host_log!("{} was not kept before a turn: {why:#}", place.path.display()),
-                Err(_) => {}
-            }
-        }
-    }
-
-    /// Compares each project with how it was as `turn` began and keeps what changed, so the session's
-    /// Results list it. As the turn ends, it also says what was pushed meanwhile; while the turn goes
-    /// on (`ended` false) it only looks, keeping the remotes for the end.
-    async fn keep_after(&self, session: &SessionId, turn: u64, ended: bool) -> Vec<(PathBuf, files::Pushed)> {
-        let kept = self.store().kept(session, Some(turn)).unwrap_or_default();
-        let (mut files, mut projects, mut pushes) = (0, Vec::new(), Vec::new());
-        for (_, repository) in kept {
-            let (scratch, folder, before) =
-                (self.shared.home().join("tmp"), repository.path.clone(), repository.before.clone());
-            let name = format!("refs/alton/turns/{}/{turn}/after", session.0);
-            let remotes = if ended { self.ci.remembered(session, &folder) } else { None };
-            let compared = tokio::task::spawn_blocking(move || {
-                let after = files::record(&scratch, &folder, &name)?;
-                let files = files::changed(&folder, &before, &after)?.len() as u32;
-                let own = files::Branch::of_its_own(&folder);
-                let (branch, head) = own.map(|own| (own.name, own.head)).unzip();
-                let pushed = remotes.and_then(|remotes| remotes.pushed_since(&folder));
-                anyhow::Ok((Left { after, files, branch, head }, pushed))
-            });
-            match compared.await {
-                Ok(Ok((left, pushed))) => {
-                    pushes.extend(pushed.map(|pushed| (repository.path.clone(), pushed)));
-                    let differ = left.files;
-                    let _ = self.store().keep_after(session, turn, repository.position, &left);
-                    if differ > 0 {
-                        files += differ;
-                        projects.push(repository.name);
-                    }
-                }
-                Ok(Err(why)) => crate::host_log!("{} was not kept after a turn: {why:#}", repository.path.display()),
-                Err(_) => {}
-            }
-        }
-        if files > 0
-            && let Ok(Some(event)) = self.store().changes(session, &Changes { turn, files, projects })
-        {
-            self.tell(Change::Shell(event));
-        }
-        pushes
-    }
-
     fn did(
         self: &Arc<Self>,
         session: &SessionId,
@@ -1422,7 +1408,7 @@ result, evidence, and unresolved decisions. Leave acceptance and goal completion
         }
         if matches!(
             did,
-            Did::Finished(_) | Did::CompactionDone { .. } | Did::Stopped | Did::Out { .. } | Did::Failed(_)
+            Did::Finished(_) | Did::CompactionDone { .. } | Did::Stopped | Did::Out { .. } | Did::Failed { .. }
         ) {
             self.busy(session, |busy| *busy = Busy::default());
         }
@@ -1572,10 +1558,7 @@ result, evidence, and unresolved decisions. Leave acceptance and goal completion
             }
             Did::Stopped => Ok(()),
             Did::Out { out, said } => return Some(self.out(session, out, said)),
-            Did::Failed(why) => self.asking.end(session, SessionState::Stopped, &why).and_then(|ended| match ended {
-                Ended::Asks => Ok(()),
-                Ended::Now | Ended::Before => self.release(session).map(drop),
-            }),
+            Did::Failed { why, retryable } => self.end_by_itself(session, &why, retryable).map(drop),
         };
         if let Err(why) = outcome {
             crate::host_log!("an agent update for {} was not kept: {why:#}", session.0);
@@ -1630,12 +1613,13 @@ result, evidence, and unresolved decisions. Leave acceptance and goal completion
     }
 
     pub(super) fn tool_busy(&self, session: &SessionId, text: Option<String>, call: Option<String>) {
-        if let (Some(busy), Some(call)) = (&text, call)
+        if let (Some(busy), Some(id)) = (&text, call.as_deref())
+            && !id.starts_with(agent::ANON_CALL_PREFIX)
             && let Some(live) = self.live().get(session)
         {
-            let _ = live.asks.send(Ask::Ours { call, busy: busy.clone() });
+            let _ = live.asks.send(Ask::Ours { call: id.to_owned(), busy: busy.clone() });
         }
-        self.busy(session, |busy| busy.tool = text);
+        self.busy(session, |busy| busy.set_tool(text, call));
     }
 
     pub(super) fn busy_now(&self, session: &SessionId) -> Option<String> {
@@ -1733,6 +1717,7 @@ result, evidence, and unresolved decisions. Leave acceptance and goal completion
             if matches!(known.state, SessionState::Running | SessionState::Waiting) {
                 bail!("It is still working. Stop it first, or wait for it to finish.")
             }
+            self.forget_recovery(session);
             let point = self.store().point(session, to)?.filter(|point| point.rewind);
             let cursor = point.context("Its agent cannot go back to that message.")?.cursor;
             let turn = known.turns;
@@ -1829,7 +1814,11 @@ result, evidence, and unresolved decisions. Leave acceptance and goal completion
     }
 
     pub(super) fn was_stopped(&self, session: &SessionId) -> bool {
-        self.store().summary(session).ok().flatten().is_some_and(|known| known.state == SessionState::Stopped)
+        self.store()
+            .summary(session)
+            .ok()
+            .flatten()
+            .is_some_and(|known| known.state == SessionState::Stopped && !known.recovering())
     }
 
     pub(super) fn attended(&self, session: &SessionId) -> bool {
@@ -1847,7 +1836,7 @@ result, evidence, and unresolved decisions. Leave acceptance and goal completion
 
     pub(super) fn set_job_busy(&self, session: &SessionId, text: Option<String>) {
         self.busy(session, |busy| {
-            busy.tool = text.clone();
+            busy.job = text.clone();
             if text.is_none() {
                 busy.told = None;
             }
@@ -1886,38 +1875,39 @@ result, evidence, and unresolved decisions. Leave acceptance and goal completion
         Ok(())
     }
 
+    pub(super) fn keep_recovery(&self, session: &SessionId, recovery: Option<&alton_proto::Recovery>) {
+        match self.store().set_recovery(session, recovery) {
+            Ok(Some(event)) => self.tell(Change::Shell(event)),
+            Ok(None) => {}
+            Err(why) => crate::host_log!("{} did not keep its recovery: {why:#}", session.0),
+        }
+    }
+
+    /// The person or an agent took the session over: Alton no longer retries its turn.
+    pub(super) fn forget_recovery(&self, session: &SessionId) {
+        let kept = self.store().summary(session).ok().flatten().is_some_and(|summary| summary.recovery.is_some());
+        if kept {
+            self.keep_recovery(session, None);
+        }
+    }
+
     pub(super) fn stop(&self, session: &SessionId) -> Result<()> {
+        if self.store().summary(session)?.is_some_and(|summary| summary.retrying()) {
+            self.keep_recovery(session, None);
+            return Ok(());
+        }
         let cancelled_rewind = self.rewinds().remove(session).is_some();
         let ended_turn = matches!(self.asking.end(session, SessionState::Stopped, "Stopped by you.")?, Ended::Now);
         if !ended_turn && !cancelled_rewind {
             bail!("That session is not running.")
         }
         self.busy(session, |busy| *busy = Busy::default());
+        self.forget_recovery(session);
         self.results.look_handed(session);
         if let Some(agent) = self.live().get(session) {
             let _ = agent.asks.send(Ask::Stop);
         }
         Ok(())
-    }
-
-    pub(super) fn resume(self: &Arc<Self>, session: &SessionId) -> Result<()> {
-        const RESUME_INTERRUPTED: &str = "This is Alton: your previous turn was interrupted before finishing. \
-            Continue from where you stopped and carry out the person's last request.";
-        const RESUME_STOPPED: &str = "This is Alton: your previous turn was stopped before finishing. \
-            Continue from where you stopped and carry out the person's last request.";
-
-        let Some(summary) = self.store().summary(session)? else {
-            bail!("That session does not exist.");
-        };
-        if summary.state != SessionState::Stopped || summary.settled || summary.archived {
-            bail!("That session cannot be resumed.");
-        }
-        let prompt = if summary.says == "Stopped by you." { RESUME_STOPPED } else { RESUME_INTERRUPTED };
-        let said = Item::Step { text: "Resumed where it stopped".to_owned(), moment: true, detail: None };
-        self.again(session, said, 0, None)?;
-        self.ask(session, prompt, Vec::new(), None, None).inspect_err(|why| {
-            let _ = self.asking.end(session, SessionState::Stopped, &why.to_string());
-        })
     }
 }
 

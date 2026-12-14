@@ -38,7 +38,7 @@ pub(crate) use out::Out;
 pub(crate) use shape::{ALLOW_WHILE_PLANNING, DirectivePiece, cap_step_output, opening, split_directives};
 pub(crate) use tasks::{Listed, live, printed};
 pub use tool::serve_tools;
-pub(crate) use tool::{GITHUB_TOOLS, REMOTE_JOB_TOOLS, REX_TOOLS, sync_plugin_tool_policies};
+pub(crate) use tool::{ANON_CALL_PREFIX, GITHUB_TOOLS, REMOTE_JOB_TOOLS, REX_TOOLS, sync_plugin_tool_policies};
 
 pub(crate) async fn run(
     command: Option<Vec<String>>,
@@ -340,5 +340,8 @@ pub(crate) enum Did {
         out: Out,
         said: String,
     },
-    Failed(String),
+    Failed {
+        why: String,
+        retryable: bool,
+    },
 }

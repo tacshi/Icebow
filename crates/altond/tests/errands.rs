@@ -97,6 +97,72 @@ fn an_agent_starts_a_session_on_its_own_computer_in_two_folders_with_another_age
     assert!(mine[2].starts_with("The new session finished: Looked."), "{mine:?}");
 }
 
+#[test]
+fn a_session_an_agent_started_that_stops_by_itself_is_retried_and_its_answer_still_comes_back() {
+    let (home, _host, own, updates) = on_its_own("errand-retried");
+    let given = serde_json::json!({ "request": "Build it, then crash" });
+    assert!(own.send(&format!("use alton.start_session {given}"), &[], None, None));
+    let (asking, request) = asked(&updates);
+    assert!(own.choose(&asking, &request.id, "ask"));
+    let worker = sessions_when(&updates, |sessions| {
+        sessions.iter().any(|known| known.title == "Build it, then crash" && known.state == SessionState::Done)
+    });
+    let worker = worker.into_iter().find(|known| known.title == "Build it, then crash").unwrap();
+    assert_eq!((worker.turns, worker.recovery), (2, None), "its turn was retried once, and ended well");
+    let done = sessions_when(&updates, |sessions| {
+        sessions.iter().any(|session| session.id == asking && session.state == SessionState::Done)
+    });
+    let done = done.into_iter().find(|session| session.id == asking).unwrap();
+    assert_eq!(done.says, "Asked. It is done, on The Mac.");
+    let mine = steps(&home, &asking, 3);
+    assert!(mine[2].starts_with("The new session finished: Looked."), "{mine:?}");
+}
+
+#[test]
+fn auto_failover_continues_after_retries_are_spent_and_retries_preserve_delegation_hops() {
+    let (home, _host, own, updates) = on_its_own("errand-failover-and-hops");
+    assert!(own.does(Call::Set { key: "auto_failover".into(), value: "true".into() }));
+    until(&updates, |update| matches!(update, Update::Settings(s) if s.auto_failover).then_some(()));
+
+    // 1. Quill fails Turn 1 + 2 retries ("fail always"), then auto_failover hands over to Wren.
+    let start = Saying { text: "Overloaded? fail always".into(), agent: Some("Quill".into()), ..Saying::default() };
+    assert!(own.does(Call::Send(start)));
+    let handed_over = sessions_when(&updates, |sessions| {
+        sessions.iter().any(|s| s.title == "Overloaded? fail always" && s.state == SessionState::Done)
+    })
+    .into_iter()
+    .find(|s| s.title == "Overloaded? fail always")
+    .unwrap();
+    assert_eq!(handed_over.agent, "Wren");
+    assert_eq!((handed_over.turns, handed_over.recovery), (4, None));
+    let history = steps(&home, &handed_over.id, 3);
+    assert!(
+        history.iter().any(|s| s.contains("Retrying Quill did not help; automatically continued with Wren")),
+        "{history:?}"
+    );
+
+    // 2. A delegated worker at MOST_HOPS (hops == 3) that crashes and retries keeps hops == 3,
+    // so attempting `start_session` inside the retry turn is still blocked by MOST_HOPS.
+    let max_hop_worker = Saying {
+        text: "delegate after crash".into(),
+        agent: Some("Wren".into()),
+        from: Some(Asker { session: handed_over.id, title: "Hop 2".into(), on: "The Mac".into(), hops: 2 }),
+        ..Saying::default()
+    };
+    assert!(own.does(Call::Send(max_hop_worker)));
+    let worker = sessions_when(&updates, |sessions| {
+        sessions.iter().any(|s| s.title == "delegate after crash" && s.state == SessionState::Done && s.turns == 2)
+    })
+    .into_iter()
+    .find(|s| s.title == "delegate after crash")
+    .unwrap();
+    assert!(
+        worker.says.contains("passed this work along 3 times"),
+        "expected MOST_HOPS refusal inside retried turn 2, got: {}",
+        worker.says
+    );
+}
+
 /// Has the agent ask for two sessions on its own computer at once, "Look around" and "Tidy up",
 /// and hold on once the person is being asked for both: the session that asks, and what it shows.
 fn two_at_once(own: &Client, updates: &Receiver<Update>) -> (SessionId, Request) {

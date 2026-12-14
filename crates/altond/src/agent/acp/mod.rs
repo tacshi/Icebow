@@ -1330,7 +1330,7 @@ impl<F: Fn(u64, Did)> Runner<F> {
             self.active_said = None;
             self.start.words.clear();
             self.doing = Doing::Idle;
-            (self.did)(turn, Did::Failed(message));
+            (self.did)(turn, Did::Failed { why: message, retryable: false });
             self.lost();
             return Ok(());
         }
@@ -1348,11 +1348,7 @@ impl<F: Fn(u64, Did)> Runner<F> {
                     self.read_only_continuations += 1;
                     (self.did)(
                         turn,
-                        Did::Step {
-                            text: "Continuing without blocked command".into(),
-                            detail: None,
-                            update: false,
-                        },
+                        Did::Step { text: "Continuing without blocked command".into(), detail: None, update: false },
                     );
                     self.follow.push_back(Said {
                         turn,
@@ -1371,7 +1367,7 @@ impl<F: Fn(u64, Did)> Runner<F> {
                     self.read_only_denied = None;
                     self.start.words.clear();
                     self.doing = Doing::Idle;
-                    (self.did)(turn, Did::Failed(why.to_owned()));
+                    (self.did)(turn, Did::Failed { why: why.to_owned(), retryable: false });
                     return Ok(());
                 }
                 EmptyPromptEnd::Finish => {}
@@ -1608,7 +1604,7 @@ pub(super) async fn run(
         }
         let did = match unable(&why) {
             Some((out, said)) => Did::Out { out, said },
-            None => Did::Failed(format!("{why:#}")),
+            None => Did::Failed { why: format!("{why:#}"), retryable: wire::worth_retrying(&why) },
         };
         (runner.did)(runner.last, did);
     }
@@ -1999,7 +1995,10 @@ mod tests {
         };
 
         // `$/cancel_request` prunes matching pending permission request.
-        runner.heard(Heard::Told { method: "$/cancel_request".into(), params: json!({ "requestId": 99 }) }).await.unwrap();
+        runner
+            .heard(Heard::Told { method: "$/cancel_request".into(), params: json!({ "requestId": 99 }) })
+            .await
+            .unwrap();
         assert!(runner.pending.is_empty());
 
         // ACP v2 `session/prompt` ack returns `{ messageId }` and keeps the turn running.
@@ -2037,6 +2036,9 @@ mod tests {
             "error": { "code": -32000, "message": "Authentication required" }
         }))
         .unwrap_err();
-        assert_eq!(unable(&anyhow::Error::new(err)), Some((crate::agent::Out::Refused, "Authentication required".into())));
+        assert_eq!(
+            unable(&anyhow::Error::new(err)),
+            Some((crate::agent::Out::Refused, "Authentication required".into()))
+        );
     }
 }

@@ -722,6 +722,7 @@ mod tests {
             pinned: false,
             context_usage: None,
             draft,
+            recovery: None,
         }
     }
 

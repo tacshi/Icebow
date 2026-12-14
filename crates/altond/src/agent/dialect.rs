@@ -360,8 +360,7 @@ mod tests {
         assert_eq!(parsed["tools"]["update_plan"]["enabled"], true);
 
         // Explicit user override of `tools.update_plan.enabled` is respected.
-        let explicit_off =
-            vec![("CODEX_CONFIG", OsString::from(r#"{"tools":{"update_plan":{"enabled":false}}}"#))];
+        let explicit_off = vec![("CODEX_CONFIG", OsString::from(r#"{"tools":{"update_plan":{"enabled":false}}}"#))];
         let merged_off: BTreeMap<String, OsString> =
             Dialect::merge_spawn_env(&cmd, &explicit_off).into_iter().collect();
         let parsed_off: Value = serde_json::from_str(merged_off["CODEX_CONFIG"].to_str().unwrap()).unwrap();

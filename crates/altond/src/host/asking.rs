@@ -273,6 +273,23 @@ impl Asking {
         Ok(Ended::Now)
     }
 
+    /// Stops the session's turn that stopped by itself, saying `says`, with Alton's recovery of it
+    /// kept as it stops.
+    pub(super) fn end_by_itself(
+        &self,
+        session: &SessionId,
+        says: &str,
+        recovery: Option<&alton_proto::Recovery>,
+    ) -> Result<Ended> {
+        let mut asked = self.lock();
+        asked.remove(session);
+        let ended = self.shared.store().stop_by_itself(session, says, recovery)?;
+        drop(asked);
+        let Some(event) = ended else { return Ok(Ended::Before) };
+        self.shared.tell(Change::Shell(event));
+        Ok(Ended::Now)
+    }
+
     /// The agent works on its own again, saying `says`; a session that asks shows that until it is
     /// answered, and then goes on.
     pub(super) fn woke(&self, session: &SessionId, says: &str) -> Result<()> {

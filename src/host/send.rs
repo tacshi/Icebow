@@ -711,6 +711,7 @@ impl Host {
             pinned: false,
             context_usage: None,
             draft: None,
+            recovery: None,
             id: SessionId(STARTING_ID.to_owned()),
             title: title.clone(),
             asked: Some(title),
@@ -1145,6 +1146,7 @@ mod tests {
             pinned: false,
             context_usage: None,
             draft: None,
+            recovery: None,
         }
     }
 

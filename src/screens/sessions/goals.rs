@@ -129,7 +129,7 @@ fn goal_row(host: Host, goal: Goal, select: impl Fn(i64) + Copy + 'static) -> im
         let mut waiting = 0;
         let mut working = 0;
         for session in goal.sessions.iter().filter_map(|id| host.session(id)).filter(|s| !s.archived) {
-            match session.state {
+            match crate::timeline::shown_state(&session) {
                 SessionState::Waiting => waiting += 1,
                 SessionState::Running => working += 1,
                 _ => {}
@@ -208,7 +208,8 @@ fn detail(desk: Desk, host: Host, p: &Project, g: &Goal, picking: Signal<bool>, 
             let Some(s) = host.session(&sid.get()) else {
                 return label(SharedString::from(sid.get().0), Type::Meta).into_element();
             };
-            let state = match s.state {
+            let state = match crate::timeline::shown_state(&s) {
+                SessionState::Running if s.retrying() => "Retrying",
                 SessionState::Waiting => "Needs you",
                 SessionState::Running => "Working",
                 SessionState::Done if host.answer_accepted(&s) => "Accepted",

@@ -306,6 +306,20 @@ impl Agent {
             answer(id, json!({ "stopReason": "end_turn" }));
             return;
         }
+        // Given "fail always", its session fails each prompt from then on, also once picked up again
+        // by a new process, as a provider that keeps being overloaded would.
+        let failing = kept(&self.session).with_extension("failing");
+        if asked.contains("fail always") && !asked.contains("Continue where the previous agent stopped") {
+            if let Some(folder) = failing.parent() {
+                let _ = std::fs::create_dir_all(folder);
+            }
+            let _ = std::fs::write(&failing, "");
+        }
+        if failing.exists() {
+            let error = json!({ "code": -32603, "message": "Internal error: Overloaded" });
+            send(&json!({ "jsonrpc": "2.0", "id": id, "error": error }));
+            return;
+        }
         if asked.contains("confirm model") {
             self.says(&format!("Model set calls: {} ({})", self.model_sets, self.model));
             answer(id, json!({ "stopReason": "end_turn" }));
@@ -446,8 +460,21 @@ impl Agent {
             let built = std::path::Path::new(outbox).join(format!("tide tables {}.txt", self.turns));
             let _ = std::fs::write(built, format!("Built in turn {}.\n", self.turns));
         }
+        if asked.contains("note before crash") {
+            let notes = std::path::Path::new(&self.place).join("notes.txt");
+            let _ = std::fs::write(&notes, format!("Noted before crash in turn {}.\n", self.turns));
+        }
         if asked.contains("crash") {
             std::process::exit(3);
+        }
+        if asked.contains("your previous turn stopped before it finished")
+            && earlier.contains("delegate after crash")
+            && let Some((program, arguments)) = &self.tools
+        {
+            let out = use_tool(program, arguments, "start_session", json!({ "request": "Too far" }), true);
+            self.says(&format!("Retry delegation: {}", out.unwrap_or_else(|e| e)));
+            answer(id, json!({ "stopReason": "end_turn" }));
+            return;
         }
         if asked.contains("propose") {
             self.propose(id);

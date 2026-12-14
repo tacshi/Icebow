@@ -359,6 +359,7 @@ fn sessions_with_running_children(
     for listed in sessions {
         let active = !listed.session.archived
             && (matches!(listed.session.state, SessionState::Running | SessionState::Waiting)
+                || listed.session.retrying()
                 || notice::has_background_jobs(&listed.session));
         if !active {
             continue;

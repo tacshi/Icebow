@@ -77,7 +77,7 @@ impl Sessions {
         self.failover_tried.lock().unwrap_or_else(|poisoned| poisoned.into_inner()).remove(session);
     }
 
-    fn record_failover_tried(
+    pub(super) fn record_failover_tried(
         &self,
         session: &SessionId,
         choice: &str,
@@ -98,6 +98,7 @@ impl Sessions {
     /// automatically when `auto_failover` is enabled and a healthy fallback exists, or waits for
     /// the agent to work again.
     pub(super) fn out(self: &Arc<Self>, session: &SessionId, out: Out, said: String) -> tokio::task::JoinHandle<()> {
+        self.forget_recovery(session);
         let choice = self.setup.choice_for(session);
         let live = self.live().get(session).map(|live| live.name.clone()).filter(|name| !name.is_empty());
         let name = live.or_else(|| self.setup.taking_by(&choice).map(|(name, _)| name)).unwrap_or_default();

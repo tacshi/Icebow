@@ -160,6 +160,7 @@ impl Pushes {
                     && !summary.archived
                 {
                     if matches!(summary.state, SessionState::Running | SessionState::Waiting)
+                        || summary.retrying()
                         || notice::has_background_jobs(&summary)
                     {
                         return true;
@@ -259,6 +260,7 @@ impl Pushes {
                             .filter(|_| !session.archived);
                         if !session.archived
                             && (matches!(session.state, SessionState::Running | SessionState::Waiting)
+                                || session.retrying()
                                 || notice::has_background_jobs(&session))
                         {
                             for ancestor in seen.ancestors(&session.id) {

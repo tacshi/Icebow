@@ -1169,7 +1169,7 @@ fn orchestration_links_a_regular_members_worktree_without_taking_ownership() {
         .start_for_goal("Review", "", &projects, taken(), None, Some(GoalStart::Worker(1, vec![(0, tree.clone())])))
         .unwrap();
     let worker = SessionId("w2".into());
-    assert_eq!(store.folders(&worker).unwrap(), [tree.at.clone()]);
+    assert_eq!(store.folders(&worker).unwrap(), std::slice::from_ref(&tree.at));
     assert!(!store.worktrees(&worker).unwrap()[0].made);
     assert!(store.worktrees(&parent).unwrap()[0].made);
     assert_eq!(store.goal_context(&worker).unwrap(), "- Launch");

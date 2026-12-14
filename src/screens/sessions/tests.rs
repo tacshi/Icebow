@@ -4,7 +4,10 @@ use alton_proto::HostSettings;
 use super::{
     chrome::{list_away_for, show_in_quota_strip, updates_of},
     composer::{self, ways_on},
-    feed::{StoppedResumeKind, fallback_agents, paused_failover_note, projects_line, stopped_resume_kind},
+    feed::{
+        StoppedResumeKind, fallback_agents, gave_up_failover_note, paused_failover_note, projects_line, stopped_line,
+        stopped_resume_kind,
+    },
     pages::keep_order,
 };
 use crate::ui::{Adding, Updates, Updating};
@@ -218,6 +221,52 @@ fn stopped_resume_kind_distinguishes_interrupted_user_stopped_and_suppressed_sta
 
     let done = alton_proto::SessionSummary { state: alton_proto::SessionState::Done, ..base };
     assert_eq!(stopped_resume_kind(&done), None);
+}
+
+#[test]
+fn a_turn_that_stopped_by_itself_says_when_alton_retries_it_or_that_retrying_did_not_help() {
+    use alton_proto::{Recovery, SessionId, SessionState, SessionSummary};
+
+    use super::inbox::{gone, shown_state, when_line};
+
+    let recovery = Recovery {
+        turn: 1,
+        attempts: 0,
+        limit: 2,
+        why: "The agent stopped unexpectedly".into(),
+        retry_ms: 11_000,
+        given_up: false,
+    };
+    let waits = SessionSummary {
+        state: SessionState::Stopped,
+        settled: false,
+        says: "The agent stopped unexpectedly.".into(),
+        recovery: Some(recovery.clone()),
+        ..gone(&SessionId("w1".into()))
+    };
+    assert_eq!(stopped_resume_kind(&waits), Some(StoppedResumeKind::Retrying));
+    assert_eq!(stopped_line(&waits, 1_000.0), "The agent stopped unexpectedly. Alton retries in a moment (1 of 2).");
+    let later = Recovery { retry_ms: 1_000 + 3 * 60_000, ..recovery.clone() };
+    let later = SessionSummary { recovery: Some(later), ..waits.clone() };
+    assert_eq!(stopped_line(&later, 1_000.0), "The agent stopped unexpectedly. Alton retries in 3m (1 of 2).");
+    assert_eq!(shown_state(&waits), SessionState::Running, "a retry that waits reads as work going on");
+    assert_eq!(when_line(&waits, 1_000.0), "Retrying");
+
+    let left = Recovery { attempts: 2, retry_ms: 0, given_up: true, ..recovery.clone() };
+    let left = SessionSummary { recovery: Some(left), ..waits.clone() };
+    assert_eq!(stopped_resume_kind(&left), Some(StoppedResumeKind::Primary));
+    assert_eq!(stopped_line(&left, 1_000.0), "The agent stopped unexpectedly. It stopped again after 2 retries.");
+    assert_eq!(shown_state(&left), SessionState::Waiting, "a session Alton gave up on needs the person");
+
+    let running = Recovery { attempts: 1, retry_ms: 0, ..recovery };
+    let just_stopped = SessionSummary { recovery: Some(running), ..waits };
+    assert_eq!(stopped_line(&just_stopped, 1_000.0), "The agent stopped unexpectedly.");
+    assert_eq!(shown_state(&just_stopped), SessionState::Stopped);
+
+    assert_eq!(
+        gave_up_failover_note("Claude Code", "Codex", 1),
+        "Retrying Claude Code did not help. Codex picks up from what came before."
+    );
 }
 
 #[test]

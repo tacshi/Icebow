@@ -303,6 +303,7 @@ fn each_computer_is_told_with_its_agents_projects_and_sessions_and_one_not_reach
         pinned: false,
         context_usage: None,
         draft: None,
+        recovery: None,
         id: SessionId("w2".into()),
         title: "Fix the\ntax totals".into(),
         asked: None,
@@ -488,6 +489,7 @@ fn list_computers_surfaces_config_running_tasks_filters_and_cached_offline_peers
         pinned: false,
         context_usage: None,
         draft: None,
+        recovery: None,
     };
     let done_session = SessionSummary {
         id: SessionId("w2".into()),

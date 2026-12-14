@@ -362,9 +362,18 @@ pub(super) fn auto_allow_read_only(call: &Value) -> Option<&'static str> {
 }
 
 const CALL_IDS: [&str; 1] = ["claudecode/toolUseId"];
+pub(crate) const ANON_CALL_PREFIX: &str = "alton-anon-";
+static ANON_CALL_SEQ: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
 
 fn call_id(meta: &Value) -> Option<String> {
     CALL_IDS.iter().find_map(|key| meta[*key].as_str()).map(str::to_owned)
+}
+
+fn busy_call_id(call: Option<String>) -> Option<String> {
+    call.or_else(|| {
+        let seq = ANON_CALL_SEQ.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        Some(format!("{ANON_CALL_PREFIX}{}-{seq}", std::process::id()))
+    })
 }
 
 struct Telling<'a> {
@@ -379,7 +388,7 @@ impl<'a> Telling<'a> {
     }
 
     fn busy_text(home: &'a Path, session: &'a SessionId, text: &str, call: Option<String>) -> Option<Self> {
-        let telling = Self { home, session, call };
+        let telling = Self { home, session, call: busy_call_id(call) };
         telling.tell(Some(text));
         Some(telling)
     }

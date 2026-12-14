@@ -44,7 +44,9 @@ CREATE TABLE IF NOT EXISTS sessions (
     role_hooks_muted INTEGER,
     pinned INTEGER NOT NULL DEFAULT 0,
     context_usage TEXT,
-    draft TEXT
+    draft TEXT,
+    -- JSON-encoded Recovery while Alton retries a turn that stopped by itself.
+    recovery TEXT
 );
 -- The devices this host trusts, each by its own key on the link.
 CREATE TABLE IF NOT EXISTS devices (id TEXT PRIMARY KEY, name TEXT NOT NULL, added_ms INTEGER NOT NULL, given TEXT);
@@ -233,6 +235,7 @@ const COLUMN_MIGRATIONS: &[(&str, &str, &str)] = &[
     ("plugin_cursors", "failed_attempts", "INTEGER NOT NULL DEFAULT 0"),
     ("sessions", "context_usage", "TEXT"),
     ("sessions", "draft", "TEXT"),
+    ("sessions", "recovery", "TEXT"),
     ("session_github_links", "linked_turn", "INTEGER NOT NULL DEFAULT 0"),
 ];
 

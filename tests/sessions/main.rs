@@ -12,6 +12,7 @@ mod asking;
 mod git;
 mod glance;
 mod line;
+mod recovery;
 mod settings;
 mod tools;
 mod welcome;

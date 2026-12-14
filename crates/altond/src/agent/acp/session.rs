@@ -532,9 +532,6 @@ mod tests {
         assert!(!session_capabilities(&v2_agent)["load"].is_null());
         let logins = terminal_logins(&v2_agent);
         assert_eq!(logins.len(), 1);
-        assert_eq!(
-            logins[0].env,
-            BTreeMap::from([("ACP_INTERACTIVE_LOGIN".to_owned(), "1".to_owned())])
-        );
+        assert_eq!(logins[0].env, BTreeMap::from([("ACP_INTERACTIVE_LOGIN".to_owned(), "1".to_owned())]));
     }
 }

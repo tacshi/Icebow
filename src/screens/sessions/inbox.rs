@@ -11,7 +11,7 @@ use std::{
     time::Duration,
 };
 
-use alton_proto::{Call, CiState, PrOffer, SessionId, SessionState, SessionSummary};
+use alton_proto::{Call, SessionId, SessionState, SessionSummary};
 use nsh_base::theme;
 use nsh_core::prelude::*;
 
@@ -20,7 +20,7 @@ use crate::{
     desk::{Desk, Listed, begun as session_begun},
     host::Host,
     keybindings::{ActionId, Keybindings, RemoteMode, RemoteNavHandlers, RemoteNavPriority},
-    timeline::{self, brief},
+    timeline::brief,
     ui::{
         Act, Corner, Face, Icon, Ink, Origin, RowSwipes, STRONG, SessionRow, Size, SwipeAct, SwipeTone, Tone, Type,
         Variant, button, corner, fold, group, icon, ink, label, mono, offering,
@@ -39,7 +39,7 @@ const SEARCH_SYNC_DEBOUNCE: Duration = Duration::from_millis(200);
 type Holds = fn(Desk, &Listed) -> bool;
 
 fn ended(session: &SessionSummary) -> bool {
-    matches!(session.state, SessionState::Done | SessionState::Stopped)
+    matches!(session.state, SessionState::Done | SessionState::Stopped) && !session.retrying()
 }
 
 /// Whether a session rests in the list: its turn ended, nothing its agent started runs on, and it
@@ -1052,6 +1052,7 @@ pub(super) fn face(
 pub(super) fn when_line(session: &SessionSummary, now_ms: f64) -> SharedString {
     match shown_state(session) {
         SessionState::Waiting => "Needs you".into(),
+        SessionState::Running if session.retrying() => "Retrying".into(),
         SessionState::Running if ended(session) => "In the background".into(),
         SessionState::Running if session.since_ms == 0 => SharedString::default(),
         SessionState::Running => brief(now_ms, session.since_ms).into(),
@@ -1062,26 +1063,7 @@ pub(super) fn when_line(session: &SessionSummary, now_ms: f64) -> SharedString {
     }
 }
 
-/// How the list shows a session: one whose turn ended and that offers the person something to say
-/// yes or no to waits for them, as one that asks does, until they settle or archive it; one whose
-/// agent left something running in the background still works.
-pub(super) fn shown_state(session: &SessionSummary) -> SessionState {
-    let put_away = session.settled || session.archived;
-    match session.state {
-        SessionState::Done | SessionState::Stopped if offers(session) && !put_away => SessionState::Waiting,
-        SessionState::Done | SessionState::Stopped if timeline::in_background(session) > 0 => SessionState::Running,
-        state => state,
-    }
-}
-
-/// Whether a session offers what waits on the person's yes or no: to watch the CI of its push, to
-/// open a pull request for its branch, or what the watch on its pull request found, such as checks
-/// to fix or a merge to confirm.
-fn offers(session: &SessionSummary) -> bool {
-    let pushed = session.ci.as_ref().is_some_and(|ci| matches!(ci.state, CiState::Offered | CiState::PrOffered));
-    let watched = session.pr_watch.as_ref().and_then(|watch| watch.pending_offer.as_ref());
-    pushed || watched.is_some_and(|offer| !matches!(offer, PrOffer::Unknown))
-}
+pub(super) use crate::timeline::shown_state;
 
 /// What stands for a session its computer no longer lists, while its row or its open view goes:
 /// stopped and settled, with nothing in it.
@@ -1090,6 +1072,7 @@ pub(super) fn gone(id: &SessionId) -> SessionSummary {
         pinned: false,
         context_usage: None,
         draft: None,
+        recovery: None,
         id: id.clone(),
         title: String::new(),
         asked: None,
@@ -1127,6 +1110,8 @@ pub(super) fn gone(id: &SessionId) -> SessionSummary {
 
 #[cfg(test)]
 mod tests {
+    use alton_proto::{CiState, PrOffer};
+
     use super::*;
 
     #[test]
@@ -1157,6 +1142,25 @@ mod tests {
         };
         let serving = SessionSummary { tasks: vec![task], ..of(SessionState::Done, 0, since(3.0)) };
         assert_eq!(when_line(&serving, now), "In the background");
+
+        let retrying = SessionSummary {
+            settled: false,
+            recovery: Some(alton_proto::Recovery {
+                turn: 1,
+                attempts: 0,
+                limit: 2,
+                why: "The agent stopped unexpectedly.".into(),
+                retry_ms: 5_000,
+                given_up: false,
+            }),
+            ..of(SessionState::Stopped, since(1.0), since(0.1))
+        };
+        assert!(!ended(&retrying));
+        let keys: Vec<&str> = acts(&retrying, false, false).into_iter().map(|a| a.key).collect();
+        assert!(
+            !keys.contains(&SETTLE) && !keys.contains(&ARCHIVE),
+            "retrying row must not offer Settle/Archive: {keys:?}"
+        );
     }
 
     #[test]

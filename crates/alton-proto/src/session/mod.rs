@@ -258,6 +258,60 @@ pub struct SessionSummary {
     /// Unsent composer draft text synced across devices for this session.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub draft: Option<SessionDraft>,
+    /// Alton's retries of a turn that stopped by itself, from the first such stop until a turn
+    /// ends well or the person takes over.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub recovery: Option<Recovery>,
+}
+
+impl SessionSummary {
+    /// Whether the session is stopped only until Alton retries its turn.
+    pub fn retrying(&self) -> bool {
+        self.state == SessionState::Stopped && self.recovery.as_ref().is_some_and(Recovery::waits)
+    }
+
+    /// Whether Alton retried this session's turn as often as it does and left it stopped.
+    pub fn gave_up(&self) -> bool {
+        self.state == SessionState::Stopped
+            && !self.settled
+            && !self.archived
+            && self.recovery.as_ref().is_some_and(|recovery| recovery.given_up)
+    }
+
+    /// Whether Alton still retries this session's turn: a retry waits or runs.
+    pub fn recovering(&self) -> bool {
+        self.recovery.as_ref().is_some_and(|recovery| !recovery.given_up)
+    }
+}
+
+/// Alton's retries of a turn that stopped by itself: its agent went, failed, or made no progress,
+/// or the host stopped while it ran.
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub struct Recovery {
+    /// The turn that first stopped by itself. Retries go on in the turns after it.
+    pub turn: u64,
+    /// Retries begun so far.
+    #[serde(default)]
+    pub attempts: u32,
+    /// Retries Alton makes before it leaves the session to the person.
+    #[serde(default)]
+    pub limit: u32,
+    /// Why the turn stopped, the last time it did.
+    pub why: String,
+    /// When the next retry begins, while one waits: 0 while a retry runs, or once Alton stopped
+    /// retrying.
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub retry_ms: u64,
+    /// Alton stopped retrying and left the session to the person.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub given_up: bool,
+}
+
+impl Recovery {
+    /// Whether a retry waits to begin.
+    pub fn waits(&self) -> bool {
+        self.retry_ms > 0
+    }
 }
 
 /// Maximum UTF-8 byte length accepted for a synced session draft.

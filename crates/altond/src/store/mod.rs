@@ -105,6 +105,16 @@ pub(crate) struct Left {
     pub head: Option<String>,
 }
 
+/// A session whose turn the host's stopping interrupted.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct Interrupted {
+    pub session: SessionId,
+    /// When it last moved.
+    pub moved_ms: u64,
+    /// Its agent worked then, rather than waited on the person.
+    pub worked: bool,
+}
+
 #[derive(Debug, Clone, Copy)]
 pub(crate) struct Failed<'a> {
     pub says: &'a str,
@@ -283,7 +293,7 @@ pub(super) const SUMMARY: &str = "SELECT id, title, state, says, updated_ms,
             'title', title, 'url', url, 'canvas', canvas))
         FROM (SELECT plugin, item_id, kind_label, title, url, canvas
               FROM session_plugin_links WHERE session_id = sessions.id ORDER BY linked_ms)),
-    context_usage, draft
+    context_usage, draft, recovery
     FROM sessions";
 
 fn agents_from(kept: Option<String>) -> Vec<String> {
@@ -365,6 +375,7 @@ pub(super) fn summary(row: &rusqlite::Row<'_>) -> rusqlite::Result<SessionSummar
         pinned: row.get(31)?,
         context_usage: row.get::<_, Option<String>>(33)?.and_then(|kept| serde_json::from_str(&kept).ok()),
         draft: row.get::<_, Option<String>>(34)?.and_then(|kept| serde_json::from_str(&kept).ok()),
+        recovery: row.get::<_, Option<String>>(35)?.and_then(|kept| serde_json::from_str(&kept).ok()),
     })
 }
 
@@ -744,19 +755,36 @@ impl Store {
             tx.query_row("SELECT agents FROM sessions WHERE id = ?1", [id], |r| r.get(0)).optional()?.flatten();
         let history = push_agent(agents_from(prior), taken.agent);
         let kept_agents = (!history.is_empty()).then(|| serde_json::to_string(&history)).transpose()?;
+        let continues = !matches!(said, Item::Said { .. });
         let place = tx
             .query_row(
                 "UPDATE sessions SET state = 'running', settled = 0,
                  settled_turns = CASE WHEN settled != 0 THEN turns ELSE settled_turns END,
                  next = NULL, items = items + 1, turns = turns + 1,
-                 says = ?2, updated_ms = ?3, since_ms = ?3, agent = ?4, agents = coalesce(?6, agents), archived = 0,
+                 says = ?2, updated_ms = ?3,
+                 since_ms = CASE WHEN ?7 AND since_ms > 0 THEN since_ms ELSE ?3 END,
+                 agent = ?4, agents = coalesce(?6, agents), archived = 0,
                  hops = ?5, paused = NULL
                  WHERE id = ?1 AND state NOT IN ('running', 'waiting') RETURNING items",
-                params![id, says, now_ms(), taken.agent, taken.hops, kept_agents],
+                params![id, says, now_ms(), taken.agent, taken.hops, kept_agents, continues],
                 seq,
             )
             .optional()?;
         let Some(place) = place else { return Ok(None) };
+        if continues {
+            let (turn, raw_handed): (i64, Option<String>) =
+                tx.query_row("SELECT turns, handed FROM sessions WHERE id = ?1", [id], |r| Ok((r.get(0)?, r.get(1)?)))?;
+            let turn = turn as u64;
+            if let Some(mut handed) = raw_handed.and_then(|s| serde_json::from_str::<alton_proto::Handed>(&s).ok())
+                && handed.changed_turn.unwrap_or(1) + 1 == turn
+            {
+                handed.changed_turn = Some(turn);
+                tx.execute(
+                    "UPDATE sessions SET handed = ?2 WHERE id = ?1",
+                    params![id, serde_json::to_string(&handed)?],
+                )?;
+            }
+        }
         if let Some(queued) = queued {
             let mut held = held_in(&tx, id)?;
             if held.first().and_then(|entry| entry["id"].as_str()) != Some(queued) {
@@ -794,7 +822,7 @@ impl Store {
                  settled_turns = CASE WHEN settled != 0 THEN turns ELSE settled_turns END,
                  next = NULL, items = items + 1, turns = turns + 1,
                  says = ?2, updated_ms = ?3, since_ms = ?3, agent = ?4, agents = coalesce(?6, agents), archived = 0,
-                 hops = ?5, paused = NULL
+                 hops = ?5, paused = NULL, recovery = NULL
                  WHERE id = ?1 AND state NOT IN ('running', 'waiting') RETURNING items",
                 params![id, says, now_ms(), taken.agent, taken.hops, kept_agents],
                 seq,
@@ -1000,7 +1028,7 @@ fn parse_paused_row(found: rusqlite::Result<(i64, String)>) -> Option<(SessionId
 
 fn update_resting_agent(db: &Connection, id: i64, name: &str, choice: &str) -> Result<bool> {
     let switched = db.execute(
-        "UPDATE sessions SET agent = ?2, agent_choice = ?3, agent_session = NULL, forks = 0, paused = NULL
+        "UPDATE sessions SET agent = ?2, agent_choice = ?3, agent_session = NULL, forks = 0, paused = NULL, recovery = NULL
          WHERE id = ?1 AND state NOT IN ('running', 'waiting')",
         params![id, name, choice],
     )?;

@@ -1684,6 +1684,7 @@ mod tests {
             pinned: false,
             context_usage: None,
             draft: None,
+            recovery: None,
         }
     }
 

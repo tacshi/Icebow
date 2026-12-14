@@ -276,6 +276,7 @@ mod tests {
                 pinned: false,
                 context_usage: None,
                 draft: None,
+                recovery: None,
                 id: SessionId(id.into()),
                 title: title.into(),
                 asked: None,

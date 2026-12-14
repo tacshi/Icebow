@@ -38,6 +38,7 @@ impl Sessions {
         if !self.store().switch_resting_agent(session, &name, &choice)? {
             bail!("It is working: switch its agent once it is done, or stop it first.")
         }
+        self.forget_recovery(session);
         drop(self.live().remove(session));
         let offered = self.setup.options_of(&name);
         let preferred = self.store().preferred(session)?;

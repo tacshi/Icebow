@@ -65,7 +65,17 @@ fn a_person_can_resume_an_interrupted_or_stopped_session_without_a_fake_user_mes
     let stopped = sessions_when(&updates, |sessions| sessions[0].state == SessionState::Stopped);
     assert_eq!(stopped[0].says, "Stopped by you.");
 
+    assert!(device.watch(&session));
     assert!(device.does(Call::Resume { session: session.clone() }));
+    until(&updates, |update| match update {
+        Update::Steps { session: of, steps }
+            if *of == session
+                && steps.iter().any(|step| step.text == "Resumed where it stopped" && step.by != By::Person) =>
+        {
+            Some(())
+        }
+        _ => None,
+    });
     let done = sessions_when(&updates, |sessions| {
         sessions.iter().any(|s| s.id == session && s.state == SessionState::Done && s.turns >= 2)
     });
@@ -106,13 +116,13 @@ fn a_person_can_resume_an_interrupted_or_stopped_session_without_a_fake_user_mes
     assert!(device.does(Call::Resume { session: interrupted_id.clone() }));
     let resumed_steps = until(&updates, |update| match update {
         Update::Steps { session: of, steps }
-            if *of == interrupted_id && steps.iter().any(|step| step.text == "Resumed where it stopped") =>
+            if *of == interrupted_id && steps.iter().any(|step| step.text == "Retrying where it stopped (1 of 2)") =>
         {
             Some(steps.clone())
         }
         _ => None,
     });
-    let moment = resumed_steps.iter().find(|step| step.text == "Resumed where it stopped").unwrap();
+    let moment = resumed_steps.iter().find(|step| step.text == "Retrying where it stopped (1 of 2)").unwrap();
     assert_ne!(moment.by, By::Person);
     assert!(
         resumed_steps.iter().all(|step| !(step.by == By::Person && step.text.eq_ignore_ascii_case("continue"))),
@@ -401,6 +411,100 @@ fn a_host_that_restarts_keeps_its_sessions_and_marks_the_running_one_interrupted
     });
     assert_eq!(after[0].title, "Cut off by a restart");
     assert!(after[0].says.starts_with("Interrupted"), "{}", after[0].says);
+}
+
+#[test]
+fn a_turn_the_host_waits_to_retry_after_a_restart_is_left_alone_once_stopped() {
+    let home = home("retry-call-off");
+    let first = host(&home, 5_000);
+    let (device, updates) = device(&home);
+    connected(&updates);
+    device.send("Cut off, then left", &[], None, None);
+    let session = sessions_when(&updates, |sessions| !sessions.is_empty())[0].id.clone();
+    drop(first);
+    until(&updates, |update| matches!(update, Update::Link(Link::Lost(_) | Link::NoHost)).then_some(()));
+    let _second = host(&home, 5);
+    connected(&updates);
+    let waits = sessions_when(&updates, |sessions| sessions.first().is_some_and(|known| known.retrying()));
+    let recovery = waits[0].recovery.clone().expect("the interrupted turn waits to be retried");
+    assert_eq!(recovery.why, "Interrupted: the host stopped while this was running.");
+    assert_eq!((recovery.turn, recovery.attempts), (1, 0));
+    let awake = |wanted: bool| {
+        assert!(device.does(Call::Settings {}));
+        until(&updates, |update| match update {
+            Update::Settings(settings) if settings.awake_now == wanted => Some(()),
+            _ => None,
+        });
+    };
+    awake(true);
+    assert!(device.does(Call::Stop { session: session.clone() }), "a stop calls the retry off");
+    let left = sessions_when(&updates, |sessions| {
+        sessions.first().is_some_and(|known| known.state == SessionState::Stopped && known.recovery.is_none())
+    });
+    assert!(!left[0].retrying() && !left[0].gave_up());
+    assert_eq!(left[0].turns, 1, "no retry began");
+    awake(false);
+}
+
+#[test]
+fn retry_now_runs_the_waiting_retry_immediately_preserving_attempt_count() {
+    let home = home("retry-now");
+    let first = host(&home, 5_000);
+    let (device, updates) = device(&home);
+    connected(&updates);
+    device.send("Cut off, then retried at once", &[], None, None);
+    let session = sessions_when(&updates, |sessions| !sessions.is_empty())[0].id.clone();
+    drop(first);
+    until(&updates, |update| matches!(update, Update::Link(Link::Lost(_) | Link::NoHost)).then_some(()));
+    let _second = host(&home, 5);
+    connected(&updates);
+    sessions_when(&updates, |sessions| sessions.first().is_some_and(|known| known.retrying()));
+    assert!(device.does(Call::Resume { session: session.clone() }), "Retry now uses Call::Resume while retrying");
+    let done = sessions_when(&updates, |sessions| {
+        sessions.first().is_some_and(|known| known.state == SessionState::Done && known.turns == 2)
+    });
+    assert_eq!(done[0].recovery, None);
+    assert!(device.watch(&session));
+    until(&updates, |update| match update {
+        Update::Steps { session: of, steps }
+            if *of == session && steps.iter().any(|step| step.text == "Retrying where it stopped (1 of 2)") =>
+        {
+            Some(())
+        }
+        _ => None,
+    });
+}
+
+#[test]
+fn a_queued_message_waits_for_the_interrupted_turn_to_recover_before_running() {
+    let home = home("retry-before-held");
+    let first = host(&home, 5_000);
+    let (device, updates) = device(&home);
+    connected(&updates);
+    device.send("First turn", &[], None, None);
+    let session =
+        sessions_when(&updates, |s| s.first().is_some_and(|k| k.state == SessionState::Running))[0].id.clone();
+    device.send("Afterwards", &[], Some(&session), None);
+    sessions_when(&updates, |s| s.first().is_some_and(|k| k.held.len() == 1));
+    drop(first);
+    until(&updates, |update| matches!(update, Update::Link(Link::Lost(_) | Link::NoHost)).then_some(()));
+    let _second = host(&home, 0);
+    connected(&updates);
+    let done = sessions_when(&updates, |sessions| {
+        sessions.first().is_some_and(|k| k.state == SessionState::Done && k.turns == 3 && k.held.is_empty())
+    });
+    assert!(done[0].says.contains("Afterwards"), "{}", done[0].says);
+    assert!(device.watch(&session));
+    until(&updates, |update| match update {
+        Update::Steps { session: of, steps }
+            if *of == session
+                && steps.iter().any(|step| step.text == "Retrying where it stopped (1 of 2)")
+                && steps.iter().any(|step| step.text == "Afterwards") =>
+        {
+            Some(())
+        }
+        _ => None,
+    });
 }
 
 #[test]

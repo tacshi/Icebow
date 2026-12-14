@@ -1,4 +1,4 @@
-use std::time::Duration;
+use std::{collections::BTreeMap, time::Duration};
 
 use alton_client::{Client, Link, Update};
 use alton_proto::{Call, ErrandState, Event, HostSettings, Item, Saying, SessionId, SessionState, SessionSummary};
@@ -75,8 +75,10 @@ impl Mine {
     }
 }
 
+/// Whether the session that asked was stopped for good: not one that only waits for Alton to retry
+/// its turn, whose errands go on meanwhile.
 fn stopped(change: &Change, session: &SessionId) -> bool {
-    matches!(change, Change::Shell(Event::Session { session: now, .. }) if now.id == *session && now.state == SessionState::Stopped)
+    matches!(change, Change::Shell(Event::Session { session: now, .. }) if now.id == *session && now.state == SessionState::Stopped && !now.recovering())
 }
 
 pub(super) struct Following<'a> {
@@ -101,7 +103,9 @@ impl Following<'_> {
         let reached = tokio::time::sleep(REACH);
         let last_words = tokio::time::sleep(Duration::ZERO);
         tokio::pin!(reached, last_words);
-        let (mut theirs, mut mine, mut answer) = (self.aim.to.clone(), Mine::Unknown, None);
+        let (mut theirs, mut mine) = (self.aim.to.clone(), Mine::Unknown);
+        let mut origin_turn = None::<u64>;
+        let mut messages = BTreeMap::<u64, String>::new();
         let mut done = None::<SessionSummary>;
         loop {
             tokio::select! {
@@ -138,26 +142,32 @@ impl Following<'_> {
                             );
                             if mine == Mine::Unknown {
                                 mine = Mine::Turn(1);
+                                origin_turn = Some(1);
                             }
                         }
                         self.entry.now.send_modify(|errand| errand.session = Some(session.clone()));
                         theirs = Some(session);
                     }
-                    Update::Sent { turn: Some(turn), .. } => mine = Mine::Turn(turn),
+                    Update::Sent { turn: Some(turn), .. } => {
+                        mine = Mine::Turn(turn);
+                        origin_turn = Some(turn);
+                    }
                     Update::Sent { held: Some(held), tracks_delivery, .. } => {
                         if !tracks_delivery {
                             bail!("The request was queued. Update the target host to track its result.")
                         }
                         mine = Mine::Held { id: held, turn: None };
+                        origin_turn = None;
                     }
                     Update::Delivery { session, held, turn } if theirs.as_ref() == Some(&session)
                         && matches!(&mine, Mine::Held { id, .. } if id == &held) => {
                         let turn = turn.context("The queued request was withdrawn before it ran.")?;
                         mine = Mine::Held { id: held, turn: Some(turn) };
+                        origin_turn = Some(turn);
                     }
                     Update::Sessions(sessions) => latest = sessions,
-                    Update::Message { session, text, turn } if theirs.as_ref() == Some(&session) && mine.turn() == Some(turn) => {
-                        answer = Some(text)
+                    Update::Message { session, text, turn } if theirs.as_ref() == Some(&session) => {
+                        messages.insert(turn, text);
                     }
                     _ => {}
                 },
@@ -173,11 +183,12 @@ impl Following<'_> {
             {
                 // A failed dispatch restores the same message to the queue for another attempt.
                 *turn = None;
+                origin_turn = None;
                 if let Some(why) = &held.error {
                     self.entry.stands(ErrandState::NeedsYou, why.clone());
                     continue;
                 }
-                if session.state == SessionState::Stopped {
+                if session.state == SessionState::Stopped && !session.recovering() {
                     bail!(
                         "{} was stopped before it took this: it waits there until that session goes on.",
                         self.aim.called()
@@ -187,7 +198,15 @@ impl Following<'_> {
                     .stands(ErrandState::Working, format!("Waiting for {} to finish its turn.", self.aim.called()));
                 continue;
             }
-            let Some(turn) = mine.turn() else { continue };
+            let Some(mut turn) = mine.turn() else { continue };
+            let first_turn = origin_turn.unwrap_or(turn);
+            let answer = messages.range(first_turn..).next().map(|(_, text)| text.clone());
+            // A turn of theirs that stopped by itself goes on in the turn Alton retries it in, and
+            // ends as the last retry did.
+            if session.turns > turn && session.recovery.as_ref().is_some_and(|recovery| recovery.turn <= turn) {
+                turn = session.turns;
+                mine = Mine::Turn(turn);
+            }
             let state = if session.turns > turn { SessionState::Done } else { session.state };
             if session.turns < turn {
                 continue;
@@ -195,6 +214,10 @@ impl Following<'_> {
             match state {
                 SessionState::Running => self.entry.stands(ErrandState::Working, session.says.clone()),
                 SessionState::Waiting => self.entry.stands(ErrandState::NeedsYou, session.says.clone()),
+                SessionState::Stopped if session.recovering() => {
+                    let why = session.recovery.as_ref().map_or("", |recovery| recovery.why.as_str());
+                    self.entry.stands(ErrandState::Working, format!("Retrying where it stopped: {why}"));
+                }
                 SessionState::Stopped => bail!("{} stopped: {}", self.aim.called(), session.says),
                 SessionState::Done if answer.is_some() => {
                     done = Some(session.clone());
@@ -207,6 +230,9 @@ impl Following<'_> {
                 SessionState::Done => {}
             }
         }
+        let answer = origin_turn
+            .or_else(|| mine.turn())
+            .and_then(|first| messages.range(first..).next().map(|(_, text)| text.clone()));
         Ok((done.context("it was seen to be done")?, answer))
     }
 

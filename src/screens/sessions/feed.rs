@@ -90,9 +90,14 @@ pub(super) enum StoppedResumeKind {
     Primary,
     /// Deliberately stopped by the user (`"Stopped by you."`) — quieter default Resume action.
     Quiet,
+    /// Stopped by itself, and Alton retries it shortly: retry now, or call the retry off.
+    Retrying,
 }
 
 pub(super) fn stopped_resume_kind(session: &SessionSummary) -> Option<StoppedResumeKind> {
+    if session.retrying() && !session.settled && !session.archived {
+        return Some(StoppedResumeKind::Retrying);
+    }
     if session.state != SessionState::Stopped
         || session.paused.is_some()
         || session.settled
@@ -102,6 +107,52 @@ pub(super) fn stopped_resume_kind(session: &SessionSummary) -> Option<StoppedRes
         return None;
     }
     if session.says == "Stopped by you." { Some(StoppedResumeKind::Quiet) } else { Some(StoppedResumeKind::Primary) }
+}
+
+fn sentence(words: &str) -> String {
+    let words = words.trim();
+    if words.is_empty() || words.ends_with(['.', '!', '?', '\u{2026}']) {
+        words.to_owned()
+    } else {
+        format!("{words}.")
+    }
+}
+
+/// What a stopped session's strip says: why it stopped and, for a turn that stopped by itself,
+/// when Alton retries it or that its retries did not help.
+pub(super) fn stopped_line(session: &SessionSummary, now_ms: f64) -> String {
+    let Some(recovery) = session.recovery.as_ref().filter(|_| session.state == SessionState::Stopped) else {
+        return session.says.trim().to_owned();
+    };
+    let why = sentence(&recovery.why);
+    if recovery.waits() {
+        let left_ms = recovery.retry_ms as f64 - now_ms;
+        let when = if left_ms <= 60_000.0 {
+            "in a moment".to_owned()
+        } else {
+            format!("in {}", timeline::resets_in(now_ms, recovery.retry_ms))
+        };
+        return format!("{why} Alton retries {when} ({} of {}).", recovery.attempts + 1, recovery.limit);
+    }
+    if !recovery.given_up {
+        return session.says.trim().to_owned();
+    }
+    match recovery.attempts {
+        0 => why,
+        1 => format!("{why} It stopped again after a retry."),
+        n => format!("{why} It stopped again after {n} retries."),
+    }
+}
+
+pub(super) fn gave_up_failover_note(agent: &str, primary_name: &str, count: usize) -> String {
+    let head =
+        if agent.is_empty() { "Retrying did not help.".to_owned() } else { format!("Retrying {agent} did not help.") };
+    let tail = if count == 1 {
+        format!("{primary_name} picks up from what came before.")
+    } else {
+        "The next agent picks up from what came before.".to_owned()
+    };
+    format!("{head} {tail}")
 }
 
 pub(super) fn paused_failover_note(
@@ -371,7 +422,12 @@ fn opened_feed_live(
         },
     );
     let pr_watch_offer = github::offer_banner(host, gh, of);
-    let why = move || Some(of()).filter(|session| session.state == SessionState::Stopped).map(|session| session.says);
+    let why = move || {
+        Some(of()).filter(|session| session.state == SessionState::Stopped).map(|session| {
+            let now = host.now_ms();
+            stopped_line(&session, now)
+        })
+    };
     let resume_kind = computed(move || stopped_resume_kind(&of()));
     let stopped = when(
         move || why().is_some_and(|why| !why.is_empty()),
@@ -384,9 +440,10 @@ fn opened_feed_live(
                             return view().into_element();
                         };
                         let variant = match kind {
-                            StoppedResumeKind::Primary => Variant::Primary,
+                            StoppedResumeKind::Primary | StoppedResumeKind::Retrying => Variant::Primary,
                             StoppedResumeKind::Quiet => Variant::Default,
                         };
+                        let retrying = kind == StoppedResumeKind::Retrying;
                         let resuming = signal(false);
                         let active_sig = signal(false);
                         let active = move || active_sig.get();
@@ -413,25 +470,33 @@ fn opened_feed_live(
                             });
                             true
                         });
+                        let do_call_off = Rc::new(move || {
+                            if !host.ask(Call::Stop { session: id() }) {
+                                host.say("The host did not hear that.");
+                                return false;
+                            }
+                            true
+                        });
                         if let Some(kb) = current_keybindings() {
                             let card_id = kb.register_card(
                                 CardPriority::Offer,
                                 CardHandlers {
                                     primary: Some(do_resume.clone()),
+                                    reject: retrying.then(|| do_call_off.clone() as Rc<dyn Fn() -> bool>),
                                     choices: vec![do_resume.clone()],
                                     ..CardHandlers::default()
                                 },
                             );
                             effect(move || active_sig.set(kb.is_active_card(card_id)));
                         }
-                        let button_text = move || {
-                            if resuming.get() {
-                                SharedString::from("Resuming\u{2026}")
-                            } else {
-                                SharedString::from("Resume")
-                            }
+                        let (idle_text, busy_text, idle_name, busy_name) = if retrying {
+                            ("Retry now", "Retrying\u{2026}", "Retry now", "Retrying")
+                        } else {
+                            ("Resume", "Resuming\u{2026}", "Resume session", "Resuming session")
                         };
-                        bindable(
+                        let button_text =
+                            move || SharedString::from(if resuming.get() { busy_text } else { idle_text });
+                        let resume = bindable(
                             ActionId::CardPrimary,
                             icon_action_button(
                                 variant,
@@ -441,19 +506,25 @@ fn opened_feed_live(
                                 ActionId::CardPrimary,
                                 active,
                             )
-                            .test_id("resume-session")
+                            .test_id(if retrying { "retry-now" } else { "resume-session" })
                             .accessibility_label(move || {
-                                Some(SharedString::from(if resuming.get() {
-                                    "Resuming session"
-                                } else {
-                                    "Resume session"
-                                }))
+                                Some(SharedString::from(if resuming.get() { busy_name } else { idle_name }))
                             })
                             .disabled(move || resuming.get())
                             .on_press(move || {
                                 let _ = do_resume();
                             }),
-                        )
+                        );
+                        if !retrying {
+                            return resume.into_element();
+                        }
+                        let call_off = button(Variant::Default, Size::Sm, "Don't retry")
+                            .test_id("call-off-retry")
+                            .disabled(move || resuming.get())
+                            .on_press(move || {
+                                let _ = do_call_off();
+                            });
+                        view().flex_row().items_center().gap_2().child(call_off).child(resume).into_element()
                     })
                 },
             );
@@ -461,26 +532,32 @@ fn opened_feed_live(
         },
     );
     let dismissed_pause: Signal<Option<(SessionId, u64)>> = signal(None);
+    // A session waits for its agent (paused), or retrying its agent did not help (gave up): either
+    // way, another agent can go on with it.
     let paused_failover = computed(move || {
         let session = of();
         if session.state != SessionState::Stopped {
             return None;
         }
-        let paused = session.paused?;
-        if dismissed_pause.get().is_some_and(|(sid, since)| sid == session.id && since == paused.since_ms) {
+        let (since, from) = match (&session.paused, &session.recovery) {
+            (Some(paused), _) => (paused.since_ms, paused.agent.clone()),
+            (None, Some(recovery)) if session.gave_up() => (recovery.turn, String::new()),
+            _ => return None,
+        };
+        if dismissed_pause.get().is_some_and(|(sid, dismissed)| sid == session.id && dismissed == since) {
             return None;
         }
         let order = host.settings().map(|s| s.failover_order).unwrap_or_default();
-        let candidates = fallback_agents(&host.agents(), &session.agent, &paused.agent, &order);
+        let candidates = fallback_agents(&host.agents(), &session.agent, &from, &order);
         if candidates.is_empty() {
             return None;
         }
-        Some((session.id, paused, candidates))
+        Some((session.id, session.paused, session.agent, since, candidates))
     });
     let failover_shape = computed(move || {
-        let (sid, paused, candidates) = paused_failover.get()?;
+        let (sid, _, _, since, candidates) = paused_failover.get()?;
         let list: Vec<(String, String)> = candidates.into_iter().map(|a| (a.id, a.name)).collect();
-        Some((sid, paused.since_ms, list))
+        Some((sid, since, list))
     });
     let failover_offer = when(
         move || failover_shape.with(Option::is_some),
@@ -498,8 +575,11 @@ fn opened_feed_live(
                 let what = move || {
                     paused_failover
                         .get()
-                        .map(|(_, paused, list)| {
-                            SharedString::from(paused_failover_note(&paused, host.now_ms(), &list[0].name, list.len()))
+                        .map(|(_, paused, agent, _, list)| {
+                            SharedString::from(match paused {
+                                Some(paused) => paused_failover_note(&paused, host.now_ms(), &list[0].name, list.len()),
+                                None => gave_up_failover_note(&agent, &list[0].name, list.len()),
+                            })
                         })
                         .unwrap_or_default()
                 };
@@ -689,7 +769,7 @@ fn opened_feed_live(
         .child(ci_offer)
         .child(pr_offer)
         .child(pr_watch_offer)
-        .child(queued(host, id, live));
+        .child(queued(host, id, move || live() || of().retrying()));
     let hide_latest =
         move || quoting.active() || (!in_stage && desk.drafts().quotes().with(|quotes| !quotes.is_empty()));
     let feed = if in_stage {

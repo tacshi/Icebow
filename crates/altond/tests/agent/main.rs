@@ -737,6 +737,111 @@ fn an_agent_that_cannot_start_or_goes_is_said_in_the_session() {
     assert!(says.starts_with("`no-such-agent-program` could not be started"), "{says}");
 }
 
+fn session_when(
+    updates: &Receiver<Update>,
+    session: &SessionId,
+    done: impl Fn(&SessionSummary) -> bool,
+) -> SessionSummary {
+    sessions_when(updates, |sessions| sessions.iter().any(|known| known.id == *session && done(known)))
+        .into_iter()
+        .find(|known| known.id == *session)
+        .unwrap()
+}
+
+#[test]
+fn a_turn_whose_agent_goes_is_retried_where_it_stopped() {
+    let (home, _host, device, updates, storefront) = bench("retry-gone");
+    device.send("Build it, then crash", std::slice::from_ref(&storefront.id), None, None);
+    let session = started(&updates);
+    let waits = session_when(&updates, &session, SessionSummary::retrying);
+    assert_eq!(waits.says, "The agent stopped unexpectedly.");
+    let recovery = waits.recovery.expect("a retry waits");
+    assert_eq!((recovery.turn, recovery.attempts, recovery.limit), (1, 0, 2));
+    let retried = session_when(&updates, &session, |known| {
+        known.turns == 2 && known.recovery.as_ref().is_some_and(|recovery| recovery.attempts == 1)
+    });
+    assert!(!retried.retrying() && retried.recovering());
+    let answer = answer_of(&updates, &session, "your previous turn stopped before it finished");
+    assert!(answer.contains("(The agent stopped unexpectedly)"), "{answer}");
+    let done = ended(&updates, &session, SessionState::Done);
+    assert_eq!(done.recovery, None, "a turn that ends well ends the recovery");
+    let (reader, read) = common::device(&home);
+    connected(&read);
+    assert!(reader.watch(&session));
+    steps_of(&read, &session, |steps| steps.iter().any(|step| step.text == "Retrying where it stopped (1 of 2)"));
+}
+
+#[test]
+fn a_turn_that_keeps_failing_is_left_to_the_person_once_its_retries_are_spent() {
+    let (_home, _host, device, updates, storefront) = bench("retry-spent");
+    device.send("Overloaded? fail always", std::slice::from_ref(&storefront.id), None, None);
+    let session = started(&updates);
+    let left = session_when(&updates, &session, SessionSummary::gave_up);
+    let recovery = left.recovery.expect("Alton stopped retrying");
+    assert_eq!((recovery.turn, recovery.attempts, left.turns), (1, 2, 3));
+    assert!(recovery.why.contains("Overloaded"), "{}", recovery.why);
+    device.send("Try once more", &[], Some(&session), None);
+    let again = session_when(&updates, &session, |known| known.retrying() && known.turns == 4);
+    let recovery = again.recovery.expect("what the person said starts a recovery of its own");
+    assert_eq!((recovery.turn, recovery.attempts), (4, 0));
+}
+
+#[test]
+fn a_turn_the_host_stopping_cut_off_goes_on_by_itself_once_the_host_is_back() {
+    let (home, first, device, updates, storefront) = bench("retry-restart");
+    device.send("Go slow", std::slice::from_ref(&storefront.id), None, None);
+    let session = started(&updates);
+    ended(&updates, &session, SessionState::Running);
+    drop(first);
+    let _second = host_with_agent(&home);
+    connected(&updates);
+    let done = session_when(&updates, &session, |known| known.state == SessionState::Done && known.turns == 2);
+    assert_eq!(done.recovery, None);
+    assert!(device.watch(&session));
+    steps_of(&updates, &session, |steps| {
+        steps.iter().any(|step| step.text.contains("(Interrupted: the host stopped while this was running)"))
+    });
+}
+
+#[test]
+fn a_retried_turn_keeps_files_changed_and_delivered_before_it_crashed() {
+    let home = home("retry-evidence");
+    let _host = host_with_agent(&home);
+    let (device, updates) = common::device(&home);
+    connected(&updates);
+    let repo = home.join("code").join("tides");
+    std::fs::create_dir_all(&repo).unwrap();
+    let repo = real(&repo);
+    for args in [&["init", "--quiet"][..], &["symbolic-ref", "HEAD", "refs/heads/main"][..]] {
+        let out = std::process::Command::new("git").arg("-C").arg(&repo).args(args).output().unwrap();
+        assert!(out.status.success());
+    }
+    std::fs::write(repo.join("tides.csv"), "day,high\nmon,04:12\n").unwrap();
+    assert!(std::process::Command::new("git").arg("-C").arg(&repo).args(["add", "--all"]).status().unwrap().success());
+    assert!(
+        std::process::Command::new("git")
+            .arg("-C")
+            .arg(&repo)
+            .args(["-c", "user.name=Ada", "-c", "user.email=ada@example.com", "commit", "--quiet", "-m", "first"])
+            .status()
+            .unwrap()
+            .success()
+    );
+    assert!(device.add_project(repo.to_str().unwrap()));
+    let project = projects_when(&updates, |projects| projects.len() == 1).remove(0);
+
+    // Turn 1 edits `notes.txt` and delivers a file before crashing; Turn 2 retries and finishes
+    // without touching files, preserving both in Turn 2's summary for Verified Completion.
+    device.send("deliver and note before crash", std::slice::from_ref(&project.id), None, None);
+    let session = started(&updates);
+    let done = session_when(&updates, &session, |known| known.state == SessionState::Done && known.turns == 2);
+    assert_eq!(done.recovery, None);
+    let changes = done.changes.expect("Turn 1's repository edits carry into the retried turn");
+    assert_eq!((changes.turn, changes.files), (2, 1));
+    let handed = done.handed.expect("Turn 1's delivered file carries into the retried turn");
+    assert_eq!((handed.changed_turn, handed.files), (Some(2), 1));
+}
+
 #[test]
 fn an_agent_that_turns_the_work_down_says_so_and_the_session_waits_for_it() {
     let (home, _host, device, updates, _storefront) = bench("signed-out");

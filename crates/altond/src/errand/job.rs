@@ -269,8 +269,9 @@ async fn allowed(host: &Host, entry: &JobEntry, place: &Place, computer: &str, a
     }
 }
 
+/// Whether the session that asked was stopped for good, not only until Alton retries its turn.
 fn stopped(change: &Change, session: &SessionId) -> bool {
-    matches!(change, Change::Shell(Event::Session { session: now, .. }) if now.id == *session && now.state == SessionState::Stopped)
+    matches!(change, Change::Shell(Event::Session { session: now, .. }) if now.id == *session && now.state == SessionState::Stopped && !now.recovering())
 }
 
 async fn connect_and_check(computer: &str, updates: &mut mpsc::UnboundedReceiver<Update>) -> Result<()> {

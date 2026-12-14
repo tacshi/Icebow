@@ -1097,11 +1097,13 @@ impl Setup {
         self.wake.set(want)
     }
 
-    /// Whether a session is running, waiting on its person, or holding a background task that runs.
+    /// Whether a session is running, waiting on its person, about to retry, or holding a background
+    /// task that runs.
     fn busy(&self) -> bool {
         let Ok(Event::Snapshot { sessions, .. }) = self.store().snapshot() else { return false };
         sessions.iter().filter(|session| !session.settled && !session.archived).any(|session| {
             matches!(session.state, SessionState::Running | SessionState::Waiting)
+                || session.retrying()
                 || session.tasks.iter().any(|task| task.state == TaskState::Running)
         })
     }

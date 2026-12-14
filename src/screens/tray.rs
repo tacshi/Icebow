@@ -889,6 +889,7 @@ mod tests {
             pinned: false,
             context_usage: None,
             draft: None,
+            recovery: None,
             id: SessionId("w1".into()),
             title: "Tide parser".into(),
             asked: None,
