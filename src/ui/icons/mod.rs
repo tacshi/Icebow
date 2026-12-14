@@ -107,6 +107,8 @@ pub enum Icon {
     Archive,
     Globe,
     Crosshair,
+    Flag,
+    FlagNew,
     Share,
     Lightbulb,
     Plug,
@@ -383,6 +385,12 @@ impl Icon {
             Icon::Crosshair => {
                 r#"<circle cx="12" cy="12" r="10"/><line x1="22" x2="18" y1="12" y2="12"/><line x1="6" x2="2" y1="12" y2="12"/><line x1="12" x2="12" y1="6" y2="2"/><line x1="12" x2="12" y1="22" y2="18"/>"#
             }
+            Icon::Flag => {
+                r#"<path d="M5 15s1-1 4-1 5 2 8 2 3-1 3-1V4s-1 1-3 1-5-2-8-2-4 1-4 1z"/><line x1="5" x2="5" y1="21" y2="15"/>"#
+            }
+            Icon::FlagNew => {
+                r#"<path d="M4 13s1-1 3.5-1 4 1.5 6.5 1.5 3-1 3-1V3.5s-1 1-3 1-4-1.5-6.5-1.5-3.5 1-3.5 1z"/><line x1="4" x2="4" y1="20.5" y2="13"/><path stroke-width="2" d="M18.5 15v7"/><path stroke-width="2" d="M15 18.5h7"/>"#
+            }
             Icon::Share => {
                 r#"<path d="M4 12v8a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-8"/><polyline points="16 6 12 2 8 6"/><line x1="12" x2="12" y1="2" y2="15"/>"#
             }
@@ -581,6 +589,26 @@ mod tests {
         assert_ne!(Icon::Plugin.body(), Icon::Command.body());
         let drawing = nsh_core::svg::drawing(&Icon::Plugin.bar_symbol()).expect("valid plugin icon SVG");
         assert!(!drawing.ops.is_empty());
+    }
+
+    #[test]
+    fn flag_icons_draw_cleanly_with_crisp_corner_plus() {
+        assert_ne!(Icon::Flag, Icon::Crosshair);
+        assert_ne!(Icon::FlagNew, Icon::Flag);
+        let flag_drawing = nsh_core::svg::drawing(&Icon::Flag.bar_symbol()).expect("valid Flag vector drawing");
+        assert!(!flag_drawing.ops.is_empty());
+
+        let markup = Icon::FlagNew.bar_symbol();
+        assert!(!markup.contains("currentColor"), "bar_symbol should resolve currentColor for template tinting");
+        let drawing = nsh_core::svg::drawing(&markup).expect("valid FlagNew vector drawing");
+        assert!(!drawing.ops.is_empty());
+        let raster = nsh_core::svg::rasterize_scaled(markup.as_bytes(), 1.0).expect("valid 24x24 FlagNew raster");
+        assert_eq!((raster.width, raster.height), (24, 24));
+        let alpha_at = |x: u32, y: u32| -> u8 { raster.pixels[((y * 24 + x) * 4 + 3) as usize] };
+        assert!(alpha_at(4, 18) > 150, "flag pole must be opaque");
+        assert!(alpha_at(18, 18) > 200, "corner plus center must be opaque");
+        assert!(alpha_at(16, 18) > 150, "corner plus horizontal arm must be opaque");
+        assert!(alpha_at(18, 16) > 150, "corner plus vertical arm must be opaque");
     }
 
     #[test]

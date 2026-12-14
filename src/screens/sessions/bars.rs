@@ -25,7 +25,7 @@ use crate::{
 /// The GitHub and New Rex button glyphs on iOS, the ones Alton draws elsewhere: SF Symbols has neither.
 static PULL_REQUEST: std::sync::LazyLock<String> = std::sync::LazyLock::new(|| Icon::PullRequest.bar_symbol());
 static REX_NEW: std::sync::LazyLock<String> = std::sync::LazyLock::new(|| Icon::RexNew.bar_symbol());
-static CROSSHAIR: std::sync::LazyLock<String> = std::sync::LazyLock::new(|| Icon::Crosshair.bar_symbol());
+static FLAG_NEW: std::sync::LazyLock<String> = std::sync::LazyLock::new(|| Icon::FlagNew.bar_symbol());
 
 /// What the system's bar over the list and over a session holds (phones and tablets).
 #[derive(Clone, Copy)]
@@ -83,8 +83,8 @@ impl Bars {
         let Self { desk, rex, goals, .. } = self;
         BarButton::new(
             "goals",
-            Icon::Crosshair,
-            &CROSSHAIR,
+            Icon::FlagNew,
+            &FLAG_NEW,
             move || {
                 let open = goals::open_goal_count(desk);
                 if open > 0 { SharedString::from(format!("Goals ({open} open)")) } else { "Goals".into() }
@@ -92,7 +92,7 @@ impl Bars {
             move || goals.toggle_board(desk, rex),
         )
         .shown_when(move || !desk.projects().is_empty())
-        .open_while(move || goals.is_active(), &CROSSHAIR)
+        .open_while(move || goals.is_active(), &FLAG_NEW)
     }
 
     fn new_rex(self) -> BarButton {

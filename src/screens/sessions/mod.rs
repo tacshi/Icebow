@@ -243,9 +243,9 @@ impl Ways {
     }
 }
 
-/// The sidebar controls: Sidebar toggle, Glance, New session, and (when Rex is connected) New Rex
-/// session. Pinned once in the top-left of the window so toggling the sidebar never remounts or
-/// shifts them.
+/// The sidebar controls: Sidebar toggle, Glance, New session, Goals, and (when Rex is connected)
+/// New Rex session. Pinned once in the top-left of the window so toggling the sidebar never
+/// remounts or shifts them.
 fn sidebar_controls(
     desk: Desk,
     field: LineField,
@@ -276,8 +276,8 @@ fn sidebar_controls(
         .child(side)
         .child(glance::button(desk, on_sidebar))
         .child(new_button(desk, field, composing, rex_open, goals_open, on_sidebar))
-        .child(new_rex_button(desk, rex_open, on_sidebar))
         .child(goals::toolbar_button(desk, goals_open, rex_open, on_sidebar))
+        .child(new_rex_button(desk, rex_open, on_sidebar))
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -354,8 +354,8 @@ fn top(
             .gap_0p5()
             .ml_1()
             .child(new_button(desk, field, ways.composing, ways.rex, ways.goals, || false))
-            .child(new_rex_button(desk, ways.rex, || false))
             .child(goals::toolbar_button(desk, ways.goals, ways.rex, || false))
+            .child(new_rex_button(desk, ways.rex, || false))
             .child(search)
     });
     let screen = looking::toolbar_button(desk);
@@ -474,7 +474,7 @@ fn new_button(
     )
 }
 
-/// New Rex session, on a computer: right after New session in the top-left sidebar controls (and in
+/// New Rex session, on a computer: right after Goals in the top-left sidebar controls (and in
 /// the narrow single-column bar), shown whenever any Rex server is configured.
 fn new_rex_button(desk: Desk, rex_open: rex::Open, on_sidebar: impl Fn() -> bool + Copy + 'static) -> impl IntoElement {
     when(
@@ -490,7 +490,7 @@ fn new_rex_button(desk: Desk, rex_open: rex::Open, on_sidebar: impl Fn() -> bool
                         .text_color(|| theme().foreground)
                 })
                 .on_press(do_rex)
-                .nav_focus_scoped(NavZone::Sidebar, 0, 40, false, move || {
+                .nav_focus_scoped(NavZone::Sidebar, 0, 45, false, move || {
                     do_rex();
                     if let Some(kb) = crate::keybindings::current_keybindings() {
                         kb.nav().set_mode(NavMode::Session);

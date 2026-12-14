@@ -428,7 +428,7 @@ pub(super) fn open_goal_count(desk: Desk) -> usize {
     desk.projects().iter().flat_map(|(_, p)| &p.goals).filter(|g| !g.completed).count()
 }
 
-/// Top-bar / sidebar-chrome Goals icon button (sits right beside Glance, New session, and New Rex),
+/// Top-bar / sidebar-chrome Goals icon button (sits right after New session and before New Rex),
 /// toggling the main-pane Goals Board. Shows a quiet live dot when any goal is actively working.
 pub(super) fn toolbar_button(
     desk: Desk,
@@ -446,7 +446,7 @@ pub(super) fn toolbar_button(
                 if open > 0 { SharedString::from(format!("Goals ({open} open)")) } else { "Goals".into() }
             };
             let toggle = move || goals_open.toggle_board(desk, rex_open);
-            let btn = sidebar_icon_button(Icon::Crosshair, label_fn, on_sidebar)
+            let btn = sidebar_icon_button(Icon::FlagNew, label_fn, on_sidebar)
                 .accessibility_label(move || Some(label_fn()))
                 .test_id("goals")
                 .style_when(active, move |s| {
@@ -454,7 +454,7 @@ pub(super) fn toolbar_button(
                         .text_color(|| theme().foreground)
                 })
                 .on_press(toggle)
-                .nav_focus_scoped(NavZone::Sidebar, 0, 45, false, move || {
+                .nav_focus_scoped(NavZone::Sidebar, 0, 40, false, move || {
                     toggle();
                     if let Some(kb) = crate::keybindings::current_keybindings() {
                         kb.nav().set_mode(NavMode::Session);

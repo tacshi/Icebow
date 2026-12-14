@@ -939,7 +939,7 @@ fn goal_badge(face: Memo<Face>, goal: Memo<Option<GoalMark>>) -> View {
         .text_color(move || if active_lead() { tokens::ink(Ink::Live) } else { theme().muted_foreground })
         .style_when(completed, |s| s.opacity(0.65))
         .child(hint_on(tip, Placement::Top))
-        .child(icon(Icon::Crosshair, glyph).flex_shrink_0())
+        .child(icon(Icon::Flag, glyph).flex_shrink_0())
         .child(when(is_lead, move || {
             label("Lead", Type::Micro).font_weight(STRONG).line_height(px(text_line)).number_of_lines(1_u32)
         }))
