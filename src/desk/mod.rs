@@ -2,6 +2,7 @@ mod composer;
 mod hosts;
 #[cfg(target_os = "ios")]
 mod ios;
+pub(crate) mod plugins;
 mod tsnet;
 
 use std::{
@@ -19,6 +20,7 @@ pub(crate) use self::hosts::home_of;
 use self::{
     composer::{PASTED, clear_pasted},
     hosts::{KEPT, LOOKS, MeetTracker, Starting, keeps, pick_failover_host_index},
+    plugins::DesktopPlugins,
 };
 use crate::{
     drafts::Drafts,
@@ -155,6 +157,7 @@ pub(crate) struct Desk {
     starting: Signal<Starting>,
     prefs: Prefs,
     keybindings: Keybindings,
+    plugins: DesktopPlugins,
     stage: Stage,
     sidecar_draft: Signal<Option<SidecarDraft>>,
     asked: Signal<Option<String>>,
@@ -174,6 +177,7 @@ impl Desk {
         let shared = Shared::new(shown);
         let prefs = Prefs::start(homes[0].clone());
         let keybindings = Keybindings::start(homes[0].clone());
+        let plugins = DesktopPlugins::new(keybindings);
         let hosts: Vec<Host> = homes
             .iter()
             .enumerate()
@@ -208,6 +212,7 @@ impl Desk {
             starting: signal(Starting::Idle),
             prefs,
             keybindings,
+            plugins,
             stage,
             sidecar_draft: signal(None),
             asked: signal(None),
@@ -235,6 +240,7 @@ impl Desk {
         let shared = Shared::new(shown);
         let prefs = Prefs::start(home.clone());
         let keybindings = Keybindings::start(home.clone());
+        let plugins = DesktopPlugins::new(keybindings);
         let own_now = prefs.local_host() == LocalHost::On;
         let hosts = initial_hosts(&home, own_now, shared);
         shown.set(hosts[0].place().home().clone());
@@ -261,6 +267,7 @@ impl Desk {
             starting: signal(Starting::Idle),
             prefs,
             keybindings,
+            plugins,
             stage,
             sidecar_draft: signal(None),
             asked: signal(None),
@@ -301,6 +308,7 @@ impl Desk {
         desk.watch_drafts();
         desk.watch_shared_config();
         desk.watch_hosts();
+        desk.plugins.watch(move || desk.own().or_else(|| Some(desk.current())));
         desk.look();
         desk.spawn_background_loops(home);
         desk
@@ -774,6 +782,10 @@ impl Desk {
 
     pub(crate) fn keybindings(&self) -> Keybindings {
         self.keybindings
+    }
+
+    pub(crate) fn plugins(&self) -> DesktopPlugins {
+        self.plugins
     }
 
     /// Jumps to the next session across all hosts that needs the user's attention (cycling after

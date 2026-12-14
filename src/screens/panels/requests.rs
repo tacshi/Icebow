@@ -10,11 +10,11 @@ use crate::{
     desk::Desk,
     host::Host,
     keybindings::{
-        ActionId, CardHandlers, CardPriority, RemoteMode, RemoteNavHandlers, RemoteNavPriority, RemoteNavZone,
-        current_keybindings, current_remote_focus_scope,
+        ActionId, CardHandlers, CardPriority, NavHandlers, NavMode, NavPriority, NavZone, current_focus_scope,
+        current_keybindings,
     },
     ui::{
-        Answers, ErrandSelection, RemoteFocusable, Size, Variant, action_button, asking_card, bindable,
+        Answers, ErrandSelection, NavFocusable, Size, Variant, action_button, asking_card, bindable,
         errand_request_body, plan_tile_bound, questions_form, request_card,
     },
 };
@@ -128,7 +128,7 @@ pub(in crate::screens) fn plan_buttons_bound(
             _ => {}
         }
 
-        let in_stage = current_remote_focus_scope().is_some_and(|s| s.zone == RemoteNavZone::Stage);
+        let in_stage = current_focus_scope().is_some_and(|s| s.zone == NavZone::Stage);
         let order = (20 + idx * 10).min(u16::MAX as usize) as u16;
         let shown = move |variant: Variant| {
             let do_pick = move || {
@@ -137,8 +137,8 @@ pub(in crate::screens) fn plan_buttons_bound(
             };
             let btn = action_button(variant, Size::Sm, name.get(), slot, active).on_press(do_pick);
             let btn = if in_stage {
-                btn.remote_focus_ring_scoped_when(
-                    RemoteNavZone::Stage,
+                btn.nav_focus_ring_scoped_when(
+                    NavZone::Stage,
                     3,
                     order,
                     variant == Variant::Primary,
@@ -259,15 +259,15 @@ fn questions(host: Host, session: SessionId, request: Request, place: SharedStri
     let is_active = register_card_and_active(CardPriority::Request, handlers);
     effect(move || active_sig.set(is_active()));
     if let Some(kb) = current_keybindings() {
-        kb.register_remote_nav(
-            RemoteNavPriority::Surface,
-            move || is_active() && kb.remote_mode() == RemoteMode::Session,
-            RemoteNavHandlers {
+        kb.nav().register_nav(
+            NavPriority::Surface,
+            move || is_active() && kb.nav().mode() == NavMode::Session,
+            NavHandlers {
                 up: Some(Rc::new(move || nav.step_option(-1))),
                 down: Some(Rc::new(move || nav.step_option(1))),
                 ok: Some(Rc::new(move || nav.activate_focused_option())),
                 hold_ok: Some(Rc::new(move || primary_for_hold())),
-                ..RemoteNavHandlers::default()
+                ..NavHandlers::default()
             },
         );
     }

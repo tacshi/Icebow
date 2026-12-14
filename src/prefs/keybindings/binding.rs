@@ -1,5 +1,6 @@
-//! Input trigger primitives: keyboard keystrokes and gamepad button chords, canonical
-//! serialization, key-event capture conversion, and platform/controller-aware display labels.
+//! Input trigger primitives: keyboard keystrokes, gamepad button chords, and plugin-owned
+//! triggers (`<namespace>:<trigger>`), canonical serialization, key-event capture conversion, and
+//! platform/controller-aware display labels.
 
 use std::fmt;
 
@@ -263,166 +264,27 @@ impl PadChord {
     }
 }
 
-/// Physical buttons on a native HID TV remote (such as the 13-button Xiaomi Bluetooth Voice Remote
-/// `0x2717:0x32B8` and standard Android TV / BLE HID remotes).
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
-pub(crate) enum RemoteButton {
-    Power,
-    Mic,
-    Up,
-    Down,
-    Left,
-    Right,
-    Ok,
-    Back,
-    Home,
-    Menu,
-    VolUp,
-    VolDown,
-    Tv,
+fn is_valid_plugin_binding(raw: &str) -> bool {
+    let Some((ns, body)) = raw.split_once(':') else {
+        return false;
+    };
+    !ns.is_empty()
+        && ns != "pad"
+        && ns.bytes().all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-' || b == b'_')
+        && !body.is_empty()
+        && !body.chars().any(char::is_whitespace)
 }
 
-impl RemoteButton {
-    #[cfg(test)]
-    pub(crate) const ALL: [Self; 13] = [
-        Self::Power,
-        Self::Mic,
-        Self::Up,
-        Self::Down,
-        Self::Left,
-        Self::Right,
-        Self::Ok,
-        Self::Back,
-        Self::Home,
-        Self::Menu,
-        Self::VolUp,
-        Self::VolDown,
-        Self::Tv,
-    ];
-
-    pub(crate) fn canonical(self) -> &'static str {
-        match self {
-            Self::Power => "power",
-            Self::Mic => "mic",
-            Self::Up => "up",
-            Self::Down => "down",
-            Self::Left => "left",
-            Self::Right => "right",
-            Self::Ok => "ok",
-            Self::Back => "back",
-            Self::Home => "home",
-            Self::Menu => "menu",
-            Self::VolUp => "vol_up",
-            Self::VolDown => "vol_down",
-            Self::Tv => "tv",
-        }
-    }
-
-    pub(crate) fn parse(token: &str) -> Option<Self> {
-        match token.trim().to_ascii_lowercase().as_str() {
-            "power" | "pwr" => Some(Self::Power),
-            "mic" | "voice" | "assistant" => Some(Self::Mic),
-            "up" | "dpad_up" => Some(Self::Up),
-            "down" | "dpad_down" => Some(Self::Down),
-            "left" | "dpad_left" => Some(Self::Left),
-            "right" | "dpad_right" => Some(Self::Right),
-            "ok" | "select" | "center" | "enter" => Some(Self::Ok),
-            "back" | "return" => Some(Self::Back),
-            "home" => Some(Self::Home),
-            "menu" | "options" => Some(Self::Menu),
-            "vol_up" | "volup" | "plus" | "ch_up" => Some(Self::VolUp),
-            "vol_down" | "voldown" | "minus" | "ch_down" => Some(Self::VolDown),
-            "tv" | "live_tv" | "guide" => Some(Self::Tv),
-            _ => None,
-        }
-    }
-
-    pub(crate) fn label(self) -> &'static str {
-        match self {
-            Self::Power => "\u{23fb}",
-            Self::Mic => "Mic",
-            Self::Up => "\u{25b2}",
-            Self::Down => "\u{25bc}",
-            Self::Left => "\u{25c0}",
-            Self::Right => "\u{25b6}",
-            Self::Ok => "OK",
-            Self::Back => "<",
-            Self::Home => "\u{2302}",
-            Self::Menu => "\u{2261}",
-            Self::VolUp => "+",
-            Self::VolDown => "\u{2212}",
-            Self::Tv => "TV",
-        }
-    }
-}
-
-/// Gesture kind on a native HID TV remote button: single tap, double tap, or long-press hold.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
-pub(crate) enum RemoteGesture {
-    Tap,
-    DoubleTap,
-    Hold,
-}
-
-/// A native HID TV remote button trigger: a tap (`remote:ok`), double tap (`remote:2x+menu`), or
-/// long-press hold (`remote:hold+ok`).
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
-pub(crate) struct RemoteTrigger {
-    pub(crate) button: RemoteButton,
-    pub(crate) gesture: RemoteGesture,
-}
-
-impl RemoteTrigger {
-    pub(crate) const fn tap(button: RemoteButton) -> Self {
-        Self { button, gesture: RemoteGesture::Tap }
-    }
-
-    pub(crate) const fn double_tap(button: RemoteButton) -> Self {
-        Self { button, gesture: RemoteGesture::DoubleTap }
-    }
-
-    pub(crate) const fn hold(button: RemoteButton) -> Self {
-        Self { button, gesture: RemoteGesture::Hold }
-    }
-
-    pub(crate) fn parse(raw: &str) -> Option<Self> {
-        let body = raw.trim().strip_prefix("remote:")?;
-        if let Some(rest) = body.strip_prefix("hold+") {
-            Some(Self::hold(RemoteButton::parse(rest)?))
-        } else if let Some(rest) = body.strip_prefix("2x+").or_else(|| body.strip_prefix("double+")) {
-            Some(Self::double_tap(RemoteButton::parse(rest)?))
-        } else {
-            Some(Self::tap(RemoteButton::parse(body)?))
-        }
-    }
-
-    pub(crate) fn canonical(self) -> String {
-        match self.gesture {
-            RemoteGesture::Tap => format!("remote:{}", self.button.canonical()),
-            RemoteGesture::DoubleTap => format!("remote:2x+{}", self.button.canonical()),
-            RemoteGesture::Hold => format!("remote:hold+{}", self.button.canonical()),
-        }
-    }
-
-    pub(crate) fn label(self) -> String {
-        match self.gesture {
-            RemoteGesture::Tap => self.button.label().to_owned(),
-            RemoteGesture::DoubleTap => format!("2\u{00d7} {}", self.button.label()),
-            RemoteGesture::Hold => format!("Hold {}", self.button.label()),
-        }
-    }
-}
-
-/// A single bound input trigger: a keyboard keystroke, a native gamepad button/chord, or a native
-/// HID TV remote tap/hold trigger.
+/// A single bound input trigger: a keyboard keystroke, a native gamepad button/chord, or a
+/// plugin-owned trigger (`<namespace>:<trigger>`, e.g. `"remote:ok"`).
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub(crate) enum Binding {
     /// Canonical NSH keystroke string (e.g. `"mod+n"`, `"alt+enter"`, `"y"`, `"f1"`, `"pagedown"`).
     Key(String),
     /// Native gamepad button or chord.
     Gamepad(PadChord),
-    /// Native HID TV remote button tap or long-press hold.
-    Remote(RemoteTrigger),
+    /// Trigger owned by an input plugin (e.g. `"remote:ok"`, `"remote:hold+ok"`).
+    Plugin(String),
 }
 
 impl Binding {
@@ -438,32 +300,35 @@ impl Binding {
         Self::Gamepad(PadChord::chord(modifier, button))
     }
 
-    pub(crate) const fn remote(button: RemoteButton) -> Self {
-        Self::Remote(RemoteTrigger::tap(button))
-    }
-
-    pub(crate) const fn remote_double(button: RemoteButton) -> Self {
-        Self::Remote(RemoteTrigger::double_tap(button))
-    }
-
-    pub(crate) const fn remote_hold(button: RemoteButton) -> Self {
-        Self::Remote(RemoteTrigger::hold(button))
+    pub(crate) fn plugin(canonical: impl Into<String>) -> Self {
+        Self::Plugin(canonical.into())
     }
 
     pub(crate) fn is_gamepad(&self) -> bool {
         matches!(self, Self::Gamepad(_))
     }
 
-    pub(crate) fn is_remote(&self) -> bool {
-        matches!(self, Self::Remote(_))
+    pub(crate) fn is_plugin(&self) -> bool {
+        matches!(self, Self::Plugin(_))
+    }
+
+    pub(crate) fn is_plugin_namespace(&self, namespace: &str) -> bool {
+        self.plugin_namespace() == Some(namespace)
+    }
+
+    pub(crate) fn plugin_namespace(&self) -> Option<&str> {
+        match self {
+            Self::Plugin(raw) => raw.split_once(':').map(|(ns, _)| ns),
+            _ => None,
+        }
     }
 
     pub(crate) fn is_key(&self) -> bool {
         matches!(self, Self::Key(_))
     }
 
-    /// Parses `"pad:..."`, `"remote:..."`, or a valid NSH keystroke string (preserving `"mod+"`
-    /// where given).
+    /// Parses `"pad:..."`, a plugin-namespaced `"<ns>:..."` trigger, or a valid NSH keystroke
+    /// string (preserving `"mod+"` where given).
     pub(crate) fn parse(raw: &str, os: Os) -> Option<Self> {
         let trimmed = raw.trim();
         if trimmed.is_empty() {
@@ -472,10 +337,10 @@ impl Binding {
         if trimmed.starts_with("pad:") {
             return PadChord::parse(trimmed).map(Self::Gamepad);
         }
-        if trimmed.starts_with("remote:") {
-            return RemoteTrigger::parse(trimmed).map(Self::Remote);
-        }
         let lower = trimmed.to_ascii_lowercase();
+        if is_valid_plugin_binding(&lower) {
+            return Some(Self::Plugin(lower));
+        }
         Keystroke::parse(&lower, os).ok()?;
         Some(Self::Key(lower))
     }
@@ -484,7 +349,7 @@ impl Binding {
     pub(crate) fn keystroke(&self, os: Os) -> Option<Keystroke> {
         match self {
             Self::Key(raw) => Keystroke::parse(raw, os).ok(),
-            Self::Gamepad(_) | Self::Remote(_) => None,
+            Self::Gamepad(_) | Self::Plugin(_) => None,
         }
     }
 
@@ -493,27 +358,38 @@ impl Binding {
         match self {
             Self::Key(raw) => raw.clone(),
             Self::Gamepad(chord) => chord.canonical(),
-            Self::Remote(trigger) => trigger.canonical(),
+            Self::Plugin(raw) => raw.clone(),
         }
     }
 
-    /// Human-readable display badge (e.g. `"⌘N"`, `"Ctrl+N"`, `"A"`, `"LB+✕"`, `"OK"`, `"Hold OK"`).
-    pub(crate) fn display(&self, os: Os, pad_style: GlyphStyle) -> String {
+    /// Human-readable display badge, delegating plugin triggers to `format_plugin` when provided.
+    pub(crate) fn display_with(
+        &self,
+        os: Os,
+        pad_style: GlyphStyle,
+        format_plugin: impl Fn(&str) -> Option<String>,
+    ) -> String {
         match self {
             Self::Key(raw) => {
                 let apple = apple_keys(os, false);
                 Keystroke::parse_with(raw, apple).map_or_else(|_| raw.clone(), |stroke| stroke.label(os, apple))
             }
             Self::Gamepad(chord) => chord.label(pad_style),
-            Self::Remote(trigger) => trigger.label(),
+            Self::Plugin(raw) => format_plugin(raw).unwrap_or_else(|| raw.clone()),
         }
+    }
+
+    /// Human-readable display badge without plugin formatters.
+    #[cfg(test)]
+    pub(crate) fn display(&self, os: Os, pad_style: GlyphStyle) -> String {
+        self.display_with(os, pad_style, |_| None)
     }
 
     /// Whether two bindings represent the same physical trigger on `os`.
     pub(crate) fn same_trigger(&self, other: &Self, os: Os) -> bool {
         match (self, other) {
             (Self::Gamepad(a), Self::Gamepad(b)) => a == b,
-            (Self::Remote(a), Self::Remote(b)) => a == b,
+            (Self::Plugin(a), Self::Plugin(b)) => a == b,
             (Self::Key(_), Self::Key(_)) => self.keystroke(os) == other.keystroke(os),
             _ => false,
         }
@@ -539,10 +415,10 @@ impl<'de> Deserialize<'de> for Binding {
         if let Some(chord) = PadChord::parse(trimmed) {
             return Ok(Self::Gamepad(chord));
         }
-        if let Some(trigger) = RemoteTrigger::parse(trimmed) {
-            return Ok(Self::Remote(trigger));
-        }
         let lower = trimmed.to_ascii_lowercase();
+        if is_valid_plugin_binding(&lower) {
+            return Ok(Self::Plugin(lower));
+        }
         Keystroke::parse_with(&lower, false)
             .or_else(|_| Keystroke::parse_with(&lower, true))
             .map_err(serde::de::Error::custom)?;
@@ -566,7 +442,6 @@ pub(crate) fn key_event_to_binding(event: &KeyEvent, os: Os) -> Result<Option<Bi
         return Err(format!("{} is reserved by the system ({why}).", stroke.label(os, apple)));
     }
     let mut parts: Vec<String> = Vec::new();
-    // Prefer portable `mod+` when the platform's primary shortcut modifier is used alone.
     let primary_alone = if apple { mods.cmd && !mods.ctrl } else { mods.ctrl && !mods.cmd };
     if primary_alone {
         parts.push("mod".to_owned());
@@ -614,7 +489,6 @@ fn key_token(key: Key) -> String {
 }
 
 fn key_from_event(event: &KeyEvent) -> Option<Key> {
-    // Ignore bare modifier presses.
     match event.key.as_str() {
         "Shift" | "Control" | "Alt" | "Meta" | "Super" | "AltGraph" | "CapsLock" | "NumLock" | "ScrollLock" => {
             return None;
@@ -622,12 +496,10 @@ fn key_from_event(event: &KeyEvent) -> Option<Key> {
         _ => {}
     }
 
-    // Physical DOM `code` first (layout-independent, handles Shift+digit/punctuation cleanly).
     if let Some(key) = key_from_dom_code(event.code.as_str()) {
         return Some(key);
     }
 
-    // Fallback to logical DOM `key`.
     key_from_dom_key(event.key.as_str())
 }
 
@@ -781,64 +653,39 @@ mod tests {
     }
 
     #[test]
-    fn parses_and_displays_remote_taps_and_holds() {
+    fn preserves_plugin_namespaced_bindings_through_serde() {
         let ok = Binding::parse("remote:ok", Os::MacOs).unwrap();
-        assert!(ok.is_remote());
+        assert!(ok.is_plugin());
+        assert_eq!(ok.plugin_namespace(), Some("remote"));
         assert_eq!(ok.canonical(), "remote:ok");
-        assert_eq!(ok.display(Os::MacOs, GlyphStyle::Auto), "OK");
 
         let hold_ok = Binding::parse("remote:hold+ok", Os::MacOs).unwrap();
-        assert_eq!(hold_ok.canonical(), "remote:hold+ok");
-        assert_eq!(hold_ok.display(Os::MacOs, GlyphStyle::Auto), "Hold OK");
         assert!(!ok.same_trigger(&hold_ok, Os::MacOs));
-
-        let double_menu = Binding::parse("remote:2x+menu", Os::MacOs).unwrap();
-        assert_eq!(double_menu.canonical(), "remote:2x+menu");
-        assert_eq!(double_menu.display(Os::MacOs, GlyphStyle::Auto), "2\u{00d7} \u{2261}");
-        assert_eq!(Binding::parse("remote:double+menu", Os::MacOs), Some(double_menu.clone()));
-        assert!(!double_menu.same_trigger(&Binding::remote(RemoteButton::Menu), Os::MacOs));
-
-        let mic = Binding::parse("remote:mic", Os::MacOs).unwrap();
-        assert_eq!(mic.display(Os::MacOs, GlyphStyle::Auto), "Mic");
 
         let json = serde_json::to_string(&hold_ok).unwrap();
         assert_eq!(json, "\"remote:hold+ok\"");
         let back: Binding = serde_json::from_str(&json).unwrap();
         assert_eq!(back, hold_ok);
-
-        for btn in RemoteButton::ALL {
-            assert_eq!(RemoteButton::parse(btn.canonical()), Some(btn));
-            assert!(!btn.label().is_empty());
-        }
     }
 
     #[test]
-    fn detects_controller_glyph_family_from_device_name() {
-        assert_eq!(GlyphStyle::detect("DualSense Wireless Controller"), GlyphStyle::PlayStation);
-        assert_eq!(GlyphStyle::detect("Nintendo Switch Pro Controller"), GlyphStyle::Nintendo);
-        assert_eq!(GlyphStyle::detect("Xbox Wireless Controller"), GlyphStyle::Xbox);
-        assert_eq!(GlyphStyle::detect("8BitDo Ultimate 2C"), GlyphStyle::Xbox);
-    }
+    fn captures_keyboard_events_and_rejects_reserved_os_shortcuts() {
+        let mut event = KeyEvent::default();
+        event.key = "n".into();
+        event.code = "KeyN".into();
+        event.modifiers.cmd = true;
+        assert_eq!(key_event_to_binding(&event, Os::MacOs).unwrap(), Some(Binding::key("mod+n")));
 
-    #[test]
-    fn converts_key_events_into_canonical_bindings_and_rejects_reserved() {
-        let mut ev = KeyEvent::default();
-        ev.key = "K".into();
-        ev.code = "KeyK".into();
-        ev.modifiers.cmd = true;
-        ev.modifiers.shift = true;
-        assert_eq!(key_event_to_binding(&ev, Os::MacOs).unwrap(), Some(Binding::key("mod+shift+k")));
+        let mut reserved = KeyEvent::default();
+        reserved.key = "q".into();
+        reserved.code = "KeyQ".into();
+        reserved.modifiers.cmd = true;
+        assert!(key_event_to_binding(&reserved, Os::MacOs).is_err());
 
-        let mut shift_only = KeyEvent::default();
-        shift_only.key = "Shift".into();
-        shift_only.code = "ShiftLeft".into();
-        shift_only.modifiers.shift = true;
-        assert_eq!(key_event_to_binding(&shift_only, Os::Windows).unwrap(), None);
-
-        let mut quit = KeyEvent::default();
-        quit.key = "q".into();
-        quit.code = "KeyQ".into();
-        quit.modifiers.cmd = true;
-        assert!(key_event_to_binding(&quit, Os::MacOs).is_err());
+        let mut bare_shift = KeyEvent::default();
+        bare_shift.key = "Shift".into();
+        bare_shift.code = "ShiftLeft".into();
+        bare_shift.modifiers.shift = true;
+        assert_eq!(key_event_to_binding(&bare_shift, Os::Windows).unwrap(), None);
     }
 }

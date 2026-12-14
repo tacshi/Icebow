@@ -7,7 +7,7 @@ use std::{cell::Cell, hash::Hash, rc::Rc};
 use nsh_core::{element::IntoChild, keymap::When, prelude::*};
 
 use crate::{
-    keybindings::{RemoteNavHandlers, RemoteNavPriority, current_keybindings},
+    keybindings::{NavHandlers, NavPriority, current_keybindings},
     ui::{
         layout::notice,
         motion::{self, Frame},
@@ -299,16 +299,16 @@ where
         reaches.activate(all.len(), from.unwrap_or(0))
     };
     if let Some(kb) = current_keybindings() {
-        kb.register_remote_nav(
-            RemoteNavPriority::Pane,
+        kb.nav().register_nav(
+            NavPriority::Pane,
             move || up.get(),
-            RemoteNavHandlers {
+            NavHandlers {
                 up: Some(Rc::new(move || step_glance(Way::Up))),
                 down: Some(Rc::new(move || step_glance(Way::Down))),
                 left: Some(Rc::new(move || step_glance(Way::Left))),
                 right: Some(Rc::new(move || step_glance(Way::Right))),
                 ok: Some(Rc::new(activate_glance)),
-                ..RemoteNavHandlers::default()
+                ..NavHandlers::default()
             },
         );
     }

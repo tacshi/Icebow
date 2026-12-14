@@ -30,10 +30,10 @@ mod print;
 use crate::{
     desk::Desk,
     host::{Host, downloads, off_thread},
-    keybindings::RemoteNavZone,
+    keybindings::NavZone,
     stage::{Surface, SurfaceContext, SurfaceId, SurfaceScope, SurfaceSpec},
     ui::{
-        Corner, Icon, RemoteFocusable, STRONG, Size, Type, Variant, button, corner, icon_text_button, label, mono,
+        Corner, Icon, NavFocusable, STRONG, Size, Type, Variant, button, corner, icon_text_button, label, mono,
         small_icon_button, small_icon_button_of, tool_button,
     },
 };
@@ -1312,7 +1312,7 @@ impl Surface for CanvasSurface {
                 .child(
                     small_icon_button(Icon::Refresh, || SharedString::from("Reload canvas"))
                         .on_press(move || reload_nonce.update(|n| *n += 1))
-                        .remote_focus_scoped(RemoteNavZone::Stage, 0, 500, false, move || {
+                        .nav_focus_scoped(NavZone::Stage, 0, 500, false, move || {
                             reload_nonce.update(|n| *n += 1);
                             true
                         }),
@@ -1325,7 +1325,7 @@ impl Surface for CanvasSurface {
                         },
                     )
                     .on_press(move || copy_html())
-                    .remote_focus_scoped(RemoteNavZone::Stage, 0, 520, false, move || {
+                    .nav_focus_scoped(NavZone::Stage, 0, 520, false, move || {
                         copy_html_remote();
                         true
                     }),
@@ -1333,7 +1333,7 @@ impl Surface for CanvasSurface {
                 .child(
                     tool_button(Icon::Share, || "Share canvas".into(), move || share_open.get())
                         .on_press(move || share_open.update(|open| *open = !*open))
-                        .remote_focus_scoped(RemoteNavZone::Stage, 0, 540, false, move || {
+                        .nav_focus_scoped(NavZone::Stage, 0, 540, false, move || {
                             share_open.update(|open| *open = !*open);
                             true
                         }),

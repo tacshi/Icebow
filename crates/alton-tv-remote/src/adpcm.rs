@@ -13,30 +13,30 @@ const STEP_TABLE: [i32; 89] = [
 
 /// Stateful IMA/DVI ADPCM decoder matching the ATVV BLE voice specification.
 #[derive(Debug, Clone, Default)]
-pub(crate) struct ImaAdpcmDecoder {
+pub struct ImaAdpcmDecoder {
     predictor: i32,
     step_index: usize,
 }
 
 impl ImaAdpcmDecoder {
-    pub(crate) const fn new() -> Self {
+    pub const fn new() -> Self {
         Self { predictor: 0, step_index: 0 }
     }
 
-    pub(crate) fn reset(&mut self) {
+    pub fn reset(&mut self) {
         self.predictor = 0;
         self.step_index = 0;
     }
 
     /// Resynchronizes predictor and step index from an ATVV `AUDIO_SYNC` (`0x0A`) packet.
-    pub(crate) fn sync(&mut self, predictor: i16, step_index: u8) {
+    pub fn sync(&mut self, predictor: i16, step_index: u8) {
         self.predictor = i32::from(predictor);
         self.step_index = usize::from(step_index).min(STEP_TABLE.len() - 1);
     }
 
     /// Decodes a single 4-bit IMA ADPCM nibble into a signed 16-bit PCM sample.
     #[inline]
-    pub(crate) fn decode_nibble(&mut self, nibble: u8) -> i16 {
+    pub fn decode_nibble(&mut self, nibble: u8) -> i16 {
         let code = nibble & 0x0F;
         let step = STEP_TABLE[self.step_index];
         let mut diff = step >> 3;
@@ -62,7 +62,7 @@ impl ImaAdpcmDecoder {
 
     /// Decodes packed ATVV ADPCM bytes (high nibble first, then low nibble) into normalized
     /// `-1.0..=1.0` float PCM samples suitable for `AVAudioPCMBuffer` / `SFSpeechRecognizer`.
-    pub(crate) fn decode_atvv_bytes(&mut self, bytes: &[u8], out: &mut Vec<f32>) {
+    pub fn decode_atvv_bytes(&mut self, bytes: &[u8], out: &mut Vec<f32>) {
         out.reserve(bytes.len() * 2);
         for &byte in bytes {
             let hi = self.decode_nibble((byte >> 4) & 0x0F);
@@ -77,7 +77,7 @@ impl ImaAdpcmDecoder {
 ///
 /// Supports both 6-byte ATVV v0.4/v1.0 sync frames (`[0x0A, seq_hi, seq_lo, pred_hi, pred_lo, idx]`)
 /// and compact 4-byte sync frames (`[0x0A, pred_hi, pred_lo, idx]`).
-pub(crate) fn parse_audio_sync(payload: &[u8]) -> Option<(i16, u8)> {
+pub fn parse_audio_sync(payload: &[u8]) -> Option<(i16, u8)> {
     if payload.first().copied() != Some(0x0A) {
         return None;
     }
@@ -104,7 +104,6 @@ mod tests {
     fn decodes_high_nibble_first_and_stays_in_unit_range() {
         let mut dec = ImaAdpcmDecoder::new();
         let mut pcm = Vec::new();
-        // High nibble 0x7 (+max delta), low nibble 0xF (-max delta).
         dec.decode_atvv_bytes(&[0x7F, 0x3A, 0x00, 0x88], &mut pcm);
         assert_eq!(pcm.len(), 8);
         assert!(pcm[0] > 0.0, "positive high nibble should move sample positive");

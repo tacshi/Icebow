@@ -7,11 +7,11 @@ use nsh_core::prelude::*;
 use crate::{
     desk::Desk,
     host::Host,
-    keybindings::{RemoteNavZone, remote_focus_scope},
+    keybindings::{NavZone, focus_scope},
     simulator::Simulators,
     stage::{Presentation, Stage, Surface, SurfaceContext, SurfaceId, SurfaceScope, SurfaceSpec},
     ui::{
-        BarButton, Corner, INSTANT, Icon, Ink, MARGIN, RemoteFocusable, Size, Type, Variant, away_glyph,
+        BarButton, Corner, INSTANT, Icon, Ink, MARGIN, NavFocusable, Size, Type, Variant, away_glyph,
         button as text_button, compact, corner, corner_icon_button_of, device_picture, icon_of, ink, label, room_above,
         room_below, small_icon_button, system_menu, tool_button,
     },
@@ -51,7 +51,7 @@ pub(crate) fn button(stage: Stage, simulators: Simulators) -> impl IntoElement {
                 .mr_1()
                 .test_id(KEY)
                 .on_press(toggle)
-                .remote_focus_scoped(RemoteNavZone::Session, 0, 500, false, move || {
+                .nav_focus_scoped(NavZone::Session, 0, 500, false, move || {
                     toggle();
                     true
                 })
@@ -147,7 +147,7 @@ fn picker(simulators: Simulators, kind: Type) -> impl IntoElement {
                     listed.set(false);
                     simulators.choose(id.clone());
                 })
-                .remote_focus_scoped(RemoteNavZone::Stage, row_num, 0, initial_chosen || row_num == 0, move || {
+                .nav_focus_scoped(NavZone::Stage, row_num, 0, initial_chosen || row_num == 0, move || {
                     listed.set(false);
                     simulators.choose(id_remote.clone());
                     true
@@ -157,8 +157,8 @@ fn picker(simulators: Simulators, kind: Type) -> impl IntoElement {
                 .child(when(chosen, || view().text_color(|| theme().foreground).child(icon_of(|| Icon::Check, 13.0))))
         };
         let list = move || {
-            remote_focus_scope(
-                RemoteNavZone::Stage,
+            focus_scope(
+                NavZone::Stage,
                 move || listed.get(),
                 true,
                 Some(Rc::new(move || {
@@ -180,7 +180,7 @@ fn picker(simulators: Simulators, kind: Type) -> impl IntoElement {
                 },
             )
         };
-        let trigger = trigger.remote_focus_scoped(RemoteNavZone::Stage, 0, 10, false, move || {
+        let trigger = trigger.nav_focus_scoped(NavZone::Stage, 0, 10, false, move || {
             listed.update(|open| *open = !*open);
             true
         });
@@ -389,8 +389,8 @@ fn stage_bar(stage: Stage, simulators: Simulators) -> impl IntoElement {
     let android = move || simulators.current().is_some_and(|simulator| simulator.system == System::Android);
     let tool = |glyph: Icon, label_text: &'static str| small_icon_button(glyph, move || label_text.into());
     let back = move || {
-        tool(Icon::Back, "Back").on_press(move || simulators.press(SimulatorButton::Back)).remote_focus_scoped(
-            RemoteNavZone::Stage,
+        tool(Icon::Back, "Back").on_press(move || simulators.press(SimulatorButton::Back)).nav_focus_scoped(
+            NavZone::Stage,
             0,
             400,
             false,
@@ -412,8 +412,8 @@ fn stage_bar(stage: Stage, simulators: Simulators) -> impl IntoElement {
         .bg(|| theme().card)
         .shadow_sm()
         .child(when(android, back))
-        .child(tool(Icon::Home, "Home").on_press(move || simulators.press(SimulatorButton::Home)).remote_focus_scoped(
-            RemoteNavZone::Stage,
+        .child(tool(Icon::Home, "Home").on_press(move || simulators.press(SimulatorButton::Home)).nav_focus_scoped(
+            NavZone::Stage,
             0,
             420,
             true,
@@ -422,8 +422,8 @@ fn stage_bar(stage: Stage, simulators: Simulators) -> impl IntoElement {
                 true
             },
         ))
-        .child(tool(Icon::Shrink, "Back to a window").on_press(move || stage.toggle_full()).remote_focus_scoped(
-            RemoteNavZone::Stage,
+        .child(tool(Icon::Shrink, "Back to a window").on_press(move || stage.toggle_full()).nav_focus_scoped(
+            NavZone::Stage,
             0,
             440,
             false,
@@ -435,7 +435,7 @@ fn stage_bar(stage: Stage, simulators: Simulators) -> impl IntoElement {
         .child(
             tool(Icon::Close, "Hide the simulator")
                 .on_press(move || stage.close_surface(&SurfaceId::simulator()))
-                .remote_focus_scoped(RemoteNavZone::Stage, 0, 460, false, move || {
+                .nav_focus_scoped(NavZone::Stage, 0, 460, false, move || {
                     stage.close_surface(&SurfaceId::simulator());
                     true
                 }),
@@ -680,15 +680,18 @@ impl Surface for SimulatorSurface {
         let simulators = move || desk.current().simulators();
         let android = move || simulators().current().is_some_and(|s| s.system == System::Android);
         let tool = |glyph: Icon, label_text: &'static str| small_icon_button(glyph, move || label_text.into());
-        let back =
-            move || {
-                tool(Icon::Back, "Back")
-                    .on_press(move || simulators().press(SimulatorButton::Back))
-                    .remote_focus_scoped(RemoteNavZone::Stage, 0, 400, false, move || {
-                        simulators().press(SimulatorButton::Back);
-                        true
-                    })
-            };
+        let back = move || {
+            tool(Icon::Back, "Back").on_press(move || simulators().press(SimulatorButton::Back)).nav_focus_scoped(
+                NavZone::Stage,
+                0,
+                400,
+                false,
+                move || {
+                    simulators().press(SimulatorButton::Back);
+                    true
+                },
+            )
+        };
         Some(
             view()
                 .flex_row()
@@ -698,7 +701,7 @@ impl Surface for SimulatorSurface {
                 .child(
                     tool(Icon::Home, "Home")
                         .on_press(move || simulators().press(SimulatorButton::Home))
-                        .remote_focus_scoped(RemoteNavZone::Stage, 0, 420, true, move || {
+                        .nav_focus_scoped(NavZone::Stage, 0, 420, true, move || {
                             simulators().press(SimulatorButton::Home);
                             true
                         }),

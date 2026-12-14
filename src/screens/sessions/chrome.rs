@@ -13,9 +13,9 @@ use super::super::{
 use crate::{
     desk::Desk,
     host::Host,
-    keybindings::{ActionId, RemoteNavZone},
+    keybindings::{ActionId, NavZone},
     ui::{
-        BarTitle, Icon, LineField, QuotaEntry, RemoteFocusable, TunnelRow, Updates, Updating, action_tooltip, bindable,
+        BarTitle, Icon, LineField, NavFocusable, QuotaEntry, TunnelRow, Updates, Updating, action_tooltip, bindable,
         foot_icon_button, panes, quota_sheet, quota_strip, tunnels_card, update_button,
     },
 };
@@ -176,10 +176,17 @@ pub(super) fn start_new_rex(desk: Desk, rex_open: rex::Open) {
     rex_open.start_creating(desk, target_host);
 }
 
-pub(super) fn new_session(desk: Desk, field: LineField, composing: Signal<bool>, rex_open: rex::Open) {
+pub(super) fn new_session(
+    desk: Desk,
+    field: LineField,
+    composing: Signal<bool>,
+    rex_open: rex::Open,
+    goals_open: super::goals::Open,
+) {
     batch(|| {
         desk.set_glancing(false);
         rex_open.close();
+        goals_open.close();
         if !desk.current().connected()
             && let Some(connected) = desk.hosts().into_iter().find(|host| host.has_host() && host.connected())
         {
@@ -201,7 +208,7 @@ fn settings_button(desk: Desk, open: Open) -> impl IntoElement {
             .accessibility_label(|| Some("Settings".into()))
             .test_id("open-settings")
             .on_press(open_settings)
-            .remote_focus_scoped(RemoteNavZone::Sidebar, 3, 10, true, move || {
+            .nav_focus_scoped(NavZone::Sidebar, 3, 10, true, move || {
                 open_settings();
                 true
             }),
@@ -218,7 +225,7 @@ fn github_button(desk: Desk, gh: github::Open) -> impl IntoElement {
                 foot_icon_button(Icon::PullRequest, action_tooltip(|| "GitHub".into(), ActionId::NavGitHub))
                     .test_id("open-github")
                     .on_press(open_gh)
-                    .remote_focus_scoped(RemoteNavZone::Sidebar, 3, 20, false, move || {
+                    .nav_focus_scoped(NavZone::Sidebar, 3, 20, false, move || {
                         open_gh();
                         true
                     }),

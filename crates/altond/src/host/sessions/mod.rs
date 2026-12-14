@@ -66,6 +66,18 @@ const LOOK_AGAIN: Duration = Duration::from_secs(5);
 /// What a new session says while its worktree is made, before its agent starts.
 const PREPARING: &str = "Preparing worktree\u{2026}";
 
+/// System instruction appended to the opening turn of a goal's lead (coordinator) session so it
+/// actively delegates multi-part work into linked worker sessions instead of executing everything
+/// solo inside its own session.
+const GOAL_LEAD_PROMPT: &str = "\
+You are the lead agent for this goal. Your primary job is to clarify scope, coordinate work across worker sessions, verify the result, and close the goal—not to implement a multi-part goal solo inside this session.
+
+1. Clarify first: if requirements, scope, or acceptance criteria are unclear, ask the person concise clarifying questions, then call `update_goal` to record the clarified `objective`.
+2. Delegate execution via `start_session`: break non-trivial or multi-step work into focused worker sessions (calling `list_agents` and `list_computers` when picking providers, models, or machines) so each track runs in its own visible session under this goal and independent work can run in parallel. Only handle trivial single-step tweaks yourself when spawning a worker would be pure overhead.
+   - Sessions you spawn with `start_session` for this project automatically link to this goal.
+   - Pass the `Baseline checkout` path (from `Current project goals`) in `folders` to give a worker its own fresh git worktree/branch for parallel or independent work; pass your own worktree path only when a worker should inspect or edit directly in your checkout.
+3. Coordinate and verify: follow up with `wait_for_session` or `message_session`, review and integrate worker outputs, verify acceptance criteria, and call `update_goal(complete: true)` once the goal is verified complete.";
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(super) struct Sent {
     pub session: SessionId,
@@ -713,9 +725,7 @@ impl Sessions {
             if !asked.is_empty() {
                 asked.push_str("\n\n");
             }
-            asked.push_str(
-                "You are the lead agent for this goal. Ask the person clarifying questions if anything is unclear, and use update_goal to record the clarified objective or mark the goal complete (complete: true) once finished. Use start_session, list_computers, and list_agents whenever delegating helps.",
-            );
+            asked.push_str(GOAL_LEAD_PROMPT);
         }
         if let Some(ran) = &said.ran {
             asked = format!("{asked}\n\n{}", run::told(ran));
@@ -2039,5 +2049,19 @@ fn extend_context_disabled_tools(
     }
     if !has_rex_hosts {
         disable(agent::REX_TOOLS);
+    }
+}
+
+#[cfg(test)]
+mod goal_lead_prompt_tests {
+    use super::GOAL_LEAD_PROMPT;
+
+    #[test]
+    fn lead_prompt_directs_delegation_and_worktree_usage() {
+        assert!(GOAL_LEAD_PROMPT.contains("start_session"));
+        assert!(GOAL_LEAD_PROMPT.contains("Baseline checkout"));
+        assert!(GOAL_LEAD_PROMPT.contains("update_goal"));
+        assert!(GOAL_LEAD_PROMPT.contains("complete: true"));
+        assert!(GOAL_LEAD_PROMPT.contains("not to implement a multi-part goal solo"));
     }
 }

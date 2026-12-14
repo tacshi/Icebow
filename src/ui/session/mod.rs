@@ -27,11 +27,11 @@ pub use notice::{RoleCardStatus, RoleCards};
 pub use tile::{Glanced, glanced};
 
 use super::{
-    button::{focus_ring, hint_on, small_icon_button},
+    button::{focus_ring, hint_on, mobile_hit_slop, small_icon_button},
     icons::{Icon, icon, icon_of},
     motion,
     status::{session_badge_on, spoken},
-    text::{STRONG, Type, code_tile, label},
+    text::{STRONG, Type, code_tile, label, mono},
     tokens::{self, Corner, Ink},
 };
 
@@ -211,6 +211,168 @@ pub struct RowSwipes {
 const SWIPE_ACT_W: f32 = 60.0;
 const LEADING_MAX: f32 = 84.0;
 
+/// Urgency tone of hidden sub-sessions surfaced on a parent session's disclosure pill or status.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SessionFoldTone {
+    Neutral,
+    Live,
+    Attention,
+}
+
+/// Reactive promoted status summary surfaced on a resting parent's top line when a child is active.
+pub type FoldSummary = Rc<dyn Fn() -> Option<(SharedString, SessionFoldTone)>>;
+
+/// Interactive fold controls for a parent session row that owns spawned sub-sessions.
+#[derive(Clone)]
+pub struct SessionFold {
+    pub count: Rc<dyn Fn() -> usize>,
+    pub expanded: Rc<dyn Fn() -> bool>,
+    pub tone: Rc<dyn Fn() -> SessionFoldTone>,
+    pub summary: FoldSummary,
+    pub on_toggle: Rc<dyn Fn()>,
+}
+
+fn sidebar_row_wash() -> AdaptiveColor {
+    if is_desktop() && tokens::panes() { tokens::ink(Ink::SidebarAccent) } else { theme().muted }
+}
+
+fn fold_toggle_button(key: &str, fold: SessionFold, fingers: bool) -> impl IntoElement {
+    let toggle_key = stored(format!("{key}-toggle"));
+    let count = fold.count;
+    let expanded = fold.expanded;
+    let tone = fold.tone;
+    let on_toggle = fold.on_toggle;
+    let has_children = {
+        let count = Rc::clone(&count);
+        move || count() > 0
+    };
+    when(has_children, move || {
+        let toggle_h = if fingers { 24.0 } else { 20.0 };
+        let top_y = if fingers { 31.0 } else { 29.0 };
+        let count_for_label = Rc::clone(&count);
+        let expanded_for_label = Rc::clone(&expanded);
+        let tone_for_label = Rc::clone(&tone);
+        let count_for_text = Rc::clone(&count);
+        let expanded_for_icon = Rc::clone(&expanded);
+        let expanded_for_dot = Rc::clone(&expanded);
+        let tone_for_dot = Rc::clone(&tone);
+        let tone_for_dot_bg = Rc::clone(&tone);
+        let expanded_for_bg = Rc::clone(&expanded);
+        let tone_for_bg = Rc::clone(&tone);
+        let expanded_for_border = Rc::clone(&expanded);
+        let tone_for_border = Rc::clone(&tone);
+        let expanded_for_fg = Rc::clone(&expanded);
+        let tone_for_fg = Rc::clone(&tone);
+        let expanded_for_hover = Rc::clone(&expanded);
+        let tone_for_hover = Rc::clone(&tone);
+        let on_toggle = Rc::clone(&on_toggle);
+
+        let show_dot = move || !expanded_for_dot() && tone_for_dot() != SessionFoldTone::Neutral;
+        let dot = when(show_dot, move || {
+            let tone_for_dot_bg = Rc::clone(&tone_for_dot_bg);
+            view().size(px(5.0)).flex_shrink_0().rounded_full().bg(move || match tone_for_dot_bg() {
+                SessionFoldTone::Attention => tokens::ink(Ink::Attention),
+                SessionFoldTone::Live => tokens::ink(Ink::Live),
+                SessionFoldTone::Neutral => theme().muted_foreground,
+            })
+        });
+
+        let mut btn = nsh_base::button()
+            .absolute()
+            .right(px(8.0))
+            .top(px(top_y))
+            .h(px(toggle_h))
+            .px_1p5()
+            .flex_row()
+            .items_center()
+            .gap_0p5()
+            .rounded(px(5.0))
+            .border_1()
+            .bg(move || {
+                if expanded_for_bg() {
+                    theme().foreground.opacity(0.07)
+                } else {
+                    match tone_for_bg() {
+                        SessionFoldTone::Attention => tokens::ink(Ink::AttentionWash),
+                        SessionFoldTone::Live => tokens::ink(Ink::LiveWash),
+                        SessionFoldTone::Neutral => theme().foreground.opacity(0.07),
+                    }
+                }
+            })
+            .border_color(move || {
+                if expanded_for_border() {
+                    theme().foreground.opacity(0.0)
+                } else {
+                    match tone_for_border() {
+                        SessionFoldTone::Attention => tokens::ink(Ink::Attention).opacity(0.45),
+                        SessionFoldTone::Live => tokens::ink(Ink::Live).opacity(0.28),
+                        SessionFoldTone::Neutral => theme().foreground.opacity(0.0),
+                    }
+                }
+            })
+            .text_color(move || {
+                if expanded_for_fg() {
+                    theme().muted_foreground
+                } else {
+                    match tone_for_fg() {
+                        SessionFoldTone::Attention => tokens::ink(Ink::AttentionText),
+                        SessionFoldTone::Live => tokens::ink(Ink::Live),
+                        SessionFoldTone::Neutral => theme().muted_foreground,
+                    }
+                }
+            })
+            .transition_all()
+            .duration(motion::INSTANT)
+            .ease_out()
+            .hover(move |s| {
+                let expanded_for_hover = Rc::clone(&expanded_for_hover);
+                let tone_for_hover = Rc::clone(&tone_for_hover);
+                s.bg(move || {
+                    if !expanded_for_hover() && tone_for_hover() != SessionFoldTone::Neutral {
+                        match tone_for_hover() {
+                            SessionFoldTone::Attention => tokens::ink(Ink::Attention).opacity(0.22),
+                            SessionFoldTone::Live => tokens::ink(Ink::Live).opacity(0.18),
+                            SessionFoldTone::Neutral => sidebar_row_wash(),
+                        }
+                    } else {
+                        sidebar_row_wash()
+                    }
+                })
+                .text_color(|| theme().foreground)
+            })
+            .active(|s| s.bg(|| theme().border))
+            .focus_visible(focus_ring)
+            .test_id(&toggle_key.get())
+            .accessibility_label(move || {
+                let n = count_for_label();
+                let verb = if expanded_for_label() { "Hide" } else { "Show" };
+                let noun = if n == 1 { "sub-session" } else { "sub-sessions" };
+                let note = if expanded_for_label() {
+                    ""
+                } else {
+                    match tone_for_label() {
+                        SessionFoldTone::Attention => ", needs attention",
+                        SessionFoldTone::Live => ", working",
+                        SessionFoldTone::Neutral => "",
+                    }
+                };
+                Some(SharedString::from(format!("{verb} {n} {noun}{note}")))
+            })
+            .on_press(move || on_toggle())
+            .child(dot)
+            .child(
+                label(move || SharedString::from(count_for_text().to_string()), Type::Micro)
+                    .tabular_nums()
+                    .font_weight(STRONG),
+            )
+            .child(icon_of(move || if expanded_for_icon() { Icon::ChevronDown } else { Icon::ChevronRight }, 11.0));
+        if !is_desktop() {
+            btn = btn.hit_slop(mobile_hit_slop(toggle_h, tokens::touch_target()));
+        }
+        btn
+    })
+}
+
 pub struct SessionRow<Of>(pub Of);
 
 impl<Of: Fn() -> Face + Copy + 'static> SessionRow<Of> {
@@ -223,10 +385,11 @@ impl<Of: Fn() -> Face + Copy + 'static> SessionRow<Of> {
         on_press: impl Fn() + 'static,
         on_settle: impl Fn() + Copy + 'static,
     ) -> View {
-        self.listed_with_swipes(key, open, on_press, on_settle, None, false)
+        self.listed_with_swipes_and_fold(key, open, on_press, on_settle, None, false, None)
     }
 
     /// Like [`Self::listed`], attaching touch swipe actions on non-desktop devices when `swipes` is given.
+    #[allow(dead_code)]
     pub fn listed_with_swipes(
         self,
         key: &str,
@@ -235,6 +398,22 @@ impl<Of: Fn() -> Face + Copy + 'static> SessionRow<Of> {
         on_settle: impl Fn() + Copy + 'static,
         swipes: Option<RowSwipes>,
         hide_pin: bool,
+    ) -> View {
+        self.listed_with_swipes_and_fold(key, open, on_press, on_settle, swipes, hide_pin, None)
+    }
+
+    /// Like [`Self::listed_with_swipes`], attaching an optional sibling disclosure pill for
+    /// foldable spawned sub-sessions.
+    #[allow(clippy::too_many_arguments)]
+    pub fn listed_with_swipes_and_fold(
+        self,
+        key: &str,
+        open: impl Fn() -> bool + Copy + 'static,
+        on_press: impl Fn() + 'static,
+        on_settle: impl Fn() + Copy + 'static,
+        swipes: Option<RowSwipes>,
+        hide_pin: bool,
+        fold: Option<SessionFold>,
     ) -> View {
         let face = computed(self.0);
         let settles = move || face.with(|face| face.settles);
@@ -252,7 +431,8 @@ impl<Of: Fn() -> Face + Copy + 'static> SessionRow<Of> {
                 theme().background
             }
         };
-        let top = top_line(face, small, head, badge_surface, hide_pin);
+        let promoted_summary = fold.as_ref().map(|f| Rc::clone(&f.summary));
+        let top = top_line(face, small, head, badge_surface, hide_pin, promoted_summary);
         let name = label(move || face.with(|face| face.title.clone()), step)
             .flex_1()
             .min_w(px(0.0))
@@ -265,11 +445,14 @@ impl<Of: Fn() -> Face + Copy + 'static> SessionRow<Of> {
             let icons = marks.get();
             untracked(|| agent_stack(&icons))
         });
+        let fold_count = fold.as_ref().map(|f| Rc::clone(&f.count));
+        let has_fold_pill = move || fold_count.as_ref().is_some_and(|c| c() > 0);
         let title_row = view()
             .mt_1()
             .flex_row()
             .items_center()
             .gap_2()
+            .style_when(has_fold_pill, move |s| s.pr(px(if fingers { 50.0 } else { 44.0 })))
             .text_color(|| theme().foreground)
             .child(name)
             .child(view().text_color(|| theme().muted_foreground).child(by));
@@ -278,9 +461,10 @@ impl<Of: Fn() -> Face + Copy + 'static> SessionRow<Of> {
         let branch = move || face.with(custom_worktree_branch);
         let holds = move || face.with(|face| face.holds.clone());
         let sub_line = row_meta(remote_computer, branch, holds, small);
+        let fold_toggle = fold.map(|f| fold_toggle_button(key, f, fingers));
 
         let Some(swipes) = swipes.filter(|_| !is_desktop()) else {
-            let wash = || if is_desktop() && tokens::panes() { tokens::ink(Ink::SidebarAccent) } else { theme().muted };
+            let wash = sidebar_row_wash;
             let row = nsh_base::button()
                 .items_stretch()
                 .px_2p5()
@@ -313,7 +497,7 @@ impl<Of: Fn() -> Face + Copy + 'static> SessionRow<Of> {
                     .focus_visible(|s| s.opacity(1.0))
                     .on_press(on_settle)
             });
-            return view().relative().group().child(row).child(settle);
+            return view().relative().group().child(row).child(settle).child(fold_toggle);
         };
 
         let row_id = stored(key.to_owned());
@@ -558,7 +742,7 @@ impl<Of: Fn() -> Face + Copy + 'static> SessionRow<Of> {
                     let _ = drag_x.spring(0.0, motion::swipe_spring(event.velocity_x));
                 }
             })
-            .child(row);
+            .child(view().relative().child(row).child(fold_toggle));
 
         view()
             .relative()
@@ -568,6 +752,157 @@ impl<Of: Fn() -> Face + Copy + 'static> SessionRow<Of> {
             .child(trailing_tray_behind)
             .child(foreground)
             .child(trailing_tray_open)
+    }
+}
+
+/// Indented vertical thread container (`12px` left margin) for nested child sessions under an
+/// expanded parent session row.
+pub fn nested_tree<M>(content: impl IntoChild<M>) -> View {
+    view()
+        .ml(px(12.0))
+        .pl(px(7.0))
+        .mt_0p5()
+        .mb_1()
+        .border_l(px(1.5))
+        .border_color(|| theme().border)
+        .gap_0p5()
+        .child(content)
+}
+
+/// Compact 1-line nested child session row sitting inside [`nested_tree`].
+pub struct NestedSessionRow<Of>(pub Of);
+
+impl<Of: Fn() -> Face + Copy + 'static> NestedSessionRow<Of> {
+    pub fn listed(
+        self,
+        key: &str,
+        via_parent: Option<SharedString>,
+        open: impl Fn() -> bool + Copy + 'static,
+        on_press: impl Fn() + 'static,
+    ) -> View {
+        let face = computed(self.0);
+        let state = move || face.with(|f| f.state);
+        let beside = move || face.with(|f| f.beside);
+        let recedes = move || face.with(|f| f.recedes) && !open() && !beside();
+        let fingers = tokens::fingers();
+        let wash = sidebar_row_wash;
+
+        let dot = view().size(px(6.0)).flex_shrink_0().rounded_full().bg(move || match state() {
+            SessionState::Waiting => tokens::ink(Ink::Attention),
+            SessionState::Running => tokens::ink(Ink::Live),
+            SessionState::Done | SessionState::Stopped => theme().muted_foreground.opacity(0.48),
+        });
+
+        let via = via_parent.filter(|v| !v.is_empty()).map(|parent_id| {
+            mono(SharedString::from(format!("\u{21b3} {parent_id}")), Type::Micro)
+                .flex_shrink_0()
+                .tabular_nums()
+                .text_color(|| theme().muted_foreground.opacity(0.8))
+        });
+
+        let title = label(move || face.with(|f| f.title.clone()), if fingers { Type::Step } else { Type::Meta })
+            .flex_1()
+            .min_w(px(0.0))
+            .font_weight(FontWeight::MEDIUM)
+            .number_of_lines(1_u32)
+            .text_color(|| theme().foreground);
+
+        let goal = computed(move || face.with(|f| f.goal.clone()));
+        let goal_pill = when(move || goal.with(Option::is_some), move || goal_badge(face, goal));
+
+        let remote_computer = move || face.with(|f| (f.remote && !f.computer.is_empty()).then(|| f.computer.clone()));
+        let host_chip = when(
+            move || remote_computer().is_some(),
+            move || {
+                view()
+                    .flex_shrink_0()
+                    .px_1()
+                    .h(px(15.0))
+                    .items_center()
+                    .justify_center()
+                    .rounded(px(4.0))
+                    .border_1()
+                    .border_color(|| theme().foreground.opacity(0.12))
+                    .bg(|| theme().foreground.opacity(0.06))
+                    .child(
+                        mono(move || remote_computer().unwrap_or_default(), Type::Micro)
+                            .number_of_lines(1_u32)
+                            .text_color(|| theme().muted_foreground),
+                    )
+            },
+        );
+
+        let beside_mark = when(beside, || {
+            view().flex_shrink_0().text_color(|| theme().muted_foreground).child(icon(Icon::SideBySide, 11.0))
+        });
+
+        let id_label = mono(move || face.with(|f| f.id.clone()), Type::Micro)
+            .flex_shrink_0()
+            .tabular_nums()
+            .number_of_lines(1_u32)
+            .text_color(|| theme().muted_foreground);
+
+        let active_state = move || match state() {
+            SessionState::Waiting => Some((SharedString::from("Needs"), true)),
+            SessionState::Running => {
+                let when = face.with(|f| f.when.clone());
+                (!when.is_empty()).then_some((when, false))
+            }
+            SessionState::Done | SessionState::Stopped => None,
+        };
+        let state_label = when(
+            move || active_state().is_some(),
+            move || {
+                label(move || active_state().map(|(text, _)| text).unwrap_or_default(), Type::Micro)
+                    .flex_shrink_0()
+                    .tabular_nums()
+                    .font_weight(STRONG)
+                    .number_of_lines(1_u32)
+                    .text_color(move || {
+                        if active_state().is_some_and(|(_, waiting)| waiting) {
+                            tokens::ink(Ink::AttentionText)
+                        } else {
+                            tokens::ink(Ink::Live)
+                        }
+                    })
+            },
+        );
+
+        let mut btn = nsh_base::button()
+            .w_full()
+            .flex_row()
+            .items_center()
+            .gap_1p5()
+            .px_2()
+            .py(px(if fingers { 9.0 } else { 5.5 }))
+            .rounded(|| tokens::corner(Corner::Small))
+            .transition_all()
+            .duration(motion::INSTANT)
+            .ease_out()
+            .hover(move |s| s.bg(move || wash().opacity(0.65)).opacity(1.0))
+            .style_when(open, |s| s.bg(|| tokens::ink(Ink::Selection)))
+            .active(|s| s.bg(|| theme().border))
+            .style_when(move || beside() && !open(), move |s| s.bg(move || wash().opacity(0.45)))
+            .style_when(recedes, |s| s.opacity(RECEDED))
+            .focus_visible(|s| focus_ring(s).opacity(1.0))
+            .test_id(key)
+            .accessibility_label(move || Some(face.with(row_name)))
+            .selected(open)
+            .on_press(on_press)
+            .child(dot)
+            .child(via)
+            .child(title)
+            .child(goal_pill)
+            .child(host_chip)
+            .child(beside_mark)
+            .child(id_label)
+            .child(state_label);
+
+        if !is_desktop() {
+            btn = btn.min_h(px(tokens::touch_target()));
+        }
+
+        view().child(btn)
     }
 }
 
@@ -618,6 +953,7 @@ fn top_line(
     height: f32,
     surface: impl Fn() -> AdaptiveColor + Copy + 'static,
     hide_pin: bool,
+    promoted: Option<FoldSummary>,
 ) -> View {
     let state = move || face.with(|face| face.state);
     let settles = move || face.with(|face| face.settles);
@@ -649,15 +985,42 @@ fn top_line(
         move || face.with(|face| face.beside),
         move || view().flex_shrink_0().text_color(|| theme().muted_foreground).child(icon(Icon::SideBySide, 11.0)),
     );
-    let moved = move || face.with(|face| face.when.clone());
+    let promoted_check = promoted.clone();
+    let promoted_label = promoted.clone();
+    let promoted_tone = promoted;
+    let time_text = move |src: &Option<FoldSummary>| -> SharedString {
+        if matches!(state(), SessionState::Done | SessionState::Stopped)
+            && let Some((text, _)) = src.as_ref().and_then(|f| f())
+        {
+            return text;
+        }
+        face.with(|face| face.when.clone())
+    };
     let time = when(
-        move || !moved().is_empty(),
+        move || !time_text(&promoted_check).is_empty(),
         move || {
-            label(moved, small).flex_shrink_0().number_of_lines(1_u32).style_with(move |s| match state() {
-                SessionState::Running => s.font_weight(STRONG).text_color(|| tokens::ink(Ink::Live)),
-                SessionState::Waiting => s.font_weight(STRONG).text_color(|| tokens::ink(Ink::AttentionText)),
-                SessionState::Done | SessionState::Stopped => s.text_color(|| theme().muted_foreground),
-            })
+            let promoted_label = promoted_label.clone();
+            let promoted_tone = promoted_tone.clone();
+            label(move || time_text(&promoted_label), small).flex_shrink_0().number_of_lines(1_u32).style_with(
+                move |s| {
+                    if matches!(state(), SessionState::Done | SessionState::Stopped)
+                        && let Some((_, tone)) = promoted_tone.as_ref().and_then(|f| f())
+                    {
+                        return match tone {
+                            SessionFoldTone::Attention => {
+                                s.font_weight(STRONG).text_color(|| tokens::ink(Ink::AttentionText))
+                            }
+                            SessionFoldTone::Live => s.font_weight(STRONG).text_color(|| tokens::ink(Ink::Live)),
+                            SessionFoldTone::Neutral => s.text_color(|| theme().muted_foreground),
+                        };
+                    }
+                    match state() {
+                        SessionState::Running => s.font_weight(STRONG).text_color(|| tokens::ink(Ink::Live)),
+                        SessionState::Waiting => s.font_weight(STRONG).text_color(|| tokens::ink(Ink::AttentionText)),
+                        SessionState::Done | SessionState::Stopped => s.text_color(|| theme().muted_foreground),
+                    }
+                },
+            )
         },
     );
     let named = view()
@@ -1891,5 +2254,121 @@ mod tests {
             lead_badge.origin.x.0 + lead_badge.size.width.0 <= lead_row.origin.x.0 + lead_row.size.width.0,
             "lead badge stays inside the 286px sidebar row"
         );
+    }
+
+    #[test]
+    fn foldable_parent_row_and_nested_tree_render_toggle_and_12px_indent() {
+        use nsh_core::platform::Os;
+        use nsh_engine::{EngineConfig, Points, Root};
+        use nsh_testing::Headless;
+
+        #[component]
+        fn FoldableTreeHarness() -> impl IntoElement {
+            let expanded = signal(true);
+            let parent_face = move || Face {
+                state: SessionState::Done,
+                folders: vec!["Alton".into()],
+                id: "w1369".into(),
+                worktree_branch: None,
+                from: None,
+                goal: None,
+                title: "Goal Module UI Redesign Sketches".into(),
+                computer: "RockyMac".into(),
+                remote: false,
+                agents: vec!["Antigravity".into()],
+                when: "3m".into(),
+                settles: false,
+                recedes: false,
+                holds: SharedString::default(),
+                muted: false,
+                pinned: false,
+                beside: false,
+            };
+            let child_face = move || Face {
+                state: SessionState::Running,
+                folders: vec!["Alton".into()],
+                id: "w1371".into(),
+                worktree_branch: None,
+                from: Some(Origin { id: "w1369".into(), spoken: "from w1369".into() }),
+                goal: None,
+                title: "Parent-child session tree design".into(),
+                computer: "ROCKYPC".into(),
+                remote: true,
+                agents: vec!["Antigravity".into()],
+                when: "4m".into(),
+                settles: false,
+                recedes: false,
+                holds: SharedString::default(),
+                muted: false,
+                pinned: false,
+                beside: false,
+            };
+            let fold = SessionFold {
+                count: Rc::new(|| 2),
+                expanded: Rc::new(move || expanded.get()),
+                tone: Rc::new(|| SessionFoldTone::Live),
+                summary: Rc::new(|| Some((SharedString::from("1 working"), SessionFoldTone::Live))),
+                on_toggle: Rc::new(move || expanded.update(|e| *e = !*e)),
+            };
+            nsh_core::element::desktop::window().id("main").open(true).content(move || {
+                view()
+                    .flex_1()
+                    .w(px(304.0))
+                    .p_2()
+                    .child(SessionRow(parent_face).listed_with_swipes_and_fold(
+                        "session-w1369",
+                        || false,
+                        || {},
+                        || {},
+                        None,
+                        false,
+                        Some(fold.clone()),
+                    ))
+                    .child(when(
+                        move || expanded.get(),
+                        move || {
+                            nested_tree(NestedSessionRow(child_face).listed(
+                                "session-w1371",
+                                Some("w1352".into()),
+                                || true,
+                                || {},
+                            ))
+                        },
+                    ))
+            })
+        }
+
+        let mut config = EngineConfig::new(Root::of::<FoldableTreeHarness>());
+        config.environment.os = Os::MacOs;
+        config.viewport = Size::new(Points(320.0), Points(360.0));
+        let mut app = Headless::start(config).unwrap();
+        app.wait_for("id:session-w1369").unwrap();
+        app.wait_for("id:session-w1369-toggle").unwrap();
+        app.wait_for("id:session-w1371").unwrap();
+
+        let parent = app.screen().layout("id:session-w1369").unwrap().unwrap().bounds;
+        let toggle = app.screen().layout("id:session-w1369-toggle").unwrap().unwrap().bounds;
+        let child = app.screen().layout("id:session-w1371").unwrap().unwrap().bounds;
+
+        assert!(
+            toggle.origin.x.0 + toggle.size.width.0 <= parent.origin.x.0 + parent.size.width.0 + 0.5,
+            "disclosure pill stays inside the 320px sidebar parent row"
+        );
+        let indent = child.origin.x.0 - parent.origin.x.0;
+        assert!(
+            (18.0..=23.0).contains(&indent),
+            "nested child row is indented by 12px margin + 1.5px border + 7px padding (~20.5px), got {indent}px"
+        );
+        assert!(
+            child.origin.x.0 + child.size.width.0 <= parent.origin.x.0 + parent.size.width.0 + 0.5,
+            "nested child row fits cleanly inside the 320px sidebar"
+        );
+        assert_eq!(app.screen().count("text:/^1 working$/").unwrap(), 1, "promoted parent shows active child summary");
+        assert_eq!(app.screen().count("text:/^ROCKYPC$/").unwrap(), 1, "remote child shows compact host chip");
+
+        app.press("id:session-w1369-toggle").unwrap();
+        app.wait_for_gone("id:session-w1371", std::time::Duration::from_secs(2)).unwrap();
+        app.press("id:session-w1369-toggle").unwrap();
+        app.wait_for("id:session-w1371").unwrap();
     }
 }

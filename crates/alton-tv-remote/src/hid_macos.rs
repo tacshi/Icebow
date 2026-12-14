@@ -9,7 +9,7 @@
 //! swallows every downstream `KeyDown`/`KeyUp` (`F5` mic, Enter, Escape, arrows, Home) and
 //! `NX_SYSDEFINED` system action (Volume Up/Down, Mute, Power, media keys) correlated to the
 //! remote, while leaving the user's Mac keyboard untouched. Both kernel seize and the event tap
-//! release cleanly whenever Alton minimizes, resigns focus, or pauses.
+//! release cleanly whenever Alton minimizes, resigns focus, pauses, or disables the plugin.
 
 use std::{
     ffi::{CStr, c_char, c_void},
@@ -28,7 +28,7 @@ use objc2::{
 };
 use tokio::sync::mpsc::{UnboundedReceiver, UnboundedSender, unbounded_channel};
 
-use super::{
+use crate::{
     EventSuppressor, RemoteControl, RemoteEvent, RemoteInfo, RemoteTracker, SuppressedEvent, atvv_macos::AtvvClient,
     is_supported_remote_device, map_hid_usage, remote_has_ble_mic, resolve_remote_name,
 };
@@ -128,12 +128,7 @@ const K_CF_STRING_ENCODING_UTF8: u32 = 0x0800_0100;
 const K_CF_NUMBER_SINT32_TYPE: isize = 3;
 const K_IO_HID_OPTIONS_NONE: u32 = 0;
 const K_IO_HID_OPTIONS_SEIZE_DEVICE: u32 = 1;
-/// Prevents `IOHIDManagerOpen` / `IOHIDManagerScheduleWithRunLoop` from propagating to devices so
-/// unrelated keyboards/mice are never opened and matched remotes can be opened directly with
-/// `kIOHIDOptionsTypeSeizeDevice`.
 const K_IO_HID_MANAGER_OPTION_INDEPENDENT_DEVICES: u32 = 0x8;
-/// `kIOReturnNotPrivileged` (`0xe00002c1`) returned for `kIOHIDOptionsTypeSeizeDevice` on
-/// privileged BLE `IOHIDUserDevice`s by non-root processes.
 const K_IO_RETURN_NOT_PRIVILEGED: i32 = 0xE000_02C1_u32 as i32;
 const TICK_INTERVAL_SECS: f64 = 0.04;
 
@@ -206,9 +201,6 @@ impl HidContext {
                         context,
                     );
                     if !tap.is_null() {
-                        // `order = 1` gives IOHIDDevice (`order = 0`) priority when both sources
-                        // are ready on the same run-loop pass so HID input is recorded before tap
-                        // filtering runs.
                         let source = CFMachPortCreateRunLoopSource(ptr::null(), tap, 1);
                         if !source.is_null() {
                             CFRunLoopAddSource(self.run_loop, source, kCFRunLoopDefaultMode);
@@ -249,8 +241,6 @@ impl HidContext {
                 let _ = IOHIDDeviceClose(entry.device, K_IO_HID_OPTIONS_NONE);
                 let rc = IOHIDDeviceOpen(entry.device, opts);
                 if rc != 0 && want_seize {
-                    // Fallback to unseized open if macOS denies exclusive seize (e.g., privileged
-                    // BLE IOHIDUserDevice); `sync_event_tap` intercepts downstream OS events.
                     let _ = IOHIDDeviceOpen(entry.device, K_IO_HID_OPTIONS_NONE);
                     entry.seized = false;
                     entry.seize_denied = rc == K_IO_RETURN_NOT_PRIVILEGED;
@@ -274,7 +264,7 @@ impl HidContext {
     }
 }
 
-pub(super) fn start(
+pub(crate) fn start(
     exclusive: bool,
     wake_on_power: bool,
 ) -> Option<(UnboundedReceiver<RemoteEvent>, Arc<RemoteControl>)> {
@@ -287,6 +277,7 @@ pub(super) fn start(
         app_active: AtomicBool::new(true),
         wake_on_power: AtomicBool::new(wake_on_power),
         paused: AtomicBool::new(false),
+        stopped: AtomicBool::new(false),
         suppressor: Mutex::new(EventSuppressor::default()),
         notify_reconfigure: Box::new(move || {
             dirty_for_cb.store(true, Ordering::SeqCst);
@@ -349,6 +340,8 @@ fn run_hid_loop(tx: UnboundedSender<RemoteEvent>, control: Arc<RemoteControl>, r
 
         // Clean shutdown: disable event tap and release any seized remote devices before closing.
         let mut ctx_box = Box::from_raw(ctx);
+        ctx_box.control.stop_ble_mic();
+        ctx_box.control.clear_suppressor();
         if !ctx_box.event_tap.is_null() {
             CGEventTapEnable(ctx_box.event_tap, false);
             if !ctx_box.event_tap_source.is_null() {
@@ -376,6 +369,10 @@ unsafe extern "C" fn on_device_matched(context: *mut c_void, _result: i32, _send
         return;
     }
     let ctx = unsafe { &mut *context.cast::<HidContext>() };
+    if ctx.control.is_stopped() {
+        unsafe { CFRunLoopStop(ctx.run_loop) };
+        return;
+    }
     if ctx.devices.iter().any(|d| d.device == device) {
         return;
     }
@@ -450,6 +447,10 @@ unsafe extern "C" fn on_input_value(context: *mut c_void, _result: i32, _sender:
         return;
     }
     let ctx = unsafe { &mut *context.cast::<HidContext>() };
+    if ctx.control.is_stopped() {
+        unsafe { CFRunLoopStop(ctx.run_loop) };
+        return;
+    }
     let (usage_page, usage, pressed) = unsafe {
         let elem = IOHIDValueGetElement(value);
         if elem.is_null() {
@@ -461,9 +462,6 @@ unsafe extern "C" fn on_input_value(context: *mut c_void, _result: i32, _sender:
         (up, u, v != 0)
     };
     let now = Instant::now();
-    // Record every HID press/release (including unmapped media/system keys like Mute) before button
-    // mapping so both the session CGEventTap and app-level keystroke dispatch ignore OS events
-    // originating from the remote.
     if ctx.control.should_seize() {
         ctx.control.record_hid_input(usage_page, usage, pressed, now);
     }
@@ -552,7 +550,7 @@ unsafe extern "C" fn on_timer_tick(_timer: *mut c_void, info: *mut c_void) {
         return;
     }
     let ctx = unsafe { &mut *info.cast::<HidContext>() };
-    if ctx.tx.is_closed() {
+    if ctx.tx.is_closed() || ctx.control.is_stopped() {
         unsafe { CFRunLoopStop(ctx.run_loop) };
         return;
     }

@@ -13,10 +13,10 @@ use super::diff_comment;
 use crate::{
     desk::Desk,
     host::Host,
-    keybindings::RemoteNavZone,
+    keybindings::NavZone,
     stage::{Presentation, Surface, SurfaceBadge, SurfaceContext, SurfaceId, SurfaceScope, SurfaceSpec},
     ui::{
-        Corner, Icon, Ink, Pick, PickStyle, RemoteFocusable, STRONG, SegmentedStyle, Size, SwipeRule, Type, Variant,
+        Corner, Icon, Ink, NavFocusable, Pick, PickStyle, STRONG, SegmentedStyle, Size, SwipeRule, Type, Variant,
         button, corner, icon, icon_of, ink, label, note, open_in, panes, pick, segmented, small_icon_button,
         swipe_committed, waiting,
     },
@@ -334,7 +334,7 @@ fn changed(desk: Desk, host: Host, ctx: SurfaceContext, state: ChangesState) -> 
             .style_when(wrap, |s| s.bg(|| theme().muted).text_color(|| theme().foreground))
             .selected(wrap)
             .on_press(move || wrap_pref.set(Some(!wrap())))
-            .remote_focus_scoped(RemoteNavZone::Stage, 1, 500, false, move || {
+            .nav_focus_scoped(NavZone::Stage, 1, 500, false, move || {
                 wrap_pref.set(Some(!wrap()));
                 true
             })
@@ -351,7 +351,7 @@ fn changed(desk: Desk, host: Host, ctx: SurfaceContext, state: ChangesState) -> 
                         if sidebar_open.get() { "Hide files".into() } else { "Show files".into() }
                     })
                     .on_press(move || sidebar_open.update(|open| *open = !*open))
-                    .remote_focus_scoped(RemoteNavZone::Stage, 1, 10, false, move || {
+                    .nav_focus_scoped(NavZone::Stage, 1, 10, false, move || {
                         sidebar_open.update(|open| *open = !*open);
                         true
                     })
@@ -487,7 +487,7 @@ fn changed(desk: Desk, host: Host, ctx: SurfaceContext, state: ChangesState) -> 
                 let is_all = move || selected_file.get().is_none();
                 crate::ui::pressable()
                     .on_press(move || choose_file(None))
-                    .remote_focus_scoped(RemoteNavZone::Stage, 2, 0, false, move || {
+                    .nav_focus_scoped(NavZone::Stage, 2, 0, false, move || {
                         choose_file(None);
                         true
                     })
@@ -532,7 +532,7 @@ fn changed(desk: Desk, host: Host, ctx: SurfaceContext, state: ChangesState) -> 
                         let file_icon = Icon::of_file(&path);
                         crate::ui::pressable()
                             .on_press(move || choose_file(Some(path_click.clone())))
-                            .remote_focus_scoped(RemoteNavZone::Stage, row_num, 0, is_selected, move || {
+                            .nav_focus_scoped(NavZone::Stage, row_num, 0, is_selected, move || {
                                 choose_file(Some(path_remote.clone()));
                                 true
                             })
@@ -645,7 +645,7 @@ fn changed(desk: Desk, host: Host, ctx: SurfaceContext, state: ChangesState) -> 
             };
             let prev = small_icon_button(Icon::ChevronLeft, || "Previous file".into())
                 .on_press(do_prev)
-                .remote_focus_scoped(RemoteNavZone::Stage, 2, 10, false, move || {
+                .nav_focus_scoped(NavZone::Stage, 2, 10, false, move || {
                     do_prev();
                     true
                 });
@@ -656,12 +656,16 @@ fn changed(desk: Desk, host: Host, ctx: SurfaceContext, state: ChangesState) -> 
                     choose_file(Some(next));
                 }
             };
-            let next = small_icon_button(Icon::ChevronRight, || "Next file".into())
-                .on_press(do_next)
-                .remote_focus_scoped(RemoteNavZone::Stage, 2, 30, false, move || {
+            let next = small_icon_button(Icon::ChevronRight, || "Next file".into()).on_press(do_next).nav_focus_scoped(
+                NavZone::Stage,
+                2,
+                30,
+                false,
+                move || {
                     do_next();
                     true
-                });
+                },
+            );
             let picker = pick(
                 PickStyle::Quiet,
                 || "File".into(),
@@ -691,8 +695,8 @@ fn changed(desk: Desk, host: Host, ctx: SurfaceContext, state: ChangesState) -> 
                             toggle_viewed(p.at, path);
                         }
                     };
-                    button(Variant::Soft, Size::Xs, words).on_press(do_toggle).remote_focus_scoped(
-                        RemoteNavZone::Stage,
+                    button(Variant::Soft, Size::Xs, words).on_press(do_toggle).nav_focus_scoped(
+                        NavZone::Stage,
                         2,
                         40,
                         false,
@@ -782,7 +786,7 @@ fn changed(desk: Desk, host: Host, ctx: SurfaceContext, state: ChangesState) -> 
             };
             let prev = small_icon_button(Icon::ChevronLeft, || "Previous file".into())
                 .on_press(do_prev)
-                .remote_focus_scoped(RemoteNavZone::Stage, 2, 100, false, move || {
+                .nav_focus_scoped(NavZone::Stage, 2, 100, false, move || {
                     do_prev();
                     true
                 });
@@ -793,19 +797,23 @@ fn changed(desk: Desk, host: Host, ctx: SurfaceContext, state: ChangesState) -> 
                     choose_file(Some(next));
                 }
             };
-            let next = small_icon_button(Icon::ChevronRight, || "Next file".into())
-                .on_press(do_next)
-                .remote_focus_scoped(RemoteNavZone::Stage, 2, 110, false, move || {
+            let next = small_icon_button(Icon::ChevronRight, || "Next file".into()).on_press(do_next).nav_focus_scoped(
+                NavZone::Stage,
+                2,
+                110,
+                false,
+                move || {
                     do_next();
                     true
-                });
+                },
+            );
             let do_mark = move || {
                 if let Some((project_at, file)) = current() {
                     toggle_viewed(project_at, file.path);
                 }
             };
-            let mark = button(Variant::Soft, Size::Xs, viewed_label).on_press(do_mark).remote_focus_scoped(
-                RemoteNavZone::Stage,
+            let mark = button(Variant::Soft, Size::Xs, viewed_label).on_press(do_mark).nav_focus_scoped(
+                NavZone::Stage,
                 2,
                 120,
                 false,

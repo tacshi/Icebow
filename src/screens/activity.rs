@@ -7,9 +7,9 @@ use nsh_core::prelude::*;
 use crate::{
     desk::{Desk, Listed},
     host::Host,
-    keybindings::{RemoteMode, RemoteNavZone, remote_focus_scope},
+    keybindings::{NavMode, NavZone, focus_scope},
     screens::panels::rex,
-    ui::{Corner, Ink, RemoteFocusable, STRONG, Type, corner, ink, label, quiet_search},
+    ui::{Corner, Ink, NavFocusable, STRONG, Type, corner, ink, label, quiet_search},
 };
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -217,7 +217,7 @@ pub(crate) fn button(desk: Desk, rex_open: rex::Open, visible: impl Fn() -> bool
                 .active(|s| s.bg(|| theme().border))
                 .style_when(move || open.get(), |s| s.bg(|| theme().muted))
                 .test_id("open-activity")
-                .remote_focus_scoped(RemoteNavZone::Session, 0, 200, false, move || {
+                .nav_focus_scoped(NavZone::Session, 0, 200, false, move || {
                     open.update(|now| *now = !*now);
                     true
                 })
@@ -329,10 +329,10 @@ pub(crate) fn button(desk: Desk, rex_open: rex::Open, visible: impl Fn() -> bool
                             .hover(|s| s.bg(|| theme().muted))
                             .active(|s| s.bg(|| theme().border))
                             .on_press(move || pick_press())
-                            .remote_focus_scoped(RemoteNavZone::Session, row_idx, 0, row_idx == 0, move || {
+                            .nav_focus_scoped(NavZone::Session, row_idx, 0, row_idx == 0, move || {
                                 pick_remote();
                                 if let Some(kb) = crate::keybindings::current_keybindings() {
-                                    kb.set_remote_mode(RemoteMode::Session);
+                                    kb.nav().set_mode(NavMode::Session);
                                 }
                                 true
                             })
@@ -360,8 +360,8 @@ pub(crate) fn button(desk: Desk, rex_open: rex::Open, visible: impl Fn() -> bool
                     view().p_2().gap_0p5().child(children).into_element()
                 }));
 
-                remote_focus_scope(
-                    RemoteNavZone::Session,
+                focus_scope(
+                    NavZone::Session,
                     move || open.get(),
                     true,
                     Some(Rc::new(move || {

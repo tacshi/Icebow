@@ -70,6 +70,7 @@ const BUNDLED_PLUGINS: &[BundledPlugin] = &[
             bundled_file!("preview-tunnel", "ui/panel.html"),
         ],
     },
+    BundledPlugin { id: "tv-remote", seeded: false, files: &[bundled_file!("tv-remote", "alton-plugin.json")] },
 ];
 
 fn manifest_to_catalog_entry(manifest: PluginManifest) -> BuiltInPlugin {

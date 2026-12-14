@@ -255,8 +255,8 @@ fn goals_start_a_linked_session_from_the_inbox() -> Result<(), String> {
     let mut app = bench.mac(PANES);
     app.wait_for("Nothing here yet")?;
     bench.project("storefront");
-    app.wait_for("id:inbox >> id:goals")?;
-    app.press("id:inbox >> id:goals")?;
+    app.wait_for("id:goals")?;
+    app.press("id:goals")?;
     app.press("id:new-goal")?;
     app.type_text("label:New goal", "Ship storefront")?;
     app.press("Save")?;
@@ -267,6 +267,7 @@ fn goals_start_a_linked_session_from_the_inbox() -> Result<(), String> {
     say(&mut app, "Review the changes")?;
     app.wait_for("text:/^Nothing was done/")?;
     app.wait_for("Goal · Ship storefront · Open")?;
+    app.wait_for("id:session-goal-context")?;
     Ok(())
 }
 
@@ -292,7 +293,17 @@ fn goals_on_phone_can_be_completed_without_bookkeeping() -> Result<(), String> {
     app.type_text("label:Objective", "Release checkout")?;
     app.press("Save")?;
     app.wait_for("text:Release checkout")?;
+    assert_eq!(app.screen().count("label:Link or unlink sessions")?, 0);
     app.press("Complete goal")?;
+    app.wait_for("id:complete-goal-dialog")?;
+    app.wait_for("text:Complete \u{201c}Launch\u{201d}?")?;
+    app.press("id:cancel-complete-goal")?;
+    app.wait_for_gone("id:complete-goal-dialog", GONE)?;
+    assert_eq!(app.screen().count("Reopen goal")?, 0);
+    app.press("Complete goal")?;
+    app.wait_for("id:confirm-complete-goal")?;
+    app.press("id:confirm-complete-goal")?;
+    app.wait_for_gone("id:complete-goal-dialog", GONE)?;
     app.wait_for("Reopen goal")?;
     app.press("Reopen goal")?;
     app.wait_for("Complete goal")
@@ -305,10 +316,10 @@ fn goals_choose_one_project_before_showing_the_title_field() -> Result<(), Strin
     bench.project("storefront");
     bench.project("billing");
     let mut app = bench.mac(PANES);
-    app.wait_for("id:inbox >> id:goals")?;
-    app.press("id:inbox >> id:goals")?;
+    app.wait_for("id:goals")?;
+    app.press("id:goals")?;
     app.press("id:new-goal")?;
-    app.press("id:inbox >> text:billing")?;
+    app.press("id:goal-project-picker >> text:billing")?;
     app.wait_for("label:New goal")?;
     assert_eq!(app.screen().count("label:New goal")?, 1);
     app.type_text("label:New goal", "Invoices")?;
@@ -329,14 +340,14 @@ fn goals_project_picker_sorts_by_recent_activity_and_filters_with_search() -> Re
     bench.project("beta-mid");
     bench.project("gamma-added-last");
     let mut app = bench.mac(PANES);
-    app.wait_for("id:inbox >> id:goals")?;
+    app.wait_for("id:goals")?;
 
     // Start a session in `alpha-older` so its recent activity beats the later-added projects.
     app.press("label:Work in alpha-older")?;
     say(&mut app, "Check status")?;
     app.wait_for("text:/^Nothing was done/")?;
 
-    app.press("id:inbox >> id:goals")?;
+    app.press("id:goals")?;
     app.press("id:new-goal")?;
     app.wait_for("id:goal-project-search")?;
     app.wait_for("id:goal-project-picker >> text:alpha-older")?;
@@ -378,7 +389,7 @@ fn goals_project_picker_sorts_by_recent_activity_and_filters_with_search() -> Re
     app.wait_for("id:goal-project-picker >> text:gamma-added-last")?;
     app.press_key("Enter")?;
     app.wait_for("label:New goal")?;
-    app.wait_for("id:inbox >> text:gamma-added-last")?;
+    app.wait_for("id:goals-board >> text:gamma-added-last")?;
     Ok(())
 }
 
@@ -414,12 +425,12 @@ fn goal_opens_detail_after_save_and_starts_without_context() -> Result<(), Strin
     let _host = bench.host_with_agent();
     bench.project("storefront");
     let mut app = bench.mac(PANES);
-    app.wait_for("id:inbox >> id:goals")?;
-    app.press("id:inbox >> id:goals")?;
+    app.wait_for("id:goals")?;
+    app.press("id:goals")?;
     app.press("id:new-goal")?;
     app.type_text("label:New goal", "Decouple TV remote")?;
     app.press("Save")?;
-    // Directly lands on the Goal detail card rather than returning to the list.
+    // Directly lands on the Goal detail view rather than returning to the list.
     app.wait_for("text:All goals")?;
     app.wait_for("id:run-goal")?;
     app.press("id:run-goal")?;
@@ -427,7 +438,25 @@ fn goal_opens_detail_after_save_and_starts_without_context() -> Result<(), Strin
     // Send is enabled without typing extra context and starts the lead session directly.
     app.press("label:Send")?;
     app.wait_for("Goal · Decouple TV remote · Open")?;
-    app.wait_for("text:/Looked\\./")
+    app.wait_for("text:/Looked\\./")?;
+
+    // The goal appears once in the sidebar inbox without duplicating its linked lead session,
+    // expands to reveal the nested lead row on toggle, and opens Goal Detail from the context bar.
+    app.wait_for("id:inbox >> id:goal-1")?;
+    assert_eq!(
+        app.screen().count("id:inbox >> id:session-w1")?,
+        0,
+        "lead session should nest under collapsed goal rather than duplicate at top level"
+    );
+    app.press("id:inbox >> id:goal-1-toggle")?;
+    app.wait_for("id:inbox >> id:session-w1")?;
+    app.press("id:session-goal-context")?;
+    app.wait_for("id:goal-detail")?;
+    app.press("Complete goal")?;
+    app.wait_for("id:confirm-complete-goal")?;
+    app.press("id:confirm-complete-goal")?;
+    app.wait_for_gone("id:complete-goal-dialog", GONE)?;
+    app.wait_for("Reopen goal")
 }
 
 #[test]
@@ -436,34 +465,54 @@ fn goal_detail_card_updates_in_place_without_remounting_on_session_and_goal_chan
     let _host = bench.host_with_agent();
     bench.project("storefront");
     let mut app = bench.mac(PANES);
-    app.wait_for("id:inbox >> id:goals")?;
-    app.press("id:inbox >> id:goals")?;
+    app.wait_for("id:goals")?;
+    app.press("id:goals")?;
     app.press("id:new-goal")?;
     app.type_text("label:New goal", "Decouple TV remote")?;
     app.press("Save")?;
-    app.wait_for("id:inbox >> id:goal-detail-card")?;
+    app.wait_for("id:goal-detail")?;
 
-    let card_id = app.screen().id("id:inbox >> id:goal-detail-card")?;
-
-    // Arm inline delete confirmation so we also prove local editor state survives updates.
-    app.press("id:inbox >> label:Edit goal")?;
-    app.press("id:inbox >> text:/^Delete goal$/")?;
-    app.wait_for("id:inbox >> text:/^Confirm delete goal$/")?;
-
-    // Start a linked session so host.sessions, goal.sessions, and goal.coordinator all update.
-    app.press("id:inbox >> id:run-goal")?;
+    // Start a linked lead session, then reopen Goal Detail so the card stays open while live turns run.
+    app.press("id:run-goal")?;
     app.wait_for("Coordinate · Decouple TV remote · Unlink")?;
     app.press("label:Send")?;
     app.wait_for("text:/Looked\\./")?;
-    app.wait_for("id:inbox >> id:goal-detail-card >> text:/^Lead$/")?;
+    app.press("id:session-goal-context")?;
+    app.wait_for("id:goal-detail")?;
+    app.wait_for("id:goal-detail >> text:/^Lead$/")?;
+
+    let card_id = app.screen().id("id:goal-detail")?;
+
+    // Arm inline delete confirmation so we also prove local editor state survives updates.
+    app.press("id:goal-detail >> label:Edit goal")?;
+    app.press("id:goal-detail >> text:/^Delete goal$/")?;
+    app.wait_for("id:goal-detail >> text:/^Confirm delete goal$/")?;
+
+    // Drive live session activity on the linked lead session while Goal Detail stays open.
+    alton_client::ask_once(
+        &bench.home,
+        alton_proto::Call::Send(alton_proto::Saying {
+            session: Some(alton_proto::SessionId("w1".into())),
+            text: "Make a plan and go slow".into(),
+            ..Default::default()
+        }),
+    )?;
+    app.wait_for("id:goal-detail >> text:/^Working$/")?;
+    assert_eq!(
+        app.screen().id("id:goal-detail")?,
+        card_id,
+        "goal detail card must not remount (and replay its entrance) while linked session is working"
+    );
+    alton_client::ask_once(&bench.home, alton_proto::Call::Stop { session: alton_proto::SessionId("w1".into()) })?;
+    app.wait_for("id:goal-detail >> text:/^Stopped$/")?;
 
     assert_eq!(
-        app.screen().id("id:inbox >> id:goal-detail-card")?,
+        app.screen().id("id:goal-detail")?,
         card_id,
         "goal detail card must not remount (and replay its entrance) when linked sessions update"
     );
     assert_eq!(
-        app.screen().count("id:inbox >> text:/^Confirm delete goal$/")?,
+        app.screen().count("id:goal-detail >> text:/^Confirm delete goal$/")?,
         1,
         "inline edit state stays intact while sessions update"
     );
@@ -478,16 +527,19 @@ fn goal_detail_card_updates_in_place_without_remounting_on_session_and_goal_chan
         },
     )
     .unwrap();
-    app.wait_for("id:inbox >> id:goal-detail-card >> text:Extract into a plugin")?;
-    assert_eq!(app.screen().id("id:inbox >> id:goal-detail-card")?, card_id);
+    app.wait_for("id:goal-detail >> text:Extract into a plugin")?;
+    assert_eq!(app.screen().id("id:goal-detail")?, card_id);
 
-    app.press("id:inbox >> label:Complete goal")?;
-    app.wait_for("id:inbox >> id:goal-detail-card >> text:Reopen goal")?;
-    assert_eq!(app.screen().id("id:inbox >> id:goal-detail-card")?, card_id);
+    app.press("id:goal-detail >> label:Complete goal")?;
+    app.wait_for("id:confirm-complete-goal")?;
+    app.press("id:confirm-complete-goal")?;
+    app.wait_for_gone("id:complete-goal-dialog", GONE)?;
+    app.wait_for("id:goal-detail >> text:Reopen goal")?;
+    assert_eq!(app.screen().id("id:goal-detail")?, card_id);
 
-    app.press("id:inbox >> label:Reopen goal")?;
-    app.wait_for("id:inbox >> id:goal-detail-card >> id:run-goal")?;
-    assert_eq!(app.screen().id("id:inbox >> id:goal-detail-card")?, card_id);
+    app.press("id:goal-detail >> label:Reopen goal")?;
+    app.wait_for("id:goal-detail >> id:run-goal")?;
+    assert_eq!(app.screen().id("id:goal-detail")?, card_id);
     Ok(())
 }
 

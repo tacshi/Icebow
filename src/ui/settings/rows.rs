@@ -5,7 +5,7 @@ use nsh_base::{ButtonElement, switch, theme};
 use nsh_core::{element::IntoChild, prelude::*};
 
 use crate::ui::{
-    button::{RemoteFocusable, Size, Variant, button, focus_ring, glyph_tile},
+    button::{NavFocusable, Size, Variant, button, focus_ring, glyph_tile},
     icons::{Icon, icon},
     text::{STRONG, Type, label},
     tokens::{self, Corner, Ink, grouped},
@@ -133,7 +133,7 @@ pub fn toggle(
         .hit_slop(hit)
         .checked(checked)
         .on_change(move |value: &bool| on_change(*value))
-        .remote_focus_ring_in_trap_when(
+        .nav_focus_ring_in_trap_when(
             2,
             100,
             false,
@@ -294,7 +294,7 @@ pub fn allowances(
                     row_button(act, false)
                         .accessibility_label(move || Some(spoken.clone()))
                         .on_press(move || on_act(&key))
-                        .remote_focus_in_trap(2, 200, false, move || {
+                        .nav_focus_in_trap(2, 200, false, move || {
                             on_act(&key_remote);
                             true
                         })

@@ -26,7 +26,7 @@ use nsh_core::{element::FileDropEvent, keymap::When, prelude::*};
 
 use self::composer::Composer;
 use super::{
-    button::{RemoteFocusable, commit_icon_button, secondary_commit_icon_button, small_icon_button},
+    button::{NavFocusable, commit_icon_button, secondary_commit_icon_button, small_icon_button},
     icons::{Icon, icon},
     motion,
     text::{STRONG, Type, label},
@@ -407,13 +407,14 @@ where
                             kb.and_then(|kb| {
                                 let info =
                                     kb.primary_badge_info(crate::keybindings::ActionId::ComposerAcceptPrediction)?;
-                                if info.is_remote && kb.remote_mode() != crate::keybindings::RemoteMode::Session {
+                                if info.plugin_icon.is_some() && kb.nav().mode() != crate::keybindings::NavMode::Session
+                                {
                                     return None;
                                 }
                                 Some(info)
                             })
                         };
-                        let is_remote = move || badge().is_some_and(|b| b.is_remote);
+                        let plugin_icon = move || badge().and_then(|b| b.plugin_icon);
                         let is_pad = move || badge().is_some_and(|b| b.is_gamepad);
                         let hint_text =
                             move || badge().map(|b| b.label).unwrap_or_else(|| SharedString::from("\u{21e5} Tab"));
@@ -438,7 +439,7 @@ where
                             })
                             .accessibility_label(|| Some(SharedString::from("Use suggestion")))
                             .on_press(take)
-                            .child(when(is_remote, || icon(Icon::Remote, 10.0)))
+                            .child(dynamic(move || plugin_icon().map(|ic| icon(ic, 10.0))))
                             .child(when(is_pad, || icon(Icon::Gamepad, 10.0)))
                             .child(label(hint_text, Type::Micro).font_weight(FontWeight::MEDIUM));
                         view().ml(px(2.0)).flex_shrink_0().pointer_events(PointerEvents::Auto).child(
@@ -526,8 +527,8 @@ where
             let btn = commit_icon_button(glyph, name)
                 .disabled(is_disabled)
                 .on_press(move || do_commit_press())
-                .remote_focus_ring_scoped_when(
-                    crate::keybindings::RemoteNavZone::Session,
+                .nav_focus_ring_scoped_when(
+                    crate::keybindings::NavZone::Session,
                     1,
                     900,
                     false,
@@ -596,7 +597,7 @@ where
                         talk();
                     }
                 })
-                .remote_focus_scoped(crate::keybindings::RemoteNavZone::Session, 1, 850, false, move || {
+                .nav_focus_scoped(crate::keybindings::NavZone::Session, 1, 850, false, move || {
                     if let Some(talk) = talk_pill_remote.as_ref() {
                         talk();
                     }
@@ -1528,13 +1529,17 @@ mod tests {
         use nsh_engine::{EngineConfig, Root};
         use nsh_testing::Headless;
 
-        use crate::keybindings::{Keybindings, KeybindingsConfig, Preset};
+        use crate::{
+            keybindings::{Keybindings, KeybindingsConfig, Preset},
+            plugins::tv_remote::{TV_REMOTE_PRESET_KEY, TvRemoteConfig, TvRemotePlugin},
+        };
 
         #[component]
         fn RemoteHintLine() -> impl IntoElement {
-            let mut cfg = KeybindingsConfig::default();
-            cfg.apply_preset(Preset::TvRemote);
-            let kb = Keybindings::in_memory(cfg);
+            let kb = Keybindings::in_memory(KeybindingsConfig::default());
+            let remote = TvRemotePlugin::new(kb);
+            remote.set_active(true, TvRemoteConfig::default());
+            kb.set_preset(Preset::plugin(TV_REMOTE_PRESET_KEY));
             let draft = signal(String::new());
             let field = LineField::default();
             nsh_core::element::desktop::window().id("main").open(true).content(move || {

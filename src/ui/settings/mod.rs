@@ -9,7 +9,7 @@ use nsh_core::{element::IntoChild, geometry::Axis, keymap::When, prelude::*};
 
 use self::rows::{card, note};
 use super::{
-    button::{RemoteFocusable, focus_ring, glyph_tile, icon_button},
+    button::{NavFocusable, focus_ring, glyph_tile, icon_button},
     icons::{Icon, icon},
     layout::quiet_search,
     motion,
@@ -180,7 +180,7 @@ pub fn settings_frame<B>(
         .border_b(px(1.0))
         .border_color(|| theme().border)
         .child(crumbs)
-        .child(icon_button(Icon::Close, "Close Settings").on_press(on_close).remote_focus_in_trap(
+        .child(icon_button(Icon::Close, "Close Settings").on_press(on_close).nav_focus_in_trap(
             0,
             900,
             false,
@@ -263,7 +263,7 @@ fn part_tab(
     tab()
         .selected(chosen)
         .on_press(move || on_show(part.key))
-        .remote_focus_in_trap(1, 0, initial_chosen, move || {
+        .nav_focus_in_trap(1, 0, initial_chosen, move || {
             on_show(part.key);
             true
         })
@@ -314,7 +314,7 @@ fn beside(
                 Some(SharedString::from(format!("{}: {}", current.name, current.detail)))
             })
             .on_press(on_status)
-            .remote_focus_in_trap(0, 0, false, move || {
+            .nav_focus_in_trap(0, 0, false, move || {
                 on_status();
                 true
             })

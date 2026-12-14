@@ -14,11 +14,11 @@ mod tokens;
 mod widgets;
 
 pub(crate) use button::{
-    BarAction, BarButton, RemoteFocusable, Size, TILE, Updates, Updating, Variant, action_button, action_tooltip,
+    BarAction, BarButton, NavFocusable, Size, TILE, Updates, Updating, Variant, action_button, action_tooltip,
     away_glyph, bindable, button, capsule, capsule_button, corner_icon_button_of, foot_icon_button, glyph_tile,
     hint_on, icon_action_button, icon_button, icon_text_button, key_bar_divider, key_bar_frame,
-    key_bar_frame_with_target, key_button, key_circle_button, key_direction_wheel, key_toggle_button, picked_tile_row,
-    picker_button, pressable, remote_focus_ring, remote_focus_surface, sidebar_icon_button, small_icon_button,
+    key_bar_frame_with_target, key_button, key_circle_button, key_direction_wheel, key_toggle_button, nav_focus_ring,
+    nav_focus_surface, picked_tile_row, picker_button, pressable, sidebar_icon_button, small_icon_button,
     small_icon_button_of, system_menu, tile_row, tool_button, update_button, waiting_icon_button, way_button,
 };
 pub(crate) use chip::{
@@ -53,10 +53,10 @@ pub(crate) use motion::{
     words_rise,
 };
 pub(crate) use session::{
-    Act, Answers, ErrandSelection, Face, Glanced, GoalMark, Origin, RoleCardStatus, RoleCards, RowSwipes, SessionRow,
-    Spot, SwipeAct, SwipeTone, Waiting, asking_card, errand_request_body, glance, glanced, offer_card, offering,
-    picture, plan_name, plan_tile_bound, questions_form, request_card, steps_aside, stopped_strip, unfolded,
-    waiting_list,
+    Act, Answers, ErrandSelection, Face, Glanced, GoalMark, NestedSessionRow, Origin, RoleCardStatus, RoleCards,
+    RowSwipes, SessionFold, SessionFoldTone, SessionRow, Spot, SwipeAct, SwipeTone, Waiting, asking_card,
+    errand_request_body, glance, glanced, nested_tree, offer_card, offering, picture, plan_name, plan_tile_bound,
+    questions_form, request_card, steps_aside, stopped_strip, unfolded, waiting_list,
 };
 pub(crate) use session::{
     prose::{OpenLink, QuoteCover, Quoting, is_shell_language, reply_card},
@@ -85,15 +85,14 @@ pub(crate) use tokens::{
 pub(crate) use widgets::agents::{AgentRow, agent_list, agent_split};
 pub(crate) use widgets::glow::{HostGlowInput, border_glow, resolve_glow};
 pub(crate) use widgets::goals::{
-    GoalCiTone, GoalLeadState, GoalSessionItem, GoalSessionTone, GoalTone, goal_card, goal_completed_action,
-    goal_composer_draft_pill, goal_composer_linked_pill, goal_detail_header, goal_divider, goal_identity,
-    goal_lead_action, goal_link_picker_row, goal_link_picker_tray, goal_linked_session_row, goal_list_row,
-    goal_project_option_row, goal_project_search, goal_sessions_header, goals_fold_header,
+    GoalBoardCardItem, GoalCiTone, GoalInboxItem, GoalLeadState, GoalNestedSessionItem, GoalSessionItem,
+    GoalSessionTone, GoalTone, goal_board_card, goal_board_empty, goal_board_header, goal_board_section,
+    goal_board_shell, goal_card, goal_complete_confirm_dialog, goal_completed_action, goal_composer_draft_pill,
+    goal_composer_linked_pill, goal_detail_header, goal_divider, goal_identity, goal_inbox_row, goal_lead_action,
+    goal_linked_session_row, goal_nested_session_row, goal_nested_tree, goal_project_option_row, goal_project_search,
+    goal_session_context_bar, goal_sessions_header,
 };
-pub(crate) use widgets::key_recorder::{
-    binding_chips, controller_connected_banner, key_recorder, quick_bind_overlay, remote_connected_banner,
-    remote_hud_overlay, remote_mode_hint_strip, remote_mode_pill,
-};
+pub(crate) use widgets::key_recorder::{binding_chips, controller_connected_banner, key_recorder, quick_bind_overlay};
 pub(crate) use widgets::open::open_in;
 pub(crate) use widgets::plugins::{
     plugin_install_bar, plugin_scorecard_strip, plugin_secret_field, plugin_source_card, plugin_update_box,

@@ -5,9 +5,9 @@ use nsh_core::prelude::*;
 
 use super::menu::{card, heading, row, tick, words};
 use crate::{
-    keybindings::{RemoteNavZone, remote_focus_scope},
+    keybindings::{NavZone, focus_scope},
     ui::{
-        button::{RemoteFocusable, system_menu},
+        button::{NavFocusable, system_menu},
         chip::branch_chip,
         icons::{Icon, icon},
         text::{STRONG, Type, label},
@@ -83,8 +83,8 @@ where
                     on_take(&key);
                     listed.set(false);
                 })
-                .remote_focus_scoped_when(
-                    RemoteNavZone::Session,
+                .nav_focus_scoped_when(
+                    NavZone::Session,
                     row_num,
                     0,
                     choice.with_untracked(|c| c.chosen) || row_num == 1,
@@ -104,7 +104,7 @@ where
                 row()
                     .accessibility_label(CARRY_ON)
                     .on_press(move || within.set(true))
-                    .remote_focus_scoped(RemoteNavZone::Session, 250, 0, false, move || {
+                    .nav_focus_scoped(NavZone::Session, 250, 0, false, move || {
                         within.set(true);
                         true
                     })
@@ -129,7 +129,7 @@ where
             let back = row()
                 .accessibility_label("Back to where the work goes")
                 .on_press(move || within.set(false))
-                .remote_focus_scoped(RemoteNavZone::Session, 0, 0, false, move || {
+                .nav_focus_scoped(NavZone::Session, 0, 0, false, move || {
                     within.set(false);
                     true
                 })
@@ -142,8 +142,8 @@ where
             view().gap_0p5().child(back).child(all)
         };
         let list = move || {
-            remote_focus_scope(
-                RemoteNavZone::Session,
+            focus_scope(
+                NavZone::Session,
                 move || listed.get(),
                 true,
                 Some(Rc::new(move || {
@@ -182,21 +182,15 @@ where
                 .align(Align::Start)
                 .offset(px(8.0))
                 .margin(px(tokens::MARGIN))
-                .trigger(chip.remote_focus_scoped(
-                    crate::keybindings::RemoteNavZone::Session,
-                    2,
-                    30,
-                    false,
-                    move || {
-                        let next = !listed.get_untracked();
-                        if next {
-                            within.set(false);
-                            on_open();
-                        }
-                        listed.set(next);
-                        true
-                    },
-                ))
+                .trigger(chip.nav_focus_scoped(crate::keybindings::NavZone::Session, 2, 30, false, move || {
+                    let next = !listed.get_untracked();
+                    if next {
+                        within.set(false);
+                        on_open();
+                    }
+                    listed.set(next);
+                    true
+                }))
                 .child(dynamic(list)),
             Placement::Top,
             Align::Start,
