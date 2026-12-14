@@ -1,24 +1,26 @@
-//! Styled card-based Goal sidebar controls, rows, inline editors, session link picker, and
-//! composer goal pills.
+//! Styled card-based Goal sidebar controls, rows, inline editors, completion confirmation dialog,
+//! and composer goal pills.
 //!
 //! Motion inventory:
 //! - Card arrival (`goal_card`): `motion::result_arrives()` (subtle fade/rise on open; instant
 //!   under reduced motion).
+//! - Complete confirmation dialog (`goal_complete_confirm_dialog`): `ModalAnimation::Fade` on the
+//!   dialog overlay paired with `motion::result_arrives()` on the card (instant under reduced motion).
 //! - Project search field (`goal_project_search`): `motion::INSTANT` border/background focus
 //!   transition.
-//! - Pressable controls (fold header, goal rows, action bar, icon buttons, session rows, link
-//!   picker rows, composer pill): `motion::INSTANT` hover/active surface transitions with subtle
-//!   press scale (`motion::press_scale`).
+//! - Pressable controls (fold header, goal rows, action bar, icon buttons, session rows,
+//!   composer pill): `motion::INSTANT` hover/active surface transitions with subtle press scale
+//!   (`motion::press_scale`).
 
 use nsh_base::{ButtonElement, input, theme};
 use nsh_core::{element::IntoChild, prelude::*};
 
 use crate::ui::{
-    button::{Size, Variant, focus_ring, hint_on, icon_text_button, mobile_hit_slop, small_icon_button},
+    button::{Size, Variant, button, focus_ring, hint_on, icon_text_button, mobile_hit_slop, small_icon_button},
     icons::{Icon, icon, icon_of},
     motion,
     status::project_dot,
-    text::{STRONG, Type, label, mono},
+    text::{STRONG, Type, label},
     tokens::{self, Corner, Ink},
 };
 
@@ -527,16 +529,10 @@ pub fn goal_completed_action(on_reopen: impl Fn() + 'static) -> View {
         )
 }
 
-/// Header row for the `Sessions` sub-section inside the Goal detail card, housing manual
-/// session actions (`+ New` and `Link`) right beside the session list so the distinction between
-/// delegating the whole goal vs. working in an individual session is self-evident.
-pub fn goal_sessions_header(
-    count: usize,
-    open: bool,
-    picking: impl Fn() -> bool + Copy + 'static,
-    on_new_session: impl Fn() + Copy + 'static,
-    on_toggle_pick: impl Fn() + Copy + 'static,
-) -> View {
+/// Header row for the `Sessions` sub-section inside the Goal detail card, housing the manual
+/// `+ New` session trigger right beside the session list so the distinction between delegating
+/// the whole goal vs. working in an individual session is self-evident.
+pub fn goal_sessions_header(count: usize, open: bool, on_new_session: impl Fn() + Copy + 'static) -> View {
     let left = view()
         .flex_row()
         .items_center()
@@ -578,34 +574,10 @@ pub fn goal_sessions_header(
                 .child(icon(Icon::Plus, 12.0))
                 .child(label("New", Type::Micro).font_weight(FontWeight::MEDIUM));
 
-            let mut link_btn = nsh_base::button()
-                .flex_row()
-                .items_center()
-                .gap_1()
-                .h(px(h))
-                .px_1p5()
-                .rounded(|| tokens::corner(Corner::Small))
-                .text_color(|| theme().muted_foreground)
-                .transition_all()
-                .duration(motion::INSTANT)
-                .ease_out()
-                .hover(|s| s.bg(|| theme().muted).text_color(|| theme().foreground))
-                .active(move |s| s.bg(|| theme().border).scale(scale))
-                .focus_visible(focus_ring)
-                .accessibility_label("Link or unlink sessions")
-                .on_press(on_toggle_pick)
-                .child(icon_of(move || if picking() { Icon::Check } else { Icon::Branch }, 11.5))
-                .child(
-                    label(move || SharedString::from(if picking() { "Done" } else { "Link" }), Type::Micro)
-                        .font_weight(FontWeight::MEDIUM),
-                );
-
             if !is_desktop() {
-                let slop = mobile_hit_slop(h, tokens::touch_target());
-                new_btn = new_btn.hit_slop(slop);
-                link_btn = link_btn.hit_slop(slop);
+                new_btn = new_btn.hit_slop(mobile_hit_slop(h, tokens::touch_target()));
             }
-            view().flex_row().items_center().gap_0p5().child(new_btn).child(link_btn)
+            new_btn
         },
     );
 
@@ -694,51 +666,116 @@ pub fn goal_linked_session_row(item: GoalSessionItem, on_press: impl Fn() + 'sta
         .child(row2)
 }
 
-/// Quiet inset checklist tray for linking/unlinking project sessions inside the Goal detail card.
-pub fn goal_link_picker_tray<M>(content: impl IntoChild<M>) -> View {
-    view().p_1p5().gap_0p5().rounded(|| tokens::corner(Corner::Small)).bg(|| theme().muted).child(content)
-}
+/// Compact confirmation dialog presented before marking an open goal complete.
+pub fn goal_complete_confirm_dialog(
+    title: impl Fn() -> SharedString + Copy + 'static,
+    active_sessions: impl Fn() -> usize + Copy + 'static,
+    on_cancel: impl Fn() + Copy + 'static,
+    on_confirm: impl Fn() + Copy + 'static,
+) -> AnyElement {
+    let arrives = motion().entering(motion::result_arrives());
+    let heading = move || SharedString::from(format!("Complete \u{201c}{}\u{201d}?", title()));
+    let active_notice = when(
+        move || active_sessions() > 0,
+        move || {
+            view()
+                .flex_row()
+                .items_center()
+                .gap_1p5()
+                .child(view().size(px(6.0)).flex_shrink_0().rounded_full().bg(|| tokens::ink(Ink::Attention)))
+                .child(
+                    label(
+                        move || {
+                            let n = active_sessions();
+                            let noun = if n == 1 { "session is" } else { "sessions are" };
+                            SharedString::from(format!("{n} {noun} still active and will keep running."))
+                        },
+                        Type::Meta,
+                    )
+                    .flex_1()
+                    .min_w(px(0.0))
+                    .font_weight(FontWeight::MEDIUM)
+                    .line_height(px(18.0))
+                    .text_color(|| tokens::ink(Ink::AttentionText)),
+                )
+        },
+    );
+    let detail = label(
+        move || {
+            SharedString::from(if active_sessions() > 0 {
+                "No new agents will run on this goal unless you reopen it."
+            } else {
+                "No more agents will run on this goal unless you reopen it."
+            })
+        },
+        Type::Meta,
+    )
+    .line_height(px(18.0))
+    .text_color(|| theme().muted_foreground);
 
-/// One toggleable session row inside [`goal_link_picker_tray`].
-pub fn goal_link_picker_row(
-    title: SharedString,
-    session_id: SharedString,
-    linked: bool,
-    on_press: impl Fn() + 'static,
-) -> ButtonElement {
-    let verb = if linked { "Unlink" } else { "Link" };
-    let spoken = SharedString::from(format!("{verb} \u{00b7} {title}"));
-    let checkbox = view()
-        .size(px(15.0))
-        .flex_shrink_0()
-        .items_center()
-        .justify_center()
-        .rounded(px(4.0))
-        .border_1()
-        .border_color(move || if linked { theme().primary } else { theme().border })
-        .bg(move || if linked { theme().primary } else { theme().card })
-        .text_color(|| theme().primary_foreground)
-        .child(when(move || linked, move || icon(Icon::Check, 11.0)));
+    let body = view()
+        .gap_2()
+        .child(
+            label(heading, Type::Body)
+                .font_weight(STRONG)
+                .number_of_lines(2)
+                .line_height(px(20.0))
+                .text_color(|| theme().foreground),
+        )
+        .child(active_notice)
+        .child(detail);
 
-    nsh_base::button()
-        .w_full()
+    let actions = view()
         .flex_row()
         .items_center()
+        .justify_end()
         .gap_2()
-        .px_1p5()
-        .py_1()
-        .rounded(|| tokens::corner(Corner::Small))
-        .transition_all()
-        .duration(motion::INSTANT)
-        .ease_out()
-        .hover(|s| s.bg(|| theme().card))
-        .active(|s| s.bg(|| theme().border))
-        .focus_visible(focus_ring)
-        .accessibility_label(spoken)
-        .on_press(on_press)
-        .child(checkbox)
-        .child(label(title, Type::Meta).flex_1().min_w(px(0.0)).number_of_lines(1).text_color(|| theme().foreground))
-        .child(mono(session_id, Type::Micro).text_color(|| theme().muted_foreground))
+        .pt_1()
+        .child(button(Variant::Default, Size::Sm, "Cancel").test_id("cancel-complete-goal").on_press(on_cancel))
+        .child(button(Variant::Primary, Size::Sm, "Complete").test_id("confirm-complete-goal").on_press(on_confirm));
+
+    let card = view()
+        .bind_motion(&arrives)
+        .w(|| px(tokens::floating(360.0)))
+        .p_4()
+        .gap_3()
+        .rounded(|| tokens::corner(Corner::Large))
+        .border_1()
+        .border_color(|| theme().border)
+        .bg(|| theme().card)
+        .shadow_xl()
+        .test_id("complete-goal-dialog")
+        .child(body)
+        .child(actions);
+
+    let backdrop = overlay()
+        .inset_0()
+        .focusable(false)
+        .bg(|| tokens::ink(Ink::Scrim).opacity(0.45))
+        .test_id("backdrop")
+        .on_press(on_cancel);
+    let middle = view()
+        .flex_1()
+        .items_center()
+        .justify_center()
+        .p(px(tokens::MARGIN))
+        .pointer_events(PointerEvents::BoxNone)
+        .child(card);
+    let room = overlay()
+        .inset_0()
+        .pt_safe_area()
+        .px_safe_area()
+        .pb_safe_area()
+        .pointer_events(PointerEvents::BoxNone)
+        .child(middle);
+
+    nsh_base::dialog()
+        .label("Complete goal")
+        .animation(ModalAnimation::Fade)
+        .on_cancel(on_cancel)
+        .child(backdrop)
+        .child(room)
+        .into_element()
 }
 
 /// Compact inline search field at the top of the multi-project New Goal picker.
