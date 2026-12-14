@@ -7,8 +7,8 @@ use std::{
 };
 
 use alton_proto::{
-    AgentCommand, AgentOffer, FoundFile, OptionKind, SessionId, SessionSummary, SidecarAccess, SidecarContextMode,
-    provider_handles,
+    AgentCommand, AgentOffer, ArtifactFile, FoundFile, OptionKind, SessionId, SessionSummary, SidecarAccess,
+    SidecarContextMode, provider_handles,
 };
 #[cfg(not(target_os = "ios"))]
 use nsh_core::file_dialog::FileFilter;
@@ -173,6 +173,39 @@ use super::ios::choose as choose_gallery;
 
 fn command_asked(draft: &str) -> Option<&str> {
     draft.strip_prefix('/').filter(|typed| !typed.contains(char::is_whitespace))
+}
+
+/// Parses a bare or filtered `/artifact [query]` slash command submitted from the composer.
+/// Matches `/artifact` (case-insensitive) followed by end-of-string or whitespace, never `/artifacts`.
+pub(super) fn parse_artifact_slash(text: &str) -> Option<Option<String>> {
+    let trimmed = text.trim();
+    let rest = trimmed.strip_prefix('/')?;
+    let head = rest.get(..8)?;
+    if !head.eq_ignore_ascii_case("artifact") {
+        return None;
+    }
+    let tail = &rest[8..];
+    if tail.is_empty() {
+        return Some(None);
+    }
+    if !tail.chars().next().is_some_and(char::is_whitespace) {
+        return None;
+    }
+    let query = tail.trim();
+    Some((!query.is_empty()).then(|| query.to_owned()))
+}
+
+/// Returns the active filter query when the composer draft is in `/artifact <query>` argument mode
+/// (requiring at least one whitespace character after `/artifact`).
+pub(crate) fn artifact_asked(draft: &str) -> Option<&str> {
+    let rest = draft.strip_prefix('/')?;
+    let head = rest.get(..8)?;
+    if !head.eq_ignore_ascii_case("artifact") {
+        return None;
+    }
+    let tail = &rest[8..];
+    let first = tail.chars().next()?;
+    first.is_whitespace().then(|| tail.trim())
 }
 
 pub(super) fn found_by(command: &AgentCommand, asked: &str) -> Option<u8> {
@@ -638,6 +671,14 @@ impl Desk {
     /// to its Right Stage sidecar and forwarding mid-sentence `@provider` mentions to Main.
     pub(crate) fn send(&self, text: String) {
         let host = self.current();
+        if let Some(query) = parse_artifact_slash(&text) {
+            if let Some(session) = untracked(|| host.open_session()) {
+                host.open_artifact(&session.id, query);
+            } else {
+                host.say("Open a session to view its artifacts.");
+            }
+            return;
+        }
         let providers = untracked(|| self.providers());
         let tokens = Self::provider_tokens(&providers);
         if let Some((matched_token, body)) = naming::leading_role(&text, &tokens)
@@ -915,16 +956,46 @@ impl Desk {
         found.into_iter().map(|(_, command)| command).take(OFFERED).collect()
     }
 
-    fn use_command(&self, name: &str) {
+    pub(crate) fn artifact_offers(&self) -> Vec<ArtifactFile> {
+        let draft = self.drafts.draft().get();
+        let Some(query) = artifact_asked(&draft) else { return Vec::new() };
+        let host = self.current();
+        let Some(session) = host.open_session() else { return Vec::new() };
+        let all = host.artifacts_of(&session.id);
+        if query.is_empty() {
+            return all.into_iter().take(OFFERED).collect();
+        }
+        let mut ranked: Vec<(u8, ArtifactFile)> = all
+            .into_iter()
+            .filter_map(|artifact| Some((crate::host::artifact_match_rank(&artifact, query)?, artifact)))
+            .collect();
+        ranked.sort_by_key(|(rank, _)| *rank);
+        ranked.into_iter().map(|(_, artifact)| artifact).take(OFFERED).collect()
+    }
+
+    pub(crate) fn open_offered_artifact(&self, path: &str) {
+        let host = self.current();
+        let Some(session) = untracked(|| host.open_session()) else { return };
+        self.drafts.draft().set(String::new());
+        self.offered.set(0);
+        host.read_file(&session.id, path);
+    }
+
+    pub(crate) fn use_command(&self, name: &str) {
         self.drafts.draft().set(format!("/{name} "));
+        self.offered.set(0);
     }
 
     pub(crate) fn offered(&self) -> usize {
         self.offered.get()
     }
 
+    pub(crate) fn reset_offered(&self) {
+        self.offered.set(0);
+    }
+
     pub(crate) fn step_offered(&self, by: isize) {
-        let shown = untracked(|| self.commands().len().max(self.offers().len()));
+        let shown = untracked(|| self.commands().len().max(self.artifact_offers().len()).max(self.offers().len()));
         if shown > 0 {
             let at = self.offered.get_untracked() as isize + by;
             self.offered.set(at.rem_euclid(shown as isize) as usize);
@@ -936,6 +1007,11 @@ impl Desk {
         let commands = untracked(|| self.commands());
         if let Some(command) = commands.get(at).or(commands.first()) {
             self.use_command(&command.name);
+            return true;
+        }
+        let artifacts = untracked(|| self.artifact_offers());
+        if let Some(artifact) = artifacts.get(at).or(artifacts.first()) {
+            self.open_offered_artifact(&artifact.path);
             return true;
         }
         let offers = untracked(|| self.offers());

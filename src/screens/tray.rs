@@ -5,8 +5,8 @@
 use std::{rc::Rc, time::Duration};
 
 use alton_proto::{
-    Canvas, CanvasScope, Changes, Ci, CiState, GitHubKind, GitHubLink, Mergeability, PrWatchState, SessionId,
-    SessionSummary, Shell, Task, TerminalId,
+    ArtifactFile, Canvas, CanvasScope, Changes, Ci, CiState, GitHubKind, GitHubLink, Mergeability, PrWatchState,
+    SessionId, SessionSummary, Shell, Task, TerminalId,
 };
 use nsh_base::{PopoverEvent, popover, theme};
 use nsh_core::{prelude::*, time::unix_ms};
@@ -20,8 +20,8 @@ use crate::{
     timeline,
     ui::{
         BarButton, Corner, Icon, Ink, NavFocusable, PullRequestChipStatus, Running, STRONG, Size, Type, Variant,
-        button as ui_button, corner, dialog_frame, fingers, glyph_tile, icon, icon_of, ink, label, pull_request_chip,
-        running_chip, tile_row,
+        button as ui_button, corner, dialog_frame, file_size, fingers, glyph_tile, icon, icon_of, ink, label,
+        pull_request_chip, running_chip, tile_row,
     },
 };
 
@@ -35,6 +35,7 @@ enum Kind {
     DevServer { terminal: TerminalId, url: Option<String> },
     Changes,
     Files,
+    Artifact { path: String, name: String },
     Checks,
     GitHubLink(GitHubKind, u64, String),
     PrAutoWake,
@@ -50,6 +51,7 @@ impl Kind {
             Kind::DevServer { .. } => "Dev server".into(),
             Kind::Changes => "Changes".into(),
             Kind::Files => "Files".into(),
+            Kind::Artifact { name, .. } => SharedString::from(name.clone()),
             Kind::Checks => "Checks".into(),
             Kind::GitHubLink(GitHubKind::Issue, ..) => "Issue".into(),
             Kind::GitHubLink(..) => "Pull request".into(),
@@ -72,6 +74,7 @@ impl Kind {
             Kind::DevServer { .. } => Icon::Terminal,
             Kind::Changes => Icon::Changes,
             Kind::Files => Icon::File,
+            Kind::Artifact { name, .. } => Icon::of_file(name),
             Kind::Checks => Icon::Branch,
             Kind::GitHubLink(GitHubKind::Issue, ..) => Icon::Issue,
             Kind::GitHubLink(..) => Icon::PullRequest,
@@ -237,6 +240,40 @@ fn rows(session: &SessionSummary) -> Vec<Row> {
     all
 }
 
+/// Agent-produced artifacts (`source == "artifact"`) for a session's Results tray. Handed-over
+/// files (`source == "handed"`) already appear under the `Files` row and are excluded here so
+/// nothing is duplicated.
+fn artifact_rows(artifacts: &[ArtifactFile]) -> Vec<Row> {
+    artifacts
+        .iter()
+        .filter(|artifact| artifact.source == "artifact")
+        .map(|artifact| {
+            let says = if artifact.bytes > 0 {
+                format!("Artifact \u{b7} {}", file_size(artifact.bytes))
+            } else {
+                "Artifact".to_owned()
+            };
+            Row {
+                kind: Kind::Artifact { path: artifact.path.clone(), name: artifact.name.clone() },
+                says,
+                live: false,
+                merged: false,
+            }
+        })
+        .collect()
+}
+
+/// Inserts `artifacts` right after `Changes` / `Files` in a session's Results list so what the
+/// session produced stays grouped ahead of links, background tasks, and attachments.
+fn merge_session_rows(mut base: Vec<Row>, artifacts: Vec<Row>) -> Vec<Row> {
+    if artifacts.is_empty() {
+        return base;
+    }
+    let at = base.iter().take_while(|row| matches!(row.kind, Kind::Changes | Kind::Files)).count();
+    base.splice(at..at, artifacts);
+    base
+}
+
 /// Only session-scoped canvases belong in a session's Results tray; host-scoped plugin canvases
 /// live on the host Stage and Plugin Settings rather than cluttering every session.
 fn canvas_rows(canvases: &[Canvas]) -> Vec<Row> {
@@ -387,6 +424,7 @@ fn open(
         }
         Kind::Changes => host.open_changes(&session.id),
         Kind::Files => host.open_files(&session.id, false),
+        Kind::Artifact { path, .. } => host.read_file(&session.id, path),
         Kind::Checks => open_checks(session.ci.as_ref()),
         Kind::GitHubLink(gh_kind, number, repo) => {
             if let Some(link) =
@@ -454,7 +492,8 @@ fn lines(
                 Row { kind: Kind::DevServer { terminal: shell.id, url }, says, live, merged: false }
             })
             .collect();
-        items.extend(rows(&session));
+        let session_rows = merge_session_rows(rows(&session), artifact_rows(&host.artifacts_of(&session.id)));
+        items.extend(session_rows);
         items.extend(canvas_rows(&host.session_canvases(&session.id)));
         items
     };
@@ -558,12 +597,13 @@ pub(super) fn button(host: impl Fn() -> Host + Copy + 'static, gh: github::Open)
         session()
             .map(|session| {
                 let (count, mut tone) = tray_summary(&session);
+                let artifacts = artifact_rows(&host().artifacts_of(&session.id)).len();
                 let canvases = host().session_canvases(&session.id).len();
                 let servers = host().shells().dev_servers_for(&session.id);
                 if tone == TrayTone::Quiet && servers.iter().any(|shell| shell.ended.is_none()) {
                     tone = TrayTone::Live;
                 }
-                (count + canvases + servers.len(), tone)
+                (count + artifacts + canvases + servers.len(), tone)
             })
             .unwrap_or((0, TrayTone::Quiet))
     });
@@ -621,7 +661,11 @@ pub(super) fn button(host: impl Fn() -> Host + Copy + 'static, gh: github::Open)
                 .style_when(move || open.get(), |s| s.bg(|| theme().muted).text_color(|| theme().foreground))
                 .test_id("open-results")
                 .nav_focus_scoped(NavZone::Session, 0, 300, false, move || {
-                    open.update(|now| *now = !*now);
+                    let next = !open.get_untracked();
+                    open.set(next);
+                    if next && let Some(id) = untracked(of) {
+                        host().load_artifacts(&id);
+                    }
                     true
                 })
                 .accessibility_label(move || {
@@ -656,6 +700,9 @@ pub(super) fn button(host: impl Fn() -> Host + Copy + 'static, gh: github::Open)
                     .on_open_change(move |event: &PopoverEvent| {
                         if let PopoverEvent::OpenChange(opened, _) = event {
                             open.set(*opened);
+                            if *opened && let Some(id) = untracked(of) {
+                                host().load_artifacts(&id);
+                            }
                         }
                     })
                     .placement(Placement::Bottom)
@@ -682,6 +729,7 @@ pub(super) fn bar_button(session: impl Fn() -> Option<(Host, SessionId)> + Copy 
     BarButton::new("open-results", Icon::Tray, "tray.full", || NAME.into(), open).shown_when(move || {
         session().is_some_and(|(host, id)| {
             host.session(&id).is_some_and(|session| holds(&session))
+                || !artifact_rows(&host.artifacts_of(&id)).is_empty()
                 || !host.session_canvases(&id).is_empty()
                 || !host.shells().dev_servers_for(&id).is_empty()
         })
@@ -1509,5 +1557,49 @@ mod tests {
             right(changes_end),
             right(count)
         );
+    }
+
+    #[test]
+    fn artifact_rows_exclude_handed_files_and_order_after_changes_and_files_before_attached() {
+        let mut s = session();
+        s.changes = Some(Changes { files: 2, projects: vec!["Alton".into()], turn: 0 });
+        s.handed = Some(alton_proto::Handed { files: 1, bytes: 512, changed_turn: None });
+        s.attached = Some(alton_proto::Handed { files: 2, bytes: 2048, changed_turn: None });
+
+        let artifacts = vec![
+            ArtifactFile {
+                name: "implementation_plan.md".into(),
+                path: "/brain/c1/implementation_plan.md".into(),
+                bytes: 2048,
+                modified_ms: 200,
+                source: "artifact".into(),
+            },
+            ArtifactFile {
+                name: "export.md".into(),
+                path: "/handed/w1/export.md".into(),
+                bytes: 512,
+                modified_ms: 150,
+                source: "handed".into(),
+            },
+            ArtifactFile {
+                name: "walkthrough.md".into(),
+                path: "/brain/c1/walkthrough.md".into(),
+                bytes: 0,
+                modified_ms: 100,
+                source: "artifact".into(),
+            },
+        ];
+
+        let art_rows = artifact_rows(&artifacts);
+        assert_eq!(art_rows.len(), 2, "handed files must not duplicate the Files row");
+        assert_eq!(art_rows[0].kind.name().as_ref(), "implementation_plan.md");
+        assert_eq!(art_rows[0].says, "Artifact \u{b7} 2.0 KB");
+        assert!(!art_rows[0].kind.leaves());
+        assert_eq!(art_rows[1].kind.name().as_ref(), "walkthrough.md");
+        assert_eq!(art_rows[1].says, "Artifact");
+
+        let merged = merge_session_rows(rows(&s), art_rows);
+        let labels: Vec<String> = merged.iter().map(|r| r.kind.name().to_string()).collect();
+        assert_eq!(labels, vec!["Changes", "Files", "implementation_plan.md", "walkthrough.md", "Attached"]);
     }
 }

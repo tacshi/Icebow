@@ -355,6 +355,10 @@ pub enum Call {
     /// folders) so any device can display it inside Alton.
     #[serde(rename = "results.readFile")]
     ReadFile { session: SessionId, path: String },
+    /// Lists user-facing artifacts belonging to `session` (e.g. Antigravity `brain/` artifacts and
+    /// handed-over files), ordered most recently modified first.
+    #[serde(rename = "results.artifacts")]
+    ListArtifacts { session: SessionId },
     #[serde(rename = "sessions.stop")]
     Stop { session: SessionId },
     /// Resumes a stopped session with its current agent from where it left off.

@@ -27,7 +27,8 @@ pub use errand::{
     JobSummary, JobSync, RemoteJob, THIS_COMPUTER,
 };
 pub use files::{
-    FolderEntry, FolderListing, Found, FoundFile, HandedFile, ShownFile, change_pictures, shows_kept_pictures,
+    ArtifactFile, FolderEntry, FolderListing, Found, FoundFile, HandedFile, ShownFile, change_pictures,
+    shows_kept_pictures,
 };
 pub use git::{
     Base, BranchLeft, Branches, Branching, CheckItem, CheckRollup, GitHubApproval, GitHubComment, GitHubDetail,

@@ -14,7 +14,7 @@ use alton_client::Link;
 use alton_proto::{Call, HostId, Project, ProjectId, Quote, SessionId, SessionSummary, SharedConfig};
 use nsh_core::prelude::*;
 
-pub(crate) use self::composer::{Along, AttachKind, Offered, ProviderOffer, SidecarDraft};
+pub(crate) use self::composer::{Along, AttachKind, Offered, ProviderOffer, SidecarDraft, artifact_asked};
 #[cfg(target_os = "ios")]
 pub(crate) use self::hosts::home_of;
 use self::{

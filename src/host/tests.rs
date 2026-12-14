@@ -42,6 +42,39 @@ fn linked_file_names_strip_fragments_and_decode_percent_escapes() {
 }
 
 #[test]
+fn artifact_matching_prefers_exact_then_stem_then_prefix_then_substring_preserving_recency() {
+    let art = |name: &str, path: &str, modified_ms: u64| ArtifactFile {
+        name: name.into(),
+        path: path.into(),
+        bytes: 128,
+        modified_ms,
+        source: "artifact".into(),
+    };
+    // Already sorted most recently modified first (as returned by the host).
+    let list = [
+        art("walkthrough.md", "/brain/c1/walkthrough.md", 300),
+        art("implementation_plan.md", "/brain/c1/implementation_plan.md", 200),
+        art("plan_notes.md", "/handed/w1/plan_notes.md", 100),
+    ];
+    assert_eq!(pick_artifact(&list, None).map(|a| a.name.as_str()), Some("walkthrough.md"));
+    assert_eq!(pick_artifact(&list, Some("  ")).map(|a| a.name.as_str()), Some("walkthrough.md"));
+    assert_eq!(
+        pick_artifact(&list, Some("implementation_plan.md")).map(|a| a.name.as_str()),
+        Some("implementation_plan.md")
+    );
+    assert_eq!(
+        pick_artifact(&list, Some("implementation_plan")).map(|a| a.name.as_str()),
+        Some("implementation_plan.md")
+    );
+    // Prefix beats substring: "plan" starts "plan_notes.md" (rank 2) ahead of "implementation_plan.md" (rank 3).
+    assert_eq!(pick_artifact(&list, Some("plan")).map(|a| a.name.as_str()), Some("plan_notes.md"));
+    assert_eq!(pick_artifact(&list, Some("walk")).map(|a| a.name.as_str()), Some("walkthrough.md"));
+    assert_eq!(pick_artifact(&list, Some("handed")).map(|a| a.name.as_str()), Some("plan_notes.md"));
+    assert_eq!(pick_artifact(&list, Some("missing")), None);
+    assert_eq!(pick_artifact(&[], None), None);
+}
+
+#[test]
 fn safe_os_open_allows_media_and_documents_while_blocking_executables() {
     for allowed in [
         "1796651007-降噪.m4a",

@@ -227,6 +227,10 @@ pub enum Update {
         file: Box<alton_proto::ShownFile>,
         from: Option<String>,
     },
+    Artifacts {
+        session: SessionId,
+        artifacts: Vec<alton_proto::ArtifactFile>,
+    },
     Picture(Box<alton_proto::Picture>),
     Asking {
         asking: bool,

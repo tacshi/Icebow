@@ -5,9 +5,10 @@ use alton_proto::{AgentCommand, Project, ProjectId};
 use super::{
     about,
     composer::{
-        ProviderOffer, asked_for, finish_staged, found_by, fresh_slot, merge_non_empty_offers, named_offer_rank,
-        pasted_name, pick_bare_session, pick_empty_at_offers, pick_empty_offers, picked_name, provider_offer_rank,
-        session_mention_rank, session_offer_tier, without_active_at_query, written_in,
+        ProviderOffer, artifact_asked, asked_for, finish_staged, found_by, fresh_slot, merge_non_empty_offers,
+        named_offer_rank, parse_artifact_slash, pasted_name, pick_bare_session, pick_empty_at_offers,
+        pick_empty_offers, picked_name, provider_offer_rank, session_mention_rank, session_offer_tier,
+        without_active_at_query, written_in,
     },
     found_in,
     hosts::{
@@ -119,6 +120,23 @@ fn a_command_is_found_by_how_its_name_begins_then_by_its_name_then_by_what_it_do
     assert_eq!(found_by(&review, "review"), Some(1));
     assert_eq!(found_by(&review, "fixed point"), Some(2));
     assert_eq!(found_by(&review, "deploy"), None);
+}
+
+#[test]
+fn artifact_slash_command_parses_bare_and_filtered_forms_without_false_matches() {
+    assert_eq!(parse_artifact_slash("/artifact"), Some(None));
+    assert_eq!(parse_artifact_slash("  /ARTIFACT  "), Some(None));
+    assert_eq!(parse_artifact_slash("/artifact plan"), Some(Some("plan".into())));
+    assert_eq!(parse_artifact_slash("/artifact\timplementation_plan.md "), Some(Some("implementation_plan.md".into())));
+    assert_eq!(parse_artifact_slash("/artifacts"), None);
+    assert_eq!(parse_artifact_slash("/artifact-list"), None);
+    assert_eq!(parse_artifact_slash("open /artifact"), None);
+
+    assert_eq!(artifact_asked("/artifact"), None);
+    assert_eq!(artifact_asked("/artifact "), Some(""));
+    assert_eq!(artifact_asked("/ARTIFACT   plan "), Some("plan"));
+    assert_eq!(artifact_asked("/artifacts plan"), None);
+    assert_eq!(artifact_asked("hello /artifact plan"), None);
 }
 
 #[test]

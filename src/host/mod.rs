@@ -8,11 +8,11 @@ use std::{
 use alton_client::{Client, Link, Printed, Said, Step, Update};
 use alton_link::{Given, Invitation};
 use alton_proto::{
-    AgentCommand, AgentOffer, AgentOption, Base, Branches, Branching, Brought, Call, Canvas, CanvasFocus, CanvasScope,
-    Chosen, Computer, ConsultSidecar, Device, DeviceId, FolderListing, Found, FoundFile, GitHubDetail, GitHubList,
-    HandedFile, HostActivity, HostId, HostSettings, KeptFolder, Opener, Patched, Permissions, PluginSourceItem,
-    PluginSummary, Project, ProjectId, Quote, Request, Saying, SessionId, SessionState, SessionSummary, SharedConfig,
-    ShownFile, SidecarAccess, SidecarContextMode,
+    AgentCommand, AgentOffer, AgentOption, ArtifactFile, Base, Branches, Branching, Brought, Call, Canvas, CanvasFocus,
+    CanvasScope, Chosen, Computer, ConsultSidecar, Device, DeviceId, FolderListing, Found, FoundFile, GitHubDetail,
+    GitHubList, HandedFile, HostActivity, HostId, HostSettings, KeptFolder, Opener, Patched, Permissions,
+    PluginSourceItem, PluginSummary, Project, ProjectId, Quote, Request, Saying, SessionId, SessionState,
+    SessionSummary, SharedConfig, ShownFile, SidecarAccess, SidecarContextMode,
 };
 use nsh_core::{
     element::create_root,
@@ -841,6 +841,10 @@ pub(crate) struct Host {
     /// A linked file open to display in Alton.
     opened_file: Signal<Option<OpenedFile>>,
     saved_linked: Signal<HashMap<(SessionId, String), Saved>>,
+    /// Cached user-facing artifacts per session, ordered most recently modified first.
+    artifacts: Signal<HashMap<SessionId, Vec<ArtifactFile>>>,
+    /// Pending `/artifact [query]` request waiting for the host's fresh `Update::Artifacts`.
+    pending_artifact_open: Stored<Option<(SessionId, Option<String>)>>,
     files: Signal<Option<Files>>,
     saved: Signal<HashMap<(SessionId, bool, String), Saved>>,
     place: Stored<Place>,
@@ -964,6 +968,8 @@ impl Host {
                 reviewing: signal(None),
                 opened_file: signal(None),
                 saved_linked: signal(HashMap::new()),
+                artifacts: signal(HashMap::new()),
+                pending_artifact_open: stored(None),
                 files: signal(None),
                 saved: signal(HashMap::new()),
                 place: stored(place),
@@ -1428,6 +1434,7 @@ impl Host {
 
     pub(crate) fn open_tray(&self, session: &SessionId) {
         self.tray.set(Some(session.clone()));
+        self.load_artifacts(session);
     }
 
     pub(crate) fn close_tray(&self) {
@@ -1827,6 +1834,26 @@ impl Host {
         self.opened_file.set(None);
     }
 
+    pub(crate) fn artifacts_of(&self, session: &SessionId) -> Vec<ArtifactFile> {
+        self.artifacts.with(|all| all.get(session).cloned().unwrap_or_default())
+    }
+
+    pub(crate) fn load_artifacts(&self, session: &SessionId) {
+        if self.connected() {
+            let _ = self.ask(Call::ListArtifacts { session: session.clone() });
+        }
+    }
+
+    /// Refreshes `session`'s artifacts and opens the best match for `query` (or the most recently
+    /// updated artifact when `query` is `None`) in Alton's Right Stage file viewer.
+    pub(crate) fn open_artifact(&self, session: &SessionId, query: Option<String>) {
+        self.pending_artifact_open.replace(Some((session.clone(), query)));
+        if !self.ask(Call::ListArtifacts { session: session.clone() }) {
+            self.pending_artifact_open.replace(None);
+            self.say("The host did not hear that.");
+        }
+    }
+
     pub(crate) fn saved_linked(&self, session: &SessionId, path: &str) -> Option<Saved> {
         self.saved_linked.with(|saved| saved.get(&(session.clone(), path.to_owned())).cloned())
     }
@@ -1912,6 +1939,46 @@ impl Host {
     pub(crate) fn attached_from(&self, session: &SessionId) -> Option<String> {
         self.sent_along.with(|all| all.get(session).map(|along| along.from.clone()))
     }
+}
+
+/// Match rank for a session artifact against a lowercased/trimmed query: exact filename (0),
+/// exact stem without extension (1), filename prefix (2), filename substring (3), path substring (4).
+pub(crate) fn artifact_match_rank(artifact: &ArtifactFile, query: &str) -> Option<u8> {
+    let q = query.trim().to_ascii_lowercase();
+    if q.is_empty() {
+        return Some(0);
+    }
+    let name = artifact.name.to_ascii_lowercase();
+    if name == q {
+        return Some(0);
+    }
+    let stem = name.rsplit_once('.').map_or(name.as_str(), |(stem, _)| stem);
+    if stem == q {
+        return Some(1);
+    }
+    if name.starts_with(&q) {
+        return Some(2);
+    }
+    if name.contains(&q) {
+        return Some(3);
+    }
+    if artifact.path.to_ascii_lowercase().contains(&q) {
+        return Some(4);
+    }
+    None
+}
+
+/// Picks the best artifact matching `query` from a list already ordered most recently modified first.
+pub(crate) fn pick_artifact<'a>(artifacts: &'a [ArtifactFile], query: Option<&str>) -> Option<&'a ArtifactFile> {
+    let query = query.map(str::trim).filter(|q| !q.is_empty());
+    let Some(q) = query else {
+        return artifacts.first();
+    };
+    artifacts
+        .iter()
+        .filter_map(|artifact| Some((artifact_match_rank(artifact, q)?, artifact)))
+        .min_by_key(|(rank, _)| *rank)
+        .map(|(_, artifact)| artifact)
 }
 
 /// An incoming host-initiated live dev preview command waiting to be handled by `PreviewSurface`.

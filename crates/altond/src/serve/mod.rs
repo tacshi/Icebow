@@ -1148,6 +1148,7 @@ impl Connection {
                 | Call::OpenIn { .. }
                 | Call::OpenFile { .. }
                 | Call::ReadFile { .. }
+                | Call::ListArtifacts { .. }
                 | Call::Patch { .. }
                 | Call::StartJob { .. }
                 | Call::JobStatus { .. }
