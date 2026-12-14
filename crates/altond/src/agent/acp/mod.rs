@@ -89,24 +89,47 @@ fn wanted(options: &[AgentOption], option: &str, value: &str, force: bool) -> bo
     }
 }
 
-/// Whether an agent emitted an executor startup error reporting that no plan/LLM model was bound
-/// to the session (as Antigravity can on a cold `session/new` when model resolution lagged).
-fn is_missing_plan_model_error(message: &str) -> bool {
+/// Model-binding failure emitted by an agent executor in assistant prose instead of a JSON-RPC error.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum ExecutorModelError {
+    /// No plan/LLM model was bound to the session (as Antigravity can emit on a cold `session/new`).
+    MissingPlanModel,
+    /// The session's bound model key vanished from the agent process's in-memory model catalog
+    /// (e.g. after a periodic `fetchAvailableModels` refresh returned an empty/degraded catalog).
+    UnknownModelKey,
+}
+
+/// Detects an agent executor error reporting a missing plan model or an unknown model key, while
+/// ignoring ordinary assistant prose that merely quotes or discusses the error string.
+fn detect_executor_model_error(message: &str) -> Option<ExecutorModelError> {
     let trimmed = message.trim();
     let body = trimmed.strip_prefix('\u{26a0}').unwrap_or(trimmed).trim();
     let lower = body.to_ascii_lowercase();
-    lower.starts_with("failed to construct executor: plan model not specified")
+    if lower.starts_with("failed to construct executor: plan model not specified")
         || lower.starts_with("plan model not specified; you must specify a valid model")
+    {
+        return Some(ExecutorModelError::MissingPlanModel);
+    }
+    let unknown_model_prefix = lower.starts_with("failed to construct executor: unknown model key ")
+        || lower.starts_with("agent executor error: generating and executing: unknown model key ")
+        || lower.starts_with("agent executor error: unknown model key ")
+        || lower.starts_with("generating and executing: unknown model key ")
+        || lower.starts_with("unknown model key ");
+    if unknown_model_prefix && (lower.ends_with(": model not found") || lower.ends_with(": model not found.")) {
+        return Some(ExecutorModelError::UnknownModelKey);
+    }
+    None
 }
 
 fn has_model_options(options: &[AgentOption]) -> bool {
     options.iter().any(|option| is_model_option(options, &option.id) && !option.choices.is_empty())
 }
 
-/// Formats a persistent `plan model not specified` failure with the most specific available cause
-/// (backend region/network/auth error from the agent log or stderr, empty model catalog, or model
-/// selection refusal) so the person knows what to fix instead of seeing only the raw executor line.
-fn describe_missing_plan_model_error(
+/// Formats a persistent executor model failure with the most specific available cause (backend
+/// region/network/auth error from the agent log or stderr, empty model catalog, or model selection
+/// refusal) so the person knows what to fix instead of seeing only the raw executor line.
+fn describe_executor_model_error(
+    kind: ExecutorModelError,
     raw_detail: &str,
     is_antigravity: bool,
     has_models: bool,
@@ -174,10 +197,16 @@ fn describe_missing_plan_model_error(
             "{agent} rejected the selected model ({refusal}). Pick another model and try again. ({raw_detail})"
         );
     }
-    format!(
-        "{agent} could not start with the selected model ({raw_detail}). \
-         Try choosing a model again or starting a new session."
-    )
+    match kind {
+        ExecutorModelError::MissingPlanModel => format!(
+            "{agent} could not start with the selected model ({raw_detail}). \
+             Try choosing a model again or starting a new session."
+        ),
+        ExecutorModelError::UnknownModelKey => format!(
+            "{agent}'s model catalog no longer recognizes the selected model ({raw_detail}). \
+             Pick another model or try again in a few minutes."
+        ),
+    }
 }
 
 /// Each option whose value `now` differs from the one known `before`, with its new value.
@@ -593,6 +622,9 @@ struct Runner<F> {
     /// agent's reported `currentValue` already matches (fresh Antigravity `session/new` guard or
     /// recovery after `plan model not specified`).
     confirm_model: bool,
+    /// Latest full option list requested by Alton Settings/session preferences, retained so a
+    /// recycled agent process re-applies model, mode, and effort choices after resuming.
+    last_chosen: Vec<(String, String)>,
     /// Latest model `(option_id, value)` requested by Alton Settings/session preferences.
     desired_model: Option<(String, String)>,
     /// Prompt currently running in `Doing::Prompted`, retained for a one-shot retry if the agent's
@@ -760,6 +792,9 @@ impl<F: Fn(u64, Did)> Runner<F> {
         self.retried_model_turn = None;
         self.last_model_error = None;
         self.tool_calls.clear();
+        for option in &mut self.options {
+            option.current.clear();
+        }
         if !self.tasks.listed().is_empty() {
             self.tasks = Tasks::default();
             (self.did)(self.last, Did::Tasks(Vec::new()));
@@ -775,6 +810,7 @@ impl<F: Fn(u64, Did)> Runner<F> {
         (self.did)(turn, Did::AgentSession(opened.id.clone()));
         let kept = opened.over.is_none();
         let afresh = self.start.agent_session.is_none() || !kept;
+        self.start.agent_session = Some(opened.id.clone());
         if afresh {
             if self.before.is_none() {
                 self.before = self.start.before.take();
@@ -808,7 +844,7 @@ impl<F: Fn(u64, Did)> Runner<F> {
             (self.did)(turn, Did::Named(name));
         }
         (self.did)(turn, Did::Steers(opened.wire.dialect.steering != Steering::Waits));
-        self.confirm_model = afresh && opened.wire.dialect.confirm_model_on_open;
+        self.confirm_model |= afresh && opened.wire.dialect.confirm_model_on_open;
         self.session = Some(Session { wire: opened.wire, id: opened.id, guesser: None });
         Ok(kept)
     }
@@ -846,13 +882,14 @@ impl<F: Fn(u64, Did)> Runner<F> {
         Some((opt.id.clone(), value))
     }
 
-    fn missing_plan_model_message(&self, raw_detail: &str) -> String {
+    fn executor_model_error_message(&self, kind: ExecutorModelError, raw_detail: &str) -> String {
         let is_antigravity = self.session.as_ref().is_some_and(|session| session.wire.dialect.confirm_model_on_open);
         let backend_error = self
             .session
             .as_ref()
             .and_then(|session| session.wire.model_catalog_error().or_else(|| session.wire.stderr_hint()));
-        describe_missing_plan_model_error(
+        describe_executor_model_error(
+            kind,
             raw_detail,
             is_antigravity,
             has_model_options(&self.options),
@@ -1318,32 +1355,78 @@ impl<F: Fn(u64, Did)> Runner<F> {
         *wait = PromptWait::Draining;
         if self.follow.is_empty()
             && self.steering.is_empty()
-            && !speaking.had_steps
-            && is_missing_plan_model_error(&speaking.seen.message())
+            && let Some(model_error) = detect_executor_model_error(&speaking.seen.message())
+            && (model_error == ExecutorModelError::UnknownModelKey || !speaking.had_steps)
         {
             let turn = *turn;
+            let had_steps = speaking.had_steps;
             let detail = speaking.seen.take_message();
             let detail = detail.trim().strip_prefix('\u{26a0}').unwrap_or(detail.trim()).trim().to_owned();
             let model_target = self.desired_model.clone().or_else(|| self.fallback_model_option());
             if self.retried_model_turn != Some(turn)
                 && let Some(said) = self.active_said.take()
-                && let Some((opt, val)) = model_target
             {
-                self.retried_model_turn = Some(turn);
-                self.read_only_denied = None;
-                self.doing = Doing::Idle;
-                (self.did)(turn, Did::Saying(String::new()));
-                (self.did)(
-                    turn,
-                    Did::Step { text: "Re-applying model and retrying".into(), detail: None, update: false },
-                );
-                self.confirm_model = true;
-                self.chosen.push_front((opt, val));
-                self.waiting.push_front(said);
-                self.choose().await;
-                return Ok(());
+                match model_error {
+                    ExecutorModelError::MissingPlanModel => {
+                        if let Some((opt, val)) = model_target {
+                            self.retried_model_turn = Some(turn);
+                            self.read_only_denied = None;
+                            self.doing = Doing::Idle;
+                            (self.did)(turn, Did::Saying(String::new()));
+                            (self.did)(
+                                turn,
+                                Did::Step {
+                                    text: "Re-applying model and retrying".into(),
+                                    detail: None,
+                                    update: false,
+                                },
+                            );
+                            self.confirm_model = true;
+                            self.chosen.push_front((opt, val));
+                            self.waiting.push_front(said);
+                            self.choose().await;
+                            return Ok(());
+                        }
+                    }
+                    ExecutorModelError::UnknownModelKey => {
+                        let retry_said = if had_steps {
+                            if self.start.before.is_none() {
+                                self.start.before = Some(Before { text: said.text, files: said.files });
+                            }
+                            Said {
+                                turn,
+                                of: None,
+                                text: "Continue where you stopped.".to_owned(),
+                                files: Vec::new(),
+                                wakes: false,
+                            }
+                        } else {
+                            said
+                        };
+                        self.lost();
+                        self.retried_model_turn = Some(turn);
+                        (self.did)(turn, Did::Saying(String::new()));
+                        (self.did)(
+                            turn,
+                            Did::Step {
+                                text: "Restarting agent to refresh models".into(),
+                                detail: None,
+                                update: false,
+                            },
+                        );
+                        self.confirm_model = true;
+                        self.chosen = self.last_chosen.clone().into();
+                        if let Some((opt, val)) = model_target
+                            && !self.chosen.iter().any(|(id, _)| is_model_option(&self.options, id))
+                        {
+                            self.chosen.push_front((opt, val));
+                        }
+                        self.waiting.push_front(retry_said);
+                        return Ok(());
+                    }
+                }
             }
-            let message = self.missing_plan_model_message(&detail);
+            let message = self.executor_model_error_message(model_error, &detail);
             self.read_only_denied = None;
             self.active_said = None;
             self.start.words.clear();
@@ -1399,11 +1482,13 @@ impl<F: Fn(u64, Did)> Runner<F> {
         match ask {
             Ask::Turn { turn, of, text, files, chosen, .. } => {
                 self.desired_model = chosen.iter().find(|(id, _)| is_model_option(&self.options, id)).cloned();
+                self.last_chosen = chosen.clone();
                 self.chosen = chosen.into();
                 self.queue(Said { turn, of, text, files, wakes: false }).await
             }
             Ask::Choose(chosen) => {
                 self.desired_model = chosen.iter().find(|(id, _)| is_model_option(&self.options, id)).cloned();
+                self.last_chosen = chosen.clone();
                 self.chosen = chosen.into();
                 self.choose().await;
                 Ok(())
@@ -1415,6 +1500,7 @@ impl<F: Fn(u64, Did)> Runner<F> {
                 Ok(())
             }
             Ask::Compact { turn, compaction_id, instructions, mode, chosen } => {
+                self.last_chosen = chosen.clone();
                 self.chosen = chosen.into();
                 if matches!(self.doing, Doing::Guessing { .. }) {
                     self.abandon_guess().await;
@@ -1627,6 +1713,7 @@ pub(super) async fn run(
         read_only_continuations: 0,
         plan_answered: false,
         confirm_model: false,
+        last_chosen: Vec::new(),
         desired_model: None,
         active_said: None,
         retried_model_turn: None,
@@ -1709,22 +1796,63 @@ mod tests {
     }
 
     #[test]
-    fn missing_plan_model_detector_matches_executor_errors_and_ignores_prose() {
-        assert!(is_missing_plan_model_error(
-            "\u{26a0} failed to construct executor: plan model not specified; you must specify a valid model"
-        ));
-        assert!(is_missing_plan_model_error("failed to construct executor: plan model not specified"));
-        assert!(is_missing_plan_model_error("plan model not specified; you must specify a valid model"));
-        assert!(!is_missing_plan_model_error(
-            "The error `failed to construct executor: plan model not specified` is not caused by role hooks."
-        ));
+    fn executor_model_error_detector_matches_plan_model_and_unknown_model_key_and_ignores_prose() {
+        assert_eq!(
+            detect_executor_model_error(
+                "\u{26a0} failed to construct executor: plan model not specified; you must specify a valid model"
+            ),
+            Some(ExecutorModelError::MissingPlanModel)
+        );
+        assert_eq!(
+            detect_executor_model_error("failed to construct executor: plan model not specified"),
+            Some(ExecutorModelError::MissingPlanModel)
+        );
+        assert_eq!(
+            detect_executor_model_error("plan model not specified; you must specify a valid model"),
+            Some(ExecutorModelError::MissingPlanModel)
+        );
+        assert_eq!(
+            detect_executor_model_error(
+                "\u{26a0} agent executor error: generating and executing: unknown model key MODEL_PLACEHOLDER_M427: model not found"
+            ),
+            Some(ExecutorModelError::UnknownModelKey)
+        );
+        assert_eq!(
+            detect_executor_model_error(
+                "\u{26a0} failed to construct executor: unknown model key MODEL_PLACEHOLDER_M427: model not found"
+            ),
+            Some(ExecutorModelError::UnknownModelKey)
+        );
+        assert_eq!(
+            detect_executor_model_error("unknown model key MODEL_PLACEHOLDER_M532: model not found."),
+            Some(ExecutorModelError::UnknownModelKey)
+        );
+        assert_eq!(
+            detect_executor_model_error(
+                "The error `failed to construct executor: plan model not specified` is not caused by role hooks."
+            ),
+            None
+        );
+        assert_eq!(
+            detect_executor_model_error(
+                "The error `unknown model key MODEL_PLACEHOLDER_M427: model not found` happens after a stale cache refresh."
+            ),
+            None
+        );
+        assert_eq!(
+            detect_executor_model_error(
+                "unknown model key MODEL_PLACEHOLDER_M427: model not found is explained by a poisoned catalog."
+            ),
+            None
+        );
     }
 
     #[test]
-    fn describe_missing_plan_model_error_surfaces_region_network_empty_catalog_and_refusal_causes() {
+    fn describe_executor_model_error_surfaces_region_network_empty_catalog_refusal_and_unknown_key_causes() {
         let raw = "failed to construct executor: plan model not specified; you must specify a valid model";
 
-        let region = describe_missing_plan_model_error(
+        let region = describe_executor_model_error(
+            ExecutorModelError::MissingPlanModel,
             raw,
             true,
             false,
@@ -1735,7 +1863,8 @@ mod tests {
         assert!(region.contains("User location is not supported"), "{region}");
         assert!(region.contains("plan model not specified"), "{region}");
 
-        let network = describe_missing_plan_model_error(
+        let network = describe_executor_model_error(
+            ExecutorModelError::MissingPlanModel,
             raw,
             true,
             false,
@@ -1745,24 +1874,54 @@ mod tests {
         assert!(network.contains("could not reach its backend"), "{network}");
         assert!(network.contains("i/o timeout"), "{network}");
 
-        let auth =
-            describe_missing_plan_model_error(raw, true, false, Some("You are not logged into Antigravity."), None);
+        let auth = describe_executor_model_error(
+            ExecutorModelError::MissingPlanModel,
+            raw,
+            true,
+            false,
+            Some("You are not logged into Antigravity."),
+            None,
+        );
         assert!(auth.contains("could not authenticate"), "{auth}");
         assert!(auth.contains("Settings"), "{auth}");
 
-        let empty_catalog =
-            describe_missing_plan_model_error(raw, true, false, None, Some("Unknown model ID: gemini-4-neon"));
+        let empty_catalog = describe_executor_model_error(
+            ExecutorModelError::MissingPlanModel,
+            raw,
+            true,
+            false,
+            None,
+            Some("Unknown model ID: gemini-4-neon"),
+        );
         assert!(empty_catalog.contains("loaded no available models"), "{empty_catalog}");
         assert!(empty_catalog.contains("proxy/VPN region"), "{empty_catalog}");
         assert!(empty_catalog.contains("plan model not specified"), "{empty_catalog}");
 
-        let rejected = describe_missing_plan_model_error(raw, true, true, None, Some("Unknown model ID: bad-model"));
+        let rejected = describe_executor_model_error(
+            ExecutorModelError::MissingPlanModel,
+            raw,
+            true,
+            true,
+            None,
+            Some("Unknown model ID: bad-model"),
+        );
         assert!(rejected.contains("rejected the selected model"), "{rejected}");
         assert!(rejected.contains("Unknown model ID: bad-model"), "{rejected}");
 
-        let fallback = describe_missing_plan_model_error(raw, true, true, None, None);
+        let fallback = describe_executor_model_error(ExecutorModelError::MissingPlanModel, raw, true, true, None, None);
         assert!(fallback.contains("could not start with the selected model"), "{fallback}");
         assert!(fallback.contains("plan model not specified"), "{fallback}");
+
+        let unknown_key = describe_executor_model_error(
+            ExecutorModelError::UnknownModelKey,
+            "failed to construct executor: unknown model key MODEL_PLACEHOLDER_M427: model not found",
+            true,
+            true,
+            None,
+            None,
+        );
+        assert!(unknown_key.contains("no longer recognizes the selected model"), "{unknown_key}");
+        assert!(unknown_key.contains("MODEL_PLACEHOLDER_M427"), "{unknown_key}");
     }
 
     #[tokio::test(start_paused = true)]
@@ -1937,6 +2096,7 @@ mod tests {
             read_only_continuations: 0,
             plan_answered: false,
             confirm_model: false,
+            last_chosen: Vec::new(),
             desired_model: None,
             active_said: None,
             retried_model_turn: None,
@@ -2024,6 +2184,7 @@ mod tests {
             read_only_continuations: 0,
             plan_answered: false,
             confirm_model: false,
+            last_chosen: Vec::new(),
             desired_model: None,
             active_said: None,
             retried_model_turn: None,
@@ -2141,6 +2302,7 @@ mod tests {
             read_only_continuations: 0,
             plan_answered: false,
             confirm_model: false,
+            last_chosen: Vec::new(),
             desired_model: None,
             active_said: None,
             retried_model_turn: None,
