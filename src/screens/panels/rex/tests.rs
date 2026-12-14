@@ -1053,7 +1053,7 @@ fn context_strip_shows_quiet_ghost_continue_on_desktop_and_omits_it_inline_on_ip
     continued.store(0, Ordering::Relaxed);
     added.store(0, Ordering::Relaxed);
 
-    fn make_strip(width: f32, show_continue: bool) -> View {
+    fn make_strip(width: f32, show_continue: bool, can_float: bool) -> View {
         let cont = CONTINUED.get().unwrap().clone();
         let add = ADDED.get().unwrap().clone();
         let copied = signal(false);
@@ -1067,6 +1067,7 @@ fn context_strip_shows_quiet_ghost_continue_on_desktop_and_omits_it_inline_on_ip
             false,
             false,
             false,
+            can_float,
             copied,
             || false,
             || true,
@@ -1085,27 +1086,28 @@ fn context_strip_shows_quiet_ghost_continue_on_desktop_and_omits_it_inline_on_ip
             Rc::new(|| {}),
             Rc::new(|| {}),
             Rc::new(|| {}),
+            Rc::new(|| {}),
         ))
     }
 
     #[component]
     fn DesktopContextStripBench() -> impl IntoElement {
-        nsh_core::element::desktop::window().id("main").open(true).content(|| make_strip(720.0, true))
+        nsh_core::element::desktop::window().id("main").open(true).content(|| make_strip(720.0, true, false))
     }
 
     #[component]
     fn DesktopShellContextStripBench() -> impl IntoElement {
-        nsh_core::element::desktop::window().id("main").open(true).content(|| make_strip(720.0, false))
+        nsh_core::element::desktop::window().id("main").open(true).content(|| make_strip(720.0, false, false))
     }
 
     #[component]
     fn IosContextStripBench() -> impl IntoElement {
-        make_strip(390.0, true)
+        make_strip(390.0, true, false)
     }
 
     #[component]
     fn IpadContextStripBench() -> impl IntoElement {
-        make_strip(920.0, true)
+        make_strip(920.0, true, false)
     }
 
     let mut desktop_cfg = EngineConfig::new(Root::of::<DesktopContextStripBench>());
@@ -1115,30 +1117,41 @@ fn context_strip_shows_quiet_ghost_continue_on_desktop_and_omits_it_inline_on_ip
     desktop.wait_for("id:rex-continue-alton")?;
 
     assert!(desktop.screen().layout("id:rex-fit-size")?.is_none());
+    assert!(
+        desktop.screen().layout("id:rex-copy-output")?.is_none(),
+        "desktop context strip replaces Copy with Float pane"
+    );
     let cont_b = desktop.screen().layout("id:rex-continue-alton")?.ok_or("missing desktop continue")?.bounds;
-    let copy_b = desktop.screen().layout("id:rex-copy-output")?.ok_or("missing desktop copy")?.bounds;
     let refresh_b = desktop.screen().layout("id:rex-refresh-pane")?.ok_or("missing desktop refresh")?.bounds;
+    let sr_b = desktop.screen().layout("id:rex-split-right")?.ok_or("missing desktop split-right")?.bounds;
+    let sd_b = desktop.screen().layout("id:rex-split-down")?.ok_or("missing desktop split-down")?.bounds;
+    let float_b = desktop.screen().layout("id:rex-float-pane")?.ok_or("missing desktop float")?.bounds;
     assert!(desktop.screen().layout("id:rex-mobile-panes-menu")?.is_none());
     assert!(cont_b.size.height.0 <= 26.0, "Continue button should stay compact (Size::Xs): {cont_b:?}");
-    assert!(cont_b.origin.x.0 + cont_b.size.width.0 <= copy_b.origin.x.0 + 0.5, "Continue and Copy overlap");
-    assert!(copy_b.origin.x.0 + copy_b.size.width.0 <= refresh_b.origin.x.0 + 0.5, "Copy and Refresh overlap");
+    assert!(cont_b.origin.x.0 + cont_b.size.width.0 <= refresh_b.origin.x.0 + 0.5, "Continue precedes Refresh");
+    assert!(refresh_b.origin.x.0 + refresh_b.size.width.0 <= sr_b.origin.x.0 + 0.5, "Refresh precedes Split right");
+    assert!(sr_b.origin.x.0 + sr_b.size.width.0 <= sd_b.origin.x.0 + 0.5, "Split right precedes Split down");
+    assert!(sd_b.origin.x.0 + sd_b.size.width.0 <= float_b.origin.x.0 + 0.5, "Split down precedes Float");
 
     desktop.press("id:rex-continue-alton")?;
     assert_eq!(continued.load(Ordering::Relaxed), 1);
 
-    // Desktop plain shell pane: inline Continue is hidden while Copy and Refresh stay intact.
+    // Desktop plain shell pane: inline Continue is hidden while Refresh and layout buttons stay in order.
     let mut shell_cfg = EngineConfig::new(Root::of::<DesktopShellContextStripBench>());
     shell_cfg.environment.os = Os::MacOs;
     shell_cfg.viewport = nsh_core::Size::new(Points(720.0), Points(80.0));
     let mut shell_desktop = Headless::start(shell_cfg).map_err(|e| e.to_string())?;
-    shell_desktop.wait_for("id:rex-copy-output")?;
+    shell_desktop.wait_for("id:rex-refresh-pane")?;
     assert!(
         shell_desktop.screen().layout("id:rex-continue-alton")?.is_none(),
         "Continue must be hidden inline on desktop for non-agent shell panes"
     );
-    let shell_copy = shell_desktop.screen().layout("id:rex-copy-output")?.ok_or("missing shell copy")?.bounds;
+    assert!(shell_desktop.screen().layout("id:rex-copy-output")?.is_none());
     let shell_refresh = shell_desktop.screen().layout("id:rex-refresh-pane")?.ok_or("missing shell refresh")?.bounds;
-    assert!(shell_copy.origin.x.0 + shell_copy.size.width.0 <= shell_refresh.origin.x.0 + 0.5);
+    let shell_sr = shell_desktop.screen().layout("id:rex-split-right")?.ok_or("missing shell split-right")?.bounds;
+    let shell_float = shell_desktop.screen().layout("id:rex-float-pane")?.ok_or("missing shell float")?.bounds;
+    assert!(shell_refresh.origin.x.0 + shell_refresh.size.width.0 <= shell_sr.origin.x.0 + 0.5);
+    assert!(shell_sr.origin.x.0 + shell_sr.size.width.0 <= shell_float.origin.x.0 + 0.5);
 
     // iPhone: Continue is omitted from the inline strip (lives in the ••• menu) so pwd has room.
     let mut ios_cfg = EngineConfig::new(Root::of::<IosContextStripBench>());
@@ -1728,6 +1741,7 @@ fn split_layout_computes_slots_dividers_zoom_and_spatial_neighbors() {
                 }),
             }),
             block_ids: vec!["block:idle".into(), "block:working".into(), "block:blocked".into()],
+            floating_layers: Vec::new(),
         },
         RexWindowInfo {
             window_id: "win:2".into(),
@@ -1736,6 +1750,7 @@ fn split_layout_computes_slots_dividers_zoom_and_spatial_neighbors() {
             zoomed_block_id: None,
             layout: Some(RexLayoutNode::Block { block_id: "block:idle".into() }),
             block_ids: vec!["block:idle".into()],
+            floating_layers: Vec::new(),
         },
     ];
 
@@ -1802,6 +1817,7 @@ fn drop_zone_hit_test_detects_all_five_zones_and_ignores_self() {
             after: Box::new(RexLayoutNode::Block { block_id: "block:working".into() }),
         }),
         block_ids: vec!["block:idle".into(), "block:working".into()],
+        floating_layers: Vec::new(),
     }];
     let windows = super::session_windows(&snap, "studio", "Studio", "sess:1");
     let (slots, _) = super::compute_window_slots(&windows[0], "block:idle");
@@ -1835,7 +1851,8 @@ fn drop_zone_hit_test_detects_all_five_zones_and_ignores_self() {
 }
 
 #[test]
-fn desktop_context_strip_exposes_split_right_and_split_down_buttons() -> Result<(), Box<dyn std::error::Error>> {
+fn desktop_context_strip_exposes_split_right_split_down_and_disabled_float_on_single_pane()
+-> Result<(), Box<dyn std::error::Error>> {
     use std::{
         rc::Rc,
         sync::{
@@ -1850,16 +1867,20 @@ fn desktop_context_strip_exposes_split_right_and_split_down_buttons() -> Result<
 
     static SPLIT_R: OnceLock<Arc<AtomicUsize>> = OnceLock::new();
     static SPLIT_D: OnceLock<Arc<AtomicUsize>> = OnceLock::new();
+    static FLOAT: OnceLock<Arc<AtomicUsize>> = OnceLock::new();
     let split_r = SPLIT_R.get_or_init(|| Arc::new(AtomicUsize::new(0))).clone();
     let split_d = SPLIT_D.get_or_init(|| Arc::new(AtomicUsize::new(0))).clone();
+    let floated = FLOAT.get_or_init(|| Arc::new(AtomicUsize::new(0))).clone();
     split_r.store(0, Ordering::Relaxed);
     split_d.store(0, Ordering::Relaxed);
+    floated.store(0, Ordering::Relaxed);
 
     #[component]
     fn SplitButtonsBench() -> impl IntoElement {
         nsh_core::element::desktop::window().id("main").open(true).content(|| {
             let sr = SPLIT_R.get().unwrap().clone();
             let sd = SPLIT_D.get().unwrap().clone();
+            let fl = FLOAT.get().unwrap().clone();
             let copied = signal(false);
             let sessions = group_sessions(&sample_snapshot());
             let panes = sessions[0].panes.clone();
@@ -1868,6 +1889,7 @@ fn desktop_context_strip_exposes_split_right_and_split_down_buttons() -> Result<
                 true,
                 true,
                 "~/code/alton".into(),
+                false,
                 false,
                 false,
                 false,
@@ -1887,6 +1909,9 @@ fn desktop_context_strip_exposes_split_right_and_split_down_buttons() -> Result<
                 Rc::new(move || {
                     sd.fetch_add(1, Ordering::Relaxed);
                 }),
+                Rc::new(move || {
+                    fl.fetch_add(1, Ordering::Relaxed);
+                }),
                 Rc::new(|| {}),
                 Rc::new(|| {}),
             ))
@@ -1899,10 +1924,13 @@ fn desktop_context_strip_exposes_split_right_and_split_down_buttons() -> Result<
     let mut app = Headless::start(cfg).map_err(|e| e.to_string())?;
     app.wait_for("id:rex-split-right")?;
     app.wait_for("id:rex-split-down")?;
+    app.wait_for("id:rex-float-pane")?;
     app.press("id:rex-split-right")?;
     app.press("id:rex-split-down")?;
+    let _ = app.press("id:rex-float-pane");
     assert_eq!(split_r.load(Ordering::Relaxed), 1);
     assert_eq!(split_d.load(Ordering::Relaxed), 1);
+    assert_eq!(floated.load(Ordering::Relaxed), 0, "float button must stay disabled on a single pane");
     Ok(())
 }
 
@@ -1919,7 +1947,7 @@ fn desktop_context_strip_hides_when_split_or_zoomed_while_mobile_keeps_it() {
 }
 
 #[test]
-fn split_pane_header_actions_expose_continue_copy_and_reconnect_on_desktop_and_omit_them_on_ipad()
+fn split_and_floating_pane_header_actions_keep_consistent_order_and_float_controls()
 -> Result<(), Box<dyn std::error::Error>> {
     use std::{
         rc::Rc,
@@ -1935,10 +1963,11 @@ fn split_pane_header_actions_expose_continue_copy_and_reconnect_on_desktop_and_o
 
     struct Counters {
         continued: Arc<AtomicUsize>,
-        copied: Arc<AtomicUsize>,
         reconnected: Arc<AtomicUsize>,
         split_right: Arc<AtomicUsize>,
         split_down: Arc<AtomicUsize>,
+        floated: Arc<AtomicUsize>,
+        minimized: Arc<AtomicUsize>,
         zoomed: Arc<AtomicUsize>,
         closed: Arc<AtomicUsize>,
     }
@@ -1946,46 +1975,45 @@ fn split_pane_header_actions_expose_continue_copy_and_reconnect_on_desktop_and_o
     static COUNTERS: OnceLock<Counters> = OnceLock::new();
     let c = COUNTERS.get_or_init(|| Counters {
         continued: Arc::new(AtomicUsize::new(0)),
-        copied: Arc::new(AtomicUsize::new(0)),
         reconnected: Arc::new(AtomicUsize::new(0)),
         split_right: Arc::new(AtomicUsize::new(0)),
         split_down: Arc::new(AtomicUsize::new(0)),
+        floated: Arc::new(AtomicUsize::new(0)),
+        minimized: Arc::new(AtomicUsize::new(0)),
         zoomed: Arc::new(AtomicUsize::new(0)),
         closed: Arc::new(AtomicUsize::new(0)),
     });
     let reset = || {
         c.continued.store(0, Ordering::Relaxed);
-        c.copied.store(0, Ordering::Relaxed);
         c.reconnected.store(0, Ordering::Relaxed);
         c.split_right.store(0, Ordering::Relaxed);
         c.split_down.store(0, Ordering::Relaxed);
+        c.floated.store(0, Ordering::Relaxed);
+        c.minimized.store(0, Ordering::Relaxed);
         c.zoomed.store(0, Ordering::Relaxed);
         c.closed.store(0, Ordering::Relaxed);
     };
 
-    fn make_header(width: f32, zoomed: bool, show_continue: bool) -> View {
+    fn make_header(width: f32, zoomed: bool, show_continue: bool, floating: bool, can_float: bool) -> View {
         let c = COUNTERS.get().unwrap();
-        let copied = signal(false);
         let cont = c.continued.clone();
-        let copy = c.copied.clone();
         let recon = c.reconnected.clone();
         let sr = c.split_right.clone();
         let sd = c.split_down.clone();
+        let fl = c.floated.clone();
+        let min = c.minimized.clone();
         let zm = c.zoomed.clone();
         let cl = c.closed.clone();
         let actions = PaneHeaderActions {
             block_id: "b1".into(),
-            copied,
             show_continue: Rc::new(move || show_continue),
             adding: Rc::new(|| false),
             loading: Rc::new(|| false),
-            has_output: Rc::new(|| true),
+            is_floating: Rc::new(move || floating),
+            can_float: Rc::new(move || can_float),
+            can_zoom: Rc::new(move || !floating && can_float),
             on_continue: Rc::new(move || {
                 cont.fetch_add(1, Ordering::Relaxed);
-            }),
-            on_copy: Rc::new(move || {
-                copy.fetch_add(1, Ordering::Relaxed);
-                copied.set(true);
             }),
             on_reconnect: Rc::new(move || {
                 recon.fetch_add(1, Ordering::Relaxed);
@@ -1995,6 +2023,12 @@ fn split_pane_header_actions_expose_continue_copy_and_reconnect_on_desktop_and_o
             }),
             on_split_down: Rc::new(move || {
                 sd.fetch_add(1, Ordering::Relaxed);
+            }),
+            on_float: Rc::new(move || {
+                fl.fetch_add(1, Ordering::Relaxed);
+            }),
+            on_minimize: Rc::new(move || {
+                min.fetch_add(1, Ordering::Relaxed);
             }),
             on_zoom: Rc::new(move || {
                 zm.fetch_add(1, Ordering::Relaxed);
@@ -2031,78 +2065,118 @@ fn split_pane_header_actions_expose_continue_copy_and_reconnect_on_desktop_and_o
 
     #[component]
     fn DesktopSplitPaneHeaderBench() -> impl IntoElement {
-        nsh_core::element::desktop::window().id("main").open(true).content(|| make_header(320.0, false, true))
+        nsh_core::element::desktop::window()
+            .id("main")
+            .open(true)
+            .content(|| make_header(320.0, false, true, false, true))
     }
 
     #[component]
     fn DesktopSplitShellPaneHeaderBench() -> impl IntoElement {
-        nsh_core::element::desktop::window().id("main").open(true).content(|| make_header(320.0, false, false))
+        nsh_core::element::desktop::window()
+            .id("main")
+            .open(true)
+            .content(|| make_header(320.0, false, false, false, false))
+    }
+
+    #[component]
+    fn DesktopFloatingPaneHeaderBench() -> impl IntoElement {
+        nsh_core::element::desktop::window()
+            .id("main")
+            .open(true)
+            .content(|| make_header(420.0, false, true, true, true))
     }
 
     #[component]
     fn DesktopZoomedPaneHeaderBench() -> impl IntoElement {
-        nsh_core::element::desktop::window().id("main").open(true).content(|| make_header(720.0, true, true))
+        nsh_core::element::desktop::window()
+            .id("main")
+            .open(true)
+            .content(|| make_header(720.0, true, true, false, true))
     }
 
     #[component]
     fn IpadSplitPaneHeaderBench() -> impl IntoElement {
-        make_header(460.0, false, true)
+        make_header(460.0, false, true, false, true)
     }
 
-    // Desktop split (narrow 320px pane): Continue, Copy, Reconnect, Split Right/Down, Zoom, Close fit without overlap.
+    // Desktop split (narrow 320px pane): Continue, Refresh | Split Right, Split Down, Float, Zoom, Close.
     reset();
     let mut cfg = EngineConfig::new(Root::of::<DesktopSplitPaneHeaderBench>());
     cfg.environment.os = Os::MacOs;
     cfg.viewport = nsh_core::Size::new(Points(320.0), Points(60.0));
     let mut desktop = Headless::start(cfg).map_err(|e| e.to_string())?;
     desktop.wait_for("id:rex-pane-continue-b1")?;
+    assert!(desktop.screen().layout("id:rex-pane-copy-b1")?.is_none());
 
     let pill_b = desktop.screen().layout("id:rex-test-drag-pill")?.ok_or("missing pill")?.bounds;
     let cont_b = desktop.screen().layout("id:rex-pane-continue-b1")?.ok_or("missing continue")?.bounds;
-    let copy_b = desktop.screen().layout("id:rex-pane-copy-b1")?.ok_or("missing copy")?.bounds;
     let ref_b = desktop.screen().layout("id:rex-pane-refresh-b1")?.ok_or("missing refresh")?.bounds;
     let sr_b = desktop.screen().layout("id:rex-pane-split-right-b1")?.ok_or("missing split-right")?.bounds;
     let sd_b = desktop.screen().layout("id:rex-pane-split-down-b1")?.ok_or("missing split-down")?.bounds;
+    let fl_b = desktop.screen().layout("id:rex-pane-float-b1")?.ok_or("missing float")?.bounds;
     let zm_b = desktop.screen().layout("id:rex-pane-zoom-b1")?.ok_or("missing zoom")?.bounds;
     let cl_b = desktop.screen().layout("id:rex-split-close-b1")?.ok_or("missing close")?.bounds;
 
     assert!(pill_b.origin.x.0 + pill_b.size.width.0 <= cont_b.origin.x.0 + 0.5, "pill overlaps Continue");
-    assert!(cont_b.origin.x.0 + cont_b.size.width.0 <= copy_b.origin.x.0 + 0.5, "Continue overlaps Copy");
-    assert!(copy_b.origin.x.0 + copy_b.size.width.0 <= ref_b.origin.x.0 + 0.5, "Copy overlaps Reconnect");
+    assert!(cont_b.origin.x.0 + cont_b.size.width.0 <= ref_b.origin.x.0 + 0.5, "Continue overlaps Reconnect");
     assert!(ref_b.origin.x.0 + ref_b.size.width.0 <= sr_b.origin.x.0 + 0.5, "Reconnect overlaps Split right");
     assert!(sr_b.origin.x.0 + sr_b.size.width.0 <= sd_b.origin.x.0 + 0.5, "Split right overlaps Split down");
-    assert!(sd_b.origin.x.0 + sd_b.size.width.0 <= zm_b.origin.x.0 + 0.5, "Split down overlaps Zoom");
+    assert!(sd_b.origin.x.0 + sd_b.size.width.0 <= fl_b.origin.x.0 + 0.5, "Split down overlaps Float");
+    assert!(fl_b.origin.x.0 + fl_b.size.width.0 <= zm_b.origin.x.0 + 0.5, "Float overlaps Zoom");
     assert!(zm_b.origin.x.0 + zm_b.size.width.0 <= cl_b.origin.x.0 + 0.5, "Zoom overlaps Close");
     assert!(cl_b.origin.x.0 + cl_b.size.width.0 <= 320.5, "actions overflow 320px split pane: {cl_b:?}");
-    assert!(cont_b.size.height.0 <= 23.0 && copy_b.size.height.0 <= 23.0, "buttons must stay 22px compact");
+    assert!(cont_b.size.height.0 <= 23.0 && fl_b.size.height.0 <= 23.0, "buttons must stay 22px compact");
 
     desktop.press("id:rex-pane-continue-b1")?;
-    desktop.press("id:rex-pane-copy-b1")?;
     desktop.press("id:rex-pane-refresh-b1")?;
     desktop.press("id:rex-pane-split-right-b1")?;
     desktop.press("id:rex-pane-split-down-b1")?;
+    desktop.press("id:rex-pane-float-b1")?;
     desktop.press("id:rex-pane-zoom-b1")?;
     desktop.press("id:rex-split-close-b1")?;
     assert_eq!(c.continued.load(Ordering::Relaxed), 1);
-    assert_eq!(c.copied.load(Ordering::Relaxed), 1);
     assert_eq!(c.reconnected.load(Ordering::Relaxed), 1);
     assert_eq!(c.split_right.load(Ordering::Relaxed), 1);
     assert_eq!(c.split_down.load(Ordering::Relaxed), 1);
+    assert_eq!(c.floated.load(Ordering::Relaxed), 1);
     assert_eq!(c.zoomed.load(Ordering::Relaxed), 1);
     assert_eq!(c.closed.load(Ordering::Relaxed), 1);
 
-    // Desktop split shell pane: omits Continue while keeping Copy, Reconnect, and layout controls.
+    // Desktop split shell pane with can_float=false (last remaining tiled pane): omits Continue, Float disabled.
     reset();
     let mut scfg = EngineConfig::new(Root::of::<DesktopSplitShellPaneHeaderBench>());
     scfg.environment.os = Os::MacOs;
     scfg.viewport = nsh_core::Size::new(Points(320.0), Points(60.0));
     let mut shell_split = Headless::start(scfg).map_err(|e| e.to_string())?;
-    shell_split.wait_for("id:rex-pane-copy-b1")?;
+    shell_split.wait_for("id:rex-pane-refresh-b1")?;
     assert!(shell_split.screen().layout("id:rex-pane-continue-b1")?.is_none());
-    assert!(shell_split.screen().layout("id:rex-pane-copy-b1")?.is_some());
-    assert!(shell_split.screen().layout("id:rex-pane-refresh-b1")?.is_some());
+    assert!(shell_split.screen().layout("id:rex-pane-float-b1")?.is_some());
+    let _ = shell_split.press("id:rex-pane-float-b1");
+    assert_eq!(c.floated.load(Ordering::Relaxed), 0, "float disabled when only one tiled pane remains");
 
-    // Desktop zoomed: Continue, Copy, Reconnect stay available beside Restore split & Close.
+    // Desktop floating pane: Continue, Refresh | Minimize, Dock (Float), Close.
+    reset();
+    let mut fcfg = EngineConfig::new(Root::of::<DesktopFloatingPaneHeaderBench>());
+    fcfg.environment.os = Os::MacOs;
+    fcfg.viewport = nsh_core::Size::new(Points(420.0), Points(60.0));
+    let mut floating = Headless::start(fcfg).map_err(|e| e.to_string())?;
+    floating.wait_for("id:rex-pane-minimize-b1")?;
+    assert!(floating.screen().layout("id:rex-pane-split-right-b1")?.is_none());
+    assert!(floating.screen().layout("id:rex-pane-zoom-b1")?.is_none());
+    let f_ref = floating.screen().layout("id:rex-pane-refresh-b1")?.ok_or("missing floating refresh")?.bounds;
+    let f_min = floating.screen().layout("id:rex-pane-minimize-b1")?.ok_or("missing floating minimize")?.bounds;
+    let f_dock = floating.screen().layout("id:rex-pane-float-b1")?.ok_or("missing floating dock")?.bounds;
+    let f_cls = floating.screen().layout("id:rex-split-close-b1")?.ok_or("missing floating close")?.bounds;
+    assert!(f_ref.origin.x.0 + f_ref.size.width.0 <= f_min.origin.x.0 + 0.5);
+    assert!(f_min.origin.x.0 + f_min.size.width.0 <= f_dock.origin.x.0 + 0.5);
+    assert!(f_dock.origin.x.0 + f_dock.size.width.0 <= f_cls.origin.x.0 + 0.5);
+    floating.press("id:rex-pane-minimize-b1")?;
+    floating.press("id:rex-pane-float-b1")?;
+    assert_eq!(c.minimized.load(Ordering::Relaxed), 1);
+    assert_eq!(c.floated.load(Ordering::Relaxed), 1);
+
+    // Desktop zoomed: Continue, Refresh stay available beside Restore split & Close.
     reset();
     let mut zcfg = EngineConfig::new(Root::of::<DesktopZoomedPaneHeaderBench>());
     zcfg.environment.os = Os::MacOs;
@@ -2112,37 +2186,191 @@ fn split_pane_header_actions_expose_continue_copy_and_reconnect_on_desktop_and_o
 
     assert!(zoomed.screen().layout("id:rex-pane-split-right-b1")?.is_none());
     assert!(zoomed.screen().layout("id:rex-pane-split-down-b1")?.is_none());
+    assert!(zoomed.screen().layout("id:rex-pane-float-b1")?.is_none());
     let z_cont = zoomed.screen().layout("id:rex-pane-continue-b1")?.ok_or("missing zoomed continue")?.bounds;
-    let z_copy = zoomed.screen().layout("id:rex-pane-copy-b1")?.ok_or("missing zoomed copy")?.bounds;
     let z_ref = zoomed.screen().layout("id:rex-pane-refresh-b1")?.ok_or("missing zoomed refresh")?.bounds;
     let z_res = zoomed.screen().layout("id:rex-pane-zoom-restore")?.ok_or("missing restore")?.bounds;
     let z_cls = zoomed.screen().layout("id:rex-split-close-b1")?.ok_or("missing zoomed close")?.bounds;
-    assert!(z_cont.origin.x.0 + z_cont.size.width.0 <= z_copy.origin.x.0 + 0.5);
-    assert!(z_copy.origin.x.0 + z_copy.size.width.0 <= z_ref.origin.x.0 + 0.5);
+    assert!(z_cont.origin.x.0 + z_cont.size.width.0 <= z_ref.origin.x.0 + 0.5);
     assert!(z_ref.origin.x.0 + z_ref.size.width.0 <= z_res.origin.x.0 + 0.5);
     assert!(z_res.origin.x.0 + z_res.size.width.0 <= z_cls.origin.x.0 + 0.5);
 
     zoomed.press("id:rex-pane-continue-b1")?;
-    zoomed.press("id:rex-pane-copy-b1")?;
     zoomed.press("id:rex-pane-refresh-b1")?;
     zoomed.press("id:rex-pane-zoom-restore")?;
     zoomed.press("id:rex-split-close-b1")?;
     assert_eq!(c.continued.load(Ordering::Relaxed), 1);
-    assert_eq!(c.copied.load(Ordering::Relaxed), 1);
     assert_eq!(c.reconnected.load(Ordering::Relaxed), 1);
     assert_eq!(c.zoomed.load(Ordering::Relaxed), 1);
     assert_eq!(c.closed.load(Ordering::Relaxed), 1);
 
-    // iPad split: keeps Continue/Copy/Reconnect in its top context strip, so pane header omits them.
+    // iPad split: keeps Continue/Reconnect in its top context strip, so pane header omits them.
     let mut icfg = EngineConfig::new(Root::of::<IpadSplitPaneHeaderBench>());
     icfg.environment.os = Os::Ios;
     icfg.viewport = nsh_core::Size::new(Points(920.0), Points(60.0));
     let mut ipad = Headless::start(icfg).map_err(|e| e.to_string())?;
     ipad.wait_for("id:rex-pane-split-right-b1")?;
     assert!(ipad.screen().layout("id:rex-pane-continue-b1")?.is_none());
-    assert!(ipad.screen().layout("id:rex-pane-copy-b1")?.is_none());
     assert!(ipad.screen().layout("id:rex-pane-refresh-b1")?.is_none());
+    assert!(ipad.screen().layout("id:rex-pane-float-b1")?.is_some());
     assert!(ipad.screen().layout("id:rex-pane-zoom-b1")?.is_some());
     assert!(ipad.screen().layout("id:rex-split-close-b1")?.is_some());
+    Ok(())
+}
+
+#[test]
+fn floating_layout_slots_enforce_single_tiled_pane_guard_and_track_minimized_layers() {
+    use alton_proto::{RexFloatingLayerInfo, RexLayoutNode, RexWindowInfo};
+
+    let mut snap = sample_snapshot();
+    // Single tiled pane: cannot float or zoom.
+    snap.hosts[0].sessions[0].windows = vec![RexWindowInfo {
+        window_id: "win:1".into(),
+        label: String::new(),
+        focused_block_id: Some("block:idle".into()),
+        zoomed_block_id: None,
+        layout: Some(RexLayoutNode::Block { block_id: "block:idle".into() }),
+        block_ids: vec!["block:idle".into()],
+        floating_layers: Vec::new(),
+    }];
+    let single = super::session_windows(&snap, "studio", "Studio", "sess:1");
+    let (single_slots, _) = super::compute_window_slots(&single[0], "block:idle");
+    assert_eq!(single_slots.len(), 1);
+    assert!(!single_slots[0].can_float, "single pane cannot float");
+    assert!(!single_slots[0].can_zoom, "single pane cannot zoom");
+
+    // 1 tiled pane + 2 floating layers (one visible, one minimized).
+    snap.hosts[0].sessions[0].windows = vec![RexWindowInfo {
+        window_id: "win:1".into(),
+        label: String::new(),
+        focused_block_id: Some("block:working".into()),
+        zoomed_block_id: None,
+        layout: Some(RexLayoutNode::Block { block_id: "block:idle".into() }),
+        block_ids: vec!["block:idle".into(), "block:working".into(), "block:blocked".into()],
+        floating_layers: vec![
+            RexFloatingLayerInfo {
+                layer_id: "layer:f1".into(),
+                bounds: [0.16, 0.14, 0.68, 0.70],
+                minimized: false,
+                layout: Some(RexLayoutNode::Block { block_id: "block:working".into() }),
+                block_ids: vec!["block:working".into()],
+            },
+            RexFloatingLayerInfo {
+                layer_id: "layer:f2".into(),
+                bounds: [0.20, 0.18, 0.60, 0.60],
+                minimized: true,
+                layout: Some(RexLayoutNode::Block { block_id: "block:blocked".into() }),
+                block_ids: vec!["block:blocked".into()],
+            },
+        ],
+    }];
+    let mixed = super::session_windows(&snap, "studio", "Studio", "sess:1");
+    assert_eq!(mixed[0].tiled_pane_count(), 1);
+    let (slots, divs) = super::compute_window_slots(&mixed[0], "block:working");
+    assert!(divs.is_empty());
+    assert_eq!(slots.len(), 3);
+
+    let tiled = slots.iter().find(|s| s.pane.target.block_id == "block:idle").unwrap();
+    assert!(tiled.floating.is_none());
+    assert!(tiled.split, "multi-pane window frames tiled pane header");
+    assert!(!tiled.can_float, "sole remaining tiled pane cannot float");
+    assert!(!tiled.can_zoom);
+
+    let f1 = slots.iter().find(|s| s.pane.target.block_id == "block:working").unwrap();
+    assert!(f1.visible);
+    assert!(f1.can_float, "floating pane can dock back into tiled");
+    assert_eq!(f1.floating.as_ref().unwrap().layer_id, "layer:f1");
+    assert!((f1.rect.x - 0.16).abs() < 0.001 && (f1.rect.w - 0.68).abs() < 0.001);
+
+    let f2 = slots.iter().find(|s| s.pane.target.block_id == "block:blocked").unwrap();
+    assert!(!f2.visible, "minimized floating layer is hidden from main canvas");
+    assert!(f2.floating.as_ref().unwrap().minimized);
+}
+
+#[test]
+fn phone_single_tab_add_button_stays_visible_with_keyboard_open_and_dismissed() -> Result<(), Box<dyn std::error::Error>>
+{
+    use nsh_core::{geometry::Points, platform::Os};
+    use nsh_engine::{EngineConfig, Root};
+    use nsh_testing::Headless;
+
+    use crate::{
+        screens::terminal::keys,
+        ui::{
+            Icon, PageBar, TerminalDockTab, Top, frame, leave_room_underneath, stack, stacked, steps_aside,
+            terminal_tab_dock,
+        },
+    };
+
+    #[component]
+    fn SingleTabPhoneDockBench() -> impl IntoElement {
+        leave_room_underneath();
+        let modifiers = signal(keys::Modifiers::default());
+        let tabs = computed(|| {
+            vec![TerminalDockTab {
+                key: "p1".into(),
+                title: "shell 1".into(),
+                icon: Icon::Terminal,
+                status_dot: None,
+                pinned: false,
+                panes: 1,
+                split_rects: Vec::new(),
+                test_id: Some("rex-pane-tab-p1".into()),
+            }]
+        });
+        let dock = terminal_tab_dock(
+            move || tabs.get(),
+            || 0,
+            || false,
+            "Session panes",
+            "New tab",
+            "rex-pane-add",
+            |_| {},
+            |_| {},
+            || {},
+        );
+        let bar = keys::bar_for(|_| {}, || false, modifiers);
+        let rex_body = view()
+            .flex_1()
+            .min_w(px(0.0))
+            .min_h(px(0.0))
+            .child(nsh_base::terminal().test_id("phone-term").flex_1().min_h(px(0.0)))
+            .child(dock)
+            .child(bar);
+        let under = stacked("under", None, || {}, view().flex_1());
+        let over = stacked("rex-page", Some(PageBar::new(|| "Alton".into())), || {}, rex_body);
+        let foot = steps_aside(|| true, view().h(px(56.0)));
+        frame(
+            Top::<View>::System,
+            stack(under, Some(over)),
+            None::<View>,
+            || true,
+            None::<View>,
+            || false,
+            None::<View>,
+            foot,
+            None::<View>,
+        )
+    }
+
+    let mut cfg = EngineConfig::new(Root::of::<SingleTabPhoneDockBench>());
+    cfg.environment.os = Os::Ios;
+    cfg.environment.keyboard_height = Points(327.0);
+    cfg.viewport = nsh_core::Size::new(Points(393.0), Points(852.0));
+    let mut app = Headless::start(cfg).map_err(|e| e.to_string())?;
+    app.wait_for("id:rex-pane-add")?;
+    app.wait_for("id:terminal-key-bar")?;
+
+    let add_open = app.screen().layout("id:rex-pane-add")?.ok_or("missing + with keyboard")?.bounds;
+    let bar_open = app.screen().layout("id:terminal-key-bar")?.ok_or("missing key bar")?.bounds;
+    assert!(
+        add_open.origin.y.0 + add_open.size.height.0 <= bar_open.origin.y.0 + 0.5,
+        "+ must sit cleanly above key bar while keyboard is open: add={add_open:?}, bar={bar_open:?}"
+    );
+
+    app.set_environment("Dismiss keyboard", |env| env.keyboard_height = Points(0.0))?;
+    app.wait_for_gone("id:terminal-key-bar", std::time::Duration::from_secs(1))?;
+    let add_closed = app.screen().layout("id:rex-pane-add")?.ok_or("missing + when keyboard dismissed")?.bounds;
+    assert!(add_closed.origin.y.0 > add_open.origin.y.0, "+ drops down cleanly once keyboard dismisses");
     Ok(())
 }

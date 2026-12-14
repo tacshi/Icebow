@@ -1056,7 +1056,34 @@ impl PartialEq for RexLayoutNode {
 
 impl Eq for RexLayoutNode {}
 
-/// One window (tab) inside a Rex session, with its tiled split tree and focused/zoomed block.
+/// One floating layer inside a Rex window from `session.view`.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct RexFloatingLayerInfo {
+    pub layer_id: String,
+    /// Normalized `[x, y, w, h]` fractions of the window width and height.
+    pub bounds: [f32; 4],
+    /// True when Rex reports `state: "minimized"`.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub minimized: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub layout: Option<RexLayoutNode>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub block_ids: Vec<String>,
+}
+
+impl PartialEq for RexFloatingLayerInfo {
+    fn eq(&self, other: &Self) -> bool {
+        self.layer_id == other.layer_id
+            && self.bounds.map(f32::to_bits) == other.bounds.map(f32::to_bits)
+            && self.minimized == other.minimized
+            && self.layout == other.layout
+            && self.block_ids == other.block_ids
+    }
+}
+
+impl Eq for RexFloatingLayerInfo {}
+
+/// One window (tab) inside a Rex session, with its tiled split tree, floating layers, and focused/zoomed block.
 #[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
 pub struct RexWindowInfo {
     pub window_id: String,
@@ -1070,6 +1097,8 @@ pub struct RexWindowInfo {
     pub layout: Option<RexLayoutNode>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub block_ids: Vec<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub floating_layers: Vec<RexFloatingLayerInfo>,
 }
 
 /// One Rex block (pane) visible inside a connected Rex session.

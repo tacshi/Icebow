@@ -1,4 +1,6 @@
-use alton_proto::{Bytes, Call, RexAddMode, RexLayoutNode, RexSplitDirection, RexSplitSide};
+use alton_proto::{
+    Bytes, Call, RexAddMode, RexFloatingLayerInfo, RexLayoutNode, RexSplitDirection, RexSplitSide, RexWindowInfo,
+};
 use nsh_core::prelude::*;
 
 use super::{Host, RexCache, rex_feed};
@@ -119,6 +121,28 @@ fn layout_collect_blocks(node: &RexLayoutNode, out: &mut Vec<String>) {
             layout_collect_blocks(after, out);
         }
     }
+}
+
+fn rebuild_window_block_ids(win: &mut RexWindowInfo) {
+    win.block_ids.clear();
+    if let Some(ref layout) = win.layout {
+        layout_collect_blocks(layout, &mut win.block_ids);
+    }
+    for layer in &win.floating_layers {
+        for id in &layer.block_ids {
+            if !win.block_ids.iter().any(|existing| existing == id) {
+                win.block_ids.push(id.clone());
+            }
+        }
+    }
+}
+
+fn clamp_floating_bounds([x, y, w, h]: [f32; 4]) -> [f32; 4] {
+    let w = if w.is_finite() { w.clamp(0.18, 1.0) } else { 0.70 };
+    let h = if h.is_finite() { h.clamp(0.18, 1.0) } else { 0.72 };
+    let x = if x.is_finite() { x.clamp(0.0, (1.0 - w).max(0.0)) } else { 0.15 };
+    let y = if y.is_finite() { y.clamp(0.0, (1.0 - h).max(0.0)) } else { 0.12 };
+    [x, y, w, h]
 }
 
 pub(super) fn pane_gone(error: &str, session: &str, block: &str) -> bool {
@@ -501,7 +525,7 @@ impl Host {
         }
     }
 
-    /// Optimistically moves a pane beside an anchor pane and commits `Call::RexMovePane`.
+    /// Optimistically moves a pane (tiled or floating) beside a tiled anchor pane and commits `Call::RexMovePane`.
     pub(crate) fn rex_move_pane(
         &self,
         host: String,
@@ -520,13 +544,22 @@ impl Host {
                 && let Some(s) = h.sessions.iter_mut().find(|s| s.session_id == session)
             {
                 for win in &mut s.windows {
+                    let was_floating = win.floating_layers.iter().any(|l| l.block_ids.iter().any(|b| b == &block));
                     if let Some(layout) = win.layout.take() {
                         if layout_contains(&layout, &block) && layout_contains(&layout, &anchor_block) {
                             win.layout = layout_move_block(layout, &block, &anchor_block, direction, side);
-                            win.block_ids.clear();
-                            if let Some(ref next) = win.layout {
-                                layout_collect_blocks(next, &mut win.block_ids);
+                            rebuild_window_block_ids(win);
+                        } else if was_floating && layout_contains(&layout, &anchor_block) {
+                            for layer in &mut win.floating_layers {
+                                if let Some(fl) = layer.layout.take() {
+                                    layer.layout = layout_remove_block(fl, &block);
+                                }
+                                layer.block_ids.retain(|b| b != &block);
                             }
+                            win.floating_layers.retain(|l| !l.block_ids.is_empty());
+                            win.layout = Some(layout_insert_beside(layout, &anchor_block, &block, direction, side));
+                            win.focused_block_id = Some(block.clone());
+                            rebuild_window_block_ids(win);
                         } else {
                             win.layout = Some(layout);
                         }
@@ -553,8 +586,7 @@ impl Host {
                 for win in &mut s.windows {
                     if let Some(ref mut layout) = win.layout {
                         layout_swap_blocks(layout, &block, &other_block);
-                        win.block_ids.clear();
-                        layout_collect_blocks(layout, &mut win.block_ids);
+                        rebuild_window_block_ids(win);
                     }
                 }
             }
@@ -595,6 +627,158 @@ impl Host {
         }
     }
 
+    /// Optimistically floats a tiled pane into a floating layer and commits `Call::RexFloatPane`.
+    pub(crate) fn rex_float_pane(&self, host: String, session: String, block: String, bounds: [f32; 4]) {
+        let bounds = clamp_floating_bounds(bounds);
+        let mut floated = false;
+        self.rex.update(|r| {
+            if let Some(list) = r.list.as_mut()
+                && let Some(h) = list.hosts.iter_mut().find(|h| h.id == host || h.label.eq_ignore_ascii_case(&host))
+                && let Some(s) = h.sessions.iter_mut().find(|s| s.session_id == session)
+            {
+                for win in &mut s.windows {
+                    if let Some(layout) = win.layout.take() {
+                        if layout_contains(&layout, &block) {
+                            let mut tiled_ids = Vec::new();
+                            layout_collect_blocks(&layout, &mut tiled_ids);
+                            if tiled_ids.len() <= 1 {
+                                win.layout = Some(layout);
+                                return;
+                            }
+                            win.layout = layout_remove_block(layout, &block);
+                            if win.zoomed_block_id.as_deref() == Some(block.as_str()) {
+                                win.zoomed_block_id = None;
+                            }
+                            win.floating_layers.push(RexFloatingLayerInfo {
+                                layer_id: format!("pending-float-{block}"),
+                                bounds,
+                                minimized: false,
+                                layout: Some(RexLayoutNode::Block { block_id: block.clone() }),
+                                block_ids: vec![block.clone()],
+                            });
+                            win.focused_block_id = Some(block.clone());
+                            s.active_window_id = Some(win.window_id.clone());
+                            rebuild_window_block_ids(win);
+                            floated = true;
+                            break;
+                        } else {
+                            win.layout = Some(layout);
+                        }
+                    }
+                }
+            }
+        });
+        if !floated {
+            return;
+        }
+        if !self.ask(Call::RexFloatPane { host, session, block, bounds }) {
+            self.say("The host did not hear that.");
+            self.rex_refresh_list(None);
+        }
+    }
+
+    /// Optimistically moves/resizes a floating layer locally and optionally commits `Call::RexResizeLayer`.
+    pub(crate) fn rex_resize_layer(
+        &self,
+        host: String,
+        session: String,
+        layer_id: String,
+        bounds: [f32; 4],
+        commit: bool,
+    ) {
+        let bounds = clamp_floating_bounds(bounds);
+        self.rex.update(|r| {
+            if let Some(list) = r.list.as_mut()
+                && let Some(h) = list.hosts.iter_mut().find(|h| h.id == host || h.label.eq_ignore_ascii_case(&host))
+                && let Some(s) = h.sessions.iter_mut().find(|s| s.session_id == session)
+            {
+                for win in &mut s.windows {
+                    if let Some(layer) = win.floating_layers.iter_mut().find(|l| l.layer_id == layer_id) {
+                        layer.bounds = bounds;
+                        break;
+                    }
+                }
+            }
+        });
+        if commit
+            && !layer_id.starts_with("pending-float-")
+            && !self.ask(Call::RexResizeLayer { host, session, layer_id, bounds })
+        {
+            self.say("The host did not hear that.");
+            self.rex_refresh_list(None);
+        }
+    }
+
+    /// Optimistically raises a floating layer to the front of its window and commits `Call::RexRaiseLayer`.
+    pub(crate) fn rex_raise_layer(&self, host: String, session: String, layer_id: String) {
+        self.rex.update(|r| {
+            if let Some(list) = r.list.as_mut()
+                && let Some(h) = list.hosts.iter_mut().find(|h| h.id == host || h.label.eq_ignore_ascii_case(&host))
+                && let Some(s) = h.sessions.iter_mut().find(|s| s.session_id == session)
+            {
+                for win in &mut s.windows {
+                    if let Some(pos) = win.floating_layers.iter().position(|l| l.layer_id == layer_id) {
+                        let layer = win.floating_layers.remove(pos);
+                        win.floating_layers.push(layer);
+                        break;
+                    }
+                }
+            }
+        });
+        if !layer_id.starts_with("pending-float-") {
+            let _ = self.ask(Call::RexRaiseLayer { host, session, layer_id });
+        }
+    }
+
+    /// Optimistically minimizes or restores a floating layer and commits `Call::RexSetLayerState`.
+    pub(crate) fn rex_set_layer_state(
+        &self,
+        host: String,
+        session: String,
+        layer_id: String,
+        minimized: bool,
+        focus: bool,
+    ) {
+        self.rex.update(|r| {
+            if let Some(list) = r.list.as_mut()
+                && let Some(h) = list.hosts.iter_mut().find(|h| h.id == host || h.label.eq_ignore_ascii_case(&host))
+                && let Some(s) = h.sessions.iter_mut().find(|s| s.session_id == session)
+            {
+                for win in &mut s.windows {
+                    if let Some(pos) = win.floating_layers.iter().position(|l| l.layer_id == layer_id) {
+                        win.floating_layers[pos].minimized = minimized;
+                        if !minimized && focus {
+                            let layer = win.floating_layers.remove(pos);
+                            if let Some(first_block) = layer.block_ids.first().cloned() {
+                                win.focused_block_id = Some(first_block);
+                            }
+                            win.floating_layers.push(layer);
+                        } else if minimized {
+                            let hid_focused = win
+                                .focused_block_id
+                                .as_deref()
+                                .is_some_and(|f| win.floating_layers[pos].block_ids.iter().any(|b| b == f));
+                            if hid_focused {
+                                let mut tiled = Vec::new();
+                                if let Some(ref layout) = win.layout {
+                                    layout_collect_blocks(layout, &mut tiled);
+                                }
+                                win.focused_block_id = tiled.into_iter().next();
+                            }
+                        }
+                        break;
+                    }
+                }
+            }
+        });
+        if !layer_id.starts_with("pending-float-")
+            && !self.ask(Call::RexSetLayerState { host, session, layer_id, minimized, focus })
+        {
+            self.say("The host did not hear that.");
+            self.rex_refresh_list(None);
+        }
+    }
+
     /// Syncs focused pane/window state with the Rex server (`session.focus_block`).
     pub(crate) fn rex_focus_pane(&self, host: String, session: String, block: String) {
         self.rex.update(|r| {
@@ -604,8 +788,15 @@ impl Host {
                 && let Some(win) = s.windows.iter_mut().find(|w| w.block_ids.iter().any(|b| b == &block))
             {
                 win.focused_block_id = Some(block.clone());
-                if win.zoomed_block_id.as_deref().is_some_and(|z| z != block) {
+                let is_floating = win.floating_layers.iter().any(|l| l.block_ids.iter().any(|b| b == &block));
+                if !is_floating && win.zoomed_block_id.as_deref().is_some_and(|z| z != block) {
                     win.zoomed_block_id = None;
+                }
+                if let Some(pos) =
+                    win.floating_layers.iter().position(|l| !l.minimized && l.block_ids.iter().any(|b| b == &block))
+                {
+                    let layer = win.floating_layers.remove(pos);
+                    win.floating_layers.push(layer);
                 }
                 s.active_window_id = Some(win.window_id.clone());
             }
@@ -625,7 +816,14 @@ impl Host {
                     if let Some(layout) = win.layout.take() {
                         win.layout = layout_remove_block(layout, &block);
                     }
-                    win.block_ids.retain(|b| b != &block);
+                    for layer in &mut win.floating_layers {
+                        if let Some(fl) = layer.layout.take() {
+                            layer.layout = layout_remove_block(fl, &block);
+                        }
+                        layer.block_ids.retain(|b| b != &block);
+                    }
+                    win.floating_layers.retain(|l| !l.block_ids.is_empty());
+                    rebuild_window_block_ids(win);
                     if win.focused_block_id.as_deref() == Some(block.as_str()) {
                         win.focused_block_id = win.block_ids.first().cloned();
                     }

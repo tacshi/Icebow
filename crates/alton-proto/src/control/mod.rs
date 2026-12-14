@@ -1090,6 +1090,25 @@ pub enum Call {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         zoom: Option<bool>,
     },
+    /// Moves a tiled Rex block into a new floating layer (`session.float_block`).
+    #[serde(rename = "rex.float_pane")]
+    RexFloatPane { host: String, session: String, block: String, bounds: [f32; 4] },
+    /// Moves or resizes a floating layer (`session.resize_layer`).
+    #[serde(rename = "rex.resize_layer")]
+    RexResizeLayer { host: String, session: String, layer_id: String, bounds: [f32; 4] },
+    /// Raises a floating layer to the front of its window (`session.raise_layer`).
+    #[serde(rename = "rex.raise_layer")]
+    RexRaiseLayer { host: String, session: String, layer_id: String },
+    /// Minimizes or restores a floating layer (`session.set_layer_state`).
+    #[serde(rename = "rex.set_layer_state")]
+    RexSetLayerState {
+        host: String,
+        session: String,
+        layer_id: String,
+        minimized: bool,
+        #[serde(default)]
+        focus: bool,
+    },
     /// Focuses a Rex block and makes its window active (`session.focus_block`).
     #[serde(rename = "rex.focus_pane")]
     RexFocusPane { host: String, session: String, block: String },

@@ -1,7 +1,7 @@
 //! Pure window & split-pane geometry, divider extraction, spatial focus navigation, and 5-zone
 //! drag-to-rearrange hit testing for Rex sessions.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 use alton_proto::{RexLayoutNode, RexListSnapshot, RexSplitDirection, RexSplitSide, RexWindowInfo, clean_rex_pwd};
 
@@ -50,14 +50,42 @@ pub enum FocusDir {
     Down,
 }
 
-/// One Rex window (tab) inside a session, with its split tree and resolved terminal panes.
+/// One floating layer inside a Rex window, ordered back-to-front.
+#[derive(Debug, Clone, PartialEq)]
+pub struct RexFloatingLayerView {
+    pub layer_id: String,
+    pub bounds: Rect,
+    pub minimized: bool,
+    pub panes: Vec<RexPaneRow>,
+}
+
+/// Floating metadata attached to a [`PaneSlot`] when the pane lives in a floating layer.
+#[derive(Debug, Clone, PartialEq)]
+pub struct FloatingSlot {
+    pub layer_id: String,
+    pub minimized: bool,
+    pub z_index: usize,
+}
+
+/// Default normalized `[x, y, w, h]` bounds for newly floated panes, gently staggered by index.
+pub fn default_float_bounds(existing_floating: usize) -> [f32; 4] {
+    let step = (existing_floating % 5) as f32 * 0.03;
+    let w = 0.68_f32;
+    let h = 0.70_f32;
+    let x = (0.16 + step).min(1.0 - w - 0.04);
+    let y = (0.14 + step).min(1.0 - h - 0.04);
+    [x, y, w, h]
+}
+
+/// One Rex window (tab) inside a session, with its tiled split tree, floating layers, and resolved terminal panes.
 #[derive(Debug, Clone, PartialEq)]
 pub struct RexWindowView {
     pub window_id: String,
     pub label: String,
     pub focused_block_id: Option<String>,
     pub zoomed_block_id: Option<String>,
-    pub layout: RexLayoutNode,
+    pub layout: Option<RexLayoutNode>,
+    pub floating_layers: Vec<RexFloatingLayerView>,
     pub panes: Vec<RexPaneRow>,
     /// True when backed by a real Rex server window (`session.view`); false when synthesized from
     /// flat `session.list_blocks` fallback.
@@ -78,6 +106,26 @@ impl RexWindowView {
         self.panes.iter().any(|p| p.target.block_id == block_id)
     }
 
+    pub(super) fn tiled_pane_ids(&self) -> Vec<String> {
+        let mut ids = Vec::new();
+        if let Some(ref layout) = self.layout {
+            collect_leaf_ids(layout, &mut ids);
+        }
+        ids
+    }
+
+    pub(super) fn tiled_pane_count(&self) -> usize {
+        self.tiled_pane_ids().len()
+    }
+
+    pub(super) fn first_tiled_block_id(&self) -> Option<String> {
+        self.layout.as_ref().map(|tree| first_leaf_id(tree).to_owned())
+    }
+
+    pub(super) fn is_floating_block(&self, block_id: &str) -> bool {
+        self.floating_layers.iter().any(|layer| layer.panes.iter().any(|p| p.target.block_id == block_id))
+    }
+
     pub(super) fn aggregate_state(&self) -> RexRowState {
         self.panes
             .iter()
@@ -96,6 +144,9 @@ pub struct PaneSlot {
     pub split: bool,
     pub zoomed: bool,
     pub visible: bool,
+    pub floating: Option<FloatingSlot>,
+    pub can_float: bool,
+    pub can_zoom: bool,
 }
 
 /// Draggable split divider between two subtrees in the active Rex window.
@@ -201,7 +252,8 @@ pub fn session_windows(
                     label: String::new(),
                     focused_block_id: Some(id.clone()),
                     zoomed_block_id: None,
-                    layout: RexLayoutNode::Block { block_id: id },
+                    layout: Some(RexLayoutNode::Block { block_id: id }),
+                    floating_layers: Vec::new(),
                     panes: vec![pane],
                     server_window: false,
                 }
@@ -230,7 +282,8 @@ pub fn session_windows(
                 label: String::new(),
                 focused_block_id: Some(id.clone()),
                 zoomed_block_id: None,
-                layout: RexLayoutNode::Block { block_id: id },
+                layout: Some(RexLayoutNode::Block { block_id: id }),
+                floating_layers: Vec::new(),
                 panes: vec![pane],
                 server_window: false,
             });
@@ -240,34 +293,73 @@ pub fn session_windows(
 }
 
 fn build_window_view(win: &RexWindowInfo, block_map: &HashMap<&str, RexPaneRow>) -> Option<RexWindowView> {
+    let mut floating_layers = Vec::new();
+    let mut floating_ids: HashSet<String> = HashSet::new();
+    for layer in &win.floating_layers {
+        let mut layer_ids = Vec::new();
+        if let Some(tree) = layer.layout.clone().and_then(|node| prune_missing_blocks(node, block_map)) {
+            collect_leaf_ids(&tree, &mut layer_ids);
+        } else {
+            for id in &layer.block_ids {
+                if block_map.contains_key(id.as_str()) {
+                    layer_ids.push(id.clone());
+                }
+            }
+        }
+        let layer_panes: Vec<RexPaneRow> =
+            layer_ids.iter().filter_map(|id| block_map.get(id.as_str()).cloned()).collect();
+        if layer_panes.is_empty() {
+            continue;
+        }
+        for p in &layer_panes {
+            floating_ids.insert(p.target.block_id.clone());
+        }
+        let [x, y, w, h] = layer.bounds;
+        floating_layers.push(RexFloatingLayerView {
+            layer_id: layer.layer_id.clone(),
+            bounds: Rect { x, y, w, h },
+            minimized: layer.minimized,
+            panes: layer_panes,
+        });
+    }
+
     let layout = win.layout.clone().and_then(|node| prune_missing_blocks(node, block_map));
-    let mut ordered_ids = Vec::new();
+    let mut tiled_ids = Vec::new();
     if let Some(ref tree) = layout {
-        collect_leaf_ids(tree, &mut ordered_ids);
+        collect_leaf_ids(tree, &mut tiled_ids);
     } else {
         for id in &win.block_ids {
-            if block_map.contains_key(id.as_str()) {
-                ordered_ids.push(id.clone());
+            if !floating_ids.contains(id) && block_map.contains_key(id.as_str()) {
+                tiled_ids.push(id.clone());
             }
         }
     }
-    let panes: Vec<RexPaneRow> = ordered_ids.iter().filter_map(|id| block_map.get(id.as_str()).cloned()).collect();
+    let tiled_layout = layout.or_else(|| (!tiled_ids.is_empty()).then(|| balanced_horizontal_layout(&tiled_ids)));
+
+    let mut panes: Vec<RexPaneRow> = tiled_ids.iter().filter_map(|id| block_map.get(id.as_str()).cloned()).collect();
+    for layer in &floating_layers {
+        for p in &layer.panes {
+            if !panes.iter().any(|existing| existing.target.block_id == p.target.block_id) {
+                panes.push(p.clone());
+            }
+        }
+    }
     if panes.is_empty() {
         return None;
     }
-    let layout = layout.unwrap_or_else(|| balanced_horizontal_layout(&ordered_ids));
     let focused_block_id = win
         .focused_block_id
         .clone()
         .filter(|id| panes.iter().any(|p| &p.target.block_id == id))
         .or_else(|| panes.first().map(|p| p.target.block_id.clone()));
-    let zoomed_block_id = win.zoomed_block_id.clone().filter(|id| panes.iter().any(|p| &p.target.block_id == id));
+    let zoomed_block_id = win.zoomed_block_id.clone().filter(|id| tiled_ids.iter().any(|b| b == id));
     Some(RexWindowView {
         window_id: win.window_id.clone(),
         label: win.label.clone(),
         focused_block_id,
         zoomed_block_id,
-        layout,
+        layout: tiled_layout,
+        floating_layers,
         panes,
         server_window: true,
     })
@@ -326,19 +418,25 @@ fn first_leaf_id(node: &RexLayoutNode) -> &str {
     }
 }
 
-/// Computes normalized pane rectangles and draggable split dividers for one Rex window.
+/// Computes normalized pane rectangles (tiled + floating) and draggable split dividers for one Rex window.
 pub fn compute_window_slots(window: &RexWindowView, active_block_id: &str) -> (Vec<PaneSlot>, Vec<SplitDivider>) {
-    let is_split = window.panes.len() > 1;
-    let zoomed = window.zoomed_block_id.as_deref().filter(|_| is_split);
     let pane_by_id: HashMap<&str, &RexPaneRow> = window.panes.iter().map(|p| (p.target.block_id.as_str(), p)).collect();
 
     let mut raw_slots: Vec<(String, Rect)> = Vec::with_capacity(window.panes.len());
     let mut dividers: Vec<SplitDivider> = Vec::new();
-    walk_layout(&window.layout, Rect::WHOLE, &mut raw_slots, &mut dividers);
+    if let Some(ref layout) = window.layout {
+        walk_layout(layout, Rect::WHOLE, &mut raw_slots, &mut dividers);
+    }
 
-    if let Some(zoom_id) = zoomed {
+    let tiled_count = raw_slots.len();
+    let multi_pane = window.panes.len() > 1;
+    let can_float_tiled = tiled_count > 1;
+    let can_zoom_tiled = tiled_count > 1;
+    let zoomed = window.zoomed_block_id.as_deref().filter(|_| tiled_count > 1);
+
+    let mut slots: Vec<PaneSlot> = if let Some(zoom_id) = zoomed {
         dividers.clear();
-        let slots = raw_slots
+        raw_slots
             .into_iter()
             .filter_map(|(block_id, rect)| {
                 let pane = (*pane_by_id.get(block_id.as_str())?).clone();
@@ -347,29 +445,52 @@ pub fn compute_window_slots(window: &RexWindowView, active_block_id: &str) -> (V
                     pane,
                     rect: if is_zoomed { Rect::WHOLE } else { rect },
                     focused: block_id == active_block_id,
-                    split: is_split,
+                    split: multi_pane,
                     zoomed: is_zoomed,
                     visible: is_zoomed,
+                    floating: None,
+                    can_float: can_float_tiled,
+                    can_zoom: can_zoom_tiled,
                 })
             })
-            .collect();
-        return (slots, dividers);
+            .collect()
+    } else {
+        raw_slots
+            .into_iter()
+            .filter_map(|(block_id, rect)| {
+                let pane = (*pane_by_id.get(block_id.as_str())?).clone();
+                Some(PaneSlot {
+                    pane,
+                    rect,
+                    focused: block_id == active_block_id,
+                    split: multi_pane,
+                    zoomed: false,
+                    visible: true,
+                    floating: None,
+                    can_float: can_float_tiled,
+                    can_zoom: can_zoom_tiled,
+                })
+            })
+            .collect()
+    };
+
+    for (z_index, layer) in window.floating_layers.iter().enumerate() {
+        for pane in &layer.panes {
+            let block_id = &pane.target.block_id;
+            slots.push(PaneSlot {
+                pane: pane.clone(),
+                rect: layer.bounds,
+                focused: block_id == active_block_id,
+                split: true,
+                zoomed: false,
+                visible: !layer.minimized,
+                floating: Some(FloatingSlot { layer_id: layer.layer_id.clone(), minimized: layer.minimized, z_index }),
+                can_float: tiled_count >= 1,
+                can_zoom: false,
+            });
+        }
     }
 
-    let slots = raw_slots
-        .into_iter()
-        .filter_map(|(block_id, rect)| {
-            let pane = (*pane_by_id.get(block_id.as_str())?).clone();
-            Some(PaneSlot {
-                pane,
-                rect,
-                focused: block_id == active_block_id,
-                split: is_split,
-                zoomed: false,
-                visible: true,
-            })
-        })
-        .collect();
     (slots, dividers)
 }
 
@@ -463,8 +584,9 @@ pub fn hit_test_drop_target(slots: &[PaneSlot], dragged_block_id: &str, nx: f32,
     if !(0.0..=1.0).contains(&nx) || !(0.0..=1.0).contains(&ny) {
         return None;
     }
-    let target =
-        slots.iter().find(|s| s.visible && s.pane.target.block_id != dragged_block_id && s.rect.contains(nx, ny))?;
+    let target = slots.iter().find(|s| {
+        s.visible && s.floating.is_none() && s.pane.target.block_id != dragged_block_id && s.rect.contains(nx, ny)
+    })?;
     let r = target.rect;
     if r.w <= f32::EPSILON || r.h <= f32::EPSILON {
         return None;

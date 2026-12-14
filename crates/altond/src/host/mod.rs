@@ -1128,6 +1128,16 @@ impl Host {
                 self.rex.swap_panes(&host, &session, &block, &other_block).await
             }
             Call::RexZoomPane { host, session, block, zoom } => self.rex.zoom_pane(&host, &session, &block, zoom).await,
+            Call::RexFloatPane { host, session, block, bounds } => {
+                self.rex.float_pane(&host, &session, &block, bounds).await
+            }
+            Call::RexResizeLayer { host, session, layer_id, bounds } => {
+                self.rex.resize_layer(&host, &session, &layer_id, bounds).await
+            }
+            Call::RexRaiseLayer { host, session, layer_id } => self.rex.raise_layer(&host, &session, &layer_id).await,
+            Call::RexSetLayerState { host, session, layer_id, minimized, focus } => {
+                self.rex.set_layer_state(&host, &session, &layer_id, minimized, focus).await
+            }
             Call::RexFocusPane { host, session, block } => self.rex.focus_pane(&host, &session, &block).await,
             Call::RexClosePane { host, session, block } => self.rex.close_pane(&host, &session, &block).await,
             Call::RexCloseWindow { host, session, window } => self.rex.close_window(&host, &session, &window).await,
