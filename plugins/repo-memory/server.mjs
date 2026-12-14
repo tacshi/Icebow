@@ -322,13 +322,63 @@ function matchEntries(entries, rawQuery, limit = 10) {
   return scored.slice(0, cap).map((s) => s.entry);
 }
 
+function redactCommandSecrets(raw) {
+  let cmd = String(raw || '').replace(/\s+/g, ' ').trim();
+  if (!cmd) return '';
+  let cdPrefix = '';
+  const cdMatch = cmd.match(/^(cd\s+\S+\s*&&\s*)(.*)$/);
+  if (cdMatch) {
+    cdPrefix = cdMatch[1].replace(/\s+/g, ' ').trim() + ' ';
+    cmd = cdMatch[2].trim();
+  }
+  const words = cmd.split(' ').filter(Boolean);
+  let idx = 0;
+  while (idx < words.length && /^[A-Za-z_][A-Za-z0-9_]*=/.test(words[idx])) {
+    idx += 1;
+  }
+  if (idx >= words.length) return '';
+  const sensitiveKey = /(key|token|secret|pass|pwd|auth|cred|cookie|bearer|dsn|database[-_]url|db[-_]url|conn|private)/i;
+  const secretToken = /^(sk-|gh[pousr]_|github_pat_|glpat-|xox[baprs]-|AKIA)[A-Za-z0-9_\-]{8,}|^eyJ[A-Za-z0-9_\-]+\.[A-Za-z0-9_\-]+\.[A-Za-z0-9_\-]+$/;
+  const redactUrl = (w) => w.replace(/([a-zA-Z][a-zA-Z0-9+.-]*:\/\/)([^/\s?#]+@)/g, '$1[REDACTED]@');
+  const out = [words[idx]];
+  let redactNext = false;
+  for (let i = idx + 1; i < words.length; i += 1) {
+    const arg = words[i];
+    if (redactNext) {
+      out.push('[REDACTED]');
+      redactNext = false;
+      continue;
+    }
+    const eq = arg.indexOf('=');
+    if (arg.startsWith('-')) {
+      if (eq > 0) {
+        const flag = arg.slice(0, eq);
+        const val = arg.slice(eq + 1);
+        out.push(sensitiveKey.test(flag) || secretToken.test(val) ? `${flag}=[REDACTED]` : `${flag}=${redactUrl(val)}`);
+      } else {
+        if (sensitiveKey.test(arg)) redactNext = true;
+        out.push(arg);
+      }
+      continue;
+    }
+    if (eq > 0 && /^[A-Za-z_][A-Za-z0-9_]*$/.test(arg.slice(0, eq))) {
+      const k = arg.slice(0, eq);
+      const val = arg.slice(eq + 1);
+      out.push(sensitiveKey.test(k) || secretToken.test(val) ? `${k}=[REDACTED]` : `${k}=${redactUrl(val)}`);
+      continue;
+    }
+    out.push(secretToken.test(arg) ? '[REDACTED]' : redactUrl(arg));
+  }
+  return `${cdPrefix}${out.join(' ')}`.trim();
+}
+
 function passingCheckCommands(checks) {
   if (!Array.isArray(checks)) return [];
   const seen = new Set();
   const out = [];
   for (const check of checks) {
     if (!check || !check.passed) continue;
-    const cmd = compactText(check.command, 80);
+    const cmd = compactText(redactCommandSecrets(check.command), 80);
     if (cmd && !seen.has(cmd)) {
       seen.add(cmd);
       out.push(cmd);
@@ -414,7 +464,19 @@ async function dispatch(method, args, session, folders = [], projects = [], allP
   if (method === 'clear_auto') {
     return withStorageLock(async () => {
       const entries = await loadEntries();
-      const saved = await saveEntries(entries.filter((e) => !e.auto));
+      const repoArg = String(args?.repo || '').trim();
+      const scope = repoArg && repoArg !== 'all' ? resolveExplicitScope(repoArg, entries) : null;
+      const kept = entries.filter((e) => {
+        if (!e.auto) return true;
+        if (repoArg === 'default') {
+          return Boolean(e.repo && e.repo !== 'default');
+        }
+        if (scope && scope.key !== 'default') {
+          return !entryMatchesScope(e, scope);
+        }
+        return false;
+      });
+      const saved = await saveEntries(kept);
       return { count: saved.length };
     });
   }

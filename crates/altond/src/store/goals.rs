@@ -81,11 +81,18 @@ pub(super) fn link_new(tx: &Transaction<'_>, start: GoalStart, session: i64) -> 
     let session = SessionId(format!("w{session}"));
     if matches!(start, GoalStart::Coordinator(_)) {
         if let Some(previous) = &goal.coordinator {
-            let active: bool = tx.query_row(
-                "SELECT EXISTS(SELECT 1 FROM sessions WHERE id=? AND state IN ('running','waiting'))",
-                [row(previous)?],
-                |r| r.get(0),
-            )?;
+            let existing: Option<(String, Option<String>)> = tx
+                .query_row("SELECT state, recovery FROM sessions WHERE id=? AND archived=0", [row(previous)?], |r| {
+                    Ok((r.get(0)?, r.get(1)?))
+                })
+                .optional()?;
+            let active = existing.is_some_and(|(state, recovery)| {
+                matches!(state.as_str(), "running" | "waiting")
+                    || (state == "stopped"
+                        && recovery
+                            .and_then(|raw| serde_json::from_str::<alton_proto::Recovery>(&raw).ok())
+                            .is_some_and(|rec| !rec.given_up && rec.waits()))
+            });
             if active {
                 bail!("This goal already has a running coordinator.")
             }

@@ -190,6 +190,9 @@ pub struct SessionSummary {
     pub asked: Option<String>,
     #[serde(default)]
     pub projects: Vec<String>,
+    /// Canonical checkout root paths (`COALESCE(origin, path)`) for each entry in `session_projects`.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub project_paths: Vec<String>,
     pub state: SessionState,
     pub says: String,
     #[serde(default)]
@@ -278,9 +281,12 @@ impl SessionSummary {
             && self.recovery.as_ref().is_some_and(|recovery| recovery.given_up)
     }
 
-    /// Whether Alton still retries this session's turn: a retry waits or runs.
+    /// Whether Alton still retries or hands over this session's turn: a retry waits, runs, or just
+    /// stopped before its next retry or handover is decided. Returns `false` while waiting on a user
+    /// prompt (`SessionState::Waiting`) or once finished (`SessionState::Done`).
     pub fn recovering(&self) -> bool {
-        self.recovery.as_ref().is_some_and(|recovery| !recovery.given_up)
+        matches!(self.state, SessionState::Running | SessionState::Stopped)
+            && self.recovery.as_ref().is_some_and(|recovery| !recovery.given_up)
     }
 }
 

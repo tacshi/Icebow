@@ -251,6 +251,7 @@ mod tests {
             context_usage: None,
             draft: None,
             recovery: None,
+            project_paths: Vec::new(),
             id: SessionId("w2".into()),
             title: "Helper".into(),
             asked: None,

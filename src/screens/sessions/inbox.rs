@@ -1079,6 +1079,7 @@ pub(super) fn gone(id: &SessionId) -> SessionSummary {
         context_usage: None,
         draft: None,
         recovery: None,
+        project_paths: Vec::new(),
         id: id.clone(),
         title: String::new(),
         asked: None,

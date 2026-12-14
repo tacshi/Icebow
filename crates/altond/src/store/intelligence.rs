@@ -327,13 +327,19 @@ fn format_project_section(
     cutoff_ms: i64,
 ) -> Result<Vec<String>> {
     let mut lines = Vec::new();
-    let active = load_siblings(db, &meta.path, session_id, &["running", "waiting"], 0, MAX_ACTIVE_SIBLINGS)?;
+    let active_candidates =
+        load_siblings(db, &meta.path, session_id, &["running", "waiting", "stopped"], 0, MAX_RECENT_SCAN)?;
+    let active: Vec<_> = active_candidates
+        .into_iter()
+        .filter(|sib| matches!(sib.state, SessionState::Running | SessionState::Waiting) || sib.retrying)
+        .take(MAX_ACTIVE_SIBLINGS)
+        .collect();
     if !active.is_empty() {
         lines.push("Active sibling sessions:".to_owned());
         for sib in active {
             let mut tags = Vec::new();
             tags.push(match sib.state {
-                SessionState::Running if sib.retrying => "retrying".to_owned(),
+                _ if sib.retrying => "retrying".to_owned(),
                 SessionState::Running => "running".to_owned(),
                 SessionState::Waiting => "waiting".to_owned(),
                 SessionState::Done => "done".to_owned(),
@@ -355,6 +361,9 @@ fn format_project_section(
         load_siblings(db, &meta.path, session_id, &["done", "stopped"], cutoff_ms, MAX_RECENT_SCAN)?;
     let mut recent_lines = Vec::new();
     for sib in recent_candidates {
+        if sib.retrying {
+            continue;
+        }
         let items = load_effective_items(db, sib.id)?;
         let accepted = is_latest_answer_accepted(&items);
         let links = session_pr_links(db, sib.id)?;
@@ -561,7 +570,7 @@ impl Store {
             }
             let Some(raw_cmd) = detail.command.as_deref() else { continue };
             let Some(kind) = checks::check_kind(raw_cmd) else { continue };
-            let command = checks::normalize_check_command(raw_cmd).unwrap_or_else(|| raw_cmd.trim().to_owned());
+            let Some(command) = checks::normalize_check_command(raw_cmd) else { continue };
             let passed = detail.status == StepStatus::Done && detail.exit_code == Some(0);
             let counts = checks::test_counts(detail, kind);
             raw_checks.push((
@@ -1013,6 +1022,50 @@ mod tests {
         let t_after = store.turn(&s1).unwrap();
         store.append(&s1, &Item::Message { text: "Answered.".into(), turn: t_after }, None).unwrap();
         assert!(store.turn_checks(&s1, t_after).unwrap().is_empty());
+
+        // Sibling in retry backoff (`Stopped` with `recovery.waits()`) shows as `[retrying]` under
+        // Active sibling sessions (not `[stopped]` under Recent sibling outcomes), and inline env
+        // secrets in check commands never leak into `<project_context>` or `turn_checks`.
+        let s_retry = start_session(&mut store, "Flaky worker", std::slice::from_ref(&proj));
+        store
+            .append(
+                &s_retry,
+                &Item::Step {
+                    text: "cargo test".into(),
+                    moment: false,
+                    detail: Some(StepDetail {
+                        kind: Some(StepKind::Command),
+                        command: Some("OPENAI_API_KEY=sk-secret1234567890 cargo test --lib".into()),
+                        status: StepStatus::Done,
+                        exit_code: Some(0),
+                        ..Default::default()
+                    }),
+                },
+                None,
+            )
+            .unwrap();
+        let retry_checks = store.turn_checks(&s_retry, 1).unwrap();
+        assert_eq!(retry_checks.len(), 1);
+        assert_eq!(retry_checks[0].command, "cargo test --lib");
+        store.settle(&s_retry, SessionState::Stopped, "Overloaded").unwrap();
+        store
+            .set_recovery(
+                &s_retry,
+                Some(&alton_proto::Recovery {
+                    turn: 1,
+                    attempts: 1,
+                    limit: 2,
+                    why: "Overloaded".into(),
+                    retry_ms: u64::MAX / 2,
+                    given_up: false,
+                }),
+            )
+            .unwrap();
+
+        let intel = store.project_intelligence(&s1).unwrap();
+        assert!(intel.contains(&format!("- {} [retrying] \"Flaky worker\"", s_retry.0)), "{intel}");
+        assert!(!intel.contains(&format!("- {} [stopped]", s_retry.0)), "{intel}");
+        assert!(intel.contains("`cargo test --lib`") && !intel.contains("sk-secret"), "{intel}");
 
         let _ = std::fs::remove_file(&db_path);
     }

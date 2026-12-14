@@ -224,14 +224,14 @@ impl Following<'_> {
                 continue;
             }
             let Some(mut turn) = mine.turn() else { continue };
-            let first_turn = origin_turn.unwrap_or(turn);
-            let answer = messages.range(first_turn..).next().map(|(_, text)| text.clone());
-            // A turn of theirs that stopped by itself goes on in the turn Alton retries it in, and
-            // ends as the last retry did.
+            // A turn of theirs that stopped by itself (or failed over automatically) goes on in
+            // the turn Alton retries/continues it in, and ends as that final turn did.
             if session.turns > turn && session.recovery.as_ref().is_some_and(|recovery| recovery.turn <= turn) {
                 turn = session.turns;
                 mine = Mine::Turn(turn);
             }
+            let target_turn = if self.aim.to.is_none() { session.turns.max(turn) } else { turn };
+            let current_answer = messages.get(&target_turn).cloned();
             let state = if session.turns > turn { SessionState::Done } else { session.state };
             if session.turns < turn {
                 continue;
@@ -244,7 +244,7 @@ impl Following<'_> {
                     self.entry.stands(ErrandState::Working, format!("Retrying where it stopped: {why}"));
                 }
                 SessionState::Stopped => bail!("{} stopped: {}", self.aim.called(), session.says),
-                SessionState::Done if answer.is_some() => {
+                SessionState::Done if current_answer.is_some() => {
                     done = Some(session.clone());
                     break;
                 }
@@ -255,10 +255,16 @@ impl Following<'_> {
                 SessionState::Done => {}
             }
         }
-        let answer = origin_turn
-            .or_else(|| mine.turn())
-            .and_then(|first| messages.range(first..).next().map(|(_, text)| text.clone()));
-        Ok((done.context("it was seen to be done")?, answer))
+        let final_done = done.context("it was seen to be done")?;
+        let answer = origin_turn.or_else(|| mine.turn()).and_then(|first| {
+            let last = if self.aim.to.is_none() {
+                final_done.turns.max(mine.turn().unwrap_or(first))
+            } else {
+                mine.turn().unwrap_or(first)
+            };
+            messages.range(first..=last).next_back().map(|(_, text)| text.clone())
+        });
+        Ok((final_done, answer))
     }
 
     async fn call_off(&mut self, theirs: Option<SessionId>, mine: Mine) {

@@ -952,3 +952,139 @@ fn start_session_balances_live_load_releases_route_guards_and_respects_local_cap
     let bad_says = bad_cap["errand"]["says"].as_str().unwrap();
     assert!(bad_says.contains("quantum-asic") && bad_says.contains("computer: \"auto\""), "{bad_says}");
 }
+
+#[test]
+fn errand_survives_partial_crash_retry_and_auto_failover_and_always_does_not_bypass_guardrail_cards() {
+    let home = home("errand-retry-failover-guardrail");
+    let known = |id: &str, name: &str| KnownAgent {
+        id: id.into(),
+        name: name.into(),
+        command: scripted_agent(),
+        found: true,
+        listed: None,
+    };
+    let _host = altond::start(Config {
+        home: home.clone(),
+        pace: Duration::ZERO,
+        agent: None,
+        agents: vec![known("quill-acp", "Quill"), known("ink-acp", "Ink")],
+        editors: Vec::new(),
+        tool: None,
+        link: false,
+        relays: Some(alton_link::Relays::Off),
+    })
+    .unwrap();
+    let (own, updates) = device(&home);
+    connected(&updates);
+    let ask = |call| alton_client::ask_once(&home, call).unwrap();
+    ask(Call::Set { key: "agent".into(), value: "quill-acp".into() });
+    ask(Call::Set { key: "auto_failover".into(), value: "true".into() });
+    ask(Call::Set { key: "failover_order".into(), value: "quill-acp,ink-acp".into() });
+    ask(Call::Set { key: "errand-defaults-only".into(), value: "true".into() });
+    ask(Call::Unasked { host: alton_proto::HostId("here".into()), unasked: true });
+
+    let started = ask(Call::Send(Saying { text: "Coordinator".into(), ..Saying::default() }));
+    let caller = SessionId(started["session"].as_str().unwrap().into());
+    sessions_when(&updates, |s| s.iter().any(|it| it.id == caller && it.state == SessionState::Done));
+
+    // 1. Turn 1 emits partial text before crashing (`speak before crash`), Turn 2 succeeds on retry:
+    //    errand must return Turn 2's final answer rather than Turn 1's aborted partial output.
+    let retried = ask(Call::Errand {
+        session: caller.clone(),
+        computer: String::new(),
+        capability: None,
+        text: "speak before crash".into(),
+        to: None,
+        folders: Vec::new(),
+        agent: None,
+        model: None,
+        effort: None,
+        chosen: Vec::new(),
+        wait: 20,
+    });
+    assert_eq!(retried["errand"]["state"], "done", "{retried}");
+    let retry_ans = retried["errand"]["answer"].as_str().unwrap_or_default();
+    assert!(
+        retry_ans.contains("a session picked up again") && retry_ans.contains("Continue from where you stopped"),
+        "expected retried turn final answer: {retry_ans}"
+    );
+    assert!(!retry_ans.contains("Partial aborted output"), "must not return Turn 1 partial text: {retry_ans}");
+
+    // 2. Worker fails all retries on Quill (`fail always`) and auto-fails over to Ink:
+    //    errand must stay alive across the handover and return Ink's final answer.
+    let failed_over = ask(Call::Errand {
+        session: caller.clone(),
+        computer: String::new(),
+        capability: None,
+        text: "fail always".into(),
+        to: None,
+        folders: Vec::new(),
+        agent: Some("quill-acp".into()),
+        model: None,
+        effort: None,
+        chosen: Vec::new(),
+        wait: 25,
+    });
+    assert_eq!(failed_over["errand"]["state"], "done", "{failed_over}");
+    let fo_session = SessionId(failed_over["errand"]["session"].as_str().unwrap().into());
+    let fo_ans = failed_over["errand"]["answer"].as_str().unwrap_or_default();
+    assert!(fo_ans.contains("Continue where the previous agent stopped"), "{fo_ans}");
+    let after_fo =
+        sessions_when(&updates, |s| s.iter().any(|it| it.id == fo_session && it.state == SessionState::Done));
+    assert_eq!(find(&after_fo, &fo_session).agent, "Ink");
+
+    // 3. Refresh Quill's advertised model catalog, re-require computer approval (`unasked: false`),
+    //    and queue a normal errand followed by a non-default model (`large`) guardrail errand
+    //    (`errand-defaults-only = true`): clicking "Always" on the normal errand must NOT
+    //    auto-approve the queued guardrail card!
+    let refreshed = ask(Call::ListAgents { computer: String::new(), agent: Some("quill-acp".into()), refresh: true });
+    assert!(!refreshed["agents"].as_array().unwrap().is_empty(), "{refreshed}");
+    ask(Call::Unasked { host: alton_proto::HostId("here".into()), unasked: false });
+    let normal = ask(Call::Errand {
+        session: caller.clone(),
+        computer: String::new(),
+        capability: None,
+        text: "Normal worker".into(),
+        to: None,
+        folders: Vec::new(),
+        agent: None,
+        model: None,
+        effort: None,
+        chosen: Vec::new(),
+        wait: 0,
+    });
+    let normal_req_id = format!("errand-{}", normal["errand"]["id"].as_str().unwrap());
+    let waiting1 = sessions_when(&updates, |s| {
+        s.iter().any(|it| it.id == caller && it.request.as_ref().is_some_and(|r| r.id == normal_req_id))
+    });
+    let req1 = find(&waiting1, &caller).request.unwrap();
+    assert!(req1.choices.iter().any(|c| c.id == "always"), "normal card offers Always");
+
+    let guarded = ask(Call::Errand {
+        session: caller.clone(),
+        computer: String::new(),
+        capability: None,
+        text: "Expensive worker".into(),
+        to: None,
+        folders: Vec::new(),
+        agent: Some("quill-acp".into()),
+        model: Some("large".into()),
+        effort: None,
+        chosen: Vec::new(),
+        wait: 1,
+    });
+    assert_eq!(guarded["errand"]["state"], "asking", "{guarded}");
+    let guarded_id = guarded["errand"]["id"].as_str().unwrap().to_owned();
+    let guarded_req_id = format!("errand-{guarded_id}");
+    assert!(own.choose(&caller, &req1.id, "always"));
+
+    // Guarded errand MUST now surface its own approval card (without Always) instead of auto-running!
+    let waiting2 = sessions_when(&updates, |s| {
+        s.iter().any(|it| it.id == caller && it.request.as_ref().is_some_and(|r| r.id == guarded_req_id))
+    });
+    let req2 = find(&waiting2, &caller).request.unwrap();
+    assert!(!req2.choices.iter().any(|c| c.id == "always"), "guardrail card must not offer Always: {req2:?}");
+    assert!(own.choose(&caller, &req2.id, "no"));
+    let guarded_res = ask(Call::AwaitErrand { errand: guarded_id, wait: 5 });
+    assert_eq!(guarded_res["errand"]["state"], "refused", "{guarded_res}");
+}

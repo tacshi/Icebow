@@ -246,3 +246,123 @@ async fn agent_exit_settles_stuck_running_session_and_guard_recovers_from_panic(
     drop(host);
     let _ = std::fs::remove_dir_all(home);
 }
+
+#[test]
+fn stalled_auto_failover_stops_old_runner_keeps_new_agent_alive_preserves_hops_and_call_off_marks_gave_up() {
+    use crate::KnownAgent;
+    let rt = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
+    let home = std::env::temp_dir().join(format!("alton-stall-failover-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&home);
+    std::fs::create_dir_all(&home).unwrap();
+
+    rt.block_on(async {
+        let agents = vec![
+            KnownAgent {
+                id: "quill-acp".into(),
+                name: "Quill".into(),
+                command: vec!["true".into()],
+                found: true,
+                listed: None,
+            },
+            KnownAgent {
+                id: "ink-acp".into(),
+                name: "Ink".into(),
+                command: vec!["true".into()],
+                found: true,
+                listed: None,
+            },
+        ];
+        let host =
+            crate::host::Host::open(&home, Duration::ZERO, None, agents, vec![], None, Arc::new(Terminals::default()))
+                .unwrap();
+        let own = crate::host::shared::Screen::Own;
+        host.setup.set_async("agent", "quill-acp", own).await.unwrap();
+        host.setup.set_async("auto_failover", "true", own).await.unwrap();
+        host.setup.set_async("failover_order", "quill-acp,ink-acp", own).await.unwrap();
+
+        let sessions = &host.sessions;
+
+        // 1. First stall (`attempts: 0 < LIMIT`) stops the stalled runner cleanly without self-deadlocking
+        //    `self.live()` when clearing `Busy`, and schedules retry #1.
+        let first_stall = sessions.begin("First stall", "", &[], "quill-acp", 1, &Saying::default()).unwrap();
+        let (first_asks, mut first_rx) = mpsc::unbounded_channel();
+        sessions.live().insert(
+            first_stall.clone(),
+            Live {
+                id: 55,
+                name: "Quill".into(),
+                asks: first_asks,
+                turn: 1,
+                steers: false,
+                outputs: HashMap::new(),
+                busy: Busy::default(),
+                words: agent::Words::default(),
+                compaction: None,
+                compaction_guard: compact::CompactionGuard::default(),
+            },
+        );
+        sessions.stalled(&first_stall, 55, 1, Duration::from_secs(600));
+        assert!(matches!(first_rx.try_recv(), Ok(Ask::Stop)));
+        assert!(sessions.store().summary(&first_stall).unwrap().unwrap().retrying());
+
+        // 2. Delegated session (`hops = 2`) on Quill at exhausted retry limit (`attempts: 2, limit: 2`):
+        //    `stalled` stops the old runner, spawns failover agent Ink on Turn 2 without stopping Ink,
+        //    and preserves `hops = 2`.
+        let session = sessions.begin("Stalled worker", "", &[], "quill-acp", 2, &Saying::default()).unwrap();
+        sessions.keep_recovery(
+            &session,
+            Some(&alton_proto::Recovery {
+                turn: 1,
+                attempts: 2,
+                limit: 2,
+                why: "It made no progress for 10 minutes.".into(),
+                retry_ms: 0,
+                given_up: false,
+            }),
+        );
+        let (old_asks, mut old_rx) = mpsc::unbounded_channel();
+        sessions.live().insert(
+            session.clone(),
+            Live {
+                id: 77,
+                name: "Quill".into(),
+                asks: old_asks,
+                turn: 1,
+                steers: false,
+                outputs: HashMap::new(),
+                busy: Busy::default(),
+                words: agent::Words::default(),
+                compaction: None,
+                compaction_guard: compact::CompactionGuard::default(),
+            },
+        );
+
+        sessions.stalled(&session, 77, 1, Duration::from_secs(600));
+
+        assert!(matches!(old_rx.try_recv(), Ok(Ask::Stop)), "stalled runner must be stopped");
+        let (new_id, new_name, new_turn, new_asks) = sessions
+            .live()
+            .get(&session)
+            .map(|l| (l.id, l.name.clone(), l.turn, l.asks.clone()))
+            .expect("failover agent must be live");
+        assert_ne!(new_id, 77);
+        assert_eq!(new_name, "Ink");
+        assert_eq!(new_turn, 2);
+        assert!(!new_asks.is_closed());
+        assert_eq!(sessions.store().hops(&session).unwrap(), 2, "delegation hops must survive failover");
+        let summary = sessions.store().summary(&session).unwrap().unwrap();
+        assert_eq!(summary.state, SessionState::Running);
+        assert!(summary.recovering(), "failover turn keeps active recovery until completion");
+
+        // 3. Calling `stop` ("Don't retry") while a session is in retry backoff sets `gave_up() == true`
+        //    rather than wiping `recovery` to `None`, so the failover card still renders.
+        sessions.stop(&first_stall).unwrap();
+        let called_off = sessions.store().summary(&first_stall).unwrap().unwrap();
+        assert!(!called_off.retrying());
+        assert!(called_off.gave_up(), "calling off retry must preserve gave_up() for failover offer");
+
+        drop(host);
+    });
+    rt.shutdown_background();
+    let _ = std::fs::remove_dir_all(home);
+}

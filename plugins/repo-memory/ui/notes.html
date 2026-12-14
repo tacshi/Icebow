@@ -292,7 +292,7 @@
     clearAutoBtn.onclick = async () => {
       clearAutoBtn.disabled = true;
       try {
-        await window.alton.call('clear_auto', {});
+        await window.alton.call('clear_auto', selectedRepo ? { repo: selectedRepo } : {});
       } catch (e) {
         setMeta(e.message || String(e), true);
       } finally {

@@ -209,7 +209,12 @@ impl Sessions {
     /// When `auto_failover` is enabled and retries on the current agent are spent, hands the
     /// session over to the next healthy agent in `failover_order` without looping back to agents
     /// already tried in this recovery chain.
-    fn try_auto_failover(self: &Arc<Self>, session: &SessionId, why: &str) -> Result<Option<Ended>> {
+    fn try_auto_failover(
+        self: &Arc<Self>,
+        session: &SessionId,
+        why: &str,
+        given_up_recovery: &Recovery,
+    ) -> Result<Option<Ended>> {
         if !self.setup.auto_failover() {
             return Ok(None);
         }
@@ -220,19 +225,24 @@ impl Sessions {
         let Some((next_id, next_name)) = self.setup.next_failover_agent(&choice, &name, &tried) else {
             return Ok(None);
         };
-        let ended = self.asking.end_by_itself(session, why, None)?;
+        // Keep `recovering() == true` across the intermediate `Stopped` state so errand watchers
+        // never mistake the handover for a terminal stop.
+        let mut active_recovery = given_up_recovery.clone();
+        active_recovery.given_up = false;
+        active_recovery.retry_ms = now_ms().saturating_add(60_000);
+        let ended = self.asking.end_by_itself(session, why, Some(&active_recovery))?;
         if !matches!(ended, Ended::Now) {
             return Ok(Some(ended));
         }
-        self.forget_recovery(session);
         let called = if name.is_empty() { "its agent" } else { &name };
         let moment =
             format!("Retrying {called} did not help; automatically continued with {next_name}, told what came before");
-        match self.switch_agent_with_moment(session, &next_id, true, Some(moment)) {
+        match self.switch_agent_for_failover(session, &next_id, moment, active_recovery) {
             Ok(()) => Ok(Some(Ended::Now)),
             Err(err) => {
                 crate::host_log!("{} auto-failover to {next_name} failed: {err:#}", session.0);
-                Ok(None)
+                self.keep_recovery(session, Some(given_up_recovery));
+                Ok(Some(Ended::Now))
             }
         }
     }
@@ -243,8 +253,8 @@ impl Sessions {
         let Some(summary) = self.store().summary(session)? else { return Ok(Ended::Before) };
         let plan = self.plan(&summary, why, retryable);
         if retryable
-            && plan.as_ref().is_some_and(|(recovery, _)| recovery.given_up)
-            && let Some(ended) = self.try_auto_failover(session, why)?
+            && let Some((recovery, _)) = plan.as_ref().filter(|(r, _)| r.given_up)
+            && let Some(ended) = self.try_auto_failover(session, why, recovery)?
         {
             return Ok(ended);
         }
@@ -345,14 +355,21 @@ impl Sessions {
             return;
         }
         let why = format!("It made no progress for {} minutes.", after.as_secs() / 60);
+        // Stop the stalled runner before `end_by_itself` may spawn a failover replacement, and
+        // double-check `live.id == agent` afterwards so we never stop a newly spawned failover agent.
+        let before_asks = self.live().get(session).filter(|live| live.id == agent).map(|live| live.asks.clone());
+        if let Some(asks) = before_asks {
+            let _ = asks.send(Ask::Stop);
+        }
         match self.end_by_itself(session, &why, true) {
             Ok(Ended::Now) => {}
             Ok(_) => return,
             Err(why) => return crate::host_log!("{} was not retried after it stalled: {why:#}", session.0),
         }
-        self.busy(session, |busy| *busy = Busy::default());
-        if let Some(live) = self.live().get(session) {
-            let _ = live.asks.send(Ask::Stop);
+        let after_asks = self.live().get(session).filter(|live| live.id == agent).map(|live| live.asks.clone());
+        if let Some(asks) = after_asks {
+            self.busy(session, |busy| *busy = Busy::default());
+            let _ = asks.send(Ask::Stop);
         }
     }
 

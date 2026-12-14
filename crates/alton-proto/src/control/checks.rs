@@ -10,16 +10,19 @@ pub fn check_kind(command: &str) -> Option<&'static str> {
     invocation(command.trim(), true)
 }
 
-/// Normalizes a classified check command into a concise, worktree-independent command string:
-/// unwraps outer `sh -c`/`zsh -lc` (including escaped quotes), strips trailing `2>&1`, drops
-/// absolute/home `cd <checkout> &&` prefixes so temporary sibling worktree paths are never
-/// advertised, rejects `cd ..` escapes, and collapses repeated whitespace.
+/// Normalizes a classified check command into a concise, worktree-independent, secret-safe command
+/// string: unwraps outer `sh -c`/`zsh -lc` (including escaped quotes), strips trailing `2>&1`, drops
+/// absolute/home `cd <checkout> &&` prefixes so temporary sibling worktree paths are never advertised,
+/// rejects `cd ..` escapes, strips leading `KEY=VALUE` environment variable assignments, redacts
+/// inline URL credentials and secret flag/parameter values, and collapses repeated whitespace.
 pub fn normalize_check_command(command: &str) -> Option<String> {
     let unwrapped = unwrap_invocation(command.trim(), true)?;
     check_kind(&unwrapped)?;
     let portable = strip_nonportable_cd(&unwrapped)?;
     check_kind(portable)?;
-    Some(portable.split_whitespace().collect::<Vec<_>>().join(" "))
+    let sanitized = sanitize_portable_command(portable)?;
+    check_kind(&sanitized)?;
+    Some(sanitized)
 }
 
 /// Parses Rust `libtest` summary totals (`(passed, failed)`) from uncut completed test output.
@@ -39,17 +42,40 @@ pub fn test_counts(detail: &StepDetail, kind: &str) -> Option<(u64, u64)> {
     totals
 }
 
+fn is_env_assignment(word: &str) -> bool {
+    let Some((key, value)) = word.split_once('=') else { return false };
+    key.starts_with(|c: char| c.is_ascii_alphabetic() || c == '_')
+        && key.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_')
+        && !value.contains(['&', '>', '\'', '"', '\\'])
+}
+
+fn strip_leading_env(mut command: &str) -> Option<&str> {
+    loop {
+        command = command.trim_start();
+        if command.is_empty() {
+            return None;
+        }
+        let end = command.find(char::is_whitespace).unwrap_or(command.len());
+        let word = &command[..end];
+        if is_env_assignment(word) {
+            command = &command[end..];
+            continue;
+        }
+        return Some(command);
+    }
+}
+
 fn unwrap_invocation(command: &str, allow_shell: bool) -> Option<String> {
     if command.contains(['\n', '\r', ';', '|', '`', '$', '(', ')', '<', '#']) {
         return None;
     }
     let command = command.strip_suffix(" 2>&1").unwrap_or(command).trim();
     if allow_shell {
-        let mut words = command.split_whitespace();
-        let first = words.next()?;
+        let after_env = strip_leading_env(command)?;
+        let first = after_env.split_whitespace().next()?;
         let executable = first.rsplit(['/', '\\']).next()?;
         if matches!(executable, "sh" | "bash" | "zsh") {
-            let parts = shell_words::split(command).ok()?;
+            let parts = shell_words::split(after_env).ok()?;
             let [_, flag, inner] = parts.as_slice() else { return None };
             if !matches!(flag.as_str(), "-c" | "-lc") {
                 return None;
@@ -58,6 +84,125 @@ fn unwrap_invocation(command: &str, allow_shell: bool) -> Option<String> {
         }
     }
     Some(command.to_owned())
+}
+
+fn is_sensitive_key(name: &str) -> bool {
+    let lower = name.trim_start_matches('-').to_ascii_lowercase().replace('-', "_");
+    [
+        "key",
+        "token",
+        "secret",
+        "pass",
+        "pwd",
+        "auth",
+        "cred",
+        "cookie",
+        "bearer",
+        "dsn",
+        "database_url",
+        "db_url",
+        "conn",
+        "private",
+    ]
+    .iter()
+    .any(|kw| lower.contains(kw))
+}
+
+fn looks_like_secret_token(val: &str) -> bool {
+    let trimmed = val.trim_matches(['"', '\'']);
+    if trimmed.len() >= 12
+        && [
+            "sk-",
+            "ghp_",
+            "gho_",
+            "ghu_",
+            "ghs_",
+            "ghr_",
+            "github_pat_",
+            "glpat-",
+            "xoxb-",
+            "xoxp-",
+            "xoxa-",
+            "xoxr-",
+            "AKIA",
+        ]
+        .iter()
+        .any(|prefix| trimmed.starts_with(prefix))
+    {
+        return true;
+    }
+    // Three-segment base64url JWTs (`eyJ...`).
+    trimmed.starts_with("eyJ") && trimmed.split('.').count() == 3 && trimmed.len() >= 24
+}
+
+fn redact_url_credentials(word: &str) -> String {
+    let Some(scheme_sep) = word.find("://") else { return word.to_owned() };
+    let after_scheme = &word[scheme_sep + 3..];
+    let authority_end = after_scheme.find(['/', '?', '#']).unwrap_or(after_scheme.len());
+    let authority = &after_scheme[..authority_end];
+    let Some(at_pos) = authority.rfind('@') else { return word.to_owned() };
+    if at_pos == 0 {
+        return word.to_owned();
+    }
+    format!("{}://[REDACTED]@{}", &word[..scheme_sep], &after_scheme[at_pos + 1..])
+}
+
+fn sanitize_portable_command(portable: &str) -> Option<String> {
+    let (cd_prefix, body) = if let Some((cd, rest)) = portable.split_once("&&") {
+        let cd_norm = cd.split_whitespace().collect::<Vec<_>>().join(" ");
+        (Some(cd_norm), rest)
+    } else {
+        (None, portable)
+    };
+    let after_env = strip_leading_env(body)?;
+    let raw_words: Vec<&str> = after_env.split_whitespace().collect();
+    let (&exe, args) = raw_words.split_first()?;
+    let mut out = Vec::with_capacity(raw_words.len());
+    out.push(exe.to_owned());
+    let mut redact_next = false;
+    for &arg in args {
+        if redact_next {
+            out.push("[REDACTED]".to_owned());
+            redact_next = false;
+            continue;
+        }
+        if arg.starts_with('-') {
+            if let Some((flag, val)) = arg.split_once('=') {
+                if is_sensitive_key(flag) || looks_like_secret_token(val) {
+                    out.push(format!("{flag}=[REDACTED]"));
+                } else {
+                    out.push(format!("{flag}={}", redact_url_credentials(val)));
+                }
+            } else {
+                if is_sensitive_key(arg) {
+                    redact_next = true;
+                }
+                out.push(arg.to_owned());
+            }
+            continue;
+        }
+        if let Some((key, val)) = arg.split_once('=')
+            && key.starts_with(|c: char| c.is_ascii_alphabetic() || c == '_')
+            && key.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_')
+        {
+            if is_sensitive_key(key) || looks_like_secret_token(val) {
+                out.push(format!("{key}=[REDACTED]"));
+            } else {
+                out.push(format!("{key}={}", redact_url_credentials(val)));
+            }
+            continue;
+        }
+        if looks_like_secret_token(arg) {
+            out.push("[REDACTED]".to_owned());
+        } else {
+            out.push(redact_url_credentials(arg));
+        }
+    }
+    let joined = out.join(" ");
+    Some(match cd_prefix {
+        Some(cd) => format!("{cd} && {joined}"),
+        None => joined,
+    })
 }
 
 fn strip_nonportable_cd(command: &str) -> Option<&str> {
@@ -103,28 +248,19 @@ fn invocation(command: &str, allow_shell: bool) -> Option<&'static str> {
     } else {
         command
     };
-    let mut words = command.split_whitespace();
-    let first = loop {
-        let word = words.next()?;
-        if let Some((key, value)) = word.split_once('=')
-            && key.starts_with(|c: char| c.is_ascii_alphabetic() || c == '_')
-            && key.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_')
-            && !value.contains(['&', '>', '\'', '"', '\\'])
-        {
-            continue;
-        }
-        break word;
-    };
+    let after_env = strip_leading_env(command)?;
+    let mut words = after_env.split_whitespace();
+    let first = words.next()?;
     let executable = first.rsplit(['/', '\\']).next()?;
     if allow_shell && matches!(executable, "sh" | "bash" | "zsh") {
-        let parts = shell_words::split(command).ok()?;
+        let parts = shell_words::split(after_env).ok()?;
         let [_, flag, inner] = parts.as_slice() else { return None };
         if !matches!(flag.as_str(), "-c" | "-lc") {
             return None;
         }
         return invocation(inner.trim(), false);
     }
-    if command.contains(['&', '>']) {
+    if after_env.contains(['&', '>']) {
         return None;
     }
     let args = words.collect::<Vec<_>>();
@@ -211,6 +347,45 @@ mod tests {
         assert_eq!(normalize_check_command("cd ../other && cargo test"), None);
         assert_eq!(normalize_check_command("make check 2>&1").as_deref(), Some("make check"));
         assert_eq!(normalize_check_command("echo cargo test"), None);
+    }
+
+    #[test]
+    fn normalize_strips_leading_env_assignments_and_redacts_inline_credentials() {
+        assert_eq!(
+            normalize_check_command("OPENAI_API_KEY=sk-secret1234567890 RUST_LOG=debug cargo test -p altond")
+                .as_deref(),
+            Some("cargo test -p altond")
+        );
+        assert_eq!(
+            normalize_check_command("DATABASE_URL=postgres://admin:s3cr3t@db.internal:5432/app pytest -q").as_deref(),
+            Some("pytest -q")
+        );
+        assert_eq!(
+            normalize_check_command("cd crates/altond && GITHUB_TOKEN=ghp_1234567890abcdef cargo test").as_deref(),
+            Some("cd crates/altond && cargo test")
+        );
+        assert_eq!(
+            normalize_check_command(
+                r#"OPENAI_API_KEY=sk-outer12345678 /bin/zsh -lc "DATABASE_URL=postgres://u:p@h/db cargo test 2>&1""#
+            )
+            .as_deref(),
+            Some("cargo test")
+        );
+        assert_eq!(
+            normalize_check_command(
+                "pytest --db-url=postgres://user:hunter2@localhost:5432/test --api-key sk-live1234567890"
+            )
+            .as_deref(),
+            Some("pytest --db-url=[REDACTED] --api-key [REDACTED]")
+        );
+        assert_eq!(
+            normalize_check_command("pytest --endpoint=https://user:pass@example.com/v1").as_deref(),
+            Some("pytest --endpoint=https://[REDACTED]@example.com/v1")
+        );
+        assert_eq!(
+            normalize_check_command("make test API_TOKEN=secret-val SUITE=unit").as_deref(),
+            Some("make test API_TOKEN=[REDACTED] SUITE=unit")
+        );
     }
 
     #[test]

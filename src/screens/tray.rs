@@ -933,6 +933,7 @@ mod tests {
             context_usage: None,
             draft: None,
             recovery: None,
+            project_paths: Vec::new(),
             id: SessionId("w1".into()),
             title: "Tide parser".into(),
             asked: None,

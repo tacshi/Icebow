@@ -33,7 +33,7 @@ fn summary(report: &Completion, changes: Option<u32>, files: u32, ci: Option<&(C
         }
     }
     if failed > 0 {
-        facts.push(format!("{failed} checks failed"));
+        facts.push(if failed == 1 { "1 check failed".into() } else { format!("{failed} checks failed") });
     }
     if unknown > 0 {
         facts.push(format!("{unknown} unconfirmed"));
@@ -183,7 +183,10 @@ mod tests {
             summary(&report, Some(3), 2, Some(&(CiState::Passed, "abcdef1234".into()))),
             "3 changed files · Session files · 2 · 12 passed, 0 failed · CI passed abcdef12"
         );
-        report.checks.extend([check("web", "Mac", 1), check("app", "PC", 1)]);
+        report.checks.push(check("web", "Mac", 1));
+        assert!(summary(&report, None, 0, None).contains("1 check failed"));
+        report.checks.push(check("app", "PC", 1));
+        assert!(summary(&report, None, 0, None).contains("2 checks failed"));
         assert_eq!(report.latest().filter(|c| c.failed()).count(), 2);
         assert_eq!(report.checks.len(), 4);
     }

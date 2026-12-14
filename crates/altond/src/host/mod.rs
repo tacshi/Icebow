@@ -118,8 +118,12 @@ impl HostBridge for HostPluginBridge {
     }
 
     fn goal_edit(&self, project: ProjectId, id: i64, edit: alton_proto::GoalEdit) -> Result<()> {
+        let deleted = matches!(edit, alton_proto::GoalEdit::Delete);
         let event = self.shared.store().edit_goal(&project, id, edit)?;
         self.shared.tell(Change::Shell(event));
+        if deleted && let Some(mgr) = self.plugins.get().and_then(std::sync::Weak::upgrade) {
+            mgr.on_goal_deleted(id);
+        }
         Ok(())
     }
 
@@ -843,7 +847,14 @@ impl Host {
             }
             Call::Kept { since_ms } => Ok(json!({ "kept": sessions.kept(since_ms).await? })),
             Call::BringIn { since_ms, folders, passed } => sessions.bring_in(since_ms, folders, passed).map(done),
-            Call::EditGoal { project, id, edit } => sessions.edit_goal(&project, id, edit).map(done),
+            Call::EditGoal { project, id, edit } => {
+                let deleted = matches!(edit, alton_proto::GoalEdit::Delete);
+                sessions.edit_goal(&project, id, edit)?;
+                if deleted {
+                    self.plugins.on_goal_deleted(id);
+                }
+                Ok(Value::Null)
+            }
             Call::AddProject { path } => sessions.add_project(&path).map(done),
             Call::Folders { path } => Ok(json!({ "listing": sessions.list_folders(path).await? })),
             Call::Branches { project } => Ok(json!({ "branches": sessions.branches(&project).await? })),
@@ -1631,6 +1642,26 @@ mod tests {
         let result = mgr.call_tool(&session, "goals", "list", json!({})).await.unwrap();
         let board: Value = serde_json::from_str(result["text"].as_str().unwrap()).unwrap();
         assert_eq!(board[0]["goals"][0]["entries"][0]["met"], true);
+
+        // Deleting a goal cleans up `goal-<id>` (and dangling dependency pointers) even while disabled.
+        mgr.call_tool(&session, "goals", "manage", json!({"action":"create","project":"p1","text":"Follow-up"}))
+            .await
+            .unwrap();
+        mgr.call_tool(&session, "goals", "track", json!({"action":"dependency","goal":2,"target":1})).await.unwrap();
+        mgr.set_enabled("goals", false).await.unwrap();
+        host.answer_on(
+            Call::EditGoal { project: ProjectId("p1".into()), id: 1, edit: alton_proto::GoalEdit::Delete },
+            None,
+            Screen::Own,
+        )
+        .await
+        .unwrap();
+        mgr.set_enabled("goals", true).await.unwrap();
+        let after_del = mgr.call_plugin("goals", None, Some("board"), "list", json!({})).await.unwrap();
+        assert_eq!(after_del[0]["goals"].as_array().unwrap().len(), 1);
+        assert_eq!(after_del[0]["goals"][0]["id"], 2);
+        assert!(after_del[0]["goals"][0]["entries"].as_array().unwrap().is_empty());
+
         host.shutdown().await;
         let _ = std::fs::remove_dir_all(tmp);
     }

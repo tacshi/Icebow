@@ -495,6 +495,10 @@ impl Agent {
             let notes = std::path::Path::new(&self.place).join("notes.txt");
             let _ = std::fs::write(&notes, format!("Noted before crash in turn {}.\n", self.turns));
         }
+        if asked.contains("speak before crash") {
+            self.says("Partial aborted output from crashed turn.");
+            std::process::exit(3);
+        }
         if asked.contains("crash") {
             std::process::exit(3);
         }

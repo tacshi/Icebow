@@ -305,6 +305,7 @@ fn each_computer_is_told_with_its_agents_projects_and_sessions_and_one_not_reach
         context_usage: None,
         draft: None,
         recovery: None,
+        project_paths: Vec::new(),
         id: SessionId("w2".into()),
         title: "Fix the\ntax totals".into(),
         asked: None,
@@ -491,6 +492,7 @@ fn list_computers_surfaces_config_running_tasks_filters_and_cached_offline_peers
         context_usage: None,
         draft: None,
         recovery: None,
+        project_paths: Vec::new(),
     };
     let done_session = SessionSummary {
         id: SessionId("w2".into()),
@@ -747,6 +749,7 @@ fn resource_aware_routing_schemas_and_fleet_summaries_surface_load_and_capabilit
         context_usage: None,
         draft: None,
         recovery: None,
+        project_paths: Vec::new(),
         id: SessionId("w1".into()),
         title: "Build".into(),
         asked: None,

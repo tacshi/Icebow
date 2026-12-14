@@ -370,7 +370,7 @@ fn resolve_launch(
                     .and_then(|taking| enabled.iter().copied().find(|a| a.name == taking || a.id == taking))
                     .or_else(|| enabled.first().copied())
                     .ok_or_else(|| anyhow::anyhow!("No enabled agent is installed on {}.", aim.computer))?;
-                (fallback, explicit_auto, None)
+                (fallback, explicit_auto || has_option_request, None)
             }
         }
         _ => {
@@ -380,7 +380,7 @@ fn resolve_launch(
                 .and_then(|taking| enabled.iter().copied().find(|a| a.name == taking || a.id == taking))
                 .or_else(|| enabled.first().copied())
                 .ok_or_else(|| anyhow::anyhow!("No enabled agent is installed on {}.", aim.computer))?;
-            (fallback, false, None)
+            (fallback, true, None)
         }
     };
 
@@ -627,7 +627,7 @@ async fn allowed(
     let id = entry.now.borrow().id.clone();
     let called = aim.called();
     let offer = launch.map(|l| build_errand_offer(aim, l, reason.clone().unwrap_or_default()));
-    let include_always = !is_unasked;
+    let include_always = !is_unasked && reason.is_none();
     let answered = host
         .raise_with_overrides(&entry.session, request(&id, aim, text, offer, include_always))
         .map_err(|why| format!("The person could not be asked, so nothing was passed to {called}: {why}"))?;
@@ -770,9 +770,6 @@ async fn run(
         if aim.agent.is_some() || resolved.routed_provider {
             aim.agent = Some(resolved.agent_id.clone());
         }
-        if let Some(note) = &resolved.routing_note {
-            host.step(&entry.session, note);
-        }
     }
     let defaults_only = target_settings
         .as_ref()
@@ -791,6 +788,11 @@ async fn run(
             ErrandState::Refused,
             format!("The session that asked was stopped: nothing was passed to {called}."),
         );
+    }
+    if let Some(note) = launch.as_ref().and_then(|r| r.routing_note.as_deref())
+        && aim.swapped_from.is_empty()
+    {
+        host.step(&entry.session, note);
     }
     host.step(&entry.session, &aim.asked(&text));
     // Goal ids and project paths are local to a host. Never forward either association to a peer.
@@ -1376,6 +1378,14 @@ mod tests {
         auto_req.model = Some("Opus 4.6".into());
         let err = resolve_launch(&auto_req, &settings, &empty).unwrap_err().to_string();
         assert!(err.contains("Cannot combine agent \"auto\""), "{err}");
+
+        // Requesting `model` or `effort` without an explicit `agent` pins the validated provider
+        // (`routed_provider == true`) so `Saying.agent` cannot drift under load at send time.
+        let mut model_only = aim(Place::Here, None);
+        model_only.model = Some("Opus 4.6".into());
+        let pinned = resolve_launch(&model_only, &settings, &busy).unwrap().unwrap();
+        assert_eq!(pinned.agent_id, "claude-agent-acp");
+        assert!(pinned.routed_provider, "option-validated launch must pin provider");
     }
 
     #[test]

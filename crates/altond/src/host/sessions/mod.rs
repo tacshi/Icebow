@@ -30,8 +30,8 @@ use std::{
 };
 
 use alton_proto::{
-    AGENT_AUTO, Base, Branching, Call, Event, FolderListing, HandedFile, Item, OptionKind, Point, Project, ProjectId,
-    Quote, Saying, Seq, SessionId, SessionState, SessionSummary, StepDetail, Task, active_option_name,
+    AGENT_AUTO, Base, Branching, Call, Event, HandedFile, Item, OptionKind, Point, Project, ProjectId, Quote, Saying,
+    Seq, SessionId, SessionState, SessionSummary, StepDetail, Task, active_option_name,
 };
 use anyhow::{Context, Result, bail};
 use serde_json::{Value, json};
@@ -110,8 +110,6 @@ fn branching(said: &Saying) -> Branching {
     }
     Branching::New { from: Base::Trunk }
 }
-
-const LOOKING: Duration = Duration::from_secs(3);
 
 pub(crate) const MOST_HOPS: u32 = 3;
 
@@ -371,12 +369,6 @@ impl Sessions {
         self.store().items_after(session, cursor)
     }
 
-    pub(super) fn edit_goal(&self, project: &ProjectId, id: i64, edit: alton_proto::GoalEdit) -> Result<()> {
-        let event = self.store().edit_goal(project, id, edit)?;
-        self.tell(Change::Shell(event));
-        Ok(())
-    }
-
     pub(super) fn add_project(&self, path: &str) -> Result<()> {
         let folder = projects::look(path)?;
         let mut store = self.store();
@@ -386,33 +378,6 @@ impl Sessions {
         drop(store);
         let Some(added) = added else { bail!("That folder is already a project.") };
         self.tell(Change::Shell(added));
-        Ok(())
-    }
-
-    pub(super) async fn list_folders(&self, path: Option<String>) -> Result<FolderListing> {
-        let projects: Vec<String> = self.store().projects()?.into_iter().map(|project| project.path).collect();
-        let asked = path.clone();
-        let looked = tokio::task::spawn_blocking(move || match asked {
-            Some(path) => projects::listed(&path, &projects),
-            None => Ok(projects::places(&projects)),
-        });
-        match tokio::time::timeout(LOOKING, looked).await {
-            Ok(looked) => looked?,
-            Err(_) => Ok(FolderListing {
-                at: path,
-                unreadable: Some(
-                    "This computer is asking, on its own screen, whether Alton may look in this folder. Answer it \
-                     there, then try again."
-                        .to_owned(),
-                ),
-                ..FolderListing::default()
-            }),
-        }
-    }
-
-    pub(super) fn remove_project(&self, project: &ProjectId) -> Result<()> {
-        let Some(removed) = self.store().remove_project(project)? else { bail!("That project is not on this host.") };
-        self.tell(Change::Shell(removed));
         Ok(())
     }
 
@@ -1930,20 +1895,6 @@ result, evidence, and unresolved decisions. Leave acceptance and goal completion
         Ok(())
     }
 
-    pub(super) fn review_completion(
-        &self,
-        session: &SessionId,
-        turn: u64,
-        answer: u64,
-        previous: u64,
-        accepted: bool,
-    ) -> Result<()> {
-        let timed = self.store().review_completion(session, turn, answer, previous, accepted)?;
-        self.tell(Change::Item { session: session.clone(), timed });
-        self.plugin_completion_reviewed(session, turn, accepted);
-        Ok(())
-    }
-
     pub(super) fn keep_recovery(&self, session: &SessionId, recovery: Option<&alton_proto::Recovery>) {
         match self.store().set_recovery(session, recovery) {
             Ok(Some(event)) => self.tell(Change::Shell(event)),
@@ -1961,8 +1912,12 @@ result, evidence, and unresolved decisions. Leave acceptance and goal completion
     }
 
     pub(super) fn stop(&self, session: &SessionId) -> Result<()> {
-        if self.store().summary(session)?.is_some_and(|summary| summary.retrying()) {
-            self.keep_recovery(session, None);
+        let retrying_recovery =
+            self.store().summary(session)?.filter(SessionSummary::retrying).and_then(|summary| summary.recovery);
+        if let Some(mut recovery) = retrying_recovery {
+            recovery.retry_ms = 0;
+            recovery.given_up = true;
+            self.keep_recovery(session, Some(&recovery));
             return Ok(());
         }
         let cancelled_rewind = self.rewinds().remove(session).is_some();

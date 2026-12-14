@@ -603,6 +603,50 @@ async fn repo_memory_scopes_by_project_resolves_ci_deduplicates_turns_and_preser
     let sib_prompt = sib_compact.apply_to_prompt("Add migration tests".into());
     assert!(sib_prompt.contains("Cache layer ready"), "sibling sees compaction takeaway: {sib_prompt}");
 
+    // 7. Defense-in-depth check redaction + scoped `clear_auto`:
+    //    Emit an auto summary on Beta with an inline secret in `checks`, verify redaction, then run
+    //    `clear_auto` scoped to Acme and verify Beta's auto summary and Acme's manual note survive.
+    mgr.emit_hook(
+        "session.turn.after",
+        Some(&w_beta),
+        json!({
+            "session": "w11",
+            "turn": 1,
+            "finished": true,
+            "files_changed": 1,
+            "says": "Validated Redis failover.",
+            "checks": [{
+                "kind": "Test",
+                "command": "REDIS_URL=redis://user:s3cr3t@cache.local:6379 pytest --token=sk-live1234567890",
+                "passed": true
+            }],
+            "projects": [{ "path": "/code/beta/app", "name": "app (beta)", "slug": "beta/app" }],
+        }),
+    );
+    mgr.drain_outbox_once().await;
+
+    let beta_before_clear = mgr.call_tool(&w_beta, "repo-memory", "recall", json!({})).await.unwrap();
+    let beta_dump = beta_before_clear.to_string();
+    assert!(beta_dump.contains("pytest --token=[REDACTED]"), "{beta_dump}");
+    assert!(!beta_dump.contains("s3cr3t") && !beta_dump.contains("sk-live"), "secrets must be redacted: {beta_dump}");
+
+    mgr.call_plugin("repo-memory", None, Some("notes"), "clear_auto", json!({ "repo": "/code/acme/app" }))
+        .await
+        .unwrap();
+    let acme_after_clear = mgr.call_tool(&w_acme, "repo-memory", "recall", json!({})).await.unwrap();
+    let acme_entries = acme_after_clear["entries"].as_array().unwrap();
+    assert!(acme_entries.iter().all(|e| e["auto"] != true), "Acme auto notes must be cleared: {acme_entries:?}");
+    assert!(acme_entries.iter().any(|e| e["text"].as_str().unwrap_or_default().contains("SQLite WAL")));
+
+    let beta_after_clear = mgr.call_tool(&w_beta, "repo-memory", "recall", json!({})).await.unwrap();
+    let beta_entries = beta_after_clear["entries"].as_array().unwrap();
+    assert!(
+        beta_entries
+            .iter()
+            .any(|e| e["auto"] == true && e["text"].as_str().unwrap_or_default().contains("Redis failover")),
+        "Beta auto notes must survive Acme-scoped clear_auto: {beta_entries:?}"
+    );
+
     mgr.shutdown().await;
     let _ = std::fs::remove_dir_all(&tmp);
 }

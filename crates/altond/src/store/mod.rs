@@ -276,7 +276,7 @@ pub(super) fn state_named(name: &str) -> SessionState {
 const BETWEEN: char = '\u{1f}';
 
 pub(super) const SUMMARY: &str = "SELECT id, title, state, says, updated_ms,
-    (SELECT group_concat(name, char(31)) FROM (SELECT name FROM session_projects WHERE session_id = sessions.id ORDER BY position)),
+    (SELECT group_concat(name, char(31)) FROM (SELECT COALESCE(projects.name, session_projects.name) AS name FROM session_projects LEFT JOIN projects ON projects.path = COALESCE(session_projects.origin, session_projects.path) WHERE session_id = sessions.id ORDER BY position)),
     settled, next, request, changes, handed, attached, chosen, held, coalesce(agent, ''), since_ms, archived, turns,
     created_ms, tasks, ci, CASE WHEN asked IS NOT title THEN asked END, forks,
     (SELECT branch FROM session_projects WHERE session_id = sessions.id ORDER BY position LIMIT 1),
@@ -294,7 +294,8 @@ pub(super) const SUMMARY: &str = "SELECT id, title, state, says, updated_ms,
             'title', title, 'url', url, 'canvas', canvas))
         FROM (SELECT plugin, item_id, kind_label, title, url, canvas
               FROM session_plugin_links WHERE session_id = sessions.id ORDER BY linked_ms)),
-    context_usage, draft, recovery
+    context_usage, draft, recovery,
+    (SELECT group_concat(root, char(31)) FROM (SELECT COALESCE(origin, path) AS root FROM session_projects WHERE session_id = sessions.id ORDER BY position))
     FROM sessions";
 
 fn agents_from(kept: Option<String>) -> Vec<String> {
@@ -331,6 +332,10 @@ pub(super) fn summary(row: &rusqlite::Row<'_>) -> rusqlite::Result<SessionSummar
         asked: row.get(21)?,
         forks: row.get(22)?,
         projects: projects.map(|names| names.split(BETWEEN).map(str::to_owned).collect()).unwrap_or_default(),
+        project_paths: row
+            .get::<_, Option<String>>(36)?
+            .map(|paths| paths.split(BETWEEN).map(str::to_owned).collect())
+            .unwrap_or_default(),
         state: state_named(&row.get::<_, String>(2)?),
         says: row.get(3)?,
         updated_ms: row.get::<_, i64>(4)? as u64,

@@ -39,15 +39,15 @@ pub(crate) struct ComputerRoute {
     pub(crate) active_load: HashMap<String, usize>,
 }
 
-/// Counts active (`Running` or `Waiting`, non-archived, non-settled) sessions per normalized
-/// agent identifier/display name.
+/// Counts active (`Running`, `Waiting`, or scheduled retry backoff `retrying()`, non-archived,
+/// non-settled) sessions per normalized agent identifier/display name.
 pub(crate) fn active_load_from_sessions(sessions: &[SessionSummary]) -> HashMap<String, usize> {
     let mut load = HashMap::new();
     for session in sessions {
         if session.archived || session.settled {
             continue;
         }
-        if !matches!(session.state, SessionState::Running | SessionState::Waiting) {
+        if !matches!(session.state, SessionState::Running | SessionState::Waiting) && !session.retrying() {
             continue;
         }
         let key = session.agent.trim().to_ascii_lowercase();
@@ -200,6 +200,8 @@ pub(crate) fn choose_auto_agent(
         )
     })?;
 
+    // Never divert away from `baseline` to an unavailable (spent or signed-out) alternative.
+    let chosen = if health_tier(chosen) == HealthTier::Unavailable { baseline } else { chosen };
     let chosen_load = agent_active_load(&chosen.id, &chosen.name, active_load);
     if chosen.id == baseline.id {
         return Some(AgentRoute {
@@ -479,7 +481,11 @@ fn active_workload(computer: &Described) -> usize {
     let sessions = computer
         .sessions
         .iter()
-        .filter(|s| !s.archived && !s.settled && matches!(s.state, SessionState::Running | SessionState::Waiting))
+        .filter(|s| {
+            !s.archived
+                && !s.settled
+                && (matches!(s.state, SessionState::Running | SessionState::Waiting) || s.retrying())
+        })
         .count();
     sessions + computer.jobs.len()
 }
@@ -739,6 +745,7 @@ mod tests {
                 context_usage: None,
                 draft: None,
                 recovery: None,
+                project_paths: Vec::new(),
             })
             .collect();
         Described {
@@ -978,5 +985,41 @@ mod tests {
         assert_eq!(matched.name, "RemoteMac");
 
         let _ = std::fs::remove_dir_all(&temp_dir);
+    }
+
+    #[test]
+    fn retry_backoff_sessions_count_toward_agent_and_computer_active_load() {
+        let mut busy_computer = described_computer(
+            "RetryingBox",
+            true,
+            &["metal"],
+            1,
+            vec![described_agent("quill", "Quill", Some(true), Some(90))],
+            &[],
+        );
+        busy_computer.sessions[0].agent = "Quill".into();
+        busy_computer.sessions[0].state = SessionState::Stopped;
+        busy_computer.sessions[0].recovery = Some(alton_proto::Recovery {
+            turn: 1,
+            attempts: 1,
+            limit: 2,
+            why: "Rate limited".into(),
+            retry_ms: 60_000,
+            given_up: false,
+        });
+        assert!(busy_computer.sessions[0].retrying());
+        let load = active_load_from_sessions(&busy_computer.sessions);
+        assert_eq!(agent_active_load("quill", "Quill", &load), 1);
+
+        let idle_computer = described_computer(
+            "IdleBox",
+            false,
+            &["metal"],
+            0,
+            vec![described_agent("quill", "Quill", Some(true), Some(90))],
+            &[],
+        );
+        let picked = rank_computers(&[busy_computer, idle_computer], None, Some("auto"), &[]).unwrap();
+        assert_eq!(picked.name, "IdleBox");
     }
 }

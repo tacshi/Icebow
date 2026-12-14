@@ -72,9 +72,29 @@ async function dispatch(method, args, session) {
   return board();
 }
 
+async function pruneDeletedGoal(goalId) {
+  if (!Number.isInteger(goalId)) return { deleted: false };
+  const deleted = await host('storage.delete', { key: 'goal-' + goalId });
+  const { entries } = await host('storage.list');
+  for (const [key, list] of Object.entries(entries || {})) {
+    if (!key.startsWith('goal-') || !Array.isArray(list)) continue;
+    const filtered = list.filter(e => !(e?.kind === 'dependency' && e.target === goalId));
+    if (filtered.length !== list.length) {
+      await host('storage.set', { key, value: filtered.length ? filtered : null });
+    }
+  }
+  return { deleted: Boolean(deleted?.deleted) };
+}
+
 async function handle({ method, params = {} }) {
   if (method === 'plugin.initialize') return { ready: true };
-  if (method === 'plugin.shutdown') return {};
+  if (method === 'plugin.shutdown') return { ok: true };
+  if (method === 'plugin.hook') {
+    if (params.event === 'goal.deleted') {
+      return pruneDeletedGoal(Number(params.payload?.goal));
+    }
+    return { ok: true };
+  }
   if (method === 'plugin.call') return dispatch(params.method, params.params ?? {}, params.session);
   if (method === 'plugin.tool_call') {
     const result = await dispatch(params.tool, params.arguments ?? {}, params.session);
@@ -84,9 +104,34 @@ async function handle({ method, params = {} }) {
 }
 
 // Serialize edits but let host replies resolve while a request is in flight.
+const rl = createInterface({ input: process.stdin, crlfDelay: Infinity });
 let queue = Promise.resolve();
-createInterface({ input: process.stdin }).on('line', line => {
-  const frame = JSON.parse(line);
+let inFlight = 0;
+let stdinClosed = false;
+
+function maybeExitOnEof() {
+  if (stdinClosed && inFlight === 0) {
+    process.exit(0);
+  }
+}
+
+rl.on('close', () => {
+  stdinClosed = true;
+  maybeExitOnEof();
+});
+process.stdin.on('end', () => {
+  stdinClosed = true;
+  maybeExitOnEof();
+});
+
+rl.on('line', line => {
+  if (!line.trim()) return;
+  let frame;
+  try {
+    frame = JSON.parse(line);
+  } catch {
+    return;
+  }
   const { id, result, error } = frame;
   if (!frame.method) {
     const call = pending.get(id);
@@ -95,8 +140,17 @@ createInterface({ input: process.stdin }).on('line', line => {
     else call?.resolve(result);
     return;
   }
+  const shuttingDown = frame.method === 'plugin.shutdown';
+  inFlight += 1;
   queue = queue.then(() => handle(frame)).then(
-    result => send({ id, result }),
+    res => send({ id, result: res }),
     err => send({ id, error: { code: -32000, message: err.message } })
-  );
+  ).finally(() => {
+    inFlight -= 1;
+    if (shuttingDown) {
+      rl.close();
+      process.exit(0);
+    }
+    maybeExitOnEof();
+  });
 });

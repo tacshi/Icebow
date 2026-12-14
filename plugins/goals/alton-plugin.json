@@ -22,6 +22,9 @@
     "network": [],
     "filesystem": "none"
   },
+  "hooks": [
+    "goal.deleted"
+  ],
   "canvases": [
     {
       "id": "board",

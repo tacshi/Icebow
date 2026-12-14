@@ -605,6 +605,11 @@ mod tests {
             !running_stopped.gave_up() && running_stopped.recovering(),
             "a retry that just stopped is not given up yet"
         );
+        assert!(
+            !session(json!({"state": "waiting", "recovery": recovery(0)})).recovering(),
+            "approval prompts during a retried turn must not look like background recovery"
+        );
+        assert!(!session(json!({"state": "done", "recovery": recovery(0)})).recovering());
         assert_eq!(seen.heard(1, &running_stopped), None);
         let mut gave_up = recovery(0);
         gave_up["given_up"] = json!(true);

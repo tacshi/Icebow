@@ -162,15 +162,16 @@ fn detail(desk: Desk, host: Host, p: &Project, g: &Goal, picking: Signal<bool>, 
     if !g.objective.is_empty() {
         body = body.child(label(SharedString::from(g.objective.clone()), Type::Step));
     }
+    let composer = use_context::<Composer>().expect("session composer");
+    let rex = composer.rex;
     if open {
         let coordinator = stored(g.coordinator.clone());
         let active = move || {
             coordinator
                 .get()
                 .and_then(|sid| host.session(&sid))
-                .is_some_and(|s| matches!(s.state, SessionState::Running | SessionState::Waiting))
+                .is_some_and(|s| matches!(s.state, SessionState::Running | SessionState::Waiting) || s.retrying())
         };
-        let composer = use_context::<Composer>().expect("session composer");
         let prepare = move |coordinate| {
             batch(|| {
                 desk.show(&host);
@@ -189,6 +190,7 @@ fn detail(desk: Desk, host: Host, p: &Project, g: &Goal, picking: Signal<bool>, 
                 if active()
                     && let Some(session) = coordinator.get()
                 {
+                    rex.close();
                     desk.open_on(&host, &session);
                     return;
                 }
@@ -216,7 +218,11 @@ fn detail(desk: Desk, host: Host, p: &Project, g: &Goal, picking: Signal<bool>, 
                 SessionState::Done => "Done",
                 SessionState::Stopped => "Stopped",
             };
-            let files = s.handed.map(|h| format!(" · {} files", h.files)).unwrap_or_default();
+            let files = match s.changes.map(|c| c.files) {
+                Some(1) => " · 1 file".to_owned(),
+                Some(n) if n > 1 => format!(" · {n} files"),
+                _ => String::new(),
+            };
             let ci = match s.ci.map(|ci| ci.state) {
                 Some(alton_proto::CiState::Passed) => " · CI passed",
                 Some(alton_proto::CiState::Failed) => " · CI failed",
@@ -225,12 +231,16 @@ fn detail(desk: Desk, host: Host, p: &Project, g: &Goal, picking: Signal<bool>, 
                 _ => "",
             };
             let role = if coordinator { "Coordinator · " } else { "" };
-            row(format!("{role}{state}{ci}{files} · {}", s.title), move || desk.open_on(&host, &sid.get()))
-                .into_element()
+            row(format!("{role}{state}{ci}{files} · {}", s.title), move || {
+                rex.close();
+                desk.open_on(&host, &sid.get());
+            })
+            .into_element()
         }));
     }
     if open {
         let name = stored(p.name.clone());
+        let path = stored(p.path.clone());
         let linked = stored(g.sessions.clone());
         body = body
             .child(
@@ -243,9 +253,16 @@ fn detail(desk: Desk, host: Host, p: &Project, g: &Goal, picking: Signal<bool>, 
                     dynamic(move || {
                         let mut choices = view();
                         let mut any = false;
-                        for s in
-                            host.sessions().into_iter().filter(|s| s.role.is_none() && s.projects.contains(&name.get()))
-                        {
+                        for s in host.sessions().into_iter().filter(|s| {
+                            !s.archived
+                                && s.role.is_none()
+                                && (linked.get().contains(&s.id)
+                                    || if s.project_paths.is_empty() {
+                                        s.projects.contains(&name.get())
+                                    } else {
+                                        s.project_paths.contains(&path.get())
+                                    })
+                        }) {
                             any = true;
                             let add = !linked.get().contains(&s.id);
                             let verb = if add { "Link" } else { "Unlink" };
@@ -266,10 +283,14 @@ fn detail(desk: Desk, host: Host, p: &Project, g: &Goal, picking: Signal<bool>, 
         view()
             .flex_row()
             .gap_1()
-            .child(
-                button(Variant::Default, Size::Sm, if open { "Complete goal" } else { "Reopen goal" })
-                    .on_press(move || edit(Completed(open))),
-            )
+            .child(button(Variant::Default, Size::Sm, if open { "Complete goal" } else { "Reopen goal" }).on_press(
+                move || {
+                    if open && host.selected_goal().is_some_and(|(gid, _)| gid == id) {
+                        host.select_goal(None);
+                    }
+                    edit(Completed(open));
+                },
+            ))
             .child(button(Variant::Ghost, Size::Sm, "Edit goal").on_press(move || editing.set(!editing.get()))),
     )
     .child(when(
@@ -296,7 +317,16 @@ fn detail(desk: Desk, host: Host, p: &Project, g: &Goal, picking: Signal<bool>, 
                     button(Variant::Danger, Size::Sm, move || {
                         SharedString::from(if confirm.get() { "Confirm delete goal" } else { "Delete goal" })
                     })
-                    .on_press(move || if confirm.get() { edit(Delete) } else { confirm.set(true) }),
+                    .on_press(move || {
+                        if confirm.get() {
+                            if host.selected_goal().is_some_and(|(gid, _)| gid == id) {
+                                host.select_goal(None);
+                            }
+                            edit(Delete);
+                        } else {
+                            confirm.set(true);
+                        }
+                    }),
                 )
         },
     ))
