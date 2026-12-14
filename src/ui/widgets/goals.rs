@@ -214,7 +214,7 @@ pub fn goal_inbox_row(
         .rounded(|| tokens::corner(Corner::Small))
         .bg(move || tone.badge_bg())
         .text_color(move || tone.text_ink())
-        .child(icon(Icon::Crosshair, 11.0));
+        .child(icon(Icon::Flag, 11.0));
 
     let goal_pill =
         view()
@@ -454,7 +454,7 @@ pub fn goal_session_context_bar(
         .bg(move || if !completed { tokens::ink(Ink::LiveWash) } else { theme().muted })
         .border_color(move || if !completed { tokens::ink(Ink::Live).opacity(0.25) } else { theme().border })
         .text_color(move || if !completed { tokens::ink(Ink::Live) } else { theme().muted_foreground })
-        .child(icon(Icon::Crosshair, 11.0))
+        .child(icon(Icon::Flag, 11.0))
         .child(label(badge_label, Type::Micro).font_weight(STRONG));
 
     let open_trigger = nsh_base::button()
@@ -750,7 +750,7 @@ pub fn goal_board_empty(on_new: impl Fn() + 'static) -> View {
                 .rounded(|| tokens::corner(Corner::Medium))
                 .bg(|| tokens::ink(Ink::LiveWash))
                 .text_color(|| tokens::ink(Ink::Live))
-                .child(icon(Icon::Crosshair, 18.0)),
+                .child(icon(Icon::Flag, 18.0)),
         )
         .child(
             view()
@@ -1389,7 +1389,7 @@ pub fn goal_composer_draft_pill(
         .accessibility_label(spoken)
         .child(hint_on("Click to unlink goal", Placement::Top))
         .on_press(on_unlink)
-        .child(icon(Icon::Crosshair, 13.0))
+        .child(icon(Icon::Flag, 13.0))
         .child(
             label(display, Type::Meta)
                 .font_weight(FontWeight::MEDIUM)
@@ -1429,6 +1429,6 @@ pub fn goal_composer_linked_pill(title: SharedString, progress: &'static str) ->
         .rounded(|| tokens::corner(Corner::Small))
         .bg(|| theme().muted.opacity(0.75))
         .text_color(|| theme().muted_foreground)
-        .child(icon(Icon::Crosshair, 12.0))
+        .child(icon(Icon::Flag, 12.0))
         .child(label(text, Type::Meta).number_of_lines(1).flex_shrink(1.0).min_w(px(0.0)))
 }
