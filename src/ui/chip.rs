@@ -470,14 +470,12 @@ pub fn place_mark(
         .flex_shrink(1.0)
         .min_w(px(0.0))
         .items_center()
-        .gap_1p5()
         .pl_2()
         .pr_1p5()
         .rounded(|| tokens::corner(Corner::Small))
         .text_color(|| theme().muted_foreground)
         .accessible(true)
         .label(says)
-        .child(icon_of(move || if names().is_empty() { Icon::Chat } else { Icon::Folder }, 14.0))
         .child(place_named(computer, names, branch))
 }
 
