@@ -78,6 +78,12 @@ struct QueueClaim<'a> {
     begun: Option<Begun>,
 }
 
+enum QueueMode<'a, 'b> {
+    Live,
+    Release(&'b mut QueueClaim<'a>),
+    Steer(&'a str),
+}
+
 impl Sent {
     pub(super) fn answer(&self) -> Value {
         let mut answer = json!({ "session": self.session });
@@ -434,7 +440,7 @@ impl Sessions {
         if said.coordinate && (said.goal.is_none() || said.session.is_some() || said.from.is_some()) {
             bail!("Start the coordinator in a new goal session.");
         }
-        let sent = self.send_inner(said, screen, None, None)?;
+        let sent = self.send_inner(said, screen, QueueMode::Live, None)?;
         if said.from.is_none()
             && let Some(session) = &said.session
         {
@@ -444,14 +450,14 @@ impl Sessions {
     }
 
     pub(super) fn send_from_plugin(self: &Arc<Self>, said: &Saying, plugin: &str) -> Result<Sent> {
-        self.send_inner(said, Screen::Own, None, Some(plugin.to_owned()))
+        self.send_inner(said, Screen::Own, QueueMode::Live, Some(plugin.to_owned()))
     }
 
     fn send_inner(
         self: &Arc<Self>,
         said: &Saying,
         screen: Screen,
-        queued: Option<&mut QueueClaim<'_>>,
+        queue: QueueMode<'_, '_>,
         origin_plugin: Option<String>,
     ) -> Result<Sent> {
         let text = said.text.trim();
@@ -500,7 +506,7 @@ impl Sessions {
         }
         // What the person says while the agent waits on a card (a plan, permission, or question)
         // dismisses the card and goes to the agent as soon as that turn finishes.
-        if queued.is_none()
+        if matches!(queue, QueueMode::Live)
             && said.from.is_none()
             && origin_plugin.is_none()
             && let Some(session) = &said.session
@@ -510,19 +516,30 @@ impl Sessions {
             let _ = self.choose(session, &request, &back, None, &[]);
             return Ok(Sent { session: session.clone(), turn: None, held: Some(held) });
         }
-        let is_queued = queued.is_some();
+        let is_release = matches!(queue, QueueMode::Release(_));
         let steering = said
             .session
             .as_ref()
-            .filter(|_| !is_queued && origin_plugin.is_none())
+            .filter(|_| !is_release && origin_plugin.is_none())
             .and_then(|session| self.steering(session));
-        if queued.is_none()
+        if let QueueMode::Steer(held) = queue
+            && steering.is_none()
+            && let Some(session) = &said.session
+        {
+            return Ok(Sent { session: session.clone(), turn: None, held: Some(held.to_owned()) });
+        }
+        if matches!(queue, QueueMode::Live)
             && steering.is_none()
             && let Some(session) = &said.session
             && let Some(held) = self.hold(session, said, screen, origin_plugin.as_deref())?
         {
             return Ok(Sent { session: session.clone(), turn: None, held: Some(held) });
         }
+        let (release_claim, steer_held_id) = match queue {
+            QueueMode::Live => (None, None),
+            QueueMode::Release(claim) => (Some(claim), None),
+            QueueMode::Steer(held) => (None, Some(held)),
+        };
         if steering.is_none()
             && said.from.is_none()
             && origin_plugin.is_none()
@@ -535,7 +552,7 @@ impl Sessions {
             && let Some(session) = &said.session
             && let Some(instructions) = compact::parse_compact_slash(text)
         {
-            let turn = self.compact_inner(session, instructions, alton_proto::CompactMode::Auto, queued)?;
+            let turn = self.compact_inner(session, instructions, alton_proto::CompactMode::Auto, release_claim)?;
             return Ok(Sent { session: session.clone(), turn: Some(turn), held: None });
         }
         let files = attached::taken(self.shared.home(), &said.files, screen == Screen::Own)?;
@@ -551,8 +568,17 @@ impl Sessions {
                 let (about, from) = (about.clone(), asker.clone());
                 let said = Item::Said { delivery: None, text: text.to_owned(), about, from, files: sent };
                 match steering {
-                    Some(_) => self.steered(session, said, hops).map(|()| (session.clone(), None, None))?,
-                    None => (session.clone(), Some(self.again(session, said, hops, queued)?), None),
+                    Some(_) => {
+                        if !self.steered(session, said, hops, steer_held_id)? {
+                            return Ok(Sent {
+                                session: session.clone(),
+                                turn: None,
+                                held: steer_held_id.map(str::to_owned),
+                            });
+                        }
+                        (session.clone(), None, None)
+                    }
+                    None => (session.clone(), Some(self.again(session, said, hops, release_claim)?), None),
                 }
             }
             (None, choice) => {
@@ -656,7 +682,7 @@ impl Sessions {
             }
         };
         let fail_back = |why: anyhow::Error| -> anyhow::Error {
-            if steering.is_none() && !is_queued {
+            if steering.is_none() && !is_release {
                 let _ = self.asking.end(&session, SessionState::Stopped, &why.to_string());
             }
             why
@@ -816,7 +842,7 @@ result, evidence, and unresolved decisions. Leave acceptance and goal completion
             if said.session.as_ref() != Some(session) {
                 bail!("The queued message belongs to another session.")
             }
-            self.send_inner(&said, screen, Some(&mut claim), origin_plugin)
+            self.send_inner(&said, screen, QueueMode::Release(&mut claim), origin_plugin)
         };
         match send() {
             Ok(_) => Ok(true),
@@ -832,6 +858,39 @@ result, evidence, and unresolved decisions. Leave acceptance and goal completion
                 Err(why)
             }
         }
+    }
+
+    fn steer_held(self: &Arc<Self>, session: &SessionId) -> Result<()> {
+        while self.steering(session).is_some() && self.asking.dismiss_shown(session).is_none() {
+            let Some(entry) = self.store().next_held_running(session)? else { break };
+            if entry["error"].is_string() {
+                break;
+            }
+            let Some(queued) = entry["id"].as_str() else { break };
+            let sent = &entry["sent"];
+            if sent["origin_plugin"].as_str().is_some() {
+                break;
+            }
+            let screen = if sent["own"].as_bool() == Some(true) { Screen::Own } else { Screen::Elsewhere };
+            let Ok(Call::Send(said)) = serde_json::from_value::<Call>(sent["call"].clone()) else { break };
+            if said.session.as_ref() != Some(session) || is_compact_slash(&said) {
+                break;
+            }
+            match self.send_inner(&said, screen, QueueMode::Steer(queued), None) {
+                Ok(sent) if sent.held.is_none() => {}
+                Ok(_) => break,
+                Err(why) => {
+                    if let Some((rewound, event)) = self.store().held_error(session, &entry, None, &why.to_string())? {
+                        if let Some(timed) = rewound {
+                            self.tell(Change::Item { session: session.clone(), timed });
+                        }
+                        self.tell(Change::Shell(event));
+                    }
+                    return Err(why);
+                }
+            }
+        }
+        Ok(())
     }
 
     fn project_at(&self, path: &str) -> Result<ProjectId> {
@@ -1375,6 +1434,7 @@ result, evidence, and unresolved decisions. Leave acceptance and goal completion
                                 | Did::ApprovedPreviewEval
                                 | Did::Rewound { .. }
                                 | Did::ContextUsage(_)
+                                | Did::Steers(_)
                         );
                         let current =
                             self.live().get(session).is_some_and(|live| live.id == id && (live.turn == turn || asked_any));
@@ -1434,7 +1494,12 @@ result, evidence, and unresolved decisions. Leave acceptance and goal completion
     ) -> Option<tokio::task::JoinHandle<()>> {
         let asked = matches!(
             did,
-            Did::Asked(_) | Did::Allowed(_) | Did::ApprovedPreviewEval | Did::Rewound { .. } | Did::ContextUsage(_)
+            Did::Asked(_)
+                | Did::Allowed(_)
+                | Did::ApprovedPreviewEval
+                | Did::Rewound { .. }
+                | Did::ContextUsage(_)
+                | Did::Steers(_)
         );
         if !self.live().get(session).is_some_and(|live| live.id == agent && (live.turn == turn || asked)) {
             return None;
@@ -1550,6 +1615,9 @@ result, evidence, and unresolved decisions. Leave acceptance and goal completion
             Did::Steers(steers) => {
                 if let Some(live) = self.live().get_mut(session) {
                     live.steers = steers;
+                }
+                if steers && let Err(why) = self.steer_held(session) {
+                    crate::host_log!("could not steer held messages for {}: {why:#}", session.0);
                 }
                 Ok(())
             }
@@ -1808,20 +1876,27 @@ result, evidence, and unresolved decisions. Leave acceptance and goal completion
         going.then_some(turn)
     }
 
-    fn steered(&self, session: &SessionId, said: Item, hops: u32) -> Result<()> {
+    fn steered(&self, session: &SessionId, said: Item, hops: u32, queued: Option<&str>) -> Result<bool> {
         let before = self
             .live()
             .get(session)
             .and_then(|live| live.words.take())
             .map(|text| Item::Note { text: self.pictures_kept(session, &text) });
-        let Some((recorded, event)) = self.store().steer(session, before.as_ref(), &said, hops)? else {
+        let recorded = match queued {
+            Some(queued) => self.store().steer_held(session, before.as_ref(), said, hops, queued)?,
+            None => self.store().steer(session, before.as_ref(), &said, hops)?,
+        };
+        let Some((recorded, event)) = recorded else {
+            if queued.is_some() {
+                return Ok(false);
+            }
             bail!("That session's turn ended as this was said: say it again.")
         };
         for timed in recorded {
             self.tell(Change::Item { session: session.clone(), timed });
         }
         self.tell(Change::Shell(event));
-        Ok(())
+        Ok(true)
     }
 
     pub(super) fn task_output(&self, session: &SessionId, task: &str) -> Result<Value> {
@@ -1933,6 +2008,17 @@ result, evidence, and unresolved decisions. Leave acceptance and goal completion
         }
         Ok(())
     }
+}
+
+fn is_compact_slash(said: &Saying) -> bool {
+    said.from.is_none()
+        && said.about.iter().all(|q| q.words.trim().is_empty())
+        && said.files.iter().all(|f| f.trim().is_empty())
+        && said.mentions.is_empty()
+        && said.providers.is_empty()
+        && said.brought.is_empty()
+        && said.ran.is_none()
+        && compact::parse_compact_slash(said.text.trim()).is_some()
 }
 
 fn extend_context_disabled_tools(

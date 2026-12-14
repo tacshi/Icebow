@@ -1325,3 +1325,56 @@ fn strict_acp_v1_agent_rejecting_v2_falls_back_cleanly_to_v1() {
     let session = started(&updates);
     ended(&updates, &session, SessionState::Done);
 }
+
+#[test]
+fn acp_v2_without_meta_steering_steers_mid_turn_via_session_prompt() {
+    let home = home("acp-v2-steer");
+    let mut cmd = scripted_agent();
+    cmd.push("--v2".into());
+    let _host = host_with(&home, cmd);
+    let (device, updates) = device(&home);
+    connected(&updates);
+    assert!(device.add_project(folder(&home, "storefront", true).to_str().unwrap()));
+    let storefront = projects_when(&updates, |projects| projects.len() == 1).remove(0);
+
+    device.send("Work steadily", std::slice::from_ref(&storefront.id), None, None);
+    let session = started(&updates);
+    until(&updates, |update| match update {
+        Update::Saying { session: of, text } if *of == session && text.contains("Waiting") => Some(()),
+        _ => None,
+    });
+    assert!(device.send("Adjust the plan now", &[], Some(&session), None));
+    let heard = answer_of(&updates, &session, "Heard while working");
+    assert!(heard.contains("Heard while working: Adjust the plan now"), "{heard}");
+    let done = ended(&updates, &session, SessionState::Done);
+    assert!(done.held.is_empty(), "ACP v2 follow-up must steer immediately, not queue: {:?}", done.held);
+    assert_eq!(done.turns, 1);
+}
+
+#[test]
+fn antigravity_steers_messages_sent_while_session_is_still_opening() {
+    let home = home("antigravity-slow-open-steer");
+    let _host =
+        host_with(&home, [scripted_agent(), vec!["--antigravity".to_owned(), "--slow-open".to_owned()]].concat());
+    let (device, updates) = device(&home);
+    connected(&updates);
+    assert!(device.add_project(folder(&home, "storefront", true).to_str().unwrap()));
+    let storefront = projects_when(&updates, |projects| projects.len() == 1).remove(0);
+
+    device.send("Look around", std::slice::from_ref(&storefront.id), None, None);
+    let session = started(&updates);
+    // Send a follow-up immediately while `agy` is still in `initialize` (`live.steers == false`).
+    assert!(device.send("And check these images", &[], Some(&session), None));
+    let done = ended(&updates, &session, SessionState::Done);
+    assert!(done.held.is_empty(), "startup-held follow-up must steer into Turn 1 once agy opens: {:?}", done.held);
+    assert_eq!(done.turns, 1, "follow-up must be steered into Turn 1 rather than waiting for Turn 2");
+
+    let (reader, heard) = common::device(&home);
+    connected(&heard);
+    assert!(reader.watch(&session));
+    let steps = steps_of(&heard, &session, |steps| steps.iter().any(|step| step.by == By::Answer));
+    assert!(
+        steps.iter().any(|step| step.by == By::Person && step.text.contains("And check these images")),
+        "steered follow-up must appear in Turn 1 timeline: {steps:?}"
+    );
+}

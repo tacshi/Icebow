@@ -59,6 +59,10 @@ struct Agent {
     /// Given `--strict-v1`, rejects any `initialize` requesting `protocolVersion > 1` with
     /// JSON-RPC error `-32022` so fallback negotiation to v1 is exercised end-to-end.
     strict_v1: bool,
+    /// Given `--slow-open`, pauses briefly in `initialize` so startup-held steering can be tested.
+    slow_open: bool,
+    /// Whether an ACP v2 turn is currently open and awaiting a mid-turn steering prompt.
+    v2_running: bool,
     /// Whether the main session has been opened, and the separate side session id when one is opened.
     opened: bool,
     aside: Option<String>,
@@ -69,6 +73,7 @@ const ANTIGRAVITY: &str = "--antigravity";
 const NO_MODELS: &str = "--no-models";
 const V2: &str = "--v2";
 const STRICT_V1: &str = "--strict-v1";
+const SLOW_OPEN: &str = "--slow-open";
 const EFFORT: &str = "--effort";
 const SIGN_IN_AT: &str = "--sign-in-at";
 
@@ -1026,7 +1031,28 @@ test tides ... ok
             .filter_map(|part| part["text"].as_str())
             .collect::<Vec<_>>()
             .join("\n");
+        if self.v2_running {
+            self.v2_running = false;
+            let reply_id = format!("agent-{}", self.turns);
+            self.update(json!({
+                "sessionUpdate": "agent_message",
+                "messageId": reply_id,
+                "content": [{ "type": "text", "text": format!("**Carried on.** Heard while working: {asked}") }]
+            }));
+            self.update(json!({ "sessionUpdate": "state_update", "state": "idle", "stopReason": "end_turn" }));
+            return;
+        }
         self.update(json!({ "sessionUpdate": "state_update", "state": "running" }));
+        if asked.contains("Work steadily") {
+            self.v2_running = true;
+            let reply_id = format!("agent-{}", self.turns);
+            self.update(json!({
+                "sessionUpdate": "agent_message_chunk",
+                "messageId": reply_id,
+                "content": { "type": "text", "text": "Waiting for it." }
+            }));
+            return;
+        }
         if asked.contains("v2 plan") {
             self.update(json!({
                 "sessionUpdate": "plan_update",
@@ -1160,6 +1186,9 @@ test tides ... ok
         let (id, params) = (&message["id"], &message["params"]);
         match message["method"].as_str() {
             Some("initialize") => {
+                if self.slow_open {
+                    std::thread::sleep(std::time::Duration::from_millis(700));
+                }
                 if self.strict_v1 && params["protocolVersion"].as_u64().unwrap_or(1) > 1 {
                     let error = json!({
                         "code": -32022,
@@ -1482,6 +1511,8 @@ fn main() {
         no_models: false,
         v2: false,
         strict_v1: false,
+        slow_open: false,
+        v2_running: false,
         looked: Vec::new(),
         prompted: String::new(),
         opened: false,
@@ -1492,6 +1523,7 @@ fn main() {
     agent.no_models = args.iter().any(|arg| arg == NO_MODELS);
     agent.v2 = args.iter().any(|arg| arg == V2);
     agent.strict_v1 = args.iter().any(|arg| arg == STRICT_V1);
+    agent.slow_open = args.iter().any(|arg| arg == SLOW_OPEN);
     agent.has_effort = args.iter().any(|arg| arg == EFFORT);
     let at = args.iter().position(|arg| arg == SIGN_IN_AT).and_then(|at| args.get(at + 1));
     agent.signs_in = at.map(std::path::PathBuf::from);
