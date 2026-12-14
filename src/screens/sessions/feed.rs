@@ -683,37 +683,6 @@ fn opened_feed_live(
             .test_id("draft-role-hint")
         },
     );
-    let completion = computed(move || {
-        let s = of();
-        if in_stage || syncing.get() || s.state != SessionState::Done || s.turns == 0 || s.archived || s.role.is_some()
-        {
-            return None;
-        }
-        let report = host.completion(&s.id)?;
-        let changes = s.changes.filter(|c| c.turn == s.turns && c.files > 0).map(|c| c.files);
-        let files =
-            s.handed.filter(|h| h.changed_turn.map_or(s.turns == 1, |turn| turn == s.turns)).map_or(0, |h| h.files);
-        let ci =
-            s.ci.filter(|ci| s.turns == 1 || (s.since_ms > 0 && ci.since_ms >= s.since_ms))
-                .map(|ci| (ci.state, ci.commit));
-        if changes.is_none() && files == 0 && report.checks.is_empty() && ci.is_none() {
-            return None;
-        }
-        Some((s.id, report, ci, changes, files))
-    });
-    let expanded = signal(None::<(SessionId, u64)>);
-    let review = dynamic(move || {
-        let Some((session, report, ci, changes, files)) = completion.get() else { return view().into_element() };
-        let session = stored(session);
-        crate::ui::completion_card(report, ci, changes, files, expanded, session, move |action| {
-            use crate::ui::CompletionAction::*;
-            match action {
-                Changes => host.open_changes(&session.get()),
-                Files => host.open_files(&session.get(), false),
-            }
-        })
-        .into_element()
-    });
     let detail = view()
         .gap_4()
         .style_when(move || syncing.get(), |s| s.hidden())
@@ -755,7 +724,6 @@ fn opened_feed_live(
             move |command| host.run(&id(), command),
             move |plan| desk.stage().read_plan_in_stage(host, &id(), plan),
         ))
-        .child(review)
         .child(stopped)
         .child(failover_offer)
         .child(request())

@@ -1,4 +1,3 @@
-pub(crate) mod completion;
 pub(crate) mod naming;
 
 use alton_client::{By, Step};
@@ -943,37 +942,6 @@ mod tests {
     use alton_proto::TodoState;
 
     use super::*;
-
-    #[test]
-    fn completion_review_uses_command_evidence_instead_of_message_claims() {
-        use alton_proto::StepStatus;
-        let cmd = |code, status| Step {
-            detail: Some(StepDetail {
-                command: Some("cargo test".into()),
-                kind: Some(StepKind::Command),
-                status,
-                exit_code: code,
-                ..Default::default()
-            }),
-            ..step(By::Agent, "Run tests", 1)
-        };
-        let steps = [
-            cmd(Some(0), StepStatus::Done),
-            step(By::Person, "Run again", 2),
-            cmd(Some(101), StepStatus::Done),
-            cmd(None, StepStatus::Done),
-            cmd(Some(0), StepStatus::Running),
-            cmd(Some(0), StepStatus::Done),
-            Step { seq: 7, ..step(By::Answer, "All tests passed", 7) },
-        ];
-        let report = completion::report(&steps).unwrap();
-        assert_eq!(report.checks.len(), 4);
-        assert!(report.checks[0].failed());
-        assert!(!report.checks[1].succeeded());
-        assert!(!report.checks[2].succeeded());
-        assert!(report.checks[3].succeeded());
-        assert!(completion::report(&steps[..6]).is_none());
-    }
 
     fn step(by: By, text: &str, at: u64) -> Step {
         Step {

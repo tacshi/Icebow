@@ -52,10 +52,9 @@ pub(crate) use motion::{
     stage_moves, swipe_committed, swipe_exit, swipe_spring, words_rise,
 };
 pub(crate) use session::{
-    Act, Answers, CompletionAction, ErrandSelection, Face, Glanced, Origin, RoleCardStatus, RoleCards, RowSwipes,
-    SessionRow, Spot, SwipeAct, SwipeTone, Waiting, asking_card, completion_card, errand_request_body, glance, glanced,
-    offer_card, offering, picture, plan_name, plan_tile_bound, questions_form, request_card, steps_aside,
-    stopped_strip, unfolded, waiting_list,
+    Act, Answers, ErrandSelection, Face, Glanced, Origin, RoleCardStatus, RoleCards, RowSwipes, SessionRow, Spot,
+    SwipeAct, SwipeTone, Waiting, asking_card, errand_request_body, glance, glanced, offer_card, offering, picture,
+    plan_name, plan_tile_bound, questions_form, request_card, steps_aside, stopped_strip, unfolded, waiting_list,
 };
 pub(crate) use session::{
     prose::{OpenLink, QuoteCover, Quoting, is_shell_language, reply_card},
