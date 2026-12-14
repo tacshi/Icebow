@@ -13,11 +13,11 @@ use super::inbox::{acted_on, at_work, face, gone, needs_you};
 use crate::{
     desk::{Desk, begun},
     host::Host,
-    keybindings::{ActionId, RemoteNavZone},
+    keybindings::{ActionId, NavZone},
     screens::panels::rex,
     timeline::Glimpse,
     ui::{
-        Face, Glanced, Icon, Ink, RemoteFocusable, Spot, action_tooltip, bindable, glance, glanced, glides, ink,
+        Face, Glanced, Icon, Ink, NavFocusable, Spot, action_tooltip, bindable, glance, glanced, glides, ink,
         sidebar_icon_button,
     },
 };
@@ -116,7 +116,7 @@ pub(super) fn button(desk: Desk, on_sidebar: impl Fn() -> bool + Copy + 'static)
                         },
                     )
                     .on_press(toggle_glance)
-                    .remote_focus_scoped(RemoteNavZone::Sidebar, 0, 20, true, move || {
+                    .nav_focus_scoped(NavZone::Sidebar, 0, 20, true, move || {
                         toggle_glance();
                         true
                     }),

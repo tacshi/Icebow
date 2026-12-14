@@ -16,9 +16,9 @@ use super::{
 use crate::{
     desk::Desk,
     host::Host,
-    keybindings::RemoteNavZone,
+    keybindings::NavZone,
     stage::{Surface, SurfaceBadge, SurfaceContext, SurfaceId, SurfaceScope, SurfaceSpec},
-    ui::{Corner, INSTANT, Icon, Ink, RemoteFocusable, STRONG, Type, corner, fingers, icon_of, ink, label},
+    ui::{Corner, INSTANT, Icon, Ink, NavFocusable, STRONG, Type, corner, fingers, icon_of, ink, label},
 };
 
 /// Companion session registered as a built-in [`Surface`] inside the Right Stage.
@@ -218,7 +218,7 @@ impl Surface for SessionSurface {
                             host.ask(Call::ResetSidecar { session: parent.clone(), agent: agent.clone() });
                             stage.close();
                         })
-                        .remote_focus_scoped(RemoteNavZone::Stage, 0, 500, false, move || {
+                        .nav_focus_scoped(NavZone::Stage, 0, 500, false, move || {
                             host.ask(Call::ResetSidecar {
                                 session: parent_remote.clone(),
                                 agent: agent_remote.clone(),
@@ -244,7 +244,7 @@ impl Surface for SessionSurface {
                         .test_id("stage-session-swap")
                         .accessibility_label(|| Some(SharedString::from("Swap with main session")))
                         .on_press(move || swap_beside(desk))
-                        .remote_focus_scoped(RemoteNavZone::Stage, 0, 500, false, move || {
+                        .nav_focus_scoped(NavZone::Stage, 0, 500, false, move || {
                             swap_beside(desk);
                             true
                         })
@@ -355,7 +355,7 @@ fn sidecar_switcher(desk: Desk, host: Host, parent: SessionId, active: SessionId
                                 desk.stage().open_beside(untracked(|| desk.current()), &host, &id_press);
                             }
                         })
-                        .remote_focus_scoped(RemoteNavZone::Stage, 1, order, is_active, move || {
+                        .nav_focus_scoped(NavZone::Stage, 1, order, is_active, move || {
                             if !is_active {
                                 desk.stage().open_beside(untracked(|| desk.current()), &host, &id_remote);
                             }

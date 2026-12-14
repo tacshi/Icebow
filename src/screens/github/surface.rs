@@ -6,9 +6,9 @@ use nsh_core::prelude::*;
 
 use crate::{
     desk::Desk,
-    keybindings::RemoteNavZone,
+    keybindings::NavZone,
     stage::{Surface, SurfaceContext, SurfaceId, SurfaceScope, SurfaceSpec},
-    ui::{Icon, RemoteFocusable, STRONG, Type, icon_of, is_safe_http_url, label, small_icon_button},
+    ui::{Icon, NavFocusable, STRONG, Type, icon_of, is_safe_http_url, label, small_icon_button},
 };
 
 use super::{
@@ -164,7 +164,7 @@ impl Surface for GitHubSurface {
         };
         let refresh_btn = small_icon_button(Icon::Refresh, || "Refresh GitHub".into())
             .on_press(do_refresh)
-            .remote_focus_scoped(RemoteNavZone::Stage, 0, 500, false, move || {
+            .nav_focus_scoped(NavZone::Stage, 0, 500, false, move || {
                 do_refresh();
                 true
             });
@@ -181,7 +181,7 @@ impl Surface for GitHubSurface {
                     };
                     small_icon_button(Icon::External, || "Open on GitHub".into())
                         .on_press(do_external)
-                        .remote_focus_scoped(RemoteNavZone::Stage, 0, 520, false, move || {
+                        .nav_focus_scoped(NavZone::Stage, 0, 520, false, move || {
                             do_external();
                             true
                         })
@@ -195,7 +195,7 @@ impl Surface for GitHubSurface {
         };
         let browse_btn = small_icon_button(Icon::Sidebar, || "Browse all PRs and issues".into())
             .on_press(do_browse)
-            .remote_focus_scoped(RemoteNavZone::Stage, 0, 540, false, move || {
+            .nav_focus_scoped(NavZone::Stage, 0, 540, false, move || {
                 do_browse();
                 true
             });

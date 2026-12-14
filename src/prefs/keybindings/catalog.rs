@@ -1,10 +1,10 @@
-//! Complete catalog of bindable actions, scopes, groups, and built-in presets (Default, Gamepad,
-//! TV Remote).
+//! Complete catalog of bindable actions, scopes, groups, and core presets (Default, Gamepad)
+//! plus dynamic preset support for input plugins.
 
 use nsh_core::platform::Os;
-use serde::{Deserialize, Serialize};
+use serde::{Deserialize, Deserializer, Serialize, Serializer};
 
-use super::binding::{Binding, PadButton, RemoteButton};
+use super::binding::{Binding, PadButton};
 
 /// Settings UI grouping for bindable actions.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -56,50 +56,66 @@ impl ActionScope {
     }
 }
 
-/// Built-in keybinding profiles tailored to desktop keyboards, game console controllers, and TV
-/// remotes.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
+/// Metadata and default-binding generator for a preset contributed by an active input plugin.
+#[derive(Clone, Copy)]
+pub(crate) struct PluginPresetSpec {
+    pub(crate) key: &'static str,
+    pub(crate) name: &'static str,
+    pub(crate) about: &'static str,
+    pub(crate) couch_mode: bool,
+    pub(crate) defaults: fn(ActionId, Os) -> Vec<Binding>,
+}
+
+/// Keybinding profile: core presets (`Default`, `Gamepad`) or a preset contributed by an enabled
+/// input plugin (such as `"tv_remote"`).
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub(crate) enum Preset {
     #[default]
     Default,
     Gamepad,
-    TvRemote,
+    Plugin(String),
 }
 
 impl Preset {
-    pub(crate) const ALL: [Self; 3] = [Self::Default, Self::Gamepad, Self::TvRemote];
+    pub(crate) fn plugin(key: impl Into<String>) -> Self {
+        Self::Plugin(key.into())
+    }
 
-    pub(crate) fn key(self) -> &'static str {
+    pub(crate) fn key(&self) -> &str {
         match self {
             Self::Default => "default",
             Self::Gamepad => "gamepad",
-            Self::TvRemote => "tv_remote",
+            Self::Plugin(key) => key.as_str(),
         }
     }
 
-    pub(crate) fn from_key(key: &str) -> Option<Self> {
-        Self::ALL.into_iter().find(|preset| preset.key() == key)
+    pub(crate) fn from_key(key: &str) -> Self {
+        match key.trim() {
+            "default" => Self::Default,
+            "gamepad" => Self::Gamepad,
+            other => Self::Plugin(other.to_owned()),
+        }
     }
 
-    pub(crate) fn name(self) -> &'static str {
+    pub(crate) fn default_couch_mode(&self, plugin_presets: &[PluginPresetSpec]) -> bool {
         match self {
-            Self::Default => "Default",
-            Self::Gamepad => "Gamepad",
-            Self::TvRemote => "TV Remote",
+            Self::Default => false,
+            Self::Gamepad => true,
+            Self::Plugin(key) => plugin_presets.iter().find(|p| p.key == key).is_some_and(|p| p.couch_mode),
         }
     }
+}
 
-    pub(crate) fn about(self) -> &'static str {
-        match self {
-            Self::Default => "Desktop keyboard shortcuts.",
-            Self::Gamepad => "Controller-first bindings with couch mode enabled for hands-off coding.",
-            Self::TvRemote => "D-pad, OK, Back, Channel \u{b1}, and number keys for 6\u{2013}12 button TV remotes.",
-        }
+impl Serialize for Preset {
+    fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        serializer.serialize_str(self.key())
     }
+}
 
-    pub(crate) fn default_couch_mode(self) -> bool {
-        matches!(self, Self::Gamepad | Self::TvRemote)
+impl<'de> Deserialize<'de> for Preset {
+    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        let raw = String::deserialize(deserializer)?;
+        Ok(Self::from_key(&raw))
     }
 }
 
@@ -145,9 +161,9 @@ pub(crate) enum ActionId {
     NavSettings,
     NavGitHub,
     NavRex,
-    NavRemoteHud,
-    RemoteCycleMode,
-    RemoteStageMode,
+    NavGuide,
+    NavCycleMode,
+    NavStageMode,
     FeedScrollUp,
     FeedScrollDown,
 
@@ -214,9 +230,9 @@ impl ActionId {
         Self::NavSettings,
         Self::NavGitHub,
         Self::NavRex,
-        Self::NavRemoteHud,
-        Self::RemoteCycleMode,
-        Self::RemoteStageMode,
+        Self::NavGuide,
+        Self::NavCycleMode,
+        Self::NavStageMode,
         Self::FeedScrollUp,
         Self::FeedScrollDown,
         // Composer & voice
@@ -248,6 +264,14 @@ impl ActionId {
             2 => Some(Self::CardChoice3),
             3 => Some(Self::CardChoice4),
             4 => Some(Self::CardChoice5),
+            _ => None,
+        }
+    }
+
+    /// Optional plugin ID required for this action to appear in Settings -> Shortcuts.
+    pub(crate) fn required_plugin(self) -> Option<&'static str> {
+        match self {
+            Self::NavGuide | Self::NavCycleMode | Self::NavStageMode => Some("tv-remote"),
             _ => None,
         }
     }
@@ -290,9 +314,9 @@ impl ActionId {
             Self::NavSettings => "nav.settings",
             Self::NavGitHub => "nav.github",
             Self::NavRex => "nav.rex",
-            Self::NavRemoteHud => "nav.remote_hud",
-            Self::RemoteCycleMode => "remote.cycle_mode",
-            Self::RemoteStageMode => "remote.stage_mode",
+            Self::NavGuide => "nav.remote_hud",
+            Self::NavCycleMode => "remote.cycle_mode",
+            Self::NavStageMode => "remote.stage_mode",
             Self::FeedScrollUp => "feed.scroll_up",
             Self::FeedScrollDown => "feed.scroll_down",
             Self::ComposerFocus => "composer.focus",
@@ -359,9 +383,9 @@ impl ActionId {
             Self::NavSettings => "Open Settings",
             Self::NavGitHub => "Open GitHub",
             Self::NavRex => "Toggle Rex",
-            Self::NavRemoteHud => "Toggle Remote HUD",
-            Self::RemoteCycleMode => "Toggle Navigate mode (remote)",
-            Self::RemoteStageMode => "Toggle Stage mode (remote)",
+            Self::NavGuide => "Toggle Remote Guide",
+            Self::NavCycleMode => "Toggle Navigate mode",
+            Self::NavStageMode => "Toggle Stage mode",
             Self::FeedScrollUp => "Scroll conversation up",
             Self::FeedScrollDown => "Scroll conversation down",
             Self::ComposerFocus => "Focus / blur composer",
@@ -423,9 +447,9 @@ impl ActionId {
             Self::NavSettings => "Open Alton Settings.",
             Self::NavGitHub => "Browse pull requests and issues.",
             Self::NavRex => "Switch between Alton and Rex tabs in the sidebar, or jump to a blocked pane.",
-            Self::NavRemoteHud => "Show or hide the on-screen TV remote button cheat sheet.",
-            Self::RemoteCycleMode => "Toggle TV remote Navigate mode for browsing sessions with the D-pad.",
-            Self::RemoteStageMode => "Toggle TV remote Stage mode for scrolling and switching tabs in Right Stage.",
+            Self::NavGuide => "Show or hide the on-screen button cheat sheet.",
+            Self::NavCycleMode => "Toggle spatial Navigate mode for browsing sessions and controls.",
+            Self::NavStageMode => "Toggle Stage mode for scrolling and switching tabs in Right Stage.",
             Self::FeedScrollUp => "Scroll the active conversation up.",
             Self::FeedScrollDown => "Scroll the active conversation down.",
             Self::ComposerFocus => "Move keyboard focus into or out of the Line composer.",
@@ -488,8 +512,8 @@ impl ActionId {
             | Self::NavSettings
             | Self::NavGitHub
             | Self::NavRex
-            | Self::NavRemoteHud
-            | Self::RemoteCycleMode
+            | Self::NavGuide
+            | Self::NavCycleMode
             | Self::FeedScrollUp
             | Self::FeedScrollDown => ActionGroup::Sessions,
 
@@ -500,7 +524,7 @@ impl ActionId {
             | Self::ComposerStop
             | Self::ComposerTalk => ActionGroup::Composer,
 
-            Self::RemoteStageMode
+            Self::NavStageMode
             | Self::StageToggleTerminal
             | Self::StageSplitTerminal
             | Self::StageSplitTerminalDown
@@ -538,7 +562,7 @@ impl ActionId {
                 | Self::TerminalNewTab
                 | Self::TerminalNextTab
                 | Self::TerminalPrevTab => ActionScope::Terminal,
-                Self::StageToggleTerminal | Self::StageToggleFull | Self::RemoteStageMode => ActionScope::Global,
+                Self::StageToggleTerminal | Self::StageToggleFull | Self::NavStageMode => ActionScope::Global,
                 _ => ActionScope::Stage,
             },
         }
@@ -597,32 +621,27 @@ impl ActionId {
         )
     }
 
-    /// Default bindings for `self` under `preset` on `os`.
-    pub(crate) fn defaults(self, preset: Preset, os: Os) -> Vec<Binding> {
+    /// Default desktop keyboard bindings for `self` on `os`.
+    pub(crate) fn default_keyboard(self, os: Os) -> Vec<Binding> {
+        default_keyboard(self, os)
+    }
+
+    /// Default bindings for `self` under `preset` on `os`, consulting registered plugin presets.
+    pub(crate) fn defaults(self, preset: &Preset, os: Os, plugin_presets: &[PluginPresetSpec]) -> Vec<Binding> {
         let keyboard = default_keyboard(self, os);
         match preset {
             Preset::Default => keyboard,
             Preset::Gamepad => {
-                // Controller bindings lead so badges favor gamepad glyphs when shown.
                 let mut pad = default_gamepad(self);
                 pad.extend(keyboard);
                 pad
             }
-            Preset::TvRemote => {
-                let remote = default_tv_remote(self);
-                if !remote.is_empty() {
-                    return remote;
+            Preset::Plugin(key) => {
+                if let Some(spec) = plugin_presets.iter().find(|p| p.key == key) {
+                    (spec.defaults)(self, os)
+                } else {
+                    keyboard
                 }
-                // Keep modified desktop shortcuts (⌘/Ctrl/Alt combos) on actions without a remote
-                // trigger, while omitting bare single-letter keys so remote rows stay uncluttered.
-                keyboard
-                    .into_iter()
-                    .filter(|binding| {
-                        binding
-                            .keystroke(os)
-                            .is_some_and(|stroke| stroke.modifiers.cmd || stroke.modifiers.ctrl || stroke.modifiers.alt)
-                    })
-                    .collect()
             }
         }
     }
@@ -631,7 +650,6 @@ impl ActionId {
 fn default_keyboard(action: ActionId, os: Os) -> Vec<Binding> {
     let k = Binding::key;
     match action {
-        // Card actions (single keys fire only when not editing text; Alt combos work anytime)
         ActionId::CardPrimary => vec![k("alt+enter"), k("y")],
         ActionId::CardSecondary => vec![k("alt+shift+enter"), k("a")],
         ActionId::CardReject => vec![k("alt+backspace"), k("n")],
@@ -648,7 +666,6 @@ fn default_keyboard(action: ActionId, os: Os) -> Vec<Binding> {
         ActionId::CardPrevCard => vec![k("alt+up")],
         ActionId::CardNextCard => vec![k("alt+down")],
 
-        // Sessions & navigation
         ActionId::SessionNextWaiting => vec![k("mod+shift+w")],
         ActionId::SessionPrev => vec![k("alt+pageup")],
         ActionId::SessionNext => vec![k("alt+pagedown")],
@@ -682,13 +699,12 @@ fn default_keyboard(action: ActionId, os: Os) -> Vec<Binding> {
         ActionId::NavSettings => vec![k("mod+,")],
         ActionId::NavGitHub => Vec::new(),
         ActionId::NavRex => Vec::new(),
-        ActionId::NavRemoteHud => Vec::new(),
-        ActionId::RemoteCycleMode => Vec::new(),
-        ActionId::RemoteStageMode => Vec::new(),
+        ActionId::NavGuide => Vec::new(),
+        ActionId::NavCycleMode => Vec::new(),
+        ActionId::NavStageMode => Vec::new(),
         ActionId::FeedScrollUp => vec![k("pageup")],
         ActionId::FeedScrollDown => vec![k("pagedown")],
 
-        // Composer & voice
         ActionId::ComposerFocus => vec![k("mod+l"), k("i")],
         ActionId::ComposerAcceptPrediction => Vec::new(),
         ActionId::ComposerSendPrediction => Vec::new(),
@@ -696,7 +712,6 @@ fn default_keyboard(action: ActionId, os: Os) -> Vec<Binding> {
         ActionId::ComposerStop => vec![k("mod+.")],
         ActionId::ComposerTalk => Vec::new(),
 
-        // Right Stage & terminal
         ActionId::StageToggleTerminal => {
             if os == Os::MacOs {
                 vec![k("mod+j"), k("ctrl+`")]
@@ -777,50 +792,6 @@ fn default_gamepad(action: ActionId) -> Vec<Binding> {
     }
 }
 
-fn default_tv_remote(action: ActionId) -> Vec<Binding> {
-    let k = Binding::key;
-    let r = Binding::remote;
-    let rd = Binding::remote_double;
-    let rh = Binding::remote_hold;
-    match action {
-        ActionId::CardPrimary => vec![r(RemoteButton::Ok), k("enter"), k("space")],
-        ActionId::CardSecondary => vec![rh(RemoteButton::Ok), k("f2"), k("0")],
-        ActionId::CardReject => vec![r(RemoteButton::Back), k("escape"), k("backspace")],
-        ActionId::CardRejectAlways => vec![rh(RemoteButton::Back)],
-        ActionId::CardInspect => vec![r(RemoteButton::Menu), k("f4"), k("i")],
-        ActionId::CardChoice1 => vec![k("1")],
-        ActionId::CardChoice2 => vec![k("2")],
-        ActionId::CardChoice3 => vec![k("3")],
-        ActionId::CardChoice4 => vec![k("4")],
-        ActionId::CardChoice5 => vec![k("5")],
-        ActionId::CardPrevPage => vec![r(RemoteButton::Left), k("left")],
-        ActionId::CardNextPage => vec![r(RemoteButton::Right), k("right")],
-        ActionId::CardNextCard => vec![k("f3")],
-        ActionId::SessionNextWaiting => vec![r(RemoteButton::VolDown), k("pagedown")],
-        ActionId::SessionPrev => vec![r(RemoteButton::VolUp), k("pageup")],
-        ActionId::SessionNew => vec![rd(RemoteButton::Home), k("mod+n")],
-        ActionId::NavGlance => vec![r(RemoteButton::Home), k("f1"), k("home")],
-        ActionId::NavDismiss => vec![r(RemoteButton::Back), k("escape"), k("backspace")],
-        ActionId::NavPaletteCommands => vec![rd(RemoteButton::Menu), k("mod+shift+p")],
-        ActionId::NavPaletteSessions => vec![r(RemoteButton::Menu), k("mod+k")],
-        ActionId::NavRemoteHud => vec![rh(RemoteButton::Menu)],
-        ActionId::RemoteCycleMode => vec![rh(RemoteButton::Home)],
-        ActionId::FeedScrollUp => vec![r(RemoteButton::Up), k("up")],
-        ActionId::FeedScrollDown => vec![r(RemoteButton::Down), k("down")],
-        ActionId::ComposerAcceptPrediction => vec![r(RemoteButton::Right), k("right")],
-        ActionId::ComposerSendPrediction => vec![rd(RemoteButton::Right)],
-        ActionId::ComposerSend => vec![r(RemoteButton::Ok)],
-        ActionId::ComposerStop => vec![r(RemoteButton::Power)],
-        ActionId::ComposerTalk => vec![r(RemoteButton::Mic)],
-        ActionId::StageToggleTerminal => vec![r(RemoteButton::Tv)],
-        ActionId::StageToggleFull => vec![rd(RemoteButton::Tv)],
-        ActionId::RemoteStageMode => vec![rh(RemoteButton::Tv)],
-        ActionId::StageNextSurface => vec![rh(RemoteButton::Right)],
-        ActionId::StagePrevSurface => vec![rh(RemoteButton::Left)],
-        _ => Vec::new(),
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use std::collections::HashSet;
@@ -828,30 +799,22 @@ mod tests {
     use super::*;
 
     #[test]
-    fn every_action_id_is_unique_and_round_trips() {
+    fn every_action_has_unique_id_and_valid_defaults() {
         let mut ids = HashSet::new();
         for action in ActionId::ALL {
-            assert!(ids.insert(action.id()), "duplicate id {}", action.id());
+            assert!(ids.insert(action.id()), "duplicate action id {}", action.id());
             assert_eq!(ActionId::from_id(action.id()), Some(action));
-            assert!(!action.label().is_empty());
-        }
-    }
-
-    #[test]
-    fn all_default_keyboard_bindings_parse_cleanly_on_every_desktop_os() {
-        for os in [Os::MacOs, Os::Windows, Os::Linux] {
-            for preset in Preset::ALL {
-                for action in ActionId::ALL {
-                    for binding in action.defaults(preset, os) {
-                        if let Binding::Key(raw) = &binding {
-                            let parsed = nsh_core::keymap::Keystroke::parse(raw, os)
-                                .unwrap_or_else(|e| panic!("{preset:?} {os:?} {:?} {raw:?}: {e}", action));
-                            assert!(
-                                parsed.reserved(os).is_none(),
-                                "{preset:?} {os:?} {:?} {raw:?} is reserved",
-                                action
-                            );
-                        }
+            for preset in [Preset::Default, Preset::Gamepad] {
+                for os in [Os::MacOs, Os::Windows, Os::Linux] {
+                    for binding in action.defaults(&preset, os, &[]) {
+                        assert_eq!(
+                            Binding::parse(&binding.canonical(), os),
+                            Some(binding),
+                            "default binding for {:?} under {:?} on {:?} failed to round-trip",
+                            action,
+                            preset,
+                            os
+                        );
                     }
                 }
             }

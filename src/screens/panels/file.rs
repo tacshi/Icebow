@@ -16,11 +16,11 @@ use nsh_core::{
 use crate::{
     desk::Desk,
     host::{Host, OpenedFile, Saved, is_safe_os_open},
-    keybindings::RemoteNavZone,
+    keybindings::NavZone,
     prefs::{Prefs, RemoteEditor},
     stage::{Presentation, Surface, SurfaceContext, SurfaceId, SurfaceScope, SurfaceSpec},
     ui::{
-        Corner, Icon, Ink, RemoteFocusable, STRONG, Size, Type, Variant, corner, file_size, icon_of, icon_text_button,
+        Corner, Icon, Ink, NavFocusable, STRONG, Size, Type, Variant, corner, file_size, icon_of, icon_text_button,
         ink, is_shell_language, label, mono, note, reading_document, reply_card, small_icon_button,
         small_icon_button_of, waiting,
     },
@@ -606,8 +606,8 @@ impl Surface for FileSurface {
                         host.run(&open.session, file.text.into());
                     }
                 };
-                small_icon_button(Icon::Run, || "Run".into()).on_press(do_run).remote_focus_scoped(
-                    RemoteNavZone::Stage,
+                small_icon_button(Icon::Run, || "Run".into()).on_press(do_run).nav_focus_scoped(
+                    NavZone::Stage,
                     0,
                     400,
                     false,
@@ -639,7 +639,7 @@ impl Surface for FileSurface {
                     move || if copied.get() { "Copied".into() } else { "Copy".into() },
                 )
                 .on_press(do_copy)
-                .remote_focus_scoped(RemoteNavZone::Stage, 0, 420, false, move || {
+                .nav_focus_scoped(NavZone::Stage, 0, 420, false, move || {
                     do_copy();
                     true
                 })
@@ -678,8 +678,8 @@ impl Surface for FileSurface {
                 )
                 .disabled(move || matches!(saved_state(), Some(Saved::Saving)))
                 .on_press(do_download)
-                .remote_focus_scoped_when(
-                    RemoteNavZone::Stage,
+                .nav_focus_scoped_when(
+                    NavZone::Stage,
                     0,
                     440,
                     false,
@@ -705,8 +705,8 @@ impl Surface for FileSurface {
                         host.reveal_opened_file();
                     }
                 };
-                small_icon_button(Icon::Folder, || "Show in folder".into()).on_press(do_reveal).remote_focus_scoped(
-                    RemoteNavZone::Stage,
+                small_icon_button(Icon::Folder, || "Show in folder".into()).on_press(do_reveal).nav_focus_scoped(
+                    NavZone::Stage,
                     0,
                     460,
                     false,
@@ -779,8 +779,8 @@ impl Surface for FileSurface {
                 })
                 .disabled(open_disabled)
                 .on_press(do_open)
-                .remote_focus_scoped_when(
-                    RemoteNavZone::Stage,
+                .nav_focus_scoped_when(
+                    NavZone::Stage,
                     0,
                     480,
                     false,

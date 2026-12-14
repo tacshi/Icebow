@@ -9,10 +9,10 @@ use nsh_core::{ModalPresentation, SheetDetent, color::Rgba, element::ImageSrc, p
 
 use super::menu::card;
 use crate::{
-    keybindings::{RemoteNavZone, remote_focus_scope},
+    keybindings::{NavZone, focus_scope},
     ui::{
         button::{
-            BarButton, RemoteFocusable, Size as ButtonSize, Variant, button, focus_ring, hint_on, small_icon_button,
+            BarButton, NavFocusable, Size as ButtonSize, Variant, button, focus_ring, hint_on, small_icon_button,
         },
         icons::{Icon, data_url},
         layout::{PageBar, stack, stacked},
@@ -270,8 +270,8 @@ fn popover_body(
                 .test_id("compact-now")
                 .disabled(working)
                 .on_press(move || on_run(CompactMode::Auto))
-                .remote_focus_ring_scoped_when(
-                    RemoteNavZone::Session,
+                .nav_focus_ring_scoped_when(
+                    NavZone::Session,
                     0,
                     0,
                     true,
@@ -287,8 +287,8 @@ fn popover_body(
                 .test_id("compact-reset")
                 .disabled(working)
                 .on_press(move || on_run(CompactMode::FreshHandoff))
-                .remote_focus_scoped_when(
-                    RemoteNavZone::Session,
+                .nav_focus_scoped_when(
+                    NavZone::Session,
                     0,
                     10,
                     false,
@@ -363,8 +363,8 @@ where
                 .into_element();
         }
 
-        let trigger = trigger_chip(snapshot, move || open.get()).remote_focus_scoped(
-            crate::keybindings::RemoteNavZone::Session,
+        let trigger = trigger_chip(snapshot, move || open.get()).nav_focus_scoped(
+            crate::keybindings::NavZone::Session,
             2,
             50,
             false,
@@ -387,8 +387,8 @@ where
                 .margin(px(tokens::MARGIN))
                 .trigger(trigger)
                 .child(dynamic(move || {
-                    remote_focus_scope(
-                        RemoteNavZone::Session,
+                    focus_scope(
+                        NavZone::Session,
                         move || open.get(),
                         true,
                         Some(Rc::new(move || {

@@ -12,7 +12,7 @@ use nsh_core::{color::rgb, prelude::*};
 
 use crate::timeline;
 use crate::ui::{
-    button::{RemoteFocusable, Size, Variant, button, focus_ring, pressable, small_icon_button},
+    button::{NavFocusable, Size, Variant, button, focus_ring, pressable, small_icon_button},
     icons::{Icon, icon, icon_of},
     layout::dialog_frame_with,
     motion,
@@ -862,8 +862,8 @@ fn refresh_button(
         .disabled(checking)
         .bind_motion(&spin)
         .on_press(on_refresh)
-        .remote_focus_scoped_when(
-            crate::keybindings::RemoteNavZone::Sidebar,
+        .nav_focus_scoped_when(
+            crate::keybindings::NavZone::Sidebar,
             2,
             20,
             false,
@@ -994,7 +994,7 @@ pub fn quota_strip(
             .focus_visible(focus_ring)
             .accessibility_label(move || Some(strip_spoken(&entries(), open.get())))
             .on_press(toggle)
-            .remote_focus_scoped(crate::keybindings::RemoteNavZone::Sidebar, 2, 10, false, move || {
+            .nav_focus_scoped(crate::keybindings::NavZone::Sidebar, 2, 10, false, move || {
                 toggle();
                 true
             })

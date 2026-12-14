@@ -15,11 +15,11 @@ use super::{github, panels::background, preview};
 use crate::{
     desk::Desk,
     host::Host,
-    keybindings::{RemoteMode, RemoteNavZone, remote_focus_scope},
+    keybindings::{NavMode, NavZone, focus_scope},
     stage::{Stage, SurfaceId},
     timeline,
     ui::{
-        BarButton, Corner, Icon, Ink, PullRequestChipStatus, RemoteFocusable, Running, STRONG, Size, Type, Variant,
+        BarButton, Corner, Icon, Ink, NavFocusable, PullRequestChipStatus, Running, STRONG, Size, Type, Variant,
         button as ui_button, corner, dialog_frame, fingers, glyph_tile, icon, icon_of, ink, label, pull_request_chip,
         running_chip, tile_row,
     },
@@ -483,7 +483,7 @@ fn lines(
         let primary = primary_row(if merged { Icon::Merged } else { kind_glyph }, kind_label, says, live, end)
             .accessibility_label(move || Some(SharedString::from(format!("{a11y_label}, {}", says()))))
             .on_press(move || activate_press())
-            .remote_focus_scoped(RemoteNavZone::Session, row_num, 0, row_num == 0, move || {
+            .nav_focus_scoped(NavZone::Session, row_num, 0, row_num == 0, move || {
                 activate_remote();
                 true
             });
@@ -505,7 +505,7 @@ fn lines(
                     ui_button(Variant::Default, Size::Xs, "Logs")
                         .accessibility_label("Open dev server logs")
                         .on_press(move || logs_press())
-                        .remote_focus_scoped(RemoteNavZone::Session, row_num, 10, false, move || {
+                        .nav_focus_scoped(NavZone::Session, row_num, 10, false, move || {
                             logs_remote();
                             true
                         })
@@ -520,7 +520,7 @@ fn lines(
                     ui_button(Variant::Danger, Size::Xs, "Stop")
                         .accessibility_label("Stop dev server")
                         .on_press(move || close_press())
-                        .remote_focus_scoped(RemoteNavZone::Session, row_num, 20, false, move || {
+                        .nav_focus_scoped(NavZone::Session, row_num, 20, false, move || {
                             close_remote();
                             true
                         })
@@ -529,7 +529,7 @@ fn lines(
                     ui_button(Variant::Ghost, Size::Xs, "Dismiss")
                         .accessibility_label("Dismiss ended dev server")
                         .on_press(move || close_press())
-                        .remote_focus_scoped(RemoteNavZone::Session, row_num, 20, false, move || {
+                        .nav_focus_scoped(NavZone::Session, row_num, 20, false, move || {
                             close_remote();
                             true
                         })
@@ -587,8 +587,8 @@ pub(super) fn button(host: impl Fn() -> Host + Copy + 'static, gh: github::Open)
                     .border_color(|| theme().border)
                     .child(label(NAME, Type::Step).font_weight(STRONG))
                     .child(label(count_text, Type::Micro).text_color(|| theme().muted_foreground));
-                remote_focus_scope(
-                    RemoteNavZone::Session,
+                focus_scope(
+                    NavZone::Session,
                     move || open.get(),
                     true,
                     Some(Rc::new(move || {
@@ -620,7 +620,7 @@ pub(super) fn button(host: impl Fn() -> Host + Copy + 'static, gh: github::Open)
                 .hover(|s| s.bg(|| theme().muted).text_color(|| theme().foreground))
                 .style_when(move || open.get(), |s| s.bg(|| theme().muted).text_color(|| theme().foreground))
                 .test_id("open-results")
-                .remote_focus_scoped(RemoteNavZone::Session, 0, 300, false, move || {
+                .nav_focus_scoped(NavZone::Session, 0, 300, false, move || {
                     open.update(|now| *now = !*now);
                     true
                 })
@@ -833,10 +833,10 @@ pub(super) fn running(host: Host, gh: github::Open, id: SessionId) -> impl IntoE
             running_chip(Running::Server, "Dev server", says, || None)
                 .test_id("dev-server-chip")
                 .on_press(open_server)
-                .remote_focus_scoped_when(RemoteNavZone::Session, 2, order, false, pane_focusable, move || {
+                .nav_focus_scoped_when(NavZone::Session, 2, order, false, pane_focusable, move || {
                     open_server();
                     if let Some(kb) = crate::keybindings::current_keybindings() {
-                        kb.focus_remote_zone(RemoteNavZone::Stage);
+                        kb.nav().focus_zone(NavZone::Stage);
                     }
                     true
                 })
@@ -858,10 +858,10 @@ pub(super) fn running(host: Host, gh: github::Open, id: SessionId) -> impl IntoE
             running_chip(Running::Task, "In the background", says, lasted)
                 .test_id("in-background")
                 .on_press(move || host.open_background(&id.get()))
-                .remote_focus_scoped_when(RemoteNavZone::Session, 2, 200, false, pane_focusable, move || {
+                .nav_focus_scoped_when(NavZone::Session, 2, 200, false, pane_focusable, move || {
                     host.open_background(&id.get());
                     if let Some(kb) = crate::keybindings::current_keybindings() {
-                        kb.set_remote_mode(RemoteMode::Session);
+                        kb.nav().set_mode(NavMode::Session);
                     }
                     true
                 })
@@ -883,8 +883,8 @@ pub(super) fn running(host: Host, gh: github::Open, id: SessionId) -> impl IntoE
             let open_this = move || {
                 branch_ci.with_untracked(|ci| open_checks(ci.as_ref()));
             };
-            running_chip(Running::Checks, "Checks", says, || None).on_press(open_this).remote_focus_scoped_when(
-                RemoteNavZone::Session,
+            running_chip(Running::Checks, "Checks", says, || None).on_press(open_this).nav_focus_scoped_when(
+                NavZone::Session,
                 2,
                 300,
                 false,
@@ -892,7 +892,7 @@ pub(super) fn running(host: Host, gh: github::Open, id: SessionId) -> impl IntoE
                 move || {
                     open_this();
                     if let Some(kb) = crate::keybindings::current_keybindings() {
-                        kb.set_remote_mode(RemoteMode::Session);
+                        kb.nav().set_mode(NavMode::Session);
                     }
                     true
                 },
@@ -918,7 +918,7 @@ pub(super) fn running(host: Host, gh: github::Open, id: SessionId) -> impl IntoE
                 let on_activate = move || {
                     open_this();
                     if let Some(kb) = crate::keybindings::current_keybindings() {
-                        kb.focus_remote_zone(RemoteNavZone::Stage);
+                        kb.nav().focus_zone(NavZone::Stage);
                     }
                     true
                 };
@@ -936,7 +936,7 @@ pub(super) fn running(host: Host, gh: github::Open, id: SessionId) -> impl IntoE
                     running_chip(Running::Checks, "Checks", says, || None)
                         .test_id("open-pull-request")
                         .on_press(open_this)
-                        .remote_focus_scoped_when(RemoteNavZone::Session, 2, order, true, pane_focusable, on_activate)
+                        .nav_focus_scoped_when(NavZone::Session, 2, order, true, pane_focusable, on_activate)
                         .into_element()
                 } else {
                     let chip = computed(move || {
@@ -949,7 +949,7 @@ pub(super) fn running(host: Host, gh: github::Open, id: SessionId) -> impl IntoE
                     pull_request_chip(status, says)
                         .test_id("open-pull-request")
                         .on_press(open_this)
-                        .remote_focus_scoped_when(RemoteNavZone::Session, 2, order, true, pane_focusable, on_activate)
+                        .nav_focus_scoped_when(NavZone::Session, 2, order, true, pane_focusable, on_activate)
                         .into_element()
                 }
             })
