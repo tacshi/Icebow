@@ -853,6 +853,45 @@ fn goal_coordinator_can_start_with_empty_text() {
 }
 
 #[test]
+fn goal_lead_can_update_and_complete_goal_via_mcp_tool() {
+    let (home, _host, own, updates) = on_its_own("goal-lead-update-goal-mcp");
+    let folder = home.join("workspace");
+    std::fs::create_dir_all(&folder).unwrap();
+    assert!(own.add_project(folder.to_str().unwrap()));
+    let project = alton_proto::ProjectId("p1".into());
+    assert!(own.does(Call::EditGoal {
+        project: project.clone(),
+        id: 0,
+        edit: alton_proto::GoalEdit::Create("Decouple TV remote".into()),
+    }));
+    let args = serde_json::json!({
+        "objective": "Move TV remote into an optional plugin.",
+        "complete": true,
+    });
+    assert!(own.does(Call::Send(Saying {
+        projects: vec![project.clone()],
+        goal: Some(1),
+        coordinate: true,
+        text: format!("use alton.update_goal {args}"),
+        ..Default::default()
+    })));
+    let done = sessions_when(&updates, |sessions| {
+        sessions.iter().any(|s| s.title.starts_with("use alton.update_goal") && s.state == SessionState::Done)
+    });
+    let lead = done.iter().find(|s| s.title.starts_with("use alton.update_goal")).expect("lead session");
+    let message = last_message(&home, &lead.id);
+    assert!(message.contains("marked complete"), "unexpected tool reply: {message}");
+    let (_peer, events) = device(&home);
+    let goal = until(&events, |event| match event {
+        Update::Projects(projects) => projects.iter().find(|p| p.id == project)?.goals.first().cloned(),
+        _ => None,
+    });
+    assert_eq!(goal.coordinator, Some(lead.id.clone()));
+    assert_eq!(goal.objective, "Move TV remote into an optional plugin.");
+    assert!(goal.completed);
+}
+
+#[test]
 fn orchestration_preserves_partial_results_when_one_worker_is_refused() {
     let (home, _host, own, updates) = on_its_own("orchestration-refusal");
     let look = serde_json::json!({"request":"Look around"});
