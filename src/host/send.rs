@@ -1,8 +1,10 @@
 use super::*;
 
-/// Lightweight goal membership summary for a session row or Glance tile.
+/// Lightweight goal membership summary for a session row, Glance tile, or feed context bar.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct SessionGoal {
+    pub id: i64,
+    pub project_id: ProjectId,
     pub title: SharedString,
     pub lead: bool,
     pub completed: bool,
@@ -11,7 +13,7 @@ pub(crate) struct SessionGoal {
 /// Finds the best goal matching `id` across `projects`, preferring open goals over completed ones
 /// and goals where `id` is the lead/coordinator over linked sessions.
 pub(super) fn pick_session_goal(projects: &[Project], id: &SessionId) -> Option<SessionGoal> {
-    let mut best: Option<((bool, bool), &alton_proto::Goal)> = None;
+    let mut best: Option<((bool, bool), &Project, &alton_proto::Goal)> = None;
     for project in projects {
         for goal in &project.goals {
             let lead = goal.coordinator.as_ref() == Some(id);
@@ -19,12 +21,14 @@ pub(super) fn pick_session_goal(projects: &[Project], id: &SessionId) -> Option<
                 continue;
             }
             let rank = (!goal.completed, lead);
-            if best.is_none_or(|(best_rank, _)| rank > best_rank) {
-                best = Some((rank, goal));
+            if best.is_none_or(|(best_rank, _, _)| rank > best_rank) {
+                best = Some((rank, project, goal));
             }
         }
     }
-    best.map(|((_, lead), goal)| SessionGoal {
+    best.map(|((_, lead), project, goal)| SessionGoal {
+        id: goal.id,
+        project_id: project.id.clone(),
         title: SharedString::from(goal.title.clone()),
         lead,
         completed: goal.completed,

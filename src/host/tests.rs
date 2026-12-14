@@ -700,18 +700,36 @@ fn pick_session_goal_prefers_open_over_completed_and_lead_over_linked() {
     // w1 is lead of a completed goal AND linked to an open goal -> open goal wins.
     assert_eq!(
         send::pick_session_goal(&projects, &sid("w1")),
-        Some(send::SessionGoal { title: "Open linked goal".into(), lead: false, completed: false })
+        Some(send::SessionGoal {
+            id: 2,
+            project_id: alton_proto::ProjectId("p1".into()),
+            title: "Open linked goal".into(),
+            lead: false,
+            completed: false,
+        })
     );
 
     // w2 only belongs to a completed goal -> returns completed goal.
     assert_eq!(
         send::pick_session_goal(&projects, &sid("w2")),
-        Some(send::SessionGoal { title: "Finished goal".into(), lead: false, completed: true })
+        Some(send::SessionGoal {
+            id: 1,
+            project_id: alton_proto::ProjectId("p1".into()),
+            title: "Finished goal".into(),
+            lead: false,
+            completed: true,
+        })
     );
 
     // w3 is linked to open goal #2 and lead of open goal #3 -> lead wins.
     assert_eq!(
         send::pick_session_goal(&projects, &sid("w3")),
-        Some(send::SessionGoal { title: "Open lead goal".into(), lead: true, completed: false })
+        Some(send::SessionGoal {
+            id: 3,
+            project_id: alton_proto::ProjectId("p1".into()),
+            title: "Open lead goal".into(),
+            lead: true,
+            completed: false,
+        })
     );
 }

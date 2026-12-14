@@ -272,8 +272,18 @@ pub(super) fn opened(
     id: Memo<SessionId>,
     field: LineField,
     gh: github::Open,
+    rex_open: super::super::panels::rex::Open,
+    goals_open: super::goals::Open,
 ) -> impl IntoElement {
-    opened_feed_live(desk, host, move || id.get(), field, gh, false)
+    let context_bar = super::goals::session_context_bar(desk, host, move || id.get(), goals_open, rex_open);
+    view().flex_1().min_h(px(0.0)).child(context_bar).child(opened_feed_live(
+        desk,
+        host,
+        move || id.get(),
+        field,
+        gh,
+        false,
+    ))
 }
 
 pub(super) fn opened_feed(

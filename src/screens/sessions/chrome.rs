@@ -176,10 +176,17 @@ pub(super) fn start_new_rex(desk: Desk, rex_open: rex::Open) {
     rex_open.start_creating(desk, target_host);
 }
 
-pub(super) fn new_session(desk: Desk, field: LineField, composing: Signal<bool>, rex_open: rex::Open) {
+pub(super) fn new_session(
+    desk: Desk,
+    field: LineField,
+    composing: Signal<bool>,
+    rex_open: rex::Open,
+    goals_open: super::goals::Open,
+) {
     batch(|| {
         desk.set_glancing(false);
         rex_open.close();
+        goals_open.close();
         if !desk.current().connected()
             && let Some(connected) = desk.hosts().into_iter().find(|host| host.has_host() && host.connected())
         {
