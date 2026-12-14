@@ -59,11 +59,13 @@ pub(crate) fn start_pcm_stream(
 }
 
 /// Signals end-of-audio on an active dictation session so a final transcript can finish cleanly.
-#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+#[cfg_attr(not(any(target_os = "macos", target_os = "ios")), allow(dead_code))]
 pub(crate) fn finish() {
     #[cfg(target_os = "macos")]
     macos::finish();
-    #[cfg(not(target_os = "macos"))]
+    #[cfg(target_os = "ios")]
+    ios::finish();
+    #[cfg(not(any(target_os = "macos", target_os = "ios")))]
     stop();
 }
 

@@ -486,7 +486,11 @@ where
         let going = computed(move || going.as_ref().is_some_and(|going| going()));
         let listening = move || talking.is_some_and(|sig| sig.get());
         let stops = move || !listening() && going.get() && empty();
-        let on_talk: Option<Rc<dyn Fn()>> = on_talk.map(Rc::from);
+        let line_owner = Owner::current();
+        let on_talk: Option<Rc<dyn Fn()>> = on_talk.map(|talk| {
+            let talk: Rc<dyn Fn()> = Rc::from(talk);
+            Rc::new(move || line_owner.run(|| talk())) as Rc<dyn Fn()>
+        });
         let can_talk = on_talk.is_some();
         let talks = move || !listening() && !stops() && can_talk && fingers && empty();
         let show_commit = move || !listening() || !empty();
@@ -964,6 +968,114 @@ mod tests {
 
         app.press("label:Send").unwrap();
         app.wait_for("text:sent:run the tests").unwrap();
+    }
+
+    #[test]
+    fn phone_voice_task_spawned_from_talk_press_survives_talk_button_unmount() {
+        use std::sync::{Mutex, OnceLock};
+
+        use nsh_core::platform::Os;
+        use nsh_engine::{EngineConfig, Root};
+        use nsh_testing::Headless;
+
+        static TX_SLOT: OnceLock<Mutex<Option<tokio::sync::mpsc::UnboundedSender<crate::voice::Event>>>> =
+            OnceLock::new();
+        let slot = TX_SLOT.get_or_init(|| Mutex::new(None));
+        *slot.lock().unwrap() = None;
+
+        #[component]
+        fn AsyncVoiceLine() -> impl IntoElement {
+            let draft = signal(String::new());
+            let listening = signal(false);
+            let voice_level = signal(0.0_f32);
+            let line = Line {
+                draft,
+                quotes: signal(Vec::new()),
+                predicts: || None,
+                asks: || "Say what you want\u{2026}",
+                field: LineField::default(),
+                ready: || true,
+                on_send: |_| {},
+                on_talk: Some(Box::new(move || {
+                    if listening.get_untracked() {
+                        if let Some(tx) = TX_SLOT.get().and_then(|m| m.lock().unwrap().clone()) {
+                            let _ = tx.send(crate::voice::Event::Final("hello from iphone".to_owned()));
+                            let _ = tx.send(crate::voice::Event::Stopped);
+                        }
+                        return;
+                    }
+                    let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
+                    *TX_SLOT.get().unwrap().lock().unwrap() = Some(tx);
+                    // Spawn without explicitly capturing an outer owner — Line must run `on_talk`
+                    // under its own stable owner so unmounting the Talk button does not cancel it.
+                    drop(spawn(async move {
+                        while let Some(ev) = rx.recv().await {
+                            match ev {
+                                crate::voice::Event::Started => listening.set(true),
+                                crate::voice::Event::Level(level) => voice_level.set(level),
+                                crate::voice::Event::Partial(text) => draft.set(text),
+                                crate::voice::Event::Final(text) => {
+                                    draft.set(text);
+                                    listening.set(false);
+                                }
+                                crate::voice::Event::Stopped => {
+                                    listening.set(false);
+                                    break;
+                                }
+                                crate::voice::Event::Error(_) => break,
+                            }
+                        }
+                    }));
+                })),
+                talking: Some(listening),
+                voice_level: Some(voice_level),
+                stop: None,
+                over: None,
+                has_files: None,
+                on_files: None,
+                on_choose_files: None,
+                takes_return: None,
+                naming: None,
+                picture_at: None,
+                spell_check: None,
+            }
+            .build(None::<View>, None::<View>, None::<View>);
+            view()
+                .w_full()
+                .p_4()
+                .child(line)
+                .child(text(move || format!("level:{:.1}", voice_level.get())))
+                .child(text(move || format!("draft:{}", draft.get())))
+        }
+
+        let mut config = EngineConfig::new(Root::of::<AsyncVoiceLine>());
+        config.environment.os = Os::Ios;
+        config.viewport = Size::new(Points(390.0), Points(844.0));
+        let mut app = Headless::start(config).unwrap();
+        app.wait_for("label:Talk").unwrap();
+
+        app.press("label:Talk").unwrap();
+        let tx = loop {
+            if let Some(tx) = slot.lock().unwrap().clone() {
+                break tx;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        };
+
+        // Started unmounts the Talk button (`show_commit` flips false while draft is empty).
+        tx.send(crate::voice::Event::Started).unwrap();
+        app.wait_for("label:Stop listening").unwrap();
+
+        // Subsequent Level and Partial events must still arrive on the spawned task!
+        tx.send(crate::voice::Event::Level(0.8)).unwrap();
+        app.wait_for("text:level:0.8").unwrap();
+        tx.send(crate::voice::Event::Partial("hello".to_owned())).unwrap();
+        app.wait_for("text:draft:hello").unwrap();
+
+        // A single press on Done finishes cleanly and updates to the Final transcript.
+        app.press("label:Stop listening").unwrap();
+        app.wait_for("text:draft:hello from iphone").unwrap();
+        app.wait_for("label:Talk").unwrap();
     }
 
     #[test]
