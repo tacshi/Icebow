@@ -13,6 +13,7 @@ mod sync;
 mod terminal;
 mod wire;
 
+pub use control::checks;
 pub use control::{
     Answer, Brought, Call, ConsultSidecar, Delivery, Frame, Item, Mention, Point, Quote, Saying, StepDetail, StepFile,
     StepKind, StepStatus, StepSubagent, Todo, TodoState,

@@ -183,8 +183,11 @@ fn host_installs_and_runs_sqlite_viewer_and_preview_tunnel_plugins_end_to_end() 
     let mem_summary: PluginSummary = serde_json::from_value(added_mem["plugin"].clone()).unwrap();
     assert_eq!(mem_summary.id, "repo-memory");
     assert_eq!(mem_summary.canvases, vec!["notes"]);
-    assert_eq!(mem_summary.interceptors, vec!["session.turn.before"]);
+    assert_eq!(mem_summary.interceptors, vec!["session.compact.before", "session.turn.before"]);
     assert!(mem_summary.hooks.contains(&"ci.failed".to_owned()));
+    assert!(mem_summary.hooks.contains(&"ci.passed".to_owned()));
+    assert!(mem_summary.hooks.contains(&"pr.merged".to_owned()));
+    assert!(mem_summary.hooks.contains(&"completion.accepted".to_owned()));
 
     let remembered = alton_client::ask_once(
         &home,

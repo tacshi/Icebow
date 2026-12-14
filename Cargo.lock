@@ -105,7 +105,6 @@ dependencies = [
  "rqrr",
  "serde",
  "serde_json",
- "shell-words",
  "tokio",
  "windows",
 ]
@@ -162,6 +161,7 @@ dependencies = [
  "miniz_oxide 0.9.1",
  "serde",
  "serde_json",
+ "shell-words",
 ]
 
 [[package]]

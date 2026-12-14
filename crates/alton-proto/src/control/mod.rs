@@ -1,3 +1,5 @@
+pub mod checks;
+
 use std::collections::BTreeMap;
 
 use serde::{Deserialize, Serialize};

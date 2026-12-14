@@ -1022,9 +1022,14 @@ result, evidence, and unresolved decisions. Leave acceptance and goal completion
         let folders = self.folders(session)?;
         let git = folders.iter().any(|folder| files::is_repository(folder));
         let github = self.setup.github() && folders.iter().any(|folder| files::repo_slug(folder).is_some());
-        let has = Has { tools: tool.is_some(), git, handed: &outbox, received: &inbox };
-        let mut told = self.setup.told(&has);
         let role_meta = self.store().summary(session)?.and_then(|summary| summary.role);
+        let project_brief = if role_meta.is_none() {
+            self.store().project_intelligence(session).unwrap_or_default()
+        } else {
+            String::new()
+        };
+        let has = Has { tools: tool.is_some(), git, handed: &outbox, received: &inbox, project: &project_brief };
+        let mut told = self.setup.told(&has);
         let read_only = role_meta.as_ref().is_some_and(|r| r.access == alton_proto::SidecarAccess::ReadOnly);
         let before = if turn > 1 {
             let now = match &ask {
@@ -1118,13 +1123,13 @@ result, evidence, and unresolved decisions. Leave acceptance and goal completion
                 armed: true,
             };
             let mut start = start;
-            let ready = match prepare {
+            let initial_project = match prepare {
                 Some(branching) => host.prepare_apart(&session, branching, &mut start).await,
-                None => true,
+                None => Some(project_brief),
             };
-            if ready {
+            if let Some(initial_project) = initial_project {
                 host.plugin_before_agent_spawn(&session, &agent_name, &mut start).await;
-                host.attend(&session, id, command, start, asked).await;
+                host.attend(&session, id, command, start, asked, initial_project).await;
             }
             guard.armed = false;
             host.agent_exited(session, id, browser).await;
@@ -1133,9 +1138,14 @@ result, evidence, and unresolved decisions. Leave acceptance and goal completion
     }
 
     /// Makes the worktrees a new session works in, after its first message was answered, and points
-    /// `start` at them. False when the session is not to start after all: it was stopped or
+    /// `start` at them. `None` when the session is not to start after all: it was stopped or
     /// archived meanwhile, or making them failed, which stops it with why.
-    async fn prepare_apart(self: &Arc<Self>, session: &SessionId, branching: Branching, start: &mut Start) -> bool {
+    async fn prepare_apart(
+        self: &Arc<Self>,
+        session: &SessionId,
+        branching: Branching,
+        start: &mut Start,
+    ) -> Option<String> {
         let (host, apart) = (self.clone(), session.clone());
         let made = tokio::task::spawn_blocking(move || host.work_apart(&apart, &branching)).await;
         let folders = match made {
@@ -1148,16 +1158,27 @@ result, evidence, and unresolved decisions. Leave acceptance and goal completion
             Err(why) => {
                 let _ =
                     self.asking.end(session, SessionState::Stopped, &format!("Could not make its worktree: {why:#}"));
-                return false;
+                return None;
             }
         };
         let summary = self.store().summary(session).ok().flatten();
         if !summary.as_ref().is_some_and(|now| now.state == SessionState::Running) {
-            return false;
+            return None;
         }
         let git = folders.iter().any(|folder| files::is_repository(folder));
         let github = self.setup.github() && folders.iter().any(|folder| files::repo_slug(folder).is_some());
-        let has = Has { tools: start.tool.is_some(), git, handed: &start.outbox, received: &start.inbox };
+        let project_brief = if summary.as_ref().is_some_and(|s| s.role.is_some()) {
+            String::new()
+        } else {
+            self.store().project_intelligence(session).unwrap_or_default()
+        };
+        let has = Has {
+            tools: start.tool.is_some(),
+            git,
+            handed: &start.outbox,
+            received: &start.inbox,
+            project: &project_brief,
+        };
         start.told = self.setup.told(&has);
         let mut disabled_tools = self.setup.profile_for(session).map(|p| p.disabled_tools).unwrap_or_default();
         if let Some(sidecar) = summary.as_ref().and_then(|s| s.role.as_ref()) {
@@ -1173,10 +1194,10 @@ result, evidence, and unresolved decisions. Leave acceptance and goal completion
         start.disabled_tools = disabled_tools;
         start.folders = folders;
         if !self.plugin_prepare_worktree(session, start).await {
-            return false;
+            return None;
         }
         self.busy(session, |busy| busy.told = None);
-        true
+        Some(project_brief)
     }
 
     fn has_paired_computers(&self) -> bool {
@@ -1267,6 +1288,7 @@ result, evidence, and unresolved decisions. Leave acceptance and goal completion
         command: Option<Vec<String>>,
         start: Start,
         mut asked: mpsc::UnboundedReceiver<Ask>,
+        initial_project: String,
     ) {
         let browser = start.browser.clone();
         let (to_agent, asks) = mpsc::unbounded_channel();
@@ -1280,6 +1302,7 @@ result, evidence, and unresolved decisions. Leave acceptance and goal completion
         // again a while after, so what it changed shows while it works, not only once it ends.
         let mut stepped: Option<u64> = None;
         let mut last_goals = String::new();
+        let mut last_project = initial_project;
         let mut active_origin: Option<String> = None;
         let mut out_task: Option<tokio::task::JoinHandle<()>> = None;
         let mut looks = tokio::time::interval(LOOK_AGAIN);
@@ -1314,6 +1337,7 @@ result, evidence, and unresolved decisions. Leave acceptance and goal completion
                         active_origin = origin_plugin;
                         self.keep_before(session, turn, turn > 1 && of.is_none()).await;
                         let mut text = self.plugin_before_turn(session, turn, text, active_origin.as_deref()).await;
+                        text = self.refresh_project_context(session, text, &mut last_project);
                         if let Ok(goals) = self.store().goal_context(session) && goals != last_goals {
                             text.push_str("\n\nCurrent project goals (reference only):\n");
                             text.push_str(if goals.is_empty() { "None" } else { &goals });
@@ -1325,6 +1349,7 @@ result, evidence, and unresolved decisions. Leave acceptance and goal completion
                     }
                     Some(Ask::Compact { turn, compaction_id, instructions, mode, chosen }) => {
                         last_goals.clear();
+                        last_project.clear();
                         let instructions = self.plugin_before_compact(session, mode, instructions).await;
                         let _ = to_agent.as_ref().map(|to| {
                             to.send(Ask::Compact { turn, compaction_id, instructions, mode, chosen })
@@ -1872,6 +1897,7 @@ result, evidence, and unresolved decisions. Leave acceptance and goal completion
     ) -> Result<()> {
         let timed = self.store().review_completion(session, turn, answer, previous, accepted)?;
         self.tell(Change::Item { session: session.clone(), timed });
+        self.plugin_completion_reviewed(session, turn, accepted);
         Ok(())
     }
 

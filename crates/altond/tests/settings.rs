@@ -1606,4 +1606,103 @@ mod sidecars {
         assert_eq!(summary.turns, 2);
         assert_eq!(summary.state, SessionState::Done);
     }
+
+    #[test]
+    fn shared_project_context_reaches_spawn_refreshes_on_new_sibling_work_and_respects_off_toggle() {
+        let home = super::home("project-intel");
+        let repo = home.join("acme-repo");
+        std::fs::create_dir_all(&repo).unwrap();
+        let _host = super::common::host_with_agent(&home);
+        let (own, updates) = super::device(&home);
+        super::connected(&updates);
+
+        assert!(own.does(Call::AddProject { path: repo.to_string_lossy().into_owned() }));
+        let project = until(&updates, |u| match u {
+            Update::Projects(list) => list.first().map(|p| p.id.clone()),
+            _ => None,
+        });
+
+        // Start session 1 in the project with an open goal so session 1 starts clean, then session 2 sees session 1.
+        assert!(own.does(Call::EditGoal {
+            project: project.clone(),
+            id: 0,
+            edit: alton_proto::GoalEdit::Create("Ship offline mode".into()),
+        }));
+        until(&updates, |u| match u {
+            Update::Projects(list) if list.first().is_some_and(|p| !p.goals.is_empty()) => Some(()),
+            _ => None,
+        });
+
+        assert!(own.send("Say what were you told", std::slice::from_ref(&project), None, None));
+        let s1 = until(&updates, |u| match u {
+            Update::Started(id) => Some(id.clone()),
+            _ => None,
+        });
+        let told_s1 = until(&updates, |u| match u {
+            Update::Message { session, text, .. } if *session == s1 && text.starts_with("Told: ") => Some(text.clone()),
+            _ => None,
+        });
+        assert!(told_s1.contains("Observed context from other sessions in this project"), "{told_s1}");
+        assert!(told_s1.contains("Ship offline mode"), "{told_s1}");
+
+        sessions_when(&updates, |list| list.iter().any(|s| s.id == s1 && s.state == SessionState::Done));
+
+        // Now start a sibling session s2 that runs a check command (`show the command`), while s1 stays alive!
+        assert!(own.send("show the command", std::slice::from_ref(&project), None, None));
+        let s2 = until(&updates, |u| match u {
+            Update::Started(id) if *id != s1 => Some(id.clone()),
+            _ => None,
+        });
+        sessions_when(&updates, |list| list.iter().any(|s| s.id == s2 && s.state == SessionState::Done));
+
+        // Add a second project goal while s1 stays alive, then verify Turn 2 on s1 receives a `<project_context>` delta update!
+        assert!(own.does(Call::EditGoal {
+            project: project.clone(),
+            id: 0,
+            edit: alton_proto::GoalEdit::Create("Audit latency".into()),
+        }));
+        until(&updates, |u| match u {
+            Update::Projects(list) if list.first().is_some_and(|p| p.goals.len() >= 2) => Some(()),
+            _ => None,
+        });
+
+        assert!(own.send("echo prompt: check turn 2", &[], Some(&s1), None));
+        let echoed_t2 = until(&updates, |u| match u {
+            Update::Message { session, text, .. } if *session == s1 && text.contains("check turn 2") => {
+                Some(text.clone())
+            }
+            _ => None,
+        });
+        assert!(echoed_t2.contains("<project_context>") && echoed_t2.contains("Audit latency"), "{echoed_t2}");
+        sessions_when(&updates, |list| {
+            list.iter().any(|s| s.id == s1 && s.turns == 2 && s.state == SessionState::Done)
+        });
+
+        // Turn 3 with no project changes does NOT repeat `<project_context>`.
+        assert!(own.send("echo prompt: check turn 3", &[], Some(&s1), None));
+        let echoed_t3 = until(&updates, |u| match u {
+            Update::Message { session, text, .. } if *session == s1 && text.contains("check turn 3") => {
+                Some(text.clone())
+            }
+            _ => None,
+        });
+        assert!(!echoed_t3.contains("<project_context>"), "unchanged brief must not repeat: {echoed_t3}");
+        sessions_when(&updates, |list| {
+            list.iter().any(|s| s.id == s1 && s.turns == 3 && s.state == SessionState::Done)
+        });
+
+        // Turning off `instruction-off:project` hides shared project context from new sessions.
+        assert!(own.does(super::set("instruction-off:project", "true")));
+        super::settings_where(&updates, |st| st.instructions.iter().any(|p| p.id == "project" && p.off));
+        assert!(own.send("Say what were you told", std::slice::from_ref(&project), None, None));
+        let s3 = until(&updates, |u| match u {
+            Update::Started(id) if *id != s1 && *id != s2 => Some(id.clone()),
+            _ => None,
+        });
+        let told_s3 = until(&updates, |u| match u {
+            Update::Message { session, text, .. } if *session == s3 && text.starts_with("Told: ") => Some(text.clone()),
+            _ => None,
+        });
+        assert!(!told_s3.contains("Observed context from other sessions"), "{told_s3}");
+    }
 }

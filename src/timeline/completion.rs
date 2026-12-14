@@ -18,19 +18,7 @@ pub(crate) struct Check {
 impl Check {
     /// Cargo can emit one libtest summary per target. A cut preview may omit whole targets.
     pub fn test_counts(&self) -> Option<(u64, u64)> {
-        if self.kind != "Test" || self.detail.cut || self.detail.status == StepStatus::Running {
-            return None;
-        }
-        let mut totals = None;
-        for line in self.detail.output.as_deref()?.lines() {
-            let Some(summary) = line.trim().strip_prefix("test result: ") else { continue };
-            let fields = summary.split_whitespace().collect::<Vec<_>>();
-            let ["ok." | "FAILED.", passed, "passed;", failed, "failed;", ..] = fields.as_slice() else { return None };
-            let (p, f) = totals.get_or_insert((0u64, 0u64));
-            *p = p.checked_add(passed.parse().ok()?)?;
-            *f = f.checked_add(failed.parse().ok()?)?;
-        }
-        totals
+        alton_proto::checks::test_counts(&self.detail, self.kind)
     }
 
     pub fn failed(&self) -> bool {
@@ -54,75 +42,7 @@ impl Completion {
 
 // Only unwrap forms where the status still reflects the check. Never evaluate shell input.
 fn kind(command: &str) -> Option<&'static str> {
-    invocation(command.trim(), true)
-}
-
-fn invocation(command: &str, allow_shell: bool) -> Option<&'static str> {
-    if command.contains(['\n', '\r', ';', '|', '`', '$', '(', ')', '<', '#']) {
-        return None;
-    }
-    let command = command.strip_suffix(" 2>&1").unwrap_or(command).trim_end();
-    let command = if let Some((cd, rest)) = command.split_once("&&") {
-        let mut parts = cd.split_whitespace();
-        if parts.next() != Some("cd")
-            || parts.next().is_none()
-            || parts.next().is_some()
-            || cd.contains(['&', '>', '\'', '"', '\\'])
-        {
-            return None;
-        }
-        rest.trim_start()
-    } else {
-        command
-    };
-    let mut words = command.split_whitespace();
-    let first = loop {
-        let word = words.next()?;
-        if let Some((key, value)) = word.split_once('=')
-            && key.starts_with(|c: char| c.is_ascii_alphabetic() || c == '_')
-            && key.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_')
-            && !value.contains(['&', '>', '\'', '"', '\\'])
-        {
-            continue;
-        }
-        break word;
-    };
-    let executable = first.rsplit(['/', '\\']).next()?;
-    if allow_shell && matches!(executable, "sh" | "bash" | "zsh") {
-        let parts = shell_words::split(command).ok()?;
-        let [_, flag, inner] = parts.as_slice() else { return None };
-        if !matches!(flag.as_str(), "-c" | "-lc") {
-            return None;
-        }
-        return invocation(inner.trim(), false);
-    }
-    if command.contains(['&', '>']) {
-        return None;
-    }
-    let args = words.collect::<Vec<_>>();
-    match (executable, args.as_slice()) {
-        ("make", ["test", ..]) | ("npx", ["vitest" | "jest", ..]) | ("uv", ["run", "pytest", ..]) => Some("Test"),
-        ("make", ["check" | "lint", ..]) => Some("Check"),
-        ("make", ["build", ..]) => Some("Build"),
-        ("cargo", ["test", rest @ ..]) if rest.contains(&"--no-run") => Some("Test build"),
-        ("cargo" | "go" | "swift" | "flutter" | "dart" | "dotnet" | "bun" | "npm" | "pnpm" | "yarn", ["test", ..])
-        | ("npm" | "pnpm" | "yarn" | "bun", ["run", "test", ..])
-        | ("python" | "python3", ["-m", "pytest" | "unittest", ..])
-        | ("node", ["--test", ..])
-        | ("pytest" | "jest" | "vitest", _) => Some("Test"),
-        ("cargo" | "go" | "swift" | "flutter" | "dotnet" | "bun" | "pnpm" | "yarn", ["build", ..])
-        | ("npm" | "pnpm" | "yarn" | "bun", ["run", "build", ..]) => Some("Build"),
-        ("cargo", ["check" | "clippy", ..])
-        | ("flutter" | "dart", ["analyze", ..])
-        | ("npm" | "pnpm" | "yarn" | "bun", ["run", "lint" | "check" | "typecheck", ..])
-        | ("go", ["vet", ..])
-        | ("eslint" | "golangci-lint" | "deslop-please", _) => Some("Check"),
-        ("cargo", ["fmt", rest @ ..]) if rest.contains(&"--check") => Some("Format"),
-        ("git", ["diff", rest @ ..]) if rest.contains(&"--check") => Some("Diff check"),
-        ("xcodebuild", _) if args.contains(&"test") => Some("Test"),
-        ("xcodebuild", _) if args.contains(&"build") => Some("Build"),
-        _ => None,
-    }
+    alton_proto::checks::check_kind(command)
 }
 
 pub(crate) fn report(steps: &[Step]) -> Option<Completion> {

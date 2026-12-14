@@ -804,6 +804,11 @@ impl Setup {
         self.theirs().told(has, &self.machine_line(), &self.providers_line(), &self.rex_line())
     }
 
+    /// Whether the `Shared project context` instruction piece is enabled on this host.
+    pub(super) fn project_context_enabled(&self) -> bool {
+        self.theirs().project_enabled()
+    }
+
     /// The person's words for what Alton tells the agents it starts here.
     fn theirs(&self) -> told::Theirs {
         let (changed, off, deleted, own) = Settings::read(&self.shared, |s| {
@@ -1798,6 +1803,7 @@ mod tests {
             git: false,
             handed: Path::new("/alton/handed/w1"),
             received: Path::new("/alton/received/w1"),
+            project: "",
         };
         let prompt = setup.told(&has);
         assert!(prompt.contains("This computer:") && prompt.contains("note: CUDA workstation"), "{prompt}");

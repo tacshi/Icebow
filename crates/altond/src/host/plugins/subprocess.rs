@@ -212,6 +212,14 @@ pub(crate) trait HostBridge: Send + Sync + 'static {
         Vec::new()
     }
 
+    fn session_projects(&self, _session: &SessionId) -> Vec<Value> {
+        Vec::new()
+    }
+
+    fn all_projects(&self) -> Vec<Value> {
+        Vec::new()
+    }
+
     fn set_session_origin(&self, _session: &SessionId, _plugin: Option<&str>) -> Result<()> {
         Ok(())
     }

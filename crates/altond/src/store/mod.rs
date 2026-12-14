@@ -17,6 +17,7 @@ mod ci;
 mod claims;
 mod github;
 mod goals;
+mod intelligence;
 pub(crate) mod plugins;
 mod schema;
 mod sessions;

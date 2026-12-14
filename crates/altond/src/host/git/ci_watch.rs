@@ -40,12 +40,11 @@ fn now_ms() -> u64 {
     SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |d| d.as_millis() as u64)
 }
 
-pub(in crate::host) struct CiFailure {
-    pub session: SessionId,
-    pub pr: u64,
-    pub failed: Vec<String>,
-    pub url: String,
-    pub head_sha: String,
+pub(in crate::host) enum CiHook {
+    Failed { session: SessionId, pr: Option<u64>, failed: Vec<String>, url: String, head_sha: String },
+    Passed { session: SessionId, pr: Option<u64>, branch: String, head_sha: String },
+    PrMerged { session: SessionId, pr: u64, head_sha: String },
+    PrClosed { session: SessionId, pr: u64 },
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -106,6 +105,7 @@ pub(crate) fn evaluate_pr_watch(prev: &PrWatchRecord, snap: &PrSnapshot) -> (PrW
         next.conflict_woken = false;
         next.state.ready_to_merge = false;
         next.ready_announced = false;
+        next.green_announced = false;
         next.state.pending_offer = None;
     }
 
@@ -178,10 +178,16 @@ pub(crate) fn evaluate_pr_watch(prev: &PrWatchRecord, snap: &PrSnapshot) -> (PrW
         }
     }
 
-    // 4. Ready to merge (all checks green, mergeable, approved)
+    // 4. Green checks & ready to merge (all checks green, mergeable, approved)
     let checks_pending =
         snap.checks.iter().any(|c| !c.awaiting_approval && c.status != "completed" && !c.status.is_empty());
     let checks_ok = failed.is_empty() && awaiting.is_empty() && !checks_pending;
+    if !failed.is_empty() {
+        next.green_announced = false;
+    } else if checks_ok && !snap.checks.is_empty() {
+        next.seen_failed_checks.clear();
+        next.green_announced = true;
+    }
     let ready =
         snap.mergeable == Mergeability::Mergeable && checks_ok && snap.review_decision == ReviewDecision::Approved;
     next.state.ready_to_merge = ready;
@@ -324,6 +330,7 @@ pub(in crate::host) struct CiWatch {
     remotes: Mutex<HashMap<(SessionId, PathBuf), files::Remotes>>,
     following: Mutex<HashMap<SessionId, String>>,
     wake: Arc<Notify>,
+    on_hook: std::sync::OnceLock<Arc<dyn Fn(CiHook) + Send + Sync>>,
 }
 
 impl CiWatch {
@@ -333,7 +340,14 @@ impl CiWatch {
             remotes: Mutex::new(HashMap::new()),
             following: Mutex::new(HashMap::new()),
             wake: Arc::new(Notify::new()),
+            on_hook: std::sync::OnceLock::new(),
         })
+    }
+
+    fn emit_hook(&self, hook: CiHook) {
+        if let Some(cb) = self.on_hook.get() {
+            cb(hook);
+        }
     }
 
     fn store(&self) -> MutexGuard<'_, Store> {
@@ -678,8 +692,10 @@ impl CiWatch {
         self: &Arc<Self>,
         on_wake: impl Fn(SessionId, String) + Send + Sync + 'static,
         on_merged: impl Fn(SessionId) + Send + Sync + 'static,
-        on_ci_fail: impl Fn(CiFailure) + Send + Sync + 'static,
+        on_ci_hook: impl Fn(CiHook) + Send + Sync + 'static,
     ) {
+        let on_ci_hook: Arc<dyn Fn(CiHook) + Send + Sync> = Arc::new(on_ci_hook);
+        let _ = self.on_hook.set(on_ci_hook.clone());
         let watching = self.store().watching_ci().unwrap_or_default();
         for (session, watched, folder) in watching {
             self.follow(session, ci::Watch::new(watched, folder));
@@ -726,7 +742,7 @@ impl CiWatch {
                     } else {
                         unknown_polls.remove(&session);
                     }
-                    watch.apply_pr_snapshot(&session, &record, &snap, &on_wake, &on_merged, &on_ci_fail);
+                    watch.apply_pr_snapshot(&session, &record, &snap, &on_wake, &on_merged, &|hook| on_ci_hook(hook));
                 }
                 let sleep_for = if starved {
                     PR_POLL_STARVED
@@ -753,7 +769,7 @@ impl CiWatch {
         snap: &PrSnapshot,
         on_wake: &impl Fn(SessionId, String),
         on_merged: &impl Fn(SessionId),
-        on_ci_fail: &impl Fn(CiFailure),
+        on_ci_hook: &impl Fn(CiHook),
     ) {
         let (mut next, events) = evaluate_pr_watch(previous, snap);
         if events.iter().any(|e| matches!(e, PrWatchEvent::Merged)) {
@@ -770,6 +786,7 @@ impl CiWatch {
             if let Ok(ev) = cleared {
                 self.tell(Change::Shell(ev));
             }
+            on_ci_hook(CiHook::PrMerged { session: session.clone(), pr: snap.number, head_sha: snap.head_sha.clone() });
             if linked_sessions.contains(session) || self.store().open_pull_links(session).is_empty() {
                 on_merged(session.clone());
             }
@@ -802,11 +819,13 @@ impl CiWatch {
             if let Ok(ev) = cleared {
                 self.tell(Change::Shell(ev));
             }
+            on_ci_hook(CiHook::PrClosed { session: session.clone(), pr: snap.number });
             return;
         }
 
         // Clear stale CI from an older commit when the PR head moved outside an Alton turn, or
         // settle a `Running` CI badge once PR Watch sees all checks on that head have finished.
+        let mut reconciled_passed = false;
         let ci = self.store().ci(session);
         if let Ok(Some(ci)) = ci
             && ci.state != CiState::Merged
@@ -819,6 +838,7 @@ impl CiWatch {
             {
                 self.heard(session, &ci.commit, None);
             } else if let Some(reconciled) = reconcile_running_ci(&ci, snap) {
+                reconciled_passed = reconciled.as_ref().is_some_and(|r| r.state == CiState::Passed);
                 let heard = self.store().ci_heard(session, &ci.commit, reconciled.as_ref(), None);
                 if let Ok(Some(ev)) = heard {
                     self.tell(Change::Shell(ev));
@@ -891,11 +911,18 @@ impl CiWatch {
         if let Some(PrWatchEvent::ChecksFailed { failed, url }) =
             events.iter().find(|e| matches!(e, PrWatchEvent::ChecksFailed { .. }))
         {
-            on_ci_fail(CiFailure {
+            on_ci_hook(CiHook::Failed {
                 session: session.clone(),
-                pr: snap.number,
+                pr: Some(snap.number),
                 failed: failed.clone(),
                 url: url.clone(),
+                head_sha: snap.head_sha.clone(),
+            });
+        } else if (!previous.green_announced && next.green_announced) || reconciled_passed {
+            on_ci_hook(CiHook::Passed {
+                session: session.clone(),
+                pr: Some(snap.number),
+                branch: String::new(),
                 head_sha: snap.head_sha.clone(),
             });
         }
@@ -933,11 +960,33 @@ impl CiWatch {
         });
     }
 
+    fn emit_ci_state_hook(&self, session: &SessionId, ci: &Ci) {
+        match ci.state {
+            CiState::Passed => self.emit_hook(CiHook::Passed {
+                session: session.clone(),
+                pr: ci.pr.as_ref().map(|p| p.number),
+                branch: ci.branch.clone(),
+                head_sha: ci.commit.clone(),
+            }),
+            CiState::Failed => self.emit_hook(CiHook::Failed {
+                session: session.clone(),
+                pr: ci.pr.as_ref().map(|p| p.number),
+                failed: ci.failed.clone(),
+                url: ci.url.clone(),
+                head_sha: ci.commit.clone(),
+            }),
+            _ => {}
+        }
+    }
+
     fn appeared(&self, session: &SessionId, heard: &Ci, folder: &Path) {
         let says = (heard.state == CiState::Failed).then(|| ci::says(heard));
         let failed = says.as_deref().map(|says| Failed { says, next: ci::FIX });
         match self.store().ci_appeared(session, heard, folder, failed) {
-            Ok(Some(event)) => self.tell(Change::Shell(event)),
+            Ok(Some(event)) => {
+                self.tell(Change::Shell(event));
+                self.emit_ci_state_hook(session, heard);
+            }
             Ok(None) => {}
             Err(why) => crate::host_log!("what CI said was not kept: {why:#}"),
         }
@@ -947,7 +996,12 @@ impl CiWatch {
         let says = heard.filter(|heard| heard.state == CiState::Failed).map(ci::says);
         let failed = says.as_deref().map(|says| Failed { says, next: ci::FIX });
         match self.store().ci_heard(session, commit, heard, failed) {
-            Ok(Some(event)) => self.tell(Change::Shell(event)),
+            Ok(Some(event)) => {
+                self.tell(Change::Shell(event));
+                if let Some(ci) = heard {
+                    self.emit_ci_state_hook(session, ci);
+                }
+            }
             Ok(None) => {}
             Err(why) => crate::host_log!("what CI said was not kept: {why:#}"),
         }
@@ -1252,5 +1306,122 @@ mod tests {
         let mut closed = snap("c1");
         closed.state = "CLOSED".into();
         assert!(pr_watch_poll_finishes("closed", closed), "PR Watch hung on the host's own store lock");
+    }
+
+    #[test]
+    fn pr_watch_emits_ci_failed_passed_and_pr_merged_hooks() {
+        let home = std::env::temp_dir().join(format!("alton-pr-watch-hooks-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&home);
+        std::fs::create_dir_all(&home).unwrap();
+        let shared = Shared::open(&home).unwrap();
+        let session = {
+            let mut store = shared.store();
+            let taken = crate::store::Taken { agent: "Codex", choice: "codex-acp", hops: 0 };
+            let Ok(alton_proto::Event::Session { session, .. }) =
+                store.start("Watch PR hooks", "Starting", &[], taken, None)
+            else {
+                panic!("expected session")
+            };
+            session.id
+        };
+        let watch = CiWatch::new(shared);
+        let hooks: Mutex<Vec<String>> = Mutex::new(Vec::new());
+        let record_hook = |h: CiHook| {
+            let tag = match h {
+                CiHook::Failed { pr, failed, .. } => format!("failed:{pr:?}:{}", failed.join(",")),
+                CiHook::Passed { pr, .. } => format!("passed:{pr:?}"),
+                CiHook::PrMerged { pr, .. } => format!("merged:{pr}"),
+                CiHook::PrClosed { pr, .. } => format!("closed:{pr}"),
+            };
+            hooks.lock().unwrap().push(tag);
+        };
+
+        let (seeded, _) = evaluate_pr_watch(&PrWatchRecord::default(), &snap("sha1"));
+        let mut failing = snap("sha1");
+        failing.checks.push(CheckItem {
+            name: "clippy".into(),
+            status: "completed".into(),
+            conclusion: "failure".into(),
+            url: "https://gh/r/1".into(),
+            ..Default::default()
+        });
+        let (after_fail, _) = evaluate_pr_watch(&seeded, &failing);
+        watch.apply_pr_snapshot(&session, &seeded, &failing, &|_, _| {}, &|_| {}, &record_hook);
+
+        // 1. In-place GitHub re-run on the SAME `sha1` turns green: fires `Passed` once, and does NOT spam on repeat polls!
+        let mut rerun_green = snap("sha1");
+        rerun_green.checks.push(CheckItem {
+            name: "clippy".into(),
+            status: "completed".into(),
+            conclusion: "success".into(),
+            ..Default::default()
+        });
+        let (after_rerun, _) = evaluate_pr_watch(&after_fail, &rerun_green);
+        watch.apply_pr_snapshot(&session, &after_fail, &rerun_green, &|_, _| {}, &|_| {}, &record_hook);
+        // Repeat poll on identical green `sha1` must emit nothing.
+        watch.apply_pr_snapshot(&session, &after_rerun, &rerun_green, &|_, _| {}, &|_| {}, &record_hook);
+
+        // 2. Push `sha2` that starts `in_progress` on poll 1, then finishes `success` on poll 2: fires `Passed` on poll 2!
+        let mut sha2_pending = snap("sha2");
+        sha2_pending.checks.push(CheckItem {
+            name: "clippy".into(),
+            status: "in_progress".into(),
+            conclusion: String::new(),
+            ..Default::default()
+        });
+        let (after_pending, _) = evaluate_pr_watch(&after_rerun, &sha2_pending);
+        watch.apply_pr_snapshot(&session, &after_rerun, &sha2_pending, &|_, _| {}, &|_| {}, &record_hook);
+
+        let mut sha2_green = snap("sha2");
+        sha2_green.checks.push(CheckItem {
+            name: "clippy".into(),
+            status: "completed".into(),
+            conclusion: "success".into(),
+            ..Default::default()
+        });
+        let (after_pass, _) = evaluate_pr_watch(&after_pending, &sha2_green);
+        watch.apply_pr_snapshot(&session, &after_pending, &sha2_green, &|_, _| {}, &|_| {}, &record_hook);
+        // Repeat poll on green `sha2` emits nothing.
+        watch.apply_pr_snapshot(&session, &after_pass, &sha2_green, &|_, _| {}, &|_| {}, &record_hook);
+
+        let mut merged = snap("sha2");
+        merged.state = "MERGED".into();
+        watch.apply_pr_snapshot(&session, &after_pass, &merged, &|_, _| {}, &|_| {}, &record_hook);
+
+        let seen = hooks.lock().unwrap().clone();
+        assert_eq!(seen, vec!["failed:Some(42):clippy", "passed:Some(42)", "passed:Some(42)", "merged:42"]);
+
+        // 3. Non-PR trunk CI watch (`appeared` / `heard`) emits both Failed and Passed hooks symmetrically.
+        let trunk_hooks: Arc<Mutex<Vec<String>>> = Arc::new(Mutex::new(Vec::new()));
+        let th = trunk_hooks.clone();
+        let _ = watch.on_hook.set(Arc::new(move |h| {
+            let tag = match h {
+                CiHook::Failed { pr, failed, .. } => format!("failed:{pr:?}:{}", failed.join(",")),
+                CiHook::Passed { pr, .. } => format!("passed:{pr:?}"),
+                CiHook::PrMerged { pr, .. } => format!("merged:{pr}"),
+                CiHook::PrClosed { pr, .. } => format!("closed:{pr}"),
+            };
+            th.lock().unwrap().push(tag);
+        }));
+        let trunk_running = Ci {
+            state: CiState::Running,
+            branch: "main".into(),
+            commit: "t1".into(),
+            failed: Vec::new(),
+            url: "https://gh/runs/10".into(),
+            since_ms: 1,
+            pr: None,
+        };
+        watch.shared.store().keep_ci(&session, &trunk_running, &home).unwrap();
+        let trunk_failed = Ci { state: CiState::Failed, failed: vec!["test".into()], ..trunk_running.clone() };
+        watch.heard(&session, "t1", Some(&trunk_failed));
+
+        let trunk_running2 = Ci { commit: "t2".into(), ..trunk_running };
+        watch.shared.store().keep_ci(&session, &trunk_running2, &home).unwrap();
+        let trunk_passed = Ci { state: CiState::Passed, ..trunk_running2 };
+        watch.heard(&session, "t2", Some(&trunk_passed));
+        assert_eq!(*trunk_hooks.lock().unwrap(), vec!["failed:None:test", "passed:None"]);
+
+        let _ = std::fs::remove_dir_all(&home);
     }
 }

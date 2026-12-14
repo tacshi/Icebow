@@ -1,8 +1,8 @@
 {
   "id": "repo-memory",
   "name": "Repo Memory",
-  "version": "0.1.0",
-  "description": "Indexes repository pitfalls, conventions, and CI failures across turns and injects relevant notes before new turns.",
+  "version": "0.2.0",
+  "description": "Indexes repository pitfalls, conventions, decisions, verified outcomes, and live CI status across sessions and injects relevant project memory without repeating stale context.",
   "alton": ">=0.1.0",
   "tier": "subprocess",
   "runtime": {
@@ -14,8 +14,17 @@
     "network": [],
     "filesystem": "none"
   },
-  "hooks": ["session.turn.after", "ci.failed", "session.rewound"],
-  "interceptors": ["session.turn.before"],
+  "hooks": [
+    "session.turn.after",
+    "completion.accepted",
+    "session.compacted",
+    "ci.failed",
+    "ci.passed",
+    "pr.merged",
+    "pr.closed",
+    "session.rewound"
+  ],
+  "interceptors": ["session.turn.before", "session.compact.before"],
   "canvases": [
     {
       "id": "notes",
@@ -24,6 +33,7 @@
       "focus": "passive",
       "state": {
         "entries": [],
+        "repos": [],
         "count": 0
       }
     }
@@ -31,7 +41,7 @@
   "tools": [
     {
       "name": "remember",
-      "description": "Records a repository pitfall, convention, or note so future turns automatically recall it.",
+      "description": "Records a repository pitfall, convention, decision, or note so future sessions automatically recall it.",
       "read_only": false,
       "auto_allow": false,
       "input_schema": {
@@ -39,12 +49,12 @@
         "properties": {
           "kind": {
             "type": "string",
-            "enum": ["pitfall", "convention", "note"],
+            "enum": ["pitfall", "convention", "decision", "note"],
             "description": "Category of the memory entry (defaults to pitfall)."
           },
           "text": {
             "type": "string",
-            "description": "Concise, actionable pitfall or convention to remember."
+            "description": "Concise, actionable pitfall, convention, or decision to remember."
           },
           "tags": {
             "type": "array",
@@ -57,7 +67,7 @@
     },
     {
       "name": "recall",
-      "description": "Searches stored repository pitfalls, conventions, and recent CI notes.",
+      "description": "Searches stored repository pitfalls, conventions, decisions, verified outcomes, and active CI notes.",
       "read_only": true,
       "auto_allow": true,
       "input_schema": {
@@ -66,6 +76,11 @@
           "query": {
             "type": "string",
             "description": "Optional search keywords to match against stored notes."
+          },
+          "kind": {
+            "type": "string",
+            "enum": ["pitfall", "convention", "decision", "note", "ci_failure", "turn_summary", "compaction"],
+            "description": "Optional category filter."
           },
           "limit": {
             "type": "integer",

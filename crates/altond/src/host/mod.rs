@@ -38,7 +38,10 @@ use self::{
     activity::Activity,
     claims::Claims,
     devices::{Pairing, Pushes, RexBridge, RexSessionDelivery},
-    git::{branches, ci_watch::CiWatch},
+    git::{
+        branches,
+        ci_watch::{CiHook, CiWatch},
+    },
     github::GitHub,
     jobs::{Jobs, StartRequest},
     plugins::{CanvasMutation, CanvasUpsert, HostBridge, PluginManager},
@@ -149,6 +152,26 @@ impl HostBridge for HostPluginBridge {
 
     fn session_folders(&self, session: &SessionId) -> Vec<PathBuf> {
         self.shared.store().folders(session).unwrap_or_default()
+    }
+
+    fn session_projects(&self, session: &SessionId) -> Vec<Value> {
+        self.shared
+            .store()
+            .session_projects_meta(session)
+            .unwrap_or_default()
+            .into_iter()
+            .filter_map(|p| serde_json::to_value(p).ok())
+            .collect()
+    }
+
+    fn all_projects(&self) -> Vec<Value> {
+        self.shared
+            .store()
+            .all_projects_meta()
+            .unwrap_or_default()
+            .into_iter()
+            .filter_map(|p| serde_json::to_value(p).ok())
+            .collect()
     }
 
     fn set_session_origin(&self, session: &SessionId, plugin: Option<&str>) -> Result<()> {
@@ -406,7 +429,7 @@ impl Host {
         self.sessions.watch_kept();
         let wake_sessions = Arc::downgrade(&self.sessions);
         let settle_sessions = Arc::downgrade(&self.sessions);
-        let ci_fail_sessions = Arc::downgrade(&self.sessions);
+        let ci_hook_sessions = Arc::downgrade(&self.sessions);
         self.ci.watch(
             move |session, prompt| {
                 if let Some(sessions) = wake_sessions.upgrade() {
@@ -419,15 +442,22 @@ impl Host {
                     let _ = sessions.settle_seen(&session);
                 }
             },
-            move |failure| {
-                if let Some(sessions) = ci_fail_sessions.upgrade() {
-                    sessions.plugin_ci_failed(
-                        &failure.session,
-                        failure.pr,
-                        &failure.failed,
-                        &failure.url,
-                        &failure.head_sha,
-                    );
+            move |hook| {
+                if let Some(sessions) = ci_hook_sessions.upgrade() {
+                    match hook {
+                        CiHook::Failed { session, pr, failed, url, head_sha } => {
+                            sessions.plugin_ci_failed(&session, pr, &failed, &url, &head_sha);
+                        }
+                        CiHook::Passed { session, pr, branch, head_sha } => {
+                            sessions.plugin_ci_passed(&session, pr, &branch, &head_sha);
+                        }
+                        CiHook::PrMerged { session, pr, head_sha } => {
+                            sessions.plugin_pr_merged(&session, pr, &head_sha);
+                        }
+                        CiHook::PrClosed { session, pr } => {
+                            sessions.plugin_pr_closed(&session, pr);
+                        }
+                    }
                 }
             },
         );

@@ -1331,6 +1331,13 @@ impl PluginManager {
             .collect()
     }
 
+    fn resolved_projects_for(&self, session: Option<&SessionId>) -> Vec<Value> {
+        match session {
+            Some(sid) => self.bridge.session_projects(sid),
+            None => Vec::new(),
+        }
+    }
+
     pub(crate) async fn call_plugin(
         &self,
         id: &str,
@@ -1345,6 +1352,8 @@ impl PluginManager {
             bail!("Plugin RPC `method` cannot be empty.");
         }
         let folders_str = self.resolved_folders_for(session);
+        let projects = self.resolved_projects_for(session);
+        let all_projects = self.bridge.all_projects();
         slot.call_subprocess_bounded(
             &self.alton_home,
             &self.bridge,
@@ -1356,6 +1365,8 @@ impl PluginManager {
                 "session": session.map(|s| s.0.as_str()),
                 "canvas": canvas,
                 "folders": folders_str,
+                "projects": projects,
+                "all_projects": all_projects,
             }),
             CALL_TIMEOUT,
         )
@@ -1403,6 +1414,7 @@ impl PluginManager {
             bail!("Plugin `{id}` does not expose a tool named `{tool}`.");
         }
         let folders_str = self.resolved_folders_for(Some(session));
+        let projects = self.resolved_projects_for(Some(session));
         slot.call_subprocess_bounded(
             &self.alton_home,
             &self.bridge,
@@ -1413,6 +1425,7 @@ impl PluginManager {
                 "arguments": arguments,
                 "session": session.0,
                 "folders": folders_str,
+                "projects": projects,
             }),
             CALL_TIMEOUT,
         )
@@ -1701,11 +1714,13 @@ impl PluginManager {
             return out;
         }
         let folders_str: Vec<String> = folders.iter().map(|f| f.to_string_lossy().into_owned()).collect();
+        let projects = self.bridge.session_projects(session);
         let payload = json!({
             "session": session.0,
             "turn": turn,
             "text": text,
             "folders": folders_str,
+            "projects": projects,
             "origin_plugin": origin_plugin,
         });
         for slot in slots {
@@ -1744,6 +1759,7 @@ impl PluginManager {
             return out;
         }
         let folders_str: Vec<String> = folders.iter().map(|f| f.to_string_lossy().into_owned()).collect();
+        let projects = self.bridge.session_projects(session);
         let payload = json!({
             "session": session.0,
             "mode": mode,
@@ -1751,6 +1767,7 @@ impl PluginManager {
             "used_tokens": used_tokens,
             "context_window": context_window,
             "folders": folders_str,
+            "projects": projects,
         });
         for slot in slots {
             if let Ok(Some(res)) = slot
