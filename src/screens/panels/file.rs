@@ -16,12 +16,13 @@ use nsh_core::{
 use crate::{
     desk::Desk,
     host::{Host, OpenedFile, Saved, is_safe_os_open},
+    keybindings::RemoteNavZone,
     prefs::{Prefs, RemoteEditor},
     stage::{Presentation, Surface, SurfaceContext, SurfaceId, SurfaceScope, SurfaceSpec},
     ui::{
-        Corner, Icon, Ink, STRONG, Size, Type, Variant, corner, file_size, icon_of, icon_text_button, ink,
-        is_shell_language, label, mono, note, reading_document, reply_card, small_icon_button, small_icon_button_of,
-        waiting,
+        Corner, Icon, Ink, RemoteFocusable, STRONG, Size, Type, Variant, corner, file_size, icon_of, icon_text_button,
+        ink, is_shell_language, label, mono, note, reading_document, reply_card, small_icon_button,
+        small_icon_button_of, waiting,
     },
 };
 
@@ -598,13 +599,23 @@ impl Surface for FileSurface {
                 })
             },
             move || {
-                small_icon_button(Icon::Run, || "Run".into()).on_press(move || {
+                let do_run = move || {
                     if let Some((host, open)) = untracked(open)
                         && let Some(file) = open.loaded
                     {
                         host.run(&open.session, file.text.into());
                     }
-                })
+                };
+                small_icon_button(Icon::Run, || "Run".into()).on_press(do_run).remote_focus_scoped(
+                    RemoteNavZone::Stage,
+                    0,
+                    400,
+                    false,
+                    move || {
+                        do_run();
+                        true
+                    },
+                )
             },
         );
         let copy_btn = when(
@@ -612,11 +623,7 @@ impl Surface for FileSurface {
                 open().and_then(|(_, open)| open.loaded).is_some_and(|loaded| !loaded.binary && !loaded.text.is_empty())
             },
             move || {
-                small_icon_button_of(
-                    move || if copied.get() { Icon::Check } else { Icon::Copy },
-                    move || if copied.get() { "Copied".into() } else { "Copy".into() },
-                )
-                .on_press(move || {
+                let do_copy = move || {
                     let Some(text) = untracked(open).and_then(|(_, open)| open.loaded.map(|loaded| loaded.text)) else {
                         return;
                     };
@@ -626,6 +633,15 @@ impl Surface for FileSurface {
                         timer(COPIED).await;
                         let _ = copied.try_set(false);
                     });
+                };
+                small_icon_button_of(
+                    move || if copied.get() { Icon::Check } else { Icon::Copy },
+                    move || if copied.get() { "Copied".into() } else { "Copy".into() },
+                )
+                .on_press(do_copy)
+                .remote_focus_scoped(RemoteNavZone::Stage, 0, 420, false, move || {
+                    do_copy();
+                    true
                 })
             },
         );
@@ -642,6 +658,11 @@ impl Surface for FileSurface {
                 })
             },
             move || {
+                let do_download = move || {
+                    if let Some((host, _)) = untracked(open) {
+                        host.save_opened_file(false);
+                    }
+                };
                 small_icon_button_of(
                     move || match saved_state() {
                         Some(Saved::At(_)) => Icon::Check,
@@ -656,11 +677,18 @@ impl Surface for FileSurface {
                     },
                 )
                 .disabled(move || matches!(saved_state(), Some(Saved::Saving)))
-                .on_press(move || {
-                    if let Some((host, _)) = untracked(open) {
-                        host.save_opened_file(false);
-                    }
-                })
+                .on_press(do_download)
+                .remote_focus_scoped_when(
+                    RemoteNavZone::Stage,
+                    0,
+                    440,
+                    false,
+                    move || !matches!(saved_state(), Some(Saved::Saving)),
+                    move || {
+                        do_download();
+                        true
+                    },
+                )
             },
         );
         let reveal_btn = when(
@@ -672,11 +700,21 @@ impl Surface for FileSurface {
                     })
             },
             move || {
-                small_icon_button(Icon::Folder, || "Show in folder".into()).on_press(move || {
+                let do_reveal = move || {
                     if let Some((host, _)) = untracked(open) {
                         host.reveal_opened_file();
                     }
-                })
+                };
+                small_icon_button(Icon::Folder, || "Show in folder".into()).on_press(do_reveal).remote_focus_scoped(
+                    RemoteNavZone::Stage,
+                    0,
+                    460,
+                    false,
+                    move || {
+                        do_reveal();
+                        true
+                    },
+                )
             },
         );
         let open_editor = when(
@@ -694,28 +732,14 @@ impl Surface for FileSurface {
                 })
             },
             move || {
-                small_icon_button(Icon::External, move || {
-                    let Some((host, open)) = open() else {
-                        return "Open in editor".into();
-                    };
-                    if open.loaded.is_some_and(|loaded| loaded.binary) {
-                        if !host.elsewhere() || matches!(saved_state(), Some(Saved::At(_))) {
-                            "Open".into()
-                        } else {
-                            "Download and open".into()
-                        }
-                    } else {
-                        remote_open_label(desk.prefs(), host)
-                    }
-                })
-                .disabled(move || {
+                let open_disabled = move || {
                     open().is_some_and(|(host, open)| {
                         host.elsewhere()
                             && open.loaded.is_some_and(|loaded| loaded.binary)
                             && matches!(saved_state(), Some(Saved::Saving))
                     })
-                })
-                .on_press(move || {
+                };
+                let do_open = move || {
                     if let Some((host, open)) = untracked(open) {
                         if open.loaded.as_ref().is_some_and(|loaded| loaded.binary) {
                             host.open_opened_file();
@@ -738,7 +762,34 @@ impl Surface for FileSurface {
                             host.open_file(&open.session, &target);
                         }
                     }
+                };
+                small_icon_button(Icon::External, move || {
+                    let Some((host, open)) = open() else {
+                        return "Open in editor".into();
+                    };
+                    if open.loaded.is_some_and(|loaded| loaded.binary) {
+                        if !host.elsewhere() || matches!(saved_state(), Some(Saved::At(_))) {
+                            "Open".into()
+                        } else {
+                            "Download and open".into()
+                        }
+                    } else {
+                        remote_open_label(desk.prefs(), host)
+                    }
                 })
+                .disabled(open_disabled)
+                .on_press(do_open)
+                .remote_focus_scoped_when(
+                    RemoteNavZone::Stage,
+                    0,
+                    480,
+                    false,
+                    move || !open_disabled(),
+                    move || {
+                        do_open();
+                        true
+                    },
+                )
             },
         );
         Some(

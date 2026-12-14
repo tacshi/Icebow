@@ -5,7 +5,7 @@ use nsh_base::{ButtonElement, switch, theme};
 use nsh_core::{element::IntoChild, prelude::*};
 
 use crate::ui::{
-    button::{Size, Variant, button, focus_ring, glyph_tile},
+    button::{RemoteFocusable, Size, Variant, button, focus_ring, glyph_tile},
     icons::{Icon, icon},
     text::{STRONG, Type, label},
     tokens::{self, Corner, Ink, grouped},
@@ -133,6 +133,17 @@ pub fn toggle(
         .hit_slop(hit)
         .checked(checked)
         .on_change(move |value: &bool| on_change(*value))
+        .remote_focus_ring_in_trap_when(
+            2,
+            100,
+            false,
+            || true,
+            move || {
+                let next = !untracked(checked);
+                on_change(next);
+                true
+            },
+        )
         .accessibility_label(move || Some(name.clone()))
         .rounded_full()
         .focus_visible(focus_ring)
@@ -278,10 +289,15 @@ pub fn allowances(
                     .into_element(),
                 (_, false) => {
                     let key = one.with_untracked(|one| one.key.clone());
+                    let key_remote = key.clone();
                     let spoken = SharedString::from(format!("{} {called}", act.trim_end_matches('\u{2026}')));
                     row_button(act, false)
                         .accessibility_label(move || Some(spoken.clone()))
                         .on_press(move || on_act(&key))
+                        .remote_focus_in_trap(2, 200, false, move || {
+                            on_act(&key_remote);
+                            true
+                        })
                         .into_element()
                 }
                 (Some(false), true) => quiet_word("Not allowed").into_element(),

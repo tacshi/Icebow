@@ -13,9 +13,9 @@ use super::super::{
 use crate::{
     desk::Desk,
     host::Host,
-    keybindings::ActionId,
+    keybindings::{ActionId, RemoteNavZone},
     ui::{
-        BarTitle, Icon, LineField, QuotaEntry, TunnelRow, Updates, Updating, action_tooltip, bindable,
+        BarTitle, Icon, LineField, QuotaEntry, RemoteFocusable, TunnelRow, Updates, Updating, action_tooltip, bindable,
         foot_icon_button, panes, quota_sheet, quota_strip, tunnels_card, update_button,
     },
 };
@@ -194,12 +194,17 @@ pub(super) fn new_session(desk: Desk, field: LineField, composing: Signal<bool>,
 }
 
 fn settings_button(desk: Desk, open: Open) -> impl IntoElement {
+    let open_settings = move || open.set(Some(settings::first(desk)));
     bindable(
         ActionId::NavSettings,
         foot_icon_button(Icon::Settings, action_tooltip(|| "Settings".into(), ActionId::NavSettings))
             .accessibility_label(|| Some("Settings".into()))
             .test_id("open-settings")
-            .on_press(move || open.set(Some(settings::first(desk)))),
+            .on_press(open_settings)
+            .remote_focus_scoped(RemoteNavZone::Sidebar, 3, 10, true, move || {
+                open_settings();
+                true
+            }),
     )
 }
 
@@ -207,11 +212,16 @@ fn github_button(desk: Desk, gh: github::Open) -> impl IntoElement {
     when(
         move || desk.current().github_shown(),
         move || {
+            let open_gh = move || github::open_default(desk.current(), gh);
             bindable(
                 ActionId::NavGitHub,
                 foot_icon_button(Icon::PullRequest, action_tooltip(|| "GitHub".into(), ActionId::NavGitHub))
                     .test_id("open-github")
-                    .on_press(move || github::open_default(desk.current(), gh)),
+                    .on_press(open_gh)
+                    .remote_focus_scoped(RemoteNavZone::Sidebar, 3, 20, false, move || {
+                        open_gh();
+                        true
+                    }),
             )
         },
     )

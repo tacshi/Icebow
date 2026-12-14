@@ -13,10 +13,12 @@ use super::diff_comment;
 use crate::{
     desk::Desk,
     host::Host,
+    keybindings::RemoteNavZone,
     stage::{Presentation, Surface, SurfaceBadge, SurfaceContext, SurfaceId, SurfaceScope, SurfaceSpec},
     ui::{
-        Corner, Icon, Ink, Pick, PickStyle, STRONG, SegmentedStyle, Size, SwipeRule, Type, Variant, button, corner,
-        icon, icon_of, ink, label, note, open_in, panes, pick, segmented, small_icon_button, swipe_committed, waiting,
+        Corner, Icon, Ink, Pick, PickStyle, RemoteFocusable, STRONG, SegmentedStyle, Size, SwipeRule, Type, Variant,
+        button, corner, icon, icon_of, ink, label, note, open_in, panes, pick, segmented, small_icon_button,
+        swipe_committed, waiting,
     },
 };
 
@@ -331,6 +333,10 @@ fn changed(host: Host, ctx: SurfaceContext, state: ChangesState) -> impl IntoEle
             .style_when(wrap, |s| s.bg(|| theme().muted).text_color(|| theme().foreground))
             .selected(wrap)
             .on_press(move || wrap_pref.set(Some(!wrap())))
+            .remote_focus_scoped(RemoteNavZone::Stage, 1, 500, false, move || {
+                wrap_pref.set(Some(!wrap()));
+                true
+            })
         };
 
     let has_narrow_scope = move || turns().len() > 1 || projects().len() > 1;
@@ -344,6 +350,10 @@ fn changed(host: Host, ctx: SurfaceContext, state: ChangesState) -> impl IntoEle
                         if sidebar_open.get() { "Hide files".into() } else { "Show files".into() }
                     })
                     .on_press(move || sidebar_open.update(|open| *open = !*open))
+                    .remote_focus_scoped(RemoteNavZone::Stage, 1, 10, false, move || {
+                        sidebar_open.update(|open| *open = !*open);
+                        true
+                    })
                 },
             );
             let scope_pick = when(
@@ -476,6 +486,10 @@ fn changed(host: Host, ctx: SurfaceContext, state: ChangesState) -> impl IntoEle
                 let is_all = move || selected_file.get().is_none();
                 crate::ui::pressable()
                     .on_press(move || choose_file(None))
+                    .remote_focus_scoped(RemoteNavZone::Stage, 2, 0, false, move || {
+                        choose_file(None);
+                        true
+                    })
                     .flex_row()
                     .items_center()
                     .justify_between()
@@ -499,9 +513,12 @@ fn changed(host: Host, ctx: SurfaceContext, state: ChangesState) -> impl IntoEle
                 }
                 let rows: Vec<AnyElement> = filtered
                     .into_iter()
-                    .map(|file| {
+                    .enumerate()
+                    .map(|(idx, file)| {
                         let path = file.path.clone();
                         let path_click = path.clone();
+                        let path_remote = path.clone();
+                        let row_num = (3 + idx).min(u8::MAX as usize) as u8;
                         let is_selected = current.as_deref() == Some(path.as_str());
                         let is_viewed = viewed_set.contains(&viewed_key(project_at, &path));
                         let (name, dir) = split_path(&file.path);
@@ -514,6 +531,10 @@ fn changed(host: Host, ctx: SurfaceContext, state: ChangesState) -> impl IntoEle
                         let file_icon = Icon::of_file(&path);
                         crate::ui::pressable()
                             .on_press(move || choose_file(Some(path_click.clone())))
+                            .remote_focus_scoped(RemoteNavZone::Stage, row_num, 0, is_selected, move || {
+                                choose_file(Some(path_remote.clone()));
+                                true
+                            })
                             .flex_row()
                             .items_start()
                             .gap_1p5()
@@ -614,20 +635,32 @@ fn changed(host: Host, ctx: SurfaceContext, state: ChangesState) -> impl IntoEle
             let current_key = move || {
                 selected_file.get().map(SharedString::from).unwrap_or_else(|| SharedString::from(ALL_FILES_KEY))
             };
-            let prev = small_icon_button(Icon::ChevronLeft, || "Previous file".into()).on_press(move || {
+            let do_prev = move || {
                 if let Some(p) = place()
                     && let Some(next) = step_file(&p.files, selected_file.get_untracked().as_deref(), -1)
                 {
                     choose_file(Some(next));
                 }
-            });
-            let next = small_icon_button(Icon::ChevronRight, || "Next file".into()).on_press(move || {
+            };
+            let prev = small_icon_button(Icon::ChevronLeft, || "Previous file".into())
+                .on_press(do_prev)
+                .remote_focus_scoped(RemoteNavZone::Stage, 2, 10, false, move || {
+                    do_prev();
+                    true
+                });
+            let do_next = move || {
                 if let Some(p) = place()
                     && let Some(next) = step_file(&p.files, selected_file.get_untracked().as_deref(), 1)
                 {
                     choose_file(Some(next));
                 }
-            });
+            };
+            let next = small_icon_button(Icon::ChevronRight, || "Next file".into())
+                .on_press(do_next)
+                .remote_focus_scoped(RemoteNavZone::Stage, 2, 30, false, move || {
+                    do_next();
+                    true
+                });
             let picker = pick(
                 PickStyle::Quiet,
                 || "File".into(),
@@ -652,11 +685,21 @@ fn changed(host: Host, ctx: SurfaceContext, state: ChangesState) -> impl IntoEle
                     let words = move || -> SharedString {
                         if is_viewed() { "\u{2713} Viewed".into() } else { "Mark viewed".into() }
                     };
-                    button(Variant::Soft, Size::Xs, words).on_press(move || {
+                    let do_toggle = move || {
                         if let (Some(p), Some(path)) = (place(), selected_file.get_untracked()) {
                             toggle_viewed(p.at, path);
                         }
-                    })
+                    };
+                    button(Variant::Soft, Size::Xs, words).on_press(do_toggle).remote_focus_scoped(
+                        RemoteNavZone::Stage,
+                        2,
+                        40,
+                        false,
+                        move || {
+                            do_toggle();
+                            true
+                        },
+                    )
                 },
             );
             let compact_laid = segmented(
@@ -729,25 +772,47 @@ fn changed(host: Host, ctx: SurfaceContext, state: ChangesState) -> impl IntoEle
             };
             let viewed_label =
                 move || -> SharedString { if is_viewed() { "\u{2713} Viewed".into() } else { "Mark viewed".into() } };
-            let prev = small_icon_button(Icon::ChevronLeft, || "Previous file".into()).on_press(move || {
+            let do_prev = move || {
                 if let Some(p) = place()
                     && let Some(next) = step_file(&p.files, selected_file.get_untracked().as_deref(), -1)
                 {
                     choose_file(Some(next));
                 }
-            });
-            let next = small_icon_button(Icon::ChevronRight, || "Next file".into()).on_press(move || {
+            };
+            let prev = small_icon_button(Icon::ChevronLeft, || "Previous file".into())
+                .on_press(do_prev)
+                .remote_focus_scoped(RemoteNavZone::Stage, 2, 100, false, move || {
+                    do_prev();
+                    true
+                });
+            let do_next = move || {
                 if let Some(p) = place()
                     && let Some(next) = step_file(&p.files, selected_file.get_untracked().as_deref(), 1)
                 {
                     choose_file(Some(next));
                 }
-            });
-            let mark = button(Variant::Soft, Size::Xs, viewed_label).on_press(move || {
+            };
+            let next = small_icon_button(Icon::ChevronRight, || "Next file".into())
+                .on_press(do_next)
+                .remote_focus_scoped(RemoteNavZone::Stage, 2, 110, false, move || {
+                    do_next();
+                    true
+                });
+            let do_mark = move || {
                 if let Some((project_at, file)) = current() {
                     toggle_viewed(project_at, file.path);
                 }
-            });
+            };
+            let mark = button(Variant::Soft, Size::Xs, viewed_label).on_press(do_mark).remote_focus_scoped(
+                RemoteNavZone::Stage,
+                2,
+                120,
+                false,
+                move || {
+                    do_mark();
+                    true
+                },
+            );
             view()
                 .flex_row()
                 .items_center()

@@ -13,12 +13,14 @@ pub(crate) mod keys;
 use crate::{
     desk::Desk,
     host::Host,
+    keybindings::{RemoteNavZone, remote_focus_scope},
     stage::{Stage, Surface, SurfaceBadge, SurfaceContext, SurfaceId, SurfaceScope, SurfaceSpec},
     terminal::{Across, Divider, Shells, Slot, Start, TabHead, Way},
     ui::{
-        BarButton, Corner, INSTANT, Icon, Ink, LineField, MinimapPulse, SwipeRule, TerminalDockTab, TerminalMiniPane,
-        Type, corner, icon_of, ink, label, panes, small_icon_button, swipe_committed, swipe_exit, swipe_spring,
-        system_menu, terminal_minimap_hud, terminal_stack_icon, terminal_tab_dock, terminal_tab_switcher, tool_button,
+        BarButton, Corner, INSTANT, Icon, Ink, LineField, MinimapPulse, RemoteFocusable, SwipeRule, TerminalDockTab,
+        TerminalMiniPane, Type, corner, icon_of, ink, label, panes, small_icon_button, swipe_committed, swipe_exit,
+        swipe_spring, system_menu, terminal_minimap_hud, terminal_stack_icon, terminal_tab_dock, terminal_tab_switcher,
+        tool_button,
     },
 };
 
@@ -233,7 +235,15 @@ pub(crate) fn toggle_keys(
 
 /// The terminal's tool: opens Terminal in the Right Stage, or puts it away while it is open.
 pub(crate) fn button(stage: Stage, shells: Shells, field: LineField) -> impl IntoElement {
-    use crate::keybindings::ActionId;
+    use crate::{
+        keybindings::{ActionId, RemoteNavZone},
+        ui::RemoteFocusable,
+    };
+    let toggle = move || {
+        if !stage.toggle(SurfaceId::terminal()) && is_desktop() {
+            field.focus();
+        }
+    };
     crate::ui::bindable(
         ActionId::StageToggleTerminal,
         tool_button(
@@ -242,10 +252,10 @@ pub(crate) fn button(stage: Stage, shells: Shells, field: LineField) -> impl Int
             move || stage.is_surface_open(&SurfaceId::terminal()),
         )
         .test_id(KEY)
-        .on_press(move || {
-            if !stage.toggle(SurfaceId::terminal()) && is_desktop() {
-                field.focus();
-            }
+        .on_press(toggle)
+        .remote_focus_scoped(RemoteNavZone::Session, 0, 600, false, move || {
+            toggle();
+            true
         }),
     )
 }
@@ -300,6 +310,10 @@ fn tab(
         small_icon_button(Icon::Close, || "Close this tab".into())
             .size(px(20.0))
             .on_press(move || shells.close_tab(at()))
+            .remote_focus_scoped(RemoteNavZone::Stage, 0, 200, false, move || {
+                shells.close_tab(at());
+                true
+            })
     };
     let pinned = move || head.get().pinned;
     let glyph = move || if pinned() { Icon::Agent } else { Icon::Terminal };
@@ -364,6 +378,10 @@ fn tab(
                 last_tap.set(now);
             }
         })
+        .remote_focus_scoped(RemoteNavZone::Stage, 0, 100, false, move || {
+            shells.show_tab(at());
+            true
+        })
         .style_when(pinned, |s| s.pr_2p5())
         .child(view().flex_shrink_0().child(icon_of(glyph, 12.0)))
         .child(when(
@@ -387,10 +405,12 @@ fn elsewhere(host: Host, visit: Rc<dyn Fn(&SessionId)>) -> impl IntoElement {
     let listed = signal(false);
     let agents = move || shells.elsewhere();
     let visit_row = visit.clone();
-    let row = move |agent: ReadSignal<Shell>, _| {
+    let row = move |agent: ReadSignal<Shell>, idx: ReadSignal<usize>| {
         let session = stored(agent.with_untracked(|agent| agent.session.clone()));
+        let row_num = idx.get_untracked().min(u8::MAX as usize) as u8;
         let name = move || agent_name(host, &agent.get());
         let visit = visit_row.clone();
+        let visit_remote = visit.clone();
         crate::ui::pressable()
             .flex_row()
             .items_center()
@@ -407,6 +427,14 @@ fn elsewhere(host: Host, visit: Rc<dyn Fn(&SessionId)>) -> impl IntoElement {
                     shells.show_agent();
                 }
             })
+            .remote_focus_scoped(RemoteNavZone::Stage, row_num, 0, row_num == 0, move || {
+                listed.set(false);
+                if let Some(session) = session.with(|session| session.clone()) {
+                    visit_remote(&session);
+                    shells.show_agent();
+                }
+                true
+            })
             .child(view().flex_shrink_0().child(icon_of(|| Icon::Agent, 12.0)))
             .child(label(name, Type::Step).flex_1().min_w(px(0.0)).number_of_lines(1))
     };
@@ -420,22 +448,34 @@ fn elsewhere(host: Host, visit: Rc<dyn Fn(&SessionId)>) -> impl IntoElement {
         let list = {
             let row = row.clone();
             move || {
-                view()
-                    .w(px(240.0))
-                    .p_1p5()
-                    .gap_0p5()
-                    .rounded(|| corner(Corner::Large))
-                    .border_1()
-                    .border_color(|| theme().border)
-                    .bg(|| theme().card)
-                    .shadow_lg()
-                    .child(
-                        label("Agents of other sessions", Type::Meta)
-                            .px_2()
-                            .py_1p5()
-                            .text_color(|| theme().muted_foreground),
-                    )
-                    .child(each(agents, |agent: &Shell| agent.id.clone(), row.clone()))
+                let row = row.clone();
+                remote_focus_scope(
+                    RemoteNavZone::Stage,
+                    move || listed.get(),
+                    true,
+                    Some(Rc::new(move || {
+                        listed.set(false);
+                        true
+                    })),
+                    move || {
+                        view()
+                            .w(px(240.0))
+                            .p_1p5()
+                            .gap_0p5()
+                            .rounded(|| corner(Corner::Large))
+                            .border_1()
+                            .border_color(|| theme().border)
+                            .bg(|| theme().card)
+                            .shadow_lg()
+                            .child(
+                                label("Agents of other sessions", Type::Meta)
+                                    .px_2()
+                                    .py_1p5()
+                                    .text_color(|| theme().muted_foreground),
+                            )
+                            .child(each(agents, |agent: &Shell| agent.id.clone(), row))
+                    },
+                )
             }
         };
         let trigger = crate::ui::pressable()
@@ -454,6 +494,10 @@ fn elsewhere(host: Host, visit: Rc<dyn Fn(&SessionId)>) -> impl IntoElement {
             let items = move || agent_items(&agents(), |agent| agent_name(host, agent));
             return system_menu(|| "Agents of other sessions".into(), items, open, trigger).into_element();
         }
+        let trigger = trigger.remote_focus_scoped(RemoteNavZone::Stage, 0, 480, false, move || {
+            listed.update(|open| *open = !*open);
+            true
+        });
         crate::ui::animate_popover(
             popover()
                 .open(move || Some(listed.get()))
@@ -501,13 +545,16 @@ fn machine_picker(desk: Desk, active: Memo<Host>, on_pick: Rc<dyn Fn(Host)>) -> 
     };
     let active_name = move || active.get().computer_name();
     let on_pick_row = on_pick.clone();
-    let row = move |host: ReadSignal<Host>, _| {
+    let row = move |host: ReadSignal<Host>, idx: ReadSignal<usize>| {
         let host = host.get_untracked();
+        let row_num = idx.get_untracked().min(u8::MAX as usize) as u8;
+        let initial_chosen = active.get_untracked() == host;
         let chosen = move || active.get() == host;
         let name = move || host.computer_name();
         let here = move || host.connected();
         let state = move || -> SharedString { if here() { SharedString::default() } else { "Away".into() } };
         let on_pick = on_pick_row.clone();
+        let on_pick_remote = on_pick.clone();
         crate::ui::pressable()
             .flex_row()
             .items_center()
@@ -520,6 +567,11 @@ fn machine_picker(desk: Desk, active: Memo<Host>, on_pick: Rc<dyn Fn(Host)>) -> 
             .on_press(move || {
                 listed.set(false);
                 on_pick(host);
+            })
+            .remote_focus_scoped(RemoteNavZone::Stage, row_num, 0, initial_chosen || row_num == 0, move || {
+                listed.set(false);
+                on_pick_remote(host);
+                true
             })
             .child(view().text_color(|| theme().muted_foreground).child(icon_of(|| Icon::Computer, 13.0)))
             .child(label(name, Type::Step).flex_1().min_w(px(0.0)).number_of_lines(1))
@@ -539,17 +591,29 @@ fn machine_picker(desk: Desk, active: Memo<Host>, on_pick: Rc<dyn Fn(Host)>) -> 
         let list = {
             let row = row.clone();
             move || {
-                view()
-                    .w(px(220.0))
-                    .p_1p5()
-                    .gap_0p5()
-                    .rounded(|| corner(Corner::Large))
-                    .border_1()
-                    .border_color(|| theme().border)
-                    .bg(|| theme().card)
-                    .shadow_lg()
-                    .child(label("Computer", Type::Meta).px_2().py_1().text_color(|| theme().muted_foreground))
-                    .child(each(computers, |host: &Host| host.key(), row.clone()))
+                let row = row.clone();
+                remote_focus_scope(
+                    RemoteNavZone::Stage,
+                    move || listed.get(),
+                    true,
+                    Some(Rc::new(move || {
+                        listed.set(false);
+                        true
+                    })),
+                    move || {
+                        view()
+                            .w(px(220.0))
+                            .p_1p5()
+                            .gap_0p5()
+                            .rounded(|| corner(Corner::Large))
+                            .border_1()
+                            .border_color(|| theme().border)
+                            .bg(|| theme().card)
+                            .shadow_lg()
+                            .child(label("Computer", Type::Meta).px_2().py_1().text_color(|| theme().muted_foreground))
+                            .child(each(computers, |host: &Host| host.key(), row))
+                    },
+                )
             }
         };
         let trigger = crate::ui::pressable()
@@ -585,6 +649,10 @@ fn machine_picker(desk: Desk, active: Memo<Host>, on_pick: Rc<dyn Fn(Host)>) -> 
             };
             return system_menu(|| "Choose computer".into(), items, pick_by_key, trigger).into_element();
         }
+        let trigger = trigger.remote_focus_scoped(RemoteNavZone::Stage, 0, 10, false, move || {
+            listed.update(|open| *open = !*open);
+            true
+        });
         crate::ui::animate_popover(
             popover()
                 .open(move || Some(listed.get()))
@@ -759,7 +827,11 @@ fn leading_bar(desk: Desk, active_host: Memo<Host>, on_pick: Rc<dyn Fn(Host)>) -
                     Icon::Plus,
                     crate::ui::action_tooltip(|| "New shell".into(), crate::keybindings::ActionId::TerminalNewTab),
                 )
-                .on_press(move || active_host.get_untracked().shells().new_tab(start())),
+                .on_press(move || active_host.get_untracked().shells().new_tab(start()))
+                .remote_focus_scoped(RemoteNavZone::Stage, 0, 300, false, move || {
+                    active_host.get_untracked().shells().new_tab(start());
+                    true
+                }),
             ),
     );
     view()
@@ -831,14 +903,22 @@ fn tools_bar(desk: Desk, active_host: Memo<Host>, visit: Rc<dyn Fn(&SessionId)>)
                 Icon::SideBySide,
                 crate::ui::action_tooltip(|| "Split right".into(), crate::keybindings::ActionId::StageSplitTerminal),
             )
-            .on_press(move || active_host.get_untracked().shells().split(Across::Right, start())),
+            .on_press(move || active_host.get_untracked().shells().split(Across::Right, start()))
+            .remote_focus_scoped(RemoteNavZone::Stage, 0, 500, false, move || {
+                active_host.get_untracked().shells().split(Across::Right, start());
+                true
+            }),
         )
         .child(
             small_icon_button(
                 Icon::Stacked,
                 crate::ui::action_tooltip(|| "Split down".into(), crate::keybindings::ActionId::StageSplitTerminalDown),
             )
-            .on_press(move || active_host.get_untracked().shells().split(Across::Down, start())),
+            .on_press(move || active_host.get_untracked().shells().split(Across::Down, start()))
+            .remote_focus_scoped(RemoteNavZone::Stage, 0, 520, false, move || {
+                active_host.get_untracked().shells().split(Across::Down, start());
+                true
+            }),
         )
 }
 

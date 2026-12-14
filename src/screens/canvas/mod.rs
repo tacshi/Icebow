@@ -29,10 +29,11 @@ mod print;
 use crate::{
     desk::Desk,
     host::{Host, downloads, off_thread},
+    keybindings::RemoteNavZone,
     stage::{Surface, SurfaceContext, SurfaceId, SurfaceScope, SurfaceSpec},
     ui::{
-        Corner, Icon, STRONG, Size, Type, Variant, button, corner, icon_text_button, label, mono, small_icon_button,
-        small_icon_button_of, tool_button,
+        Corner, Icon, RemoteFocusable, STRONG, Size, Type, Variant, button, corner, icon_text_button, label, mono,
+        small_icon_button, small_icon_button_of, tool_button,
     },
 };
 
@@ -1215,14 +1216,34 @@ impl Surface for CanvasSurface {
 
         let copied_html = signal(false);
 
+        let copy_html = std::rc::Rc::new(move || {
+            if let Some(canvas) = host.canvas(&scope, &producer, &id) {
+                let theme_json = untracked(current_theme_json);
+                let standalone =
+                    build_standalone_canvas_html(&canvas.html, &canvas.title, &canvas.state, Some(&theme_json));
+                drop(set_clipboard_text(standalone));
+                copied_html.set(true);
+                spawn(async move {
+                    timer(COPIED_FLASH).await;
+                    let _ = copied_html.try_set(false);
+                });
+            }
+        });
+        let copy_html_remote = copy_html.clone();
+
         Some(
             view()
                 .flex_row()
                 .items_center()
                 .gap_1()
-                .child(small_icon_button(Icon::Refresh, || SharedString::from("Reload canvas")).on_press(move || {
-                    reload_nonce.update(|n| *n += 1);
-                }))
+                .child(
+                    small_icon_button(Icon::Refresh, || SharedString::from("Reload canvas"))
+                        .on_press(move || reload_nonce.update(|n| *n += 1))
+                        .remote_focus_scoped(RemoteNavZone::Stage, 0, 500, false, move || {
+                            reload_nonce.update(|n| *n += 1);
+                            true
+                        }),
+                )
                 .child(
                     small_icon_button_of(
                         move || if copied_html.get() { Icon::Check } else { Icon::Copy },
@@ -1230,27 +1251,19 @@ impl Surface for CanvasSurface {
                             SharedString::from(if copied_html.get() { "Copied HTML" } else { "Copy standalone HTML" })
                         },
                     )
-                    .on_press(move || {
-                        if let Some(canvas) = host.canvas(&scope, &producer, &id) {
-                            let theme_json = untracked(current_theme_json);
-                            let standalone = build_standalone_canvas_html(
-                                &canvas.html,
-                                &canvas.title,
-                                &canvas.state,
-                                Some(&theme_json),
-                            );
-                            drop(set_clipboard_text(standalone));
-                            copied_html.set(true);
-                            spawn(async move {
-                                timer(COPIED_FLASH).await;
-                                let _ = copied_html.try_set(false);
-                            });
-                        }
+                    .on_press(move || copy_html())
+                    .remote_focus_scoped(RemoteNavZone::Stage, 0, 520, false, move || {
+                        copy_html_remote();
+                        true
                     }),
                 )
                 .child(
                     tool_button(Icon::Share, || "Share canvas".into(), move || share_open.get())
-                        .on_press(move || share_open.update(|open| *open = !*open)),
+                        .on_press(move || share_open.update(|open| *open = !*open))
+                        .remote_focus_scoped(RemoteNavZone::Stage, 0, 540, false, move || {
+                            share_open.update(|open| *open = !*open);
+                            true
+                        }),
                 )
                 .into_element(),
         )

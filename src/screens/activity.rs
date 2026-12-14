@@ -1,3 +1,5 @@
+use std::rc::Rc;
+
 use alton_proto::{SessionId, SessionState};
 use nsh_base::{PopoverEvent, popover, theme};
 use nsh_core::prelude::*;
@@ -5,8 +7,9 @@ use nsh_core::prelude::*;
 use crate::{
     desk::{Desk, Listed},
     host::Host,
+    keybindings::{RemoteMode, RemoteNavZone, remote_focus_scope},
     screens::panels::rex,
-    ui::{Corner, Ink, STRONG, Type, corner, ink, label, quiet_search},
+    ui::{Corner, Ink, RemoteFocusable, STRONG, Type, corner, ink, label, quiet_search},
 };
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -214,6 +217,10 @@ pub(crate) fn button(desk: Desk, rex_open: rex::Open, visible: impl Fn() -> bool
                 .active(|s| s.bg(|| theme().border))
                 .style_when(move || open.get(), |s| s.bg(|| theme().muted))
                 .test_id("open-activity")
+                .remote_focus_scoped(RemoteNavZone::Session, 0, 200, false, move || {
+                    open.update(|now| *now = !*now);
+                    true
+                })
                 .accessibility_label(move || {
                     let (needs, working, done, _) = counts.get();
                     Some(SharedString::from(format!("Activity: {}", activity_summary(needs, working, done))))
@@ -301,6 +308,17 @@ pub(crate) fn button(desk: Desk, rex_open: rex::Open, visible: impl Fn() -> bool
                         };
                         let host = item.host;
                         let target = item.target.clone();
+                        let row_idx = children.len().min(u8::MAX as usize) as u8;
+                        let pick_item = Rc::new(move || {
+                            open.set(false);
+                            filter.set(String::new());
+                            match &target {
+                                ActivityTarget::Session(id) => desk.open_on(&host, id),
+                                ActivityTarget::Rex(session) => rex_open.pick_session(desk, host, session),
+                            }
+                        });
+                        let pick_press = Rc::clone(&pick_item);
+                        let pick_remote = Rc::clone(&pick_item);
                         let row = crate::ui::pressable()
                             .flex_row()
                             .items_center()
@@ -310,13 +328,13 @@ pub(crate) fn button(desk: Desk, rex_open: rex::Open, visible: impl Fn() -> bool
                             .rounded(|| corner(Corner::Medium))
                             .hover(|s| s.bg(|| theme().muted))
                             .active(|s| s.bg(|| theme().border))
-                            .on_press(move || {
-                                open.set(false);
-                                filter.set(String::new());
-                                match &target {
-                                    ActivityTarget::Session(id) => desk.open_on(&host, id),
-                                    ActivityTarget::Rex(session) => rex_open.pick_session(desk, host, session),
+                            .on_press(move || pick_press())
+                            .remote_focus_scoped(RemoteNavZone::Session, row_idx, 0, row_idx == 0, move || {
+                                pick_remote();
+                                if let Some(kb) = crate::keybindings::current_keybindings() {
+                                    kb.set_remote_mode(RemoteMode::Session);
                                 }
+                                true
                             })
                             .child(view().size(px(7.0)).rounded_full().flex_shrink_0().bg(dot_color))
                             .child(
@@ -342,17 +360,29 @@ pub(crate) fn button(desk: Desk, rex_open: rex::Open, visible: impl Fn() -> bool
                     view().p_2().gap_0p5().child(children).into_element()
                 }));
 
-                view()
-                    .style_with(|s| s.w(px(crate::ui::floating(320.0))))
-                    .overflow_hidden()
-                    .rounded(|| corner(Corner::Large))
-                    .border_1()
-                    .border_color(|| theme().border)
-                    .bg(|| theme().card)
-                    .shadow_lg()
-                    .test_id("activity-popover")
-                    .child(header)
-                    .child(rows)
+                remote_focus_scope(
+                    RemoteNavZone::Session,
+                    move || open.get(),
+                    true,
+                    Some(Rc::new(move || {
+                        open.set(false);
+                        filter.set(String::new());
+                        true
+                    })),
+                    move || {
+                        view()
+                            .style_with(|s| s.w(px(crate::ui::floating(320.0))))
+                            .overflow_hidden()
+                            .rounded(|| corner(Corner::Large))
+                            .border_1()
+                            .border_color(|| theme().border)
+                            .bg(|| theme().card)
+                            .shadow_lg()
+                            .test_id("activity-popover")
+                            .child(header)
+                            .child(rows)
+                    },
+                )
             };
 
             crate::ui::animate_popover(

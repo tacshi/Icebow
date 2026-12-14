@@ -11,16 +11,16 @@ use nsh_core::{LayoutAnimation, LayoutCurve, LayoutTransition, prelude::*, time:
 use crate::{
     desk::Desk,
     host::Host,
-    keybindings::{ActionId, RemoteMode, current_keybindings},
+    keybindings::{ActionId, RemoteMode, RemoteNavZone, current_keybindings, remote_focus_scope},
     stage::{
         GitHubSurfaceProbe, MIN_SPLIT_TOTAL_HEIGHT, MIN_STAGE_WIDTH, Presentation, Shown, Stage, Surface,
         SurfaceContext, SurfaceId, clamp_split_ratio, clamp_stage_width, should_close_github_surface,
         should_close_session_surface, should_park_side,
     },
     ui::{
-        BASE, Corner, INSTANT, Icon, Ink, LineField, MARGIN, SwipeRule, Type, across_width, arriving, compact, corner,
-        icon_of, ink, label, panes, room_above, room_below, small_icon_button, stage_moves, swipe_committed,
-        swipe_exit, swipe_spring, wide_stage,
+        BASE, Corner, INSTANT, Icon, Ink, LineField, MARGIN, RemoteFocusable, SwipeRule, Type, across_width, arriving,
+        compact, corner, icon_of, ink, label, panes, room_above, room_below, small_icon_button, stage_moves,
+        swipe_committed, swipe_exit, swipe_spring, wide_stage,
     },
 };
 
@@ -431,19 +431,21 @@ fn hand_back(whole: ElementRef, stage: Stage, field: LineField) {
 
 fn fill_button(stage: Stage, focusable: impl Fn() -> bool + Copy + 'static) -> impl IntoElement {
     let tool = |glyph: Icon, name: &'static str| small_icon_button(glyph, move || name.into());
-    let focus = crate::keybindings::current_keybindings().map(|kb| {
-        kb.register_remote_focus_when(crate::keybindings::RemoteNavZone::Stage, 0, 800, false, focusable, move || {
-            stage.toggle_full();
-            true
-        })
-    });
     dynamic(move || {
         let full = stage.is_full();
         let (glyph, name) = if full { (Icon::Shrink, "Back to a window") } else { (Icon::Expand, "Fill the window") };
         untracked(|| {
-            tool(glyph, name)
-                .style_when(move || focus.is_some_and(|f| f.is_focused()), crate::ui::remote_focus_surface)
-                .on_press(move || stage.toggle_full())
+            tool(glyph, name).on_press(move || stage.toggle_full()).remote_focus_scoped_when(
+                RemoteNavZone::Stage,
+                0,
+                800,
+                false,
+                focusable,
+                move || {
+                    stage.toggle_full();
+                    true
+                },
+            )
         })
     })
 }
@@ -455,15 +457,17 @@ fn close_button(
 ) -> impl IntoElement {
     let on_close = std::rc::Rc::new(on_close);
     let close_for_remote = std::rc::Rc::clone(&on_close);
-    let focus = crate::keybindings::current_keybindings().map(|kb| {
-        kb.register_remote_focus_when(crate::keybindings::RemoteNavZone::Stage, 0, 900, false, focusable, move || {
+    small_icon_button(Icon::Close, label_text).on_press(move || on_close()).remote_focus_scoped_when(
+        RemoteNavZone::Stage,
+        0,
+        900,
+        false,
+        focusable,
+        move || {
             close_for_remote();
             true
-        })
-    });
-    small_icon_button(Icon::Close, label_text)
-        .style_when(move || focus.is_some_and(|f| f.is_focused()), crate::ui::remote_focus_surface)
-        .on_press(move || on_close())
+        },
+    )
 }
 
 /// Compact top surface switcher shown whenever the top pane has `> 1` open surface (including
@@ -497,20 +501,7 @@ fn switcher_bar(
                 .as_ref()
                 .map(|s| s.close_label)
                 .unwrap_or_else(|| computed(|| SharedString::from("Close surface")));
-            let focus = crate::keybindings::current_keybindings().map(|kb| {
-                let order = 100_u16.saturating_add(idx.get_untracked().min(99) as u16);
-                kb.register_remote_focus_when(
-                    crate::keybindings::RemoteNavZone::Stage,
-                    0,
-                    order,
-                    false,
-                    focusable,
-                    move || {
-                        stage.focus_surface(switch_remote.clone());
-                        true
-                    },
-                )
-            });
+            let order = 100_u16.saturating_add(idx.get_untracked().min(99) as u16);
             crate::ui::pressable()
                 .flex_row()
                 .flex_shrink_0()
@@ -527,12 +518,15 @@ fn switcher_bar(
                 .text_color(move || if selected.get() { theme().foreground } else { theme().muted_foreground })
                 .selected(move || selected.get())
                 .style_when(move || selected.get(), |s| s.bg(|| ink(Ink::Selection)))
-                .style_when(move || focus.is_some_and(|f| f.is_focused()), crate::ui::remote_focus_surface)
                 .active(|s| s.bg(|| theme().border))
                 .hover(|s| s.text_color(|| theme().foreground))
                 .accessibility_label(move || Some(title.get()))
                 .test_id(&tab_test_id)
                 .on_press(move || stage.focus_surface(switch_to.clone()))
+                .remote_focus_scoped_when(RemoteNavZone::Stage, 0, order, false, focusable, move || {
+                    stage.focus_surface(switch_remote.clone());
+                    true
+                })
                 .child(view().flex_shrink_0().child(icon_of(move || glyph, 12.0)))
                 .child(label(move || title.get(), Type::Meta).number_of_lines(1).flex_shrink(1.0).min_w(px(0.0)))
                 .child(
@@ -547,19 +541,41 @@ fn switcher_bar(
     let split_btn = when(
         move || !split_active() && can_split() && stage.splittable_candidate().is_some(),
         move || {
-            small_icon_button(Icon::Stacked, || "Split below".into()).on_press(move || {
+            let do_split = move || {
                 if let Some(candidate) = untracked(|| stage.splittable_candidate()) {
                     animate_split();
                     stage.toggle_split_below(candidate);
                 }
-            })
+            };
+            small_icon_button(Icon::Stacked, || "Split below".into()).on_press(do_split).remote_focus_scoped_when(
+                RemoteNavZone::Stage,
+                0,
+                750,
+                false,
+                focusable,
+                move || {
+                    do_split();
+                    true
+                },
+            )
         },
     );
     let unsplit_btn = when(split_active, move || {
-        small_icon_button(Icon::Stacked, || "Unsplit panel".into()).on_press(move || {
+        let do_unsplit = move || {
             animate_split();
             stage.unsplit();
-        })
+        };
+        small_icon_button(Icon::Stacked, || "Unsplit panel".into()).on_press(do_unsplit).remote_focus_scoped_when(
+            RemoteNavZone::Stage,
+            0,
+            750,
+            false,
+            focusable,
+            move || {
+                do_unsplit();
+                true
+            },
+        )
     });
     let close_active = move || {
         if let Some(id) = untracked(|| stage.primary()) {
@@ -647,123 +663,9 @@ fn surface_pane(
 
     let surface_owns = surface.clone();
     let owns_chrome = computed(move || surface_owns.owns_chrome(presentation.get()));
-
-    let leading = surface.header_leading(ctx);
-    let tools = surface.header_tools(ctx);
-    let has_own_bar_parts = leading.is_some() || tools.is_some();
-
-    let header_title = {
-        let icon = spec.icon;
-        let title = spec.title;
-        move || {
-            view()
-                .flex_row()
-                .flex_1()
-                .min_w(px(0.0))
-                .items_center()
-                .gap_1p5()
-                .pl_1p5()
-                .child(
-                    view().flex_shrink_0().text_color(|| theme().muted_foreground).child(icon_of(move || icon, 13.0)),
-                )
-                .child(label(move || title.get(), Type::Meta).number_of_lines(1).flex_shrink(1.0).min_w(px(0.0)))
-        }
-    };
-
-    // Show the pane's header when:
-    // - single top surface (unified bar with Fill + Close, plus Unsplit if split), OR
-    // - bottom split pane (owns its own compact bar + Close), OR
-    // - top pane is multi-tabbed AND this surface provides its own leading/tools (sub-bar below switcher).
-    let top_multi_tabbed = move || !is_split_bottom.get() && shown.switcher_tabs(split_active()).len() > 1;
-    let show_header = move || {
-        if owns_chrome.get() {
-            return false;
-        }
-        !top_multi_tabbed() || has_own_bar_parts
-    };
-    let show_stage_actions = move || is_split_bottom.get() || !top_multi_tabbed();
-
-    let close_aria = spec.close_label;
-    let header = {
-        let id_close = id_close.clone();
-        let leading = leading;
-        let tools = tools;
-        let leading_el = match leading {
-            Some(el) => view().flex_row().flex_1().min_w(px(0.0)).items_center().gap_1().child(el),
-            None => {
-                view().flex_row().flex_1().min_w(px(0.0)).items_center().child(when(show_stage_actions, header_title))
-            }
-        };
-        let unsplit = when(
-            move || split_active() && show_stage_actions() && !is_split_bottom.get(),
-            move || {
-                small_icon_button(Icon::Stacked, || "Unsplit panel".into()).on_press(move || {
-                    animate_split();
-                    stage.unsplit();
-                })
-            },
-        );
-        let header_focusable = move || stage.is_open() && active.get() && show_header();
-        let fill = when(
-            move || !compact() && show_stage_actions() && !is_split_bottom.get(),
-            move || fill_button(stage, header_focusable),
-        );
-        let close = when(show_stage_actions, move || {
-            let id_close = id_close.clone();
-            close_button(
-                move || close_aria.get(),
-                header_focusable,
-                move || {
-                    stage.close_surface(&id_close);
-                    if !untracked(|| stage.is_open()) {
-                        if is_desktop() {
-                            field.focus();
-                        } else {
-                            dismiss_keyboard();
-                        }
-                    }
-                },
-            )
-        });
-        view()
-            .flex_row()
-            .flex_shrink_0()
-            .items_center()
-            .gap_1()
-            .h(px(HEAD))
-            .px_1p5()
-            .border_b(px(1.0))
-            .border_color(|| theme().border.opacity(0.6))
-            .style_when(move || !show_header(), |s| s.hidden())
-            .child(leading_el)
-            .child(tools)
-            .child(unsplit)
-            .child(fill)
-            .child(close)
-    };
-
-    let body_content = if keep_alive {
-        surface.body(ctx)
-    } else {
-        let surface_body = surface.clone();
-        when(move || active.get(), move || surface_body.body(ctx)).into_element()
-    };
-
-    let inner = view()
-        .flex_1()
-        .min_h(px(0.0))
-        .style_when(move || owns_chrome.get(), |s| s.pointer_events(PointerEvents::BoxNone))
-        .child(header)
-        .child(
-            view()
-                .flex_1()
-                .min_h(px(0.0))
-                .relative()
-                .style_when(move || owns_chrome.get(), |s| s.pointer_events(PointerEvents::BoxNone))
-                .child(body_content),
-        );
-
     let owns_phone_sheet = !panes_active && surface.owns_chrome(Presentation::Sheet);
+    let id_test = id.clone();
+
     let pane_view = view()
         .absolute()
         .left(px(0.0))
@@ -775,8 +677,151 @@ fn surface_pane(
         .style_when(move || owns_chrome.get(), |s| s.pointer_events(PointerEvents::BoxNone))
         .style_when(move || !active.get(), |s| s.hidden())
         .style_when(move || is_split_bottom.get(), |s| s.border_t(px(1.0)).border_color(|| theme().border.opacity(0.6)))
-        .child(inner);
-    if owns_phone_sheet { pane_view } else { pane_view.test_id(id.as_str()) }
+        .child(remote_focus_scope(
+            RemoteNavZone::Stage,
+            move || active.get(),
+            false,
+            None,
+            move || {
+                let leading = surface.header_leading(ctx);
+                let tools = surface.header_tools(ctx);
+                let has_own_bar_parts = leading.is_some() || tools.is_some();
+
+                let header_title = {
+                    let icon = spec.icon;
+                    let title = spec.title;
+                    move || {
+                        view()
+                            .flex_row()
+                            .flex_1()
+                            .min_w(px(0.0))
+                            .items_center()
+                            .gap_1p5()
+                            .pl_1p5()
+                            .child(
+                                view()
+                                    .flex_shrink_0()
+                                    .text_color(|| theme().muted_foreground)
+                                    .child(icon_of(move || icon, 13.0)),
+                            )
+                            .child(
+                                label(move || title.get(), Type::Meta)
+                                    .number_of_lines(1)
+                                    .flex_shrink(1.0)
+                                    .min_w(px(0.0)),
+                            )
+                    }
+                };
+
+                // Show the pane's header when:
+                // - single top surface (unified bar with Fill + Close, plus Unsplit if split), OR
+                // - bottom split pane (owns its own compact bar + Close), OR
+                // - top pane is multi-tabbed AND this surface provides its own leading/tools (sub-bar below switcher).
+                let top_multi_tabbed = move || !is_split_bottom.get() && shown.switcher_tabs(split_active()).len() > 1;
+                let show_header = move || {
+                    if owns_chrome.get() {
+                        return false;
+                    }
+                    !top_multi_tabbed() || has_own_bar_parts
+                };
+                let show_stage_actions = move || is_split_bottom.get() || !top_multi_tabbed();
+
+                let close_aria = spec.close_label;
+                let header = {
+                    let id_close = id_close.clone();
+                    let leading_el = match leading {
+                        Some(el) => view().flex_row().flex_1().min_w(px(0.0)).items_center().gap_1().child(el),
+                        None => view()
+                            .flex_row()
+                            .flex_1()
+                            .min_w(px(0.0))
+                            .items_center()
+                            .child(when(show_stage_actions, header_title)),
+                    };
+                    let header_focusable = move || stage.is_open() && active.get() && show_header();
+                    let unsplit = when(
+                        move || split_active() && show_stage_actions() && !is_split_bottom.get(),
+                        move || {
+                            let do_unsplit = move || {
+                                animate_split();
+                                stage.unsplit();
+                            };
+                            small_icon_button(Icon::Stacked, || "Unsplit panel".into())
+                                .on_press(do_unsplit)
+                                .remote_focus_scoped_when(
+                                    RemoteNavZone::Stage,
+                                    0,
+                                    700,
+                                    false,
+                                    header_focusable,
+                                    move || {
+                                        do_unsplit();
+                                        true
+                                    },
+                                )
+                        },
+                    );
+                    let fill = when(
+                        move || !compact() && show_stage_actions() && !is_split_bottom.get(),
+                        move || fill_button(stage, header_focusable),
+                    );
+                    let close = when(show_stage_actions, move || {
+                        let id_close = id_close.clone();
+                        close_button(
+                            move || close_aria.get(),
+                            header_focusable,
+                            move || {
+                                stage.close_surface(&id_close);
+                                if !untracked(|| stage.is_open()) {
+                                    if is_desktop() {
+                                        field.focus();
+                                    } else {
+                                        dismiss_keyboard();
+                                    }
+                                }
+                            },
+                        )
+                    });
+                    view()
+                        .flex_row()
+                        .flex_shrink_0()
+                        .items_center()
+                        .gap_1()
+                        .h(px(HEAD))
+                        .px_1p5()
+                        .border_b(px(1.0))
+                        .border_color(|| theme().border.opacity(0.6))
+                        .style_when(move || !show_header(), |s| s.hidden())
+                        .child(leading_el)
+                        .child(tools)
+                        .child(unsplit)
+                        .child(fill)
+                        .child(close)
+                };
+
+                let body_content = if keep_alive {
+                    surface.body(ctx)
+                } else {
+                    let surface_body = surface.clone();
+                    when(move || active.get(), move || surface_body.body(ctx)).into_element()
+                };
+
+                view()
+                    .flex_1()
+                    .min_h(px(0.0))
+                    .style_when(move || owns_chrome.get(), |s| s.pointer_events(PointerEvents::BoxNone))
+                    .child(header)
+                    .child(
+                        view()
+                            .flex_1()
+                            .min_h(px(0.0))
+                            .relative()
+                            .style_when(move || owns_chrome.get(), |s| s.pointer_events(PointerEvents::BoxNone))
+                            .child(body_content),
+                    )
+            },
+        ));
+    if owns_phone_sheet { pane_view } else { pane_view.test_id(id_test.as_str()) }
 }
 
 /// Shared body of the Stage (switcher bar + mounted surfaces + optional vertical split handle).

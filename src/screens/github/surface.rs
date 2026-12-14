@@ -6,8 +6,9 @@ use nsh_core::prelude::*;
 
 use crate::{
     desk::Desk,
+    keybindings::RemoteNavZone,
     stage::{Surface, SurfaceContext, SurfaceId, SurfaceScope, SurfaceSpec},
-    ui::{Icon, STRONG, Type, icon_of, is_safe_http_url, label, small_icon_button},
+    ui::{Icon, RemoteFocusable, STRONG, Type, icon_of, is_safe_http_url, label, small_icon_button},
 };
 
 use super::{
@@ -156,29 +157,48 @@ impl Surface for GitHubSurface {
             }
             None
         });
-        let refresh_btn = small_icon_button(Icon::Refresh, || "Refresh GitHub".into()).on_press(move || {
+        let do_refresh = move || {
             if let Some(item) = untracked(|| stage.opened_github_item()) {
                 fetch_detail(item.host, item.project, item.kind, item.number);
             }
-        });
-        let external_btn = when(
-            move || url.with(Option::is_some),
-            move || {
-                small_icon_button(Icon::External, || "Open on GitHub".into()).on_press(move || {
-                    if let Some(u) = url.get_untracked()
-                        && is_safe_http_url(&u)
-                    {
-                        drop(open_url(u));
-                    }
-                })
-            },
-        );
-        let browse_btn = small_icon_button(Icon::Sidebar, || "Browse all PRs and issues".into()).on_press(move || {
+        };
+        let refresh_btn = small_icon_button(Icon::Refresh, || "Refresh GitHub".into())
+            .on_press(do_refresh)
+            .remote_focus_scoped(RemoteNavZone::Stage, 0, 500, false, move || {
+                do_refresh();
+                true
+            });
+        let external_btn =
+            when(
+                move || url.with(Option::is_some),
+                move || {
+                    let do_external = move || {
+                        if let Some(u) = url.get_untracked()
+                            && is_safe_http_url(&u)
+                        {
+                            drop(open_url(u));
+                        }
+                    };
+                    small_icon_button(Icon::External, || "Open on GitHub".into())
+                        .on_press(do_external)
+                        .remote_focus_scoped(RemoteNavZone::Stage, 0, 520, false, move || {
+                            do_external();
+                            true
+                        })
+                },
+            );
+        let do_browse = move || {
             if let Some(item) = untracked(|| stage.opened_github_item()) {
                 stage.close_opened_github_item();
                 open.open_item(item.host, item.project, item.kind, item.number);
             }
-        });
+        };
+        let browse_btn = small_icon_button(Icon::Sidebar, || "Browse all PRs and issues".into())
+            .on_press(do_browse)
+            .remote_focus_scoped(RemoteNavZone::Stage, 0, 540, false, move || {
+                do_browse();
+                true
+            });
         Some(
             view()
                 .flex_row()

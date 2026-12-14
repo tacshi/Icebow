@@ -1,17 +1,22 @@
+use std::rc::Rc;
+
 use alton_proto::AgentQuota;
 use nsh_base::{ButtonElement, MenuButtonItem, PopoverEvent, input, popover, theme};
 use nsh_core::prelude::*;
 
 use super::menu::tick;
-use crate::ui::{
-    button::{focus_ring, system_menu},
-    chip::{agent_chip, agent_spoken, unpraised},
-    icons::{Icon, icon, icon_of},
-    motion,
-    settings::choices::Pick,
-    text::{STRONG, Type, label},
-    tokens::{self, Corner, Ink},
-    widgets::quota::quota_glance,
+use crate::{
+    keybindings::{RemoteNavZone, remote_focus_scope},
+    ui::{
+        button::{RemoteFocusable, focus_ring, system_menu},
+        chip::{agent_chip, agent_spoken, unpraised},
+        icons::{Icon, icon, icon_of},
+        motion,
+        settings::choices::Pick,
+        text::{STRONG, Type, label},
+        tokens::{self, Corner, Ink},
+        widgets::quota::quota_glance,
+    },
 };
 
 const RAIL_W: f32 = 48.0;
@@ -330,6 +335,8 @@ fn rail_tile(
     on_press: impl Fn() + 'static,
 ) -> ButtonElement {
     let scale = motion::press_scale(true);
+    let on_press = Rc::new(on_press);
+    let on_press_remote = Rc::clone(&on_press);
     nsh_base::button()
         .relative()
         .size(px(34.0))
@@ -352,7 +359,11 @@ fn rail_tile(
         })
         .accessibility_label(move || Some(spoken()))
         .child(tip(tip_text, Placement::Left))
-        .on_press(on_press)
+        .on_press(move || on_press())
+        .remote_focus_scoped(RemoteNavZone::Session, 1, 0, false, move || {
+            on_press_remote();
+            true
+        })
 }
 
 fn segment_button(
@@ -363,6 +374,8 @@ fn segment_button(
 ) -> ButtonElement {
     let chosen_style = chosen.clone();
     let chosen_weight = chosen.clone();
+    let on_press = Rc::new(on_press);
+    let on_press_remote = Rc::clone(&on_press);
     nsh_base::button()
         .h(px(24.0))
         .px_2()
@@ -387,7 +400,11 @@ fn segment_button(
                 .shadow_xs()
         })
         .accessibility_label(move || Some(spoken()))
-        .on_press(on_press)
+        .on_press(move || on_press())
+        .remote_focus_scoped(RemoteNavZone::Session, 4, 0, false, move || {
+            on_press_remote();
+            true
+        })
         .child(label(name, Type::Micro).number_of_lines(1).style_with(move |s| {
             if chosen_weight() { s.font_weight(STRONG) } else { s.font_weight(FontWeight::NORMAL) }
         }))
@@ -411,6 +428,7 @@ where
         let model = move || model_of(&all()).map(|option| option.says.clone()).unwrap_or_default();
         let effort = move || reasoning_of(&all()).map(|option| option.says.clone()).unwrap_or_default();
         let listed = signal(false);
+        let expanded_footer = signal(None::<SharedString>);
         let chip = agent_chip(agent, model, effort, move || listed.get());
         if !is_desktop() {
             untracked(on_open);
@@ -433,7 +451,7 @@ where
                 && !visible_models(&initial_takers, &all(), &pinned(), "", true, &agent()).is_empty();
             let starred = signal(has_saves);
             let highlighted = signal(0_usize);
-            let expanded_footer = signal(None::<SharedString>);
+            expanded_footer.set(None);
             let search_ref = element_ref();
 
             let compact = move || tokens::compact();
@@ -547,10 +565,16 @@ where
                         query.set(String::new());
                         starred.update(|on| *on = !*on);
                     })
+                    .remote_focus_scoped(RemoteNavZone::Session, 0, 10, false, move || {
+                        query.set(String::new());
+                        starred.update(|on| *on = !*on);
+                        true
+                    })
                     .child(icon_of(move || if star_selected() { Icon::StarFilled } else { Icon::Star }, 13.0));
 
                 let pill = move |taker: ReadSignal<Taker>, _| {
                     let key = taker.with_untracked(|t| t.key.clone());
+                    let key_remote = key.clone();
                     let logo = taker.with_untracked(|t| Icon::of_agent(&t.name));
                     let is_selected = move || !starred.get() && taker.with(|t| t.chosen);
                     let spoken = move || {
@@ -583,6 +607,13 @@ where
                             query.set(String::new());
                             expanded_footer.set(None);
                             on_take(&key);
+                        })
+                        .remote_focus_scoped(RemoteNavZone::Session, 0, 20, false, move || {
+                            starred.set(false);
+                            query.set(String::new());
+                            expanded_footer.set(None);
+                            on_take(&key_remote);
+                            true
                         })
                         .child(icon(logo, 14.0))
                         .child(label(move || taker.with(|t| t.name.clone()), Type::Meta).number_of_lines(1))
@@ -845,11 +876,26 @@ where
                         let current = entry.get_untracked();
                         activate_entry(&current);
                     })
+                    .remote_focus_scoped(
+                        RemoteNavZone::Session,
+                        2,
+                        index.get_untracked().min(u16::MAX as usize) as u16,
+                        entry.with_untracked(|e| e.active),
+                        move || {
+                            let current = entry.get_untracked();
+                            activate_entry(&current);
+                            true
+                        },
+                    )
                     .child(provider_slot)
                     .child(words);
 
                 let pin_btn = when(can_pin, move || {
                     let scale = motion::press_scale(true);
+                    let do_pin = move || {
+                        let (a, m) = entry.with_untracked(|e| (e.agent_key.clone(), e.model_key.clone()));
+                        on_pin(&a, &m);
+                    };
                     nsh_base::button()
                         .size(px(24.0))
                         .flex_shrink_0()
@@ -875,9 +921,10 @@ where
                                 Some(SharedString::from(format!("{verb} {}", e.name)))
                             })
                         })
-                        .on_press(move || {
-                            let (a, m) = entry.with_untracked(|e| (e.agent_key.clone(), e.model_key.clone()));
-                            on_pin(&a, &m);
+                        .on_press(do_pin)
+                        .remote_focus_scoped(RemoteNavZone::Session, 2, 500, false, move || {
+                            do_pin();
+                            true
                         })
                         .child(icon_of(move || if is_pinned() { Icon::StarFilled } else { Icon::Star }, 12.5))
                 });
@@ -963,7 +1010,7 @@ where
                         }
                     };
                     let choices = move || opt().map(|o| o.choices).unwrap_or_default();
-                    let choice_row = move |one: ReadSignal<Pick>, _| {
+                    let choice_row = move |one: ReadSignal<Pick>, idx: ReadSignal<usize>| {
                         let value = stored(one.with_untracked(|p| p.key.clone()));
                         let is_chosen = move || opt().is_some_and(|o| o.chosen == value.get());
                         let is_default = move || {
@@ -973,6 +1020,11 @@ where
                         let spoken = move || {
                             let n = name();
                             Some(SharedString::from(if is_chosen() { format!("{n}, chosen") } else { n.to_string() }))
+                        };
+                        let pick_choice = move || {
+                            if let Some(option) = opt() {
+                                on_choose(&option.key, &value.get());
+                            }
                         };
                         nsh_base::button()
                             .flex_row()
@@ -990,11 +1042,17 @@ where
                             .selected(is_chosen)
                             .style_when(is_chosen, |s| s.bg(|| tokens::ink(Ink::Selection)))
                             .accessibility_label(spoken)
-                            .on_press(move || {
-                                if let Some(option) = opt() {
-                                    on_choose(&option.key, &value.get());
-                                }
-                            })
+                            .on_press(pick_choice)
+                            .remote_focus_scoped(
+                                RemoteNavZone::Session,
+                                3,
+                                idx.get_untracked().min(u16::MAX as usize) as u16,
+                                false,
+                                move || {
+                                    pick_choice();
+                                    true
+                                },
+                            )
                             .child(label(name, Type::Step).flex_1().min_w(px(0.0)).number_of_lines(1).style_with(
                                 move |s| {
                                     if is_chosen() {
@@ -1182,6 +1240,17 @@ where
                     let toggle_key = stored(opt_key.clone());
                     let is_open = move || expanded_footer.get().as_ref() == Some(&toggle_key.get());
                     let spoken = SharedString::from(format!("{opt_name}: {current_says}"));
+                    let toggle_pill = move || {
+                        let key = toggle_key.get();
+                        motion::glides();
+                        expanded_footer.update(|curr| {
+                            if curr.as_ref() == Some(&key) {
+                                *curr = None;
+                            } else {
+                                *curr = Some(key);
+                            }
+                        });
+                    };
                     let pill =
                         nsh_base::button()
                             .h(px(28.0))
@@ -1206,16 +1275,10 @@ where
                             .selected(is_open)
                             .style_when(is_open, |s| s.bg(|| theme().muted))
                             .accessibility_label(spoken)
-                            .on_press(move || {
-                                let key = toggle_key.get();
-                                motion::glides();
-                                expanded_footer.update(|curr| {
-                                    if curr.as_ref() == Some(&key) {
-                                        *curr = None;
-                                    } else {
-                                        *curr = Some(key);
-                                    }
-                                });
+                            .on_press(toggle_pill)
+                            .remote_focus_scoped(RemoteNavZone::Session, 4, 100, false, move || {
+                                toggle_pill();
+                                true
                             })
                             .child(is_mode.then(|| {
                                 view()
@@ -1276,6 +1339,8 @@ where
                             .map(|choice| {
                                 let opt_k = opt_key.clone();
                                 let val = choice.key.clone();
+                                let opt_k_remote = opt_k.clone();
+                                let val_remote = val.clone();
                                 let is_chosen = choice.key == option.chosen;
                                 let name = choice.name.clone();
                                 let about = choice.about.clone();
@@ -1303,6 +1368,12 @@ where
                                         on_choose(&opt_k, &val);
                                         motion::glides();
                                         expanded_footer.set(None);
+                                    })
+                                    .remote_focus_scoped(RemoteNavZone::Session, 5, 100, is_chosen, move || {
+                                        on_choose(&opt_k_remote, &val_remote);
+                                        motion::glides();
+                                        expanded_footer.set(None);
+                                        true
                                     })
                                     .child(
                                         view()
@@ -1377,8 +1448,37 @@ where
                 .align(Align::Start)
                 .offset(px(8.0))
                 .margin(px(tokens::MARGIN))
-                .trigger(chip)
-                .child(dynamic(move || untracked(content))),
+                .trigger(chip.remote_focus_scoped(
+                    crate::keybindings::RemoteNavZone::Session,
+                    1,
+                    200,
+                    false,
+                    move || {
+                        let next = !listed.get_untracked();
+                        if next {
+                            on_open();
+                        }
+                        listed.set(next);
+                        true
+                    },
+                ))
+                .child(dynamic(move || {
+                    remote_focus_scope(
+                        RemoteNavZone::Session,
+                        move || listed.get(),
+                        true,
+                        Some(Rc::new(move || {
+                            if expanded_footer.get_untracked().is_some() {
+                                motion::glides();
+                                expanded_footer.set(None);
+                            } else {
+                                listed.set(false);
+                            }
+                            true
+                        })),
+                        move || untracked(content),
+                    )
+                })),
             Placement::Top,
             Align::Start,
         )

@@ -5,11 +5,12 @@ use nsh_core::prelude::*;
 use crate::{
     desk::Desk,
     host::{Host, Saved, is_safe_os_open},
+    keybindings::RemoteNavZone,
     stage::{Presentation, Surface, SurfaceBadge, SurfaceContext, SurfaceId, SurfaceScope, SurfaceSpec},
     timeline::{self, is_picture},
     ui::{
-        Icon, LineField, STRONG, Shot, Size, Type, Variant, button, file_size, icon_of, label, listed as named_row,
-        note, picture, pictures, small_icon_button, waiting,
+        Icon, LineField, RemoteFocusable, STRONG, Shot, Size, Type, Variant, button, file_size, icon_of, label,
+        listed as named_row, note, picture, pictures, small_icon_button, waiting,
     },
 };
 
@@ -113,17 +114,21 @@ impl Surface for HandedFilesSurface {
             when(
                 move || to_save().len() > 1,
                 move || {
-                    crate::ui::icon_text_button(Variant::Soft, Size::Xs, Icon::Download, "Save all").on_press(
-                        move || {
-                            let Some((host, _)) = untracked(|| stage.opened_handed_files()) else { return };
-                            for file in untracked(to_save) {
-                                let key = alton_client::asked_by(&file);
-                                if !matches!(host.saved(&key), Some(Saved::At(_) | Saved::Saving)) {
-                                    host.save(&key);
-                                }
+                    let save_all = move || {
+                        let Some((host, _)) = untracked(|| stage.opened_handed_files()) else { return };
+                        for file in untracked(to_save) {
+                            let key = alton_client::asked_by(&file);
+                            if !matches!(host.saved(&key), Some(Saved::At(_) | Saved::Saving)) {
+                                host.save(&key);
                             }
-                        },
-                    )
+                        }
+                    };
+                    crate::ui::icon_text_button(Variant::Soft, Size::Xs, Icon::Download, "Save all")
+                        .on_press(save_all)
+                        .remote_focus_scoped(RemoteNavZone::Stage, 0, 500, false, move || {
+                            save_all();
+                            true
+                        })
                 },
             )
             .into_element(),
@@ -147,7 +152,8 @@ impl Surface for HandedFilesSurface {
                 let open = move || host.files();
                 let files = move || open().map(|open| open.files).unwrap_or_default();
                 let phone = cfg!(any(target_os = "ios", target_os = "android"));
-                let file = move |file: ReadSignal<HandedFile>, _| {
+                let file = move |file: ReadSignal<HandedFile>, idx: ReadSignal<usize>| {
+                    let row_num = (1 + idx.get_untracked()).min(u8::MAX as usize) as u8;
                     let name = stored(file.with_untracked(|file| file.name.clone()));
                     let place = file.with_untracked(|file| file.place.clone());
                     if !place.is_empty() {
@@ -174,14 +180,22 @@ impl Surface for HandedFilesSurface {
                                             .accessibility_label(move || {
                                                 Some(SharedString::from(format!("Open {}", name.get())))
                                             })
-                                            .on_press(move || host.open_saved(&key.get())),
+                                            .on_press(move || host.open_saved(&key.get()))
+                                            .remote_focus_scoped(RemoteNavZone::Stage, row_num, 10, false, move || {
+                                                host.open_saved(&key.get());
+                                                true
+                                            }),
                                     )
                                     .child(
                                         small_icon_button(Icon::Folder, || "Show in folder".into())
                                             .accessibility_label(move || {
                                                 Some(SharedString::from(format!("Show in folder {}", name.get())))
                                             })
-                                            .on_press(move || host.show_saved(&key.get())),
+                                            .on_press(move || host.show_saved(&key.get()))
+                                            .remote_focus_scoped(RemoteNavZone::Stage, row_num, 20, false, move || {
+                                                host.show_saved(&key.get());
+                                                true
+                                            }),
                                     )
                                     .into_element();
                             }
@@ -193,14 +207,19 @@ impl Surface for HandedFilesSurface {
                                 Some(Saved::Failed) => "Try again",
                             };
                             let saved = matches!(state, Some(Saved::At(_)));
+                            let do_action = move || {
+                                if saved {
+                                    host.show_saved(&key.get());
+                                } else {
+                                    host.save(&key.get());
+                                }
+                            };
                             button(Variant::Soft, Size::Sm, says)
                                 .accessibility_label(move || Some(SharedString::from(format!("{says} {}", name.get()))))
-                                .on_press(move || {
-                                    if saved {
-                                        host.show_saved(&key.get());
-                                    } else {
-                                        host.save(&key.get());
-                                    }
+                                .on_press(do_action)
+                                .remote_focus_scoped(RemoteNavZone::Stage, row_num, 10, false, move || {
+                                    do_action();
+                                    true
                                 })
                                 .into_element()
                         })
@@ -248,6 +267,10 @@ impl Surface for HandedFilesSurface {
                                     Some(SharedString::from(format!("Look at {}", name.get())))
                                 })
                                 .on_press(look)
+                                .remote_focus_scoped(RemoteNavZone::Stage, row_num, 0, false, move || {
+                                    look();
+                                    true
+                                })
                                 .child(shown);
                             view().pb_2().child(pressed)
                         },

@@ -80,8 +80,12 @@ impl RemoteSidebarNav {
         Self { kb, cursor: signal(None), refs: stored(HashMap::new()) }
     }
 
-    fn active(self) -> bool {
+    fn in_sidebar_zone(self) -> bool {
         self.kb.remote_mode() == RemoteMode::Navigate && self.kb.remote_nav_zone() == RemoteNavZone::Sidebar
+    }
+
+    fn active(self) -> bool {
+        self.in_sidebar_zone() && !self.kb.has_remote_focused_item()
     }
 
     fn is_focused(self, key: &NavKey) -> bool {
@@ -124,11 +128,15 @@ impl RemoteSidebarNav {
         }
     }
 
+    fn cursor_index(self, items: &[NavKey]) -> Option<usize> {
+        self.cursor.with_untracked(|cur| cur.as_ref().and_then(|k| items.iter().position(|x| x == k)))
+    }
+
     fn step(self, items: &[NavKey], delta: isize) -> bool {
         if items.is_empty() {
             return false;
         }
-        let cur_idx = self.cursor.with_untracked(|cur| cur.as_ref().and_then(|k| items.iter().position(|x| x == k)));
+        let cur_idx = self.cursor_index(items);
         let next_idx = match cur_idx {
             Some(idx) => (idx as isize + delta).rem_euclid(items.len() as isize) as usize,
             None if delta >= 0 => 0,
@@ -278,7 +286,7 @@ fn build_inbox(
     let open_repos_for_row = on_open_repos.clone();
     let remote_new_row =
         when(
-            move || nav.active() && desk.current().has_host(),
+            move || nav.in_sidebar_zone() && desk.current().has_host(),
             move || {
                 let new_row =
                     nsh_base::button()
@@ -567,8 +575,24 @@ fn build_inbox(
             }
         });
 
+        kb.set_sidebar_list_enter_handler(move |at_bottom| {
+            let items = nav_items.get_untracked();
+            let target = if at_bottom { items.last().cloned() } else { items.first().cloned() };
+            nav.focus(target);
+        });
+
         let step_nav = move |delta: isize| -> bool {
             let items = nav_items.get_untracked();
+            if items.is_empty() {
+                return kb.focus_sidebar_chrome(delta > 0);
+            }
+            let cur_idx = nav.cursor_index(&items);
+            if delta < 0 && cur_idx.is_none_or(|i| i == 0) && kb.focus_sidebar_chrome(false) {
+                return true;
+            }
+            if delta > 0 && cur_idx.is_some_and(|i| i + 1 >= items.len()) && kb.focus_sidebar_chrome(true) {
+                return true;
+            }
             nav.step(&items, delta)
         };
 
@@ -644,6 +668,7 @@ fn build_inbox(
             move || {
                 kb.remote_mode() == RemoteMode::Navigate
                     && kb.remote_nav_zone() == RemoteNavZone::Sidebar
+                    && !kb.has_remote_focused_item()
                     && !desk.glancing()
             },
             RemoteNavHandlers {
