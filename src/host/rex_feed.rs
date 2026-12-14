@@ -213,6 +213,11 @@ struct MountedTerminal {
     id: u64,
     view: ComponentRef<Terminal>,
     sized: bool,
+    /// True once this mounted widget has received the pane's current snapshot/replay (or mounted
+    /// before any stream bytes arrived). Reset to `false` on every new mount so remounting a
+    /// watched `Terminal` re-hydrates its Ghostty grid and screen contents instead of staying
+    /// blank at default `80x24`.
+    hydrated: bool,
     viewport_size: Option<(u16, u16)>,
 }
 
@@ -223,6 +228,9 @@ pub(crate) struct SizedOutcome {
     pub resized: bool,
     /// True when the measured viewport dimensions changed since the previous layout pass.
     pub viewport_changed: bool,
+    /// True when a remounted terminal could not be hydrated from the local replay buffer
+    /// (for example after the replay cap overflowed) and needs a fresh snapshot from the host.
+    pub needs_refresh: bool,
     /// Pending signal updates from flushing buffered chunks on first layout.
     pub signals: RexFeedSignalDelta,
 }
@@ -239,6 +247,15 @@ struct PaneFeed {
     unsupported: bool,
     waiting: Vec<PendingChunk>,
     waiting_bytes: usize,
+    /// Local replay of the current stream (`fresh` `GHOSTSNP` snapshot + subsequent raw PTY/APC
+    /// bytes, capped at `max_replay_bytes`) so remounting a watched `Terminal` (unzoom,
+    /// float/unfloat, minimize/restore, layout breakpoint change) restores the screen and server
+    /// grid size immediately without dropping the initial prompt or falling back to `80x24`.
+    replay: Vec<u8>,
+    replay_nonce: Option<u64>,
+    replay_has_fresh: bool,
+    replay_overflowed: bool,
+    max_replay_bytes: usize,
     phase: StreamPhase,
 }
 
@@ -253,6 +270,11 @@ impl Default for PaneFeed {
             unsupported: false,
             waiting: Vec::new(),
             waiting_bytes: 0,
+            replay: Vec::new(),
+            replay_nonce: None,
+            replay_has_fresh: false,
+            replay_overflowed: false,
+            max_replay_bytes: MAX_BUFFERED_BYTES,
             phase: StreamPhase::Idle,
         }
     }
@@ -262,11 +284,36 @@ impl PaneFeed {
     fn reset_stream(&mut self) {
         self.waiting.clear();
         self.waiting_bytes = 0;
+        self.replay.clear();
+        self.replay_nonce = None;
+        self.replay_has_fresh = false;
+        self.replay_overflowed = false;
+        if let Some(mounted) = self.mounted.as_mut() {
+            mounted.hydrated = false;
+        }
         self.phase = StreamPhase::Idle;
         self.server_size = None;
         self.claimed = false;
         self.ready = false;
         self.unsupported = false;
+    }
+
+    fn record_replay_chunk(&mut self, data: &[u8], fresh: bool, nonce: Option<u64>) {
+        if fresh {
+            self.replay.clear();
+            self.replay_nonce = nonce;
+            self.replay_has_fresh = true;
+            self.replay_overflowed = false;
+        }
+        if !self.replay_has_fresh || self.replay_overflowed {
+            return;
+        }
+        if self.replay.len().saturating_add(data.len()) <= self.max_replay_bytes {
+            self.replay.extend_from_slice(data);
+        } else {
+            self.replay.clear();
+            self.replay_overflowed = true;
+        }
     }
 
     fn viewport_size(&self) -> Option<(u16, u16)> {
@@ -285,10 +332,11 @@ impl PaneFeed {
     }
 
     fn record_server_size(&mut self, size: (u16, u16), from_inband_resize: bool) {
+        let changed = self.server_size != Some(size);
         self.server_size = Some(size);
         if self.viewport_size() == Some(size) {
             self.claimed = true;
-        } else if from_inband_resize {
+        } else if from_inband_resize && changed {
             // Another attached Rex client resized the pane; follow them passively instead of
             // fighting over the PTY size.
             self.claimed = false;
@@ -328,6 +376,7 @@ impl PaneFeed {
         }
     }
 
+    #[allow(clippy::too_many_arguments)]
     fn apply(
         &mut self,
         api: &TerminalApi,
@@ -336,7 +385,14 @@ impl PaneFeed {
         nonce: Option<u64>,
         is_active: bool,
         delta: &mut RexFeedSignalDelta,
+        record_replay: bool,
     ) {
+        if record_replay {
+            self.record_replay_chunk(data, fresh, nonce);
+        }
+        if let Some(mounted) = self.mounted.as_mut() {
+            mounted.hydrated = true;
+        }
         if fresh {
             if self.unsupported {
                 self.unsupported = false;
@@ -425,15 +481,37 @@ impl PaneFeed {
         }
     }
 
-    fn flush(&mut self, is_active: bool) -> RexFeedSignalDelta {
-        let Some(api) = self.api() else { return RexFeedSignalDelta::default() };
+    fn flush(&mut self, is_active: bool) -> (RexFeedSignalDelta, bool) {
+        let Some(api) = self.api() else { return (RexFeedSignalDelta::default(), false) };
         let queued = std::mem::take(&mut self.waiting);
         self.waiting_bytes = 0;
+        let needs_hydrate = self.mounted.as_ref().is_some_and(|m| !m.hydrated);
+        let queued_starts_fresh = queued.first().is_some_and(|c| c.fresh);
         let mut delta = RexFeedSignalDelta::default();
-        for chunk in queued {
-            self.apply(&api, &chunk.data, chunk.fresh, chunk.nonce, is_active, &mut delta);
+        let mut needs_refresh = false;
+        if needs_hydrate {
+            if let Some(mounted) = self.mounted.as_mut() {
+                mounted.hydrated = true;
+            }
+            if !queued_starts_fresh {
+                if self.replay_has_fresh && !self.replay_overflowed {
+                    let replay = self.replay.clone();
+                    let nonce = self.replay_nonce;
+                    self.apply(&api, &replay, true, nonce, is_active, &mut delta, false);
+                } else {
+                    if let Some((cols, rows)) = self.server_size {
+                        api.set_grid_size(cols, rows);
+                    }
+                    if self.replay_overflowed || self.ready {
+                        needs_refresh = true;
+                    }
+                }
+            }
         }
-        delta
+        for chunk in queued {
+            self.apply(&api, &chunk.data, chunk.fresh, chunk.nonce, is_active, &mut delta, true);
+        }
+        (delta, needs_refresh)
     }
 }
 
@@ -534,7 +612,7 @@ impl RexTerminalFeed {
             self.active_target = Some(key);
             entry.watched = true;
         }
-        entry.mounted = Some(MountedTerminal { id, view, sized: false, viewport_size: None });
+        entry.mounted = Some(MountedTerminal { id, view, sized: false, hydrated: false, viewport_size: None });
         entry.claimed = false;
         id
     }
@@ -582,18 +660,18 @@ impl RexTerminalFeed {
         if !pane.watched {
             return SizedOutcome::default();
         }
-        let signals = pane.flush(is_active);
+        let (signals, needs_refresh) = pane.flush(is_active);
 
         if prev_viewport == Some(next) {
-            return SizedOutcome { resized: false, viewport_changed: false, signals };
+            return SizedOutcome { resized: false, viewport_changed: false, needs_refresh, signals };
         }
         // Fit on first layout. After another client resizes, wait for local input to reclaim sizing.
         let previously_in_sync = prev_viewport.is_some() && pane.server_size == prev_viewport;
         if (prev_viewport.is_none() || pane.claimed || previously_in_sync) && pane.server_size != Some(next) {
             pane.claimed = true;
-            return SizedOutcome { resized: true, viewport_changed: true, signals };
+            return SizedOutcome { resized: true, viewport_changed: true, needs_refresh, signals };
         }
-        SizedOutcome { resized: false, viewport_changed: true, signals }
+        SizedOutcome { resized: false, viewport_changed: true, needs_refresh, signals }
     }
 
     /// Marks this Alton view as the active interacting client for `key` and returns the viewport
@@ -650,7 +728,7 @@ impl RexTerminalFeed {
         };
         if let Some(api) = pane.api() {
             let mut delta = RexFeedSignalDelta::default();
-            pane.apply(&api, &data, fresh, nonce, is_active, &mut delta);
+            pane.apply(&api, &data, fresh, nonce, is_active, &mut delta, true);
             delta
         } else {
             if fresh {
@@ -662,6 +740,8 @@ impl RexTerminalFeed {
             while pane.waiting_bytes > MAX_BUFFERED_BYTES && pane.waiting.len() > 1 {
                 let dropped = pane.waiting.remove(0);
                 pane.waiting_bytes = pane.waiting_bytes.saturating_sub(dropped.data.len());
+                pane.replay.clear();
+                pane.replay_overflowed = true;
             }
             RexFeedSignalDelta::default()
         }
@@ -769,7 +849,12 @@ mod tests {
             let mount_id = feed.mount(key.clone(), component_ref::<Terminal>());
             assert_eq!(
                 feed.sized(mount_id, 46, 22),
-                SizedOutcome { resized: true, viewport_changed: true, signals: RexFeedSignalDelta::default() }
+                SizedOutcome {
+                    resized: true,
+                    viewport_changed: true,
+                    needs_refresh: false,
+                    signals: RexFeedSignalDelta::default(),
+                }
             );
             assert_eq!(feed.sized(mount_id, 46, 22), SizedOutcome::default());
             feed.panes.get_mut(&key).unwrap().record_server_size((120, 42), true);
@@ -853,6 +938,359 @@ mod tests {
             // Case-insensitive host_id lookup works consistently across feed queries.
             let upper_a = ("REX".to_owned(), "session:1".to_owned(), "block:a".to_owned());
             assert_eq!(feed.viewport_size_for(&upper_a), Some((80, 30)));
+        });
+    }
+
+    #[cfg(any(target_os = "macos", target_os = "ios", target_os = "windows"))]
+    #[test]
+    fn remounting_watched_terminal_restores_initial_prompt_and_server_grid_without_prompt_sp_wrap() {
+        use ghostty_vt::terminal::{Options, Terminal as GhosttyTerm};
+
+        let _guard = ENGINE_TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let outcome: FeedOutcome = Arc::new(Mutex::new(Err("test did not execute".to_owned())));
+        let outcome_cb = outcome.clone();
+
+        static RESULT_SLOT: Mutex<Option<FeedOutcome>> = Mutex::new(None);
+        *RESULT_SLOT.lock().unwrap() = Some(outcome_cb);
+
+        #[component]
+        fn RemountBench() -> impl IntoElement {
+            crate::screens::terminal_emulators();
+            let term1 = component_ref::<Terminal>();
+            let term2 = component_ref::<Terminal>();
+            let show_second = signal(false);
+            let done = signal(false);
+            let feed = stored(RexTerminalFeed::default());
+            let key = ("rex".to_owned(), "session:1".to_owned(), "block:1".to_owned());
+            let mount1 = stored(0u64);
+            let mount2 = stored(0u64);
+
+            feed.with(|f| {
+                f.set_target(Some(key.clone()));
+                let id = f.mount(key.clone(), term1);
+                mount1.replace(id);
+            });
+
+            let key_r1 = key.clone();
+            let key_r2 = key.clone();
+            view()
+                .w(px(960.0))
+                .h(px(600.0))
+                .child(when(
+                    move || !show_second.get(),
+                    move || {
+                        let key_r1 = key_r1.clone();
+                        nsh_base::terminal()
+                            .component_ref(&term1)
+                            .answers(false)
+                            .auto_resize(false)
+                            .scrollback(1000)
+                            .test_id("remount-term-1")
+                            .flex_1()
+                            .on_resize(move |ev: &nsh_base::TerminalEvent| {
+                                if !matches!(ev, nsh_base::TerminalEvent::Resize(c, r) if *c > 0 && *r > 0) {
+                                    return;
+                                }
+                                let res = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                                    let mut server =
+                                        GhosttyTerm::new(Options { cols: 80, rows: 24, max_scrollback: 1000 * 256 })
+                                            .unwrap();
+                                    server.vt_write(b"Alton on main\r\n> ");
+                                    let mut chunk = ghostty_vt::snapshot::encode(&server).unwrap().as_ref().to_vec();
+                                    // Rex sends an initial resize matching the snapshot, then the resized PTY size.
+                                    chunk.extend_from_slice(
+                                        b"\x1b_rex1;77;{\"type\":\"resize\",\"cols\":80,\"rows\":24}\x1b\\",
+                                    );
+                                    chunk.extend_from_slice(
+                                        b"\x1b_rex1;77;{\"type\":\"resize\",\"cols\":120,\"rows\":35}\x1b\\",
+                                    );
+
+                                    let id1 = mount1.get();
+                                    feed.with(|f| {
+                                        let sized = f.sized(id1, 120, 35);
+                                        assert!(sized.resized);
+                                        f.take(&key_r1.0, &key_r1.1, &key_r1.2, chunk, true, Some(77));
+                                        assert!(f.is_ready(&key_r1));
+                                    });
+                                    let api1 = term1.api::<TerminalApi>().unwrap();
+                                    assert_eq!(api1.grid_size(), (120, 35));
+                                    assert!(api1.text().contains("Alton on main"));
+
+                                    // Unmount Terminal #1 while the pane stays watched, then mount Terminal #2.
+                                    feed.with(|f| {
+                                        assert!(f.unmount(id1));
+                                        let id2 = f.mount(key_r1.clone(), term2);
+                                        mount2.replace(id2);
+                                    });
+                                    show_second.set(true);
+                                }));
+                                if let Err(payload) = res {
+                                    let msg = payload
+                                        .downcast_ref::<&str>()
+                                        .map(|s| (*s).to_owned())
+                                        .or_else(|| payload.downcast_ref::<String>().cloned())
+                                        .unwrap_or_else(|| "remount phase 1 panicked".to_owned());
+                                    if let Some(slot) = RESULT_SLOT.lock().unwrap().take() {
+                                        *slot.lock().unwrap() = Err(msg);
+                                    }
+                                    done.set(true);
+                                }
+                            })
+                    },
+                ))
+                .child(when(
+                    move || show_second.get(),
+                    move || {
+                        let key_r2 = key_r2.clone();
+                        nsh_base::terminal()
+                            .component_ref(&term2)
+                            .answers(false)
+                            .auto_resize(false)
+                            .scrollback(1000)
+                            .test_id("remount-term-2")
+                            .flex_1()
+                            .on_resize(move |ev: &nsh_base::TerminalEvent| {
+                                if !matches!(ev, nsh_base::TerminalEvent::Resize(c, r) if *c > 0 && *r > 0) {
+                                    return;
+                                }
+                                let res = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                                    let id2 = mount2.get();
+                                    feed.with(|f| {
+                                        let sized = f.sized(id2, 120, 35);
+                                        assert_eq!(
+                                            sized,
+                                            SizedOutcome {
+                                                resized: false,
+                                                viewport_changed: true,
+                                                needs_refresh: false,
+                                                signals: RexFeedSignalDelta {
+                                                    ready: Some(true),
+                                                    unsupported: None,
+                                                    bump_text_rev: true,
+                                                },
+                                            }
+                                        );
+                                    });
+                                    let api2 = term2.api::<TerminalApi>().unwrap();
+                                    assert_eq!(
+                                        api2.grid_size(),
+                                        (120, 35),
+                                        "remounted terminal must inherit server grid instead of staying at 80x24"
+                                    );
+                                    let before_pwd = api2.text();
+                                    assert!(
+                                        before_pwd.contains("Alton on main") && before_pwd.contains(">"),
+                                        "remounted terminal must retain initial prompt, got: {before_pwd:?}"
+                                    );
+
+                                    // Now run `pwd` followed by zsh PROMPT_SP (`%` + 119 spaces + `\r\x1b[K`)
+                                    // at 120 columns: `%` must be erased cleanly rather than wrapping at col 80.
+                                    let mut after_pwd =
+                                        b"\x1b[32mpwd\x1b[39m\r\n/Users/shibang/Code/personal/rust/Alton\r\n".to_vec();
+                                    after_pwd.extend_from_slice(b"\x1b[1m\x1b[7m%\x1b[27m\x1b[0m");
+                                    after_pwd.extend(std::iter::repeat_n(b' ', 119));
+                                    after_pwd.extend_from_slice(b"\r\x1b[KAlton on main\r\n> ");
+                                    feed.with(|f| {
+                                        f.take(&key_r2.0, &key_r2.1, &key_r2.2, after_pwd, false, Some(77));
+                                    });
+
+                                    let rendered = api2.text();
+                                    let lines: Vec<&str> = rendered.lines().collect();
+                                    assert_eq!(
+                                        lines.first().copied(),
+                                        Some("Alton on main"),
+                                        "first line must still show the initial prompt, got: {lines:?}"
+                                    );
+                                    assert_eq!(
+                                        lines.get(1).copied(),
+                                        Some("> pwd"),
+                                        "pwd must sit on the initial prompt line, got: {lines:?}"
+                                    );
+                                    assert_eq!(
+                                        lines.get(2).copied(),
+                                        Some("/Users/shibang/Code/personal/rust/Alton"),
+                                        "pwd output line mismatch: {lines:?}"
+                                    );
+                                    assert!(
+                                        !lines.iter().any(|l| l.trim() == "%"),
+                                        "PROMPT_SP `%` must not wrap/strand when grid matches server width: {lines:?}"
+                                    );
+                                }))
+                                .map_err(|payload| {
+                                    payload
+                                        .downcast_ref::<&str>()
+                                        .map(|s| (*s).to_owned())
+                                        .or_else(|| payload.downcast_ref::<String>().cloned())
+                                        .unwrap_or_else(|| "remount phase 2 panicked".to_owned())
+                                });
+                                if let Some(slot) = RESULT_SLOT.lock().unwrap().take() {
+                                    *slot.lock().unwrap() = res;
+                                }
+                                done.set(true);
+                            })
+                    },
+                ))
+                .child(when(move || done.get(), || text("remount-done").test_id("remount-test-done")))
+        }
+
+        let mut app = Headless::start(EngineConfig::new(Root::of::<RemountBench>())).unwrap();
+        app.wait_for("id:remount-test-done").unwrap();
+        let result = outcome.lock().unwrap().clone();
+        if let Err(msg) = result {
+            panic!("{msg}");
+        }
+    }
+
+    #[cfg(any(target_os = "macos", target_os = "ios", target_os = "windows"))]
+    #[test]
+    fn remounting_after_replay_overflow_syncs_grid_size_and_requests_refresh() {
+        use ghostty_vt::terminal::{Options, Terminal as GhosttyTerm};
+
+        let _guard = ENGINE_TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let outcome: FeedOutcome = Arc::new(Mutex::new(Err("test did not execute".to_owned())));
+        let outcome_cb = outcome.clone();
+
+        static OVERFLOW_SLOT: Mutex<Option<FeedOutcome>> = Mutex::new(None);
+        *OVERFLOW_SLOT.lock().unwrap() = Some(outcome_cb);
+
+        #[component]
+        fn OverflowBench() -> impl IntoElement {
+            crate::screens::terminal_emulators();
+            let term1 = component_ref::<Terminal>();
+            let term2 = component_ref::<Terminal>();
+            let show_second = signal(false);
+            let done = signal(false);
+            let feed = stored(RexTerminalFeed::default());
+            let key = ("rex".to_owned(), "session:1".to_owned(), "block:overflow".to_owned());
+            let mount1 = stored(0u64);
+            let mount2 = stored(0u64);
+
+            feed.with(|f| {
+                f.set_target(Some(key.clone()));
+                let id = f.mount(key.clone(), term1);
+                mount1.replace(id);
+            });
+
+            let key_r1 = key.clone();
+            let key_r2 = key.clone();
+            view()
+                .w(px(960.0))
+                .h(px(600.0))
+                .child(when(
+                    move || !show_second.get(),
+                    move || {
+                        let key_r1 = key_r1.clone();
+                        nsh_base::terminal()
+                            .component_ref(&term1)
+                            .answers(false)
+                            .auto_resize(false)
+                            .test_id("overflow-term-1")
+                            .flex_1()
+                            .on_resize(move |ev: &nsh_base::TerminalEvent| {
+                                if !matches!(ev, nsh_base::TerminalEvent::Resize(c, r) if *c > 0 && *r > 0) {
+                                    return;
+                                }
+                                let mut server =
+                                    GhosttyTerm::new(Options { cols: 110, rows: 30, max_scrollback: 100 * 256 })
+                                        .unwrap();
+                                server.vt_write(b"prompt> ");
+                                let snap = ghostty_vt::snapshot::encode(&server).unwrap().as_ref().to_vec();
+                                let id1 = mount1.get();
+                                feed.with(|f| {
+                                    f.panes.get_mut(&key_r1).unwrap().max_replay_bytes = snap.len() + 8;
+                                    f.sized(id1, 110, 30);
+                                    f.take(&key_r1.0, &key_r1.1, &key_r1.2, snap, true, Some(55));
+                                    // Overflow the local replay cap.
+                                    f.take(
+                                        &key_r1.0,
+                                        &key_r1.1,
+                                        &key_r1.2,
+                                        b"0123456789abcdef".to_vec(),
+                                        false,
+                                        Some(55),
+                                    );
+                                    assert!(f.panes.get(&key_r1).unwrap().replay_overflowed);
+                                    assert!(f.unmount(id1));
+                                    let id2 = f.mount(key_r1.clone(), term2);
+                                    mount2.replace(id2);
+                                });
+                                show_second.set(true);
+                            })
+                    },
+                ))
+                .child(when(
+                    move || show_second.get(),
+                    move || {
+                        let _ = &key_r2;
+                        nsh_base::terminal()
+                            .component_ref(&term2)
+                            .answers(false)
+                            .auto_resize(false)
+                            .test_id("overflow-term-2")
+                            .flex_1()
+                            .on_resize(move |ev: &nsh_base::TerminalEvent| {
+                                if !matches!(ev, nsh_base::TerminalEvent::Resize(c, r) if *c > 0 && *r > 0) {
+                                    return;
+                                }
+                                let res = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                                    let id2 = mount2.get();
+                                    let sized = feed.with(|f| f.sized(id2, 110, 30));
+                                    assert_eq!(
+                                        sized,
+                                        SizedOutcome {
+                                            resized: false,
+                                            viewport_changed: true,
+                                            needs_refresh: true,
+                                            signals: RexFeedSignalDelta::default(),
+                                        }
+                                    );
+                                    let api2 = term2.api::<TerminalApi>().unwrap();
+                                    assert_eq!(api2.grid_size(), (110, 30));
+                                }))
+                                .map_err(|payload| {
+                                    payload
+                                        .downcast_ref::<&str>()
+                                        .map(|s| (*s).to_owned())
+                                        .or_else(|| payload.downcast_ref::<String>().cloned())
+                                        .unwrap_or_else(|| "overflow remount panicked".to_owned())
+                                });
+                                if let Some(slot) = OVERFLOW_SLOT.lock().unwrap().take() {
+                                    *slot.lock().unwrap() = res;
+                                }
+                                done.set(true);
+                            })
+                    },
+                ))
+                .child(when(move || done.get(), || text("overflow-done").test_id("overflow-test-done")))
+        }
+
+        let mut app = Headless::start(EngineConfig::new(Root::of::<OverflowBench>())).unwrap();
+        app.wait_for("id:overflow-test-done").unwrap();
+        let result = outcome.lock().unwrap().clone();
+        if let Err(msg) = result {
+            panic!("{msg}");
+        }
+    }
+
+    #[test]
+    fn initial_post_snapshot_resize_apc_matching_snapshot_size_preserves_claim() {
+        run_in_engine(|| {
+            let key = ("rex".to_owned(), "session:1".to_owned(), "block:1".to_owned());
+            let mut feed = RexTerminalFeed::default();
+            let mount_id = feed.mount(key.clone(), component_ref::<Terminal>());
+            assert!(feed.sized(mount_id, 120, 35).resized);
+
+            let pane = feed.panes.get_mut(&key).unwrap();
+            // Snapshot restored at 80x24, immediately followed by Rex's mandatory initial resize APC
+            // for the same 80x24 size: this must not falsely yield sizing ownership.
+            pane.record_server_size((80, 24), false);
+            assert!(pane.claimed);
+            pane.record_server_size((80, 24), true);
+            assert!(pane.claimed, "duplicate post-snapshot resize APC must keep claim");
+
+            // A subsequent resize APC to a different size from another client yields ownership.
+            pane.record_server_size((100, 30), true);
+            assert!(!pane.claimed, "foreign resize to a different size must yield claim");
         });
     }
 }

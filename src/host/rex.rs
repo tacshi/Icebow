@@ -442,6 +442,22 @@ impl Host {
         let signals = self.rex_feed_signals();
         let outcome = self.rex_feed.with(|feed| feed.sized(mount_id, cols, rows));
         outcome.signals.apply(signals);
+        if outcome.needs_refresh {
+            let target = self
+                .rex
+                .with_untracked(|r| {
+                    r.pane_target
+                        .as_ref()
+                        .filter(|(h, s, _)| (h == &key.0 || h.eq_ignore_ascii_case(&key.0)) && s == &key.1)
+                        .cloned()
+                })
+                .unwrap_or_else(|| key.clone());
+            self.rex_refresh_stream(target.0.clone(), target.1.clone(), target.2.clone(), None);
+            if outcome.resized && target != *key {
+                self.rex_resize(key.0.clone(), key.1.clone(), key.2.clone(), cols, rows);
+            }
+            return;
+        }
         if outcome.resized {
             self.rex_resize(key.0.clone(), key.1.clone(), key.2.clone(), cols, rows);
         } else if outcome.viewport_changed
