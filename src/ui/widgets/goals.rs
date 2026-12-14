@@ -20,7 +20,7 @@ use crate::ui::{
     button::{Size, Variant, button, focus_ring, hint_on, icon_text_button, mobile_hit_slop, small_icon_button},
     icons::{Icon, icon, icon_of},
     motion,
-    status::project_dot,
+    status::{project_dot, project_dot_of},
     text::{STRONG, Type, label, mono},
     tokens::{self, Corner, Ink},
 };
@@ -791,7 +791,7 @@ pub fn goal_divider() -> View {
 /// Top header bar inside the Goal detail view: `‹ All goals` back trigger on the left, compact
 /// Complete/Reopen and Edit icon buttons on the right.
 pub fn goal_detail_header(
-    open: bool,
+    open: impl Fn() -> bool + Copy + 'static,
     editing: impl Fn() -> bool + Copy + 'static,
     on_back: impl Fn() + 'static,
     on_toggle_complete: impl Fn() + 'static,
@@ -822,8 +822,8 @@ pub fn goal_detail_header(
     }
 
     let complete_btn = compact_icon_button(
-        move || if open { Icon::Check } else { Icon::Refresh },
-        move || SharedString::from(if open { "Complete goal" } else { "Reopen goal" }),
+        move || if open() { Icon::Check } else { Icon::Refresh },
+        move || SharedString::from(if open() { "Complete goal" } else { "Reopen goal" }),
         || false,
         false,
     )
@@ -846,14 +846,13 @@ pub fn goal_detail_header(
 /// Goal identity block inside the detail card: project eyebrow + status pill, title, and optional
 /// objective.
 pub fn goal_identity(
-    project: SharedString,
-    project_hue_key: &str,
-    title: SharedString,
-    objective: SharedString,
-    status: SharedString,
-    tone: GoalTone,
+    project: impl Fn() -> SharedString + Copy + 'static,
+    project_hue_key: impl Fn() -> SharedString + Copy + 'static,
+    title: impl Fn() -> SharedString + Copy + 'static,
+    objective: impl Fn() -> SharedString + Copy + 'static,
+    status: impl Fn() -> SharedString + Copy + 'static,
+    tone: impl Fn() -> GoalTone + Copy + 'static,
 ) -> View {
-    let show_dot = tone != GoalTone::Neutral;
     let badge = view()
         .flex_row()
         .flex_shrink_0()
@@ -862,9 +861,12 @@ pub fn goal_identity(
         .px_2()
         .py_0p5()
         .rounded_full()
-        .bg(move || tone.badge_bg())
-        .child(when(move || show_dot, move || view().size(px(5.5)).rounded_full().bg(move || tone.dot_ink())))
-        .child(label(status, Type::Micro).font_weight(FontWeight::MEDIUM).text_color(move || tone.text_ink()));
+        .bg(move || tone().badge_bg())
+        .child(when(
+            move || tone() != GoalTone::Neutral,
+            move || view().size(px(5.5)).rounded_full().bg(move || tone().dot_ink()),
+        ))
+        .child(label(status, Type::Micro).font_weight(FontWeight::MEDIUM).text_color(move || tone().text_ink()));
 
     let eyebrow = view()
         .flex_row()
@@ -878,20 +880,19 @@ pub fn goal_identity(
                 .min_w(px(0.0))
                 .items_center()
                 .gap_1p5()
-                .child(project_dot(project_hue_key, 7.0))
+                .child(project_dot_of(project_hue_key, 7.0))
                 .child(label(project, Type::Meta).number_of_lines(1).text_color(|| theme().muted_foreground)),
         )
         .child(badge);
 
-    let has_objective = !objective.is_empty();
-    let mut block = view()
+    view()
         .gap_1p5()
         .child(eyebrow)
-        .child(label(title, Type::Title).font_weight(STRONG).line_height(px(22.0)).text_color(|| theme().foreground));
-    if has_objective {
-        block = block.child(label(objective, Type::Step).line_height(px(19.0)).text_color(|| theme().muted_foreground));
-    }
-    block
+        .child(label(title, Type::Title).font_weight(STRONG).line_height(px(22.0)).text_color(|| theme().foreground))
+        .child(when(
+            move || !objective().is_empty(),
+            move || label(objective, Type::Step).line_height(px(19.0)).text_color(|| theme().muted_foreground),
+        ))
 }
 
 /// Live state of a goal's lead agent, driving the primary action inside the Goal detail card.
@@ -1023,54 +1024,55 @@ pub fn goal_completed_action(on_reopen: impl Fn() + 'static) -> View {
 /// Header row for the `Sessions` sub-section inside the Goal detail view, housing the manual
 /// `+ New` session trigger right beside the session list so the distinction between delegating
 /// the whole goal vs. working in an individual session is self-evident.
-pub fn goal_sessions_header(count: usize, open: bool, on_new_session: impl Fn() + Copy + 'static) -> View {
+pub fn goal_sessions_header(
+    count: impl Fn() -> usize + Copy + 'static,
+    open: impl Fn() -> bool + Copy + 'static,
+    on_new_session: impl Fn() + Copy + 'static,
+) -> View {
     let left = view()
         .flex_row()
         .items_center()
         .gap_1p5()
         .child(label("Sessions", Type::Meta).font_weight(STRONG).text_color(|| theme().muted_foreground))
         .child(when(
-            move || count > 0,
+            move || count() > 0,
             move || {
-                label(SharedString::from(count.to_string()), Type::Micro)
+                label(move || SharedString::from(count().to_string()), Type::Micro)
                     .tabular_nums()
                     .text_color(|| theme().muted_foreground)
             },
         ));
 
-    let actions = when(
-        move || open,
-        move || {
-            let scale = motion::press_scale(false);
-            let h = if is_desktop() { 24.0 } else { 30.0 };
+    let actions = when(open, move || {
+        let scale = motion::press_scale(false);
+        let h = if is_desktop() { 24.0 } else { 30.0 };
 
-            let mut new_btn = nsh_base::button()
-                .flex_row()
-                .items_center()
-                .gap_1()
-                .h(px(h))
-                .px_2()
-                .rounded(|| tokens::corner(Corner::Small))
-                .text_color(|| theme().muted_foreground)
-                .transition_all()
-                .duration(motion::INSTANT)
-                .ease_out()
-                .hover(|s| s.bg(|| theme().muted).text_color(|| theme().foreground))
-                .active(move |s| s.bg(|| theme().border).scale(scale))
-                .focus_visible(focus_ring)
-                .test_id("goal-session")
-                .accessibility_label("New session for goal")
-                .child(hint_on("Start a single session for this goal", Placement::Bottom))
-                .on_press(on_new_session)
-                .child(icon(Icon::Plus, 12.0))
-                .child(label("New", Type::Micro).font_weight(FontWeight::MEDIUM));
+        let mut new_btn = nsh_base::button()
+            .flex_row()
+            .items_center()
+            .gap_1()
+            .h(px(h))
+            .px_2()
+            .rounded(|| tokens::corner(Corner::Small))
+            .text_color(|| theme().muted_foreground)
+            .transition_all()
+            .duration(motion::INSTANT)
+            .ease_out()
+            .hover(|s| s.bg(|| theme().muted).text_color(|| theme().foreground))
+            .active(move |s| s.bg(|| theme().border).scale(scale))
+            .focus_visible(focus_ring)
+            .test_id("goal-session")
+            .accessibility_label("New session for goal")
+            .child(hint_on("Start a single session for this goal", Placement::Bottom))
+            .on_press(on_new_session)
+            .child(icon(Icon::Plus, 12.0))
+            .child(label("New", Type::Micro).font_weight(FontWeight::MEDIUM));
 
-            if !is_desktop() {
-                new_btn = new_btn.hit_slop(mobile_hit_slop(h, tokens::touch_target()));
-            }
-            new_btn
-        },
-    );
+        if !is_desktop() {
+            new_btn = new_btn.hit_slop(mobile_hit_slop(h, tokens::touch_target()));
+        }
+        new_btn
+    });
 
     view().flex_row().items_center().justify_between().gap_2().child(left).child(actions)
 }

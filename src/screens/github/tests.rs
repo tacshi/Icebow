@@ -269,6 +269,97 @@ fn windows_offer_card_buttons_fire_and_react_to_changing_pr_offers() {
 }
 
 #[test]
+fn offer_banner_updates_in_place_without_remounting_on_changing_pr_offers() {
+    use nsh_core::platform::Os;
+    use nsh_engine::{EngineConfig, Points, Root, Size as ViewportSize};
+    use nsh_testing::Headless;
+
+    #[component]
+    fn OfferBannerStabilityHarness() -> impl IntoElement {
+        let sig = signal(Some((
+            144_u64,
+            PrOffer::FixCi {
+                failed: vec!["Windows".into()],
+                url: "https://github.com/tacshi/Alton/actions/runs/1".into(),
+            },
+        )));
+        let log = signal(String::new());
+        nsh_core::element::desktop::window().id("main").open(true).content(move || {
+            view()
+                .flex_1()
+                .p_4()
+                .gap_3()
+                .child(button(Variant::Default, Size::Sm, "Add failure").test_id("add-failure").on_press(move || {
+                    sig.set(Some((
+                        144_u64,
+                        PrOffer::FixCi {
+                            failed: vec!["Windows".into(), "Linux".into()],
+                            url: "https://github.com/tacshi/Alton/actions/runs/1".into(),
+                        },
+                    )));
+                }))
+                .child(button(Variant::Default, Size::Sm, "Switch offer").test_id("switch-offer").on_press(move || {
+                    sig.set(Some((
+                        144_u64,
+                        PrOffer::AddressComments { count: 2, preview: "Check Windows path".into() },
+                    )));
+                }))
+                .child(text(move || log.get()))
+                .child(super::offer::offer_banner_for(
+                    move || sig.get(),
+                    move |offer| {
+                        let tag = match offer {
+                            PrOffer::FixCi { failed, .. } => format!("fix-ci:{};", failed.len()),
+                            PrOffer::AddressComments { count, .. } => format!("comments:{count};"),
+                            _ => "other;".to_owned(),
+                        };
+                        log.update(|s| s.push_str(&tag));
+                    },
+                    move || {
+                        log.update(|s| s.push_str("dismissed;"));
+                        sig.set(None);
+                    },
+                ))
+        })
+    }
+
+    let mut config = EngineConfig::new(Root::of::<OfferBannerStabilityHarness>());
+    config.environment.os = Os::Windows;
+    config.viewport = ViewportSize::new(Points(640.0), Points(400.0));
+    let mut app = Headless::start(config).unwrap();
+
+    app.wait_for("id:pr-watch-offer").unwrap();
+    let card_id = app.screen().id("id:pr-watch-offer").unwrap();
+
+    // Updating failed checks keeps the exact same offer_card node (no remount/flash) and updates the handler.
+    app.press("id:add-failure").unwrap();
+    app.wait_for("text:Windows, Linux").unwrap();
+    assert_eq!(
+        app.screen().id("id:pr-watch-offer").unwrap(),
+        card_id,
+        "offer card must not remount when failed checks update"
+    );
+    app.press("text:Fix CI").unwrap();
+    app.wait_for("text:fix-ci:2;").unwrap();
+
+    // Switching to another offer variant also updates title, button label, and action in place.
+    app.press("id:switch-offer").unwrap();
+    app.wait_for("text:2 new review comments on PR #144").unwrap();
+    assert_eq!(
+        app.screen().id("id:pr-watch-offer").unwrap(),
+        card_id,
+        "offer card must not remount when switching offers in place"
+    );
+    app.press("text:Address comments").unwrap();
+    app.wait_for("text:fix-ci:2;comments:2;").unwrap();
+
+    // Dismissing hides the offer card cleanly.
+    app.press("label:Ignore").unwrap();
+    app.wait_for("text:fix-ci:2;comments:2;dismissed;").unwrap();
+    app.wait_for_gone("id:pr-watch-offer", std::time::Duration::from_secs(2)).unwrap();
+}
+
+#[test]
 fn sanitizes_untrusted_github_markdown_images_and_validates_link_schemes() {
     assert!(crate::ui::is_safe_http_url("https://github.com/ada/alton/pull/1"));
     assert!(crate::ui::is_safe_http_url("http://example.com/a"));

@@ -460,6 +460,90 @@ fn goal_opens_detail_after_save_and_starts_without_context() -> Result<(), Strin
 }
 
 #[test]
+fn goal_detail_card_updates_in_place_without_remounting_on_session_and_goal_changes() -> Result<(), String> {
+    let bench = Bench::new("goal-card-stable");
+    let _host = bench.host_with_agent();
+    bench.project("storefront");
+    let mut app = bench.mac(PANES);
+    app.wait_for("id:goals")?;
+    app.press("id:goals")?;
+    app.press("id:new-goal")?;
+    app.type_text("label:New goal", "Decouple TV remote")?;
+    app.press("Save")?;
+    app.wait_for("id:goal-detail")?;
+
+    // Start a linked lead session, then reopen Goal Detail so the card stays open while live turns run.
+    app.press("id:run-goal")?;
+    app.wait_for("Coordinate · Decouple TV remote · Unlink")?;
+    app.press("label:Send")?;
+    app.wait_for("text:/Looked\\./")?;
+    app.press("id:session-goal-context")?;
+    app.wait_for("id:goal-detail")?;
+    app.wait_for("id:goal-detail >> text:/^Lead$/")?;
+
+    let card_id = app.screen().id("id:goal-detail")?;
+
+    // Arm inline delete confirmation so we also prove local editor state survives updates.
+    app.press("id:goal-detail >> label:Edit goal")?;
+    app.press("id:goal-detail >> text:/^Delete goal$/")?;
+    app.wait_for("id:goal-detail >> text:/^Confirm delete goal$/")?;
+
+    // Drive live session activity on the linked lead session while Goal Detail stays open.
+    alton_client::ask_once(
+        &bench.home,
+        alton_proto::Call::Send(alton_proto::Saying {
+            session: Some(alton_proto::SessionId("w1".into())),
+            text: "Make a plan and go slow".into(),
+            ..Default::default()
+        }),
+    )?;
+    app.wait_for("id:goal-detail >> text:/^Working$/")?;
+    assert_eq!(
+        app.screen().id("id:goal-detail")?,
+        card_id,
+        "goal detail card must not remount (and replay its entrance) while linked session is working"
+    );
+    alton_client::ask_once(&bench.home, alton_proto::Call::Stop { session: alton_proto::SessionId("w1".into()) })?;
+    app.wait_for("id:goal-detail >> text:/^Stopped$/")?;
+
+    assert_eq!(
+        app.screen().id("id:goal-detail")?,
+        card_id,
+        "goal detail card must not remount (and replay its entrance) when linked sessions update"
+    );
+    assert_eq!(
+        app.screen().count("id:goal-detail >> text:/^Confirm delete goal$/")?,
+        1,
+        "inline edit state stays intact while sessions update"
+    );
+
+    // Goal edits (objective, complete, reopen) also update the card in place without remounting.
+    alton_client::ask_once(
+        &bench.home,
+        alton_proto::Call::EditGoal {
+            project: alton_proto::ProjectId("p1".into()),
+            id: 1,
+            edit: alton_proto::GoalEdit::Objective("Extract into a plugin".into()),
+        },
+    )
+    .unwrap();
+    app.wait_for("id:goal-detail >> text:Extract into a plugin")?;
+    assert_eq!(app.screen().id("id:goal-detail")?, card_id);
+
+    app.press("id:goal-detail >> label:Complete goal")?;
+    app.wait_for("id:confirm-complete-goal")?;
+    app.press("id:confirm-complete-goal")?;
+    app.wait_for_gone("id:complete-goal-dialog", GONE)?;
+    app.wait_for("id:goal-detail >> text:Reopen goal")?;
+    assert_eq!(app.screen().id("id:goal-detail")?, card_id);
+
+    app.press("id:goal-detail >> label:Reopen goal")?;
+    app.wait_for("id:goal-detail >> id:run-goal")?;
+    assert_eq!(app.screen().id("id:goal-detail")?, card_id);
+    Ok(())
+}
+
+#[test]
 fn switching_machines_keeps_a_shared_project_and_falls_back_to_just_chat() -> Result<(), String> {
     let bench_a = Bench::new("switch-proj-a");
     let home_b = std::env::temp_dir().join(format!("mf-app-switch-proj-b-{}", std::process::id()));

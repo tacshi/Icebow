@@ -486,9 +486,14 @@ pub fn project_mark(name: &SharedString, side: f32) -> View {
 /// A small circular hue dot in the colour a project wears, used beside project names in compact
 /// sidebar lists and cards.
 pub(crate) fn project_dot(name: &str, size: f32) -> View {
-    let name = name.to_lowercase();
+    let name = SharedString::from(name.to_owned());
+    project_dot_of(move || name.clone(), size)
+}
+
+/// Reactive version of [`project_dot`] for views that update in place without remounting.
+pub(crate) fn project_dot_of(name: impl Fn() -> SharedString + 'static, size: f32) -> View {
     let told = use_context::<Worn>();
-    let degrees = computed(move || hue_degrees(told, &name));
+    let degrees = computed(move || hue_degrees(told, &name().to_lowercase()));
     view().size(px(size)).flex_shrink_0().rounded_full().bg(move || project_ink_at(degrees.get()))
 }
 
