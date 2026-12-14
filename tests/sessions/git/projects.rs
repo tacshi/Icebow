@@ -383,33 +383,6 @@ fn goals_project_picker_sorts_by_recent_activity_and_filters_with_search() -> Re
 }
 
 #[test]
-fn completion_review_skips_project_questions() -> Result<(), String> {
-    let bench = Bench::new("completion-question");
-    let _host = bench.host(5);
-    bench.project("storefront");
-    let mut app = bench.touch(PHONE);
-    app.wait_for("Nothing here yet")?;
-    say(&mut app, "Where is checkout?")?;
-    app.wait_for("text:/^Nothing was done/")?;
-    assert_eq!(app.screen().count("id:completion-review")?, 0);
-    Ok(())
-}
-
-#[test]
-fn completion_review_shows_the_recorded_command_and_exit_on_desktop() -> Result<(), String> {
-    let bench = Bench::new("completion-command");
-    let _host = bench.host_with_agent();
-    let mut app = bench.mac(PANES);
-    app.wait_for("Nothing here yet")?;
-    say(&mut app, "Please run the tests")?;
-    app.wait_for("id:completion-review")?;
-    app.press("id:completion-review")?;
-    app.wait_for("Test · Exit 0")?;
-    app.wait_for("text:/test tides \\.\\.\\. ok/")?;
-    Ok(())
-}
-
-#[test]
 fn orchestration_starts_from_a_goal_on_phone() -> Result<(), String> {
     let bench = Bench::new("goal-run");
     let _host = bench.host_with_agent();

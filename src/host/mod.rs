@@ -1265,10 +1265,6 @@ impl Host {
         is_syncing_session_steps(session, has_steps, started_here)
     }
 
-    pub(crate) fn completion(&self, session: &SessionId) -> Option<timeline::completion::Completion> {
-        self.steps.with(|all| timeline::completion::report(all.get(session)?))
-    }
-
     pub(crate) fn timeline(&self, session: &SessionSummary) -> Vec<Block> {
         let now = self.timeline_now(session);
         let first = Self::initial_said(session);

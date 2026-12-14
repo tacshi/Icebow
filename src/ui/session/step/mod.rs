@@ -1,7 +1,6 @@
 //! Interactive timeline step rows: expandable command/tool output drawers and clickable file
 //! chips with optional line-range labels (`#L560-630`).
 
-pub(crate) mod completion;
 mod icon;
 
 use std::time::Duration;
