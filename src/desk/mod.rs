@@ -540,16 +540,24 @@ impl Desk {
         self.shown.set(host.place().home().clone());
     }
 
+    /// Switches the active computer to `host` for composing a new session, preserving any chosen
+    /// projects that also exist on `host` and falling back to Just chat otherwise.
     pub(crate) fn work_on(&self, host: &Host) {
         if untracked(|| !host.connected()) {
             self.pinned_offline.replace(Some(host.place().home().clone()));
         } else {
             self.pinned_offline.replace(None);
         }
-        if untracked(|| self.current()) != *host {
+        let before = untracked(|| self.current());
+        if before != *host {
+            let matched = untracked(|| {
+                let chosen = before.chosen_projects();
+                let target: Vec<Project> = host.projects_by_recent().into_iter().map(|(project, _)| project).collect();
+                matching_projects(&chosen, &target)
+            });
             batch(|| {
                 host.close_session();
-                host.work_in_no_folder();
+                host.work_in_projects(matched);
                 self.show(host);
             });
         }
@@ -851,6 +859,54 @@ fn pick_step_session<'a, T, K: PartialEq>(
         None => 0,
     };
     Some(list[next_idx])
+}
+
+fn non_empty_repo(project: &Project) -> Option<&str> {
+    project.github_repo.as_deref().filter(|slug| !slug.is_empty())
+}
+
+fn repos_compatible(from: &Project, candidate: &Project) -> bool {
+    match (non_empty_repo(from), non_empty_repo(candidate)) {
+        (Some(a), Some(b)) => a.eq_ignore_ascii_case(b),
+        _ => true,
+    }
+}
+
+fn match_project(from: &Project, target: &[Project]) -> Option<ProjectId> {
+    if let Some(slug) = non_empty_repo(from) {
+        let same_repo: Vec<&Project> =
+            target.iter().filter(|p| non_empty_repo(p).is_some_and(|s| s.eq_ignore_ascii_case(slug))).collect();
+        if let Some(found) = same_repo
+            .iter()
+            .find(|p| p.name == from.name)
+            .or_else(|| same_repo.iter().find(|p| p.name.eq_ignore_ascii_case(&from.name)))
+            .or_else(|| same_repo.first())
+        {
+            return Some(found.id.clone());
+        }
+    }
+    if from.name.is_empty() {
+        return None;
+    }
+    target
+        .iter()
+        .find(|p| p.name == from.name && repos_compatible(from, p))
+        .or_else(|| target.iter().find(|p| p.name.eq_ignore_ascii_case(&from.name) && repos_compatible(from, p)))
+        .map(|p| p.id.clone())
+}
+
+/// Maps `chosen` projects from the previous computer onto matching projects on the target computer
+/// (ordered by recency), preferring GitHub repository slug matches and falling back to project name.
+fn matching_projects(chosen: &[Project], target: &[Project]) -> Vec<ProjectId> {
+    let mut matched = Vec::new();
+    for project in chosen {
+        if let Some(id) = match_project(project, target)
+            && !matched.contains(&id)
+        {
+            matched.push(id);
+        }
+    }
+    matched
 }
 
 #[cfg(test)]

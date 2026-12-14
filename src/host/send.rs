@@ -438,6 +438,12 @@ impl Host {
         })
     }
 
+    pub(crate) fn chosen_projects(&self) -> Vec<Project> {
+        let chosen = self.chosen.get();
+        self.projects
+            .with(|all| chosen.iter().filter_map(|id| all.iter().find(|project| project.id == *id).cloned()).collect())
+    }
+
     fn project_branch_by_name(&self, name: &str) -> Option<String> {
         self.projects.with(|all| all.iter().find(|project| project.name == name)?.branch.clone())
     }
@@ -469,8 +475,12 @@ impl Host {
     }
 
     pub(crate) fn work_in(&self, project: &ProjectId) {
+        self.work_in_projects(vec![project.clone()]);
+    }
+
+    pub(crate) fn work_in_projects(&self, projects: Vec<ProjectId>) {
         batch(|| {
-            self.chosen.set(vec![project.clone()]);
+            self.chosen.set(projects);
             self.chosen_used.set(false);
         });
     }
@@ -486,10 +496,7 @@ impl Host {
     }
 
     pub(crate) fn work_in_no_folder(&self) {
-        batch(|| {
-            self.chosen.set(Vec::new());
-            self.chosen_used.set(false);
-        });
+        self.work_in_projects(Vec::new());
     }
 
     pub(crate) fn toggle_project(&self, project: &ProjectId) {
