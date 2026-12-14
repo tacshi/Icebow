@@ -882,6 +882,11 @@ impl<F: Fn(u64, Did)> Runner<F> {
         Some((opt.id.clone(), value))
     }
 
+    fn executor_runtime_error_message(&self, err: &alton_proto::session_error::AgentError) -> String {
+        let is_antigravity = self.session.as_ref().is_some_and(|session| session.wire.dialect.confirm_model_on_open);
+        err.summary_for(is_antigravity.then_some("Antigravity"))
+    }
+
     fn executor_model_error_message(&self, kind: ExecutorModelError, raw_detail: &str) -> String {
         let is_antigravity = self.session.as_ref().is_some_and(|session| session.wire.dialect.confirm_model_on_open);
         let backend_error = self
@@ -1131,17 +1136,23 @@ impl<F: Fn(u64, Did)> Runner<F> {
             Noticed::Rested => {
                 if let Doing::OnItsOwn { turn, mut speaking } = std::mem::replace(&mut self.doing, Doing::Idle) {
                     let (message, plan) = speaking.end();
-                    self.last_replied = message.clone();
-                    (self.did)(turn, Did::Finished(message));
-                    let waiting_on_plan = if let Some(plan) = plan {
-                        let ended = ended_on(plan, &self.options, turn);
-                        let waiting = matches!(ended, Did::Planned { .. });
-                        (self.did)(turn, ended);
-                        waiting
+                    if let Some(exec_err) = alton_proto::session_error::parse_executor_error(&message) {
+                        let why = self.executor_runtime_error_message(&exec_err);
+                        (self.did)(turn, Did::Saying(String::new()));
+                        (self.did)(turn, Did::Failed { why, retryable: exec_err.retryable });
                     } else {
-                        false
-                    };
-                    self.doing = self.after(turn, waiting_on_plan);
+                        self.last_replied = message.clone();
+                        (self.did)(turn, Did::Finished(message));
+                        let waiting_on_plan = if let Some(plan) = plan {
+                            let ended = ended_on(plan, &self.options, turn);
+                            let waiting = matches!(ended, Did::Planned { .. });
+                            (self.did)(turn, ended);
+                            waiting
+                        } else {
+                            false
+                        };
+                        self.doing = self.after(turn, waiting_on_plan);
+                    }
                 }
             }
             Noticed::Woke(_) | Noticed::Nothing => {}
@@ -1435,6 +1446,21 @@ impl<F: Fn(u64, Did)> Runner<F> {
             self.lost();
             return Ok(());
         }
+        if self.follow.is_empty()
+            && self.steering.is_empty()
+            && let Some(exec_err) = alton_proto::session_error::parse_executor_error(&speaking.seen.message())
+        {
+            let turn = *turn;
+            let _ = speaking.seen.take_message();
+            let message = self.executor_runtime_error_message(&exec_err);
+            self.read_only_denied = None;
+            self.active_said = None;
+            self.start.words.clear();
+            self.doing = Doing::Idle;
+            (self.did)(turn, Did::Saying(String::new()));
+            (self.did)(turn, Did::Failed { why: message, retryable: exec_err.retryable });
+            return Ok(());
+        }
         let plan_answered = std::mem::take(&mut self.plan_answered);
         let empty_reply = speaking.said_nothing() && !plan_answered;
         if self.follow.is_empty() && self.steering.is_empty() && empty_reply {
@@ -1725,9 +1751,17 @@ pub(super) async fn run(
         {
             (runner.did)(runner.last, Did::Said(words));
         }
+        let is_antigravity = runner.session.as_ref().is_some_and(|session| session.wire.dialect.confirm_model_on_open);
         let did = match unable(&why) {
             Some((out, said)) => Did::Out { out, said },
-            None => Did::Failed { why: format!("{why:#}"), retryable: wire::worth_retrying(&why) },
+            None => {
+                let raw_why = format!("{why:#}");
+                let clean_why = alton_proto::session_error::parse_stopped_error(&raw_why)
+                    .filter(|err| err.host.is_some())
+                    .map(|err| err.summary_for(is_antigravity.then_some("Antigravity")))
+                    .unwrap_or(raw_why);
+                Did::Failed { why: clean_why, retryable: wire::worth_retrying(&why) }
+            }
         };
         (runner.did)(runner.last, did);
     }

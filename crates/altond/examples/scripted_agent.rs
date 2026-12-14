@@ -433,6 +433,50 @@ impl Agent {
             answer(id, json!({ "stopReason": "end_turn" }));
             return;
         }
+        if asked.contains("vpn down mid turn once") {
+            let mut prior = remembered(&self.session);
+            prior.push(asked.clone());
+            remember(&self.session, &prior);
+            self.update(json!({
+                "sessionUpdate": "tool_call",
+                "toolCallId": "vpn-step-1",
+                "title": "Run tests",
+                "status": "in_progress"
+            }));
+            self.update(json!({
+                "sessionUpdate": "tool_call_update",
+                "toolCallId": "vpn-step-1",
+                "title": "Run tests",
+                "status": "completed"
+            }));
+            self.says(
+                "\u{26a0} agent executor error: generating and executing: request failed: Post \"https://daily-cloudcode-pa.googleapis.com/v1internal:streamGenerateContent?alt=sse\": Service Unavailable",
+            );
+            answer(id, json!({ "stopReason": "end_turn" }));
+            return;
+        }
+        if asked.contains("your previous turn stopped before it finished")
+            && remembered(&self.session).iter().any(|s| s.contains("vpn down mid turn once"))
+        {
+            self.says("Recovered after VPN came back.");
+            answer(id, json!({ "stopReason": "end_turn" }));
+            return;
+        }
+        if asked.contains("vpn down always")
+            || (asked.contains("your previous turn stopped before it finished")
+                && remembered(&self.session).iter().any(|s| s.contains("vpn down always")))
+        {
+            let mut prior = remembered(&self.session);
+            if !prior.iter().any(|s| s.contains("vpn down always")) {
+                prior.push("vpn down always".to_owned());
+                remember(&self.session, &prior);
+            }
+            self.says(
+                "\u{26a0} agent executor error: generating and executing: request failed: Post \"https://daily-cloudcode-pa.googleapis.com/v1internal:streamGenerateContent?alt=sse\": Service Unavailable",
+            );
+            answer(id, json!({ "stopReason": "end_turn" }));
+            return;
+        }
         if asked.contains("what were you told") {
             self.says(&format!("Told: {}", self.prompted));
             answer(id, json!({ "stopReason": "end_turn" }));

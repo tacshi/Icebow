@@ -528,7 +528,11 @@ fn opened_feed_live(
                     })
                 },
             );
-            stopped_strip(move || SharedString::from(why().unwrap_or_default()), resume_action)
+            stopped_strip(
+                move || SharedString::from(why().unwrap_or_default()),
+                move || resume_kind.get() == Some(StoppedResumeKind::Retrying),
+                resume_action,
+            )
         },
     );
     let dismissed_pause: Signal<Option<(SessionId, u64)>> = signal(None);

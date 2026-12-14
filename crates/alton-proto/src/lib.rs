@@ -44,6 +44,7 @@ pub use plugin::{
     PluginUpdatePreview, PluginUpdateStatus, decode_plugin_tool_name, encode_plugin_tool_name, valid_plugin_id,
     valid_plugin_tool_name, valid_source_item_id,
 };
+pub use session::error as session_error;
 pub use session::notice;
 pub use session::{
     Asker, Changes, Choice, ChoiceKind, Ci, CiState, Claim, CompactMode, CompactionStatus, CompactionTrigger,

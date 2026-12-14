@@ -6,6 +6,7 @@ use crate::{
     settings::Chosen,
 };
 
+pub mod error;
 pub mod notice;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
