@@ -1052,3 +1052,145 @@ fn tv_remote_accepted_prediction_and_focused_line_send_instead_of_opening_plugin
     app.press("id:tap-ok").unwrap();
     assert_eq!(CANVAS_OPENED.load(Ordering::SeqCst), 1);
 }
+
+#[test]
+fn tv_remote_gated_focus_skips_hidden_stage_and_hides_card_ok_badges_in_navigate() {
+    use crate::keybindings::RemoteNavZone;
+
+    #[component]
+    fn GatedNavigateHarness() -> impl IntoElement {
+        nsh_core::element::desktop::window().id("main").open(true).content(move || {
+            let mut cfg = KeybindingsConfig { arrival_guard_ms: 0, ..KeybindingsConfig::default() };
+            cfg.apply_preset(Preset::TvRemote);
+            let kb = Keybindings::in_memory(cfg);
+            provide_context(kb);
+
+            let stage_visible = signal(false);
+            let card_id = kb.register_card(
+                CardPriority::Notice,
+                CardHandlers { primary: Some(Rc::new(|| true)), ..CardHandlers::default() },
+            );
+            let card_active = move || kb.is_active_card(card_id);
+
+            // Hidden keep_alive Stage control stays mounted, gated via register_remote_focus_when.
+            let stage_focus = kb.register_remote_focus_when(
+                RemoteNavZone::Stage,
+                0,
+                800,
+                false,
+                move || stage_visible.get(),
+                || true,
+            );
+            let pane_focus = kb.register_remote_focus(RemoteNavZone::Session, 1, 400, true, || true);
+
+            let card_btn = action_button(Variant::Default, ButtonSize::Sm, "Open", ActionId::CardPrimary, card_active)
+                .test_id("card-open");
+            let pr_chip = crate::ui::pull_request_chip(
+                || crate::ui::PullRequestChipStatus::Clear,
+                || SharedString::from("PR #411"),
+            )
+            .style_when(move || pane_focus.is_focused(), crate::ui::remote_focus_surface)
+            .test_id("pr-chip");
+
+            view()
+                .gap_1()
+                .child(remote_mode_hint_strip(kb, || false, || true))
+                .child(card_btn)
+                .child(pr_chip)
+                .child(
+                    nsh_base::button()
+                        .test_id("enter-nav")
+                        .on_press(move || kb.set_remote_mode(RemoteMode::Navigate))
+                        .child(text("EnterNav")),
+                )
+                .child(
+                    nsh_base::button()
+                        .test_id("exit-nav")
+                        .on_press(move || kb.set_remote_mode(RemoteMode::Session))
+                        .child(text("ExitNav")),
+                )
+                .child(
+                    nsh_base::button()
+                        .test_id("step-right")
+                        .on_press(move || {
+                            let _ = kb.step_remote_zone(1);
+                        })
+                        .child(text("StepRight")),
+                )
+                .child(
+                    nsh_base::button()
+                        .test_id("toggle-stage")
+                        .on_press(move || stage_visible.set(!stage_visible.get_untracked()))
+                        .child(text("ToggleStage")),
+                )
+                .child(text(move || format!("zone:{}", kb.remote_nav_zone().label())))
+                .child(text(move || format!("has_stage:{}", kb.has_remote_focus_in_zone(RemoteNavZone::Stage))))
+                .child(text(move || format!("pane_focused:{}", pane_focus.is_focused())))
+                .child(text(move || format!("stage_focused:{}", stage_focus.is_focused())))
+        })
+    }
+
+    let mut config = EngineConfig::new(Root::of::<GatedNavigateHarness>());
+    config.environment.os = Os::MacOs;
+    config.viewport = Size::new(Points(700.0), Points(520.0));
+    let mut app = Headless::start(config).unwrap();
+
+    // In Session mode, the feed card button displays its remote OK badge and Stage is not registered.
+    app.wait_for("text:has_stage:false").unwrap();
+    app.wait_for("text:/^OK$/").unwrap();
+
+    // Entering Navigate mode hides the misleading remote OK badge on the feed card and renders a
+    // transparent hint strip.
+    app.press("id:enter-nav").unwrap();
+    app.wait_for("text:Navigate · Sidebar").unwrap();
+    app.wait_for("text:zone:Sidebar").unwrap();
+    assert_eq!(
+        app.screen().count("text:/^OK$/").unwrap(),
+        0,
+        "feed card remote OK badge should hide during Navigate mode"
+    );
+    let strip_style = app.screen().view_style("id:remote-mode-hint-strip").unwrap().expect("hint strip style");
+    assert!(
+        strip_style.background_color.is_none_or(|c| c & 0xff == 0),
+        "remote hint strip should be transparent, got {:?}",
+        strip_style.background_color
+    );
+    let unfocused_chip = app.screen().view_style("id:pr-chip").unwrap().expect("unfocused pr chip style");
+    assert!(
+        unfocused_chip.background_color.is_none_or(|c| c & 0xff == 0),
+        "unfocused clear PR chip should start transparent"
+    );
+
+    // Stepping Right moves to Pane and focuses the PR chip with a visible surface fill;
+    // stepping Right again does NOT enter hidden Stage.
+    app.press("id:step-right").unwrap();
+    app.wait_for("text:zone:Pane").unwrap();
+    app.wait_for("text:pane_focused:true").unwrap();
+    let chip_style = app.screen().view_style("id:pr-chip").unwrap().expect("pr chip style");
+    assert!(
+        chip_style.background_color.is_some_and(|c| c & 0xff > 0),
+        "focused PR chip should have a visible surface wash, got {:?}",
+        chip_style.background_color
+    );
+
+    app.press("id:step-right").unwrap();
+    app.wait_for("text:zone:Pane").unwrap();
+    app.wait_for("text:stage_focused:false").unwrap();
+
+    // Once Stage becomes visible, stepping Right enters Stage and focuses its button.
+    app.press("id:toggle-stage").unwrap();
+    app.wait_for("text:has_stage:true").unwrap();
+    app.press("id:step-right").unwrap();
+    app.wait_for("text:zone:Stage").unwrap();
+    app.wait_for("text:stage_focused:true").unwrap();
+
+    // Hiding Stage again automatically unregisters its focus and steps back to Pane.
+    app.press("id:toggle-stage").unwrap();
+    app.wait_for("text:has_stage:false").unwrap();
+    app.wait_for("text:zone:Pane").unwrap();
+    app.wait_for("text:pane_focused:true").unwrap();
+
+    // Exiting Navigate restores the feed card's remote OK badge.
+    app.press("id:exit-nav").unwrap();
+    app.wait_for("text:/^OK$/").unwrap();
+}

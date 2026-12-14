@@ -22,7 +22,7 @@ use crate::{
         Variant, action_button, button, gh_badge, gh_check_log_row, gh_check_row, gh_comment_card, gh_comment_composer,
         gh_detail_foot, gh_detail_head, gh_detail_tabs, gh_detail_tabs_in_stage, gh_file_diff_card, gh_merge_summary,
         gh_meta_pill, gh_review_thread_card, gh_section_toggle, gh_session_link, gh_state, gh_status, label, pick,
-        remote_focus_ring, swipe_committed, words_rise,
+        remote_focus_ring, remote_focus_surface, swipe_committed, words_rise,
     },
 };
 
@@ -993,7 +993,7 @@ fn pull_offers(host: Host, mode: DetailMode, project: ProjectId, detail: &PullDe
             let method_control = allowed_methods.with(|m| m.len() > 1).then(|| {
                 view()
                     .rounded_md()
-                    .style_when(move || method_focus.is_some_and(|f| f.is_focused()), remote_focus_ring)
+                    .style_when(move || method_focus.is_some_and(|f| f.is_focused()), remote_focus_surface)
                     .child(pick(
                         PickStyle::Compact,
                         || "Merge method".into(),
@@ -1072,7 +1072,7 @@ fn pull_offers(host: Host, mode: DetailMode, project: ProjectId, detail: &PullDe
                     let _ = do_confirm();
                 });
             let cancel = action_button(Variant::Default, Size::Sm, "Cancel", ActionId::CardReject, active)
-                .style_when(move || cancel_focus.is_some_and(|f| f.is_focused()), remote_focus_ring)
+                .style_when(move || cancel_focus.is_some_and(|f| f.is_focused()), remote_focus_surface)
                 .disabled(move || asked().is_some())
                 .on_press(move || {
                     let _ = do_cancel();
@@ -1136,12 +1136,15 @@ fn pull_offers(host: Host, mode: DetailMode, project: ProjectId, detail: &PullDe
                 })
                 .flatten();
             let review_btn = button(review_variant, Size::Sm, "Review PR")
-                .style_when(move || review_focus.is_some_and(|f| f.is_focused()), remote_focus_ring)
+                .style_when(
+                    move || review_focus.is_some_and(|f| f.is_focused()),
+                    if review_variant == Variant::Primary { remote_focus_ring } else { remote_focus_surface },
+                )
                 .on_press(move || {
                     let _ = do_review();
                 });
             let carry_btn = button(Variant::Default, Size::Sm, "Carry on / Fix")
-                .style_when(move || carry_focus.is_some_and(|f| f.is_focused()), remote_focus_ring)
+                .style_when(move || carry_focus.is_some_and(|f| f.is_focused()), remote_focus_surface)
                 .on_press(move || {
                     let _ = do_carry();
                 });

@@ -404,7 +404,12 @@ where
                         let kb = crate::keybindings::current_keybindings();
                         let badge = move || {
                             kb.and_then(|kb| {
-                                kb.primary_badge_info(crate::keybindings::ActionId::ComposerAcceptPrediction)
+                                let info =
+                                    kb.primary_badge_info(crate::keybindings::ActionId::ComposerAcceptPrediction)?;
+                                if info.is_remote && kb.remote_mode() != crate::keybindings::RemoteMode::Session {
+                                    return None;
+                                }
+                                Some(info)
                             })
                         };
                         let is_remote = move || badge().is_some_and(|b| b.is_remote);
