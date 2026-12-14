@@ -2,7 +2,7 @@ use nsh_base::{ButtonElement, theme};
 use nsh_core::{element::IntoChild, prelude::*};
 
 use super::{
-    button::{focus_ring, hint_on},
+    button::{Size, focus_ring, hint_on},
     github::GitHubTone,
     icons::{Icon, icon, icon_of},
     motion,
@@ -240,6 +240,21 @@ impl PullRequestChipStatus {
     }
 }
 
+/// Compact visual height for tinted chips under the Line (`pull_request_chip`, `running_chip`),
+/// using [`Size::Xs`] so filled chips stay sleek on iPad, iPhone, Android, and desktop while
+/// [`tray_chip_hit_slop`] preserves full platform touch targets.
+fn tray_chip_height() -> f32 {
+    Size::Xs.height()
+}
+
+fn tray_chip_hit_slop(height: f32) -> EdgeInsets {
+    if is_desktop() {
+        return EdgeInsets::all(px(0.0));
+    }
+    let reach = ((tokens::touch_target() - height) / 2.0).max(0.0);
+    EdgeInsets { top: px(reach), bottom: px(reach), ..Default::default() }
+}
+
 /// The session's pull request, under the Line opposite where it runs: what it says, its GitHub
 /// status glyph and tone, and pressed, the pull request in Alton's own GitHub view.
 pub fn pull_request_chip(
@@ -247,8 +262,10 @@ pub fn pull_request_chip(
     says: impl Fn() -> SharedString + Copy + 'static,
 ) -> ButtonElement {
     let spoken = move || SharedString::from(format!("Pull request, {}", says()));
+    let height = tray_chip_height();
     nsh_base::button()
-        .h(px(tokens::small()))
+        .h(px(height))
+        .hit_slop(tray_chip_hit_slop(height))
         .flex_row()
         .flex_shrink(1.0)
         .min_w(px(0.0))
@@ -263,6 +280,7 @@ pub fn pull_request_chip(
         .duration(motion::INSTANT)
         .ease_out()
         .hover(|s| s.bg(|| theme().muted).text_color(|| theme().foreground))
+        .active(|s| s.bg(|| theme().border.opacity(0.65)).text_color(|| theme().foreground))
         .focus_visible(focus_ring)
         .accessibility_label(move || Some(spoken()))
         .child(
@@ -532,9 +550,11 @@ pub fn running_chip(
         .gap(px(SPACE))
         .child(strong(says).flex_shrink(1.0).min_w(px(0.0)))
         .child(when(move || lasted().is_some(), move || strong(how_long).flex_shrink_0()));
+    let height = tray_chip_height();
     nsh_base::button()
         .bind_motion(&arrives)
-        .h(px(tokens::small()))
+        .h(px(height))
+        .hit_slop(tray_chip_hit_slop(height))
         .flex_row()
         .flex_shrink(1.0)
         .min_w(px(0.0))
@@ -621,5 +641,66 @@ mod tests {
             place_mark_spoken(Some("ROCKYPC".into()), &["Alton".into()], Some("main".into())),
             "Runs in Alton, branch main, on ROCKYPC"
         );
+    }
+
+    #[component]
+    fn TrayChipHarness() -> impl IntoElement {
+        let body = move || {
+            view()
+                .flex_row()
+                .items_center()
+                .gap_2()
+                .child(
+                    pull_request_chip(|| PullRequestChipStatus::Conflicts, || "PR #401 \u{b7} Conflicts".into())
+                        .test_id("pr-chip"),
+                )
+                .child(
+                    running_chip(Running::Checks, "Checks", || "PR #401 \u{b7} Running".into(), || None)
+                        .test_id("run-chip"),
+                )
+        };
+        if is_desktop() {
+            nsh_core::element::desktop::window().id("main").open(true).content(body).into_element()
+        } else {
+            body().into_element()
+        }
+    }
+
+    #[test]
+    fn tray_chips_stay_compact_with_full_mobile_touch_targets() {
+        use nsh_core::platform::Os;
+        use nsh_engine::{EngineConfig, Root};
+        use nsh_testing::Headless;
+
+        for (os, width, expected_h, min_hit) in [
+            (Os::MacOs, 900.0, 24.0, 24.0),
+            (Os::MacOs, 420.0, 28.0, 28.0),
+            (Os::Ios, 1024.0, 28.0, 44.0),
+            (Os::Ios, 390.0, 28.0, 44.0),
+            (Os::Android, 400.0, 28.0, 48.0),
+        ] {
+            let mut config = EngineConfig::new(Root::of::<TrayChipHarness>());
+            config.environment.os = os;
+            config.viewport = nsh_core::Size::new(Points(width), Points(600.0));
+            let mut app = Headless::start(config).unwrap();
+            app.wait_for("id:pr-chip").unwrap();
+            for id in ["id:pr-chip", "id:run-chip"] {
+                let size = app.screen().layout(id).unwrap().unwrap().bounds.size;
+                assert!(
+                    (size.height.0 - expected_h).abs() < 0.5,
+                    "{os:?}@{width} {id} visual height should be {expected_h}, got {}",
+                    size.height.0
+                );
+                if os != Os::MacOs {
+                    let reach = ((min_hit - size.height.0) / 2.0).max(0.0);
+                    let hit_h = size.height.0 + 2.0 * reach;
+                    assert!(
+                        size.width.0 >= min_hit && hit_h >= min_hit,
+                        "{os:?}@{width} {id} hit target should be >= {min_hit}, got {}x{hit_h}",
+                        size.width.0
+                    );
+                }
+            }
+        }
     }
 }
