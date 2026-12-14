@@ -15,15 +15,22 @@ use alton_proto::{Call, SessionId, SessionState, SessionSummary};
 use nsh_base::theme;
 use nsh_core::prelude::*;
 
-use super::{super::panels::rex, chrome::any_rex_shown};
+use super::{
+    super::panels::rex,
+    chrome::any_rex_shown,
+    goals::{
+        self, GoalBucket, ListedGoal, collect_inbox_goals, goal_inbox_status, matches_goal_query, session_state_meta,
+    },
+};
 use crate::{
     desk::{Desk, Listed, begun as session_begun},
     host::Host,
     keybindings::{ActionId, Keybindings, NavHandlers, NavMode, NavPriority, NavZone},
     timeline::brief,
     ui::{
-        Act, Corner, Face, GoalMark, Icon, Ink, Origin, RowSwipes, STRONG, SessionRow, Size, SwipeAct, SwipeTone, Tone,
-        Type, Variant, button, corner, fold, group, icon, ink, label, mono, offering,
+        Act, Corner, Face, GoalInboxItem, GoalMark, GoalNestedSessionItem, Icon, Ink, Origin, RowSwipes, STRONG,
+        SessionRow, Size, SwipeAct, SwipeTone, Tone, Type, Variant, button, corner, fold, goal_inbox_row,
+        goal_nested_session_row, goal_nested_tree, group, icon, ink, label, mono, offering,
     },
 };
 
@@ -65,6 +72,7 @@ enum NavKey {
     NewSession,
     NewInRepo,
     Session(PathBuf, SessionId),
+    Goal(PathBuf, i64),
     Rex(String, String, String),
 }
 
@@ -152,29 +160,48 @@ impl RemoteSidebarNav {
     }
 }
 
-pub(super) fn inbox(desk: Desk, rex_open: rex::Open) -> (impl IntoElement, impl IntoElement) {
-    build_inbox(desk, rex_open, None)
+pub(super) fn inbox(desk: Desk, rex_open: rex::Open, goals_open: goals::Open) -> (impl IntoElement, impl IntoElement) {
+    build_inbox(desk, rex_open, goals_open, None)
 }
 
 pub(super) fn desktop_inbox(
     desk: Desk,
     rex_open: rex::Open,
+    goals_open: goals::Open,
     on_open_repos: impl Fn() + 'static,
 ) -> (impl IntoElement, impl IntoElement) {
-    build_inbox(desk, rex_open, Some(Rc::new(on_open_repos)))
+    build_inbox(desk, rex_open, goals_open, Some(Rc::new(on_open_repos)))
 }
 
 fn build_inbox(
     desk: Desk,
     rex_open: rex::Open,
+    goals_open: goals::Open,
     on_open_repos: Option<Rc<dyn Fn()>>,
 ) -> (impl IntoElement, impl IntoElement) {
     let kb = desk.keybindings();
     let nav = RemoteSidebarNav::new(kb);
     let open_row: Signal<Option<String>> = signal(None);
+    let expanded_goals: Signal<HashSet<(PathBuf, i64)>> = signal(HashSet::new());
+    let goals_snapshot = computed(move || collect_inbox_goals(desk));
     let all_sessions = computed(move || {
-        desk.sessions().into_iter().filter(|listed| listed.session.role.is_none()).collect::<Vec<_>>()
+        goals_snapshot.with(|(_, claimed)| {
+            desk.sessions()
+                .into_iter()
+                .filter(|listed| listed.session.role.is_none() && !claimed.contains(&listed.key()))
+                .collect::<Vec<_>>()
+        })
     });
+    let goals_in = move |bucket: GoalBucket| {
+        computed(move || {
+            goals_snapshot.with(|(all, _)| all.iter().filter(|g| g.bucket == bucket).cloned().collect::<Vec<_>>())
+        })
+    };
+    let needs_goals = goals_in(GoalBucket::NeedsYou);
+    let working_goals = goals_in(GoalBucket::Working);
+    let done_goals = goals_in(GoalBucket::Done);
+    let idle_goals = goals_in(GoalBucket::Idle);
+    let settled_goals = goals_in(GoalBucket::Settled);
     let all_rex = computed(move || {
         let mut out = Vec::new();
         for host in desk.hosts() {
@@ -227,11 +254,17 @@ fn build_inbox(
             })
         })
     };
+    let goal_row = move |item: ReadSignal<ListedGoal>, _: ReadSignal<usize>| {
+        dynamic(move || {
+            let known = item.get();
+            untracked(|| listed_goal_tree(desk, rex_open, goals_open, expanded_goals, nav, known))
+        })
+    };
     let held = move |holds: Holds| {
         move || all_sessions.with(|all| all.iter().filter(|listed| holds(desk, listed)).cloned().collect::<Vec<_>>())
     };
     let rows = move |holds: Holds, in_pinned: bool| {
-        each(held(holds), Listed::key, listed_row(desk, rex_open, open_row, in_pinned, nav))
+        each(held(holds), Listed::key, listed_row(desk, rex_open, goals_open, open_row, in_pinned, nav))
     };
     let begun = move |holds: Holds| {
         move || {
@@ -250,13 +283,26 @@ fn build_inbox(
     let working_rex_count = move || working_rex.with(Vec::len);
     let done_rex_count = move || done_rex.with(Vec::len);
     let idle_rex_count = move || idle_rex.with(Vec::len);
-    let needs_total = move || count(needs)() + needs_rex_count();
-    let working_total = move || count(working)() + working_rex_count();
-    let done_total = move || count(done)() + done_rex_count();
+    let needs_goals_count = move || needs_goals.with(Vec::len);
+    let working_goals_count = move || working_goals.with(Vec::len);
+    let done_goals_count = move || done_goals.with(Vec::len);
+    let idle_goals_count = move || idle_goals.with(Vec::len);
+    let settled_goals_count = move || settled_goals.with(Vec::len);
+    let needs_total = move || count(needs)() + needs_goals_count() + needs_rex_count();
+    let working_total = move || count(working)() + working_goals_count() + working_rex_count();
+    let done_total = move || count(done)() + done_goals_count() + done_rex_count();
+    let idle_total = move || idle_goals_count() + idle_rex_count();
+    let settled_total = move || count(settled)() + settled_goals_count();
     let settled_shown: Holds = |desk, listed| {
         let open = desk.settled_open().get() || desk.is_open(&listed.host, &listed.session.id);
         in_settled(&listed.session) && open
     };
+    let settled_goals_shown = computed(move || {
+        let open = desk.settled_open().get();
+        settled_goals.with(|all| {
+            all.iter().filter(|g| open || goals_open.is_detail(&g.host.key(), g.goal.id)).cloned().collect::<Vec<_>>()
+        })
+    });
     let show_all_done = signal(false);
     let show_all_settled = signal(false);
     let capped_rows = move |holds: Holds, show_all: Signal<bool>| {
@@ -272,17 +318,19 @@ fn build_inbox(
             let total = count(holds)();
             (!show_all.get() && total > INBOX_PAGE_CAP).then(|| total - INBOX_PAGE_CAP)
         };
-        view().child(each(items, Listed::key, listed_row(desk, rex_open, open_row, false, nav))).child(when(
-            move || more().is_some(),
-            move || {
-                view().pt_1().items_center().child(
-                    button(Variant::Default, Size::Sm, move || {
-                        SharedString::from(format!("Show {} more", more().unwrap_or(0)))
-                    })
-                    .on_press(move || show_all.set(true)),
-                )
-            },
-        ))
+        view().child(each(items, Listed::key, listed_row(desk, rex_open, goals_open, open_row, false, nav))).child(
+            when(
+                move || more().is_some(),
+                move || {
+                    view().pt_1().items_center().child(
+                        button(Variant::Default, Size::Sm, move || {
+                            SharedString::from(format!("Show {} more", more().unwrap_or(0)))
+                        })
+                        .on_press(move || show_all.set(true)),
+                    )
+                },
+            ),
+        )
     };
     let open_repos_for_row = on_open_repos.clone();
     let remote_new_row =
@@ -358,12 +406,13 @@ fn build_inbox(
     let groups = view()
         .gap_3()
         .child(remote_new_row)
-        .child(super::goals::panel(desk))
         .child(when(
             move || needs_total() > 0,
             move || {
-                let body =
-                    view().child(rows(needs, false)).child(each(move || needs_rex.get(), ListedRex::key, rex_row));
+                let body = view()
+                    .child(rows(needs, false))
+                    .child(each(move || needs_goals.get(), ListedGoal::key, goal_row))
+                    .child(each(move || needs_rex.get(), ListedRex::key, rex_row));
                 group("Needs you", Tone::Attention, needs_total, None, body)
             },
         ))
@@ -375,7 +424,12 @@ fn build_inbox(
             move || working_total() > 0,
             move || {
                 let body = view()
-                    .child(each(begun(working), Listed::key, listed_row(desk, rex_open, open_row, false, nav)))
+                    .child(each(
+                        begun(working),
+                        Listed::key,
+                        listed_row(desk, rex_open, goals_open, open_row, false, nav),
+                    ))
+                    .child(each(move || working_goals.get(), ListedGoal::key, goal_row))
                     .child(each(move || working_rex.get(), ListedRex::key, rex_row));
                 group("Working", Tone::Live, working_total, None, body)
             },
@@ -383,46 +437,54 @@ fn build_inbox(
         .child(when(
             move || done_total() > 0,
             move || {
-                let body = view().child(capped_rows(done, show_all_done)).child(each(
-                    move || done_rex.get(),
-                    ListedRex::key,
-                    rex_row,
-                ));
+                let body = view()
+                    .child(capped_rows(done, show_all_done))
+                    .child(each(move || done_goals.get(), ListedGoal::key, goal_row))
+                    .child(each(move || done_rex.get(), ListedRex::key, rex_row));
                 group("Done", Tone::Neutral, done_total, None, body)
             },
         ))
         .child(when(
-            move || all_sessions.with(Vec::is_empty) && !any_rex_shown(desk),
+            move || {
+                all_sessions.with(Vec::is_empty) && goals_snapshot.with(|(g, _)| g.is_empty()) && !any_rex_shown(desk)
+            },
             move || label("No sessions yet", Type::Meta).px_3p5().py_2().text_color(|| theme().muted_foreground),
         ));
     let folds = view()
         .gap_3()
         .child(when(
-            move || idle_rex_count() > 0,
+            move || idle_total() > 0,
             move || {
-                group(
-                    "Idle",
-                    Tone::Neutral,
-                    idle_rex_count,
-                    None,
-                    each(move || idle_rex.get(), ListedRex::key, rex_row),
-                )
+                let body = view().child(each(move || idle_goals.get(), ListedGoal::key, goal_row)).child(each(
+                    move || idle_rex.get(),
+                    ListedRex::key,
+                    rex_row,
+                ));
+                group("Idle", Tone::Neutral, idle_total, None, body)
             },
         ))
         .child(when(
-            move || count(settled)() > 0,
+            move || settled_total() > 0,
             move || {
                 let open = move || desk.settled_open().get();
-                fold(
-                    "Settled",
-                    count(settled),
-                    open,
-                    move || desk.settled_open().update(|open| *open = !*open),
-                    capped_rows(settled_shown, show_all_settled),
-                )
+                let body = view()
+                    .child(each(move || settled_goals_shown.get(), ListedGoal::key, goal_row))
+                    .child(capped_rows(settled_shown, show_all_settled));
+                fold("Settled", settled_total, open, move || desk.settled_open().update(|open| *open = !*open), body)
             },
         ));
     let found = computed(move || desk.found());
+    let found_goals = computed(move || {
+        let query = desk.searching()?;
+        let trimmed = query.trim();
+        if trimmed.is_empty() {
+            return None;
+        }
+        Some(
+            goals_snapshot
+                .with(|(all, _)| all.iter().filter(|g| matches_goal_query(g, trimmed)).cloned().collect::<Vec<_>>()),
+        )
+    });
     let found_rex = computed(move || {
         let query = desk.searching()?;
         let trimmed = query.trim();
@@ -436,16 +498,18 @@ fn build_inbox(
     let looking = move || found.with(Option::is_some);
     let matches = move || {
         found.with(|found| found.as_ref().map_or(0, Vec::len))
+            + found_goals.with(|found| found.as_ref().map_or(0, Vec::len))
             + found_rex.with(|found| found.as_ref().map_or(0, Vec::len))
     };
     let results = move || {
         let session_rows = each(
             move || found.get().unwrap_or_default(),
             Listed::key,
-            listed_row(desk, rex_open, open_row, false, nav),
+            listed_row(desk, rex_open, goals_open, open_row, false, nav),
         );
+        let goal_rows = each(move || found_goals.get().unwrap_or_default(), ListedGoal::key, goal_row);
         let rex_rows = each(move || found_rex.get().unwrap_or_default(), ListedRex::key, rex_row);
-        let content = view().child(session_rows).child(rex_rows);
+        let content = view().child(goal_rows).child(session_rows).child(rex_rows);
         group("Found", Tone::Neutral, matches, Some("No session matches"), content)
     };
     let groups =
@@ -518,7 +582,20 @@ fn build_inbox(
                 out.push(NavKey::NewSession);
                 out.push(NavKey::NewInRepo);
             }
+            let push_goals = |list: Vec<ListedGoal>, dst: &mut Vec<NavKey>| {
+                let expanded = expanded_goals.get();
+                for item in list {
+                    let (home, gid) = item.key();
+                    dst.push(NavKey::Goal(home.clone(), gid));
+                    if expanded.contains(&(home.clone(), gid)) {
+                        for member in item.members {
+                            dst.push(NavKey::Session(home.clone(), member.session.id));
+                        }
+                    }
+                }
+            };
             if looking() {
+                push_goals(found_goals.get().unwrap_or_default(), &mut out);
                 for item in found.get().unwrap_or_default() {
                     let (home, id) = item.key();
                     out.push(NavKey::Session(home, id));
@@ -542,16 +619,21 @@ fn build_inbox(
                 }
             };
             push_alton(held(needs)(), &mut out);
+            push_goals(needs_goals.get(), &mut out);
             push_rex(needs_rex.get(), &mut out);
             push_alton(held(pinned)(), &mut out);
             push_alton(begun(working)(), &mut out);
+            push_goals(working_goals.get(), &mut out);
             push_rex(working_rex.get(), &mut out);
             let done_items = held(done)();
             let done_cap = if show_all_done.get() { done_items.len() } else { INBOX_PAGE_CAP };
             push_alton(done_items.into_iter().take(done_cap).collect(), &mut out);
+            push_goals(done_goals.get(), &mut out);
             push_rex(done_rex.get(), &mut out);
+            push_goals(idle_goals.get(), &mut out);
             push_rex(idle_rex.get(), &mut out);
             if desk.settled_open().get() {
+                push_goals(settled_goals_shown.get(), &mut out);
                 let settled_items = held(settled_shown)();
                 let settled_cap = if show_all_settled.get() { settled_items.len() } else { INBOX_PAGE_CAP };
                 push_alton(settled_items.into_iter().take(settled_cap).collect(), &mut out);
@@ -615,8 +697,20 @@ fn build_inbox(
                 }
                 NavKey::Session(home, id) => {
                     if let Some(host) = untracked(|| desk.hosts()).into_iter().find(|h| *h.place().home() == home) {
+                        goals_open.close();
                         rex_open.close();
                         desk.open_on(&host, &id);
+                        kb.nav().set_mode(NavMode::Session);
+                        true
+                    } else {
+                        false
+                    }
+                }
+                NavKey::Goal(home, goal_id) => {
+                    let found_goal = goals_snapshot
+                        .with_untracked(|(all, _)| all.iter().find(|g| g.key() == (home.clone(), goal_id)).cloned());
+                    if let Some(listed) = found_goal {
+                        open_goal_row(desk, rex_open, goals_open, &listed);
                         kb.nav().set_mode(NavMode::Session);
                         true
                     } else {
@@ -629,6 +723,7 @@ fn build_inbox(
                         .into_iter()
                         .find(|item| item.key() == (host_key.clone(), rex_host_id.clone(), rex_session_id.clone()));
                     if let Some(item) = found_item {
+                        goals_open.close();
                         rex_open.pick_session(desk, item.host, &item.row);
                         kb.nav().set_mode(NavMode::Session);
                         true
@@ -660,6 +755,15 @@ fn build_inbox(
                     } else if !session.archived {
                         host.command(Call::Pin { session: id, pinned: !session.pinned });
                     }
+                    true
+                }
+                NavKey::Goal(home, goal_id) => {
+                    expanded_goals.update(|set| {
+                        let key = (home, goal_id);
+                        if !set.remove(&key) {
+                            set.insert(key);
+                        }
+                    });
                     true
                 }
                 NavKey::Rex(..) => false,
@@ -846,13 +950,192 @@ fn in_settled(session: &SessionSummary) -> bool {
     resting(session) && session.settled && !session.archived && !session.pinned
 }
 
-fn is_row_selected(desk: Desk, rex_open: rex::Open, host: Host, id: &SessionId) -> bool {
-    !rex_open.is_active() && desk.is_open(&host, id)
+fn is_row_selected(desk: Desk, rex_open: rex::Open, goals_open: goals::Open, host: Host, id: &SessionId) -> bool {
+    !rex_open.is_active() && !goals_open.is_active() && desk.is_open(&host, id)
+}
+
+fn open_goal_row(desk: Desk, rex_open: rex::Open, goals_open: goals::Open, listed: &ListedGoal) {
+    if !is_desktop() {
+        dismiss_keyboard();
+    }
+    if !listed.goal.completed
+        && let Some(lead) =
+            listed.goal.coordinator.as_ref().filter(|sid| listed.members.iter().any(|m| &m.session.id == *sid))
+    {
+        batch(|| {
+            goals_open.close();
+            rex_open.close();
+            desk.open_on(&listed.host, lead);
+        });
+        return;
+    }
+    goals_open.open_goal(desk, rex_open, listed.host.key(), listed.goal.id);
+}
+
+const GOAL_DETAILS: &str = "goal-details";
+const GOAL_LEAD: &str = "goal-lead";
+const GOAL_COMPLETE: &str = "goal-complete";
+const GOAL_REOPEN: &str = "goal-reopen";
+
+fn listed_goal_tree(
+    desk: Desk,
+    rex_open: rex::Open,
+    goals_open: goals::Open,
+    expanded_goals: Signal<HashSet<(PathBuf, i64)>>,
+    nav: RemoteSidebarNav,
+    listed: ListedGoal,
+) -> AnyElement {
+    let host = listed.host;
+    let host_key = host.key();
+    let goal_key = listed.key();
+    let goal_id = listed.goal.id;
+    let project_id = stored(listed.project_id.clone());
+    let completed = listed.goal.completed;
+    let lead_id =
+        stored(listed.goal.coordinator.clone().filter(|sid| listed.members.iter().any(|m| &m.session.id == sid)));
+    let member_ids: Vec<SessionId> = listed.members.iter().map(|m| m.session.id.clone()).collect();
+    let member_ids_for_sel = stored(member_ids);
+    let row_key_str = listed.row_key();
+    let (status, tone) = goal_inbox_status(&listed);
+    let recedes = matches!(listed.bucket, GoalBucket::Idle | GoalBucket::Settled);
+    let member_count = listed.members.len();
+
+    let key_for_exp = stored(goal_key.clone());
+    let is_expanded = move || member_count > 0 && expanded_goals.with(|set| set.contains(&key_for_exp.get()));
+    let key_for_toggle = stored(goal_key.clone());
+    let toggle_expand = move || {
+        let key = key_for_toggle.get();
+        expanded_goals.update(|set| {
+            if !set.remove(&key) {
+                set.insert(key);
+            }
+        });
+    };
+
+    let host_key_for_sel = stored(host_key.clone());
+    let is_selected = move || {
+        if goals_open.is_detail(&host_key_for_sel.get(), goal_id) {
+            return true;
+        }
+        if is_expanded() || goals_open.is_active() || rex_open.is_active() {
+            return false;
+        }
+        member_ids_for_sel.get().iter().any(|sid| desk.is_open(&host, sid))
+    };
+
+    let listed_for_open = stored(listed.clone());
+    let on_press = move || {
+        open_goal_row(desk, rex_open, goals_open, &listed_for_open.get());
+    };
+
+    let row = goal_inbox_row(
+        GoalInboxItem {
+            key: row_key_str,
+            project: listed.project_display.clone(),
+            title: SharedString::from(listed.goal.title.clone()),
+            status,
+            tone,
+            member_count,
+            recedes,
+            completed,
+        },
+        is_selected,
+        is_expanded,
+        on_press,
+        toggle_expand,
+    );
+
+    let host_key_for_act = stored(host_key);
+    let row_with_menu = offering(
+        row,
+        move || {
+            let mut items = vec![Act { key: GOAL_DETAILS, name: "Open goal details", symbol: "scope" }];
+            if lead_id.get().is_some() {
+                items.push(Act { key: GOAL_LEAD, name: "Open lead session", symbol: "bubble.left.and.bubble.right" });
+            }
+            if completed {
+                items.push(Act { key: GOAL_REOPEN, name: "Reopen goal", symbol: "arrow.clockwise" });
+            } else {
+                items.push(Act { key: GOAL_COMPLETE, name: "Complete goal", symbol: "checkmark.circle" });
+            }
+            items
+        },
+        move |act| match act {
+            GOAL_DETAILS => goals_open.open_goal(desk, rex_open, host_key_for_act.get(), goal_id),
+            GOAL_LEAD => {
+                if let Some(sid) = lead_id.get() {
+                    batch(|| {
+                        goals_open.close();
+                        rex_open.close();
+                        desk.open_on(&host, &sid);
+                    });
+                }
+            }
+            GOAL_COMPLETE => {
+                goals_open.request_complete(host.key(), project_id.get(), goal_id);
+            }
+            GOAL_REOPEN => {
+                host.command(Call::EditGoal {
+                    project: project_id.get(),
+                    id: goal_id,
+                    edit: alton_proto::GoalEdit::Completed(false),
+                });
+            }
+            _ => {}
+        },
+    );
+
+    let parent = nav.wrap(NavKey::Goal(goal_key.0.clone(), goal_id), row_with_menu);
+
+    let members = stored(listed.members);
+    let home = stored(goal_key.0);
+    let children = when(is_expanded, move || {
+        let mut rows = view().gap_0p5();
+        for member in members.get() {
+            let sid = member.session.id.clone();
+            let sid_stored = stored(sid.clone());
+            let sid_fn = move || sid_stored.get();
+            let (state_label, state_tone) = session_state_meta(&member.session);
+            let child_key = untracked(|| row_key(host, &sid));
+            let title = SharedString::from(if member.session.title.is_empty() {
+                sid.0.clone()
+            } else {
+                member.session.title.clone()
+            });
+            let child_btn = goal_nested_session_row(
+                GoalNestedSessionItem {
+                    key: SharedString::from(child_key),
+                    session_id: SharedString::from(sid.0.clone()),
+                    title,
+                    coordinator: member.coordinator,
+                    state_label,
+                    tone: state_tone,
+                },
+                move || is_row_selected(desk, rex_open, goals_open, host, &sid_fn()),
+                move || {
+                    if !is_desktop() {
+                        dismiss_keyboard();
+                    }
+                    batch(|| {
+                        goals_open.close();
+                        rex_open.close();
+                        desk.open_on(&host, &sid_fn());
+                    });
+                },
+            );
+            let child_acted = acted_on(desk, host, sid_fn, child_btn);
+            rows = rows.child(nav.wrap(NavKey::Session(home.get(), sid), child_acted));
+        }
+        goal_nested_tree(rows)
+    });
+
+    view().child(parent).child(children).into_element()
 }
 
 fn listed(
     desk: Desk,
     rex_open: rex::Open,
+    goals_open: goals::Open,
     host: Host,
     id: SessionId,
     open_row: Signal<Option<String>>,
@@ -868,6 +1151,7 @@ fn listed(
             dismiss_keyboard();
         }
         batch(|| {
+            goals_open.close();
             rex_open.close();
             desk.open_on(&host, &id());
         });
@@ -935,7 +1219,7 @@ fn listed(
     };
     let row = SessionRow(face(desk, host, of)).listed_with_swipes(
         &key,
-        move || is_row_selected(desk, rex_open, host, &id()),
+        move || is_row_selected(desk, rex_open, goals_open, host, &id()),
         open,
         move || host.command(Call::Settle { session: id() }),
         Some(swipes),
@@ -1023,6 +1307,7 @@ fn acts(session: &SessionSummary, muted: bool, can_beside: bool) -> Vec<Act> {
 fn listed_row(
     desk: Desk,
     rex_open: rex::Open,
+    goals_open: goals::Open,
     open_row: Signal<Option<String>>,
     in_pinned: bool,
     nav: RemoteSidebarNav,
@@ -1030,7 +1315,7 @@ fn listed_row(
     move |row, _| {
         row.with_untracked(|known| {
             let (home, id) = known.key();
-            let el = listed(desk, rex_open, known.host, id.clone(), open_row, in_pinned);
+            let el = listed(desk, rex_open, goals_open, known.host, id.clone(), open_row, in_pinned);
             nav.wrap(NavKey::Session(home, id), el)
         })
     }
@@ -1403,6 +1688,7 @@ mod tests {
                 let outcome = (|| -> Result<(), String> {
                     let desk = Desk::test_with_homes(&[mac_home.clone(), pc_home.clone()]);
                     let rex_open = rex::Open::new();
+                    let goals_open = goals::Open::new();
                     let hosts = untracked(|| desk.hosts());
                     let (mac, pc) = (hosts[0], hosts[1]);
                     let w1365 = SessionId("w1365".into());
@@ -1412,19 +1698,29 @@ mod tests {
                     // row is selected in the sidebar.
                     desk.open_on(&mac, &w1365);
                     pc.open(&w213);
-                    let mac_sel = untracked(|| is_row_selected(desk, rex_open, mac, &w1365));
-                    let pc_sel = untracked(|| is_row_selected(desk, rex_open, pc, &w213));
+                    let mac_sel = untracked(|| is_row_selected(desk, rex_open, goals_open, mac, &w1365));
+                    let pc_sel = untracked(|| is_row_selected(desk, rex_open, goals_open, pc, &w213));
                     if !mac_sel || pc_sel {
                         return Err(format!("expected only mac selected (mac={mac_sel}, pc={pc_sel})"));
                     }
 
                     // While Rex is active, no Alton session row is selected.
                     rex_open.start_creating(desk, mac);
-                    let mac_sel_rex = untracked(|| is_row_selected(desk, rex_open, mac, &w1365));
-                    let pc_sel_rex = untracked(|| is_row_selected(desk, rex_open, pc, &w213));
+                    let mac_sel_rex = untracked(|| is_row_selected(desk, rex_open, goals_open, mac, &w1365));
+                    let pc_sel_rex = untracked(|| is_row_selected(desk, rex_open, goals_open, pc, &w213));
                     if mac_sel_rex || pc_sel_rex {
                         return Err(format!(
                             "expected no Alton row selected while Rex is active (mac={mac_sel_rex}, pc={pc_sel_rex})"
+                        ));
+                    }
+
+                    // While Goals Board is active, no Alton session row is selected.
+                    goals_open.open_board(desk, rex_open);
+                    let mac_sel_goals = untracked(|| is_row_selected(desk, rex_open, goals_open, mac, &w1365));
+                    let pc_sel_goals = untracked(|| is_row_selected(desk, rex_open, goals_open, pc, &w213));
+                    if mac_sel_goals || pc_sel_goals {
+                        return Err(format!(
+                            "expected no Alton row selected while Goals is active (mac={mac_sel_goals}, pc={pc_sel_goals})"
                         ));
                     }
 

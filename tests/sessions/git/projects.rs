@@ -255,8 +255,8 @@ fn goals_start_a_linked_session_from_the_inbox() -> Result<(), String> {
     let mut app = bench.mac(PANES);
     app.wait_for("Nothing here yet")?;
     bench.project("storefront");
-    app.wait_for("id:inbox >> id:goals")?;
-    app.press("id:inbox >> id:goals")?;
+    app.wait_for("id:goals")?;
+    app.press("id:goals")?;
     app.press("id:new-goal")?;
     app.type_text("label:New goal", "Ship storefront")?;
     app.press("Save")?;
@@ -267,6 +267,7 @@ fn goals_start_a_linked_session_from_the_inbox() -> Result<(), String> {
     say(&mut app, "Review the changes")?;
     app.wait_for("text:/^Nothing was done/")?;
     app.wait_for("Goal · Ship storefront · Open")?;
+    app.wait_for("id:session-goal-context")?;
     Ok(())
 }
 
@@ -315,10 +316,10 @@ fn goals_choose_one_project_before_showing_the_title_field() -> Result<(), Strin
     bench.project("storefront");
     bench.project("billing");
     let mut app = bench.mac(PANES);
-    app.wait_for("id:inbox >> id:goals")?;
-    app.press("id:inbox >> id:goals")?;
+    app.wait_for("id:goals")?;
+    app.press("id:goals")?;
     app.press("id:new-goal")?;
-    app.press("id:inbox >> text:billing")?;
+    app.press("id:goal-project-picker >> text:billing")?;
     app.wait_for("label:New goal")?;
     assert_eq!(app.screen().count("label:New goal")?, 1);
     app.type_text("label:New goal", "Invoices")?;
@@ -339,14 +340,14 @@ fn goals_project_picker_sorts_by_recent_activity_and_filters_with_search() -> Re
     bench.project("beta-mid");
     bench.project("gamma-added-last");
     let mut app = bench.mac(PANES);
-    app.wait_for("id:inbox >> id:goals")?;
+    app.wait_for("id:goals")?;
 
     // Start a session in `alpha-older` so its recent activity beats the later-added projects.
     app.press("label:Work in alpha-older")?;
     say(&mut app, "Check status")?;
     app.wait_for("text:/^Nothing was done/")?;
 
-    app.press("id:inbox >> id:goals")?;
+    app.press("id:goals")?;
     app.press("id:new-goal")?;
     app.wait_for("id:goal-project-search")?;
     app.wait_for("id:goal-project-picker >> text:alpha-older")?;
@@ -388,7 +389,7 @@ fn goals_project_picker_sorts_by_recent_activity_and_filters_with_search() -> Re
     app.wait_for("id:goal-project-picker >> text:gamma-added-last")?;
     app.press_key("Enter")?;
     app.wait_for("label:New goal")?;
-    app.wait_for("id:inbox >> text:gamma-added-last")?;
+    app.wait_for("id:goals-board >> text:gamma-added-last")?;
     Ok(())
 }
 
@@ -424,12 +425,12 @@ fn goal_opens_detail_after_save_and_starts_without_context() -> Result<(), Strin
     let _host = bench.host_with_agent();
     bench.project("storefront");
     let mut app = bench.mac(PANES);
-    app.wait_for("id:inbox >> id:goals")?;
-    app.press("id:inbox >> id:goals")?;
+    app.wait_for("id:goals")?;
+    app.press("id:goals")?;
     app.press("id:new-goal")?;
     app.type_text("label:New goal", "Decouple TV remote")?;
     app.press("Save")?;
-    // Directly lands on the Goal detail card rather than returning to the list.
+    // Directly lands on the Goal detail view rather than returning to the list.
     app.wait_for("text:All goals")?;
     app.wait_for("id:run-goal")?;
     app.press("id:run-goal")?;
@@ -437,7 +438,25 @@ fn goal_opens_detail_after_save_and_starts_without_context() -> Result<(), Strin
     // Send is enabled without typing extra context and starts the lead session directly.
     app.press("label:Send")?;
     app.wait_for("Goal · Decouple TV remote · Open")?;
-    app.wait_for("text:/Looked\\./")
+    app.wait_for("text:/Looked\\./")?;
+
+    // The goal appears once in the sidebar inbox without duplicating its linked lead session,
+    // expands to reveal the nested lead row on toggle, and opens Goal Detail from the context bar.
+    app.wait_for("id:inbox >> id:goal-1")?;
+    assert_eq!(
+        app.screen().count("id:inbox >> id:session-w1")?,
+        0,
+        "lead session should nest under collapsed goal rather than duplicate at top level"
+    );
+    app.press("id:inbox >> id:goal-1-toggle")?;
+    app.wait_for("id:inbox >> id:session-w1")?;
+    app.press("id:session-goal-context")?;
+    app.wait_for("id:goal-detail")?;
+    app.press("Complete goal")?;
+    app.wait_for("id:confirm-complete-goal")?;
+    app.press("id:confirm-complete-goal")?;
+    app.wait_for_gone("id:complete-goal-dialog", GONE)?;
+    app.wait_for("Reopen goal")
 }
 
 #[test]

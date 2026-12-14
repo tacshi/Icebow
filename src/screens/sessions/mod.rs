@@ -13,7 +13,7 @@ mod diff_comment;
 mod feed;
 mod files;
 mod glance;
-mod goals;
+pub(crate) mod goals;
 mod inbox;
 mod pages;
 
@@ -58,6 +58,7 @@ struct Ways {
     open: Open,
     gh: github::Open,
     rex: rex::Open,
+    goals: goals::Open,
     history: History,
     composing: Signal<bool>,
     quota: Signal<bool>,
@@ -83,6 +84,7 @@ impl Ways {
             || host.tray().is_some()
             || self.gh.is_open()
             || self.quota.get()
+            || self.goals.is_confirming()
             || self.palette.with(Option::is_some);
         self.open.with(Option::is_some)
             || over
@@ -149,6 +151,9 @@ impl Ways {
         if self.quota.get_untracked() {
             return self.quota.set(false);
         }
+        if untracked(|| self.goals.is_confirming()) {
+            return self.goals.clear_confirm();
+        }
         let host = self.desk.current();
         if untracked(|| host.pictures().is_some()) {
             return host.close_pictures();
@@ -174,6 +179,10 @@ impl Ways {
     fn leave(&self) {
         if untracked(|| self.covered() || self.stage_sheet()) {
             return self.go(Go::Back);
+        }
+        if untracked(|| self.goals.is_active()) {
+            self.goals.back_or_close();
+            return;
         }
         if untracked(|| self.rex.is_active()) {
             rex::close(self.rex);
@@ -212,17 +221,18 @@ impl Ways {
     }
 
     fn takes_back(&self) -> bool {
-        let (covered, stage_sheet, open, rex_open, composing, searching) = untracked(|| {
+        let (covered, stage_sheet, open, rex_open, goals_open, composing, searching) = untracked(|| {
             (
                 self.covered(),
                 self.stage_sheet(),
                 self.desk.current().shown_session().is_some(),
                 self.rex.is_active(),
+                self.goals.is_active(),
                 self.composing.get(),
                 self.desk.searching().is_some_and(|typed| !typed.is_empty()),
             )
         });
-        if covered || stage_sheet || (panes() && (open || rex_open)) {
+        if covered || stage_sheet || goals_open || (panes() && (open || rex_open)) {
             self.leave();
         } else if searching && !open && !rex_open && !composing {
             self.desk.set_search(None);
@@ -241,6 +251,7 @@ fn sidebar_controls(
     field: LineField,
     composing: Signal<bool>,
     rex_open: rex::Open,
+    goals_open: goals::Open,
     on_sidebar: impl Fn() -> bool + Copy + 'static,
 ) -> View {
     let base =
@@ -264,8 +275,9 @@ fn sidebar_controls(
         .gap_0p5()
         .child(side)
         .child(glance::button(desk, on_sidebar))
-        .child(new_button(desk, field, composing, rex_open, on_sidebar))
+        .child(new_button(desk, field, composing, rex_open, goals_open, on_sidebar))
         .child(new_rex_button(desk, rex_open, on_sidebar))
+        .child(goals::toolbar_button(desk, goals_open, rex_open, on_sidebar))
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -283,6 +295,9 @@ fn top(
     let title = move || {
         if desk.glancing() {
             return BarTitle::plain(glance::title(desk));
+        }
+        if let Some(goal_title) = ways.goals.desktop_bar_title(desk) {
+            return goal_title;
         }
         if let Some(rex_title) = ways.rex.desktop_bar_title() {
             return rex_title;
@@ -338,8 +353,9 @@ fn top(
             .items_center()
             .gap_0p5()
             .ml_1()
-            .child(new_button(desk, field, ways.composing, ways.rex, || false))
+            .child(new_button(desk, field, ways.composing, ways.rex, ways.goals, || false))
             .child(new_rex_button(desk, ways.rex, || false))
+            .child(goals::toolbar_button(desk, ways.goals, ways.rex, || false))
             .child(search)
     });
     let screen = looking::toolbar_button(desk);
@@ -398,7 +414,9 @@ fn top(
         .child(tools)
         .child(gear);
     let rex_panes = rex::top_bar_panes(desk, ways.rex);
-    let quiet = move || host().shown_session().is_none() && !ways.rex.is_active() && !desk.glancing();
+    let quiet = move || {
+        host().shown_session().is_none() && !ways.rex.is_active() && !ways.goals.is_active() && !desk.glancing()
+    };
     if split {
         bar_row(lead, title, quiet, rex_panes, trail).into_element()
     } else {
@@ -429,6 +447,7 @@ fn new_button(
     field: LineField,
     composing: Signal<bool>,
     rex_open: rex::Open,
+    goals_open: goals::Open,
     on_sidebar: impl Fn() -> bool + Copy + 'static,
 ) -> impl IntoElement {
     when(
@@ -436,7 +455,7 @@ fn new_button(
         move || {
             let label = move || new_session_label(desk, rex_open);
             let name = action_tooltip(label, ActionId::SessionNew);
-            let do_new = move || new_session(desk, field, composing, rex_open);
+            let do_new = move || new_session(desk, field, composing, rex_open, goals_open);
             bindable(
                 ActionId::SessionNew,
                 sidebar_icon_button(Icon::Compose, name, on_sidebar)
@@ -581,10 +600,33 @@ fn screen(desk: Desk, open: Open, ways: Ways) -> impl IntoElement {
     canvas::sync_canvases(desk);
     preview::sync_preview(desk);
     let composing = ways.composing;
-    provide_context(goals::Composer { field, composing, rex: ways.rex });
+    provide_context(goals::Composer { field, composing, rex: ways.rex, goals: ways.goals });
+    // Keep Goals mutually exclusive with Rex, Glance, and newly opened sessions from Palette/Activity/Glance.
+    let prev_open_session = stored(untracked(|| {
+        let h = desk.current();
+        h.open_session().map(|s| (h.place().home().clone(), s.id))
+    }));
+    effect(move || {
+        let h = desk.current();
+        let cur = h.open_session().map(|s| (h.place().home().clone(), s.id));
+        let changed = prev_open_session.get() != cur;
+        if changed {
+            prev_open_session.replace(cur.clone());
+            if cur.is_some() {
+                untracked(|| ways.goals.close());
+            }
+        }
+    });
+    effect(move || {
+        if ways.rex.is_active() || desk.glancing() {
+            untracked(|| ways.goals.close());
+        }
+    });
     let quota = ways.quota;
-    let (phone, bars) =
-        (!panes() && !is_desktop(), Bars::new(desk, field, open, ways.gh, ways.rex, composing, quota, terminal_host));
+    let (phone, bars) = (
+        !panes() && !is_desktop(),
+        Bars::new(desk, field, open, ways.gh, ways.rex, ways.goals, composing, quota, terminal_host),
+    );
     if !phone {
         composing.set(false);
         quota.set(false);
@@ -597,8 +639,13 @@ fn screen(desk: Desk, open: Open, ways: Ways) -> impl IntoElement {
         });
     }
     let plugins = desk.plugins();
-    let composer_blocked =
-        move || ways.covered() || ways.rex.is_active() || plugins.has_open_overlay() || right_stage.is_full();
+    let composer_blocked = move || {
+        ways.covered()
+            || ways.rex.is_active()
+            || ways.goals.is_active()
+            || plugins.has_open_overlay()
+            || right_stage.is_full()
+    };
     let line = focus_scope(
         NavZone::Session,
         move || !composer_blocked(),
@@ -627,7 +674,9 @@ fn screen(desk: Desk, open: Open, ways: Ways) -> impl IntoElement {
             }
         }
     };
-    let is_new_session = move || desk.current().open_session().is_none() && !ways.rex.is_active() && !desk.glancing();
+    let is_new_session = move || {
+        desk.current().open_session().is_none() && !ways.rex.is_active() && !ways.goals.is_active() && !desk.glancing()
+    };
     let cover = view()
         .absolute()
         .inset(px(0.0))
@@ -653,6 +702,7 @@ fn screen(desk: Desk, open: Open, ways: Ways) -> impl IntoElement {
         .child((!panes()).then(|| stage::sheet(desk, field)))
         .child(looking::screen(desk))
         .child(when(move || quota.get(), move || agents_quota_sheet(desk, move || quota.set(false))))
+        .child(goals::complete_dialog(desk, ways.goals))
         .child(settings::settings(desk, open))
         .child(palette::screen(
             ways.palette,
@@ -853,7 +903,7 @@ fn screen(desk: Desk, open: Open, ways: Ways) -> impl IntoElement {
                 let _ = plugins.dismiss_overlay();
                 desk.set_glancing(false);
                 kb.nav().set_mode(NavMode::Session);
-                new_session(desk, field, composing, ways.rex);
+                new_session(desk, field, composing, ways.rex, ways.goals);
                 true
             } else {
                 false
@@ -1006,13 +1056,18 @@ fn screen(desk: Desk, open: Open, ways: Ways) -> impl IntoElement {
     }
     let stage_full = move || right_stage.is_full() && !desk.glancing();
     if panes() && !is_desktop() {
-        let (groups, folds) = inbox(desk, ways.rex);
+        let (groups, folds) = inbox(desk, ways.rex, ways.goals);
         let list = side_list(quiet_head(desk, finder), groups, folds, tablet_foot(desk, bars.side_dock()));
         let side = stacked("side", Some(bars.side()), || {}, list);
-        let pane = stacked("pane", Some(bars.pane()), || {}, pane(desk, field, ways.gh, ways.rex, composing, open));
+        let pane = stacked(
+            "pane",
+            Some(bars.pane()),
+            || {},
+            pane(desk, field, ways.gh, ways.rex, ways.goals, composing, open),
+        );
         let (side, pane) = (stack(side, None::<View>), stack(pane, None::<View>));
         let top = Top::<View>::System;
-        let line = steps_aside(move || ways.rex.is_active(), line);
+        let line = steps_aside(move || ways.rex.is_active() || ways.goals.is_active(), line);
         let docked_stage = stage::docked(desk, move || beside(desk), field);
         let swipes = PaneSwipes {
             on_hide_side: Some(Rc::new(move || {
@@ -1035,7 +1090,7 @@ fn screen(desk: Desk, open: Open, ways: Ways) -> impl IntoElement {
         let side_shown = move || beside(desk) && !stage_full() && !ways.full_result();
         let chrome_active = move || !desk.glancing() && !stage_full() && !ways.over();
         let lead = focus_scope(NavZone::Sidebar, chrome_active, false, None, move || {
-            sidebar_controls(desk, field, ways.composing, ways.rex, side_shown)
+            sidebar_controls(desk, field, ways.composing, ways.rex, ways.goals, side_shown)
         });
         let plugin_pill =
             plugins.top_bar_widgets(is_new_session, move || right_stage.is_open(), cycle_nav_mode).into_element();
@@ -1043,8 +1098,9 @@ fn screen(desk: Desk, open: Open, ways: Ways) -> impl IntoElement {
         let right_bar = focus_scope(NavZone::Session, chrome_active, false, None, move || {
             top(desk, field, open, ways, finder, terminal_host, plugin_pill, true)
         });
-        let pane = glance::over(desk, ways.rex, pane(desk, field, ways.gh, ways.rex, composing, open));
-        let (groups, folds) = desktop_inbox(desk, ways.rex, move || ways.palette.set(Some(palette::Mode::Repos)));
+        let pane = glance::over(desk, ways.rex, pane(desk, field, ways.gh, ways.rex, ways.goals, composing, open));
+        let (groups, folds) =
+            desktop_inbox(desk, ways.rex, ways.goals, move || ways.palette.set(Some(palette::Mode::Repos)));
         let foot = focus_scope(
             NavZone::Sidebar,
             move || side_shown() && chrome_active(),
@@ -1063,7 +1119,7 @@ fn screen(desk: Desk, open: Open, ways: Ways) -> impl IntoElement {
                 |s| s.border_r(px(2.0)).border_color(|| ink(Ink::Live)),
             )
             .child(side_list(side_head(desk, finder), groups, folds, foot));
-        let line = steps_aside(move || desk.glancing() || ways.rex.is_active(), line);
+        let line = steps_aside(move || desk.glancing() || ways.rex.is_active() || ways.goals.is_active(), line);
         let docked_stage = stage::docked(desk, move || beside(desk), field);
         frame_with_sub(
             Top::Split { lead, pane: right_bar },
@@ -1088,11 +1144,11 @@ fn screen(desk: Desk, open: Open, ways: Ways) -> impl IntoElement {
             None,
             move || top(desk, field, open, ways, finder, terminal_host, plugin_pill, false),
         );
-        let line = steps_aside(move || ways.rex.is_active(), line);
+        let line = steps_aside(move || ways.rex.is_active() || ways.goals.is_active(), line);
         frame_with_sub(
             Top::Own(bar),
             plugin_strip,
-            column(desk, field, finder, None, ways.gh, ways.rex, composing, open),
+            column(desk, field, finder, None, ways.gh, ways.rex, ways.goals, composing, open),
             None::<View>,
             || true,
             None::<View>,
@@ -1103,10 +1159,10 @@ fn screen(desk: Desk, open: Open, ways: Ways) -> impl IntoElement {
         )
     } else {
         let top = Top::<View>::System;
-        let line = steps_aside(move || ways.rex.is_active(), line);
+        let line = steps_aside(move || ways.rex.is_active() || ways.goals.is_active(), line);
         frame(
             top,
-            column(desk, field, finder, Some(bars), ways.gh, ways.rex, composing, open),
+            column(desk, field, finder, Some(bars), ways.gh, ways.rex, ways.goals, composing, open),
             None::<View>,
             || true,
             None::<View>,
@@ -1122,6 +1178,7 @@ pub(crate) fn sessions(desk: Desk) -> impl IntoElement {
     let open: Open = signal(None);
     let gh = github::Open::new(desk);
     let rex_open = rex::Open::new();
+    let goals_open = goals::Open::new();
     let kb = desk.keybindings();
     provide_context(kb);
     provide_context(OpenLink(Rc::new(move |url, message, modifiers| {
@@ -1138,7 +1195,8 @@ pub(crate) fn sessions(desk: Desk) -> impl IntoElement {
         open,
         gh,
         rex: rex_open,
-        history: History::start(desk, rex_open),
+        goals: goals_open,
+        history: History::start(desk, rex_open, goals_open),
         composing: signal(false),
         quota: signal(false),
         palette: signal(None),
