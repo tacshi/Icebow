@@ -549,17 +549,11 @@ fn top_line(
         .number_of_lines(1_u32)
         .flex_shrink(1.0)
         .min_w(px(0.0));
-    let own_worktree =
-        move || face.with(|face| face.worktree_branch.as_deref().is_some_and(|b| is_own_worktree_branch(&face.id, b)));
-    let id_branch = when(own_worktree, || icon(Icon::Branch, 11.0).flex_shrink_0());
-    let id = view()
-        .flex_row()
+    let id = label(move || face.with(|face| face.id.clone()), small)
         .flex_shrink_0()
-        .items_center()
-        .gap_0p5()
-        .text_color(|| theme().muted_foreground)
-        .child(id_branch)
-        .child(label(move || face.with(|face| face.id.clone()), small).tabular_nums());
+        .tabular_nums()
+        .number_of_lines(1_u32)
+        .text_color(|| theme().muted_foreground);
     let from_id = move || face.with(|face| face.from.as_ref().map(|origin| origin.id.clone()));
     let origin = when(
         move || from_id().is_some(),
@@ -1363,7 +1357,15 @@ mod tests {
         assert_eq!(
             app.screen().count("text:/^w1187$/").unwrap(),
             1,
-            "own branch shows icon + id once, not a second branch badge"
+            "own branch shows id once, not a second branch badge"
+        );
+        let own_id = app.screen().layout("text:/^w1187$/").unwrap().expect("own worktree id has layout");
+        let direct_id = app.screen().layout("text:/^w1184$/").unwrap().expect("direct folder id has layout");
+        assert!(
+            (own_id.bounds.origin.x.0 - direct_id.bounds.origin.x.0).abs() < 0.5,
+            "own worktree id aligns with direct folder id (no inline branch icon): own={}px direct={}px",
+            own_id.bounds.origin.x.0,
+            direct_id.bounds.origin.x.0
         );
         let custom_branch = app.screen().layout("text:/^fix\\/oauth$/").unwrap().expect("custom branch has layout");
         let custom_row = app.screen().layout("id:session-w1185").unwrap().expect("custom row has layout");
