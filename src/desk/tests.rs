@@ -774,7 +774,7 @@ fn step_session_cycles_active_sessions_and_never_traps_in_settled() {
         super::pick_step_session(&sessions, cur_owned.as_ref(), dir, |s| s.id.0.clone(), |s| s).map(|s| s.id.0.as_str())
     };
 
-    // Repeatedly tapping + cycles strictly through active sessions (w1 -> w2 -> w1), skipping Settled.
+    // Repeatedly tapping − (or stepping down) cycles strictly through active sessions (w1 -> w2 -> w1), skipping Settled.
     assert_eq!(step(Some("w1"), 1), Some("w2"));
     assert_eq!(step(Some("w2"), 1), Some("w1"));
     assert_eq!(step(Some("w1"), -1), Some("w2"));

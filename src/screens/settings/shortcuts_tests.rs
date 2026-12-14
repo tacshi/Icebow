@@ -138,7 +138,9 @@ fn tv_remote_and_gamepad_presets_enable_couch_mode_and_expected_bindings() {
     assert!(cfg.has_any_remote_bindings(Os::Windows));
     assert!(!cfg.has_any_gamepad_bindings(Os::Windows));
     let next_waiting = cfg.bindings_for(ActionId::SessionNextWaiting, Os::Windows);
-    assert_eq!(next_waiting, vec![Binding::remote(RemoteButton::VolUp), Binding::key("pagedown")]);
+    assert_eq!(next_waiting, vec![Binding::remote(RemoteButton::VolDown), Binding::key("pagedown")]);
+    let prev_session = cfg.bindings_for(ActionId::SessionPrev, Os::Windows);
+    assert_eq!(prev_session, vec![Binding::remote(RemoteButton::VolUp), Binding::key("pageup")]);
     assert_eq!(cfg.bindings_for(ActionId::RemoteCycleMode, Os::MacOs), vec![Binding::remote_hold(RemoteButton::Home)]);
     assert_eq!(cfg.bindings_for(ActionId::RemoteStageMode, Os::MacOs), vec![Binding::remote_hold(RemoteButton::Tv)]);
     assert_eq!(
