@@ -876,7 +876,7 @@ pub(crate) fn remote_hud_overlay(kb: Keybindings) -> impl IntoElement {
                                 SharedString::from("Quick Switcher / Commands / Guide")
                             }))
                             .child(hud_legend_row("+ / \u{2212}", || {
-                                SharedString::from("Next waiting (or active) session / Previous")
+                                SharedString::from("Previous session / Next waiting (or active)")
                             }))
                             .child(hud_legend_row("\u{23fb} / Hold \u{23fb}", || {
                                 SharedString::from("Stop agent / Pause remote (pocket lock)")
