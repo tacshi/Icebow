@@ -337,13 +337,7 @@ fn rex_split_pane(
                 data_send(data);
             }
         })
-        .on_command_click(move |event: &TerminalEvent| {
-            if let TerminalEvent::CommandClick(line, offset) = event
-                && let Some(url) = terminal_url_at(line, *offset as usize)
-            {
-                drop(open_url(url.to_owned()));
-            }
-        })
+        .on_command_click(crate::screens::terminal::open_command_click)
         .on_resize(move |event: &TerminalEvent| {
             let TerminalEvent::Resize(cols, rows) = event else { return };
             let cols = (*cols).min(u16::MAX as u32) as u16;
@@ -1757,30 +1751,4 @@ pub(super) fn empty_state_with_action(
         )
         .child(button(Variant::Default, Size::Sm, action_title).on_press(on_press))
         .into_element()
-}
-
-pub(super) fn terminal_url_at(line: &str, offset: usize) -> Option<&str> {
-    let start = line.to_ascii_lowercase().rmatch_indices("http").find_map(|(i, _)| {
-        if i > offset {
-            return None;
-        }
-        crate::ui::is_safe_http_url(line[i..].split_whitespace().next()?).then_some(i)
-    })?;
-    let mut url =
-        line[start..].split(|c: char| c.is_whitespace() || matches!(c, '<' | '>' | '"' | '\'' | '`')).next()?;
-    loop {
-        url = url.trim_end_matches(['.', ',', ';', ':', '!', '?']);
-        let close = url.chars().next_back()?;
-        let open = match close {
-            ')' => '(',
-            ']' => '[',
-            '}' => '{',
-            _ => break,
-        };
-        if url.matches(open).count() >= url.matches(close).count() {
-            break;
-        }
-        url = &url[..url.len() - 1];
-    }
-    (offset < start + url.len() && crate::ui::is_safe_http_url(url)).then_some(url)
 }

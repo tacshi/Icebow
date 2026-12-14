@@ -25,8 +25,10 @@ use super::{
 #[cfg(test)]
 pub(super) use super::{
     create::{FolderChoice, new_pane_form},
-    split::{bind_terminal_autofocus, terminal_url_at},
+    split::bind_terminal_autofocus,
 };
+#[cfg(test)]
+pub(super) use crate::screens::terminal::terminal_url_at;
 use crate::{
     desk::Desk,
     host::Host,
@@ -780,6 +782,7 @@ fn mobile_single_pane_pager(
                     data_send(data);
                 }
             })
+            .on_command_click(crate::screens::terminal::open_command_click)
             .on_resize(move |event: &TerminalEvent| {
                 let TerminalEvent::Resize(cols, rows) = event else { return };
                 let cols = (*cols).min(u16::MAX as u32) as u16;

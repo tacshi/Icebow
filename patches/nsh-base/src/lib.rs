@@ -124,6 +124,7 @@ pub use crate::term::{
     Terminal, TerminalApi, TerminalColor, TerminalCursor, TerminalElement, TerminalEmulator,
     TerminalEmulatorEvent, TerminalEmulatorFactory, TerminalEvent, TerminalLine, TerminalModes,
     TerminalProps, TerminalRun, TerminalSize, TerminalStyle, VtEmulator, terminal,
+    terminal_url_range,
 };
 pub use crate::{
     accordion::{
