@@ -22,8 +22,8 @@ use crate::{
     keybindings::{ActionId, Keybindings, RemoteMode, RemoteNavHandlers, RemoteNavPriority, RemoteNavZone},
     timeline::brief,
     ui::{
-        Act, Corner, Face, Icon, Ink, Origin, RowSwipes, STRONG, SessionRow, Size, SwipeAct, SwipeTone, Tone, Type,
-        Variant, button, corner, fold, group, icon, ink, label, mono, offering,
+        Act, Corner, Face, GoalMark, Icon, Ink, Origin, RowSwipes, STRONG, SessionRow, Size, SwipeAct, SwipeTone, Tone,
+        Type, Variant, button, corner, fold, group, icon, ink, label, mono, offering,
     },
 };
 
@@ -1053,12 +1053,15 @@ pub(super) fn face(
         let muted = desk.is_muted(&host, &session.id);
         let computer = host.computer_name();
         let from = session.from.as_ref().map(|asker| session_origin(asker, &computer));
+        let goal =
+            host.session_goal(&session.id).map(|g| GoalMark { title: g.title, lead: g.lead, completed: g.completed });
         Face {
             state: shown_state(&session),
             folders: session.projects.iter().cloned().map(SharedString::from).collect(),
             id: session.id.0.clone().into(),
             worktree_branch: session.worktree_branch.clone().filter(|b| !b.is_empty()).map(SharedString::from),
             from,
+            goal,
             title: session.title.clone().into(),
             computer,
             remote: desk.several() && host.elsewhere(),
