@@ -505,29 +505,16 @@ async fn repo_memory_scopes_by_project_resolves_ci_deduplicates_turns_and_preser
             "projects": proj_acme,
         }),
     );
-    mgr.emit_hook(
-        "completion.accepted",
-        Some(&w_acme),
-        json!({
-            "session": "w10",
-            "turn": 1,
-            "accepted": true,
-            "says": "Implemented SQLite cache.",
-            "files_changed": 2,
-            "checks": [{ "kind": "Test", "command": "cargo test", "passed": true }],
-            "projects": proj_acme,
-        }),
-    );
     mgr.drain_outbox_once().await;
 
-    // Sibling `w_acme_sib` gets `w_acme`'s accepted turn summary; `w_acme` itself does not self-echo it.
+    // Sibling `w_acme_sib` gets `w_acme`'s turn summary; `w_acme` itself does not self-echo it.
     let first_turn = mgr.intercept_turn_before(&w_acme_sib, 1, "Inspect SQLite cache", &[], None).await;
     let first_prompt = first_turn.apply_to_prompt("Inspect SQLite cache".into());
     assert!(first_prompt.contains("Use SQLite WAL mode"), "{first_prompt}");
     assert!(first_prompt.contains("PR #55 (2222222) failed CI checks: rustfmt"), "{first_prompt}");
     assert!(!first_prompt.contains("1111111"), "older PR failure should be replaced: {first_prompt}");
     assert!(
-        first_prompt.contains("[turn_summary · accepted]") && first_prompt.contains("cargo test"),
+        first_prompt.contains("[turn_summary] Implemented SQLite cache.") && first_prompt.contains("cargo test"),
         "{first_prompt}"
     );
 
@@ -548,26 +535,7 @@ async fn repo_memory_scopes_by_project_resolves_ci_deduplicates_turns_and_preser
     let repeat_turn = mgr.intercept_turn_before(&w_acme_sib, 2, "Inspect SQLite cache", &[], None).await;
     assert_eq!(repeat_turn.apply_to_prompt("commit".into()), "commit");
 
-    // 4. Undoing acceptance (`accepted: false`) clears `verified` (`· accepted`) immediately.
-    mgr.emit_hook(
-        "completion.accepted",
-        Some(&w_acme),
-        json!({
-            "session": "w10",
-            "turn": 1,
-            "accepted": false,
-            "says": "Implemented SQLite cache.",
-            "files_changed": 2,
-            "projects": proj_acme,
-        }),
-    );
-    mgr.drain_outbox_once().await;
-    let unaccepted = mgr.intercept_turn_before(&w_acme_sib, 3, "Inspect SQLite cache", &[], None).await;
-    let unaccepted_prompt = unaccepted.apply_to_prompt("Inspect SQLite cache".into());
-    assert!(unaccepted_prompt.contains("[turn_summary] Implemented SQLite cache."), "{unaccepted_prompt}");
-    assert!(!unaccepted_prompt.contains("· accepted"), "undo must clear accepted tag: {unaccepted_prompt}");
-
-    // 5. session.compact.before preserves pinned project notes, and session.compacted refreshes injection.
+    // 4. session.compact.before preserves pinned project notes, and session.compacted refreshes injection.
     let compact_patch = mgr
         .intercept_compact_before(&w_acme_sib, alton_proto::CompactMode::Auto, None, Some(100_000), Some(200_000), &[])
         .await;

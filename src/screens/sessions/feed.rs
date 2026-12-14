@@ -699,24 +699,17 @@ fn opened_feed_live(
         if changes.is_none() && files == 0 && report.checks.is_empty() && ci.is_none() {
             return None;
         }
-        Some((s.id, s.turns, report, ci, changes, files))
+        Some((s.id, report, ci, changes, files))
     });
     let expanded = signal(None::<(SessionId, u64)>);
     let review = dynamic(move || {
-        let Some((session, turn, report, ci, changes, files)) = completion.get() else { return view().into_element() };
+        let Some((session, report, ci, changes, files)) = completion.get() else { return view().into_element() };
         let session = stored(session);
-        let answer = report.answer;
-        let previous = report.previous;
-        let accepted = !report.accepted;
         crate::ui::completion_card(report, ci, changes, files, expanded, session, move |action| {
             use crate::ui::CompletionAction::*;
             match action {
-                Review => {
-                    host.command(Call::ReviewCompletion { session: session.get(), turn, answer, previous, accepted })
-                }
                 Changes => host.open_changes(&session.get()),
                 Files => host.open_files(&session.get(), false),
-                Continue => field.focus(),
             }
         })
         .into_element()

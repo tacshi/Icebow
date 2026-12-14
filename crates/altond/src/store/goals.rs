@@ -229,4 +229,47 @@ impl Store {
         tx.commit()?;
         Ok(event)
     }
+
+    /// Updates the open goal led by `session` (clarifying its objective and/or marking it
+    /// complete). Only the active lead session for an open goal may call this, and it can never
+    /// reopen an already-completed goal.
+    pub(crate) fn update_lead_goal(
+        &mut self,
+        session: &SessionId,
+        objective: Option<String>,
+        complete: bool,
+    ) -> Result<(Goal, Event)> {
+        if objective.is_none() && !complete {
+            bail!("Pass `objective` and/or `complete: true` to update the goal.")
+        }
+        let tx = self.db.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
+        let mut stmt = tx.prepare(
+            "SELECT g.data FROM goals g
+             JOIN projects root ON root.path = g.project_path
+             WHERE g.project_path IN (
+                 SELECT COALESCE(origin, path) FROM session_projects WHERE session_id = ?
+             )
+             ORDER BY g.id DESC",
+        )?;
+        let mut found: Option<Goal> = None;
+        for raw in stmt.query_map([row(session)?], |r| r.get::<_, String>(0))? {
+            let g: Goal = serde_json::from_str(&raw?)?;
+            if g.coordinator.as_ref() == Some(session) && !g.completed {
+                found = Some(g);
+                break;
+            }
+        }
+        drop(stmt);
+        let Some(mut goal) = found else { bail!("This session is not the active lead for an open goal.") };
+        if let Some(text) = objective {
+            goal.objective = if text.trim().is_empty() { String::new() } else { clean(text)? };
+        }
+        if complete {
+            goal.completed = true;
+        }
+        save(&tx, &goal)?;
+        let event = Event::Projects { projects: projects(&tx, &self.branches)?, seq: bump(&tx)? };
+        tx.commit()?;
+        Ok((goal, event))
+    }
 }

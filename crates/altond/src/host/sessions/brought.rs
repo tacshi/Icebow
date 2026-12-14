@@ -361,6 +361,17 @@ impl Sessions {
         Ok(())
     }
 
+    pub(in crate::host) fn update_lead_goal(
+        &self,
+        session: &alton_proto::SessionId,
+        objective: Option<String>,
+        complete: bool,
+    ) -> Result<alton_proto::Goal> {
+        let (goal, event) = self.store().update_lead_goal(session, objective, complete)?;
+        self.tell(Change::Shell(event));
+        Ok(goal)
+    }
+
     pub(in crate::host) async fn list_folders(&self, path: Option<String>) -> Result<FolderListing> {
         let projects: Vec<String> = self.store().projects()?.into_iter().map(|project| project.path).collect();
         let asked = path.clone();

@@ -13,7 +13,8 @@ use super::{
     ALLOW, CANVAS_OPEN, CANVAS_READ, CANVAS_UPDATE, CI_LOGS, CLAIM, CONSULT, DRAW, GH_APPROVAL, LINK_GITHUB, LIST,
     LIST_AGENTS, LIST_REX, LIST_SIDECARS, LIST_TERMINALS, MESSAGE, MESSAGE_REX, PREVIEW_ACT, PREVIEW_CONSOLE,
     PREVIEW_INSPECT, PREVIEW_OPEN, PROPOSE_PLUGIN, READ_MAIN, READ_REX, READ_SIDECAR, READ_TERMINAL, RELEASE,
-    REMOTE_JOB, RUN_ON_COMPUTER, START, START_DEV_SERVER, START_REX, STOP_DEV_SERVER, Telling, WAIT, WATCH_PR, call_id,
+    REMOTE_JOB, RUN_ON_COMPUTER, START, START_DEV_SERVER, START_REX, STOP_DEV_SERVER, Telling, UPDATE_GOAL, WAIT,
+    WATCH_PR, call_id,
     format::{
         listed_terminals, listed_with_options, now_ms, told, told_dev_server_started, told_dev_server_stopped,
         told_job, words,
@@ -571,6 +572,22 @@ pub(super) fn call(home: &Path, session: &SessionId, params: &Value) -> Result<(
             };
             let answer = alton_client::ask_once(home, call)?;
             Ok((serde_json::to_string_pretty(&answer).unwrap_or_else(|_| answer.to_string()), None))
+        }
+        UPDATE_GOAL => {
+            let objective = given.get("objective").and_then(Value::as_str).map(str::to_owned);
+            let complete = given["complete"].as_bool().unwrap_or(false);
+            let call = Call::UpdateLeadGoal { session: session.clone(), objective, complete };
+            let answer = alton_client::ask_once(home, call)?;
+            let title = answer["goal"]["title"].as_str().unwrap_or("Goal");
+            let reply = if complete {
+                format!(
+                    "Goal \"{title}\" marked complete. No further agents will be invoked on it unless the person \
+                     reopens it."
+                )
+            } else {
+                format!("Updated objective for goal \"{title}\".")
+            };
+            Ok((reply, None))
         }
         other => plugin_mcp::invoke(home, session, other, given),
     }

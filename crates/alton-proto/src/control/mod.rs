@@ -212,8 +212,6 @@ pub enum Call {
         at: u64,
         data: Bytes,
     },
-    #[serde(rename = "sessions.reviewCompletion")]
-    ReviewCompletion { session: SessionId, turn: u64, answer: u64, previous: u64, accepted: bool },
     #[serde(rename = "sessions.settle")]
     Settle { session: SessionId },
     /// Settles a helper session started by another session when its parent settles, only if it is
@@ -386,6 +384,16 @@ pub enum Call {
     },
     #[serde(rename = "goals.edit")]
     EditGoal { project: ProjectId, id: i64, edit: crate::GoalEdit },
+    /// Lets an active goal lead agent record the clarified objective or mark its goal complete
+    /// (preventing further agent runs unless the person reopens it).
+    #[serde(rename = "goals.updateLead")]
+    UpdateLeadGoal {
+        session: SessionId,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        objective: Option<String>,
+        #[serde(default)]
+        complete: bool,
+    },
     #[serde(rename = "projects.add")]
     AddProject { path: String },
     #[serde(rename = "projects.remove")]

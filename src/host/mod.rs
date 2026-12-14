@@ -1263,10 +1263,6 @@ impl Host {
         is_syncing_session_steps(session, has_steps, started_here)
     }
 
-    pub(crate) fn answer_accepted(&self, session: &SessionSummary) -> bool {
-        session.state == SessionState::Done && self.completion(&session.id).is_some_and(|c| c.accepted)
-    }
-
     pub(crate) fn completion(&self, session: &SessionId) -> Option<timeline::completion::Completion> {
         self.steps.with(|all| timeline::completion::report(all.get(session)?))
     }
