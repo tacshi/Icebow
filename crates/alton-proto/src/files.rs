@@ -57,6 +57,21 @@ pub struct HandedFile {
     pub place: String,
 }
 
+/// A user-facing artifact belonging to a session (such as an Antigravity `brain/` document like
+/// `implementation_plan.md` or `walkthrough.md`, or a file handed over by the session).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ArtifactFile {
+    pub name: String,
+    pub path: String,
+    #[serde(default)]
+    pub bytes: u64,
+    #[serde(default)]
+    pub modified_ms: u64,
+    /// Short source tag for display/disambiguation (e.g. `"artifact"` or `"handed"`).
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub source: String,
+}
+
 /// A file read from the host to display or download in Alton, such as an agent artifact
 /// (`walkthrough.md`), a handed-over media/document file, or a file linked from a session's
 /// folders.

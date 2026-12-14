@@ -5,8 +5,8 @@
 use std::rc::Rc;
 
 use alton_proto::{
-    AgentCommand, Base, Branching, Call, HandedFile, OptionKind, ProjectId, SessionId, SessionState, SidecarAccess,
-    SidecarContextMode, active_option_name,
+    AgentCommand, ArtifactFile, Base, Branching, Call, HandedFile, OptionKind, ProjectId, SessionId, SessionState,
+    SidecarAccess, SidecarContextMode, active_option_name,
 };
 use nsh_base::theme;
 use nsh_core::prelude::*;
@@ -25,9 +25,9 @@ use crate::{
         Adding, AgentMenu, Along, BranchChoice, BranchMenu, Choosable, Choosing, Computer, ContextMeter,
         ContextNudgeBar, ContextSnapshot, FolderBrowser, Given, Icon, Ink, Line, LineField, Listing, MachinePicker,
         Offer, Pick, Place, Shown, SidecarOptionChoice, SidecarRouteBar, Size as ButtonSize, Stop, Taker, Type,
-        Variant, WherePicker, add_menu, along_row, button, compact, context_nudge_reason, fingers, icon_of, ink, label,
-        offer_list, place_mark, quota_subtitle, quoted, small_icon_button, todos_card, where_chip, where_chip_group,
-        worktree_check,
+        Variant, WherePicker, add_menu, along_row, button, compact, context_nudge_reason, file_size, fingers, icon_of,
+        ink, label, offer_list, place_mark, quota_subtitle, quoted, small_icon_button, todos_card, where_chip,
+        where_chip_group, worktree_check,
     },
     voice,
 };
@@ -550,11 +550,54 @@ fn goes_along(desk: Desk, field: LineField) -> impl IntoElement {
         };
         desk.commands().into_iter().map(command).collect::<Vec<_>>()
     };
-    let using = move |name: &SharedString| desk.drafts().draft().set(format!("/{name} "));
+    let using = move |name: &SharedString| desk.use_command(name);
+    let last_artifact_load = stored(None::<(std::path::PathBuf, SessionId)>);
+    let last_artifact_query = stored(None::<String>);
+    effect(move || {
+        let draft = desk.drafts().draft().get();
+        let query = desk::artifact_asked(&draft).map(str::to_owned);
+        if last_artifact_query.replace(query.clone()) != query {
+            desk.reset_offered();
+        }
+        let active = query.and_then(|_| {
+            let host = desk.current();
+            let session = host.open_session()?;
+            Some((host, session.id))
+        });
+        let key = active.as_ref().map(|(h, id)| (h.place().home().clone(), id.clone()));
+        let prev = last_artifact_load.replace(key);
+        if let Some((host, id)) = active
+            && prev != Some((host.place().home().clone(), id.clone()))
+        {
+            untracked(|| host.load_artifacts(&id));
+        }
+    });
+    let artifacts = move || {
+        let offer = |artifact: ArtifactFile| {
+            let kind = match artifact.source.as_str() {
+                "handed" => "Handed",
+                _ => "Artifact",
+            };
+            let under = if artifact.bytes > 0 {
+                format!("{kind} \u{00b7} {}", file_size(artifact.bytes))
+            } else {
+                kind.to_owned()
+            };
+            Offer {
+                key: artifact.path.into(),
+                glyph: Icon::of_file(&artifact.name),
+                title: artifact.name.into(),
+                under: under.into(),
+            }
+        };
+        desk.artifact_offers().into_iter().map(offer).collect::<Vec<_>>()
+    };
+    let pick_artifact = move |path: &SharedString| desk.open_offered_artifact(path);
     let (at, by) = (move || desk.offered(), move |step: isize| desk.step_offered(step));
     view()
         .gap_1p5()
         .child(offer_list("Use", commands, Choosing { at, by, field }, using))
+        .child(offer_list("Artifacts", artifacts, Choosing { at, by, field }, pick_artifact))
         .child(offer_list("Point at", offers, Choosing { at, by, field }, pick))
         .child(along_row(all, move |key: &SharedString| desk.take_off(key), look))
 }

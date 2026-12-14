@@ -729,6 +729,27 @@ fn binary_and_text_linked_files_can_be_read_and_downloaded_over_files_door() {
     assert!(preview_url.ends_with("/Soflover%20A5.pdf"), "{preview_url}");
     let fetched_pdf = alton_client::fetch_bytes(&preview_url, 1024 * 1024).unwrap();
     assert_eq!(fetched_pdf, pdf_bytes);
+
+    // `results.artifacts` lists the session's artifacts (including handed files) with paths
+    // directly openable via `results.readFile`.
+    assert!(device.ask(Call::ListArtifacts { session: session.clone() }));
+    let artifacts = until(&updates, |update| match update {
+        Update::Artifacts { session: of, artifacts } if *of == session => Some(artifacts.clone()),
+        _ => None,
+    });
+    let summary_artifact = artifacts
+        .iter()
+        .find(|artifact| artifact.name == "summary.md")
+        .expect("summary.md listed as a session artifact");
+    assert_eq!(summary_artifact.source, "handed");
+    assert!(device.ask(Call::ReadFile { session: session.clone(), path: summary_artifact.path.clone() }));
+    let opened = until(&updates, |update| match update {
+        Update::FileRead { session: of, file, .. } if *of == session && file.name == "summary.md" => {
+            Some(file.as_ref().clone())
+        }
+        _ => None,
+    });
+    assert_eq!(opened.text, "# Summary\nReady.\n");
 }
 
 #[test]

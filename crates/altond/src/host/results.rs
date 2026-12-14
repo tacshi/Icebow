@@ -2,14 +2,16 @@
 //! each behind a door of its own, and opened in the person's editor.
 
 use std::{
-    collections::{BTreeMap, HashMap},
+    collections::{BTreeMap, HashMap, HashSet},
     io::Read,
     path::{Path, PathBuf},
     sync::{Arc, Mutex, MutexGuard},
+    time::UNIX_EPOCH,
 };
 
 use alton_proto::{
-    FileChangeKind, HandedFile, Opener, Patched, PatchedFile, PatchedProject, PatchedTurn, SessionId, ShownFile,
+    ArtifactFile, FileChangeKind, HandedFile, Opener, Patched, PatchedFile, PatchedProject, PatchedTurn, SessionId,
+    ShownFile,
 };
 use anyhow::{Context, Result, bail};
 use serde_json::{Value, json};
@@ -73,6 +75,15 @@ pub(super) fn extra_readable_roots(alton_home: &Path, user_home: Option<&Path>, 
     extra_readable_roots_scoped(alton_home, user_home, session, None)
 }
 
+fn safe_agent_session_id(agent_session: Option<&str>) -> Option<&str> {
+    agent_session.map(str::trim).filter(|id| {
+        !id.is_empty()
+            && *id != "."
+            && *id != ".."
+            && id.bytes().all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_'))
+    })
+}
+
 pub(super) fn extra_readable_roots_scoped(
     alton_home: &Path,
     user_home: Option<&Path>,
@@ -80,12 +91,7 @@ pub(super) fn extra_readable_roots_scoped(
     agent_session: Option<&str>,
 ) -> Vec<PathBuf> {
     let mut roots = Vec::new();
-    let safe_conv = agent_session.map(str::trim).filter(|id| {
-        !id.is_empty()
-            && *id != "."
-            && *id != ".."
-            && id.bytes().all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_'))
-    });
+    let safe_conv = safe_agent_session_id(agent_session);
     if let Some(home) = user_home {
         for brain in [
             home.join(".gemini").join("antigravity-cli").join("brain"),
@@ -829,6 +835,110 @@ impl Results {
             download,
         })
     }
+
+    /// Lists user-facing artifacts belonging to `session` (Antigravity conversation `brain/`
+    /// documents and files handed over by the session), ordered most recently modified first.
+    pub(super) fn session_artifacts(&self, session: &SessionId) -> Result<Vec<ArtifactFile>> {
+        if !attached::valid_session(session) || self.store().summary(session)?.is_none() {
+            bail!("That session is no longer on this host.")
+        }
+        let agent_session = self.store().agent_session(session).ok().flatten();
+        let user_home = crate::projects::home_dir();
+        Ok(collect_session_artifacts(self.shared.home(), user_home.as_deref(), session, agent_session.as_deref()))
+    }
+}
+
+/// Returns whether a filename inside an Antigravity `brain/<conv>` directory is a user-facing
+/// artifact rather than a dotfile or internal metadata/version sidecar.
+fn is_user_facing_brain_artifact(name: &str) -> bool {
+    if name.is_empty() || name.starts_with('.') {
+        return false;
+    }
+    let lower = name.to_ascii_lowercase();
+    if lower.ends_with(".metadata.json") || lower.ends_with(".resolved") {
+        return false;
+    }
+    if let Some((_, suffix)) = lower.rsplit_once(".resolved.")
+        && !suffix.is_empty()
+        && suffix.bytes().all(|b| b.is_ascii_digit())
+    {
+        return false;
+    }
+    true
+}
+
+fn modified_ms(meta: &std::fs::Metadata) -> u64 {
+    meta.modified()
+        .ok()
+        .and_then(|at| at.duration_since(UNIX_EPOCH).ok())
+        .map_or(0, |since| u64::try_from(since.as_millis()).unwrap_or(u64::MAX))
+}
+
+fn collect_session_artifacts(
+    alton_home: &Path,
+    user_home: Option<&Path>,
+    session: &SessionId,
+    agent_session: Option<&str>,
+) -> Vec<ArtifactFile> {
+    let mut dirs: Vec<(PathBuf, &'static str, bool)> = Vec::new();
+    if let (Some(home), Some(conv)) = (user_home, safe_agent_session_id(agent_session)) {
+        for brain in [
+            home.join(".gemini").join("antigravity-cli").join("brain").join(conv),
+            home.join(".gemini").join("antigravity").join("brain").join(conv),
+        ] {
+            if brain.is_dir() {
+                dirs.push((brain, "artifact", true));
+            }
+        }
+    }
+    if attached::valid_session(session) {
+        let handed = alton_home.join("handed").join(&session.0);
+        if handed.is_dir() {
+            dirs.push((handed, "handed", false));
+        }
+    }
+    let mut seen: HashSet<PathBuf> = HashSet::new();
+    let mut out: Vec<ArtifactFile> = Vec::new();
+    for (dir, source, filter_brain) in dirs {
+        let Ok(entries) = std::fs::read_dir(&dir) else { continue };
+        for entry in entries.flatten() {
+            let Ok(kind) = entry.file_type() else { continue };
+            if !kind.is_file() {
+                continue;
+            }
+            let path = entry.path();
+            let Ok(meta) = std::fs::symlink_metadata(&path) else { continue };
+            if !meta.is_file() {
+                continue;
+            }
+            let name = entry.file_name().to_string_lossy().into_owned();
+            if filter_brain {
+                if !is_user_facing_brain_artifact(&name) {
+                    continue;
+                }
+            } else if name.is_empty() || name.starts_with('.') {
+                continue;
+            }
+            let canonical = path.canonicalize().unwrap_or(path);
+            if !seen.insert(canonical.clone()) {
+                continue;
+            }
+            out.push(ArtifactFile {
+                name,
+                path: clean_display_path(&canonical),
+                bytes: meta.len(),
+                modified_ms: modified_ms(&meta),
+                source: source.to_owned(),
+            });
+        }
+    }
+    out.sort_by(|a, b| {
+        b.modified_ms
+            .cmp(&a.modified_ms)
+            .then_with(|| a.name.to_ascii_lowercase().cmp(&b.name.to_ascii_lowercase()))
+            .then_with(|| a.name.cmp(&b.name))
+    });
+    out
 }
 
 #[cfg(test)]
@@ -993,6 +1103,60 @@ mod tests {
         assert!(!kept_inbox.exists(), "empty inbox of a session with handed files is still pruned");
         assert!(unrelated_dir.is_dir());
         assert!(stray_file.is_file());
+
+        let _ = std::fs::remove_dir_all(&tmp);
+    }
+
+    #[test]
+    fn session_artifacts_collects_brain_and_handed_files_and_filters_internal_noise() {
+        assert!(is_user_facing_brain_artifact("implementation_plan.md"));
+        assert!(is_user_facing_brain_artifact("walkthrough.md"));
+        assert!(!is_user_facing_brain_artifact(".DS_Store"));
+        assert!(!is_user_facing_brain_artifact("implementation_plan.md.metadata.json"));
+        assert!(!is_user_facing_brain_artifact("implementation_plan.md.resolved"));
+        assert!(!is_user_facing_brain_artifact("implementation_plan.md.resolved.0"));
+        assert!(is_user_facing_brain_artifact("notes.resolved.md"));
+
+        let tmp = std::env::temp_dir().join(format!("alton-artifacts-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&tmp);
+        let user_home = tmp.join("user");
+        let alton_home = tmp.join("alton");
+        let session = SessionId("w77".into());
+        let brain = user_home.join(".gemini/antigravity-cli/brain/conv-77");
+        let other_brain = user_home.join(".gemini/antigravity-cli/brain/conv-other");
+        let handed = alton_home.join("handed/w77");
+        for dir in [&brain, &other_brain, &handed, &brain.join(".system_generated"), &brain.join("scratch")] {
+            std::fs::create_dir_all(dir).unwrap();
+        }
+        std::fs::write(brain.join("implementation_plan.md"), "# Plan\n").unwrap();
+        std::fs::write(brain.join("implementation_plan.md.metadata.json"), "{}").unwrap();
+        std::fs::write(brain.join("implementation_plan.md.resolved.0"), "# Old\n").unwrap();
+        std::fs::write(brain.join(".hidden.md"), "hidden").unwrap();
+        std::fs::write(brain.join("scratch/tmp.md"), "scratch").unwrap();
+        std::fs::write(other_brain.join("other_plan.md"), "other session").unwrap();
+        std::fs::write(handed.join("export.md"), "# Export\n").unwrap();
+        std::fs::write(handed.join(".dotfile"), "ignore").unwrap();
+
+        let listed = collect_session_artifacts(&alton_home, Some(&user_home), &session, Some("conv-77"));
+        let names: Vec<(&str, &str)> = listed.iter().map(|a| (a.name.as_str(), a.source.as_str())).collect();
+        assert_eq!(names.len(), 2);
+        assert!(names.contains(&("implementation_plan.md", "artifact")));
+        assert!(names.contains(&("export.md", "handed")));
+
+        // Every returned artifact path must be readable via `resolve_readable` for the same session.
+        let extra = extra_readable_roots_scoped(&alton_home, Some(&user_home), &session, Some("conv-77"));
+        for artifact in &listed {
+            assert!(
+                resolve_readable(&[], &extra, Some(&user_home), &artifact.path).is_some(),
+                "artifact path {} must be readable via Call::ReadFile",
+                artifact.path
+            );
+        }
+
+        // Without an agent session id, only handed files are listed (never another conversation's brain).
+        let handed_only = collect_session_artifacts(&alton_home, Some(&user_home), &session, None);
+        assert_eq!(handed_only.len(), 1);
+        assert_eq!(handed_only[0].name, "export.md");
 
         let _ = std::fs::remove_dir_all(&tmp);
     }

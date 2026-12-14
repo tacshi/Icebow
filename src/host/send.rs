@@ -669,7 +669,10 @@ impl Host {
         if self.started_view.with_untracked(|view| view.as_ref().is_some_and(|(id, _)| to.as_ref() != Some(id))) {
             self.started_view.set(None);
         }
-        self.open.set(to);
+        self.open.set(to.clone());
+        if let Some(session) = to {
+            self.load_artifacts(&session);
+        }
     }
 
     pub(crate) fn line_of(&self) -> LineOf {
@@ -1032,6 +1035,14 @@ impl Host {
                     base.push(AgentCommand { name: cmd.name, about, hint: cmd.hint });
                 }
             }
+        }
+        if self.open_session().is_some() && !base.iter().any(|existing| existing.name.eq_ignore_ascii_case("artifact"))
+        {
+            base.push(AgentCommand {
+                name: "artifact".to_owned(),
+                about: "Review session artifacts".to_owned(),
+                hint: "[name]".to_owned(),
+            });
         }
         base
     }

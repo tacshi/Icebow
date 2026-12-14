@@ -26,7 +26,12 @@ impl Host {
             Update::Sessions(sessions) => self.hear_sessions(sessions),
             Update::Projects(projects) => self.heard_projects(projects),
             Update::Steps { session, steps } => self.hear_steps(session, steps),
-            Update::Message { session, .. } => self.fleeting.update(|all| drop(all.remove(&session))),
+            Update::Message { session, .. } => {
+                self.fleeting.update(|all| drop(all.remove(&session)));
+                if self.open.with_untracked(|open| open.as_ref() == Some(&session)) {
+                    self.load_artifacts(&session);
+                }
+            }
             Update::Printed(printed) => self.hear_printed(printed),
             Update::Saying { session, text } => self.hear_saying(session, text),
             Update::Busy { session, text } => self.hear_busy(session, text),
@@ -115,6 +120,7 @@ impl Host {
             Update::Computers(computers) => self.computers.set(computers),
             Update::Files { session, from, files } => self.hear_session_files(session, from, files),
             Update::FileRead { session, file, from } => self.hear_file_read(session, *file, from),
+            Update::Artifacts { session, artifacts } => self.hear_artifacts(session, artifacts),
             Update::Attached { session, from, files } => self.hear_attached(session, from, files),
             Update::Refused(why) => self.hear_refused(why),
         }
@@ -159,6 +165,7 @@ impl Host {
         if self.pending_sends.with_untracked(|pending| !pending.is_empty()) {
             self.pending_sends.set(HashMap::new());
         }
+        self.pending_artifact_open.replace(None);
         if self.github.with_untracked(|g| {
             g.list_loading
                 || g.detail_loading
@@ -217,10 +224,11 @@ impl Host {
         if self.rex_shown() || self.rex.with_untracked(|r| r.list.is_some() || r.list_error.is_some()) {
             self.rex_refresh_list(None);
         }
-        if let Some(session) = self.open.get_untracked()
-            && self.sent_along.with_untracked(|all| all.contains_key(&session))
-        {
-            self.ask(Call::Attached { session });
+        if let Some(session) = self.open.get_untracked() {
+            if self.sent_along.with_untracked(|all| all.contains_key(&session)) {
+                self.ask(Call::Attached { session: session.clone() });
+            }
+            self.load_artifacts(&session);
         }
     }
 
@@ -260,6 +268,9 @@ impl Host {
         if self.saved.with_untracked(|all| all.keys().any(|(id, _, _)| !Self::is_session_known(sessions, id))) {
             self.saved.update(|all| all.retain(|(id, _, _), _| Self::is_session_known(sessions, id)));
         }
+        if self.artifacts.with_untracked(|all| all.keys().any(|id| !Self::is_session_known(sessions, id))) {
+            self.artifacts.update(|all| all.retain(|id, _| Self::is_session_known(sessions, id)));
+        }
         let starting_active = self.starting.with_untracked(Option::is_some);
         self.unfolded.with(|all| {
             all.retain(|id, _| (starting_active && id.0 == STARTING_ID) || Self::is_session_known(sessions, id))
@@ -270,6 +281,12 @@ impl Host {
         self.now_ms.set(unix_ms());
         let more = Self::count_ended_sessions(&sessions)
             > self.sessions.with_untracked(|prev| Self::count_ended_sessions(prev));
+        let refresh_artifacts = self.open.get_untracked().filter(|open_id| {
+            let sig = |s: &SessionSummary| (s.state, s.turns, s.request.is_some());
+            let prev = self.sessions.with_untracked(|all| all.iter().find(|s| s.id == *open_id).map(sig));
+            let next = sessions.iter().find(|s| s.id == *open_id).map(sig);
+            next.is_some() && prev != next
+        });
         self.prune_session_caches(&sessions);
         let started_known = self.starting.with_untracked(|starting| {
             starting
@@ -291,6 +308,9 @@ impl Host {
         });
         if self.connected() && self.flush_drafts_after_snapshot.replace(false) {
             self.flush_dirty_drafts();
+        }
+        if let Some(open_id) = refresh_artifacts {
+            self.load_artifacts(&open_id);
         }
         if more {
             self.ask(Call::Settings {});
@@ -623,6 +643,24 @@ impl Host {
         }
     }
 
+    fn hear_artifacts(&self, session: SessionId, artifacts: Vec<ArtifactFile>) {
+        self.artifacts.update(|all| {
+            all.insert(session.clone(), artifacts.clone());
+        });
+        let pending = self
+            .pending_artifact_open
+            .with(|slot| if slot.as_ref().is_some_and(|(of, _)| *of == session) { slot.take() } else { None });
+        if let Some((_, query)) = pending {
+            if artifacts.is_empty() {
+                self.say("No artifacts in this session yet.");
+            } else if let Some(chosen) = pick_artifact(&artifacts, query.as_deref()) {
+                self.read_file(&session, &chosen.path);
+            } else if let Some(q) = query {
+                self.say(format!("No artifact matching \u{201c}{q}\u{201d}."));
+            }
+        }
+    }
+
     fn hear_attached(&self, session: SessionId, from: String, files: Vec<HandedFile>) {
         let along = timeline::Attached { from: from.clone(), files: files.clone() };
         self.sent_along.update(|all| drop(all.insert(session.clone(), along)));
@@ -659,6 +697,7 @@ impl Host {
         if self.shown.with_untracked(|shown| shown.as_ref().is_some_and(|shown| !shown.loaded)) {
             self.shown.set(None);
         }
+        self.pending_artifact_open.replace(None);
         if self.files.with_untracked(|files| files.as_ref().is_some_and(|files| files.from.is_none())) {
             self.files.set(None);
         }

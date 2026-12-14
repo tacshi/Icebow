@@ -1177,6 +1177,12 @@ impl Host {
                 }
                 Ok(reply)
             }
+            Call::ListArtifacts { session } => {
+                let worker = results.clone();
+                let of = session.clone();
+                let artifacts = tokio::task::spawn_blocking(move || worker.session_artifacts(&of)).await??;
+                Ok(json!({ "of": session, "artifacts": artifacts }))
+            }
             Call::Settings {} => {
                 setup.look_for_agents();
                 Ok(json!({ "settings": self.settings_for(screen) }))
