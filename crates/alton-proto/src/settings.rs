@@ -973,6 +973,105 @@ fn is_zero_usize(n: &usize) -> bool {
     *n == 0
 }
 
+/// Split orientation matching Rex's `session.view` / `session.new_split` vocabulary.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum RexSplitDirection {
+    /// Side-by-side (`before` on the left, `after` on the right).
+    Horizontal,
+    /// Stacked (`before` on top, `after` on the bottom).
+    Vertical,
+}
+
+impl RexSplitDirection {
+    pub fn as_rex_str(self) -> &'static str {
+        match self {
+            Self::Horizontal => "horizontal",
+            Self::Vertical => "vertical",
+        }
+    }
+}
+
+/// Which side of an anchor block a split or move places a pane on.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum RexSplitSide {
+    /// Left (for horizontal) or top (for vertical).
+    Before,
+    /// Right (for horizontal) or bottom (for vertical).
+    After,
+}
+
+impl RexSplitSide {
+    pub fn as_rex_str(self) -> &'static str {
+        match self {
+            Self::Before => "before",
+            Self::After => "after",
+        }
+    }
+}
+
+/// How `Call::RexAddPane` places a new shell terminal inside an existing Rex session.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum RexAddMode {
+    /// Create a new window (tab) via `session.new_window`.
+    #[default]
+    Window,
+    /// Split the anchor pane side by side (`horizontal` / `after`).
+    SplitRight,
+    /// Split the anchor pane top to bottom (`vertical` / `after`).
+    SplitDown,
+}
+
+/// Recursive binary split layout tree mirroring Rex's tiled window layout from `session.view`.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum RexLayoutNode {
+    Block {
+        block_id: String,
+    },
+    Split {
+        #[serde(default, skip_serializing_if = "String::is_empty")]
+        split_id: String,
+        direction: RexSplitDirection,
+        ratio: f32,
+        before: Box<RexLayoutNode>,
+        after: Box<RexLayoutNode>,
+    },
+}
+
+impl PartialEq for RexLayoutNode {
+    fn eq(&self, other: &Self) -> bool {
+        match (self, other) {
+            (Self::Block { block_id: a }, Self::Block { block_id: b }) => a == b,
+            (
+                Self::Split { split_id: sa, direction: da, ratio: ra, before: ba, after: aa },
+                Self::Split { split_id: sb, direction: db, ratio: rb, before: bb, after: ab },
+            ) => sa == sb && da == db && ra.to_bits() == rb.to_bits() && ba == bb && aa == ab,
+            _ => false,
+        }
+    }
+}
+
+impl Eq for RexLayoutNode {}
+
+/// One window (tab) inside a Rex session, with its tiled split tree and focused/zoomed block.
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub struct RexWindowInfo {
+    pub window_id: String,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub label: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub focused_block_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub zoomed_block_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub layout: Option<RexLayoutNode>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub block_ids: Vec<String>,
+}
+
 /// One Rex block (pane) visible inside a connected Rex session.
 #[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
 pub struct RexBlockInfo {
@@ -993,7 +1092,7 @@ pub struct RexBlockInfo {
     pub program_detail: Option<String>,
 }
 
-/// One Rex session and its blocks on a connected Rex server.
+/// One Rex session and its windows/blocks on a connected Rex server.
 #[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
 pub struct RexSessionInfo {
     pub session_id: String,
@@ -1001,6 +1100,10 @@ pub struct RexSessionInfo {
     pub label: String,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub blocks: Vec<RexBlockInfo>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub active_window_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub windows: Vec<RexWindowInfo>,
 }
 
 /// Full host detail returned by `Call::RexList`, including live sessions and terminal blocks.

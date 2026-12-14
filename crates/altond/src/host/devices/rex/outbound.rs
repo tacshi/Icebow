@@ -3,7 +3,9 @@
 
 use std::{sync::Arc, time::Duration};
 
-use alton_proto::{RexHostDetail, RexListSnapshot, RexPaneSnapshot, SessionId};
+use alton_proto::{
+    RexAddMode, RexHostDetail, RexListSnapshot, RexPaneSnapshot, RexSplitDirection, RexSplitSide, SessionId,
+};
 use anyhow::{Context, Result, bail};
 use serde_json::{Value, json};
 use tokio::sync::oneshot;
@@ -363,14 +365,15 @@ impl RexBridge {
         Ok(out)
     }
 
-    /// Creates a new shell terminal block inside an existing Rex session (via `session.new_split`,
-    /// falling back to `session.new_window` when the anchor block is unavailable).
+    /// Creates a new shell terminal window (`session.new_window`) or directional split pane
+    /// (`session.new_split`) inside an existing Rex session.
     pub(in crate::host) async fn add_pane(
         self: &Arc<Self>,
         host: &str,
         session: &str,
         anchor_block: Option<&str>,
         cwd: Option<&str>,
+        mode: RexAddMode,
     ) -> Result<Value> {
         let (cfg, client) = self.connected_client(host)?;
         let active_label = client.welcome().client_label.clone();
@@ -382,19 +385,8 @@ impl RexBridge {
         }
         let layout = json!({ "block": Value::Object(block) });
 
-        let mut split_req = serde_json::Map::new();
-        split_req.insert("session_id".to_owned(), json!(session));
-        if let Some(anchor) = anchor_block.map(str::trim).filter(|s| !s.is_empty()) {
-            split_req.insert("anchor_id".to_owned(), json!(anchor));
-        }
-        split_req.insert("direction".to_owned(), json!("horizontal"));
-        split_req.insert("side".to_owned(), json!("after"));
-        split_req.insert("layout".to_owned(), layout.clone());
-        split_req.insert("focus".to_owned(), json!(true));
-
-        let resp = match client.call("session.new_split", Value::Object(split_req), REX_RPC_TIMEOUT).await {
-            Ok(val) => val,
-            Err(_) => client
+        let resp = match mode {
+            RexAddMode::Window => client
                 .call(
                     "session.new_window",
                     json!({
@@ -405,7 +397,38 @@ impl RexBridge {
                     REX_RPC_TIMEOUT,
                 )
                 .await
-                .context("create new Rex pane")?,
+                .context("create new Rex window")?,
+            RexAddMode::SplitRight | RexAddMode::SplitDown => {
+                let direction = match mode {
+                    RexAddMode::SplitDown => "vertical",
+                    RexAddMode::SplitRight | RexAddMode::Window => "horizontal",
+                };
+                let mut split_req = serde_json::Map::new();
+                split_req.insert("session_id".to_owned(), json!(session));
+                if let Some(anchor) = anchor_block.map(str::trim).filter(|s| !s.is_empty()) {
+                    split_req.insert("anchor_id".to_owned(), json!(anchor));
+                }
+                split_req.insert("direction".to_owned(), json!(direction));
+                split_req.insert("side".to_owned(), json!("after"));
+                split_req.insert("layout".to_owned(), layout.clone());
+                split_req.insert("focus".to_owned(), json!(true));
+
+                match client.call("session.new_split", Value::Object(split_req), REX_RPC_TIMEOUT).await {
+                    Ok(val) => val,
+                    Err(_) => client
+                        .call(
+                            "session.new_window",
+                            json!({
+                                "session_id": session,
+                                "layout": layout,
+                                "focus": true,
+                            }),
+                            REX_RPC_TIMEOUT,
+                        )
+                        .await
+                        .context("create new Rex pane")?,
+                }
+            }
         };
 
         let block_id = resp["block_ids"]
@@ -444,6 +467,158 @@ impl RexBridge {
             "block_label": "",
             "watching_status": false,
             "client_label": active_label,
+        }))
+    }
+
+    /// Moves the split divider between two blocks inside a Rex window (`session.resize_pane`).
+    pub(in crate::host) async fn resize_split(
+        self: &Arc<Self>,
+        host: &str,
+        session: &str,
+        before_block: &str,
+        after_block: &str,
+        direction: RexSplitDirection,
+        ratio: f32,
+    ) -> Result<Value> {
+        let (_cfg, client) = self.connected_client(host)?;
+        let ratio = ratio.clamp(0.05, 0.95);
+        client
+            .call(
+                "session.resize_pane",
+                json!({
+                    "session_id": session,
+                    "direction": direction.as_rex_str(),
+                    "before_block_id": before_block,
+                    "after_block_id": after_block,
+                    "ratio": ratio,
+                }),
+                REX_RPC_TIMEOUT,
+            )
+            .await
+            .context("resize Rex split")?;
+        self.schedule_list_refresh();
+        Ok(Value::Null)
+    }
+
+    /// Moves a block into a new split beside an anchor block (`session.move_block`).
+    pub(in crate::host) async fn move_pane(
+        self: &Arc<Self>,
+        host: &str,
+        session: &str,
+        block: &str,
+        anchor_block: &str,
+        direction: RexSplitDirection,
+        side: RexSplitSide,
+    ) -> Result<Value> {
+        let (_cfg, client) = self.connected_client(host)?;
+        client
+            .call(
+                "session.move_block",
+                json!({
+                    "session_id": session,
+                    "block_id": block,
+                    "anchor_block_id": anchor_block,
+                    "direction": direction.as_rex_str(),
+                    "side": side.as_rex_str(),
+                }),
+                REX_RPC_TIMEOUT,
+            )
+            .await
+            .context("move Rex pane")?;
+        self.schedule_list_refresh();
+        Ok(Value::Null)
+    }
+
+    /// Swaps the places of two blocks in a Rex session (`session.swap_blocks`).
+    pub(in crate::host) async fn swap_panes(
+        self: &Arc<Self>,
+        host: &str,
+        session: &str,
+        block: &str,
+        other_block: &str,
+    ) -> Result<Value> {
+        let (_cfg, client) = self.connected_client(host)?;
+        client
+            .call(
+                "session.swap_blocks",
+                json!({
+                    "session_id": session,
+                    "block_id": block,
+                    "other_block_id": other_block,
+                }),
+                REX_RPC_TIMEOUT,
+            )
+            .await
+            .context("swap Rex panes")?;
+        self.schedule_list_refresh();
+        Ok(Value::Null)
+    }
+
+    /// Zooms or restores a block inside its Rex window (`session.zoom_block`).
+    pub(in crate::host) async fn zoom_pane(
+        self: &Arc<Self>,
+        host: &str,
+        session: &str,
+        block: &str,
+        zoom: Option<bool>,
+    ) -> Result<Value> {
+        let (_cfg, client) = self.connected_client(host)?;
+        let mut payload = serde_json::Map::new();
+        payload.insert("session_id".to_owned(), json!(session));
+        payload.insert("block_id".to_owned(), json!(block));
+        if let Some(zoom) = zoom {
+            payload.insert("zoom".to_owned(), json!(zoom));
+        }
+        let resp = client
+            .call("session.zoom_block", Value::Object(payload), REX_RPC_TIMEOUT)
+            .await
+            .context("zoom Rex pane")?;
+        self.schedule_list_refresh();
+        Ok(resp)
+    }
+
+    /// Focuses a block and activates its window on the Rex server (`session.focus_block`).
+    pub(in crate::host) async fn focus_pane(self: &Arc<Self>, host: &str, session: &str, block: &str) -> Result<Value> {
+        let (_cfg, client) = self.connected_client(host)?;
+        client
+            .call(
+                "session.focus_block",
+                json!({
+                    "session_id": session,
+                    "block_id": block,
+                }),
+                REX_RPC_TIMEOUT,
+            )
+            .await
+            .context("focus Rex pane")?;
+        self.schedule_list_refresh();
+        Ok(Value::Null)
+    }
+
+    /// Closes a window and every block in it (`session.close_window`).
+    pub(in crate::host) async fn close_window(
+        self: &Arc<Self>,
+        host: &str,
+        session: &str,
+        window: &str,
+    ) -> Result<Value> {
+        let (cfg, client) = self.connected_client(host)?;
+        client
+            .call(
+                "session.close_window",
+                json!({
+                    "session_id": session,
+                    "window_id": window,
+                }),
+                REX_RPC_TIMEOUT,
+            )
+            .await
+            .context("close Rex window")?;
+        self.schedule_list_refresh();
+        Ok(json!({
+            "host_id": cfg.id,
+            "session_id": session,
+            "window_id": window,
         }))
     }
 

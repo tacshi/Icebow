@@ -11,7 +11,7 @@ use crate::{
     id::{DeviceId, HostId, ProjectId, Seq, SessionId},
     plugin::PluginProposal,
     session::{Asker, Event},
-    settings::{Chosen, HostSettings, RexListSnapshot, RexPaneSnapshot},
+    settings::{Chosen, HostSettings, RexAddMode, RexListSnapshot, RexPaneSnapshot, RexSplitDirection, RexSplitSide},
     stage::{
         canvas::{Canvas, CanvasFocus, CanvasPatch, CanvasScope},
         preview::PreviewCommand,
@@ -996,7 +996,8 @@ pub enum Call {
         #[serde(default, skip_serializing_if = "is_zero")]
         wait_seconds: u64,
     },
-    /// Starts or stops live streaming updates (`Frame::RexPane` + `Frame::RexOutput`) for one Rex terminal block.
+    /// Starts or stops live streaming updates (`Frame::RexPane` + `Frame::RexOutput`) for one or
+    /// more Rex terminal blocks (e.g. all visible split panes in the active Rex window).
     #[serde(rename = "rex.watch")]
     RexWatch {
         #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -1005,6 +1006,10 @@ pub enum Call {
         session: Option<String>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         block: Option<String>,
+        /// Optional list of all block IDs in `session` to stream simultaneously. When empty, falls
+        /// back to `[block]` for single-pane compatibility.
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        blocks: Vec<String>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         lines: Option<usize>,
         /// Request ANSI/VT stream snapshots instead of `GHOSTSNP` binary snapshots (for clients
@@ -1022,6 +1027,10 @@ pub enum Call {
         /// the live stream or replaying a fresh snapshot.
         #[serde(default, skip_serializing_if = "is_false")]
         update_viewport: bool,
+        /// When true, forces a fresh upstream snapshot replay for already-watched blocks (e.g.
+        /// Refresh / Reconnect button).
+        #[serde(default, skip_serializing_if = "is_false")]
+        force_refresh: bool,
     },
     /// Writes raw interactive keystrokes/bytes directly to a Rex terminal block.
     #[serde(rename = "rex.write")]
@@ -1029,7 +1038,7 @@ pub enum Call {
     /// Requests a new column/row size for a Rex terminal block.
     #[serde(rename = "rex.resize")]
     RexResize { host: String, session: String, block: String, cols: u16, rows: u16 },
-    /// Creates a new shell terminal pane inside an existing Rex session.
+    /// Creates a new shell terminal window or split pane inside an existing Rex session.
     #[serde(rename = "rex.add_pane")]
     RexAddPane {
         host: String,
@@ -1038,10 +1047,50 @@ pub enum Call {
         anchor_block: Option<String>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         cwd: Option<String>,
+        #[serde(default)]
+        mode: RexAddMode,
     },
-    /// Closes one terminal block inside a Rex session.
+    /// Moves the split divider between two Rex blocks (`session.resize_pane`).
+    #[serde(rename = "rex.resize_split")]
+    RexResizeSplit {
+        host: String,
+        session: String,
+        before_block: String,
+        after_block: String,
+        direction: RexSplitDirection,
+        ratio: f32,
+    },
+    /// Moves a Rex block into a new split beside an anchor block (`session.move_block`).
+    #[serde(rename = "rex.move_pane")]
+    RexMovePane {
+        host: String,
+        session: String,
+        block: String,
+        anchor_block: String,
+        direction: RexSplitDirection,
+        side: RexSplitSide,
+    },
+    /// Swaps the positions of two Rex blocks in place (`session.swap_blocks`).
+    #[serde(rename = "rex.swap_panes")]
+    RexSwapPanes { host: String, session: String, block: String, other_block: String },
+    /// Zooms or unzooms a Rex block inside its window (`session.zoom_block`).
+    #[serde(rename = "rex.zoom_pane")]
+    RexZoomPane {
+        host: String,
+        session: String,
+        block: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        zoom: Option<bool>,
+    },
+    /// Focuses a Rex block and makes its window active (`session.focus_block`).
+    #[serde(rename = "rex.focus_pane")]
+    RexFocusPane { host: String, session: String, block: String },
+    /// Closes one terminal block inside a Rex session (`block.close`).
     #[serde(rename = "rex.close_pane")]
     RexClosePane { host: String, session: String, block: String },
+    /// Closes an entire window (and all its split panes) inside a Rex session (`session.close_window`).
+    #[serde(rename = "rex.close_window")]
+    RexCloseWindow { host: String, session: String, window: String },
     /// Renames a Rex session's label (`session.set_label`).
     #[serde(rename = "rex.rename_session")]
     RexRenameSession { host: String, session: String, label: String },

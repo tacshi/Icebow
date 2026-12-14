@@ -1,7 +1,125 @@
-use alton_proto::{Bytes, Call};
+use alton_proto::{Bytes, Call, RexAddMode, RexLayoutNode, RexSplitDirection, RexSplitSide};
 use nsh_core::prelude::*;
 
 use super::{Host, RexCache, rex_feed};
+
+fn layout_contains(node: &RexLayoutNode, block_id: &str) -> bool {
+    match node {
+        RexLayoutNode::Block { block_id: id } => id == block_id,
+        RexLayoutNode::Split { before, after, .. } => {
+            layout_contains(before, block_id) || layout_contains(after, block_id)
+        }
+    }
+}
+
+pub(crate) fn layout_resize_split(
+    node: &mut RexLayoutNode,
+    before_block: &str,
+    after_block: &str,
+    direction: RexSplitDirection,
+    ratio: f32,
+) -> bool {
+    let RexLayoutNode::Split { direction: dir, ratio: cur_ratio, before, after, .. } = node else {
+        return false;
+    };
+    if layout_resize_split(before, before_block, after_block, direction, ratio)
+        || layout_resize_split(after, before_block, after_block, direction, ratio)
+    {
+        return true;
+    }
+    if *dir == direction && layout_contains(before, before_block) && layout_contains(after, after_block) {
+        *cur_ratio = ratio.clamp(0.10, 0.90);
+        return true;
+    }
+    false
+}
+
+pub(crate) fn layout_remove_block(node: RexLayoutNode, block_id: &str) -> Option<RexLayoutNode> {
+    match node {
+        RexLayoutNode::Block { block_id: id } => (id != block_id).then_some(RexLayoutNode::Block { block_id: id }),
+        RexLayoutNode::Split { split_id, direction, ratio, before, after } => {
+            match (layout_remove_block(*before, block_id), layout_remove_block(*after, block_id)) {
+                (Some(before), Some(after)) => Some(RexLayoutNode::Split {
+                    split_id,
+                    direction,
+                    ratio,
+                    before: Box::new(before),
+                    after: Box::new(after),
+                }),
+                (Some(only), None) | (None, Some(only)) => Some(only),
+                (None, None) => None,
+            }
+        }
+    }
+}
+
+fn layout_insert_beside(
+    node: RexLayoutNode,
+    anchor_block: &str,
+    moved_block: &str,
+    direction: RexSplitDirection,
+    side: RexSplitSide,
+) -> RexLayoutNode {
+    match node {
+        RexLayoutNode::Block { block_id } if block_id == anchor_block => {
+            let anchor = Box::new(RexLayoutNode::Block { block_id });
+            let moved = Box::new(RexLayoutNode::Block { block_id: moved_block.to_owned() });
+            let (before, after) = match side {
+                RexSplitSide::Before => (moved, anchor),
+                RexSplitSide::After => (anchor, moved),
+            };
+            RexLayoutNode::Split { split_id: String::new(), direction, ratio: 0.5, before, after }
+        }
+        RexLayoutNode::Block { block_id } => RexLayoutNode::Block { block_id },
+        RexLayoutNode::Split { split_id, direction: dir, ratio, before, after } => RexLayoutNode::Split {
+            split_id,
+            direction: dir,
+            ratio,
+            before: Box::new(layout_insert_beside(*before, anchor_block, moved_block, direction, side)),
+            after: Box::new(layout_insert_beside(*after, anchor_block, moved_block, direction, side)),
+        },
+    }
+}
+
+pub(crate) fn layout_move_block(
+    root: RexLayoutNode,
+    block_id: &str,
+    anchor_block: &str,
+    direction: RexSplitDirection,
+    side: RexSplitSide,
+) -> Option<RexLayoutNode> {
+    if block_id == anchor_block || !layout_contains(&root, anchor_block) {
+        return Some(root);
+    }
+    let stripped = layout_remove_block(root, block_id)?;
+    Some(layout_insert_beside(stripped, anchor_block, block_id, direction, side))
+}
+
+pub(crate) fn layout_swap_blocks(node: &mut RexLayoutNode, block_a: &str, block_b: &str) {
+    match node {
+        RexLayoutNode::Block { block_id } => {
+            if block_id == block_a {
+                *block_id = block_b.to_owned();
+            } else if block_id == block_b {
+                *block_id = block_a.to_owned();
+            }
+        }
+        RexLayoutNode::Split { before, after, .. } => {
+            layout_swap_blocks(before, block_a, block_b);
+            layout_swap_blocks(after, block_a, block_b);
+        }
+    }
+}
+
+fn layout_collect_blocks(node: &RexLayoutNode, out: &mut Vec<String>) {
+    match node {
+        RexLayoutNode::Block { block_id } => out.push(block_id.clone()),
+        RexLayoutNode::Split { before, after, .. } => {
+            layout_collect_blocks(before, out);
+            layout_collect_blocks(after, out);
+        }
+    }
+}
 
 pub(super) fn pane_gone(error: &str, session: &str, block: &str) -> bool {
     !block.is_empty()
@@ -10,6 +128,8 @@ pub(super) fn pane_gone(error: &str, session: &str, block: &str) -> bool {
             || error.contains(&format!("Rex terminal block `{block}` not found"))
             || error.contains(&format!("Rex session `{session}` not found")))
 }
+
+pub(crate) type RexWatchWindowTarget = (String, String, String, Vec<String>, Option<usize>);
 
 impl Host {
     pub(crate) fn rex_add_host(&self, label: Option<String>, host: String, port: Option<u16>) {
@@ -98,9 +218,20 @@ impl Host {
 
     pub(crate) fn rex_watch(&self, target: Option<(String, String, String, Option<usize>)>) {
         let Some((host, session, block, lines)) = target else {
+            self.rex_watch_window(None);
+            return;
+        };
+        let blocks = vec![block.clone()];
+        self.rex_watch_window(Some((host, session, block, blocks, lines)));
+    }
+
+    /// Watches one or more visible Rex terminal blocks inside the active window simultaneously
+    /// while keeping already-streamed sibling panes alive without replaying snapshots.
+    pub(crate) fn rex_watch_window(&self, target: Option<RexWatchWindowTarget>) {
+        let Some((host, session, focused_block, mut blocks, lines)) = target else {
             let was_live = self.rex.with_untracked(|r| r.pane_live);
             self.rex_feed.with(|feed| {
-                feed.set_target(None);
+                feed.set_targets(None, &[], false);
             });
             self.rex_stream_ready.set(false);
             self.rex_stream_unsupported.set(false);
@@ -109,54 +240,85 @@ impl Host {
             }
             self.rex.update(|r| {
                 r.pane_live = false;
+                r.watched_keys.clear();
             });
             let _ = self.ask(Call::RexWatch {
                 host: None,
                 session: None,
                 block: None,
+                blocks: Vec::new(),
                 lines: None,
                 vt_only: false,
                 cols: None,
                 rows: None,
                 update_viewport: false,
+                force_refresh: false,
             });
             return;
         };
-        let key = (host.clone(), session.clone(), block.clone());
-        let already_live = self.rex.with_untracked(|r| r.pane_live && r.pane_target.as_ref() == Some(&key));
-        if already_live {
+        if !blocks.iter().any(|b| b == &focused_block) {
+            blocks.insert(0, focused_block.clone());
+        }
+        let primary_key = (host.clone(), session.clone(), focused_block.clone());
+        let watched_keys: Vec<(String, String, String)> =
+            blocks.iter().map(|b| (host.clone(), session.clone(), b.clone())).collect();
+        let already_same = self.rex.with_untracked(|r| {
+            r.pane_live && r.pane_target.as_ref() == Some(&primary_key) && r.watched_keys == watched_keys
+        });
+        if already_same {
             return;
         }
-        self.start_rex_watch(host, session, block, lines);
+        self.start_rex_watch(host, session, focused_block, blocks, lines, false);
     }
 
     /// Forces a fresh `rex.watch` stream + metadata read for the active Rex pane (e.g. Refresh button).
     pub(crate) fn rex_refresh_stream(&self, host: String, session: String, block: String, lines: Option<usize>) {
+        let mut blocks: Vec<String> = self.rex.with_untracked(|r| {
+            r.watched_keys
+                .iter()
+                .filter(|(h, s, _)| (h == &host || h.eq_ignore_ascii_case(&host)) && s == &session)
+                .map(|(_, _, b)| b.clone())
+                .collect()
+        });
+        if !blocks.iter().any(|b| b == &block) {
+            blocks.insert(0, block.clone());
+        }
         self.rex_stream_ready.set(false);
         self.rex_stream_unsupported.set(false);
-        self.start_rex_watch(host, session, block, lines);
+        self.start_rex_watch(host, session, block, blocks, lines, true);
     }
 
-    fn start_rex_watch(&self, host: String, session: String, block: String, lines: Option<usize>) {
+    fn start_rex_watch(
+        &self,
+        host: String,
+        session: String,
+        block: String,
+        blocks: Vec<String>,
+        lines: Option<usize>,
+        force_refresh: bool,
+    ) {
         let key = (host.clone(), session.clone(), block.clone());
-        let (switched_feed, known_viewport) = self.rex_feed.with(|feed| {
-            let switched = feed.set_target(Some(key.clone()));
-            let viewport = feed.viewport_size_for_target();
-            (switched, viewport)
+        let watched_keys: Vec<(String, String, String)> =
+            blocks.iter().map(|b| (host.clone(), session.clone(), b.clone())).collect();
+        let (known_viewport, (active_ready, active_unsupported)) = self.rex_feed.with(|feed| {
+            feed.set_targets(Some(key.clone()), &watched_keys, force_refresh);
+            (feed.viewport_size_for(&key), feed.active_stream_flags())
         });
-        if switched_feed {
-            self.rex_stream_ready.set(false);
-            self.rex_stream_unsupported.set(false);
-        }
+        self.rex_stream_ready.set(active_ready);
+        self.rex_stream_unsupported.set(active_unsupported);
+        self.rex_text_rev.update(|n| *n = n.wrapping_add(1));
+
         self.rex.update(|r| {
+            let cached = r.panes.get(&key).cloned();
             let switched = r.pane_target.as_ref() != Some(&key);
-            if switched {
-                r.pane = None;
+            if switched || force_refresh {
+                r.pane = cached;
             }
             r.pane_target = Some(key.clone());
-            r.pane_loading = switched || r.pane.is_none();
-            r.pane_error = None;
-            r.pane_exited = false;
+            r.watched_keys = watched_keys;
+            r.pane_loading = r.pane.is_none();
+            r.pane_error = r.pane_errors.get(&key).cloned();
+            r.pane_exited = r.pane_exited_keys.contains(&key);
             r.pane_live = true;
         });
         let vt_only = !crate::terminal::supports_snapshot();
@@ -165,18 +327,20 @@ impl Host {
             host: Some(host),
             session: Some(session),
             block: Some(block),
+            blocks,
             lines,
             vt_only,
             cols,
             rows,
             update_viewport: false,
+            force_refresh,
         }) {
             self.rex.update(|r| {
                 r.pane_live = false;
                 r.pane_loading = false;
                 r.pane_error = Some("The host did not hear that.".to_owned());
             });
-        } else if let Some((cols, rows)) = known_viewport {
+        } else if force_refresh && let Some((cols, rows)) = known_viewport {
             self.rex_resize(key.0, key.1, key.2, cols, rows);
         }
     }
@@ -209,22 +373,24 @@ impl Host {
         } else if outcome.viewport_changed
             && cols > 0
             && rows > 0
-            && self.rex.with_untracked(|r| r.pane_live && r.pane_target.as_ref() == Some(key))
+            && self.rex.with_untracked(|r| r.pane_live && r.watched_keys.contains(key))
         {
             let _ = self.ask(Call::RexWatch {
                 host: Some(key.0.clone()),
                 session: Some(key.1.clone()),
                 block: Some(key.2.clone()),
+                blocks: Vec::new(),
                 lines: None,
                 vt_only: !crate::terminal::supports_snapshot(),
                 cols: Some(cols),
                 rows: Some(rows),
                 update_viewport: true,
+                force_refresh: false,
             });
         }
     }
 
-    /// Claims PTY sizing for the active Rex terminal when the user types or interacts, sending
+    /// Claims PTY sizing for a Rex terminal when the user types or interacts, sending
     /// `Call::RexResize` only if the viewport size differs from the server's current grid.
     pub(crate) fn rex_claim_size(&self, key: &(String, String, String)) {
         if let Some((cols, rows)) = self.rex_feed.with(|feed| feed.claim_size(key)) {
@@ -232,16 +398,18 @@ impl Host {
         }
     }
 
-    pub(crate) fn rex_stream_ready(&self) -> bool {
-        self.rex_stream_ready.get()
+    pub(crate) fn rex_stream_ready_for(&self, key: &(String, String, String)) -> bool {
+        let _ = self.rex_text_rev.get();
+        self.rex_feed.with(|feed| feed.is_ready(key))
     }
 
-    pub(crate) fn rex_stream_unsupported(&self) -> bool {
-        self.rex_stream_unsupported.get()
+    pub(crate) fn rex_stream_unsupported_for(&self, key: &(String, String, String)) -> bool {
+        let _ = self.rex_text_rev.get();
+        self.rex_feed.with(|feed| feed.is_unsupported(key))
     }
 
-    pub(crate) fn rex_terminal_text(&self) -> Option<String> {
-        self.rex_feed.with(|feed| feed.terminal_text())
+    pub(crate) fn rex_terminal_text_for(&self, key: &(String, String, String)) -> Option<String> {
+        self.rex_feed.with(|feed| feed.terminal_text_for(key))
     }
 
     pub(crate) fn rex_text_rev(&self) -> u64 {
@@ -290,28 +458,209 @@ impl Host {
         session: String,
         anchor_block: Option<String>,
         cwd: Option<String>,
+        mode: RexAddMode,
     ) {
         self.rex.update(|r| r.adding_pane = true);
-        if !self.ask(Call::RexAddPane { host, session, anchor_block, cwd }) {
+        if !self.ask(Call::RexAddPane { host, session, anchor_block, cwd, mode }) {
             self.rex.update(|r| r.adding_pane = false);
             self.say("The host did not hear that.");
         }
     }
 
+    /// Optimistically resizes a split divider locally and optionally commits `Call::RexResizeSplit`
+    /// to the Rex server.
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn rex_resize_split(
+        &self,
+        host: String,
+        session: String,
+        before_block: String,
+        after_block: String,
+        direction: RexSplitDirection,
+        ratio: f32,
+        commit: bool,
+    ) {
+        let ratio = ratio.clamp(0.10, 0.90);
+        self.rex.update(|r| {
+            if let Some(list) = r.list.as_mut()
+                && let Some(h) = list.hosts.iter_mut().find(|h| h.id == host || h.label.eq_ignore_ascii_case(&host))
+                && let Some(s) = h.sessions.iter_mut().find(|s| s.session_id == session)
+            {
+                for win in &mut s.windows {
+                    if let Some(ref mut layout) = win.layout
+                        && layout_resize_split(layout, &before_block, &after_block, direction, ratio)
+                    {
+                        break;
+                    }
+                }
+            }
+        });
+        if commit && !self.ask(Call::RexResizeSplit { host, session, before_block, after_block, direction, ratio }) {
+            self.say("The host did not hear that.");
+            self.rex_refresh_list(None);
+        }
+    }
+
+    /// Optimistically moves a pane beside an anchor pane and commits `Call::RexMovePane`.
+    pub(crate) fn rex_move_pane(
+        &self,
+        host: String,
+        session: String,
+        block: String,
+        anchor_block: String,
+        direction: RexSplitDirection,
+        side: RexSplitSide,
+    ) {
+        if block == anchor_block {
+            return;
+        }
+        self.rex.update(|r| {
+            if let Some(list) = r.list.as_mut()
+                && let Some(h) = list.hosts.iter_mut().find(|h| h.id == host || h.label.eq_ignore_ascii_case(&host))
+                && let Some(s) = h.sessions.iter_mut().find(|s| s.session_id == session)
+            {
+                for win in &mut s.windows {
+                    if let Some(layout) = win.layout.take() {
+                        if layout_contains(&layout, &block) && layout_contains(&layout, &anchor_block) {
+                            win.layout = layout_move_block(layout, &block, &anchor_block, direction, side);
+                            win.block_ids.clear();
+                            if let Some(ref next) = win.layout {
+                                layout_collect_blocks(next, &mut win.block_ids);
+                            }
+                        } else {
+                            win.layout = Some(layout);
+                        }
+                    }
+                }
+            }
+        });
+        if !self.ask(Call::RexMovePane { host, session, block, anchor_block, direction, side }) {
+            self.say("The host did not hear that.");
+            self.rex_refresh_list(None);
+        }
+    }
+
+    /// Optimistically swaps two panes in place and commits `Call::RexSwapPanes`.
+    pub(crate) fn rex_swap_panes(&self, host: String, session: String, block: String, other_block: String) {
+        if block == other_block {
+            return;
+        }
+        self.rex.update(|r| {
+            if let Some(list) = r.list.as_mut()
+                && let Some(h) = list.hosts.iter_mut().find(|h| h.id == host || h.label.eq_ignore_ascii_case(&host))
+                && let Some(s) = h.sessions.iter_mut().find(|s| s.session_id == session)
+            {
+                for win in &mut s.windows {
+                    if let Some(ref mut layout) = win.layout {
+                        layout_swap_blocks(layout, &block, &other_block);
+                        win.block_ids.clear();
+                        layout_collect_blocks(layout, &mut win.block_ids);
+                    }
+                }
+            }
+        });
+        if !self.ask(Call::RexSwapPanes { host, session, block, other_block }) {
+            self.say("The host did not hear that.");
+            self.rex_refresh_list(None);
+        }
+    }
+
+    /// Optimistically zooms or restores a split pane and commits `Call::RexZoomPane`.
+    pub(crate) fn rex_zoom_pane(&self, host: String, session: String, block: String, zoom: Option<bool>) {
+        self.rex.update(|r| {
+            if let Some(list) = r.list.as_mut()
+                && let Some(h) = list.hosts.iter_mut().find(|h| h.id == host || h.label.eq_ignore_ascii_case(&host))
+                && let Some(s) = h.sessions.iter_mut().find(|s| s.session_id == session)
+                && let Some(win) = s.windows.iter_mut().find(|w| w.block_ids.iter().any(|b| b == &block))
+            {
+                let next_zoom = match zoom {
+                    Some(true) => Some(block.clone()),
+                    Some(false) => None,
+                    None => {
+                        if win.zoomed_block_id.as_deref() == Some(block.as_str()) {
+                            None
+                        } else {
+                            Some(block.clone())
+                        }
+                    }
+                };
+                win.zoomed_block_id = next_zoom;
+                win.focused_block_id = Some(block.clone());
+                s.active_window_id = Some(win.window_id.clone());
+            }
+        });
+        if !self.ask(Call::RexZoomPane { host, session, block, zoom }) {
+            self.say("The host did not hear that.");
+            self.rex_refresh_list(None);
+        }
+    }
+
+    /// Syncs focused pane/window state with the Rex server (`session.focus_block`).
+    pub(crate) fn rex_focus_pane(&self, host: String, session: String, block: String) {
+        self.rex.update(|r| {
+            if let Some(list) = r.list.as_mut()
+                && let Some(h) = list.hosts.iter_mut().find(|h| h.id == host || h.label.eq_ignore_ascii_case(&host))
+                && let Some(s) = h.sessions.iter_mut().find(|s| s.session_id == session)
+                && let Some(win) = s.windows.iter_mut().find(|w| w.block_ids.iter().any(|b| b == &block))
+            {
+                win.focused_block_id = Some(block.clone());
+                if win.zoomed_block_id.as_deref().is_some_and(|z| z != block) {
+                    win.zoomed_block_id = None;
+                }
+                s.active_window_id = Some(win.window_id.clone());
+            }
+        });
+        let _ = self.ask(Call::RexFocusPane { host, session, block });
+    }
+
     pub(crate) fn rex_close_pane(&self, host: String, session: String, block: String) {
-        // Optimistically remove the block from cached list so the tab closes immediately.
+        // Optimistically remove the block from cached list & window layout so the pane closes immediately.
         self.rex.update(|r| {
             if let Some(list) = r.list.as_mut()
                 && let Some(h) = list.hosts.iter_mut().find(|h| h.id == host || h.label.eq_ignore_ascii_case(&host))
                 && let Some(s) = h.sessions.iter_mut().find(|s| s.session_id == session)
             {
                 s.blocks.retain(|b| b.block_id != block);
+                for win in &mut s.windows {
+                    if let Some(layout) = win.layout.take() {
+                        win.layout = layout_remove_block(layout, &block);
+                    }
+                    win.block_ids.retain(|b| b != &block);
+                    if win.focused_block_id.as_deref() == Some(block.as_str()) {
+                        win.focused_block_id = win.block_ids.first().cloned();
+                    }
+                    if win.zoomed_block_id.as_deref() == Some(block.as_str()) {
+                        win.zoomed_block_id = None;
+                    }
+                }
+                s.windows.retain(|w| !w.block_ids.is_empty());
                 if s.blocks.is_empty() {
                     h.sessions.retain(|s| s.session_id != session);
                 }
             }
         });
         if !self.ask(Call::RexClosePane { host, session, block }) {
+            self.say("The host did not hear that.");
+            self.rex_refresh_list(None);
+        }
+    }
+
+    pub(crate) fn rex_close_window(&self, host: String, session: String, window: String) {
+        self.rex.update(|r| {
+            if let Some(list) = r.list.as_mut()
+                && let Some(h) = list.hosts.iter_mut().find(|h| h.id == host || h.label.eq_ignore_ascii_case(&host))
+                && let Some(s) = h.sessions.iter_mut().find(|s| s.session_id == session)
+            {
+                if let Some(pos) = s.windows.iter().position(|w| w.window_id == window) {
+                    let removed = s.windows.remove(pos);
+                    s.blocks.retain(|b| !removed.block_ids.iter().any(|id| id == &b.block_id));
+                }
+                if s.blocks.is_empty() {
+                    h.sessions.retain(|s| s.session_id != session);
+                }
+            }
+        });
+        if !self.ask(Call::RexCloseWindow { host, session, window }) {
             self.say("The host did not hear that.");
             self.rex_refresh_list(None);
         }
@@ -377,4 +726,49 @@ fn rex_pane_gone_only_for_missing_terminal_or_session() {
     assert!(pane_gone("Rex session `s` not found.", "s", "b"));
     assert!(!pane_gone("Rex not_found: ticket expired", "s", "b"));
     assert!(!pane_gone("connection lost", "s", "b"));
+}
+
+#[test]
+fn optimistic_layout_tree_resize_move_swap_and_remove_mirror_rex_semantics() {
+    let mut tree = RexLayoutNode::Split {
+        split_id: "s1".into(),
+        direction: RexSplitDirection::Horizontal,
+        ratio: 0.5,
+        before: Box::new(RexLayoutNode::Block { block_id: "b1".into() }),
+        after: Box::new(RexLayoutNode::Split {
+            split_id: "s2".into(),
+            direction: RexSplitDirection::Vertical,
+            ratio: 0.5,
+            before: Box::new(RexLayoutNode::Block { block_id: "b2".into() }),
+            after: Box::new(RexLayoutNode::Block { block_id: "b3".into() }),
+        }),
+    };
+
+    // Resize nested vertical split between b2 and b3.
+    assert!(layout_resize_split(&mut tree, "b2", "b3", RexSplitDirection::Vertical, 0.72));
+    if let RexLayoutNode::Split { after, .. } = &tree
+        && let RexLayoutNode::Split { ratio, .. } = after.as_ref()
+    {
+        assert!((*ratio - 0.72).abs() < 0.001);
+    } else {
+        panic!("expected nested vertical split");
+    }
+
+    // Swap b1 and b3 in place without changing split structure or ratios.
+    layout_swap_blocks(&mut tree, "b1", "b3");
+    let mut order = Vec::new();
+    layout_collect_blocks(&tree, &mut order);
+    assert_eq!(order, vec!["b3", "b2", "b1"]);
+
+    // Move b1 beside b3 (top / before).
+    let moved = layout_move_block(tree, "b1", "b3", RexSplitDirection::Vertical, RexSplitSide::Before).unwrap();
+    let mut moved_order = Vec::new();
+    layout_collect_blocks(&moved, &mut moved_order);
+    assert_eq!(moved_order, vec!["b1", "b3", "b2"]);
+
+    // Removing b3 collapses its split cleanly leaving b1 and b2.
+    let collapsed = layout_remove_block(moved, "b3").unwrap();
+    let mut remaining = Vec::new();
+    layout_collect_blocks(&collapsed, &mut remaining);
+    assert_eq!(remaining, vec!["b1", "b2"]);
 }

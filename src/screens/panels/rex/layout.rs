@@ -1,0 +1,573 @@
+//! Pure window & split-pane geometry, divider extraction, spatial focus navigation, and 5-zone
+//! drag-to-rearrange hit testing for Rex sessions.
+
+use std::collections::HashMap;
+
+use alton_proto::{RexLayoutNode, RexListSnapshot, RexSplitDirection, RexSplitSide, RexWindowInfo, clean_rex_pwd};
+
+use super::{RexPaneRow, RexRowState, RexTarget, disambiguate_pane_titles, is_terminal_block, pane_tab_base_title};
+
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Rect {
+    pub x: f32,
+    pub y: f32,
+    pub w: f32,
+    pub h: f32,
+}
+
+impl Rect {
+    pub(super) const WHOLE: Self = Self { x: 0.0, y: 0.0, w: 1.0, h: 1.0 };
+
+    pub(super) fn split(self, direction: RexSplitDirection, ratio: f32) -> (Self, Self) {
+        let r = ratio.clamp(0.05, 0.95);
+        match direction {
+            RexSplitDirection::Horizontal => {
+                let first = self.w * r;
+                (Self { w: first, ..self }, Self { x: self.x + first, w: self.w - first, ..self })
+            }
+            RexSplitDirection::Vertical => {
+                let first = self.h * r;
+                (Self { h: first, ..self }, Self { y: self.y + first, h: self.h - first, ..self })
+            }
+        }
+    }
+
+    pub(super) fn center(self) -> (f32, f32) {
+        (self.x + self.w * 0.5, self.y + self.h * 0.5)
+    }
+
+    pub(super) fn contains(self, nx: f32, ny: f32) -> bool {
+        nx >= self.x && nx <= self.x + self.w && ny >= self.y && ny <= self.y + self.h
+    }
+}
+
+/// Direction for spatial focus navigation (`Ctrl+Shift+Arrow`) across Rex split panes.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum FocusDir {
+    Left,
+    Right,
+    Up,
+    Down,
+}
+
+/// One Rex window (tab) inside a session, with its split tree and resolved terminal panes.
+#[derive(Debug, Clone, PartialEq)]
+pub struct RexWindowView {
+    pub window_id: String,
+    pub label: String,
+    pub focused_block_id: Option<String>,
+    pub zoomed_block_id: Option<String>,
+    pub layout: RexLayoutNode,
+    pub panes: Vec<RexPaneRow>,
+    /// True when backed by a real Rex server window (`session.view`); false when synthesized from
+    /// flat `session.list_blocks` fallback.
+    pub server_window: bool,
+}
+
+impl RexWindowView {
+    pub(super) fn primary_pane(&self) -> Option<&RexPaneRow> {
+        if let Some(ref fid) = self.focused_block_id
+            && let Some(found) = self.panes.iter().find(|p| &p.target.block_id == fid)
+        {
+            return Some(found);
+        }
+        self.panes.first()
+    }
+
+    pub(super) fn contains_block(&self, block_id: &str) -> bool {
+        self.panes.iter().any(|p| p.target.block_id == block_id)
+    }
+
+    pub(super) fn aggregate_state(&self) -> RexRowState {
+        self.panes
+            .iter()
+            .map(|p| RexRowState::from_raw(p.program_state.as_deref()))
+            .min_by_key(|s| s.rank())
+            .unwrap_or(RexRowState::Idle)
+    }
+}
+
+/// Layout slot for one terminal pane inside the active Rex window.
+#[derive(Debug, Clone, PartialEq)]
+pub struct PaneSlot {
+    pub pane: RexPaneRow,
+    pub rect: Rect,
+    pub focused: bool,
+    pub split: bool,
+    pub zoomed: bool,
+    pub visible: bool,
+}
+
+/// Draggable split divider between two subtrees in the active Rex window.
+#[derive(Debug, Clone, PartialEq)]
+pub struct SplitDivider {
+    pub key: String,
+    pub direction: RexSplitDirection,
+    pub within: Rect,
+    pub ratio: f32,
+    pub before_block_id: String,
+    pub after_block_id: String,
+}
+
+/// Where dropping a dragged pane onto an anchor pane places it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum DropZone {
+    Left,
+    Right,
+    Top,
+    Bottom,
+    Swap,
+}
+
+impl DropZone {
+    pub(super) fn label(self) -> &'static str {
+        match self {
+            Self::Left => "Split left",
+            Self::Right => "Split right",
+            Self::Top => "Split top",
+            Self::Bottom => "Split bottom",
+            Self::Swap => "Swap panes",
+        }
+    }
+
+    pub(super) fn split_placement(self) -> Option<(RexSplitDirection, RexSplitSide)> {
+        match self {
+            Self::Left => Some((RexSplitDirection::Horizontal, RexSplitSide::Before)),
+            Self::Right => Some((RexSplitDirection::Horizontal, RexSplitSide::After)),
+            Self::Top => Some((RexSplitDirection::Vertical, RexSplitSide::Before)),
+            Self::Bottom => Some((RexSplitDirection::Vertical, RexSplitSide::After)),
+            Self::Swap => None,
+        }
+    }
+}
+
+/// Active drop target preview computed during drag-to-rearrange.
+#[derive(Debug, Clone, PartialEq)]
+pub struct DropTarget {
+    pub anchor_block_id: String,
+    pub zone: DropZone,
+    pub preview_rect: Rect,
+}
+
+/// Builds the ordered list of windows (tabs) for one Rex session.
+///
+/// Uses Rex's real `session.view` window + split tree when present, falling back cleanly to one
+/// single-pane window per terminal block when connected to an older Rex server or legacy fixture.
+pub fn session_windows(
+    list: &RexListSnapshot,
+    host_id: &str,
+    host_label: &str,
+    session_id: &str,
+) -> Vec<RexWindowView> {
+    let Some(host) = list.hosts.iter().find(|h| h.id == host_id || h.label.eq_ignore_ascii_case(host_label)) else {
+        return Vec::new();
+    };
+    let Some(sess) = host.sessions.iter().find(|s| s.session_id == session_id) else {
+        return Vec::new();
+    };
+
+    let mut block_map: HashMap<&str, RexPaneRow> = HashMap::new();
+    let mut flat_panes: Vec<RexPaneRow> = Vec::new();
+    for blk in &sess.blocks {
+        if !is_terminal_block(blk) {
+            continue;
+        }
+        let row = RexPaneRow {
+            target: RexTarget {
+                host_id: host.id.clone(),
+                host_label: host.label.clone(),
+                session_id: sess.session_id.clone(),
+                session_label: sess.label.clone(),
+                block_id: blk.block_id.clone(),
+                block_label: blk.label.clone(),
+            },
+            title: blk.title.clone(),
+            pwd: blk.pwd.as_deref().map(clean_rex_pwd).filter(|p| !p.is_empty()),
+            program_state: blk.program_state.clone(),
+            program_kind: blk.program_kind.clone(),
+            program_detail: blk.program_detail.clone(),
+        };
+        block_map.insert(blk.block_id.as_str(), row.clone());
+        flat_panes.push(row);
+    }
+
+    if sess.windows.is_empty() {
+        return flat_panes
+            .into_iter()
+            .map(|pane| {
+                let id = pane.target.block_id.clone();
+                RexWindowView {
+                    window_id: id.clone(),
+                    label: String::new(),
+                    focused_block_id: Some(id.clone()),
+                    zoomed_block_id: None,
+                    layout: RexLayoutNode::Block { block_id: id },
+                    panes: vec![pane],
+                    server_window: false,
+                }
+            })
+            .collect();
+    }
+
+    let mut windows = Vec::with_capacity(sess.windows.len());
+    let mut placed: HashMap<String, ()> = HashMap::new();
+    for win in &sess.windows {
+        if let Some(view) = build_window_view(win, &block_map) {
+            for p in &view.panes {
+                placed.insert(p.target.block_id.clone(), ());
+            }
+            windows.push(view);
+        }
+    }
+
+    // Any terminal blocks not referenced in `session.view` (e.g. transiently creating) still appear
+    // so nothing disappears unexpectedly.
+    for pane in flat_panes {
+        if !placed.contains_key(&pane.target.block_id) {
+            let id = pane.target.block_id.clone();
+            windows.push(RexWindowView {
+                window_id: id.clone(),
+                label: String::new(),
+                focused_block_id: Some(id.clone()),
+                zoomed_block_id: None,
+                layout: RexLayoutNode::Block { block_id: id },
+                panes: vec![pane],
+                server_window: false,
+            });
+        }
+    }
+    windows
+}
+
+fn build_window_view(win: &RexWindowInfo, block_map: &HashMap<&str, RexPaneRow>) -> Option<RexWindowView> {
+    let layout = win.layout.clone().and_then(|node| prune_missing_blocks(node, block_map));
+    let mut ordered_ids = Vec::new();
+    if let Some(ref tree) = layout {
+        collect_leaf_ids(tree, &mut ordered_ids);
+    } else {
+        for id in &win.block_ids {
+            if block_map.contains_key(id.as_str()) {
+                ordered_ids.push(id.clone());
+            }
+        }
+    }
+    let panes: Vec<RexPaneRow> = ordered_ids.iter().filter_map(|id| block_map.get(id.as_str()).cloned()).collect();
+    if panes.is_empty() {
+        return None;
+    }
+    let layout = layout.unwrap_or_else(|| balanced_horizontal_layout(&ordered_ids));
+    let focused_block_id = win
+        .focused_block_id
+        .clone()
+        .filter(|id| panes.iter().any(|p| &p.target.block_id == id))
+        .or_else(|| panes.first().map(|p| p.target.block_id.clone()));
+    let zoomed_block_id = win.zoomed_block_id.clone().filter(|id| panes.iter().any(|p| &p.target.block_id == id));
+    Some(RexWindowView {
+        window_id: win.window_id.clone(),
+        label: win.label.clone(),
+        focused_block_id,
+        zoomed_block_id,
+        layout,
+        panes,
+        server_window: true,
+    })
+}
+
+fn prune_missing_blocks(node: RexLayoutNode, block_map: &HashMap<&str, RexPaneRow>) -> Option<RexLayoutNode> {
+    match node {
+        RexLayoutNode::Block { block_id } => {
+            block_map.contains_key(block_id.as_str()).then_some(RexLayoutNode::Block { block_id })
+        }
+        RexLayoutNode::Split { split_id, direction, ratio, before, after } => {
+            match (prune_missing_blocks(*before, block_map), prune_missing_blocks(*after, block_map)) {
+                (Some(before), Some(after)) => Some(RexLayoutNode::Split {
+                    split_id,
+                    direction,
+                    ratio,
+                    before: Box::new(before),
+                    after: Box::new(after),
+                }),
+                (Some(only), None) | (None, Some(only)) => Some(only),
+                (None, None) => None,
+            }
+        }
+    }
+}
+
+fn balanced_horizontal_layout(ids: &[String]) -> RexLayoutNode {
+    debug_assert!(!ids.is_empty());
+    if ids.len() == 1 {
+        return RexLayoutNode::Block { block_id: ids[0].clone() };
+    }
+    let mid = ids.len() / 2;
+    RexLayoutNode::Split {
+        split_id: String::new(),
+        direction: RexSplitDirection::Horizontal,
+        ratio: mid as f32 / ids.len() as f32,
+        before: Box::new(balanced_horizontal_layout(&ids[..mid])),
+        after: Box::new(balanced_horizontal_layout(&ids[mid..])),
+    }
+}
+
+fn collect_leaf_ids(node: &RexLayoutNode, out: &mut Vec<String>) {
+    match node {
+        RexLayoutNode::Block { block_id } => out.push(block_id.clone()),
+        RexLayoutNode::Split { before, after, .. } => {
+            collect_leaf_ids(before, out);
+            collect_leaf_ids(after, out);
+        }
+    }
+}
+
+fn first_leaf_id(node: &RexLayoutNode) -> &str {
+    match node {
+        RexLayoutNode::Block { block_id } => block_id.as_str(),
+        RexLayoutNode::Split { before, .. } => first_leaf_id(before),
+    }
+}
+
+/// Computes normalized pane rectangles and draggable split dividers for one Rex window.
+pub fn compute_window_slots(window: &RexWindowView, active_block_id: &str) -> (Vec<PaneSlot>, Vec<SplitDivider>) {
+    let is_split = window.panes.len() > 1;
+    let zoomed = window.zoomed_block_id.as_deref().filter(|_| is_split);
+    let pane_by_id: HashMap<&str, &RexPaneRow> = window.panes.iter().map(|p| (p.target.block_id.as_str(), p)).collect();
+
+    let mut raw_slots: Vec<(String, Rect)> = Vec::with_capacity(window.panes.len());
+    let mut dividers: Vec<SplitDivider> = Vec::new();
+    walk_layout(&window.layout, Rect::WHOLE, &mut raw_slots, &mut dividers);
+
+    if let Some(zoom_id) = zoomed {
+        dividers.clear();
+        let slots = raw_slots
+            .into_iter()
+            .filter_map(|(block_id, rect)| {
+                let pane = (*pane_by_id.get(block_id.as_str())?).clone();
+                let is_zoomed = block_id == zoom_id;
+                Some(PaneSlot {
+                    pane,
+                    rect: if is_zoomed { Rect::WHOLE } else { rect },
+                    focused: block_id == active_block_id,
+                    split: is_split,
+                    zoomed: is_zoomed,
+                    visible: is_zoomed,
+                })
+            })
+            .collect();
+        return (slots, dividers);
+    }
+
+    let slots = raw_slots
+        .into_iter()
+        .filter_map(|(block_id, rect)| {
+            let pane = (*pane_by_id.get(block_id.as_str())?).clone();
+            Some(PaneSlot {
+                pane,
+                rect,
+                focused: block_id == active_block_id,
+                split: is_split,
+                zoomed: false,
+                visible: true,
+            })
+        })
+        .collect();
+    (slots, dividers)
+}
+
+fn walk_layout(node: &RexLayoutNode, rect: Rect, slots: &mut Vec<(String, Rect)>, dividers: &mut Vec<SplitDivider>) {
+    match node {
+        RexLayoutNode::Block { block_id } => slots.push((block_id.clone(), rect)),
+        RexLayoutNode::Split { split_id, direction, ratio, before, after } => {
+            let ratio = ratio.clamp(0.05, 0.95);
+            let before_id = first_leaf_id(before).to_owned();
+            let after_id = first_leaf_id(after).to_owned();
+            let key = if !split_id.is_empty() {
+                split_id.clone()
+            } else {
+                format!("{}:{before_id}:{after_id}", direction.as_rex_str())
+            };
+            dividers.push(SplitDivider {
+                key,
+                direction: *direction,
+                within: rect,
+                ratio,
+                before_block_id: before_id,
+                after_block_id: after_id,
+            });
+            let (first_rect, second_rect) = rect.split(*direction, ratio);
+            walk_layout(before, first_rect, slots, dividers);
+            walk_layout(after, second_rect, slots, dividers);
+        }
+    }
+}
+
+/// Finds the nearest visible sibling pane in `dir` from `from_block_id`.
+pub fn neighbor_in_direction(slots: &[PaneSlot], from_block_id: &str, dir: FocusDir) -> Option<RexTarget> {
+    let origin = slots.iter().find(|s| s.visible && s.pane.target.block_id == from_block_id)?;
+    let (ox, oy) = origin.rect.center();
+    let mut best: Option<(f32, &PaneSlot)> = None;
+
+    for cand in slots.iter().filter(|s| s.visible && s.pane.target.block_id != from_block_id) {
+        let (cx, cy) = cand.rect.center();
+        let (primary, cross, overlap) = match dir {
+            FocusDir::Left => {
+                if cx >= ox - 0.001 {
+                    continue;
+                }
+                let gap = (origin.rect.x - (cand.rect.x + cand.rect.w)).max(0.0);
+                let ov =
+                    (origin.rect.y + origin.rect.h).min(cand.rect.y + cand.rect.h) - origin.rect.y.max(cand.rect.y);
+                (gap + (ox - cx) * 0.25, (cy - oy).abs(), ov)
+            }
+            FocusDir::Right => {
+                if cx <= ox + 0.001 {
+                    continue;
+                }
+                let gap = (cand.rect.x - (origin.rect.x + origin.rect.w)).max(0.0);
+                let ov =
+                    (origin.rect.y + origin.rect.h).min(cand.rect.y + cand.rect.h) - origin.rect.y.max(cand.rect.y);
+                (gap + (cx - ox) * 0.25, (cy - oy).abs(), ov)
+            }
+            FocusDir::Up => {
+                if cy >= oy - 0.001 {
+                    continue;
+                }
+                let gap = (origin.rect.y - (cand.rect.y + cand.rect.h)).max(0.0);
+                let ov =
+                    (origin.rect.x + origin.rect.w).min(cand.rect.x + cand.rect.w) - origin.rect.x.max(cand.rect.x);
+                (gap + (oy - cy) * 0.25, (cx - ox).abs(), ov)
+            }
+            FocusDir::Down => {
+                if cy <= oy + 0.001 {
+                    continue;
+                }
+                let gap = (cand.rect.y - (origin.rect.y + origin.rect.h)).max(0.0);
+                let ov =
+                    (origin.rect.x + origin.rect.w).min(cand.rect.x + cand.rect.w) - origin.rect.x.max(cand.rect.x);
+                (gap + (cy - oy) * 0.25, (cx - ox).abs(), ov)
+            }
+        };
+        // Strongly prefer panes that share a perpendicular edge overlap with the origin pane.
+        let score = if overlap > 0.001 { primary + cross * 0.15 } else { 10.0 + primary + cross };
+        if best.is_none_or(|(best_score, _)| score < best_score) {
+            best = Some((score, cand));
+        }
+    }
+    best.map(|(_, slot)| slot.pane.target.clone())
+}
+
+const DROP_EDGE_SHARE: f32 = 0.28;
+
+/// Computes the 5-zone drag-to-rearrange drop target (`Left`, `Right`, `Top`, `Bottom`, or `Swap`)
+/// for normalized cursor coordinates `(nx, ny)` in `0.0..=1.0`.
+pub fn hit_test_drop_target(slots: &[PaneSlot], dragged_block_id: &str, nx: f32, ny: f32) -> Option<DropTarget> {
+    if !(0.0..=1.0).contains(&nx) || !(0.0..=1.0).contains(&ny) {
+        return None;
+    }
+    let target =
+        slots.iter().find(|s| s.visible && s.pane.target.block_id != dragged_block_id && s.rect.contains(nx, ny))?;
+    let r = target.rect;
+    if r.w <= f32::EPSILON || r.h <= f32::EPSILON {
+        return None;
+    }
+    let lx = ((nx - r.x) / r.w).clamp(0.0, 1.0);
+    let ly = ((ny - r.y) / r.h).clamp(0.0, 1.0);
+
+    let edges = [(lx, DropZone::Left), (1.0 - lx, DropZone::Right), (ly, DropZone::Top), (1.0 - ly, DropZone::Bottom)];
+    let (min_dist, nearest_edge) =
+        edges.into_iter().min_by(|a, b| a.0.total_cmp(&b.0)).unwrap_or((1.0, DropZone::Swap));
+
+    let zone = if min_dist < DROP_EDGE_SHARE { nearest_edge } else { DropZone::Swap };
+    let preview_rect = match zone {
+        DropZone::Left => Rect { w: r.w * 0.5, ..r },
+        DropZone::Right => Rect { x: r.x + r.w * 0.5, w: r.w * 0.5, ..r },
+        DropZone::Top => Rect { h: r.h * 0.5, ..r },
+        DropZone::Bottom => Rect { y: r.y + r.h * 0.5, h: r.h * 0.5, ..r },
+        DropZone::Swap => r,
+    };
+
+    Some(DropTarget { anchor_block_id: target.pane.target.block_id.clone(), zone, preview_rect })
+}
+
+/// True when `label` looks like Rex's auto-generated default window name (e.g. `"Window 89abcdef"`).
+fn is_default_window_label(label: &str) -> bool {
+    let trimmed = label.trim();
+    if trimmed.is_empty() {
+        return true;
+    }
+    if let Some(rest) = trimmed.strip_prefix("Window ") {
+        return !rest.is_empty() && rest.chars().all(|c| c.is_ascii_hexdigit() || c.is_ascii_digit());
+    }
+    false
+}
+
+/// Computes distinct, compact titles for Rex window tabs (disambiguating duplicates and appending
+/// `+N` when a window contains multiple split panes, matching Alton's native Terminal tabs).
+pub fn disambiguate_window_titles(windows: &[RexWindowView]) -> Vec<String> {
+    if windows.iter().all(|w| !w.server_window && w.panes.len() == 1) {
+        let flat: Vec<RexPaneRow> = windows.iter().filter_map(|w| w.panes.first().cloned()).collect();
+        return disambiguate_pane_titles(&flat);
+    }
+
+    let bases: Vec<String> = windows
+        .iter()
+        .map(|win| {
+            if !is_default_window_label(&win.label) {
+                return win.label.trim().to_owned();
+            }
+            win.primary_pane().map(pane_tab_base_title).unwrap_or_else(|| "Shell".to_owned())
+        })
+        .collect();
+
+    let mut counts: HashMap<&str, usize> = HashMap::new();
+    for base in &bases {
+        *counts.entry(base.as_str()).or_default() += 1;
+    }
+    let mut seen: HashMap<&str, usize> = HashMap::new();
+    bases
+        .iter()
+        .zip(windows.iter())
+        .map(|(base, win)| {
+            let named = if counts.get(base.as_str()).copied().unwrap_or(0) > 1 {
+                let idx = seen.entry(base.as_str()).or_default();
+                *idx += 1;
+                format!("{base} {idx}")
+            } else {
+                base.clone()
+            };
+            if win.panes.len() > 1 { format!("{named} +{}", win.panes.len() - 1) } else { named }
+        })
+        .collect()
+}
+
+/// Picks the next pane to focus after closing an entire window tab.
+pub fn fallback_after_window_close(windows: &[RexWindowView], closed_window_id: &str) -> Option<RexTarget> {
+    let idx = windows.iter().position(|w| w.window_id == closed_window_id)?;
+    let neighbor = if idx + 1 < windows.len() {
+        windows.get(idx + 1)
+    } else if idx > 0 {
+        windows.get(idx - 1)
+    } else {
+        None
+    }?;
+    neighbor.primary_pane().map(|p| p.target.clone())
+}
+
+/// Picks the next pane to focus after closing one block: prefers a sibling in the SAME window,
+/// then falls back to another window in the session.
+pub fn fallback_after_pane_close(windows: &[RexWindowView], closed_block_id: &str) -> Option<RexTarget> {
+    if let Some(win_idx) = windows.iter().position(|w| w.contains_block(closed_block_id)) {
+        let win = &windows[win_idx];
+        if let Some(pos) = win.panes.iter().position(|p| p.target.block_id == closed_block_id) {
+            if let Some(next) = win.panes.get(pos + 1) {
+                return Some(next.target.clone());
+            }
+            if pos > 0
+                && let Some(prev) = win.panes.get(pos - 1)
+            {
+                return Some(prev.target.clone());
+            }
+        }
+        return fallback_after_window_close(windows, &win.window_id);
+    }
+    None
+}

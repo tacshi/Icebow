@@ -8,6 +8,8 @@
 //! resize when the user explicitly fits or interacts with the pane (or resizes an already-claimed
 //! viewport).
 
+use std::collections::{HashMap, HashSet};
+
 use nsh_base::{Terminal, TerminalApi};
 use nsh_core::prelude::*;
 use serde_json::Value;
@@ -178,9 +180,10 @@ enum StreamPhase {
     Unsupported,
 }
 
+pub(crate) type RexKey = (String, String, String);
+
 struct MountedTerminal {
     id: u64,
-    key: (String, String, String),
     view: ComponentRef<Terminal>,
     sized: bool,
     viewport_size: Option<(u16, u16)>,
@@ -195,29 +198,30 @@ pub(crate) struct SizedOutcome {
     pub viewport_changed: bool,
 }
 
-/// Bridges incoming `Update::RexOutput` chunks into the currently mounted Rex terminal widget.
-pub(crate) struct RexTerminalFeed {
-    target: Option<(String, String, String)>,
+struct PaneFeed {
+    watched: bool,
     mounted: Option<MountedTerminal>,
-    next_mount_id: u64,
     server_size: Option<(u16, u16)>,
-    /// True once the user has explicitly claimed sizing (by typing, quick-replying, or clicking
-    /// Fit), or while the server already matches our viewport size. Reset to `false` whenever
-    /// another Rex client resizes the pane to a different size.
+    /// True once the user has explicitly claimed sizing (by typing, quick-replying, or resizing),
+    /// or while the server already matches our viewport size. Reset to `false` whenever another
+    /// Rex client resizes the pane to a different size.
     claimed: bool,
+    ready: bool,
+    unsupported: bool,
     waiting: Vec<PendingChunk>,
     waiting_bytes: usize,
     phase: StreamPhase,
 }
 
-impl Default for RexTerminalFeed {
+impl Default for PaneFeed {
     fn default() -> Self {
         Self {
-            target: None,
+            watched: false,
             mounted: None,
-            next_mount_id: 0,
             server_size: None,
             claimed: false,
+            ready: false,
+            unsupported: false,
             waiting: Vec::new(),
             waiting_bytes: 0,
             phase: StreamPhase::Idle,
@@ -225,165 +229,35 @@ impl Default for RexTerminalFeed {
     }
 }
 
-impl RexTerminalFeed {
-    pub(crate) fn set_target(&mut self, target: Option<(String, String, String)>) -> bool {
-        if self.target == target {
-            return false;
-        }
-        self.target = target;
+impl PaneFeed {
+    fn reset_stream(&mut self) {
         self.waiting.clear();
         self.waiting_bytes = 0;
         self.phase = StreamPhase::Idle;
         self.server_size = None;
         self.claimed = false;
-        true
+        self.ready = false;
+        self.unsupported = false;
     }
 
-    /// Returns the measured viewport size of the currently mounted terminal when it matches the
-    /// active stream target (preserving size across transient disconnects without remounting).
-    pub(crate) fn viewport_size_for_target(&self) -> Option<(u16, u16)> {
-        let target = self.target.as_ref()?;
-        let mounted = self.mounted.as_ref()?;
-        (mounted.key == *target).then_some(mounted.viewport_size).flatten()
-    }
-
-    pub(crate) fn mount(&mut self, key: (String, String, String), view: ComponentRef<Terminal>) -> u64 {
-        let switched = self.target.as_ref() != Some(&key);
-        if switched {
-            self.target = Some(key.clone());
-            self.waiting.clear();
-            self.waiting_bytes = 0;
-            self.phase = StreamPhase::Idle;
-            self.server_size = None;
-        }
-        self.next_mount_id = self.next_mount_id.wrapping_add(1).max(1);
-        let id = self.next_mount_id;
-        self.mounted = Some(MountedTerminal { id, key, view, sized: false, viewport_size: None });
-        self.claimed = false;
-        id
-    }
-
-    pub(crate) fn unmount(&mut self, mount_id: u64) -> bool {
-        if self.mounted.as_ref().is_some_and(|m| m.id == mount_id) {
-            self.mounted = None;
-            self.claimed = false;
-            true
-        } else {
-            false
-        }
-    }
-
-    /// Records the mounted terminal's viewport cell capacity `(cols, rows)`, flushes any queued
-    /// stream chunks, and returns whether the viewport changed and whether this Alton view
-    /// currently owns sizing so the server PTY should resize to match the new viewport.
-    pub(crate) fn sized(&mut self, mount_id: u64, cols: u16, rows: u16, signals: RexFeedSignals) -> SizedOutcome {
-        let Some(mounted) = self.mounted.as_mut().filter(|m| m.id == mount_id) else {
-            return SizedOutcome::default();
-        };
-        let next = (cols, rows);
-        let prev_viewport = mounted.viewport_size;
-        mounted.sized = true;
-        mounted.viewport_size = Some(next);
-        if self.target.as_ref() != Some(&mounted.key) {
-            return SizedOutcome::default();
-        }
-        self.flush(signals);
-
-        if prev_viewport == Some(next) {
-            return SizedOutcome::default();
-        }
-        // Fit on first layout. After another client resizes, wait for local input to reclaim sizing.
-        let previously_in_sync = prev_viewport.is_some() && self.server_size == prev_viewport;
-        if (prev_viewport.is_none() || self.claimed || previously_in_sync) && self.server_size != Some(next) {
-            self.claimed = true;
-            return SizedOutcome { resized: true, viewport_changed: true };
-        }
-        SizedOutcome { resized: false, viewport_changed: true }
-    }
-
-    /// Marks this Alton view as the active interacting client for `key` and returns the viewport
-    /// size to send when the server grid differs.
-    pub(crate) fn claim_size(&mut self, key: &(String, String, String)) -> Option<(u16, u16)> {
-        if self.target.as_ref() != Some(key) {
-            return None;
-        }
-        self.claimed = true;
-        let viewport = self.mounted.as_ref().filter(|m| m.key == *key)?.viewport_size?;
-        if self.server_size != Some(viewport) {
-            if matches!(self.phase, StreamPhase::Unsupported) {
-                // Without GHOSTSNP / in-band resize metadata, remember the claimed size once so
-                // subsequent keystrokes do not send redundant `Call::RexResize` frames.
-                self.server_size = Some(viewport);
-            }
-            Some(viewport)
-        } else {
-            None
-        }
-    }
-
-    pub(crate) fn terminal_text(&self) -> Option<String> {
-        let text = self.mounted.as_ref()?.view.api::<TerminalApi>()?.text();
-        let trimmed = text.trim_end_matches('\n').to_owned();
-        (!trimmed.is_empty()).then_some(trimmed)
-    }
-
-    pub(crate) fn matches_target(&self, host_id: &str, session_id: &str, block_id: &str) -> bool {
-        self.target.as_ref().is_some_and(|(h, s, b)| {
-            (h == host_id || h.eq_ignore_ascii_case(host_id)) && s == session_id && b == block_id
-        })
-    }
-
-    #[allow(clippy::too_many_arguments)]
-    pub(crate) fn take(
-        &mut self,
-        host_id: &str,
-        session_id: &str,
-        block_id: &str,
-        data: Vec<u8>,
-        fresh: bool,
-        nonce: Option<u64>,
-        signals: RexFeedSignals,
-    ) {
-        if !self.matches_target(host_id, session_id, block_id) {
-            return;
-        }
-        if let Some(api) = self.api() {
-            self.apply(&api, &data, fresh, nonce, signals);
-        } else {
-            if fresh {
-                self.waiting.clear();
-                self.waiting_bytes = 0;
-            }
-            self.waiting_bytes = self.waiting_bytes.saturating_add(data.len());
-            self.waiting.push(PendingChunk { data, fresh, nonce });
-            while self.waiting_bytes > MAX_BUFFERED_BYTES && self.waiting.len() > 1 {
-                let dropped = self.waiting.remove(0);
-                self.waiting_bytes = self.waiting_bytes.saturating_sub(dropped.data.len());
-            }
-        }
+    fn viewport_size(&self) -> Option<(u16, u16)> {
+        self.mounted.as_ref().and_then(|m| m.viewport_size)
     }
 
     fn api(&self) -> Option<std::rc::Rc<TerminalApi>> {
-        let target = self.target.as_ref()?;
+        if !self.watched {
+            return None;
+        }
         let mounted = self.mounted.as_ref()?;
-        if mounted.key != *target || !mounted.sized {
+        if !mounted.sized {
             return None;
         }
         mounted.view.api::<TerminalApi>()
     }
 
-    fn flush(&mut self, signals: RexFeedSignals) {
-        let Some(api) = self.api() else { return };
-        let queued = std::mem::take(&mut self.waiting);
-        self.waiting_bytes = 0;
-        for chunk in queued {
-            self.apply(&api, &chunk.data, chunk.fresh, chunk.nonce, signals);
-        }
-    }
-
     fn record_server_size(&mut self, size: (u16, u16), from_inband_resize: bool) {
         self.server_size = Some(size);
-        if self.viewport_size_for_target() == Some(size) {
+        if self.viewport_size() == Some(size) {
             self.claimed = true;
         } else if from_inband_resize {
             // Another attached Rex client resized the pane; follow them passively instead of
@@ -392,7 +266,13 @@ impl RexTerminalFeed {
         }
     }
 
-    fn apply_pieces(&mut self, api: &TerminalApi, pieces: Vec<RexStreamPiece>, signals: RexFeedSignals) {
+    fn apply_pieces(
+        &mut self,
+        api: &TerminalApi,
+        pieces: Vec<RexStreamPiece>,
+        is_active: bool,
+        signals: RexFeedSignals,
+    ) {
         let mut wrote_bytes = false;
         for piece in pieces {
             match piece {
@@ -400,8 +280,11 @@ impl RexTerminalFeed {
                     if !bytes.is_empty() {
                         api.write_bytes(&bytes);
                         wrote_bytes = true;
-                        if !signals.ready.get_untracked() {
-                            signals.ready.set(true);
+                        if !self.ready {
+                            self.ready = true;
+                            if is_active && !signals.ready.get_untracked() {
+                                signals.ready.set(true);
+                            }
                         }
                     }
                 }
@@ -416,15 +299,26 @@ impl RexTerminalFeed {
         }
     }
 
-    fn apply(&mut self, api: &TerminalApi, data: &[u8], fresh: bool, nonce: Option<u64>, signals: RexFeedSignals) {
+    fn apply(
+        &mut self,
+        api: &TerminalApi,
+        data: &[u8],
+        fresh: bool,
+        nonce: Option<u64>,
+        is_active: bool,
+        signals: RexFeedSignals,
+    ) {
         if fresh {
-            if signals.unsupported.get_untracked() {
-                signals.unsupported.set(false);
+            if self.unsupported {
+                self.unsupported = false;
+                if is_active && signals.unsupported.get_untracked() {
+                    signals.unsupported.set(false);
+                }
             }
             self.phase = if nonce.is_some() {
                 StreamPhase::AwaitingSnapshot { buf: Vec::new(), nonce }
             } else {
-                if let Some((cols, rows)) = self.viewport_size_for_target() {
+                if let Some((cols, rows)) = self.viewport_size() {
                     api.set_grid_size(cols, rows);
                     self.record_server_size((cols, rows), false);
                 }
@@ -434,7 +328,8 @@ impl RexTerminalFeed {
                 // explicitly enables it.
                 api.write_bytes(b"\x1b[?25l");
                 if data.is_empty() {
-                    if !signals.ready.get_untracked() {
+                    self.ready = true;
+                    if is_active && !signals.ready.get_untracked() {
                         signals.ready.set(true);
                     }
                     signals.text_rev.update(|n| *n = n.wrapping_add(1));
@@ -445,11 +340,10 @@ impl RexTerminalFeed {
 
         match &mut self.phase {
             StreamPhase::Idle => {
-                // Chunk arrived without an explicit fresh marker; treat as raw VT output.
                 let mut apc = RexApcFilter::new(nonce);
                 let pieces = apc.push_pieces(data);
                 self.phase = StreamPhase::Streaming { apc };
-                self.apply_pieces(api, pieces, signals);
+                self.apply_pieces(api, pieces, is_active, signals);
             }
             StreamPhase::AwaitingSnapshot { buf, nonce } => {
                 buf.extend_from_slice(data);
@@ -462,20 +356,18 @@ impl RexTerminalFeed {
                         let pieces = apc.push_pieces(&trailing);
                         self.phase = StreamPhase::Streaming { apc };
                         self.record_server_size(snap_size, false);
-                        if !signals.ready.get_untracked() {
+                        self.ready = true;
+                        if is_active && !signals.ready.get_untracked() {
                             signals.ready.set(true);
                         }
                         signals.text_rev.update(|n| *n = n.wrapping_add(1));
-                        self.apply_pieces(api, pieces, signals);
+                        self.apply_pieces(api, pieces, is_active, signals);
                     }
-                    Ok(None) => {
-                        // Still waiting for remaining bytes of the GHOSTSNP snapshot.
-                    }
+                    Ok(None) => {}
                     Err(()) => {
                         if !buf.starts_with(SNAPSHOT_MAGIC) {
-                            // Not a Ghostty snapshot (e.g. raw VT bytes); render directly.
                             let raw = std::mem::take(buf);
-                            if let Some((cols, rows)) = self.viewport_size_for_target() {
+                            if let Some((cols, rows)) = self.viewport_size() {
                                 api.set_grid_size(cols, rows);
                                 self.record_server_size((cols, rows), false);
                             }
@@ -483,13 +375,14 @@ impl RexTerminalFeed {
                             let mut apc = RexApcFilter::new(nonce);
                             let pieces = apc.push_pieces(&raw);
                             self.phase = StreamPhase::Streaming { apc };
-                            self.apply_pieces(api, pieces, signals);
+                            self.apply_pieces(api, pieces, is_active, signals);
                         } else {
-                            // Client emulator does not support GHOSTSNP (e.g. Linux VtEmulator).
                             buf.clear();
-                            if !signals.unsupported.get_untracked() {
+                            self.unsupported = true;
+                            if is_active && !signals.unsupported.get_untracked() {
                                 signals.unsupported.set(true);
                             }
+                            signals.text_rev.update(|n| *n = n.wrapping_add(1));
                             self.phase = StreamPhase::Unsupported;
                         }
                     }
@@ -497,9 +390,236 @@ impl RexTerminalFeed {
             }
             StreamPhase::Streaming { apc } => {
                 let pieces = apc.push_pieces(data);
-                self.apply_pieces(api, pieces, signals);
+                self.apply_pieces(api, pieces, is_active, signals);
             }
             StreamPhase::Unsupported => {}
+        }
+    }
+
+    fn flush(&mut self, is_active: bool, signals: RexFeedSignals) {
+        let Some(api) = self.api() else { return };
+        let queued = std::mem::take(&mut self.waiting);
+        self.waiting_bytes = 0;
+        for chunk in queued {
+            self.apply(&api, &chunk.data, chunk.fresh, chunk.nonce, is_active, signals);
+        }
+    }
+}
+
+/// Bridges incoming `Update::RexOutput` chunks into all currently mounted Rex terminal widgets
+/// (supporting both single-pane and multi-pane split layouts simultaneously).
+#[derive(Default)]
+pub(crate) struct RexTerminalFeed {
+    active_target: Option<RexKey>,
+    panes: HashMap<RexKey, PaneFeed>,
+    next_mount_id: u64,
+}
+
+fn keys_match(a: &RexKey, host_id: &str, session_id: &str, block_id: &str) -> bool {
+    (a.0 == host_id || a.0.eq_ignore_ascii_case(host_id)) && a.1 == session_id && a.2 == block_id
+}
+
+impl RexTerminalFeed {
+    pub(crate) fn set_targets(&mut self, active: Option<RexKey>, watched: &[RexKey], force_reset: bool) -> bool {
+        let wanted_set: HashSet<&RexKey> = watched.iter().collect();
+        let mut changed = self.active_target != active;
+        self.active_target = active;
+
+        for (key, pane) in &mut self.panes {
+            let want = wanted_set.contains(key);
+            if want {
+                if !pane.watched || force_reset {
+                    pane.watched = true;
+                    pane.reset_stream();
+                    changed = true;
+                }
+            } else if pane.watched {
+                pane.watched = false;
+                pane.reset_stream();
+                changed = true;
+            }
+        }
+        for key in watched {
+            if !self.panes.contains_key(key) {
+                self.panes.insert(key.clone(), PaneFeed { watched: true, ..Default::default() });
+                changed = true;
+            }
+        }
+        // Prune panes that are neither watched nor mounted.
+        self.panes.retain(|_, pane| pane.watched || pane.mounted.is_some());
+        changed
+    }
+
+    #[cfg(test)]
+    pub(crate) fn set_target(&mut self, target: Option<RexKey>) -> bool {
+        match target {
+            Some(key) => {
+                let watched = [key.clone()];
+                self.set_targets(Some(key), &watched, false)
+            }
+            None => self.set_targets(None, &[], false),
+        }
+    }
+
+    pub(crate) fn active_stream_flags(&self) -> (bool, bool) {
+        let Some(key) = self.active_target.as_ref() else {
+            return (false, false);
+        };
+        self.panes.get(key).map_or((false, false), |p| (p.ready, p.unsupported))
+    }
+
+    pub(crate) fn is_ready(&self, key: &RexKey) -> bool {
+        self.panes.get(key).is_some_and(|p| p.ready)
+    }
+
+    pub(crate) fn is_unsupported(&self, key: &RexKey) -> bool {
+        self.panes.get(key).is_some_and(|p| p.unsupported)
+    }
+
+    /// Returns the measured viewport size of `key` if mounted and watched.
+    pub(crate) fn viewport_size_for(&self, key: &RexKey) -> Option<(u16, u16)> {
+        self.panes.get(key).filter(|p| p.watched).and_then(PaneFeed::viewport_size)
+    }
+
+    /// Returns the measured viewport size of the active focused pane.
+    #[cfg(test)]
+    pub(crate) fn viewport_size_for_target(&self) -> Option<(u16, u16)> {
+        let target = self.active_target.as_ref()?;
+        self.viewport_size_for(target)
+    }
+
+    pub(crate) fn mount(&mut self, key: RexKey, view: ComponentRef<Terminal>) -> u64 {
+        self.next_mount_id = self.next_mount_id.wrapping_add(1).max(1);
+        let id = self.next_mount_id;
+        let is_new_active = self.active_target.is_none();
+        let entry = self.panes.entry(key.clone()).or_default();
+        if is_new_active {
+            self.active_target = Some(key);
+            entry.watched = true;
+        }
+        entry.mounted = Some(MountedTerminal { id, view, sized: false, viewport_size: None });
+        entry.claimed = false;
+        id
+    }
+
+    pub(crate) fn unmount(&mut self, mount_id: u64) -> bool {
+        let mut found_key = None;
+        for (key, pane) in &mut self.panes {
+            if pane.mounted.as_ref().is_some_and(|m| m.id == mount_id) {
+                pane.mounted = None;
+                pane.claimed = false;
+                found_key = Some(key.clone());
+                break;
+            }
+        }
+        if let Some(key) = found_key {
+            if let Some(pane) = self.panes.get(&key)
+                && !pane.watched
+            {
+                self.panes.remove(&key);
+            }
+            true
+        } else {
+            false
+        }
+    }
+
+    /// Records a mounted terminal's viewport cell capacity `(cols, rows)`, flushes any queued
+    /// stream chunks, and returns whether the viewport changed and whether this Alton view
+    /// currently owns sizing so the server PTY should resize to match the new viewport.
+    pub(crate) fn sized(&mut self, mount_id: u64, cols: u16, rows: u16, signals: RexFeedSignals) -> SizedOutcome {
+        let Some((key, is_active)) = self.panes.iter().find_map(|(k, p)| {
+            p.mounted.as_ref().filter(|m| m.id == mount_id).map(|_| (k.clone(), self.active_target.as_ref() == Some(k)))
+        }) else {
+            return SizedOutcome::default();
+        };
+        let Some(pane) = self.panes.get_mut(&key) else {
+            return SizedOutcome::default();
+        };
+        let next = (cols, rows);
+        let prev_viewport = pane.mounted.as_ref().and_then(|m| m.viewport_size);
+        if let Some(mounted) = pane.mounted.as_mut() {
+            mounted.sized = true;
+            mounted.viewport_size = Some(next);
+        }
+        if !pane.watched {
+            return SizedOutcome::default();
+        }
+        pane.flush(is_active, signals);
+
+        if prev_viewport == Some(next) {
+            return SizedOutcome::default();
+        }
+        // Fit on first layout. After another client resizes, wait for local input to reclaim sizing.
+        let previously_in_sync = prev_viewport.is_some() && pane.server_size == prev_viewport;
+        if (prev_viewport.is_none() || pane.claimed || previously_in_sync) && pane.server_size != Some(next) {
+            pane.claimed = true;
+            return SizedOutcome { resized: true, viewport_changed: true };
+        }
+        SizedOutcome { resized: false, viewport_changed: true }
+    }
+
+    /// Marks this Alton view as the active interacting client for `key` and returns the viewport
+    /// size to send when the server grid differs.
+    pub(crate) fn claim_size(&mut self, key: &RexKey) -> Option<(u16, u16)> {
+        let pane = self.panes.get_mut(key)?;
+        if !pane.watched {
+            return None;
+        }
+        pane.claimed = true;
+        let viewport = pane.viewport_size()?;
+        if pane.server_size != Some(viewport) {
+            if matches!(pane.phase, StreamPhase::Unsupported) {
+                pane.server_size = Some(viewport);
+            }
+            Some(viewport)
+        } else {
+            None
+        }
+    }
+
+    pub(crate) fn terminal_text_for(&self, key: &RexKey) -> Option<String> {
+        let text = self.panes.get(key)?.mounted.as_ref()?.view.api::<TerminalApi>()?.text();
+        let trimmed = text.trim_end_matches('\n').to_owned();
+        (!trimmed.is_empty()).then_some(trimmed)
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn take(
+        &mut self,
+        host_id: &str,
+        session_id: &str,
+        block_id: &str,
+        data: Vec<u8>,
+        fresh: bool,
+        nonce: Option<u64>,
+        signals: RexFeedSignals,
+    ) {
+        let matched_key = self
+            .panes
+            .iter()
+            .find(|(k, p)| p.watched && keys_match(k, host_id, session_id, block_id))
+            .map(|(k, _)| k.clone());
+        let Some(key) = matched_key else {
+            return;
+        };
+        let is_active = self.active_target.as_ref() == Some(&key);
+        let Some(pane) = self.panes.get_mut(&key) else {
+            return;
+        };
+        if let Some(api) = pane.api() {
+            pane.apply(&api, &data, fresh, nonce, is_active, signals);
+        } else {
+            if fresh {
+                pane.waiting.clear();
+                pane.waiting_bytes = 0;
+            }
+            pane.waiting_bytes = pane.waiting_bytes.saturating_add(data.len());
+            pane.waiting.push(PendingChunk { data, fresh, nonce });
+            while pane.waiting_bytes > MAX_BUFFERED_BYTES && pane.waiting.len() > 1 {
+                let dropped = pane.waiting.remove(0);
+                pane.waiting_bytes = pane.waiting_bytes.saturating_sub(dropped.data.len());
+            }
         }
     }
 }
@@ -606,7 +726,7 @@ mod tests {
             let mount_id = feed.mount(key.clone(), component_ref::<Terminal>());
             assert_eq!(feed.sized(mount_id, 46, 22, signals), SizedOutcome { resized: true, viewport_changed: true });
             assert_eq!(feed.sized(mount_id, 46, 22, signals), SizedOutcome::default());
-            feed.record_server_size((120, 42), true);
+            feed.panes.get_mut(&key).unwrap().record_server_size((120, 42), true);
             assert!(!feed.sized(mount_id, 48, 22, signals).resized);
             assert_eq!(feed.claim_size(&key), Some((48, 22)));
             assert!(feed.sized(mount_id, 46, 22, signals).resized);
@@ -634,15 +754,20 @@ mod tests {
             // Closing sets target to None before the view's cleanup runs; unmount must still clear it.
             assert!(feed.set_target(None));
             assert!(feed.unmount(id_a));
-            assert!(feed.mounted.is_none());
+            assert!(!feed.panes.contains_key(&key_a));
 
-            // Switching to pane B before pane A's cleanup runs must not let A unmount B.
-            let id_a2 = feed.mount(key_a, component_ref::<Terminal>());
-            let id_b = feed.mount(key_b.clone(), component_ref::<Terminal>());
+            // Re-mounting the same pane before the old view's cleanup runs must not let old unmount new.
+            let id_a2 = feed.mount(key_a.clone(), component_ref::<Terminal>());
+            let id_a3 = feed.mount(key_a.clone(), component_ref::<Terminal>());
             assert!(!feed.unmount(id_a2));
-            assert_eq!(feed.mounted.as_ref().map(|m| m.id), Some(id_b));
+            assert_eq!(feed.panes.get(&key_a).and_then(|p| p.mounted.as_ref()).map(|m| m.id), Some(id_a3));
+            // Two sibling split panes stay mounted concurrently without clobbering each other.
+            let id_b = feed.mount(key_b.clone(), component_ref::<Terminal>());
+            assert_eq!(feed.panes.get(&key_a).and_then(|p| p.mounted.as_ref()).map(|m| m.id), Some(id_a3));
+            assert_eq!(feed.panes.get(&key_b).and_then(|p| p.mounted.as_ref()).map(|m| m.id), Some(id_b));
+            assert!(feed.unmount(id_a3));
             assert!(feed.unmount(id_b));
-            assert!(feed.mounted.is_none());
+            assert!(feed.panes.values().all(|p| p.mounted.is_none()));
         });
     }
 
@@ -654,10 +779,33 @@ mod tests {
             let mut feed = RexTerminalFeed::default();
             let mount_id = feed.mount(key.clone(), component_ref::<Terminal>());
             feed.sized(mount_id, 50, 20, signals);
-            feed.phase = StreamPhase::Unsupported;
+            feed.panes.get_mut(&key).unwrap().phase = StreamPhase::Unsupported;
 
             assert_eq!(feed.claim_size(&key), Some((50, 20)));
             assert_eq!(feed.claim_size(&key), None);
+        });
+    }
+
+    #[test]
+    fn multi_pane_targets_track_independent_viewports_and_preserve_existing_streams_on_focus_change() {
+        run_in_engine(|| {
+            let signals = RexFeedSignals { ready: signal(false), unsupported: signal(false), text_rev: signal(0) };
+            let key_a = ("rex".to_owned(), "session:1".to_owned(), "block:a".to_owned());
+            let key_b = ("rex".to_owned(), "session:1".to_owned(), "block:b".to_owned());
+            let mut feed = RexTerminalFeed::default();
+
+            assert!(feed.set_targets(Some(key_a.clone()), &[key_a.clone(), key_b.clone()], false));
+            let id_a = feed.mount(key_a.clone(), component_ref::<Terminal>());
+            let id_b = feed.mount(key_b.clone(), component_ref::<Terminal>());
+            assert!(feed.sized(id_a, 80, 30, signals).resized);
+            assert!(feed.sized(id_b, 60, 30, signals).resized);
+            assert_eq!(feed.viewport_size_for(&key_a), Some((80, 30)));
+            assert_eq!(feed.viewport_size_for(&key_b), Some((60, 30)));
+
+            // Switching focus from A to B keeps both panes watched and preserves their viewports.
+            feed.set_targets(Some(key_b.clone()), &[key_a.clone(), key_b.clone()], false);
+            assert_eq!(feed.viewport_size_for_target(), Some((60, 30)));
+            assert_eq!(feed.viewport_size_for(&key_a), Some((80, 30)));
         });
     }
 }

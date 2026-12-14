@@ -114,6 +114,7 @@ pub enum Icon {
     RexNew,
     Cloud,
     More,
+    Move,
 }
 
 nsh_core::static_reactive!(Icon: Icon);
@@ -399,6 +400,9 @@ impl Icon {
             Icon::Cloud => r#"<path d="M17.5 19H9a7 7 0 1 1 6.71-9h1.79a4.5 4.5 0 1 1 0 9Z"/>"#,
             Icon::More => {
                 r#"<circle cx="12" cy="12" r="1.2" fill="currentColor"/><circle cx="19" cy="12" r="1.2" fill="currentColor"/><circle cx="5" cy="12" r="1.2" fill="currentColor"/>"#
+            }
+            Icon::Move => {
+                r#"<path d="M12 2v20"/><path d="m15 19-3 3-3-3"/><path d="m19 9 3 3-3 3"/><path d="M2 12h20"/><path d="m5 9-3 3 3 3"/><path d="m9 5 3-3 3 3"/>"#
             }
         }
     }

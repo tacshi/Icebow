@@ -1,4 +1,9 @@
-use std::{collections::HashMap, path::PathBuf, rc::Rc, time::Duration};
+use std::{
+    collections::{HashMap, HashSet},
+    path::PathBuf,
+    rc::Rc,
+    time::Duration,
+};
 
 use alton_client::{Client, Link, Printed, Said, Step, Update};
 use alton_link::{Given, Invitation};
@@ -442,6 +447,10 @@ pub(crate) struct RexCache {
     pub list_loading: bool,
     pub list_error: Option<String>,
     pub pane: Option<alton_proto::RexPaneSnapshot>,
+    pub panes: HashMap<(String, String, String), alton_proto::RexPaneSnapshot>,
+    pub pane_errors: HashMap<(String, String, String), String>,
+    pub pane_exited_keys: HashSet<(String, String, String)>,
+    pub watched_keys: Vec<(String, String, String)>,
     pub pane_loading: bool,
     pub pane_error: Option<String>,
     pub pane_target: Option<(String, String, String)>,
@@ -463,6 +472,7 @@ impl RexCache {
         self.list_loading = false;
         self.pane_loading = false;
         self.pane_live = false;
+        self.watched_keys.clear();
         self.sending = false;
         self.starting = false;
         self.adding_pane = false;

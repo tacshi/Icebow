@@ -1059,10 +1059,22 @@ impl Host {
                 self.rex.resize(&host, &session, &block, cols, rows)?;
                 Ok(Value::Null)
             }
-            Call::RexAddPane { host, session, anchor_block, cwd } => {
-                self.rex.add_pane(&host, &session, anchor_block.as_deref(), cwd.as_deref()).await
+            Call::RexAddPane { host, session, anchor_block, cwd, mode } => {
+                self.rex.add_pane(&host, &session, anchor_block.as_deref(), cwd.as_deref(), mode).await
             }
+            Call::RexResizeSplit { host, session, before_block, after_block, direction, ratio } => {
+                self.rex.resize_split(&host, &session, &before_block, &after_block, direction, ratio).await
+            }
+            Call::RexMovePane { host, session, block, anchor_block, direction, side } => {
+                self.rex.move_pane(&host, &session, &block, &anchor_block, direction, side).await
+            }
+            Call::RexSwapPanes { host, session, block, other_block } => {
+                self.rex.swap_panes(&host, &session, &block, &other_block).await
+            }
+            Call::RexZoomPane { host, session, block, zoom } => self.rex.zoom_pane(&host, &session, &block, zoom).await,
+            Call::RexFocusPane { host, session, block } => self.rex.focus_pane(&host, &session, &block).await,
             Call::RexClosePane { host, session, block } => self.rex.close_pane(&host, &session, &block).await,
+            Call::RexCloseWindow { host, session, window } => self.rex.close_window(&host, &session, &window).await,
             Call::RexRenameSession { host, session, label } => self.rex.rename_session(&host, &session, &label).await,
             Call::RexTailnetPeers {} => {
                 let peers = self.rex.tailnet_peers().await?;

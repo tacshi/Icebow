@@ -162,18 +162,20 @@ pub(crate) enum ActionId {
     // Right Stage & terminal
     StageToggleTerminal,
     StageSplitTerminal,
+    StageSplitTerminalDown,
     StageZoomTerminal,
     StageToggleFull,
     StageNextSurface,
     StagePrevSurface,
     StageToggleSplit,
     StageClose,
+    TerminalNewTab,
     TerminalNextTab,
     TerminalPrevTab,
 }
 
 impl ActionId {
-    pub(crate) const ALL: [Self; 57] = [
+    pub(crate) const ALL: [Self; 59] = [
         // Card actions
         Self::CardPrimary,
         Self::CardSecondary,
@@ -227,12 +229,14 @@ impl ActionId {
         // Right Stage & terminal
         Self::StageToggleTerminal,
         Self::StageSplitTerminal,
+        Self::StageSplitTerminalDown,
         Self::StageZoomTerminal,
         Self::StageToggleFull,
         Self::StageNextSurface,
         Self::StagePrevSurface,
         Self::StageToggleSplit,
         Self::StageClose,
+        Self::TerminalNewTab,
         Self::TerminalNextTab,
         Self::TerminalPrevTab,
     ];
@@ -299,12 +303,14 @@ impl ActionId {
             Self::ComposerTalk => "composer.talk",
             Self::StageToggleTerminal => "stage.toggle_terminal",
             Self::StageSplitTerminal => "stage.split_terminal",
+            Self::StageSplitTerminalDown => "stage.split_terminal_down",
             Self::StageZoomTerminal => "stage.zoom_terminal",
             Self::StageToggleFull => "stage.toggle_full",
             Self::StageNextSurface => "stage.next_surface",
             Self::StagePrevSurface => "stage.prev_surface",
             Self::StageToggleSplit => "stage.toggle_split",
             Self::StageClose => "stage.close",
+            Self::TerminalNewTab => "terminal.new_tab",
             Self::TerminalNextTab => "terminal.next_tab",
             Self::TerminalPrevTab => "terminal.prev_tab",
         }
@@ -366,12 +372,14 @@ impl ActionId {
             Self::ComposerTalk => "Talk (voice dictation)",
             Self::StageToggleTerminal => "Toggle Terminal",
             Self::StageSplitTerminal => "Split Terminal right",
+            Self::StageSplitTerminalDown => "Split Terminal down",
             Self::StageZoomTerminal => "Zoom Terminal pane",
             Self::StageToggleFull => "Zoom Right Stage",
             Self::StageNextSurface => "Next Stage tab",
             Self::StagePrevSurface => "Previous Stage tab",
             Self::StageToggleSplit => "Toggle Stage split",
             Self::StageClose => "Close Right Stage",
+            Self::TerminalNewTab => "New Terminal tab",
             Self::TerminalNextTab => "Next Terminal tab",
             Self::TerminalPrevTab => "Previous Terminal tab",
         }
@@ -427,15 +435,17 @@ impl ActionId {
             Self::ComposerStop => "Stop the currently running agent turn.",
             Self::ComposerTalk => "Toggle voice dictation when supported on this device.",
             Self::StageToggleTerminal => "Show or hide the Terminal in Right Stage.",
-            Self::StageSplitTerminal => "Split the focused terminal pane side by side.",
-            Self::StageZoomTerminal => "Toggle full-tab zoom on the focused terminal pane.",
+            Self::StageSplitTerminal => "Split the focused terminal or Rex pane side by side.",
+            Self::StageSplitTerminalDown => "Split the focused terminal or Rex pane top to bottom.",
+            Self::StageZoomTerminal => "Toggle full-tab zoom on the focused terminal or Rex pane.",
             Self::StageToggleFull => "Toggle full-screen Right Stage (reopening the last tab if closed).",
             Self::StageNextSurface => "Cycle to the next open Right Stage tab.",
             Self::StagePrevSurface => "Cycle to the previous open Right Stage tab.",
             Self::StageToggleSplit => "Split or unsplit Right Stage vertically.",
             Self::StageClose => "Close Right Stage.",
-            Self::TerminalNextTab => "Switch to the next terminal tab.",
-            Self::TerminalPrevTab => "Switch to the previous terminal tab.",
+            Self::TerminalNewTab => "Open a new terminal tab or Rex window.",
+            Self::TerminalNextTab => "Switch to the next terminal or Rex tab.",
+            Self::TerminalPrevTab => "Switch to the previous terminal or Rex tab.",
         }
     }
 
@@ -493,12 +503,14 @@ impl ActionId {
             Self::RemoteStageMode
             | Self::StageToggleTerminal
             | Self::StageSplitTerminal
+            | Self::StageSplitTerminalDown
             | Self::StageZoomTerminal
             | Self::StageToggleFull
             | Self::StageNextSurface
             | Self::StagePrevSurface
             | Self::StageToggleSplit
             | Self::StageClose
+            | Self::TerminalNewTab
             | Self::TerminalNextTab
             | Self::TerminalPrevTab => ActionGroup::Stage,
         }
@@ -520,9 +532,12 @@ impl ActionId {
             },
             ActionGroup::Composer => ActionScope::Session,
             ActionGroup::Stage => match self {
-                Self::StageSplitTerminal | Self::StageZoomTerminal | Self::TerminalNextTab | Self::TerminalPrevTab => {
-                    ActionScope::Terminal
-                }
+                Self::StageSplitTerminal
+                | Self::StageSplitTerminalDown
+                | Self::StageZoomTerminal
+                | Self::TerminalNewTab
+                | Self::TerminalNextTab
+                | Self::TerminalPrevTab => ActionScope::Terminal,
                 Self::StageToggleTerminal | Self::StageToggleFull | Self::RemoteStageMode => ActionScope::Global,
                 _ => ActionScope::Stage,
             },
@@ -567,10 +582,12 @@ impl ActionId {
                 | Self::NavSettings
                 | Self::StageToggleTerminal
                 | Self::StageSplitTerminal
+                | Self::StageSplitTerminalDown
                 | Self::StageZoomTerminal
                 | Self::StageNextSurface
                 | Self::StagePrevSurface
                 | Self::StageToggleSplit
+                | Self::TerminalNewTab
                 | Self::TerminalNextTab
                 | Self::TerminalPrevTab
                 | Self::ComposerStop
@@ -694,6 +711,13 @@ fn default_keyboard(action: ActionId, os: Os) -> Vec<Binding> {
                 vec![k("ctrl+shift+5")]
             }
         }
+        ActionId::StageSplitTerminalDown => {
+            if os == Os::MacOs {
+                vec![k("mod+shift+d")]
+            } else {
+                vec![k("ctrl+shift+o")]
+            }
+        }
         ActionId::StageZoomTerminal => vec![k("mod+shift+enter")],
         ActionId::StageToggleFull => Vec::new(),
         ActionId::StageNextSurface => vec![k("mod+shift+]")],
@@ -706,6 +730,13 @@ fn default_keyboard(action: ActionId, os: Os) -> Vec<Binding> {
             }
         }
         ActionId::StageClose => Vec::new(),
+        ActionId::TerminalNewTab => {
+            if os == Os::MacOs {
+                vec![k("mod+t")]
+            } else {
+                vec![k("ctrl+shift+t")]
+            }
+        }
         ActionId::TerminalNextTab => vec![k("ctrl+pagedown")],
         ActionId::TerminalPrevTab => vec![k("ctrl+pageup")],
     }
