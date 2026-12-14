@@ -745,3 +745,84 @@ fn step_session_cycles_active_sessions_and_never_traps_in_settled() {
         .map(|s| s.id.0.as_str());
     assert_eq!(picked, Some("s2"));
 }
+
+#[test]
+fn matching_projects_keeps_same_project_across_machines_and_falls_back_to_just_chat() {
+    let make = |id: &str, name: &str, repo: Option<&str>| Project {
+        id: ProjectId(id.into()),
+        name: name.into(),
+        path: format!("/code/{name}"),
+        repository: repo.is_some(),
+        branch: None,
+        github: repo.is_some(),
+        github_repo: repo.map(str::to_owned),
+        added_ms: 0,
+    };
+
+    let mac_alton = make("p1", "Alton", Some("owner/Alton"));
+    let pc_alton = make("p9", "Alton", Some("owner/Alton"));
+    let pc_other = make("p2", "Other", Some("owner/Other"));
+
+    // Same project on both machines stays selected.
+    assert_eq!(
+        super::matching_projects(std::slice::from_ref(&mac_alton), &[pc_other.clone(), pc_alton.clone()]),
+        vec![ProjectId("p9".into())]
+    );
+
+    // Matching GitHub repo slug wins even when folder names differ across machines.
+    let pc_renamed = make("p10", "alton-win", Some("OWNER/alton"));
+    assert_eq!(
+        super::matching_projects(std::slice::from_ref(&mac_alton), &[pc_other.clone(), pc_renamed.clone()]),
+        vec![ProjectId("p10".into())]
+    );
+
+    // When multiple checkouts share the same GitHub repo, exact name match beats an arbitrary one,
+    // and otherwise recency order (first in `target`) breaks ties.
+    assert_eq!(
+        super::matching_projects(std::slice::from_ref(&mac_alton), &[pc_renamed.clone(), pc_alton.clone()]),
+        vec![ProjectId("p9".into())]
+    );
+    let pc_recent = make("p11", "alton-dev", Some("owner/Alton"));
+    assert_eq!(
+        super::matching_projects(std::slice::from_ref(&mac_alton), &[pc_recent, pc_renamed]),
+        vec![ProjectId("p11".into())]
+    );
+
+    // Non-GitHub / local folders match by name (exact first, then case-insensitive).
+    let mac_notes = make("p3", "Notes", None);
+    let pc_notes_lower = make("p12", "notes", None);
+    let pc_notes_exact = make("p13", "Notes", None);
+    assert_eq!(
+        super::matching_projects(std::slice::from_ref(&mac_notes), std::slice::from_ref(&pc_notes_lower)),
+        vec![ProjectId("p12".into())]
+    );
+    assert_eq!(
+        super::matching_projects(std::slice::from_ref(&mac_notes), &[pc_notes_lower, pc_notes_exact.clone()]),
+        vec![ProjectId("p13".into())]
+    );
+
+    // One side missing github_repo (e.g. older daemon or stale metadata) still matches by name.
+    let pc_alton_no_slug = make("p14", "Alton", None);
+    assert_eq!(
+        super::matching_projects(std::slice::from_ref(&mac_alton), &[pc_alton_no_slug]),
+        vec![ProjectId("p14".into())]
+    );
+
+    // Conflicting GitHub repos with the same folder name do NOT falsely match.
+    let mac_work_app = make("p4", "app", Some("acme/app"));
+    let pc_personal_app = make("p15", "app", Some("me/app"));
+    assert!(super::matching_projects(&[mac_work_app], &[pc_personal_app]).is_empty());
+
+    // Missing project on the target machine falls back to empty (Just chat).
+    assert!(super::matching_projects(std::slice::from_ref(&mac_alton), std::slice::from_ref(&pc_other)).is_empty());
+
+    // Just chat on the source machine stays Just chat on the target machine.
+    assert!(super::matching_projects(&[], &[pc_alton.clone(), pc_other.clone()]).is_empty());
+
+    // Multi-project selection keeps all matching projects in order and drops unmatched ones.
+    let mac_missing = make("p5", "OnlyOnMac", None);
+    assert_eq!(
+        super::matching_projects(&[mac_alton, mac_missing, mac_notes], &[pc_other, pc_notes_exact, pc_alton]),
+        vec![ProjectId("p9".into()), ProjectId("p13".into())]
+    );
+}
