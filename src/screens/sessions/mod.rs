@@ -45,10 +45,10 @@ use crate::{
     ui::{
         BarTitle, HostGlowInput, Icon, Ink, LineField, OpenLink, PaneSwipes, QuoteCover, STRONG, Top, Type,
         action_tooltip, away_mark, bar, bar_row, bindable, border_glow, controller_connected_banner, for_form, frame,
-        frame_with_swipes, hint_on, ink, label, leave_room_underneath, list_head, panes, pressable,
+        frame_with_sub, frame_with_swipes, hint_on, ink, label, leave_room_underneath, list_head, panes, pressable,
         provide_keyboard_accessory, quick_bind_overlay, remote_connected_banner, remote_hud_overlay,
-        remote_mode_indicator, resolve_glow, side_list, side_search, sidebar_icon_button, small_icon_button, stack,
-        stacked, steps_aside, toast, way_button,
+        remote_mode_hint_strip, remote_mode_pill, resolve_glow, side_list, side_search, sidebar_icon_button,
+        small_icon_button, stack, stacked, steps_aside, toast, way_button,
     },
 };
 
@@ -263,6 +263,7 @@ fn sidebar_controls(
         .child(new_rex_button(desk, rex_open, on_sidebar))
 }
 
+#[allow(clippy::too_many_arguments)]
 fn top(
     desk: Desk,
     field: LineField,
@@ -270,6 +271,7 @@ fn top(
     ways: Ways,
     finder: ElementRef,
     terminal_host: Signal<Option<Host>>,
+    remote_pill: AnyElement,
     split: bool,
 ) -> AnyElement {
     let host = move || desk.current();
@@ -353,6 +355,7 @@ fn top(
         .flex_row()
         .items_center()
         .gap_0p5()
+        .child(remote_pill)
         .child(rex_alert)
         .child(live)
         .child(results)
@@ -599,22 +602,6 @@ fn screen(desk: Desk, open: Open, ways: Ways) -> impl IntoElement {
         ))
         .child(quick_bind_overlay(desk.keybindings()))
         .child(remote_hud_overlay(desk.keybindings()))
-        .child(when(
-            move || {
-                !ways.over()
-                    && !desk.keybindings().remote_hud_open()
-                    && desk.keybindings().remote_prompt().is_none()
-                    && desk.keybindings().pad_prompt().is_none()
-            },
-            move || {
-                remote_mode_indicator(
-                    desk.keybindings(),
-                    is_new_session,
-                    move || right_stage.is_open(),
-                    cycle_remote_mode,
-                )
-            },
-        ))
         .child(when(move || !ways.over(), move || controller_connected_banner(desk.keybindings())))
         .child(when(
             move || !ways.over() && desk.keybindings().pad_prompt().is_none(),
@@ -1009,7 +996,16 @@ fn screen(desk: Desk, open: Open, ways: Ways) -> impl IntoElement {
     } else if panes() {
         let side_shown = move || beside(desk) && !stage_full() && !ways.full_result();
         let lead = sidebar_controls(desk, field, ways.composing, ways.rex, side_shown).into_element();
-        let right_bar = top(desk, field, open, ways, finder, terminal_host, true);
+        let remote_pill =
+            remote_mode_pill(desk.keybindings(), is_new_session, move || right_stage.is_open(), cycle_remote_mode)
+                .into_element();
+        let remote_strip = remote_mode_hint_strip(desk.keybindings(), is_new_session, move || {
+            !ways.over()
+                && !desk.keybindings().remote_hud_open()
+                && desk.keybindings().remote_prompt().is_none()
+                && desk.keybindings().pad_prompt().is_none()
+        });
+        let right_bar = top(desk, field, open, ways, finder, terminal_host, remote_pill, true);
         let pane = glance::over(desk, ways.rex, pane(desk, field, ways.gh, ways.rex, composing, open));
         let (groups, folds) = desktop_inbox(desk, ways.rex, move || ways.palette.set(Some(palette::Mode::Repos)));
         let side = view()
@@ -1025,8 +1021,9 @@ fn screen(desk: Desk, open: Open, ways: Ways) -> impl IntoElement {
             .child(side_list(side_head(desk, finder), groups, folds, side_foot(desk, open, ways.gh)));
         let line = steps_aside(move || desk.glancing() || ways.rex.is_active(), line);
         let docked_stage = stage::docked(desk, move || beside(desk), field);
-        frame(
+        frame_with_sub(
             Top::Split { lead, pane: right_bar },
+            remote_strip,
             side,
             pane,
             side_shown,
@@ -1037,10 +1034,20 @@ fn screen(desk: Desk, open: Open, ways: Ways) -> impl IntoElement {
             cover,
         )
     } else if is_desktop() {
-        let bar = top(desk, field, open, ways, finder, terminal_host, false);
+        let remote_pill =
+            remote_mode_pill(desk.keybindings(), is_new_session, move || right_stage.is_open(), cycle_remote_mode)
+                .into_element();
+        let remote_strip = remote_mode_hint_strip(desk.keybindings(), is_new_session, move || {
+            !ways.over()
+                && !desk.keybindings().remote_hud_open()
+                && desk.keybindings().remote_prompt().is_none()
+                && desk.keybindings().pad_prompt().is_none()
+        });
+        let bar = top(desk, field, open, ways, finder, terminal_host, remote_pill, false);
         let line = steps_aside(move || ways.rex.is_active(), line);
-        frame(
+        frame_with_sub(
             Top::Own(bar),
+            remote_strip,
             column(desk, field, finder, None, ways.gh, ways.rex, composing, open),
             None::<View>,
             || true,

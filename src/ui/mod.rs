@@ -35,7 +35,7 @@ pub(crate) use github::{
 pub(crate) use icons::{Icon, icon, icon_of};
 pub(crate) use layout::{
     BAR, BarTitle, PageBar, PaneSwipes, Shot, Top, arriving, bar, bar_row, column_list, dialog_frame, filling, fold,
-    following, following_in_stage, for_form, frame, frame_with_swipes, group, home, home_around_line,
+    following, following_in_stage, for_form, frame, frame_with_sub, frame_with_swipes, group, home, home_around_line,
     leave_room_underneath, list_head, listing_with, notice, overlay_presence, panes, pictures,
     provide_keyboard_accessory, quiet_search, result_frame_with, result_sheet_stack, room_above, room_below, row,
     search_field, sheet_page_body, side_list, side_search, stack, stacked, toast, waiting,
@@ -84,7 +84,7 @@ pub(crate) use widgets::agents::{AgentRow, agent_list, agent_split};
 pub(crate) use widgets::glow::{HostGlowInput, border_glow, resolve_glow};
 pub(crate) use widgets::key_recorder::{
     binding_chips, controller_connected_banner, key_recorder, quick_bind_overlay, remote_connected_banner,
-    remote_hud_overlay, remote_mode_indicator,
+    remote_hud_overlay, remote_mode_hint_strip, remote_mode_pill,
 };
 pub(crate) use widgets::open::open_in;
 pub(crate) use widgets::plugins::{
