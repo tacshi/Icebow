@@ -325,14 +325,14 @@ impl Surface for HandedFilesSurface {
 
 /// Quotes the picture `shot`, from the conversation of `session`, in what is said next there,
 /// pointed at where the host keeps it when it is one the host keeps, and puts the pictures away.
-fn quote_picture(host: Host, session: SessionId, shot: Shot, field: LineField) {
+fn quote_picture(desk: Desk, host: Host, session: SessionId, shot: Shot, field: LineField) {
     let kept = host.attached_from(&session).and_then(|from| timeline::kept_at(&from, &shot.src));
-    host.ask_about(&session, Quote::picture(&shot.name, &kept.unwrap_or_else(|| shot.src.to_string())));
+    desk.ask_about(&host, &session, Quote::picture(&shot.name, &kept.unwrap_or_else(|| shot.src.to_string())));
     host.close_pictures();
     field.focus();
 }
 
-pub(super) fn looked_at(host: Host, field: LineField) -> impl IntoElement {
+pub(super) fn looked_at(desk: Desk, host: Host, field: LineField) -> impl IntoElement {
     when(
         move || host.pictures().is_some(),
         move || {
@@ -346,7 +346,7 @@ pub(super) fn looked_at(host: Host, field: LineField) -> impl IntoElement {
                 first,
                 move |shot, on_copied| host.copy_picture(shot.src, on_copied),
                 move |shot, on_saved| host.save_picture(shot.name, shot.src, on_saved),
-                said_in.map(|session| move |shot| quote_picture(host, session.clone(), shot, field)),
+                said_in.map(|session| move |shot| quote_picture(desk, host, session.clone(), shot, field)),
                 move || host.close_pictures(),
             )
         },

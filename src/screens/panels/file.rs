@@ -807,7 +807,8 @@ impl Surface for FileSurface {
     }
 
     fn body(&self, ctx: SurfaceContext) -> AnyElement {
-        let stage = self.desk.stage();
+        let desk = self.desk;
+        let stage = desk.stage();
         let open = move || stage.opened_file();
         let is_full = move || ctx.presentation.get() == Presentation::Full;
         let waits = when(move || open().is_some_and(|(_, open)| open.loaded.is_none()), || waiting("Opening\u{2026}"));
@@ -894,7 +895,7 @@ impl Surface for FileSurface {
                             words,
                             move |quote| {
                                 if let Some((host, open)) = untracked(open) {
-                                    host.ask_about(&open.session, quote);
+                                    desk.ask_about(&host, &open.session, quote);
                                     after_quote(ctx);
                                 }
                             },
@@ -987,7 +988,8 @@ impl Surface for FileSurface {
                                             if let Some((host, open)) = untracked(open)
                                                 && let Some(words) = replying.get_untracked()
                                             {
-                                                host.ask_about(
+                                                desk.ask_about(
+                                                    &host,
                                                     &open.session,
                                                     Quote {
                                                         words: words.to_string(),

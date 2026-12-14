@@ -275,7 +275,7 @@ impl Surface for PlanSurface {
                 let prose = reading(
                     move || words.get(),
                     move |quote| {
-                        host.ask_about(&at.get(), quote);
+                        desk.ask_about(&host, &at.get(), quote);
                         if is_desktop()
                             && matches!(
                                 ctx.presentation.get_untracked(),

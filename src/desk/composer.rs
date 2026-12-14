@@ -819,8 +819,9 @@ impl Desk {
         let offered = |listed: &Listed| {
             let home = listed.host.place().home().clone();
             let taken = pointed.iter().any(|at| at.home == home && at.session == listed.session.id);
-            let shown =
-                !listed.session.archived && listed.session.role.is_none() && !listed.host.is_open(&listed.session.id);
+            let shown = !listed.session.archived
+                && listed.session.role.is_none()
+                && !self.is_open(&listed.host, &listed.session.id);
             if taken || !shown {
                 return None;
             }

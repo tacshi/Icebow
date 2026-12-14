@@ -230,8 +230,9 @@ fn build_inbox(
     let held = move |holds: Holds| {
         move || all_sessions.with(|all| all.iter().filter(|listed| holds(desk, listed)).cloned().collect::<Vec<_>>())
     };
-    let rows =
-        move |holds: Holds, in_pinned: bool| each(held(holds), Listed::key, listed_row(desk, open_row, in_pinned, nav));
+    let rows = move |holds: Holds, in_pinned: bool| {
+        each(held(holds), Listed::key, listed_row(desk, rex_open, open_row, in_pinned, nav))
+    };
     let begun = move |holds: Holds| {
         move || {
             let mut all = held(holds)();
@@ -253,7 +254,7 @@ fn build_inbox(
     let working_total = move || count(working)() + working_rex_count();
     let done_total = move || count(done)() + done_rex_count();
     let settled_shown: Holds = |desk, listed| {
-        let open = desk.settled_open().get() || listed.host.is_open(&listed.session.id);
+        let open = desk.settled_open().get() || desk.is_open(&listed.host, &listed.session.id);
         in_settled(&listed.session) && open
     };
     let show_all_done = signal(false);
@@ -271,7 +272,7 @@ fn build_inbox(
             let total = count(holds)();
             (!show_all.get() && total > INBOX_PAGE_CAP).then(|| total - INBOX_PAGE_CAP)
         };
-        view().child(each(items, Listed::key, listed_row(desk, open_row, false, nav))).child(when(
+        view().child(each(items, Listed::key, listed_row(desk, rex_open, open_row, false, nav))).child(when(
             move || more().is_some(),
             move || {
                 view().pt_1().items_center().child(
@@ -374,7 +375,7 @@ fn build_inbox(
             move || working_total() > 0,
             move || {
                 let body = view()
-                    .child(each(begun(working), Listed::key, listed_row(desk, open_row, false, nav)))
+                    .child(each(begun(working), Listed::key, listed_row(desk, rex_open, open_row, false, nav)))
                     .child(each(move || working_rex.get(), ListedRex::key, rex_row));
                 group("Working", Tone::Live, working_total, None, body)
             },
@@ -438,8 +439,11 @@ fn build_inbox(
             + found_rex.with(|found| found.as_ref().map_or(0, Vec::len))
     };
     let results = move || {
-        let session_rows =
-            each(move || found.get().unwrap_or_default(), Listed::key, listed_row(desk, open_row, false, nav));
+        let session_rows = each(
+            move || found.get().unwrap_or_default(),
+            Listed::key,
+            listed_row(desk, rex_open, open_row, false, nav),
+        );
         let rex_rows = each(move || found_rex.get().unwrap_or_default(), ListedRex::key, rex_row);
         let content = view().child(session_rows).child(rex_rows);
         group("Found", Tone::Neutral, matches, Some("No session matches"), content)
@@ -842,8 +846,13 @@ fn in_settled(session: &SessionSummary) -> bool {
     resting(session) && session.settled && !session.archived && !session.pinned
 }
 
+fn is_row_selected(desk: Desk, rex_open: rex::Open, host: Host, id: &SessionId) -> bool {
+    !rex_open.is_active() && desk.is_open(&host, id)
+}
+
 fn listed(
     desk: Desk,
+    rex_open: rex::Open,
     host: Host,
     id: SessionId,
     open_row: Signal<Option<String>>,
@@ -858,7 +867,10 @@ fn listed(
         if !is_desktop() {
             dismiss_keyboard();
         }
-        desk.open_on(&host, &id());
+        batch(|| {
+            rex_open.close();
+            desk.open_on(&host, &id());
+        });
     };
     let swipes = RowSwipes {
         open_row,
@@ -890,9 +902,8 @@ fn listed(
                 return Vec::new();
             }
             let muted = desk.is_muted(&host, &session.id);
-            let can_beside = crate::ui::panes()
-                && !(desk.current() == host && host.is_open(&session.id))
-                && !desk.stage().is_beside(&host, &session.id);
+            let can_beside =
+                crate::ui::panes() && !desk.is_open(&host, &session.id) && !desk.stage().is_beside(&host, &session.id);
             let mut items = Vec::new();
             if can_beside {
                 items.push(SwipeAct {
@@ -924,7 +935,7 @@ fn listed(
     };
     let row = SessionRow(face(desk, host, of)).listed_with_swipes(
         &key,
-        move || host.is_open(&id()),
+        move || is_row_selected(desk, rex_open, host, &id()),
         open,
         move || host.command(Call::Settle { session: id() }),
         Some(swipes),
@@ -959,9 +970,8 @@ pub(super) fn acted_on(
         move || {
             let session = of();
             let muted = desk.is_muted(&host, &session.id);
-            let can_beside = crate::ui::panes()
-                && !(desk.current() == host && host.is_open(&session.id))
-                && !desk.stage().is_beside(&host, &session.id);
+            let can_beside =
+                crate::ui::panes() && !desk.is_open(&host, &session.id) && !desk.stage().is_beside(&host, &session.id);
             acts(&session, muted, can_beside)
         },
         act,
@@ -1012,6 +1022,7 @@ fn acts(session: &SessionSummary, muted: bool, can_beside: bool) -> Vec<Act> {
 
 fn listed_row(
     desk: Desk,
+    rex_open: rex::Open,
     open_row: Signal<Option<String>>,
     in_pinned: bool,
     nav: RemoteSidebarNav,
@@ -1019,7 +1030,7 @@ fn listed_row(
     move |row, _| {
         row.with_untracked(|known| {
             let (home, id) = known.key();
-            let el = listed(desk, known.host, id.clone(), open_row, in_pinned);
+            let el = listed(desk, rex_open, known.host, id.clone(), open_row, in_pinned);
             nav.wrap(NavKey::Session(home, id), el)
         })
     }
@@ -1363,5 +1374,77 @@ mod tests {
         assert_eq!(pc_ids, vec!["w-settled", "w199"]);
         let mac_count = searched.iter().filter(|(h, _)| *h == "mac").count();
         assert_eq!(mac_count, 2, "per-host cap must bound each host independently");
+    }
+
+    #[test]
+    fn sidebar_selection_highlights_at_most_one_session_across_hosts_and_rex() -> Result<(), String> {
+        use std::sync::{Mutex, OnceLock};
+
+        use nsh_engine::{EngineConfig, Points, Root};
+        use nsh_testing::Headless;
+
+        type BenchOutcome = Mutex<Option<Result<(), String>>>;
+        static RESULT: OnceLock<BenchOutcome> = OnceLock::new();
+        let result = RESULT.get_or_init(|| Mutex::new(None));
+        *result.lock().unwrap() = None;
+
+        #[component]
+        fn InboxSelectionBench() -> impl IntoElement {
+            nsh_core::element::desktop::window().id("main").open(true).content(|| {
+                let root = std::env::temp_dir().join(format!("alton-inbox-sel-{}", std::process::id()));
+                let mac_home = root.join("mac");
+                let pc_home = root.join("pc");
+                let _ = std::fs::create_dir_all(&mac_home);
+                let _ = std::fs::create_dir_all(&pc_home);
+
+                let outcome = (|| -> Result<(), String> {
+                    let desk = Desk::test_with_homes(&[mac_home.clone(), pc_home.clone()]);
+                    let rex_open = rex::Open::new();
+                    let hosts = untracked(|| desk.hosts());
+                    let (mac, pc) = (hosts[0], hosts[1]);
+                    let w1365 = SessionId("w1365".into());
+                    let w213 = SessionId("w213".into());
+
+                    // Even if both hosts somehow had an open session id, only the current host's
+                    // row is selected in the sidebar.
+                    desk.open_on(&mac, &w1365);
+                    pc.open(&w213);
+                    let mac_sel = untracked(|| is_row_selected(desk, rex_open, mac, &w1365));
+                    let pc_sel = untracked(|| is_row_selected(desk, rex_open, pc, &w213));
+                    if !mac_sel || pc_sel {
+                        return Err(format!("expected only mac selected (mac={mac_sel}, pc={pc_sel})"));
+                    }
+
+                    // While Rex is active, no Alton session row is selected.
+                    rex_open.start_creating(desk, mac);
+                    let mac_sel_rex = untracked(|| is_row_selected(desk, rex_open, mac, &w1365));
+                    let pc_sel_rex = untracked(|| is_row_selected(desk, rex_open, pc, &w213));
+                    if mac_sel_rex || pc_sel_rex {
+                        return Err(format!(
+                            "expected no Alton row selected while Rex is active (mac={mac_sel_rex}, pc={pc_sel_rex})"
+                        ));
+                    }
+
+                    let hosts_to_end = (mac, pc);
+                    let dir_to_clean = root.clone();
+                    cleanup(move || {
+                        hosts_to_end.0.end();
+                        hosts_to_end.1.end();
+                        let _ = std::fs::remove_dir_all(&dir_to_clean);
+                    });
+                    Ok(())
+                })();
+
+                *RESULT.get().unwrap().lock().unwrap() = Some(outcome);
+                view().w(px(40.0)).h(px(20.0)).test_id("inbox-sel-bench-done").child(text("done"))
+            })
+        }
+
+        let mut cfg = EngineConfig::new(Root::of::<InboxSelectionBench>());
+        cfg.viewport = nsh_core::Size::new(Points(400.0), Points(200.0));
+        let mut app = Headless::start(cfg).map_err(|e| e.to_string())?;
+        app.wait_for("id:inbox-sel-bench-done")?;
+        drop(app);
+        result.lock().unwrap().take().ok_or_else(|| "bench did not record a result".to_owned())?
     }
 }

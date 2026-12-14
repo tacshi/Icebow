@@ -208,7 +208,7 @@ impl Host {
 
     /// Opens, on a page of its own, the plan that `session`'s agent asks to carry out.
     pub(crate) fn open_plan(&self, session: &SessionId) {
-        self.open(session);
+        self.follow(session);
         self.reviewing.set(Some(Reviewing { session: session.clone(), kept: None }));
     }
 
@@ -633,11 +633,6 @@ impl Host {
         self.hide_start();
         self.follow(session);
         self.open_as(Some(session.clone()));
-    }
-
-    pub(crate) fn ask_about(&self, session: &SessionId, quote: Quote) {
-        self.open(session);
-        self.drafts.quote(quote);
     }
 
     pub(crate) fn is_sending_to(&self, session: &SessionId) -> bool {

@@ -871,3 +871,125 @@ fn matching_projects_keeps_same_project_across_machines_and_falls_back_to_just_c
         vec![ProjectId("p9".into()), ProjectId("p13".into())]
     );
 }
+
+#[test]
+fn switching_hosts_and_background_updates_never_leave_two_sessions_open() -> Result<(), String> {
+    use std::sync::{Mutex, OnceLock};
+
+    use alton_client::Update;
+    use alton_proto::{Quote, SessionId};
+    use nsh_core::prelude::*;
+    use nsh_engine::{EngineConfig, Points, Root};
+    use nsh_testing::Headless;
+
+    type BenchOutcome = Mutex<Option<Result<(), String>>>;
+    static RESULT: OnceLock<BenchOutcome> = OnceLock::new();
+    let result = RESULT.get_or_init(|| Mutex::new(None));
+    *result.lock().unwrap() = None;
+
+    #[component]
+    fn MultiHostSelectionBench() -> impl IntoElement {
+        nsh_core::element::desktop::window().id("main").open(true).content(|| {
+            let root = std::env::temp_dir().join(format!("alton-multi-sel-{}", std::process::id()));
+            let mac_home = root.join("mac");
+            let pc_home = root.join("pc");
+            let _ = std::fs::create_dir_all(&mac_home);
+            let _ = std::fs::create_dir_all(&pc_home);
+
+            let outcome = (|| -> Result<(), String> {
+                let desk = super::Desk::test_with_homes(&[mac_home.clone(), pc_home.clone()]);
+                let hosts = untracked(|| desk.hosts());
+                let (mac, pc) = (hosts[0], hosts[1]);
+                let w1365 = SessionId("w1365".into());
+                let w213 = SessionId("w213".into());
+                let w214 = SessionId("w214".into());
+
+                // 1. Open w213 on remote ROCKYPC, then switch to local Mac via `start_in`
+                //    and start w1365 (the exact multi-selection repro).
+                desk.open_on(&pc, &w213);
+                if !untracked(|| desk.is_open(&pc, &w213) && pc.is_open(&w213) && !mac.is_open(&w1365)) {
+                    return Err("expected pc w213 open initially".into());
+                }
+
+                desk.start_in(&mac, &ProjectId("alton".into()));
+                if untracked(|| pc.is_open(&w213) || desk.is_open(&pc, &w213)) {
+                    return Err("start_in on mac must close pc w213".into());
+                }
+
+                mac.hear_for_test(Update::Started(w1365.clone()));
+                if !untracked(|| desk.is_open(&mac, &w1365) && mac.is_open(&w1365)) {
+                    return Err("mac w1365 should open when started on current host".into());
+                }
+                if untracked(|| pc.is_open(&w213) || desk.is_open(&pc, &w213)) {
+                    return Err("pc w213 must stay closed after mac w1365 starts".into());
+                }
+
+                // 2. Switching via `work_on`, `chat_on`, and `show` also clears the previous host.
+                desk.work_on(&pc);
+                if untracked(|| mac.is_open(&w1365) || desk.is_open(&mac, &w1365)) {
+                    return Err("work_on(pc) must close mac w1365".into());
+                }
+
+                desk.open_on(&pc, &w213);
+                desk.chat_on(&mac);
+                if untracked(|| pc.is_open(&w213) || desk.is_open(&pc, &w213)) {
+                    return Err("chat_on(mac) must close pc w213".into());
+                }
+
+                desk.open_on(&pc, &w213);
+                desk.show(&mac);
+                if untracked(|| pc.is_open(&w213) || desk.is_open(&pc, &w213)) {
+                    return Err("show(mac) must close pc w213".into());
+                }
+
+                // 3. A delayed `Update::Started` on a non-current host must not open a second session.
+                desk.open_on(&mac, &w1365);
+                pc.hear_for_test(Update::Started(w214.clone()));
+                if untracked(|| pc.is_open(&w214) || desk.is_open(&pc, &w214)) {
+                    return Err("background host Started must not open a session while another host is shown".into());
+                }
+                if !untracked(|| desk.is_open(&mac, &w1365)) {
+                    return Err("mac w1365 should remain open".into());
+                }
+
+                // 4. Opening a plan from a non-current (Beside) host must not open it in the main pane.
+                pc.open_plan(&w213);
+                if untracked(|| pc.is_open(&w213) || desk.is_open(&pc, &w213)) {
+                    return Err("open_plan on non-current host must not set host.open".into());
+                }
+                if !untracked(|| desk.is_open(&mac, &w1365)) {
+                    return Err("mac w1365 should remain the sole open session".into());
+                }
+
+                // 5. `desk.ask_about` on another host switches cleanly and attaches the quote there.
+                desk.ask_about(&pc, &w213, Quote { words: "check this".into(), reply: "looks good".into() });
+                if !untracked(|| desk.is_open(&pc, &w213) && !mac.is_open(&w1365) && !desk.is_open(&mac, &w1365)) {
+                    return Err("ask_about on pc must switch to pc w213 and close mac w1365".into());
+                }
+                let quotes = untracked(|| desk.drafts().quotes().get());
+                if quotes.len() != 1 || quotes[0].words != "check this" {
+                    return Err(format!("expected quote attached to pc w213, got {quotes:?}"));
+                }
+
+                let hosts_to_end = (mac, pc);
+                let dir_to_clean = root.clone();
+                cleanup(move || {
+                    hosts_to_end.0.end();
+                    hosts_to_end.1.end();
+                    let _ = std::fs::remove_dir_all(&dir_to_clean);
+                });
+                Ok(())
+            })();
+
+            *RESULT.get().unwrap().lock().unwrap() = Some(outcome);
+            view().w(px(40.0)).h(px(20.0)).test_id("multi-host-bench-done").child(text("done"))
+        })
+    }
+
+    let mut cfg = EngineConfig::new(Root::of::<MultiHostSelectionBench>());
+    cfg.viewport = nsh_core::Size::new(Points(400.0), Points(200.0));
+    let mut app = Headless::start(cfg).map_err(|e| e.to_string())?;
+    app.wait_for("id:multi-host-bench-done")?;
+    drop(app);
+    result.lock().unwrap().take().ok_or_else(|| "bench did not record a result".to_owned())?
+}

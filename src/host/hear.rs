@@ -10,6 +10,11 @@ pub(super) fn should_clear_saying_on_steps(prev_len: usize, steps: &[Step]) -> b
 }
 
 impl Host {
+    #[cfg(test)]
+    pub(crate) fn hear_for_test(&self, update: Update) {
+        self.hear(update);
+    }
+
     pub(super) fn hear(&self, update: Update) {
         match update {
             Update::Link(link) => self.hear_link(link),
@@ -369,7 +374,7 @@ impl Host {
                     self.chosen_used.set(true);
                 }
             }
-            if follow {
+            if follow && self.is_shown_host_untracked() {
                 self.open_as(Some(session));
                 self.drafts.fork_opened();
             }

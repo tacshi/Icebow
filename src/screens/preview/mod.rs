@@ -1161,7 +1161,7 @@ impl Surface for PreviewSurface {
                                 .unwrap_or_default();
                             if !errors.is_empty() {
                                 let quote = format_errors_quote(&errors, &logical_url);
-                                host.ask_about(&session, quote);
+                                desk.ask_about(&host, &session, quote);
                                 after_quote(ctx);
                             }
                         }
@@ -1609,7 +1609,7 @@ impl Surface for PreviewSurface {
                                             open.session.clone().or_else(|| open.host.open_session().map(|s| s.id))
                                     {
                                         let quote = format_picked_quote(&parsed["element"], &open.logical_url);
-                                        open.host.ask_about(&session, quote);
+                                        desk.ask_about(&open.host, &session, quote);
                                         after_quote(ctx);
                                     }
                                 }

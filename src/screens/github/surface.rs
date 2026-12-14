@@ -220,7 +220,7 @@ impl Surface for GitHubSurface {
             item.host.github().with(|g| lookup_detail(g, &repo, item.kind, item.number))
         });
         let loading = computed(move || item.get().is_some_and(|item| item.host.github().with(|g| g.detail_loading)));
-        let mode = DetailMode::Stage(ctx);
+        let mode = DetailMode::Stage(self.desk, ctx);
         let content = dynamic(move || {
             let Some(item) = item.get() else { return quiet("") };
             item_detail_view(item.host, mode, item.project, item.kind, item.number, detail.get(), loading)

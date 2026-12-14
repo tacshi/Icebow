@@ -795,6 +795,7 @@ pub(crate) fn bridge_script_with_print(initial_state: &Value, initial_theme: &Va
 /// Live `Surface` implementation for a single host-owned HTML Canvas.
 pub(crate) struct CanvasSurface {
     owner: Owner,
+    desk: Desk,
     host: Host,
     scope: CanvasScope,
     producer: String,
@@ -806,9 +807,10 @@ pub(crate) struct CanvasSurface {
 }
 
 impl CanvasSurface {
-    pub(crate) fn new(host: Host, scope: CanvasScope, producer: String, id: String) -> Self {
+    pub(crate) fn new(desk: Desk, host: Host, scope: CanvasScope, producer: String, id: String) -> Self {
         Self {
             owner: Owner::current(),
+            desk,
             host,
             scope,
             producer,
@@ -869,6 +871,7 @@ impl Surface for CanvasSurface {
     }
 
     fn body(&self, ctx: SurfaceContext) -> AnyElement {
+        let desk = self.desk;
         let host = self.host;
         let scope = self.scope.clone();
         let producer = self.producer.clone();
@@ -1057,7 +1060,7 @@ impl Surface for CanvasSurface {
                                 && let Some(quote) = format_canvas_send_quote(&msg_id, &send_payload)
                                 && let Some(active) = untracked(|| host.open_session())
                             {
-                                host.ask_about(&active.id, quote);
+                                desk.ask_about(&host, &active.id, quote);
                                 if is_desktop() {
                                     ctx.field.focus();
                                 }
@@ -1374,7 +1377,7 @@ pub(crate) fn sync_canvases(desk: Desk) {
             let already = registered.with(|cell| cell.borrow().1.contains_key(&surface_id));
             if !already {
                 let (owner, surface) =
-                    create_root(move || CanvasSurface::new(host, canvas.scope, canvas.producer, canvas.id));
+                    create_root(move || CanvasSurface::new(desk, host, canvas.scope, canvas.producer, canvas.id));
                 registered.with(|cell| {
                     cell.borrow_mut().1.insert(surface_id, owner);
                 });

@@ -149,7 +149,8 @@ impl Surface for ChangesSurface {
     }
 
     fn body(&self, ctx: SurfaceContext) -> AnyElement {
-        let stage = self.desk.stage();
+        let desk = self.desk;
+        let stage = desk.stage();
         let current = computed(move || {
             let (host, shown) = stage.opened_changes()?;
             Some((host.place().home().clone(), shown.session, host))
@@ -168,7 +169,7 @@ impl Surface for ChangesSurface {
                     .relative()
                     .test_id("changes-view")
                     .child(when(move || host.patched().is_none(), || waiting("Opening\u{2026}")))
-                    .child(when(move || host.patched().is_some(), move || changed(host, ctx, state)))
+                    .child(when(move || host.patched().is_some(), move || changed(desk, host, ctx, state)))
                     .into_element()
             })
         })
@@ -258,7 +259,7 @@ fn viewed_key(project_at: u32, path: &str) -> String {
     format!("{project_at}:{path}")
 }
 
-fn changed(host: Host, ctx: SurfaceContext, state: ChangesState) -> impl IntoElement {
+fn changed(desk: Desk, host: Host, ctx: SurfaceContext, state: ChangesState) -> impl IntoElement {
     let patched = computed(move || host.patched());
     let (side_pref, wrap_pref, _) = host.diff_prefs();
     let wide_view = move || panes() && ctx.presentation.get() == Presentation::Full;
@@ -889,7 +890,7 @@ fn changed(host: Host, ctx: SurfaceContext, state: ChangesState) -> impl IntoEle
             let Some(shown) = host.shown() else { return };
             let reply = comment_text.get_untracked();
             let quote = index.with(|idx| idx.quote(range, &reply));
-            host.ask_about(&shown.session, quote);
+            desk.ask_about(&host, &shown.session, quote);
             commenting.set(None);
             comment_text.set(String::new());
             host.say("Added comment to reply.");
