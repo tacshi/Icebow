@@ -781,3 +781,109 @@ fn desktop_scope_blur_covers_scope_row_and_hides_when_stepped_aside() -> Result<
     );
     Ok(())
 }
+
+#[test]
+fn group_and_server_group_share_vertical_spacing_below_search_on_ios_and_desktop() -> Result<(), String> {
+    use nsh_core::platform::Os;
+    use nsh_engine::{EngineConfig, Root};
+    use nsh_testing::Headless;
+
+    use crate::ui::section_icon_button;
+
+    #[component]
+    fn SectionSpacingBench() -> impl IntoElement {
+        let body = move || {
+            leave_room_underneath();
+            let on_rex = signal(false);
+            let search_ref = element_ref();
+            let search = view().test_id("search-box").child(side_search_with(
+                search_ref,
+                move || if on_rex.get() { "Search Rex".into() } else { "Search".into() },
+                || "Search".into(),
+                String::new,
+                |_| {},
+                || {},
+            ));
+            let head = view()
+                .gap_1p5()
+                .mt_1()
+                .mb_1p5()
+                .child(sidebar_tabs(move || on_rex.get(), || None, move |next| on_rex.set(next)))
+                .child(search);
+            let session_list = group(
+                "Working",
+                Tone::Live,
+                || 1,
+                None,
+                view().test_id("first-session-row").h(px(40.0)).child(text("Fix Mobile Canvas Display")),
+            );
+            let rex_list = server_group(
+                "rockymac-rex",
+                true,
+                3,
+                section_icon_button(Icon::Plus, || "New Rex session on rockymac-rex".into()).test_id("rex-add"),
+                Some("No sessions"),
+                view().test_id("first-rex-row").h(px(40.0)).child(text("default-session")),
+            );
+            let groups = view()
+                .child(view().style_when(move || on_rex.get(), |s| s.hidden()).child(session_list))
+                .child(view().style_when(move || !on_rex.get(), |s| s.hidden()).child(rex_list));
+            let size = window();
+            view().w(px(size.width.0)).h(px(size.height.0)).child(column_list(head, groups, None::<View>))
+        };
+        if is_desktop() {
+            nsh_core::element::desktop::window().id("main").open(true).content(body).into_element()
+        } else {
+            body().into_element()
+        }
+    }
+
+    for (os, viewport, expected_head_h) in [
+        (Os::Ios, Size::new(Points(390.0), Points(844.0)), 26.0_f32),
+        (Os::MacOs, Size::new(Points(1200.0), Points(800.0)), 24.0_f32),
+    ] {
+        let mut cfg = EngineConfig::new(Root::of::<SectionSpacingBench>());
+        cfg.environment.os = os;
+        cfg.environment.reduce_motion = true;
+        cfg.viewport = viewport;
+        let mut app = Headless::start(cfg).map_err(|e| e.to_string())?;
+        app.wait_for("id:search-box")?;
+        app.wait_for("text:Working")?;
+        app.wait_for("id:first-session-row")?;
+
+        let search_sessions = app.screen().layout("id:search-box")?.ok_or("missing search-box")?.bounds;
+        let working_label = app.screen().layout("text:Working")?.ok_or("missing Working")?.bounds;
+        let first_session = app.screen().layout("id:first-session-row")?.ok_or("missing first-session-row")?.bounds;
+
+        app.press("id:sidebar-tab-rex")?;
+        app.wait_for("text:rockymac-rex")?;
+        app.wait_for("id:first-rex-row")?;
+        app.wait_for("id:rex-add")?;
+
+        let search_rex = app.screen().layout("id:search-box")?.ok_or("missing search-box on rex")?.bounds;
+        let rex_label = app.screen().layout("text:rockymac-rex")?.ok_or("missing rockymac-rex")?.bounds;
+        let first_rex = app.screen().layout("id:first-rex-row")?.ok_or("missing first-rex-row")?.bounds;
+        let add_btn = app.screen().layout("id:rex-add")?.ok_or("missing rex-add")?.bounds;
+
+        let search_bottom_sessions = search_sessions.origin.y.0 + search_sessions.size.height.0;
+        let search_bottom_rex = search_rex.origin.y.0 + search_rex.size.height.0;
+        assert!(
+            (search_bottom_sessions - search_bottom_rex).abs() <= 0.5,
+            "{os:?}: search box bottom must match across tabs ({search_bottom_sessions} vs {search_bottom_rex})"
+        );
+        assert!(
+            ((working_label.origin.y.0 - search_bottom_sessions) - (rex_label.origin.y.0 - search_bottom_rex)).abs()
+                <= 0.5,
+            "{os:?}: gap from search box to section header must match ({working_label:?} vs {rex_label:?})"
+        );
+        assert!(
+            (first_session.origin.y.0 - first_rex.origin.y.0).abs() <= 0.5,
+            "{os:?}: first row y must match across Sessions and Rex ({first_session:?} vs {first_rex:?})"
+        );
+        assert!(
+            (add_btn.size.height.0 - expected_head_h).abs() <= 0.5,
+            "{os:?}: section `+` button visual height must match header ({add_btn:?}, expected {expected_head_h})"
+        );
+    }
+    Ok(())
+}
