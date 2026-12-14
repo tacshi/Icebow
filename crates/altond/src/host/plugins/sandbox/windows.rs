@@ -51,14 +51,16 @@ use windows_sys::Win32::{
     },
     Security::{
         Authorization::{
-            ConvertSidToStringSidW, ConvertStringSecurityDescriptorToSecurityDescriptorW, ConvertStringSidToSidW,
+            ConvertSecurityDescriptorToStringSecurityDescriptorW, ConvertSidToStringSidW,
+            ConvertStringSecurityDescriptorToSecurityDescriptorW, ConvertStringSidToSidW, GetNamedSecurityInfoW,
             SE_FILE_OBJECT, SetNamedSecurityInfoW,
         },
         CreateRestrictedToken, DACL_SECURITY_INFORMATION, DISABLE_MAX_PRIVILEGE, FreeSid, GetLengthSid,
         GetSecurityDescriptorDacl, GetSecurityDescriptorSacl, GetTokenInformation, LABEL_SECURITY_INFORMATION,
-        LUA_TOKEN, PROTECTED_DACL_SECURITY_INFORMATION, SECURITY_ATTRIBUTES, SID_AND_ATTRIBUTES, SetTokenInformation,
-        TOKEN_ADJUST_DEFAULT, TOKEN_ADJUST_GROUPS, TOKEN_ASSIGN_PRIMARY, TOKEN_DUPLICATE, TOKEN_GROUPS,
-        TOKEN_MANDATORY_LABEL, TOKEN_QUERY, TOKEN_USER, TokenGroups, TokenIntegrityLevel, TokenUser,
+        LUA_TOKEN, PROTECTED_DACL_SECURITY_INFORMATION, PSECURITY_DESCRIPTOR, SECURITY_ATTRIBUTES, SID_AND_ATTRIBUTES,
+        SetTokenInformation, TOKEN_ADJUST_DEFAULT, TOKEN_ADJUST_GROUPS, TOKEN_ASSIGN_PRIMARY, TOKEN_DUPLICATE,
+        TOKEN_GROUPS, TOKEN_MANDATORY_LABEL, TOKEN_QUERY, TOKEN_USER, TokenGroups, TokenIntegrityLevel, TokenUser,
+        UNPROTECTED_DACL_SECURITY_INFORMATION,
     },
     Storage::FileSystem::{
         CreateFileW, FILE_ATTRIBUTE_NORMAL, FILE_FLAG_FIRST_PIPE_INSTANCE, FILE_FLAG_OVERLAPPED, OPEN_EXISTING,
@@ -537,6 +539,127 @@ fn set_protected_dacl_and_sacl_in_home(alton_home: &Path, path: &Path, sddl: &st
     apply_sddl_security(path, sddl, true)
 }
 
+/// Removes explicit ACEs naming a specific AppContainer SID (`S-1-15-2-…`) from `dir`'s DACL.
+///
+/// Windows denies the per-plugin Restricted-SID Low-IL token on any directory whose DACL carries
+/// such an ACE, even when the user SID is granted full access. Earlier sandbox builds granted
+/// AppContainer profiles traverse ACEs on `<ALTON_HOME>` and `<ALTON_HOME>\plugins`; with those
+/// ACEs left behind, Node's startup `realpathSync` fails with `EPERM` on `lstat` and every Node
+/// plugin exits before its handshake. Inherited ACEs and the DACL's protection state are kept.
+fn strip_appcontainer_aces_in_home(alton_home: &Path, dir: &Path) -> Result<()> {
+    ensure_inside_alton_home(alton_home, dir)?;
+    let clean = strip_verbatim_prefix(dir);
+    let mut wide_path = to_wide_os(clean.as_os_str());
+    let mut sd: PSECURITY_DESCRIPTOR = ptr::null_mut();
+    let rc = unsafe {
+        GetNamedSecurityInfoW(
+            wide_path.as_ptr(),
+            SE_FILE_OBJECT,
+            DACL_SECURITY_INFORMATION,
+            ptr::null_mut(),
+            ptr::null_mut(),
+            ptr::null_mut(),
+            ptr::null_mut(),
+            &mut sd,
+        )
+    };
+    if rc == ERROR_FILE_NOT_FOUND || rc == ERROR_PATH_NOT_FOUND {
+        return Ok(());
+    }
+    if rc != ERROR_SUCCESS || sd.is_null() {
+        bail!("GetNamedSecurityInfoW failed on {}: {}", clean.display(), std::io::Error::from_raw_os_error(rc as i32));
+    }
+    let _sd_guard = LocalSidGuard(sd);
+
+    let mut sddl_ptr: *mut u16 = ptr::null_mut();
+    let ok = unsafe {
+        ConvertSecurityDescriptorToStringSecurityDescriptorW(
+            sd,
+            SDDL_REVISION_1,
+            DACL_SECURITY_INFORMATION,
+            &mut sddl_ptr,
+            ptr::null_mut(),
+        )
+    };
+    if ok == 0 || sddl_ptr.is_null() {
+        bail!("ConvertSecurityDescriptorToStringSecurityDescriptorW failed: {}", std::io::Error::last_os_error());
+    }
+    let _str_guard = LocalSidGuard(sddl_ptr.cast());
+    let len = (0..).take_while(|&i| unsafe { *sddl_ptr.add(i) } != 0).count();
+    let sddl = String::from_utf16_lossy(unsafe { std::slice::from_raw_parts(sddl_ptr, len) });
+
+    let Some(stripped) = without_appcontainer_aces(&sddl) else {
+        return Ok(());
+    };
+    let protected = dacl_is_protected(&stripped);
+    let wide_sddl = to_wide_str(&stripped);
+    let mut new_sd: PSECURITY_DESCRIPTOR = ptr::null_mut();
+    let ok = unsafe {
+        ConvertStringSecurityDescriptorToSecurityDescriptorW(
+            wide_sddl.as_ptr(),
+            SDDL_REVISION_1,
+            &mut new_sd,
+            ptr::null_mut(),
+        )
+    };
+    if ok == 0 || new_sd.is_null() {
+        bail!("could not rebuild DACL `{stripped}`: {}", std::io::Error::last_os_error());
+    }
+    let _new_sd_guard = LocalSidGuard(new_sd);
+    let mut dacl = ptr::null_mut();
+    let mut present: i32 = 0;
+    let mut defaulted: i32 = 0;
+    let got = unsafe { GetSecurityDescriptorDacl(new_sd, &mut present, &mut dacl, &mut defaulted) };
+    if got == 0 || present == 0 || dacl.is_null() {
+        bail!("GetSecurityDescriptorDacl failed for `{stripped}`");
+    }
+    let protection =
+        if protected { PROTECTED_DACL_SECURITY_INFORMATION } else { UNPROTECTED_DACL_SECURITY_INFORMATION };
+    let rc = unsafe {
+        SetNamedSecurityInfoW(
+            wide_path.as_mut_ptr(),
+            SE_FILE_OBJECT,
+            DACL_SECURITY_INFORMATION | protection,
+            ptr::null_mut(),
+            ptr::null_mut(),
+            dacl,
+            ptr::null_mut(),
+        )
+    };
+    if rc != ERROR_SUCCESS {
+        bail!("SetNamedSecurityInfoW failed on {}: {}", clean.display(), std::io::Error::from_raw_os_error(rc as i32));
+    }
+    Ok(())
+}
+
+/// Returns `sddl` with every non-inherited ACE for an AppContainer SID removed, or `None` when it
+/// has none.
+fn without_appcontainer_aces(sddl: &str) -> Option<String> {
+    let mut out = String::with_capacity(sddl.len());
+    let mut changed = false;
+    let mut rest = sddl;
+    while let Some(start) = rest.find('(') {
+        let Some(len) = rest[start..].find(')') else { break };
+        let ace = &rest[start..=start + len];
+        out.push_str(&rest[..start]);
+        let fields: Vec<&str> = ace[1..ace.len() - 1].split(';').collect();
+        let inherited = fields.get(1).is_some_and(|flags| flags.contains("ID"));
+        let appcontainer = fields.last().is_some_and(|sid| sid.starts_with("S-1-15-2-"));
+        if appcontainer && !inherited {
+            changed = true;
+        } else {
+            out.push_str(ace);
+        }
+        rest = &rest[start + len + 1..];
+    }
+    out.push_str(rest);
+    changed.then_some(out)
+}
+
+fn dacl_is_protected(sddl: &str) -> bool {
+    sddl.split_once("D:").is_some_and(|(_, dacl)| dacl.chars().take_while(|c| *c != '(').any(|c| c == 'P'))
+}
+
 /// Seals a private directory (such as `<ALTON_HOME>/plugins/secrets`) so Low-IL sandboxed
 /// plugins cannot read or write any files inside it.
 pub(super) fn seal_private_dir(dir: &Path) -> Result<()> {
@@ -617,6 +740,9 @@ fn seal_alton_home(alton_home: &Path, host_sids: &HostTokenSids, active_ac_sid: 
     }
 
     let plugins_dir = alton_home.join("plugins");
+    // Node's `realpathSync` stats every ancestor of the plugin code and data dirs.
+    strip_appcontainer_aces_in_home(alton_home, alton_home)?;
+    strip_appcontainer_aces_in_home(alton_home, &plugins_dir)?;
     if let Ok(entries) = std::fs::read_dir(&plugins_dir) {
         for entry in entries.flatten() {
             let path = entry.path();
@@ -645,9 +771,11 @@ fn seal_alton_home(alton_home: &Path, host_sids: &HostTokenSids, active_ac_sid: 
             // Allow restricted tokens to traverse and stat `plugins\data` (`0x001000a0` =
             // `SYNCHRONIZE | FILE_TRAVERSE | FILE_READ_ATTRIBUTES`, non-inheriting) so
             // `realpathSync(ALTON_PLUGIN_DATA_DIR)` works without allowing directory listing.
+            // AppContainer children get the same via ALL APPLICATION PACKAGES (`AC`): an ACE naming
+            // one AppContainer SID would deny every Restricted-SID plugin token on this shared dir.
             let mut parent_sddl = format!("D:P{}(A;;0x001000a0;;;WD)", build_host_full_access_aces(host_sids));
-            if let Some(ac_sid) = active_ac_sid {
-                parent_sddl.push_str(&format!("(A;;0x001000a0;;;{ac_sid})"));
+            if active_ac_sid.is_some() {
+                parent_sddl.push_str("(A;;0x001000a0;;;AC)");
             }
             parent_sddl.push_str(SDDL_LOW_TRAVERSE_PARENT_DIR);
             set_protected_dacl_and_sacl_in_home(alton_home, &data_root, &parent_sddl)?;
@@ -1596,5 +1724,91 @@ rl.on('line', async (line) => {
                 .unwrap();
         }
         let _ = std::fs::remove_dir_all(&tmp);
+    }
+}
+
+#[cfg(test)]
+mod legacy_appcontainer_ace_tests {
+    use tokio::io::AsyncReadExt;
+
+    use super::*;
+    use crate::host::plugins::manifest::{NetworkPermission, PermissionsSpec};
+
+    const LEGACY_AC_SID: &str = "S-1-15-2-1732125029-1172485447-455639235-2602297491-614206955-1411567730-2610280474";
+
+    #[test]
+    fn strips_only_explicit_appcontainer_aces() {
+        let sddl = format!(
+            "D:PAI(A;OICI;FA;;;SY)(A;;0x100020;;;{LEGACY_AC_SID})(A;OICIID;FA;;;{LEGACY_AC_SID})(A;;0x100020;;;S-1-15-3-1024-1)(A;;0x100020;;;AC)"
+        );
+        let stripped = without_appcontainer_aces(&sddl).expect("explicit AppContainer ACE must be removed");
+        assert_eq!(
+            stripped,
+            format!(
+                "D:PAI(A;OICI;FA;;;SY)(A;OICIID;FA;;;{LEGACY_AC_SID})(A;;0x100020;;;S-1-15-3-1024-1)(A;;0x100020;;;AC)"
+            )
+        );
+        assert!(dacl_is_protected(&stripped));
+        assert!(!dacl_is_protected("D:AI(A;OICIID;FA;;;SY)"));
+        assert_eq!(without_appcontainer_aces("D:AI(A;OICIID;FA;;;SY)"), None);
+    }
+
+    /// Earlier builds left `(A;;0x100020;;;<AppContainer SID>)` on `<ALTON_HOME>` and
+    /// `<ALTON_HOME>\plugins`, which made Node's startup `realpathSync` fail with `EPERM` under the
+    /// Restricted-SID token.
+    #[tokio::test]
+    async fn node_plugin_starts_when_home_has_legacy_appcontainer_ace() {
+        let tmp = std::env::temp_dir().join(format!("alton-win-legacy-ac-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&tmp);
+        let alton_home = tmp.join("alton-home");
+        let plugin_dir = alton_home.join("plugins").join("legacy-sim");
+        let data_dir = alton_home.join("plugins").join("data").join("legacy-sim");
+        std::fs::create_dir_all(&plugin_dir).unwrap();
+        std::fs::create_dir_all(&data_dir).unwrap();
+        std::fs::write(plugin_dir.join("server.mjs"), "process.stdout.write('ready\\n');\n").unwrap();
+
+        let host_sids = inspect_current_process_sids().unwrap();
+        let poisoned = format!(
+            "D:P{}(A;OICI;FA;;;{})(A;;0x100020;;;{LEGACY_AC_SID})",
+            build_host_full_access_aces(&host_sids),
+            host_sids.user_sid
+        );
+        for dir in [&alton_home, &alton_home.join("plugins")] {
+            set_protected_dacl_and_sacl_in_home(&alton_home, dir, &poisoned).unwrap();
+        }
+
+        let perms =
+            PermissionsSpec { network: NetworkPermission::Blocked, filesystem: "none".into(), secrets: Vec::new() };
+        let paths = SandboxPaths {
+            alton_home: &alton_home,
+            plugin_dir: &plugin_dir,
+            data_dir: &data_dir,
+            workspace_roots: &[],
+        };
+        let env = BTreeMap::new();
+        let cfg = SpawnConfig {
+            plugin_id: "legacy-sim",
+            program: "node",
+            args: &["server.mjs".into()],
+            current_dir: &plugin_dir,
+            env: &env,
+            extra_env: &[],
+            permissions: &perms,
+            paths: &paths,
+        };
+        let mut child = spawn_sandboxed(&cfg).expect("spawn node plugin");
+        let mut stdout_text = String::new();
+        let mut stderr_text = String::new();
+        tokio::time::timeout(std::time::Duration::from_secs(10), async {
+            child.stdout.read_to_string(&mut stdout_text).await.unwrap();
+            child.stderr.read_to_string(&mut stderr_text).await.unwrap();
+        })
+        .await
+        .expect("node plugin must exit promptly");
+        child.handle.kill_and_wait().await;
+        drop(child.tree);
+        let _ = std::fs::remove_dir_all(&tmp);
+
+        assert_eq!(stdout_text.trim(), "ready", "node plugin failed to start (stderr: `{stderr_text}`)");
     }
 }
