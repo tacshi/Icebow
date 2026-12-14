@@ -93,14 +93,7 @@ impl Host {
                 .map(|o| o.canvas.clone())
         });
         if let Some(slug) = canvas_slug {
-            let rev = self.canvas_arrived.get_untracked().map_or(1, |(_, _, _, _, r)| r.saturating_add(1));
-            self.canvas_arrived.set(Some((
-                alton_proto::CanvasScope::Host,
-                plugin_id.to_owned(),
-                slug,
-                alton_proto::CanvasFocus::Auto,
-                rev,
-            )));
+            self.queue_canvas_open(CanvasKey::new(alton_proto::CanvasScope::Host, plugin_id.to_owned(), slug));
         }
     }
 
