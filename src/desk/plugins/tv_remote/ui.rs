@@ -534,7 +534,7 @@ pub(crate) fn remote_hud_overlay(plugin: TvRemotePlugin) -> impl IntoElement {
                                 SharedString::from("Glance / New session / Navigate mode")
                             }))
                             .child(hud_legend_row("TV / 2\u{00d7}TV / Hold TV", || {
-                                SharedString::from("Right Stage / Zoom Stage / Stage scroll")
+                                SharedString::from("Toggle PR (or Stage) / Zoom Stage / Stage scroll")
                             }))
                             .child(hud_legend_row("\u{25b2}\u{25bc}\u{25c0}\u{25b6}", dpad_desc))
                             .child(hud_legend_row("OK / Hold OK", ok_desc))

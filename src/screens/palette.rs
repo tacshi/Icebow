@@ -1,6 +1,6 @@
 use std::rc::Rc;
 
-use alton_proto::{Call, GitHubKind, ProjectId, SessionId, SessionState, SessionSummary};
+use alton_proto::{Call, ProjectId, SessionId, SessionState, SessionSummary};
 use nsh_base::{input, theme};
 use nsh_core::{keymap::When, prelude::*};
 
@@ -372,7 +372,7 @@ impl SessionResults {
             .changes
             .as_ref()
             .map(|c| if c.files == 1 { "1 changed file".to_owned() } else { format!("{} changed files", c.files) });
-        let pull_request = session.links.iter().rev().find(|link| link.kind == GitHubKind::PullRequest).map(|link| {
+        let pull_request = super::tray::primary_pull_request(session).map(|link| {
             if link.title.is_empty() {
                 format!("PR #{}", link.number)
             } else {
@@ -856,9 +856,9 @@ fn run_entry(entry: &Entry, actions: Actions, hosts: &[Host]) {
             CommandId::OpenPullRequest => {
                 let host = desk.current();
                 if let Some(session) = host.open_session()
-                    && let Some(link) = session.links.iter().rev().find(|l| l.kind == GitHubKind::PullRequest)
+                    && let Some(link) = super::tray::primary_pull_request(&session)
                 {
-                    github::open_link(host, gh, link, &session);
+                    github::open_link(host, gh, &link, &session);
                 }
             }
             CommandId::OpenFiles => {

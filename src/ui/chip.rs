@@ -269,7 +269,7 @@ pub fn pull_request_chip(
         .flex_row()
         .flex_shrink(1.0)
         .min_w(px(0.0))
-        .max_w(px(180.0))
+        .max_w(px(if is_desktop() { 236.0 } else { 180.0 }))
         .items_center()
         .gap_1p5()
         .px_2()

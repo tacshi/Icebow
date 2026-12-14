@@ -40,7 +40,7 @@ use super::{
 use crate::{
     desk::{Desk, DeskRequest},
     host::Host,
-    keybindings::{ActionId, NavHandlers, NavMode, NavPriority, NavZone, focus_scope},
+    keybindings::{ActionId, LastInput, NavHandlers, NavMode, NavPriority, NavZone, focus_scope},
     stage::SurfaceId,
     ui::{
         BarTitle, HostGlowInput, Icon, Ink, LineField, NavFocusable, OpenLink, PaneSwipes, QuoteCover, STRONG, Top,
@@ -969,16 +969,42 @@ fn screen(desk: Desk, open: Open, ways: Ways) -> impl IntoElement {
         });
         kb.register_action(ActionId::SessionPr, move || {
             let host = untracked(|| desk.current());
-            if let Some(session) = untracked(|| host.open_session())
-                && let Some(link) = session.links.iter().rev().find(|l| l.kind == alton_proto::GitHubKind::PullRequest)
+            if untracked(|| host.github_enabled())
+                && let Some(session) = untracked(|| host.open_session())
+                && let Some(link) = tray::primary_pull_request(&session)
             {
                 let _ = plugins.dismiss_overlay();
                 desk.set_glancing(false);
-                github::open_link(host, ways.gh, link, &session);
-                true
-            } else {
-                false
+                let showing_same_pr = untracked(|| {
+                    right_stage.is_open()
+                        && right_stage.primary() == Some(SurfaceId::github())
+                        && right_stage.opened_github_item().is_some_and(|item| {
+                            item.kind == alton_proto::GitHubKind::PullRequest && item.number == link.number
+                        })
+                });
+                if showing_same_pr {
+                    right_stage.close_opened_github_item();
+                } else {
+                    if kb.nav().mode_untracked() == NavMode::Navigate {
+                        kb.nav().set_mode(NavMode::Session);
+                    }
+                    github::open_link(host, ways.gh, &link, &session);
+                }
+                return true;
             }
+            if matches!(untracked(|| kb.last_input()), LastInput::Plugin(_)) {
+                let _ = plugins.dismiss_overlay();
+                desk.set_glancing(false);
+                if untracked(|| right_stage.is_open()) {
+                    right_stage.close();
+                    return true;
+                }
+                if right_stage.reopen_last() {
+                    return true;
+                }
+                return kb.dispatch_action(ActionId::StageToggleTerminal);
+            }
+            false
         });
         kb.register_action(ActionId::FeedScrollUp, move || kb.scroll_feed(-240.0));
         kb.register_action(ActionId::FeedScrollDown, move || kb.scroll_feed(240.0));

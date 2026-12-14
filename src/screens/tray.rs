@@ -15,13 +15,13 @@ use super::{github, panels::background, preview};
 use crate::{
     desk::Desk,
     host::Host,
-    keybindings::{NavMode, NavZone, focus_scope},
+    keybindings::{ActionId, NavMode, NavZone, focus_scope},
     stage::{Stage, SurfaceId},
     timeline,
     ui::{
         BarButton, Corner, Icon, Ink, NavFocusable, PullRequestChipStatus, Running, STRONG, Size, Type, Variant,
-        button as ui_button, corner, dialog_frame, file_size, fingers, glyph_tile, icon, icon_of, ink, label,
-        pull_request_chip, running_chip, tile_row,
+        action_badge, bindable, button as ui_button, corner, dialog_frame, file_size, fingers, glyph_tile, icon,
+        icon_of, ink, label, pull_request_chip, running_chip, tile_row,
     },
 };
 
@@ -794,6 +794,23 @@ fn pull_requests(session: &SessionSummary) -> Vec<GitHubLink> {
     all
 }
 
+/// Primary pull request for a session — the one toggled by `ActionId::SessionPr` (`Tap TV`) and
+/// shown with an inline shortcut badge when remote/shortcut badges are active. Prefers the latest
+/// open pull request over already-merged or closed ones, falling back to the latest linked PR.
+pub(super) fn primary_pull_request(session: &SessionSummary) -> Option<GitHubLink> {
+    let prs = pull_requests(session);
+    let is_inactive = |pr: &GitHubLink| {
+        pr.state.eq_ignore_ascii_case("merged")
+            || pr.state.eq_ignore_ascii_case("closed")
+            || session
+                .ci
+                .as_ref()
+                .filter(|ci| ci.pr.as_ref().is_some_and(|p| p.number == pr.number))
+                .is_some_and(|ci| ci.state == CiState::Merged)
+    };
+    prs.iter().rev().find(|pr| !is_inactive(pr)).or_else(|| prs.last()).cloned()
+}
+
 fn pull_request_chip_state(session: &SessionSummary, pr: &GitHubLink) -> (PullRequestChipStatus, String) {
     let watch = session.pr_watch.as_ref().filter(|w| w.number == pr.number);
     let watch_offer = watch.and_then(|w| w.pending_offer.as_ref());
@@ -923,6 +940,13 @@ pub(super) fn running(host: Host, gh: github::Open, id: SessionId) -> impl IntoE
                 if host.github_enabled() { of().as_ref().map(pull_requests).unwrap_or_default() } else { Vec::new() }
             },
         );
+    let primary_pr = computed(move || {
+        if host.github_enabled() {
+            of().as_ref().and_then(primary_pull_request).map(|pr| (pr.repo, pr.number))
+        } else {
+            None
+        }
+    });
     let checks = when(
         move || branch_ci.with(Option::is_some),
         move || {
@@ -952,6 +976,9 @@ pub(super) fn running(host: Host, gh: github::Open, id: SessionId) -> impl IntoE
         |pr: &GitHubLink| (pr.repo.clone(), pr.number),
         move |entry, idx| {
             let pr_number = entry.with_untracked(|pr| pr.number);
+            let pr_key = stored(entry.with_untracked(|pr| (pr.repo.clone(), pr.number)));
+            let is_primary =
+                move || is_desktop() && pane_focusable() && primary_pr.with(|p| pr_key.with(|k| p.as_ref() == Some(k)));
             let is_running = computed(move || {
                 ci.with(|ci| ci.as_ref().and_then(|c| c.pr.as_ref()).is_some_and(|p| p.number == pr_number))
             });
@@ -981,11 +1008,14 @@ pub(super) fn running(host: Host, gh: github::Open, id: SessionId) -> impl IntoE
                             .unwrap_or_else(|| format!("PR #{pr_number} \u{b7} Running")),
                         )
                     };
-                    running_chip(Running::Checks, "Checks", says, || None)
-                        .test_id("open-pull-request")
-                        .on_press(open_this)
-                        .nav_focus_scoped_when(NavZone::Session, 2, order, true, pane_focusable, on_activate)
-                        .into_element()
+                    bindable(
+                        ActionId::SessionPr,
+                        running_chip(Running::Checks, "Checks", says, || None)
+                            .test_id("open-pull-request")
+                            .on_press(open_this)
+                            .child(action_badge(ActionId::SessionPr, false, is_primary))
+                            .nav_focus_scoped_when(NavZone::Session, 2, order, true, pane_focusable, on_activate),
+                    )
                 } else {
                     let chip = computed(move || {
                         let link = entry.get();
@@ -994,11 +1024,14 @@ pub(super) fn running(host: Host, gh: github::Open, id: SessionId) -> impl IntoE
                     });
                     let status = move || chip.with(|(status, _)| *status);
                     let says = move || SharedString::from(chip.with(|(_, says)| says.clone()));
-                    pull_request_chip(status, says)
-                        .test_id("open-pull-request")
-                        .on_press(open_this)
-                        .nav_focus_scoped_when(NavZone::Session, 2, order, true, pane_focusable, on_activate)
-                        .into_element()
+                    bindable(
+                        ActionId::SessionPr,
+                        pull_request_chip(status, says)
+                            .test_id("open-pull-request")
+                            .on_press(open_this)
+                            .child(action_badge(ActionId::SessionPr, false, is_primary))
+                            .nav_focus_scoped_when(NavZone::Session, 2, order, true, pane_focusable, on_activate),
+                    )
                 }
             })
         },
@@ -1601,5 +1634,52 @@ mod tests {
         let merged = merge_session_rows(rows(&s), art_rows);
         let labels: Vec<String> = merged.iter().map(|r| r.kind.name().to_string()).collect();
         assert_eq!(labels, vec!["Changes", "Files", "implementation_plan.md", "walkthrough.md", "Attached"]);
+    }
+
+    #[test]
+    fn primary_pull_request_prefers_latest_open_pr_and_falls_back_to_latest() {
+        let mut s = session();
+        assert!(primary_pull_request(&s).is_none());
+
+        let mk = |number: u64, state: &str| GitHubLink {
+            kind: GitHubKind::PullRequest,
+            number,
+            title: format!("PR {number}"),
+            url: format!("https://github.com/org/repo/pull/{number}"),
+            state: state.to_owned(),
+            repo: "org/repo".to_owned(),
+            head_sha: None,
+            draft: false,
+        };
+
+        // Older open PR is preferred over a newer merged or closed PR.
+        s.links = vec![mk(101, "open"), mk(102, "merged"), mk(103, "closed")];
+        assert_eq!(primary_pull_request(&s).map(|pr| pr.number), Some(101));
+
+        // Among multiple open PRs, pick the latest open one.
+        s.links.push(mk(104, "open"));
+        assert_eq!(primary_pull_request(&s).map(|pr| pr.number), Some(104));
+
+        // When all linked PRs are merged/closed, fall back to the latest one.
+        s.links = vec![mk(201, "merged"), mk(202, "closed")];
+        assert_eq!(primary_pull_request(&s).map(|pr| pr.number), Some(202));
+
+        // Also recognizes PRs tracked only via pr_watch.
+        s.links.clear();
+        s.pr_watch = Some(PrWatchState {
+            number: 305,
+            url: "https://github.com/org/repo/pull/305".to_owned(),
+            auto_wake: true,
+            head_sha: "abc123".to_owned(),
+            conflicts: false,
+            mergeable: Mergeability::Mergeable,
+            ready_to_merge: true,
+            unaddressed_comments: 0,
+            wake_count: 0,
+            wake_limit: 0,
+            awaiting_approval: Vec::new(),
+            pending_offer: None,
+        });
+        assert_eq!(primary_pull_request(&s).map(|pr| pr.number), Some(305));
     }
 }

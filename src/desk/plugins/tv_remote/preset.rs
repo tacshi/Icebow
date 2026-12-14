@@ -65,6 +65,7 @@ fn default_tv_remote(action: ActionId) -> Vec<Binding> {
         ActionId::SessionPrev => vec![tap(RemoteButton::VolUp), k("pageup")],
         ActionId::SessionNext => Vec::new(),
         ActionId::SessionNew => vec![double(RemoteButton::Home)],
+        ActionId::SessionPr => vec![tap(RemoteButton::Tv)],
         ActionId::NavGlance => vec![tap(RemoteButton::Home), k("f1"), k("home")],
         ActionId::NavBack => vec![tap(RemoteButton::Back), k("escape"), k("backspace")],
         ActionId::NavDismiss => vec![tap(RemoteButton::Back), k("escape"), k("backspace")],
@@ -80,7 +81,6 @@ fn default_tv_remote(action: ActionId) -> Vec<Binding> {
         ActionId::ComposerSend => vec![tap(RemoteButton::Ok), k("enter")],
         ActionId::ComposerStop => vec![tap(RemoteButton::Power)],
         ActionId::ComposerTalk => vec![tap(RemoteButton::Mic)],
-        ActionId::StageToggleTerminal => vec![tap(RemoteButton::Tv)],
         ActionId::StageToggleFull => vec![double(RemoteButton::Tv)],
         _ => Vec::new(),
     }
