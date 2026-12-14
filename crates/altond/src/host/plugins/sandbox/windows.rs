@@ -7,22 +7,24 @@
 //! - **Zero User-Repository Mutation:** Every `SetNamedSecurityInfoW` call is strictly confined to
 //!   `<ALTON_HOME>` (`ensure_inside_alton_home`); user git repositories and `$USERPROFILE`
 //!   folders are never relabeled or modified.
-//! - **AppContainer (`filesystem: "none"` + `network: false`):** Dynamically loads
-//!   `CreateAppContainerProfile` / `DeriveAppContainerSidFromAppContainerName` from `userenv.dll`
-//!   and spawns with `PROC_THREAD_ATTRIBUTE_SECURITY_CAPABILITIES` (`CapabilityCount = 0`) when the
-//!   resolved runtime binary lives in a system-accessible location (`%ProgramFiles%`, `%SystemRoot%`),
-//!   giving kernel-enforced `afd.sys` network blocking and `%USERPROFILE%` isolation.
+//! - **AppContainer (non-Node native binaries, `filesystem: "none"` + `network: false`):**
+//!   Dynamically loads `CreateAppContainerProfile` / `DeriveAppContainerSidFromAppContainerName`
+//!   from `userenv.dll` and spawns with `PROC_THREAD_ATTRIBUTE_SECURITY_CAPABILITIES`
+//!   (`CapabilityCount = 0`) when a non-Node native binary lives in a system-accessible location,
+//!   giving kernel-enforced `afd.sys` network blocking and `%USERPROFILE%` isolation without
+//!   modifying any ACL on `<ALTON_HOME>`'s root or `worktrees`.
 //! - **Per-Plugin Restricted-SID Low-Integrity Token:** Derives a unique deterministic SID
-//!   (`S-1-5-99-…`) per plugin ID and passes `SidsToRestrict` to `CreateRestrictedToken` alongside
-//!   Low Mandatory Integrity (`S-1-16-4096`). Combined with Protected DACLs on
+//!   (`S-1-5-99-…`) per plugin ID and passes `SidsToRestrict` (including `S-1-5-12` and the
+//!   current logon SID so DLL initialization succeeds cleanly) to `CreateRestrictedToken`
+//!   alongside Low Mandatory Integrity (`S-1-16-4096`). Combined with Protected DACLs on
 //!   `<ALTON_HOME>\plugins\data\<id>` and `<ALTON_HOME>\plugins\<id>` (and non-inheriting
 //!   traverse-only access on `<ALTON_HOME>\plugins\data`), concurrent plugins cannot read or write
 //!   each other's `plugins\data\*` or code folders while `altond` retains full access.
-//! - **Fail-Closed Network Enforcement:** When `permissions.network` is blocked and AppContainer
-//!   cannot be used (e.g. `worktree_read` without mutating user repository ACLs, or a user-profile
-//!   `node.exe`), Node.js runtimes preload a read-only network/subprocess lockdown script inside
-//!   `<ALTON_HOME>\plugins\.alton-no-net.cjs`, and arbitrary non-Node native binaries fail closed
-//!   rather than running with open WinSock.
+//! - **Fail-Closed Network Enforcement:** When `permissions.network` is blocked for Node.js
+//!   (whose startup `realpathSync` calls `lstat` on `C:\` and `%USERPROFILE%`, which AppContainer
+//!   denies without mutating host ACLs), Node.js runtimes preload a read-only network/subprocess
+//!   lockdown script inside `<ALTON_HOME>\plugins\.alton-no-net.cjs` (synced to ESM built-ins),
+//!   and arbitrary non-Node native binaries fail closed rather than running with open WinSock.
 //! - **Hardened Job Object & Handle Hygiene:** Assigns the suspended child to a Job Object with
 //!   `KILL_ON_JOB_CLOSE`, `DIE_ON_UNHANDLED_EXCEPTION`, and all eight `JOB_OBJECT_UILIMIT_*`
 //!   restrictions, restricting inherited handles to the three stdio pipes.
@@ -34,7 +36,7 @@ use std::{
     path::{Path, PathBuf},
     ptr,
     sync::{
-        OnceLock,
+        Mutex, OnceLock,
         atomic::{AtomicU64, Ordering},
     },
 };
@@ -153,10 +155,16 @@ for (const m of ['node:http2', 'http2']) {
 for (const m of ['node:dns', 'dns']) {
   const dns = require(m);
   dns.lookup = denyCb;
+  dns.lookupService = denyCb;
   dns.resolve = denyCb;
+  dns.resolve4 = denyCb;
+  dns.resolve6 = denyCb;
   if (dns.promises) {
     dns.promises.lookup = denyPromise;
+    dns.promises.lookupService = denyPromise;
     dns.promises.resolve = denyPromise;
+    dns.promises.resolve4 = denyPromise;
+    dns.promises.resolve6 = denyPromise;
   }
 }
 for (const m of ['node:child_process', 'child_process']) {
@@ -167,9 +175,14 @@ for (const m of ['node:child_process', 'child_process']) {
 }
 if (typeof globalThis.fetch === 'function') globalThis.fetch = denyPromise;
 if (typeof globalThis.WebSocket === 'function') globalThis.WebSocket = function () { throw err(); };
+try {
+  const mod = require('node:module');
+  if (typeof mod.syncBuiltinESMExports === 'function') mod.syncBuiltinESMExports();
+} catch {}
 "#;
 
 static PIPE_SEQ: AtomicU64 = AtomicU64::new(1);
+static ACL_SEAL_LOCK: Mutex<()> = Mutex::new(());
 
 #[link(name = "kernel32")]
 unsafe extern "system" {
@@ -355,10 +368,14 @@ fn sid_to_string(sid: *mut std::ffi::c_void) -> Option<String> {
 
 struct HostTokenSids {
     user_sid: String,
-    /// Enabled logon/session SIDs (`S-1-5-5-X-Y`, `IU`, `SU`, `BG`, `NU`) present in `altond`'s
+    /// Enabled non-logon session SIDs (`IU`, `SU`, `BG`, `NU`, or `LOCAL`) present in `altond`'s
     /// normal token and omitted from `SidsToRestrict`, so Protected DACLs on `plugins\data\<id>`
     /// always grant full access to `altond` while isolating sibling plugins from each other.
     host_session_sids: Vec<String>,
+    /// Current logon session SID(s) (`S-1-5-5-X-Y`), included in `SidsToRestrict` so child
+    /// processes can open the session window station/desktop during DLL initialization instead of
+    /// failing with `STATUS_DLL_INIT_FAILED` (`0xC0000142`).
+    logon_sids: Vec<String>,
 }
 
 fn inspect_current_process_sids() -> Result<HostTokenSids> {
@@ -391,6 +408,7 @@ fn inspect_current_process_sids() -> Result<HostTokenSids> {
         GetTokenInformation(proc_token.raw(), TokenGroups, ptr::null_mut(), 0, &mut groups_len);
     }
     let mut host_session_sids = Vec::new();
+    let mut logon_sids = Vec::new();
     if groups_len > 0 {
         let mut groups_buf = vec![0u8; groups_len as usize];
         let got_groups = unsafe {
@@ -413,15 +431,32 @@ fn inspect_current_process_sids() -> Result<HostTokenSids> {
                 }
                 let Some(s) = sid_to_string(g.Sid) else { continue };
                 let is_logon = (g.Attributes & SE_GROUP_LOGON_ID) != 0 || s.starts_with("S-1-5-5-");
+                if is_logon {
+                    if !logon_sids.contains(&s) {
+                        logon_sids.push(s);
+                    }
+                    continue;
+                }
                 let is_session_well_known = matches!(s.as_str(), "S-1-5-4" | "S-1-5-6" | "S-1-5-3" | "S-1-5-2");
-                if (is_logon || is_session_well_known) && !host_session_sids.contains(&s) {
+                if is_session_well_known && !host_session_sids.contains(&s) {
                     host_session_sids.push(s);
+                }
+            }
+            if host_session_sids.is_empty() {
+                for g in groups {
+                    if (g.Attributes & SE_GROUP_ENABLED) == 0 {
+                        continue;
+                    }
+                    let Some(s) = sid_to_string(g.Sid) else { continue };
+                    if matches!(s.as_str(), "S-1-2-0" | "S-1-5-15") && !host_session_sids.contains(&s) {
+                        host_session_sids.push(s);
+                    }
                 }
             }
         }
     }
 
-    Ok(HostTokenSids { user_sid, host_session_sids })
+    Ok(HostTokenSids { user_sid, host_session_sids, logon_sids })
 }
 
 fn apply_sddl_security(path: &Path, sddl: &str, apply_protected_dacl: bool) -> Result<()> {
@@ -510,7 +545,13 @@ pub(super) fn seal_private_dir(dir: &Path) -> Result<()> {
 
 fn build_host_full_access_aces(host_sids: &HostTokenSids) -> String {
     let mut aces = String::from("(A;OICI;FA;;;SY)(A;OICI;FA;;;BA)");
+    let mut granted: Vec<&str> = vec!["S-1-5-4", "S-1-5-6", "S-1-5-3", "S-1-5-2"];
     for sid in &host_sids.host_session_sids {
+        if !granted.contains(&sid.as_str()) {
+            granted.push(sid.as_str());
+        }
+    }
+    for sid in granted {
         aces.push_str(&format!("(A;OICI;FA;;;{sid})"));
     }
     aces
@@ -601,11 +642,12 @@ fn seal_alton_home(alton_home: &Path, host_sids: &HostTokenSids, active_ac_sid: 
     let data_root = plugins_dir.join("data");
     if data_root.is_dir() {
         if !host_sids.host_session_sids.is_empty() {
-            // Allow restricted tokens to traverse `plugins\data\<own_id>` (`0x00100020` =
-            // `SYNCHRONIZE | FILE_TRAVERSE`, non-inheriting) without listing `plugins\data`.
-            let mut parent_sddl = format!("D:P{}(A;;0x00100020;;;WD)", build_host_full_access_aces(host_sids));
+            // Allow restricted tokens to traverse and stat `plugins\data` (`0x001000a0` =
+            // `SYNCHRONIZE | FILE_TRAVERSE | FILE_READ_ATTRIBUTES`, non-inheriting) so
+            // `realpathSync(ALTON_PLUGIN_DATA_DIR)` works without allowing directory listing.
+            let mut parent_sddl = format!("D:P{}(A;;0x001000a0;;;WD)", build_host_full_access_aces(host_sids));
             if let Some(ac_sid) = active_ac_sid {
-                parent_sddl.push_str(&format!("(A;;0x00100020;;;{ac_sid})"));
+                parent_sddl.push_str(&format!("(A;;0x001000a0;;;{ac_sid})"));
             }
             parent_sddl.push_str(SDDL_LOW_TRAVERSE_PARENT_DIR);
             set_protected_dacl_and_sacl_in_home(alton_home, &data_root, &parent_sddl)?;
@@ -617,23 +659,6 @@ fn seal_alton_home(alton_home: &Path, host_sids: &HostTokenSids, active_ac_sid: 
                 if entry.file_type().is_ok_and(|t| t.is_dir()) {
                     let sib_id = entry.file_name().to_string_lossy().into_owned();
                     let _ = isolate_plugin_data_dir(alton_home, &entry.path(), &sib_id, host_sids, None);
-                }
-            }
-        }
-    }
-
-    if let Some(ac_sid) = active_ac_sid {
-        // Grant non-inheriting FILE_TRAVERSE on `<ALTON_HOME>` and `<ALTON_HOME>\plugins` when
-        // AppContainer is used, without opening directory listings or modifying anything outside `<ALTON_HOME>`.
-        if !host_sids.host_session_sids.is_empty() {
-            for ancestor in [alton_home, plugins_dir.as_path()] {
-                if ancestor.is_dir() {
-                    let sddl = format!(
-                        "D:P{}(A;OICI;FA;;;{})(A;;0x00100020;;;{ac_sid})",
-                        build_host_full_access_aces(host_sids),
-                        host_sids.user_sid
-                    );
-                    let _ = set_protected_dacl_and_sacl_in_home(alton_home, ancestor, &sddl);
                 }
             }
         }
@@ -694,8 +719,13 @@ fn create_low_integrity_token(plugin_id: Option<&str>, host_sids: Option<&HostTo
         && !hs.host_session_sids.is_empty()
     {
         let plugin_sid_str = derive_plugin_restricted_sid_string(pid);
-        for s in [hs.user_sid.as_str(), "S-1-1-0", "S-1-5-32-545", "S-1-5-11", plugin_sid_str.as_str()] {
+        for s in [hs.user_sid.as_str(), "S-1-1-0", "S-1-5-32-545", "S-1-5-11", "S-1-5-12", plugin_sid_str.as_str()] {
             let guard = convert_sid(s)?;
+            restricted_attrs.push(SID_AND_ATTRIBUTES { Sid: guard.0, Attributes: 0 });
+            sid_guards.push(guard);
+        }
+        for logon in &hs.logon_sids {
+            let guard = convert_sid(logon)?;
             restricted_attrs.push(SID_AND_ATTRIBUTES { Sid: guard.0, Attributes: 0 });
             sid_guards.push(guard);
         }
@@ -1271,19 +1301,25 @@ pub(super) fn spawn_sandboxed(cfg: &SpawnConfig<'_>) -> Result<SpawnedChild> {
     let resolved = resolve_program(cfg.program, &clean_cwd, &child_env)?;
     let job = create_hardened_job()?;
 
-    // 1. Prefer kernel AppContainer (`CapabilityCount = 0`) when `network` is blocked and
-    //    `filesystem == "none"` on a system-accessible runtime so `afd.sys` blocks all WinSock
-    //    without touching any ACL outside `<ALTON_HOME>`.
+    // 1. Prefer kernel AppContainer (`CapabilityCount = 0`) for non-Node native binaries when
+    //    `network` is blocked and `filesystem == "none"`. Node.js is excluded because Node's
+    //    startup `realpathSync` calls `lstat` on `C:\` and `%USERPROFILE%`, which AppContainer
+    //    denies without mutating host ACLs; Node.js uses the Low-IL Restricted-SID sandbox +
+    //    read-only `.alton-no-net.cjs` preload below.
     let try_ac = net_blocked
         && fs_mode == FsMode::None
+        && !is_node_exe(&resolved)
         && !is_batch_script(&resolved)
         && is_system_accessible_exe(&resolved, cfg.paths.plugin_dir)
         && args_stay_within_plugin(cfg.args, cfg.paths.plugin_dir, cfg.paths.data_dir);
 
     let mut spawned_opt = None;
     if try_ac && let Some((ac_guard, ac_sid_str)) = ensure_appcontainer_sid(cfg.plugin_id, cfg.paths.alton_home) {
-        seal_alton_home(cfg.paths.alton_home, &host_sids, Some(&ac_sid_str))?;
-        prepare_sandbox_writable_dirs(cfg.plugin_id, cfg.paths, &host_sids, Some(&ac_sid_str))?;
+        {
+            let _acl_guard = ACL_SEAL_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+            seal_alton_home(cfg.paths.alton_home, &host_sids, Some(&ac_sid_str))?;
+            prepare_sandbox_writable_dirs(cfg.plugin_id, cfg.paths, &host_sids, Some(&ac_sid_str))?;
+        }
         let (app_path, cmdline) = build_windows_cmdline(&resolved, cfg.args, &child_env);
         let mut caps = SecurityCapabilities {
             app_container_sid: ac_guard.0,
@@ -1296,28 +1332,31 @@ pub(super) fn spawn_sandboxed(cfg: &SpawnConfig<'_>) -> Result<SpawnedChild> {
         }
     }
 
-    // 2. Per-plugin Restricted-SID Low-Integrity token fallback (or primary mode when `network` is
-    //    permitted / `worktree_read` accesses user repositories without mutating their ACLs).
+    // 2. Per-plugin Restricted-SID Low-Integrity token fallback (or primary mode for Node.js,
+    //    permitted network, or `worktree_read` accessing user repositories without mutating ACLs).
     let (pi, stdin_srv, stdout_srv, stderr_srv) = match spawned_opt {
         Some(ok) => ok,
         None => {
             let mut effective_args: Vec<String> = cfg.args.to_vec();
-            if net_blocked {
-                if is_node_exe(&resolved) {
-                    let preload = ensure_node_no_net_preload(cfg.paths.alton_home)?;
-                    let mut with_preload = vec!["--require".to_owned(), preload.to_string_lossy().into_owned()];
-                    with_preload.extend(effective_args);
-                    effective_args = with_preload;
-                } else {
-                    bail!(
-                        "Plugin `{}` requests `permissions.network: false` with native executable `{}` in a configuration where Windows AppContainer network isolation cannot launch it; refusing to run with open WinSock unless `{SANDBOX_ENV}=off` is set explicitly.",
-                        cfg.plugin_id,
-                        resolved.display()
-                    );
+            {
+                let _acl_guard = ACL_SEAL_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+                if net_blocked {
+                    if is_node_exe(&resolved) {
+                        let preload = ensure_node_no_net_preload(cfg.paths.alton_home)?;
+                        let mut with_preload = vec!["--require".to_owned(), preload.to_string_lossy().into_owned()];
+                        with_preload.extend(effective_args);
+                        effective_args = with_preload;
+                    } else {
+                        bail!(
+                            "Plugin `{}` requests `permissions.network: false` with native executable `{}` in a configuration where Windows AppContainer network isolation cannot launch it; refusing to run with open WinSock unless `{SANDBOX_ENV}=off` is set explicitly.",
+                            cfg.plugin_id,
+                            resolved.display()
+                        );
+                    }
                 }
+                seal_alton_home(cfg.paths.alton_home, &host_sids, None)?;
+                prepare_sandbox_writable_dirs(cfg.plugin_id, cfg.paths, &host_sids, None)?;
             }
-            seal_alton_home(cfg.paths.alton_home, &host_sids, None)?;
-            prepare_sandbox_writable_dirs(cfg.plugin_id, cfg.paths, &host_sids, None)?;
             let token = create_low_integrity_token(Some(cfg.plugin_id), Some(&host_sids))?;
             let (app_path, cmdline) = build_windows_cmdline(&resolved, &effective_args, &child_env);
             spawn_with_attributes(Some(token.raw()), None, &app_path, &cmdline, &clean_cwd, &child_env)?
@@ -1356,4 +1395,206 @@ pub(super) fn spawn_sandboxed(cfg: &SpawnConfig<'_>) -> Result<SpawnedChild> {
         handle: super::ChildHandle::from_windows(WindowsChildHandle { process: Some(child_proc) }),
         sandboxed: true,
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+    use super::*;
+    use crate::host::plugins::manifest::{NetworkPermission, PermissionsSpec};
+
+    #[tokio::test]
+    async fn node_fs_none_net_blocked_runs_stdio_rpc_and_blocks_esm_network_and_spawn() {
+        let tmp = std::env::temp_dir().join(format!("alton-win-nonet-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&tmp);
+        let alton_home = tmp.join("alton-home");
+        let plugin_dir = alton_home.join("plugins").join("goals-sim");
+        let data_dir = alton_home.join("plugins").join("data").join("goals-sim");
+        let sibling_data_dir = alton_home.join("plugins").join("data").join("sibling");
+        std::fs::create_dir_all(&plugin_dir).unwrap();
+        std::fs::create_dir_all(&data_dir).unwrap();
+        std::fs::create_dir_all(&sibling_data_dir).unwrap();
+        std::fs::write(alton_home.join("altond.local"), "secret").unwrap();
+        std::fs::write(sibling_data_dir.join("kv.json"), r#"{"k":"v"}"#).unwrap();
+
+        std::fs::write(
+            plugin_dir.join("server.mjs"),
+            r#"import fs from 'node:fs';
+import net from 'node:net';
+import { request as httpRequest } from 'node:http';
+import { spawn as cpSpawn } from 'node:child_process';
+import { createInterface } from 'node:readline';
+
+const rl = createInterface({ input: process.stdin, crlfDelay: Infinity });
+rl.on('line', async (line) => {
+  const msg = JSON.parse(line);
+  const res = {
+    echo: msg.ping,
+    dataRealpathOk: false,
+    netBlocked: false,
+    httpBlocked: false,
+    fetchBlocked: false,
+    spawnBlocked: false,
+    siblingBlocked: false,
+    localBlocked: false,
+  };
+  try {
+    res.dataRealpathOk = Boolean(fs.realpathSync(process.env.ALTON_PLUGIN_DATA_DIR));
+  } catch {}
+  try {
+    await new Promise((resolve, reject) => {
+      const srv = net.createServer();
+      srv.once('error', reject);
+      srv.listen(0, '127.0.0.1', () => srv.close(() => resolve()));
+    });
+  } catch (e) {
+    res.netBlocked = e.code === 'EACCES';
+  }
+  try {
+    httpRequest('http://127.0.0.1:1');
+  } catch (e) {
+    res.httpBlocked = e.code === 'EACCES';
+  }
+  try {
+    await fetch('http://127.0.0.1:1');
+  } catch (e) {
+    res.fetchBlocked = e.code === 'EACCES';
+  }
+  try {
+    cpSpawn('cmd.exe', ['/c', 'echo', 'hi']);
+  } catch (e) {
+    res.spawnBlocked = e.code === 'EACCES';
+  }
+  try {
+    fs.readFileSync(process.env.PROBE_SIBLING, 'utf8');
+  } catch {
+    res.siblingBlocked = true;
+  }
+  try {
+    fs.readFileSync(process.env.PROBE_LOCAL, 'utf8');
+  } catch {
+    res.localBlocked = true;
+  }
+  process.stdout.write(JSON.stringify(res) + '\n');
+  process.exit(0);
+});
+"#,
+        )
+        .unwrap();
+
+        let perms =
+            PermissionsSpec { network: NetworkPermission::Blocked, filesystem: "none".into(), secrets: Vec::new() };
+        let paths = SandboxPaths {
+            alton_home: &alton_home,
+            plugin_dir: &plugin_dir,
+            data_dir: &data_dir,
+            workspace_roots: &[],
+        };
+        let mut env = BTreeMap::new();
+        env.insert("PROBE_SIBLING".into(), sibling_data_dir.join("kv.json").to_string_lossy().into_owned());
+        env.insert("PROBE_LOCAL".into(), alton_home.join("altond.local").to_string_lossy().into_owned());
+        let extra = [("ALTON_PLUGIN_DATA_DIR", data_dir.to_string_lossy().into_owned())];
+        let cfg = SpawnConfig {
+            plugin_id: "goals-sim",
+            program: "node",
+            args: &["server.mjs".into()],
+            current_dir: &plugin_dir,
+            env: &env,
+            extra_env: &extra,
+            permissions: &perms,
+            paths: &paths,
+        };
+        let mut child = spawn_sandboxed(&cfg).expect("spawn node fs=none net=blocked");
+        child.stdin.write_all(b"{\"ping\":\"pong\"}\n").await.unwrap();
+        child.stdin.flush().await.unwrap();
+
+        let mut stdout_text = String::new();
+        let mut stderr_text = String::new();
+        tokio::time::timeout(std::time::Duration::from_secs(5), async {
+            child.stdout.read_to_string(&mut stdout_text).await.unwrap();
+            child.stderr.read_to_string(&mut stderr_text).await.unwrap();
+        })
+        .await
+        .expect("node plugin must reply promptly without timing out");
+        child.handle.kill_and_wait().await;
+        drop(child.tree);
+
+        let parsed: serde_json::Value = serde_json::from_str(stdout_text.trim())
+            .unwrap_or_else(|e| panic!("invalid json `{stdout_text}` (stderr: `{stderr_text}`): {e}"));
+        assert_eq!(parsed["echo"], "pong");
+        assert_eq!(parsed["dataRealpathOk"], true, "realpathSync(ALTON_PLUGIN_DATA_DIR) must succeed: {parsed}");
+        assert_eq!(parsed["netBlocked"], true, "net.Server.listen must be blocked: {parsed}");
+        assert_eq!(parsed["httpBlocked"], true, "ESM http.request must be blocked: {parsed}");
+        assert_eq!(parsed["fetchBlocked"], true, "globalThis.fetch must be blocked: {parsed}");
+        assert_eq!(parsed["spawnBlocked"], true, "ESM child_process.spawn must be blocked: {parsed}");
+        assert_eq!(parsed["siblingBlocked"], true, "sibling plugin data must stay sealed: {parsed}");
+        assert_eq!(parsed["localBlocked"], true, "altond.local must stay sealed: {parsed}");
+
+        let _ = std::fs::remove_dir_all(&tmp);
+    }
+
+    #[tokio::test]
+    async fn concurrent_spawns_do_not_race_or_stall_with_worktrees_present() {
+        let tmp = std::env::temp_dir().join(format!("alton-win-concurrent-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&tmp);
+        let alton_home = tmp.join("alton-home");
+        let worktree_dir = alton_home.join("worktrees").join("w1").join("repo");
+        std::fs::create_dir_all(&worktree_dir).unwrap();
+        std::fs::write(worktree_dir.join("file.txt"), "repo").unwrap();
+
+        let ids = ["goals", "linear", "preview-tunnel", "repo-memory"];
+        for id in ids {
+            let pdir = alton_home.join("plugins").join(id);
+            let ddir = alton_home.join("plugins").join("data").join(id);
+            std::fs::create_dir_all(&pdir).unwrap();
+            std::fs::create_dir_all(&ddir).unwrap();
+            std::fs::write(pdir.join("ping.mjs"), format!("process.stdout.write('{id}\\n');\n")).unwrap();
+        }
+
+        let mut tasks = Vec::new();
+        for (idx, id) in ids.into_iter().enumerate() {
+            let ah = alton_home.clone();
+            tasks.push(tokio::spawn(async move {
+                let pdir = ah.join("plugins").join(id);
+                let ddir = ah.join("plugins").join("data").join(id);
+                let perms = PermissionsSpec {
+                    network: if idx % 2 == 0 { NetworkPermission::Blocked } else { NetworkPermission::Unrestricted },
+                    filesystem: "none".into(),
+                    secrets: Vec::new(),
+                };
+                let paths = SandboxPaths { alton_home: &ah, plugin_dir: &pdir, data_dir: &ddir, workspace_roots: &[] };
+                let env = BTreeMap::new();
+                let extra = [("ALTON_PLUGIN_DATA_DIR", ddir.to_string_lossy().into_owned())];
+                let cfg = SpawnConfig {
+                    plugin_id: id,
+                    program: "node",
+                    args: &["ping.mjs".into()],
+                    current_dir: &pdir,
+                    env: &env,
+                    extra_env: &extra,
+                    permissions: &perms,
+                    paths: &paths,
+                };
+                let mut child = spawn_sandboxed(&cfg)?;
+                let mut out = String::new();
+                let mut err = String::new();
+                child.stdout.read_to_string(&mut out).await?;
+                child.stderr.read_to_string(&mut err).await?;
+                child.handle.kill_and_wait().await;
+                drop(child.tree);
+                anyhow::ensure!(out.trim() == id, "plugin `{id}` got stdout={out:?} stderr={err:?}");
+                Ok::<(), anyhow::Error>(())
+            }));
+        }
+
+        for task in tasks {
+            tokio::time::timeout(std::time::Duration::from_secs(10), task)
+                .await
+                .expect("concurrent spawn must not time out")
+                .unwrap()
+                .unwrap();
+        }
+        let _ = std::fs::remove_dir_all(&tmp);
+    }
 }

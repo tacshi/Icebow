@@ -1034,12 +1034,12 @@ mod tests {
         assert!(alton_home.join("worktrees").is_dir(), "worktrees dir should be created automatically");
         let canon_ah = canonical_or_clean(&alton_home);
         let canon_wt = canon_ah.join("worktrees");
-        let deny_ah_pos = sbpl_wt
-            .find(&format!("(deny file-read* file-write* (subpath \"{}\"))", canon_ah.display()))
-            .expect("alton_home masked");
-        let allow_wt_pos = sbpl_wt
-            .rfind(&format!("(allow file-read* (subpath \"{}\"))", canon_wt.display()))
-            .expect("worktrees root re-opened");
+        let esc_ah = sbpl_escape_str(&canon_ah.to_string_lossy());
+        let esc_wt = sbpl_escape_str(&canon_wt.to_string_lossy());
+        let deny_ah_pos =
+            sbpl_wt.find(&format!("(deny file-read* file-write* (subpath \"{esc_ah}\"))")).expect("alton_home masked");
+        let allow_wt_pos =
+            sbpl_wt.rfind(&format!("(allow file-read* (subpath \"{esc_wt}\"))")).expect("worktrees root re-opened");
         assert!(allow_wt_pos > deny_ah_pos, "SBPL must re-open <ALTON_HOME>/worktrees AFTER masking <ALTON_HOME>");
 
         let bwrap_wt = build_linux_bwrap_args("node", &["server.mjs".into()], &wt_read, &paths, Some(&fake_home), None);
@@ -1054,14 +1054,11 @@ mod tests {
         let sbpl_none = build_macos_sbpl(&fs_none, &paths, Some(&fake_home));
         let canon_home = canonical_or_clean(&fake_home);
         let canon_ext = canonical_or_clean(&external_proj);
-        assert!(
-            sbpl_none.contains(&format!("(deny file-read* file-write* (subpath \"{}/Code\"))", canon_home.display()))
-        );
-        assert!(
-            sbpl_none
-                .contains(&format!("(deny file-read* file-write* (subpath \"{}/Projects\"))", canon_home.display()))
-        );
-        assert!(sbpl_none.contains(&format!("(deny file-read* file-write* (subpath \"{}\"))", canon_ext.display())));
+        let esc_home = sbpl_escape_str(&canon_home.to_string_lossy());
+        let esc_ext = sbpl_escape_str(&canon_ext.to_string_lossy());
+        assert!(sbpl_none.contains(&format!("(deny file-read* file-write* (subpath \"{esc_home}/Code\"))")));
+        assert!(sbpl_none.contains(&format!("(deny file-read* file-write* (subpath \"{esc_home}/Projects\"))")));
+        assert!(sbpl_none.contains(&format!("(deny file-read* file-write* (subpath \"{esc_ext}\"))")));
 
         // 3. Linux symlinked dotfiles (`~/.netrc -> stow/netrc`, `~/.ssh -> stow/ssh`) must mask
         //    BOTH the symlink path and the canonical target path.
