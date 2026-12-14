@@ -38,7 +38,8 @@ use objc2_ui_kit::{
     UIResponder, UISceneActivationState, UISceneDidActivateNotification,
     UISceneDidEnterBackgroundNotification, UISceneWillDeactivateNotification,
     UISceneWillEnterForegroundNotification, UITraitCollection, UITraitEnvironment,
-    UIUserInterfaceIdiom, UIUserInterfaceStyle, UIView, UIViewLayoutRegion,
+    UIUserInterfaceIdiom, UIUserInterfaceStyle, UIView,
+    UIViewControllerTransitionCoordinatorContext, UIViewLayoutRegion,
     UIViewLayoutRegionAdaptivityAxis, UIWindowScene,
 };
 
@@ -151,6 +152,12 @@ pub(crate) struct RootViewIvars {
     pending: RefCell<Option<App>>,
     running: RefCell<Option<Running>>,
     size: Cell<CGSize>,
+    /// Viewport resize waiting to flush alongside settled safe-area and trait
+    /// updates at the end of the current UIKit layout pass.
+    pending_resize: Cell<Option<Size<Points>>>,
+    /// Whether a coalesced `(resize, environment)` flush is already queued on
+    /// the main queue.
+    sync_pending: Cell<bool>,
     options: SurfaceOptions,
     on_error: SharedErrorHandler,
     /// A development update could not be applied in place.
@@ -217,6 +224,9 @@ define_class!(
                 return;
             }
             if size == self.ivars().size.get() {
+                if self.ivars().sync_pending.get() {
+                    return;
+                }
                 // UIKit updates the layout regions as it lays the view
                 // out: publish when they moved the safe area without a
                 // resize.
@@ -236,8 +246,12 @@ define_class!(
             self.ivars().size.set(size);
             let viewport = Size::new(Points(size.width as f32), Points(size.height as f32));
             if let Some(running) = self.ivars().running.borrow().as_ref() {
-                running.engine.control().resize(viewport);
-                self.publish_environment();
+                if let Ok(mut slot) = running.mounter.get(self.mtm()).try_borrow_mut()
+                    && let Some(mounter) = slot.as_mut()
+                {
+                    mounter.set_resize_motion(self.resize_motion());
+                }
+                self.schedule_resize(viewport);
                 return;
             }
             let pending = self.ivars().pending.borrow_mut().take();
@@ -302,14 +316,18 @@ define_class!(
         fn safe_area_insets_did_change(&self) {
             // SAFETY: calling the superclass implementation.
             let _: () = unsafe { msg_send![super(self), safeAreaInsetsDidChange] };
-            self.publish_environment();
+            if !self.ivars().sync_pending.get() {
+                self.publish_environment();
+            }
         }
 
         #[unsafe(method(traitCollectionDidChange:))]
         fn trait_collection_did_change(&self, previous: Option<&UITraitCollection>) {
             // SAFETY: calling the superclass implementation.
             let _: () = unsafe { msg_send![super(self), traitCollectionDidChange: previous] };
-            self.publish_environment();
+            if !self.ivars().sync_pending.get() {
+                self.publish_environment();
+            }
             let Some(mounter) = self
                 .ivars()
                 .running
@@ -415,6 +433,8 @@ impl RootView {
             pending: RefCell::new(Some(app)),
             running: RefCell::new(None),
             size: Cell::new(CGSize::new(0.0, 0.0)),
+            pending_resize: Cell::new(None),
+            sync_pending: Cell::new(false),
             options,
             on_error: Arc::new(MainThreadBound::new(RefCell::new(None), mtm)),
             on_hot_failed: Arc::new(MainThreadBound::new(RefCell::new(None), mtm)),
@@ -666,6 +686,52 @@ impl RootView {
             self.ivars().environment.set(Some(env));
             running.engine.control().set_environment(env);
         }
+    }
+
+    /// Timing of an animated resize UIKit is running on this surface (such as
+    /// a rotation), so the engine's layout batch for the new size animates in
+    /// lockstep with the window instead of snapping mid-rotation.
+    fn resize_motion(&self) -> Option<crate::mount::KeyboardMotion> {
+        let controller = crate::navigation::controller_of(self)?;
+        let coordinator = controller.transitionCoordinator()?;
+        if !coordinator.isAnimated() {
+            return None;
+        }
+        let duration = coordinator.transitionDuration();
+        if duration <= 0.0 || !duration.is_finite() {
+            return None;
+        }
+        Some(crate::mount::KeyboardMotion {
+            curve: coordinator.completionCurve().0,
+            duration,
+            start: objc2_quartz_core::CACurrentMediaTime(),
+        })
+    }
+
+    /// Coalesces a viewport resize with the safe-area and trait updates UIKit
+    /// delivers later in the same layout pass, so the engine lays out once
+    /// against the settled `(window, safe_area, size_class)` tuple.
+    fn schedule_resize(&self, viewport: Size<Points>) {
+        self.ivars().pending_resize.set(Some(viewport));
+        if self.ivars().sync_pending.replace(true) {
+            return;
+        }
+        let mtm = self.mtm();
+        let weak = MainThreadBound::new(Weak::from_retained(&self.retain()), mtm);
+        DispatchQueue::main().exec_async(move || {
+            let mtm = MainThreadMarker::new().expect("main queue");
+            let Some(view) = weak.into_inner(mtm).load() else {
+                return;
+            };
+            view.ivars().sync_pending.set(false);
+            let viewport = view.ivars().pending_resize.take();
+            if let Some(viewport) = viewport
+                && let Some(running) = view.ivars().running.borrow().as_ref()
+            {
+                running.engine.control().resize(viewport);
+            }
+            view.publish_environment();
+        });
     }
 
     /// The environment follows the system's time zone: the user changed

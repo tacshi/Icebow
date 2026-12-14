@@ -231,19 +231,25 @@ fn picture_chevrons(
     at: Signal<usize>,
     count: impl Fn() -> usize + Copy + 'static,
     go: impl Fn(usize) + Copy + 'static,
-) -> Option<View> {
-    (!tokens::compact()).then(|| {
-        view()
-            .absolute()
-            .inset_0()
-            .transition_opacity()
-            .duration(motion::INSTANT)
-            .ease_out()
-            .style_when(move || !over && !chrome.get(), |s| s.opacity(0.0))
-            .pointer_events(move || if over || chrome.get() { PointerEvents::BoxNone } else { PointerEvents::None })
-            .child(picture_step_button(Icon::ChevronLeft, "Previous picture", at, count, go, |at| at.checked_sub(1)))
-            .child(picture_step_button(Icon::ChevronRight, "Next picture", at, count, go, |at| Some(at + 1)))
-    })
+) -> AnyElement {
+    when(
+        || !tokens::compact(),
+        move || {
+            view()
+                .absolute()
+                .inset_0()
+                .transition_opacity()
+                .duration(motion::INSTANT)
+                .ease_out()
+                .style_when(move || !over && !chrome.get(), |s| s.opacity(0.0))
+                .pointer_events(move || if over || chrome.get() { PointerEvents::BoxNone } else { PointerEvents::None })
+                .child(picture_step_button(Icon::ChevronLeft, "Previous picture", at, count, go, |at| {
+                    at.checked_sub(1)
+                }))
+                .child(picture_step_button(Icon::ChevronRight, "Next picture", at, count, go, |at| Some(at + 1)))
+        },
+    )
+    .into_element()
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -307,7 +313,7 @@ fn mobile_picture_bar(
 #[allow(clippy::too_many_arguments)]
 fn mobile_pictures_dialog(
     strip: Scroll,
-    chevrons: Option<View>,
+    chevrons: AnyElement,
     bar: View,
     room: Signal<(f32, f32)>,
     chrome: Signal<bool>,
@@ -400,7 +406,7 @@ fn mobile_pictures_dialog(
 
 fn desktop_pictures_dialog(
     strip: Scroll,
-    chevrons: Option<View>,
+    chevrons: AnyElement,
     name: impl Fn() -> SharedString + Copy + 'static,
     count: impl Fn() -> usize + Copy + 'static,
     of: impl Fn() -> SharedString + Copy + 'static,
@@ -424,11 +430,10 @@ fn desktop_pictures_dialog(
             move || count() > 1,
             move || label(of, Type::Micro).number_of_lines(1).tabular_nums().text_color(|| theme().muted_foreground),
         ));
-    let side = if tokens::compact() { tokens::MARGIN } else { TURNERS };
     let stage = view()
         .flex_1()
         .gap_3()
-        .px(px(side))
+        .style_with(|s| s.px(px(if tokens::compact() { tokens::MARGIN } else { TURNERS })))
         .pt(px(CLOSER))
         .pb_4()
         .pointer_events(PointerEvents::BoxNone)

@@ -1210,15 +1210,18 @@ pub(super) fn top_bar_windows_strip(
         .gap_1()
         .children(tabs);
 
-    let sep = (!compact()).then(|| {
-        view()
-            .w(px(1.0))
-            .h(px(16.0))
-            .mx_0p5()
-            .flex_shrink_0()
-            .bg(|| theme().border.opacity(0.75))
-            .pointer_events(PointerEvents::None)
-    });
+    let sep = when(
+        || !compact(),
+        || {
+            view()
+                .w(px(1.0))
+                .h(px(16.0))
+                .mx_0p5()
+                .flex_shrink_0()
+                .bg(|| theme().border.opacity(0.75))
+                .pointer_events(PointerEvents::None)
+        },
+    );
 
     view()
         .flex_row()

@@ -76,7 +76,7 @@ fn feedback(desk: Desk, host: Host, ctx: SurfaceContext, session: &SessionId, re
             .border_color(|| theme().border.opacity(0.0))
             .bg(|| theme().muted.opacity(0.55))
             .focus(|s| s.bg(|| theme().card).border_color(|| theme().ring))
-            .text_size(px(if compact() { 16.0 } else { 14.0 }));
+            .style_with(|s| s.text_size(px(if compact() { 16.0 } else { 14.0 })));
         view().gap_2p5().child(quotes_going(quotes)).child(field)
     });
     let docked_hint = when(
@@ -287,16 +287,21 @@ impl Surface for PlanSurface {
                     },
                     move |command| host.run(&at.get(), command),
                 );
-                let hint = match (asks.is_some(), compact()) {
-                    (false, _) => None,
-                    (true, true) => Some("Select words to quote them and say what to change."),
-                    (true, false) => Some(
-                        "Select any words of the plan to quote them and say what to change: its agent plans again \
-                         with what you say.",
-                    ),
-                };
-                let hint =
-                    hint.map(|hint| label(hint, Type::Meta).text_pretty().text_color(|| theme().muted_foreground));
+                let hint = asks.is_some().then(|| {
+                    label(
+                        || {
+                            SharedString::from(if compact() {
+                                "Select words to quote them and say what to change."
+                            } else {
+                                "Select any words of the plan to quote them and say what to change: its agent plans \
+                                 again with what you say."
+                            })
+                        },
+                        Type::Meta,
+                    )
+                    .text_pretty()
+                    .text_color(|| theme().muted_foreground)
+                });
                 let page_ref = element_ref();
                 let seen_y = std::rc::Rc::new(std::cell::Cell::new(0.0_f32));
                 let max_y = std::rc::Rc::new(std::cell::Cell::new(0.0_f32));

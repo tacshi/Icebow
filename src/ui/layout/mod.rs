@@ -21,7 +21,7 @@ use super::{
 use crate::keybindings::NavZone;
 
 pub fn for_form<E: IntoElement>(build: impl Fn() -> E + 'static) -> impl IntoElement {
-    let form = computed(|| (tokens::compact(), tokens::panes()));
+    let form = computed(tokens::panes);
     let built = std::cell::Cell::new(false);
     dynamic(move || {
         let _form = form.get();
@@ -756,11 +756,12 @@ pub fn bar_row<L, E, T>(
     let title = computed(title);
     let quiet = computed(quiet);
     let has_title = move || title.with(|title| title.project.is_some() || !title.text.is_empty());
-    let title_el = (!tokens::compact()).then(|| {
-        when(has_title, move || {
+    let title_el = when(
+        move || !tokens::compact() && has_title(),
+        move || {
             bar_label(title, Type::Step, move || quiet.get()).pointer_events(PointerEvents::None).test_id("bar-title")
-        })
-    });
+        },
+    );
     let middle = view()
         .flex_1()
         .min_w(px(0.0))
