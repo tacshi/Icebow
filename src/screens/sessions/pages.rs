@@ -23,7 +23,7 @@ use super::{
 use crate::{
     desk::Desk,
     host::{Host, ShownPage, this_device},
-    keybindings::{NavZone, focus_scope},
+    keybindings::{NavZone, PaneActive, focus_scope},
     prefs::LocalHost,
     scanner::scans,
     timeline,
@@ -514,6 +514,36 @@ fn start(desk: Desk, field: LineField) -> impl IntoElement {
     }
 }
 
+/// Maximum number of recently opened session feeds kept mounted (hidden) for instant tab switches.
+const WARM_PANES: usize = 5;
+
+/// Updates the stable-order `pool` and MRU `lru` queue when `active` is shown.
+/// Returns `true` only when `pool` membership changed (admission or eviction), avoiding unnecessary
+/// list diffing on warm switches.
+pub(super) fn touch_warm_pool<T: Clone + PartialEq>(
+    pool: &mut Vec<T>,
+    lru: &mut Vec<T>,
+    active: T,
+    cap: usize,
+) -> bool {
+    if let Some(pos) = lru.iter().position(|item| *item == active) {
+        lru.remove(pos);
+    }
+    lru.push(active.clone());
+    if pool.contains(&active) {
+        return false;
+    }
+    pool.push(active.clone());
+    while pool.len() > cap {
+        let Some(victim_idx) = lru.iter().position(|item| *item != active) else {
+            break;
+        };
+        let victim = lru.remove(victim_idx);
+        pool.retain(|item| *item != victim);
+    }
+    true
+}
+
 pub(super) fn pane(
     desk: Desk,
     field: LineField,
@@ -546,23 +576,100 @@ pub(super) fn pane(
             other => Pane::Nothing(host, other),
         }
     });
-    dynamic(move || {
-        let shown = shown.get();
-        untracked(|| match shown {
-            Pane::Rex => focus_scope(
-                NavZone::Session,
-                move || rex_open.is_active() && !desk.glancing() && !desk.stage().is_full(),
-                false,
-                None,
-                move || rex::main_view(desk, rex_open),
-            ),
-            Pane::Opened(host, page) => {
-                let id = page_session_id(host, page);
-                opened(desk, host, id, field, gh).into_element()
+    let initial_pool = untracked(|| match shown.get_untracked() {
+        Pane::Opened(host, page) => vec![(host, page)],
+        _ => Vec::new(),
+    });
+    let pool: Signal<Vec<(Host, ShownPage)>> = signal(initial_pool.clone());
+    let lru: Stored<Vec<(Host, ShownPage)>> = stored(initial_pool);
+    effect(move || {
+        let current = shown.get();
+        let hosts = desk.hosts();
+        untracked(|| {
+            let active_opened = match &current {
+                Pane::Opened(host, page) => Some((*host, page.clone())),
+                _ => None,
+            };
+            let mut next_pool = pool.get_untracked();
+            let mut changed = false;
+            lru.with(|order| {
+                // Drop ended/removed hosts and inactive optimistic-start placeholders (whose
+                // `started_view` clears once the user navigates away, promoting to `Session(id)`).
+                let keep = |(h, p): &(Host, ShownPage)| {
+                    let is_active = active_opened.as_ref().is_some_and(|(ah, ap)| ah == h && ap == p);
+                    if is_active {
+                        return true;
+                    }
+                    if matches!(p, ShownPage::Started(_)) {
+                        return false;
+                    }
+                    hosts.contains(h)
+                };
+                let before = next_pool.len();
+                next_pool.retain(keep);
+                order.retain(keep);
+                if next_pool.len() != before {
+                    changed = true;
+                }
+                if let Some(entry) = active_opened
+                    && touch_warm_pool(&mut next_pool, order, entry, WARM_PANES)
+                {
+                    changed = true;
+                }
+            });
+            if changed {
+                pool.set(next_pool);
             }
-            Pane::Welcome(step) => settings::welcome(desk, step, settings_open),
-            Pane::Start => start(desk, field).into_element(),
-            Pane::Nothing(host, other) => nothing(desk, host, field, composing, settings_open, other),
-        })
-    })
+        });
+    });
+
+    let non_opened = computed(move || match shown.get() {
+        Pane::Opened(..) => None,
+        other => Some(other),
+    });
+
+    let cached_sessions = each(
+        move || pool.get(),
+        |(host, page): &(Host, ShownPage)| page.key(*host),
+        move |entry, _| {
+            let (host, page) = entry.get_untracked();
+            let page_match = page.clone();
+            let active = computed(move || {
+                shown.with(|current| matches!(current, Pane::Opened(h, p) if *h == host && *p == page_match))
+            });
+            PaneActive::provide(active);
+            let id = page_session_id(host, page);
+            view()
+                .absolute()
+                .inset(px(0.0))
+                .style_when(move || !active.get(), |s| s.hidden())
+                .child(opened(desk, host, id, field, gh))
+        },
+    );
+
+    let other_pane = when(
+        move || non_opened.with(Option::is_some),
+        move || {
+            view().absolute().inset(px(0.0)).child(dynamic(move || {
+                let Some(current) = non_opened.get() else {
+                    return view().into_element();
+                };
+                untracked(|| match current {
+                    Pane::Rex => focus_scope(
+                        NavZone::Session,
+                        move || rex_open.is_active() && !desk.glancing() && !desk.stage().is_full(),
+                        false,
+                        None,
+                        move || rex::main_view(desk, rex_open),
+                    ),
+                    Pane::Opened(..) => view().into_element(),
+                    Pane::Welcome(step) => settings::welcome(desk, step, settings_open),
+                    Pane::Start => start(desk, field).into_element(),
+                    Pane::Nothing(host, other) => nothing(desk, host, field, composing, settings_open, other),
+                })
+            }))
+        },
+    );
+
+    view().flex_1().min_h(px(0.0)).relative().child(cached_sessions).child(other_pane)
 }

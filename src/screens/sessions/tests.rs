@@ -289,3 +289,250 @@ fn active_alton_count_excludes_settled_and_archived_sessions() {
     assert!(!is_active_alton(&make(SessionState::Done, true, false, false)), "settled sessions are folded");
     assert!(!is_active_alton(&make(SessionState::Done, false, true, false)), "archived sessions are hidden");
 }
+
+#[test]
+fn warm_pane_pool_preserves_stable_order_and_evicts_least_recently_used() {
+    use super::pages::touch_warm_pool;
+
+    let mut pool = Vec::new();
+    let mut lru = Vec::new();
+
+    assert!(touch_warm_pool(&mut pool, &mut lru, "a", 3));
+    assert!(touch_warm_pool(&mut pool, &mut lru, "b", 3));
+    assert!(touch_warm_pool(&mut pool, &mut lru, "c", 3));
+    assert_eq!(pool, vec!["a", "b", "c"]);
+    assert_eq!(lru, vec!["a", "b", "c"]);
+
+    // Touching an already-cached tab updates LRU recency without mutating pool order.
+    assert!(!touch_warm_pool(&mut pool, &mut lru, "a", 3));
+    assert_eq!(pool, vec!["a", "b", "c"]);
+    assert_eq!(lru, vec!["b", "c", "a"]);
+
+    // Admitting a 4th tab evicts "b" (the least recently used), not "a".
+    assert!(touch_warm_pool(&mut pool, &mut lru, "d", 3));
+    assert_eq!(pool, vec!["a", "c", "d"]);
+    assert_eq!(lru, vec!["c", "a", "d"]);
+}
+
+#[test]
+fn warm_session_tabs_isolate_cards_updates_and_cross_host_switching() -> Result<(), String> {
+    use std::sync::{
+        Mutex, OnceLock,
+        atomic::{AtomicUsize, Ordering},
+    };
+
+    use alton_client::{By, Step, Update};
+    use alton_proto::{Request, SessionId, SessionState, SessionSummary};
+    use nsh_core::prelude::*;
+    use nsh_engine::{EngineConfig, Points, Root, Size};
+    use nsh_testing::Headless;
+
+    use super::inbox::gone;
+    use crate::{desk::Desk, keybindings::ActionId};
+
+    type Outcome = Mutex<Option<Result<(), String>>>;
+    static RESULT: OnceLock<Outcome> = OnceLock::new();
+    let result = RESULT.get_or_init(|| Mutex::new(None));
+    *result.lock().unwrap() = None;
+
+    static CHECK_PHASE: AtomicUsize = AtomicUsize::new(0);
+    CHECK_PHASE.store(0, Ordering::SeqCst);
+
+    fn mk_step(by: By, text: &str, seq: u64) -> Step {
+        Step {
+            text: text.to_owned(),
+            by,
+            about: Vec::new(),
+            from: None,
+            drawn: None,
+            canvas: None,
+            plugin_card: None,
+            role: None,
+            spawned: None,
+            compacted: None,
+            detail: None,
+            files: Vec::new(),
+            mentions: Vec::new(),
+            todos: Vec::new(),
+            at: 1_700_000_000_000 + seq * 1_000,
+            seq,
+            point: None,
+        }
+    }
+
+    fn mk_session(id: &str, title: &str, state: SessionState, updated_ms: u64) -> SessionSummary {
+        SessionSummary {
+            title: title.into(),
+            projects: vec!["Alton".into()],
+            state,
+            settled: false,
+            updated_ms,
+            created_ms: updated_ms.saturating_sub(10_000),
+            since_ms: updated_ms.saturating_sub(2_000),
+            turns: 1,
+            agent: "Antigravity".into(),
+            ..gone(&SessionId(id.into()))
+        }
+    }
+
+    #[component]
+    fn WarmTabsHarness() -> impl IntoElement {
+        nsh_core::element::desktop::window().id("main").open(true).content(|| {
+            let root = std::env::temp_dir().join(format!("alton-warm-tabs-{}", std::process::id()));
+            let mac_home = root.join("mac");
+            let pc_home = root.join("pc");
+            let _ = std::fs::remove_dir_all(&root);
+            let _ = std::fs::create_dir_all(&mac_home);
+            let _ = std::fs::create_dir_all(&pc_home);
+
+            let desk = Desk::test_with_homes(&[mac_home.clone(), pc_home.clone()]);
+            let hosts = untracked(|| desk.hosts());
+            let (mac, pc) = (hosts[0], hosts[1]);
+
+            mac.hear_for_test(Update::Link(Link::Connected));
+            mac.hear_for_test(Update::Host("RockyMac".into()));
+            pc.hear_for_test(Update::Link(Link::Connected));
+            pc.hear_for_test(Update::Host("ROCKYPC".into()));
+
+            let mut w1 = mk_session("w1", "Mac waiting", SessionState::Waiting, 3_000);
+            w1.request = Some(Request {
+                id: "req-w1".into(),
+                title: "Approve mac request?".into(),
+                what: None,
+                choices: Vec::new(),
+                plan: None,
+                questions: Vec::new(),
+                details: Vec::new(),
+                errand: None,
+            });
+            let w2 = mk_session("w2", "Mac working", SessionState::Running, 2_000);
+            let w9 = mk_session("w9", "PC working", SessionState::Running, 2_500);
+            mac.hear_for_test(Update::Sessions(vec![w1.clone(), w2.clone()]));
+            pc.hear_for_test(Update::Sessions(vec![w9.clone()]));
+
+            mac.hear_for_test(Update::Steps {
+                session: SessionId("w1".into()),
+                steps: vec![mk_step(By::Person, "Hi alpha", 1), mk_step(By::Answer, "Reply alpha initial", 2)],
+            });
+            mac.hear_for_test(Update::Steps {
+                session: SessionId("w2".into()),
+                steps: vec![mk_step(By::Person, "Hi beta", 1), mk_step(By::Answer, "Reply beta initial", 2)],
+            });
+            pc.hear_for_test(Update::Steps {
+                session: SessionId("w9".into()),
+                steps: vec![mk_step(By::Person, "Hi gamma", 1), mk_step(By::Answer, "Reply gamma initial", 2)],
+            });
+
+            // Verify per-session timeline_rev isolation: updating w2 steps/saying does not bump w1.
+            let rev_w1_before = untracked(|| mac.session_timeline_rev(&SessionId("w1".into())));
+            let rev_w2_before = untracked(|| mac.session_timeline_rev(&SessionId("w2".into())));
+            mac.hear_for_test(Update::Saying { session: SessionId("w2".into()), text: "Streaming on w2".into() });
+            let rev_w1_after = untracked(|| mac.session_timeline_rev(&SessionId("w1".into())));
+            let rev_w2_after = untracked(|| mac.session_timeline_rev(&SessionId("w2".into())));
+            if rev_w1_before != rev_w1_after || rev_w2_before == rev_w2_after {
+                *RESULT.get().unwrap().lock().unwrap() = Some(Err(format!(
+                    "expected w2 saying to bump only w2 rev (w1: {rev_w1_before:?}->{rev_w1_after:?}, w2: {rev_w2_before:?}->{rev_w2_after:?})"
+                )));
+            }
+
+            // Test control button to verify active card isolation while w1 (with Request card) is hidden
+            // behind w2, and to push a background step update to hidden w1.
+            let check_btn = nsh_base::button()
+                .test_id("verify-hidden-card-and-update")
+                .on_press(move || {
+                    let kb = desk.keybindings();
+                    let active_on_w2 = untracked(|| kb.active_card_id());
+                    if active_on_w2.is_some() {
+                        *RESULT.get().unwrap().lock().unwrap() = Some(Err(format!(
+                            "hidden cached w1's request card must not be active while w2 is shown (got {active_on_w2:?})"
+                        )));
+                        return;
+                    }
+                    // Dispatching CardPrimary on w2 (which has no card) must NOT fire hidden w1's card.
+                    if kb.dispatch_action(ActionId::CardPrimary) {
+                        *RESULT.get().unwrap().lock().unwrap() = Some(Err(
+                            "CardPrimary must not invoke a hidden cached session's card".to_owned(),
+                        ));
+                        return;
+                    }
+                    // Background update to hidden w1 must appear when switching back to w1.
+                    mac.hear_for_test(Update::Steps {
+                        session: SessionId("w1".into()),
+                        steps: vec![
+                            mk_step(By::Person, "Hi alpha", 1),
+                            mk_step(By::Answer, "Reply alpha updated while hidden", 2),
+                        ],
+                    });
+                    CHECK_PHASE.store(1, Ordering::SeqCst);
+                })
+                .child(text("check"));
+
+            let verify_w1_card = nsh_base::button()
+                .test_id("verify-w1-card-active")
+                .on_press(move || {
+                    let kb = desk.keybindings();
+                    let active_on_w1 = untracked(|| kb.active_card_id());
+                    if active_on_w1.is_none() {
+                        *RESULT.get().unwrap().lock().unwrap() =
+                            Some(Err("w1's request card should become active again after warm switch back".to_owned()));
+                        return;
+                    }
+                    if !kb.scroll_feed(120.0) {
+                        *RESULT.get().unwrap().lock().unwrap() =
+                            Some(Err("feed scroll handler should remain registered on warm switch back".to_owned()));
+                        return;
+                    }
+                    CHECK_PHASE.store(2, Ordering::SeqCst);
+                })
+                .child(text("check-w1"));
+
+            let dir_to_clean = root.clone();
+            cleanup(move || {
+                mac.end();
+                pc.end();
+                let _ = std::fs::remove_dir_all(&dir_to_clean);
+            });
+
+            view()
+                .flex_1()
+                .relative()
+                .child(super::sessions(desk))
+                .child(view().absolute().top_0().right_0().flex_row().child(check_btn).child(verify_w1_card))
+        })
+    }
+
+    let mut cfg = EngineConfig::new(Root::of::<WarmTabsHarness>());
+    cfg.viewport = Size::new(Points(1280.0), Points(860.0));
+    cfg.environment.reduce_motion = true;
+    let mut app = Headless::start(cfg).map_err(|e| e.to_string())?;
+
+    app.wait_for("id:session-w1")?;
+    app.wait_for("id:session-w2")?;
+    app.wait_for("id:session-w9-on-rockypc")?;
+
+    // Open w1 (has a Request card), switch to w2 (same host), then w9 (cross-host).
+    app.press("id:session-w1")?;
+    app.wait_for("text:/Reply alpha initial/")?;
+    app.press("id:session-w2")?;
+    app.wait_for("text:/Reply beta initial/")?;
+
+    // While w2 is active, hidden cached w1's Request card must not be active or fire.
+    app.press("id:verify-hidden-card-and-update")?;
+    assert_eq!(CHECK_PHASE.load(Ordering::SeqCst), 1);
+
+    // Cross-host switch to w9 on ROCKYPC.
+    app.press("id:session-w9-on-rockypc")?;
+    app.wait_for("text:/Reply gamma initial/")?;
+
+    // Warm switch back to w1: sees update delivered while hidden, and w1's Request card is active again.
+    app.press("id:session-w1")?;
+    app.wait_for("text:/Reply alpha updated while hidden/")?;
+    app.press("id:verify-w1-card-active")?;
+    assert_eq!(CHECK_PHASE.load(Ordering::SeqCst), 2);
+
+    drop(app);
+    if let Some(err) = result.lock().unwrap().take() {
+        return err;
+    }
+    Ok(())
+}

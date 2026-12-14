@@ -227,6 +227,14 @@ impl Mentions for Known {
         })
     }
 
+    fn exists(&self, id: &str, on: Option<&str>) -> bool {
+        let sid = SessionId(id.to_owned());
+        if let Some(on) = on {
+            return self.desk.has_session_on(on, &sid);
+        }
+        self.desk.hosts().into_iter().any(|host| host.has_session_id(&sid))
+    }
+
     fn open(&self, id: &str, on: Option<&str>) {
         if let Some((host, ..)) = untracked(|| self.resolve(id, on)) {
             let target = SessionId(id.to_owned());
@@ -288,6 +296,15 @@ pub(super) fn opened_feed(
     opened_feed_live(desk, host, move || id.get(), field, gh, in_stage)
 }
 
+#[derive(Clone)]
+struct SharedBlocks(Rc<Vec<Block>>);
+
+impl PartialEq for SharedBlocks {
+    fn eq(&self, other: &Self) -> bool {
+        Rc::ptr_eq(&self.0, &other.0) || *self.0 == *other.0
+    }
+}
+
 fn opened_feed_live(
     desk: Desk,
     host: Host,
@@ -299,29 +316,66 @@ fn opened_feed_live(
     provide_context(OpenLink(Rc::new(move |url, message, modifiers| {
         open_session_link(desk, host, Some(id()), url, message, modifiers)
     })));
+    let pane_active = crate::keybindings::PaneActive::current();
+    let is_active = move || pane_active.is_none_or(|gate| gate.get());
     let of = move || host.session(&id()).unwrap_or_else(|| gone(&id()));
     let state = move || of().state;
     let live = move || matches!(state(), SessionState::Running | SessionState::Waiting);
     let syncing = computed(move || host.is_syncing_steps(&of()));
     effect(move || {
-        if syncing.get() && host.connected() {
+        if is_active() && syncing.get() && host.connected() {
             let sid = id();
             if !sid.0.is_empty() {
                 untracked(|| host.follow(&sid));
             }
         }
     });
-    let blocks = computed(move || if syncing.get() { Vec::new() } else { host.timeline(&of()) });
+    let cached_blocks: Stored<Option<(SessionId, u64, bool, SharedBlocks)>> = stored(None);
+    let blocks = computed(move || {
+        if !is_active() {
+            return cached_blocks
+                .with(|slot| slot.as_ref().map(|(_, _, _, kept)| kept.clone()))
+                .unwrap_or_else(|| SharedBlocks(Rc::new(Vec::new())));
+        }
+        let sid = id();
+        let rev = host.session_timeline_rev(&sid);
+        let is_syncing = syncing.get();
+        if let Some(rev) = rev
+            && let Some(hit) = cached_blocks.with(|slot| {
+                slot.as_ref()
+                    .filter(|(prev_id, prev_rev, prev_sync, _)| {
+                        *prev_id == sid && *prev_rev == rev && *prev_sync == is_syncing
+                    })
+                    .map(|(_, _, _, kept)| kept.clone())
+            })
+        {
+            return hit;
+        }
+        let built = if is_syncing {
+            Vec::new()
+        } else if rev.is_some() {
+            untracked(|| host.timeline(&of()))
+        } else {
+            host.timeline(&of())
+        };
+        let next = SharedBlocks(Rc::new(built));
+        if let Some(rev) = rev {
+            cached_blocks.replace(Some((sid, rev, is_syncing, next.clone())));
+        } else {
+            cached_blocks.replace(None);
+        }
+        next
+    });
     let sent_along = computed(move || of().attached.map_or(0, |attached| attached.files));
     let pictured = computed(move || host.shows_pictures(&id()));
     effect(move || {
-        if sent_along.get() > 0 || pictured.get() {
+        if is_active() && (sent_along.get() > 0 || pictured.get()) {
             untracked(|| {
                 host.ask(Call::Attached { session: id() });
             });
         }
     });
-    let sent = move || blocks.with(|blocks| blocks.iter().filter(|block| matches!(block, Block::Said(_))).count());
+    let sent = move || blocks.with(|blocks| blocks.0.iter().filter(|block| matches!(block, Block::Said(_))).count());
     let request = move || {
         let asked = computed(move || of().request.into_iter().collect::<Vec<_>>());
         each(
@@ -688,7 +742,7 @@ fn opened_feed_live(
         .style_when(move || syncing.get(), |s| s.hidden())
         .child(draft_hint)
         .child(history(
-            move || blocks.get(),
+            move || blocks.with(|blocks| Rc::clone(&blocks.0)),
             Some(Rc::new(Known::in_session(desk, host, id))),
             move |quote| {
                 let target = untracked(of).role.map(|r| r.parent).unwrap_or_else(id);

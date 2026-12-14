@@ -568,8 +568,7 @@ impl Host {
     }
 
     pub(crate) fn session(&self, session: &SessionId) -> Option<SessionSummary> {
-        if let Some(known) = self.sessions.with(|sessions| sessions.iter().find(|known| known.id == *session).cloned())
-        {
+        if let Some(known) = self.session_signal(session).get() {
             return Some(known);
         }
         self.starting.with(|starting| starting.as_ref().filter(|p| p.summary.id == *session).map(|p| p.summary.clone()))
@@ -602,7 +601,9 @@ impl Host {
             self.flush_draft_for(&prev);
         }
         self.shells.scope(to.clone());
-        self.tray.set(None);
+        if self.tray.with_untracked(Option::is_some) {
+            self.tray.set(None);
+        }
         if self.started_view.with_untracked(|view| view.as_ref().is_some_and(|(id, _)| to.as_ref() != Some(id))) {
             self.started_view.set(None);
         }
@@ -1044,12 +1045,19 @@ impl Host {
         if self.sessions.with_untracked(|all| {
             all.iter().any(|s| s.id == *session && s.pr_watch.as_ref().is_some_and(|w| w.pending_offer.is_some()))
         }) {
-            self.sessions.update(|all| {
-                if let Some(summary) = all.iter_mut().find(|s| s.id == *session)
-                    && let Some(watch) = summary.pr_watch.as_mut()
-                {
-                    watch.pending_offer = None;
+            batch(|| {
+                self.sessions.update(|all| {
+                    if let Some(summary) = all.iter_mut().find(|s| s.id == *session)
+                        && let Some(watch) = summary.pr_watch.as_mut()
+                    {
+                        watch.pending_offer = None;
+                    }
+                });
+                let updated = self.sessions.with_untracked(|all| all.iter().find(|s| s.id == *session).cloned());
+                if let Some(sig) = self.session_by_id.with(|all| all.get(session).copied()) {
+                    sig.set(updated);
                 }
+                self.bump_timeline_rev(session);
             });
         }
         true

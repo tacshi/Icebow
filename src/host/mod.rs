@@ -560,7 +560,7 @@ pub(crate) enum GitHubAct {
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
-struct Fleeting {
+pub(super) struct Fleeting {
     saying: Option<String>,
     busy: Option<String>,
 }
@@ -776,6 +776,8 @@ pub(crate) struct Host {
     link: Signal<Link>,
     transport: Signal<Option<alton_client::Transport>>,
     sessions: Signal<Vec<SessionSummary>>,
+    session_by_id: Stored<HashMap<SessionId, Signal<Option<SessionSummary>>>>,
+    session_ids: Signal<HashSet<SessionId>>,
     sessions_heard: Signal<bool>,
     flush_drafts_after_snapshot: Stored<bool>,
     projects: Signal<Vec<Project>>,
@@ -800,8 +802,9 @@ pub(crate) struct Host {
     kept: Signal<Option<Vec<KeptFolder>>>,
     found: Signal<Option<Found>>,
     patched: Signal<Option<Patched>>,
-    steps: Signal<HashMap<SessionId, Vec<Step>>>,
-    fleeting: Signal<HashMap<SessionId, Fleeting>>,
+    steps: Stored<HashMap<SessionId, Signal<Option<Vec<Step>>>>>,
+    fleeting: Stored<HashMap<SessionId, Signal<Fleeting>>>,
+    timeline_rev: Stored<HashMap<SessionId, Signal<u64>>>,
     sent_along: Signal<HashMap<SessionId, timeline::Attached>>,
     /// The stretches of each session's work the person opened to their steps or folded, by their
     /// place in its conversation.
@@ -896,6 +899,15 @@ impl Eq for Host {}
 
 impl Host {
     pub(crate) fn start(place: Place, shared: Shared) -> Self {
+        Self::start_inner(place, shared, true)
+    }
+
+    #[cfg(test)]
+    pub(crate) fn start_test(place: Place, shared: Shared) -> Self {
+        Self::start_inner(place, shared, false)
+    }
+
+    fn start_inner(place: Place, shared: Shared, listen: bool) -> Self {
         let root_owner = stored(None);
         let (root, host) = create_root(|| {
             let (heard, updates) = tokio::sync::mpsc::unbounded_channel();
@@ -918,6 +930,8 @@ impl Host {
                 link: signal(Link::Connecting),
                 transport: signal(None),
                 sessions: signal(Vec::new()),
+                session_by_id: stored(HashMap::new()),
+                session_ids: signal(HashSet::new()),
                 sessions_heard: signal(false),
                 flush_drafts_after_snapshot: stored(false),
                 projects: signal(Vec::new()),
@@ -941,8 +955,9 @@ impl Host {
                 kept: signal(None),
                 found: signal(None),
                 patched: signal(None),
-                steps: signal(HashMap::new()),
-                fleeting: signal(HashMap::new()),
+                steps: stored(HashMap::new()),
+                fleeting: stored(HashMap::new()),
+                timeline_rev: stored(HashMap::new()),
                 sent_along: signal(HashMap::new()),
                 unfolded: stored(HashMap::new()),
                 background: signal(None),
@@ -998,9 +1013,13 @@ impl Host {
                 owner: Owner::current(),
                 root_owner,
             };
-            host.spawn_update_loop(updates);
+            if listen {
+                host.spawn_update_loop(updates);
+            }
             host.spawn_clock_loop();
-            awake_on_return(client, host.ended);
+            if listen {
+                awake_on_return(client, host.ended);
+            }
             host.ask_branches_when_chosen();
             host
         });
@@ -1077,6 +1096,7 @@ impl Host {
 
     fn forget_sessions_and_drafts(&self) {
         self.sessions.set(Vec::new());
+        self.sync_session_signals(&[]);
         self.sessions_heard.set(false);
         self.projects.set(Vec::new());
         self.chosen.set(Vec::new());
@@ -1085,8 +1105,28 @@ impl Host {
         self.branching.set(None);
         self.branches.set(None);
         self.chooses_branches.set(false);
-        self.steps.set(HashMap::new());
-        self.fleeting.set(HashMap::new());
+        self.steps.with(|all| {
+            for sig in all.values() {
+                if sig.with_untracked(Option::is_some) {
+                    sig.set(None);
+                }
+            }
+            all.clear();
+        });
+        self.fleeting.with(|all| {
+            for sig in all.values() {
+                if sig.with_untracked(|f| f.saying.is_some() || f.busy.is_some()) {
+                    sig.set(Fleeting::default());
+                }
+            }
+            all.clear();
+        });
+        self.timeline_rev.with(|all| {
+            for sig in all.values() {
+                sig.update(|rev| *rev = rev.wrapping_add(1));
+            }
+            all.clear();
+        });
         self.sent_along.set(HashMap::new());
         self.unfolded.with(HashMap::clear);
         self.open_as(None);
@@ -1239,97 +1279,6 @@ impl Host {
         let mut names: Vec<String> = self.projects.with(|all| all.iter().map(|project| project.name.clone()).collect());
         self.sessions.with(|all| names.extend(all.iter().flat_map(|session| session.projects.iter().cloned())));
         names
-    }
-
-    fn timeline_now(&self, session: &SessionSummary) -> Now {
-        let fleeting = self.fleeting.with(|all| all.get(&session.id).cloned()).unwrap_or_default();
-        Now {
-            live: session.state == SessionState::Running,
-            stopped: session.state == SessionState::Stopped,
-            begun_ms: session.created_ms,
-            since_ms: session.since_ms,
-            saying: fleeting.saying,
-            busy: fleeting.busy,
-            attached: self.sent_along.with(|all| all.get(&session.id).cloned()),
-            idle: matches!(session.state, SessionState::Done | SessionState::Stopped),
-            forks: session.forks,
-        }
-    }
-
-    fn initial_said(session: &SessionSummary) -> timeline::Said {
-        let asked = session.asked.as_ref().unwrap_or(&session.title);
-        timeline::Said { text: asked.clone().into(), at: session.created_ms, ..timeline::Said::default() }
-    }
-
-    /// Whether `session`'s timeline steps are still on their way from the host, so the feed should
-    /// wait for the initial sync instead of flashing only the first prompt with an empty response.
-    pub(crate) fn is_syncing_steps(&self, session: &SessionSummary) -> bool {
-        let has_steps = self.steps.with(|all| all.contains_key(&session.id));
-        let started_here = self.started_view.with(|view| view.as_ref().is_some_and(|(id, _)| *id == session.id));
-        is_syncing_session_steps(session, has_steps, started_here)
-    }
-
-    pub(crate) fn timeline(&self, session: &SessionSummary) -> Vec<Block> {
-        let now = self.timeline_now(session);
-        let first = Self::initial_said(session);
-        self.steps
-            .with(|all| timeline::build(all.get(&session.id).map(Vec::as_slice).unwrap_or_default(), now, Some(first)))
-    }
-
-    /// The to-dos pinned over the Line, as `timeline::pinned_todos` chooses them.
-    pub(crate) fn todos_of(&self, session: &SessionId, turn: bool) -> Vec<alton_proto::Todo> {
-        self.steps.with(|all| timeline::pinned_todos(all.get(session).map(Vec::as_slice).unwrap_or_default(), turn))
-    }
-
-    /// Number of completed context compactions recorded in `session`'s timeline.
-    pub(crate) fn compactions_of(&self, session: &SessionId) -> usize {
-        self.steps.with(|all| {
-            all.get(session)
-                .map(|steps| {
-                    steps
-                        .iter()
-                        .filter(|s| {
-                            s.by == alton_client::By::Compacted
-                                && s.compacted
-                                    .as_ref()
-                                    .is_some_and(|c| c.status == alton_proto::CompactionStatus::Completed)
-                        })
-                        .count()
-                })
-                .unwrap_or(0)
-        })
-    }
-
-    /// What Glance's tile of `session` shows of its work, from the steps followed so far.
-    pub(crate) fn glimpse(&self, session: &SessionSummary) -> timeline::Glimpse {
-        let live = session.state == SessionState::Running;
-        let busy = self.fleeting.with(|all| all.get(&session.id).and_then(|now| now.busy.clone()));
-        self.steps.with(|all| {
-            let steps = all.get(&session.id).map(Vec::as_slice).unwrap_or_default();
-            timeline::glimpse(steps, live, busy.as_deref())
-        })
-    }
-
-    /// Follows the steps of `session` as they come, without opening it, as Glance's tiles do. One
-    /// followed stays followed, as one opened does.
-    pub(crate) fn follow(&self, session: &SessionId) {
-        self.ask(Call::Watch { session: session.clone(), cursor: None });
-    }
-
-    pub(crate) fn shows_pictures(&self, session: &SessionId) -> bool {
-        self.steps.with(|all| all.get(session).is_some_and(|steps| timeline::shows_pictures(steps)))
-    }
-
-    /// The stretches of the session's work the person opened to their steps or folded, by their
-    /// place in its conversation: kept while other sessions are shown, so that it shows again as
-    /// they left it.
-    pub(crate) fn unfolded(&self, session: &SessionId) -> Signal<Folds> {
-        if let Some(kept) = self.unfolded.with(|all| all.get(session).copied()) {
-            return kept;
-        }
-        let made = self.owner.run(|| signal(Folds::default()));
-        self.unfolded.with(|all| all.insert(session.clone(), made));
-        made
     }
 
     pub(crate) fn show_pictures(
@@ -1607,7 +1556,7 @@ impl Host {
     /// open session asks this, never [`Self::shown_session`].
     pub(crate) fn open_session(&self) -> Option<SessionSummary> {
         let open = self.open.get()?;
-        self.sessions.with(|sessions| sessions.iter().find(|session| session.id == open).cloned())
+        self.session_signal(&open).get()
     }
 
     /// The session the page draws: the open one, or the one just sent for while the host starts
@@ -1986,6 +1935,7 @@ mod pictures;
 mod rex;
 mod rex_feed;
 mod send;
+mod sessions;
 mod tunnels;
 use pictures::{card_rgb, linked_file_name, picture_bytes, picture_data_uri, picture_file_name, unique_file_name};
 #[cfg(test)]

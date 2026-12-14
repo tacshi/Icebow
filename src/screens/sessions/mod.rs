@@ -601,13 +601,19 @@ fn screen(desk: Desk, open: Open, ways: Ways) -> impl IntoElement {
         desk.set_glancing(false);
     }
     let over_result = QuoteCover::new(move || ways.over_result());
-    let over = move |part: fn(Host) -> AnyElement| {
-        dynamic(move || {
-            let host = speaks_to.get();
-            provide_context(over_result);
-            untracked(|| part(host))
-        })
-    };
+    let tray_host = computed(move || {
+        let host = speaks_to.get();
+        (!is_desktop() && host.tray().is_some()).then_some(host)
+    });
+    let github_host = computed(move || ways.gh.is_open().then(|| speaks_to.get()));
+    let background_host = computed(move || {
+        let host = speaks_to.get();
+        host.background().is_some().then_some(host)
+    });
+    let pictures_host = computed(move || {
+        let host = speaks_to.get();
+        host.pictures().is_some().then_some(host)
+    });
     let cycle_nav_mode = move || {
         let kb = desk.keybindings();
         let next = kb.nav().cycle_mode(untracked(|| right_stage.is_open()));
@@ -627,19 +633,21 @@ fn screen(desk: Desk, open: Open, ways: Ways) -> impl IntoElement {
             move || is_desktop() && panes() && desk.side() && !beside(desk) && !right_stage.is_full(),
             move || corner_foot(desk, open, ways.gh),
         ))
+        .child(dynamic(move || tray_host.get().map(|host| untracked(|| tray::sheet(host, ways.gh).into_element()))))
         .child(dynamic(move || {
-            let host = speaks_to.get();
-            untracked(|| tray::sheet(host, ways.gh).into_element())
+            github_host.get().map(|host| {
+                provide_context(over_result);
+                untracked(|| github::screen(host, ways.gh).into_element())
+            })
         }))
         .child(dynamic(move || {
-            let host = speaks_to.get();
-            provide_context(over_result);
-            untracked(|| github::screen(host, ways.gh).into_element())
+            background_host.get().map(|host| {
+                provide_context(over_result);
+                untracked(|| background::background(host).into_element())
+            })
         }))
-        .child(over(|host| background::background(host).into_element()))
         .child(dynamic(move || {
-            let host = speaks_to.get();
-            untracked(|| looked_at(desk, host, field).into_element())
+            pictures_host.get().map(|host| untracked(|| looked_at(desk, host, field).into_element()))
         }))
         .child((!panes()).then(|| stage::sheet(desk, field)))
         .child(looking::screen(desk))

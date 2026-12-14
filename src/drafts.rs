@@ -177,7 +177,9 @@ impl Drafts {
                 }
                 if to.1.is_none() { all.remove(&to.0).unwrap_or_default() } else { Vec::new() }
             });
-            self.preferred.set(next_preferred);
+            if self.preferred.with_untracked(|cur| *cur != next_preferred) {
+                self.preferred.set(next_preferred);
+            }
         });
         self.shown.replace(Some(to));
         was_dirty
@@ -208,20 +210,28 @@ impl Drafts {
 
     fn write_message(&self, unsent: Unsent) {
         batch(|| {
-            self.draft.set(unsent.draft);
-            self.quotes.set(unsent.quotes);
-            self.editing.set(unsent.editing);
-            self.attached.set(unsent.attached);
+            if self.draft.with_untracked(|cur| *cur != unsent.draft) {
+                self.draft.set(unsent.draft);
+            }
+            if self.quotes.with_untracked(|cur| *cur != unsent.quotes) {
+                self.quotes.set(unsent.quotes);
+            }
+            if self.editing.with_untracked(|cur| *cur != unsent.editing) {
+                self.editing.set(unsent.editing);
+            }
+            if self.attached.with_untracked(|cur| *cur != unsent.attached) {
+                self.attached.set(unsent.attached);
+            }
         });
     }
 
     fn write(&self, unsent: Unsent) {
         batch(|| {
-            self.draft.set(unsent.draft);
-            self.quotes.set(unsent.quotes);
-            self.editing.set(unsent.editing);
-            self.attached.set(unsent.attached);
-            self.preferred.set(unsent.preferred);
+            let preferred = unsent.preferred;
+            self.write_message(Unsent { preferred: Vec::new(), ..unsent });
+            if self.preferred.with_untracked(|cur| *cur != preferred) {
+                self.preferred.set(preferred);
+            }
         });
     }
 

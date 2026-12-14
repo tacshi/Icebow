@@ -109,10 +109,24 @@ fn clock() -> ReadSignal<f64> {
 
 fn every(tick: Duration) -> ReadSignal<f64> {
     let now = signal(unix_ms());
+    let active = crate::keybindings::PaneActive::current();
+    if let Some(active) = active {
+        let tick_ms = tick.as_millis() as f64;
+        effect(move || {
+            if active.get() {
+                let current = unix_ms();
+                if current - now.get_untracked() >= tick_ms {
+                    now.set(current);
+                }
+            }
+        });
+    }
     spawn(async move {
         loop {
             timer(tick).await;
-            now.set(unix_ms());
+            if active.is_none_or(|gate| gate.get_untracked()) {
+                now.set(unix_ms());
+            }
         }
     });
     now.read_only()
@@ -800,7 +814,7 @@ fn pictures_in(blocks: &[Block]) -> Vec<(SharedString, SharedString)> {
 /// agent asked to have approved, kept where the person answered it. Its stretches of work show
 /// their steps as the [`Unfolded`] provided over it keeps them, or else for as long as it is shown.
 pub fn history(
-    blocks: impl Fn() -> Vec<Block> + Copy + 'static,
+    blocks: impl Fn() -> Rc<Vec<Block>> + Copy + 'static,
     sessions: Option<Naming>,
     on_ask: impl Fn(Quote) + Copy + 'static,
     on_look: impl Fn(Vec<(SharedString, SharedString)>, usize) + Copy + 'static,
@@ -820,12 +834,64 @@ pub fn history(
     let unfolded = use_context::<Unfolded>().unwrap_or_else(Unfolded::local);
     words::provide(sessions, Rc::new(on_look));
     provide_context(parts());
-    let window_limit = signal(120usize);
-    let hidden_count = computed(move || blocks().len().saturating_sub(window_limit.get()));
+    const INITIAL_WINDOW: usize = 24;
+    const HYDRATE_STEP: usize = 24;
+    const DEFAULT_WINDOW: usize = 120;
+    const HYDRATE_FIRST_DELAY: Duration = Duration::from_millis(120);
+    const HYDRATE_STEP_DELAY: Duration = Duration::from_millis(24);
+
+    let target_limit = signal(DEFAULT_WINDOW);
+    let rendered_limit = signal(INITIAL_WINDOW);
+    let pane_active = crate::keybindings::PaneActive::current();
+    let hydrating = Rc::new(std::cell::Cell::new(false));
+    let total_blocks = computed(move || blocks().len());
+    effect(move || {
+        let total = total_blocks.get();
+        let target = target_limit.get();
+        let visible = pane_active.is_none_or(|gate| gate.get());
+        if !visible || hydrating.get() {
+            return;
+        }
+        let current = rendered_limit.get_untracked();
+        if current >= target || current >= total {
+            return;
+        }
+        hydrating.set(true);
+        let flag = Rc::clone(&hydrating);
+        spawn(async move {
+            timer(HYDRATE_FIRST_DELAY).await;
+            loop {
+                if pane_active.is_some_and(|gate| !gate.get_untracked()) {
+                    break;
+                }
+                let goal = target_limit.get_untracked().min(total_blocks.get_untracked());
+                let cur = rendered_limit.get_untracked();
+                if cur >= goal {
+                    break;
+                }
+                let next = (cur + HYDRATE_STEP).min(goal);
+                if !rendered_limit.try_set(next) {
+                    break;
+                }
+                if next >= goal {
+                    break;
+                }
+                timer(HYDRATE_STEP_DELAY).await;
+            }
+            flag.set(false);
+        });
+    });
+
+    let hidden_count = computed(move || total_blocks.get().saturating_sub(target_limit.get()));
     let keyed = move || {
         let all = blocks();
-        let skip = all.len().saturating_sub(window_limit.get());
-        all.into_iter().enumerate().skip(skip).map(|(at, block)| ((at, shape(&block)), block)).collect::<Vec<_>>()
+        let limit = rendered_limit.get().min(target_limit.get());
+        let skip = all.len().saturating_sub(limit);
+        all[skip..]
+            .iter()
+            .enumerate()
+            .map(|(offset, block)| ((skip + offset, shape(block)), block.clone()))
+            .collect::<Vec<_>>()
     };
     let block = move |block: ReadSignal<((usize, Shape), Block)>, _| {
         let said_of =
@@ -996,7 +1062,13 @@ pub fn history(
                             SharedString::from(format!("Show {chunk} earlier items ({hidden} older)"))
                         }
                     })
-                    .on_press(move || window_limit.update(|limit| *limit = limit.saturating_add(120))),
+                    .on_press(move || {
+                        let next = target_limit.get_untracked().saturating_add(DEFAULT_WINDOW);
+                        batch(|| {
+                            target_limit.set(next);
+                            rendered_limit.set(next);
+                        });
+                    }),
                 )
             },
         ))

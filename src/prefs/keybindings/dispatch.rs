@@ -131,10 +131,27 @@ impl CardHandlers {
     }
 }
 
+/// Reactive visibility gate for a mounted keep-alive pane (such as cached session tabs).
+/// Interactive cards and feed scroll handlers registered under a `PaneActive` context are ignored
+/// while `active` is `false` and automatically become eligible again when `active` turns `true`.
+#[derive(Clone, Copy)]
+pub(crate) struct PaneActive(pub(crate) Memo<bool>);
+
+impl PaneActive {
+    pub(crate) fn provide(active: Memo<bool>) {
+        provide_context(Self(active));
+    }
+
+    pub(crate) fn current() -> Option<Memo<bool>> {
+        use_context::<Self>().map(|scope| scope.0)
+    }
+}
+
 struct CardRegistration {
     id: u64,
     priority: CardPriority,
     mounted_at_ms: f64,
+    visible: Option<Memo<bool>>,
     handlers: CardHandlers,
 }
 
@@ -142,6 +159,7 @@ type ActionHandler = Rc<dyn Fn() -> bool>;
 type PadCaptureCallback = Rc<dyn Fn(PadChord)>;
 type PluginCaptureCallback = Rc<dyn Fn(Binding)>;
 type FeedScroll = Rc<dyn Fn(f32)>;
+type FeedScrollEntry = (u64, Option<Memo<bool>>, FeedScroll);
 
 /// Reactive, `Copy` handle for Alton's customizable keybindings, gamepad connection state,
 /// generalized spatial navigation, card action stack, live recorder, and input-plugin registry.
@@ -172,7 +190,7 @@ pub(crate) struct Keybindings {
     cards: Stored<Vec<CardRegistration>>,
     cards_version: Signal<u64>,
     selected_card: Signal<Option<u64>>,
-    feed_scroll: Stored<Option<FeedScroll>>,
+    feed_scrolls: Stored<Vec<FeedScrollEntry>>,
     stage_scroll: Stored<Option<FeedScroll>>,
     on_open_shortcuts: Stored<Option<Rc<dyn Fn()>>>,
     on_blur_empty_composer: Stored<Option<Rc<dyn Fn()>>>,
@@ -226,7 +244,7 @@ impl Keybindings {
             cards: stored(Vec::new()),
             cards_version: signal(0),
             selected_card: signal(None),
-            feed_scroll: stored(None),
+            feed_scrolls: stored(Vec::new()),
             stage_scroll: stored(None),
             on_open_shortcuts: stored(None),
             on_blur_empty_composer: stored(None),
@@ -437,11 +455,7 @@ impl Keybindings {
                         let recording = untracked(|| self.is_recording.try_get()).unwrap_or(false);
                         let blocked = untracked(|| self.overlay_blocks_cards.try_get()).unwrap_or(false);
                         if !recording && !blocked {
-                            let _ = self.feed_scroll.try_with(|scroll| {
-                                if let Some(scroll) = scroll {
-                                    scroll(delta);
-                                }
-                            });
+                            let _ = self.scroll_feed(delta);
                         }
                     }
                 }
@@ -908,22 +922,31 @@ impl Keybindings {
     // --- Scroll handlers -------------------------------------------------------------------
 
     pub(crate) fn set_feed_scroll(self, handler: impl Fn(f32) + 'static) {
+        let id = next_id();
+        let visible = PaneActive::current();
         let cb: FeedScroll = Rc::new(handler);
-        self.feed_scroll.replace(Some(cb));
+        self.feed_scrolls.with(|list| list.push((id, visible, cb)));
         cleanup(move || {
-            let _ = self.feed_scroll.try_with(|slot| *slot = None);
+            let _ = self.feed_scrolls.try_with(|list| list.retain(|(entry_id, _, _)| *entry_id != id));
         });
     }
 
     pub(crate) fn scroll_feed(self, delta: f32) -> bool {
-        self.feed_scroll.with(|cb| {
-            if let Some(cb) = cb {
-                cb(delta);
-                true
-            } else {
-                false
-            }
-        })
+        let target = self
+            .feed_scrolls
+            .try_with(|list| {
+                list.iter()
+                    .rev()
+                    .find(|(_, visible, _)| visible.is_none_or(|gate| gate.get_untracked()))
+                    .map(|(_, _, cb)| Rc::clone(cb))
+            })
+            .flatten();
+        if let Some(cb) = target {
+            cb(delta);
+            true
+        } else {
+            false
+        }
     }
 
     pub(crate) fn set_stage_scroll(self, handler: impl Fn(f32) + 'static) {
@@ -1029,12 +1052,14 @@ impl Keybindings {
     pub(crate) fn register_card(self, priority: CardPriority, handlers: CardHandlers) -> u64 {
         let id = next_id();
         let mounted_at_ms = unix_ms();
+        let visible = PaneActive::current();
         self.cards.with(|cards| {
-            cards.push(CardRegistration { id, priority, mounted_at_ms, handlers });
+            cards.push(CardRegistration { id, priority, mounted_at_ms, visible, handlers });
         });
         self.cards_version.update(|v| *v = v.wrapping_add(1));
 
-        if matches!(priority, CardPriority::Request | CardPriority::Offer | CardPriority::PlanSurface)
+        if visible.is_none_or(|gate| gate.get_untracked())
+            && matches!(priority, CardPriority::Request | CardPriority::Offer | CardPriority::PlanSurface)
             && self.config.with_untracked(|cfg| cfg.couch_mode)
         {
             self.on_blur_empty_composer.with(|cb| {
@@ -1064,7 +1089,7 @@ impl Keybindings {
             return None;
         }
         let selected = self.selected_card.get();
-        self.cards.with(|cards| resolve_active_card_id(cards, selected))
+        self.cards.with(|cards| resolve_active_card_id(cards, selected, true))
     }
 
     pub(crate) fn is_active_card(self, card_id: u64) -> bool {
@@ -1076,14 +1101,16 @@ impl Keybindings {
             return false;
         }
         let next = self.cards.with(|cards| {
-            if cards.len() < 2 {
+            let visible_ids: Vec<u64> =
+                cards.iter().filter(|c| c.visible.is_none_or(|gate| gate.get_untracked())).map(|c| c.id).collect();
+            if visible_ids.len() < 2 {
                 return None;
             }
-            let current = resolve_active_card_id(cards, self.selected_card.get_untracked())?;
-            let pos = cards.iter().position(|c| c.id == current)?;
-            let len = cards.len() as isize;
+            let current = resolve_active_card_id(cards, self.selected_card.get_untracked(), false)?;
+            let pos = visible_ids.iter().position(|id| *id == current)?;
+            let len = visible_ids.len() as isize;
             let target = (pos as isize + dir).rem_euclid(len) as usize;
-            Some(cards[target].id)
+            Some(visible_ids[target])
         });
         if let Some(id) = next {
             self.selected_card.set(Some(id));
@@ -1129,7 +1156,7 @@ impl Keybindings {
         let now = unix_ms();
         let selected = self.selected_card.get_untracked();
         let target = self.cards.with(|cards| {
-            let active_id = resolve_active_card_id(cards, selected)?;
+            let active_id = resolve_active_card_id(cards, selected, false)?;
             let card = cards.iter().find(|c| c.id == active_id)?;
             if action.guarded_on_card_arrival() && guard_ms > 0.0 && (now - card.mounted_at_ms) < guard_ms {
                 return None;
@@ -1337,13 +1364,24 @@ fn scope_rank(scope: ActionScope) -> u8 {
     }
 }
 
-fn resolve_active_card_id(cards: &[CardRegistration], selected: Option<u64>) -> Option<u64> {
+fn resolve_active_card_id(cards: &[CardRegistration], selected: Option<u64>, tracked: bool) -> Option<u64> {
+    let mut visible: Vec<(usize, &CardRegistration)> = Vec::with_capacity(cards.len());
+    for (idx, card) in cards.iter().enumerate() {
+        let is_vis = match card.visible {
+            Some(gate) if tracked => gate.get(),
+            Some(gate) => gate.get_untracked(),
+            None => true,
+        };
+        if is_vis {
+            visible.push((idx, card));
+        }
+    }
     if let Some(sel) = selected
-        && cards.iter().any(|c| c.id == sel)
+        && visible.iter().any(|(_, c)| c.id == sel)
     {
         return Some(sel);
     }
-    cards.iter().enumerate().max_by_key(|(idx, c)| (c.priority, *idx)).map(|(_, c)| c.id)
+    visible.into_iter().max_by_key(|(idx, c)| (c.priority, *idx)).map(|(_, c)| c.id)
 }
 
 fn current_os() -> Os {
