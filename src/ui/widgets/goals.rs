@@ -440,7 +440,6 @@ pub fn goal_session_context_bar(
     on_open_detail: impl Fn() + Copy + 'static,
     on_complete: impl Fn() + Copy + 'static,
 ) -> View {
-    let scale = motion::press_scale(false);
     let badge_label = if lead { "Lead" } else { "Goal" };
     let badge = view()
         .flex_shrink_0()
@@ -487,31 +486,9 @@ pub fn goal_session_context_bar(
 
     let details_btn = button(Variant::Ghost, Size::Xs, "Details").on_press(on_open_detail);
     let complete_btn = (!completed).then(|| {
-        let mut btn = nsh_base::button()
-            .flex_row()
-            .items_center()
-            .gap_1()
-            .h(px(if is_desktop() { 24.0 } else { 30.0 }))
-            .px_2()
-            .rounded(|| tokens::corner(Corner::Small))
-            .border_1()
-            .border_color(|| tokens::ink(Ink::Live).opacity(0.25))
-            .bg(|| tokens::ink(Ink::LiveWash))
-            .text_color(|| tokens::ink(Ink::Live))
-            .transition_all()
-            .duration(motion::INSTANT)
-            .ease_out()
-            .hover(|s| s.bg(|| tokens::ink(Ink::Live).opacity(0.18)))
-            .active(move |s| s.scale(scale))
-            .focus_visible(focus_ring)
+        icon_text_button(Variant::Default, Size::Xs, Icon::Check, "Complete")
             .accessibility_label("Complete goal")
             .on_press(on_complete)
-            .child(icon(Icon::Check, 12.0))
-            .child(label("Complete", Type::Micro).font_weight(STRONG));
-        if !is_desktop() {
-            btn = btn.hit_slop(mobile_hit_slop(30.0, tokens::touch_target()));
-        }
-        btn
     });
 
     view()
