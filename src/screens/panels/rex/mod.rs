@@ -108,6 +108,30 @@ pub(in crate::screens) fn host_icon(name: Option<&str>) -> Icon {
     }
 }
 
+/// Which collection is currently shown in the sidebar when a Rex server is configured.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub(in crate::screens) enum SidebarTab {
+    #[default]
+    Sessions,
+    Rex,
+}
+
+/// One connected Rex server and its session-grouped terminal rows for the `Rex` sidebar tab.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(in crate::screens) struct RexServerGroup {
+    pub host_id: String,
+    pub host_label: String,
+    pub host_icon: Option<String>,
+    pub connected: bool,
+    pub sessions: Vec<RexSessionRow>,
+}
+
+impl RexServerGroup {
+    pub(in crate::screens) fn display_name(&self) -> &str {
+        if self.host_label.is_empty() { &self.host_id } else { &self.host_label }
+    }
+}
+
 /// One Rex session grouping all of its terminal panes into a single sidebar entry.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(in crate::screens) struct RexSessionRow {
@@ -187,24 +211,6 @@ impl RexRowState {
             Self::Working => "Working",
             Self::Done => "Done",
             Self::Idle => "Idle",
-        }
-    }
-
-    pub(super) fn badge_bg(self) -> AdaptiveColor {
-        match self {
-            Self::Blocked => ink(Ink::AttentionWash),
-            Self::Working => ink(Ink::LiveWash),
-            Self::Error => ink(Ink::DangerWash),
-            Self::Done | Self::Idle => theme().muted,
-        }
-    }
-
-    pub(super) fn badge_fg(self) -> AdaptiveColor {
-        match self {
-            Self::Blocked => ink(Ink::AttentionText),
-            Self::Working => ink(Ink::Live),
-            Self::Error => theme().destructive,
-            Self::Done | Self::Idle => theme().muted_foreground,
         }
     }
 
@@ -360,10 +366,11 @@ impl ActiveRex {
     }
 }
 
-/// Reactive main-view selection and OSC 7501 ack state for Rex.
+/// Reactive main-view selection, sidebar tab, and OSC 7501 ack state for Rex.
 #[derive(Clone, Copy)]
 pub(in crate::screens) struct Open {
     active: Signal<Option<ActiveRex>>,
+    sidebar_tab: Signal<SidebarTab>,
     prefer_blocked: Signal<Option<(Host, bool)>>,
     focus_tick: Signal<u64>,
     has_focus: Signal<bool>,
@@ -374,11 +381,31 @@ impl Open {
     pub(in crate::screens) fn new() -> Self {
         Self {
             active: signal(None),
+            sidebar_tab: signal(SidebarTab::Sessions),
             prefer_blocked: signal(None),
             focus_tick: signal(0),
             has_focus: signal(false),
             acked: signal(AckedRexStates::default()),
         }
+    }
+
+    pub(in crate::screens) fn sidebar_tab(self) -> SidebarTab {
+        self.sidebar_tab.get()
+    }
+
+    pub(in crate::screens) fn set_sidebar_tab(self, tab: SidebarTab) {
+        if self.sidebar_tab.get_untracked() != tab {
+            self.sidebar_tab.set(tab);
+        }
+    }
+
+    pub(in crate::screens) fn toggle_sidebar_tab(self) -> SidebarTab {
+        let next = match self.sidebar_tab.get_untracked() {
+            SidebarTab::Sessions => SidebarTab::Rex,
+            SidebarTab::Rex => SidebarTab::Sessions,
+        };
+        self.sidebar_tab.set(next);
+        next
     }
 
     pub(super) fn mark_focused(self, focused: bool) {
@@ -441,6 +468,7 @@ impl Open {
         })
     }
 
+    #[cfg(test)]
     pub(in crate::screens) fn is_creating(self) -> bool {
         self.active.with(|cur| matches!(cur, Some(ActiveRex::Creating { .. })))
     }
@@ -524,6 +552,7 @@ impl Open {
                 other.close_session();
             }
             self.prefer_blocked.set(None);
+            self.sidebar_tab.set(SidebarTab::Rex);
             self.active.set(Some(ActiveRex::Pane { host, target }));
             self.mark_focused(true);
             self.refocus();
@@ -662,9 +691,11 @@ impl Open {
                 other.close_session();
             }
             self.prefer_blocked.set(None);
+            self.sidebar_tab.set(SidebarTab::Rex);
             self.active.set(Some(ActiveRex::Creating { host, initial_rex_host }));
         });
         if host.rex_cache().with_untracked(|r| r.list.is_none() && !r.list_loading) {
+            self.sidebar_tab.set(SidebarTab::Rex);
             host.rex_refresh_list(None);
         }
     }
@@ -673,10 +704,12 @@ impl Open {
         let Some(cur) = self.active.get_untracked() else { return };
         match cur {
             ActiveRex::Pane { host, target } => {
+                self.sidebar_tab.set(SidebarTab::Rex);
                 host.rex_refresh_list(None);
                 host.rex_refresh_stream(target.host_id, target.session_id, target.block_id, Some(DEFAULT_READ_LINES));
             }
             ActiveRex::Creating { host, .. } => {
+                self.sidebar_tab.set(SidebarTab::Rex);
                 host.rex_refresh_list(None);
             }
         }
@@ -697,6 +730,7 @@ impl Open {
                 Some((choose_initial_target(&rows, jump_to_blocked, true), !list.hosts.is_empty()))
             })
         });
+        self.sidebar_tab.set(SidebarTab::Rex);
         host.rex_refresh_list(None);
         match cached {
             Some((Some(target), _)) => self.pick(desk, host, target),
@@ -708,17 +742,29 @@ impl Open {
     }
 
     fn sync(self, desk: Desk) {
-        // 1. Opening any Alton session clears the active Rex view.
+        // 1. Opening any Alton session clears the active Rex view and brings the sidebar to Sessions.
         let shown_session = computed(move || {
             let host = desk.current();
             host.shown_page().map(|page| page.key(host))
         });
+        let last_shown_session = std::cell::RefCell::new(untracked(|| shown_session.get()));
         effect(move || {
-            if shown_session.get().is_some() {
+            let now = shown_session.get();
+            let changed = {
+                let mut prev = last_shown_session.borrow_mut();
+                if *prev != now {
+                    *prev = now.clone();
+                    true
+                } else {
+                    false
+                }
+            };
+            if changed && now.is_some() {
                 untracked(|| {
                     if self.is_active() {
                         self.close();
                     }
+                    self.set_sidebar_tab(SidebarTab::Sessions);
                 });
             }
         });
@@ -937,6 +983,7 @@ impl Open {
                     } else {
                         self.close();
                     }
+                    self.sidebar_tab.set(SidebarTab::Rex);
                     host.rex_refresh_list(None);
                 });
             }
@@ -1286,6 +1333,83 @@ pub(in crate::screens) fn group_sessions(list: &RexListSnapshot) -> Vec<RexSessi
             .then_with(|| a.session_display().to_lowercase().cmp(&b.session_display().to_lowercase()))
     });
     sessions
+}
+
+/// Groups connected Rex servers together with their terminal sessions for the `Rex` sidebar tab,
+/// preserving connected servers even when they have 0 sessions yet (so `+` can start the first one).
+pub(in crate::screens) fn group_by_server(list: &RexListSnapshot) -> Vec<RexServerGroup> {
+    let mut groups = Vec::new();
+    for host in &list.hosts {
+        if host.state != RexHostState::Connected {
+            continue;
+        }
+        let mut sessions = Vec::new();
+        for sess in &host.sessions {
+            let panes: Vec<RexPaneRow> = sess
+                .blocks
+                .iter()
+                .filter(|blk| is_terminal_block(blk))
+                .map(|blk| RexPaneRow {
+                    target: RexTarget {
+                        host_id: host.id.clone(),
+                        host_label: host.label.clone(),
+                        session_id: sess.session_id.clone(),
+                        session_label: sess.label.clone(),
+                        block_id: blk.block_id.clone(),
+                        block_label: blk.label.clone(),
+                    },
+                    title: blk.title.clone(),
+                    pwd: blk.pwd.as_deref().map(clean_rex_pwd).filter(|s| !s.is_empty()),
+                    program_state: blk.program_state.clone(),
+                    program_kind: blk.program_kind.clone(),
+                    program_detail: blk.program_detail.clone(),
+                })
+                .collect();
+            if panes.is_empty() {
+                continue;
+            }
+            sessions.push(RexSessionRow {
+                host_id: host.id.clone(),
+                host_label: host.label.clone(),
+                host_icon: host.icon.clone(),
+                session_id: sess.session_id.clone(),
+                session_label: sess.label.clone(),
+                panes,
+            });
+        }
+        sessions.sort_by(|a, b| {
+            let rank_a = a.panes.iter().map(|p| state_sort_rank(p.program_state.as_deref())).min().unwrap_or(4);
+            let rank_b = b.panes.iter().map(|p| state_sort_rank(p.program_state.as_deref())).min().unwrap_or(4);
+            rank_a
+                .cmp(&rank_b)
+                .then_with(|| a.session_display().to_lowercase().cmp(&b.session_display().to_lowercase()))
+        });
+        groups.push(RexServerGroup {
+            host_id: host.id.clone(),
+            host_label: host.label.clone(),
+            host_icon: host.icon.clone(),
+            connected: true,
+            sessions,
+        });
+    }
+    groups.sort_by(|a, b| {
+        let rank_a = a
+            .sessions
+            .iter()
+            .flat_map(|s| s.panes.iter())
+            .map(|p| state_sort_rank(p.program_state.as_deref()))
+            .min()
+            .unwrap_or(5);
+        let rank_b = b
+            .sessions
+            .iter()
+            .flat_map(|s| s.panes.iter())
+            .map(|p| state_sort_rank(p.program_state.as_deref()))
+            .min()
+            .unwrap_or(5);
+        rank_a.cmp(&rank_b).then_with(|| a.display_name().to_lowercase().cmp(&b.display_name().to_lowercase()))
+    });
+    groups
 }
 
 /// Returns all terminal panes belonging to one Rex session in server order (for pane tabs).

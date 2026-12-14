@@ -1,7 +1,6 @@
 use std::rc::Rc;
 
 use alton_proto::{Base, Branching, Quote, SessionId};
-use nsh_base::theme;
 use nsh_core::{keymap::When, prelude::*};
 
 mod bars;
@@ -18,8 +17,8 @@ mod pages;
 
 use bars::Bars;
 use chrome::{
-    WhereListed, agents_quota_sheet, any_rex_shown, away_for, bar_title, beside, corner_foot, new_session,
-    new_session_label, open_search, rex_total_blocked_count, side_foot, start_new_rex, tablet_foot,
+    WhereListed, agents_quota_sheet, any_rex_shown, away_for, bar_title, beside, corner_foot, effective_sidebar_tab,
+    new_session, new_session_label, open_search, rex_total_blocked_count, side_foot, sidebar_tab_bar, tablet_foot,
 };
 use feed::open_session_link;
 use files::looked_at;
@@ -45,9 +44,9 @@ use crate::{
     ui::{
         BarTitle, HostGlowInput, Icon, Ink, LineField, NavFocusable, OpenLink, PaneSwipes, QuoteCover, STRONG, Top,
         Type, action_tooltip, away_mark, bar, bar_row, bindable, border_glow, controller_connected_banner, for_form,
-        frame, frame_with_sub, frame_with_swipes, hint_on, ink, label, leave_room_underneath, list_head, panes,
-        pressable, provide_keyboard_accessory, quick_bind_overlay, resolve_glow, side_list, side_search,
-        sidebar_icon_button, small_icon_button, stack, stacked, steps_aside, toast, way_button,
+        frame, frame_with_sub, frame_with_swipes, hint_on, ink, label, leave_room_underneath, panes, pressable,
+        provide_keyboard_accessory, quick_bind_overlay, resolve_glow, side_list, side_search_with, sidebar_icon_button,
+        small_icon_button, stack, stacked, steps_aside, toast, way_button,
     },
 };
 
@@ -232,9 +231,8 @@ impl Ways {
     }
 }
 
-/// The sidebar controls: Sidebar toggle, Glance, New session, and (when Rex is connected) New Rex
-/// session. Pinned once in the top-left of the window so toggling the sidebar never remounts or
-/// shifts them.
+/// The sidebar controls: Sidebar toggle, Glance, and New session. Pinned once in the top-left of
+/// the window so toggling the sidebar never remounts or shifts them.
 fn sidebar_controls(
     desk: Desk,
     field: LineField,
@@ -264,7 +262,6 @@ fn sidebar_controls(
         .child(side)
         .child(glance::button(desk, on_sidebar))
         .child(new_button(desk, field, composing, rex_open, on_sidebar))
-        .child(new_rex_button(desk, rex_open, on_sidebar))
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -338,7 +335,6 @@ fn top(
             .gap_0p5()
             .ml_1()
             .child(new_button(desk, field, ways.composing, ways.rex, || false))
-            .child(new_rex_button(desk, ways.rex, || false))
             .child(search)
     });
     let screen = looking::toolbar_button(desk);
@@ -457,39 +453,33 @@ fn new_button(
     )
 }
 
-/// New Rex session, on a computer: right after Goals in the top-left sidebar controls (and in
-/// the narrow single-column bar), shown whenever any Rex server is configured.
-fn new_rex_button(desk: Desk, rex_open: rex::Open, on_sidebar: impl Fn() -> bool + Copy + 'static) -> impl IntoElement {
-    when(
-        move || any_rex_shown(desk),
-        move || {
-            let creating = move || rex_open.is_creating();
-            let do_rex = move || start_new_rex(desk, rex_open);
-            sidebar_icon_button(Icon::RexNew, || "New Rex session".into(), on_sidebar)
-                .accessibility_label(|| Some("New Rex session".into()))
-                .test_id("new-rex-pane")
-                .style_when(creating, move |s| {
-                    s.bg(move || if on_sidebar() { ink(Ink::SidebarAccent) } else { theme().muted })
-                        .text_color(|| theme().foreground)
-                })
-                .on_press(do_rex)
-                .nav_focus_scoped(NavZone::Sidebar, 0, 45, false, move || {
-                    do_rex();
-                    if let Some(kb) = crate::keybindings::current_keybindings() {
-                        kb.nav().set_mode(NavMode::Session);
-                    }
-                    true
-                })
-        },
-    )
-}
-
-/// Above the sessions beside the open one on a computer: the field that searches them.
-/// (New session sits in the top bar beside Glance so it stays reachable when the list hides.)
-fn side_head(desk: Desk, finder: ElementRef) -> impl IntoElement {
+/// Above the sessions beside the open one on a computer: the `Sessions | Rex` tabs (when any Rex
+/// server is configured) and the scoped search field.
+fn side_head(desk: Desk, finder: ElementRef, rex_open: rex::Open) -> impl IntoElement {
     let typed = move || desk.searching().unwrap_or_default();
-    let search = side_search(finder, typed, move |typed| desk.set_search(Some(typed)), move || desk.set_search(None));
-    list_head(search, None::<View>)
+    let placeholder = move || {
+        if effective_sidebar_tab(desk, rex_open) == rex::SidebarTab::Rex {
+            SharedString::from("Search Rex")
+        } else {
+            SharedString::from("Search")
+        }
+    };
+    let named = move || {
+        if effective_sidebar_tab(desk, rex_open) == rex::SidebarTab::Rex {
+            SharedString::from("Search Rex sessions")
+        } else {
+            SharedString::from("Search sessions")
+        }
+    };
+    let search = side_search_with(
+        finder,
+        placeholder,
+        named,
+        typed,
+        move |typed| desk.set_search(Some(typed)),
+        move || desk.set_search(None),
+    );
+    view().gap_1p5().mt_1().mb_1p5().child(sidebar_tab_bar(desk, rex_open)).child(search)
 }
 
 fn screen(desk: Desk, open: Open, ways: Ways) -> impl IntoElement {
@@ -903,15 +893,36 @@ fn screen(desk: Desk, open: Open, ways: Ways) -> impl IntoElement {
             if !untracked(|| any_rex_shown(desk)) {
                 return false;
             }
+            let blocked_host = untracked(|| desk.hosts().into_iter().find(|h| h.rex_blocked_count() > 0));
+            if let Some(target_host) = blocked_host {
+                let viewing_blocked = untracked(|| {
+                    ways.rex.picked().is_some_and(|(h, target)| {
+                        h == target_host
+                            && h.rex_cache().with_untracked(|r| {
+                                r.list.as_ref().is_some_and(|l| {
+                                    rex::flatten_panes(l)
+                                        .iter()
+                                        .any(|row| row.target.key() == target.key() && row.is_blocked())
+                                })
+                            })
+                    })
+                });
+                if !viewing_blocked {
+                    rex::open_default(desk, target_host, ways.rex, true);
+                    return true;
+                }
+            }
+            if untracked(|| beside(desk) || !panes()) {
+                ways.rex.toggle_sidebar_tab();
+                return true;
+            }
             if untracked(|| ways.rex.is_active()) {
                 rex::close(ways.rex);
                 return true;
             }
-            let blocked_host = untracked(|| desk.hosts().into_iter().find(|h| h.rex_blocked_count() > 0));
-            let target_host = blocked_host
-                .or_else(|| untracked(|| desk.hosts().into_iter().find(|h| h.rex_shown())))
+            let target_host = untracked(|| desk.hosts().into_iter().find(|h| h.rex_shown()))
                 .unwrap_or_else(|| untracked(|| desk.current()));
-            rex::open_default(desk, target_host, ways.rex, blocked_host.is_some());
+            rex::open_default(desk, target_host, ways.rex, false);
             true
         });
         kb.register_action(ActionId::SessionNextWaiting, move || desk.open_next_waiting() || desk.step_session(1));
@@ -1034,7 +1045,7 @@ fn screen(desk: Desk, open: Open, ways: Ways) -> impl IntoElement {
     let stage_full = move || right_stage.is_full() && !desk.glancing();
     if panes() && !is_desktop() {
         let (groups, folds) = inbox(desk, ways.rex);
-        let list = side_list(quiet_head(desk, finder), groups, folds, tablet_foot(desk, bars.side_dock()));
+        let list = side_list(quiet_head(desk, finder, ways.rex), groups, folds, tablet_foot(desk, bars.side_dock()));
         let side = stacked("side", Some(bars.side()), || {}, list);
         let pane = stacked("pane", Some(bars.pane()), || {}, pane(desk, field, ways.gh, ways.rex, composing, open));
         let (side, pane) = (stack(side, None::<View>), stack(pane, None::<View>));
@@ -1089,7 +1100,7 @@ fn screen(desk: Desk, open: Open, ways: Ways) -> impl IntoElement {
                 },
                 |s| s.border_r(px(2.0)).border_color(|| ink(Ink::Live)),
             )
-            .child(side_list(side_head(desk, finder), groups, folds, foot));
+            .child(side_list(side_head(desk, finder, ways.rex), groups, folds, foot));
         let line = steps_aside(move || desk.glancing() || ways.rex.is_active(), line);
         let docked_stage = stage::docked(desk, move || beside(desk), field);
         frame_with_sub(
