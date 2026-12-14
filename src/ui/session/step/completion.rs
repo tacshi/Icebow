@@ -81,10 +81,8 @@ fn evidence(check: Check) -> impl IntoElement {
 }
 
 pub(crate) enum CompletionAction {
-    Review,
     Changes,
     Files,
-    Continue,
 }
 
 pub(crate) fn completion_card(
@@ -99,14 +97,13 @@ pub(crate) fn completion_card(
     let answer = report.answer;
     let expanded =
         move || open.with(|key| key.as_ref().is_some_and(|(id, seq)| *id == session.get() && *seq == answer));
-    let accepted = report.accepted;
-    let title = if accepted { "Accepted" } else { "Review completion" };
     let failed = report.latest().any(|c| c.failed() || c.test_counts().is_some_and(|(_, failed)| failed > 0))
         || ci.as_ref().is_some_and(|(state, _)| *state == CiState::Failed);
-    let toggle =
-        button(Variant::Ghost, Size::Sm, move || SharedString::from(if expanded() { "Hide details" } else { title }))
-            .test_id("completion-review")
-            .on_press(move || open.set((!expanded()).then(|| (session.get(), answer))));
+    let toggle = button(Variant::Ghost, Size::Sm, move || {
+        SharedString::from(if expanded() { "Hide details" } else { "Review completion" })
+    })
+    .test_id("completion-review")
+    .on_press(move || open.set((!expanded()).then(|| (session.get(), answer))));
     let body = view().gap_1().border_t_1().border_color(|| theme().border).pt_2().child(
         view().flex_row().items_center().flex_wrap().gap_2().child(toggle).child(
             label(SharedString::from(summary(&report, changes, files, ci.as_ref())), Type::Meta)
@@ -114,16 +111,6 @@ pub(crate) fn completion_card(
         ),
     );
     let checks = stored(report.checks);
-    let actions = view()
-        .flex_row()
-        .flex_wrap()
-        .gap_2()
-        .child(
-            button(Variant::Default, Size::Sm, if accepted { "Undo acceptance" } else { "Accept answer" })
-                .test_id("completion-accept")
-                .on_press(move || act(CompletionAction::Review)),
-        )
-        .child(button(Variant::Ghost, Size::Sm, "Continue working").on_press(move || act(CompletionAction::Continue)));
     let mut links = view().flex_row().flex_wrap().gap_2();
     if let Some(n) = changes {
         let title = if n == 1 { "1 changed file".into() } else { format!("{n} changed files") };
@@ -151,7 +138,6 @@ pub(crate) fn completion_card(
             .into_element()
     }))
     .child(links.style_when(move || !expanded() || (changes.is_none() && files == 0), |s| s.hidden()))
-    .child(actions.style_when(move || !expanded(), |s| s.hidden()))
 }
 
 #[cfg(test)]
@@ -172,12 +158,7 @@ mod tests {
                 ..Default::default()
             },
         };
-        let mut report = Completion {
-            answer: 3,
-            previous: 0,
-            accepted: false,
-            checks: vec![check("app", "Mac", 1), check("app", "Mac", 0)],
-        };
+        let mut report = Completion { answer: 3, checks: vec![check("app", "Mac", 1), check("app", "Mac", 0)] };
         assert!(!report.latest().any(Check::failed));
         assert_eq!(
             summary(&report, Some(3), 2, Some(&(CiState::Passed, "abcdef1234".into()))),

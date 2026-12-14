@@ -6,7 +6,8 @@ use super::{
     ALLOW, CANVAS_OPEN, CANVAS_READ, CANVAS_UPDATE, CI_LOGS, CLAIM, CONSULT, DISABLED_TOOLS_ENV, DRAW, GH_APPROVAL,
     LINK_GITHUB, LIST, LIST_AGENTS, LIST_REX, LIST_SIDECARS, LIST_TERMINALS, MESSAGE, MESSAGE_REX, PREVIEW_ACT,
     PREVIEW_CONSOLE, PREVIEW_INSPECT, PREVIEW_OPEN, READ_MAIN, READ_REX, READ_SIDECAR, READ_TERMINAL, RELEASE,
-    REMOTE_JOB, RUN_ON_COMPUTER, START, START_DEV_SERVER, START_REX, STOP_DEV_SERVER, WAIT, WATCH_PR, plugin_mcp,
+    REMOTE_JOB, RUN_ON_COMPUTER, START, START_DEV_SERVER, START_REX, STOP_DEV_SERVER, UPDATE_GOAL, WAIT, WATCH_PR,
+    plugin_mcp,
 };
 
 #[cfg_attr(not(test), allow(dead_code))]
@@ -634,6 +635,23 @@ pub(super) fn tools() -> Value {
                     "include_history": {
                         "type": "boolean",
                         "description": "Include parent session conversation history (default false)."
+                    }
+                }
+            }
+        },
+        {
+            "name": UPDATE_GOAL,
+            "description": "Updates the open goal this session leads: record the clarified objective after asking the person questions, and/or set `complete: true` once verified so no more agents are invoked unless the person reopens it.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "objective": {
+                        "type": "string",
+                        "description": "Clarified goal objective or acceptance criteria (1–500 characters)."
+                    },
+                    "complete": {
+                        "type": "boolean",
+                        "description": "Set true when the goal is verified complete and ready to close. Only the person can reopen a completed goal."
                     }
                 }
             }

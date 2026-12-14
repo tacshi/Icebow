@@ -114,21 +114,6 @@ fn load_effective_items(db: &Connection, session_id: i64) -> Result<Vec<super::T
     Ok(as_it_stands(timed))
 }
 
-fn is_latest_answer_accepted(items: &[super::Timed]) -> bool {
-    let Some(answer_pos) = items.iter().rposition(|t| matches!(t.item, Item::Message { .. })) else {
-        return false;
-    };
-    let answer_seq = items[answer_pos].seq.0;
-    items[answer_pos + 1..]
-        .iter()
-        .rev()
-        .find_map(|t| match t.item {
-            Item::CompletionReview { answer, accepted, .. } if answer == answer_seq => Some(accepted),
-            _ => None,
-        })
-        .unwrap_or(false)
-}
-
 fn session_claims(db: &Connection, session_id: i64) -> Result<Vec<String>> {
     let mut stmt = db.prepare("SELECT what FROM claims WHERE session_id = ?1 ORDER BY since_ms LIMIT 3")?;
     let rows = stmt.query_map([session_id], |r| r.get::<_, String>(0))?.collect::<rusqlite::Result<Vec<_>>>()?;
@@ -364,27 +349,19 @@ fn format_project_section(
         if sib.retrying {
             continue;
         }
-        let items = load_effective_items(db, sib.id)?;
-        let accepted = is_latest_answer_accepted(&items);
         let links = session_pr_links(db, sib.id)?;
-        let has_work = accepted
-            || sib.changes.as_ref().is_some_and(|c| c.files > 0)
+        let has_work = sib.changes.as_ref().is_some_and(|c| c.files > 0)
             || sib.handed.as_ref().is_some_and(|h| h.files > 0)
             || !links.is_empty()
             || sib.ci.is_some();
         if !has_work {
             continue;
         }
-        let mut tags = Vec::new();
-        if accepted {
-            tags.push("accepted".to_owned());
-        } else {
-            tags.push(match sib.state {
-                SessionState::Done => "done".to_owned(),
-                SessionState::Stopped => "stopped".to_owned(),
-                _ => "finished".to_owned(),
-            });
-        }
+        let mut tags = vec![match sib.state {
+            SessionState::Done => "done".to_owned(),
+            SessionState::Stopped => "stopped".to_owned(),
+            _ => "finished".to_owned(),
+        }];
         if let Some(changes) = &sib.changes
             && changes.files > 0
         {
@@ -745,7 +722,7 @@ mod tests {
                 None,
             )
             .unwrap();
-        let (msg, _) = store
+        let (_msg, _) = store
             .append(&s2, &Item::Message { text: "Added completion report.".into(), turn: 1 }, None)
             .unwrap()
             .unwrap();
@@ -766,7 +743,6 @@ mod tests {
                 },
             )
             .unwrap();
-        store.review_completion(&s2, 1, msg.seq.0, 0, true).unwrap();
 
         // Sibling 3 in a DIFFERENT project with the same basename (`alton`) must be isolated!
         let s_other = start_session(&mut store, "Secret other repo work", std::slice::from_ref(&proj_b));
@@ -802,7 +778,7 @@ mod tests {
         assert!(brief.contains("Recent sibling outcomes:"), "{brief}");
         assert!(
             brief.contains(&s2.0)
-                && brief.contains("accepted")
+                && brief.contains("done")
                 && brief.contains("3 files")
                 && brief.contains("PR #401 open"),
             "{brief}"

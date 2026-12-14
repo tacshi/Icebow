@@ -965,7 +965,6 @@ mod tests {
             cmd(Some(0), StepStatus::Running),
             cmd(Some(0), StepStatus::Done),
             Step { seq: 7, ..step(By::Answer, "All tests passed", 7) },
-            Step { seq: 8, ..step(By::CompletionReview { answer: 6, accepted: true }, "", 8) },
         ];
         let report = completion::report(&steps).unwrap();
         assert_eq!(report.checks.len(), 4);
@@ -973,7 +972,6 @@ mod tests {
         assert!(!report.checks[1].succeeded());
         assert!(!report.checks[2].succeeded());
         assert!(report.checks[3].succeeded());
-        assert!(!report.accepted);
         assert!(completion::report(&steps[..6]).is_none());
     }
 

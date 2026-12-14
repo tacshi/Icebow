@@ -4,8 +4,6 @@ use alton_proto::{StepDetail, StepKind, StepStatus};
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct Completion {
     pub answer: u64,
-    pub previous: u64,
-    pub accepted: bool,
     pub checks: Vec<Check>,
 }
 
@@ -50,14 +48,6 @@ pub(crate) fn report(steps: &[Step]) -> Option<Completion> {
     let recent = &steps[start..];
     let end = recent.iter().rposition(|s| s.by == By::Answer)?;
     let answer = recent[end].seq;
-    let (previous, accepted) = recent[end + 1..]
-        .iter()
-        .rev()
-        .find_map(|s| match s.by {
-            By::CompletionReview { answer: a, accepted } if a == answer => Some((s.seq, accepted)),
-            _ => None,
-        })
-        .unwrap_or_default();
     let checks = recent[..end]
         .iter()
         .filter_map(|s| {
@@ -68,7 +58,7 @@ pub(crate) fn report(steps: &[Step]) -> Option<Completion> {
             Some(Check { kind: kind(detail.command.as_deref()?)?, detail: detail.clone() })
         })
         .collect();
-    Some(Completion { answer, previous, accepted, checks })
+    Some(Completion { answer, checks })
 }
 
 #[cfg(test)]

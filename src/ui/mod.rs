@@ -83,6 +83,12 @@ pub(crate) use tokens::{
 };
 pub(crate) use widgets::agents::{AgentRow, agent_list, agent_split};
 pub(crate) use widgets::glow::{HostGlowInput, border_glow, resolve_glow};
+pub(crate) use widgets::goals::{
+    GoalCiTone, GoalLeadState, GoalSessionItem, GoalSessionTone, GoalTone, goal_card, goal_completed_action,
+    goal_composer_draft_pill, goal_composer_linked_pill, goal_detail_header, goal_divider, goal_identity,
+    goal_lead_action, goal_link_picker_row, goal_link_picker_tray, goal_linked_session_row, goal_list_row,
+    goal_project_option_row, goal_sessions_header, goals_fold_header,
+};
 pub(crate) use widgets::key_recorder::{
     binding_chips, controller_connected_banner, key_recorder, quick_bind_overlay, remote_connected_banner,
     remote_hud_overlay, remote_mode_hint_strip, remote_mode_pill,

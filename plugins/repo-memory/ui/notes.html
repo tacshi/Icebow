@@ -361,12 +361,6 @@
         badge.className = 'badge';
         badge.textContent = entry.kind || 'note';
         head.appendChild(badge);
-        if (entry.verified) {
-          const verified = document.createElement('span');
-          verified.className = 'badge';
-          verified.textContent = 'accepted';
-          head.appendChild(verified);
-        }
         const repoLabel = entry.repoLabel || (entry.repo && entry.repo !== 'default' ? entry.repo.split('/').pop() : '');
         if (repoLabel) {
           const repoBadge = document.createElement('span');

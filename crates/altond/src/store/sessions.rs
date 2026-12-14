@@ -345,48 +345,6 @@ impl Store {
         Ok(Some((timed, event)))
     }
 
-    /// Acceptance belongs to one answer. It never settles the worktree or reorders the inbox.
-    pub(crate) fn review_completion(
-        &mut self,
-        session: &SessionId,
-        turn: u64,
-        answer: u64,
-        previous: u64,
-        accepted: bool,
-    ) -> Result<Timed> {
-        let id = row(session)?;
-        let tx = self.db.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
-        let place = tx
-            .query_row(
-                "UPDATE sessions SET items = items + 1
-             WHERE id = ? AND turns = ? AND state = 'done' AND archived = 0 RETURNING items",
-                params![id, i64::try_from(turn)?],
-                seq,
-            )
-            .optional()?
-            .context("This turn changed. Review the latest answer.")?;
-        let items = query_items_after(&tx, id, Some(Seq(answer.saturating_sub(1))))?;
-        if !matches!(items.first(),Some(Timed{seq:Seq(n),item:Item::Message{turn:t,..},..}) if *n==answer && *t==turn) {
-            bail!("Review the latest answer first.")
-        }
-        let mut latest = 0;
-        for item in items.iter().skip(1) {
-            match item.item {
-                Item::Message { .. } | Item::Said { .. } | Item::Rewound { .. } => {
-                    bail!("The answer changed. Review it again.")
-                }
-                Item::CompletionReview { answer: a, .. } if a == answer => latest = item.seq.0,
-                _ => {}
-            }
-        }
-        if previous != latest {
-            bail!("Another device updated this review. Check the current status.")
-        }
-        let timed = put(&tx, id, place, &Item::CompletionReview { answer, accepted })?;
-        tx.commit()?;
-        Ok(timed)
-    }
-
     pub(crate) fn append_any(&mut self, session: &SessionId, item: &Item) -> Result<Option<(Timed, Event)>> {
         let id = row(session)?;
         let tx = self.db.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;

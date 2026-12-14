@@ -321,42 +321,6 @@ impl Sessions {
         );
     }
 
-    pub(super) fn plugin_completion_reviewed(&self, session: &SessionId, turn: u64, accepted: bool) {
-        let (summary, checkpoints, checks, projects) = {
-            let store = self.store();
-            (
-                store.summary(session).ok().flatten(),
-                store.turn_checkpoints(session, turn).unwrap_or_default(),
-                store.turn_checks(session, turn).unwrap_or_default(),
-                store
-                    .session_projects_meta(session)
-                    .unwrap_or_default()
-                    .into_iter()
-                    .filter_map(|p| serde_json::to_value(p).ok())
-                    .collect::<Vec<_>>(),
-            )
-        };
-        let Some(summary) = summary else { return };
-        let folders_str: Vec<String> =
-            self.folders(session).unwrap_or_default().into_iter().map(|p| p.to_string_lossy().into_owned()).collect();
-        let total_files: u32 = checkpoints.iter().map(|c| c.files).sum();
-        self.plugins.emit_hook(
-            "completion.accepted",
-            Some(session),
-            json!({
-                "session": session.0,
-                "turn": turn,
-                "accepted": accepted,
-                "title": summary.title,
-                "says": summary.says,
-                "files_changed": total_files,
-                "checks": checks,
-                "folders": folders_str,
-                "projects": projects,
-            }),
-        );
-    }
-
     pub(super) fn plugin_rewound(&self, session: &SessionId, to_seq: u64) {
         let remaining_turns = self.store().summary(session).ok().flatten().map(|s| s.turns).unwrap_or(0);
         self.plugins.emit_hook(
@@ -608,19 +572,5 @@ impl Sessions {
                 Ok(format!("Removed plugin `{plugin_id}`."))
             }
         }
-    }
-
-    pub(in crate::host) fn review_completion(
-        &self,
-        session: &SessionId,
-        turn: u64,
-        answer: u64,
-        previous: u64,
-        accepted: bool,
-    ) -> Result<()> {
-        let timed = self.store().review_completion(session, turn, answer, previous, accepted)?;
-        self.tell(Change::Item { session: session.clone(), timed });
-        self.plugin_completion_reviewed(session, turn, accepted);
-        Ok(())
     }
 }

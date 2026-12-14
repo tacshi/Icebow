@@ -187,7 +187,6 @@ fn host_installs_and_runs_sqlite_viewer_and_preview_tunnel_plugins_end_to_end() 
     assert!(mem_summary.hooks.contains(&"ci.failed".to_owned()));
     assert!(mem_summary.hooks.contains(&"ci.passed".to_owned()));
     assert!(mem_summary.hooks.contains(&"pr.merged".to_owned()));
-    assert!(mem_summary.hooks.contains(&"completion.accepted".to_owned()));
 
     let remembered = alton_client::ask_once(
         &home,

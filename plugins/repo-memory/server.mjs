@@ -313,8 +313,7 @@ function matchEntries(entries, rawQuery, limit = 10) {
       if (hay.includes(tok)) hits += 1;
     }
     if (hits > 0) {
-      let weight = entry.auto ? hits : hits + 2;
-      if (entry.verified) weight += 1;
+      const weight = entry.auto ? hits : hits + 2;
       scored.push({ entry, weight });
     }
   }
@@ -604,8 +603,6 @@ async function handleHook(params) {
         session,
         turn,
         seq,
-        verified: existingIdx >= 0 ? Boolean(entries[existingIdx].verified) : false,
-        onlyFromAcceptance: false,
         auto: true,
         at_ms: atMs,
       };
@@ -616,66 +613,6 @@ async function handleHook(params) {
       }
       const saved = await saveEntries(entries);
       return { recorded: true, count: saved.length };
-    });
-  }
-
-  if (event === 'completion.accepted') {
-    const accepted = payload.accepted !== false;
-    const turn = Number(payload.turn || 0);
-    const filesChanged = Number(payload.files_changed || 0);
-    const passedChecks = passingCheckCommands(payload.checks);
-    const says = compactText(payload.says || payload.title, 200);
-    if (!session) return { recorded: false };
-    return withStorageLock(async () => {
-      const entries = await loadEntries();
-      const idx = entries.findIndex(
-        (e) => e.auto && e.kind === 'turn_summary' && e.session === session && e.turn === turn,
-      );
-      if (!accepted) {
-        if (idx < 0) {
-          return { recorded: false, count: entries.length };
-        }
-        if (entries[idx].onlyFromAcceptance) {
-          entries.splice(idx, 1);
-        } else {
-          entries[idx] = { ...entries[idx], verified: false };
-        }
-        const saved = await saveEntries(entries);
-        return { recorded: true, accepted: false, count: saved.length };
-      }
-      if (!says) return { recorded: false };
-      if (idx >= 0) {
-        entries[idx] = {
-          ...entries[idx],
-          repoPath: scope.pathKey || entries[idx].repoPath || null,
-          repoSlug: scope.slugKey || entries[idx].repoSlug || null,
-          verified: true,
-          at_ms: Math.max(entries[idx].at_ms || 0, atMs),
-        };
-      } else {
-        const details = ['accepted'];
-        if (filesChanged > 0) details.push(`${filesChanged} file${filesChanged === 1 ? '' : 's'}`);
-        if (passedChecks.length > 0) details.push(`passed: ${passedChecks.slice(0, 2).join(', ')}`);
-        entries.push({
-          id: `turn_${session}_${turn}_${seq || randomUUID().slice(0, 6)}`,
-          kind: 'turn_summary',
-          text: compactText(`${says} (${details.join('; ')})`, 260),
-          tags: [`turn-${turn}`, 'accepted', ...passedChecks.slice(0, 3)],
-          repo: scope.key,
-          repoPath: scope.pathKey,
-          repoSlug: scope.slugKey,
-          repoLabel: scope.label,
-          session,
-          turn,
-          seq,
-          verified: true,
-          onlyFromAcceptance: filesChanged <= 0 && passedChecks.length === 0,
-          auto: true,
-          at_ms: atMs,
-        });
-      }
-      const saved = await saveEntries(entries);
-      return { recorded: true, accepted: true, count: saved.length };
     });
   }
 
@@ -786,7 +723,7 @@ async function handleIntercept(params) {
     return {};
   }
 
-  const fingerprint = selected.map((e) => `${e.id}:${Boolean(e.verified)}:${e.text}`).join('\n');
+  const fingerprint = selected.map((e) => `${e.id}:${e.text}`).join('\n');
   if (session && lastInjectedBySession.get(session) === fingerprint) {
     return {};
   }
@@ -798,10 +735,7 @@ async function handleIntercept(params) {
     }
   }
 
-  const lines = selected.map((e) => {
-    const verifiedTag = e.verified ? ' · accepted' : '';
-    return `- [${e.kind}${verifiedTag}] ${e.text}`;
-  });
+  const lines = selected.map((e) => `- [${e.kind}] ${e.text}`);
   return {
     prepend_context: `Repository memory & known pitfalls:\n${lines.join('\n')}`,
   };

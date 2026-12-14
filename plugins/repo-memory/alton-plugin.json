@@ -16,7 +16,6 @@
   },
   "hooks": [
     "session.turn.after",
-    "completion.accepted",
     "session.compacted",
     "ci.failed",
     "ci.passed",
