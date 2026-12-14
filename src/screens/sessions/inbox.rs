@@ -383,6 +383,12 @@ fn build_inbox(
             },
         ))
         .child(when(
+            move || all_sessions.with(Vec::is_empty) && !any_rex_shown(desk),
+            move || label("No sessions yet", Type::Meta).px_3p5().py_2().text_color(|| theme().muted_foreground),
+        ));
+    let folds = view()
+        .gap_3()
+        .child(when(
             move || idle_rex_count() > 0,
             move || {
                 group(
@@ -395,22 +401,18 @@ fn build_inbox(
             },
         ))
         .child(when(
-            move || all_sessions.with(Vec::is_empty) && !any_rex_shown(desk),
-            move || label("No sessions yet", Type::Meta).px_3p5().py_2().text_color(|| theme().muted_foreground),
+            move || count(settled)() > 0,
+            move || {
+                let open = move || desk.settled_open().get();
+                fold(
+                    "Settled",
+                    count(settled),
+                    open,
+                    move || desk.settled_open().update(|open| *open = !*open),
+                    capped_rows(settled_shown, show_all_settled),
+                )
+            },
         ));
-    let folds = view().gap_3().child(when(
-        move || count(settled)() > 0,
-        move || {
-            let open = move || desk.settled_open().get();
-            fold(
-                "Settled",
-                count(settled),
-                open,
-                move || desk.settled_open().update(|open| *open = !*open),
-                capped_rows(settled_shown, show_all_settled),
-            )
-        },
-    ));
     let found = computed(move || desk.found());
     let found_rex = computed(move || {
         let query = desk.searching()?;
