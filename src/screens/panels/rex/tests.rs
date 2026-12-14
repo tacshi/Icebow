@@ -9,10 +9,12 @@ use super::{
     pane_subtitle,
     prompt::{BlockedMode, PromptAction, attention_caption, classify_blocked_prompt, encode_prompt_action},
     sidebar::{sidebar_pane_title, sidebar_session_title},
+    split::{PaneHeaderActions, pane_actions_view},
     status_badge,
     view::{
         AttentionCallbacks, FolderChoice, bind_terminal_autofocus, blocked_attention_banner, context_strip_view,
-        mobile_pane_menu_items, new_pane_form, pane_shows_continue_button, top_bar_panes_strip,
+        mobile_pane_menu_items, new_pane_form, pane_shows_continue_button, should_show_context_strip,
+        top_bar_panes_strip,
     },
 };
 use crate::ui::{GitHubTone, Listing};
@@ -1901,5 +1903,246 @@ fn desktop_context_strip_exposes_split_right_and_split_down_buttons() -> Result<
     app.press("id:rex-split-down")?;
     assert_eq!(split_r.load(Ordering::Relaxed), 1);
     assert_eq!(split_d.load(Ordering::Relaxed), 1);
+    Ok(())
+}
+
+#[test]
+fn desktop_context_strip_hides_when_split_or_zoomed_while_mobile_keeps_it() {
+    assert!(should_show_context_strip(true, false, false));
+    assert!(!should_show_context_strip(true, true, false));
+    assert!(!should_show_context_strip(true, true, true));
+    assert!(!should_show_context_strip(true, false, true));
+
+    assert!(should_show_context_strip(false, false, false));
+    assert!(should_show_context_strip(false, true, false));
+    assert!(should_show_context_strip(false, true, true));
+}
+
+#[test]
+fn split_pane_header_actions_expose_continue_copy_and_reconnect_on_desktop_and_omit_them_on_ipad()
+-> Result<(), Box<dyn std::error::Error>> {
+    use std::{
+        rc::Rc,
+        sync::{
+            Arc, OnceLock,
+            atomic::{AtomicUsize, Ordering},
+        },
+    };
+
+    use nsh_core::{geometry::Points, platform::Os};
+    use nsh_engine::{EngineConfig, Root};
+    use nsh_testing::Headless;
+
+    struct Counters {
+        continued: Arc<AtomicUsize>,
+        copied: Arc<AtomicUsize>,
+        reconnected: Arc<AtomicUsize>,
+        split_right: Arc<AtomicUsize>,
+        split_down: Arc<AtomicUsize>,
+        zoomed: Arc<AtomicUsize>,
+        closed: Arc<AtomicUsize>,
+    }
+
+    static COUNTERS: OnceLock<Counters> = OnceLock::new();
+    let c = COUNTERS.get_or_init(|| Counters {
+        continued: Arc::new(AtomicUsize::new(0)),
+        copied: Arc::new(AtomicUsize::new(0)),
+        reconnected: Arc::new(AtomicUsize::new(0)),
+        split_right: Arc::new(AtomicUsize::new(0)),
+        split_down: Arc::new(AtomicUsize::new(0)),
+        zoomed: Arc::new(AtomicUsize::new(0)),
+        closed: Arc::new(AtomicUsize::new(0)),
+    });
+    let reset = || {
+        c.continued.store(0, Ordering::Relaxed);
+        c.copied.store(0, Ordering::Relaxed);
+        c.reconnected.store(0, Ordering::Relaxed);
+        c.split_right.store(0, Ordering::Relaxed);
+        c.split_down.store(0, Ordering::Relaxed);
+        c.zoomed.store(0, Ordering::Relaxed);
+        c.closed.store(0, Ordering::Relaxed);
+    };
+
+    fn make_header(width: f32, zoomed: bool, show_continue: bool) -> View {
+        let c = COUNTERS.get().unwrap();
+        let copied = signal(false);
+        let cont = c.continued.clone();
+        let copy = c.copied.clone();
+        let recon = c.reconnected.clone();
+        let sr = c.split_right.clone();
+        let sd = c.split_down.clone();
+        let zm = c.zoomed.clone();
+        let cl = c.closed.clone();
+        let actions = PaneHeaderActions {
+            block_id: "b1".into(),
+            copied,
+            show_continue: Rc::new(move || show_continue),
+            adding: Rc::new(|| false),
+            loading: Rc::new(|| false),
+            has_output: Rc::new(|| true),
+            on_continue: Rc::new(move || {
+                cont.fetch_add(1, Ordering::Relaxed);
+            }),
+            on_copy: Rc::new(move || {
+                copy.fetch_add(1, Ordering::Relaxed);
+                copied.set(true);
+            }),
+            on_reconnect: Rc::new(move || {
+                recon.fetch_add(1, Ordering::Relaxed);
+            }),
+            on_split_right: Rc::new(move || {
+                sr.fetch_add(1, Ordering::Relaxed);
+            }),
+            on_split_down: Rc::new(move || {
+                sd.fetch_add(1, Ordering::Relaxed);
+            }),
+            on_zoom: Rc::new(move || {
+                zm.fetch_add(1, Ordering::Relaxed);
+            }),
+            on_close: Rc::new(move || {
+                cl.fetch_add(1, Ordering::Relaxed);
+            }),
+        };
+        view()
+            .flex_row()
+            .items_center()
+            .gap_1()
+            .w(px(width))
+            .h(px(30.0))
+            .px_2()
+            .child(
+                view()
+                    .flex_row()
+                    .items_center()
+                    .flex_shrink(1.0)
+                    .min_w(px(0.0))
+                    .overflow_hidden()
+                    .test_id("rex-test-drag-pill")
+                    .child(
+                        crate::ui::label("shibang@RockyMac:~/Code/personal/rust/Alton", crate::ui::Type::Micro)
+                            .number_of_lines(1_u32)
+                            .flex_shrink(1.0)
+                            .min_w(px(0.0)),
+                    ),
+            )
+            .child(view().flex_1().min_w(px(0.0)))
+            .child(pane_actions_view(move || zoomed, || true, actions))
+    }
+
+    #[component]
+    fn DesktopSplitPaneHeaderBench() -> impl IntoElement {
+        nsh_core::element::desktop::window().id("main").open(true).content(|| make_header(320.0, false, true))
+    }
+
+    #[component]
+    fn DesktopSplitShellPaneHeaderBench() -> impl IntoElement {
+        nsh_core::element::desktop::window().id("main").open(true).content(|| make_header(320.0, false, false))
+    }
+
+    #[component]
+    fn DesktopZoomedPaneHeaderBench() -> impl IntoElement {
+        nsh_core::element::desktop::window().id("main").open(true).content(|| make_header(720.0, true, true))
+    }
+
+    #[component]
+    fn IpadSplitPaneHeaderBench() -> impl IntoElement {
+        make_header(460.0, false, true)
+    }
+
+    // Desktop split (narrow 320px pane): Continue, Copy, Reconnect, Split Right/Down, Zoom, Close fit without overlap.
+    reset();
+    let mut cfg = EngineConfig::new(Root::of::<DesktopSplitPaneHeaderBench>());
+    cfg.environment.os = Os::MacOs;
+    cfg.viewport = nsh_core::Size::new(Points(320.0), Points(60.0));
+    let mut desktop = Headless::start(cfg).map_err(|e| e.to_string())?;
+    desktop.wait_for("id:rex-pane-continue-b1")?;
+
+    let pill_b = desktop.screen().layout("id:rex-test-drag-pill")?.ok_or("missing pill")?.bounds;
+    let cont_b = desktop.screen().layout("id:rex-pane-continue-b1")?.ok_or("missing continue")?.bounds;
+    let copy_b = desktop.screen().layout("id:rex-pane-copy-b1")?.ok_or("missing copy")?.bounds;
+    let ref_b = desktop.screen().layout("id:rex-pane-refresh-b1")?.ok_or("missing refresh")?.bounds;
+    let sr_b = desktop.screen().layout("id:rex-pane-split-right-b1")?.ok_or("missing split-right")?.bounds;
+    let sd_b = desktop.screen().layout("id:rex-pane-split-down-b1")?.ok_or("missing split-down")?.bounds;
+    let zm_b = desktop.screen().layout("id:rex-pane-zoom-b1")?.ok_or("missing zoom")?.bounds;
+    let cl_b = desktop.screen().layout("id:rex-split-close-b1")?.ok_or("missing close")?.bounds;
+
+    assert!(pill_b.origin.x.0 + pill_b.size.width.0 <= cont_b.origin.x.0 + 0.5, "pill overlaps Continue");
+    assert!(cont_b.origin.x.0 + cont_b.size.width.0 <= copy_b.origin.x.0 + 0.5, "Continue overlaps Copy");
+    assert!(copy_b.origin.x.0 + copy_b.size.width.0 <= ref_b.origin.x.0 + 0.5, "Copy overlaps Reconnect");
+    assert!(ref_b.origin.x.0 + ref_b.size.width.0 <= sr_b.origin.x.0 + 0.5, "Reconnect overlaps Split right");
+    assert!(sr_b.origin.x.0 + sr_b.size.width.0 <= sd_b.origin.x.0 + 0.5, "Split right overlaps Split down");
+    assert!(sd_b.origin.x.0 + sd_b.size.width.0 <= zm_b.origin.x.0 + 0.5, "Split down overlaps Zoom");
+    assert!(zm_b.origin.x.0 + zm_b.size.width.0 <= cl_b.origin.x.0 + 0.5, "Zoom overlaps Close");
+    assert!(cl_b.origin.x.0 + cl_b.size.width.0 <= 320.5, "actions overflow 320px split pane: {cl_b:?}");
+    assert!(cont_b.size.height.0 <= 23.0 && copy_b.size.height.0 <= 23.0, "buttons must stay 22px compact");
+
+    desktop.press("id:rex-pane-continue-b1")?;
+    desktop.press("id:rex-pane-copy-b1")?;
+    desktop.press("id:rex-pane-refresh-b1")?;
+    desktop.press("id:rex-pane-split-right-b1")?;
+    desktop.press("id:rex-pane-split-down-b1")?;
+    desktop.press("id:rex-pane-zoom-b1")?;
+    desktop.press("id:rex-split-close-b1")?;
+    assert_eq!(c.continued.load(Ordering::Relaxed), 1);
+    assert_eq!(c.copied.load(Ordering::Relaxed), 1);
+    assert_eq!(c.reconnected.load(Ordering::Relaxed), 1);
+    assert_eq!(c.split_right.load(Ordering::Relaxed), 1);
+    assert_eq!(c.split_down.load(Ordering::Relaxed), 1);
+    assert_eq!(c.zoomed.load(Ordering::Relaxed), 1);
+    assert_eq!(c.closed.load(Ordering::Relaxed), 1);
+
+    // Desktop split shell pane: omits Continue while keeping Copy, Reconnect, and layout controls.
+    reset();
+    let mut scfg = EngineConfig::new(Root::of::<DesktopSplitShellPaneHeaderBench>());
+    scfg.environment.os = Os::MacOs;
+    scfg.viewport = nsh_core::Size::new(Points(320.0), Points(60.0));
+    let mut shell_split = Headless::start(scfg).map_err(|e| e.to_string())?;
+    shell_split.wait_for("id:rex-pane-copy-b1")?;
+    assert!(shell_split.screen().layout("id:rex-pane-continue-b1")?.is_none());
+    assert!(shell_split.screen().layout("id:rex-pane-copy-b1")?.is_some());
+    assert!(shell_split.screen().layout("id:rex-pane-refresh-b1")?.is_some());
+
+    // Desktop zoomed: Continue, Copy, Reconnect stay available beside Restore split & Close.
+    reset();
+    let mut zcfg = EngineConfig::new(Root::of::<DesktopZoomedPaneHeaderBench>());
+    zcfg.environment.os = Os::MacOs;
+    zcfg.viewport = nsh_core::Size::new(Points(720.0), Points(60.0));
+    let mut zoomed = Headless::start(zcfg).map_err(|e| e.to_string())?;
+    zoomed.wait_for("id:rex-pane-zoom-restore")?;
+
+    assert!(zoomed.screen().layout("id:rex-pane-split-right-b1")?.is_none());
+    assert!(zoomed.screen().layout("id:rex-pane-split-down-b1")?.is_none());
+    let z_cont = zoomed.screen().layout("id:rex-pane-continue-b1")?.ok_or("missing zoomed continue")?.bounds;
+    let z_copy = zoomed.screen().layout("id:rex-pane-copy-b1")?.ok_or("missing zoomed copy")?.bounds;
+    let z_ref = zoomed.screen().layout("id:rex-pane-refresh-b1")?.ok_or("missing zoomed refresh")?.bounds;
+    let z_res = zoomed.screen().layout("id:rex-pane-zoom-restore")?.ok_or("missing restore")?.bounds;
+    let z_cls = zoomed.screen().layout("id:rex-split-close-b1")?.ok_or("missing zoomed close")?.bounds;
+    assert!(z_cont.origin.x.0 + z_cont.size.width.0 <= z_copy.origin.x.0 + 0.5);
+    assert!(z_copy.origin.x.0 + z_copy.size.width.0 <= z_ref.origin.x.0 + 0.5);
+    assert!(z_ref.origin.x.0 + z_ref.size.width.0 <= z_res.origin.x.0 + 0.5);
+    assert!(z_res.origin.x.0 + z_res.size.width.0 <= z_cls.origin.x.0 + 0.5);
+
+    zoomed.press("id:rex-pane-continue-b1")?;
+    zoomed.press("id:rex-pane-copy-b1")?;
+    zoomed.press("id:rex-pane-refresh-b1")?;
+    zoomed.press("id:rex-pane-zoom-restore")?;
+    zoomed.press("id:rex-split-close-b1")?;
+    assert_eq!(c.continued.load(Ordering::Relaxed), 1);
+    assert_eq!(c.copied.load(Ordering::Relaxed), 1);
+    assert_eq!(c.reconnected.load(Ordering::Relaxed), 1);
+    assert_eq!(c.zoomed.load(Ordering::Relaxed), 1);
+    assert_eq!(c.closed.load(Ordering::Relaxed), 1);
+
+    // iPad split: keeps Continue/Copy/Reconnect in its top context strip, so pane header omits them.
+    let mut icfg = EngineConfig::new(Root::of::<IpadSplitPaneHeaderBench>());
+    icfg.environment.os = Os::Ios;
+    icfg.viewport = nsh_core::Size::new(Points(920.0), Points(60.0));
+    let mut ipad = Headless::start(icfg).map_err(|e| e.to_string())?;
+    ipad.wait_for("id:rex-pane-split-right-b1")?;
+    assert!(ipad.screen().layout("id:rex-pane-continue-b1")?.is_none());
+    assert!(ipad.screen().layout("id:rex-pane-copy-b1")?.is_none());
+    assert!(ipad.screen().layout("id:rex-pane-refresh-b1")?.is_none());
+    assert!(ipad.screen().layout("id:rex-pane-zoom-b1")?.is_some());
+    assert!(ipad.screen().layout("id:rex-split-close-b1")?.is_some());
     Ok(())
 }
