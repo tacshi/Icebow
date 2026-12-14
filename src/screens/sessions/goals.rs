@@ -97,13 +97,47 @@ fn recent_matching_projects(desk: Desk, query: &str) -> Vec<ProjectChoice> {
         .collect()
 }
 
+#[derive(Clone, PartialEq)]
+struct PendingCreatedGoal {
+    host_key: SharedString,
+    project_id: alton_proto::ProjectId,
+    title: String,
+    existing_ids: Vec<i64>,
+}
+
 pub(super) fn panel(desk: Desk) -> impl IntoElement {
     let expanded = signal(false);
     let chosen = signal(None::<(SharedString, i64)>);
     let creating = signal(false);
     let target = signal(None::<(SharedString, alton_proto::ProjectId)>);
+    let pending_created = signal(None::<PendingCreatedGoal>);
     let picking = signal(false);
     let editing = signal(false);
+    effect(move || {
+        let Some(pending) = pending_created.get() else {
+            return;
+        };
+        let found = desk.projects().into_iter().find_map(|(host, p)| {
+            if host.key() != pending.host_key || p.id != pending.project_id {
+                return None;
+            }
+            p.goals
+                .iter()
+                .find(|g| !pending.existing_ids.contains(&g.id) && g.title == pending.title)
+                .or_else(|| p.goals.iter().find(|g| !pending.existing_ids.contains(&g.id)))
+                .map(|g| g.id)
+        });
+        if let Some(id) = found {
+            batch(|| {
+                pending_created.set(None);
+                creating.set(false);
+                target.set(None);
+                picking.set(false);
+                editing.set(false);
+                chosen.set(Some((pending.host_key, id)));
+            });
+        }
+    });
     when(
         move || !desk.projects().is_empty() && desk.searching().is_none(),
         move || {
@@ -119,11 +153,13 @@ pub(super) fn panel(desk: Desk) -> impl IntoElement {
                     let next = !expanded.get();
                     expanded.set(next);
                     if !next {
+                        pending_created.set(None);
                         creating.set(false);
                         target.set(None);
                     }
                 },
                 move || {
+                    pending_created.set(None);
                     if !expanded.get() {
                         expanded.set(true);
                         chosen.set(None);
@@ -177,7 +213,10 @@ pub(super) fn panel(desk: Desk) -> impl IntoElement {
                             move || {
                                 view()
                                     .gap_1p5()
-                                    .child(when(move || creating.get(), move || create_card(desk, creating, target)))
+                                    .child(when(
+                                        move || creating.get(),
+                                        move || create_card(desk, creating, target, pending_created),
+                                    ))
                                     .child(dynamic(move || {
                                         let projects = desk.projects();
                                         let mut rows = view().gap_0p5();
@@ -196,6 +235,7 @@ pub(super) fn panel(desk: Desk) -> impl IntoElement {
                                                     hue_key.clone(),
                                                     g,
                                                     move |id| {
+                                                        pending_created.set(None);
                                                         creating.set(false);
                                                         target.set(None);
                                                         picking.set(false);
@@ -229,6 +269,7 @@ fn create_card(
     desk: Desk,
     creating: Signal<bool>,
     target: Signal<Option<(SharedString, alton_proto::ProjectId)>>,
+    pending_created: Signal<Option<PendingCreatedGoal>>,
 ) -> View {
     let query = signal(String::new());
     let multiple = computed(move || desk.projects().len() > 1);
@@ -238,7 +279,10 @@ fn create_card(
         .p_2p5()
         .gap_2()
         .child(when(picking_project, move || project_picker(desk, query, creating, target)))
-        .child(when(move || !picking_project(), move || create_goal_form(desk, multiple, creating, target)));
+        .child(when(
+            move || !picking_project(),
+            move || create_goal_form(desk, multiple, creating, target, pending_created),
+        ));
     goal_card(body)
 }
 
@@ -332,6 +376,7 @@ fn create_goal_form(
     multiple: Memo<bool>,
     creating: Signal<bool>,
     target: Signal<Option<(SharedString, alton_proto::ProjectId)>>,
+    pending_created: Signal<Option<PendingCreatedGoal>>,
 ) -> impl IntoElement {
     let picked = computed(move || {
         let projects = desk.projects();
@@ -368,7 +413,24 @@ fn create_goal_form(
                 "What do you want to achieve?",
                 false,
                 move |title| {
-                    host.command(Call::EditGoal { project: project_id.get(), id: 0, edit: GoalEdit::Create(title) });
+                    let pid = project_id.get();
+                    let existing_ids = untracked(|| {
+                        host.projects_added()
+                            .into_iter()
+                            .find(|p| p.id == pid)
+                            .map(|p| p.goals.iter().map(|g| g.id).collect())
+                            .unwrap_or_default()
+                    });
+                    if host.ask(Call::EditGoal { project: pid.clone(), id: 0, edit: GoalEdit::Create(title.clone()) }) {
+                        pending_created.set(Some(PendingCreatedGoal {
+                            host_key: host.key(),
+                            project_id: pid,
+                            title,
+                            existing_ids,
+                        }));
+                    } else {
+                        host.say("The host did not hear that.");
+                    }
                     target.set(None);
                     creating.set(false);
                 },

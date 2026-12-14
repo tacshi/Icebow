@@ -49,6 +49,7 @@ pub struct Line<Predicts, Asks, Ready, Send> {
     pub voice_level: Option<Signal<f32>>,
     pub stop: Option<Stop>,
     pub over: Option<AnyElement>,
+    /// Whether non-text payload (attached files, goal lead start, etc.) allows sending with an empty draft.
     pub has_files: Option<Box<dyn Fn() -> bool>>,
     pub on_files: Option<Box<dyn Fn(Given)>>,
     pub on_choose_files: Option<Box<dyn Fn()>>,

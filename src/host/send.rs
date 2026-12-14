@@ -511,6 +511,16 @@ impl Host {
         self.draft_goal.get()
     }
 
+    pub(crate) fn coordinating_goal(&self) -> bool {
+        self.open.with(Option::is_none) && self.draft_goal.with(|goal| goal.is_some_and(|(_, coordinate)| coordinate))
+    }
+
+    fn selected_goal_title(&self, id: i64) -> Option<String> {
+        self.projects.with_untracked(|projects| {
+            projects.iter().flat_map(|project| &project.goals).find(|goal| goal.id == id).map(|goal| goal.title.clone())
+        })
+    }
+
     pub(crate) fn work_in(&self, project: &ProjectId) {
         self.work_in_projects(vec![project.clone()]);
     }
@@ -714,13 +724,13 @@ impl Host {
         }
     }
 
-    fn starting_title(taken: &Unsent) -> String {
+    fn starting_title(taken: &Unsent, fallback: Option<&str>) -> String {
         let trimmed = taken.draft.trim();
-        if trimmed.is_empty() {
-            taken.attached.iter().filter_map(|file| file.file_name()?.to_str()).collect::<Vec<_>>().join(", ")
-        } else {
-            trimmed.to_owned()
+        if !trimmed.is_empty() {
+            return trimmed.to_owned();
         }
+        let files = taken.attached.iter().filter_map(|file| file.file_name()?.to_str()).collect::<Vec<_>>().join(", ");
+        if !files.is_empty() { files } else { fallback.unwrap_or_default().to_owned() }
     }
 
     fn worktree_branch_of(branching: &Option<Branching>) -> Option<String> {
@@ -784,6 +794,7 @@ impl Host {
         open: Option<&SessionId>,
         chosen_names: Vec<SharedString>,
         branching: &Option<Branching>,
+        fallback_title: Option<&str>,
     ) -> (Unsent, bool) {
         batch(|| {
             let taken = self.drafts.take(text);
@@ -799,7 +810,7 @@ impl Host {
                     });
                 }
             } else {
-                let title = Self::starting_title(&taken);
+                let title = Self::starting_title(&taken, fallback_title);
                 if !title.is_empty() {
                     let seq = self.start_seq.with(|seq| {
                         *seq += 1;
@@ -858,7 +869,10 @@ impl Host {
         let chosen_names = if starts { untracked(|| self.chosen_names()) } else { Vec::new() };
         let branching = untracked(|| self.can_branch().then(|| self.branching()));
         let chose = self.branching.get_untracked();
-        let (taken, optimistic_follow_up) = self.take_outgoing_send(text, open.as_ref(), chosen_names, &branching);
+        let goal = if starts { self.draft_goal.get_untracked() } else { None };
+        let goal_title = goal.filter(|(_, coordinate)| *coordinate).and_then(|(id, _)| self.selected_goal_title(id));
+        let (taken, optimistic_follow_up) =
+            self.take_outgoing_send(text, open.as_ref(), chosen_names, &branching, goal_title.as_deref());
         let outgoing = Outgoing {
             line: (home.clone(), open.clone()),
             said: taken.clone(),
@@ -869,7 +883,6 @@ impl Host {
         let projects = if starts { self.chosen.get_untracked() } else { Vec::new() };
         let preferred = if starts { preferred } else { Vec::new() };
         let agent = if starts { self.agent.get_untracked() } else { None };
-        let goal = if starts { self.draft_goal.get_untracked() } else { None };
         let (mentions, there) = Self::partition_pointed(pointed, &home);
         let said = move |files: Vec<String>, brought: Vec<Brought>| {
             let saying = Saying {

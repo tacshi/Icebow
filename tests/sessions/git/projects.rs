@@ -260,8 +260,8 @@ fn goals_start_a_linked_session_from_the_inbox() -> Result<(), String> {
     app.press("id:new-goal")?;
     app.type_text("label:New goal", "Ship storefront")?;
     app.press("Save")?;
-    app.wait_for("Open · Ship storefront")?;
-    app.press("Open · Ship storefront")?;
+    app.wait_for("id:run-goal")?;
+    app.wait_for("text:Ship storefront")?;
     app.press("id:goal-session")?;
     app.wait_for("Goal · Ship storefront · Unlink")?;
     say(&mut app, "Review the changes")?;
@@ -313,8 +313,8 @@ fn goals_choose_one_project_before_showing_the_title_field() -> Result<(), Strin
     assert_eq!(app.screen().count("label:New goal")?, 1);
     app.type_text("label:New goal", "Invoices")?;
     app.press("Save")?;
-    app.wait_for("Open · Invoices")?;
-    app.press("Open · Invoices")?;
+    app.wait_for("text:All goals")?;
+    app.wait_for("text:Invoices")?;
     app.press("Edit goal")?;
     app.press("Delete goal")?;
     app.press("Confirm delete goal")?;
@@ -405,6 +405,28 @@ fn orchestration_starts_from_a_goal_on_phone() -> Result<(), String> {
     assert_eq!(app.screen().count("text:/Looked\\./")?, 0);
     say(&mut app, "Inspect checkout before editing")?;
     app.wait_for("Goal · Review checkout · Open")?;
+    app.wait_for("text:/Looked\\./")
+}
+
+#[test]
+fn goal_opens_detail_after_save_and_starts_without_context() -> Result<(), String> {
+    let bench = Bench::new("goal-save-and-start-empty");
+    let _host = bench.host_with_agent();
+    bench.project("storefront");
+    let mut app = bench.mac(PANES);
+    app.wait_for("id:inbox >> id:goals")?;
+    app.press("id:inbox >> id:goals")?;
+    app.press("id:new-goal")?;
+    app.type_text("label:New goal", "Decouple TV remote")?;
+    app.press("Save")?;
+    // Directly lands on the Goal detail card rather than returning to the list.
+    app.wait_for("text:All goals")?;
+    app.wait_for("id:run-goal")?;
+    app.press("id:run-goal")?;
+    app.wait_for("Coordinate · Decouple TV remote · Unlink")?;
+    // Send is enabled without typing extra context and starts the lead session directly.
+    app.press("label:Send")?;
+    app.wait_for("Goal · Decouple TV remote · Open")?;
     app.wait_for("text:/Looked\\./")
 }
 

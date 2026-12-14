@@ -112,6 +112,16 @@ fn clean(text: String) -> Result<String> {
 }
 
 impl Store {
+    pub(crate) fn goal_title(&self, id: i64) -> Result<Option<String>> {
+        let data: Option<String> =
+            self.db.query_row("SELECT data FROM goals WHERE id=?", [id], |r| r.get(0)).optional()?;
+        let Some(data) = data else {
+            return Ok(None);
+        };
+        let goal: Goal = serde_json::from_str(&data)?;
+        Ok(Some(goal.title))
+    }
+
     pub(crate) fn delegated_goal(&self, parent: &SessionId, folders: &[PathBuf]) -> Result<Option<i64>> {
         let mut stmt = self.db.prepare(
             "SELECT g.data,p.path,p.origin FROM session_projects p
