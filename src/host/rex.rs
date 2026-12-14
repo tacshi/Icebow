@@ -1,9 +1,58 @@
+use std::collections::HashMap;
+
 use alton_proto::{
-    Bytes, Call, RexAddMode, RexFloatingLayerInfo, RexLayoutNode, RexSplitDirection, RexSplitSide, RexWindowInfo,
+    Bytes, Call, RexAddMode, RexFloatingLayerInfo, RexLayoutNode, RexListSnapshot, RexSplitDirection, RexSplitSide,
+    RexWindowInfo,
 };
-use nsh_core::prelude::*;
+use nsh_core::{prelude::*, time::unix_ms};
 
 use super::{Host, RexCache, rex_feed};
+
+const PENDING_LAYER_BOUNDS_TTL_MS: f64 = 1500.0;
+
+pub(super) type PendingLayerKey = (String, String, String);
+pub(super) type PendingLayerBounds = ([f32; 4], f64);
+pub(super) type PendingLayerBoundsMap = HashMap<PendingLayerKey, PendingLayerBounds>;
+
+fn bounds_close(a: [f32; 4], b: [f32; 4]) -> bool {
+    (0..4).all(|i| (a[i] - b[i]).abs() <= 1e-3)
+}
+
+pub(super) fn reconcile_pending_layer_bounds(
+    pending: &mut PendingLayerBoundsMap,
+    list: &mut RexListSnapshot,
+    now_ms: f64,
+) {
+    pending.retain(|_, (_, at_ms)| now_ms - *at_ms <= PENDING_LAYER_BOUNDS_TTL_MS);
+    if pending.is_empty() {
+        return;
+    }
+    let mut resolved = Vec::new();
+    for ((host, session, layer_id), &(expected, _)) in pending.iter() {
+        let mut found = false;
+        if let Some(h) = list.hosts.iter_mut().find(|h| h.id == *host || h.label.eq_ignore_ascii_case(host))
+            && let Some(s) = h.sessions.iter_mut().find(|s| s.session_id == *session)
+        {
+            for win in &mut s.windows {
+                if let Some(layer) = win.floating_layers.iter_mut().find(|l| l.layer_id == *layer_id) {
+                    found = true;
+                    if bounds_close(layer.bounds, expected) {
+                        resolved.push((host.clone(), session.clone(), layer_id.clone()));
+                    } else {
+                        layer.bounds = expected;
+                    }
+                    break;
+                }
+            }
+        }
+        if !found {
+            resolved.push((host.clone(), session.clone(), layer_id.clone()));
+        }
+    }
+    for key in resolved {
+        pending.remove(&key);
+    }
+}
 
 fn layout_contains(node: &RexLayoutNode, block_id: &str) -> bool {
     match node {
@@ -677,6 +726,14 @@ impl Host {
         }
     }
 
+    /// Keeps recently committed floating layer bounds from snapping back when an older `RexList`
+    /// refresh arrives from `altond` before the committed `RexResizeLayer` round-trip completes.
+    pub(super) fn apply_pending_layer_bounds(&self, list: &mut RexListSnapshot) {
+        self.rex_pending_layer_bounds.with(|pending| {
+            reconcile_pending_layer_bounds(pending, list, unix_ms());
+        });
+    }
+
     /// Optimistically moves/resizes a floating layer locally and optionally commits `Call::RexResizeLayer`.
     pub(crate) fn rex_resize_layer(
         &self,
@@ -700,17 +757,42 @@ impl Host {
                 }
             }
         });
-        if commit
-            && !layer_id.starts_with("pending-float-")
-            && !self.ask(Call::RexResizeLayer { host, session, layer_id, bounds })
-        {
-            self.say("The host did not hear that.");
-            self.rex_refresh_list(None);
+        if commit && !layer_id.starts_with("pending-float-") {
+            let key = (host.clone(), session.clone(), layer_id.clone());
+            self.rex_pending_layer_bounds.with(|pending| {
+                pending.insert(key.clone(), (bounds, unix_ms()));
+            });
+            if !self.ask(Call::RexResizeLayer { host, session, layer_id, bounds }) {
+                self.rex_pending_layer_bounds.with(|pending| {
+                    pending.remove(&key);
+                });
+                self.say("The host did not hear that.");
+                self.rex_refresh_list(None);
+            }
         }
     }
 
     /// Optimistically raises a floating layer to the front of its window and commits `Call::RexRaiseLayer`.
+    /// No-ops when the layer is already topmost so dragging does not trigger a redundant layout
+    /// update or stale `RexList` round-trip.
     pub(crate) fn rex_raise_layer(&self, host: String, session: String, layer_id: String) {
+        let needs_raise = self.rex.with_untracked(|r| {
+            r.list
+                .as_ref()
+                .and_then(|list| list.hosts.iter().find(|h| h.id == host || h.label.eq_ignore_ascii_case(&host)))
+                .and_then(|h| h.sessions.iter().find(|s| s.session_id == session))
+                .is_some_and(|s| {
+                    s.windows.iter().any(|win| {
+                        win.floating_layers
+                            .iter()
+                            .position(|l| l.layer_id == layer_id)
+                            .is_some_and(|pos| pos + 1 < win.floating_layers.len())
+                    })
+                })
+        });
+        if !needs_raise {
+            return;
+        }
         self.rex.update(|r| {
             if let Some(list) = r.list.as_mut()
                 && let Some(h) = list.hosts.iter_mut().find(|h| h.id == host || h.label.eq_ignore_ascii_case(&host))

@@ -579,3 +579,74 @@ fn pending_canvas_waits_for_canvas_presence_and_clears_on_removal_or_passive_dow
     let promoted = test_canvas(CanvasScope::Host, "pulse", "diff", CanvasFocus::Auto, 2);
     assert_eq!(Host::upsert_canvas(&mut stored_canvases, &promoted), (false, true));
 }
+
+#[test]
+fn reconcile_pending_layer_bounds_prevents_stale_snapback_and_clears_on_confirm_or_expiry() {
+    use alton_proto::{
+        RexFloatingLayerInfo, RexHostDetail, RexHostState, RexLayoutNode, RexListSnapshot, RexSessionInfo,
+        RexWindowInfo,
+    };
+
+    let make_list = |bounds: Option<[f32; 4]>| RexListSnapshot {
+        hosts: vec![RexHostDetail {
+            id: "studio".into(),
+            label: "Studio".into(),
+            state: RexHostState::Connected,
+            sessions: vec![RexSessionInfo {
+                session_id: "sess:1".into(),
+                label: "dev".into(),
+                active_window_id: Some("win:1".into()),
+                windows: vec![RexWindowInfo {
+                    window_id: "win:1".into(),
+                    label: String::new(),
+                    focused_block_id: Some("b2".into()),
+                    zoomed_block_id: None,
+                    layout: Some(RexLayoutNode::Block { block_id: "b1".into() }),
+                    block_ids: vec!["b1".into(), "b2".into()],
+                    floating_layers: bounds
+                        .map(|b| {
+                            vec![RexFloatingLayerInfo {
+                                layer_id: "layer:1".into(),
+                                bounds: b,
+                                minimized: false,
+                                layout: Some(RexLayoutNode::Block { block_id: "b2".into() }),
+                                block_ids: vec!["b2".into()],
+                            }]
+                        })
+                        .unwrap_or_default(),
+                }],
+                blocks: Vec::new(),
+            }],
+            ..RexHostDetail::default()
+        }],
+        rex_reply_hint: String::new(),
+    };
+
+    let key = ("studio".to_owned(), "sess:1".to_owned(), "layer:1".to_owned());
+    let committed = [0.25, 0.20, 0.50, 0.55];
+    let mut pending = HashMap::from([(key.clone(), (committed, 1000.0))]);
+
+    // Stale refresh with older bounds is overridden to keep the committed position.
+    let mut stale = make_list(Some([0.10, 0.10, 0.50, 0.55]));
+    rex::reconcile_pending_layer_bounds(&mut pending, &mut stale, 1200.0);
+    assert_eq!(stale.hosts[0].sessions[0].windows[0].floating_layers[0].bounds, committed);
+    assert!(pending.contains_key(&key));
+
+    // Confirmed refresh with matching bounds clears the pending hold.
+    let mut confirmed = make_list(Some([0.2504, 0.1997, 0.50, 0.55]));
+    rex::reconcile_pending_layer_bounds(&mut pending, &mut confirmed, 1300.0);
+    assert!(!pending.contains_key(&key));
+
+    // Expired hold yields to authoritative server bounds.
+    pending.insert(key.clone(), (committed, 1000.0));
+    let mut after_ttl = make_list(Some([0.05, 0.05, 0.50, 0.55]));
+    rex::reconcile_pending_layer_bounds(&mut pending, &mut after_ttl, 3000.0);
+    assert_eq!(after_ttl.hosts[0].sessions[0].windows[0].floating_layers[0].bounds, [0.05, 0.05, 0.50, 0.55]);
+    assert!(pending.is_empty());
+
+    // Disappearing layer (docked/closed) drops the pending entry cleanly.
+    pending.insert(key, (committed, 1000.0));
+    let mut docked = make_list(None);
+    rex::reconcile_pending_layer_bounds(&mut pending, &mut docked, 1100.0);
+    assert!(pending.is_empty());
+}

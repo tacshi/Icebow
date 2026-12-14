@@ -673,7 +673,8 @@ impl Host {
         });
     }
 
-    fn hear_rex_list(&self, list: alton_proto::RexListSnapshot) {
+    fn hear_rex_list(&self, mut list: alton_proto::RexListSnapshot) {
+        self.apply_pending_layer_bounds(&mut list);
         self.rex.update(|r| {
             r.list = Some(list);
             r.list_loading = false;
