@@ -17,6 +17,8 @@ use crate::ui::{
 
 const CARD_W: f32 = 248.0;
 const LIST_MAX_H: f32 = 280.0;
+const MODEL_LIST_MAX_H: f32 = 200.0;
+const EFFORT_LIST_MAX_H: f32 = 160.0;
 
 /// One selectable model or effort option inside the `@provider` Model popover.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -201,7 +203,7 @@ fn build_model_picker(
 ) -> AnyElement {
     let spoken = move || SharedString::from(format!("Model for @{}: {}", handle(), model_label()));
     if !is_desktop() {
-        let chip = sidecar_option_chip(model_label, spoken, || false).test_id("sidecar-model-chip");
+        let chip = sidecar_option_chip(model_label, spoken, || false);
         let items = move || model_menu_items(&models(), &efforts());
         let take = move |id: &str| {
             if let Some(val) = id.strip_prefix("model:") {
@@ -210,7 +212,11 @@ fn build_model_picker(
                 on_pick_effort((!val.is_empty()).then_some(val));
             }
         };
-        return system_menu(spoken, items, take, chip).flex_shrink(1.0).min_w(px(0.0)).into_element();
+        return system_menu(spoken, items, take, chip)
+            .test_id("sidecar-model-chip")
+            .flex_shrink(1.0)
+            .min_w(px(0.0))
+            .into_element();
     }
 
     let listed = signal(false);
@@ -260,31 +266,33 @@ fn build_model_picker(
     let list = move || {
         let has_models = !models().is_empty();
         let has_efforts = !efforts().is_empty();
+        let model_max_h = if has_efforts { MODEL_LIST_MAX_H } else { LIST_MAX_H };
         let body = view()
             .gap_0p5()
             .child(when(
                 move || has_models,
                 move || {
-                    view().gap_0p5().child(heading("Model")).child(each(
-                        models,
-                        |c: &SidecarOptionChoice| c.key.clone(),
-                        move |c, _| option_row(c, false),
-                    ))
+                    view().gap_0p5().child(heading("Model")).child(
+                        scroll().max_h(px(model_max_h)).label("Model").child(view().gap_0p5().child(each(
+                            models,
+                            |c: &SidecarOptionChoice| c.key.clone(),
+                            move |c, _| option_row(c, false),
+                        ))),
+                    )
                 },
             ))
             .child(when(move || has_models && has_efforts, section_rule))
             .child(when(
                 move || has_efforts,
                 move || {
-                    view().gap_0p5().child(heading("Reasoning effort")).child(each(
-                        efforts,
-                        |c: &SidecarOptionChoice| c.key.clone(),
-                        move |c, _| option_row(c, true),
-                    ))
+                    view().gap_0p5().child(heading("Reasoning effort")).child(
+                        scroll().max_h(px(EFFORT_LIST_MAX_H)).label("Reasoning effort").child(view().gap_0p5().child(
+                            each(efforts, |c: &SidecarOptionChoice| c.key.clone(), move |c, _| option_row(c, true)),
+                        )),
+                    )
                 },
             ));
-        let scrolled = scroll().max_h(px(LIST_MAX_H)).label("Model and effort").child(body);
-        card(CARD_W).test_id("sidecar-model-picker").child(scrolled)
+        card(CARD_W).test_id("sidecar-model-picker").child(body)
     };
 
     super::motion::animate_popover(
@@ -324,7 +332,7 @@ fn build_access_picker(
         ))
     };
     if !is_desktop() {
-        let chip = sidecar_option_chip(text, spoken, || false).test_id("sidecar-access-chip");
+        let chip = sidecar_option_chip(text, spoken, || false);
         let items = move || access_menu_items(access(), context_mode());
         let take = move |id: &str| {
             if let Some(raw) = id.strip_prefix("access:")
@@ -337,7 +345,11 @@ fn build_access_picker(
                 on_pick_context(parsed);
             }
         };
-        return system_menu(spoken, items, take, chip).flex_shrink(1.0).min_w(px(0.0)).into_element();
+        return system_menu(spoken, items, take, chip)
+            .test_id("sidecar-access-chip")
+            .flex_shrink(1.0)
+            .min_w(px(0.0))
+            .into_element();
     }
 
     let listed = signal(false);
@@ -446,24 +458,24 @@ fn build_access_picker(
 
 fn model_menu_items(models: &[SidecarOptionChoice], efforts: &[SidecarOptionChoice]) -> Vec<MenuButtonItem> {
     let mut sections = Vec::new();
-    if !models.is_empty() {
-        sections.push(
-            MenuButtonItem::section(
-                "Model",
-                models.iter().map(|c| {
-                    let item = MenuButtonItem::new(format!("model:{}", c.key), c.name.clone()).checked(c.chosen);
-                    if c.about.is_empty() { item } else { item.subtitle(c.about.clone()) }
-                }),
-            )
-            .single_selection(true),
-        );
-    }
     if !efforts.is_empty() {
         sections.push(
             MenuButtonItem::section(
                 "Reasoning effort",
                 efforts.iter().map(|c| {
                     let item = MenuButtonItem::new(format!("effort:{}", c.key), c.name.clone()).checked(c.chosen);
+                    if c.about.is_empty() { item } else { item.subtitle(c.about.clone()) }
+                }),
+            )
+            .single_selection(true),
+        );
+    }
+    if !models.is_empty() {
+        sections.push(
+            MenuButtonItem::section(
+                "Model",
+                models.iter().map(|c| {
+                    let item = MenuButtonItem::new(format!("model:{}", c.key), c.name.clone()).checked(c.chosen);
                     if c.about.is_empty() { item } else { item.subtitle(c.about.clone()) }
                 }),
             )
@@ -526,5 +538,90 @@ mod tests {
 
         assert_eq!(access_chip_text(SidecarAccess::ReadOnly, SidecarContextMode::Auto), "Read-only");
         assert_eq!(access_chip_text(SidecarAccess::Workspace, SidecarContextMode::RepoOnly), "Workspace \u{00b7} Repo");
+    }
+
+    #[test]
+    fn desktop_model_picker_keeps_effort_clickable_with_many_models() {
+        use nsh_core::platform::Os;
+        use nsh_engine::{EngineConfig, Root};
+        use nsh_testing::Headless;
+
+        #[component]
+        fn RouteBarHarness() -> impl IntoElement {
+            let effort: Signal<Option<String>> = signal(None);
+            let models = move || {
+                let mut list = vec![SidecarOptionChoice {
+                    key: "".into(),
+                    name: "Default".into(),
+                    about: "Model 1".into(),
+                    chosen: true,
+                }];
+                for i in 1..=12 {
+                    list.push(SidecarOptionChoice {
+                        key: format!("m{i}").into(),
+                        name: format!("Model {i}").into(),
+                        about: SharedString::default(),
+                        chosen: false,
+                    });
+                }
+                list
+            };
+            let efforts = move || {
+                let current = effort.get();
+                vec![
+                    SidecarOptionChoice {
+                        key: "".into(),
+                        name: "Default".into(),
+                        about: "High".into(),
+                        chosen: current.is_none(),
+                    },
+                    SidecarOptionChoice {
+                        key: "low".into(),
+                        name: "Low".into(),
+                        about: "Fastest".into(),
+                        chosen: current.as_deref() == Some("low"),
+                    },
+                    SidecarOptionChoice {
+                        key: "high".into(),
+                        name: "High".into(),
+                        about: "Deepest".into(),
+                        chosen: current.as_deref() == Some("high"),
+                    },
+                ]
+            };
+            let model_label = move || {
+                let eff = effort.get().unwrap_or_else(|| "High".into());
+                SharedString::from(format!("Model 1 \u{00b7} {eff}"))
+            };
+            let content = move || {
+                view().size_full().justify_end().p_4().child(
+                    SidecarRouteBar {
+                        handle: || "antigravity".into(),
+                        agent_name: || "Antigravity".into(),
+                        model_label,
+                        models,
+                        efforts,
+                        access: || SidecarAccess::ReadOnly,
+                        context_mode: || SidecarContextMode::Auto,
+                        on_pick_model: |_: Option<&str>| {},
+                        on_pick_effort: move |val: Option<&str>| effort.set(val.map(str::to_owned)),
+                        on_pick_access: |_: SidecarAccess| {},
+                        on_pick_context: |_: SidecarContextMode| {},
+                    }
+                    .build(),
+                )
+            };
+            nsh_core::element::desktop::window().id("main").open(true).content(content)
+        }
+
+        let mut config = EngineConfig::new(Root::of::<RouteBarHarness>());
+        config.environment.os = Os::MacOs;
+        config.viewport = Size::new(Points(800.0), Points(600.0));
+        let mut app = Headless::start(config).unwrap();
+        app.wait_for("id:sidecar-model-chip").unwrap();
+        app.press("id:sidecar-model-chip").unwrap();
+        app.wait_for("id:sidecar-model-picker").unwrap();
+        app.press("id:sidecar-model-picker >> label:Low").unwrap();
+        app.wait_for("id:sidecar-model-chip >> text:/low/").unwrap();
     }
 }

@@ -6,8 +6,8 @@ use super::{
     about,
     composer::{
         ProviderOffer, asked_for, finish_staged, found_by, fresh_slot, merge_non_empty_offers, named_offer_rank,
-        pasted_name, pick_bare_session, pick_empty_offers, picked_name, provider_offer_rank, session_mention_rank,
-        session_offer_tier, without_active_at_query, written_in,
+        pasted_name, pick_bare_session, pick_empty_at_offers, pick_empty_offers, picked_name, provider_offer_rank,
+        session_mention_rank, session_offer_tier, without_active_at_query, written_in,
     },
     found_in,
     hosts::{
@@ -331,6 +331,39 @@ fn session_offer_priority_orders_roles_files_working_done_and_settled() {
     assert_eq!(
         pick_empty_offers(vec!["r1", "r2", "r3"], vec![], vec!["s1", "s2", "s3", "s4"], 6),
         vec!["r1", "r2", "r3", "s1", "s2", "s3"]
+    );
+
+    // Empty `@` always keeps every ready provider (including Main, which sorts after other
+    // signed-in providers) while filling remaining slots fairly without starving files/sessions.
+    assert_eq!(
+        pick_empty_at_offers(
+            vec!["@codex", "@opencode", "@antigravity"],
+            vec![],
+            vec!["DESIGN.md", "stage.rs", "lib.rs"],
+            vec!["w1342", "w1341"],
+            6,
+        ),
+        vec!["@codex", "@opencode", "@antigravity", "DESIGN.md", "stage.rs", "w1342"]
+    );
+    assert_eq!(
+        pick_empty_at_offers(
+            vec!["@claude", "@codex", "@opencode", "@antigravity"],
+            vec![],
+            vec!["DESIGN.md", "stage.rs"],
+            vec!["w1342", "w1341"],
+            6,
+        ),
+        vec!["@claude", "@codex", "@opencode", "@antigravity", "DESIGN.md", "w1342"]
+    );
+    assert_eq!(
+        pick_empty_at_offers(
+            vec!["@p1", "@p2", "@p3", "@p4", "@main"],
+            vec!["@linear:"],
+            vec!["DESIGN.md", "stage.rs"],
+            vec!["w1342", "w1341"],
+            6,
+        ),
+        vec!["@p1", "@p2", "@p3", "@p4", "@main", "@linear:", "DESIGN.md", "w1342"]
     );
 
     // Non-empty `@w17`: a working or done/unsettled prefix match (`w179`, `w178`) must rank ahead

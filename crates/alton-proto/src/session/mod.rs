@@ -576,6 +576,9 @@ pub struct SessionSidecar {
     /// Active model override name/ID when set on this sidecar.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub model: Option<String>,
+    /// Active reasoning/effort override name when set on this sidecar.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub effort: Option<String>,
 }
 
 #[cfg(test)]

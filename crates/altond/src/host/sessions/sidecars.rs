@@ -597,15 +597,19 @@ impl Sessions {
             files.iter().filter_map(|file| attached::listed_file(self.shared.home(), file)).collect();
         let folders = self.folders(&parent)?;
 
-        let resolved_model_name = req.model.as_deref().map(str::trim).filter(|m| !m.is_empty()).map(|wanted| {
-            offer
-                .options
-                .iter()
-                .find(|o| o.kind() == Some(OptionKind::Model))
-                .and_then(|opt| match_option_choice(opt, wanted))
-                .map(|c| c.name.clone())
-                .unwrap_or_else(|| wanted.to_owned())
-        });
+        let resolve_option_name = |kind: OptionKind, wanted: Option<&str>| {
+            wanted.map(str::trim).filter(|v| !v.is_empty()).map(|wanted| {
+                offer
+                    .options
+                    .iter()
+                    .find(|o| o.kind() == Some(kind))
+                    .and_then(|opt| match_option_choice(opt, wanted))
+                    .map(|c| c.name.clone())
+                    .unwrap_or_else(|| wanted.to_owned())
+            })
+        };
+        let resolved_model_name = resolve_option_name(OptionKind::Model, req.model.as_deref());
+        let resolved_effort_name = resolve_option_name(OptionKind::Effort, req.effort.as_deref());
 
         let existing = self.bound_sidecar(&parent, &offer.id, &agent_name, req.access)?;
         let (child, of, asked_for_sidecar, pending_sync) = if let Some(child_id) = existing {
@@ -628,6 +632,7 @@ impl Sessions {
                 parent: parent.clone(),
                 access: req.access,
                 model: resolved_model_name.clone(),
+                effort: resolved_effort_name.clone(),
             };
             let started = self.store().begin_role(
                 &prompt,
@@ -674,8 +679,8 @@ impl Sessions {
         };
         self.apply_sidecar_options(&child, &agent_name, req.model.as_deref(), req.effort.as_deref())
             .map_err(fail_back)?;
-        if let Some(model_name) = &resolved_model_name {
-            self.update_sidecar_model(&child, Some(model_name.clone()));
+        if resolved_model_name.is_some() || resolved_effort_name.is_some() {
+            self.update_sidecar_options(&child, resolved_model_name.clone(), resolved_effort_name.clone());
         }
         let (turn_of, ask) = self.turn_ask(&child, &asked_for_sidecar, files, of, None).map_err(fail_back)?;
         self.hand(&child, turn_of, ask, None).map_err(fail_back)?;
@@ -691,6 +696,7 @@ impl Sessions {
                 "handle": handle.handle,
                 "name": agent_name,
                 "model": resolved_model_name,
+                "effort": resolved_effort_name,
                 "access": req.access.as_str(),
             }
         }))
@@ -746,6 +752,7 @@ impl Sessions {
         invoked["handle"] = invoked["sidecar_invoked"]["handle"].clone();
         invoked["name"] = invoked["sidecar_invoked"]["name"].clone();
         invoked["model"] = invoked["sidecar_invoked"]["model"].clone();
+        invoked["effort"] = invoked["sidecar_invoked"]["effort"].clone();
         invoked["access"] = invoked["sidecar_invoked"]["access"].clone();
         invoked["state"] = json!(format!("{:?}", summary.state).to_lowercase());
         invoked["says"] = json!(summary.says);
@@ -753,13 +760,25 @@ impl Sessions {
         Ok(invoked)
     }
 
-    fn update_sidecar_model(&self, child: &SessionId, model: Option<String>) {
+    fn update_sidecar_options(&self, child: &SessionId, model: Option<String>, effort: Option<String>) {
         let Ok(Some(mut summary)) = self.store().summary(child) else { return };
         let Some(ref mut meta) = summary.role else { return };
-        if meta.model == model {
+        let mut changed = false;
+        if let Some(model) = model
+            && meta.model.as_deref() != Some(model.as_str())
+        {
+            meta.model = Some(model);
+            changed = true;
+        }
+        if let Some(effort) = effort
+            && meta.effort.as_deref() != Some(effort.as_str())
+        {
+            meta.effort = Some(effort);
+            changed = true;
+        }
+        if !changed {
             return;
         }
-        meta.model = model;
         if let Ok(event) = self.store().set_sidecar_meta(child, meta) {
             self.tell(Change::Shell(event));
         }
@@ -787,7 +806,10 @@ impl Sessions {
             if let Some(choice) = match_option_choice(opt, raw)
                 && prev != Some(choice.value.as_str())
             {
-                self.prefer(child, &opt.id, &choice.value)?;
+                self.setup.offered(agent_name, &opt.id, &choice.value)?;
+                if let Some(event) = self.store().prefer(child, &opt.id, Some(&choice.value))? {
+                    self.tell(Change::Shell(event));
+                }
             }
         }
         Ok(())
@@ -972,12 +994,14 @@ impl Sessions {
             let label = summary.role.as_ref().map(|m| m.label.as_str()).unwrap_or(&summary.agent);
             let access = summary.role.as_ref().map(|m| m.access.as_str()).unwrap_or("read_only");
             let model = summary.role.as_ref().and_then(|m| m.model.as_deref());
+            let effort = summary.role.as_ref().and_then(|m| m.effort.as_deref());
             items.push(json!({
                 "agent_id": key,
                 "handle": handle,
                 "label": label,
                 "agent": summary.agent,
                 "model": model,
+                "effort": effort,
                 "access": access,
                 "child": child.0,
                 "state": format!("{:?}", summary.state).to_lowercase(),
@@ -1021,6 +1045,7 @@ impl Sessions {
         let label = summary.role.as_ref().map(|m| m.label.as_str()).unwrap_or(&summary.agent);
         let access = summary.role.as_ref().map(|m| m.access.as_str()).unwrap_or("read_only");
         let model = summary.role.as_ref().and_then(|m| m.model.as_deref());
+        let effort = summary.role.as_ref().and_then(|m| m.effort.as_deref());
         let mut result = json!({
             "found": true,
             "agent_id": key,
@@ -1028,6 +1053,7 @@ impl Sessions {
             "label": label,
             "agent": summary.agent,
             "model": model,
+            "effort": effort,
             "access": access,
             "child": child.0,
             "state": format!("{:?}", summary.state).to_lowercase(),
