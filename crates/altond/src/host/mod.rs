@@ -533,6 +533,10 @@ impl Host {
         self.rex.subscribe_pane_events()
     }
 
+    pub(crate) fn subscribe_rex_resize_events(&self) -> tokio::sync::broadcast::Receiver<(String, String, String)> {
+        self.rex.subscribe_resize_events()
+    }
+
     pub(crate) async fn rex_read_snapshot(
         &self,
         host: &str,

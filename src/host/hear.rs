@@ -725,9 +725,8 @@ impl Host {
         nonce: Option<u64>,
     ) {
         let signals = self.rex_feed_signals();
-        self.rex_feed.with(|feed| {
-            feed.take(&host_id, &session_id, &block_id, data, fresh, nonce, signals);
-        });
+        let delta = self.rex_feed.with(|feed| feed.take(&host_id, &session_id, &block_id, data, fresh, nonce));
+        delta.apply(signals);
         let key = (host_id, session_id, block_id);
         let clear_primary = self.rex.with_untracked(|r| {
             r.pane_errors.contains_key(&key)
