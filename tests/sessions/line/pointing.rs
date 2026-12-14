@@ -83,3 +83,71 @@ fn an_at_lists_the_session_begun_last_first_whichever_changed_since() -> Result<
     );
     Ok(())
 }
+
+#[test]
+fn an_at_offers_the_current_provider_even_with_three_providers_files_and_sessions() -> Result<(), String> {
+    let bench = Bench::new("at-current-provider");
+    let scripted = built("examples/scripted_agent").to_string_lossy().into_owned();
+    let known = |id: &str, name: &str, with_effort: bool| altond::KnownAgent {
+        id: id.into(),
+        name: name.into(),
+        command: if with_effort { vec![scripted.clone(), "--effort".into()] } else { vec![scripted.clone()] },
+        found: true,
+        listed: None,
+    };
+    let _host = altond::start(Config {
+        home: bench.home.clone(),
+        pace: Duration::ZERO,
+        agent: None,
+        agents: vec![
+            known("agy", "Antigravity", true),
+            known("codex-acp", "Codex", false),
+            known("opencode", "OpenCode", false),
+        ],
+        editors: Vec::new(),
+        tool: None,
+        link: false,
+        relays: Some(alton_link::Relays::Off),
+    })
+    .unwrap();
+    let mut app = bench.mac(PANES);
+    app.wait_for("Nothing here yet")?;
+    bench.repository("tides");
+    let folder = bench.home.join("code").join("tides");
+    std::fs::create_dir_all(folder.join("src")).unwrap();
+    std::fs::write(folder.join("DESIGN.md"), "# Design\n").unwrap();
+    std::fs::write(folder.join("src/stage.rs"), "fn stage() {}\n").unwrap();
+    app.wait_for("label:Work in tides")?;
+    app.press("label:Work in tides")?;
+    app.wait_for(NEW_FROM_MAIN)?;
+    say(&mut app, "First session")?;
+    app.wait_for(FOLDED)?;
+    app.press("label:New session")?;
+    app.wait_for("label:Work in tides")?;
+    app.press("label:Work in tides")?;
+    app.wait_for(NEW_FROM_MAIN)?;
+    say(&mut app, "Second session")?;
+    app.wait_for(FOLDED)?;
+
+    // With 3 enabled providers, files, and another session, typing `@` must still offer the
+    // current Main provider (`@antigravity`) so the user can consult it with another model/effort.
+    app.type_text(LINE, "@")?;
+    app.wait_for("label:Point at @codex")?;
+    app.wait_for("label:Point at @opencode")?;
+    app.wait_for("label:Point at @antigravity")?;
+    app.wait_for("label:Point at w1")?;
+
+    // Selecting the current provider opens the inline sidecar route bar showing its default effort,
+    // lets the user pick a different effort (`Low`), and applies that effort to the sidecar turn.
+    app.press("label:Point at @antigravity")?;
+    app.wait_for("id:sidecar-route-pill")?;
+    app.wait_for("id:sidecar-model-chip >> text:/High/")?;
+    app.press("id:sidecar-model-chip")?;
+    app.wait_for("id:sidecar-model-picker")?;
+    app.press("id:sidecar-model-picker >> label:Low")?;
+    app.wait_for("id:sidecar-model-chip >> text:/Low/")?;
+    app.type_text(LINE, "Check with low effort")?;
+    app.press("label:Send")?;
+    app.wait_for("id:stage-session-body >> text:/Set to: model default, mode ask, effort low\\./")?;
+    Ok(())
+}

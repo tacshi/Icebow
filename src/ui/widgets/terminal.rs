@@ -222,6 +222,45 @@ pub fn terminal_tab_dock(
     on_active_press: impl Fn(usize) + Copy + 'static,
     on_add: impl Fn() + Copy + 'static,
 ) -> View {
+    terminal_tab_dock_inner(
+        items,
+        active,
+        adding,
+        list_label,
+        add_label,
+        add_test_id,
+        on_select,
+        on_active_press,
+        on_add,
+        true,
+    )
+}
+
+/// Frosted tab switcher pill without a trailing `+` button, used on multi-pane tablet layouts
+/// where the add action lives in the pane header so the bottom edge stays uncluttered.
+pub fn terminal_tab_switcher(
+    items: impl Fn() -> Vec<TerminalDockTab> + Copy + 'static,
+    active: impl Fn() -> usize + Copy + 'static,
+    list_label: &'static str,
+    on_select: impl Fn(usize) + Copy + 'static,
+    on_active_press: impl Fn(usize) + Copy + 'static,
+) -> View {
+    terminal_tab_dock_inner(items, active, || false, list_label, "", "", on_select, on_active_press, || {}, false)
+}
+
+#[allow(clippy::too_many_arguments)]
+fn terminal_tab_dock_inner(
+    items: impl Fn() -> Vec<TerminalDockTab> + Copy + 'static,
+    active: impl Fn() -> usize + Copy + 'static,
+    adding: impl Fn() -> bool + Copy + 'static,
+    list_label: &'static str,
+    add_label: &'static str,
+    add_test_id: &'static str,
+    on_select: impl Fn(usize) + Copy + 'static,
+    on_active_press: impl Fn(usize) + Copy + 'static,
+    on_add: impl Fn() + Copy + 'static,
+    show_add: bool,
+) -> View {
     let metrics = dock_metrics();
     let scale = motion::press_scale(true);
 
@@ -340,34 +379,36 @@ pub fn terminal_tab_dock(
         )
     });
 
-    let add_trigger = nsh_base::button()
-        .size(px(metrics.height))
-        .hit_slop(EdgeInsets::all(px(metrics.add_slop)))
-        .flex_shrink_0()
-        .items_center()
-        .justify_center()
-        .rounded_full()
-        .text_color(|| theme().foreground)
-        .transition_all()
-        .duration(motion::INSTANT)
-        .ease_out()
-        .hover(|s| s.bg(|| theme().muted))
-        .active(move |s| s.bg(|| theme().muted).scale(scale))
-        .focus_visible(focus_ring)
-        .disabled(adding)
-        .disabled_style(|s| s.opacity(0.45))
-        .accessibility_label(add_label)
-        .test_id(add_test_id)
-        .on_press(on_add)
-        .child(icon(Icon::Plus, metrics.add_icon_size));
-    let add_circle = frosted(
-        view()
+    let add_circle = show_add.then(|| {
+        let add_trigger = nsh_base::button()
             .size(px(metrics.height))
             .hit_slop(EdgeInsets::all(px(metrics.add_slop)))
             .flex_shrink_0()
+            .items_center()
+            .justify_center()
             .rounded_full()
-            .child(add_trigger),
-    );
+            .text_color(|| theme().foreground)
+            .transition_all()
+            .duration(motion::INSTANT)
+            .ease_out()
+            .hover(|s| s.bg(|| theme().muted))
+            .active(move |s| s.bg(|| theme().muted).scale(scale))
+            .focus_visible(focus_ring)
+            .disabled(adding)
+            .disabled_style(|s| s.opacity(0.45))
+            .accessibility_label(add_label)
+            .test_id(add_test_id)
+            .on_press(on_add)
+            .child(icon(Icon::Plus, metrics.add_icon_size));
+        frosted(
+            view()
+                .size(px(metrics.height))
+                .hit_slop(EdgeInsets::all(px(metrics.add_slop)))
+                .flex_shrink_0()
+                .rounded_full()
+                .child(add_trigger),
+        )
+    });
 
     view()
         .flex_row()
@@ -700,6 +741,62 @@ mod tests {
             "12-tab dock overflows 390pt viewport: pill={pill:?} add={add:?}"
         );
         assert!(pill.origin.x.0 + pill.size.width.0 < add.origin.x.0, "pill and + stay separated on overflow");
+        Ok(())
+    }
+
+    #[test]
+    fn tab_switcher_renders_pill_without_trailing_add_button() -> Result<(), Box<dyn std::error::Error>> {
+        use nsh_core::platform::Os;
+        use nsh_engine::{EngineConfig, Root};
+        use nsh_testing::Headless;
+
+        #[component]
+        fn SwitcherBench() -> impl IntoElement {
+            let active = signal(0_usize);
+            let tabs = computed(|| {
+                vec![
+                    TerminalDockTab {
+                        key: "a".into(),
+                        title: "shell 1".into(),
+                        icon: Icon::Terminal,
+                        status_dot: None,
+                        pinned: false,
+                        panes: 1,
+                        split_rects: Vec::new(),
+                        test_id: Some("dock-tab-a".into()),
+                    },
+                    TerminalDockTab {
+                        key: "b".into(),
+                        title: "shell 2".into(),
+                        icon: Icon::Terminal,
+                        status_dot: None,
+                        pinned: false,
+                        panes: 1,
+                        split_rects: Vec::new(),
+                        test_id: Some("dock-tab-b".into()),
+                    },
+                ]
+            });
+            view().flex_1().child(view().flex_1()).child(terminal_tab_switcher(
+                move || tabs.get(),
+                move || active.get(),
+                "Shells",
+                move |idx| active.set(idx),
+                |_| {},
+            ))
+        }
+
+        let mut config = EngineConfig::new(Root::of::<SwitcherBench>());
+        config.viewport = Size::new(Points(1376.0), Points(1032.0));
+        config.environment.os = Os::Ios;
+        let mut app = Headless::start(config).map_err(|e| e.to_string())?;
+        app.wait_for("id:terminal-tab-pill")?;
+        assert!(app.screen().layout("id:terminal-tab-dock")?.is_some());
+        assert!(app.screen().layout("id:dock-tab-a")?.is_some());
+        assert!(app.screen().layout("id:dock-tab-b")?.is_some());
+        assert!(app.screen().layout("id:terminal-tab-add")?.is_none());
+        assert!(app.screen().layout("id:rex-pane-add")?.is_none());
+        app.press("id:dock-tab-b")?;
         Ok(())
     }
 }

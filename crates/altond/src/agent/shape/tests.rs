@@ -1151,6 +1151,31 @@ fn legacy_modes_models_and_current_mode_update_parse_cleanly() {
         Some("ask".to_owned())
     );
     assert_eq!(current_mode_update(&json!({ "sessionUpdate": "config_option_update" })), None);
+
+    // ACP v2 `configOptions` use `configId` instead of `id` and may include boolean toggles.
+    let v2 = json!({
+        "configOptions": [
+            {
+                "configId": "model", "name": "Model", "category": "model", "type": "select",
+                "currentValue": "gpt-6.3-astra",
+                "options": [{ "value": "gpt-6.3-astra", "name": "6.3 Astra" }]
+            },
+            {
+                "configId": "fast-mode", "name": "Fast mode", "category": "speed", "type": "boolean",
+                "currentValue": false
+            },
+            {
+                "configId": "mode", "name": "Mode", "category": "mode", "type": "select",
+                "currentValue": "agent",
+                "options": [{ "value": "agent", "name": "Agent" }]
+            }
+        ]
+    });
+    let parsed_v2 = options(&v2);
+    assert_eq!(parsed_v2.len(), 2);
+    assert_eq!((parsed_v2[0].id.as_str(), parsed_v2[0].current.as_str()), ("model", "gpt-6.3-astra"));
+    assert_eq!((parsed_v2[1].id.as_str(), parsed_v2[1].current.as_str()), ("mode", "agent"));
+    assert_eq!(legacy_option_kinds(&v2), (false, false));
 }
 
 #[test]

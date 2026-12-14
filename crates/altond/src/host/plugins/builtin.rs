@@ -70,15 +70,6 @@ const BUNDLED_PLUGINS: &[BundledPlugin] = &[
             bundled_file!("preview-tunnel", "ui/panel.html"),
         ],
     },
-    BundledPlugin {
-        id: "layerfs",
-        seeded: false,
-        files: &[
-            bundled_file!("layerfs", "alton-plugin.json"),
-            bundled_file!("layerfs", "server.mjs"),
-            bundled_file!("layerfs", "ui/panel.html"),
-        ],
-    },
 ];
 
 fn manifest_to_catalog_entry(manifest: PluginManifest) -> BuiltInPlugin {

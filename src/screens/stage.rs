@@ -431,15 +431,35 @@ fn hand_back(whole: ElementRef, stage: Stage, field: LineField) {
 
 fn fill_button(stage: Stage) -> impl IntoElement {
     let tool = |glyph: Icon, name: &'static str| small_icon_button(glyph, move || name.into());
+    let focus = crate::keybindings::current_keybindings().map(|kb| {
+        kb.register_remote_focus(crate::keybindings::RemoteNavZone::Stage, 0, 800, false, move || {
+            stage.toggle_full();
+            true
+        })
+    });
     dynamic(move || {
         let full = stage.is_full();
         let (glyph, name) = if full { (Icon::Shrink, "Back to a window") } else { (Icon::Expand, "Fill the window") };
-        untracked(|| tool(glyph, name).on_press(move || stage.toggle_full()))
+        untracked(|| {
+            tool(glyph, name)
+                .style_when(move || focus.is_some_and(|f| f.is_focused()), crate::ui::remote_focus_ring)
+                .on_press(move || stage.toggle_full())
+        })
     })
 }
 
 fn close_button(label_text: Memo<SharedString>, on_close: impl Fn() + 'static) -> impl IntoElement {
-    small_icon_button(Icon::Close, move || label_text.get()).on_press(on_close)
+    let on_close = std::rc::Rc::new(on_close);
+    let close_for_remote = std::rc::Rc::clone(&on_close);
+    let focus = crate::keybindings::current_keybindings().map(|kb| {
+        kb.register_remote_focus(crate::keybindings::RemoteNavZone::Stage, 0, 900, false, move || {
+            close_for_remote();
+            true
+        })
+    });
+    small_icon_button(Icon::Close, move || label_text.get())
+        .style_when(move || focus.is_some_and(|f| f.is_focused()), crate::ui::remote_focus_ring)
+        .on_press(move || on_close())
 }
 
 /// Compact top surface switcher shown whenever the top pane has `> 1` open surface (including
@@ -456,7 +476,7 @@ fn switcher_bar(
     let pills = each(
         open,
         |id: &SurfaceId| id.clone(),
-        move |id, _| {
+        move |id, idx| {
             let target = id.get_untracked();
             let chosen = target.clone();
             let selected = computed(move || primary().as_ref() == Some(&target));
@@ -465,12 +485,20 @@ fn switcher_bar(
             let fallback_title = chosen.0.clone();
             let title = spec.as_ref().map(|s| s.title).unwrap_or_else(|| computed(move || fallback_title.clone()));
             let switch_to = chosen.clone();
+            let switch_remote = chosen.clone();
             let close_id = chosen.clone();
             let tab_test_id = format!("stage-tab-{}", chosen.as_str());
             let close_aria = spec
                 .as_ref()
                 .map(|s| s.close_label)
                 .unwrap_or_else(|| computed(|| SharedString::from("Close surface")));
+            let focus = crate::keybindings::current_keybindings().map(|kb| {
+                let order = 100_u16.saturating_add(idx.get_untracked().min(99) as u16);
+                kb.register_remote_focus(crate::keybindings::RemoteNavZone::Stage, 0, order, false, move || {
+                    stage.focus_surface(switch_remote.clone());
+                    true
+                })
+            });
             crate::ui::pressable()
                 .flex_row()
                 .flex_shrink_0()
@@ -487,6 +515,7 @@ fn switcher_bar(
                 .text_color(move || if selected.get() { theme().foreground } else { theme().muted_foreground })
                 .selected(move || selected.get())
                 .style_when(move || selected.get(), |s| s.bg(|| ink(Ink::Selection)))
+                .style_when(move || focus.is_some_and(|f| f.is_focused()), crate::ui::remote_focus_ring)
                 .active(|s| s.bg(|| theme().border))
                 .hover(|s| s.text_color(|| theme().foreground))
                 .accessibility_label(move || Some(title.get()))

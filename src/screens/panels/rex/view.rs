@@ -23,8 +23,8 @@ use crate::{
     ui::{
         Corner, FolderBrowser, INSTANT, Icon, Ink, Listing, MinimapPulse, STRONG, Size, SwipeRule, TerminalDockTab,
         Type, Variant, button, compact, corner, gh_meta_pill, hint_on, icon, icon_of, icon_text_button, ink, label,
-        note, path_line, pressable, small, small_icon_button, small_icon_button_of, swipe_committed, swipe_exit,
-        swipe_spring, system_menu, terminal_minimap_hud, terminal_tab_dock,
+        note, panes, path_line, pressable, small, small_icon_button, small_icon_button_of, swipe_committed, swipe_exit,
+        swipe_spring, system_menu, terminal_minimap_hud, terminal_tab_dock, terminal_tab_switcher,
     },
 };
 
@@ -476,7 +476,8 @@ pub(super) fn bind_terminal_autofocus(
 fn detail_pane(desk: Desk, host: Host, open: Open, target: RexTarget) -> impl IntoElement {
     let cache = computed(move || host.rex_cache().get());
     let copied = signal(false);
-    let modifiers = signal(keys::Modifiers::default());
+    let shared_keys = keys::TerminalKeys::current();
+    let modifiers = shared_keys.map_or_else(|| signal(keys::Modifiers::default()), keys::TerminalKeys::modifiers);
     let term_ref = component_ref::<nsh_base::Terminal>();
     let target_key = target.key();
 
@@ -556,6 +557,7 @@ fn detail_pane(desk: Desk, host: Host, open: Open, target: RexTarget) -> impl In
                 loading,
                 live,
                 copied,
+                adding_pane,
                 session_tabs_memo,
                 on_add,
                 on_close,
@@ -932,7 +934,25 @@ fn detail_pane(desk: Desk, host: Host, open: Open, target: RexTarget) -> impl In
 
     let terminal_stage = view().flex_1().min_w(px(0.0)).min_h(px(0.0)).bind_translate_x(&drag_x).child(terminal_el);
 
+    let surface_ref = element_ref();
+    if !is_desktop()
+        && let Some(hub) = shared_keys
+    {
+        let key_label = SharedString::from(target.bar_pane_name());
+        let send = send_bytes.clone();
+        hub.bind(
+            surface_ref,
+            keys::TerminalKeyTarget::new(
+                move || key_label.clone(),
+                move |bytes| send(bytes),
+                move || term_ref.api::<TerminalApi>().is_some_and(|api| api.application_cursor()),
+                || true,
+            ),
+        );
+    }
+
     let terminal_surface = view()
+        .element_ref(&surface_ref)
         .relative()
         .flex_1()
         .min_w(px(0.0))
@@ -1041,24 +1061,49 @@ fn detail_pane(desk: Desk, host: Host, open: Open, target: RexTarget) -> impl In
     let mobile_dock = (!is_desktop()).then(move || {
         let peek_map = stored(minimap);
         let add_fn = stored(do_add_pane.clone());
-        terminal_tab_dock(
-            move || dock_tabs.get(),
-            move || active_index.get(),
-            move || adding_pane.get(),
-            "Session panes",
-            "New pane",
-            "rex-pane-add",
-            move |index| {
-                if let Some(pane) = session_tabs_memo.with_untracked(|all| all.get(index).cloned()) {
-                    open.pick(desk, host, pane.target);
-                }
-            },
-            move |_| peek_map.with(|m| m.pulse()),
-            move || add_fn.with(|f| f()),
-        )
+        let on_select = move |index: usize| {
+            if let Some(pane) = session_tabs_memo.with_untracked(|all| all.get(index).cloned()) {
+                open.pick(desk, host, pane.target);
+            }
+        };
+        let on_active = move |_| peek_map.with(|m| m.pulse());
+        let on_add = move || add_fn.with(|f| f());
+        // On multi-pane tablet layouts (`panes()`), `+` lives in the context strip header so the
+        // bottom stays clean with 1 pane; show only the tab switcher pill when 2+ panes exist and
+        // the software keyboard is closed. On phone, keep `+` in the bottom dock when idle and
+        // hide the single-pane `+` while typing to reclaim terminal rows.
+        dynamic(move || {
+            let multiple = dock_tabs.with(Vec::len) > 1;
+            let typing = keys::soft_keyboard_visible();
+            if panes() {
+                (multiple && !typing).then(|| {
+                    terminal_tab_switcher(
+                        move || dock_tabs.get(),
+                        move || active_index.get(),
+                        "Session panes",
+                        on_select,
+                        on_active,
+                    )
+                })
+            } else {
+                (multiple || !typing).then(|| {
+                    terminal_tab_dock(
+                        move || dock_tabs.get(),
+                        move || active_index.get(),
+                        move || adding_pane.get(),
+                        "Session panes",
+                        "New pane",
+                        "rex-pane-add",
+                        on_select,
+                        on_active,
+                        on_add,
+                    )
+                })
+            }
+        })
     });
 
-    let mobile_keys = (!is_desktop()).then(move || {
+    let mobile_keys = (!is_desktop() && shared_keys.is_none()).then(move || {
         let send = send_bytes.clone();
         keys::bar_for(
             move |bytes| send(bytes),
@@ -1316,6 +1361,7 @@ fn detail_context_strip(
     loading: bool,
     live: bool,
     copied: Signal<bool>,
+    adding_pane: Memo<bool>,
     session_tabs: Memo<Vec<RexPaneRow>>,
     on_add_pane: Rc<dyn Fn()>,
     on_close_pane: Rc<dyn Fn(RexTarget)>,
@@ -1373,6 +1419,7 @@ fn detail_context_strip(
         pwd_shared,
         loading,
         copied,
+        move || adding_pane.get(),
         has_output,
         on_copy,
         on_continue,
@@ -1391,6 +1438,7 @@ pub(super) fn context_strip_view(
     pwd_shared: SharedString,
     loading: bool,
     copied: Signal<bool>,
+    adding_pane: impl Fn() -> bool + Copy + 'static,
     has_output: impl Fn() -> bool + Copy + 'static,
     on_copy: impl Fn() + 'static,
     on_continue: Rc<dyn Fn()>,
@@ -1438,6 +1486,17 @@ pub(super) fn context_strip_view(
             .test_id("rex-refresh-pane")
             .disabled(move || loading)
             .on_press(move || desktop_reconnect())
+    });
+
+    let tablet_add = on_add_pane.clone();
+    let tablet_add_btn = (!is_desktop()).then(move || {
+        when(panes, move || {
+            let on_add = tablet_add.clone();
+            small_icon_button(Icon::Plus, || "New pane".into())
+                .disabled(adding_pane)
+                .test_id("rex-pane-add")
+                .on_press(move || on_add())
+        })
     });
 
     let mobile_panes_menu = (!is_desktop()).then(move || {
@@ -1508,6 +1567,7 @@ pub(super) fn context_strip_view(
                 .child(continue_btn)
                 .child(copy_btn)
                 .child(refresh_btn)
+                .child(tablet_add_btn)
                 .child(mobile_panes_menu),
         )
 }

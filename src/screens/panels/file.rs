@@ -31,6 +31,40 @@ const BINARY_CARD: f32 = 440.0;
 const CODE_FONT_SIZE: f32 = 13.0;
 const CODE_LINE_HEIGHT: f32 = 20.0;
 const COPIED: Duration = Duration::from_millis(1500);
+/// Largest PDF auto-loaded into the inline viewer without an explicit user tap.
+const MAX_AUTO_PDF_PREVIEW: u64 = 25 * 1024 * 1024;
+
+const fn supports_inline_pdf_preview() -> bool {
+    cfg!(any(target_os = "macos", target_os = "ios", target_os = "windows"))
+}
+
+fn is_pdf_name(name: &str) -> bool {
+    Path::new(name).extension().and_then(|ext| ext.to_str()).is_some_and(|ext| ext.eq_ignore_ascii_case("pdf"))
+}
+
+fn pdf_preview_url(open: &OpenedFile) -> Option<String> {
+    let loaded = open.loaded.as_ref()?;
+    if !loaded.binary || !is_pdf_name(&loaded.name) {
+        return None;
+    }
+    let from = open.from.as_deref()?;
+    alton_client::file_url(from, &loaded.download)
+}
+
+fn allowed_pdf_navigation(nav_url: &str, expected_url: &str) -> bool {
+    if nav_url.is_empty() || nav_url == "about:blank" {
+        return true;
+    }
+    nav_url.split('#').next() == expected_url.split('#').next()
+}
+
+fn is_ignorable_pdf_error(msg: &str, loaded_ok: bool) -> bool {
+    if loaded_ok {
+        return true;
+    }
+    let lower = msg.to_ascii_lowercase();
+    lower.contains("cancelled") || lower.contains("canceled")
+}
 
 /// Linked file viewer registered as a built-in [`Surface`] inside the Right Stage.
 pub(in crate::screens) struct FileSurface {
@@ -216,7 +250,76 @@ fn remote_open_label(prefs: Prefs, host: Host) -> SharedString {
     }
 }
 
-fn binary_file_view(open: impl Fn() -> Option<(Host, OpenedFile)> + Copy + 'static) -> impl IntoElement {
+fn pdf_preview_view(
+    open: impl Fn() -> Option<(Host, OpenedFile)> + Copy + 'static,
+    on_failed: impl Fn(SharedString) + Copy + 'static,
+) -> impl IntoElement {
+    let web_ref = element_ref();
+    let loading = signal(true);
+    let loaded_ok = signal(false);
+    let current_url = move || open().and_then(|(_, open)| pdf_preview_url(&open)).unwrap_or_default();
+    let last_url = stored(String::new());
+    effect(move || {
+        let next = current_url();
+        if last_url.replace(next.clone()) != next && !next.is_empty() {
+            loading.set(true);
+            loaded_ok.set(false);
+        }
+    });
+    let web = web_view(current_url)
+        .element_ref(&web_ref)
+        .flex_1()
+        .w_full()
+        .h_full()
+        .incognito(true)
+        .allow_navigation(["127.0.0.1", "::1"])
+        .on_load_start(move |nav: &WebNavigation| {
+            let expected = untracked(current_url);
+            if !allowed_pdf_navigation(&nav.url, &expected) {
+                web_ref.stop_loading();
+                return;
+            }
+            loading.set(true);
+        })
+        .on_load(move |_: &WebNavigation| {
+            loading.set(false);
+            loaded_ok.set(true);
+        })
+        .on_navigation_state_change(move |nav: &WebNavigation| {
+            if !nav.loading
+                && !nav.url.is_empty()
+                && nav.url != "about:blank"
+                && allowed_pdf_navigation(&nav.url, &untracked(current_url))
+            {
+                loading.set(false);
+                loaded_ok.set(true);
+            }
+        })
+        .on_error(move |msg: &str| {
+            if is_ignorable_pdf_error(msg, loaded_ok.get_untracked()) {
+                return;
+            }
+            loading.set(false);
+            on_failed(SharedString::from("Could not preview this PDF here. Download or open it instead."));
+        })
+        .on_unavailable(move |_: &str| {
+            loading.set(false);
+            on_failed(SharedString::from("PDF preview is unavailable on this device. Download or open it instead."));
+        })
+        .on_process_terminated(move |_: &str| {
+            loading.set(false);
+            on_failed(SharedString::from("PDF preview stopped unexpectedly. Try again or download it instead."));
+        });
+    let spinner = when(move || loading.get(), || waiting("Loading PDF\u{2026}"));
+    view().flex_1().min_h(px(0.0)).w_full().relative().test_id("pdf-preview").child(web).child(spinner)
+}
+
+fn binary_file_view(
+    open: impl Fn() -> Option<(Host, OpenedFile)> + Copy + 'static,
+    pdf_opt_in: impl Fn() -> Option<(&'static str, Icon)> + Copy + 'static,
+    pdf_note: impl Fn() -> Option<SharedString> + Copy + 'static,
+    on_preview: impl Fn() + Copy + 'static,
+) -> impl IntoElement {
     let name = move || open().map(|(_, open)| open.name).unwrap_or_else(|| SharedString::from("File"));
     let meta = move || -> SharedString {
         open()
@@ -240,6 +343,9 @@ fn binary_file_view(open: impl Fn() -> Option<(Host, OpenedFile)> + Copy + 'stat
     let status = move || -> Option<SharedString> {
         let current = saved();
         if let Some(note_text) = saved_status_note(&name(), current.as_ref()) {
+            return Some(note_text);
+        }
+        if let Some(note_text) = pdf_note() {
             return Some(note_text);
         }
         if is_desktop() && !safe_open() {
@@ -267,8 +373,12 @@ fn binary_file_view(open: impl Fn() -> Option<(Host, OpenedFile)> + Copy + 'stat
         let saving = matches!(state, Some(Saved::Saving));
         let has_saved = matches!(state, Some(Saved::At(_)));
         let failed = matches!(state, Some(Saved::Failed));
+        let preview_action = pdf_opt_in();
         untracked(move || {
             let mut row = view().flex_row().flex_wrap().items_center().justify_center().gap_2().pt_2();
+            if let Some((says, glyph)) = preview_action {
+                row = row.child(icon_text_button(Variant::Soft, Size::Md, glyph, says).on_press(on_preview));
+            }
             if phone {
                 if saving {
                     row = row.child(
@@ -662,7 +772,66 @@ impl Surface for FileSurface {
                         || note("Only the start of this file shows here: the rest is too long to show at once."),
                     )
                 };
-                when(is_binary, move || binary_file_view(open)).otherwise(move || {
+                when(is_binary, move || {
+                    let allow_large_pdf = signal(false);
+                    let pdf_error = signal(None::<SharedString>);
+                    let last_binary_key = stored(String::new());
+                    effect(move || {
+                        let next_key = file_key(&open());
+                        if last_binary_key.replace(next_key.clone()) != next_key {
+                            allow_large_pdf.set(false);
+                            pdf_error.set(None);
+                        }
+                    });
+                    let should_show_pdf = move || {
+                        if !supports_inline_pdf_preview() || pdf_error.with(Option::is_some) {
+                            return false;
+                        }
+                        let Some((_, open)) = open() else { return false };
+                        if pdf_preview_url(&open).is_none() {
+                            return false;
+                        }
+                        let bytes = open.loaded.as_ref().map_or(0, |loaded| loaded.bytes);
+                        bytes <= MAX_AUTO_PDF_PREVIEW || allow_large_pdf.get()
+                    };
+                    let pdf_opt_in = move || -> Option<(&'static str, Icon)> {
+                        if !supports_inline_pdf_preview() {
+                            return None;
+                        }
+                        let (_, open) = open()?;
+                        pdf_preview_url(&open)?;
+                        if pdf_error.with(Option::is_some) {
+                            return Some(("Try preview again", Icon::Refresh));
+                        }
+                        let bytes = open.loaded.as_ref().map_or(0, |loaded| loaded.bytes);
+                        (bytes > MAX_AUTO_PDF_PREVIEW).then_some(("Preview", Icon::Eye))
+                    };
+                    let pdf_note = move || -> Option<SharedString> {
+                        if let Some(err) = pdf_error.get() {
+                            return Some(err);
+                        }
+                        if !supports_inline_pdf_preview() {
+                            return None;
+                        }
+                        let (_, open) = open()?;
+                        pdf_preview_url(&open)?;
+                        let bytes = open.loaded.as_ref().map_or(0, |loaded| loaded.bytes);
+                        (bytes > MAX_AUTO_PDF_PREVIEW)
+                            .then(|| "Large PDFs are not loaded automatically. Preview here or download.".into())
+                    };
+                    when(should_show_pdf, move || {
+                        pdf_preview_view(open, move |err| {
+                            pdf_error.set(Some(err));
+                        })
+                    })
+                    .otherwise(move || {
+                        binary_file_view(open, pdf_opt_in, pdf_note, move || {
+                            pdf_error.set(None);
+                            allow_large_pdf.set(true);
+                        })
+                    })
+                })
+                .otherwise(move || {
                     when(is_markdown, move || {
                         let words = move || -> SharedString {
                             let Some((host, open)) = open() else { return SharedString::default() };
@@ -961,5 +1130,51 @@ mod tests {
         assert_eq!(code_language(&file).as_deref(), Some("Dockerfile"));
         file.language = "rust".into();
         assert_eq!(code_language(&file).as_deref(), Some("rust"));
+    }
+
+    #[test]
+    fn pdf_preview_url_and_navigation_guards_stay_scoped_to_loopback_pdf() {
+        assert!(is_pdf_name("Soflover-A5.pdf"));
+        assert!(is_pdf_name("INVOICE.PDF"));
+        assert!(!is_pdf_name("notes.md"));
+        assert!(!is_pdf_name("pdf"));
+
+        let opened = OpenedFile {
+            session: alton_proto::SessionId("w1328".into()),
+            path: "/Users/ada/.alton/handed/w1328/Soflover A5.pdf".into(),
+            name: "Soflover A5.pdf".into(),
+            from: Some("http://127.0.0.1:41234/get/0123456789abcdef/".into()),
+            loaded: Some(ShownFile {
+                name: "Soflover A5.pdf".into(),
+                path: "/Users/ada/.alton/handed/w1328/Soflover A5.pdf".into(),
+                text: String::new(),
+                markdown: false,
+                language: String::new(),
+                cut: false,
+                lines: None,
+                can_open: true,
+                bytes: 120_000,
+                binary: true,
+                download: "linked/0123456789abcdef0123456789abcdef/Soflover A5.pdf".into(),
+            }),
+        };
+        let url = pdf_preview_url(&opened).expect("binary pdf with loopback download should produce preview url");
+        assert_eq!(
+            url,
+            "http://127.0.0.1:41234/get/0123456789abcdef/linked/0123456789abcdef0123456789abcdef/Soflover%20A5.pdf"
+        );
+        assert!(allowed_pdf_navigation(&url, &url));
+        assert!(allowed_pdf_navigation(&format!("{url}#page=2"), &url));
+        assert!(allowed_pdf_navigation("about:blank", &url));
+        assert!(!allowed_pdf_navigation("http://127.0.0.1:3000/", &url));
+        assert!(!allowed_pdf_navigation("https://soflover.co.nz", &url));
+
+        assert!(is_ignorable_pdf_error("navigation to https://soflover.co.nz is not granted", true));
+        assert!(!is_ignorable_pdf_error("navigation to https://soflover.co.nz is not granted", false));
+        assert!(is_ignorable_pdf_error(
+            "The operation couldn't be completed. (NSURLErrorDomain error -999 cancelled)",
+            false
+        ));
+        assert!(!is_ignorable_pdf_error("Could not connect to the server.", false));
     }
 }

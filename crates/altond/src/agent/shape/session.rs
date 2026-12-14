@@ -40,7 +40,8 @@ pub(in crate::agent) fn options(said: &Value) -> Vec<AgentOption> {
                 None => choice(entry).into_iter().collect(),
             })
             .collect();
-        let id = declared["id"].as_str().filter(|id| !id.is_empty())?.to_owned();
+        let id =
+            declared["id"].as_str().or_else(|| declared["configId"].as_str()).filter(|id| !id.is_empty())?.to_owned();
         (!choices.is_empty()).then(|| AgentOption {
             id,
             name: text(&declared["name"]),
@@ -75,7 +76,10 @@ pub(in crate::agent) fn legacy_option_kinds(said: &Value) -> (bool, bool) {
     let config = said["configOptions"].as_array().map(Vec::as_slice).unwrap_or_default();
     let has_config = |kind: &str| {
         config.iter().any(|declared| {
-            declared["id"].as_str().is_some_and(|id| id.eq_ignore_ascii_case(kind))
+            declared["id"]
+                .as_str()
+                .or_else(|| declared["configId"].as_str())
+                .is_some_and(|id| id.eq_ignore_ascii_case(kind))
                 || declared["category"].as_str().is_some_and(|cat| cat.eq_ignore_ascii_case(kind))
         })
     };

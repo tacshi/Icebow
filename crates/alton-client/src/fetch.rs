@@ -31,6 +31,19 @@ pub fn address(from: &str, file: &alton_proto::HandedFile) -> String {
     format!("{from}{}", escaped(&asked_by(file)))
 }
 
+/// Builds a loopback URL for a linked/handed file under `from`, preserving `/` segment
+/// separators so embedded viewers (such as PDF WebViews) see the real filename and extension.
+pub fn file_url(from: &str, name: &str) -> Option<String> {
+    let rest = from.strip_prefix("http://")?;
+    let (at, path) = rest.split_once('/')?;
+    let addr: SocketAddr = at.parse().ok()?;
+    if !addr.ip().is_loopback() || path.bytes().any(|b| b <= b' ' || b == 0x7f) || name.is_empty() {
+        return None;
+    }
+    let encoded: String = name.split('/').map(escaped).collect::<Vec<_>>().join("/");
+    Some(format!("{from}{encoded}"))
+}
+
 fn destinations<'a>(folder: &'a Path, name: &str) -> impl Iterator<Item = PathBuf> + 'a {
     let name = Path::new(name).file_name().map(|name| name.to_string_lossy().into_owned()).unwrap_or_default();
     let name = if name.is_empty() { "file".to_owned() } else { name };
@@ -188,6 +201,17 @@ mod tests {
     fn a_name_is_escaped_for_an_address() {
         assert_eq!(escaped("tide tables 2.txt"), "tide%20tables%202.txt");
         assert_eq!(escaped("a/b"), "a%2Fb");
+    }
+
+    #[test]
+    fn file_url_preserves_path_segments_and_requires_loopback() {
+        assert_eq!(
+            file_url("http://127.0.0.1:43210/get/abcdef/", "linked/0123/Soflover A5.pdf").as_deref(),
+            Some("http://127.0.0.1:43210/get/abcdef/linked/0123/Soflover%20A5.pdf")
+        );
+        assert_eq!(file_url("http://192.168.1.2:43210/get/abcdef/", "linked/0123/a.pdf"), None);
+        assert_eq!(file_url("https://127.0.0.1:43210/get/abcdef/", "linked/0123/a.pdf"), None);
+        assert_eq!(file_url("http://127.0.0.1:43210/get/abcdef/", ""), None);
     }
 
     #[test]

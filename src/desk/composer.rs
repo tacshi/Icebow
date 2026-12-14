@@ -300,6 +300,26 @@ pub(super) fn pick_empty_offers<T>(extras: Vec<T>, files: Vec<T>, sessions: Vec<
     out
 }
 
+/// Selects items for an empty `@` popup: keeps all ready `providers` (including the current Main
+/// provider so users can consult it with a different model or effort) at the top, then distributes
+/// remaining slots fairly across `extras` (signed-out providers and plugin sources), `files`, and
+/// `sessions` without starving any non-empty group.
+pub(super) fn pick_empty_at_offers<T>(
+    providers: Vec<T>,
+    extras: Vec<T>,
+    files: Vec<T>,
+    sessions: Vec<T>,
+    limit: usize,
+) -> Vec<T> {
+    let active_rest =
+        usize::from(!extras.is_empty()) + usize::from(!files.is_empty()) + usize::from(!sessions.is_empty());
+    let rest_limit = limit.saturating_sub(providers.len()).max(active_rest);
+    let mut out = Vec::with_capacity(providers.len() + rest_limit);
+    out.extend(providers);
+    out.extend(pick_empty_offers(extras, files, sessions, rest_limit));
+    out
+}
+
 /// Merges non-empty `@` offers across roles/plugins, files, and sessions:
 /// - Roles/plugins: `(match_rank, 0, 0)` (prefix = 0, substring/label = 1)
 /// - Files: `(file.rank, 1, 0)` (name prefix = 0, name contains = 1, path = 2, subsequence = 3)
@@ -562,6 +582,7 @@ impl Desk {
             .open_session()
             .map(|s| s.agent)
             .filter(|a| !a.is_empty())
+            .or_else(|| host.next_agent().filter(|a| !a.is_empty()))
             .or_else(|| host.settings().and_then(|s| s.taking))
             .unwrap_or_default();
         let only_provider = enabled.len() == 1;
@@ -816,10 +837,19 @@ impl Desk {
         let sessions = sessions.into_iter().filter_map(|listed| Some((offered(&listed)?, listed)));
         let files = self.current().found(&typed).into_iter();
         if asked.is_empty() {
-            let extras: Vec<Offered> = extras.into_iter().map(|(_, offered)| offered).collect();
+            let mut ready_providers = Vec::new();
+            let mut rest_extras = Vec::new();
+            for (_, offered) in extras {
+                match offered {
+                    Offered::Provider(p) if p.is_main || p.agent.signed_in != Some(false) => {
+                        ready_providers.push(Offered::Provider(p));
+                    }
+                    other => rest_extras.push(other),
+                }
+            }
             let files: Vec<Offered> = files.map(Offered::File).collect();
             let sessions: Vec<Offered> = sessions.map(|(_, listed)| Offered::Session(Box::new(listed))).collect();
-            return pick_empty_offers(extras, files, sessions, OFFERED);
+            return pick_empty_at_offers(ready_providers, rest_extras, files, sessions, OFFERED);
         }
         let files: Vec<(u8, Offered)> = files.map(|file| (file.rank, Offered::File(file))).collect();
         let sessions: Vec<(u8, u8, Offered)> = sessions

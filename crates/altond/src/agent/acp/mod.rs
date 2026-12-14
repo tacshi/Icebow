@@ -861,8 +861,14 @@ impl<F: Fn(u64, Did)> Runner<F> {
         if self.choosing.is_some() || self.session.is_none() {
             return;
         }
-        if self.confirm_model && !self.chosen.iter().any(|(option, _)| is_model_option(&self.options, option)) {
-            if let Some(model) = self.fallback_model_option() {
+        if self.confirm_model {
+            if let Some(pos) = self.chosen.iter().position(|(option, _)| is_model_option(&self.options, option)) {
+                if pos > 0
+                    && let Some(model) = self.chosen.remove(pos)
+                {
+                    self.chosen.push_front(model);
+                }
+            } else if let Some(model) = self.fallback_model_option() {
                 self.chosen.push_front(model);
             } else {
                 self.confirm_model = false;
@@ -891,6 +897,11 @@ impl<F: Fn(u64, Did)> Runner<F> {
                 ("session/set_mode", json!({ "sessionId": session.id, "modeId": value }))
             } else if self.legacy_models && is_model_option(&self.options, &option) {
                 ("session/set_model", json!({ "sessionId": session.id, "modelId": value }))
+            } else if session.wire.dialect.is_v2() {
+                (
+                    "session/set_config_option",
+                    json!({ "sessionId": session.id, "configId": option, "type": "id", "value": value }),
+                )
             } else {
                 ("session/set_config_option", json!({ "sessionId": session.id, "configId": option, "value": value }))
             };

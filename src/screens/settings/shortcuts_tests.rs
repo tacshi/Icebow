@@ -17,8 +17,8 @@ use crate::{
         KeybindingsConfig, PadButton, PadChord, Preset, RemoteButton, RemoteInfo, RemoteMode, RemoteTrigger,
     },
     ui::{
-        Size as ButtonSize, Variant, action_button, bindable, controller_connected_banner, quick_bind_overlay,
-        remote_connected_banner, remote_hud_overlay, remote_mode_indicator,
+        BAR, Size as ButtonSize, Variant, action_button, bindable, controller_connected_banner, quick_bind_overlay,
+        remote_connected_banner, remote_hud_overlay, remote_mode_hint_strip, remote_mode_pill,
     },
 };
 
@@ -142,14 +142,31 @@ fn tv_remote_and_gamepad_presets_enable_couch_mode_and_expected_bindings() {
     assert_eq!(cfg.bindings_for(ActionId::RemoteCycleMode, Os::MacOs), vec![Binding::remote_hold(RemoteButton::Home)]);
     assert_eq!(cfg.bindings_for(ActionId::RemoteStageMode, Os::MacOs), vec![Binding::remote_hold(RemoteButton::Tv)]);
     assert_eq!(
+        cfg.bindings_for(ActionId::NavPaletteCommands, Os::MacOs),
+        vec![Binding::remote_double(RemoteButton::Menu), Binding::key("mod+shift+p")]
+    );
+    assert_eq!(
         cfg.bindings_for(ActionId::NavPaletteSessions, Os::MacOs),
         vec![Binding::remote(RemoteButton::Menu), Binding::key("mod+k")]
     );
     // Mic button on Xiaomi remotes emits HID F5 — StageToggleTerminal must not bind F5.
     assert_eq!(cfg.bindings_for(ActionId::StageToggleTerminal, Os::MacOs), vec![Binding::remote(RemoteButton::Tv)]);
+    assert_eq!(cfg.bindings_for(ActionId::StageToggleFull, Os::MacOs), vec![Binding::remote_double(RemoteButton::Tv)]);
+    assert_eq!(
+        cfg.bindings_for(ActionId::ComposerAcceptPrediction, Os::MacOs),
+        vec![Binding::remote(RemoteButton::Right), Binding::key("right")]
+    );
+    assert_eq!(
+        cfg.bindings_for(ActionId::ComposerSendPrediction, Os::MacOs),
+        vec![Binding::remote_double(RemoteButton::Right)]
+    );
+    assert_eq!(cfg.bindings_for(ActionId::ComposerSend, Os::MacOs), vec![Binding::remote(RemoteButton::Ok)]);
     assert_eq!(cfg.bindings_for(ActionId::ComposerTalk, Os::MacOs), vec![Binding::remote(RemoteButton::Mic)]);
     // Non-remote actions still keep modified desktop shortcuts, without bare single-letter clutter.
-    assert_eq!(cfg.bindings_for(ActionId::SessionNew, Os::Windows), vec![Binding::key("mod+n")]);
+    assert_eq!(
+        cfg.bindings_for(ActionId::SessionNew, Os::Windows),
+        vec![Binding::remote_double(RemoteButton::Home), Binding::key("mod+n")]
+    );
     assert_eq!(cfg.bindings_for(ActionId::ComposerFocus, Os::Windows), vec![Binding::key("mod+l")]);
 
     cfg.apply_preset(Preset::Gamepad);
@@ -373,19 +390,24 @@ fn remote_mode_indicator_and_hud_reflect_active_mode_changes() {
                     kb.handle_remote_trigger(RemoteTrigger::hold(RemoteButton::Menu), false);
                 })
                 .child(text("HoldMenu"));
-            view()
-                .relative()
-                .flex_1()
+            let bar = view()
+                .flex_row()
+                .items_center()
+                .justify_between()
+                .h(px(BAR))
+                .px_3()
                 .child(view().flex_row().gap_2().child(hold_home).child(hold_tv).child(hold_menu))
-                .child(remote_mode_indicator(
+                .child(remote_mode_pill(
                     kb,
                     || false,
                     || true,
                     move || {
                         kb.cycle_remote_mode(true);
                     },
-                ))
-                .child(remote_hud_overlay(kb))
+                ));
+            let strip = remote_mode_hint_strip(kb, || false, move || !kb.remote_hud_open());
+            let workspace = view().flex_1().test_id("mock-stage").child(text("Stage header"));
+            view().relative().flex_1().child(bar).child(strip).child(workspace).child(remote_hud_overlay(kb))
         })
     }
 
@@ -394,23 +416,639 @@ fn remote_mode_indicator_and_hud_reflect_active_mode_changes() {
     config.viewport = Size::new(Points(760.0), Points(680.0));
     let mut app = Headless::start(config).unwrap();
 
-    // TV Remote preset shows the compact segmented mode indicator in Session mode right away.
+    // TV Remote preset shows the compact single-row mode pill inside the 44px top bar right away,
+    // with no docked hint strip in normal Session mode.
     app.wait_for("id:remote-mode-indicator").unwrap();
     app.wait_for("text:Session").unwrap();
     app.wait_for("text:Hold ⌂").unwrap();
+    assert!(app.screen().layout("id:remote-mode-hint-strip").unwrap().is_none());
+    let pill_bounds = app.screen().layout("id:remote-mode-indicator").unwrap().unwrap().bounds;
+    let stage_bounds = app.screen().layout("id:mock-stage").unwrap().unwrap().bounds;
+    assert!(
+        pill_bounds.origin.y.0 + pill_bounds.size.height.0 <= BAR + 0.5,
+        "remote pill fits inside 44px top bar: {pill_bounds:?}"
+    );
+    assert!(
+        (stage_bounds.origin.y.0 - BAR).abs() <= 0.5,
+        "workspace starts right below top bar in Session mode: {stage_bounds:?}"
+    );
 
-    // Hold Home switches directly to Navigate mode and expands Navigate hints.
+    // Hold Home switches directly to Navigate mode and docks the hint strip strictly above workspace.
     app.press("id:sim-hold-home").unwrap();
-    app.wait_for("text:/▶ Session/").unwrap();
+    app.wait_for("id:remote-mode-hint-strip").unwrap();
+    app.wait_for("text:Navigate · Sidebar").unwrap();
+    app.wait_for("text:/OK Open/").unwrap();
+    let strip_bounds = app.screen().layout("id:remote-mode-hint-strip").unwrap().unwrap().bounds;
+    let stage_after = app.screen().layout("id:mock-stage").unwrap().unwrap().bounds;
+    assert!(
+        strip_bounds.origin.y.0 + strip_bounds.size.height.0 <= stage_after.origin.y.0 + 0.5,
+        "docked hint strip never overlaps Stage/workspace: strip={strip_bounds:?}, stage={stage_after:?}"
+    );
 
     // Hold Menu opens the mode-aware Remote HUD showing "Navigate mode".
     app.press("id:sim-hold-menu").unwrap();
     app.wait_for("id:remote-hud-overlay").unwrap();
     app.wait_for("text:Navigate mode").unwrap();
+    assert!(app.screen().layout("id:remote-mode-hint-strip").unwrap().is_none());
 
     // Close the HUD overlay via its close button, then Hold TV jumps straight into Stage mode.
     app.press("label:Close").unwrap();
     app.press("id:sim-hold-tv").unwrap();
+    app.wait_for("id:remote-mode-hint-strip").unwrap();
     app.wait_for("text:/Scroll/").unwrap();
     assert_eq!(RemoteMode::Stage.label(), "Stage");
+}
+
+#[test]
+fn top_bar_palette_button_is_excluded_from_remote_navigate_focus() {
+    #[component]
+    fn TopBarFocusHarness() -> impl IntoElement {
+        nsh_core::element::desktop::window().id("main").open(true).content(move || {
+            let mut cfg = KeybindingsConfig { arrival_guard_ms: 0, ..KeybindingsConfig::default() };
+            cfg.apply_preset(Preset::TvRemote);
+            let kb = Keybindings::in_memory(cfg);
+            provide_context(kb);
+            let palette_open = signal(None);
+            let has_session_focus = move || kb.has_remote_focus_in_zone(crate::keybindings::RemoteNavZone::Session);
+            view()
+                .flex_row()
+                .child(crate::screens::palette::button(palette_open))
+                .child(text(move || format!("session_focus:{}", has_session_focus())))
+        })
+    }
+
+    let mut config = EngineConfig::new(Root::of::<TopBarFocusHarness>());
+    config.environment.os = Os::MacOs;
+    config.viewport = Size::new(Points(760.0), Points(480.0));
+    let mut app = Headless::start(config).unwrap();
+    app.wait_for("id:open-palette").unwrap();
+    app.wait_for("text:session_focus:false").unwrap();
+}
+
+#[test]
+fn tv_remote_tap_right_accepts_prediction_and_tap_ok_sends_with_card_priority() {
+    static NEXT_PAGE_HITS: AtomicUsize = AtomicUsize::new(0);
+    static SENT_HITS: AtomicUsize = AtomicUsize::new(0);
+    NEXT_PAGE_HITS.store(0, Ordering::SeqCst);
+    SENT_HITS.store(0, Ordering::SeqCst);
+
+    #[component]
+    fn PredictionRemoteHarness() -> impl IntoElement {
+        nsh_core::element::desktop::window().id("main").open(true).content(move || {
+            let mut cfg = KeybindingsConfig { arrival_guard_ms: 0, ..KeybindingsConfig::default() };
+            cfg.apply_preset(Preset::TvRemote);
+            let kb = Keybindings::in_memory(cfg);
+            provide_context(kb);
+
+            let has_card = signal(true);
+            let draft = signal(String::new());
+            let sent = signal(String::new());
+            let prediction = signal(Some(SharedString::from("Yes, fix it and add a test.")));
+
+            kb.register_action(ActionId::ComposerAcceptPrediction, move || {
+                if !draft.with_untracked(|t| t.is_empty()) {
+                    return false;
+                }
+                let Some(next) = prediction.get_untracked() else {
+                    return false;
+                };
+                draft.set(next.to_string());
+                true
+            });
+            kb.register_action(ActionId::ComposerSend, move || {
+                let text = draft.get_untracked().trim().to_owned();
+                if text.is_empty() {
+                    return false;
+                }
+                draft.set(String::new());
+                prediction.set(None);
+                sent.set(text);
+                SENT_HITS.fetch_add(1, Ordering::SeqCst);
+                true
+            });
+
+            let card = when(
+                move || has_card.get(),
+                move || {
+                    kb.register_card(
+                        CardPriority::Request,
+                        CardHandlers {
+                            next_page: Some(Rc::new(|| {
+                                NEXT_PAGE_HITS.fetch_add(1, Ordering::SeqCst);
+                                true
+                            })),
+                            ..CardHandlers::default()
+                        },
+                    );
+                    view().child(text("ActiveCard"))
+                },
+            );
+
+            view()
+                .gap_2()
+                .child(card)
+                .child(
+                    nsh_base::button()
+                        .test_id("tap-right")
+                        .on_press(move || {
+                            kb.handle_remote_trigger(RemoteTrigger::tap(RemoteButton::Right), false);
+                        })
+                        .child(text("TapRight")),
+                )
+                .child(
+                    nsh_base::button()
+                        .test_id("tap-ok")
+                        .on_press(move || {
+                            kb.handle_remote_trigger(RemoteTrigger::tap(RemoteButton::Ok), false);
+                        })
+                        .child(text("TapOk")),
+                )
+                .child(
+                    nsh_base::button()
+                        .test_id("dismiss-card")
+                        .on_press(move || has_card.set(false))
+                        .child(text("DismissCard")),
+                )
+                .child(text(move || format!("draft:{}", draft.get())))
+                .child(text(move || format!("sent:{}", sent.get())))
+        })
+    }
+
+    let mut config = EngineConfig::new(Root::of::<PredictionRemoteHarness>());
+    config.environment.os = Os::MacOs;
+    config.viewport = Size::new(Points(640.0), Points(480.0));
+    let mut app = Headless::start(config).unwrap();
+    app.wait_for("text:ActiveCard").unwrap();
+
+    // While a multi-page card is active, Tap Right flips the card page instead of accepting the prediction.
+    app.press("id:tap-right").unwrap();
+    assert_eq!(NEXT_PAGE_HITS.load(Ordering::SeqCst), 1);
+    app.wait_for("text:draft:").unwrap();
+
+    // Once no card handles next_page, Tap Right fills the draft with the predicted prompt and Tap OK sends it.
+    app.press("id:dismiss-card").unwrap();
+    app.press("id:tap-right").unwrap();
+    app.wait_for("text:draft:Yes, fix it and add a test.").unwrap();
+    assert_eq!(SENT_HITS.load(Ordering::SeqCst), 0);
+
+    app.press("id:tap-ok").unwrap();
+    app.wait_for("text:sent:Yes, fix it and add a test.").unwrap();
+    app.wait_for("text:draft:").unwrap();
+    assert_eq!(SENT_HITS.load(Ordering::SeqCst), 1);
+}
+
+#[test]
+fn tv_remote_double_tap_right_sends_prediction_and_steps_twice_in_nav_surface() {
+    static NAV_RIGHT_STEPS: AtomicUsize = AtomicUsize::new(0);
+    NAV_RIGHT_STEPS.store(0, Ordering::SeqCst);
+
+    #[component]
+    fn DoubleRightHarness() -> impl IntoElement {
+        nsh_core::element::desktop::window().id("main").open(true).content(move || {
+            let mut cfg = KeybindingsConfig { arrival_guard_ms: 0, ..KeybindingsConfig::default() };
+            cfg.apply_preset(Preset::TvRemote);
+            let kb = Keybindings::in_memory(cfg);
+            provide_context(kb);
+
+            let nav_active = signal(true);
+            let sent = signal(String::new());
+            let prediction = signal(Some(SharedString::from("Run tests and merge PR #399.")));
+
+            kb.register_remote_nav(
+                crate::keybindings::RemoteNavPriority::Pane,
+                move || nav_active.get(),
+                crate::keybindings::RemoteNavHandlers {
+                    right: Some(Rc::new(|| {
+                        NAV_RIGHT_STEPS.fetch_add(1, Ordering::SeqCst);
+                        true
+                    })),
+                    ..crate::keybindings::RemoteNavHandlers::default()
+                },
+            );
+
+            kb.register_action(ActionId::ComposerSendPrediction, move || {
+                let Some(next) = prediction.get_untracked() else {
+                    return false;
+                };
+                prediction.set(None);
+                sent.set(next.to_string());
+                true
+            });
+
+            view()
+                .gap_2()
+                .child(
+                    nsh_base::button()
+                        .test_id("double-right")
+                        .on_press(move || {
+                            kb.handle_remote_trigger(RemoteTrigger::double_tap(RemoteButton::Right), false);
+                        })
+                        .child(text("DoubleRight")),
+                )
+                .child(
+                    nsh_base::button()
+                        .test_id("close-nav")
+                        .on_press(move || nav_active.set(false))
+                        .child(text("CloseNav")),
+                )
+                .child(text(move || format!("sent:{}", sent.get())))
+        })
+    }
+
+    let mut config = EngineConfig::new(Root::of::<DoubleRightHarness>());
+    config.environment.os = Os::MacOs;
+    config.viewport = Size::new(Points(640.0), Points(480.0));
+    let mut app = Headless::start(config).unwrap();
+    app.wait_for("id:double-right").unwrap();
+
+    // While a nav surface (like Glance) is active, rapid double-tap Right moves 2 steps right without sending.
+    app.press("id:double-right").unwrap();
+    assert_eq!(NAV_RIGHT_STEPS.load(Ordering::SeqCst), 2);
+    app.wait_for("text:sent:").unwrap();
+
+    // Back in Session mode, double-tap Right accepts & immediately sends the prediction.
+    app.press("id:close-nav").unwrap();
+    app.press("id:double-right").unwrap();
+    app.wait_for("text:sent:Run tests and merge PR #399.").unwrap();
+}
+
+#[test]
+fn tv_remote_multi_zone_navigate_focuses_pr_chip_and_flows_into_stage_merge_confirm() {
+    use crate::keybindings::RemoteNavZone;
+
+    static MERGED_HITS: AtomicUsize = AtomicUsize::new(0);
+    static TOOLBAR_HITS: AtomicUsize = AtomicUsize::new(0);
+    MERGED_HITS.store(0, Ordering::SeqCst);
+    TOOLBAR_HITS.store(0, Ordering::SeqCst);
+
+    #[component]
+    fn MultiZoneHarness() -> impl IntoElement {
+        nsh_core::element::desktop::window().id("main").open(true).content(move || {
+            let mut cfg = KeybindingsConfig { arrival_guard_ms: 0, ..KeybindingsConfig::default() };
+            cfg.apply_preset(Preset::TvRemote);
+            let kb = Keybindings::in_memory(cfg);
+            provide_context(kb);
+
+            let stage_open = signal(false);
+            let merging = signal(false);
+            let active_tab = signal("conversation");
+
+            // Sidebar surface handler: Right steps into Session zone.
+            kb.register_remote_nav(
+                crate::keybindings::RemoteNavPriority::Surface,
+                move || kb.remote_mode() == RemoteMode::Navigate && kb.remote_nav_zone() == RemoteNavZone::Sidebar,
+                crate::keybindings::RemoteNavHandlers {
+                    right: Some(Rc::new(move || kb.step_remote_zone(1))),
+                    ..crate::keybindings::RemoteNavHandlers::default()
+                },
+            );
+
+            // Session zone Row 0: Toolbar button.
+            let toolbar_focus = kb.register_remote_focus(RemoteNavZone::Session, 0, 100, false, move || {
+                TOOLBAR_HITS.fetch_add(1, Ordering::SeqCst);
+                true
+            });
+            // Session zone Row 1: Preferred PR chip -> opens PR in Stage and jumps focus to Stage.
+            let pr_focus = kb.register_remote_focus(RemoteNavZone::Session, 1, 400, true, move || {
+                stage_open.set(true);
+                kb.focus_remote_zone(RemoteNavZone::Stage);
+                true
+            });
+
+            // Right Stage (mounted dynamically after PR chip activation).
+            let stage_panel = when(
+                move || stage_open.get(),
+                move || {
+                    let tab_conv = kb.register_remote_focus(RemoteNavZone::Stage, 1, 0, false, move || {
+                        active_tab.set("conversation");
+                        true
+                    });
+                    let tab_checks = kb.register_remote_focus(RemoteNavZone::Stage, 1, 1, false, move || {
+                        active_tab.set("checks");
+                        true
+                    });
+                    let resting = when(
+                        move || !merging.get(),
+                        move || {
+                            let merge_focus = kb.register_remote_focus(RemoteNavZone::Stage, 2, 0, true, move || {
+                                merging.set(true);
+                                true
+                            });
+                            let review_focus = kb.register_remote_focus(RemoteNavZone::Stage, 2, 1, false, || true);
+                            view()
+                                .child(text(move || format!("merge_focused:{}", merge_focus.is_focused())))
+                                .child(text(move || format!("review_focused:{}", review_focus.is_focused())))
+                        },
+                    );
+                    let confirm = when(
+                        move || merging.get(),
+                        move || {
+                            kb.register_card(
+                                CardPriority::PlanSurface,
+                                CardHandlers {
+                                    reject: Some(Rc::new(move || {
+                                        merging.set(false);
+                                        true
+                                    })),
+                                    ..CardHandlers::default()
+                                },
+                            );
+                            let confirm_focus = kb.register_remote_focus(RemoteNavZone::Stage, 2, 0, true, move || {
+                                MERGED_HITS.fetch_add(1, Ordering::SeqCst);
+                                true
+                            });
+                            let cancel_focus = kb.register_remote_focus(RemoteNavZone::Stage, 2, 1, false, move || {
+                                merging.set(false);
+                                true
+                            });
+                            view()
+                                .child(text(move || format!("confirm_focused:{}", confirm_focus.is_focused())))
+                                .child(text(move || format!("cancel_focused:{}", cancel_focus.is_focused())))
+                        },
+                    );
+                    view()
+                        .child(text(move || format!("tab_conv:{}", tab_conv.is_focused())))
+                        .child(text(move || format!("tab_checks:{}", tab_checks.is_focused())))
+                        .child(resting)
+                        .child(confirm)
+                },
+            );
+
+            let send_trig = |id: &'static str, trig: RemoteTrigger| {
+                nsh_base::button()
+                    .test_id(id)
+                    .on_press(move || {
+                        kb.handle_remote_trigger(trig, false);
+                    })
+                    .child(text(id))
+            };
+
+            view()
+                .gap_1()
+                .child(
+                    nsh_base::button()
+                        .test_id("enter-nav")
+                        .on_press(move || kb.set_remote_mode(RemoteMode::Navigate))
+                        .child(text("EnterNav")),
+                )
+                .child(send_trig("r-right", RemoteTrigger::tap(RemoteButton::Right)))
+                .child(send_trig("r-left", RemoteTrigger::tap(RemoteButton::Left)))
+                .child(send_trig("r-up", RemoteTrigger::tap(RemoteButton::Up)))
+                .child(send_trig("r-down", RemoteTrigger::tap(RemoteButton::Down)))
+                .child(send_trig("r-ok", RemoteTrigger::tap(RemoteButton::Ok)))
+                .child(send_trig("r-back", RemoteTrigger::tap(RemoteButton::Back)))
+                .child(text(move || format!("zone:{}", kb.remote_nav_zone().label())))
+                .child(text(move || format!("mode:{}", kb.remote_mode().label())))
+                .child(text(move || format!("tab:{}", active_tab.get())))
+                .child(text(move || format!("toolbar_focused:{}", toolbar_focus.is_focused())))
+                .child(text(move || format!("pr_focused:{}", pr_focus.is_focused())))
+                .child(stage_panel)
+        })
+    }
+
+    let mut config = EngineConfig::new(Root::of::<MultiZoneHarness>());
+    config.environment.os = Os::MacOs;
+    config.viewport = Size::new(Points(700.0), Points(520.0));
+    let mut app = Headless::start(config).unwrap();
+
+    // Enter Navigate mode -> starts in Sidebar; Right moves to Pane and focuses preferred PR chip.
+    app.wait_for("id:enter-nav").unwrap();
+    app.press("id:enter-nav").unwrap();
+    app.wait_for("text:zone:Sidebar").unwrap();
+    app.press("id:r-right").unwrap();
+    app.wait_for("text:zone:Pane").unwrap();
+    app.wait_for("text:pr_focused:true").unwrap();
+
+    // Up moves from bottom PR tray to top toolbar; OK triggers toolbar; Down returns to PR chip.
+    app.press("id:r-up").unwrap();
+    app.wait_for("text:toolbar_focused:true").unwrap();
+    app.press("id:r-ok").unwrap();
+    assert_eq!(TOOLBAR_HITS.load(Ordering::SeqCst), 1);
+    app.press("id:r-down").unwrap();
+    app.wait_for("text:pr_focused:true").unwrap();
+
+    // OK on PR chip opens Right Stage and auto-focuses Merge PR.
+    app.press("id:r-ok").unwrap();
+    app.wait_for("text:zone:Stage").unwrap();
+    app.wait_for("text:merge_focused:true").unwrap();
+
+    // Up moves to PR tabs, Right picks Checks, OK switches tab, Down returns to Merge PR.
+    app.press("id:r-up").unwrap();
+    app.wait_for("text:tab_conv:true").unwrap();
+    app.press("id:r-right").unwrap();
+    app.wait_for("text:tab_checks:true").unwrap();
+    app.press("id:r-ok").unwrap();
+    app.wait_for("text:tab:checks").unwrap();
+    app.press("id:r-down").unwrap();
+    app.wait_for("text:review_focused:true").unwrap();
+    app.press("id:r-left").unwrap();
+    app.wait_for("text:merge_focused:true").unwrap();
+
+    // OK on Merge PR transitions to Confirm merge and auto-focuses Confirm merge!
+    app.press("id:r-ok").unwrap();
+    app.wait_for("text:confirm_focused:true").unwrap();
+
+    // Back cancels Confirm merge cleanly and restores focus onto Merge PR.
+    app.press("id:r-back").unwrap();
+    app.wait_for("text:merge_focused:true").unwrap();
+    assert_eq!(MERGED_HITS.load(Ordering::SeqCst), 0);
+
+    // OK -> Merge PR -> OK -> Confirm merge fires the merge!
+    app.press("id:r-ok").unwrap();
+    app.wait_for("text:confirm_focused:true").unwrap();
+    app.press("id:r-ok").unwrap();
+    assert_eq!(MERGED_HITS.load(Ordering::SeqCst), 1);
+}
+
+#[test]
+fn tv_remote_accepted_prediction_and_focused_line_send_instead_of_opening_plugin_canvas() {
+    use crate::keybindings::{RemoteNavHandlers, RemoteNavPriority};
+
+    static CANVAS_OPENED: AtomicUsize = AtomicUsize::new(0);
+    static CARD_REJECTED: AtomicUsize = AtomicUsize::new(0);
+    static SENT_HITS: AtomicUsize = AtomicUsize::new(0);
+    CANVAS_OPENED.store(0, Ordering::SeqCst);
+    CARD_REJECTED.store(0, Ordering::SeqCst);
+    SENT_HITS.store(0, Ordering::SeqCst);
+
+    #[component]
+    fn ComposerOverPluginCardHarness() -> impl IntoElement {
+        nsh_core::element::desktop::window().id("main").open(true).content(move || {
+            let mut cfg = KeybindingsConfig { arrival_guard_ms: 0, ..KeybindingsConfig::default() };
+            cfg.apply_preset(Preset::TvRemote);
+            let kb = Keybindings::in_memory(cfg);
+            provide_context(kb);
+
+            let draft = signal(String::new());
+            let sent = signal(String::new());
+            let prediction = signal(Some(SharedString::from("Go ahead with Option 2 and the bundled plugin.")));
+            let remote_draft_ready = signal(false);
+            let line_focused = signal(false);
+
+            let card_id = kb.register_card(
+                CardPriority::Plugin,
+                CardHandlers {
+                    primary: Some(Rc::new(|| {
+                        CANVAS_OPENED.fetch_add(1, Ordering::SeqCst);
+                        true
+                    })),
+                    reject: Some(Rc::new(|| {
+                        CARD_REJECTED.fetch_add(1, Ordering::SeqCst);
+                        true
+                    })),
+                    ..CardHandlers::default()
+                },
+            );
+
+            let send_current_draft = move || -> bool {
+                let text = draft.get_untracked().trim().to_owned();
+                if text.is_empty() {
+                    return false;
+                }
+                remote_draft_ready.set(false);
+                draft.set(String::new());
+                sent.set(text);
+                SENT_HITS.fetch_add(1, Ordering::SeqCst);
+                true
+            };
+
+            let dismiss_remote_composer = move || -> bool {
+                if remote_draft_ready.get_untracked() {
+                    remote_draft_ready.set(false);
+                    draft.set(String::new());
+                    return true;
+                }
+                false
+            };
+
+            effect(move || {
+                kb.set_composer_confirm_active(kb.remote_mode() == RemoteMode::Session && remote_draft_ready.get());
+            });
+
+            kb.register_remote_nav(
+                RemoteNavPriority::Composer,
+                move || kb.remote_mode() == RemoteMode::Session && (remote_draft_ready.get() || line_focused.get()),
+                RemoteNavHandlers {
+                    ok: Some(Rc::new(send_current_draft)),
+                    back: Some(Rc::new(dismiss_remote_composer)),
+                    ..RemoteNavHandlers::default()
+                },
+            );
+
+            kb.register_action(ActionId::ComposerAcceptPrediction, move || {
+                if !draft.with_untracked(|t| t.is_empty()) {
+                    return false;
+                }
+                let Some(next) = prediction.get_untracked() else {
+                    return false;
+                };
+                draft.set(next.to_string());
+                remote_draft_ready.set(true);
+                true
+            });
+            kb.register_action(ActionId::ComposerSend, send_current_draft);
+            kb.register_action(ActionId::NavDismiss, dismiss_remote_composer);
+
+            view()
+                .gap_1()
+                .child(
+                    nsh_base::button()
+                        .test_id("tap-right")
+                        .on_press(move || {
+                            kb.handle_remote_trigger(RemoteTrigger::tap(RemoteButton::Right), false);
+                        })
+                        .child(text("TapRight")),
+                )
+                .child(
+                    nsh_base::button()
+                        .test_id("tap-ok")
+                        .on_press(move || {
+                            kb.handle_remote_trigger(RemoteTrigger::tap(RemoteButton::Ok), false);
+                        })
+                        .child(text("TapOk")),
+                )
+                .child(
+                    nsh_base::button()
+                        .test_id("tap-back")
+                        .on_press(move || {
+                            kb.handle_remote_trigger(RemoteTrigger::tap(RemoteButton::Back), false);
+                        })
+                        .child(text("TapBack")),
+                )
+                .child(
+                    nsh_base::button()
+                        .test_id("key-enter")
+                        .on_press(move || {
+                            kb.dispatch_keystroke("enter");
+                        })
+                        .child(text("KeyEnter")),
+                )
+                .child(
+                    nsh_base::button()
+                        .test_id("focus-with-text")
+                        .on_press(move || {
+                            draft.set("Manual focused reply".to_owned());
+                            line_focused.set(true);
+                        })
+                        .child(text("FocusWithText")),
+                )
+                .child(
+                    nsh_base::button()
+                        .test_id("focus-empty")
+                        .on_press(move || {
+                            draft.set(String::new());
+                            line_focused.set(true);
+                        })
+                        .child(text("FocusEmpty")),
+                )
+                .child(text(move || format!("card_active:{}", kb.is_active_card(card_id))))
+                .child(text(move || format!("draft:{}", draft.get())))
+                .child(text(move || format!("sent:{}", sent.get())))
+        })
+    }
+
+    let mut config = EngineConfig::new(Root::of::<ComposerOverPluginCardHarness>());
+    config.environment.os = Os::MacOs;
+    config.viewport = Size::new(Points(640.0), Points(480.0));
+    let mut app = Headless::start(config).unwrap();
+    app.wait_for("text:card_active:true").unwrap();
+
+    // 1. Tap Right accepts prediction while a Plugin (Canvas) card is mounted; card badge hides.
+    app.press("id:tap-right").unwrap();
+    app.wait_for("text:draft:Go ahead with Option 2 and the bundled plugin.").unwrap();
+    app.wait_for("text:card_active:false").unwrap();
+
+    // 2. First Tap OK sends the accepted draft instead of opening the plugin Canvas!
+    app.press("id:tap-ok").unwrap();
+    app.wait_for("text:sent:Go ahead with Option 2 and the bundled plugin.").unwrap();
+    app.wait_for("text:draft:").unwrap();
+    app.wait_for("text:card_active:true").unwrap();
+    assert_eq!(SENT_HITS.load(Ordering::SeqCst), 1);
+    assert_eq!(CANVAS_OPENED.load(Ordering::SeqCst), 0);
+
+    // 3. Tap Right then Tap Back discards the draft instead of rejecting the card.
+    app.press("id:tap-right").unwrap();
+    app.wait_for("text:card_active:false").unwrap();
+    app.press("id:tap-back").unwrap();
+    app.wait_for("text:draft:").unwrap();
+    app.wait_for("text:card_active:true").unwrap();
+    assert_eq!(CARD_REJECTED.load(Ordering::SeqCst), 0);
+
+    // 4. Tap Right then keyboard Enter sends the draft instead of opening the Canvas.
+    app.press("id:tap-right").unwrap();
+    app.press("id:key-enter").unwrap();
+    assert_eq!(SENT_HITS.load(Ordering::SeqCst), 2);
+    assert_eq!(CANVAS_OPENED.load(Ordering::SeqCst), 0);
+
+    // 5. Even without remote_draft_ready, a focused Line with text sends on remote OK.
+    app.press("id:focus-with-text").unwrap();
+    app.press("id:tap-ok").unwrap();
+    app.wait_for("text:sent:Manual focused reply").unwrap();
+    assert_eq!(SENT_HITS.load(Ordering::SeqCst), 3);
+    assert_eq!(CANVAS_OPENED.load(Ordering::SeqCst), 0);
+
+    // 6. Focused empty Line lets remote OK fall through to the Plugin card.
+    app.press("id:focus-empty").unwrap();
+    app.press("id:tap-ok").unwrap();
+    assert_eq!(CANVAS_OPENED.load(Ordering::SeqCst), 1);
 }

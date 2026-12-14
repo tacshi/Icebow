@@ -6,8 +6,8 @@ use super::{
     about,
     composer::{
         ProviderOffer, asked_for, finish_staged, found_by, fresh_slot, merge_non_empty_offers, named_offer_rank,
-        pasted_name, pick_bare_session, pick_empty_offers, picked_name, provider_offer_rank, session_mention_rank,
-        session_offer_tier, without_active_at_query, written_in,
+        pasted_name, pick_bare_session, pick_empty_at_offers, pick_empty_offers, picked_name, provider_offer_rank,
+        session_mention_rank, session_offer_tier, without_active_at_query, written_in,
     },
     found_in,
     hosts::{
@@ -335,6 +335,39 @@ fn session_offer_priority_orders_roles_files_working_done_and_settled() {
     assert_eq!(
         pick_empty_offers(vec!["r1", "r2", "r3"], vec![], vec!["s1", "s2", "s3", "s4"], 6),
         vec!["r1", "r2", "r3", "s1", "s2", "s3"]
+    );
+
+    // Empty `@` always keeps every ready provider (including Main, which sorts after other
+    // signed-in providers) while filling remaining slots fairly without starving files/sessions.
+    assert_eq!(
+        pick_empty_at_offers(
+            vec!["@codex", "@opencode", "@antigravity"],
+            vec![],
+            vec!["DESIGN.md", "stage.rs", "lib.rs"],
+            vec!["w1342", "w1341"],
+            6,
+        ),
+        vec!["@codex", "@opencode", "@antigravity", "DESIGN.md", "stage.rs", "w1342"]
+    );
+    assert_eq!(
+        pick_empty_at_offers(
+            vec!["@claude", "@codex", "@opencode", "@antigravity"],
+            vec![],
+            vec!["DESIGN.md", "stage.rs"],
+            vec!["w1342", "w1341"],
+            6,
+        ),
+        vec!["@claude", "@codex", "@opencode", "@antigravity", "DESIGN.md", "w1342"]
+    );
+    assert_eq!(
+        pick_empty_at_offers(
+            vec!["@p1", "@p2", "@p3", "@p4", "@main"],
+            vec!["@linear:"],
+            vec!["DESIGN.md", "stage.rs"],
+            vec!["w1342", "w1341"],
+            6,
+        ),
+        vec!["@p1", "@p2", "@p3", "@p4", "@main", "@linear:", "DESIGN.md", "w1342"]
     );
 
     // Non-empty `@w17`: a working or done/unsettled prefix match (`w179`, `w178`) must rank ahead
@@ -682,4 +715,154 @@ fn meet_tracker_retries_failed_introductions_with_backoff_resets_on_reconnect_an
     assert!(tracker.due_computers_refresh(&mac_folder, true, t0 + Duration::from_secs(15)));
     assert!(!tracker.due_computers_refresh(&mac_folder, false, t0 + Duration::from_secs(74)));
     assert!(tracker.due_computers_refresh(&mac_folder, false, t0 + Duration::from_secs(75)));
+}
+
+#[test]
+fn step_session_cycles_active_sessions_and_never_traps_in_settled() {
+    let make = |id: &str, settled: bool, archived: bool| alton_proto::SessionSummary {
+        id: alton_proto::SessionId(id.into()),
+        title: String::new(),
+        asked: None,
+        projects: Vec::new(),
+        state: alton_proto::SessionState::Done,
+        says: String::new(),
+        updated_ms: 0,
+        settled,
+        pinned: false,
+        context_usage: None,
+        draft: None,
+        recovery: None,
+        next: None,
+        request: None,
+        changes: None,
+        handed: None,
+        attached: None,
+        chosen: Vec::new(),
+        held: Vec::new(),
+        agent: String::new(),
+        agents: Vec::new(),
+        since_ms: 0,
+        turns: 0,
+        archived,
+        created_ms: 0,
+        tasks: Vec::new(),
+        ci: None,
+        forks: false,
+        worktree_branch: None,
+        claims: Vec::new(),
+        links: Vec::new(),
+        plugin_links: Vec::new(),
+        pr_watch: None,
+        paused: None,
+        from: None,
+        role: None,
+    };
+    let sessions = vec![
+        make("w1", false, false),
+        make("w2", false, false),
+        make("s1", true, false),
+        make("s2", true, false),
+        make("a1", false, true),
+    ];
+    let step = |cur: Option<&str>, dir: isize| -> Option<&str> {
+        let cur_owned = cur.map(str::to_owned);
+        super::pick_step_session(&sessions, cur_owned.as_ref(), dir, |s| s.id.0.clone(), |s| s).map(|s| s.id.0.as_str())
+    };
+
+    // Repeatedly tapping + cycles strictly through active sessions (w1 -> w2 -> w1), skipping Settled.
+    assert_eq!(step(Some("w1"), 1), Some("w2"));
+    assert_eq!(step(Some("w2"), 1), Some("w1"));
+    assert_eq!(step(Some("w1"), -1), Some("w2"));
+
+    // Starting inside a Settled session immediately jumps back to the first active session.
+    assert_eq!(step(Some("s1"), 1), Some("w1"));
+    assert_eq!(step(Some("s2"), -1), Some("w1"));
+
+    // Only when zero active sessions exist does stepping fall back to Settled sessions.
+    let only_settled = vec![make("s1", true, false), make("s2", true, false)];
+    let picked = super::pick_step_session(&only_settled, Some(&"s1".to_owned()), 1, |s| s.id.0.clone(), |s| s)
+        .map(|s| s.id.0.as_str());
+    assert_eq!(picked, Some("s2"));
+}
+
+#[test]
+fn matching_projects_keeps_same_project_across_machines_and_falls_back_to_just_chat() {
+    let make = |id: &str, name: &str, repo: Option<&str>| Project {
+        id: ProjectId(id.into()),
+        name: name.into(),
+        path: format!("/code/{name}"),
+        repository: repo.is_some(),
+        branch: None,
+        github: repo.is_some(),
+        goals: Vec::new(),
+        github_repo: repo.map(str::to_owned),
+        added_ms: 0,
+    };
+
+    let mac_alton = make("p1", "Alton", Some("owner/Alton"));
+    let pc_alton = make("p9", "Alton", Some("owner/Alton"));
+    let pc_other = make("p2", "Other", Some("owner/Other"));
+
+    // Same project on both machines stays selected.
+    assert_eq!(
+        super::matching_projects(std::slice::from_ref(&mac_alton), &[pc_other.clone(), pc_alton.clone()]),
+        vec![ProjectId("p9".into())]
+    );
+
+    // Matching GitHub repo slug wins even when folder names differ across machines.
+    let pc_renamed = make("p10", "alton-win", Some("OWNER/alton"));
+    assert_eq!(
+        super::matching_projects(std::slice::from_ref(&mac_alton), &[pc_other.clone(), pc_renamed.clone()]),
+        vec![ProjectId("p10".into())]
+    );
+
+    // When multiple checkouts share the same GitHub repo, exact name match beats an arbitrary one,
+    // and otherwise recency order (first in `target`) breaks ties.
+    assert_eq!(
+        super::matching_projects(std::slice::from_ref(&mac_alton), &[pc_renamed.clone(), pc_alton.clone()]),
+        vec![ProjectId("p9".into())]
+    );
+    let pc_recent = make("p11", "alton-dev", Some("owner/Alton"));
+    assert_eq!(
+        super::matching_projects(std::slice::from_ref(&mac_alton), &[pc_recent, pc_renamed]),
+        vec![ProjectId("p11".into())]
+    );
+
+    // Non-GitHub / local folders match by name (exact first, then case-insensitive).
+    let mac_notes = make("p3", "Notes", None);
+    let pc_notes_lower = make("p12", "notes", None);
+    let pc_notes_exact = make("p13", "Notes", None);
+    assert_eq!(
+        super::matching_projects(std::slice::from_ref(&mac_notes), std::slice::from_ref(&pc_notes_lower)),
+        vec![ProjectId("p12".into())]
+    );
+    assert_eq!(
+        super::matching_projects(std::slice::from_ref(&mac_notes), &[pc_notes_lower, pc_notes_exact.clone()]),
+        vec![ProjectId("p13".into())]
+    );
+
+    // One side missing github_repo (e.g. older daemon or stale metadata) still matches by name.
+    let pc_alton_no_slug = make("p14", "Alton", None);
+    assert_eq!(
+        super::matching_projects(std::slice::from_ref(&mac_alton), &[pc_alton_no_slug]),
+        vec![ProjectId("p14".into())]
+    );
+
+    // Conflicting GitHub repos with the same folder name do NOT falsely match.
+    let mac_work_app = make("p4", "app", Some("acme/app"));
+    let pc_personal_app = make("p15", "app", Some("me/app"));
+    assert!(super::matching_projects(&[mac_work_app], &[pc_personal_app]).is_empty());
+
+    // Missing project on the target machine falls back to empty (Just chat).
+    assert!(super::matching_projects(std::slice::from_ref(&mac_alton), std::slice::from_ref(&pc_other)).is_empty());
+
+    // Just chat on the source machine stays Just chat on the target machine.
+    assert!(super::matching_projects(&[], &[pc_alton.clone(), pc_other.clone()]).is_empty());
+
+    // Multi-project selection keeps all matching projects in order and drops unmatched ones.
+    let mac_missing = make("p5", "OnlyOnMac", None);
+    assert_eq!(
+        super::matching_projects(&[mac_alton, mac_missing, mac_notes], &[pc_other, pc_notes_exact, pc_alton]),
+        vec![ProjectId("p9".into()), ProjectId("p13".into())]
+    );
 }

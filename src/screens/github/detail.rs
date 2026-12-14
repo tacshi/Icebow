@@ -2,6 +2,8 @@
 //! review threads, checks/files tabs, and detail-level GitHub actions (comment, merge, revert,
 //! branch deletion, and action-intent sessions).
 
+use std::rc::Rc;
+
 use alton_proto::{
     Base, BranchLeft, Branching, Call, CheckItem, GitHubComment, GitHubDetail, GitHubKind, GitHubLink, IssueDetail,
     IssueSummary, MergeMethod, Mergeability, ProjectId, PullDetail, PullSummary, ReviewDecision, ReviewThread, Saying,
@@ -12,14 +14,15 @@ use nsh_core::{keymap::When, prelude::*};
 
 use crate::{
     host::{GitHubAct, Host},
+    keybindings::{ActionId, CardHandlers, CardPriority, RemoteNavZone, current_keybindings},
     stage::Presentation,
     timeline,
     ui::{
         GH_READING, GhCheckLogState, GhDetailTab, GitHubTone, Icon, Pick, PickStyle, STRONG, Size, SwipeRule, Type,
-        Variant, button, gh_badge, gh_check_log_row, gh_check_row, gh_comment_card, gh_comment_composer,
-        gh_detail_foot, gh_detail_head, gh_detail_tabs, gh_file_diff_card, gh_merge_summary, gh_meta_pill,
-        gh_review_thread_card, gh_section_toggle, gh_session_link, gh_state, gh_status, label, pick, swipe_committed,
-        words_rise,
+        Variant, action_button, button, gh_badge, gh_check_log_row, gh_check_row, gh_comment_card, gh_comment_composer,
+        gh_detail_foot, gh_detail_head, gh_detail_tabs, gh_detail_tabs_in_stage, gh_file_diff_card, gh_merge_summary,
+        gh_meta_pill, gh_review_thread_card, gh_section_toggle, gh_session_link, gh_state, gh_status, label, pick,
+        remote_focus_ring, swipe_committed, words_rise,
     },
 };
 
@@ -605,20 +608,22 @@ fn pull_detail_view(host: Host, mode: DetailMode, project: ProjectId, detail: Pu
         }
     };
 
-    let tab_bar = gh_detail_tabs(
-        vec![
-            GhDetailTab { key: "conversation", glyph: Icon::Comment, label: "Conversation", badge: conversation_badge },
-            GhDetailTab { key: "checks", glyph: Icon::Check, label: "Checks", badge: checks_badge },
-            GhDetailTab { key: "files", glyph: Icon::Changes, label: "Files", badge: files_badge },
-        ],
-        move || active_tab.get(),
-        move |key| {
-            active_tab.set(key);
-            if key == "files" {
-                ensure_files();
-            }
-        },
-    );
+    let tab_items = vec![
+        GhDetailTab { key: "conversation", glyph: Icon::Comment, label: "Conversation", badge: conversation_badge },
+        GhDetailTab { key: "checks", glyph: Icon::Check, label: "Checks", badge: checks_badge },
+        GhDetailTab { key: "files", glyph: Icon::Changes, label: "Files", badge: files_badge },
+    ];
+    let on_choose_tab = move |key| {
+        active_tab.set(key);
+        if key == "files" {
+            ensure_files();
+        }
+    };
+    let tab_bar = if mode.is_stage() {
+        gh_detail_tabs_in_stage(tab_items, move || active_tab.get(), on_choose_tab)
+    } else {
+        gh_detail_tabs(tab_items, move || active_tab.get(), on_choose_tab)
+    };
 
     let comment_composer = comment_box(host, project.clone(), GitHubKind::PullRequest, s.number);
     let checks_project = project.clone();
@@ -965,31 +970,113 @@ fn pull_offers(host: Host, mode: DetailMode, project: ProjectId, detail: &PullDe
                     _ => MergeMethod::Squash,
                 });
             };
+            let in_stage = mode.is_stage();
+            let method_focus = (in_stage && allowed_methods.with(|m| m.len() > 1))
+                .then(|| {
+                    current_keybindings().map(|kb| {
+                        kb.register_remote_focus(RemoteNavZone::Stage, 2, 1, false, move || {
+                            if untracked(asked).is_some() {
+                                return false;
+                            }
+                            let methods = allowed_methods.get();
+                            if methods.len() < 2 {
+                                return false;
+                            }
+                            let cur = chosen_method.get_untracked();
+                            let pos = methods.iter().position(|m| *m == cur).unwrap_or(0);
+                            chosen_method.set(methods[(pos + 1) % methods.len()]);
+                            true
+                        })
+                    })
+                })
+                .flatten();
             let method_control = allowed_methods.with(|m| m.len() > 1).then(|| {
-                pick(
-                    PickStyle::Compact,
-                    || "Merge method".into(),
-                    method_picks,
-                    chosen_key,
-                    move || asked().is_some(),
-                    pick_method,
+                view()
+                    .rounded_md()
+                    .style_when(move || method_focus.is_some_and(|f| f.is_focused()), remote_focus_ring)
+                    .child(pick(
+                        PickStyle::Compact,
+                        || "Merge method".into(),
+                        method_picks,
+                        chosen_key,
+                        move || asked().is_some(),
+                        pick_method,
+                    ))
+            });
+            let do_confirm = move || {
+                if untracked(asked).is_some() {
+                    return false;
+                }
+                let call = Call::GitHubMerge {
+                    project: merge_proj.get(),
+                    number: merge_num,
+                    expected_head_sha: merge_sha.get(),
+                    method: chosen_method.get_untracked(),
+                    session: merge_session.get(),
+                };
+                act(host, GitHubAct::Merge, call);
+                true
+            };
+            let do_cancel = move || {
+                if untracked(asked).is_some() {
+                    return false;
+                }
+                merging.set(false);
+                true
+            };
+            let step_method = move |dir: isize| {
+                if untracked(asked).is_some() {
+                    return false;
+                }
+                let methods = allowed_methods.get();
+                if methods.len() < 2 {
+                    return false;
+                }
+                let cur = chosen_method.get_untracked();
+                let pos = methods.iter().position(|m| *m == cur).unwrap_or(0);
+                let next = (pos as isize + dir).rem_euclid(methods.len() as isize) as usize;
+                chosen_method.set(methods[next]);
+                true
+            };
+            let card_id = current_keybindings().map(|kb| {
+                kb.register_card(
+                    CardPriority::PlanSurface,
+                    CardHandlers {
+                        primary: Some(Rc::new(do_confirm)),
+                        reject: Some(Rc::new(do_cancel)),
+                        prev_page: Some(Rc::new(move || step_method(-1))),
+                        next_page: Some(Rc::new(move || step_method(1))),
+                        ..CardHandlers::default()
+                    },
                 )
             });
+            let active =
+                move || card_id.is_some_and(|id| current_keybindings().is_some_and(|kb| kb.is_active_card(id)));
+            let confirm_focus = in_stage
+                .then(|| {
+                    current_keybindings()
+                        .map(|kb| kb.register_remote_focus(RemoteNavZone::Stage, 2, 0, true, do_confirm))
+                })
+                .flatten();
+            let cancel_focus = in_stage
+                .then(|| {
+                    current_keybindings()
+                        .map(|kb| kb.register_remote_focus(RemoteNavZone::Stage, 2, 2, false, do_cancel))
+                })
+                .flatten();
             let says = move || if asked() == Some(GitHubAct::Merge) { "Merging\u{2026}" } else { "Confirm merge" };
-            let confirm =
-                button(Variant::Primary, Size::Sm, says).disabled(move || asked().is_some()).on_press(move || {
-                    let call = Call::GitHubMerge {
-                        project: merge_proj.get(),
-                        number: merge_num,
-                        expected_head_sha: merge_sha.get(),
-                        method: chosen_method.get(),
-                        session: merge_session.get(),
-                    };
-                    act(host, GitHubAct::Merge, call);
-                });
-            let cancel = button(Variant::Default, Size::Sm, "Cancel")
+            let confirm = action_button(Variant::Primary, Size::Sm, says, ActionId::CardPrimary, active)
+                .style_when(move || confirm_focus.is_some_and(|f| f.is_focused()), remote_focus_ring)
                 .disabled(move || asked().is_some())
-                .on_press(move || merging.set(false));
+                .on_press(move || {
+                    let _ = do_confirm();
+                });
+            let cancel = action_button(Variant::Default, Size::Sm, "Cancel", ActionId::CardReject, active)
+                .style_when(move || cancel_focus.is_some_and(|f| f.is_focused()), remote_focus_ring)
+                .disabled(move || asked().is_some())
+                .on_press(move || {
+                    let _ = do_cancel();
+                });
             let block = view().gap_2p5().child(gh_merge_summary(summary_says, short)).child(
                 view().flex_row().flex_wrap().items_center().gap_2().child(confirm).child(method_control).child(cancel),
             );
@@ -1026,29 +1113,93 @@ fn pull_offers(host: Host, mode: DetailMode, project: ProjectId, detail: &PullDe
     let resting = when(
         move || !merging.get(),
         move || {
-            let review_btn = button(review_variant, Size::Sm, "Review PR").on_press(move || {
+            let in_stage = mode.is_stage();
+            let do_review = move || {
                 start_session(host, mode, proj_rev.get(), link_for_review.get(), b_rev.get(), review_prompt.get());
-            });
-            let carry_btn = button(Variant::Default, Size::Sm, "Carry on / Fix").on_press(move || {
+                true
+            };
+            let do_carry = move || {
                 start_session(host, mode, proj_carry.get(), link_for_carry.get(), b_carry.get(), carry_prompt.get());
-            });
-            let conflict_btn = has_conflicts.then(|| {
-                button(Variant::Primary, Size::Sm, "Resolve conflicts").on_press(move || {
-                    start_session(
-                        host,
-                        mode,
-                        proj_conf.get(),
-                        link_for_conflict.get(),
-                        b_conf.get(),
-                        conflict_prompt.get(),
-                    );
+                true
+            };
+            let review_focus = in_stage
+                .then(|| {
+                    current_keybindings()
+                        .map(|kb| kb.register_remote_focus(RemoteNavZone::Stage, 2, 3, false, do_review))
                 })
+                .flatten();
+            let carry_focus = in_stage
+                .then(|| {
+                    current_keybindings().map(|kb| {
+                        kb.register_remote_focus(RemoteNavZone::Stage, 2, 2, !can_merge && !has_conflicts, do_carry)
+                    })
+                })
+                .flatten();
+            let review_btn = button(review_variant, Size::Sm, "Review PR")
+                .style_when(move || review_focus.is_some_and(|f| f.is_focused()), remote_focus_ring)
+                .on_press(move || {
+                    let _ = do_review();
+                });
+            let carry_btn = button(Variant::Default, Size::Sm, "Carry on / Fix")
+                .style_when(move || carry_focus.is_some_and(|f| f.is_focused()), remote_focus_ring)
+                .on_press(move || {
+                    let _ = do_carry();
+                });
+            let open_merge = move || {
+                toggled.set(true);
+                merging.set(true);
+                true
+            };
+            let resolve_conflicts = move || {
+                start_session(
+                    host,
+                    mode,
+                    proj_conf.get(),
+                    link_for_conflict.get(),
+                    b_conf.get(),
+                    conflict_prompt.get(),
+                );
+                true
+            };
+            let card_id = (can_merge || has_conflicts)
+                .then(|| {
+                    current_keybindings().map(|kb| {
+                        let primary: Rc<dyn Fn() -> bool> =
+                            if can_merge { Rc::new(open_merge) } else { Rc::new(resolve_conflicts) };
+                        kb.register_card(
+                            CardPriority::PlanSurface,
+                            CardHandlers { primary: Some(primary), ..CardHandlers::default() },
+                        )
+                    })
+                })
+                .flatten();
+            let active =
+                move || card_id.is_some_and(|id| current_keybindings().is_some_and(|kb| kb.is_active_card(id)));
+            let conflict_focus = (in_stage && has_conflicts)
+                .then(|| {
+                    current_keybindings()
+                        .map(|kb| kb.register_remote_focus(RemoteNavZone::Stage, 2, 1, true, resolve_conflicts))
+                })
+                .flatten();
+            let merge_focus = (in_stage && can_merge)
+                .then(|| {
+                    current_keybindings()
+                        .map(|kb| kb.register_remote_focus(RemoteNavZone::Stage, 2, 0, true, open_merge))
+                })
+                .flatten();
+            let conflict_btn = has_conflicts.then(|| {
+                action_button(Variant::Primary, Size::Sm, "Resolve conflicts", ActionId::CardPrimary, active)
+                    .style_when(move || conflict_focus.is_some_and(|f| f.is_focused()), remote_focus_ring)
+                    .on_press(move || {
+                        let _ = resolve_conflicts();
+                    })
             });
             let merge_btn = can_merge.then(|| {
-                button(Variant::Primary, Size::Sm, "Merge PR").on_press(move || {
-                    toggled.set(true);
-                    merging.set(true);
-                })
+                action_button(Variant::Primary, Size::Sm, "Merge PR", ActionId::CardPrimary, active)
+                    .style_when(move || merge_focus.is_some_and(|f| f.is_focused()), remote_focus_ring)
+                    .on_press(move || {
+                        let _ = open_merge();
+                    })
             });
             let status = is_open.then(|| summary_for_rest.with(|s| conflicts(s)));
             let actions = view()

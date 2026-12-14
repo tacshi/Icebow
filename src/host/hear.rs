@@ -537,7 +537,7 @@ impl Host {
         }
     }
 
-    fn upsert_canvas(list: &mut Vec<Canvas>, incoming: &Canvas) -> (bool, bool) {
+    pub(super) fn upsert_canvas(list: &mut Vec<Canvas>, incoming: &Canvas) -> (bool, bool) {
         if let Some(existing) = list
             .iter_mut()
             .find(|c| c.scope == incoming.scope && c.producer == incoming.producer && c.id == incoming.id)
@@ -552,25 +552,29 @@ impl Host {
     }
 
     fn hear_canvas(&self, incoming: Canvas) {
+        let key = CanvasKey::new(incoming.scope.clone(), incoming.producer.clone(), incoming.id.clone());
+        let focus = incoming.focus;
         let mut is_new = false;
         let mut became_auto = false;
-        self.canvases.update(|list| {
-            (is_new, became_auto) = Self::upsert_canvas(list, &incoming);
+        batch(|| {
+            self.canvases.update(|list| {
+                (is_new, became_auto) = Self::upsert_canvas(list, &incoming);
+            });
+            if (is_new || became_auto) && focus == CanvasFocus::Auto {
+                self.queue_canvas_open(key);
+            } else if focus == CanvasFocus::Passive {
+                self.remove_pending_canvas(&key);
+            }
         });
-        if (is_new || became_auto) && incoming.focus == CanvasFocus::Auto {
-            self.canvas_arrived.set(Some((
-                incoming.scope,
-                incoming.producer,
-                incoming.id,
-                incoming.focus,
-                incoming.rev,
-            )));
-        }
     }
 
     fn hear_canvas_removed(&self, scope: CanvasScope, producer: String, id: String) {
-        self.canvases.update(|list| {
-            list.retain(|c| !(c.scope == scope && c.producer == producer && c.id == id));
+        let key = CanvasKey::new(scope.clone(), producer.clone(), id.clone());
+        batch(|| {
+            self.canvases.update(|list| {
+                list.retain(|c| !(c.scope == scope && c.producer == producer && c.id == id));
+            });
+            self.remove_pending_canvas(&key);
         });
     }
 

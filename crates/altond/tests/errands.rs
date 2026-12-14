@@ -858,12 +858,13 @@ fn start_session_balances_live_load_releases_route_guards_and_respects_local_cap
     assert!(overview.is_some());
 
     // Start a long-running session on Quill (`use alton.claim ... \nand hold on`).
+    let ask = |call| alton_client::ask_once(&home, call).unwrap();
     let hold_q = "use alton.claim {\"what\":\"slot-q\",\"why\":\"busy\"}\nand hold on";
-    assert!(own.send(hold_q, &[], None, Some("quill-acp")));
-    let all = sessions_when(&updates, |s| {
-        s.iter().any(|it| !it.claims.is_empty() && it.state == SessionState::Running && it.agent == "Quill")
+    let sent_q = ask(Call::Send(Saying { text: hold_q.into(), agent: Some("quill-acp".into()), ..Saying::default() }));
+    let quill_holder = SessionId(sent_q["session"].as_str().unwrap().into());
+    sessions_when(&updates, |s| {
+        s.iter().any(|it| it.id == quill_holder && !it.claims.is_empty() && it.state == SessionState::Running)
     });
-    let quill_holder = all.iter().find(|it| !it.claims.is_empty()).unwrap().id.clone();
 
     // Start a parent session on Quill that also stays `Running`, then issue `start_session` with
     // `computer: "auto"` and an unindexed local temp directory (simulating an Alton worktree path
@@ -871,7 +872,6 @@ fn start_session_balances_live_load_releases_route_guards_and_respects_local_cap
     // `start_session` sees Quill's active load (2 running) and routes the worker onto idle Wren!
     let unindexed_wt = home.join("worktrees/w999/repo");
     std::fs::create_dir_all(&unindexed_wt).unwrap();
-    let ask = |call| alton_client::ask_once(&home, call).unwrap();
     let hold_caller = "use alton.claim {\"what\":\"slot-caller\",\"why\":\"calling\"}\nand hold on";
     let sent =
         ask(Call::Send(Saying { text: hold_caller.into(), agent: Some("quill-acp".into()), ..Saying::default() }));
@@ -903,18 +903,13 @@ fn start_session_balances_live_load_releases_route_guards_and_respects_local_cap
     // double-counted), the next `agent: "auto"` errand routes back to less-loaded Quill!
     assert!(own.stop(&quill_holder));
     sessions_when(&updates, |s| s.iter().any(|it| it.id == quill_holder && it.state == SessionState::Stopped));
-    assert!(own.send(
-        "use alton.claim {\"what\":\"slot-w1\",\"why\":\"busy\"}\nand hold on",
-        &[],
-        None,
-        Some("wren-acp")
-    ));
-    assert!(own.send(
-        "use alton.claim {\"what\":\"slot-w2\",\"why\":\"busy\"}\nand hold on",
-        &[],
-        None,
-        Some("wren-acp")
-    ));
+    for slot in ["slot-w1", "slot-w2"] {
+        ask(Call::Send(Saying {
+            text: format!("use alton.claim {{\"what\":\"{slot}\",\"why\":\"busy\"}}\nand hold on"),
+            agent: Some("wren-acp".into()),
+            ..Saying::default()
+        }));
+    }
     sessions_when(&updates, |s| {
         s.iter().filter(|it| !it.claims.is_empty() && it.state == SessionState::Running && it.agent == "Wren").count()
             == 2

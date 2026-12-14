@@ -11,11 +11,12 @@ use std::{
 };
 
 use block2::RcBlock;
-use dispatch2::DispatchQueue;
+use dispatch2::{DispatchQueue, DispatchTime};
 use objc2::{
     msg_send,
     rc::{Allocated, Retained},
     runtime::{AnyClass, AnyObject, Bool},
+    sel,
 };
 use objc2_foundation::{NSError, NSString};
 use tokio::sync::mpsc::{self, UnboundedReceiver, UnboundedSender};
@@ -25,7 +26,10 @@ use super::Event;
 #[link(name = "AVFAudio", kind = "framework")]
 unsafe extern "C" {
     static AVAudioSessionCategoryRecord: *const AnyObject;
-    static AVAudioSessionModeMeasurement: *const AnyObject;
+    static AVAudioSessionModeDefault: *const AnyObject;
+    static AVAudioEngineConfigurationChangeNotification: *const AnyObject;
+    static AVAudioSessionRouteChangeNotification: *const AnyObject;
+    static AVAudioSessionInterruptionNotification: *const AnyObject;
 }
 
 #[link(name = "Speech", kind = "framework")]
@@ -35,18 +39,23 @@ unsafe extern "C" {}
 const SPEECH_NOT_DETERMINED: isize = 0;
 const SPEECH_AUTHORIZED: isize = 3;
 
-// AVAudioSessionRecordPermission FourCC values
-const RECORD_UNDETERMINED: usize = 0x756e_6474; // 'undt'
-const RECORD_GRANTED: usize = 0x6772_616e; // 'gran'
+// SFSpeechRecognitionTaskHint
+const TASK_HINT_DICTATION: isize = 1;
 
-// AVAudioSessionCategoryOptions
-const OPTION_DUCK_OTHERS: usize = 0x2;
-const OPTION_ALLOW_BLUETOOTH: usize = 0x4;
+// AVAudioApplicationRecordPermission / AVAudioSessionRecordPermission FourCC values
+const RECORD_UNDETERMINED: usize = u32::from_be_bytes(*b"undt") as usize;
+const RECORD_GRANTED: usize = u32::from_be_bytes(*b"grnt") as usize;
+
+// AVAudioSessionCategoryOptions (valid with AVAudioSessionCategoryRecord)
+const OPTION_ALLOW_BLUETOOTH_HFP: usize = 0x4;
 
 // AVAudioSessionSetActiveOptions
 const NOTIFY_OTHERS_ON_DEACTIVATION: usize = 1;
 
 const LEVEL_INTERVAL_MS: u64 = 50;
+const TAP_BUFFER_FRAMES: u32 = 4096;
+const WATCHDOG_NS: i64 = 1_500_000_000;
+const FINISH_TIMEOUT_NS: i64 = 1_500_000_000;
 
 static GENERATION: AtomicU64 = AtomicU64::new(0);
 
@@ -58,6 +67,10 @@ struct Active {
     task: Retained<AnyObject>,
     tx: UnboundedSender<Event>,
     finishing: Arc<AtomicBool>,
+    got_transcript: Arc<AtomicBool>,
+    tap_buffers: Arc<AtomicU64>,
+    last_level_ms: Arc<AtomicU64>,
+    observers: Vec<Retained<AnyObject>>,
 }
 
 thread_local! {
@@ -77,6 +90,50 @@ pub(super) fn start() -> Result<UnboundedReceiver<Event>, String> {
     Ok(rx)
 }
 
+/// Signals end-of-audio on an active recognition session so `SFSpeechRecognizer` can deliver
+/// its final transcript cleanly before closing. A second call while already finishing stops
+/// immediately.
+pub(super) fn finish() {
+    DispatchQueue::main().exec_async(|| {
+        let should_stop_now = ACTIVE.with_borrow(|slot| {
+            let Some(active) = slot.as_ref() else {
+                return false;
+            };
+            if active.finishing.swap(true, Ordering::AcqRel) {
+                return true;
+            }
+            let generation = active.generation;
+            log::info!(
+                "voice(ios): finishing gen={generation} tap_buffers={}",
+                active.tap_buffers.load(Ordering::Relaxed)
+            );
+            unsafe {
+                let input_node: Option<Retained<AnyObject>> = msg_send![&*active.engine, inputNode];
+                if let Some(node) = input_node {
+                    let _: () = msg_send![&*node, removeTapOnBus: 0_usize];
+                }
+                let _: () = msg_send![&*active.engine, stop];
+                let _: () = msg_send![&*active.request, endAudio];
+                let _: () = msg_send![&*active.task, finish];
+            }
+            let when = DispatchTime::NOW.time(FINISH_TIMEOUT_NS);
+            let _ = DispatchQueue::main().after(when, move || {
+                let still_finishing = ACTIVE.with_borrow(|cur| {
+                    cur.as_ref().is_some_and(|a| a.generation == generation && a.finishing.load(Ordering::Acquire))
+                });
+                if still_finishing {
+                    log::info!("voice(ios): finish timeout reached for gen={generation}; stopping");
+                    stop_on_main(true);
+                }
+            });
+            false
+        });
+        if should_stop_now {
+            stop_on_main(true);
+        }
+    });
+}
+
 pub(super) fn stop() {
     GENERATION.fetch_add(1, Ordering::SeqCst);
     DispatchQueue::main().exec_async(|| {
@@ -90,6 +147,7 @@ fn check_speech_permission(generation: u64, tx: UnboundedSender<Event>) {
         return;
     };
     let status: isize = unsafe { msg_send![recognizer_cls, authorizationStatus] };
+    log::info!("voice(ios): speech authorization status={status}");
     match status {
         SPEECH_AUTHORIZED => check_mic_permission(generation, tx),
         SPEECH_NOT_DETERMINED => {
@@ -100,6 +158,7 @@ fn check_speech_permission(generation: u64, tx: UnboundedSender<Event>) {
                     if GENERATION.load(Ordering::SeqCst) != generation {
                         return;
                     }
+                    log::info!("voice(ios): speech authorization prompt result={next}");
                     if next == SPEECH_AUTHORIZED {
                         check_mic_permission(generation, (*tx_cb).clone());
                     } else {
@@ -130,10 +189,12 @@ fn check_mic_permission(generation: u64, tx: UnboundedSender<Event>) {
         let _ = tx.send(Event::Error("Audio session could not be opened.".to_owned()));
         return;
     };
-    let permission: usize = unsafe { msg_send![&*session, recordPermission] };
+    let permission = current_record_permission(&session);
+    log::info!("voice(ios): mic recordPermission=0x{permission:x}");
     match permission {
         RECORD_GRANTED => {
             if let Err(why) = begin_recording(generation, &session, tx.clone()) {
+                log::warn!("voice(ios): begin_recording failed: {why}");
                 let _ = tx.send(Event::Error(why));
             }
         }
@@ -145,6 +206,7 @@ fn check_mic_permission(generation: u64, tx: UnboundedSender<Event>) {
                     if GENERATION.load(Ordering::SeqCst) != generation {
                         return;
                     }
+                    log::info!("voice(ios): mic permission prompt granted={}", granted.as_bool());
                     if granted.as_bool() {
                         let Some(session_cls) = AnyClass::get(c"AVAudioSession") else {
                             let _ = tx_cb.send(Event::Error("Audio input is not available.".to_owned()));
@@ -153,6 +215,7 @@ fn check_mic_permission(generation: u64, tx: UnboundedSender<Event>) {
                         let session: Option<Retained<AnyObject>> = unsafe { msg_send![session_cls, sharedInstance] };
                         if let Some(session) = session {
                             if let Err(why) = begin_recording(generation, &session, (*tx_cb).clone()) {
+                                log::warn!("voice(ios): begin_recording failed: {why}");
                                 let _ = tx_cb.send(Event::Error(why));
                             }
                         } else {
@@ -165,9 +228,7 @@ fn check_mic_permission(generation: u64, tx: UnboundedSender<Event>) {
                     }
                 });
             });
-            unsafe {
-                let _: () = msg_send![&*session, requestRecordPermission: &*block];
-            }
+            request_record_permission(&session, &block);
         }
         _ => {
             let _ =
@@ -176,16 +237,39 @@ fn check_mic_permission(generation: u64, tx: UnboundedSender<Event>) {
     }
 }
 
+fn current_record_permission(session: &AnyObject) -> usize {
+    if let Some(app_cls) = AnyClass::get(c"AVAudioApplication") {
+        let app: Option<Retained<AnyObject>> = unsafe { msg_send![app_cls, sharedInstance] };
+        if let Some(app) = app {
+            let raw: isize = unsafe { msg_send![&*app, recordPermission] };
+            return raw as usize;
+        }
+    }
+    unsafe { msg_send![session, recordPermission] }
+}
+
+fn request_record_permission(session: &AnyObject, block: &block2::Block<dyn Fn(Bool)>) {
+    if let Some(app_cls) = AnyClass::get(c"AVAudioApplication") {
+        unsafe {
+            let _: () = msg_send![app_cls, requestRecordPermissionWithCompletionHandler: block];
+        }
+    } else {
+        unsafe {
+            let _: () = msg_send![session, requestRecordPermission: block];
+        }
+    }
+}
+
 fn begin_recording(generation: u64, session: &AnyObject, tx: UnboundedSender<Event>) -> Result<(), String> {
     let mut err: *mut NSError = std::ptr::null_mut();
     let category = unsafe { AVAudioSessionCategoryRecord };
-    let mode = unsafe { AVAudioSessionModeMeasurement };
+    let mode = unsafe { AVAudioSessionModeDefault };
     let configured: Bool = unsafe {
         msg_send![
             session,
             setCategory: category,
             mode: mode,
-            options: OPTION_DUCK_OTHERS | OPTION_ALLOW_BLUETOOTH,
+            options: OPTION_ALLOW_BLUETOOTH_HFP,
             error: &mut err
         ]
     };
@@ -207,6 +291,12 @@ fn begin_recording(generation: u64, session: &AnyObject, tx: UnboundedSender<Eve
     }
     let mut session_guard = SessionGuard(session, true);
 
+    log_session_state("activated", session);
+    let input_available: Bool = unsafe { msg_send![session, isInputAvailable] };
+    if !input_available.as_bool() {
+        return Err("No microphone input is available on this device.".to_owned());
+    }
+
     let recognizer_cls = AnyClass::get(c"SFSpeechRecognizer").ok_or("Speech recognition is unavailable.")?;
     let recognizer: Option<Retained<AnyObject>> = unsafe {
         let alloc: Allocated<AnyObject> = msg_send![recognizer_cls, alloc];
@@ -214,8 +304,14 @@ fn begin_recording(generation: u64, session: &AnyObject, tx: UnboundedSender<Eve
     };
     let recognizer = recognizer.ok_or("Speech recognition is not available for your current language.")?;
     let available: Bool = unsafe { msg_send![&*recognizer, isAvailable] };
+    let on_device: Bool = unsafe { msg_send![&*recognizer, supportsOnDeviceRecognition] };
+    let locale_id = recognizer_locale_id(&recognizer);
+    log::info!(
+        "voice(ios): recognizer locale={locale_id} isAvailable={} supportsOnDevice={}",
+        available.as_bool(),
+        on_device.as_bool()
+    );
     if !available.as_bool() {
-        deactivate_session(session);
         return Err("Speech recognition is currently unavailable.".to_owned());
     }
 
@@ -228,6 +324,11 @@ fn begin_recording(generation: u64, session: &AnyObject, tx: UnboundedSender<Eve
     };
     unsafe {
         let _: () = msg_send![&*request, setShouldReportPartialResults: Bool::YES];
+        let _: () = msg_send![&*request, setTaskHint: TASK_HINT_DICTATION];
+        let has_punct: Bool = msg_send![&*request, respondsToSelector: sel!(setAddsPunctuation:)];
+        if has_punct.as_bool() {
+            let _: () = msg_send![&*request, setAddsPunctuation: Bool::YES];
+        }
     }
 
     let engine_cls = AnyClass::get(c"AVAudioEngine").ok_or("AVAudioEngine is unavailable.")?;
@@ -237,62 +338,16 @@ fn begin_recording(generation: u64, session: &AnyObject, tx: UnboundedSender<Eve
         init.ok_or("Could not start the audio engine.")?
     };
 
-    let input_node: Option<Retained<AnyObject>> = unsafe { msg_send![&*engine, inputNode] };
-    let Some(input_node) = input_node else {
-        deactivate_session(session);
-        return Err("No microphone input is available on this device.".to_owned());
-    };
-    let input_format: Option<Retained<AnyObject>> = unsafe { msg_send![&*input_node, inputFormatForBus: 0_usize] };
-    let output_format: Option<Retained<AnyObject>> = unsafe { msg_send![&*input_node, outputFormatForBus: 0_usize] };
-    let (Some(input_format), Some(output_format)) = (input_format, output_format) else {
-        deactivate_session(session);
-        return Err("No microphone audio format is available.".to_owned());
-    };
-    let in_rate: f64 = unsafe { msg_send![&*input_format, sampleRate] };
-    let in_channels: u32 = unsafe { msg_send![&*input_format, channelCount] };
-    let out_rate: f64 = unsafe { msg_send![&*output_format, sampleRate] };
-    let out_channels: u32 = unsafe { msg_send![&*output_format, channelCount] };
-    if in_rate <= 0.0 || in_channels == 0 || out_rate <= 0.0 || out_channels == 0 {
-        deactivate_session(session);
-        return Err("No microphone is available on this device.".to_owned());
-    }
-    if (in_rate - out_rate).abs() > 0.5 {
-        deactivate_session(session);
-        return Err("Microphone audio route is switching sample rates; try again.".to_owned());
-    }
-
-    // Install audio tap forwarding PCM buffers to the speech request and emitting live mic levels.
-    let tap_request = request.clone();
-    let tx_level = tx.clone();
+    let tap_buffers = Arc::new(AtomicU64::new(0));
     let last_level_ms = Arc::new(AtomicU64::new(0));
-    let tap_block = RcBlock::new(move |buffer: *mut AnyObject, _when: *mut AnyObject| {
-        if !buffer.is_null() {
-            unsafe {
-                let _: () = msg_send![&*tap_request, appendAudioPCMBuffer: buffer];
-            }
-            let now_ms = monotonic_millis();
-            let prev_ms = last_level_ms.load(Ordering::Relaxed);
-            if now_ms.saturating_sub(prev_ms) >= LEVEL_INTERVAL_MS
-                && last_level_ms.compare_exchange(prev_ms, now_ms, Ordering::Relaxed, Ordering::Relaxed).is_ok()
-            {
-                let level = buffer_level(buffer);
-                let _ = tx_level.send(Event::Level(level));
-            }
-        }
-    });
-    unsafe {
-        let _: () = msg_send![&*input_node, removeTapOnBus: 0_usize];
-        let _: () = msg_send![
-            &*input_node,
-            installTapOnBus: 0_usize,
-            bufferSize: 1024_u32,
-            format: Some(&*output_format),
-            block: &*tap_block
-        ];
-    }
+    install_input_tap(&engine, &request, &tx, &tap_buffers, &last_level_ms)?;
+
+    let finishing = Arc::new(AtomicBool::new(false));
+    let got_transcript = Arc::new(AtomicBool::new(false));
 
     // Start recognition task.
     let tx_task = tx.clone();
+    let got_transcript_cb = Arc::clone(&got_transcript);
     let result_block = RcBlock::new(move |result: *mut AnyObject, error: *mut NSError| {
         let result_null = result.is_null();
         let error_null = error.is_null();
@@ -309,8 +364,18 @@ fn begin_recording(generation: u64, session: &AnyObject, tx: UnboundedSender<Eve
         } else {
             (false, None)
         };
+        let err_detail = (!error_null).then(|| error_detail(error));
         let err_msg = (!error_null).then(|| error_message(error, "Speech recognition stopped."));
+        if let Some(detail) = err_detail.as_deref() {
+            log::warn!("voice(ios): result error gen={generation} is_final={is_final} err={detail}");
+        } else {
+            log::debug!(
+                "voice(ios): result gen={generation} is_final={is_final} text_len={}",
+                text.as_ref().map_or(0, String::len)
+            );
+        }
         let tx_main = tx_task.clone();
+        let got_transcript_main = Arc::clone(&got_transcript_cb);
         DispatchQueue::main().exec_async(move || {
             let (is_current, is_finishing) = ACTIVE.with_borrow(|active| {
                 active
@@ -318,29 +383,34 @@ fn begin_recording(generation: u64, session: &AnyObject, tx: UnboundedSender<Eve
                     .filter(|a| a.generation == generation)
                     .map_or((false, false), |a| (true, a.finishing.load(Ordering::Acquire)))
             });
+            if !is_current {
+                return;
+            }
+            let non_empty_text = text.filter(|t| !t.trim().is_empty());
             if is_final {
-                if let Some(text) = text {
+                if let Some(text) = non_empty_text {
+                    got_transcript_main.store(true, Ordering::Release);
                     let _ = tx_main.send(Event::Final(text));
                 }
-                if is_current {
-                    stop_on_main(false);
-                }
+                stop_on_main(false);
                 let _ = tx_main.send(Event::Stopped);
                 return;
             }
-            if let Some(text) = text
-                && is_current
-            {
+            if let Some(text) = non_empty_text {
+                got_transcript_main.store(true, Ordering::Release);
                 let _ = tx_main.send(Event::Partial(text));
             }
-            if let Some(msg) = err_msg
-                && is_current
-            {
-                let _ = tx_main.send(Event::Error(msg));
-                stop_on_main(false);
+            if let Some(msg) = err_msg {
+                if is_finishing && got_transcript_main.load(Ordering::Acquire) {
+                    stop_on_main(false);
+                    let _ = tx_main.send(Event::Stopped);
+                } else {
+                    let _ = tx_main.send(Event::Error(msg));
+                    stop_on_main(false);
+                }
                 return;
             }
-            if result_null && error_null && is_current && is_finishing {
+            if result_null && error_null && is_finishing {
                 stop_on_main(false);
                 let _ = tx_main.send(Event::Stopped);
             }
@@ -355,26 +425,19 @@ fn begin_recording(generation: u64, session: &AnyObject, tx: UnboundedSender<Eve
         ]
     };
     let Some(task) = task else {
-        unsafe {
-            let _: () = msg_send![&*input_node, removeTapOnBus: 0_usize];
-        }
-        deactivate_session(session);
+        remove_input_tap(&engine);
         return Err("Could not start speech recognition.".to_owned());
     };
 
-    unsafe {
-        let _: () = msg_send![&*engine, prepare];
-    }
-    err = std::ptr::null_mut();
-    let started: Bool = unsafe { msg_send![&*engine, startAndReturnError: &mut err] };
-    if !started.as_bool() {
+    if let Err(why) = start_engine(&engine) {
+        remove_input_tap(&engine);
         unsafe {
-            let _: () = msg_send![&*input_node, removeTapOnBus: 0_usize];
             let _: () = msg_send![&*task, cancel];
         }
-        deactivate_session(session);
-        return Err(error_message(err, "Could not start listening from the microphone."));
+        return Err(why);
     }
+
+    let observers = install_audio_observers(generation, &engine, session);
 
     session_guard.1 = false;
     let _ = tx.send(Event::Started);
@@ -386,10 +449,291 @@ fn begin_recording(generation: u64, session: &AnyObject, tx: UnboundedSender<Eve
             request,
             task,
             tx,
-            finishing: Arc::new(AtomicBool::new(false)),
+            finishing,
+            got_transcript,
+            tap_buffers: Arc::clone(&tap_buffers),
+            last_level_ms,
+            observers,
         });
     });
+
+    schedule_audio_watchdog(generation, tap_buffers);
     Ok(())
+}
+
+fn install_input_tap(
+    engine: &AnyObject,
+    request: &Retained<AnyObject>,
+    tx: &UnboundedSender<Event>,
+    tap_buffers: &Arc<AtomicU64>,
+    last_level_ms: &Arc<AtomicU64>,
+) -> Result<(), String> {
+    let input_node: Option<Retained<AnyObject>> = unsafe { msg_send![engine, inputNode] };
+    let Some(input_node) = input_node else {
+        return Err("No microphone input is available on this device.".to_owned());
+    };
+    let input_format: Option<Retained<AnyObject>> = unsafe { msg_send![&*input_node, inputFormatForBus: 0_usize] };
+    let output_format: Option<Retained<AnyObject>> = unsafe { msg_send![&*input_node, outputFormatForBus: 0_usize] };
+    let (Some(input_format), Some(output_format)) = (input_format, output_format) else {
+        return Err("No microphone audio format is available.".to_owned());
+    };
+    let in_rate: f64 = unsafe { msg_send![&*input_format, sampleRate] };
+    let in_channels: u32 = unsafe { msg_send![&*input_format, channelCount] };
+    let out_rate: f64 = unsafe { msg_send![&*output_format, sampleRate] };
+    let out_channels: u32 = unsafe { msg_send![&*output_format, channelCount] };
+    let out_common: usize = unsafe { msg_send![&*output_format, commonFormat] };
+    let out_interleaved: Bool = unsafe { msg_send![&*output_format, isInterleaved] };
+    log::info!(
+        "voice(ios): input_format={in_rate}Hz/{in_channels}ch output_format={out_rate}Hz/{out_channels}ch common={out_common} interleaved={}",
+        out_interleaved.as_bool()
+    );
+    if in_rate <= 0.0 || in_channels == 0 || out_rate <= 0.0 || out_channels == 0 {
+        return Err("No microphone is available on this device.".to_owned());
+    }
+
+    let tap_request = request.clone();
+    let tx_level = tx.clone();
+    let tap_buffers_cb = Arc::clone(tap_buffers);
+    let last_level_ms_cb = Arc::clone(last_level_ms);
+    let tap_block = RcBlock::new(move |buffer: *mut AnyObject, _when: *mut AnyObject| {
+        if !buffer.is_null() {
+            let count = tap_buffers_cb.fetch_add(1, Ordering::Relaxed) + 1;
+            unsafe {
+                let _: () = msg_send![&*tap_request, appendAudioPCMBuffer: buffer];
+            }
+            if count == 1 {
+                let frame_len: u32 = unsafe { msg_send![buffer, frameLength] };
+                let stride: usize = unsafe { msg_send![buffer, stride] };
+                let float_ptr: *const *const f32 = unsafe { msg_send![buffer, floatChannelData] };
+                let int16_ptr: *const *const i16 = unsafe { msg_send![buffer, int16ChannelData] };
+                let level = buffer_level(buffer);
+                log::info!(
+                    "voice(ios): first tap buffer frames={frame_len} stride={stride} float={} int16={} level={level:.3}",
+                    !float_ptr.is_null(),
+                    !int16_ptr.is_null()
+                );
+            }
+            let now_ms = monotonic_millis();
+            let prev_ms = last_level_ms_cb.load(Ordering::Relaxed);
+            if now_ms.saturating_sub(prev_ms) >= LEVEL_INTERVAL_MS
+                && last_level_ms_cb.compare_exchange(prev_ms, now_ms, Ordering::Relaxed, Ordering::Relaxed).is_ok()
+            {
+                let level = buffer_level(buffer);
+                let _ = tx_level.send(Event::Level(level));
+            }
+        }
+    });
+    unsafe {
+        let _: () = msg_send![&*input_node, removeTapOnBus: 0_usize];
+        let _: () = msg_send![
+            &*input_node,
+            installTapOnBus: 0_usize,
+            bufferSize: TAP_BUFFER_FRAMES,
+            format: None::<&AnyObject>,
+            block: &*tap_block
+        ];
+    }
+    Ok(())
+}
+
+fn remove_input_tap(engine: &AnyObject) {
+    unsafe {
+        let input_node: Option<Retained<AnyObject>> = msg_send![engine, inputNode];
+        if let Some(node) = input_node {
+            let _: () = msg_send![&*node, removeTapOnBus: 0_usize];
+        }
+    }
+}
+
+fn start_engine(engine: &AnyObject) -> Result<(), String> {
+    unsafe {
+        let _: () = msg_send![engine, prepare];
+    }
+    let mut err: *mut NSError = std::ptr::null_mut();
+    let started: Bool = unsafe { msg_send![engine, startAndReturnError: &mut err] };
+    let running: Bool = unsafe { msg_send![engine, isRunning] };
+    log::info!("voice(ios): engine start started={} isRunning={}", started.as_bool(), running.as_bool());
+    if !started.as_bool() {
+        return Err(error_message(err, "Could not start listening from the microphone."));
+    }
+    Ok(())
+}
+
+fn install_audio_observers(generation: u64, engine: &AnyObject, session: &AnyObject) -> Vec<Retained<AnyObject>> {
+    let mut observers = Vec::new();
+    let Some(center_cls) = AnyClass::get(c"NSNotificationCenter") else { return observers };
+    let Some(queue_cls) = AnyClass::get(c"NSOperationQueue") else { return observers };
+    let center: Option<Retained<AnyObject>> = unsafe { msg_send![center_cls, defaultCenter] };
+    let main_queue: Option<Retained<AnyObject>> = unsafe { msg_send![queue_cls, mainQueue] };
+    let (Some(center), Some(main_queue)) = (center, main_queue) else { return observers };
+
+    // AVAudioEngine automatically stops itself whenever the audio route or hardware configuration
+    // changes (for example when Bluetooth HFP activates right after setActive:YES). Re-attach the
+    // tap and restart the engine on the main queue so capture resumes seamlessly.
+    let cfg_block = RcBlock::new(move |_note: *mut AnyObject| {
+        log::info!("voice(ios): AVAudioEngineConfigurationChangeNotification gen={generation}");
+        recover_engine_on_main(generation, "config-change");
+    });
+    let cfg_obs: Option<Retained<AnyObject>> = unsafe {
+        msg_send![
+            &*center,
+            addObserverForName: AVAudioEngineConfigurationChangeNotification,
+            object: engine,
+            queue: &*main_queue,
+            usingBlock: &*cfg_block
+        ]
+    };
+    if let Some(obs) = cfg_obs {
+        observers.push(obs);
+    }
+
+    let route_block = RcBlock::new(move |_note: *mut AnyObject| {
+        log::info!("voice(ios): AVAudioSessionRouteChangeNotification gen={generation}");
+        recover_engine_on_main(generation, "route-change");
+    });
+    let route_obs: Option<Retained<AnyObject>> = unsafe {
+        msg_send![
+            &*center,
+            addObserverForName: AVAudioSessionRouteChangeNotification,
+            object: session,
+            queue: &*main_queue,
+            usingBlock: &*route_block
+        ]
+    };
+    if let Some(obs) = route_obs {
+        observers.push(obs);
+    }
+
+    let intr_block = RcBlock::new(move |_note: *mut AnyObject| {
+        log::warn!("voice(ios): AVAudioSessionInterruptionNotification gen={generation}");
+    });
+    let intr_obs: Option<Retained<AnyObject>> = unsafe {
+        msg_send![
+            &*center,
+            addObserverForName: AVAudioSessionInterruptionNotification,
+            object: session,
+            queue: &*main_queue,
+            usingBlock: &*intr_block
+        ]
+    };
+    if let Some(obs) = intr_obs {
+        observers.push(obs);
+    }
+
+    observers
+}
+
+fn recover_engine_on_main(generation: u64, reason: &str) {
+    ACTIVE.with_borrow(|slot| {
+        let Some(active) = slot.as_ref() else { return };
+        if active.generation != generation || active.finishing.load(Ordering::Acquire) {
+            return;
+        }
+        let running: Bool = unsafe { msg_send![&*active.engine, isRunning] };
+        if let Some(session_cls) = AnyClass::get(c"AVAudioSession") {
+            let session: Option<Retained<AnyObject>> = unsafe { msg_send![session_cls, sharedInstance] };
+            if let Some(session) = session {
+                log_session_state(reason, &session);
+                let mut err: *mut NSError = std::ptr::null_mut();
+                let _: Bool =
+                    unsafe { msg_send![&*session, setActive: Bool::YES, withOptions: 0_usize, error: &mut err] };
+            }
+        }
+        if running.as_bool() && active.tap_buffers.load(Ordering::Relaxed) > 0 && reason == "route-change" {
+            return;
+        }
+        log::info!("voice(ios): restarting audio engine ({reason}) running={}", running.as_bool());
+        unsafe {
+            let _: () = msg_send![&*active.engine, stop];
+        }
+        if let Err(why) =
+            install_input_tap(&active.engine, &active.request, &active.tx, &active.tap_buffers, &active.last_level_ms)
+        {
+            log::warn!("voice(ios): reinstall tap failed ({reason}): {why}");
+            return;
+        }
+        if let Err(why) = start_engine(&active.engine) {
+            log::warn!("voice(ios): restart engine failed ({reason}): {why}");
+        }
+    });
+}
+
+fn schedule_audio_watchdog(generation: u64, tap_buffers: Arc<AtomicU64>) {
+    let when = DispatchTime::NOW.time(WATCHDOG_NS);
+    let _ = DispatchQueue::main().after(when, move || {
+        let should_recover = ACTIVE.with_borrow(|slot| {
+            let Some(active) = slot.as_ref() else { return false };
+            if active.generation != generation || active.finishing.load(Ordering::Acquire) {
+                return false;
+            }
+            let count = tap_buffers.load(Ordering::Relaxed);
+            let running: Bool = unsafe { msg_send![&*active.engine, isRunning] };
+            if count == 0 {
+                log::warn!(
+                    "voice(ios): watchdog gen={generation} received 0 audio buffers after 1.5s (isRunning={})",
+                    running.as_bool()
+                );
+                true
+            } else {
+                log::info!("voice(ios): watchdog gen={generation} healthy (tap_buffers={count})");
+                false
+            }
+        });
+        if should_recover {
+            recover_engine_on_main(generation, "watchdog-zero-buffers");
+        }
+    });
+}
+
+fn log_session_state(stage: &str, session: &AnyObject) {
+    unsafe {
+        let cat: Option<Retained<NSString>> = msg_send![session, category];
+        let mode: Option<Retained<NSString>> = msg_send![session, mode];
+        let rate: f64 = msg_send![session, sampleRate];
+        let gain: f32 = msg_send![session, inputGain];
+        let avail: Bool = msg_send![session, isInputAvailable];
+        let route: Option<Retained<AnyObject>> = msg_send![session, currentRoute];
+        let inputs_desc = route
+            .and_then(|r| {
+                let inputs: Option<Retained<AnyObject>> = msg_send![&*r, inputs];
+                inputs.map(|arr| {
+                    let count: usize = msg_send![&*arr, count];
+                    let mut parts = Vec::with_capacity(count);
+                    for i in 0..count {
+                        let port: Option<Retained<AnyObject>> = msg_send![&*arr, objectAtIndex: i];
+                        if let Some(port) = port {
+                            let ptype: Option<Retained<NSString>> = msg_send![&*port, portType];
+                            let pname: Option<Retained<NSString>> = msg_send![&*port, portName];
+                            parts.push(format!(
+                                "{}:{}",
+                                ptype.map_or_else(|| "?".to_owned(), |s| s.to_string()),
+                                pname.map_or_else(|| "?".to_owned(), |s| s.to_string())
+                            ));
+                        }
+                    }
+                    parts.join(", ")
+                })
+            })
+            .unwrap_or_default();
+        log::info!(
+            "voice(ios): session[{stage}] cat={} mode={} rate={rate}Hz gain={gain:.2} inputAvail={} inputs=[{inputs_desc}]",
+            cat.map_or_else(|| "?".to_owned(), |s| s.to_string()),
+            mode.map_or_else(|| "?".to_owned(), |s| s.to_string()),
+            avail.as_bool()
+        );
+    }
+}
+
+fn recognizer_locale_id(recognizer: &AnyObject) -> String {
+    unsafe {
+        let locale: Option<Retained<AnyObject>> = msg_send![recognizer, locale];
+        locale
+            .and_then(|loc| {
+                let id: Option<Retained<NSString>> = msg_send![&*loc, localeIdentifier];
+                id.map(|s| s.to_string())
+            })
+            .unwrap_or_else(|| "unknown".to_owned())
+    }
 }
 
 fn monotonic_millis() -> u64 {
@@ -397,23 +741,60 @@ fn monotonic_millis() -> u64 {
     START.get_or_init(Instant::now).elapsed().as_millis() as u64
 }
 
-/// Normalized 0.0..=1.0 speech level from an `AVAudioPCMBuffer`'s first float channel.
+/// Normalized 0.0..=1.0 speech level from an `AVAudioPCMBuffer`'s first channel
+/// (supports float32, int16, and int32, interleaved or non-interleaved).
 fn buffer_level(buffer: *mut AnyObject) -> f32 {
     let frame_len: u32 = unsafe { msg_send![buffer, frameLength] };
     if frame_len == 0 {
         return 0.0;
     }
-    let channel_data: *const *const f32 = unsafe { msg_send![buffer, floatChannelData] };
-    if channel_data.is_null() {
-        return 0.0;
-    }
-    let samples_ptr = unsafe { *channel_data };
-    if samples_ptr.is_null() {
-        return 0.0;
-    }
-    let samples = unsafe { std::slice::from_raw_parts(samples_ptr, frame_len as usize) };
-    let sum_sq: f32 = samples.iter().map(|s| s * s).sum();
-    let rms = (sum_sq / samples.len() as f32).sqrt();
+    let stride: usize = unsafe { msg_send![buffer, stride] };
+    let step = stride.max(1);
+    let frames = frame_len as usize;
+
+    let float_data: *const *const f32 = unsafe { msg_send![buffer, floatChannelData] };
+    let rms = if !float_data.is_null() {
+        let ptr = unsafe { *float_data };
+        if ptr.is_null() {
+            return 0.0;
+        }
+        let mut sum_sq = 0.0_f32;
+        for i in 0..frames {
+            let s = unsafe { *ptr.add(i * step) };
+            sum_sq += s * s;
+        }
+        (sum_sq / frames as f32).sqrt()
+    } else {
+        let int16_data: *const *const i16 = unsafe { msg_send![buffer, int16ChannelData] };
+        if !int16_data.is_null() {
+            let ptr = unsafe { *int16_data };
+            if ptr.is_null() {
+                return 0.0;
+            }
+            let mut sum_sq = 0.0_f32;
+            for i in 0..frames {
+                let s = unsafe { *ptr.add(i * step) } as f32 / i16::MAX as f32;
+                sum_sq += s * s;
+            }
+            (sum_sq / frames as f32).sqrt()
+        } else {
+            let int32_data: *const *const i32 = unsafe { msg_send![buffer, int32ChannelData] };
+            if int32_data.is_null() {
+                return 0.0;
+            }
+            let ptr = unsafe { *int32_data };
+            if ptr.is_null() {
+                return 0.0;
+            }
+            let mut sum_sq = 0.0_f32;
+            for i in 0..frames {
+                let s = unsafe { *ptr.add(i * step) } as f32 / i32::MAX as f32;
+                sum_sq += s * s;
+            }
+            (sum_sq / frames as f32).sqrt()
+        }
+    };
+
     let db = 20.0 * rms.max(1e-5).log10();
     ((db + 50.0) / 40.0).clamp(0.0, 1.0)
 }
@@ -421,15 +802,35 @@ fn buffer_level(buffer: *mut AnyObject) -> f32 {
 fn stop_on_main(notify: bool) {
     let active = ACTIVE.with_borrow_mut(Option::take);
     let Some(active) = active else { return };
-    active.finishing.store(true, Ordering::Release);
-    unsafe {
-        let input_node: Option<Retained<AnyObject>> = msg_send![&*active.engine, inputNode];
-        if let Some(node) = input_node {
-            let _: () = msg_send![&*node, removeTapOnBus: 0_usize];
+    let was_finishing = active.finishing.swap(true, Ordering::AcqRel);
+    log::info!(
+        "voice(ios): stop_on_main gen={} notify={notify} was_finishing={} tap_buffers={} got_transcript={}",
+        active.generation,
+        was_finishing,
+        active.tap_buffers.load(Ordering::Relaxed),
+        active.got_transcript.load(Ordering::Acquire)
+    );
+    if !active.observers.is_empty()
+        && let Some(center_cls) = AnyClass::get(c"NSNotificationCenter")
+    {
+        let center: Option<Retained<AnyObject>> = unsafe { msg_send![center_cls, defaultCenter] };
+        if let Some(center) = center {
+            for obs in &active.observers {
+                unsafe {
+                    let _: () = msg_send![&*center, removeObserver: &**obs];
+                }
+            }
         }
+    }
+    unsafe {
+        remove_input_tap(&active.engine);
         let _: () = msg_send![&*active.engine, stop];
         let _: () = msg_send![&*active.request, endAudio];
-        let _: () = msg_send![&*active.task, finish];
+        if was_finishing {
+            let _: () = msg_send![&*active.task, finish];
+        } else {
+            let _: () = msg_send![&*active.task, cancel];
+        }
     }
     if let Some(session_cls) = AnyClass::get(c"AVAudioSession") {
         let session: Option<Retained<AnyObject>> = unsafe { msg_send![session_cls, sharedInstance] };
@@ -451,6 +852,23 @@ fn deactivate_session(session: &AnyObject) {
             withOptions: NOTIFY_OTHERS_ON_DEACTIVATION,
             error: &mut err
         ];
+    }
+}
+
+fn error_detail(error: *mut NSError) -> String {
+    if error.is_null() {
+        return "null".to_owned();
+    }
+    unsafe {
+        let domain: Option<Retained<NSString>> = msg_send![error, domain];
+        let code: isize = msg_send![error, code];
+        let desc: Option<Retained<NSString>> = msg_send![error, localizedDescription];
+        format!(
+            "{}({}) {}",
+            domain.map_or_else(|| "?".to_owned(), |s| s.to_string()),
+            code,
+            desc.map_or_default(|s| s.to_string())
+        )
     }
 }
 

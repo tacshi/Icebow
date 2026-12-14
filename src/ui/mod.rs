@@ -16,9 +16,10 @@ mod widgets;
 pub(crate) use button::{
     BarAction, BarButton, Size, TILE, Updates, Updating, Variant, action_button, action_tooltip, away_glyph, bindable,
     button, capsule, capsule_button, corner_icon_button_of, foot_icon_button, glyph_tile, hint_on, icon_action_button,
-    icon_button, icon_text_button, key_bar_divider, key_bar_frame, key_button, key_circle_button, key_direction_wheel,
-    key_toggle_button, picked_tile_row, picker_button, pressable, sidebar_icon_button, small_icon_button,
-    small_icon_button_of, system_menu, tile_row, tool_button, update_button, waiting_icon_button, way_button,
+    icon_button, icon_text_button, key_bar_divider, key_bar_frame, key_bar_frame_with_target, key_button,
+    key_circle_button, key_direction_wheel, key_toggle_button, picked_tile_row, picker_button, pressable,
+    remote_focus_ring, sidebar_icon_button, small_icon_button, small_icon_button_of, system_menu, tile_row,
+    tool_button, update_button, waiting_icon_button, way_button,
 };
 pub(crate) use chip::{
     PullRequestChipStatus, Running, check_option, place_mark, pull_request_chip, running_chip, suggestion, where_chip,
@@ -27,17 +28,17 @@ pub(crate) use chip::{
 pub(crate) use devices::{Devices, Paired, device_picture, pairing, screen_picture, secret_field};
 pub(crate) use github::{
     GH_READING, GhCheckLogState, GhDetailTab, GitHubTone, gh_badge, gh_check_log_row, gh_check_row, gh_comment_card,
-    gh_comment_composer, gh_detail_foot, gh_detail_head, gh_detail_tabs, gh_file_diff_card, gh_item_row,
-    gh_merge_summary, gh_meta_pill, gh_review_thread_card, gh_search_input, gh_section_toggle, gh_session_link,
-    gh_state, gh_status, is_safe_http_url,
+    gh_comment_composer, gh_detail_foot, gh_detail_head, gh_detail_tabs, gh_detail_tabs_in_stage, gh_file_diff_card,
+    gh_item_row, gh_merge_summary, gh_meta_pill, gh_review_thread_card, gh_search_input, gh_section_toggle,
+    gh_session_link, gh_state, gh_status, is_safe_http_url,
 };
 pub(crate) use icons::{Icon, icon, icon_of};
 pub(crate) use layout::{
     BAR, BarTitle, PageBar, PaneSwipes, Shot, Top, arriving, bar, bar_row, column_list, dialog_frame, filling, fold,
-    following, following_in_stage, for_form, frame, frame_with_swipes, group, home, home_around_line,
-    leave_room_underneath, list_head, listing_with, notice, overlay_presence, panes, pictures, quiet_search,
-    result_frame_with, result_sheet_stack, room_above, room_below, row, search_field, sheet_page_body, side_list,
-    side_search, stack, stacked, toast, waiting,
+    following, following_in_stage, for_form, frame, frame_with_sub, frame_with_swipes, group, home, home_around_line,
+    leave_room_underneath, list_head, listing_with, notice, overlay_presence, panes, pictures,
+    provide_keyboard_accessory, quiet_search, result_frame_with, result_sheet_stack, room_above, room_below, row,
+    search_field, sheet_page_body, side_list, side_search, stack, stacked, toast, waiting,
 };
 pub(crate) use line::{
     Adding, AgentMenu, Along, BranchChoice, BranchMenu, ChatMachine, Choosable, Choosing, Computer, ContextMeter,
@@ -84,7 +85,7 @@ pub(crate) use widgets::agents::{AgentRow, agent_list, agent_split};
 pub(crate) use widgets::glow::{HostGlowInput, border_glow, resolve_glow};
 pub(crate) use widgets::key_recorder::{
     binding_chips, controller_connected_banner, key_recorder, quick_bind_overlay, remote_connected_banner,
-    remote_hud_overlay, remote_mode_indicator,
+    remote_hud_overlay, remote_mode_hint_strip, remote_mode_pill,
 };
 pub(crate) use widgets::open::open_in;
 pub(crate) use widgets::plugins::{
@@ -96,5 +97,6 @@ pub(crate) use widgets::quota::{
 };
 pub(crate) use widgets::terminal::{
     MinimapPulse, TerminalDockTab, TerminalMiniPane, terminal_minimap_hud, terminal_stack_icon, terminal_tab_dock,
+    terminal_tab_switcher,
 };
 pub(crate) use widgets::tunnels::{TunnelRow, tunnels_card};

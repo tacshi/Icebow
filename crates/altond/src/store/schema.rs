@@ -141,6 +141,9 @@ CREATE TABLE IF NOT EXISTS session_roles (
     parent_session_id INTEGER NOT NULL,
     role TEXT NOT NULL,
     child_session_id INTEGER NOT NULL,
+    parent_seen_seq INTEGER NOT NULL DEFAULT 0,
+    context_mode TEXT NOT NULL DEFAULT 'auto',
+    last_diff_hash TEXT NOT NULL DEFAULT '',
     PRIMARY KEY (parent_session_id, role)
 );
 CREATE TABLE IF NOT EXISTS session_github_links (
@@ -237,6 +240,9 @@ const COLUMN_MIGRATIONS: &[(&str, &str, &str)] = &[
     ("sessions", "draft", "TEXT"),
     ("sessions", "recovery", "TEXT"),
     ("session_github_links", "linked_turn", "INTEGER NOT NULL DEFAULT 0"),
+    ("session_roles", "parent_seen_seq", "INTEGER NOT NULL DEFAULT 0"),
+    ("session_roles", "context_mode", "TEXT NOT NULL DEFAULT 'auto'"),
+    ("session_roles", "last_diff_hash", "TEXT NOT NULL DEFAULT ''"),
 ];
 
 pub(super) fn migrate(tx: &Transaction<'_>) -> rusqlite::Result<()> {

@@ -65,8 +65,8 @@ impl Of {
     }
 }
 
-/// What the person did with a notice: opened its session, answered its request, or opened it to
-/// see its host's screen.
+/// What the person did with a notice: opened its session, answered its request, opened it to see
+/// its host's screen, or opened its host's Rex terminal inspector.
 #[derive(Debug, Clone, PartialEq, Eq)]
 enum Heard {
     Open {
@@ -218,11 +218,7 @@ fn act(desk: Desk, heard: Heard, reveal: impl Fn()) {
         Heard::Look { of } => {
             if let Some(host) = of.host(desk) {
                 desk.show(&host);
-                if !untracked(|| host.asking()) && untracked(|| host.rex_blocked_count() > 0 || host.rex_shown()) {
-                    desk.request_rex();
-                } else {
-                    super::looking::look_at(desk, host);
-                }
+                super::looking::look_at(desk, host);
                 reveal();
             }
         }

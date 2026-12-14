@@ -28,6 +28,8 @@ struct Agent {
     model: String,
     model_sets: u32,
     mode: String,
+    effort: String,
+    has_effort: bool,
     predicts: bool,
     compacts: bool,
     tasks: bool,
@@ -67,6 +69,7 @@ const ANTIGRAVITY: &str = "--antigravity";
 const NO_MODELS: &str = "--no-models";
 const V2: &str = "--v2";
 const STRICT_V1: &str = "--strict-v1";
+const EFFORT: &str = "--effort";
 const SIGN_IN_AT: &str = "--sign-in-at";
 
 fn kept(session: &str) -> std::path::PathBuf {
@@ -135,24 +138,52 @@ fn path_of(uri: &str) -> String {
 }
 
 fn config_options(model: &str, mode: &str) -> Value {
+    config_options_for(model, mode, false)
+}
+
+fn config_options_with_effort(model: &str, mode: &str, effort: Option<&str>, v2: bool) -> Value {
     let choice = |value: &str, name: &str, about: &str| json!({ "value": value, "name": name, "description": about });
-    json!([
-        {
-            "id": "model", "name": "Model", "description": "Which model answers", "category": "model",
-            "type": "select", "currentValue": model,
-            "options": [choice("default", "Default", "The one recommended"), choice("large", "Large", "Slower, for hard work")]
-        },
-        {
-            "id": "mode", "name": "Mode", "description": "How much it asks before it acts", "category": "mode",
-            "type": "select", "currentValue": mode,
+    let id_key = if v2 { "configId" } else { "id" };
+    let mut items = Vec::new();
+    // Deliberately list `thought_level` ahead of `model` when enabled so tests exercise
+    // model-before-effort ordering against providers that reset effort on model switches.
+    if let Some(effort) = effort {
+        items.push(json!({
+            id_key: "thought_level", "name": "Reasoning effort", "description": "How hard it thinks",
+            "category": "thought_level", "type": "select", "currentValue": effort,
             "options": [
-                choice("ask", "Ask first", "Asks before it changes anything"),
-                choice("plan", "Plan only", "Changes nothing"),
-                choice("auto", "Auto", "Asks only before what looks risky"),
-                choice("bypass", "Bypass", "Never asks")
+                choice("low", "Low", "Fastest replies"),
+                choice("medium", "Medium", "Balanced reasoning"),
+                choice("high", "High", "Deepest reasoning")
             ]
-        }
-    ])
+        }));
+    }
+    items.push(json!({
+        id_key: "model", "name": "Model", "description": "Which model answers", "category": "model",
+        "type": "select", "currentValue": model,
+        "options": [choice("default", "Default", "The one recommended"), choice("large", "Large", "Slower, for hard work")]
+    }));
+    items.push(json!({
+        id_key: "mode", "name": "Mode", "description": "How much it asks before it acts", "category": "mode",
+        "type": "select", "currentValue": mode,
+        "options": [
+            choice("ask", "Ask first", "Asks before it changes anything"),
+            choice("plan", "Plan only", "Changes nothing"),
+            choice("auto", "Auto", "Asks only before what looks risky"),
+            choice("bypass", "Bypass", "Never asks")
+        ]
+    }));
+    Value::Array(items)
+}
+
+fn config_options_for(model: &str, mode: &str, v2: bool) -> Value {
+    config_options_with_effort(model, mode, None, v2)
+}
+
+fn valid_v2_mcp_servers(params: &Value) -> bool {
+    params["mcpServers"]
+        .as_array()
+        .is_none_or(|all| all.iter().all(|server| matches!(server["type"].as_str(), Some("stdio" | "http" | "acp"))))
 }
 
 /// Claude's choices on a plan, in the order its adapter gives them: each "once" first.
@@ -755,7 +786,11 @@ test tides ... ok
             let (kind, data) = (picture["mimeType"].as_str().unwrap_or_default(), picture["data"].as_str());
             self.says(&format!("\n\nShown a picture: {kind}, {} letters.", data.map_or(0, str::len)));
         }
-        if (self.model.as_str(), self.mode.as_str()) != ("default", "ask") {
+        if self.has_effort {
+            if (self.model.as_str(), self.mode.as_str(), self.effort.as_str()) != ("default", "ask", "high") {
+                self.says(&format!("\n\nSet to: model {}, mode {}, effort {}.", self.model, self.mode, self.effort));
+            }
+        } else if (self.model.as_str(), self.mode.as_str()) != ("default", "ask") {
             self.says(&format!("\n\nSet to: model {}, mode {}.", self.model, self.mode));
         }
         answer(id, json!({ "stopReason": "end_turn" }));
@@ -932,9 +967,10 @@ test tides ... ok
         if !self.terminal_auth || self.signs_in.is_none() {
             return json!([]);
         }
+        let id_key = if self.v2 { "methodId" } else { "id" };
         json!([
-            { "id": "scripted-key", "name": "Key", "description": "Not one Alton runs" },
-            { "id": "scripted-login", "name": "Scripted account", "description": "Signs in from a terminal",
+            { id_key: "scripted-key", "name": "Key", "description": "Not one Alton runs" },
+            { id_key: "scripted-login", "name": "Scripted account", "description": "Signs in from a terminal",
               "type": "terminal", "args": [LOGIN] },
         ])
     }
@@ -947,9 +983,9 @@ test tides ... ok
                     "protocolVersion": 2,
                     "capabilities": {
                         "session": {
-                            "prompt": { "image": true },
+                            "prompt": { "image": {} },
+                            "mcp": { "stdio": {} },
                             "additionalDirectories": {},
-                            "load": {},
                             "fork": {}
                         }
                     },
@@ -1008,7 +1044,17 @@ test tides ... ok
                 "status": "completed"
             }));
         }
+        let mut past = remembered(&self.session);
+        let prior = past.join(", ");
+        past.push(asked.clone());
+        remember(&self.session, &past);
         let reply_id = format!("agent-{}", self.turns);
+        let mode_line = format!(
+            "{}Set to: model {}, mode {}.",
+            if self.resumed { format!("Resumed (remembered: {prior}). ") } else { String::new() },
+            self.model,
+            self.mode
+        );
         self.update(json!({
             "sessionUpdate": "agent_message_chunk",
             "messageId": reply_id,
@@ -1017,7 +1063,7 @@ test tides ... ok
         self.update(json!({
             "sessionUpdate": "agent_message",
             "messageId": reply_id,
-            "content": [{ "type": "text", "text": format!("**V2 reply.** Handled: {asked}") }]
+            "content": [{ "type": "text", "text": format!("**V2 reply.** Handled: {asked}. {mode_line}") }]
         }));
         self.update(json!({ "sessionUpdate": "state_update", "state": "idle", "stopReason": "end_turn" }));
     }
@@ -1130,10 +1176,14 @@ test tides ... ok
                 self.hello(id);
             }
             Some("session/new") => {
+                if self.v2 && !valid_v2_mcp_servers(params) {
+                    let error = json!({ "code": -32602, "message": "Invalid params" });
+                    return send(&json!({ "jsonrpc": "2.0", "id": id, "error": error }));
+                }
                 if self.opened {
                     let aside = format!("{}-aside", self.session);
                     self.aside = Some(aside.clone());
-                    let options = config_options(&self.model, "ask");
+                    let options = config_options_for(&self.model, "ask", self.v2);
                     answer(id, json!({ "sessionId": aside, "configOptions": options }));
                     self.update_for(&aside, json!({ "sessionUpdate": "session_info_update", "title": "Aside Title" }));
                     self.update_for(
@@ -1149,8 +1199,9 @@ test tides ... ok
                     return send(&json!({ "jsonrpc": "2.0", "id": id, "error": error }));
                 }
                 let options = if self.no_models {
+                    let id_key = if self.v2 { "configId" } else { "id" };
                     json!([{
-                        "id": "mode", "name": "Mode", "description": "How much it asks before it acts",
+                        id_key: "mode", "name": "Mode", "description": "How much it asks before it acts",
                         "category": "mode", "type": "select", "currentValue": self.mode,
                         "options": [
                             { "value": "ask", "name": "Ask first", "description": "Asks before it changes anything" },
@@ -1158,16 +1209,36 @@ test tides ... ok
                         ]
                     }])
                 } else {
-                    config_options(&self.model, &self.mode)
+                    config_options_with_effort(
+                        &self.model,
+                        &self.mode,
+                        self.has_effort.then_some(self.effort.as_str()),
+                        self.v2,
+                    )
                 };
-                answer(id, json!({ "sessionId": self.session, "configOptions": options }));
                 let commands = [
                     json!({ "name": "compact", "description": "Sum up the session so far", "input": null }),
                     json!({ "name": "review", "description": "Review the changes", "input": { "hint": "what to review" } }),
                 ];
-                self.update(json!({ "sessionUpdate": "available_commands_update", "availableCommands": commands }));
+                if self.v2 {
+                    answer(
+                        id,
+                        json!({
+                            "sessionId": self.session,
+                            "configOptions": options,
+                            "availableCommands": commands
+                        }),
+                    );
+                } else {
+                    answer(id, json!({ "sessionId": self.session, "configOptions": options }));
+                    self.update(json!({ "sessionUpdate": "available_commands_update", "availableCommands": commands }));
+                }
             }
             Some("session/set_config_option") => {
+                if self.v2 && params["type"].as_str() != Some("id") {
+                    let error = json!({ "code": -32602, "message": "Invalid params" });
+                    return send(&json!({ "jsonrpc": "2.0", "id": id, "error": error }));
+                }
                 let value = params["value"].as_str().unwrap_or_default().to_owned();
                 match (params["configId"].as_str(), value.as_str()) {
                     (Some("model"), _) if self.no_models => {
@@ -1177,14 +1248,28 @@ test tides ... ok
                     (Some("model"), "default" | "large") => {
                         self.model = value;
                         self.model_sets += 1;
+                        if self.has_effort {
+                            self.effort = "high".to_owned();
+                        }
                     }
+                    (Some("thought_level"), "low" | "medium" | "high") if self.has_effort => self.effort = value,
                     (Some("mode"), "ask" | "plan" | "auto" | "bypass") => self.mode = value,
                     _ => {
                         let error = json!({ "code": -32602, "message": "not a value this option takes" });
                         return send(&json!({ "jsonrpc": "2.0", "id": id, "error": error }));
                     }
                 }
-                answer(id, json!({ "configOptions": config_options(&self.model, &self.mode) }));
+                answer(
+                    id,
+                    json!({
+                        "configOptions": config_options_with_effort(
+                            &self.model,
+                            &self.mode,
+                            self.has_effort.then_some(self.effort.as_str()),
+                            self.v2
+                        )
+                    }),
+                );
                 if params["configId"] == "model"
                     && std::mem::take(&mut self.switching)
                     && let Some(prompt) = self.waiting.take()
@@ -1196,11 +1281,33 @@ test tides ... ok
             Some("session/resume")
                 if params["sessionId"].as_str().is_some_and(|session| session.starts_with("scripted-")) =>
             {
+                if self.v2 && !valid_v2_mcp_servers(params) {
+                    let error = json!({ "code": -32602, "message": "Invalid params" });
+                    return send(&json!({ "jsonrpc": "2.0", "id": id, "error": error }));
+                }
                 self.opened = true;
                 self.place(params);
                 self.session = params["sessionId"].as_str().unwrap_or_default().to_owned();
                 self.resumed = true;
-                answer(id, json!({}));
+                if self.v2 {
+                    let commands = [
+                        json!({ "name": "compact", "description": "Sum up the session so far", "input": null }),
+                        json!({ "name": "review", "description": "Review the changes", "input": { "hint": "what to review" } }),
+                    ];
+                    answer(
+                        id,
+                        json!({
+                            "configOptions": config_options_for(&self.model, &self.mode, true),
+                            "availableCommands": commands
+                        }),
+                    );
+                } else {
+                    answer(id, json!({}));
+                }
+            }
+            Some("session/load") if self.v2 => {
+                let error = json!({ "code": -32601, "message": "\"Method not found\": session/load" });
+                send(&json!({ "jsonrpc": "2.0", "id": id, "error": error }));
             }
             Some("session/load")
                 if params["sessionId"].as_str().is_some_and(|session| session.starts_with("scripted-")) =>
@@ -1356,6 +1463,8 @@ fn main() {
         model: "default".to_owned(),
         model_sets: 0,
         mode: "ask".to_owned(),
+        effort: "high".to_owned(),
+        has_effort: false,
         predicts: false,
         compacts: false,
         tasks: false,
@@ -1379,6 +1488,7 @@ fn main() {
     agent.no_models = args.iter().any(|arg| arg == NO_MODELS);
     agent.v2 = args.iter().any(|arg| arg == V2);
     agent.strict_v1 = args.iter().any(|arg| arg == STRICT_V1);
+    agent.has_effort = args.iter().any(|arg| arg == EFFORT);
     let at = args.iter().position(|arg| arg == SIGN_IN_AT).and_then(|at| args.get(at + 1));
     agent.signs_in = at.map(std::path::PathBuf::from);
     if args.iter().any(|arg| arg == LOGIN) {

@@ -349,6 +349,7 @@ pub struct Offer {
 }
 
 const NAMED: f32 = 220.0;
+const OFFER_LIST_MAX_H: f32 = 240.0;
 
 /// Which offer of a list the keys choose: the one `at`, `by` stepping it, while `field` has the
 /// keyboard.
@@ -430,11 +431,13 @@ where
                     on_key_with("enter", takes, move |_| accept());
                 }
             });
-            view().pb_1p5().gap_0p5().border_b_1().border_color(|| theme().border).child(each(
-                offers,
-                |offer: &Offer| offer.key.clone(),
-                row,
-            ))
+            view().pb_1p5().border_b_1().border_color(|| theme().border).child(
+                scroll().max_h(px(OFFER_LIST_MAX_H)).label(does).child(view().gap_0p5().child(each(
+                    offers,
+                    |offer: &Offer| offer.key.clone(),
+                    row,
+                ))),
+            )
         },
     )
 }

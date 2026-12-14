@@ -355,7 +355,7 @@ fn start(desk: Desk, field: LineField) -> impl IntoElement {
         if !here.connected()
             && let Some(online) = desk.hosts().into_iter().find(Host::connected)
         {
-            desk.work_on(&online);
+            desk.chat_on(&online);
         } else {
             here.work_in_no_folder();
         }

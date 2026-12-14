@@ -19,7 +19,7 @@ use super::{super::panels::rex, chrome::any_rex_shown};
 use crate::{
     desk::{Desk, Listed, begun as session_begun},
     host::Host,
-    keybindings::{ActionId, Keybindings, RemoteMode, RemoteNavHandlers, RemoteNavPriority},
+    keybindings::{ActionId, Keybindings, RemoteMode, RemoteNavHandlers, RemoteNavPriority, RemoteNavZone},
     timeline::brief,
     ui::{
         Act, Corner, Face, Icon, Ink, Origin, RowSwipes, STRONG, SessionRow, Size, SwipeAct, SwipeTone, Tone, Type,
@@ -81,7 +81,7 @@ impl RemoteSidebarNav {
     }
 
     fn active(self) -> bool {
-        self.kb.remote_mode() == RemoteMode::Navigate
+        self.kb.remote_mode() == RemoteMode::Navigate && self.kb.remote_nav_zone() == RemoteNavZone::Sidebar
     }
 
     fn is_focused(self, key: &NavKey) -> bool {
@@ -383,6 +383,12 @@ fn build_inbox(
             },
         ))
         .child(when(
+            move || all_sessions.with(Vec::is_empty) && !any_rex_shown(desk),
+            move || label("No sessions yet", Type::Meta).px_3p5().py_2().text_color(|| theme().muted_foreground),
+        ));
+    let folds = view()
+        .gap_3()
+        .child(when(
             move || idle_rex_count() > 0,
             move || {
                 group(
@@ -395,22 +401,18 @@ fn build_inbox(
             },
         ))
         .child(when(
-            move || all_sessions.with(Vec::is_empty) && !any_rex_shown(desk),
-            move || label("No sessions yet", Type::Meta).px_3p5().py_2().text_color(|| theme().muted_foreground),
+            move || count(settled)() > 0,
+            move || {
+                let open = move || desk.settled_open().get();
+                fold(
+                    "Settled",
+                    count(settled),
+                    open,
+                    move || desk.settled_open().update(|open| *open = !*open),
+                    capped_rows(settled_shown, show_all_settled),
+                )
+            },
         ));
-    let folds = view().gap_3().child(when(
-        move || count(settled)() > 0,
-        move || {
-            let open = move || desk.settled_open().get();
-            fold(
-                "Settled",
-                count(settled),
-                open,
-                move || desk.settled_open().update(|open| *open = !*open),
-                capped_rows(settled_shown, show_all_settled),
-            )
-        },
-    ));
     let found = computed(move || desk.found());
     let found_rex = computed(move || {
         let query = desk.searching()?;
@@ -639,7 +641,11 @@ fn build_inbox(
         let open_repos_for_right = Rc::clone(&open_repos);
         kb.register_remote_nav(
             RemoteNavPriority::Surface,
-            move || kb.remote_mode() == RemoteMode::Navigate && !desk.glancing(),
+            move || {
+                kb.remote_mode() == RemoteMode::Navigate
+                    && kb.remote_nav_zone() == RemoteNavZone::Sidebar
+                    && !desk.glancing()
+            },
             RemoteNavHandlers {
                 up: Some(Rc::new(move || step_nav(-1))),
                 down: Some(Rc::new(move || step_nav(1))),
@@ -647,7 +653,7 @@ fn build_inbox(
                     let items = nav_items.get_untracked();
                     if nav.current_or_first(&items) == Some(NavKey::NewInRepo) {
                         open_repos_for_right();
-                    } else {
+                    } else if !kb.step_remote_zone(1) {
                         kb.set_remote_mode(RemoteMode::Session);
                     }
                     true
@@ -1234,6 +1240,7 @@ mod tests {
                 parent: SessionId("w0".into()),
                 access: alton_proto::SidecarAccess::ReadOnly,
                 model: None,
+                effort: None,
             }),
             ..done.clone()
         };
@@ -1291,6 +1298,7 @@ mod tests {
                 parent: SessionId("w-work-new".into()),
                 access: alton_proto::SidecarAccess::ReadOnly,
                 model: None,
+                effort: None,
             }),
             ..mk("w-sidecar", SessionState::Done, false, false, 51)
         };

@@ -1538,6 +1538,157 @@ mod sidecars {
     }
 
     #[test]
+    fn consult_current_main_provider_applies_model_override_without_touching_main() {
+        let home = home("sidecars-same-provider");
+        let _host = sidecar_host(&home);
+        let (client, updates) = device(&home);
+        connected(&updates);
+
+        // Start a normal Main session with Builder (this primes Builder's advertised model choices).
+        assert!(client.send("Start main work", &[], None, None));
+        let parent = until(&updates, |u| match u {
+            Update::Started(id) => Some(id.clone()),
+            _ => None,
+        });
+        sessions_when(&updates, |list| list.iter().any(|s| s.id == parent && s.state == SessionState::Done));
+
+        // Consult the SAME provider (@builder) with a different model (`large`).
+        let consulted = alton_client::ask_once(
+            &home,
+            Call::Consult(ConsultSidecar {
+                session: Some(parent.clone()),
+                agent: "builder".into(),
+                model: Some("large".into()),
+                context_mode: SidecarContextMode::RepoOnly,
+                text: "Second opinion with large model".into(),
+                wait_seconds: Some(30),
+                ..ConsultSidecar::default()
+            }),
+        )
+        .unwrap();
+        assert_eq!(consulted["state"], "done");
+        let child_id = consulted["child"].as_str().unwrap().to_owned();
+        assert_ne!(child_id, parent.0, "consulting current provider must spawn a separate sidecar");
+        let reply = consulted["reply"].as_str().unwrap_or_default();
+        assert!(reply.contains("Set to: model large,"), "{reply}");
+
+        // Main session stays untouched (still 1 turn, no sidecar model leaked into Main).
+        let list =
+            sessions_when(&updates, |list| list.iter().any(|s| s.id.0 == child_id && s.state == SessionState::Done));
+        let parent_sum = list.iter().find(|s| s.id == parent).unwrap();
+        let child_sum = list.iter().find(|s| s.id.0 == child_id).unwrap();
+        assert_eq!(parent_sum.turns, 1, "consulting @builder must not wake main session");
+        assert!(parent_sum.chosen.is_empty(), "sidecar model override must not leak to main session");
+        assert_eq!(child_sum.agent, "Builder");
+        assert_eq!(child_sum.role.as_ref().and_then(|r| r.model.as_deref()), Some("Large"));
+    }
+
+    #[test]
+    fn consult_current_main_provider_applies_effort_alone_and_with_model_without_touching_main() {
+        let home = home("sidecars-same-provider-effort");
+        let mut cmd = scripted_agent();
+        cmd.push("--effort".into());
+        let builder =
+            KnownAgent { id: "builder-acp".into(), name: "Builder".into(), command: cmd, found: true, listed: None };
+        let _host = altond::start(Config {
+            home: home.clone(),
+            pace: Duration::from_millis(5),
+            agent: None,
+            agents: vec![builder],
+            editors: Vec::new(),
+            tool: None,
+            link: false,
+            relays: Some(alton_link::Relays::Off),
+        })
+        .unwrap();
+        let (client, updates) = device(&home);
+        connected(&updates);
+
+        // Start a Main session with Builder (primes advertised `thought_level` + `model` options).
+        assert!(client.send("Start main work", &[], None, None));
+        let parent = until(&updates, |u| match u {
+            Update::Started(id) => Some(id.clone()),
+            _ => None,
+        });
+        sessions_when(&updates, |list| list.iter().any(|s| s.id == parent && s.state == SessionState::Done));
+
+        // 1. Change ONLY effort (`low`) on the current provider without changing model.
+        let low_only = alton_client::ask_once(
+            &home,
+            Call::Consult(ConsultSidecar {
+                session: Some(parent.clone()),
+                agent: "builder".into(),
+                effort: Some("low".into()),
+                context_mode: SidecarContextMode::RepoOnly,
+                text: "Quick pass with low effort".into(),
+                wait_seconds: Some(30),
+                ..ConsultSidecar::default()
+            }),
+        )
+        .unwrap();
+        assert_eq!(low_only["state"], "done");
+        assert_eq!(low_only["effort"], "Low");
+        let child_id = low_only["child"].as_str().unwrap().to_owned();
+        assert_ne!(child_id, parent.0);
+        let reply = low_only["reply"].as_str().unwrap_or_default();
+        assert!(reply.contains("Set to: model default, mode ask, effort low."), "{reply}");
+
+        // 2. Change BOTH model (`large`) AND effort (`medium`) on the reused sidecar. Even though
+        // the scripted agent lists `thought_level` before `model` and resets effort on model change,
+        // model must be applied first so effort `medium` sticks.
+        let both = alton_client::ask_once(
+            &home,
+            Call::Consult(ConsultSidecar {
+                session: Some(parent.clone()),
+                agent: "builder".into(),
+                model: Some("large".into()),
+                effort: Some("medium".into()),
+                context_mode: SidecarContextMode::RepoOnly,
+                text: "Deeper pass with large + medium".into(),
+                wait_seconds: Some(30),
+                ..ConsultSidecar::default()
+            }),
+        )
+        .unwrap();
+        assert_eq!(both["state"], "done");
+        assert_eq!(both["model"], "Large");
+        assert_eq!(both["effort"], "Medium");
+        assert_eq!(both["child"].as_str(), Some(child_id.as_str()));
+        let reply = both["reply"].as_str().unwrap_or_default();
+        assert!(reply.contains("Set to: model large, mode ask, effort medium."), "{reply}");
+
+        // 3. Change effort back up to `high` on the reused sidecar.
+        let high = alton_client::ask_once(
+            &home,
+            Call::Consult(ConsultSidecar {
+                session: Some(parent.clone()),
+                agent: "builder".into(),
+                effort: Some("high".into()),
+                context_mode: SidecarContextMode::RepoOnly,
+                text: "Full reasoning pass".into(),
+                wait_seconds: Some(30),
+                ..ConsultSidecar::default()
+            }),
+        )
+        .unwrap();
+        assert_eq!(high["state"], "done");
+        assert_eq!(high["effort"], "High");
+        let reply = high["reply"].as_str().unwrap_or_default();
+        assert!(reply.contains("Set to: model large, mode ask, effort high."), "{reply}");
+
+        // Main session stays untouched.
+        let list = sessions_when(&updates, |list| {
+            list.iter().any(|s| s.id.0 == child_id && s.turns == 3 && s.state == SessionState::Done)
+        });
+        let parent_sum = list.iter().find(|s| s.id == parent).unwrap();
+        let child_sum = list.iter().find(|s| s.id.0 == child_id).unwrap();
+        assert_eq!(parent_sum.turns, 1, "consulting @builder must not wake main session");
+        assert!(parent_sum.chosen.is_empty(), "sidecar effort/model overrides must not leak to main");
+        assert_eq!(child_sum.role.as_ref().and_then(|r| r.model.as_deref()), Some("Large"));
+        assert_eq!(child_sum.role.as_ref().and_then(|r| r.effort.as_deref()), Some("High"));
+    }
+
+    #[test]
     fn sync_config_merges_instructions_and_own_words() {
         let mac_home = home("sync-mac");
         let pc_home = home("sync-pc");
@@ -1704,6 +1855,152 @@ mod sidecars {
             _ => None,
         });
         assert!(!told_s3.contains("Observed context from other sessions"), "{told_s3}");
+    }
+
+    #[test]
+    fn sidecar_syncs_main_followups_from_right_stage_and_supports_read_main() {
+        let home = home("sidecars-main-followup");
+        let _host = sidecar_host(&home);
+        let (client, updates) = device(&home);
+        connected(&updates);
+
+        // Turn 1 in Main.
+        assert!(client.send("Draft Goals design v1", &[], None, None));
+        let parent = until(&updates, |u| match u {
+            Update::Started(id) => Some(id.clone()),
+            _ => None,
+        });
+        sessions_when(&updates, |list| {
+            list.iter().any(|s| s.id == parent && s.turns == 1 && s.state == SessionState::Done)
+        });
+
+        // Open @second sidecar (Auto mode).
+        let first = alton_client::ask_once(
+            &home,
+            Call::Consult(ConsultSidecar {
+                session: Some(parent.clone()),
+                agent: "second".into(),
+                text: "Review v1".into(),
+                wait_seconds: Some(30),
+                ..ConsultSidecar::default()
+            }),
+        )
+        .unwrap();
+        let child = alton_proto::SessionId(first["child"].as_str().unwrap().to_owned());
+        assert_eq!(first["state"], "done");
+
+        // Turn 2 in Main: user shares sidecar's critique and Main updates its proposal.
+        let quote = Quote::sidecar("second", "Sidecar critique already in sidecar thread.");
+        assert!(client.does(Call::Send(Saying {
+            session: Some(parent.clone()),
+            text: "Revised proposal: Option 2 with bundled plugin".into(),
+            about: vec![quote],
+            ..Saying::default()
+        })));
+        sessions_when(&updates, |list| {
+            list.iter().any(|s| s.id == parent && s.turns == 2 && s.state == SessionState::Done)
+        });
+
+        // Follow up directly in Right Stage (plain Call::Send to the sidecar session).
+        assert!(client.watch(&child));
+        assert!(client.does(Call::Send(Saying {
+            session: Some(child.clone()),
+            text: "Read the updated proposal".into(),
+            ..Saying::default()
+        })));
+        sessions_when(&updates, |list| {
+            list.iter().any(|s| s.id == child && s.turns == 2 && s.state == SessionState::Done)
+        });
+        let read_after_right_stage = alton_client::ask_once(
+            &home,
+            Call::ReadSidecar { session: parent.clone(), agent: "second".into(), include_history: false },
+        )
+        .unwrap();
+        let reply2 = read_after_right_stage["latest"].as_str().unwrap_or_default();
+        assert!(reply2.contains("Updates in main session since your last turn:"), "{reply2}");
+        assert!(reply2.contains("Option 2 with bundled plugin"), "{reply2}");
+        let (user_section, _) = reply2.split_once("Main session replied:").unwrap_or((reply2, ""));
+        assert!(user_section.contains("[Quoted your earlier reply]"), "{reply2}");
+        assert!(!user_section.contains("Sidecar critique already in sidecar thread."), "{reply2}");
+        assert!(reply2.contains("Read the updated proposal"), "{reply2}");
+
+        // Another Right Stage follow-up while Main has not changed should not re-inject the old delta.
+        assert!(client.does(Call::Send(Saying {
+            session: Some(child.clone()),
+            text: "Any edge cases?".into(),
+            ..Saying::default()
+        })));
+        sessions_when(&updates, |list| {
+            list.iter().any(|s| s.id == child && s.turns == 3 && s.state == SessionState::Done)
+        });
+        let read_no_delta = alton_client::ask_once(
+            &home,
+            Call::ReadSidecar { session: parent.clone(), agent: "second".into(), include_history: false },
+        )
+        .unwrap();
+        let reply3 = read_no_delta["latest"].as_str().unwrap_or_default();
+        assert!(!reply3.contains("Updates in main session since your last turn:"), "{reply3}");
+        assert!(reply3.contains("Any edge cases?"), "{reply3}");
+
+        // MCP read_main returns Main's latest reply and history for a sidecar, and found:false for Main itself.
+        let main_from_sidecar =
+            alton_client::ask_once(&home, Call::ReadMain { session: child.clone(), include_history: true }).unwrap();
+        assert_eq!(main_from_sidecar["found"], true);
+        assert_eq!(main_from_sidecar["session"], parent.0);
+        assert!(
+            main_from_sidecar["latest"].as_str().unwrap_or_default().contains("Option 2 with bundled plugin"),
+            "{main_from_sidecar}"
+        );
+        assert!(main_from_sidecar["history"].as_array().is_some_and(|h| h.len() >= 3), "{main_from_sidecar}");
+
+        let main_from_parent =
+            alton_client::ask_once(&home, Call::ReadMain { session: parent.clone(), include_history: false }).unwrap();
+        assert_eq!(main_from_parent["found"], false);
+
+        // Explicit RepoOnly sidecar does not auto-inject Main chat deltas on follow-up.
+        assert!(client.does(Call::ResetSidecar { session: parent.clone(), agent: "second".into() }));
+        sessions_when(&updates, |list| list.iter().any(|s| s.id == child && s.archived));
+
+        let ro_first = alton_client::ask_once(
+            &home,
+            Call::Consult(ConsultSidecar {
+                session: Some(parent.clone()),
+                agent: "second".into(),
+                context_mode: SidecarContextMode::RepoOnly,
+                text: "Unbiased check".into(),
+                wait_seconds: Some(30),
+                ..ConsultSidecar::default()
+            }),
+        )
+        .unwrap();
+        let ro_child = alton_proto::SessionId(ro_first["child"].as_str().unwrap().to_owned());
+
+        assert!(client.does(Call::Send(Saying {
+            session: Some(parent.clone()),
+            text: "Secret main framing".into(),
+            ..Saying::default()
+        })));
+        sessions_when(&updates, |list| {
+            list.iter().any(|s| s.id == parent && s.turns == 3 && s.state == SessionState::Done)
+        });
+
+        assert!(client.does(Call::Send(Saying {
+            session: Some(ro_child.clone()),
+            text: "Check again".into(),
+            ..Saying::default()
+        })));
+        sessions_when(&updates, |list| {
+            list.iter().any(|s| s.id == ro_child && s.turns == 2 && s.state == SessionState::Done)
+        });
+        let ro_reply = alton_client::ask_once(
+            &home,
+            Call::ReadSidecar { session: parent.clone(), agent: "second".into(), include_history: false },
+        )
+        .unwrap();
+        assert!(
+            !ro_reply["latest"].as_str().unwrap_or_default().contains("Secret main framing"),
+            "RepoOnly sidecar must not auto-inject Main chat: {ro_reply}"
+        );
     }
 }
 

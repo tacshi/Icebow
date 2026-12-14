@@ -540,16 +540,24 @@ impl Desk {
         self.shown.set(host.place().home().clone());
     }
 
+    /// Switches the active computer to `host` for composing a new session, preserving any chosen
+    /// projects that also exist on `host` and falling back to Just chat otherwise.
     pub(crate) fn work_on(&self, host: &Host) {
         if untracked(|| !host.connected()) {
             self.pinned_offline.replace(Some(host.place().home().clone()));
         } else {
             self.pinned_offline.replace(None);
         }
-        if untracked(|| self.current()) != *host {
+        let before = untracked(|| self.current());
+        if before != *host {
+            let matched = untracked(|| {
+                let chosen = before.chosen_projects();
+                let target: Vec<Project> = host.projects_by_recent().into_iter().map(|(project, _)| project).collect();
+                matching_projects(&chosen, &target)
+            });
             batch(|| {
                 host.close_session();
-                host.work_in_no_folder();
+                host.work_in_projects(matched);
                 self.show(host);
             });
         }
@@ -694,6 +702,7 @@ impl Desk {
             .filter(|listed| {
                 listed.session.role.is_none()
                     && !listed.session.archived
+                    && !listed.session.settled
                     && (listed.session.state == alton_proto::SessionState::Waiting || listed.session.request.is_some())
             })
             .collect();
@@ -708,24 +717,17 @@ impl Desk {
         true
     }
 
-    /// Steps to the next (`dir = 1`) or previous (`dir = -1`) non-archived session in the inbox.
+    /// Steps to the next (`dir = 1`) or previous (`dir = -1`) active (non-settled, non-archived)
+    /// session in the inbox, falling back to settled sessions only when no active sessions exist.
     pub(crate) fn step_session(&self, dir: isize) -> bool {
         let current = untracked(|| {
             let host = self.current();
             host.open_session().map(|s| (host.place().home().clone(), s.id))
         });
-        let list: Vec<Listed> = untracked(|| self.sessions())
-            .into_iter()
-            .filter(|listed| listed.session.role.is_none() && !listed.session.archived)
-            .collect();
-        if list.is_empty() {
+        let list = untracked(|| self.sessions());
+        let Some(target) = pick_step_session(&list, current.as_ref(), dir, |l| l.key(), |l| &l.session) else {
             return false;
-        }
-        let next_idx = match current.as_ref().and_then(|cur| list.iter().position(|l| l.key() == *cur)) {
-            Some(pos) => (pos as isize + dir).rem_euclid(list.len() as isize) as usize,
-            None => 0,
         };
-        let target = &list[next_idx];
         self.open_on(&target.host, &target.session.id);
         true
     }
@@ -831,6 +833,80 @@ fn is_quota_link(link: &str) -> bool {
     let Some(head) = link.get(..QUOTA_LINK.len()) else { return false };
     head.eq_ignore_ascii_case(QUOTA_LINK)
         && link.as_bytes().get(QUOTA_LINK.len()).is_none_or(|b| matches!(b, b'?' | b'/' | b'#'))
+}
+
+fn pick_step_session<'a, T, K: PartialEq>(
+    sessions: &'a [T],
+    current: Option<&K>,
+    dir: isize,
+    key: impl Fn(&T) -> K,
+    summary: impl Fn(&T) -> &SessionSummary,
+) -> Option<&'a T> {
+    let eligible: Vec<&T> = sessions
+        .iter()
+        .filter(|item| {
+            let s = summary(item);
+            s.role.is_none() && !s.archived
+        })
+        .collect();
+    let active: Vec<&T> = eligible.iter().copied().filter(|item| !summary(item).settled).collect();
+    let list = if active.is_empty() { eligible } else { active };
+    if list.is_empty() {
+        return None;
+    }
+    let next_idx = match current.and_then(|cur| list.iter().position(|item| key(item) == *cur)) {
+        Some(pos) => (pos as isize + dir).rem_euclid(list.len() as isize) as usize,
+        None => 0,
+    };
+    Some(list[next_idx])
+}
+
+fn non_empty_repo(project: &Project) -> Option<&str> {
+    project.github_repo.as_deref().filter(|slug| !slug.is_empty())
+}
+
+fn repos_compatible(from: &Project, candidate: &Project) -> bool {
+    match (non_empty_repo(from), non_empty_repo(candidate)) {
+        (Some(a), Some(b)) => a.eq_ignore_ascii_case(b),
+        _ => true,
+    }
+}
+
+fn match_project(from: &Project, target: &[Project]) -> Option<ProjectId> {
+    if let Some(slug) = non_empty_repo(from) {
+        let same_repo: Vec<&Project> =
+            target.iter().filter(|p| non_empty_repo(p).is_some_and(|s| s.eq_ignore_ascii_case(slug))).collect();
+        if let Some(found) = same_repo
+            .iter()
+            .find(|p| p.name == from.name)
+            .or_else(|| same_repo.iter().find(|p| p.name.eq_ignore_ascii_case(&from.name)))
+            .or_else(|| same_repo.first())
+        {
+            return Some(found.id.clone());
+        }
+    }
+    if from.name.is_empty() {
+        return None;
+    }
+    target
+        .iter()
+        .find(|p| p.name == from.name && repos_compatible(from, p))
+        .or_else(|| target.iter().find(|p| p.name.eq_ignore_ascii_case(&from.name) && repos_compatible(from, p)))
+        .map(|p| p.id.clone())
+}
+
+/// Maps `chosen` projects from the previous computer onto matching projects on the target computer
+/// (ordered by recency), preferring GitHub repository slug matches and falling back to project name.
+fn matching_projects(chosen: &[Project], target: &[Project]) -> Vec<ProjectId> {
+    let mut matched = Vec::new();
+    for project in chosen {
+        if let Some(id) = match_project(project, target)
+            && !matched.contains(&id)
+        {
+            matched.push(id);
+        }
+    }
+    matched
 }
 
 #[cfg(test)]

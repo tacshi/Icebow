@@ -776,14 +776,26 @@ pub(super) fn running(host: Host, gh: github::Open, id: SessionId) -> impl IntoE
     let dev_servers = each(
         move || servers.get(),
         |shell: &Shell| shell.id.clone(),
-        move |entry, _| {
+        move |entry, idx| {
             let says = move || SharedString::from(entry.with(dev_server_chip_says));
-            running_chip(Running::Server, "Dev server", says, || None).test_id("dev-server-chip").on_press(move || {
+            let open_server = move || {
                 entry.with_untracked(|shell| {
                     let url = shell.dev_server.as_ref().and_then(|s| s.preview_url());
                     open_dev_server(desk, host, Some(id.get()), &shell.id, url.as_deref(), shell.ended.is_none());
                 });
-            })
+            };
+            let focus = crate::keybindings::current_keybindings().map(|kb| {
+                let order = 100_u16.saturating_add(idx.get_untracked().min(99) as u16);
+                kb.register_remote_focus(crate::keybindings::RemoteNavZone::Session, 1, order, false, move || {
+                    open_server();
+                    kb.focus_remote_zone(crate::keybindings::RemoteNavZone::Stage);
+                    true
+                })
+            });
+            running_chip(Running::Server, "Dev server", says, || None)
+                .style_when(move || focus.is_some_and(|f| f.is_focused()), crate::ui::remote_focus_ring)
+                .test_id("dev-server-chip")
+                .on_press(open_server)
         },
     );
     let tasks = computed(move || of().map(|session| session.tasks).unwrap_or_default());
@@ -799,7 +811,15 @@ pub(super) fn running(host: Host, gh: github::Open, id: SessionId) -> impl IntoE
             });
             let says = move || SharedString::from(tasks.with(|tasks| running_says(tasks)).unwrap_or_default());
             let lasted = move || tasks.with(|tasks| running_for(tasks, now.get() as u64)).map(SharedString::from);
+            let focus = crate::keybindings::current_keybindings().map(|kb| {
+                kb.register_remote_focus(crate::keybindings::RemoteNavZone::Session, 1, 200, false, move || {
+                    host.open_background(&id.get());
+                    kb.set_remote_mode(crate::keybindings::RemoteMode::Session);
+                    true
+                })
+            });
             running_chip(Running::Task, "In the background", says, lasted)
+                .style_when(move || focus.is_some_and(|f| f.is_focused()), crate::ui::remote_focus_ring)
                 .test_id("in-background")
                 .on_press(move || host.open_background(&id.get()))
         },
@@ -817,15 +837,25 @@ pub(super) fn running(host: Host, gh: github::Open, id: SessionId) -> impl IntoE
         move || {
             let says =
                 move || SharedString::from(branch_ci.with(|ci| ci.as_ref().map(checks_running)).unwrap_or_default());
-            running_chip(Running::Checks, "Checks", says, || None).on_press(move || {
+            let open_this = move || {
                 branch_ci.with_untracked(|ci| open_checks(ci.as_ref()));
-            })
+            };
+            let focus = crate::keybindings::current_keybindings().map(|kb| {
+                kb.register_remote_focus(crate::keybindings::RemoteNavZone::Session, 1, 300, false, move || {
+                    open_this();
+                    kb.set_remote_mode(crate::keybindings::RemoteMode::Session);
+                    true
+                })
+            });
+            running_chip(Running::Checks, "Checks", says, || None)
+                .style_when(move || focus.is_some_and(|f| f.is_focused()), crate::ui::remote_focus_ring)
+                .on_press(open_this)
         },
     );
     let pr_chips = each(
         move || prs.get(),
         |pr: &GitHubLink| (pr.repo.clone(), pr.number),
-        move |entry, _| {
+        move |entry, idx| {
             let pr_number = entry.with_untracked(|pr| pr.number);
             let is_running = computed(move || {
                 ci.with(|ci| ci.as_ref().and_then(|c| c.pr.as_ref()).is_some_and(|p| p.number == pr_number))
@@ -836,6 +866,14 @@ pub(super) fn running(host: Host, gh: github::Open, id: SessionId) -> impl IntoE
                     github::open_link(host, gh, &link, &session);
                 }
             };
+            let focus = crate::keybindings::current_keybindings().map(|kb| {
+                let order = 400_u16.saturating_add(idx.get_untracked().min(99) as u16);
+                kb.register_remote_focus(crate::keybindings::RemoteNavZone::Session, 1, order, true, move || {
+                    open_this();
+                    kb.focus_remote_zone(crate::keybindings::RemoteNavZone::Stage);
+                    true
+                })
+            });
             dynamic(move || {
                 if is_running.get() {
                     let says = move || {
@@ -849,6 +887,7 @@ pub(super) fn running(host: Host, gh: github::Open, id: SessionId) -> impl IntoE
                         )
                     };
                     running_chip(Running::Checks, "Checks", says, || None)
+                        .style_when(move || focus.is_some_and(|f| f.is_focused()), crate::ui::remote_focus_ring)
                         .test_id("open-pull-request")
                         .on_press(open_this)
                         .into_element()
@@ -860,7 +899,11 @@ pub(super) fn running(host: Host, gh: github::Open, id: SessionId) -> impl IntoE
                     });
                     let status = move || chip.with(|(status, _)| *status);
                     let says = move || SharedString::from(chip.with(|(_, says)| says.clone()));
-                    pull_request_chip(status, says).test_id("open-pull-request").on_press(open_this).into_element()
+                    pull_request_chip(status, says)
+                        .style_when(move || focus.is_some_and(|f| f.is_focused()), crate::ui::remote_focus_ring)
+                        .test_id("open-pull-request")
+                        .on_press(open_this)
+                        .into_element()
                 }
             })
         },

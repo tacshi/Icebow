@@ -174,6 +174,13 @@ pub enum Call {
         #[serde(default, skip_serializing_if = "std::ops::Not::not")]
         include_history: bool,
     },
+    /// Reads the latest output (and optional history) of the parent Main session for a bound sidecar.
+    #[serde(rename = "sessions.readMain")]
+    ReadMain {
+        session: SessionId,
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        include_history: bool,
+    },
     /// Merges portable cross-device config (instructions) into this host using LWW timestamps.
     #[serde(rename = "config.sync")]
     SyncConfig { config: crate::SharedConfig },

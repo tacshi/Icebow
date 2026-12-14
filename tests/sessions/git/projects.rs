@@ -396,3 +396,138 @@ fn orchestration_starts_from_a_goal_on_phone() -> Result<(), String> {
     app.wait_for("Goal · Review checkout · Open")?;
     app.wait_for("text:/Looked\\./")
 }
+
+#[test]
+fn switching_machines_keeps_a_shared_project_and_falls_back_to_just_chat() -> Result<(), String> {
+    let bench_a = Bench::new("switch-proj-a");
+    let home_b = std::env::temp_dir().join(format!("mf-app-switch-proj-b-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&home_b);
+    std::fs::create_dir_all(&home_b).unwrap();
+    std::fs::write(home_b.join("prefs"), "welcomed=role,agents,history,permissions,phone\n").unwrap();
+
+    let host_a = altond::start(Config {
+        home: bench_a.home.clone(),
+        pace: Duration::from_millis(5),
+        agent: None,
+        agents: Vec::new(),
+        editors: Vec::new(),
+        tool: None,
+        link: true,
+        relays: Some(alton_link::Relays::Off),
+    })
+    .unwrap();
+    let host_b = altond::start(Config {
+        home: home_b.clone(),
+        pace: Duration::from_millis(5),
+        agent: None,
+        agents: Vec::new(),
+        editors: Vec::new(),
+        tool: None,
+        link: true,
+        relays: Some(alton_link::Relays::Off),
+    })
+    .unwrap();
+
+    let wait_call = |home: &std::path::Path, call: alton_proto::Call| {
+        let deadline = std::time::Instant::now() + Duration::from_secs(5);
+        loop {
+            match alton_client::ask_once(home, call.clone()) {
+                Ok(v) => return v,
+                Err(_) if std::time::Instant::now() < deadline => std::thread::sleep(Duration::from_millis(20)),
+                Err(why) => panic!("host call failed: {why}"),
+            }
+        }
+    };
+    wait_call(&bench_a.home, alton_proto::Call::Set { key: "name".into(), value: "AlphaMac".into() });
+    wait_call(&home_b, alton_proto::Call::Set { key: "name".into(), value: "BetaPC".into() });
+
+    let mac_alton = bench_a.home.join("code/Alton");
+    let mac_only = bench_a.home.join("code/MacOnly");
+    let pc_alton = home_b.join("code/Alton");
+    for folder in [&mac_alton, &mac_only, &pc_alton] {
+        std::fs::create_dir_all(folder).unwrap();
+    }
+    wait_call(&bench_a.home, alton_proto::Call::AddProject { path: mac_alton.to_string_lossy().into_owned() });
+    wait_call(&bench_a.home, alton_proto::Call::AddProject { path: mac_only.to_string_lossy().into_owned() });
+    wait_call(&home_b, alton_proto::Call::AddProject { path: pc_alton.to_string_lossy().into_owned() });
+
+    let pair = wait_call(&home_b, alton_proto::Call::Invite {});
+    let code: String = pair
+        .get("code")
+        .and_then(|v| v.as_str())
+        .expect("pairing code")
+        .chars()
+        .filter(|c| c.is_ascii_digit())
+        .collect();
+
+    let mut app = bench_a.mac(PANES);
+    app.wait_for("text:/^Say what you want$/")?;
+    app.press("label:/^Settings/")?;
+    app.wait_for("id:settings >> text:/^Devices$/")?;
+    app.press("id:settings >> text:/^Devices$/")?;
+    app.wait_for("text:/^Add a computer/")?;
+    app.press("text:/^Add a computer/")?;
+    app.wait_for("label:Pairing code")?;
+    app.type_text("label:Pairing code", &code)?;
+    app.wait_for_gone("id:settings", Duration::from_secs(10))?;
+
+    // Wait for BetaPC to appear and its projects snapshot to arrive.
+    app.wait_for("id:machine-chip")?;
+    app.wait_for("label:/^Just chat on BetaPC/")?;
+    app.wait_until("BetaPC projects arrived", Duration::from_secs(10), |s| {
+        s.count("label:Work in Alton").unwrap_or(0) == 2
+    })?;
+
+    // Pick Alton on This Mac, then switch machines via the machine chip: BetaPC also has Alton,
+    // so Alton stays selected instead of resetting to Just chat.
+    app.press("label:/^Where: /")?;
+    app.wait_for("label:/^Alton(, chosen)?$/")?;
+    app.press("label:/^Alton(, chosen)?$/")?;
+    app.wait_for("label:Where: Alton")?;
+    app.wait_for("label:Machine: This Mac")?;
+
+    app.press("id:machine-chip")?;
+    app.wait_for("label:BetaPC")?;
+    app.press("label:BetaPC")?;
+    app.wait_for("label:Machine: BetaPC")?;
+    app.wait_for("label:Where: Alton")?;
+
+    // Switching back to This Mac keeps Alton too.
+    app.press("id:machine-chip")?;
+    app.wait_for("label:This Mac")?;
+    app.press("label:This Mac")?;
+    app.wait_for("label:Machine: This Mac")?;
+    app.wait_for("label:Where: Alton")?;
+
+    // Pick MacOnly on This Mac, then switch to BetaPC (which doesn't have MacOnly):
+    // falls back to Just chat.
+    app.press("label:Where: Alton")?;
+    app.wait_for("label:/^MacOnly(, chosen)?$/")?;
+    app.press("label:/^MacOnly(, chosen)?$/")?;
+    app.wait_for("label:Where: MacOnly")?;
+
+    app.press("id:machine-chip")?;
+    app.wait_for("label:BetaPC")?;
+    app.press("label:BetaPC")?;
+    app.wait_for("label:Machine: BetaPC")?;
+    app.wait_for("label:Where: Just chat")?;
+
+    // Tapping BetaPC's Just chat inline pill while Alton is selected on This Mac still explicitly
+    // switches to Just chat on BetaPC.
+    app.press("id:machine-chip")?;
+    app.wait_for("label:This Mac")?;
+    app.press("label:This Mac")?;
+    app.press("label:/^Where: /")?;
+    app.wait_for("label:/^Alton(, chosen)?$/")?;
+    app.press("label:/^Alton(, chosen)?$/")?;
+    app.wait_for("label:Where: Alton")?;
+    app.press("label:/^Just chat on BetaPC/")?;
+    app.wait_for("label:Machine: BetaPC")?;
+    app.wait_for("label:Where: Just chat")?;
+
+    drop(app);
+    drop(host_b);
+    drop(host_a);
+    let _ = std::fs::remove_dir_all(&home_b);
+    Ok(())
+}
