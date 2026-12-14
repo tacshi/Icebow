@@ -296,6 +296,7 @@ struct Outgoing {
 
 #[derive(Clone, Copy)]
 pub(crate) struct Shared {
+    shown_host: Signal<PathBuf>,
     pictures: Signal<Option<Pictures>>,
     drafts: Drafts,
     trouble: Signal<Option<SharedString>>,
@@ -306,8 +307,9 @@ pub(crate) struct Shared {
 }
 
 impl Shared {
-    pub(crate) fn new() -> Self {
+    pub(crate) fn new(shown_host: Signal<PathBuf>) -> Self {
         Self {
+            shown_host,
             pictures: signal(None),
             drafts: Drafts::new(),
             trouble: signal(None),
@@ -809,6 +811,7 @@ pub(crate) struct Host {
     /// The session whose results are listed on a sheet (touch screens; see `screens::tray`).
     tray: Signal<Option<SessionId>>,
     pictures: Signal<Option<Pictures>>,
+    shown_host: Signal<PathBuf>,
     open: Signal<Option<SessionId>>,
     /// Optimistic summary shown while a newly submitted session is starting, so the composer does
     /// not flash back to the empty start page before `Update::Started` and `Update::Sessions` land.
@@ -941,6 +944,7 @@ impl Host {
                 background: signal(None),
                 tray: signal(None),
                 pictures: shared.pictures,
+                shown_host: shared.shown_host,
                 open: signal(None),
                 drafts: shared.drafts,
                 trouble: shared.trouble,
@@ -1647,6 +1651,10 @@ impl Host {
         } else {
             self.starting.set(None);
         }
+    }
+
+    pub(super) fn is_shown_host_untracked(&self) -> bool {
+        self.shown_host.with_untracked(|shown| shown == self.place().home())
     }
 
     pub(crate) fn close_session(&self) {

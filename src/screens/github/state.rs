@@ -213,18 +213,25 @@ impl Open {
 #[allow(clippy::large_enum_variant)]
 pub(in crate::screens) enum DetailMode {
     Browser(Open),
-    Stage(SurfaceContext),
+    Stage(Desk, SurfaceContext),
 }
 
 impl DetailMode {
     pub(in crate::screens) fn is_stage(self) -> bool {
-        matches!(self, Self::Stage(_))
+        matches!(self, Self::Stage(..))
+    }
+
+    pub(super) fn desk(self) -> Desk {
+        match self {
+            Self::Browser(open) => open.desk,
+            Self::Stage(desk, _) => desk,
+        }
     }
 
     pub(super) fn after_session_open(self, host: Host) {
         match self {
             Self::Browser(open) => close(host, open),
-            Self::Stage(ctx) => match ctx.presentation.get_untracked() {
+            Self::Stage(_, ctx) => match ctx.presentation.get_untracked() {
                 Presentation::Sheet => ctx.stage.close_surface(&SurfaceId::github()),
                 Presentation::Full => {
                     ctx.stage.exit_full();

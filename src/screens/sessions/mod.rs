@@ -648,7 +648,7 @@ fn screen(desk: Desk, open: Open, ways: Ways) -> impl IntoElement {
         .child(over(|host| background::background(host).into_element()))
         .child(dynamic(move || {
             let host = speaks_to.get();
-            untracked(|| looked_at(host, field).into_element())
+            untracked(|| looked_at(desk, host, field).into_element())
         }))
         .child((!panes()).then(|| stage::sheet(desk, field)))
         .child(looking::screen(desk))

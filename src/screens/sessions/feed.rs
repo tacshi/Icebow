@@ -661,7 +661,7 @@ fn opened_feed_live(
             let Some(role) = untracked(of).role else {
                 return;
             };
-            host.ask_about(&role.parent, alton_proto::Quote::sidecar(&role.handle, trimmed));
+            desk.ask_about(&host, &role.parent, alton_proto::Quote::sidecar(&role.handle, trimmed));
             field.focus();
             if !panes() {
                 desk.stage().close();
@@ -692,7 +692,7 @@ fn opened_feed_live(
             Some(Rc::new(Known::in_session(desk, host, id))),
             move |quote| {
                 let target = untracked(of).role.map(|r| r.parent).unwrap_or_else(id);
-                host.ask_about(&target, quote);
+                desk.ask_about(&host, &target, quote);
                 field.focus();
             },
             move |all, first| host.show_pictures(all, first, Some(id())),

@@ -39,7 +39,7 @@ const READING: f32 = GH_READING;
 pub(in crate::screens) fn detail_column(mode: DetailMode, inner: View) -> View {
     match mode {
         DetailMode::Browser(_) => inner.w_full().max_w(px(READING)).self_center().px_5().py_5(),
-        DetailMode::Stage(ctx) => {
+        DetailMode::Stage(_, ctx) => {
             let full = move || ctx.presentation.get() == Presentation::Full;
             inner
                 .w_full()
@@ -160,6 +160,7 @@ fn start_session(
 ) {
     let (agent, preferred) = untracked(|| (host.next_agent(), host.preferred()));
     mode.after_session_open(host);
+    mode.desk().show(&host);
     let saying = Saying {
         text: prompt,
         projects: vec![project],
@@ -365,7 +366,7 @@ fn linked_sessions_bar(host: Host, mode: DetailMode, sessions: &[SessionId]) -> 
         }
         let link = gh_session_link(sid.0.clone()).on_press(move || {
             mode.after_session_open(host);
-            host.open(&sid);
+            mode.desk().open_on(&host, &sid);
         });
         row = row.child(link);
     }

@@ -10,7 +10,7 @@ use std::{
 };
 
 use alton_client::Link;
-use alton_proto::{Call, HostId, Project, ProjectId, SessionId, SessionSummary, SharedConfig};
+use alton_proto::{Call, HostId, Project, ProjectId, Quote, SessionId, SessionSummary, SharedConfig};
 use nsh_core::prelude::*;
 
 pub(crate) use self::composer::{Along, AttachKind, Offered, ProviderOffer, SidecarDraft};
@@ -167,23 +167,84 @@ pub(crate) struct Desk {
 }
 
 impl Desk {
+    #[cfg(test)]
+    pub(crate) fn test_with_homes(homes: &[PathBuf]) -> Self {
+        assert!(!homes.is_empty());
+        let shown = signal(homes[0].clone());
+        let shared = Shared::new(shown);
+        let prefs = Prefs::start(homes[0].clone());
+        let keybindings = Keybindings::start(homes[0].clone());
+        let hosts: Vec<Host> = homes
+            .iter()
+            .enumerate()
+            .map(|(i, home)| {
+                let place = if i == 0 {
+                    Place::Here(home.clone())
+                } else {
+                    Place::Elsewhere { home: home.clone(), code: None }
+                };
+                Host::start(place, shared)
+            })
+            .collect();
+        let glancing = signal(false);
+        let stage = Stage::new(prefs, glancing);
+        let client_tsnet = tsnet::ClientTsnet::start(homes[0].clone(), true);
+        let desk = Self {
+            hosts: signal(hosts),
+            shown,
+            pinned_offline: stored(None),
+            shared,
+            drafts: shared.drafts(),
+            settled_open: signal(false),
+            side: signal(true),
+            glancing,
+            searched: signal(None),
+            home: stored(homes[0].clone()),
+            own: signal(true),
+            pairing: signal(false),
+            pairing_error: signal(None),
+            met: stored(MeetTracker::default()),
+            synced_peer_reach: stored(HashMap::new()),
+            starting: signal(Starting::Idle),
+            prefs,
+            keybindings,
+            stage,
+            sidecar_draft: signal(None),
+            asked: signal(None),
+            offered: signal(0),
+            pending_request: signal(None),
+            shared_config: signal(SharedConfig::default()),
+            last_pushed_config: stored(HashMap::new()),
+            client_tsnet,
+            owner: Owner::current(),
+        };
+        effect(move || {
+            let to = desk.current().line_of();
+            if let Some((prev_home, prev_session)) = untracked(|| desk.drafts.speak_to(to)) {
+                untracked(|| desk.flush_draft_for(&prev_home, &prev_session));
+            }
+        });
+        desk
+    }
+
     pub(crate) fn start() -> Self {
         let phone = cfg!(any(target_os = "ios", target_os = "android"));
         let home = keeps(phone);
         drop(KEPT.set(home.clone()));
-        let shared = Shared::new();
+        let shown = signal(PathBuf::new());
+        let shared = Shared::new(shown);
         let prefs = Prefs::start(home.clone());
         let keybindings = Keybindings::start(home.clone());
         let own_now = prefs.local_host() == LocalHost::On;
         let hosts = initial_hosts(&home, own_now, shared);
-        let shown = hosts[0].place().home().clone();
+        shown.set(hosts[0].place().home().clone());
         let glancing = signal(false);
         let stage = Stage::new(prefs, glancing);
         let initial_shared_config = load_shared_config(&home);
         let client_tsnet = tsnet::ClientTsnet::start(home.clone(), own_now);
         let desk = Self {
             hosts: signal(hosts),
-            shown: signal(shown),
+            shown,
             pinned_offline: stored(None),
             shared,
             drafts: shared.drafts(),
@@ -285,7 +346,7 @@ impl Desk {
                         }
                     });
                     if fresh {
-                        if !host.is_open(&parent) {
+                        if !self.is_open(&host, &parent) {
                             self.open_on(&host, &parent);
                         }
                         self.stage.open_beside(self.current(), &host, &child);
@@ -532,12 +593,26 @@ impl Desk {
         self.hosts.with(|all| all.iter().copied().find(|host| *host.place().home() == shown).unwrap_or(all[0]))
     }
 
+    /// Whether `session` on `host` is the session currently open in the main pane.
+    pub(crate) fn is_open(&self, host: &Host, session: &SessionId) -> bool {
+        self.current() == *host && host.is_open(session)
+    }
+
     pub(crate) fn show(&self, host: &Host) {
         let before = untracked(|| self.current());
         if before != *host {
-            before.stop_looking();
+            batch(|| {
+                before.stop_looking();
+                for other in self.hosts.get_untracked() {
+                    if other != *host {
+                        other.close_session();
+                    }
+                }
+                self.shown.set(host.place().home().clone());
+            });
+        } else {
+            self.shown.set(host.place().home().clone());
         }
-        self.shown.set(host.place().home().clone());
     }
 
     /// Switches the active computer to `host` for composing a new session, preserving any chosen
@@ -631,7 +706,7 @@ impl Desk {
             if self.glancing.get_untracked() {
                 self.glancing.set(false);
             }
-            if untracked(|| self.current() == *host && host.is_open(session)) {
+            if untracked(|| self.is_open(host, session)) {
                 return;
             }
             for other in self.hosts.get_untracked() {
@@ -645,6 +720,17 @@ impl Desk {
             self.show(host);
             host.open(session);
         });
+    }
+
+    /// Opens `session` on `host` and attaches `quote` to its composer draft.
+    pub(crate) fn ask_about(&self, host: &Host, session: &SessionId, quote: Quote) {
+        self.open_on(host, session);
+        if let Some((prev_home, prev_session)) =
+            untracked(|| self.drafts.speak_to((host.place().home().clone(), Some(session.clone()))))
+        {
+            self.flush_draft_for(&prev_home, &prev_session);
+        }
+        self.drafts.quote(quote);
     }
 
     pub(crate) fn go_home(&self) {
