@@ -1482,45 +1482,6 @@ impl PluginManager {
         let _ = self.outbox.add(event, session, &payload, &active_hook_plugins);
     }
 
-    /// Cleans up `goal-<id>` state (and dangling dependency pointers) in the bundled `goals` plugin's
-    /// key-value store even when `goals` is currently disabled, and emits `goal.deleted` for live hooks.
-    pub(crate) fn on_goal_deleted(&self, goal_id: i64) {
-        let storage =
-            self.slots.read().unwrap_or_else(|p| p.into_inner()).get("goals").map(|slot| slot.storage.clone()).or_else(
-                || {
-                    self.data_root
-                        .join("goals")
-                        .exists()
-                        .then(|| PluginStorage::open(&self.data_root, "goals").ok().map(Arc::new))
-                        .flatten()
-                },
-            );
-        if let Some(storage) = storage {
-            let _ = storage.delete(&format!("goal-{goal_id}"));
-            if let Some(entries) = storage.list().as_object() {
-                for (key, value) in entries {
-                    let Some(list) = value.as_array() else { continue };
-                    if !key.starts_with("goal-") {
-                        continue;
-                    }
-                    let filtered: Vec<Value> = list
-                        .iter()
-                        .filter(|e| {
-                            !(e.get("kind").and_then(Value::as_str) == Some("dependency")
-                                && e.get("target").and_then(Value::as_i64) == Some(goal_id))
-                        })
-                        .cloned()
-                        .collect();
-                    if filtered.len() != list.len() {
-                        let next = if filtered.is_empty() { Value::Null } else { Value::Array(filtered) };
-                        let _ = storage.set(key, next);
-                    }
-                }
-            }
-        }
-        self.emit_hook("goal.deleted", None, json!({ "goal": goal_id }));
-    }
-
     pub(super) async fn drain_outbox_once(&self) {
         for slot in self.hook_subscribed_slots() {
             let home = &self.alton_home;

@@ -112,21 +112,6 @@ impl HostBridge for HostPluginBridge {
         self.stage.close(scope, producer, id)
     }
 
-    fn goals_list(&self) -> Result<Value> {
-        let projects = self.shared.store().projects()?;
-        Ok(Value::Array(projects.into_iter().map(|p| json!({"project":p.id,"name":p.name,"goals":p.goals})).collect()))
-    }
-
-    fn goal_edit(&self, project: ProjectId, id: i64, edit: alton_proto::GoalEdit) -> Result<()> {
-        let deleted = matches!(edit, alton_proto::GoalEdit::Delete);
-        let event = self.shared.store().edit_goal(&project, id, edit)?;
-        self.shared.tell(Change::Shell(event));
-        if deleted && let Some(mgr) = self.plugins.get().and_then(std::sync::Weak::upgrade) {
-            mgr.on_goal_deleted(id);
-        }
-        Ok(())
-    }
-
     fn sessions_list(&self) -> Result<Vec<SessionSummary>> {
         match self.shared.store().snapshot()? {
             Event::Snapshot { sessions, .. } => Ok(sessions),
@@ -848,18 +833,6 @@ impl Host {
             }
             Call::Kept { since_ms } => Ok(json!({ "kept": sessions.kept(since_ms).await? })),
             Call::BringIn { since_ms, folders, passed } => sessions.bring_in(since_ms, folders, passed).map(done),
-            Call::EditGoal { project, id, edit } => {
-                let deleted = matches!(edit, alton_proto::GoalEdit::Delete);
-                sessions.edit_goal(&project, id, edit)?;
-                if deleted {
-                    self.plugins.on_goal_deleted(id);
-                }
-                Ok(Value::Null)
-            }
-            Call::UpdateLeadGoal { session, objective, complete } => {
-                let goal = sessions.update_lead_goal(&session, objective, complete)?;
-                Ok(json!({ "goal": goal }))
-            }
             Call::AddProject { path } => sessions.add_project(&path).map(done),
             Call::Folders { path } => Ok(json!({ "listing": sessions.list_folders(path).await? })),
             Call::Branches { project } => Ok(json!({ "branches": sessions.branches(&project).await? })),
@@ -1376,12 +1349,14 @@ impl Host {
         self.sessions.items_after(session, cursor)
     }
 
-    pub(crate) fn delegated_goal(&self, parent: &SessionId, folders: &[String]) -> Option<i64> {
-        if folders.is_empty() {
-            return None;
-        }
-        let paths = folders.iter().filter_map(|f| crate::projects::look(f).ok()).map(|f| f.path).collect::<Vec<_>>();
-        self.shared.store().delegated_goal(parent, &paths).ok().flatten()
+    pub(crate) fn origin_repositories(&self, session: &SessionId) -> Vec<String> {
+        self.shared
+            .store()
+            .origin_repositories(session)
+            .unwrap_or_default()
+            .into_iter()
+            .map(|p| p.to_string_lossy().into_owned())
+            .collect()
     }
 
     pub(crate) fn summary(&self, session: &SessionId) -> Result<Option<SessionSummary>> {
@@ -1640,64 +1615,6 @@ impl Host {
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[tokio::test]
-    async fn goals_plugin_shares_tracking_between_agent_and_stage() {
-        plugins::allow_unsandboxed_plugins_on_unsupported_os();
-        let tmp = std::env::temp_dir().join(format!("alton-goals-plugin-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&tmp);
-        std::fs::create_dir_all(tmp.join("demo")).unwrap();
-        let host = Host::open(&tmp, Duration::ZERO, None, Vec::new(), Vec::new(), None, Arc::new(Terminals::default()))
-            .unwrap();
-        host.answer_on(Call::AddProject { path: tmp.join("demo").display().to_string() }, None, Screen::Elsewhere)
-            .await
-            .unwrap();
-        let mgr = &host.plugins;
-        mgr.install_built_in("goals").await.unwrap();
-        mgr.set_enabled("goals", true).await.unwrap();
-        let session = SessionId("w1".into());
-        mgr.call_tool(&session, "goals", "manage", json!({"action":"create","project":"p1","text":"Launch"}))
-            .await
-            .unwrap();
-        mgr.call_tool(&session, "goals", "track", json!({"action":"criterion","goal":1,"text":"Build passes"}))
-            .await
-            .unwrap();
-        let board = mgr.call_plugin("goals", None, Some("board"), "list", json!({})).await.unwrap();
-        let goal = &board[0]["goals"][0];
-        assert_eq!(goal["title"], "Launch");
-        let entry = &goal["entries"][0];
-        assert_eq!(entry["text"], "Build passes");
-        mgr.call_plugin("goals", None, Some("board"), "track", json!({"action":"check","goal":1,"entry":entry["id"]}))
-            .await
-            .unwrap();
-        mgr.set_enabled("goals", false).await.unwrap();
-        mgr.set_enabled("goals", true).await.unwrap();
-        let result = mgr.call_tool(&session, "goals", "list", json!({})).await.unwrap();
-        let board: Value = serde_json::from_str(result["text"].as_str().unwrap()).unwrap();
-        assert_eq!(board[0]["goals"][0]["entries"][0]["met"], true);
-
-        // Deleting a goal cleans up `goal-<id>` (and dangling dependency pointers) even while disabled.
-        mgr.call_tool(&session, "goals", "manage", json!({"action":"create","project":"p1","text":"Follow-up"}))
-            .await
-            .unwrap();
-        mgr.call_tool(&session, "goals", "track", json!({"action":"dependency","goal":2,"target":1})).await.unwrap();
-        mgr.set_enabled("goals", false).await.unwrap();
-        host.answer_on(
-            Call::EditGoal { project: ProjectId("p1".into()), id: 1, edit: alton_proto::GoalEdit::Delete },
-            None,
-            Screen::Own,
-        )
-        .await
-        .unwrap();
-        mgr.set_enabled("goals", true).await.unwrap();
-        let after_del = mgr.call_plugin("goals", None, Some("board"), "list", json!({})).await.unwrap();
-        assert_eq!(after_del[0]["goals"].as_array().unwrap().len(), 1);
-        assert_eq!(after_del[0]["goals"][0]["id"], 2);
-        assert!(after_del[0]["goals"][0]["entries"].as_array().unwrap().is_empty());
-
-        host.shutdown().await;
-        let _ = std::fs::remove_dir_all(tmp);
-    }
 
     #[tokio::test]
     async fn paired_devices_can_toggle_reload_remove_and_restore_plugins_while_installs_and_secrets_stay_own_screen() {

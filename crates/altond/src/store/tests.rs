@@ -476,7 +476,6 @@ fn made_places_does_not_touch_disk_and_resolve_skips_git_slug_when_unneeded() {
         repository: false,
         branch: None,
         github: false,
-        goals: Vec::new(),
         github_repo: None,
         added_ms: 0,
     };
@@ -971,7 +970,6 @@ fn worktree_branches_switched_preserves_made_through_trunk_and_recovers_on_new_b
         repository: true,
         branch: Some("main".into()),
         github: false,
-        goals: Vec::new(),
         github_repo: None,
         added_ms: 0,
     };
@@ -1044,40 +1042,6 @@ fn multi_pr_session_waits_for_all_open_prs_before_auto_settling() {
 }
 
 #[test]
-fn goals_survive_restart_and_guard_completion_and_membership() {
-    use alton_proto::GoalEdit::*;
-    let (folder, mut store) = fresh("goals");
-    let repo = Folder { path: "/code/api".into(), repository: false, branch: None, slug: None };
-    store.add_project("api", &repo).unwrap();
-    let p = ProjectId("p1".into());
-    store.edit_goal(&p, 0, Create("Release".into())).unwrap();
-    store.edit_goal(&p, 1, Objective("Ship checkout".into())).unwrap();
-    let taken = || Taken { agent: "a", choice: "auto", hops: 0 };
-    let projects = store.projects().unwrap();
-    assert!(store.start_for_goal("wrong", "", &[], taken(), None, Some(GoalStart::Member(1))).is_err());
-    store.start_for_goal("test", "", &projects, taken(), None, Some(GoalStart::Member(1))).unwrap();
-    store.start("review", "", &projects, taken(), None).unwrap();
-    store.edit_goal(&p, 1, Session(SessionId("w2".into()), true)).unwrap();
-    drop(store);
-    let mut store = Store::open(&folder.join("state.sqlite")).unwrap();
-    let Event::Snapshot { projects, .. } = store.snapshot().unwrap() else { panic!() };
-    let g = &projects[0].goals[0];
-    assert_eq!(g.sessions, [SessionId("w1".into()), SessionId("w2".into())]);
-    assert!(!g.completed);
-    assert_eq!(store.goal_context(&g.sessions[0]).unwrap(), "- Release — Ship checkout");
-    store.edit_goal(&p, 1, Completed(true)).unwrap();
-    assert!(store.goal_context(&g.sessions[0]).unwrap().is_empty());
-    assert!(store.start_for_goal("late", "", &projects, taken(), None, Some(GoalStart::Member(1))).is_err());
-    store.edit_goal(&p, 1, Completed(false)).unwrap();
-    store.edit_goal(&p, 1, Session(SessionId("w1".into()), false)).unwrap();
-    assert_eq!(store.projects().unwrap()[0].goals[0].sessions.len(), 1);
-    store.edit_goal(&p, 1, Delete).unwrap();
-    assert!(store.projects().unwrap()[0].goals.is_empty());
-    assert!(store.summary(&SessionId("w1".into())).unwrap().is_some());
-    std::fs::remove_dir_all(folder).unwrap();
-}
-
-#[test]
 fn completion_review_file_totals_keep_the_original_turn_until_changed() {
     let (folder, mut store) = fresh("completion-files");
     let id = begun(&mut store, "Export").id;
@@ -1094,97 +1058,56 @@ fn completion_review_file_totals_keep_the_original_turn_until_changed() {
 }
 
 #[test]
-fn orchestration_rejects_duplicate_active_runs_and_allows_a_later_run() {
-    let (folder, mut store) = fresh("goal-runs");
-    let repo = Folder { path: "/code/api".into(), repository: false, branch: None, slug: None };
-    store.add_project("api", &repo).unwrap();
-    store.edit_goal(&ProjectId("p1".into()), 0, alton_proto::GoalEdit::Create("Release".into())).unwrap();
-    let projects = store.projects().unwrap();
-    let run = |store: &mut Store| {
-        store.start_for_goal(
-            "Run",
-            "Starting",
-            &projects,
-            Taken { agent: "a", choice: "auto", hops: 0 },
-            None,
-            Some(GoalStart::Coordinator(1)),
-        )
-    };
-    run(&mut store).unwrap();
-    assert!(run(&mut store).is_err());
-    let first = SessionId("w1".into());
-    assert!(store.goal_context(&first).unwrap().contains("Baseline checkout: /code/api"));
-    store.settle(&first, SessionState::Done, "Finished").unwrap();
-    run(&mut store).unwrap();
-    let goal = store.projects().unwrap().remove(0).goals.remove(0);
-    assert_eq!(goal.coordinator, Some(SessionId("w2".into())));
-    assert_eq!(goal.sessions.len(), 2);
-    std::fs::remove_dir_all(folder).unwrap();
-}
-
-#[test]
-fn lead_agent_can_clarify_and_complete_goal_until_reopened() {
-    let (folder, mut store) = fresh("lead-goal-update");
-    let repo = Folder { path: "/code/api".into(), repository: false, branch: None, slug: None };
-    store.add_project("api", &repo).unwrap();
-    let project = ProjectId("p1".into());
-    store.edit_goal(&project, 0, alton_proto::GoalEdit::Create("Align terminal".into())).unwrap();
-    let projects = store.projects().unwrap();
-    let taken = || Taken { agent: "a", choice: "auto", hops: 0 };
-    store.start_for_goal("Lead", "Starting", &projects, taken(), None, Some(GoalStart::Coordinator(1))).unwrap();
-    let lead = SessionId("w1".into());
-    store.start_for_goal("Helper", "Starting", &projects, taken(), None, Some(GoalStart::Member(1))).unwrap();
-    let member = SessionId("w2".into());
-
-    assert!(store.update_lead_goal(&member, Some("Nope".into()), false).is_err());
-
-    let (updated, _) = store.update_lead_goal(&lead, Some("Match Rex panes and bar density".into()), false).unwrap();
-    assert_eq!(updated.objective, "Match Rex panes and bar density");
-    assert!(!updated.completed);
-
-    let (done, _) = store.update_lead_goal(&lead, None, true).unwrap();
-    assert!(done.completed);
-
-    assert!(store.update_lead_goal(&lead, Some("Later".into()), false).is_err());
-    assert!(store.start_for_goal("Extra", "Starting", &projects, taken(), None, Some(GoalStart::Member(1))).is_err());
-
-    store.edit_goal(&project, 1, alton_proto::GoalEdit::Completed(false)).unwrap();
-    let (reopened, _) = store.update_lead_goal(&lead, Some("Follow-up scope".into()), false).unwrap();
-    assert!(!reopened.completed);
-    assert_eq!(reopened.objective, "Follow-up scope");
-    std::fs::remove_dir_all(folder).unwrap();
-}
-
-#[test]
-fn orchestration_links_a_regular_members_worktree_without_taking_ownership() {
-    let (folder, mut store) = fresh("goal-worker-checkout");
-    let repo = Folder { path: folder.join("repo"), repository: false, branch: None, slug: None };
-    store.add_project("app", &repo).unwrap();
-    let project = ProjectId("p1".into());
-    let create = |store: &mut Store, title: &str| {
-        store.edit_goal(&project, 0, alton_proto::GoalEdit::Create(title.into())).unwrap()
-    };
-    create(&mut store, "Launch");
-    let projects = store.projects().unwrap();
-    let taken = || Taken { agent: "a", choice: "auto", hops: 0 };
-    store.start_for_goal("Check", "", &projects, taken(), None, Some(GoalStart::Member(1))).unwrap();
-    let parent = SessionId("w1".into());
-    let tree = Worktree { origin: repo.path, at: folder.join("worktree"), branch: "w1".into(), made: true };
-    store.work_apart(&parent, 0, &tree).unwrap();
-    for path in [&tree.at, &tree.origin] {
-        assert_eq!(store.delegated_goal(&parent, std::slice::from_ref(path)).unwrap(), Some(1));
-    }
-    assert_eq!(store.delegated_goal(&parent, &[folder.join("other")]).unwrap(), None);
+fn shared_worktree_links_worker_without_taking_ownership_and_migration_drops_legacy_goals_table() {
+    let (folder, store) = fresh("shared-worker-checkout");
+    let db_path = folder.join("state.sqlite");
     store
-        .start_for_goal("Review", "", &projects, taken(), None, Some(GoalStart::Worker(1, vec![(0, tree.clone())])))
+        .db
+        .execute_batch(
+            "CREATE TABLE goals (id INTEGER PRIMARY KEY AUTOINCREMENT, project_path TEXT NOT NULL, data TEXT NOT NULL);
+             CREATE INDEX goals_by_project ON goals(project_path);
+             INSERT INTO goals(project_path, data) VALUES ('/code/app', '{}');",
+        )
         .unwrap();
+    drop(store);
+
+    let mut store = Store::open(&db_path).unwrap();
+    let legacy_count: i64 = store
+        .db
+        .query_row("SELECT count(*) FROM sqlite_master WHERE type = 'table' AND name = 'goals'", [], |r| r.get(0))
+        .unwrap();
+    assert_eq!(legacy_count, 0, "migration must drop legacy goals table");
+
+    let repo_dir = folder.join("repo");
+    std::fs::create_dir_all(&repo_dir).unwrap();
+    assert!(
+        std::process::Command::new("git")
+            .args(["init", "-b", "main"])
+            .current_dir(&repo_dir)
+            .status()
+            .unwrap()
+            .success()
+    );
+    let wt_dir = folder.join("worktree");
+    std::fs::create_dir_all(&wt_dir).unwrap();
+    let repo = Folder { path: repo_dir.clone(), repository: true, branch: None, slug: None };
+    store.add_project("app", &repo).unwrap();
+    let projects = store.projects().unwrap();
+    let taken = || Taken { agent: "a", choice: "auto", hops: 0 };
+    store.start("Check", "", &projects, taken(), None).unwrap();
+    let parent = SessionId("w1".into());
+    let tree = Worktree { origin: repo.path.clone(), at: wt_dir.clone(), branch: "w1".into(), made: true };
+    store.work_apart(&parent, 0, &tree).unwrap();
+
+    let resolved = store.worktree_for_checkout(&wt_dir).unwrap().expect("worktree resolved");
+    assert_eq!(resolved.origin, repo.path);
+    assert_eq!(resolved.branch, "w1");
+    assert_eq!(store.origin_repositories(&parent).unwrap(), vec![repo.path]);
+
+    store.start_with_shared("Review", "", &projects, taken(), None, &[(0, tree.clone())]).unwrap();
     let worker = SessionId("w2".into());
     assert_eq!(store.folders(&worker).unwrap(), std::slice::from_ref(&tree.at));
     assert!(!store.worktrees(&worker).unwrap()[0].made);
     assert!(store.worktrees(&parent).unwrap()[0].made);
-    assert_eq!(store.goal_context(&worker).unwrap(), "- Launch");
-    create(&mut store, "Another");
-    store.edit_goal(&project, 2, alton_proto::GoalEdit::Session(parent.clone(), true)).unwrap();
-    assert_eq!(store.delegated_goal(&parent, &[tree.at]).unwrap(), None);
     std::fs::remove_dir_all(folder).unwrap();
 }

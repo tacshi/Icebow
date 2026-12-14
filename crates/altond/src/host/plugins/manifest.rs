@@ -39,8 +39,6 @@ const KNOWN_CAPABILITIES: &[&str] = &[
     "tools",
     "sources",
     "sessions.read",
-    "goals.read",
-    "goals.write",
     "sessions.wake",
     "triggers",
     "notices",

@@ -178,11 +178,7 @@ fn nothing(
 }
 
 fn filling(desk: Desk) -> Showing {
-    if desk.has_sessions() || any_rex_shown(desk) || desk.projects().iter().any(|(_, p)| !p.goals.is_empty()) {
-        Showing::Sessions
-    } else {
-        showing(desk.current())
-    }
+    if desk.has_sessions() || any_rex_shown(desk) { Showing::Sessions } else { showing(desk.current()) }
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -193,14 +189,12 @@ pub(super) fn column(
     bars: Option<Bars>,
     gh: github::Open,
     rex_open: rex::Open,
-    goals_open: super::goals::Open,
     composing: Signal<bool>,
     settings_open: Open,
 ) -> impl IntoElement {
     let host = computed(move || desk.current());
     let open = computed(move || desk.current().shown_page());
     let active_rex = computed(move || rex_open.active());
-    let active_goals = computed(move || goals_open.page_key());
     let filling = computed(move || filling(desk));
     let welcoming = computed(move || settings::welcome_step(desk));
     let list = dynamic(move || {
@@ -210,7 +204,7 @@ pub(super) fn column(
         let now = filling.get();
         if now == Showing::Sessions {
             return untracked(|| {
-                let (groups, folds) = inbox(desk, rex_open, goals_open);
+                let (groups, folds) = inbox(desk, rex_open);
                 let head = if bars.is_some() {
                     quiet_head(desk, finder).into_element()
                 } else {
@@ -230,15 +224,11 @@ pub(super) fn column(
     #[derive(Clone, PartialEq)]
     #[allow(clippy::large_enum_variant)]
     enum Page {
-        Goals(String),
         Opened(Host, ShownPage),
         Rex(String),
         Composing,
     }
     let page = computed(move || {
-        if let Some(key) = active_goals.get() {
-            return Some(Page::Goals(key));
-        }
         if let Some(active) = active_rex.get() {
             return Some(Page::Rex(active.page_key()));
         }
@@ -260,37 +250,14 @@ pub(super) fn column(
     let session = dynamic(move || {
         let target = page.get();
         untracked(|| match target {
-            Some(Page::Goals(key)) => {
-                let bar = bars.map(Bars::goals_page);
-                Some(
-                    stacked(
-                        key,
-                        bar,
-                        move || {
-                            if !is_desktop() {
-                                dismiss_keyboard();
-                            }
-                            goals_open.back_or_close();
-                        },
-                        super::goals::main_view(desk, goals_open),
-                    )
-                    .pop_on_back(move || !is_desktop() && !stage.is_open())
-                    .on_back_press(collapse_sheet),
-                )
-            }
             Some(Page::Opened(host, shown)) => {
                 let key = shown.key(host);
                 let id = page_session_id(host, shown);
                 let bar = bars.map(|bars| bars.session(host, move || id.get()));
                 Some(
-                    stacked(
-                        key,
-                        bar,
-                        move || back_to_list(host),
-                        opened(desk, host, id, field, gh, rex_open, goals_open),
-                    )
-                    .pop_on_back(move || !is_desktop() && !stage.is_open())
-                    .on_back_press(collapse_sheet),
+                    stacked(key, bar, move || back_to_list(host), opened(desk, host, id, field, gh))
+                        .pop_on_back(move || !is_desktop() && !stage.is_open())
+                        .on_back_press(collapse_sheet),
                 )
             }
             Some(Page::Rex(key)) => {
@@ -525,13 +492,11 @@ pub(super) fn pane(
     field: LineField,
     gh: github::Open,
     rex_open: rex::Open,
-    goals_open: super::goals::Open,
     composing: Signal<bool>,
     settings_open: Open,
 ) -> impl IntoElement {
     #[derive(Clone, PartialEq)]
     enum Pane {
-        Goals,
         Rex,
         Opened(Host, ShownPage),
         Welcome(&'static str),
@@ -539,9 +504,6 @@ pub(super) fn pane(
         Nothing(Host, Showing),
     }
     let shown = computed(move || {
-        if goals_open.is_active() {
-            return Pane::Goals;
-        }
         if rex_open.is_active() {
             return Pane::Rex;
         }
@@ -560,7 +522,6 @@ pub(super) fn pane(
     dynamic(move || {
         let shown = shown.get();
         untracked(|| match shown {
-            Pane::Goals => super::goals::main_view(desk, goals_open).into_element(),
             Pane::Rex => focus_scope(
                 NavZone::Session,
                 move || rex_open.is_active() && !desk.glancing() && !desk.stage().is_full(),
@@ -570,7 +531,7 @@ pub(super) fn pane(
             ),
             Pane::Opened(host, page) => {
                 let id = page_session_id(host, page);
-                opened(desk, host, id, field, gh, rex_open, goals_open).into_element()
+                opened(desk, host, id, field, gh).into_element()
             }
             Pane::Welcome(step) => settings::welcome(desk, step, settings_open),
             Pane::Start => start(desk, field).into_element(),

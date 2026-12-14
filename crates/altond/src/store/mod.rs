@@ -16,7 +16,6 @@ use crate::{files::Worktree, projects::Folder};
 mod ci;
 mod claims;
 mod github;
-mod goals;
 mod intelligence;
 pub(crate) mod plugins;
 mod schema;
@@ -45,14 +44,8 @@ pub(crate) struct Begun {
     pub said: u64,
 }
 
-pub(crate) enum GoalStart {
-    Member(i64),
-    Coordinator(i64),
-    Worker(i64, Vec<(usize, Worktree)>),
-}
-
 struct Opening<'a> {
-    goal: Option<GoalStart>,
+    shared: &'a [(usize, Worktree)],
     title: &'a str,
     says: &'a str,
     taken: Taken<'a>,
@@ -439,7 +432,6 @@ fn project(row: &rusqlite::Row<'_>) -> rusqlite::Result<Project> {
         repository,
         branch: None,
         github,
-        goals: Vec::new(),
         github_repo: None,
         added_ms: row.get::<_, i64>(5)? as u64,
     })
@@ -447,8 +439,7 @@ fn project(row: &rusqlite::Row<'_>) -> rusqlite::Result<Project> {
 
 fn projects(db: &Connection, branches: &HashMap<String, Repository>) -> rusqlite::Result<Vec<Project>> {
     let mut all = db.prepare("SELECT id, name, path, repository, github, added_ms FROM projects ORDER BY id")?;
-    let mut all = all.query_map([], project)?.collect::<rusqlite::Result<Vec<_>>>()?;
-    goals::load(db, &mut all)?;
+    let all = all.query_map([], project)?.collect::<rusqlite::Result<Vec<_>>>()?;
     let seen = |mut project: Project| {
         if let Some(repository) = branches.get(&project.path) {
             project.branch.clone_from(&repository.branch);
@@ -660,21 +651,21 @@ impl Store {
         taken: Taken<'_>,
         from: Option<&Asker>,
     ) -> Result<Event> {
-        self.start_for_goal(title, says, projects, taken, from, None)
+        self.start_with_shared(title, says, projects, taken, from, &[])
     }
 
-    pub(crate) fn start_for_goal(
+    pub(crate) fn start_with_shared(
         &mut self,
         title: &str,
         says: &str,
         projects: &[Project],
         taken: Taken<'_>,
         from: Option<&Asker>,
-        goal: Option<GoalStart>,
+        shared: &[(usize, Worktree)],
     ) -> Result<Event> {
         let asked_by = from.map(serde_json::to_string).transpose()?;
         self.open_session(
-            Opening { goal, title, says, taken, asked: true, asked_by, role: None },
+            Opening { shared, title, says, taken, asked: true, asked_by, role: None },
             &chosen_places(projects),
         )
     }
@@ -688,7 +679,7 @@ impl Store {
         projects: &[Project],
         taken: Taken<'_>,
     ) -> Result<Event> {
-        let opening = Opening { goal: None, title, says, taken, asked: false, asked_by: None, role: None };
+        let opening = Opening { shared: &[], title, says, taken, asked: false, asked_by: None, role: None };
         self.open_session(opening, &chosen_places(projects))
     }
 
@@ -705,13 +696,13 @@ impl Store {
         let shared: Vec<_> =
             places.iter().map(|place| (place.name.clone(), place.path.display().to_string(), false)).collect();
         let role = Some(serde_json::to_string(role)?);
-        self.open_session(Opening { goal: None, title, says, taken, asked: true, asked_by: None, role }, &shared)
+        self.open_session(Opening { shared: &[], title, says, taken, asked: true, asked_by: None, role }, &shared)
     }
 
     /// A new session in `places` (name, path, and whether the session made it): asked, it starts
     /// running its first turn; not, it rests as a draft with none.
     fn open_session(&mut self, opening: Opening<'_>, places: &[(String, String, bool)]) -> Result<Event> {
-        let Opening { goal, title, says, taken, asked, asked_by, role } = opening;
+        let Opening { shared, title, says, taken, asked, asked_by, role } = opening;
         let tx = self.db.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
         let now = now_ms();
         let agents = push_agent(Vec::new(), taken.agent);
@@ -729,8 +720,15 @@ impl Store {
                 params![id, position as i64, name, path, made],
             )?;
         }
-        if let Some(goal) = goal {
-            goals::link_new(&tx, goal, id)?;
+        for (position, tree) in shared {
+            let changed = tx.execute(
+                "UPDATE session_projects SET path = ?3, origin = path, branch = ?4, made = 0
+                 WHERE session_id = ?1 AND position = ?2 AND path = ?5",
+                params![id, *position as i64, tree.at.to_string_lossy(), tree.branch, tree.origin.to_string_lossy()],
+            )?;
+            if changed != 1 {
+                bail!("The worker checkout changed. Refresh the project and retry.")
+            }
         }
         let event = changed(&tx, id)?;
         tx.commit()?;
@@ -973,6 +971,42 @@ impl Store {
 
     pub(crate) fn worktrees(&self, session: &SessionId) -> Result<Vec<Worktree>> {
         self.worktrees_where(session, "")
+    }
+
+    pub(crate) fn worktree_for_checkout(&self, checkout: &Path) -> Result<Option<Worktree>> {
+        let mut stmt = self.db.prepare(
+            "SELECT path, origin, branch, made FROM session_projects
+             WHERE origin IS NOT NULL AND branch IS NOT NULL
+             ORDER BY session_id DESC",
+        )?;
+        let mut rows = stmt.query([])?;
+        while let Some(r) = rows.next()? {
+            let at = PathBuf::from(r.get::<_, String>(0)?);
+            if crate::projects::matches_checkout(&at, checkout) {
+                return Ok(Some(Worktree {
+                    at,
+                    origin: PathBuf::from(r.get::<_, String>(1)?),
+                    branch: r.get(2)?,
+                    made: r.get(3)?,
+                }));
+            }
+        }
+        Ok(None)
+    }
+
+    pub(crate) fn origin_repositories(&self, session: &SessionId) -> Result<Vec<PathBuf>> {
+        let mut stmt = self.db.prepare(
+            "SELECT COALESCE(origin, path) FROM session_projects
+             WHERE session_id = ?1 ORDER BY position",
+        )?;
+        let mut out = Vec::new();
+        for raw in stmt.query_map([row(session)?], |r| r.get::<_, String>(0))? {
+            let path = PathBuf::from(raw?);
+            if crate::files::is_repository(&path) && !out.contains(&path) {
+                out.push(path);
+            }
+        }
+        Ok(out)
     }
 
     pub(crate) fn worktrees_left(&self, session: &SessionId) -> Result<Vec<Worktree>> {

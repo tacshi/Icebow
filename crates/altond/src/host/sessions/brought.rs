@@ -355,23 +355,6 @@ impl Sessions {
         Settings::write(&self.shared, |s| s.set(LOOKED, &now.to_string()))
     }
 
-    pub(in crate::host) fn edit_goal(&self, project: &ProjectId, id: i64, edit: alton_proto::GoalEdit) -> Result<()> {
-        let event = self.store().edit_goal(project, id, edit)?;
-        self.tell(Change::Shell(event));
-        Ok(())
-    }
-
-    pub(in crate::host) fn update_lead_goal(
-        &self,
-        session: &alton_proto::SessionId,
-        objective: Option<String>,
-        complete: bool,
-    ) -> Result<alton_proto::Goal> {
-        let (goal, event) = self.store().update_lead_goal(session, objective, complete)?;
-        self.tell(Change::Shell(event));
-        Ok(goal)
-    }
-
     pub(in crate::host) async fn list_folders(&self, path: Option<String>) -> Result<FolderListing> {
         let projects: Vec<String> = self.store().projects()?.into_iter().map(|project| project.path).collect();
         let asked = path.clone();

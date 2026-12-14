@@ -612,9 +612,6 @@ pub(crate) fn build_plugin_save_request(
             lines.push("\u{26a0} Spawn/worktree interceptors can inject `PLUGIN_*` env, instructions, and tool filters into agents.".to_owned());
         }
     }
-    if m.inject.iter().any(|c| c == "goals.write") {
-        lines.push("This plugin can change goals and their session links on this host.".to_owned());
-    }
     if m.inject.iter().any(|c| c == "sessions.wake") {
         lines.push("\u{26a0} `sessions.wake` can create or message sessions and post timeline cards.".to_owned());
     }

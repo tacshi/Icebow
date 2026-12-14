@@ -4,10 +4,7 @@ use alton_proto::SessionId;
 use nsh_core::prelude::*;
 
 use super::rex::{self, ActiveRex, RexTarget};
-use crate::{
-    desk::Desk,
-    screens::sessions::goals::{self, ActiveGoalView},
-};
+use crate::desk::Desk;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Go {
@@ -20,23 +17,20 @@ enum Opened {
     Start,
     Session(PathBuf, SessionId),
     Rex(PathBuf, RexTarget),
-    GoalsBoard,
-    GoalDetail(SharedString, i64),
 }
 
 #[derive(Clone, Copy)]
 pub(crate) struct History {
     desk: Desk,
     rex: rex::Open,
-    goals: goals::Open,
     places: Signal<Places<Opened>>,
 }
 
 impl History {
-    pub(crate) fn start(desk: Desk, rex: rex::Open, goals: goals::Open) -> Self {
-        let history = Self { desk, rex, goals, places: signal(Places::new(untracked(|| opened(desk, rex, goals)))) };
+    pub(crate) fn start(desk: Desk, rex: rex::Open) -> Self {
+        let history = Self { desk, rex, places: signal(Places::new(untracked(|| opened(desk, rex)))) };
         effect(move || {
-            let now = opened(desk, rex, goals);
+            let now = opened(desk, rex);
             let mut places = history.places.get_untracked();
             if places.visit(now) {
                 history.places.set(places);
@@ -52,30 +46,20 @@ impl History {
     pub(crate) fn go(&self, go: Go) {
         let desk = self.desk;
         let rex = self.rex;
-        let goals = self.goals;
         let mut places = self.places.get_untracked();
         let Some(opened) = untracked(|| places.step(go, |opened| shows(desk, opened))) else { return };
         self.places.set(places);
         match opened {
             Opened::Session(home, session) => {
-                goals.close();
                 rex.close();
                 desk.open(&home, &session);
             }
             Opened::Rex(home, target) => {
-                goals.close();
                 if let Some(host) = desk.hosts().into_iter().find(|h| *h.place().home() == home) {
                     rex.pick(desk, host, target);
                 }
             }
-            Opened::GoalsBoard => {
-                goals.open_board(desk, rex);
-            }
-            Opened::GoalDetail(host_key, goal_id) => {
-                goals.open_goal(desk, rex, host_key, goal_id);
-            }
             Opened::Start => {
-                goals.close();
                 rex.close();
                 desk.current().close_session();
             }
@@ -83,13 +67,7 @@ impl History {
     }
 }
 
-fn opened(desk: Desk, rex: rex::Open, goals: goals::Open) -> Opened {
-    if let Some(active) = goals.active() {
-        return match active {
-            ActiveGoalView::Board { .. } => Opened::GoalsBoard,
-            ActiveGoalView::Detail { host_key, goal_id } => Opened::GoalDetail(host_key, goal_id),
-        };
-    }
+fn opened(desk: Desk, rex: rex::Open) -> Opened {
     if let Some(ActiveRex::Pane { host, target }) = rex.active() {
         return Opened::Rex(host.place().home().clone(), target);
     }
@@ -103,10 +81,6 @@ fn opened(desk: Desk, rex: rex::Open, goals: goals::Open) -> Opened {
 fn shows(desk: Desk, opened: &Opened) -> bool {
     match opened {
         Opened::Start => true,
-        Opened::GoalsBoard => !desk.projects().is_empty(),
-        Opened::GoalDetail(host_key, goal_id) => {
-            desk.projects().iter().any(|(host, p)| host.key() == *host_key && p.goals.iter().any(|g| g.id == *goal_id))
-        }
         Opened::Session(home, session) => {
             desk.hosts().into_iter().any(|host| host.place().home() == home && host.session(session).is_some())
         }

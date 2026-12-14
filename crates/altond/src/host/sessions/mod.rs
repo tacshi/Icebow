@@ -55,7 +55,7 @@ use crate::{
         terminals::{Terminals, run},
     },
     projects,
-    store::{Begun, GoalStart, Store, Taken, Timed},
+    store::{Begun, Store, Taken, Timed},
 };
 
 const REWINDING: Duration = Duration::from_secs(120);
@@ -65,18 +65,6 @@ const LOOK_AGAIN: Duration = Duration::from_secs(5);
 
 /// What a new session says while its worktree is made, before its agent starts.
 const PREPARING: &str = "Preparing worktree\u{2026}";
-
-/// System instruction appended to the opening turn of a goal's lead (coordinator) session so it
-/// actively delegates multi-part work into linked worker sessions instead of executing everything
-/// solo inside its own session.
-const GOAL_LEAD_PROMPT: &str = "\
-You are the lead agent for this goal. Your primary job is to clarify scope, coordinate work across worker sessions, verify the result, and close the goal—not to implement a multi-part goal solo inside this session.
-
-1. Clarify first: if requirements, scope, or acceptance criteria are unclear, ask the person concise clarifying questions, then call `update_goal` to record the clarified `objective`.
-2. Delegate execution via `start_session`: break non-trivial or multi-step work into focused worker sessions (calling `list_agents` and `list_computers` when picking providers, models, or machines) so each track runs in its own visible session under this goal and independent work can run in parallel. Only handle trivial single-step tweaks yourself when spawning a worker would be pure overhead.
-   - Sessions you spawn with `start_session` for this project automatically link to this goal.
-   - Pass the `Baseline checkout` path (from `Current project goals`) in `folders` to give a worker its own fresh git worktree/branch for parallel or independent work; pass your own worktree path only when a worker should inspect or edit directly in your checkout.
-3. Coordinate and verify: follow up with `wait_for_session` or `message_session`, review and integrate worker outputs, verify acceptance criteria, and call `update_goal(complete: true)` once the goal is verified complete.";
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(super) struct Sent {
@@ -449,9 +437,6 @@ impl Sessions {
     }
 
     pub(super) fn send(self: &Arc<Self>, said: &Saying, screen: Screen) -> Result<Sent> {
-        if said.coordinate && (said.goal.is_none() || said.session.is_some() || said.from.is_some()) {
-            bail!("Start the coordinator in a new goal session.");
-        }
         let sent = self.send_inner(said, screen, QueueMode::Live, None)?;
         if said.from.is_none()
             && let Some(session) = &said.session
@@ -481,16 +466,7 @@ impl Sessions {
         let replied = said.session.is_some() && about.iter().any(|quote| !quote.reply.is_empty());
         let has_sidecar_quote = about.iter().any(|quote| quote.quoted_sidecar().is_some());
         let has_files = said.files.iter().any(|file| !file.trim().is_empty());
-        let starts_goal = said.coordinate && said.goal.is_some();
-        let goal_title;
-        let text = match said.text.trim() {
-            "" if starts_goal && !replied && !has_sidecar_quote && !has_files => {
-                let goal_id = said.goal.expect("checked above");
-                goal_title = self.store().goal_title(goal_id)?.context("Goal no longer available.")?;
-                goal_title.trim()
-            }
-            trimmed => trimmed,
-        };
+        let text = said.text.trim();
         if text.is_empty() && !replied && !has_sidecar_quote && !has_files {
             bail!("There was nothing to do: the request was empty.")
         }
@@ -603,25 +579,17 @@ impl Sessions {
                 }
             }
             (None, choice) => {
-                let mut projects: Vec<_> = said.projects.iter().cloned().map(|id| (id, None)).collect();
-                let shared = match (&said.from, said.goal) {
-                    (Some(parent), Some(_)) => self.store().worktrees(&parent.session)?,
-                    _ => Vec::new(),
-                };
+                let branching = branching(said);
+                let mut projects: Vec<(ProjectId, Option<files::Worktree>)> =
+                    said.projects.iter().cloned().map(|id| (id, None)).collect();
                 for folder in &said.folders {
-                    if shared.is_empty() {
-                        projects.push((self.project_at(folder)?, None));
-                        continue;
-                    }
                     let path = projects::look(folder)?.path;
-                    if let Some(tree) = shared.iter().find(|t| projects::matches_checkout(&t.at, &path)) {
-                        let project = self
-                            .store()
-                            .projects()?
-                            .into_iter()
-                            .find(|p| Path::new(&p.path) == tree.origin)
-                            .context("The worker's project is no longer available.")?;
-                        projects.push((project.id, Some(tree.clone())));
+                    let existing_tree = self.store().worktree_for_checkout(&path)?;
+                    if let Some(tree) = existing_tree {
+                        let origin = tree.origin.to_string_lossy();
+                        let project_id = self.project_at(&origin)?;
+                        let share_tree = matches!(branching, Branching::Here).then_some(tree);
+                        projects.push((project_id, share_tree));
                     } else {
                         projects.push((self.project_at(folder)?, None));
                     }
@@ -641,7 +609,6 @@ impl Sessions {
                         .unwrap_or_default()
                 };
                 let session = self.begin(text, &fallback, &projects, choice, hops, said)?;
-                let branching = branching(said);
                 let carried_branching = matches!(branching, Branching::Existing { .. } | Branching::PullRequest { .. });
                 let prepare = match branching {
                     Branching::Here => None,
@@ -721,12 +688,6 @@ impl Sessions {
         let (told_about, quoted) = self.quoted_pictures(said.session.as_ref(), &about);
         let files: Vec<PathBuf> = files.into_iter().chain(quoted).collect();
         let mut asked = attached::asked_about(&told_about, text);
-        if said.coordinate {
-            if !asked.is_empty() {
-                asked.push_str("\n\n");
-            }
-            asked.push_str(GOAL_LEAD_PROMPT);
-        }
         if let Some(ran) = &said.ran {
             asked = format!("{asked}\n\n{}", run::told(ran));
         }
@@ -935,35 +896,23 @@ impl Sessions {
                     .context("That project is no longer on this host.")
             })
             .collect::<Result<_>>()?;
-        let started = store.start_for_goal(
+        let shared: Vec<_> =
+            projects.iter().enumerate().filter_map(|(i, (_, tree))| tree.clone().map(|t| (i, t))).collect();
+        let started = store.start_with_shared(
             text,
             "Starting",
             &chosen,
             Taken { agent: &agent, choice, hops },
             said.from.as_ref(),
-            said.goal.map(|id| {
-                if said.coordinate {
-                    GoalStart::Coordinator(id)
-                } else if said.from.is_some() {
-                    let shared =
-                        projects.iter().enumerate().filter_map(|(i, (_, tree))| tree.clone().map(|t| (i, t))).collect();
-                    GoalStart::Worker(id, shared)
-                } else {
-                    GoalStart::Member(id)
-                }
-            }),
+            &shared,
         )?;
         let Event::Session { session, .. } = &started else { bail!("a new session is a session") };
         let id = session.id.clone();
         // It keeps the words asked, and is called by them as a title reads them.
         let titled = if text.is_empty() { fallback.to_owned() } else { attached::titled(text) };
         let named = if titled == text { None } else { store.name(&id, &titled)? };
-        let goals = said.goal.map(|_| store.projects_event()).transpose()?;
         drop(store);
         self.tell(Change::Shell(named.unwrap_or(started)));
-        if let Some(event) = goals {
-            self.tell(Change::Shell(event));
-        }
         Ok(id)
     }
 
@@ -1375,7 +1324,6 @@ impl Sessions {
         // The turn whose agent moved on since its files were last looked at: they are looked at
         // again a while after, so what it changed shows while it works, not only once it ends.
         let mut stepped: Option<u64> = None;
-        let mut last_goals = String::new();
         let mut last_project = initial_project;
         let mut active_origin: Option<String> = None;
         let mut out_task: Option<tokio::task::JoinHandle<()>> = None;
@@ -1412,17 +1360,11 @@ impl Sessions {
                         self.keep_before(session, turn, turn > 1 && of.is_none()).await;
                         let mut text = self.plugin_before_turn(session, turn, text, active_origin.as_deref()).await;
                         text = self.refresh_project_context(session, text, &mut last_project);
-                        if let Ok(goals) = self.store().goal_context(session) && goals != last_goals {
-                            text.push_str("\n\nCurrent project goals (reference only):\n");
-                            text.push_str(if goals.is_empty() { "None" } else { &goals });
-                            last_goals = goals;
-                        }
                         let _ = to_agent.as_ref().map(|to| {
                             to.send(Ask::Turn { turn, of, text, files, chosen, origin_plugin: active_origin.clone() })
                         });
                     }
                     Some(Ask::Compact { turn, compaction_id, instructions, mode, chosen }) => {
-                        last_goals.clear();
                         last_project.clear();
                         let instructions = self.plugin_before_compact(session, mode, instructions).await;
                         let _ = to_agent.as_ref().map(|to| {
@@ -2049,19 +1991,5 @@ fn extend_context_disabled_tools(
     }
     if !has_rex_hosts {
         disable(agent::REX_TOOLS);
-    }
-}
-
-#[cfg(test)]
-mod goal_lead_prompt_tests {
-    use super::GOAL_LEAD_PROMPT;
-
-    #[test]
-    fn lead_prompt_directs_delegation_and_worktree_usage() {
-        assert!(GOAL_LEAD_PROMPT.contains("start_session"));
-        assert!(GOAL_LEAD_PROMPT.contains("Baseline checkout"));
-        assert!(GOAL_LEAD_PROMPT.contains("update_goal"));
-        assert!(GOAL_LEAD_PROMPT.contains("complete: true"));
-        assert!(GOAL_LEAD_PROMPT.contains("not to implement a multi-part goal solo"));
     }
 }

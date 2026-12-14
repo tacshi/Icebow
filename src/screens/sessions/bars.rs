@@ -15,7 +15,6 @@ use super::chrome::{
     any_rex_shown, away, away_for, bar_title, beside, list_away, new_session, new_session_label, quota_entries,
     start_new_rex,
 };
-use super::goals;
 use crate::{
     desk::Desk,
     host::Host,
@@ -26,7 +25,6 @@ use crate::{
 /// The GitHub and New Rex button glyphs on iOS, the ones Alton draws elsewhere: SF Symbols has neither.
 static PULL_REQUEST: std::sync::LazyLock<String> = std::sync::LazyLock::new(|| Icon::PullRequest.bar_symbol());
 static REX_NEW: std::sync::LazyLock<String> = std::sync::LazyLock::new(|| Icon::RexNew.bar_symbol());
-static FLAG_NEW: std::sync::LazyLock<String> = std::sync::LazyLock::new(|| Icon::FlagNew.bar_symbol());
 
 /// What the system's bar over the list and over a session holds (phones and tablets).
 #[derive(Clone, Copy)]
@@ -36,7 +34,6 @@ pub(super) struct Bars {
     open: Open,
     gh: github::Open,
     rex: rex::Open,
-    goals: goals::Open,
     composing: Signal<bool>,
     quota: Signal<bool>,
     terminal_host: Signal<Option<Host>>,
@@ -60,40 +57,23 @@ impl Bars {
         open: Open,
         gh: github::Open,
         rex: rex::Open,
-        goals: goals::Open,
         composing: Signal<bool>,
         quota: Signal<bool>,
         terminal_host: Signal<Option<Host>>,
     ) -> Self {
-        Self { desk, field, open, gh, rex, goals, composing, quota, terminal_host }
+        Self { desk, field, open, gh, rex, composing, quota, terminal_host }
     }
 
     fn new_session(self) -> BarButton {
-        let Self { desk, field, rex, goals, composing, .. } = self;
+        let Self { desk, field, rex, composing, .. } = self;
         BarButton::new(
             "new-session",
             Icon::Compose,
             "square.and.pencil",
             move || new_session_label(desk, rex),
-            move || new_session(desk, field, composing, rex, goals),
+            move || new_session(desk, field, composing, rex),
         )
         .shown_when(move || desk.current().has_host())
-    }
-
-    fn goals_button(self) -> BarButton {
-        let Self { desk, rex, goals, .. } = self;
-        BarButton::new(
-            "goals",
-            Icon::FlagNew,
-            &FLAG_NEW,
-            move || {
-                let open = goals::open_goal_count(desk);
-                if open > 0 { SharedString::from(format!("Goals ({open} open)")) } else { "Goals".into() }
-            },
-            move || goals.toggle_board(desk, rex),
-        )
-        .shown_when(move || !desk.projects().is_empty())
-        .open_while(move || goals.is_active(), &FLAG_NEW)
     }
 
     fn new_rex(self) -> BarButton {
@@ -266,12 +246,11 @@ impl Bars {
     /// capsule on the leading side and New session as a matching round button on the trailing
     /// side, while the list shows and the keyboard is down.
     pub(super) fn dock(self) -> impl IntoElement {
-        let Self { desk, rex, goals, composing, .. } = self;
+        let Self { desk, rex, composing, .. } = self;
         when(
             move || {
                 desk.current().shown_session().is_none()
                     && !rex.is_active()
-                    && !goals.is_active()
                     && !composing.get()
                     && keyboard_height().0 == 0.0
             },
@@ -283,13 +262,7 @@ impl Bars {
                     .justify_between()
                     .gap_2()
                     .pointer_events(PointerEvents::BoxNone)
-                    .child(capsule([
-                        self.settings(),
-                        self.goals_button(),
-                        self.github(),
-                        self.computer(),
-                        self.quota(),
-                    ]))
+                    .child(capsule([self.settings(), self.github(), self.computer(), self.quota()]))
                     .child(
                         view()
                             .flex_row()
@@ -328,7 +301,7 @@ impl Bars {
             .items_center()
             .justify_between()
             .gap_2()
-            .child(capsule([self.settings(), self.goals_button(), self.github()]))
+            .child(capsule([self.settings(), self.github()]))
             .child(
                 view()
                     .flex_row()
@@ -350,14 +323,12 @@ impl Bars {
         let toggle =
             BarButton::new("toggle-sessions", Icon::Sidebar, "sidebar.left", named, move || desk.set_side(None));
         let rex_open = self.rex;
-        let goals_open = self.goals;
         let title = move || {
             let active_host = rex_open.active().map(|active| active.host()).unwrap_or_else(|| desk.current());
             match away_for(desk, active_host) {
                 away if !away.is_empty() => BarTitle::plain(away),
-                _ => goals_open
-                    .desktop_bar_title(desk)
-                    .or_else(|| rex_open.bar_title())
+                _ => rex_open
+                    .bar_title()
                     .or_else(|| desk.current().shown_session().as_ref().map(bar_title))
                     .unwrap_or_default(),
             }
@@ -373,7 +344,6 @@ impl Bars {
         let [simulator, terminal] = self.tools();
         let trail = [
             self.settings().shown_when(hidden),
-            self.goals_button().shown_when(move || !desk.projects().is_empty() && hidden()),
             self.github().shown_when(hidden),
             results,
             self.screen(),
@@ -416,11 +386,5 @@ impl Bars {
         );
         PageBar::new(move || rex_open.active().map(|active| active.page_title()).unwrap_or_default())
             .trail([refresh, self.new_session()])
-    }
-
-    pub(super) fn goals_page(self) -> PageBar {
-        let desk = self.desk;
-        let goals_open = self.goals;
-        PageBar::new(move || goals_open.page_title(desk))
     }
 }

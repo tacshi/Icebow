@@ -10,7 +10,7 @@ use nsh_core::prelude::*;
 use super::{
     Face, custom_worktree_branch,
     glance::{GLANCED, Spot},
-    goal_spoken, place, project_line,
+    place, project_line,
     step::{STEP_ICON_SLOT, StepGlyphKind, classify_doing, running_glyph},
     top_line,
 };
@@ -242,9 +242,6 @@ fn spoken(seen: &Glanced) -> SharedString {
     }
     if let Some(from) = &face.from {
         said.push(from.spoken.to_string());
-    }
-    if let Some(goal) = &face.goal {
-        said.push(goal_spoken(goal));
     }
     said.push(face.title.to_string());
     let stands = match face.state {

@@ -53,10 +53,10 @@ pub(crate) use motion::{
     words_rise,
 };
 pub(crate) use session::{
-    Act, Answers, ErrandSelection, Face, Glanced, GoalMark, NestedSessionRow, Origin, RoleCardStatus, RoleCards,
-    RowSwipes, SessionFold, SessionFoldTone, SessionRow, Spot, SwipeAct, SwipeTone, Waiting, asking_card,
-    errand_request_body, glance, glanced, nested_tree, offer_card, offering, picture, plan_name, plan_tile_bound,
-    questions_form, request_card, steps_aside, stopped_strip, unfolded, waiting_list,
+    Act, Answers, ErrandSelection, Face, Glanced, NestedSessionRow, Origin, RoleCardStatus, RoleCards, RowSwipes,
+    SessionFold, SessionFoldTone, SessionRow, Spot, SwipeAct, SwipeTone, Waiting, asking_card, errand_request_body,
+    glance, glanced, nested_tree, offer_card, offering, picture, plan_name, plan_tile_bound, questions_form,
+    request_card, steps_aside, stopped_strip, unfolded, waiting_list,
 };
 pub(crate) use session::{
     prose::{OpenLink, QuoteCover, Quoting, is_shell_language, reply_card},
@@ -84,14 +84,6 @@ pub(crate) use tokens::{
 };
 pub(crate) use widgets::agents::{AgentRow, agent_list, agent_split};
 pub(crate) use widgets::glow::{HostGlowInput, border_glow, resolve_glow};
-pub(crate) use widgets::goals::{
-    GoalBoardCardItem, GoalCiTone, GoalInboxItem, GoalLeadState, GoalNestedSessionItem, GoalSessionItem,
-    GoalSessionTone, GoalTone, goal_board_card, goal_board_empty, goal_board_header, goal_board_section,
-    goal_board_shell, goal_card, goal_complete_confirm_dialog, goal_completed_action, goal_composer_draft_pill,
-    goal_composer_linked_pill, goal_detail_header, goal_divider, goal_identity, goal_inbox_row, goal_lead_action,
-    goal_linked_session_row, goal_nested_session_row, goal_nested_tree, goal_project_option_row, goal_project_search,
-    goal_session_context_bar, goal_sessions_header,
-};
 pub(crate) use widgets::key_recorder::{binding_chips, controller_connected_banner, key_recorder, quick_bind_overlay};
 pub(crate) use widgets::open::open_in;
 pub(crate) use widgets::plugins::{

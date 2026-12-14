@@ -555,6 +555,7 @@ fn withdrawing_a_delegated_message_ends_only_that_errand() {
         model: None,
         effort: None,
         chosen: Vec::new(),
+        branching: None,
         wait: 1,
     });
     let sessions = sessions_when(&updates, |s| s.iter().any(|s| s.id == target && !s.held.is_empty()));
@@ -590,6 +591,7 @@ fn a_queued_delegation_collects_the_answer_from_its_assigned_turn() {
         model: None,
         effort: None,
         chosen: Vec::new(),
+        branching: None,
         wait: 5,
     });
     assert_eq!(result["errand"]["state"], "done", "{result}");
@@ -768,19 +770,12 @@ fn orchestration_routes_separate_requests_and_links_approved_local_workers() {
     let checkout = home.join("worktrees/w1/workspace");
     assert!(own.add_project(folder.to_str().unwrap()));
     let project = alton_proto::ProjectId("p1".into());
-    assert!(own.does(Call::EditGoal {
-        project: project.clone(),
-        id: 0,
-        edit: alton_proto::GoalEdit::Create("Release".into())
-    }));
-    let args = serde_json::json!({"request":"Look around","folders":[checkout],"agent":"Wren"});
-    let other = serde_json::json!({"request":"Tidy up","folders":[folder],"agent":"Quill"});
+    let shared_worker = serde_json::json!({"request":"Look around","folders":[checkout],"agent":"Wren"});
+    let isolated_worker = serde_json::json!({"request":"Tidy up","worktree":"new","agent":"Quill"});
     let launch = || {
         Call::Send(Saying {
             projects: vec![project.clone()],
-            goal: Some(1),
-            coordinate: true,
-            text: format!("use alton.start_session {args}\nuse alton.start_session {other}"),
+            text: format!("use alton.start_session {shared_worker}\nuse alton.start_session {isolated_worker}"),
             ..Default::default()
         })
     };
@@ -798,97 +793,39 @@ fn orchestration_routes_separate_requests_and_links_approved_local_workers() {
     assert!(earlier.iter().any(|line| line.starts_with("**Asked.** It is done, on The Mac.")), "{earlier:?}");
     let message = last_message(&home, &parent);
     assert!(message.starts_with("**Asked.** It is done, on The Mac."), "{message}");
-    let (_peer, events) = device(&home);
-    let linked = until(&events, |event| match event {
-        Update::Projects(projects) => projects.iter().find(|p| p.id == project)?.goals.first().cloned(),
-        _ => None,
-    });
     let db = rusqlite::Connection::open(home.join("state.sqlite")).unwrap();
-    let (path, made): (String, bool) = db
+    let (shared_path, shared_made): (String, bool) = db
         .query_row(
             "SELECT p.path,p.made FROM session_projects p JOIN sessions s ON p.session_id=s.id
-         WHERE s.title='Look around'",
+             WHERE s.title='Look around'",
             [],
             |r| Ok((r.get(0)?, r.get(1)?)),
         )
         .unwrap();
-    assert_eq!(Path::new(&path).canonicalize().unwrap(), checkout.canonicalize().unwrap());
-    assert!(!made);
+    assert_eq!(Path::new(&shared_path).canonicalize().unwrap(), checkout.canonicalize().unwrap());
+    assert!(!shared_made, "worktree: share must not take ownership of parent's worktree");
+
+    let (isolated_path, isolated_origin, isolated_branch, isolated_made): (
+        String,
+        Option<String>,
+        Option<String>,
+        bool,
+    ) = db
+        .query_row(
+            "SELECT p.path,p.origin,p.branch,p.made FROM session_projects p JOIN sessions s ON p.session_id=s.id
+             WHERE s.title='Tidy up'",
+            [],
+            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)),
+        )
+        .unwrap();
+    assert_ne!(Path::new(&isolated_path).canonicalize().unwrap(), checkout.canonicalize().unwrap());
+    assert_eq!(
+        Path::new(isolated_origin.as_deref().expect("origin set")).canonicalize().unwrap(),
+        folder.canonicalize().unwrap()
+    );
+    assert!(isolated_branch.as_deref().is_some_and(|b| b.starts_with('w')));
+    assert!(isolated_made, "worktree: new must own its isolated worktree");
     assert_eq!(db.query_row("SELECT count(*) FROM projects", [], |r| r.get::<_, i64>(0)).unwrap(), 1);
-    assert_eq!(linked.coordinator, Some(parent));
-    assert_eq!(linked.sessions.len(), 3);
-    assert!(!linked.completed);
-}
-
-#[test]
-fn goal_coordinator_can_start_with_empty_text() {
-    let (home, _host, own, updates) = on_its_own("goal-coordinator-empty-text");
-    let folder = home.join("workspace");
-    std::fs::create_dir_all(&folder).unwrap();
-    assert!(own.add_project(folder.to_str().unwrap()));
-    let project = alton_proto::ProjectId("p1".into());
-    assert!(own.does(Call::EditGoal {
-        project: project.clone(),
-        id: 0,
-        edit: alton_proto::GoalEdit::Create("Decouple TV remote".into()),
-    }));
-    assert!(own.does(Call::Send(Saying {
-        projects: vec![project.clone()],
-        goal: Some(1),
-        coordinate: true,
-        text: String::new(),
-        ..Default::default()
-    })));
-    let done = sessions_when(&updates, |sessions| {
-        sessions.iter().any(|s| s.title == "Decouple TV remote" && s.state == SessionState::Done)
-    });
-    let lead = done.iter().find(|s| s.title == "Decouple TV remote").expect("lead session");
-    let (_peer, events) = device(&home);
-    let goal = until(&events, |event| match event {
-        Update::Projects(projects) => projects.iter().find(|p| p.id == project)?.goals.first().cloned(),
-        _ => None,
-    });
-    assert_eq!(goal.coordinator, Some(lead.id.clone()));
-    assert!(goal.sessions.contains(&lead.id));
-}
-
-#[test]
-fn goal_lead_can_update_and_complete_goal_via_mcp_tool() {
-    let (home, _host, own, updates) = on_its_own("goal-lead-update-goal-mcp");
-    let folder = home.join("workspace");
-    std::fs::create_dir_all(&folder).unwrap();
-    assert!(own.add_project(folder.to_str().unwrap()));
-    let project = alton_proto::ProjectId("p1".into());
-    assert!(own.does(Call::EditGoal {
-        project: project.clone(),
-        id: 0,
-        edit: alton_proto::GoalEdit::Create("Decouple TV remote".into()),
-    }));
-    let args = serde_json::json!({
-        "objective": "Move TV remote into an optional plugin.",
-        "complete": true,
-    });
-    assert!(own.does(Call::Send(Saying {
-        projects: vec![project.clone()],
-        goal: Some(1),
-        coordinate: true,
-        text: format!("use alton.update_goal {args}"),
-        ..Default::default()
-    })));
-    let done = sessions_when(&updates, |sessions| {
-        sessions.iter().any(|s| s.title.starts_with("use alton.update_goal") && s.state == SessionState::Done)
-    });
-    let lead = done.iter().find(|s| s.title.starts_with("use alton.update_goal")).expect("lead session");
-    let message = last_message(&home, &lead.id);
-    assert!(message.contains("marked complete"), "unexpected tool reply: {message}");
-    let (_peer, events) = device(&home);
-    let goal = until(&events, |event| match event {
-        Update::Projects(projects) => projects.iter().find(|p| p.id == project)?.goals.first().cloned(),
-        _ => None,
-    });
-    assert_eq!(goal.coordinator, Some(lead.id.clone()));
-    assert_eq!(goal.objective, "Move TV remote into an optional plugin.");
-    assert!(goal.completed);
 }
 
 #[test]
@@ -962,6 +899,7 @@ fn start_session_balances_live_load_releases_route_guards_and_respects_local_cap
         model: None,
         effort: None,
         chosen: Vec::new(),
+        branching: None,
         wait: 10,
     });
     assert_eq!(routed["errand"]["state"], "done", "{routed}");
@@ -997,6 +935,7 @@ fn start_session_balances_live_load_releases_route_guards_and_respects_local_cap
         model: None,
         effort: None,
         chosen: Vec::new(),
+        branching: None,
         wait: 10,
     });
     assert_eq!(back_to_quill["errand"]["state"], "done", "{back_to_quill}");
@@ -1017,6 +956,7 @@ fn start_session_balances_live_load_releases_route_guards_and_respects_local_cap
         model: None,
         effort: None,
         chosen: Vec::new(),
+        branching: None,
         wait: 5,
     });
     assert_eq!(bad_cap["errand"]["state"], "failed", "{bad_cap}");
@@ -1071,6 +1011,7 @@ fn errand_survives_partial_crash_retry_and_auto_failover_and_always_does_not_byp
         model: None,
         effort: None,
         chosen: Vec::new(),
+        branching: None,
         wait: 20,
     });
     assert_eq!(retried["errand"]["state"], "done", "{retried}");
@@ -1094,6 +1035,7 @@ fn errand_survives_partial_crash_retry_and_auto_failover_and_always_does_not_byp
         model: None,
         effort: None,
         chosen: Vec::new(),
+        branching: None,
         wait: 25,
     });
     assert_eq!(failed_over["errand"]["state"], "done", "{failed_over}");
@@ -1122,6 +1064,7 @@ fn errand_survives_partial_crash_retry_and_auto_failover_and_always_does_not_byp
         model: None,
         effort: None,
         chosen: Vec::new(),
+        branching: None,
         wait: 0,
     });
     let normal_req_id = format!("errand-{}", normal["errand"]["id"].as_str().unwrap());
@@ -1142,6 +1085,7 @@ fn errand_survives_partial_crash_retry_and_auto_failover_and_always_does_not_byp
         model: Some("large".into()),
         effort: None,
         chosen: Vec::new(),
+        branching: None,
         wait: 1,
     });
     assert_eq!(guarded["errand"]["state"], "asking", "{guarded}");

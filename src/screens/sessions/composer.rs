@@ -1523,7 +1523,6 @@ pub(super) fn bar(
             let text = desk.drafts().draft().get_untracked().trim().to_owned();
             let has_extra = untracked(|| {
                 desk.drafts().has_attached()
-                    || host().coordinating_goal()
                     || desk.drafts().quotes().with_untracked(|quotes| {
                         quotes.iter().any(|q| !q.reply.trim().is_empty() || q.quoted_sidecar().is_some())
                     })
@@ -1637,12 +1636,11 @@ pub(super) fn bar(
                     .child(remote_voice_pill())
                     .child(context_nudge_pill(desk))
                     .child(sidecar_route_pill(desk))
-                    .child(super::goals::composer(desk))
                     .child(editing(desk))
                     .child(goes_along(desk, field))
                     .into_element(),
             ),
-            has_files: Some(Box::new(move || desk.drafts().has_attached() || host().coordinating_goal())),
+            has_files: Some(Box::new(move || desk.drafts().has_attached())),
             on_files: Some(Box::new(move |given: Given| {
                 desk.drafts().attach(given.found);
                 desk.paste(given.made, given.too_large);

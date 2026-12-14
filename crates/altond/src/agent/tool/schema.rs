@@ -6,8 +6,7 @@ use super::{
     ALLOW, CANVAS_OPEN, CANVAS_READ, CANVAS_UPDATE, CI_LOGS, CLAIM, CONSULT, DISABLED_TOOLS_ENV, DRAW, GH_APPROVAL,
     LINK_GITHUB, LIST, LIST_AGENTS, LIST_REX, LIST_SIDECARS, LIST_TERMINALS, MESSAGE, MESSAGE_REX, PREVIEW_ACT,
     PREVIEW_CONSOLE, PREVIEW_INSPECT, PREVIEW_OPEN, READ_MAIN, READ_REX, READ_SIDECAR, READ_TERMINAL, RELEASE,
-    REMOTE_JOB, RUN_ON_COMPUTER, START, START_DEV_SERVER, START_REX, STOP_DEV_SERVER, UPDATE_GOAL, WAIT, WATCH_PR,
-    plugin_mcp,
+    REMOTE_JOB, RUN_ON_COMPUTER, START, START_DEV_SERVER, START_REX, STOP_DEV_SERVER, WAIT, WATCH_PR, plugin_mcp,
 };
 
 #[cfg_attr(not(test), allow(dead_code))]
@@ -67,13 +66,12 @@ pub(super) fn tools() -> Value {
         },
         {
             "name": START,
-            "description": "Starts a new independent session with its own agent (for delegating tasks under a goal, \
-                            working on another computer, in other folders, or with another agent/model). Sessions \
-                            started for a goal's project automatically link to that goal. Include full context—the \
+            "description": "Starts a new independent session with its own agent (for parallel PR tracks, working on \
+                            another computer, in other folders, or with another agent/model). Include full context—the \
                             new agent sees none of this chat—and ask it to hand over any needed files. Supports \
-                            resource-aware routing via agent: \"auto\" and computer: \"auto\" (with optional \
-                            `capability`). May prompt the person. Returns the reply, or an errand id for \
-                            wait_for_session after `seconds`.",
+                            isolated git worktrees via worktree: \"new\" and resource-aware routing via agent: \"auto\" \
+                            and computer: \"auto\" (with optional `capability`). May prompt the person. Returns the \
+                            reply, or an errand id for wait_for_session after `seconds`.",
             "inputSchema": {
                 "type": "object",
                 "properties": {
@@ -89,7 +87,12 @@ pub(super) fn tools() -> Value {
                     "folders": {
                         "type": "array",
                         "items": { "type": "string" },
-                        "description": "Absolute paths on that computer (first is working dir); omit for the shared no-project folder."
+                        "description": "Absolute paths on that computer (first is working dir); omit for the shared no-project folder (or this session's project repositories when worktree is \"new\" on this computer)."
+                    },
+                    "worktree": {
+                        "type": "string",
+                        "enum": ["share", "new"],
+                        "description": "\"share\" (default) works directly in `folders`; \"new\" creates a fresh isolated git worktree and branch off trunk."
                     },
                     "agent": {
                         "type": "string",
@@ -637,23 +640,6 @@ pub(super) fn tools() -> Value {
                     "include_history": {
                         "type": "boolean",
                         "description": "Include parent session conversation history (default false)."
-                    }
-                }
-            }
-        },
-        {
-            "name": UPDATE_GOAL,
-            "description": "Updates the open goal this session leads: record the clarified objective after asking the person questions, and/or set `complete: true` once verified so no more agents are invoked unless the person reopens it.",
-            "inputSchema": {
-                "type": "object",
-                "properties": {
-                    "objective": {
-                        "type": "string",
-                        "description": "Clarified goal objective or acceptance criteria (1–500 characters)."
-                    },
-                    "complete": {
-                        "type": "boolean",
-                        "description": "Set true when the goal is verified complete and ready to close. Only the person can reopen a completed goal."
                     }
                 }
             }
