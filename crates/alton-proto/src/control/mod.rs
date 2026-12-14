@@ -712,6 +712,8 @@ pub enum Call {
         session: SessionId,
         #[serde(default)]
         computer: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        capability: Option<String>,
         text: String,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         to: Option<SessionId>,

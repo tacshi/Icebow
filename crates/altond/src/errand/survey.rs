@@ -1,19 +1,20 @@
 use std::{
+    collections::HashMap,
     sync::Arc,
     time::{Duration, SystemTime, UNIX_EPOCH},
 };
 
 use alton_client::{Client, Link, SubscribeMode, Update};
 use alton_proto::{
-    AgentOffer, Call, Computer, Described, DescribedAgent, DescribedConfig, Event, HostSettings, JobSummary,
-    OptionKind, Project, SessionState, SessionSummary, active_option_name,
+    AGENT_AUTO, AgentOffer, Call, Computer, Described, DescribedAgent, DescribedConfig, Event, HostSettings,
+    JobSummary, OptionKind, Project, SessionState, SessionSummary, active_option_name,
 };
 use anyhow::{Result, bail};
 use serde_json::{Value, json};
 use tokio::sync::mpsc;
 
 use super::{Place, door_of, place};
-use crate::host::Host;
+use crate::{agent::routing, host::Host};
 
 const REACHING: Duration = Duration::from_secs(20);
 const FLEET_REACHING: Duration = Duration::from_secs(10);
@@ -77,6 +78,7 @@ fn described_config(settings: &HostSettings, auto_allow: bool, local_defaults_on
         allow_tunnels: settings.allow_tunnels,
         guardian: settings.guardian,
         auto_failover: settings.auto_failover,
+        auto_agent: settings.agent.is_empty() || settings.agent == AGENT_AUTO,
         plugins: settings
             .plugins
             .iter()
@@ -267,17 +269,24 @@ async fn wait_for_description(
     Some(described(name, false, peer.runs_jobs, false, false, &peer.settings, peer.projects, peer.sessions, Vec::new()))
 }
 
-async fn remote_settings(host: &Arc<Host>, computer: &Computer, refresh: bool) -> Result<HostSettings> {
+async fn remote_settings_and_load(
+    host: &Arc<Host>,
+    computer: &Computer,
+    refresh: bool,
+) -> Result<(HostSettings, HashMap<String, usize>)> {
     let door = door_of(host, computer);
     if !refresh {
         let fast_door = door.clone();
         let fast = tokio::time::timeout(
             ANSWERING,
-            tokio::task::spawn_blocking(move || alton_client::brief_settings(&fast_door, ANSWERING)),
+            tokio::task::spawn_blocking(move || alton_client::brief_settings_and_overview(&fast_door, ANSWERING)),
         )
         .await;
         match fast {
-            Ok(Ok(Ok(Some(settings)))) => return Ok(settings),
+            Ok(Ok(Ok(Some((settings, overview))))) => {
+                let load = overview.map_or_else(HashMap::new, |d| routing::active_load_from_sessions(&d.sessions));
+                return Ok((settings, load));
+            }
             Ok(Ok(Ok(None))) => {}
             Ok(Ok(Err(why))) => bail!("{}: {why}", computer.name),
             Ok(Err(_)) | Err(_) => bail!("{} did not answer in time.", computer.name),
@@ -309,12 +318,15 @@ async fn remote_settings(host: &Arc<Host>, computer: &Computer, refresh: bool) -
                     asked = reached.ask(settings_call(&reached));
                 }
                 Some(Update::Settings(now)) => {
+                    let mut final_settings = *now;
                     if refresh {
-                        let all_cached =
-                            now.agents.iter().filter(|a| a.found && !a.disabled).all(|a| !a.options.is_empty());
-                        if !all_cached {
-                            // Wait briefly for an updated Settings frame after ProbeAgents finishes.
-                            if let Ok(Some(Update::Settings(fresh))) =
+                        let all_cached = final_settings
+                            .agents
+                            .iter()
+                            .filter(|a| a.found && !a.disabled)
+                            .all(|a| !a.options.is_empty());
+                        if !all_cached
+                            && let Ok(Some(Update::Settings(fresh))) =
                                 tokio::time::timeout(Duration::from_secs(6), async {
                                     loop {
                                         match updates.recv().await {
@@ -325,12 +337,22 @@ async fn remote_settings(host: &Arc<Host>, computer: &Computer, refresh: bool) -
                                     }
                                 })
                                 .await
-                            {
-                                return Ok(*fresh);
-                            }
+                        {
+                            final_settings = *fresh;
                         }
                     }
-                    return Ok(*now);
+                    let load = if reached.supports_light_errand() {
+                        let asker = reached.asker();
+                        tokio::task::spawn_blocking(move || asker.ask(Call::PeerOverview {}, JOBS_WAIT))
+                            .await
+                            .ok()
+                            .and_then(|res| res.ok())
+                            .and_then(|val| serde_json::from_value::<Described>(val["described"].clone()).ok())
+                            .map_or_else(HashMap::new, |d| routing::active_load_from_sessions(&d.sessions))
+                    } else {
+                        HashMap::new()
+                    };
+                    return Ok((final_settings, load));
                 }
                 _ => {}
             }
@@ -341,7 +363,7 @@ async fn remote_settings(host: &Arc<Host>, computer: &Computer, refresh: bool) -
         .map_err(|_| anyhow::anyhow!("{} did not answer in time.", computer.name))?
 }
 
-fn agent_catalog_json(agent: &AgentOffer, usual: Option<&str>) -> Value {
+fn agent_catalog_json(agent: &AgentOffer, usual: Option<&str>, active_sessions: usize) -> Value {
     let model_opt = agent.options.iter().find(|o| o.kind() == Some(OptionKind::Model));
     let default_model_val = model_opt
         .map(|o| if !o.chosen.is_empty() { o.chosen.as_str() } else { o.current.as_str() })
@@ -402,6 +424,7 @@ fn agent_catalog_json(agent: &AgentOffer, usual: Option<&str>) -> Value {
         "name": agent.name,
         "default": usual.is_some_and(|u| u == agent.name || u == agent.id),
         "signed_in": agent.signed_in,
+        "active_sessions": active_sessions,
         "default_model": OptionKind::Model.chosen_name(&agent.options),
         "models_cached": models_cached,
         "models": models,
@@ -448,18 +471,19 @@ pub(crate) async fn list_agents(
 ) -> Result<Value> {
     let own = host.name();
     let target = place(own.as_deref(), host.computers(), computer_wanted)?;
-    let (computer_name, is_here, settings) = match target {
+    let (computer_name, is_here, settings, active_load) = match target {
         Place::Here => {
             if refresh {
                 let _ = tokio::time::timeout(REFRESH_WAIT, host.probe_agents_now(agent_filter)).await;
             }
             let settings = host.settings();
             let name = if settings.name.is_empty() { "This computer".to_owned() } else { settings.name.clone() };
-            (name, true, settings)
+            let load = host.active_agent_load();
+            (name, true, settings, load)
         }
         Place::There(computer) => {
-            let settings = remote_settings(host, &computer, refresh).await?;
-            (computer.name, false, settings)
+            let (settings, load) = remote_settings_and_load(host, &computer, refresh).await?;
+            (computer.name, false, settings, load)
         }
     };
     let enabled: Vec<&AgentOffer> = enabled_agents(&settings).collect();
@@ -481,12 +505,30 @@ pub(crate) async fn list_agents(
         }
         None => enabled,
     };
-    let agents: Vec<Value> =
-        filtered.into_iter().map(|agent| agent_catalog_json(agent, settings.taking.as_deref())).collect();
+    let host_auto = settings.agent.is_empty() || settings.agent == AGENT_AUTO;
+    let effective = routing::choose_for_host(&settings, &active_load, false);
+    let recommended = routing::choose_for_host(&settings, &active_load, true).map(|route| {
+        let requires_auto = !host_auto && effective.as_ref().is_none_or(|eff| eff.id != route.id);
+        json!({
+            "id": route.id,
+            "name": route.name,
+            "reason": route.reason.unwrap_or_default(),
+            "requires_auto": requires_auto,
+        })
+    });
+    let agents: Vec<Value> = filtered
+        .into_iter()
+        .map(|agent| {
+            let active = routing::agent_active_load(&agent.id, &agent.name, &active_load);
+            agent_catalog_json(agent, settings.taking.as_deref(), active)
+        })
+        .collect();
     Ok(json!({
         "computer": computer_name,
         "here": is_here,
+        "routing_mode": if host_auto { "auto" } else { "pinned" },
         "default_agent": settings.taking,
+        "recommended_agent": recommended,
         "errand_defaults_only": settings.errand_defaults_only,
         "agents": agents,
     }))

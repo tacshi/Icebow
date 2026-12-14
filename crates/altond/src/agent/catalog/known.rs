@@ -493,18 +493,6 @@ impl Agents {
         Some((agent.name.clone(), resolved.command, prefer_global, resolved.cli_override))
     }
 
-    pub(crate) fn first_enabled(&self, disabled: &HashSet<String>) -> Option<(String, Vec<String>)> {
-        self.known.iter().filter(|agent| !disabled.contains(&agent.id)).find_map(|agent| self.started(agent))
-    }
-
-    pub(crate) fn first_enabled_id(&self, disabled: &HashSet<String>) -> Option<String> {
-        self.known
-            .iter()
-            .filter(|agent| !disabled.contains(&agent.id))
-            .find(|agent| self.resolve(agent).is_some())
-            .map(|agent| agent.id.clone())
-    }
-
     pub(crate) fn env_of(&self, id: &str) -> BTreeMap<String, String> {
         let Some(resolved) = self.known.iter().find(|agent| agent.id == id).and_then(|agent| self.resolve(agent))
         else {

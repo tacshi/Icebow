@@ -1,7 +1,9 @@
 use std::{collections::BTreeMap, time::Duration};
 
 use alton_client::{Client, Link, Update};
-use alton_proto::{Call, ErrandState, Event, HostSettings, Item, Saying, SessionId, SessionState, SessionSummary};
+use alton_proto::{
+    Call, Described, ErrandState, Event, HostSettings, Item, Saying, SessionId, SessionState, SessionSummary,
+};
 use anyhow::{Context, Result, anyhow, bail};
 use tokio::sync::{
     broadcast::{self, error::RecvError},
@@ -17,45 +19,61 @@ pub(super) async fn reached(
     computer: &str,
     client: &Client,
     want_settings: bool,
+    need_remote_overview: bool,
     updates: &mut mpsc::UnboundedReceiver<Update>,
-) -> Result<(Latest, Option<HostSettings>)> {
-    let said = async {
-        let mut sessions = None;
-        let mut settings = None;
-        let mut asked = false;
-        let settings_call = |client: &Client| {
-            if client.supports_light_errand() { Call::BriefSettings {} } else { Call::Settings {} }
-        };
-        loop {
-            match updates.recv().await.context("The connection to it went.")? {
-                Update::Link(Link::Connected) if want_settings && !asked => {
-                    asked = client.ask(settings_call(client));
-                }
-                Update::Sessions(now) => {
-                    sessions = Some(now);
-                    if !want_settings {
-                        return Ok((sessions.unwrap(), None));
-                    }
-                    if !asked {
+) -> Result<(Latest, Option<HostSettings>, Option<Described>)> {
+    let (latest, settings) = {
+        let said = async {
+            let mut sessions = None;
+            let mut settings = None;
+            let mut asked = false;
+            let settings_call = |client: &Client| {
+                if client.supports_light_errand() { Call::BriefSettings {} } else { Call::Settings {} }
+            };
+            loop {
+                match updates.recv().await.context("The connection to it went.")? {
+                    Update::Link(Link::Connected) if want_settings && !asked => {
                         asked = client.ask(settings_call(client));
                     }
-                    if settings.is_some() {
-                        return Ok((sessions.unwrap(), settings));
+                    Update::Sessions(now) => {
+                        sessions = Some(now);
+                        if !want_settings {
+                            return Ok((sessions.unwrap(), None));
+                        }
+                        if !asked {
+                            asked = client.ask(settings_call(client));
+                        }
+                        if settings.is_some() {
+                            return Ok((sessions.unwrap(), settings));
+                        }
                     }
-                }
-                Update::Settings(now) => {
-                    settings = Some(*now);
-                    if let Some(sessions) = sessions {
-                        return Ok((sessions, settings));
+                    Update::Settings(now) => {
+                        settings = Some(*now);
+                        if let Some(sessions) = sessions {
+                            return Ok((sessions, settings));
+                        }
                     }
+                    Update::Link(Link::Unpaired) => {
+                        bail!("{computer} no longer shares its sessions with this computer.")
+                    }
+                    _ => {}
                 }
-                Update::Link(Link::Unpaired) => bail!("{computer} no longer shares its sessions with this computer."),
-                _ => {}
             }
-        }
+        };
+        let late = || anyhow!("{computer} did not answer. It may be asleep, switched off, or on another network.");
+        tokio::time::timeout(REACH, said).await.unwrap_or_else(|_| Err(late()))?
     };
-    let late = || anyhow!("{computer} did not answer. It may be asleep, switched off, or on another network.");
-    tokio::time::timeout(REACH, said).await.unwrap_or_else(|_| Err(late()))
+    let overview = if need_remote_overview && client.supports_light_errand() {
+        let asker = client.asker();
+        tokio::task::spawn_blocking(move || asker.ask(Call::PeerOverview {}, LAST_WORDS))
+            .await
+            .ok()
+            .and_then(|res| res.ok())
+            .and_then(|val| serde_json::from_value::<Described>(val["described"].clone()).ok())
+    } else {
+        None
+    };
+    Ok((latest, settings, overview))
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -95,6 +113,7 @@ impl Following<'_> {
         said: Saying,
         here: &mut broadcast::Receiver<Change>,
         mut latest: Latest,
+        mut route_guard: Option<super::RouteGuard>,
     ) -> Result<(SessionSummary, Option<String>)> {
         let computer = self.aim.computer.clone();
         if !self.there.ask(Call::Send(said)) {
@@ -123,8 +142,12 @@ impl Following<'_> {
                 },
                 update = self.updates.recv() => match update.with_context(|| format!("The connection to {computer} went."))? {
                     Update::Link(Link::Unpaired) => bail!("{computer} no longer shares its sessions with this computer."),
-                    Update::Refused(why) => bail!("{computer} would not take it: {why}"),
+                    Update::Refused(why) => {
+                        route_guard.take();
+                        bail!("{computer} would not take it: {why}")
+                    }
                     Update::Started(session) => {
+                        route_guard.take();
                         if self.aim.to.is_none() {
                             self.host.record_child(&self.entry.session, &self.aim.rule(), &session);
                             self.host.record_spawned(
@@ -149,10 +172,12 @@ impl Following<'_> {
                         theirs = Some(session);
                     }
                     Update::Sent { turn: Some(turn), .. } => {
+                        route_guard.take();
                         mine = Mine::Turn(turn);
                         origin_turn = Some(turn);
                     }
                     Update::Sent { held: Some(held), tracks_delivery, .. } => {
+                        route_guard.take();
                         if !tracks_delivery {
                             bail!("The request was queued. Update the target host to track its result.")
                         }

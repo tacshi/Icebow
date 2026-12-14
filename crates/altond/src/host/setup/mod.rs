@@ -27,7 +27,7 @@ use super::{
     shared::{Change, NAME, Screen, Settings, Shared},
 };
 use crate::{
-    agent::{self, Account, AgentPrefs, Agents, Login, TerminalLogin},
+    agent::{self, Account, AgentPrefs, Agents, Login, TerminalLogin, routing},
     machine::{
         sleep::WakeLock,
         terminals::{self, Terminals},
@@ -392,8 +392,7 @@ impl Setup {
                 if self.given.is_some() {
                     return std::collections::BTreeMap::new();
                 }
-                let disabled = self.disabled_agents();
-                let Some(id) = self.agents.first_enabled_id(&disabled) else {
+                let Some(id) = self.steady_auto_id() else {
                     return std::collections::BTreeMap::new();
                 };
                 id
@@ -606,34 +605,103 @@ impl Setup {
         out
     }
 
+    fn offers_for_routing(&self) -> Vec<AgentOffer> {
+        let disabled = self.disabled_agents();
+        let probes = self.probes().clone();
+        let mut offers: Vec<AgentOffer> = self
+            .agents
+            .offers()
+            .into_iter()
+            .map(|offer| {
+                let probed = match probes.get(&offer.name) {
+                    Some(Probe::Heard) => Some(true),
+                    Some(Probe::SignedOut) => Some(false),
+                    _ => None,
+                };
+                AgentOffer {
+                    options: self.options_of(&offer.name),
+                    signed_in: offer.signed_in.or(probed),
+                    disabled: disabled.contains(&offer.id),
+                    ..offer
+                }
+            })
+            .collect();
+        offers.extend(self.profile_offers());
+        offers
+    }
+
+    fn steady_auto_id(&self) -> Option<String> {
+        let offers = self.offers_for_routing();
+        routing::pick_steady_default(&offers, &self.failover_order()).map(|offer| offer.id.clone())
+    }
+
+    pub(super) fn active_agent_load(&self) -> HashMap<String, usize> {
+        match self.store().snapshot() {
+            Ok(Event::Snapshot { sessions, .. }) => routing::active_load_from_sessions(&sessions),
+            _ => HashMap::new(),
+        }
+    }
+
     pub(super) fn taking_by(&self, choice: &str) -> Option<(String, Vec<String>)> {
         match choice {
             AGENT_CUSTOM => {
                 let written = self.setting(COMMAND)?;
                 agent::command_line(&written).map(|command| (self.called(&command), command))
             }
-            AGENT_AUTO => {
-                let given = self.given.clone().map(|command| (self.called(&command), command));
-                let disabled = self.disabled_agents();
-                given.or_else(|| self.agents.first_enabled(&disabled))
-            }
+            AGENT_AUTO => self.given.clone().map(|command| (self.called(&command), command)).or_else(|| {
+                let id = self.steady_auto_id()?;
+                self.agents.start(&id).or_else(|| self.profile(&id).map(|p| (p.name, p.command)))
+            }),
             id => (!self.is_disabled(id))
                 .then(|| self.agents.start(id).or_else(|| self.profile(id).map(|p| (p.name, p.command))))
                 .flatten(),
         }
     }
 
+    pub(super) fn route_session(&self, asked: Option<&str>) -> Result<(String, Option<String>)> {
+        let asked = asked.map(str::trim).filter(|s| !s.is_empty());
+        let force_auto = asked.is_some_and(|s| s.eq_ignore_ascii_case(AGENT_AUTO));
+        if let Some(concrete) = asked.filter(|_| !force_auto) {
+            return Ok((self.pin(Some(concrete))?, None));
+        }
+        let choice = self.choice();
+        if (force_auto || choice == AGENT_AUTO) && self.given.is_some() {
+            return Ok((AGENT_AUTO.to_owned(), None));
+        }
+        if !force_auto && choice == AGENT_CUSTOM {
+            return Ok((AGENT_CUSTOM.to_owned(), None));
+        }
+        let settings = HostSettings {
+            agent: choice.clone(),
+            auto_failover: self.auto_failover(),
+            failover_order: self.failover_order(),
+            agents: self.offers_for_routing(),
+            ..HostSettings::default()
+        };
+        let load = self.active_agent_load();
+        match routing::choose_for_host(&settings, &load, force_auto) {
+            Some(route) => Ok((route.id.clone(), routing::diversion_moment(&route))),
+            None => Ok((self.pin(None)?, None)),
+        }
+    }
+
     pub(super) fn pin(&self, asked: Option<&str>) -> Result<String> {
+        let asked = asked.map(str::trim).filter(|asked| !asked.is_empty());
+        let force_auto = asked.is_some_and(|s| s.eq_ignore_ascii_case(AGENT_AUTO));
+        if asked.is_none() || force_auto {
+            let choice = self.choice();
+            if (force_auto || choice == AGENT_AUTO) && self.given.is_some() {
+                return Ok(AGENT_AUTO.to_owned());
+            }
+            if force_auto || choice == AGENT_AUTO {
+                return Ok(self.steady_auto_id().unwrap_or_else(|| AGENT_AUTO.to_owned()));
+            }
+            return Ok(choice);
+        }
+        let asked = asked.unwrap();
         let mut offers = self.agents.offers();
         offers.extend(self.profile_offers());
         let disabled = self.disabled_agents();
-        let Some(asked) = asked.map(str::trim).filter(|asked| !asked.is_empty()) else {
-            let choice = self.choice();
-            let first = || {
-                offers.iter().find(|offer| offer.found && !disabled.contains(&offer.id)).map(|offer| offer.id.clone())
-            };
-            return Ok(if choice == AGENT_AUTO && self.given.is_none() { first().unwrap_or(choice) } else { choice });
-        };
         let installed: Vec<&str> = offers
             .iter()
             .filter(|offer| offer.found && !disabled.contains(&offer.id))
@@ -1060,27 +1128,10 @@ impl Setup {
         failed_name: &str,
         tried: &std::collections::HashSet<String>,
     ) -> Option<(String, String)> {
-        let offers = self.settings().agents;
-        let eligible = |offer: &AgentOffer| {
-            offer.found
-                && !offer.disabled
-                && offer.id != failed_choice
-                && offer.name != failed_name
-                && !tried.contains(&offer.id)
-                && !tried.contains(&offer.name)
-                && offer.signed_in != Some(false)
-                && offer.quota.as_ref().is_none_or(|quota| !quota.is_spent())
-        };
+        let offers = self.offers_for_routing();
         let order = self.failover_order();
-        if !order.is_empty() {
-            for id in order {
-                if let Some(offer) = offers.iter().find(|offer| offer.id == id && eligible(offer)) {
-                    return Some((offer.id.clone(), offer.name.clone()));
-                }
-            }
-            return None;
-        }
-        offers.into_iter().find(eligible).map(|offer| (offer.id, offer.name))
+        let load = self.active_agent_load();
+        routing::choose_failover(&offers, &order, failed_choice, failed_name, tried, &load)
     }
 
     pub(super) fn guardian(&self) -> bool {
@@ -1696,274 +1747,4 @@ fn merge_kept_options(existing: Vec<AgentOption>, incoming: &[AgentOption]) -> V
 }
 
 #[cfg(test)]
-mod tests {
-    use std::{sync::mpsc, time::Duration};
-
-    use super::*;
-
-    #[test]
-    fn choice_for_falls_back_to_host_choice_without_deadlocking() {
-        let home = std::env::temp_dir().join(format!("mf-setup-choice-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&home);
-        std::fs::create_dir_all(&home).unwrap();
-        let shared = Shared::open(&home).unwrap();
-        Settings::write(&shared, |s| s.set(AGENT, "quill-acp")).unwrap();
-        let pairing = Pairing::new(shared.clone());
-        let agents = Agents::open(&home, Vec::new());
-        let terminals = Arc::new(Terminals::default());
-        let setup = Setup::new(shared, pairing, None, agents, terminals);
-
-        let (done, heard) = mpsc::channel();
-        std::thread::spawn(move || {
-            let chosen = setup.choice_for(&SessionId("w999".into()));
-            let _ = done.send(chosen);
-        });
-        let chosen = heard
-            .recv_timeout(Duration::from_secs(2))
-            .expect("choice_for deadlocked while falling back to host choice");
-        assert_eq!(chosen, "quill-acp");
-        let _ = std::fs::remove_dir_all(&home);
-    }
-
-    #[test]
-    fn github_setting_defaults_on_and_toggles_from_any_screen() {
-        let home = std::env::temp_dir().join(format!("mf-setup-github-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&home);
-        std::fs::create_dir_all(&home).unwrap();
-        let shared = Shared::open(&home).unwrap();
-        let pairing = Pairing::new(shared.clone());
-        let agents = Agents::open(&home, Vec::new());
-        let terminals = Arc::new(Terminals::default());
-        let setup = Setup::new(shared, pairing, None, agents, terminals);
-
-        assert!(setup.github());
-        assert!(!setup.settings().github_disabled);
-
-        setup.set(GITHUB, "false", Screen::Elsewhere).unwrap();
-        assert!(!setup.github());
-        assert!(setup.settings().github_disabled);
-
-        setup.set(GITHUB, "true", Screen::Own).unwrap();
-        assert!(setup.github());
-        assert!(!setup.settings().github_disabled);
-
-        assert!(setup.set(GITHUB, "maybe", Screen::Own).is_err());
-        let _ = std::fs::remove_dir_all(&home);
-    }
-
-    #[test]
-    fn allow_tunnels_broadcasts_settings_change() {
-        let home = std::env::temp_dir().join(format!("mf-setup-tunnels-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&home);
-        std::fs::create_dir_all(&home).unwrap();
-        let shared = Shared::open(&home).unwrap();
-        let mut updates = shared.listen();
-        let pairing = Pairing::new(shared.clone());
-        let agents = Agents::open(&home, Vec::new());
-        let terminals = Arc::new(Terminals::default());
-        let setup = Setup::new(shared, pairing, None, agents, terminals);
-
-        assert!(!setup.allow_tunnels());
-        setup.set(ALLOW_TUNNELS, "true", Screen::Own).unwrap();
-        assert!(setup.allow_tunnels());
-        assert!(matches!(updates.try_recv(), Ok(Change::Settings)));
-
-        setup.set(ALLOW_TUNNELS, "false", Screen::Own).unwrap();
-        assert!(!setup.allow_tunnels());
-        assert!(matches!(updates.try_recv(), Ok(Change::Settings)));
-
-        assert!(setup.set(ALLOW_TUNNELS, "true", Screen::Elsewhere).is_err());
-        let _ = std::fs::remove_dir_all(&home);
-    }
-
-    #[test]
-    fn machine_info_and_note_flow_into_settings_and_prompt() {
-        let home = std::env::temp_dir().join(format!("mf-setup-machine-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&home);
-        std::fs::create_dir_all(&home).unwrap();
-        let shared = Shared::open(&home).unwrap();
-        let pairing = Pairing::new(shared.clone());
-        let agents = Agents::open(&home, Vec::new());
-        let terminals = Arc::new(Terminals::default());
-        let setup = Setup::new(shared, pairing, None, agents, terminals);
-
-        let initial = setup.settings();
-        assert!(!initial.machine.os_version.is_empty());
-        assert!(!initial.machine.arch.is_empty());
-        assert!(initial.machine.cores > 0);
-        assert!(initial.machine.note.is_empty());
-
-        setup.set(MACHINE_NOTE, "  CUDA\nworkstation  ", Screen::Elsewhere).unwrap();
-        let updated = setup.settings();
-        assert_eq!(updated.machine.note, "CUDA workstation");
-        assert!(updated.instructions.iter().any(|p| p.id == "machine" && p.altons.contains("note: CUDA workstation")));
-
-        let has = Has {
-            tools: true,
-            git: false,
-            handed: Path::new("/alton/handed/w1"),
-            received: Path::new("/alton/received/w1"),
-            project: "",
-        };
-        let prompt = setup.told(&has);
-        assert!(prompt.contains("This computer:") && prompt.contains("note: CUDA workstation"), "{prompt}");
-
-        assert!(setup.set(MACHINE_NOTE, &"x".repeat(MACHINE_NOTE_MAX + 1), Screen::Own).is_err());
-
-        setup.set(MACHINE_NOTE, "", Screen::Own).unwrap();
-        assert!(setup.settings().machine.note.is_empty());
-        let _ = std::fs::remove_dir_all(&home);
-    }
-
-    #[test]
-    fn proxy_settings_persist_validate_broadcast_and_require_own_screen() {
-        let home = std::env::temp_dir().join(format!("mf-setup-proxy-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&home);
-        std::fs::create_dir_all(&home).unwrap();
-        let shared = Shared::open(&home).unwrap();
-        let mut updates = shared.listen();
-        let pairing = Pairing::new(shared.clone());
-        let agents = Agents::open(&home, Vec::new());
-        let terminals = Arc::new(Terminals::default());
-        let setup = Setup::new(shared, pairing, None, agents, terminals);
-
-        assert_eq!(setup.settings().proxy, ProxySettings::default());
-
-        // Remote screens cannot change host proxy settings.
-        assert!(setup.set(PROXY, "none", Screen::Elsewhere).is_err());
-
-        // Custom proxy JSON sets mode, normalizes URL and no_proxy, and broadcasts Change::Settings.
-        let payload = serde_json::to_string(&ProxySettings {
-            mode: ProxyMode::Custom,
-            url: "127.0.0.1:7890".into(),
-            no_proxy: "localhost; .corp.local".into(),
-        })
-        .unwrap();
-        setup.set(PROXY, &payload, Screen::Own).unwrap();
-        assert_eq!(
-            setup.settings().proxy,
-            ProxySettings {
-                mode: ProxyMode::Custom,
-                url: "http://127.0.0.1:7890".into(),
-                no_proxy: "localhost,.corp.local".into(),
-            }
-        );
-        assert!(matches!(updates.try_recv(), Ok(Change::Settings)));
-
-        // Switching to No proxy preserves saved URL and no_proxy for later reuse.
-        setup.set(PROXY, "none", Screen::Own).unwrap();
-        assert_eq!(setup.settings().proxy.mode, ProxyMode::None);
-        assert_eq!(setup.settings().proxy.url, "http://127.0.0.1:7890");
-        assert!(matches!(updates.try_recv(), Ok(Change::Settings)));
-
-        // Invalid custom proxy URL is rejected.
-        let bad = serde_json::to_string(&ProxySettings {
-            mode: ProxyMode::Custom,
-            url: "ftp://bad:21".into(),
-            no_proxy: String::new(),
-        })
-        .unwrap();
-        assert!(setup.set(PROXY, &bad, Screen::Own).is_err());
-
-        // Restore global proxy state back to default so other tests aren't affected.
-        setup.set(PROXY, "system", Screen::Own).unwrap();
-        let _ = std::fs::remove_dir_all(&home);
-    }
-
-    #[test]
-    fn merge_kept_options_preserves_cached_model_on_partial_update_and_replaces_when_present() {
-        let opt = |id: &str, cat: &str, current: &str| AgentOption {
-            id: id.into(),
-            name: id.into(),
-            about: String::new(),
-            category: cat.into(),
-            choices: vec![alton_proto::OptionChoice {
-                value: current.into(),
-                name: current.into(),
-                about: String::new(),
-            }],
-            current: current.into(),
-            chosen: String::new(),
-        };
-        let existing = vec![
-            opt("model", "model", "gemini-4-neon"),
-            opt("thought_level", "thought_level", "high"),
-            opt("mode", "mode", "default"),
-        ];
-
-        // A degraded payload with only `mode` preserves cached `model` and `thought_level`.
-        let partial = merge_kept_options(existing.clone(), &[opt("mode", "mode", "auto")]);
-        let ids: Vec<&str> = partial.iter().map(|o| o.id.as_str()).collect();
-        assert_eq!(ids, vec!["model", "thought_level", "mode"]);
-        assert_eq!(partial[2].current, "auto");
-
-        // A degraded model-less payload whose mode list dropped `auto` (e.g. region/network failure)
-        // preserves the fuller cached mode choices instead of removing `auto`.
-        let mode_opt = |values: &[&str], current: &str| AgentOption {
-            id: "mode".into(),
-            name: "Mode".into(),
-            about: String::new(),
-            category: "mode".into(),
-            choices: values
-                .iter()
-                .map(|v| alton_proto::OptionChoice { value: (*v).into(), name: (*v).into(), about: String::new() })
-                .collect(),
-            current: current.into(),
-            chosen: String::new(),
-        };
-        let with_auto = vec![
-            opt("model", "model", "gemini-4-neon"),
-            opt("thought_level", "thought_level", "high"),
-            mode_opt(&["default", "accept-edits", "auto", "plan"], "auto"),
-        ];
-        let degraded = merge_kept_options(with_auto, &[mode_opt(&["default", "accept-edits", "plan"], "default")]);
-        let mode_values: Vec<&str> = degraded[2].choices.iter().map(|c| c.value.as_str()).collect();
-        assert_eq!(mode_values, vec!["default", "accept-edits", "auto", "plan"]);
-        assert_eq!(degraded[2].current, "default");
-
-        // A full payload that includes `model` replaces the list so model-specific options stay exact.
-        let full = merge_kept_options(existing, &[opt("model", "model", "orchestrator"), opt("mode", "mode", "auto")]);
-        let ids: Vec<&str> = full.iter().map(|o| o.id.as_str()).collect();
-        assert_eq!(ids, vec!["model", "mode"]);
-    }
-
-    #[test]
-    fn rex_line_lists_only_connected_enabled_hosts() {
-        let host = |label: &str, enabled: bool, state: alton_proto::RexHostState, sessions: usize, blocked: usize| {
-            alton_proto::RexHostStatus {
-                id: label.to_ascii_lowercase(),
-                label: label.into(),
-                host: format!("{}.tail.ts.net", label.to_ascii_lowercase()),
-                port: 443,
-                enabled,
-                notify_blocked: true,
-                state,
-                client_label: Some("alton".into()),
-                client_id: None,
-                session_count: sessions,
-                blocked_count: blocked,
-                error: None,
-                ..Default::default()
-            }
-        };
-        assert_eq!(Setup::rex_line_of(&[]), "");
-        assert_eq!(
-            Setup::rex_line_of(&[
-                host("Paused", false, alton_proto::RexHostState::Connected, 2, 0),
-                host("Offline", true, alton_proto::RexHostState::Disconnected, 0, 0),
-            ]),
-            ""
-        );
-        let line = Setup::rex_line_of(&[
-            host("LinuxBox", true, alton_proto::RexHostState::Connected, 3, 1),
-            host("IdleBox", true, alton_proto::RexHostState::Connected, 0, 0),
-            host("Offline", true, alton_proto::RexHostState::Error, 0, 0),
-        ]);
-        assert!(line.contains("LinuxBox (3 sessions, 1 blocked)"), "{line}");
-        assert!(line.contains("IdleBox (no sessions)"), "{line}");
-        assert!(!line.contains("Offline"), "{line}");
-        assert!(line.contains("list_rex"), "{line}");
-        assert!(line.contains("include_reply_hint: true"), "{line}");
-        assert!(line.contains("wake this session automatically"), "{line}");
-    }
-}
+mod tests;

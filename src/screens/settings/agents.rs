@@ -479,9 +479,40 @@ fn agent_body(host: Host, open: Open, key: SharedString, changes: bool) -> impl 
     let disabled_note =
         when(disabled, || note("Hidden from new sessions and the quota bar. Existing sessions keep their history."));
     let start = dynamic(move || {
+        let s = settings();
         let (usual, startable, disabled) = (usual(), startable(), disabled());
+        let is_auto = s.agent == AGENT_AUTO;
+        let enabled_count = s.agents.iter().filter(|agent| agent.found && !agent.disabled).count();
+        let multi = enabled_count >= 2;
+        let can_return_auto = multi || (custom && enabled_count >= 1);
         untracked(|| match () {
             _ if disabled => view().into_element(),
+            _ if usual && is_auto && multi && !custom && changes => setting(
+                "New sessions",
+                SharedString::from(format!(
+                    "Automatic routing on {} picks the healthiest, least-loaded agent with headroom (currently {}).",
+                    called(host),
+                    named()
+                )),
+                row_button("Pin as default", false).on_press(move || host.set("agent", &key.get())),
+                false,
+            )
+            .into_element(),
+            _ if usual && is_auto && multi && !custom => note(SharedString::from(format!(
+                "Automatic routing on {} currently starts with it, adjusting for quota and active load.",
+                called(host)
+            )))
+            .into_element(),
+            _ if usual && !is_auto && can_return_auto && changes => setting(
+                "New sessions",
+                SharedString::from(format!(
+                    "Pinned as the default on {}. For one session, pick another in the line.",
+                    called(host)
+                )),
+                row_button("Use automatic", false).on_press(move || host.set("agent", AGENT_AUTO)),
+                false,
+            )
+            .into_element(),
             _ if usual => note(SharedString::from(format!(
                 "New sessions on {} start with it. For one session, pick another in the line.",
                 called(host)

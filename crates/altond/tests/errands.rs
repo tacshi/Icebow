@@ -547,6 +547,7 @@ fn withdrawing_a_delegated_message_ends_only_that_errand() {
     let errand = ask(Call::Errand {
         session: caller,
         computer: String::new(),
+        capability: None,
         text: "Later".into(),
         to: Some(target.clone()),
         folders: vec![],
@@ -581,6 +582,7 @@ fn a_queued_delegation_collects_the_answer_from_its_assigned_turn() {
     let result = ask(Call::Errand {
         session: caller,
         computer: String::new(),
+        capability: None,
         text: "Second turn".into(),
         to: Some(target),
         folders: vec![],
@@ -840,4 +842,118 @@ fn orchestration_preserves_partial_results_when_one_worker_is_refused() {
     let result = last_message(&home, &parent);
     assert!(steps(&home, &parent, 1).iter().any(|line| line.starts_with("**Asked.** It is done, on The Mac.")));
     assert!(result.contains("The person said no"), "{result}");
+}
+
+#[test]
+fn start_session_balances_live_load_releases_route_guards_and_respects_local_capabilities_and_worktrees() {
+    let (home, _host, own, updates) = on_its_own("errand-resource-routing");
+    assert!(own.does(Call::Unasked { host: alton_proto::HostId("here".into()), unasked: true }));
+
+    // Single-connection `brief_settings_and_overview` returns both settings and overview.
+    let host_ref = alton_client::Host::Here(home.clone());
+    let (brief, overview) = alton_client::brief_settings_and_overview(&host_ref, Duration::from_secs(5))
+        .expect("rpc ok")
+        .expect("light_errand supported");
+    assert_eq!(brief.agents.len(), 2);
+    assert!(overview.is_some());
+
+    // Start a long-running session on Quill (`use alton.claim ... \nand hold on`).
+    let hold_q = "use alton.claim {\"what\":\"slot-q\",\"why\":\"busy\"}\nand hold on";
+    assert!(own.send(hold_q, &[], None, Some("quill-acp")));
+    let all = sessions_when(&updates, |s| {
+        s.iter().any(|it| !it.claims.is_empty() && it.state == SessionState::Running && it.agent == "Quill")
+    });
+    let quill_holder = all.iter().find(|it| !it.claims.is_empty()).unwrap().id.clone();
+
+    // Start a parent session on Quill that also stays `Running`, then issue `start_session` with
+    // `computer: "auto"` and an unindexed local temp directory (simulating an Alton worktree path
+    // outside registered projects). Even under `SubscribeMode::Light { session: None }`,
+    // `start_session` sees Quill's active load (2 running) and routes the worker onto idle Wren!
+    let unindexed_wt = home.join("worktrees/w999/repo");
+    std::fs::create_dir_all(&unindexed_wt).unwrap();
+    let ask = |call| alton_client::ask_once(&home, call).unwrap();
+    let hold_caller = "use alton.claim {\"what\":\"slot-caller\",\"why\":\"calling\"}\nand hold on";
+    let sent =
+        ask(Call::Send(Saying { text: hold_caller.into(), agent: Some("quill-acp".into()), ..Saying::default() }));
+    let caller = SessionId(sent["session"].as_str().unwrap().into());
+    sessions_when(&updates, |s| {
+        s.iter().any(|it| it.id == caller && !it.claims.is_empty() && it.state == SessionState::Running)
+    });
+
+    let routed = ask(Call::Errand {
+        session: caller.clone(),
+        computer: "auto".into(),
+        capability: None,
+        text: "Worker in unindexed worktree".into(),
+        to: None,
+        folders: vec![unindexed_wt.to_string_lossy().into_owned()],
+        agent: Some("auto".into()),
+        model: None,
+        effort: None,
+        chosen: Vec::new(),
+        wait: 10,
+    });
+    assert_eq!(routed["errand"]["state"], "done", "{routed}");
+    let worker_id = SessionId(routed["errand"]["session"].as_str().unwrap().into());
+    let after_worker = sessions_when(&updates, |s| s.iter().any(|it| it.id == worker_id));
+    assert_eq!(find(&after_worker, &worker_id).agent, "Wren");
+
+    // Now stop Quill's first holder and start two busy holders on Wren (`2 active` on Wren vs `1`
+    // caller on Quill); because `RouteGuard` was released once `worker_id` started (not leaked or
+    // double-counted), the next `agent: "auto"` errand routes back to less-loaded Quill!
+    assert!(own.stop(&quill_holder));
+    sessions_when(&updates, |s| s.iter().any(|it| it.id == quill_holder && it.state == SessionState::Stopped));
+    assert!(own.send(
+        "use alton.claim {\"what\":\"slot-w1\",\"why\":\"busy\"}\nand hold on",
+        &[],
+        None,
+        Some("wren-acp")
+    ));
+    assert!(own.send(
+        "use alton.claim {\"what\":\"slot-w2\",\"why\":\"busy\"}\nand hold on",
+        &[],
+        None,
+        Some("wren-acp")
+    ));
+    sessions_when(&updates, |s| {
+        s.iter().filter(|it| !it.claims.is_empty() && it.state == SessionState::Running && it.agent == "Wren").count()
+            == 2
+    });
+
+    let back_to_quill = ask(Call::Errand {
+        session: caller.clone(),
+        computer: String::new(),
+        capability: None,
+        text: "Second balanced worker".into(),
+        to: None,
+        folders: Vec::new(),
+        agent: Some("auto".into()),
+        model: None,
+        effort: None,
+        chosen: Vec::new(),
+        wait: 10,
+    });
+    assert_eq!(back_to_quill["errand"]["state"], "done", "{back_to_quill}");
+    let second_id = SessionId(back_to_quill["errand"]["session"].as_str().unwrap().into());
+    let after_second = sessions_when(&updates, |s| s.iter().any(|it| it.id == second_id));
+    assert_eq!(find(&after_second, &second_id).agent, "Quill");
+
+    // Omitting `computer` while passing an unsupported `capability` stays on `Place::Here` and
+    // fails fast with a clear `computer: "auto"` hint instead of silently hopping machines.
+    let bad_cap = ask(Call::Errand {
+        session: caller.clone(),
+        computer: String::new(),
+        capability: Some("quantum-asic".into()),
+        text: "Needs quantum".into(),
+        to: None,
+        folders: Vec::new(),
+        agent: None,
+        model: None,
+        effort: None,
+        chosen: Vec::new(),
+        wait: 5,
+    });
+    assert_eq!(bad_cap["errand"]["state"], "failed", "{bad_cap}");
+    let bad_says = bad_cap["errand"]["says"].as_str().unwrap();
+    assert!(bad_says.contains("quantum-asic") && bad_says.contains("computer: \"auto\""), "{bad_says}");
 }

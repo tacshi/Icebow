@@ -1474,6 +1474,10 @@ impl Host {
         self.setup.allow_tunnels()
     }
 
+    pub(crate) fn active_agent_load(&self) -> std::collections::HashMap<String, usize> {
+        self.setup.active_agent_load()
+    }
+
     pub(crate) fn settings(&self) -> HostSettings {
         let mut s = self.setup.settings();
         s.supports_plugins = true;

@@ -512,6 +512,7 @@ fn list_computers_surfaces_config_running_tasks_filters_and_cached_offline_peers
             allow_tunnels: true,
             guardian: true,
             auto_failover: true,
+            auto_agent: true,
             plugins: vec!["Linear".into()],
         }),
         runs_jobs: true,
@@ -729,4 +730,110 @@ fn list_computers_and_rex_tool_schemas_surface_connected_rex_hosts_and_wait_seco
         ),
         "{text}"
     );
+}
+
+#[test]
+fn resource_aware_routing_schemas_and_fleet_summaries_surface_load_and_capabilities() {
+    let listed_tools = tools();
+    let by_name = |wanted: &str| listed_tools.as_array().unwrap().iter().find(|t| t["name"] == wanted).unwrap();
+    assert_eq!(by_name(LIST)["inputSchema"]["properties"]["capability"]["type"], "string");
+    assert_eq!(by_name(START)["inputSchema"]["properties"]["capability"]["type"], "string");
+    assert!(by_name(START)["inputSchema"]["properties"]["agent"]["description"].as_str().unwrap().contains("auto"));
+    assert!(by_name(START)["inputSchema"]["properties"]["computer"]["description"].as_str().unwrap().contains("auto"));
+
+    let running_claude = SessionSummary {
+        pinned: false,
+        context_usage: None,
+        draft: None,
+        recovery: None,
+        id: SessionId("w1".into()),
+        title: "Build".into(),
+        asked: None,
+        projects: Vec::new(),
+        state: SessionState::Running,
+        says: String::new(),
+        updated_ms: 0,
+        settled: false,
+        next: None,
+        request: None,
+        changes: None,
+        handed: None,
+        attached: None,
+        chosen: Vec::new(),
+        held: Vec::new(),
+        agent: "Claude Code".into(),
+        agents: Vec::new(),
+        since_ms: 0,
+        turns: 1,
+        archived: false,
+        created_ms: 0,
+        tasks: Vec::new(),
+        ci: None,
+        forks: false,
+        worktree_branch: None,
+        claims: Vec::new(),
+        links: Vec::new(),
+        plugin_links: Vec::new(),
+        pr_watch: None,
+        paused: None,
+        from: None,
+        role: None,
+    };
+    let agent = |id: &str, name: &str, pct: u8| DescribedAgent {
+        id: id.into(),
+        name: name.into(),
+        usual: id == "claude-agent-acp",
+        signed_in: Some(true),
+        default_model: String::new(),
+        quota: Some(alton_proto::AgentQuota {
+            windows: vec![alton_proto::QuotaWindow {
+                id: "5h".into(),
+                label: "5h".into(),
+                remaining_pct: pct,
+                window_mins: 300,
+                ..alton_proto::QuotaWindow::default()
+            }],
+            ..alton_proto::AgentQuota::default()
+        }),
+        options: Vec::new(),
+    };
+    let busy_mac = Described {
+        name: "MacBook".into(),
+        here: true,
+        system: "macOS".into(),
+        config: Some(DescribedConfig { auto_agent: true, ..DescribedConfig::default() }),
+        agent_details: vec![agent("claude-agent-acp", "Claude Code", 80), agent("codex", "Codex", 90)],
+        sessions: vec![running_claude.clone()],
+        ..Described::default()
+    };
+    let idle_linux = Described {
+        name: "GPU Box".into(),
+        here: false,
+        system: "Linux".into(),
+        config: Some(DescribedConfig { auto_agent: true, ..DescribedConfig::default() }),
+        agent_details: vec![agent("codex", "Codex", 95)],
+        ..Described::default()
+    };
+    let text = listed(&[busy_mac, idle_linux]);
+    assert!(text.contains("1 active"), "{text}");
+    assert!(text.contains("  Auto route: Codex (idle, 90% quota left)"), "{text}");
+    assert!(
+        text.contains(
+            "Routing order (best available first): GPU Box (idle, Codex 95%) > MacBook (1 active, Codex 90%)"
+        ),
+        "{text}"
+    );
+
+    // When a host has a pinned default (`auto_agent: false`), the hint explicitly notes `with agent: "auto"`.
+    let pinned_mac = Described {
+        name: "PinnedMac".into(),
+        here: true,
+        system: "macOS".into(),
+        config: Some(DescribedConfig { auto_agent: false, ..DescribedConfig::default() }),
+        agent_details: vec![agent("claude-agent-acp", "Claude Code", 80), agent("codex", "Codex", 90)],
+        sessions: vec![running_claude],
+        ..Described::default()
+    };
+    let pinned_text = listed(&[pinned_mac]);
+    assert!(pinned_text.contains("  Auto route (with agent: \"auto\"): Codex (idle, 90% quota left)"), "{pinned_text}");
 }

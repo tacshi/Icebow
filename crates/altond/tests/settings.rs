@@ -1706,3 +1706,89 @@ mod sidecars {
         assert!(!told_s3.contains("Observed context from other sessions"), "{told_s3}");
     }
 }
+
+#[test]
+fn resource_aware_auto_routing_skips_signed_out_provider_and_reports_recommended_agent() {
+    let home = home("settings-resource-routing");
+    let signed = home.join("signed-in");
+    let known = |id: &str, name: &str, signs_in: bool| {
+        let mut command = scripted_agent();
+        if signs_in {
+            command.extend(["--sign-in-at".to_owned(), signed.to_string_lossy().into_owned()]);
+        }
+        KnownAgent { id: id.into(), name: name.into(), command, found: true, listed: None }
+    };
+    let _host = altond::start(Config {
+        home: home.clone(),
+        pace: Duration::ZERO,
+        agent: None,
+        // Quill is listed first but refuses auth (Probe::SignedOut); Ink is healthy.
+        agents: vec![known("quill-acp", "Quill", true), known("ink-acp", "Ink", false)],
+        editors: Vec::new(),
+        tool: None,
+        link: false,
+        relays: Some(alton_link::Relays::Off),
+    })
+    .unwrap();
+    let (own, updates) = device(&home);
+    connected(&updates);
+    assert!(own.does(Call::Settings {}));
+
+    // Wait until probing discovers Quill is signed out; AGENT_AUTO steady default must shift
+    // to healthy Ink automatically.
+    let probed = settings_where(&updates, |s| {
+        s.agents.iter().any(|a| a.id == "quill-acp" && a.signed_in == Some(false)) && s.taking.as_deref() == Some("Ink")
+    });
+    assert_eq!(probed.agent, alton_proto::AGENT_AUTO);
+
+    // Starting a new session with AGENT_AUTO routes directly to healthy Ink and records a
+    // transparent diversion moment explaining why Quill was skipped.
+    assert!(own.send("Check routing health", &[], None, None));
+    let done = sessions_when(&updates, |list| {
+        list.iter().any(|s| s.title == "Check routing health" && s.state == SessionState::Done)
+    });
+    let session = done.iter().find(|s| s.title == "Check routing health").unwrap();
+    assert_eq!(session.agent, "Ink");
+
+    let (viewer, view_updates) = device(&home);
+    connected(&view_updates);
+    assert!(viewer.watch(&session.id));
+    let steps = until(&view_updates, |u| match u {
+        Update::Steps { session: sid, steps } if sid == &session.id && !steps.is_empty() => Some(steps.clone()),
+        _ => None,
+    });
+    assert!(
+        steps.iter().any(|s| s.text.contains("Started with Ink") && s.text.contains("Quill is signed out")),
+        "expected diversion moment in timeline: {steps:?}"
+    );
+
+    // Pinning Quill exposes `routing_mode: "pinned"` and `requires_auto: true` on Ink, and
+    // switching back to AGENT_AUTO ("auto") restores `routing_mode: "auto"`.
+    assert!(own.does(set("agent", "quill-acp")));
+    settings_where(&updates, |s| s.agent == "quill-acp");
+    let pinned_catalog =
+        alton_client::ask_once(&home, Call::ListAgents { computer: String::new(), agent: None, refresh: false })
+            .unwrap();
+    assert_eq!(pinned_catalog["routing_mode"], "pinned", "{pinned_catalog}");
+    assert_eq!(pinned_catalog["recommended_agent"]["id"], "ink-acp", "{pinned_catalog}");
+    assert_eq!(pinned_catalog["recommended_agent"]["requires_auto"], true, "{pinned_catalog}");
+
+    assert!(own.does(set("agent", alton_proto::AGENT_AUTO)));
+    settings_where(&updates, |s| s.agent == alton_proto::AGENT_AUTO && s.taking.as_deref() == Some("Ink"));
+
+    // `list_agents` exposes `active_sessions`, `routing_mode: "auto"`, and `requires_auto: false`.
+    let catalog =
+        alton_client::ask_once(&home, Call::ListAgents { computer: String::new(), agent: None, refresh: false })
+            .unwrap();
+    assert_eq!(catalog["routing_mode"], "auto", "{catalog}");
+    assert_eq!(catalog["recommended_agent"]["id"], "ink-acp", "{catalog}");
+    assert_eq!(catalog["recommended_agent"]["requires_auto"], false, "{catalog}");
+    assert!(
+        catalog["agents"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .all(|a| a.get("active_sessions").and_then(|v| v.as_u64()).is_some()),
+        "{catalog}"
+    );
+}
