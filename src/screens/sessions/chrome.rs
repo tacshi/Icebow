@@ -94,14 +94,17 @@ pub(super) fn other_computer(desk: Desk, host: Host) -> Option<SharedString> {
     (desk.several() && host.elsewhere()).then(|| host.computer_name())
 }
 
-pub(super) fn away(desk: Desk) -> SharedString {
-    let host = desk.current();
+pub(super) fn away_for(desk: Desk, host: Host) -> SharedString {
     let note = link_note(desk, &host.link());
     match on_computer(desk, host) {
         _ if note.is_empty() || !host.has_host() => SharedString::default(),
         Some(computer) => format!("{computer} \u{00b7} {note}").into(),
         None => note.into(),
     }
+}
+
+pub(super) fn away(desk: Desk) -> SharedString {
+    away_for(desk, desk.current())
 }
 
 /// Pure link-status resolution for the unified multi-computer Sessions list header: empty whenever

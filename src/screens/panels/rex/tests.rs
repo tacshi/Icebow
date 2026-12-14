@@ -2475,3 +2475,113 @@ Requesting permission for:\n\
     assert_eq!(select_blocked_screen(Some(cleared_mid_sigwinch), Some(full_agy)), Some(full_agy));
     assert_eq!(select_blocked_screen(Some(full_agy), Some(cleared_mid_sigwinch)), Some(full_agy));
 }
+
+#[test]
+fn picking_rex_session_keeps_current_and_stage_terminal_host_unchanged() -> Result<(), String> {
+    use std::sync::{Mutex, OnceLock};
+
+    use alton_proto::SessionId;
+    use nsh_engine::{EngineConfig, Points, Root};
+    use nsh_testing::Headless;
+
+    use crate::{desk::Desk, host::Host};
+
+    type BenchOutcome = Mutex<Option<Result<(), String>>>;
+    static RESULT: OnceLock<BenchOutcome> = OnceLock::new();
+    let result = RESULT.get_or_init(|| Mutex::new(None));
+    *result.lock().unwrap() = None;
+
+    #[component]
+    fn RexHostPreservationBench() -> impl IntoElement {
+        nsh_core::element::desktop::window().id("main").open(true).content(|| {
+            let root = std::env::temp_dir().join(format!("alton-rex-host-keep-{}", std::process::id()));
+            let mac_home = root.join("mac");
+            let pc_home = root.join("pc");
+            let _ = std::fs::create_dir_all(&mac_home);
+            let _ = std::fs::create_dir_all(&pc_home);
+
+            let outcome = (|| -> Result<(), String> {
+                let desk = Desk::test_with_homes(&[mac_home.clone(), pc_home.clone()]);
+                let rex_open = super::Open::new();
+                let hosts = untracked(|| desk.hosts());
+                let (mac, pc) = (hosts[0], hosts[1]);
+                let terminal_host: Signal<Option<Host>> = signal(None);
+                let active_terminal = computed(move || terminal_host.get().unwrap_or_else(|| desk.current()));
+
+                // Open an Alton session on PC so both `desk.current()` and Stage Terminal default
+                // to PC (`terminal_host` is None, following `desk.current()`).
+                desk.open_on(&pc, &SessionId("w213".into()));
+                if untracked(|| desk.current()) != pc || active_terminal.get_untracked() != pc {
+                    return Err("expected PC to be current and active terminal host before picking Rex".to_owned());
+                }
+
+                // Clicking a Rex session hosted on Mac must open Rex without switching `desk.current()`
+                // or the Stage Terminal tab away from PC.
+                let row = super::RexSessionRow {
+                    host_id: "rockymac-rex".into(),
+                    host_label: "rockymac-rex".into(),
+                    host_icon: None,
+                    session_id: "alton".into(),
+                    session_label: "Alton".into(),
+                    panes: vec![RexPaneRow {
+                        target: RexTarget {
+                            host_id: "rockymac-rex".into(),
+                            host_label: "rockymac-rex".into(),
+                            session_id: "alton".into(),
+                            session_label: "Alton".into(),
+                            block_id: "b1".into(),
+                            block_label: "shell".into(),
+                        },
+                        title: Some("shell".into()),
+                        pwd: Some("~/Code/personal/rust/Alton".into()),
+                        program_state: None,
+                        program_kind: None,
+                        program_detail: None,
+                    }],
+                };
+                rex_open.pick_session(desk, mac, &row);
+
+                if !untracked(|| rex_open.is_session_picked(mac, "rockymac-rex", "alton")) {
+                    return Err("expected Rex session on Mac to be active".to_owned());
+                }
+                if untracked(|| desk.current()) != pc {
+                    return Err("picking Rex session must not switch desk.current() to the Rex host".to_owned());
+                }
+                if active_terminal.get_untracked() != pc {
+                    return Err("picking Rex session must not auto-switch Stage Terminal host".to_owned());
+                }
+                if untracked(|| pc.shown_page().is_some() || mac.shown_page().is_some()) {
+                    return Err("picking Rex session must still close open Alton sessions".to_owned());
+                }
+
+                // Starting a new Rex session on Mac must also preserve the current/terminal host.
+                rex_open.start_creating(desk, mac);
+                if !untracked(|| rex_open.is_creating()) {
+                    return Err("expected Rex creation view to be active".to_owned());
+                }
+                if untracked(|| desk.current()) != pc || active_terminal.get_untracked() != pc {
+                    return Err("starting a new Rex session must not auto-switch Stage Terminal host".to_owned());
+                }
+
+                let hosts_to_end = (mac, pc);
+                let dir_to_clean = root.clone();
+                cleanup(move || {
+                    hosts_to_end.0.end();
+                    hosts_to_end.1.end();
+                    let _ = std::fs::remove_dir_all(&dir_to_clean);
+                });
+                Ok(())
+            })();
+
+            *RESULT.get().unwrap().lock().unwrap() = Some(outcome);
+            view().w(px(40.0)).h(px(20.0)).test_id("rex-host-keep-bench-done").child(text("done"))
+        })
+    }
+
+    let mut cfg = EngineConfig::new(Root::of::<RexHostPreservationBench>());
+    cfg.viewport = nsh_core::Size::new(Points(400.0), Points(200.0));
+    let mut app = Headless::start(cfg).map_err(|e| e.to_string())?;
+    app.wait_for("id:rex-host-keep-bench-done")?;
+    drop(app);
+    result.lock().unwrap().take().ok_or_else(|| "bench did not record a result".to_owned())?
+}

@@ -523,9 +523,6 @@ impl Open {
             for other in desk.hosts() {
                 other.close_session();
             }
-            if untracked(|| desk.current()) != host {
-                desk.show(&host);
-            }
             self.prefer_blocked.set(None);
             self.active.set(Some(ActiveRex::Pane { host, target }));
             self.mark_focused(true);
@@ -663,9 +660,6 @@ impl Open {
             desk.set_glancing(false);
             for other in desk.hosts() {
                 other.close_session();
-            }
-            if untracked(|| desk.current()) != host {
-                desk.show(&host);
             }
             self.prefer_blocked.set(None);
             self.active.set(Some(ActiveRex::Creating { host, initial_rex_host }));

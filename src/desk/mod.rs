@@ -108,11 +108,11 @@ fn most_recent_first<T>(mut all: Vec<(T, Project, u64)>) -> Vec<(T, Project, u64
 }
 
 /// One-shot navigation request queued for the top-level sessions shell.
-#[derive(Clone, Copy, PartialEq, Eq)]
+#[derive(Clone, PartialEq, Eq)]
 pub(crate) enum DeskRequest {
     Settings(Option<&'static str>),
     Quota,
-    Rex,
+    Rex(Option<Box<Host>>),
 }
 
 #[derive(Clone, PartialEq)]
@@ -760,8 +760,8 @@ impl Desk {
         self.pending_request.set(Some(DeskRequest::Quota));
     }
 
-    pub(crate) fn request_rex(&self) {
-        self.pending_request.set(Some(DeskRequest::Rex));
+    pub(crate) fn request_rex(&self, host: Option<Host>) {
+        self.pending_request.set(Some(DeskRequest::Rex(host.map(Box::new))));
     }
 
     pub(crate) fn take_request(&self) -> Option<DeskRequest> {

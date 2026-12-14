@@ -19,7 +19,7 @@ mod pages;
 
 use bars::Bars;
 use chrome::{
-    WhereListed, agents_quota_sheet, any_rex_shown, away, bar_title, beside, corner_foot, new_session,
+    WhereListed, agents_quota_sheet, any_rex_shown, away_for, bar_title, beside, corner_foot, new_session,
     new_session_label, open_search, rex_total_blocked_count, side_foot, start_new_rex, tablet_foot,
 };
 use feed::open_session_link;
@@ -393,7 +393,10 @@ fn top(
                 },
             ))
     });
-    let away = move || away(desk);
+    let away = move || {
+        let active_host = ways.rex.active().map(|active| active.host()).unwrap_or_else(|| desk.current());
+        away_for(desk, active_host)
+    };
     let away = when(move || !away().is_empty(), move || view().ml_2().child(away_mark(away)));
     let lead = view().flex_row().items_center().min_w(px(0.0)).child(arrows).child(starts).child(away);
     let tools = tools(desk, terminal_host, field);
@@ -1206,10 +1209,12 @@ pub(crate) fn sessions(desk: Desk) -> impl IntoElement {
             open.set(Some(section.unwrap_or_else(|| settings::first(desk))));
         }
         Some(DeskRequest::Quota) => ways.quota.set(true),
-        Some(DeskRequest::Rex) => {
+        Some(DeskRequest::Rex(target)) => {
             open.set(None);
-            let target_host = untracked(|| {
-                desk.hosts().into_iter().find(|h| h.rex_blocked_count() > 0).unwrap_or_else(|| desk.current())
+            let target_host = target.map(|host| *host).unwrap_or_else(|| {
+                untracked(|| {
+                    desk.hosts().into_iter().find(|h| h.rex_blocked_count() > 0).unwrap_or_else(|| desk.current())
+                })
             });
             rex::open_default(desk, target_host, ways.rex, true);
         }

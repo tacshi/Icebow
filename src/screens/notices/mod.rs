@@ -224,8 +224,7 @@ fn act(desk: Desk, heard: Heard, reveal: impl Fn()) {
         }
         Heard::Rex { of } => {
             if let Some(host) = of.host(desk) {
-                desk.show(&host);
-                desk.request_rex();
+                desk.request_rex(Some(host));
                 reveal();
             }
         }
