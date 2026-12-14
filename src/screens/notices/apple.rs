@@ -25,11 +25,11 @@ const UNLOCKED: usize = 1;
 const DESTRUCTIVE: usize = 2;
 const KEYS: [&str; 6] = ["home", "session", "request", "allow", "deny", "alton_local"];
 
-fn is_verified_local_notice(notification: &ForeignNotification) -> bool {
-    if notification.user_info.get("aps").is_some() {
+fn is_verified_local_notice(user_info: &serde_json::Value) -> bool {
+    if user_info.get("aps").is_some() {
         return false;
     }
-    let Some(given) = notification.user_info.get("alton_local").and_then(|v| v.as_str()) else {
+    let Some(given) = user_info.get("alton_local").and_then(|v| v.as_str()) else {
         return false;
     };
     constant_time_eq_hex(given, local_notice_token())
@@ -85,11 +85,11 @@ pub(super) fn heard() -> (UnboundedSender<Heard>, UnboundedReceiver<Heard>) {
 
 struct Hears;
 
-fn answers_of(notification: &ForeignNotification) -> Option<Answers> {
-    if !is_verified_local_notice(notification) {
+fn answers_of(user_info: &serde_json::Value) -> Option<Answers> {
+    if !is_verified_local_notice(user_info) {
         return None;
     }
-    let field = |key: &str| notification.user_info[key].as_str().map(str::to_owned);
+    let field = |key: &str| user_info[key].as_str().map(str::to_owned);
     Some(Answers {
         home: field("home")?.into(),
         session: SessionId(field("session")?),
@@ -97,6 +97,16 @@ fn answers_of(notification: &ForeignNotification) -> Option<Answers> {
         allow: field("allow")?,
         deny: field("deny")?,
     })
+}
+
+fn pressed_heard(user_info: &serde_json::Value) -> Option<Heard> {
+    match (Opens::read(user_info), answers_of(user_info)) {
+        (Some(Opens::Session { host, session, .. }), _) => Some(Heard::Open { of: Of::Host(host), session }),
+        (Some(Opens::Screen { host }), _) => Some(Heard::Look { of: Of::Host(host) }),
+        (Some(Opens::Rex { host }), _) => Some(Heard::Rex { of: Of::Host(host) }),
+        (None, Some(answers)) => Some(Heard::Open { of: Of::Home(answers.home), session: answers.session }),
+        (None, None) => None,
+    }
 }
 
 impl ForeignNotificationHandler for Hears {
@@ -109,14 +119,9 @@ impl ForeignNotificationHandler for Hears {
     }
 
     fn pressed(&self, notification: &ForeignNotification) {
-        let heard = match (Opens::read(&notification.user_info), answers_of(notification)) {
-            (Some(Opens::Session { host, session, .. }), _) => Heard::Open { of: Of::Host(host), session },
-            (Some(Opens::Screen { host }), _) => Heard::Look { of: Of::Host(host) },
-            (Some(Opens::Rex { host }), _) => Heard::Rex { of: Of::Host(host) },
-            (None, Some(answers)) => Heard::Open { of: Of::Home(answers.home), session: answers.session },
-            (None, None) => return,
-        };
-        tell(heard);
+        if let Some(heard) = pressed_heard(&notification.user_info) {
+            tell(heard);
+        }
     }
 
     /// Gives the answer of the button pressed to the host, which a notice it pushed names by its id
@@ -144,7 +149,7 @@ impl ForeignNotificationHandler for Hears {
                 Some((home, session, answers.request, answers.allow, answers.deny))
             }
             Some(_) => None,
-            None => answers_of(notification).map(|asked| {
+            None => answers_of(&notification.user_info).map(|asked| {
                 let home: Home = Box::new(move || Some(asked.home.clone()));
                 (home, asked.session, asked.request, asked.allow, asked.deny)
             }),
@@ -254,4 +259,29 @@ fn post(id: &str, title: &str, body: &str, dress: impl FnOnce(&AnyObject)) -> bo
         let () = msg_send![&*center, addNotificationRequest: &*request, withCompletionHandler: &*done];
     }
     true
+}
+
+#[cfg(test)]
+mod tests {
+    use alton_proto::HostId;
+    use serde_json::json;
+
+    use super::*;
+
+    #[test]
+    fn screen_and_rex_push_presses_route_to_distinct_targets() {
+        let host = HostId("h1".into());
+        assert_eq!(
+            pressed_heard(&json!({ "opens": "screen", "host": "h1", "aps": {} })),
+            Some(Heard::Look { of: Of::Host(host.clone()) })
+        );
+        assert_eq!(
+            pressed_heard(&json!({ "opens": "rex", "host": "h1", "aps": {} })),
+            Some(Heard::Rex { of: Of::Host(host.clone()) })
+        );
+        assert_eq!(
+            pressed_heard(&json!({ "opens": "session", "host": "h1", "session": "w7", "aps": {} })),
+            Some(Heard::Open { of: Of::Host(host), session: SessionId("w7".into()) })
+        );
+    }
 }
