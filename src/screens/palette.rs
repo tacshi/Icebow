@@ -7,7 +7,7 @@ use nsh_core::{keymap::When, prelude::*};
 use crate::{
     desk::Desk,
     host::Host,
-    keybindings::{ActionId, RemoteMode, RemoteNavHandlers, RemoteNavPriority},
+    keybindings::{ActionId, NavHandlers, NavMode, NavPriority},
     screens::{github, panels::rex, settings},
     stage::SurfaceId,
     terminal::{Across, Start},
@@ -1271,12 +1271,12 @@ pub(crate) fn screen(open: Open, actions: Actions) -> impl IntoElement {
                     *id = id.wrapping_add(1);
                     *id
                 });
-                if let Some(ble_rx) = kb.start_remote_ble_mic() {
+                if let Some((ble_rx, _)) = kb.start_external_mic_pcm() {
                     if let Ok(events) = voice::start_pcm_stream(16_000.0, ble_rx) {
                         drive_palette_voice(events, run_id);
                         return true;
                     }
-                    kb.stop_remote_ble_mic();
+                    kb.stop_external_mic_pcm();
                 }
                 if let Ok(events) = voice::start() {
                     drive_palette_voice(events, run_id);
@@ -1288,7 +1288,7 @@ pub(crate) fn screen(open: Open, actions: Actions) -> impl IntoElement {
             let on_palette_mic_release = move || -> bool {
                 if palette_mic_holding.get_untracked() {
                     palette_mic_holding.set(false);
-                    kb.stop_remote_ble_mic();
+                    kb.stop_external_mic_pcm();
                     voice::finish();
                 }
                 true
@@ -1296,14 +1296,14 @@ pub(crate) fn screen(open: Open, actions: Actions) -> impl IntoElement {
             cleanup(move || {
                 if palette_mic_holding.get_untracked() {
                     let _ = palette_mic_holding.try_set(false);
-                    kb.stop_remote_ble_mic();
+                    kb.stop_external_mic_pcm();
                     voice::stop();
                 }
             });
-            kb.register_remote_nav(
-                RemoteNavPriority::Overlay,
+            kb.nav().register_nav(
+                NavPriority::Overlay,
                 move || palette_open.get(),
-                RemoteNavHandlers {
+                NavHandlers {
                     up: Some(Rc::new(move || {
                         move_selection(-1);
                         true
@@ -1322,7 +1322,7 @@ pub(crate) fn screen(open: Open, actions: Actions) -> impl IntoElement {
                     })),
                     ok: Some(Rc::new(move || {
                         execute(selected.get_untracked());
-                        kb.set_remote_mode(RemoteMode::Session);
+                        kb.nav().set_mode(NavMode::Session);
                         true
                     })),
                     back: Some(Rc::new(move || {
@@ -1331,7 +1331,7 @@ pub(crate) fn screen(open: Open, actions: Actions) -> impl IntoElement {
                     })),
                     mic_press: Some(Rc::new(on_palette_mic_press)),
                     mic_release: Some(Rc::new(on_palette_mic_release)),
-                    ..RemoteNavHandlers::default()
+                    ..NavHandlers::default()
                 },
             );
         }

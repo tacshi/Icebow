@@ -17,10 +17,10 @@ use super::{
 use crate::{
     desk::Desk,
     host::{Host, RexCache},
-    keybindings::{ActionId, RemoteNavZone},
+    keybindings::{ActionId, NavZone},
     screens::terminal::keys,
     ui::{
-        Corner, INSTANT, Icon, Ink, RemoteFocusable, STRONG, Size, Type, Variant, action_tooltip, button, corner, icon,
+        Corner, INSTANT, Icon, Ink, NavFocusable, STRONG, Size, Type, Variant, action_tooltip, button, corner, icon,
         icon_of, ink, label, small_icon_button,
     },
 };
@@ -1126,7 +1126,7 @@ fn minimized_floating_bar(
                                             .accessibility_label(format!("Restore floating pane {title_shared}"))
                                             .test_id(&format!("rex-restore-float-{block_id}"))
                                             .on_press(move || restore_cb(restore_target.clone(), layer_id.clone()))
-                                            .remote_focus_scoped(RemoteNavZone::Session, 4, 10, false, move || {
+                                            .nav_focus_scoped(NavZone::Session, 4, 10, false, move || {
                                                 restore_cb_remote(
                                                     restore_target_remote.clone(),
                                                     layer_id_remote.clone(),
@@ -1148,7 +1148,7 @@ fn minimized_floating_bar(
                                             .size(px(18.0))
                                             .test_id(&format!("rex-minimized-close-{block_id}"))
                                             .on_press(move || close_cb(target.clone()))
-                                            .remote_focus_scoped(RemoteNavZone::Session, 4, 20, false, move || {
+                                            .nav_focus_scoped(NavZone::Session, 4, 20, false, move || {
                                                 close_cb_remote(target_remote.clone());
                                                 true
                                             })
@@ -1209,7 +1209,7 @@ pub(super) fn pane_actions_view(
                     .size(px(22.0))
                     .test_id(&format!("rex-pane-continue-{block_id}"))
                     .on_press(move || on_continue())
-                    .remote_focus_scoped_when(RemoteNavZone::Session, 1, 100, false, tools_visible, move || {
+                    .nav_focus_scoped_when(NavZone::Session, 1, 100, false, tools_visible, move || {
                         on_continue_remote();
                         true
                     })
@@ -1227,8 +1227,8 @@ pub(super) fn pane_actions_view(
                         .test_id(&format!("rex-pane-refresh-{block_id}"))
                         .disabled(move || loading())
                         .on_press(move || on_reconnect())
-                        .remote_focus_scoped_when(
-                            RemoteNavZone::Session,
+                        .nav_focus_scoped_when(
+                            NavZone::Session,
                             1,
                             110,
                             false,
@@ -1278,7 +1278,7 @@ pub(super) fn pane_actions_view(
                         .size(px(22.0))
                         .test_id(&format!("rex-pane-minimize-{block_id}"))
                         .on_press(move || on_minimize())
-                        .remote_focus_scoped(RemoteNavZone::Session, 1, 140, false, move || {
+                        .nav_focus_scoped(NavZone::Session, 1, 140, false, move || {
                             on_minimize_remote();
                             true
                         }),
@@ -1292,8 +1292,8 @@ pub(super) fn pane_actions_view(
                         .disabled(move || !can_float())
                         .test_id(&format!("rex-pane-float-{block_id}"))
                         .on_press(move || on_float())
-                        .remote_focus_scoped_when(
-                            RemoteNavZone::Session,
+                        .nav_focus_scoped_when(
+                            NavZone::Session,
                             1,
                             150,
                             false,
@@ -1309,7 +1309,7 @@ pub(super) fn pane_actions_view(
                         .size(px(22.0))
                         .test_id(&format!("rex-split-close-{block_id}"))
                         .on_press(move || on_close())
-                        .remote_focus_scoped(RemoteNavZone::Session, 1, 160, false, move || {
+                        .nav_focus_scoped(NavZone::Session, 1, 160, false, move || {
                             on_close_remote();
                             true
                         }),
@@ -1335,7 +1335,7 @@ pub(super) fn pane_actions_view(
                     .text_color(|| theme().ring)
                     .test_id("rex-pane-zoom-restore")
                     .on_press(move || on_zoom())
-                    .remote_focus_scoped(RemoteNavZone::Session, 1, 150, true, move || {
+                    .nav_focus_scoped(NavZone::Session, 1, 150, true, move || {
                         on_zoom_remote();
                         true
                     }),
@@ -1345,7 +1345,7 @@ pub(super) fn pane_actions_view(
                         .size(px(22.0))
                         .test_id(&format!("rex-split-close-{block_id}"))
                         .on_press(move || on_close())
-                        .remote_focus_scoped(RemoteNavZone::Session, 1, 160, false, move || {
+                        .nav_focus_scoped(NavZone::Session, 1, 160, false, move || {
                             on_close_remote();
                             true
                         }),
@@ -1384,8 +1384,8 @@ pub(super) fn pane_actions_view(
                     .disabled(move || adding_r())
                     .test_id(&format!("rex-pane-split-right-{block_id}"))
                     .on_press(move || on_split_right())
-                    .remote_focus_scoped_when(
-                        RemoteNavZone::Session,
+                    .nav_focus_scoped_when(
+                        NavZone::Session,
                         1,
                         120,
                         false,
@@ -1405,8 +1405,8 @@ pub(super) fn pane_actions_view(
                     .disabled(move || adding_d())
                     .test_id(&format!("rex-pane-split-down-{block_id}"))
                     .on_press(move || on_split_down())
-                    .remote_focus_scoped_when(
-                        RemoteNavZone::Session,
+                    .nav_focus_scoped_when(
+                        NavZone::Session,
                         1,
                         130,
                         false,
@@ -1423,8 +1423,8 @@ pub(super) fn pane_actions_view(
                         .disabled(move || !can_float())
                         .test_id(&format!("rex-pane-float-{block_id}"))
                         .on_press(move || on_float())
-                        .remote_focus_scoped_when(
-                            RemoteNavZone::Session,
+                        .nav_focus_scoped_when(
+                            NavZone::Session,
                             1,
                             140,
                             false,
@@ -1444,8 +1444,8 @@ pub(super) fn pane_actions_view(
                     .disabled(move || !can_zoom())
                     .test_id(&format!("rex-pane-zoom-{block_id}"))
                     .on_press(move || on_zoom())
-                    .remote_focus_scoped_when(
-                        RemoteNavZone::Session,
+                    .nav_focus_scoped_when(
+                        NavZone::Session,
                         1,
                         150,
                         false,
@@ -1461,7 +1461,7 @@ pub(super) fn pane_actions_view(
                         .size(px(22.0))
                         .test_id(&format!("rex-split-close-{block_id}"))
                         .on_press(move || on_close())
-                        .remote_focus_scoped_when(RemoteNavZone::Session, 1, 160, false, is_focused, move || {
+                        .nav_focus_scoped_when(NavZone::Session, 1, 160, false, is_focused, move || {
                             on_close_remote();
                             true
                         }),

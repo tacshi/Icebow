@@ -1,26 +1,25 @@
-//! Customizable button and card keybinding system for Alton (keyboard, HID TV remotes, and
-//! native desktop game console controllers).
+//! Customizable button and card keybinding system for Alton (keyboard, native desktop game
+//! console controllers, generalized spatial navigation, and pluggable input extensions).
 
 pub(crate) mod binding;
 mod catalog;
 mod dispatch;
 mod gamepad;
 mod macos_beep;
-mod remote;
+pub(crate) mod spatial;
 pub(crate) mod store;
 
 pub(crate) use binding::{Binding, GlyphStyle, key_event_to_binding};
 #[cfg(test)]
-pub(crate) use binding::{PadButton, PadChord, RemoteButton, RemoteTrigger};
-pub(crate) use catalog::{ActionGroup, ActionId, Preset};
+pub(crate) use binding::{PadButton, PadChord};
+pub(crate) use catalog::{ActionGroup, ActionId, PluginPresetSpec, Preset};
 pub(crate) use dispatch::{
-    CardHandlers, CardPriority, Keybindings, RemoteMode, RemoteNavHandlers, RemoteNavPriority, RemoteNavZone,
-    current_keybindings, current_remote_focus_scope, enable_hardware_input, hardware_input_enabled, remote_focus_scope,
+    CardHandlers, CardPriority, ExternalMicProvider, InputPluginSpec, Keybindings, LastInput, current_keybindings,
+    enable_hardware_input, focus_scope, hardware_input_enabled,
 };
 #[cfg(test)]
 pub(crate) use gamepad::GamepadInfo;
-#[cfg(test)]
-pub(crate) use remote::RemoteInfo;
+pub(crate) use spatial::{NavAction, NavDirection, NavHandlers, NavMode, NavPriority, NavZone, current_focus_scope};
+pub(crate) use store::BadgeMode;
 #[cfg(test)]
 pub(crate) use store::KeybindingsConfig;
-pub(crate) use store::{BadgeMode, RemoteBackgroundMode, RemoteVoiceRelease};

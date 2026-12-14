@@ -10,7 +10,7 @@ use nsh_core::{
 };
 
 use super::{
-    button::{BarButton, RemoteFocusable, focus_ring, hint_on, icon_button, icon_button_of, small_icon_button},
+    button::{BarButton, NavFocusable, focus_ring, hint_on, icon_button, icon_button_of, small_icon_button},
     icons::{Icon, icon, icon_of},
     motion,
     status::{self, Tone},
@@ -1206,7 +1206,7 @@ pub fn result_frame_with<M, T, B>(
     }
     let opens = motion().entering(motion::result_opens());
     let back =
-        icon_button(Icon::Back, "Back to sessions").on_press(on_back).remote_focus_in_trap(0, 0, false, move || {
+        icon_button(Icon::Back, "Back to sessions").on_press(on_back).nav_focus_in_trap(0, 0, false, move || {
             on_back();
             true
         });
@@ -1368,7 +1368,7 @@ pub fn dialog_frame_with<T, B>(
         let rests = vec![SheetDetent::Medium, SheetDetent::Large];
         return result_sheet(name, of, on_close, tools, body, rests).into_element();
     }
-    let close = small_icon_button(Icon::Close, || "Close".into()).on_press(on_close).remote_focus_in_trap(
+    let close = small_icon_button(Icon::Close, || "Close".into()).on_press(on_close).nav_focus_in_trap(
         0,
         900,
         false,

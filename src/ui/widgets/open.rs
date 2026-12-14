@@ -4,9 +4,9 @@ use nsh_base::{MenuButtonItem, PopoverEvent, popover, theme};
 use nsh_core::prelude::*;
 
 use crate::{
-    keybindings::{RemoteNavZone, current_remote_focus_scope, remote_focus_scope},
+    keybindings::{NavZone, current_focus_scope, focus_scope},
     ui::{
-        button::{RemoteFocusable, Size, focus_ring, system_menu},
+        button::{NavFocusable, Size, focus_ring, system_menu},
         icons::{Icon, icon},
         motion,
         text::{STRONG, Type, label},
@@ -39,7 +39,7 @@ pub fn open_in(
             .hover(|s| s.bg(|| theme().muted))
             .focus_visible(focus_ring)
     };
-    let parent_zone = current_remote_focus_scope().map_or(RemoteNavZone::Stage, |s| s.zone);
+    let parent_zone = current_focus_scope().map_or(NavZone::Stage, |s| s.zone);
     let main = part()
         .max_w(px(220.0))
         .min_w(px(0.0))
@@ -55,7 +55,7 @@ pub fn open_in(
                 on_open(&key);
             }
         })
-        .remote_focus_in_scope(0, 600, false, move || {
+        .nav_focus_in_scope(0, 600, false, move || {
             if let Some((key, _)) = first() {
                 on_open(&key);
             }
@@ -87,7 +87,7 @@ pub fn open_in(
                     listed.set(false);
                     on_open(&key);
                 })
-                .remote_focus_scoped(parent_zone, row_num, 0, initial_first || row_num == 0, move || {
+                .nav_focus_scoped(parent_zone, row_num, 0, initial_first || row_num == 0, move || {
                     listed.set(false);
                     on_open(&key_remote);
                     true
@@ -102,7 +102,7 @@ pub fn open_in(
                         .child(icon(Icon::Check, 16.0)),
                 )
         };
-        remote_focus_scope(
+        focus_scope(
             parent_zone,
             move || listed.get(),
             true,
@@ -138,7 +138,7 @@ pub fn open_in(
             let open = move |key: &str| on_open(&SharedString::from(key.to_owned()));
             return system_menu(|| "Open somewhere else".into(), items, open, more).into_element();
         }
-        let more = more.remote_focus_in_scope(0, 610, false, move || {
+        let more = more.nav_focus_in_scope(0, 610, false, move || {
             listed.update(|open| *open = !*open);
             true
         });

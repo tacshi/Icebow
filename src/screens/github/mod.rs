@@ -10,10 +10,10 @@ use nsh_core::prelude::*;
 
 use crate::{
     host::Host,
-    keybindings::{RemoteNavZone, remote_focus_scope},
+    keybindings::{NavZone, focus_scope},
     timeline,
     ui::{
-        BarButton, GH_READING, GitHubTone, Icon, PageBar, Pick, PickStyle, RemoteFocusable, SegmentedStyle, SwipeRule,
+        BarButton, GH_READING, GitHubTone, Icon, NavFocusable, PageBar, Pick, PickStyle, SegmentedStyle, SwipeRule,
         Type, for_form, gh_badge, gh_item_row, gh_meta_pill, gh_search_input, glides, label, note, panes,
         pick as pick_one, result_frame_with, result_sheet_stack, segmented, sheet_page_body, small_icon_button,
         stacked, swipe_committed, swipe_spring,
@@ -55,7 +55,7 @@ pub(super) fn screen(host: Host, open: Open) -> impl IntoElement {
                 (!empty.get()).then(|| {
                     small_icon_button(Icon::Refresh, || "Refresh GitHub".into())
                         .on_press(move || open.refresh(host))
-                        .remote_focus_in_trap(0, 800, false, move || {
+                        .nav_focus_in_trap(0, 800, false, move || {
                             open.refresh(host);
                             true
                         })
@@ -75,8 +75,8 @@ pub(super) fn screen(host: Host, open: Open) -> impl IntoElement {
                     })
                 });
             let of = SharedString::default();
-            remote_focus_scope(
-                RemoteNavZone::Session,
+            focus_scope(
+                NavZone::Session,
                 move || open.is_open(),
                 true,
                 Some(Rc::new(move || {

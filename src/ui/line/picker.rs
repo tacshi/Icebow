@@ -4,9 +4,9 @@ use nsh_base::{ButtonElement, PopoverEvent, dialog, popover, theme};
 use nsh_core::{ModalPresentation, SheetDetent, keymap::When, platform::Os, prelude::*};
 
 use crate::{
-    keybindings::{RemoteNavZone, remote_focus_scope},
+    keybindings::{NavZone, focus_scope},
     ui::{
-        button::{BarButton, RemoteFocusable, TILE, focus_ring, glyph_tile, hint_on, picked_tile_row, tile_row},
+        button::{BarButton, NavFocusable, TILE, focus_ring, glyph_tile, hint_on, picked_tile_row, tile_row},
         chip::machine_chip,
         icons::{Icon, icon, icon_of},
         layout::{PageBar, keyed_search, stack, stacked},
@@ -210,7 +210,7 @@ fn switcher(
         .focus_visible(focus_ring)
         .accessibility_label(move || Some(SharedString::from(format!("Switch device, {}", name()))))
         .on_press(move || on_open())
-        .remote_focus_scoped(RemoteNavZone::Session, 0, 10, false, move || {
+        .nav_focus_scoped(NavZone::Session, 0, 10, false, move || {
             on_open_remote();
             true
         });
@@ -267,7 +267,7 @@ fn computer_row(computer: ReadSignal<Computer>, on_pick: impl Fn(&SharedString) 
         .style_when(move || computer.with(|computer| computer.chosen), |s| s.bg(|| theme().muted.opacity(0.6)))
         .accessibility_label(move || spoken(name(), ticked()))
         .on_press(move || on_pick(&key))
-        .remote_focus_scoped(RemoteNavZone::Session, 1, 0, computer.with_untracked(|c| c.chosen), move || {
+        .nav_focus_scoped(NavZone::Session, 1, 0, computer.with_untracked(|c| c.chosen), move || {
             on_pick(&key_remote);
             true
         })
@@ -363,7 +363,7 @@ fn entry_row(
         .selected(ticked)
         .accessibility_label(move || spoken_entry(name(), spoken_device.as_ref(), ticked()))
         .on_press(move || on_pick(&pick_computer, &pick_place))
-        .remote_focus_scoped(RemoteNavZone::Session, 2, 0, entry.with_untracked(|e| e.place.chosen), move || {
+        .nav_focus_scoped(NavZone::Session, 2, 0, entry.with_untracked(|e| e.place.chosen), move || {
             on_pick(&pick_computer_remote, &pick_place_remote);
             true
         })
@@ -424,7 +424,7 @@ fn entry_row(
                 .focus_visible(focus_ring)
                 .accessibility_label(move || Some(spoken_action()))
                 .on_press(move || on_toggle(&toggle_computer, &toggle_place))
-                .remote_focus_scoped(RemoteNavZone::Session, 2, 10, false, move || {
+                .nav_focus_scoped(NavZone::Session, 2, 10, false, move || {
                     on_toggle(&toggle_computer_remote, &toggle_place_remote);
                     true
                 })
@@ -767,7 +767,7 @@ where
                 .focus_visible(focus_ring)
                 .accessibility_label("Back to folders")
                 .on_press(move || mode.set(Mode::Folders))
-                .remote_focus_scoped(RemoteNavZone::Session, 0, 0, false, move || {
+                .nav_focus_scoped(NavZone::Session, 0, 0, false, move || {
                     mode.set(Mode::Folders);
                     true
                 })
@@ -794,8 +794,8 @@ where
             return sheet(button, listed, mode, reset, shown).into_element();
         }
         let list = move || {
-            remote_focus_scope(
-                RemoteNavZone::Session,
+            focus_scope(
+                NavZone::Session,
                 move || listed.get(),
                 true,
                 Some(Rc::new(move || {
@@ -846,20 +846,14 @@ where
                 .align(Align::Start)
                 .offset(px(8.0))
                 .margin(px(tokens::MARGIN))
-                .trigger(button.remote_focus_scoped(
-                    crate::keybindings::RemoteNavZone::Session,
-                    2,
-                    20,
-                    false,
-                    move || {
-                        let next = !listed.get_untracked();
-                        listed.set(next);
-                        if !next {
-                            reset();
-                        }
-                        true
-                    },
-                ))
+                .trigger(button.nav_focus_scoped(crate::keybindings::NavZone::Session, 2, 20, false, move || {
+                    let next = !listed.get_untracked();
+                    listed.set(next);
+                    if !next {
+                        reset();
+                    }
+                    true
+                }))
                 .child(dynamic(list)),
             Placement::Top,
             Align::Start,
@@ -967,8 +961,8 @@ where
                 .into_element();
         }
         let panel = move || {
-            remote_focus_scope(
-                RemoteNavZone::Session,
+            focus_scope(
+                NavZone::Session,
                 move || open.get(),
                 true,
                 Some(Rc::new(move || {
@@ -1003,16 +997,10 @@ where
                 .align(Align::Start)
                 .offset(px(8.0))
                 .margin(px(tokens::MARGIN))
-                .trigger(trigger.remote_focus_scoped(
-                    crate::keybindings::RemoteNavZone::Session,
-                    2,
-                    10,
-                    false,
-                    move || {
-                        open.update(|now| *now = !*now);
-                        true
-                    },
-                ))
+                .trigger(trigger.nav_focus_scoped(crate::keybindings::NavZone::Session, 2, 10, false, move || {
+                    open.update(|now| *now = !*now);
+                    true
+                }))
                 .child(dynamic(panel)),
             Placement::Top,
             Align::Start,

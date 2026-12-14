@@ -6,7 +6,7 @@ use nsh_base::{DiffLayout, DiffViewEvent, LinkElement, diff_view, input, tab, ta
 use nsh_core::{color::rgb, element::IntoChild, geometry::Axis, prelude::*};
 
 use super::{
-    button::{RemoteFocusable, Size, Variant, button, focus_ring, small_icon_button},
+    button::{NavFocusable, Size, Variant, button, focus_ring, small_icon_button},
     icons::{Icon, icon},
     motion,
     text::{STRONG, Type, label, mono, printout},
@@ -294,7 +294,7 @@ pub fn gh_item_row(
         .focus_visible(focus_ring)
         .accessibility_label(move || Some(spoken.clone()))
         .on_press(move || on_press())
-        .remote_focus_in_trap(1, 0, initial_selected, move || {
+        .nav_focus_in_trap(1, 0, initial_selected, move || {
             on_press_remote();
             true
         })
@@ -420,14 +420,14 @@ pub fn gh_detail_tabs_in_stage(
     chosen: impl Fn() -> &'static str + Copy + 'static,
     on_choose: impl Fn(&'static str) + Copy + 'static,
 ) -> View {
-    gh_detail_tabs_with_remote(items, chosen, on_choose, Some((crate::keybindings::RemoteNavZone::Stage, 1)))
+    gh_detail_tabs_with_remote(items, chosen, on_choose, Some((crate::keybindings::NavZone::Stage, 1)))
 }
 
 fn gh_detail_tabs_with_remote(
     items: Vec<GhDetailTab>,
     chosen: impl Fn() -> &'static str + Copy + 'static,
     on_choose: impl Fn(&'static str) + Copy + 'static,
-    remote_row: Option<(crate::keybindings::RemoteNavZone, u8)>,
+    remote_row: Option<(crate::keybindings::NavZone, u8)>,
 ) -> View {
     let min_h = if tokens::fingers() { 44.0 } else { 36.0 };
     let make = move |(idx, item): (usize, GhDetailTab)| {
@@ -476,11 +476,11 @@ fn gh_detail_tabs_with_remote(
             )
             .child(indicator);
         match remote_row {
-            Some((zone, row)) => tab_btn.remote_focus_scoped(zone, row, idx as u16, false, move || {
+            Some((zone, row)) => tab_btn.nav_focus_scoped(zone, row, idx as u16, false, move || {
                 on_choose(key);
                 true
             }),
-            None => tab_btn.remote_focus_in_scope(1, idx as u16, false, move || {
+            None => tab_btn.nav_focus_in_scope(1, idx as u16, false, move || {
                 on_choose(key);
                 true
             }),

@@ -3,6 +3,7 @@ mod drafts;
 mod host;
 mod prefs;
 
+pub(crate) use desk::plugins;
 pub(crate) use prefs::keybindings;
 mod presence;
 mod remote;

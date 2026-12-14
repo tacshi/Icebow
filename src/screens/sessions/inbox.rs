@@ -25,7 +25,7 @@ use super::{
 use crate::{
     desk::{Desk, Listed, begun as session_begun},
     host::Host,
-    keybindings::{ActionId, Keybindings, RemoteMode, RemoteNavHandlers, RemoteNavPriority, RemoteNavZone},
+    keybindings::{ActionId, Keybindings, NavHandlers, NavMode, NavPriority, NavZone},
     timeline::brief,
     ui::{
         Act, Corner, Face, GoalInboxItem, GoalMark, GoalNestedSessionItem, Icon, Ink, Origin, RowSwipes, STRONG,
@@ -89,11 +89,11 @@ impl RemoteSidebarNav {
     }
 
     fn in_sidebar_zone(self) -> bool {
-        self.kb.remote_mode() == RemoteMode::Navigate && self.kb.remote_nav_zone() == RemoteNavZone::Sidebar
+        self.kb.nav().mode() == NavMode::Navigate && self.kb.nav().zone() == NavZone::Sidebar
     }
 
     fn active(self) -> bool {
-        self.in_sidebar_zone() && !self.kb.has_remote_focused_item()
+        self.in_sidebar_zone() && !self.kb.nav().has_focused_item()
     }
 
     fn is_focused(self, key: &NavKey) -> bool {
@@ -353,7 +353,7 @@ fn build_inbox(
                         .test_id("remote-nav-new-session")
                         .on_press(move || {
                             kb.dispatch_action(ActionId::SessionNew);
-                            kb.set_remote_mode(RemoteMode::Session);
+                            kb.nav().set_mode(NavMode::Session);
                         })
                         .child(
                             view()
@@ -661,7 +661,7 @@ fn build_inbox(
             }
         });
 
-        kb.set_sidebar_list_enter_handler(move |at_bottom| {
+        kb.nav().set_sidebar_list_enter_handler(move |at_bottom| {
             let items = nav_items.get_untracked();
             let target = if at_bottom { items.last().cloned() } else { items.first().cloned() };
             nav.focus(target);
@@ -670,13 +670,13 @@ fn build_inbox(
         let step_nav = move |delta: isize| -> bool {
             let items = nav_items.get_untracked();
             if items.is_empty() {
-                return kb.focus_sidebar_chrome(delta > 0);
+                return kb.nav().focus_sidebar_chrome(delta > 0);
             }
             let cur_idx = nav.cursor_index(&items);
-            if delta < 0 && cur_idx.is_none_or(|i| i == 0) && kb.focus_sidebar_chrome(false) {
+            if delta < 0 && cur_idx.is_none_or(|i| i == 0) && kb.nav().focus_sidebar_chrome(false) {
                 return true;
             }
-            if delta > 0 && cur_idx.is_some_and(|i| i + 1 >= items.len()) && kb.focus_sidebar_chrome(true) {
+            if delta > 0 && cur_idx.is_some_and(|i| i + 1 >= items.len()) && kb.nav().focus_sidebar_chrome(true) {
                 return true;
             }
             nav.step(&items, delta)
@@ -688,7 +688,7 @@ fn build_inbox(
             let Some(target) = nav.current_or_first(&items) else { return false };
             match target {
                 NavKey::NewSession => {
-                    kb.set_remote_mode(RemoteMode::Session);
+                    kb.nav().set_mode(NavMode::Session);
                     kb.dispatch_action(ActionId::SessionNew)
                 }
                 NavKey::NewInRepo => {
@@ -700,7 +700,7 @@ fn build_inbox(
                         goals_open.close();
                         rex_open.close();
                         desk.open_on(&host, &id);
-                        kb.set_remote_mode(RemoteMode::Session);
+                        kb.nav().set_mode(NavMode::Session);
                         true
                     } else {
                         false
@@ -711,7 +711,7 @@ fn build_inbox(
                         .with_untracked(|(all, _)| all.iter().find(|g| g.key() == (home.clone(), goal_id)).cloned());
                     if let Some(listed) = found_goal {
                         open_goal_row(desk, rex_open, goals_open, &listed);
-                        kb.set_remote_mode(RemoteMode::Session);
+                        kb.nav().set_mode(NavMode::Session);
                         true
                     } else {
                         false
@@ -725,7 +725,7 @@ fn build_inbox(
                     if let Some(item) = found_item {
                         goals_open.close();
                         rex_open.pick_session(desk, item.host, &item.row);
-                        kb.set_remote_mode(RemoteMode::Session);
+                        kb.nav().set_mode(NavMode::Session);
                         true
                     } else {
                         false
@@ -771,38 +771,38 @@ fn build_inbox(
         };
 
         let open_repos_for_right = Rc::clone(&open_repos);
-        kb.register_remote_nav(
-            RemoteNavPriority::Surface,
+        kb.nav().register_nav(
+            NavPriority::Surface,
             move || {
-                kb.remote_mode() == RemoteMode::Navigate
-                    && kb.remote_nav_zone() == RemoteNavZone::Sidebar
-                    && !kb.has_remote_focused_item()
+                kb.nav().mode() == NavMode::Navigate
+                    && kb.nav().zone() == NavZone::Sidebar
+                    && !kb.nav().has_focused_item()
                     && !desk.glancing()
             },
-            RemoteNavHandlers {
+            NavHandlers {
                 up: Some(Rc::new(move || step_nav(-1))),
                 down: Some(Rc::new(move || step_nav(1))),
                 right: Some(Rc::new(move || {
                     let items = nav_items.get_untracked();
                     if nav.current_or_first(&items) == Some(NavKey::NewInRepo) {
                         open_repos_for_right();
-                    } else if !kb.step_remote_zone(1) {
-                        kb.set_remote_mode(RemoteMode::Session);
+                    } else if !kb.nav().step_zone(1) {
+                        kb.nav().set_mode(NavMode::Session);
                     }
                     true
                 })),
                 ok: Some(Rc::new(activate_nav)),
                 hold_ok: Some(Rc::new(hold_ok_nav)),
                 back: Some(Rc::new(move || {
-                    kb.set_remote_mode(RemoteMode::Session);
+                    kb.nav().set_mode(NavMode::Session);
                     true
                 })),
                 mic_press: Some(Rc::new(move || {
-                    kb.set_remote_mode(RemoteMode::Session);
+                    kb.nav().set_mode(NavMode::Session);
                     let _ = kb.dispatch_action(ActionId::SessionNew);
                     false
                 })),
-                ..RemoteNavHandlers::default()
+                ..NavHandlers::default()
             },
         );
     }

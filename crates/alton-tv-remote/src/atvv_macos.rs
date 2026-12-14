@@ -21,7 +21,7 @@ use objc2::{
 use objc2_foundation::{NSArray, NSData, NSDictionary, NSError, NSNumber, NSString};
 use tokio::sync::mpsc::{self, UnboundedReceiver, UnboundedSender};
 
-use super::adpcm::{ImaAdpcmDecoder, parse_audio_sync};
+use crate::adpcm::{ImaAdpcmDecoder, parse_audio_sync};
 
 #[link(name = "CoreBluetooth", kind = "framework")]
 unsafe extern "C" {}
@@ -47,17 +47,17 @@ const ATVV_CMD_MIC_CLOSE: u8 = 0x0D;
 
 /// Thread-safe handle to the main-thread `CoreBluetooth` ATVV client.
 #[derive(Debug, Default)]
-pub(super) struct AtvvClient {
+pub(crate) struct AtvvClient {
     generation: AtomicU64,
     active: AtomicBool,
 }
 
 impl AtvvClient {
-    pub(super) fn new() -> Arc<Self> {
+    pub(crate) fn new() -> Arc<Self> {
         Arc::new(Self { generation: AtomicU64::new(0), active: AtomicBool::new(false) })
     }
 
-    pub(super) fn start_stream(&self) -> Option<UnboundedReceiver<Vec<f32>>> {
+    pub(crate) fn start_stream(&self) -> Option<UnboundedReceiver<Vec<f32>>> {
         let (tx, rx) = mpsc::unbounded_channel();
         let generation = self.generation.fetch_add(1, Ordering::SeqCst) + 1;
         self.active.store(true, Ordering::SeqCst);
@@ -69,7 +69,7 @@ impl AtvvClient {
         Some(rx)
     }
 
-    pub(super) fn stop_stream(&self) {
+    pub(crate) fn stop_stream(&self) {
         if !self.active.swap(false, Ordering::SeqCst) {
             return;
         }
@@ -268,7 +268,6 @@ define_class!(
                     }
                     ATVV_CTL_AUDIO_START => {
                         st.decoder.reset();
-                        // ATVV v1.0 carries session ID in byte 3 when present.
                         st.session_id = bytes.get(3).copied();
                     }
                     ATVV_CTL_AUDIO_SYNC => {
@@ -327,7 +326,6 @@ fn start_on_main(mtm: MainThreadMarker, generation: u64, pcm_tx: UnboundedSender
 
         if let (Some(periph), Some(tx)) = (st.peripheral.clone(), st.tx_char.clone()) {
             let conn_state: isize = unsafe { msg_send![&*periph, state] };
-            // CBPeripheralStateConnected == 2
             if conn_state == 2 {
                 ready_pair = Some((periph, tx));
                 return;

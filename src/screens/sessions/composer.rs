@@ -1015,7 +1015,7 @@ pub(super) fn bar(
             starting.set(false);
             finishing.set(false);
             voice_level.set(0.0);
-            kb.stop_remote_ble_mic();
+            kb.stop_external_mic_pcm();
             voice::stop();
         }
     };
@@ -1129,31 +1129,28 @@ pub(super) fn bar(
                             remote_source.set(None);
                             got_final = true;
                             if from_remote && !merged.trim().is_empty() {
-                                match kb.remote_voice_release() {
-                                    crate::keybindings::RemoteVoiceRelease::Confirm => {
-                                        remote_draft_ready.set(Some(RemoteDraftKind::Dictated));
-                                    }
-                                    crate::keybindings::RemoteVoiceRelease::AutoSend => {
-                                        let next_seq = auto_send_seq.get_untracked().wrapping_add(1);
-                                        auto_send_seq.set(next_seq);
-                                        auto_send_pending.set(true);
-                                        voice_owner.run(|| {
-                                            drop(spawn(async move {
-                                                timer(std::time::Duration::from_millis(1200)).await;
-                                                if auto_send_seq.get_untracked() != next_seq
-                                                    || !auto_send_pending.get_untracked()
-                                                {
-                                                    return;
-                                                }
-                                                auto_send_pending.set(false);
-                                                let to_send = desk.drafts().draft().get_untracked().trim().to_owned();
-                                                if !to_send.is_empty() && untracked(|| host().can_send()) {
-                                                    desk.drafts().draft().set(String::new());
-                                                    desk.send(to_send);
-                                                }
-                                            }));
-                                        });
-                                    }
+                                if kb.external_mic_auto_send() {
+                                    let next_seq = auto_send_seq.get_untracked().wrapping_add(1);
+                                    auto_send_seq.set(next_seq);
+                                    auto_send_pending.set(true);
+                                    voice_owner.run(|| {
+                                        drop(spawn(async move {
+                                            timer(std::time::Duration::from_millis(1200)).await;
+                                            if auto_send_seq.get_untracked() != next_seq
+                                                || !auto_send_pending.get_untracked()
+                                            {
+                                                return;
+                                            }
+                                            auto_send_pending.set(false);
+                                            let to_send = desk.drafts().draft().get_untracked().trim().to_owned();
+                                            if !to_send.is_empty() && untracked(|| host().can_send()) {
+                                                desk.drafts().draft().set(String::new());
+                                                desk.send(to_send);
+                                            }
+                                        }));
+                                    });
+                                } else {
+                                    remote_draft_ready.set(Some(RemoteDraftKind::Dictated));
                                 }
                             }
                             break;
@@ -1189,7 +1186,7 @@ pub(super) fn bar(
                     if from_remote
                         && !got_final
                         && !draft.get_untracked().trim().is_empty()
-                        && kb.remote_voice_release() == crate::keybindings::RemoteVoiceRelease::Confirm
+                        && !kb.external_mic_auto_send()
                     {
                         remote_draft_ready.set(Some(RemoteDraftKind::Dictated));
                     }
@@ -1212,7 +1209,7 @@ pub(super) fn bar(
                 *id
             });
 
-            if let Some(mut ble_rx) = kb.start_remote_ble_mic() {
+            if let Some((mut ble_rx, mic_label)) = kb.start_external_mic_pcm() {
                 let (fwd_tx, fwd_rx) = tokio::sync::mpsc::unbounded_channel();
                 let got_audio = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
                 let got_audio_pump = std::sync::Arc::clone(&got_audio);
@@ -1229,10 +1226,8 @@ pub(super) fn bar(
 
                 match voice::start_pcm_stream(16_000.0, fwd_rx) {
                     Ok(events) => {
-                        remote_source.set(Some("Remote mic"));
+                        remote_source.set(Some(mic_label));
                         drive_voice(events, prefix.clone(), true, run_id);
-                        // If BLE ATVV audio hasn't arrived within 450 ms (e.g. Bluetooth permission
-                        // pending or remote lacks ATVV), fall back seamlessly to the Mac mic.
                         voice_owner.run(|| {
                             drop(spawn(async move {
                                 timer(std::time::Duration::from_millis(450)).await;
@@ -1242,7 +1237,7 @@ pub(super) fn bar(
                                 {
                                     return;
                                 }
-                                kb.stop_remote_ble_mic();
+                                kb.stop_external_mic_pcm();
                                 voice::stop();
                                 let fallback_id = voice_run_id.with(|id| {
                                     *id = id.wrapping_add(1);
@@ -1257,7 +1252,7 @@ pub(super) fn bar(
                         return;
                     }
                     Err(_) => {
-                        kb.stop_remote_ble_mic();
+                        kb.stop_external_mic_pcm();
                     }
                 }
             }
@@ -1278,7 +1273,7 @@ pub(super) fn bar(
         let on_mic_press = move || {
             if remote_hands_free.get_untracked() {
                 remote_hands_free.set(false);
-                kb.stop_remote_ble_mic();
+                kb.stop_external_mic_pcm();
                 voice::finish();
                 return;
             }
@@ -1293,14 +1288,14 @@ pub(super) fn bar(
                 return;
             }
             remote_holding.set(false);
-            kb.stop_remote_ble_mic();
+            kb.stop_external_mic_pcm();
             voice::finish();
         };
 
         let on_mic_double_tap = move || {
             if remote_hands_free.get_untracked() {
                 remote_hands_free.set(false);
-                kb.stop_remote_ble_mic();
+                kb.stop_external_mic_pcm();
                 voice::finish();
                 return;
             }
@@ -1314,7 +1309,7 @@ pub(super) fn bar(
             }
         });
 
-        kb.set_remote_mic_handlers(on_mic_press, on_mic_release, on_mic_double_tap);
+        kb.set_external_mic_handlers(on_mic_press, on_mic_release, on_mic_double_tap);
     }
 
     let remote_voice_pill = move || {
@@ -1407,7 +1402,7 @@ pub(super) fn bar(
                     } else {
                         finishing.set(true);
                         voice_level.set(0.0);
-                        kb.stop_remote_ble_mic();
+                        kb.stop_external_mic_pcm();
                         voice::finish();
                     }
                     return;
@@ -1448,7 +1443,7 @@ pub(super) fn bar(
             auto_send_pending.set(false);
             auto_send_seq.update(|s| *s = s.wrapping_add(1));
             desk.drafts().draft().set(predicted.to_string());
-            let from_remote = untracked(|| kb.remote_active());
+            let from_remote = untracked(|| kb.has_active_input_plugin());
             if from_remote {
                 remote_draft_ready.set(Some(RemoteDraftKind::Predicted));
             } else {
@@ -1522,7 +1517,7 @@ pub(super) fn bar(
             false
         };
         effect(move || {
-            let active = kb.remote_mode() == crate::keybindings::RemoteMode::Session
+            let active = kb.nav().mode() == crate::keybindings::NavMode::Session
                 && !composer_blocked()
                 && (remote_draft_ready.get().is_some() || auto_send_pending.get());
             kb.set_composer_confirm_active(active);
@@ -1530,20 +1525,17 @@ pub(super) fn bar(
         cleanup(move || {
             kb.set_composer_confirm_active(false);
         });
-        // While a remote-accepted/dictated draft is awaiting OK/Back confirmation — or while the
-        // Line itself is focused with text to send — remote OK/Back take priority over feed cards
-        // (such as Plugin/Notice/Offer cards) so tapping OK sends instead of opening a Canvas.
-        kb.register_remote_nav(
-            crate::keybindings::RemoteNavPriority::Composer,
+        kb.nav().register_nav(
+            crate::keybindings::NavPriority::Composer,
             move || {
-                kb.remote_mode() == crate::keybindings::RemoteMode::Session
+                kb.nav().mode() == crate::keybindings::NavMode::Session
                     && !composer_blocked()
                     && (remote_draft_ready.get().is_some()
                         || auto_send_pending.get()
                         || remote_hands_free.get()
                         || field.is_focused())
             },
-            crate::keybindings::RemoteNavHandlers {
+            crate::keybindings::NavHandlers {
                 ok: Some(Rc::new(move || {
                     if remote_draft_ready.get_untracked().is_some()
                         || auto_send_pending.get_untracked()
@@ -1555,7 +1547,7 @@ pub(super) fn bar(
                     }
                 })),
                 back: Some(Rc::new(dismiss_remote_composer)),
-                ..crate::keybindings::RemoteNavHandlers::default()
+                ..crate::keybindings::NavHandlers::default()
             },
         );
         kb.register_action(crate::keybindings::ActionId::ComposerSend, send_current_draft);

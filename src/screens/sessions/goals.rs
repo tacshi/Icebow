@@ -13,11 +13,11 @@ use nsh_core::prelude::*;
 use crate::{
     desk::Desk,
     host::Host,
-    keybindings::{RemoteMode, RemoteNavZone},
+    keybindings::{NavMode, NavZone},
     timeline::{brief, shown_state},
     ui::{
         BarTitle, GoalBoardCardItem, GoalCiTone, GoalLeadState, GoalSessionItem, GoalSessionTone, GoalTone, Icon, Ink,
-        RemoteFocusable, Size, Type, Variant, button, goal_board_card, goal_board_empty, goal_board_header,
+        NavFocusable, Size, Type, Variant, button, goal_board_card, goal_board_empty, goal_board_header,
         goal_board_section, goal_board_shell, goal_card, goal_complete_confirm_dialog, goal_completed_action,
         goal_composer_draft_pill, goal_composer_linked_pill, goal_detail_header, goal_divider, goal_identity,
         goal_lead_action, goal_linked_session_row, goal_project_option_row, goal_project_search,
@@ -454,10 +454,10 @@ pub(super) fn toolbar_button(
                         .text_color(|| theme().foreground)
                 })
                 .on_press(toggle)
-                .remote_focus_scoped(RemoteNavZone::Sidebar, 0, 45, false, move || {
+                .nav_focus_scoped(NavZone::Sidebar, 0, 45, false, move || {
                     toggle();
                     if let Some(kb) = crate::keybindings::current_keybindings() {
-                        kb.set_remote_mode(RemoteMode::Session);
+                        kb.nav().set_mode(NavMode::Session);
                     }
                     true
                 });

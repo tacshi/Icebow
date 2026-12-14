@@ -394,7 +394,8 @@ impl QuestionNav {
     }
 
     fn reset_focus_for_page(self) {
-        let initial = (current_keybindings().is_some_and(|kb| kb.remote_active()) && self.current_option_count() > 0)
+        let initial = (current_keybindings().is_some_and(|kb| kb.has_active_input_plugin())
+            && self.current_option_count() > 0)
             .then_some(0);
         self.focused_option.set(initial);
     }

@@ -12,10 +12,10 @@ use super::requests;
 use crate::{
     desk::Desk,
     host::{Host, Reviewed},
-    keybindings::{ActionId, CardPriority, RemoteNavZone, current_keybindings},
+    keybindings::{ActionId, CardPriority, NavZone, current_keybindings},
     stage::{Presentation, Surface, SurfaceBadge, SurfaceContext, SurfaceId, SurfaceScope, SurfaceSpec},
     ui::{
-        Corner, Icon, Ink, RemoteFocusable, STRONG, Size, Type, Variant, action_button, bindable, compact, corner,
+        Corner, Icon, Ink, NavFocusable, STRONG, Size, Type, Variant, action_button, bindable, compact, corner,
         icon_of, ink, label, plan_name, quotes_going, reading, small_icon_button_of,
     },
 };
@@ -101,8 +101,8 @@ fn feedback(desk: Desk, host: Host, ctx: SurfaceContext, session: &SessionId, re
             ActionId::CardPrimary,
             action_button(Variant::Primary, Size::Sm, "Revise the plan", ActionId::CardPrimary, active)
                 .on_press(move || revise_click())
-                .remote_focus_ring_scoped_when(
-                    RemoteNavZone::Stage,
+                .nav_focus_ring_scoped_when(
+                    NavZone::Stage,
                     3,
                     10,
                     true,
@@ -241,7 +241,7 @@ impl Surface for PlanSurface {
                     move || if copied.get() { "Copied".into() } else { "Copy".into() },
                 )
                 .on_press(do_copy)
-                .remote_focus_scoped(RemoteNavZone::Stage, 0, 500, false, move || {
+                .nav_focus_scoped(NavZone::Stage, 0, 500, false, move || {
                     do_copy();
                     true
                 })
