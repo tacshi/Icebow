@@ -37,6 +37,12 @@ pub trait Mentions {
     fn computers(&self) -> Vec<SharedString>;
     /// Session `id` on computer `on`, or on the words' own computer when `None`, as it is now.
     fn named(&self, id: &str, on: Option<&str>) -> Option<Named>;
+    /// Whether session `id` exists on computer `on` (or any paired computer when `None`).
+    /// Used when deciding whether to chip a mention in parsed Markdown without subscribing to
+    /// frequently-changing session summary fields like `says` or `updated_ms`.
+    fn exists(&self, id: &str, on: Option<&str>) -> bool {
+        self.named(id, on).is_some()
+    }
     /// Opens session `id` on computer `on`.
     fn open(&self, id: &str, on: Option<&str>);
     /// Whether the files the words name open from here: only on the computer their session runs on.

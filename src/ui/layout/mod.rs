@@ -134,19 +134,39 @@ pub fn room_above() -> impl Fn() -> f32 + Copy {
 /// shapes its edge, so what scrolls under it fades out (iOS).
 fn runs_underneath(scroll: ElementRef) {
     let Some(under) = use_context::<Underneath>() else { return };
-    under.scrolls.set(under.kept.with(|kept| {
-        kept.push(scroll);
-        kept.clone()
-    }));
-    cleanup(move || {
-        let left = under.kept.try_with(|kept| {
-            kept.retain(|one| *one != scroll);
+    let add = move || {
+        let next = under.kept.try_with(|kept| {
+            if !kept.contains(&scroll) {
+                kept.push(scroll);
+            }
             kept.clone()
         });
-        if let Some(left) = left {
+        if let Some(next) = next {
+            under.scrolls.try_set(next);
+        }
+    };
+    let remove = move || {
+        let left = under.kept.try_with(|kept| {
+            let before = kept.len();
+            kept.retain(|one| *one != scroll);
+            (kept.len() != before).then(|| kept.clone())
+        });
+        if let Some(Some(left)) = left {
             under.scrolls.try_set(left);
         }
-    });
+    };
+    if let Some(active) = crate::keybindings::PaneActive::current() {
+        effect(move || {
+            if active.get() {
+                add();
+            } else {
+                remove();
+            }
+        });
+    } else {
+        add();
+    }
+    cleanup(remove);
 }
 
 /// The keyboard leaves no room for the bar above what stays underneath.

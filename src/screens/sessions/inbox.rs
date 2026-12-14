@@ -769,21 +769,13 @@ fn build_inbox(
     });
     let sync_targets = computed(move || {
         let all = desk.sessions();
-        let mut open_ids: Vec<(PathBuf, SessionId)> = Vec::new();
-        let current = desk.current();
-        if let Some(open) = current.open_session() {
-            open_ids.push((current.place().home().clone(), open.id));
-        }
-        if let Some((beside_host, beside_id)) = desk.stage().beside() {
-            open_ids.push((beside_host.place().home().clone(), beside_id));
-        }
         let settled_visible = desk.settled_open().get() && !looking();
         let found_keys = debounced_found.get();
         let pairs: Vec<(PathBuf, &SessionSummary)> =
             all.iter().map(|listed| (listed.host.place().home().clone(), &listed.session)).collect();
         visible_sessions_to_sync(
             &pairs,
-            &open_ids,
+            &[],
             settled_visible,
             show_all_done.get(),
             show_all_settled.get(),
@@ -791,16 +783,27 @@ fn build_inbox(
             VISIBLE_SYNC_CAP,
         )
     });
+    let followed_targets: Stored<HashSet<(PathBuf, SessionId)>> = stored(HashSet::new());
     effect(move || {
         let targets = sync_targets.get();
         untracked(|| {
             let hosts = desk.hosts();
-            for (home, id) in targets {
+            let target_set: HashSet<(PathBuf, SessionId)> = targets.iter().cloned().collect();
+            let newly_added: Vec<(PathBuf, SessionId)> = followed_targets.with(|seen| {
+                seen.retain(|entry| target_set.contains(entry));
+                targets.into_iter().filter(|entry| seen.insert(entry.clone())).collect()
+            });
+            for (home, id) in newly_added {
                 if let Some(host) = hosts.iter().find(|h| *h.place().home() == home) {
                     host.follow(&id);
                 }
             }
         });
+    });
+    effect(move || {
+        if let Some((beside_host, beside_id)) = desk.stage().beside() {
+            untracked(|| beside_host.follow(&beside_id));
+        }
     });
 
     if is_desktop()
@@ -1285,6 +1288,7 @@ fn listed_with_fold(
             items
         }),
     };
+    let selected = computed(move || is_row_selected(desk, rex_open, host, &id()));
     let row = SessionRow(move || {
         let mut f = face(desk, host, of)();
         if keep_prominent.with(|k| k()) {
@@ -1294,7 +1298,7 @@ fn listed_with_fold(
     })
     .listed_with_swipes_and_fold(
         &key,
-        move || is_row_selected(desk, rex_open, host, &id()),
+        move || selected.get(),
         open,
         move || host.command(Call::Settle { session: id() }),
         Some(swipes),
@@ -1324,12 +1328,8 @@ fn nested_child_row(
             desk.open_on(&host, &id());
         });
     };
-    let row = NestedSessionRow(face(desk, host, of)).listed(
-        &key,
-        via_parent,
-        move || is_row_selected(desk, rex_open, host, &id()),
-        open,
-    );
+    let selected = computed(move || is_row_selected(desk, rex_open, host, &id()));
+    let row = NestedSessionRow(face(desk, host, of)).listed(&key, via_parent, move || selected.get(), open);
     acted_on(desk, host, id, row)
 }
 

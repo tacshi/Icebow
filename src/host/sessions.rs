@@ -1,0 +1,178 @@
+//! Per-session reactive signal maps and timeline projections for [`Host`].
+//! Keeping `session_by_id`, `steps`, `fleeting`, `timeline_rev`, and `unfolded` keyed per session
+//! isolates streaming updates and summary changes to only the affected session's subscribers.
+
+use super::*;
+
+impl Host {
+    pub(super) fn session_signal(&self, session: &SessionId) -> Signal<Option<SessionSummary>> {
+        if let Some(kept) = self.session_by_id.with(|all| all.get(session).copied()) {
+            return kept;
+        }
+        let initial = self.sessions.with_untracked(|all| all.iter().find(|known| known.id == *session).cloned());
+        let made = self.owner.run(|| signal(initial));
+        self.session_by_id.with(|all| all.insert(session.clone(), made));
+        made
+    }
+
+    pub(super) fn sync_session_signals(&self, sessions: &[SessionSummary]) {
+        let ids_changed = self.session_ids.with_untracked(|prev| {
+            prev.len() != sessions.len() || sessions.iter().any(|session| !prev.contains(&session.id))
+        });
+        if ids_changed {
+            self.session_ids.set(sessions.iter().map(|session| session.id.clone()).collect());
+        }
+        let by_id: HashMap<&SessionId, &SessionSummary> = sessions.iter().map(|s| (&s.id, s)).collect();
+        let updates: Vec<(SessionId, Signal<Option<SessionSummary>>, Option<SessionSummary>)> =
+            self.session_by_id.with(|all| {
+                all.iter()
+                    .filter_map(|(id, sig)| {
+                        let next = by_id.get(id).copied();
+                        let changed = sig.with_untracked(|prev| prev.as_ref() != next);
+                        changed.then(|| (id.clone(), *sig, next.cloned()))
+                    })
+                    .collect()
+            });
+        for (id, sig, next) in updates {
+            sig.set(next);
+            self.bump_timeline_rev(&id);
+        }
+    }
+
+    pub(crate) fn has_session_id(&self, session: &SessionId) -> bool {
+        if self.session_ids.with(|ids| ids.contains(session)) {
+            return true;
+        }
+        self.starting.with(|starting| starting.as_ref().is_some_and(|p| p.summary.id == *session))
+    }
+
+    pub(super) fn steps_signal(&self, session: &SessionId) -> Signal<Option<Vec<Step>>> {
+        if let Some(kept) = self.steps.with(|all| all.get(session).copied()) {
+            return kept;
+        }
+        let made = self.owner.run(|| signal(None));
+        self.steps.with(|all| all.insert(session.clone(), made));
+        made
+    }
+
+    pub(super) fn fleeting_signal(&self, session: &SessionId) -> Signal<Fleeting> {
+        if let Some(kept) = self.fleeting.with(|all| all.get(session).copied()) {
+            return kept;
+        }
+        let made = self.owner.run(|| signal(Fleeting::default()));
+        self.fleeting.with(|all| all.insert(session.clone(), made));
+        made
+    }
+
+    pub(crate) fn session_timeline_rev(&self, session: &SessionId) -> Option<u64> {
+        if self.starting.with(|s| s.as_ref().is_some_and(|p| p.summary.id == *session)) {
+            return None;
+        }
+        let rev_sig = if let Some(kept) = self.timeline_rev.with(|all| all.get(session).copied()) {
+            kept
+        } else {
+            let made = self.owner.run(|| signal(0u64));
+            self.timeline_rev.with(|all| all.insert(session.clone(), made));
+            made
+        };
+        Some(rev_sig.get())
+    }
+
+    pub(super) fn bump_timeline_rev(&self, session: &SessionId) {
+        if let Some(sig) = self.timeline_rev.with(|all| all.get(session).copied()) {
+            sig.update(|rev| *rev = rev.wrapping_add(1));
+        }
+    }
+
+    fn timeline_now(&self, session: &SessionSummary) -> Now {
+        let fleeting = self.fleeting_signal(&session.id).get();
+        Now {
+            live: session.state == SessionState::Running,
+            stopped: session.state == SessionState::Stopped,
+            begun_ms: session.created_ms,
+            since_ms: session.since_ms,
+            saying: fleeting.saying,
+            busy: fleeting.busy,
+            attached: self.sent_along.with(|all| all.get(&session.id).cloned()),
+            idle: matches!(session.state, SessionState::Done | SessionState::Stopped),
+            forks: session.forks,
+        }
+    }
+
+    fn initial_said(session: &SessionSummary) -> timeline::Said {
+        let asked = session.asked.as_ref().unwrap_or(&session.title);
+        timeline::Said { text: asked.clone().into(), at: session.created_ms, ..timeline::Said::default() }
+    }
+
+    /// Whether `session`'s timeline steps are still on their way from the host, so the feed should
+    /// wait for the initial sync instead of flashing only the first prompt with an empty response.
+    pub(crate) fn is_syncing_steps(&self, session: &SessionSummary) -> bool {
+        let has_steps = self.steps_signal(&session.id).with(Option::is_some);
+        let started_here = self.started_view.with(|view| view.as_ref().is_some_and(|(id, _)| *id == session.id));
+        is_syncing_session_steps(session, has_steps, started_here)
+    }
+
+    pub(crate) fn timeline(&self, session: &SessionSummary) -> Vec<Block> {
+        let now = self.timeline_now(session);
+        let first = Self::initial_said(session);
+        self.steps_signal(&session.id)
+            .with(|steps| timeline::build(steps.as_deref().unwrap_or_default(), now, Some(first)))
+    }
+
+    /// The to-dos pinned over the Line, as `timeline::pinned_todos` chooses them.
+    pub(crate) fn todos_of(&self, session: &SessionId, turn: bool) -> Vec<alton_proto::Todo> {
+        self.steps_signal(session).with(|steps| timeline::pinned_todos(steps.as_deref().unwrap_or_default(), turn))
+    }
+
+    /// Number of completed context compactions recorded in `session`'s timeline.
+    pub(crate) fn compactions_of(&self, session: &SessionId) -> usize {
+        self.steps_signal(session).with(|steps| {
+            steps
+                .as_deref()
+                .map(|steps| {
+                    steps
+                        .iter()
+                        .filter(|s| {
+                            s.by == alton_client::By::Compacted
+                                && s.compacted
+                                    .as_ref()
+                                    .is_some_and(|c| c.status == alton_proto::CompactionStatus::Completed)
+                        })
+                        .count()
+                })
+                .unwrap_or(0)
+        })
+    }
+
+    /// What Glance's tile of `session` shows of its work, from the steps followed so far.
+    pub(crate) fn glimpse(&self, session: &SessionSummary) -> timeline::Glimpse {
+        let live = session.state == SessionState::Running;
+        let busy = self.fleeting_signal(&session.id).with(|now| now.busy.clone());
+        self.steps_signal(&session.id).with(|steps| {
+            let steps = steps.as_deref().unwrap_or_default();
+            timeline::glimpse(steps, live, busy.as_deref())
+        })
+    }
+
+    /// Follows the steps of `session` as they come, without opening it, as Glance's tiles do. One
+    /// followed stays followed, as one opened does.
+    pub(crate) fn follow(&self, session: &SessionId) {
+        self.ask(Call::Watch { session: session.clone(), cursor: None });
+    }
+
+    pub(crate) fn shows_pictures(&self, session: &SessionId) -> bool {
+        self.steps_signal(session).with(|steps| steps.as_deref().is_some_and(timeline::shows_pictures))
+    }
+
+    /// The stretches of the session's work the person opened to their steps or folded, by their
+    /// place in its conversation: kept while other sessions are shown, so that it shows again as
+    /// they left it.
+    pub(crate) fn unfolded(&self, session: &SessionId) -> Signal<Folds> {
+        if let Some(kept) = self.unfolded.with(|all| all.get(session).copied()) {
+            return kept;
+        }
+        let made = self.owner.run(|| signal(Folds::default()));
+        self.unfolded.with(|all| all.insert(session.clone(), made));
+        made
+    }
+}

@@ -542,6 +542,11 @@ impl Along {
 }
 
 impl Desk {
+    /// Whether computer `on` currently lists session `id` (tracked only by session-ID set changes).
+    pub(crate) fn has_session_on(&self, on: &str, id: &SessionId) -> bool {
+        self.host_called(on).is_some_and(|host| host.has_session_id(id))
+    }
+
     /// Resolves session `id` (with optional explicit computer `on`) for words written on `own`.
     /// When `on` is explicit, only the matching computer is consulted. When `on` is omitted,
     /// searches across all paired computers so an active or much more recent remote session (e.g.

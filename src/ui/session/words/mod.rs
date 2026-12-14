@@ -60,8 +60,8 @@ pub(super) fn reading(
     let stream = RefCell::new(None::<(Vec<SharedString>, MarkdownStream)>);
     let read = computed(move || {
         let words = words.get();
-        let computers = naming.as_ref().map(|naming| naming.computers()).unwrap_or_default();
         whole(&words).then(|| {
+            let computers = naming.as_ref().map(|naming| naming.computers()).unwrap_or_default();
             let mut slot = stream.borrow_mut();
             if slot.as_ref().is_none_or(|(prev, _)| prev != &computers) {
                 let mut all = extensions.clone();
@@ -72,7 +72,7 @@ pub(super) fn reading(
             }
             let mut document = slot.as_mut().expect("stream initialized").1.update(words);
             if let Some(naming) = &naming {
-                mention::chips(&mut document, &|id: &str, on: Option<&str>| naming.named(id, on).is_some(), fill);
+                mention::chips(&mut document, &|id: &str, on: Option<&str>| naming.exists(id, on), fill);
             }
             pictures::set_apart(&mut document);
             document

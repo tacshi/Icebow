@@ -27,7 +27,12 @@ impl Host {
             Update::Projects(projects) => self.heard_projects(projects),
             Update::Steps { session, steps } => self.hear_steps(session, steps),
             Update::Message { session, .. } => {
-                self.fleeting.update(|all| drop(all.remove(&session)));
+                if let Some(sig) = self.fleeting.with(|all| all.get(&session).copied())
+                    && sig.with_untracked(|f| f.saying.is_some() || f.busy.is_some())
+                {
+                    sig.set(Fleeting::default());
+                    self.bump_timeline_rev(&session);
+                }
                 if self.open.with_untracked(|open| open.as_ref() == Some(&session)) {
                     self.load_artifacts(&session);
                 }
@@ -161,7 +166,14 @@ impl Host {
         self.asking.set(false);
         self.asking_at_computer.set(false);
         self.activity.set(HostActivity::default());
-        self.fleeting.set(HashMap::new());
+        self.fleeting.with(|all| {
+            for (id, sig) in all.iter() {
+                if sig.with_untracked(|f| f.saying.is_some() || f.busy.is_some()) {
+                    sig.set(Fleeting::default());
+                    self.bump_timeline_rev(id);
+                }
+            }
+        });
         if self.pending_sends.with_untracked(|pending| !pending.is_empty()) {
             self.pending_sends.set(HashMap::new());
         }
@@ -253,17 +265,34 @@ impl Host {
 
     fn prune_session_caches(&self, sessions: &[SessionSummary]) {
         let open_now = self.open.get_untracked();
-        if self.fleeting.with_untracked(|all| all.keys().any(|id| !Self::is_session_running(sessions, id))) {
-            self.fleeting.update(|all| all.retain(|id, _| Self::is_session_running(sessions, id)));
-        }
-        if self
-            .steps
-            .with_untracked(|all| all.keys().any(|id| !Self::should_retain_steps(sessions, open_now.as_ref(), id)))
-        {
-            self.steps.update(|all| all.retain(|id, _| Self::should_retain_steps(sessions, open_now.as_ref(), id)));
-        }
-        if self.sent_along.with_untracked(|all| all.keys().any(|id| !Self::is_session_known(sessions, id))) {
+        self.fleeting.with(|all| {
+            all.retain(|id, sig| {
+                let running = Self::is_session_running(sessions, id);
+                if !running && sig.with_untracked(|f| f.saying.is_some() || f.busy.is_some()) {
+                    sig.set(Fleeting::default());
+                    self.bump_timeline_rev(id);
+                }
+                running || Self::is_session_known(sessions, id) || open_now.as_ref() == Some(id)
+            });
+        });
+        self.steps.with(|all| {
+            all.retain(|id, sig| {
+                let keep = Self::should_retain_steps(sessions, open_now.as_ref(), id);
+                if !keep && sig.with_untracked(Option::is_some) {
+                    sig.set(None);
+                    self.bump_timeline_rev(id);
+                }
+                keep
+            });
+        });
+        let removed_along: Vec<SessionId> = self
+            .sent_along
+            .with_untracked(|all| all.keys().filter(|id| !Self::is_session_known(sessions, id)).cloned().collect());
+        if !removed_along.is_empty() {
             self.sent_along.update(|all| all.retain(|id, _| Self::is_session_known(sessions, id)));
+            for id in removed_along {
+                self.bump_timeline_rev(&id);
+            }
         }
         if self.saved.with_untracked(|all| all.keys().any(|(id, _, _)| !Self::is_session_known(sessions, id))) {
             self.saved.update(|all| all.retain(|(id, _, _), _| Self::is_session_known(sessions, id)));
@@ -303,6 +332,7 @@ impl Host {
                 self.pending_sends.update(|pending| reconcile_pending_sends(pending, &sessions));
             }
             self.drafts.apply_remote(self.place().home(), &sessions);
+            self.sync_session_signals(&sessions);
             self.sessions.set(sessions);
             self.sessions_heard.set(true);
         });
@@ -319,18 +349,19 @@ impl Host {
 
     fn hear_steps(&self, session: SessionId, steps: Vec<Step>) {
         batch(|| {
-            let clear_saying = self.steps.with_untracked(|all| {
-                let prev_len = all.get(&session).map_or(0, Vec::len);
+            let steps_sig = self.steps_signal(&session);
+            let clear_saying = steps_sig.with_untracked(|prev| {
+                let prev_len = prev.as_ref().map_or(0, Vec::len);
                 should_clear_saying_on_steps(prev_len, &steps)
             });
-            if clear_saying {
-                self.fleeting.update(|all| {
-                    if let Some(now) = all.get_mut(&session) {
-                        now.saying = None;
-                    }
-                });
+            if clear_saying
+                && let Some(fleeting_sig) = self.fleeting.with(|all| all.get(&session).copied())
+                && fleeting_sig.with_untracked(|now| now.saying.is_some())
+            {
+                fleeting_sig.update(|now| now.saying = None);
             }
-            self.steps.update(|all| drop(all.insert(session, steps)));
+            steps_sig.set(Some(steps));
+            self.bump_timeline_rev(&session);
         });
     }
 
@@ -350,19 +381,37 @@ impl Host {
     }
 
     fn hear_saying(&self, session: SessionId, text: String) {
-        self.fleeting.update(|all| {
-            all.entry(session).or_default().saying = (!text.is_empty()).then_some(text);
-        });
+        let next = (!text.is_empty()).then_some(text);
+        let sig = self.fleeting_signal(&session);
+        if sig.with_untracked(|now| now.saying != next) {
+            batch(|| {
+                sig.update(|now| now.saying = next);
+                self.bump_timeline_rev(&session);
+            });
+        }
     }
 
     fn hear_busy(&self, session: SessionId, text: Option<String>) {
         match text {
-            Some(text) => self.fleeting.update(|all| all.entry(session).or_default().busy = Some(text)),
-            None => self.fleeting.update(|all| {
-                if let Some(now) = all.get_mut(&session) {
-                    now.busy = None;
+            Some(text) => {
+                let sig = self.fleeting_signal(&session);
+                if sig.with_untracked(|now| now.busy.as_deref() != Some(text.as_str())) {
+                    batch(|| {
+                        sig.update(|now| now.busy = Some(text));
+                        self.bump_timeline_rev(&session);
+                    });
                 }
-            }),
+            }
+            None => {
+                if let Some(sig) = self.fleeting.with(|all| all.get(&session).copied())
+                    && sig.with_untracked(|now| now.busy.is_some())
+                {
+                    batch(|| {
+                        sig.update(|now| now.busy = None);
+                        self.bump_timeline_rev(&session);
+                    });
+                }
+            }
         }
     }
 
@@ -663,7 +712,10 @@ impl Host {
 
     fn hear_attached(&self, session: SessionId, from: String, files: Vec<HandedFile>) {
         let along = timeline::Attached { from: from.clone(), files: files.clone() };
-        self.sent_along.update(|all| drop(all.insert(session.clone(), along)));
+        batch(|| {
+            self.sent_along.update(|all| drop(all.insert(session.clone(), along)));
+            self.bump_timeline_rev(&session);
+        });
         self.heard_files(Files { session, from: Some(from), files, attached: true });
     }
 

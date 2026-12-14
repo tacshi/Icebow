@@ -774,14 +774,10 @@ fn dock(desk: Desk) -> impl IntoElement {
         if pinned { host().todos_of(&session.id, turn) } else { Vec::new() }
     };
     let listed = computed(move || !todos().is_empty());
-    let shown = computed(move || open().map(|session| session.id));
+    let shown = computed(move || listed.get().then(|| open().map(|session| session.id)));
     view().gap_1p5().pointer_events(PointerEvents::BoxNone).child(dynamic(move || {
-        drop(shown.get());
-        untracked(|| {
-            view()
-                .gap_1p5()
-                .pointer_events(PointerEvents::BoxNone)
-                .child(when(move || listed.get(), move || todos_card(todos, true, true)))
+        shown.get().map(|_| {
+            untracked(|| view().gap_1p5().pointer_events(PointerEvents::BoxNone).child(todos_card(todos, true, true)))
         })
     }))
 }

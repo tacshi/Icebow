@@ -187,7 +187,7 @@ impl Desk {
                 } else {
                     Place::Elsewhere { home: home.clone(), code: None }
                 };
-                Host::start(place, shared)
+                Host::start_test(place, shared)
             })
             .collect();
         let glancing = signal(false);
