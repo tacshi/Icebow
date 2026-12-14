@@ -323,17 +323,23 @@ fn detail_session(desk: Desk, host: Host, open: Open, initial_target: RexTarget)
     let strip_zoom = do_zoom_active;
     let strip_close = do_close_pane.clone();
     let context_strip = dynamic(move || {
+        let (is_split, is_zoomed) = active_window_memo.with(|w| {
+            let split = w.panes.len() > 1;
+            (split, split && w.zoomed_block_id.is_some())
+        });
+        if !should_show_context_strip(is_desktop(), is_split, is_zoomed) {
+            return None;
+        }
         let cur_target = active_target.get();
         let snapshot = snapshot_memo.get();
         let loading = cache.with(|c| c.pane_loading);
         let live = cache.with(|c| c.pane_live);
-        let (is_split, is_zoomed) = active_window_memo.with(|w| (w.panes.len() > 1, w.zoomed_block_id.is_some()));
         let on_add = strip_add.clone();
         let on_split_r = strip_split_r.clone();
         let on_split_d = strip_split_d.clone();
         let on_zoom = strip_zoom.clone();
         let on_close = strip_close.clone();
-        untracked(|| {
+        Some(untracked(|| {
             detail_context_strip(
                 desk,
                 host,
@@ -353,7 +359,7 @@ fn detail_session(desk: Desk, host: Host, open: Open, initial_target: RexTarget)
                 on_zoom,
                 on_close,
             )
-        })
+        }))
     });
 
     let blocked_write = send_bytes_active.clone();
@@ -1208,6 +1214,13 @@ pub(super) fn mobile_pane_menu_items(
     actions.push(MenuButtonItem::new("act:close", "Close this pane").icon("xmark").destructive(true));
     sections.push(MenuButtonItem::section("Actions", actions));
     sections
+}
+
+/// Desktop hides the top context strip once the active window is split or zoomed because each
+/// pane header carries its own path, split/zoom/close controls, and pane actions (Continue, Copy,
+/// Reconnect). Mobile and tablet keep the strip for `+` and the `•••` pane menu.
+pub(super) fn should_show_context_strip(desktop: bool, is_split: bool, is_zoomed: bool) -> bool {
+    !desktop || (!is_split && !is_zoomed)
 }
 
 #[allow(clippy::too_many_arguments)]
