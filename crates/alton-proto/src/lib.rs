@@ -69,7 +69,7 @@ pub use stage::{
     canvas::{
         CANVAS_BASE_CSS, CANVAS_OFFLINE_CSP, CANVAS_PRODUCER_AGENT, Canvas, CanvasEvent, CanvasFocus, CanvasPatch,
         CanvasScope, CanvasShareResult, MAX_CANVAS_HTML, MAX_CANVAS_STATE, build_standalone_canvas_html,
-        merge_json_state, prepare_canvas_html, valid_canvas_slug,
+        canvas_mobile_fit_script, merge_json_state, prepare_canvas_html, valid_canvas_slug,
     },
     preview::{
         MAX_PREVIEW_RESULT, PreviewActKind, PreviewCommand, PreviewFocus, normalize_loopback_url,

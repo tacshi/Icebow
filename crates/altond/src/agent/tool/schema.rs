@@ -201,8 +201,10 @@ pub(super) fn tools() -> Value {
             "description": "Opens or replaces an offline interactive HTML canvas in Right Stage (use `draw` for \
                             static SVG). CSP blocks external requests/CDNs—inline all HTML/CSS/JS. Style with Alton \
                             CSS vars (`--alton-bg`, `--alton-fg`, `--alton-card`, `--alton-muted`, `--alton-muted-fg`, \
-                            `--alton-accent`, `--alton-accent-fg`, `--alton-border`). Bridge: `window.alton.state`, \
-                            `onState(fn)`, `setState(patch)` (persists silently), `emit(\"send\", msg)` (replies in chat).",
+                            `--alton-accent`, `--alton-accent-fg`, `--alton-border`) and keep layouts responsive for \
+                            both desktop panes and narrow mobile screens (avoid fixed-width overflow). Bridge: \
+                            `window.alton.state`, `onState(fn)`, `setState(patch)` (persists silently), \
+                            `emit(\"send\", msg)` (replies in chat).",
             "inputSchema": {
                 "type": "object",
                 "properties": {
