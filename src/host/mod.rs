@@ -889,6 +889,8 @@ impl PartialEq for Host {
     }
 }
 
+impl Eq for Host {}
+
 impl Host {
     pub(crate) fn start(place: Place, shared: Shared) -> Self {
         let root_owner = stored(None);

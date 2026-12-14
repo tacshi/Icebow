@@ -1433,10 +1433,7 @@ fn rex_group(desk: Desk, own: Host) -> impl IntoElement {
                     .disabled(move || remote_host && !own.connected())
                     .accessibility_label(|| Some("Open Rex pane inspector".into()))
                     .on_press(move || {
-                        if untracked(|| desk.current()) != own {
-                            desk.show(&own);
-                        }
-                        desk.request_rex();
+                        desk.request_rex(Some(own));
                     })
             },
         );

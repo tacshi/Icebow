@@ -12,7 +12,8 @@ use super::super::{
     simulator, terminal, tray,
 };
 use super::chrome::{
-    any_rex_shown, away, bar_title, beside, list_away, new_session, new_session_label, quota_entries, start_new_rex,
+    any_rex_shown, away, away_for, bar_title, beside, list_away, new_session, new_session_label, quota_entries,
+    start_new_rex,
 };
 use super::goals;
 use crate::{
@@ -350,13 +351,16 @@ impl Bars {
             BarButton::new("toggle-sessions", Icon::Sidebar, "sidebar.left", named, move || desk.set_side(None));
         let rex_open = self.rex;
         let goals_open = self.goals;
-        let title = move || match away(desk) {
-            away if !away.is_empty() => BarTitle::plain(away),
-            _ => goals_open
-                .desktop_bar_title(desk)
-                .or_else(|| rex_open.bar_title())
-                .or_else(|| desk.current().shown_session().as_ref().map(bar_title))
-                .unwrap_or_default(),
+        let title = move || {
+            let active_host = rex_open.active().map(|active| active.host()).unwrap_or_else(|| desk.current());
+            match away_for(desk, active_host) {
+                away if !away.is_empty() => BarTitle::plain(away),
+                _ => goals_open
+                    .desktop_bar_title(desk)
+                    .or_else(|| rex_open.bar_title())
+                    .or_else(|| desk.current().shown_session().as_ref().map(bar_title))
+                    .unwrap_or_default(),
+            }
         };
         let hidden = move || !beside(desk);
         let new = self.new_session().shown_when(move || desk.current().has_host() && hidden());
