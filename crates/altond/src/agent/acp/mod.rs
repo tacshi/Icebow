@@ -861,8 +861,14 @@ impl<F: Fn(u64, Did)> Runner<F> {
         if self.choosing.is_some() || self.session.is_none() {
             return;
         }
-        if self.confirm_model && !self.chosen.iter().any(|(option, _)| is_model_option(&self.options, option)) {
-            if let Some(model) = self.fallback_model_option() {
+        if self.confirm_model {
+            if let Some(pos) = self.chosen.iter().position(|(option, _)| is_model_option(&self.options, option)) {
+                if pos > 0
+                    && let Some(model) = self.chosen.remove(pos)
+                {
+                    self.chosen.push_front(model);
+                }
+            } else if let Some(model) = self.fallback_model_option() {
                 self.chosen.push_front(model);
             } else {
                 self.confirm_model = false;
@@ -1353,11 +1359,7 @@ impl<F: Fn(u64, Did)> Runner<F> {
                     self.read_only_continuations += 1;
                     (self.did)(
                         turn,
-                        Did::Step {
-                            text: "Continuing without blocked command".into(),
-                            detail: None,
-                            update: false,
-                        },
+                        Did::Step { text: "Continuing without blocked command".into(), detail: None, update: false },
                     );
                     self.follow.push_back(Said {
                         turn,
@@ -2004,7 +2006,10 @@ mod tests {
         };
 
         // `$/cancel_request` prunes matching pending permission request.
-        runner.heard(Heard::Told { method: "$/cancel_request".into(), params: json!({ "requestId": 99 }) }).await.unwrap();
+        runner
+            .heard(Heard::Told { method: "$/cancel_request".into(), params: json!({ "requestId": 99 }) })
+            .await
+            .unwrap();
         assert!(runner.pending.is_empty());
 
         // ACP v2 `session/prompt` ack returns `{ messageId }` and keeps the turn running.
@@ -2042,6 +2047,9 @@ mod tests {
             "error": { "code": -32000, "message": "Authentication required" }
         }))
         .unwrap_err();
-        assert_eq!(unable(&anyhow::Error::new(err)), Some((crate::agent::Out::Refused, "Authentication required".into())));
+        assert_eq!(
+            unable(&anyhow::Error::new(err)),
+            Some((crate::agent::Out::Refused, "Authentication required".into()))
+        );
     }
 }

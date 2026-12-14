@@ -300,15 +300,19 @@ impl Sessions {
     }
 
     /// Each of the agent's options as the session has it: its own choice, else what Settings has.
+    /// Model options come first so model-dependent options such as reasoning effort are applied
+    /// afterward and never reset by a model switch.
     fn chosen(&self, session: &SessionId, agent: &str) -> Result<Vec<(String, String)>> {
         let own = self.store().preferred(session)?;
+        let mut ordered = self.setup.options_of(agent);
+        ordered.sort_by_key(|opt| usize::from(opt.kind() != Some(alton_proto::OptionKind::Model)));
         let chosen = |option: alton_proto::AgentOption| {
             let offers = |value: &String| option.choices.iter().any(|choice| choice.value == *value);
             let for_this = own.iter().find(|chosen| chosen.id == option.id).map(|chosen| chosen.value.clone());
             let value = for_this.filter(offers).or(Some(option.chosen).filter(|value| !value.is_empty()))?;
             Some((option.id, value))
         };
-        Ok(self.setup.options_of(agent).into_iter().filter_map(chosen).collect())
+        Ok(ordered.into_iter().filter_map(chosen).collect())
     }
 
     pub(super) fn snapshot(&self) -> Result<Event> {

@@ -1230,6 +1230,7 @@ mod tests {
                 parent: SessionId("w0".into()),
                 access: alton_proto::SidecarAccess::ReadOnly,
                 model: None,
+                effort: None,
             }),
             ..done.clone()
         };
@@ -1287,6 +1288,7 @@ mod tests {
                 parent: SessionId("w-work-new".into()),
                 access: alton_proto::SidecarAccess::ReadOnly,
                 model: None,
+                effort: None,
             }),
             ..mk("w-sidecar", SessionState::Done, false, false, 51)
         };

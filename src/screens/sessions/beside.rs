@@ -71,6 +71,9 @@ fn format_origin_subtitle(session: &SessionSummary, computer: Option<SharedStrin
         } else if !session.agent.trim().is_empty() && !session.agent.eq_ignore_ascii_case(sidecar.label.trim()) {
             parts.push(session.agent.clone());
         }
+        if let Some(effort) = sidecar.effort.as_deref().map(str::trim).filter(|e| !e.is_empty()) {
+            parts.push(effort.to_owned());
+        }
         parts.push(if sidecar.access == SidecarAccess::ReadOnly {
             "Read-only".to_owned()
         } else {
@@ -504,6 +507,7 @@ mod tests {
             parent: SessionId("w1".into()),
             access: SidecarAccess::ReadOnly,
             model: Some("o3".into()),
+            effort: None,
         });
         assert_eq!(format_origin_subtitle(&sidecar, None), "o3 \u{00b7} Read-only");
         assert_eq!(
@@ -511,8 +515,14 @@ mod tests {
             "o3 \u{00b7} Read-only \u{00b7} Mac Studio"
         );
 
+        sidecar.role.as_mut().unwrap().effort = Some("Low".into());
+        assert_eq!(format_origin_subtitle(&sidecar, None), "o3 \u{00b7} Low \u{00b7} Read-only");
+
         sidecar.role.as_mut().unwrap().model = None;
         sidecar.role.as_mut().unwrap().access = SidecarAccess::Workspace;
+        assert_eq!(format_origin_subtitle(&sidecar, None), "Low \u{00b7} Workspace");
+
+        sidecar.role.as_mut().unwrap().effort = None;
         assert_eq!(format_origin_subtitle(&sidecar, None), "Workspace");
     }
 }

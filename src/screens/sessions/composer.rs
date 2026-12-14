@@ -855,12 +855,20 @@ fn sidecar_route_pill(desk: Desk) -> impl IntoElement {
                             .filter(|name| !name.is_empty())
                             .unwrap_or_else(|| "Default".to_owned()),
                     };
-                    match sel_effort.as_deref() {
-                        Some(e) => {
-                            let effort_name = OptionKind::Effort.display_name(&p.agent.options, Some(e));
-                            SharedString::from(format!("{model_name} \u{00b7} {effort_name}"))
-                        }
-                        None => SharedString::from(model_name),
+                    let effort_name = match sel_effort.as_deref() {
+                        Some(e) => OptionKind::Effort.display_name(&p.agent.options, Some(e)),
+                        None => p
+                            .agent
+                            .options
+                            .iter()
+                            .find(|o| o.kind() == Some(OptionKind::Effort))
+                            .map(|o| active_option_name(o, &[]))
+                            .unwrap_or_default(),
+                    };
+                    if effort_name.is_empty() {
+                        SharedString::from(model_name)
+                    } else {
+                        SharedString::from(format!("{model_name} \u{00b7} {effort_name}"))
                     }
                 })
             };
