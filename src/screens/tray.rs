@@ -768,6 +768,9 @@ fn running_checks(session: &SessionSummary) -> Option<Ci> {
 
 pub(super) fn running(host: Host, gh: github::Open, id: SessionId) -> impl IntoElement {
     let desk = use_context::<Desk>();
+    let foot_aside = crate::ui::foot_aside_signal();
+    let pane_focusable =
+        move || desk.is_none_or(|d| !d.glancing() && !d.stage().is_full()) && foot_aside.is_none_or(|s| !s.get());
     let id = stored(id);
     let of = move || host.session(&id.get());
     let servers = computed(move || {
@@ -786,14 +789,21 @@ pub(super) fn running(host: Host, gh: github::Open, id: SessionId) -> impl IntoE
             };
             let focus = crate::keybindings::current_keybindings().map(|kb| {
                 let order = 100_u16.saturating_add(idx.get_untracked().min(99) as u16);
-                kb.register_remote_focus(crate::keybindings::RemoteNavZone::Session, 1, order, false, move || {
-                    open_server();
-                    kb.focus_remote_zone(crate::keybindings::RemoteNavZone::Stage);
-                    true
-                })
+                kb.register_remote_focus_when(
+                    crate::keybindings::RemoteNavZone::Session,
+                    1,
+                    order,
+                    false,
+                    pane_focusable,
+                    move || {
+                        open_server();
+                        kb.focus_remote_zone(crate::keybindings::RemoteNavZone::Stage);
+                        true
+                    },
+                )
             });
             running_chip(Running::Server, "Dev server", says, || None)
-                .style_when(move || focus.is_some_and(|f| f.is_focused()), crate::ui::remote_focus_ring)
+                .style_when(move || focus.is_some_and(|f| f.is_focused()), crate::ui::remote_focus_surface)
                 .test_id("dev-server-chip")
                 .on_press(open_server)
         },
@@ -812,14 +822,21 @@ pub(super) fn running(host: Host, gh: github::Open, id: SessionId) -> impl IntoE
             let says = move || SharedString::from(tasks.with(|tasks| running_says(tasks)).unwrap_or_default());
             let lasted = move || tasks.with(|tasks| running_for(tasks, now.get() as u64)).map(SharedString::from);
             let focus = crate::keybindings::current_keybindings().map(|kb| {
-                kb.register_remote_focus(crate::keybindings::RemoteNavZone::Session, 1, 200, false, move || {
-                    host.open_background(&id.get());
-                    kb.set_remote_mode(crate::keybindings::RemoteMode::Session);
-                    true
-                })
+                kb.register_remote_focus_when(
+                    crate::keybindings::RemoteNavZone::Session,
+                    1,
+                    200,
+                    false,
+                    pane_focusable,
+                    move || {
+                        host.open_background(&id.get());
+                        kb.set_remote_mode(crate::keybindings::RemoteMode::Session);
+                        true
+                    },
+                )
             });
             running_chip(Running::Task, "In the background", says, lasted)
-                .style_when(move || focus.is_some_and(|f| f.is_focused()), crate::ui::remote_focus_ring)
+                .style_when(move || focus.is_some_and(|f| f.is_focused()), crate::ui::remote_focus_surface)
                 .test_id("in-background")
                 .on_press(move || host.open_background(&id.get()))
         },
@@ -841,14 +858,21 @@ pub(super) fn running(host: Host, gh: github::Open, id: SessionId) -> impl IntoE
                 branch_ci.with_untracked(|ci| open_checks(ci.as_ref()));
             };
             let focus = crate::keybindings::current_keybindings().map(|kb| {
-                kb.register_remote_focus(crate::keybindings::RemoteNavZone::Session, 1, 300, false, move || {
-                    open_this();
-                    kb.set_remote_mode(crate::keybindings::RemoteMode::Session);
-                    true
-                })
+                kb.register_remote_focus_when(
+                    crate::keybindings::RemoteNavZone::Session,
+                    1,
+                    300,
+                    false,
+                    pane_focusable,
+                    move || {
+                        open_this();
+                        kb.set_remote_mode(crate::keybindings::RemoteMode::Session);
+                        true
+                    },
+                )
             });
             running_chip(Running::Checks, "Checks", says, || None)
-                .style_when(move || focus.is_some_and(|f| f.is_focused()), crate::ui::remote_focus_ring)
+                .style_when(move || focus.is_some_and(|f| f.is_focused()), crate::ui::remote_focus_surface)
                 .on_press(open_this)
         },
     );
@@ -868,11 +892,18 @@ pub(super) fn running(host: Host, gh: github::Open, id: SessionId) -> impl IntoE
             };
             let focus = crate::keybindings::current_keybindings().map(|kb| {
                 let order = 400_u16.saturating_add(idx.get_untracked().min(99) as u16);
-                kb.register_remote_focus(crate::keybindings::RemoteNavZone::Session, 1, order, true, move || {
-                    open_this();
-                    kb.focus_remote_zone(crate::keybindings::RemoteNavZone::Stage);
-                    true
-                })
+                kb.register_remote_focus_when(
+                    crate::keybindings::RemoteNavZone::Session,
+                    1,
+                    order,
+                    true,
+                    pane_focusable,
+                    move || {
+                        open_this();
+                        kb.focus_remote_zone(crate::keybindings::RemoteNavZone::Stage);
+                        true
+                    },
+                )
             });
             dynamic(move || {
                 if is_running.get() {
@@ -887,7 +918,7 @@ pub(super) fn running(host: Host, gh: github::Open, id: SessionId) -> impl IntoE
                         )
                     };
                     running_chip(Running::Checks, "Checks", says, || None)
-                        .style_when(move || focus.is_some_and(|f| f.is_focused()), crate::ui::remote_focus_ring)
+                        .style_when(move || focus.is_some_and(|f| f.is_focused()), crate::ui::remote_focus_surface)
                         .test_id("open-pull-request")
                         .on_press(open_this)
                         .into_element()
@@ -900,7 +931,7 @@ pub(super) fn running(host: Host, gh: github::Open, id: SessionId) -> impl IntoE
                     let status = move || chip.with(|(status, _)| *status);
                     let says = move || SharedString::from(chip.with(|(_, says)| says.clone()));
                     pull_request_chip(status, says)
-                        .style_when(move || focus.is_some_and(|f| f.is_focused()), crate::ui::remote_focus_ring)
+                        .style_when(move || focus.is_some_and(|f| f.is_focused()), crate::ui::remote_focus_surface)
                         .test_id("open-pull-request")
                         .on_press(open_this)
                         .into_element()

@@ -429,10 +429,10 @@ fn hand_back(whole: ElementRef, stage: Stage, field: LineField) {
     });
 }
 
-fn fill_button(stage: Stage) -> impl IntoElement {
+fn fill_button(stage: Stage, focusable: impl Fn() -> bool + Copy + 'static) -> impl IntoElement {
     let tool = |glyph: Icon, name: &'static str| small_icon_button(glyph, move || name.into());
     let focus = crate::keybindings::current_keybindings().map(|kb| {
-        kb.register_remote_focus(crate::keybindings::RemoteNavZone::Stage, 0, 800, false, move || {
+        kb.register_remote_focus_when(crate::keybindings::RemoteNavZone::Stage, 0, 800, false, focusable, move || {
             stage.toggle_full();
             true
         })
@@ -442,23 +442,27 @@ fn fill_button(stage: Stage) -> impl IntoElement {
         let (glyph, name) = if full { (Icon::Shrink, "Back to a window") } else { (Icon::Expand, "Fill the window") };
         untracked(|| {
             tool(glyph, name)
-                .style_when(move || focus.is_some_and(|f| f.is_focused()), crate::ui::remote_focus_ring)
+                .style_when(move || focus.is_some_and(|f| f.is_focused()), crate::ui::remote_focus_surface)
                 .on_press(move || stage.toggle_full())
         })
     })
 }
 
-fn close_button(label_text: Memo<SharedString>, on_close: impl Fn() + 'static) -> impl IntoElement {
+fn close_button(
+    label_text: impl Fn() -> SharedString + Copy + 'static,
+    focusable: impl Fn() -> bool + Copy + 'static,
+    on_close: impl Fn() + 'static,
+) -> impl IntoElement {
     let on_close = std::rc::Rc::new(on_close);
     let close_for_remote = std::rc::Rc::clone(&on_close);
     let focus = crate::keybindings::current_keybindings().map(|kb| {
-        kb.register_remote_focus(crate::keybindings::RemoteNavZone::Stage, 0, 900, false, move || {
+        kb.register_remote_focus_when(crate::keybindings::RemoteNavZone::Stage, 0, 900, false, focusable, move || {
             close_for_remote();
             true
         })
     });
-    small_icon_button(Icon::Close, move || label_text.get())
-        .style_when(move || focus.is_some_and(|f| f.is_focused()), crate::ui::remote_focus_ring)
+    small_icon_button(Icon::Close, label_text)
+        .style_when(move || focus.is_some_and(|f| f.is_focused()), crate::ui::remote_focus_surface)
         .on_press(move || on_close())
 }
 
@@ -469,6 +473,7 @@ fn switcher_bar(
     shown: Shown,
     split_active: impl Fn() -> bool + Copy + 'static,
     can_split: impl Fn() -> bool + Copy + 'static,
+    focusable: impl Fn() -> bool + Copy + 'static,
     field: LineField,
 ) -> impl IntoElement {
     let open = move || shown.switcher_tabs(split_active());
@@ -494,10 +499,17 @@ fn switcher_bar(
                 .unwrap_or_else(|| computed(|| SharedString::from("Close surface")));
             let focus = crate::keybindings::current_keybindings().map(|kb| {
                 let order = 100_u16.saturating_add(idx.get_untracked().min(99) as u16);
-                kb.register_remote_focus(crate::keybindings::RemoteNavZone::Stage, 0, order, false, move || {
-                    stage.focus_surface(switch_remote.clone());
-                    true
-                })
+                kb.register_remote_focus_when(
+                    crate::keybindings::RemoteNavZone::Stage,
+                    0,
+                    order,
+                    false,
+                    focusable,
+                    move || {
+                        stage.focus_surface(switch_remote.clone());
+                        true
+                    },
+                )
             });
             crate::ui::pressable()
                 .flex_row()
@@ -515,7 +527,7 @@ fn switcher_bar(
                 .text_color(move || if selected.get() { theme().foreground } else { theme().muted_foreground })
                 .selected(move || selected.get())
                 .style_when(move || selected.get(), |s| s.bg(|| ink(Ink::Selection)))
-                .style_when(move || focus.is_some_and(|f| f.is_focused()), crate::ui::remote_focus_ring)
+                .style_when(move || focus.is_some_and(|f| f.is_focused()), crate::ui::remote_focus_surface)
                 .active(|s| s.bg(|| theme().border))
                 .hover(|s| s.text_color(|| theme().foreground))
                 .accessibility_label(move || Some(title.get()))
@@ -591,8 +603,8 @@ fn switcher_bar(
         )
         .child(split_btn)
         .child(unsplit_btn)
-        .child(when(move || !compact(), move || fill_button(stage)))
-        .child(small_icon_button(Icon::Close, close_label).on_press(close_active))
+        .child(when(move || !compact(), move || fill_button(stage, focusable)))
+        .child(close_button(close_label, focusable, close_active))
 }
 
 /// Renders one registered surface pane inside the Stage body container, positioned reactively so
@@ -691,20 +703,27 @@ fn surface_pane(
                 })
             },
         );
-        let fill =
-            when(move || !compact() && show_stage_actions() && !is_split_bottom.get(), move || fill_button(stage));
+        let header_focusable = move || stage.is_open() && active.get() && show_header();
+        let fill = when(
+            move || !compact() && show_stage_actions() && !is_split_bottom.get(),
+            move || fill_button(stage, header_focusable),
+        );
         let close = when(show_stage_actions, move || {
             let id_close = id_close.clone();
-            close_button(close_aria, move || {
-                stage.close_surface(&id_close);
-                if !untracked(|| stage.is_open()) {
-                    if is_desktop() {
-                        field.focus();
-                    } else {
-                        dismiss_keyboard();
+            close_button(
+                move || close_aria.get(),
+                header_focusable,
+                move || {
+                    stage.close_surface(&id_close);
+                    if !untracked(|| stage.is_open()) {
+                        if is_desktop() {
+                            field.focus();
+                        } else {
+                            dismiss_keyboard();
+                        }
                     }
-                }
-            })
+                },
+            )
         });
         view()
             .flex_row()
@@ -837,11 +856,13 @@ fn stage_inner(
         .min_h(px(0.0))
         .style_when(primary_owns_chrome, |s| s.pointer_events(PointerEvents::BoxNone))
         .child(when(show_switcher, move || {
+            let switcher_focusable = move || stage.is_open() && !(panes_active && glancing());
             switcher_bar(
                 stage,
                 shown,
                 split_active,
                 move || panes_active && room.get() >= MIN_SPLIT_TOTAL_HEIGHT,
+                switcher_focusable,
                 field,
             )
         }))
@@ -1000,6 +1021,11 @@ fn docked_with(
 
     let kb = current_keybindings();
     let stage_remote_focused = move || kb.is_some_and(|kb| kb.remote_mode() == RemoteMode::Stage);
+    let stage_remote_nav = move || {
+        kb.is_some_and(|kb| {
+            kb.remote_mode() == RemoteMode::Navigate && kb.remote_nav_zone() == crate::keybindings::RemoteNavZone::Stage
+        })
+    };
     let panel = view()
         .element_ref(&whole)
         .absolute()
@@ -1016,6 +1042,7 @@ fn docked_with(
             move || !full() && stage_remote_focused(),
             |s| s.border_l(px(2.0)).border_color(|| ink(Ink::Attention)),
         )
+        .style_when(move || !full() && stage_remote_nav(), |s| s.border_l(px(2.0)).border_color(|| ink(Ink::Live)))
         .style_when(move || !visible.get(), |s| s.pointer_events(PointerEvents::None))
         .w(move || if full() { auto() } else { Length::from(px(width())) })
         .test_id("stage")

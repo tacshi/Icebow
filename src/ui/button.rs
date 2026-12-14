@@ -76,10 +76,21 @@ pub(super) fn focus_ring(s: StyleRefinement) -> StyleRefinement {
     s.outline(px(2.0)).outline_color(|| theme().ring).outline_offset(px(2.0))
 }
 
-/// High-visibility `Ink::Live` focus outline shown on buttons, chips, and tabs focused by TV
+/// High-visibility `Ink::Live` focus outline shown on filled primary buttons focused by TV
 /// remote multi-zone Navigate mode.
 pub(crate) fn remote_focus_ring(s: StyleRefinement) -> StyleRefinement {
     s.outline(px(2.0)).outline_color(|| tokens::ink(Ink::Live)).outline_offset(px(2.0))
+}
+
+/// High-visibility inset `Ink::Live` ring and wash for chips, icon buttons, tabs, and non-primary
+/// controls focused by TV remote multi-zone Navigate mode. Drawn inside the control's bounds so
+/// `overflow_hidden` parents and horizontal scroll strips never clip the focus indicator.
+pub(crate) fn remote_focus_surface(s: StyleRefinement) -> StyleRefinement {
+    s.bg(|| tokens::ink(Ink::LiveWash))
+        .text_color(|| theme().foreground)
+        .outline(px(2.0))
+        .outline_color(|| tokens::ink(Ink::Live))
+        .outline_offset(px(-2.0))
 }
 
 pub(super) fn mobile_hit_slop(height: f32, target: f32) -> EdgeInsets {
@@ -190,7 +201,11 @@ pub fn action_badge(
         if !kb.show_card_badges() || !active() {
             return None;
         }
-        kb.primary_badge_info(action)
+        let info = kb.primary_badge_info(action)?;
+        if info.is_remote && kb.remote_mode() == crate::keybindings::RemoteMode::Navigate {
+            return None;
+        }
+        Some(info)
     };
     when(
         move || badge().is_some(),

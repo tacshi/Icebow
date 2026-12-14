@@ -637,8 +637,6 @@ pub(crate) fn remote_mode_hint_strip(
     when(
         move || visible() && kb.show_remote_mode_indicator() && remote_mode_expanded(kb, is_new_session),
         move || {
-            let is_navigate = move || !kb.remote_paused() && kb.remote_mode() == RemoteMode::Navigate;
-            let is_stage = move || !kb.remote_paused() && kb.remote_mode() == RemoteMode::Stage;
             let zone_label = move || -> SharedString {
                 if kb.remote_paused() {
                     SharedString::from("Paused")
@@ -697,24 +695,6 @@ pub(crate) fn remote_mode_hint_strip(
                     }
                 }
             };
-            let strip_bg = move || {
-                if is_navigate() {
-                    crate::ui::ink(Ink::LiveWash).opacity(0.45)
-                } else if is_stage() {
-                    crate::ui::ink(Ink::AttentionWash).opacity(0.55)
-                } else {
-                    theme().muted.opacity(0.5)
-                }
-            };
-            let strip_border = move || {
-                if is_navigate() {
-                    crate::ui::ink(Ink::Live).opacity(0.25)
-                } else if is_stage() {
-                    crate::ui::ink(Ink::Attention).opacity(0.35)
-                } else {
-                    theme().border
-                }
-            };
             view()
                 .flex_row()
                 .flex_shrink_0()
@@ -724,9 +704,8 @@ pub(crate) fn remote_mode_hint_strip(
                 .min_h(px(26.0))
                 .px_3()
                 .py_1()
-                .bg(strip_bg)
                 .border_b(px(1.0))
-                .border_color(strip_border)
+                .border_color(|| theme().border.opacity(0.6))
                 .test_id("remote-mode-hint-strip")
                 .child(
                     view()
