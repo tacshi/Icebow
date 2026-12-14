@@ -702,6 +702,21 @@ pub fn section_icon_button(glyph: Icon, name: impl Fn() -> SharedString + Copy +
     small_button_sized(tokens::section_header_height(), name, Placement::Bottom).child(icon(glyph, 16.0))
 }
 
+/// Icon button with an explicit visual size, icon glyph size, and touch hit-slop (e.g. pane headers
+/// that stay 22pt compact on desktop and expand to 36pt + 4pt slop = 44pt touch targets on iPad).
+pub fn sized_icon_button(
+    glyph: Icon,
+    glyph_size: f32,
+    side: f32,
+    slop: f32,
+    name: impl Fn() -> SharedString + Copy + 'static,
+) -> ButtonElement {
+    small_button(name, Placement::Bottom)
+        .size(px(side))
+        .hit_slop(EdgeInsets::all(px(slop)))
+        .child(icon(glyph, glyph_size))
+}
+
 pub fn sidebar_icon_button(
     glyph: Icon,
     name: impl Fn() -> SharedString + Copy + 'static,

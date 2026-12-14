@@ -1289,13 +1289,12 @@ impl Keybindings {
     }
 
     /// Mounts a reactive zero-size element that keeps NSH's `on_key_with` table synchronized with
-    /// the user's current keyboard bindings.
+    /// the user's current keyboard bindings (all desktop bindings on desktop, and hardware-keyboard
+    /// terminal/Rex shortcuts such as `Cmd+T` / `Cmd+D` on iPad & touch platforms).
     pub(crate) fn keyboard_host(self) -> impl IntoElement {
         dynamic(move || {
             let _ = self.revision.get();
-            if !is_desktop() {
-                return view().into_element();
-            }
+            let desktop = is_desktop();
             untracked(|| {
                 let current_os = current_os();
                 let apple = apple_keys();
@@ -1303,10 +1302,16 @@ impl Keybindings {
                 let mut grouped: Vec<(Keystroke, String, Vec<ActionId>)> = Vec::new();
                 self.config.with_untracked(|cfg| {
                     for action in ActionId::ALL {
+                        if !desktop && !action.is_touch_hardware_shortcut() {
+                            continue;
+                        }
                         for binding in cfg.bindings_for(action, current_os, &presets) {
                             let Binding::Key(raw) = binding else { continue };
                             let Ok(parsed) = Keystroke::parse_with(&raw, apple) else { continue };
                             if parsed.reserved(current_os).is_some() {
+                                continue;
+                            }
+                            if !desktop && (!has_shortcut_modifier(parsed) || is_standard_edit_chord(parsed)) {
                                 continue;
                             }
                             if let Some((_, _, actions)) = grouped.iter_mut().find(|(k, _, _)| *k == parsed) {
@@ -1387,8 +1392,12 @@ fn resolve_active_card_id(cards: &[CardRegistration], selected: Option<u64>, tra
 fn current_os() -> Os {
     let built_for = if cfg!(target_os = "macos") {
         Os::MacOs
+    } else if cfg!(target_os = "ios") {
+        Os::Ios
     } else if cfg!(target_os = "windows") {
         Os::Windows
+    } else if cfg!(target_os = "android") {
+        Os::Android
     } else {
         Os::Linux
     };
@@ -1550,5 +1559,59 @@ mod tests {
         config.viewport = Size::new(Points(400.0), Points(300.0));
         let _app = Headless::start(config).unwrap();
         assert_eq!(hit_check.load(Ordering::SeqCst), 0);
+    }
+
+    #[test]
+    fn ios_hardware_keyboard_dispatches_cmd_t_and_cmd_d() -> Result<(), String> {
+        static NEW_TAB_HITS: AtomicUsize = AtomicUsize::new(0);
+        static SPLIT_RIGHT_HITS: AtomicUsize = AtomicUsize::new(0);
+        static SPLIT_DOWN_HITS: AtomicUsize = AtomicUsize::new(0);
+        static DESKTOP_ONLY_HITS: AtomicUsize = AtomicUsize::new(0);
+        NEW_TAB_HITS.store(0, Ordering::SeqCst);
+        SPLIT_RIGHT_HITS.store(0, Ordering::SeqCst);
+        SPLIT_DOWN_HITS.store(0, Ordering::SeqCst);
+        DESKTOP_ONLY_HITS.store(0, Ordering::SeqCst);
+
+        #[component]
+        fn IpadKeyboardHarness() -> impl IntoElement {
+            let kb = Keybindings::in_memory(KeybindingsConfig::default());
+            provide_context(kb);
+            kb.register_action(ActionId::TerminalNewTab, || {
+                NEW_TAB_HITS.fetch_add(1, Ordering::SeqCst);
+                true
+            });
+            kb.register_action(ActionId::StageSplitTerminal, || {
+                SPLIT_RIGHT_HITS.fetch_add(1, Ordering::SeqCst);
+                true
+            });
+            kb.register_action(ActionId::StageSplitTerminalDown, || {
+                SPLIT_DOWN_HITS.fetch_add(1, Ordering::SeqCst);
+                true
+            });
+            kb.register_action(ActionId::NavPaletteSessions, || {
+                DESKTOP_ONLY_HITS.fetch_add(1, Ordering::SeqCst);
+                true
+            });
+            view().flex_1().child(kb.keyboard_host()).child(nsh_base::input().test_id("ipad-term-input"))
+        }
+
+        let mut config = EngineConfig::new(Root::of::<IpadKeyboardHarness>());
+        config.environment.os = Os::Ios;
+        config.viewport = Size::new(Points(1180.0), Points(820.0));
+        let mut app = Headless::start(config).map_err(|e| e.to_string())?;
+        app.wait_for("id:ipad-term-input")?;
+
+        // Focus the input (simulating focused terminal hidden input on iPad) and send Cmd+T / Cmd+D.
+        app.type_text("id:ipad-term-input", "ls")?;
+        app.press_key("cmd+t")?;
+        app.press_key("cmd+d")?;
+        app.press_key("cmd+shift+d")?;
+        app.press_key("cmd+k")?;
+
+        assert_eq!(NEW_TAB_HITS.load(Ordering::SeqCst), 1, "Cmd+T should open a new tab on iPad");
+        assert_eq!(SPLIT_RIGHT_HITS.load(Ordering::SeqCst), 1, "Cmd+D should split right on iPad");
+        assert_eq!(SPLIT_DOWN_HITS.load(Ordering::SeqCst), 1, "Cmd+Shift+D should split down on iPad");
+        assert_eq!(DESKTOP_ONLY_HITS.load(Ordering::SeqCst), 0, "desktop-only shortcuts stay unbound on iPad");
+        Ok(())
     }
 }
