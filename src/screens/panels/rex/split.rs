@@ -12,7 +12,7 @@ use nsh_core::{keymap::When, prelude::*, time::unix_ms};
 
 use super::{
     DEFAULT_READ_LINES, DropTarget, Open, PaneSlot, RexRowState, RexTarget, RexWindowView, SplitDivider,
-    compute_window_slots, continue_in_alton, hit_test_drop_target,
+    compute_window_slots, continue_in_alton, hit_test_drop_target, layout::Rect,
 };
 use crate::{
     desk::Desk,
@@ -474,6 +474,27 @@ fn rex_split_pane(
         }
     });
 
+    let move_tx = animated_value(0.0_f32);
+    let move_ty = animated_value(0.0_f32);
+    let floating_move_start = signal(Option::<(String, [f32; 4])>::None);
+    let floating_last_bounds: Rc<Cell<Option<[f32; 4]>>> = Rc::new(Cell::new(None));
+    let floating_resize_draft = signal(Option::<[f32; 4]>::None);
+
+    // Keep the GPU translation pinned to the cursor even if a background `RexList` refresh or
+    // window resize updates `slot.rect` while a floating pane move is in flight.
+    let sync_last_bounds = floating_last_bounds.clone();
+    effect(move || {
+        if !floating_move_start.with(Option::is_some) {
+            return;
+        }
+        let cur_rect = slot.with(|s| s.rect);
+        let sz = room.get();
+        if let Some([nx, ny, _, _]) = sync_last_bounds.get() {
+            move_tx.set((nx - cur_rect.x) * sz.width.0.max(1.0));
+            move_ty.set((ny - cur_rect.y) * sz.height.0.max(1.0));
+        }
+    });
+
     let pane_header = when(show_header, {
         let block_for_drag = block_id.clone();
         let pane_key_for_actions = pane_key.clone();
@@ -486,15 +507,14 @@ fn rex_split_pane(
         let on_minimize = on_minimize_layer;
         let focus_cb = focus_this_pane.clone();
         let raise_cb = raise_if_floating.clone();
+        let floating_last_bounds = floating_last_bounds.clone();
         move || {
             let block_cmp = block_for_drag.clone();
             let dragging_memo =
                 computed(move || drag.with(|d| d.as_ref().is_some_and(|st| st.engaged && st.block_id == block_cmp)));
-            let floating_move_start = signal(Option::<(String, [f32; 4])>::None);
-            let floating_last_bounds = signal(Option::<[f32; 4]>::None);
             let floating_moved = Rc::new(Cell::new(false));
-            let floating_commit_ms = Rc::new(Cell::new(0.0_f64));
-            let is_dragging_this = move || dragging_memo.get() || floating_move_start.with(Option::is_some);
+            let is_moving_floating = move || floating_move_start.with(Option::is_some);
+            let is_dragging_this = move || dragging_memo.get() || is_moving_floating();
             let title_parts = computed(move || {
                 let s = slot.get();
                 let snap = snapshot_memo.get();
@@ -534,7 +554,8 @@ fn rex_split_pane(
             });
 
             // Left lead icon: `>_` (or status dot) at rest, smoothly swaps to `✥` on pill hover when draggable.
-            let can_drag = move || (is_split() && !is_zoomed()) || is_floating();
+            let can_drag_tiled = move || is_split() && !is_zoomed() && !is_floating();
+            let can_drag = move || can_drag_tiled() || is_floating();
             let lead_icon = view()
                 .relative()
                 .size(px(13.0))
@@ -578,11 +599,6 @@ fn rex_split_pane(
                 );
 
             let drag_block_id = block_for_drag.clone();
-            let grant_moved = floating_moved.clone();
-            let grant_raise = raise_cb.clone();
-            let move_moved = floating_moved.clone();
-            let move_commit_ms = floating_commit_ms;
-            let release_moved = floating_moved;
             let drag_pill = view()
                 .group()
                 .flex_row()
@@ -621,7 +637,7 @@ fn rex_split_pane(
                     },
                 ))
                 .claim_touches(TouchClaim::on_start().ask(move |request: &ClaimRequest| {
-                    if can_drag() {
+                    if can_drag_tiled() {
                         request.claim();
                     }
                 }))
@@ -630,13 +646,6 @@ fn rex_split_pane(
                     let drag_block_id = drag_block_id.clone();
                     move |event: &ResponderEvent| {
                         let s = slot.get_untracked();
-                        if let Some(fl) = s.floating {
-                            grant_raise();
-                            grant_moved.set(false);
-                            floating_last_bounds.set(None);
-                            floating_move_start.set(Some((fl.layer_id, [s.rect.x, s.rect.y, s.rect.w, s.rect.h])));
-                            return;
-                        }
                         let sz = room.get_untracked();
                         let inset = if s.split && !s.zoomed { SPLIT_GUTTER / 2.0 } else { 0.0 };
                         let pane_x = s.rect.x * sz.width.0 + inset;
@@ -657,32 +666,6 @@ fn rex_split_pane(
                     }
                 })
                 .on_responder_move(move |event: &ResponderEvent| {
-                    if let Some((layer_id, [sx, sy, sw, sh])) = floating_move_start.get_untracked() {
-                        let dx = event.gesture.delta.x.0;
-                        let dy = event.gesture.delta.y.0;
-                        if dx.hypot(dy) >= 3.0 {
-                            move_moved.set(true);
-                        }
-                        let sz = room.get_untracked();
-                        let nx = (sx + dx / sz.width.0.max(1.0)).clamp(0.0, (1.0 - sw).max(0.0));
-                        let ny = (sy + dy / sz.height.0.max(1.0)).clamp(0.0, (1.0 - sh).max(0.0));
-                        let next = [nx, ny, sw, sh];
-                        floating_last_bounds.set(Some(next));
-                        let now = unix_ms();
-                        let should_commit = now - move_commit_ms.get() >= RESIZE_COMMIT_THROTTLE_MS;
-                        if should_commit {
-                            move_commit_ms.set(now);
-                        }
-                        let target = slot.with_untracked(|s| s.pane.target.clone());
-                        host_for_drop.rex_resize_layer(
-                            target.host_id,
-                            target.session_id,
-                            layer_id,
-                            next,
-                            should_commit,
-                        );
-                        return;
-                    }
                     let Some(mut st) = drag.get_untracked() else { return };
                     let dx = event.gesture.delta.x.0;
                     let dy = event.gesture.delta.y.0;
@@ -702,18 +685,6 @@ fn rex_split_pane(
                     drag.set(Some(st));
                 })
                 .on_responder_release(move |_: &ResponderEvent| {
-                    if let Some((layer_id, _)) = floating_move_start.get_untracked() {
-                        floating_move_start.set(None);
-                        let final_bounds = floating_last_bounds.get_untracked();
-                        floating_last_bounds.set(None);
-                        let target = slot.with_untracked(|s| s.pane.target.clone());
-                        if !release_moved.get() {
-                            open.focus_pane(desk, host_for_drop, target);
-                        } else if let Some(bounds) = final_bounds {
-                            host_for_drop.rex_resize_layer(target.host_id, target.session_id, layer_id, bounds, true);
-                        }
-                        return;
-                    }
                     let Some(st) = drag.get_untracked() else { return };
                     drag.set(None);
                     let target = slot.with_untracked(|s| s.pane.target.clone());
@@ -741,8 +712,6 @@ fn rex_split_pane(
                     }
                 })
                 .on_responder_terminate(move |_: &ResponderEvent| {
-                    floating_move_start.set(None);
-                    floating_last_bounds.set(None);
                     drag.set(None);
                 });
 
@@ -807,8 +776,90 @@ fn rex_split_pane(
             let pane_actions = pane_actions_view(is_zoomed, is_focused, header_actions);
 
             let spacer_focus = focus_cb.clone();
-            let header_spacer =
-                view().flex_1().min_w(px(0.0)).h_full().on_mouse_up(move |_: &MouseEvent| spacer_focus());
+            let header_spacer = view().flex_1().min_w(px(0.0)).h_full().on_mouse_up(move |_: &MouseEvent| {
+                if !untracked(is_floating) {
+                    spacer_focus();
+                }
+            });
+
+            // On floating panes, the entire titlebar leading area (pill + empty spacer) acts as a
+            // direct 1:1 GPU-translated drag handle so moving a floating window requires zero
+            // per-frame layout passes or mid-drag RPC round-trips.
+            let grant_moved = floating_moved.clone();
+            let grant_raise = raise_cb.clone();
+            let grant_last_bounds = floating_last_bounds.clone();
+            let move_moved = floating_moved.clone();
+            let move_last_bounds = floating_last_bounds.clone();
+            let release_moved = floating_moved;
+            let release_last_bounds = floating_last_bounds.clone();
+            let terminate_last_bounds = floating_last_bounds.clone();
+            let header_drag_area = view()
+                .flex_1()
+                .min_w(px(0.0))
+                .h_full()
+                .flex_row()
+                .items_center()
+                .gap_1()
+                .style_when(is_floating, |s| s.cursor(Cursor::Grab))
+                .style_when(move || is_floating() && is_moving_floating(), |s| s.cursor(Cursor::Grabbing))
+                .claim_touches(TouchClaim::on_start().ask(move |request: &ClaimRequest| {
+                    if is_floating() {
+                        request.claim();
+                    }
+                }))
+                .keep_touches(true)
+                .on_responder_grant(move |_: &ResponderEvent| {
+                    let s = slot.get_untracked();
+                    if let Some(fl) = s.floating {
+                        grant_raise();
+                        grant_moved.set(false);
+                        grant_last_bounds.set(None);
+                        move_tx.set(0.0);
+                        move_ty.set(0.0);
+                        floating_move_start.set(Some((fl.layer_id, [s.rect.x, s.rect.y, s.rect.w, s.rect.h])));
+                    }
+                })
+                .on_responder_move(move |event: &ResponderEvent| {
+                    let Some((_, [sx, sy, sw, sh])) = floating_move_start.get_untracked() else { return };
+                    let dx = event.gesture.delta.x.0;
+                    let dy = event.gesture.delta.y.0;
+                    if dx.hypot(dy) >= 3.0 {
+                        move_moved.set(true);
+                    }
+                    let sz = room.get_untracked();
+                    let w = sz.width.0.max(1.0);
+                    let h = sz.height.0.max(1.0);
+                    let nx = (sx + dx / w).clamp(0.0, (1.0 - sw).max(0.0));
+                    let ny = (sy + dy / h).clamp(0.0, (1.0 - sh).max(0.0));
+                    move_last_bounds.set(Some([nx, ny, sw, sh]));
+                    let cur_rect = slot.with_untracked(|s| s.rect);
+                    move_tx.set((nx - cur_rect.x) * w);
+                    move_ty.set((ny - cur_rect.y) * h);
+                })
+                .on_responder_release(move |_: &ResponderEvent| {
+                    let Some((layer_id, _)) = floating_move_start.get_untracked() else { return };
+                    let final_bounds = release_last_bounds.take();
+                    let moved = release_moved.get();
+                    let target = slot.with_untracked(|s| s.pane.target.clone());
+                    batch(|| {
+                        floating_move_start.set(None);
+                        move_tx.set(0.0);
+                        move_ty.set(0.0);
+                        if !moved {
+                            open.focus_pane(desk, host_for_drop, target);
+                        } else if let Some(bounds) = final_bounds {
+                            host_for_drop.rex_resize_layer(target.host_id, target.session_id, layer_id, bounds, true);
+                        }
+                    });
+                })
+                .on_responder_terminate(move |_: &ResponderEvent| {
+                    floating_move_start.set(None);
+                    terminate_last_bounds.set(None);
+                    move_tx.set(0.0);
+                    move_ty.set(0.0);
+                })
+                .child(drag_pill)
+                .child(header_spacer);
 
             view()
                 .flex_shrink_0()
@@ -820,13 +871,19 @@ fn rex_split_pane(
                 .bg(|| theme().background)
                 .border_b_1()
                 .border_color(|| theme().border.opacity(0.45))
-                .child(drag_pill)
-                .child(header_spacer)
+                .child(header_drag_area)
                 .child(pane_actions)
         }
     });
 
-    let rect = move || slot.with(|s| s.rect);
+    let rect = move || {
+        if is_floating()
+            && let Some([x, y, w, h]) = floating_resize_draft.get()
+        {
+            return Rect { x, y, w, h };
+        }
+        slot.with(|s| s.rect)
+    };
     let is_blocked =
         move || slot.with(|s| RexRowState::from_raw(s.pane.program_state.as_deref()) == RexRowState::Blocked);
     let (width, height) = (move || room.get().width.0, move || room.get().height.0);
@@ -841,9 +898,9 @@ fn rex_split_pane(
             .absolute()
             .inset(px(0.0))
             .pointer_events(PointerEvents::BoxNone)
-            .child(floating_resize_handle(host, slot, room, FloatResizeEdge::Right))
-            .child(floating_resize_handle(host, slot, room, FloatResizeEdge::Bottom))
-            .child(floating_resize_handle(host, slot, room, FloatResizeEdge::BottomRight))
+            .child(floating_resize_handle(host, slot, room, floating_resize_draft, FloatResizeEdge::Right))
+            .child(floating_resize_handle(host, slot, room, floating_resize_draft, FloatResizeEdge::Bottom))
+            .child(floating_resize_handle(host, slot, room, floating_resize_draft, FloatResizeEdge::BottomRight))
     });
 
     let test_id = if slot.with_untracked(|s| s.floating.is_some()) {
@@ -861,6 +918,8 @@ fn rex_split_pane(
         .bottom(move || if framed() { auto() } else { Length::from(px(0.0)) })
         .w(move || if framed() { Length::from(px((rect().w * width() - inset() * 2.0).max(0.0))) } else { auto() })
         .h(move || if framed() { Length::from(px((rect().h * height() - inset() * 2.0).max(0.0))) } else { auto() })
+        .bind_translate_x(&move_tx)
+        .bind_translate_y(&move_ty)
         .overflow_hidden()
         .bg(|| theme().background)
         .transition_colors()
@@ -904,11 +963,11 @@ fn floating_resize_handle(
     host: Host,
     slot: ReadSignal<PaneSlot>,
     room: Signal<nsh_core::prelude::Size<Points>>,
+    draft: Signal<Option<[f32; 4]>>,
     edge: FloatResizeEdge,
 ) -> View {
     let start_state = signal(Option::<(String, [f32; 4])>::None);
-    let last_bounds = signal(Option::<[f32; 4]>::None);
-    let commit_ms = Rc::new(Cell::new(0.0_f64));
+    let last_bounds: Rc<Cell<Option<[f32; 4]>>> = Rc::new(Cell::new(None));
 
     let base = match edge {
         FloatResizeEdge::Right => view()
@@ -933,17 +992,21 @@ fn floating_resize_handle(
             .cursor(Cursor::NwseResize),
     };
 
+    let grant_last = last_bounds.clone();
+    let move_last = last_bounds.clone();
+    let release_last = last_bounds.clone();
+    let terminate_last = last_bounds;
     base.claim_touches(TouchClaim::on_start().ask(|request: &ClaimRequest| request.claim()))
         .keep_touches(true)
         .on_responder_grant(move |_: &ResponderEvent| {
             let s = slot.get_untracked();
             if let Some(fl) = s.floating {
                 start_state.set(Some((fl.layer_id, [s.rect.x, s.rect.y, s.rect.w, s.rect.h])));
-                last_bounds.set(None);
+                grant_last.set(None);
             }
         })
         .on_responder_move(move |event: &ResponderEvent| {
-            let Some((layer_id, [sx, sy, sw, sh])) = start_state.get_untracked() else { return };
+            let Some((_, [sx, sy, sw, sh])) = start_state.get_untracked() else { return };
             let sz = room.get_untracked();
             let dw = event.gesture.delta.x.0 / sz.width.0.max(1.0);
             let dh = event.gesture.delta.y.0 / sz.height.0.max(1.0);
@@ -957,27 +1020,25 @@ fn floating_resize_handle(
                 }
             };
             let next = [sx, sy, nw, nh];
-            last_bounds.set(Some(next));
-            let now = unix_ms();
-            let should_commit = now - commit_ms.get() >= RESIZE_COMMIT_THROTTLE_MS;
-            if should_commit {
-                commit_ms.set(now);
-            }
-            let target = slot.with_untracked(|s| s.pane.target.clone());
-            host.rex_resize_layer(target.host_id, target.session_id, layer_id, next, should_commit);
+            move_last.set(Some(next));
+            draft.set(Some(next));
         })
         .on_responder_release(move |_: &ResponderEvent| {
             let Some((layer_id, _)) = start_state.get_untracked() else { return };
-            start_state.set(None);
-            if let Some(bounds) = last_bounds.get_untracked() {
-                last_bounds.set(None);
-                let target = slot.with_untracked(|s| s.pane.target.clone());
-                host.rex_resize_layer(target.host_id, target.session_id, layer_id, bounds, true);
-            }
+            let final_bounds = release_last.take();
+            let target = slot.with_untracked(|s| s.pane.target.clone());
+            batch(|| {
+                start_state.set(None);
+                draft.set(None);
+                if let Some(bounds) = final_bounds {
+                    host.rex_resize_layer(target.host_id, target.session_id, layer_id, bounds, true);
+                }
+            });
         })
         .on_responder_terminate(move |_: &ResponderEvent| {
             start_state.set(None);
-            last_bounds.set(None);
+            terminate_last.set(None);
+            draft.set(None);
         })
 }
 

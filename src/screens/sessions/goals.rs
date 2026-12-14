@@ -5,7 +5,8 @@ use crate::{
         GoalCiTone, GoalLeadState, GoalSessionItem, GoalSessionTone, GoalTone, Size, Type, Variant, button, goal_card,
         goal_completed_action, goal_composer_draft_pill, goal_composer_linked_pill, goal_detail_header, goal_divider,
         goal_identity, goal_lead_action, goal_link_picker_row, goal_link_picker_tray, goal_linked_session_row,
-        goal_list_row, goal_project_option_row, goal_sessions_header, goals_fold_header, label, quiet_kept_field,
+        goal_list_row, goal_project_option_row, goal_project_search, goal_sessions_header, goals_fold_header, label,
+        quiet_kept_field,
     },
 };
 use alton_proto::{Call, CiState, Goal, GoalEdit, Project, SessionState};
@@ -61,6 +62,41 @@ fn project_display_name(desk: Desk, host: Host, p: &Project) -> SharedString {
     }
 }
 
+#[derive(Clone, PartialEq)]
+struct ProjectChoice {
+    key: String,
+    host: Host,
+    id: alton_proto::ProjectId,
+    name: String,
+    display_name: SharedString,
+}
+
+fn matches_project_query(name: &str, path: &str, computer: &str, multi_host: bool, query: &str) -> bool {
+    let trimmed = query.trim();
+    if trimmed.is_empty() {
+        return true;
+    }
+    let name_lower = name.to_lowercase();
+    let path_lower = path.to_lowercase();
+    let computer_lower = if multi_host { computer.to_lowercase() } else { String::new() };
+    trimmed.split_whitespace().all(|term| {
+        let term = term.to_lowercase();
+        name_lower.contains(&term) || path_lower.contains(&term) || (multi_host && computer_lower.contains(&term))
+    })
+}
+
+fn recent_matching_projects(desk: Desk, query: &str) -> Vec<ProjectChoice> {
+    let multi_host = desk.hosts().len() > 1;
+    desk.recent_projects()
+        .into_iter()
+        .filter(|(host, p, _)| matches_project_query(&p.name, &p.path, &host.computer_name(), multi_host, query))
+        .map(|(host, p, _)| {
+            let display_name = project_display_name(desk, host, &p);
+            ProjectChoice { key: format!("{}:{}", host.key(), p.id.0), host, id: p.id, name: p.name, display_name }
+        })
+        .collect()
+}
+
 pub(super) fn panel(desk: Desk) -> impl IntoElement {
     let expanded = signal(false);
     let chosen = signal(None::<(SharedString, i64)>);
@@ -104,57 +140,85 @@ pub(super) fn panel(desk: Desk) -> impl IntoElement {
                 },
             );
 
+            let showing_detail = computed(move || {
+                if creating.get() {
+                    return false;
+                }
+                let Some((key, id)) = chosen.get() else {
+                    return false;
+                };
+                desk.projects().iter().any(|(host, p)| host.key() == key && p.goals.iter().any(|g| g.id == id))
+            });
+
             view().gap_1().child(header).child(when(
                 move || expanded.get(),
                 move || {
-                    dynamic(move || {
-                        let projects = desk.projects();
-                        if !creating.get()
-                            && let Some((key, id)) = chosen.get()
-                        {
-                            for (host, p) in &projects {
-                                if host.key() == key
-                                    && let Some(g) = p.goals.iter().find(|g| g.id == id)
-                                {
-                                    return detail(desk, *host, p, g, chosen, picking, editing).into_element();
-                                }
-                            }
-                        }
-
-                        let mut stack = view().gap_1p5();
-                        if creating.get() {
-                            stack = stack.child(create_card(desk, &projects, creating, target));
-                        }
-
-                        let mut rows = view().gap_0p5();
-                        let mut any_goal = false;
-                        for (host, p) in projects {
-                            if p.goals.is_empty() {
-                                continue;
-                            }
-                            let project_label = project_display_name(desk, host, &p);
-                            let hue_key = p.name.clone();
-                            for g in p.goals {
-                                any_goal = true;
-                                rows =
-                                    rows.child(goal_row(host, project_label.clone(), hue_key.clone(), g, move |id| {
-                                        creating.set(false);
-                                        target.set(None);
-                                        picking.set(false);
-                                        editing.set(false);
-                                        chosen.set(Some((host.key(), id)));
-                                    }));
-                            }
-                        }
-                        if any_goal {
-                            stack = stack.child(rows);
-                        } else if !creating.get() {
-                            stack = stack.child(
-                                label("No goals yet", Type::Meta).px_3().py_1().text_color(|| theme().muted_foreground),
-                            );
-                        }
-                        stack.into_element()
-                    })
+                    view()
+                        .child(when(
+                            move || showing_detail.get(),
+                            move || {
+                                dynamic(move || {
+                                    let Some((key, id)) = chosen.get() else {
+                                        return view().into_element();
+                                    };
+                                    for (host, p) in desk.projects() {
+                                        if host.key() == key
+                                            && let Some(g) = p.goals.iter().find(|g| g.id == id)
+                                        {
+                                            return detail(desk, host, &p, g, chosen, picking, editing).into_element();
+                                        }
+                                    }
+                                    view().into_element()
+                                })
+                            },
+                        ))
+                        .child(when(
+                            move || !showing_detail.get(),
+                            move || {
+                                view()
+                                    .gap_1p5()
+                                    .child(when(move || creating.get(), move || create_card(desk, creating, target)))
+                                    .child(dynamic(move || {
+                                        let projects = desk.projects();
+                                        let mut rows = view().gap_0p5();
+                                        let mut any_goal = false;
+                                        for (host, p) in projects {
+                                            if p.goals.is_empty() {
+                                                continue;
+                                            }
+                                            let project_label = project_display_name(desk, host, &p);
+                                            let hue_key = p.name.clone();
+                                            for g in p.goals {
+                                                any_goal = true;
+                                                rows = rows.child(goal_row(
+                                                    host,
+                                                    project_label.clone(),
+                                                    hue_key.clone(),
+                                                    g,
+                                                    move |id| {
+                                                        creating.set(false);
+                                                        target.set(None);
+                                                        picking.set(false);
+                                                        editing.set(false);
+                                                        chosen.set(Some((host.key(), id)));
+                                                    },
+                                                ));
+                                            }
+                                        }
+                                        if any_goal {
+                                            rows.into_element()
+                                        } else if !creating.get() {
+                                            label("No goals yet", Type::Meta)
+                                                .px_3()
+                                                .py_1()
+                                                .text_color(|| theme().muted_foreground)
+                                                .into_element()
+                                        } else {
+                                            view().into_element()
+                                        }
+                                    }))
+                            },
+                        ))
                 },
             ))
         },
@@ -163,35 +227,128 @@ pub(super) fn panel(desk: Desk) -> impl IntoElement {
 
 fn create_card(
     desk: Desk,
-    projects: &[(Host, Project)],
     creating: Signal<bool>,
     target: Signal<Option<(SharedString, alton_proto::ProjectId)>>,
 ) -> View {
-    let multiple = projects.len() > 1;
-    let mut body = view().p_2p5().gap_2();
+    let query = signal(String::new());
+    let multiple = computed(move || desk.projects().len() > 1);
+    let picking_project = move || multiple.get() && target.get().is_none();
 
-    if multiple && target.get().is_none() {
-        body = body.child(label("Choose a project", Type::Micro).text_color(|| theme().muted_foreground));
-        let mut choices = view().gap_0p5();
-        for (host, p) in projects {
-            let key = (host.key(), p.id.clone());
-            let name = project_display_name(desk, *host, p);
-            choices = choices.child(goal_project_option_row(name, &p.name, move || target.set(Some(key.clone()))));
+    let body = view()
+        .p_2p5()
+        .gap_2()
+        .child(when(picking_project, move || project_picker(desk, query, creating, target)))
+        .child(when(move || !picking_project(), move || create_goal_form(desk, multiple, creating, target)));
+    goal_card(body)
+}
+
+fn project_picker(
+    desk: Desk,
+    query: Signal<String>,
+    creating: Signal<bool>,
+    target: Signal<Option<(SharedString, alton_proto::ProjectId)>>,
+) -> View {
+    let highlighted = signal(0_usize);
+    let navigated = signal(false);
+    let ranked = computed(move || {
+        let q = query.get();
+        recent_matching_projects(desk, &q)
+    });
+    let show_highlight = move || !query.with(String::is_empty) || navigated.get();
+    let clear_search = move || {
+        query.set(String::new());
+        highlighted.set(0);
+        navigated.set(false);
+    };
+    let pick = move |host: Host, id: alton_proto::ProjectId| {
+        clear_search();
+        target.set(Some((host.key(), id)));
+    };
+    let on_type = move |text: String| {
+        query.set(text);
+        highlighted.set(0);
+    };
+    let on_key = move |key: &str| match key {
+        "ArrowDown" | "ArrowUp" => {
+            let len = ranked.with_untracked(Vec::len);
+            if len == 0 {
+                return;
+            }
+            let at = highlighted.get_untracked().min(len - 1);
+            let to = match (show_highlight(), key) {
+                (false, _) => 0,
+                (true, "ArrowDown") => (at + 1).min(len - 1),
+                (true, _) => at.saturating_sub(1),
+            };
+            highlighted.set(to);
+            navigated.set(true);
         }
-        return goal_card(body.child(choices));
-    }
-
-    let picked = if multiple {
-        let wanted = target.get();
-        projects.iter().find(|(host, p)| wanted.as_ref() == Some(&(host.key(), p.id.clone())))
-    } else {
-        projects.first()
+        "Enter" => {
+            let at = if show_highlight() { highlighted.get_untracked() } else { 0 };
+            let chosen = ranked.with_untracked(|list| list.get(at).or_else(|| list.first()).cloned());
+            if let Some(choice) = chosen {
+                pick(choice.host, choice.id);
+            }
+        }
+        "Escape" => {
+            if !query.with_untracked(String::is_empty) {
+                clear_search();
+            } else {
+                creating.set(false);
+            }
+        }
+        _ => {}
     };
 
-    if let Some((host, p)) = picked {
-        let host = *host;
-        let project_id = stored(p.id.clone());
-        let project_label = project_display_name(desk, host, p);
+    let search = goal_project_search(move || query.get(), on_type, clear_search, on_key);
+    let list = view()
+        .gap_0p5()
+        .child(each(
+            move || ranked.get(),
+            |choice: &ProjectChoice| choice.key.clone(),
+            move |choice: ReadSignal<ProjectChoice>, at: ReadSignal<usize>| {
+                let hue_key = choice.with_untracked(|c| c.name.clone());
+                goal_project_option_row(
+                    move || choice.with(|c| c.display_name.clone()),
+                    &hue_key,
+                    move || show_highlight() && highlighted.get() == at.get(),
+                    move || {
+                        let (host, id) = choice.with_untracked(|c| (c.host, c.id.clone()));
+                        pick(host, id);
+                    },
+                )
+            },
+        ))
+        .child(when(
+            move || ranked.with(Vec::is_empty),
+            move || label("No matching projects", Type::Meta).px_2().py_1p5().text_color(|| theme().muted_foreground),
+        ));
+
+    view().gap_2().test_id("goal-project-picker").child(search).child(list)
+}
+
+fn create_goal_form(
+    desk: Desk,
+    multiple: Memo<bool>,
+    creating: Signal<bool>,
+    target: Signal<Option<(SharedString, alton_proto::ProjectId)>>,
+) -> impl IntoElement {
+    let picked = computed(move || {
+        let projects = desk.projects();
+        let entry = if multiple.get() {
+            let wanted = target.get();
+            projects.into_iter().find(|(host, p)| wanted.as_ref() == Some(&(host.key(), p.id.clone())))
+        } else {
+            projects.into_iter().next()
+        };
+        entry.map(|(host, p)| (host, p.id.clone(), project_display_name(desk, host, &p)))
+    });
+
+    dynamic(move || {
+        let Some((host, project_id, project_label)) = picked.get() else {
+            return view().into_element();
+        };
+        let project_id = stored(project_id);
         let head = view()
             .flex_row()
             .items_center()
@@ -199,22 +356,25 @@ fn create_card(
             .gap_2()
             .child(label(project_label, Type::Meta).text_color(|| theme().muted_foreground))
             .child(when(
-                move || multiple,
+                move || multiple.get(),
                 move || button(Variant::Ghost, Size::Xs, "Change").on_press(move || target.set(None)),
             ));
-        body = body.child(head).child(quiet_kept_field(
-            "New goal",
-            SharedString::default,
-            "What do you want to achieve?",
-            false,
-            move |title| {
-                host.command(Call::EditGoal { project: project_id.get(), id: 0, edit: GoalEdit::Create(title) });
-                target.set(None);
-                creating.set(false);
-            },
-        ));
-    }
-    goal_card(body)
+        view()
+            .gap_2()
+            .child(head)
+            .child(quiet_kept_field(
+                "New goal",
+                SharedString::default,
+                "What do you want to achieve?",
+                false,
+                move |title| {
+                    host.command(Call::EditGoal { project: project_id.get(), id: 0, edit: GoalEdit::Create(title) });
+                    target.set(None);
+                    creating.set(false);
+                },
+            ))
+            .into_element()
+    })
 }
 
 fn goal_row(
@@ -517,4 +677,20 @@ pub(super) fn composer(desk: Desk) -> impl IntoElement {
         }
         body
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::matches_project_query;
+
+    #[test]
+    fn matches_project_query_filters_by_name_path_and_multi_host_computer() {
+        assert!(matches_project_query("Alton", "/Users/me/code/Alton", "This Mac", false, ""));
+        assert!(matches_project_query("Alton", "/Users/me/code/Alton", "This Mac", false, "   "));
+        assert!(matches_project_query("reactive-resume", "/work/reactive-resume", "This Mac", false, "res react"));
+        assert!(matches_project_query("Alton", "/Users/me/clients/Alton", "This Mac", false, "clients alt"));
+        assert!(!matches_project_query("Alton", "/Users/me/code/Alton", "This Mac", false, "this mac"));
+        assert!(matches_project_query("Alton", "/Users/me/code/Alton", "This Mac", true, "alton mac"));
+        assert!(!matches_project_query("Alton", "/Users/me/code/Alton", "This Mac", true, "studio"));
+    }
 }

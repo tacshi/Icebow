@@ -322,6 +322,67 @@ fn goals_choose_one_project_before_showing_the_title_field() -> Result<(), Strin
 }
 
 #[test]
+fn goals_project_picker_sorts_by_recent_activity_and_filters_with_search() -> Result<(), String> {
+    let bench = Bench::new("goal-picker-search");
+    let _host = bench.host(5);
+    bench.project("alpha-older");
+    bench.project("beta-mid");
+    bench.project("gamma-added-last");
+    let mut app = bench.mac(PANES);
+    app.wait_for("id:inbox >> id:goals")?;
+
+    // Start a session in `alpha-older` so its recent activity beats the later-added projects.
+    app.press("label:Work in alpha-older")?;
+    say(&mut app, "Check status")?;
+    app.wait_for("text:/^Nothing was done/")?;
+
+    app.press("id:inbox >> id:goals")?;
+    app.press("id:new-goal")?;
+    app.wait_for("id:goal-project-search")?;
+    app.wait_for("id:goal-project-picker >> text:alpha-older")?;
+    app.wait_for("id:goal-project-picker >> text:beta-mid")?;
+    app.wait_for("id:goal-project-picker >> text:gamma-added-last")?;
+
+    let alpha_y =
+        app.screen().layout("id:goal-project-picker >> text:alpha-older")?.ok_or("missing alpha")?.bounds.origin.y.0;
+    let beta_y =
+        app.screen().layout("id:goal-project-picker >> text:beta-mid")?.ok_or("missing beta")?.bounds.origin.y.0;
+    let gamma_y = app
+        .screen()
+        .layout("id:goal-project-picker >> text:gamma-added-last")?
+        .ok_or("missing gamma")?
+        .bounds
+        .origin
+        .y
+        .0;
+    assert!(
+        alpha_y < gamma_y && alpha_y < beta_y,
+        "recently active project should sort first (alpha={alpha_y}, gamma={gamma_y}, beta={beta_y})"
+    );
+
+    // Search narrows the list and supports empty state.
+    app.type_text("id:goal-project-search", "beta")?;
+    app.wait_for("id:goal-project-picker >> text:beta-mid")?;
+    app.wait_for_gone("id:goal-project-picker >> text:alpha-older", GONE)?;
+    app.wait_for_gone("id:goal-project-picker >> text:gamma-added-last", GONE)?;
+
+    app.press("label:Clear search")?;
+    app.wait_for("id:goal-project-picker >> text:alpha-older")?;
+
+    app.type_text("id:goal-project-search", "zzzz-missing")?;
+    app.wait_for("text:No matching projects")?;
+
+    // Filtering and pressing Enter selects the top matching project.
+    app.press("label:Clear search")?;
+    app.type_text("id:goal-project-search", "gamma")?;
+    app.wait_for("id:goal-project-picker >> text:gamma-added-last")?;
+    app.press_key("Enter")?;
+    app.wait_for("label:New goal")?;
+    app.wait_for("id:inbox >> text:gamma-added-last")?;
+    Ok(())
+}
+
+#[test]
 fn completion_review_skips_project_questions() -> Result<(), String> {
     let bench = Bench::new("completion-question");
     let _host = bench.host(5);

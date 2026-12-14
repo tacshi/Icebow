@@ -4,15 +4,17 @@
 //! Motion inventory:
 //! - Card arrival (`goal_card`): `motion::result_arrives()` (subtle fade/rise on open; instant
 //!   under reduced motion).
+//! - Project search field (`goal_project_search`): `motion::INSTANT` border/background focus
+//!   transition.
 //! - Pressable controls (fold header, goal rows, action bar, icon buttons, session rows, link
 //!   picker rows, composer pill): `motion::INSTANT` hover/active surface transitions with subtle
 //!   press scale (`motion::press_scale`).
 
-use nsh_base::{ButtonElement, theme};
+use nsh_base::{ButtonElement, input, theme};
 use nsh_core::{element::IntoChild, prelude::*};
 
 use crate::ui::{
-    button::{Size, Variant, focus_ring, hint_on, icon_text_button, mobile_hit_slop},
+    button::{Size, Variant, focus_ring, hint_on, icon_text_button, mobile_hit_slop, small_icon_button},
     icons::{Icon, icon, icon_of},
     motion,
     status::project_dot,
@@ -739,10 +741,60 @@ pub fn goal_link_picker_row(
         .child(mono(session_id, Type::Micro).text_color(|| theme().muted_foreground))
 }
 
+/// Compact inline search field at the top of the multi-project New Goal picker.
+pub fn goal_project_search(
+    typed: impl Fn() -> String + Copy + 'static,
+    on_type: impl Fn(String) + 'static,
+    on_clear: impl Fn() + Copy + 'static,
+    on_key: impl Fn(&str) + 'static,
+) -> View {
+    let h = if tokens::fingers() { tokens::control() } else { 30.0 };
+    view()
+        .h(px(h))
+        .flex_row()
+        .items_center()
+        .gap_1p5()
+        .pl_2()
+        .pr_1()
+        .rounded(|| tokens::corner(Corner::Small))
+        .border_1()
+        .border_color(|| theme().border)
+        .bg(|| theme().muted.opacity(0.45))
+        .transition_colors()
+        .duration(motion::INSTANT)
+        .ease_out()
+        .focus_within(|s| s.bg(|| theme().card).border_color(|| theme().ring))
+        .child(view().text_color(|| theme().muted_foreground).child(icon(Icon::Search, 13.0)))
+        .child(
+            input()
+                .test_id("goal-project-search")
+                .value(typed)
+                .on_change(move |text: &str| on_type(text.to_owned()))
+                .on_key_press(move |key: &str| on_key(key))
+                .placeholder("Choose a project")
+                .placeholder_color(|| color(theme().muted_foreground))
+                .caret_color(|| color(theme().ring))
+                .label("Choose a project")
+                .return_key_type(ReturnKeyType::Search)
+                .auto_correct(false)
+                .auto_focus(is_desktop())
+                .submit_behavior(SubmitBehavior::Submit)
+                .flex_1()
+                .min_w(px(0.0))
+                .h_full()
+                .text_size(px(if tokens::fingers() { 15.0 } else { 13.0 })),
+        )
+        .child(when(
+            move || !typed().is_empty(),
+            move || small_icon_button(Icon::Close, || "Clear search".into()).on_press(on_clear),
+        ))
+}
+
 /// Compact selectable project row inside the multi-project New Goal card.
 pub fn goal_project_option_row(
-    name: SharedString,
+    name: impl Fn() -> SharedString + 'static,
     project_hue_key: &str,
+    highlighted: impl Fn() -> bool + Copy + 'static,
     on_press: impl Fn() + 'static,
 ) -> ButtonElement {
     nsh_base::button()
@@ -757,6 +809,7 @@ pub fn goal_project_option_row(
         .transition_all()
         .duration(motion::INSTANT)
         .ease_out()
+        .style_when(highlighted, |s| s.bg(|| tokens::ink(Ink::Selection)))
         .hover(|s| s.bg(|| theme().muted))
         .active(|s| s.bg(|| theme().border))
         .focus_visible(focus_ring)
