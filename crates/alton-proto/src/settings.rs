@@ -1287,6 +1287,133 @@ fn hex_nibble(b: u8) -> Option<u8> {
     }
 }
 
+fn is_rex_shell_program_name(name: &str) -> bool {
+    let base = name.trim().rsplit(['/', '\\']).next().unwrap_or(name).trim_start_matches('-').to_ascii_lowercase();
+    matches!(
+        base.as_str(),
+        "shell"
+            | "sh"
+            | "bash"
+            | "zsh"
+            | "fish"
+            | "nu"
+            | "nushell"
+            | "pwsh"
+            | "pwsh.exe"
+            | "powershell"
+            | "powershell.exe"
+            | "cmd"
+            | "cmd.exe"
+            | "dash"
+            | "ksh"
+            | "tcsh"
+            | "csh"
+    )
+}
+
+fn is_rex_bare_shell_title(title: &str) -> bool {
+    let trimmed = title.trim();
+    if trimmed.is_empty() {
+        return false;
+    }
+    if is_rex_shell_program_name(trimmed) {
+        return true;
+    }
+    let first_token = trimmed.split_whitespace().next().unwrap_or(trimmed);
+    is_rex_shell_program_name(first_token)
+}
+
+fn is_rex_shell_prompt_title(title: &str) -> bool {
+    let trimmed = title.trim();
+    if trimmed.is_empty() {
+        return false;
+    }
+    if is_rex_bare_shell_title(trimmed) {
+        return true;
+    }
+    // Standard shell prompt titles like `user@host:~/Code/Alton` or `user@devbox: /repo`.
+    let head = trimmed.split_whitespace().next().unwrap_or(trimmed);
+    if let Some((user_host, _)) = head.split_once(':')
+        && let Some((user, host)) = user_host.split_once('@')
+        && !user.is_empty()
+        && !host.is_empty()
+        && !user.contains(['/', '\\'])
+        && !host.contains(['/', '\\'])
+    {
+        return true;
+    }
+    // Pure filesystem paths like `~/Code/codex`, `/Users/dev/Alton`, or `C:\Users\dev\repo`.
+    let bytes = trimmed.as_bytes();
+    trimmed == "~"
+        || trimmed.starts_with("~/")
+        || trimmed.starts_with('/')
+        || trimmed.starts_with("./")
+        || trimmed.starts_with("../")
+        || (bytes.len() >= 3 && bytes[0].is_ascii_alphabetic() && bytes[1] == b':' && matches!(bytes[2], b'\\' | b'/'))
+}
+
+fn rex_name_looks_like_coding_agent(text: &str) -> bool {
+    let low = text.to_ascii_lowercase();
+    const KNOWN_AGENTS: &[&str] =
+        &["claude", "codex", "opencode", "aider", "gemini", "amp", "goose", "cursor", "antigravity", "agy"];
+    low.split(|c: char| !c.is_ascii_alphanumeric()).filter(|tok| !tok.is_empty()).any(|tok| KNOWN_AGENTS.contains(&tok))
+}
+
+fn rex_pane_looks_like_agent(
+    title: Option<&str>,
+    block_label: Option<&str>,
+    program_state: Option<&str>,
+    program_kind: Option<&str>,
+    include_error: bool,
+) -> bool {
+    if let Some(kind) = program_kind.map(str::trim).filter(|s| !s.is_empty())
+        && is_rex_shell_program_name(kind)
+    {
+        return false;
+    }
+    let clean_title = title.map(str::trim).filter(|s| !s.is_empty());
+    let bare_shell_title = clean_title.is_some_and(is_rex_bare_shell_title);
+    if let Some(state) = program_state.map(str::trim).filter(|s| !s.is_empty()) {
+        let state_low = state.to_ascii_lowercase();
+        let has_non_shell_kind = program_kind.map(str::trim).is_some_and(|k| !k.is_empty());
+        if bare_shell_title && !has_non_shell_kind {
+            return false;
+        }
+        return matches!(state_low.as_str(), "working" | "blocked" | "waiting" | "idle" | "done")
+            || (include_error && state_low == "error");
+    }
+    if let Some(t) = clean_title {
+        return !is_rex_shell_prompt_title(t) && rex_name_looks_like_coding_agent(t);
+    }
+    block_label
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .is_some_and(|lbl| !is_rex_shell_prompt_title(lbl) && rex_name_looks_like_coding_agent(lbl))
+}
+
+/// Returns `true` when a Rex terminal pane appears to be running a coding agent or OSC 7501 TUI
+/// rather than a plain interactive shell (used to decide whether to promote inline agent actions
+/// such as **Continue in Alton** in the toolbar).
+pub fn is_rex_agent_pane(
+    title: Option<&str>,
+    block_label: Option<&str>,
+    program_state: Option<&str>,
+    program_kind: Option<&str>,
+) -> bool {
+    rex_pane_looks_like_agent(title, block_label, program_state, program_kind, true)
+}
+
+/// Verifies whether a Rex terminal pane is actively running a TUI / coding agent expecting a reply
+/// rather than an idle interactive shell prompt where submitting text + `\r` would execute shell
+/// commands.
+pub fn is_rex_safe_reply_back_pane(
+    title: Option<&str>,
+    program_state: Option<&str>,
+    program_kind: Option<&str>,
+) -> bool {
+    rex_pane_looks_like_agent(title, None, program_state, program_kind, false)
+}
+
 /// System and built-in Tailscale status observed on a host.
 #[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
 pub struct TailscaleStatus {
@@ -1909,5 +2036,42 @@ mod tests {
         assert_eq!(clean_rex_pwd("~/项目/测试"), "~/项目/测试");
         assert_eq!(clean_rex_pwd("FILE://RockyMac.local/Users/日本"), "/Users/日本");
         assert_eq!(clean_rex_pwd("file://RockyMac.local/Users/%E6%97%A5%E6%9C%AC"), "/Users/日本");
+    }
+
+    #[test]
+    fn rex_agent_pane_detection_distinguishes_agents_from_shells() {
+        // Plain interactive shells (including directories named Alton or matching agent names).
+        assert!(!is_rex_agent_pane(None, None, None, None));
+        assert!(!is_rex_agent_pane(None, Some("shell"), None, None));
+        assert!(!is_rex_agent_pane(Some("zsh"), Some("shell"), None, None));
+        assert!(!is_rex_agent_pane(Some("-bash"), Some("shell"), None, None));
+        assert!(!is_rex_agent_pane(Some("/bin/zsh"), Some("shell"), None, None));
+        assert!(!is_rex_agent_pane(Some("shibang@RockyMac:~/Code/personal/rust/Alton"), Some("shell"), None, None));
+        assert!(!is_rex_agent_pane(Some("shibang@RockyMac:~/Code/codex"), Some("shell"), None, None));
+        assert!(!is_rex_agent_pane(Some("user@devbox: ~/claude"), Some("shell"), None, None));
+        assert!(!is_rex_agent_pane(Some("~/Code/opencode"), Some("shell"), None, None));
+        assert!(!is_rex_agent_pane(Some("/Users/dev/gemini"), Some("shell"), None, None));
+        assert!(!is_rex_agent_pane(Some("C:\\Users\\dev\\codex"), Some("shell"), None, None));
+        // Stale agent block label after returning to a shell prompt does not trigger.
+        assert!(!is_rex_agent_pane(Some("shibang@RockyMac:~/Code/Alton"), Some("claude"), None, None));
+        // Explicit shell program_kind overrides everything.
+        assert!(!is_rex_agent_pane(Some("Claude Code"), Some("claude"), Some("idle"), Some("shell")));
+        // Bare shell title with OSC 7501 state but no non-shell kind stays hidden.
+        assert!(!is_rex_agent_pane(Some("zsh"), Some("shell"), Some("done"), None));
+
+        // Coding agents via title, OSC 7501 status, or fallback block_label.
+        assert!(is_rex_agent_pane(Some("Claude Code - alton"), Some("shell"), None, None));
+        assert!(is_rex_agent_pane(Some("✳ Claude Code"), Some("shell"), None, None));
+        assert!(is_rex_agent_pane(Some("codex"), Some("shell"), None, None));
+        assert!(is_rex_agent_pane(Some("OpenCode"), None, None, None));
+        assert!(is_rex_agent_pane(Some("agy"), None, None, None));
+        assert!(is_rex_agent_pane(None, Some("claude"), None, None));
+        assert!(is_rex_agent_pane(Some("agent"), None, Some("blocked"), Some("agent")));
+        assert!(is_rex_agent_pane(Some("zsh"), None, Some("working"), Some("agent")));
+        assert!(is_rex_agent_pane(Some("shibang@RockyMac:~/Code/Alton"), Some("shell"), Some("working"), None));
+
+        // Errored agents can be handed off in the UI, but must not receive automated reply_back input.
+        assert!(is_rex_agent_pane(Some("agent"), None, Some("error"), None));
+        assert!(!is_rex_safe_reply_back_pane(Some("agent"), Some("error"), None));
     }
 }

@@ -88,49 +88,6 @@ pub(super) fn encode_reply_back_input(text: &str) -> (String, bool) {
     (format!("{BRACKETED_PASTE_START}{body}{BRACKETED_PASTE_END}"), true)
 }
 
-fn is_shell_program_name(name: &str) -> bool {
-    let base = name.trim().rsplit(['/', '\\']).next().unwrap_or(name).trim_start_matches('-').to_ascii_lowercase();
-    matches!(
-        base.as_str(),
-        "shell"
-            | "sh"
-            | "bash"
-            | "zsh"
-            | "fish"
-            | "nu"
-            | "nushell"
-            | "pwsh"
-            | "pwsh.exe"
-            | "powershell"
-            | "powershell.exe"
-            | "cmd"
-            | "cmd.exe"
-            | "dash"
-            | "ksh"
-            | "tcsh"
-            | "csh"
-    )
-}
-
-fn is_bare_shell_title(title: &str) -> bool {
-    let trimmed = title.trim();
-    if trimmed.is_empty() {
-        return false;
-    }
-    if is_shell_program_name(trimmed) {
-        return true;
-    }
-    let first_token = trimmed.split_whitespace().next().unwrap_or(trimmed);
-    is_shell_program_name(first_token)
-}
-
-fn title_looks_like_coding_agent(title: &str) -> bool {
-    let low = title.to_ascii_lowercase();
-    const KNOWN_AGENTS: &[&str] =
-        &["claude", "codex", "opencode", "aider", "gemini", "amp", "goose", "cursor", "antigravity", "agy", "alton"];
-    low.split(|c: char| !c.is_ascii_alphanumeric()).filter(|tok| !tok.is_empty()).any(|tok| KNOWN_AGENTS.contains(&tok))
-}
-
 /// Verifies whether a Rex terminal pane is actively running a TUI / coding agent expecting a reply
 /// rather than an idle interactive shell prompt where submitting text + `\r` would execute shell commands.
 pub(super) fn is_safe_reply_back_pane(
@@ -138,24 +95,7 @@ pub(super) fn is_safe_reply_back_pane(
     program_state: Option<&str>,
     program_kind: Option<&str>,
 ) -> bool {
-    if let Some(kind) = program_kind.map(str::trim).filter(|s| !s.is_empty())
-        && is_shell_program_name(kind)
-    {
-        return false;
-    }
-    let bare_shell_title = title.is_some_and(is_bare_shell_title);
-    if let Some(state) = program_state.map(str::trim).filter(|s| !s.is_empty()) {
-        let state_low = state.to_ascii_lowercase();
-        let has_non_shell_kind = program_kind.map(str::trim).is_some_and(|k| !k.is_empty());
-        if bare_shell_title && !has_non_shell_kind {
-            return false;
-        }
-        return matches!(state_low.as_str(), "working" | "blocked" | "waiting" | "idle" | "done");
-    }
-    matches!(
-        title.map(str::trim).filter(|s| !s.is_empty()),
-        Some(t) if !bare_shell_title && title_looks_like_coding_agent(t)
-    )
+    alton_proto::is_rex_safe_reply_back_pane(title, program_state, program_kind)
 }
 
 /// Formats an Alton session's completed reply for automatic `reply_back` delivery into a Rex pane.

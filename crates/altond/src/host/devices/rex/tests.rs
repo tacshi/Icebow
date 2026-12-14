@@ -662,6 +662,8 @@ fn reply_back_sanitizer_strips_c0_c1_controls_and_idle_shells_are_rejected() {
     assert!(!is_safe_reply_back_pane(Some("-bash"), None, None));
     assert!(!is_safe_reply_back_pane(Some("/bin/zsh"), None, None));
     assert!(!is_safe_reply_back_pane(Some("user@devbox: ~/repo"), None, None));
+    assert!(!is_safe_reply_back_pane(Some("shibang@RockyMac:~/Code/personal/rust/Alton"), None, None));
+    assert!(!is_safe_reply_back_pane(Some("user@devbox: ~/codex"), None, None));
     assert!(!is_safe_reply_back_pane(Some("Claude Code"), Some("idle"), Some("shell")));
     assert!(!is_safe_reply_back_pane(Some("zsh"), Some("done"), None));
 

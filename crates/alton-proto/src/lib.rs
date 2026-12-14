@@ -57,7 +57,8 @@ pub use settings::{
     QuotaWindow, ResetTicket, ResetTickets, RexAddMode, RexBlockInfo, RexHostConfig, RexHostDetail, RexHostState,
     RexHostStatus, RexLayoutNode, RexListSnapshot, RexPaneSnapshot, RexSendOutcome, RexSessionInfo, RexSplitDirection,
     RexSplitSide, RexStartOutcome, RexWindowInfo, SignIn, TailscaleLoginRequest, TailscalePeer, TailscaleStatus,
-    active_option_name, clean_rex_pwd, match_option_choice, rex_host_requires_tailscale,
+    active_option_name, clean_rex_pwd, is_rex_agent_pane, is_rex_safe_reply_back_pane, match_option_choice,
+    rex_host_requires_tailscale,
 };
 pub use sidecar::{
     ProviderHandle, SidecarAccess, SidecarContextMode, provider_handle, provider_handles, resolve_provider_handle,

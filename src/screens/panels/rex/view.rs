@@ -327,7 +327,11 @@ fn detail_session(desk: Desk, host: Host, open: Open, initial_target: RexTarget)
         let snapshot = snapshot_memo.get();
         let loading = cache.with(|c| c.pane_loading);
         let live = cache.with(|c| c.pane_live);
-        let (is_split, is_zoomed) = active_window_memo.with(|w| (w.panes.len() > 1, w.zoomed_block_id.is_some()));
+        let (is_split, is_zoomed, active_pane) = active_window_memo.with(|w| {
+            let row = w.panes.iter().find(|p| p.target.block_id == cur_target.block_id).cloned();
+            (w.panes.len() > 1, w.zoomed_block_id.is_some(), row)
+        });
+        let show_continue = pane_shows_continue_button(&cur_target, active_pane.as_ref(), snapshot.as_ref());
         let on_add = strip_add.clone();
         let on_split_r = strip_split_r.clone();
         let on_split_d = strip_split_d.clone();
@@ -342,6 +346,7 @@ fn detail_session(desk: Desk, host: Host, open: Open, initial_target: RexTarget)
                 snapshot,
                 loading,
                 live,
+                show_continue,
                 is_split,
                 is_zoomed,
                 copied,
@@ -1210,6 +1215,32 @@ pub(super) fn mobile_pane_menu_items(
     sections
 }
 
+pub(super) fn pane_shows_continue_button(
+    target: &RexTarget,
+    active_pane: Option<&RexPaneRow>,
+    snapshot: Option<&RexPaneSnapshot>,
+) -> bool {
+    if let Some(row) = active_pane {
+        return alton_proto::is_rex_agent_pane(
+            row.title.as_deref(),
+            Some(row.target.block_label.as_str()),
+            row.program_state.as_deref(),
+            row.program_kind.as_deref(),
+        );
+    }
+    if let Some(snap) = snapshot {
+        let block_label =
+            if snap.block_label.is_empty() { target.block_label.as_str() } else { snap.block_label.as_str() };
+        return alton_proto::is_rex_agent_pane(
+            snap.title.as_deref(),
+            Some(block_label),
+            snap.program_state.as_deref(),
+            snap.program_kind.as_deref(),
+        );
+    }
+    alton_proto::is_rex_agent_pane(None, Some(target.block_label.as_str()), None, None)
+}
+
 #[allow(clippy::too_many_arguments)]
 fn detail_context_strip(
     desk: Desk,
@@ -1219,6 +1250,7 @@ fn detail_context_strip(
     snapshot: Option<RexPaneSnapshot>,
     loading: bool,
     live: bool,
+    show_continue: bool,
     is_split: bool,
     is_zoomed: bool,
     copied: Signal<bool>,
@@ -1282,6 +1314,7 @@ fn detail_context_strip(
 
     context_strip_view(
         live && !loading,
+        show_continue,
         pwd_shared,
         loading,
         is_split,
@@ -1306,6 +1339,7 @@ fn detail_context_strip(
 #[allow(clippy::too_many_arguments)]
 pub(super) fn context_strip_view(
     show_live: bool,
+    show_continue: bool,
     pwd_shared: SharedString,
     loading: bool,
     is_split: bool,
@@ -1374,7 +1408,7 @@ pub(super) fn context_strip_view(
     .on_press(on_copy);
 
     let desktop_continue = on_continue.clone();
-    let continue_btn = is_desktop().then(move || {
+    let continue_btn = (is_desktop() && show_continue).then(move || {
         icon_text_button(Variant::Ghost, Size::Xs, Icon::MessageForward, "Continue")
             .accessibility_label(|| Some("Continue in Alton".into()))
             .child(hint_on("Continue in Alton", Placement::Bottom))
