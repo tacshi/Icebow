@@ -12,7 +12,7 @@ use std::{
 };
 
 use alton_proto::{
-    CANVAS_PRODUCER_AGENT, Call, CanvasFocus, CanvasScope, CanvasShareResult, build_standalone_canvas_html,
+    CANVAS_PRODUCER_AGENT, Call, Canvas, CanvasScope, CanvasShareResult, build_standalone_canvas_html,
     prepare_canvas_html,
 };
 use nsh_base::theme;
@@ -1263,80 +1263,66 @@ pub(crate) fn sync_canvases(desk: Desk) {
     let stage = desk.stage();
     let registered = stored(RefCell::new((Option::<PathBuf>::None, HashMap::<SurfaceId, Owner>::new())));
 
-    effect(move || {
-        let host = desk.current();
+    let sync_registered = move |host: Host, canvases: Vec<Canvas>| {
         let host_home = host.place().home().clone();
-        let canvases = host.all_canvases();
         let wanted: HashSet<SurfaceId> =
             canvases.iter().map(|c| SurfaceId::canvas_scoped(&c.scope, &c.producer, &c.id)).collect();
-
-        untracked(|| {
-            let mut stale: Vec<(SurfaceId, Owner)> = Vec::new();
-            registered.with(|cell| {
-                let (prev_home, map) = &mut *cell.borrow_mut();
-                if prev_home.as_ref() != Some(&host_home) {
-                    stale.extend(map.drain());
-                    *prev_home = Some(host_home);
-                } else {
-                    let remove_ids: Vec<SurfaceId> = map.keys().filter(|id| !wanted.contains(*id)).cloned().collect();
-                    for id in remove_ids {
-                        if let Some(owner) = map.remove(&id) {
-                            stale.push((id, owner));
-                        }
+        let mut stale: Vec<(SurfaceId, Owner)> = Vec::new();
+        registered.with(|cell| {
+            let (prev_home, map) = &mut *cell.borrow_mut();
+            if prev_home.as_ref() != Some(&host_home) {
+                stale.extend(map.drain());
+                *prev_home = Some(host_home);
+            } else {
+                let remove_ids: Vec<SurfaceId> = map.keys().filter(|id| !wanted.contains(*id)).cloned().collect();
+                for id in remove_ids {
+                    if let Some(owner) = map.remove(&id) {
+                        stale.push((id, owner));
                     }
-                }
-            });
-            for (id, owner) in stale {
-                stage.unregister(&id);
-                owner.dispose();
-            }
-            for canvas in canvases {
-                let surface_id = SurfaceId::canvas_scoped(&canvas.scope, &canvas.producer, &canvas.id);
-                let already = registered.with(|cell| cell.borrow().1.contains_key(&surface_id));
-                if !already {
-                    let (owner, surface) =
-                        create_root(move || CanvasSurface::new(host, canvas.scope, canvas.producer, canvas.id));
-                    registered.with(|cell| {
-                        cell.borrow_mut().1.insert(surface_id, owner);
-                    });
-                    stage.register(surface);
                 }
             }
         });
-    });
+        for (id, owner) in stale {
+            stage.unregister(&id);
+            owner.dispose();
+        }
+        for canvas in canvases {
+            let surface_id = SurfaceId::canvas_scoped(&canvas.scope, &canvas.producer, &canvas.id);
+            let already = registered.with(|cell| cell.borrow().1.contains_key(&surface_id));
+            if !already {
+                let (owner, surface) =
+                    create_root(move || CanvasSurface::new(host, canvas.scope, canvas.producer, canvas.id));
+                registered.with(|cell| {
+                    cell.borrow_mut().1.insert(surface_id, owner);
+                });
+                stage.register(surface);
+            }
+        }
+    };
 
-    let last_opened = stored(RefCell::new(Option::<(PathBuf, CanvasScope, String, String, u64)>::None));
     effect(move || {
         let host = desk.current();
-        let Some((scope, producer, id, focus, rev)) = host.canvas_arrived() else {
-            return;
-        };
-        if focus != CanvasFocus::Auto {
+        let canvases = host.all_canvases();
+        untracked(|| sync_registered(host, canvases));
+    });
+
+    effect(move || {
+        let host = desk.current();
+        if !host.has_pending_canvases() {
             return;
         }
         let open_session = host.open_session().map(|s| s.id);
-        let in_scope = match &scope {
-            CanvasScope::Host => true,
-            CanvasScope::Session { session } => open_session.as_ref() == Some(session),
-        };
-        if !in_scope {
-            return;
-        }
-        let key = (host.place().home().clone(), scope.clone(), producer.clone(), id.clone(), rev);
-        let should_open = last_opened.with(|cell| {
-            let mut prev = cell.borrow_mut();
-            if prev.as_ref() == Some(&key) {
-                false
-            } else {
-                *prev = Some(key);
-                true
+        let canvases = host.all_canvases();
+        untracked(|| {
+            let ready = host.take_ready_canvas_opens(open_session.as_ref());
+            if ready.is_empty() {
+                return;
+            }
+            sync_registered(host, canvases);
+            for key in ready {
+                stage.open(SurfaceId::canvas_scoped(&key.scope, &key.producer, &key.id));
             }
         });
-        if should_open {
-            untracked(|| {
-                stage.open(SurfaceId::canvas_scoped(&scope, &producer, &id));
-            });
-        }
     });
 }
 

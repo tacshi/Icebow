@@ -686,7 +686,68 @@ fn is_syncing_session_steps(session: &SessionSummary, has_steps: bool, started_h
     !just_started
 }
 
-pub(crate) type CanvasArrival = (CanvasScope, String, String, CanvasFocus, u64);
+const MAX_PENDING_CANVASES: usize = 64;
+
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub(crate) struct CanvasKey {
+    pub scope: CanvasScope,
+    pub producer: String,
+    pub id: String,
+}
+
+impl CanvasKey {
+    pub(crate) fn new(scope: CanvasScope, producer: String, id: String) -> Self {
+        Self { scope, producer, id }
+    }
+
+    fn matches(&self, canvas: &Canvas) -> bool {
+        canvas.scope == self.scope && canvas.producer == self.producer && canvas.id == self.id
+    }
+
+    fn in_scope(&self, open_session: Option<&SessionId>) -> bool {
+        match &self.scope {
+            CanvasScope::Host => true,
+            CanvasScope::Session { session } => open_session == Some(session),
+        }
+    }
+
+    fn is_ready(&self, open_session: Option<&SessionId>, canvases: &[Canvas]) -> bool {
+        self.in_scope(open_session) && canvases.iter().any(|c| self.matches(c))
+    }
+}
+
+fn queue_pending_canvas(pending: &mut Vec<CanvasKey>, key: CanvasKey) {
+    pending.retain(|existing| existing != &key);
+    pending.push(key);
+    if pending.len() > MAX_PENDING_CANVASES {
+        let excess = pending.len() - MAX_PENDING_CANVASES;
+        pending.drain(..excess);
+    }
+}
+
+fn remove_pending_canvas_key(pending: &mut Vec<CanvasKey>, key: &CanvasKey) -> bool {
+    let before = pending.len();
+    pending.retain(|existing| existing != key);
+    pending.len() != before
+}
+
+fn take_ready_canvases(
+    pending: &mut Vec<CanvasKey>,
+    open_session: Option<&SessionId>,
+    canvases: &[Canvas],
+) -> Vec<CanvasKey> {
+    let mut ready = Vec::new();
+    let mut keep = Vec::with_capacity(pending.len());
+    for key in pending.drain(..) {
+        if key.is_ready(open_session, canvases) {
+            ready.push(key);
+        } else {
+            keep.push(key);
+        }
+    }
+    *pending = keep;
+    ready
+}
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct PluginAnswerEntry {
@@ -795,7 +856,7 @@ pub(crate) struct Host {
     shells: Shells,
     simulators: Simulators,
     canvases: Signal<Vec<Canvas>>,
-    canvas_arrived: Signal<Option<CanvasArrival>>,
+    pending_canvases: Signal<Vec<CanvasKey>>,
     plugin_answers: Signal<Vec<PluginAnswerEntry>>,
     plugin_update_preview: Signal<Option<alton_proto::PluginUpdatePreview>>,
     preview_commands: Signal<Vec<IncomingPreviewCommand>>,
@@ -827,7 +888,7 @@ impl Host {
                 shells: Shells::new(client),
                 simulators: Simulators::new(client),
                 canvases: signal(Vec::new()),
-                canvas_arrived: signal(None),
+                pending_canvases: signal(Vec::new()),
                 plugin_answers: signal(Vec::new()),
                 plugin_update_preview: signal(None),
                 preview_commands: signal(Vec::new()),
@@ -1023,7 +1084,7 @@ impl Host {
         self.background.set(None);
         self.tray.set(None);
         self.canvases.set(Vec::new());
-        self.canvas_arrived.set(None);
+        self.pending_canvases.set(Vec::new());
         self.plugin_answers.set(Vec::new());
         self.source_items.set(None);
         self.source_query_seq.set(0);
@@ -1377,8 +1438,39 @@ impl Host {
             .with(|list| list.iter().find(|c| &c.scope == scope && c.producer == producer && c.id == id).cloned())
     }
 
-    pub(crate) fn canvas_arrived(&self) -> Option<CanvasArrival> {
-        self.canvas_arrived.get()
+    pub(crate) fn has_pending_canvases(&self) -> bool {
+        self.pending_canvases.with(|list| !list.is_empty())
+    }
+
+    pub(crate) fn take_ready_canvas_opens(&self, open_session: Option<&SessionId>) -> Vec<CanvasKey> {
+        let has_ready = self.pending_canvases.with_untracked(|pending| {
+            !pending.is_empty()
+                && self
+                    .canvases
+                    .with_untracked(|canvases| pending.iter().any(|key| key.is_ready(open_session, canvases)))
+        });
+        if !has_ready {
+            return Vec::new();
+        }
+        let mut ready = Vec::new();
+        self.canvases.with_untracked(|canvases| {
+            self.pending_canvases.update(|pending| {
+                ready = take_ready_canvases(pending, open_session, canvases);
+            });
+        });
+        ready
+    }
+
+    pub(super) fn queue_canvas_open(&self, key: CanvasKey) {
+        self.pending_canvases.update(|pending| queue_pending_canvas(pending, key));
+    }
+
+    pub(super) fn remove_pending_canvas(&self, key: &CanvasKey) {
+        if self.pending_canvases.with_untracked(|pending| pending.iter().any(|existing| existing == key)) {
+            self.pending_canvases.update(|pending| {
+                remove_pending_canvas_key(pending, key);
+            });
+        }
     }
 
     pub(crate) fn plugin_answers(&self) -> Vec<PluginAnswerEntry> {
