@@ -35,15 +35,6 @@ const BUNDLED_PLUGINS: &[BundledPlugin] = &[
         ],
     },
     BundledPlugin {
-        id: "goals",
-        seeded: false,
-        files: &[
-            bundled_file!("goals", "alton-plugin.json"),
-            bundled_file!("goals", "server.mjs"),
-            bundled_file!("goals", "board.html"),
-        ],
-    },
-    BundledPlugin {
         id: "linear",
         seeded: false,
         files: &[

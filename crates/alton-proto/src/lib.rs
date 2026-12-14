@@ -46,9 +46,9 @@ pub use plugin::{
 pub use session::notice;
 pub use session::{
     Asker, Changes, Choice, ChoiceKind, Ci, CiState, Claim, CompactMode, CompactionStatus, CompactionTrigger,
-    ContextUsage, Device, ErrandOffer, Event, FileChangeKind, Goal, GoalEdit, Handed, Held, MAX_DRAFT_BYTES, Numeric,
-    Opener, Patched, PatchedFile, PatchedProject, PatchedTurn, Paused, Project, PullRequest, Question, QuestionAnswer,
-    Recovery, Request, RequestDetail, SessionDraft, SessionSidecar, SessionState, SessionSummary, Task, TaskState,
+    ContextUsage, Device, ErrandOffer, Event, FileChangeKind, Handed, Held, MAX_DRAFT_BYTES, Numeric, Opener, Patched,
+    PatchedFile, PatchedProject, PatchedTurn, Paused, Project, PullRequest, Question, QuestionAnswer, Recovery,
+    Request, RequestDetail, SessionDraft, SessionSidecar, SessionState, SessionSummary, Task, TaskState,
 };
 pub use settings::{
     AGENT_AUTO, AGENT_CUSTOM, AgentCommand, AgentOffer, AgentOption, AgentQuota, AgentSource, Bringing, Chosen,

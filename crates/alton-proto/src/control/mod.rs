@@ -382,18 +382,6 @@ pub enum Call {
         #[serde(default)]
         then: Option<Saying>,
     },
-    #[serde(rename = "goals.edit")]
-    EditGoal { project: ProjectId, id: i64, edit: crate::GoalEdit },
-    /// Lets an active goal lead agent record the clarified objective or mark its goal complete
-    /// (preventing further agent runs unless the person reopens it).
-    #[serde(rename = "goals.updateLead")]
-    UpdateLeadGoal {
-        session: SessionId,
-        #[serde(default, skip_serializing_if = "Option::is_none")]
-        objective: Option<String>,
-        #[serde(default)]
-        complete: bool,
-    },
     #[serde(rename = "projects.add")]
     AddProject { path: String },
     #[serde(rename = "projects.remove")]
@@ -742,6 +730,8 @@ pub enum Call {
         effort: Option<String>,
         #[serde(default, skip_serializing_if = "Vec::is_empty")]
         chosen: Vec<Chosen>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        branching: Option<Branching>,
         #[serde(default)]
         wait: u64,
     },
@@ -1260,10 +1250,6 @@ mod quotes {
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Saying {
-    #[serde(default, skip_serializing_if = "is_false")]
-    pub coordinate: bool,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub goal: Option<i64>,
     pub text: String,
     #[serde(default)]
     pub projects: Vec<ProjectId>,

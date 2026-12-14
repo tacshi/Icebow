@@ -13,9 +13,9 @@ use std::{
 
 use alton_client::{Client, SubscribeMode};
 use alton_proto::{
-    AGENT_AUTO, AgentOffer, Asker, Choice, ChoiceKind, Chosen, Computer, Errand, ErrandOffer, ErrandState, HostId,
-    HostSettings, OptionKind, RemoteJob, Request, RequestDetail, Saying, SessionId, SessionSummary, THIS_COMPUTER,
-    active_option_name, match_option_choice,
+    AGENT_AUTO, AgentOffer, Asker, Branching, Choice, ChoiceKind, Chosen, Computer, Errand, ErrandOffer, ErrandState,
+    HostId, HostSettings, OptionKind, RemoteJob, Request, RequestDetail, Saying, SessionId, SessionSummary,
+    THIS_COMPUTER, active_option_name, match_option_choice,
 };
 use anyhow::{Context, Result, bail};
 use tokio::sync::{Notify, mpsc, watch};
@@ -53,6 +53,7 @@ pub(crate) struct Asked {
     pub model: Option<String>,
     pub effort: Option<String>,
     pub chosen: Vec<Chosen>,
+    pub branching: Option<Branching>,
     pub text: String,
 }
 
@@ -76,6 +77,7 @@ struct Aim {
     model: Option<String>,
     effort: Option<String>,
     chosen: Vec<Chosen>,
+    branching: Option<Branching>,
     model_name: String,
     effort_name: String,
     swapped_from: String,
@@ -794,20 +796,25 @@ async fn run(
     {
         host.step(&entry.session, note);
     }
+    if aim.to.is_none() && matches!(aim.branching, Some(Branching::New { .. })) {
+        if aim.folders.is_empty() && entry.here.load(Ordering::Acquire) {
+            aim.folders = host.origin_repositories(&entry.session);
+        }
+        if aim.folders.is_empty() {
+            return failed(anyhow::anyhow!(
+                "worktree \"new\" requires a git repository folder: pass `folders` or call from a repository session \
+                 on this computer."
+            ));
+        }
+    }
     host.step(&entry.session, &aim.asked(&text));
-    // Goal ids and project paths are local to a host. Never forward either association to a peer.
-    let goal = if entry.here.load(Ordering::Acquire) && aim.to.is_none() {
-        host.delegated_goal(&entry.session, &aim.folders)
-    } else {
-        None
-    };
     let said = Saying {
-        goal,
         text,
         session: aim.to.clone(),
         folders: aim.folders.clone(),
         agent: aim.agent.clone(),
         chosen: aim.chosen.clone(),
+        branching: aim.branching.clone(),
         from: Some(from),
         ..Saying::default()
     };
@@ -852,7 +859,8 @@ impl Errands {
                 || asked.agent.is_some()
                 || asked.model.is_some()
                 || asked.effort.is_some()
-                || !asked.chosen.is_empty())
+                || !asked.chosen.is_empty()
+                || asked.branching.is_some())
         {
             bail!(
                 "A session goes on in its own folders, with its own agent and model: name those for a new session only."
@@ -928,6 +936,7 @@ impl Errands {
             model: asked.model.map(|model| model.trim().to_owned()).filter(|m| !m.is_empty()),
             effort: asked.effort.map(|effort| effort.trim().to_owned()).filter(|e| !e.is_empty()),
             chosen: asked.chosen,
+            branching: asked.branching,
             model_name: String::new(),
             effort_name: String::new(),
             swapped_from: String::new(),
@@ -1136,6 +1145,7 @@ mod tests {
             model: None,
             effort: None,
             chosen: Vec::new(),
+            branching: None,
             model_name: String::new(),
             effort_name: String::new(),
             swapped_from: String::new(),

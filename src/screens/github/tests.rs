@@ -74,7 +74,6 @@ fn resolves_project_for_github_url_and_ignores_foreign_repos() {
         repository: true,
         branch: None,
         github: true,
-        goals: Vec::new(),
         github_repo: Some(slug.into()),
         added_ms: 0,
     };
@@ -92,7 +91,6 @@ fn resolves_link_project_across_renamed_repos_missing_slugs_and_session_fallback
         repository: true,
         branch: None,
         github: true,
-        goals: Vec::new(),
         github_repo: slug.map(str::to_owned),
         added_ms: 0,
     };

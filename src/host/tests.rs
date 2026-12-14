@@ -406,7 +406,6 @@ fn sort_projects_by_recent_orders_by_latest_session_or_added_time_and_preserves_
         repository: true,
         branch: None,
         github: false,
-        goals: Vec::new(),
         github_repo: None,
         added_ms,
     };
@@ -649,87 +648,4 @@ fn reconcile_pending_layer_bounds_prevents_stale_snapback_and_clears_on_confirm_
     let mut docked = make_list(None);
     rex::reconcile_pending_layer_bounds(&mut pending, &mut docked, 1100.0);
     assert!(pending.is_empty());
-}
-
-#[test]
-fn pick_session_goal_prefers_open_over_completed_and_lead_over_linked() {
-    use alton_proto::Goal;
-
-    let sid = |s: &str| SessionId(s.to_owned());
-    let project = Project {
-        id: ProjectId("p1".into()),
-        name: "Alton".into(),
-        path: "/work/Alton".into(),
-        repository: true,
-        branch: Some("main".into()),
-        github: true,
-        github_repo: Some("org/alton".into()),
-        added_ms: 0,
-        goals: vec![
-            Goal {
-                id: 1,
-                title: "Finished goal".into(),
-                objective: String::new(),
-                coordinator: Some(sid("w1")),
-                sessions: vec![sid("w1"), sid("w2")],
-                completed: true,
-            },
-            Goal {
-                id: 2,
-                title: "Open linked goal".into(),
-                objective: String::new(),
-                coordinator: Some(sid("w9")),
-                sessions: vec![sid("w9"), sid("w1"), sid("w3")],
-                completed: false,
-            },
-            Goal {
-                id: 3,
-                title: "Open lead goal".into(),
-                objective: String::new(),
-                coordinator: Some(sid("w3")),
-                sessions: vec![sid("w3")],
-                completed: false,
-            },
-        ],
-    };
-    let projects = [project];
-
-    // Unlinked session returns None.
-    assert_eq!(send::pick_session_goal(&projects, &sid("w99")), None);
-
-    // w1 is lead of a completed goal AND linked to an open goal -> open goal wins.
-    assert_eq!(
-        send::pick_session_goal(&projects, &sid("w1")),
-        Some(send::SessionGoal {
-            id: 2,
-            project_id: alton_proto::ProjectId("p1".into()),
-            title: "Open linked goal".into(),
-            lead: false,
-            completed: false,
-        })
-    );
-
-    // w2 only belongs to a completed goal -> returns completed goal.
-    assert_eq!(
-        send::pick_session_goal(&projects, &sid("w2")),
-        Some(send::SessionGoal {
-            id: 1,
-            project_id: alton_proto::ProjectId("p1".into()),
-            title: "Finished goal".into(),
-            lead: false,
-            completed: true,
-        })
-    );
-
-    // w3 is linked to open goal #2 and lead of open goal #3 -> lead wins.
-    assert_eq!(
-        send::pick_session_goal(&projects, &sid("w3")),
-        Some(send::SessionGoal {
-            id: 3,
-            project_id: alton_proto::ProjectId("p1".into()),
-            title: "Open lead goal".into(),
-            lead: true,
-            completed: false,
-        })
-    );
 }

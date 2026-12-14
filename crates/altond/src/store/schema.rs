@@ -67,12 +67,6 @@ CREATE TABLE IF NOT EXISTS turns (
     head TEXT,
     PRIMARY KEY (session_id, turn, position)
 );
-CREATE TABLE IF NOT EXISTS goals (
-    id INTEGER PRIMARY KEY AUTOINCREMENT,
-    project_path TEXT NOT NULL,
-    data TEXT NOT NULL
-);
-CREATE INDEX IF NOT EXISTS goals_by_project ON goals(project_path);
 CREATE TABLE IF NOT EXISTS projects (
     id INTEGER PRIMARY KEY,
     name TEXT NOT NULL,
@@ -246,6 +240,10 @@ const COLUMN_MIGRATIONS: &[(&str, &str, &str)] = &[
 ];
 
 pub(super) fn migrate(tx: &Transaction<'_>) -> rusqlite::Result<()> {
+    tx.execute_batch(
+        "DROP INDEX IF EXISTS goals_by_project;
+         DROP TABLE IF EXISTS goals;",
+    )?;
     for &(table, column, definition) in COLUMN_MIGRATIONS {
         if !has_column(tx, table, column)? {
             tx.execute(&format!("ALTER TABLE {table} ADD COLUMN {column} {definition}"), [])?;

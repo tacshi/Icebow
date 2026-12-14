@@ -1,12 +1,11 @@
 //! Observed project intelligence derived directly from Alton's recorded session history:
 //! active sibling sessions and claims, recent completed/accepted outcomes, open/failing PRs,
-//! recently observed passing verification commands, and other open goals in the same project.
+//! and recently observed passing verification commands in the same project.
 
 use std::collections::{HashMap, HashSet};
 
 use alton_proto::{
-    Changes, Ci, CiState, GitHubKind, GitHubLink, Goal, Handed, Item, SessionId, SessionState, StepKind, StepStatus,
-    checks,
+    Changes, Ci, CiState, GitHubKind, GitHubLink, Handed, Item, SessionId, SessionState, StepKind, StepStatus, checks,
 };
 use anyhow::Result;
 use rusqlite::{Connection, params};
@@ -20,7 +19,6 @@ const MAX_RECENT_OUTCOMES: usize = 4;
 const MAX_RECENT_SCAN: usize = 12;
 const MAX_CHECK_SCAN_SESSIONS: usize = 15;
 const MAX_VERIFIED_CHECKS: usize = 4;
-const MAX_OTHER_GOALS: usize = 3;
 const MAX_CHECK_CMD_CHARS: usize = 120;
 const MAX_BRIEF_CHARS: usize = 2_400;
 const RECENT_WINDOW_MS: i64 = 14 * 24 * 60 * 60 * 1000;
@@ -260,26 +258,6 @@ fn collect_verified_checks(db: &Connection, project_root: &str, exclude_session_
     Ok(ranked.into_iter().take(MAX_VERIFIED_CHECKS).map(|(cmd, _, _)| cmd).collect())
 }
 
-fn other_open_goals(db: &Connection, project_root: &str, session: &SessionId) -> Result<Vec<String>> {
-    let mut stmt = db.prepare("SELECT data FROM goals WHERE project_path = ?1 ORDER BY id DESC")?;
-    let rows = stmt.query_map([project_root], |r| r.get::<_, String>(0))?.collect::<rusqlite::Result<Vec<_>>>()?;
-    let mut out = Vec::new();
-    for data in rows {
-        let Ok(goal) = serde_json::from_str::<Goal>(&data) else { continue };
-        if goal.completed || goal.sessions.contains(session) {
-            continue;
-        }
-        let title = clean_line(&goal.title, 70);
-        if !title.is_empty() {
-            out.push(title);
-            if out.len() >= MAX_OTHER_GOALS {
-                break;
-            }
-        }
-    }
-    Ok(out)
-}
-
 fn format_pr_and_ci(ci: Option<&Ci>, links: &[GitHubLink]) -> Option<String> {
     if let Some(ci) = ci {
         let pr_prefix = ci.pr.as_ref().map(|p| format!("PR #{} ", p.number)).unwrap_or_default();
@@ -306,7 +284,7 @@ fn format_pr_and_ci(ci: Option<&Ci>, links: &[GitHubLink]) -> Option<String> {
 fn format_project_section(
     db: &Connection,
     meta: &ProjectMeta,
-    session: &SessionId,
+    _session: &SessionId,
     session_id: i64,
     include_header: bool,
     cutoff_ms: i64,
@@ -391,12 +369,6 @@ fn format_project_section(
     if !verified_checks.is_empty() {
         let joined = verified_checks.into_iter().map(|c| format!("`{c}`")).collect::<Vec<_>>().join(", ");
         lines.push(format!("Observed passing checks: {joined}"));
-    }
-
-    let goals = other_open_goals(db, &meta.path, session)?;
-    if !goals.is_empty() {
-        let joined = goals.into_iter().map(|g| format!("\"{g}\"")).collect::<Vec<_>>().join(", ");
-        lines.push(format!("Other open goals: {joined}"));
     }
 
     if lines.is_empty() {
@@ -764,10 +736,7 @@ mod tests {
             )
             .unwrap();
 
-        // Open goal in project A not linked to s3.
-        store.edit_goal(&proj_a.id, 0, alton_proto::GoalEdit::Create("Ship mobile sync".into())).unwrap();
-
-        // New session in project A sees s1, s2, passing checks, and open goal — NOT s_other or failing clippy.
+        // New session in project A sees s1, s2, and passing checks — NOT s_other or failing clippy.
         let s3 = start_session(&mut store, "Implement shared intelligence", std::slice::from_ref(&proj_a));
         let brief = store.project_intelligence(&s3).unwrap();
         assert!(brief.contains("Active sibling sessions:"), "{brief}");
@@ -785,7 +754,6 @@ mod tests {
         );
         assert!(brief.contains("`cargo test -p altond`") && brief.contains("`make check`"), "{brief}");
         assert!(!brief.contains("cargo clippy"), "failing check excluded: {brief}");
-        assert!(brief.contains("Ship mobile sync"), "{brief}");
         assert!(
             !brief.contains("Secret other repo work") && !brief.contains("pytest"),
             "other project isolated: {brief}"

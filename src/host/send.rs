@@ -1,40 +1,5 @@
 use super::*;
 
-/// Lightweight goal membership summary for a session row, Glance tile, or feed context bar.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub(crate) struct SessionGoal {
-    pub id: i64,
-    pub project_id: ProjectId,
-    pub title: SharedString,
-    pub lead: bool,
-    pub completed: bool,
-}
-
-/// Finds the best goal matching `id` across `projects`, preferring open goals over completed ones
-/// and goals where `id` is the lead/coordinator over linked sessions.
-pub(super) fn pick_session_goal(projects: &[Project], id: &SessionId) -> Option<SessionGoal> {
-    let mut best: Option<((bool, bool), &Project, &alton_proto::Goal)> = None;
-    for project in projects {
-        for goal in &project.goals {
-            let lead = goal.coordinator.as_ref() == Some(id);
-            if !lead && !goal.sessions.contains(id) {
-                continue;
-            }
-            let rank = (!goal.completed, lead);
-            if best.is_none_or(|(best_rank, _, _)| rank > best_rank) {
-                best = Some((rank, project, goal));
-            }
-        }
-    }
-    best.map(|((_, lead), project, goal)| SessionGoal {
-        id: goal.id,
-        project_id: project.id.clone(),
-        title: SharedString::from(goal.title.clone()),
-        lead,
-        completed: goal.completed,
-    })
-}
-
 /// Orders `projects` by when each was last used: the latest `updated_ms` across `sessions` working
 /// in that project, falling back to `project.added_ms` so a newly added folder counts as just used.
 /// Ties preserve their incoming order.
@@ -498,31 +463,8 @@ impl Host {
         self.projects.get()
     }
 
-    /// The goal `id` belongs to, if any (reactive to project/goal updates).
-    pub(crate) fn session_goal(&self, id: &SessionId) -> Option<SessionGoal> {
-        self.projects.with(|all| pick_session_goal(all, id))
-    }
-
     pub(crate) fn written(&self, path: &str) -> SharedString {
         self.home.with(|home| home.as_deref().map_or_else(|| path.to_owned(), |home| from_home(path, home))).into()
-    }
-
-    pub(crate) fn select_goal(&self, goal: Option<(i64, bool)>) {
-        self.draft_goal.set(goal);
-    }
-
-    pub(crate) fn selected_goal(&self) -> Option<(i64, bool)> {
-        self.draft_goal.get()
-    }
-
-    pub(crate) fn coordinating_goal(&self) -> bool {
-        self.open.with(Option::is_none) && self.draft_goal.with(|goal| goal.is_some_and(|(_, coordinate)| coordinate))
-    }
-
-    fn selected_goal_title(&self, id: i64) -> Option<String> {
-        self.projects.with_untracked(|projects| {
-            projects.iter().flat_map(|project| &project.goals).find(|goal| goal.id == id).map(|goal| goal.title.clone())
-        })
     }
 
     pub(crate) fn work_in(&self, project: &ProjectId) {
@@ -530,7 +472,6 @@ impl Host {
     }
 
     pub(crate) fn work_in_projects(&self, projects: Vec<ProjectId>) {
-        self.draft_goal.set(None);
         batch(|| {
             self.chosen.set(projects);
             self.chosen_used.set(false);
@@ -552,7 +493,6 @@ impl Host {
     }
 
     pub(crate) fn toggle_project(&self, project: &ProjectId) {
-        self.draft_goal.set(None);
         batch(|| {
             self.chosen.update(|chosen| match chosen.iter().position(|id| id == project) {
                 Some(at) => drop(chosen.remove(at)),
@@ -658,9 +598,6 @@ impl Host {
     }
 
     pub(super) fn open_as(&self, to: Option<SessionId>) {
-        if to.is_some() {
-            self.draft_goal.set(None);
-        }
         if let Some((_, prev)) = self.drafts.follow(self.place().home(), to.clone()) {
             self.flush_draft_for(&prev);
         }
@@ -728,13 +665,12 @@ impl Host {
         }
     }
 
-    fn starting_title(taken: &Unsent, fallback: Option<&str>) -> String {
+    fn starting_title(taken: &Unsent) -> String {
         let trimmed = taken.draft.trim();
         if !trimmed.is_empty() {
             return trimmed.to_owned();
         }
-        let files = taken.attached.iter().filter_map(|file| file.file_name()?.to_str()).collect::<Vec<_>>().join(", ");
-        if !files.is_empty() { files } else { fallback.unwrap_or_default().to_owned() }
+        taken.attached.iter().filter_map(|file| file.file_name()?.to_str()).collect::<Vec<_>>().join(", ")
     }
 
     fn worktree_branch_of(branching: &Option<Branching>) -> Option<String> {
@@ -798,7 +734,6 @@ impl Host {
         open: Option<&SessionId>,
         chosen_names: Vec<SharedString>,
         branching: &Option<Branching>,
-        fallback_title: Option<&str>,
     ) -> (Unsent, bool) {
         batch(|| {
             let taken = self.drafts.take(text);
@@ -814,7 +749,7 @@ impl Host {
                     });
                 }
             } else {
-                let title = Self::starting_title(&taken, fallback_title);
+                let title = Self::starting_title(&taken);
                 if !title.is_empty() {
                     let seq = self.start_seq.with(|seq| {
                         *seq += 1;
@@ -873,10 +808,7 @@ impl Host {
         let chosen_names = if starts { untracked(|| self.chosen_names()) } else { Vec::new() };
         let branching = untracked(|| self.can_branch().then(|| self.branching()));
         let chose = self.branching.get_untracked();
-        let goal = if starts { self.draft_goal.get_untracked() } else { None };
-        let goal_title = goal.filter(|(_, coordinate)| *coordinate).and_then(|(id, _)| self.selected_goal_title(id));
-        let (taken, optimistic_follow_up) =
-            self.take_outgoing_send(text, open.as_ref(), chosen_names, &branching, goal_title.as_deref());
+        let (taken, optimistic_follow_up) = self.take_outgoing_send(text, open.as_ref(), chosen_names, &branching);
         let outgoing = Outgoing {
             line: (home.clone(), open.clone()),
             said: taken.clone(),
@@ -890,8 +822,6 @@ impl Host {
         let (mentions, there) = Self::partition_pointed(pointed, &home);
         let said = move |files: Vec<String>, brought: Vec<Brought>| {
             let saying = Saying {
-                goal: goal.map(|(id, _)| id),
-                coordinate: goal.is_some_and(|(_, coordinate)| coordinate),
                 text,
                 projects,
                 session: open.clone(),

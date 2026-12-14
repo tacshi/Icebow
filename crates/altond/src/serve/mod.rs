@@ -148,7 +148,6 @@ fn is_allowed_agent_local_call(call: &Call) -> bool {
             | Call::RexSend { .. }
             | Call::RexRead { .. }
             | Call::RexStart { .. }
-            | Call::UpdateLeadGoal { .. }
     )
 }
 
@@ -1245,10 +1244,23 @@ impl Connection {
                 permissions::ask(permission).await?;
                 Ok(json!({ "permissions": permissions::stand(host.program()).await }))
             }
-            Call::Errand { session, computer, capability, text, to, folders, agent, model, effort, chosen, wait } => {
+            Call::Errand {
+                session,
+                computer,
+                capability,
+                text,
+                to,
+                folders,
+                agent,
+                model,
+                effort,
+                chosen,
+                branching,
+                wait,
+            } => {
                 let errands = errands_only()?;
                 host.reject_if_read_only_role(&session, "start_session")?;
-                let asked = Asked { computer, capability, to, folders, agent, model, effort, chosen, text };
+                let asked = Asked { computer, capability, to, folders, agent, model, effort, chosen, branching, text };
                 let errand = errands.ask(&host, &session, asked)?;
                 Ok(json!({ "errand": errands.standing(&errand, wait).await? }))
             }
@@ -1712,11 +1724,6 @@ mod tests {
             Call::SetPluginEnabled { plugin: "repo-memory".into(), enabled: false },
             Call::SetPluginSecret { plugin: "linear".into(), key: "LINEAR_API_KEY".into(), value: Some("x".into()) },
             Call::RexAddHost { label: None, host: "rex.tail1234.ts.net".into(), port: None },
-            Call::EditGoal {
-                project: alton_proto::ProjectId("p1".into()),
-                id: 1,
-                edit: alton_proto::GoalEdit::Completed(true),
-            },
             Call::OpenTerminal {
                 session: None,
                 projects: Vec::new(),
@@ -1733,7 +1740,6 @@ mod tests {
             Call::Survey { computer: None },
             Call::Terminals {},
             Call::RexList { host: None },
-            Call::UpdateLeadGoal { session: SessionId("w1".into()), objective: None, complete: true },
         ] {
             assert!(is_allowed_agent_local_call(&allowed), "must allow {allowed:?}");
         }

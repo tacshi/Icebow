@@ -25,7 +25,6 @@ fn project(name: &str, added_ms: u64) -> Project {
         repository: true,
         branch: None,
         github: false,
-        goals: Vec::new(),
         github_repo: None,
         added_ms,
     }
@@ -799,7 +798,6 @@ fn matching_projects_keeps_same_project_across_machines_and_falls_back_to_just_c
         repository: repo.is_some(),
         branch: None,
         github: repo.is_some(),
-        goals: Vec::new(),
         github_repo: repo.map(str::to_owned),
         added_ms: 0,
     };

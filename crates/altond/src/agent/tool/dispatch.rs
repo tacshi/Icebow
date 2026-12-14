@@ -3,9 +3,9 @@
 use std::path::Path;
 
 use alton_proto::{
-    CANVAS_PRODUCER_AGENT, Call, CanvasFocus, CanvasPatch, Chosen, ConsultSidecar, Described, Errand, GitHubApproval,
-    GitHubKind, GitHubLink, JobShell, MergeMethod, PreviewActKind, PreviewCommand, PreviewFocus, RemoteJob,
-    ReviewVerdict, SessionId, Shell, SidecarAccess, SidecarContextMode, TerminalId, normalize_loopback_url,
+    Base, Branching, CANVAS_PRODUCER_AGENT, Call, CanvasFocus, CanvasPatch, Chosen, ConsultSidecar, Described, Errand,
+    GitHubApproval, GitHubKind, GitHubLink, JobShell, MergeMethod, PreviewActKind, PreviewCommand, PreviewFocus,
+    RemoteJob, ReviewVerdict, SessionId, Shell, SidecarAccess, SidecarContextMode, TerminalId, normalize_loopback_url,
 };
 use serde_json::{Value, json};
 
@@ -13,8 +13,7 @@ use super::{
     ALLOW, CANVAS_OPEN, CANVAS_READ, CANVAS_UPDATE, CI_LOGS, CLAIM, CONSULT, DRAW, GH_APPROVAL, LINK_GITHUB, LIST,
     LIST_AGENTS, LIST_REX, LIST_SIDECARS, LIST_TERMINALS, MESSAGE, MESSAGE_REX, PREVIEW_ACT, PREVIEW_CONSOLE,
     PREVIEW_INSPECT, PREVIEW_OPEN, PROPOSE_PLUGIN, READ_MAIN, READ_REX, READ_SIDECAR, READ_TERMINAL, RELEASE,
-    REMOTE_JOB, RUN_ON_COMPUTER, START, START_DEV_SERVER, START_REX, STOP_DEV_SERVER, Telling, UPDATE_GOAL, WAIT,
-    WATCH_PR, call_id,
+    REMOTE_JOB, RUN_ON_COMPUTER, START, START_DEV_SERVER, START_REX, STOP_DEV_SERVER, Telling, WAIT, WATCH_PR, call_id,
     format::{
         listed_terminals, listed_with_options, now_ms, told, told_dev_server_started, told_dev_server_stopped,
         told_job, words,
@@ -47,7 +46,8 @@ pub(super) fn call(home: &Path, session: &SessionId, params: &Value) -> Result<(
                  agent: Option<String>,
                  model: Option<String>,
                  effort: Option<String>,
-                 chosen: Vec<Chosen>| Call::Errand {
+                 chosen: Vec<Chosen>,
+                 branching: Option<Branching>| Call::Errand {
         session: session.clone(),
         computer: maybe("computer").unwrap_or_default(),
         capability,
@@ -58,6 +58,7 @@ pub(super) fn call(home: &Path, session: &SessionId, params: &Value) -> Result<(
         model,
         effort,
         chosen,
+        branching,
         wait,
     };
     match name {
@@ -111,6 +112,13 @@ pub(super) fn call(home: &Path, session: &SessionId, params: &Value) -> Result<(
                     .collect::<Result<Vec<_>, String>>()?,
                 Some(_) => return Err(format!("{name}: `options` must be an object mapping option IDs to strings.")),
             };
+            let branching = match maybe("worktree").as_deref().map(str::trim) {
+                None | Some("share") => None,
+                Some("new") => Some(Branching::New { from: Base::Trunk }),
+                Some(other) => {
+                    return Err(format!("{name}: unknown worktree `{other}` (use \"share\" or \"new\")."));
+                }
+            };
             errand(alton_client::ask_once(
                 home,
                 asked(
@@ -122,6 +130,7 @@ pub(super) fn call(home: &Path, session: &SessionId, params: &Value) -> Result<(
                     maybe("model"),
                     maybe("effort"),
                     chosen,
+                    branching,
                 ),
             )?)
         }
@@ -133,7 +142,7 @@ pub(super) fn call(home: &Path, session: &SessionId, params: &Value) -> Result<(
             }
             errand(alton_client::ask_once(
                 home,
-                asked(text("message")?, None, Some(to), Vec::new(), None, None, None, Vec::new()),
+                asked(text("message")?, None, Some(to), Vec::new(), None, None, None, Vec::new(), None),
             )?)
         }
         WAIT => errand(alton_client::ask_once(home, Call::AwaitErrand { errand: text("errand")?, wait })?),
@@ -572,22 +581,6 @@ pub(super) fn call(home: &Path, session: &SessionId, params: &Value) -> Result<(
             };
             let answer = alton_client::ask_once(home, call)?;
             Ok((serde_json::to_string_pretty(&answer).unwrap_or_else(|_| answer.to_string()), None))
-        }
-        UPDATE_GOAL => {
-            let objective = given.get("objective").and_then(Value::as_str).map(str::to_owned);
-            let complete = given["complete"].as_bool().unwrap_or(false);
-            let call = Call::UpdateLeadGoal { session: session.clone(), objective, complete };
-            let answer = alton_client::ask_once(home, call)?;
-            let title = answer["goal"]["title"].as_str().unwrap_or("Goal");
-            let reply = if complete {
-                format!(
-                    "Goal \"{title}\" marked complete. No further agents will be invoked on it unless the person \
-                     reopens it."
-                )
-            } else {
-                format!("Updated objective for goal \"{title}\".")
-            };
-            Ok((reply, None))
         }
         other => plugin_mcp::invoke(home, session, other, given),
     }

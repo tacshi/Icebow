@@ -461,7 +461,7 @@ impl Agent {
             said.split_once("delegate to ").and_then(|(_, rest)| rest.split_once(": ")).map(|(computer, request)| {
                 ("start_session".to_owned(), json!({ "computer": computer.trim(), "request": request.trim() }))
             });
-        // A coordinator request can be followed by goal context in a separate paragraph.
+        // A request in a project can be followed by project context in a separate paragraph.
         let instructions =
             if asked.starts_with("use alton.") { asked.split("\n\n").next().unwrap_or_default() } else { said };
         let used = instructions.lines().filter_map(|line| {
