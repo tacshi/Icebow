@@ -621,6 +621,22 @@ impl ActionId {
         )
     }
 
+    /// Actions bound on non-desktop hardware keyboards (e.g. iPad Magic Keyboard / Bluetooth
+    /// keyboard) so `Cmd+T`, `Cmd+D`, `Cmd+Shift+D`, `Cmd+Shift+Enter`, `Ctrl+PageUp/Down`, and
+    /// `Cmd+J` work seamlessly without intercepting desktop-only shortcuts.
+    pub(crate) fn is_touch_hardware_shortcut(self) -> bool {
+        matches!(
+            self,
+            Self::TerminalNewTab
+                | Self::TerminalNextTab
+                | Self::TerminalPrevTab
+                | Self::StageSplitTerminal
+                | Self::StageSplitTerminalDown
+                | Self::StageZoomTerminal
+                | Self::StageToggleTerminal
+        )
+    }
+
     /// Default desktop keyboard bindings for `self` on `os`.
     pub(crate) fn default_keyboard(self, os: Os) -> Vec<Binding> {
         default_keyboard(self, os)
@@ -649,6 +665,7 @@ impl ActionId {
 
 fn default_keyboard(action: ActionId, os: Os) -> Vec<Binding> {
     let k = Binding::key;
+    let apple = matches!(os, Os::MacOs | Os::Ios);
     match action {
         ActionId::CardPrimary => vec![k("alt+enter"), k("y")],
         ActionId::CardSecondary => vec![k("alt+shift+enter"), k("a")],
@@ -680,14 +697,14 @@ fn default_keyboard(action: ActionId, os: Os) -> Vec<Binding> {
         ActionId::NavGlance => vec![k("mod+shift+\\")],
         ActionId::NavSidebar => vec![k("mod+b")],
         ActionId::NavBack => {
-            if os == Os::MacOs {
+            if apple {
                 vec![k("mod+[")]
             } else {
                 vec![k("mod+["), k("alt+left")]
             }
         }
         ActionId::NavForward => {
-            if os == Os::MacOs {
+            if apple {
                 vec![k("mod+]")]
             } else {
                 vec![k("mod+]"), k("alt+right")]
@@ -713,21 +730,21 @@ fn default_keyboard(action: ActionId, os: Os) -> Vec<Binding> {
         ActionId::ComposerTalk => Vec::new(),
 
         ActionId::StageToggleTerminal => {
-            if os == Os::MacOs {
+            if apple {
                 vec![k("mod+j"), k("ctrl+`")]
             } else {
                 vec![k("ctrl+`")]
             }
         }
         ActionId::StageSplitTerminal => {
-            if os == Os::MacOs {
+            if apple {
                 vec![k("mod+d")]
             } else {
                 vec![k("ctrl+shift+5")]
             }
         }
         ActionId::StageSplitTerminalDown => {
-            if os == Os::MacOs {
+            if apple {
                 vec![k("mod+shift+d")]
             } else {
                 vec![k("ctrl+shift+o")]
@@ -738,7 +755,7 @@ fn default_keyboard(action: ActionId, os: Os) -> Vec<Binding> {
         ActionId::StageNextSurface => vec![k("mod+shift+]")],
         ActionId::StagePrevSurface => vec![k("mod+shift+[")],
         ActionId::StageToggleSplit => {
-            if os == Os::MacOs {
+            if apple {
                 vec![k("mod+shift+j")]
             } else {
                 vec![k("ctrl+shift+`")]
@@ -746,7 +763,7 @@ fn default_keyboard(action: ActionId, os: Os) -> Vec<Binding> {
         }
         ActionId::StageClose => Vec::new(),
         ActionId::TerminalNewTab => {
-            if os == Os::MacOs {
+            if apple {
                 vec![k("mod+t")]
             } else {
                 vec![k("ctrl+shift+t")]
@@ -805,7 +822,7 @@ mod tests {
             assert!(ids.insert(action.id()), "duplicate action id {}", action.id());
             assert_eq!(ActionId::from_id(action.id()), Some(action));
             for preset in [Preset::Default, Preset::Gamepad] {
-                for os in [Os::MacOs, Os::Windows, Os::Linux] {
+                for os in [Os::MacOs, Os::Ios, Os::Windows, Os::Linux] {
                     for binding in action.defaults(&preset, os, &[]) {
                         assert_eq!(
                             Binding::parse(&binding.canonical(), os),
@@ -819,5 +836,13 @@ mod tests {
                 }
             }
         }
+    }
+
+    #[test]
+    fn ios_defaults_use_apple_command_shortcuts_for_terminal_tabs_and_splits() {
+        assert_eq!(ActionId::TerminalNewTab.default_keyboard(Os::Ios), vec![Binding::key("mod+t")]);
+        assert_eq!(ActionId::StageSplitTerminal.default_keyboard(Os::Ios), vec![Binding::key("mod+d")]);
+        assert_eq!(ActionId::StageSplitTerminalDown.default_keyboard(Os::Ios), vec![Binding::key("mod+shift+d")]);
+        assert_eq!(ActionId::StageZoomTerminal.default_keyboard(Os::Ios), vec![Binding::key("mod+shift+enter")]);
     }
 }

@@ -12,12 +12,12 @@ use super::{
         classify_blocked_prompt, encode_prompt_action, select_blocked_screen,
     },
     sidebar::{sidebar_pane_title, sidebar_session_title},
-    split::{PaneHeaderActions, pane_actions_view},
+    split::{PaneHeaderActions, pane_actions_view, pane_head_height},
     status_badge,
     view::{
         AttentionCallbacks, FolderChoice, bind_terminal_autofocus, blocked_attention_banner, context_strip_view,
-        mobile_pane_menu_items, new_pane_form, pane_shows_continue_button, should_show_context_strip,
-        top_bar_panes_strip,
+        mobile_pane_menu_items, new_pane_form, pane_shows_continue_button, resolve_swipe_tab_step,
+        should_show_context_strip, top_bar_panes_strip,
     },
 };
 use crate::ui::{GitHubTone, Listing};
@@ -1938,15 +1938,34 @@ fn desktop_context_strip_exposes_split_right_split_down_and_disabled_float_on_si
 }
 
 #[test]
-fn desktop_context_strip_hides_when_split_or_zoomed_while_mobile_keeps_it() {
+fn split_stage_context_strip_hides_when_split_or_zoomed_while_phone_keeps_it() {
+    // Desktop and iPad (`use_split_stage == true`): show on single unsplit pane, hide once split or zoomed.
     assert!(should_show_context_strip(true, false, false));
     assert!(!should_show_context_strip(true, true, false));
     assert!(!should_show_context_strip(true, true, true));
     assert!(!should_show_context_strip(true, false, true));
 
+    // Phone (`use_split_stage == false`): always keeps the top strip because panes are not split on screen.
     assert!(should_show_context_strip(false, false, false));
     assert!(should_show_context_strip(false, true, false));
     assert!(should_show_context_strip(false, true, true));
+}
+
+#[test]
+fn swipe_tab_step_handles_left_right_edge_guard_and_bounds() {
+    // Swipe left advances from tab 0 -> tab 1 (negative destination width).
+    assert_eq!(resolve_swipe_tab_step(200.0, -120.0, -100.0, false, 840.0, 0, 3), Some((1, -840.0)));
+    // Swipe right returns from tab 1 -> tab 0 (positive destination width).
+    assert_eq!(resolve_swipe_tab_step(200.0, 120.0, 100.0, false, 840.0, 1, 3), Some((0, 840.0)));
+    // Quick horizontal flick commits even on a shorter drag.
+    assert_eq!(resolve_swipe_tab_step(300.0, -32.0, -680.0, false, 840.0, 1, 3), Some((2, -840.0)));
+    // Leading 24pt edge is reserved for system/sidebar edge gestures.
+    assert_eq!(resolve_swipe_tab_step(20.0, 140.0, 200.0, false, 840.0, 1, 3), None);
+    // Out-of-bounds swipes (right at first tab, left at last tab) and cancelled swipes snap back.
+    assert_eq!(resolve_swipe_tab_step(200.0, 140.0, 200.0, false, 840.0, 0, 3), None);
+    assert_eq!(resolve_swipe_tab_step(200.0, -140.0, -200.0, false, 840.0, 2, 3), None);
+    assert_eq!(resolve_swipe_tab_step(200.0, -140.0, -200.0, true, 840.0, 0, 3), None);
+    assert_eq!(resolve_swipe_tab_step(200.0, -140.0, -200.0, false, 840.0, 0, 1), None);
 }
 
 #[test]
@@ -2045,7 +2064,7 @@ fn split_and_floating_pane_header_actions_keep_consistent_order_and_float_contro
             .items_center()
             .gap_1()
             .w(px(width))
-            .h(px(30.0))
+            .h(px(pane_head_height()))
             .px_2()
             .child(
                 view()
@@ -2207,7 +2226,7 @@ fn split_and_floating_pane_header_actions_keep_consistent_order_and_float_contro
     assert_eq!(c.zoomed.load(Ordering::Relaxed), 1);
     assert_eq!(c.closed.load(Ordering::Relaxed), 1);
 
-    // iPad split: keeps Continue/Reconnect in its top context strip, so pane header omits them.
+    // iPad split: larger 36pt touch buttons inside a 44pt header without overlapping the title.
     let mut icfg = EngineConfig::new(Root::of::<IpadSplitPaneHeaderBench>());
     icfg.environment.os = Os::Ios;
     icfg.viewport = nsh_core::Size::new(Points(920.0), Points(60.0));
@@ -2215,9 +2234,22 @@ fn split_and_floating_pane_header_actions_keep_consistent_order_and_float_contro
     ipad.wait_for("id:rex-pane-split-right-b1")?;
     assert!(ipad.screen().layout("id:rex-pane-continue-b1")?.is_none());
     assert!(ipad.screen().layout("id:rex-pane-refresh-b1")?.is_none());
-    assert!(ipad.screen().layout("id:rex-pane-float-b1")?.is_some());
-    assert!(ipad.screen().layout("id:rex-pane-zoom-b1")?.is_some());
-    assert!(ipad.screen().layout("id:rex-split-close-b1")?.is_some());
+    let i_pill = ipad.screen().layout("id:rex-test-drag-pill")?.ok_or("missing ipad pill")?.bounds;
+    let i_sr = ipad.screen().layout("id:rex-pane-split-right-b1")?.ok_or("missing ipad split-right")?.bounds;
+    let i_sd = ipad.screen().layout("id:rex-pane-split-down-b1")?.ok_or("missing ipad split-down")?.bounds;
+    let i_fl = ipad.screen().layout("id:rex-pane-float-b1")?.ok_or("missing ipad float")?.bounds;
+    let i_zm = ipad.screen().layout("id:rex-pane-zoom-b1")?.ok_or("missing ipad zoom")?.bounds;
+    let i_cl = ipad.screen().layout("id:rex-split-close-b1")?.ok_or("missing ipad close")?.bounds;
+    assert!(
+        i_sr.size.width.0 >= 35.5 && i_sr.size.height.0 >= 35.5,
+        "iPad header buttons should be touch-sized: {i_sr:?}"
+    );
+    assert!(i_pill.origin.x.0 + i_pill.size.width.0 <= i_sr.origin.x.0 + 0.5, "iPad pill overlaps split-right");
+    assert!(i_sr.origin.x.0 + i_sr.size.width.0 <= i_sd.origin.x.0 + 0.5, "iPad split-right overlaps split-down");
+    assert!(i_sd.origin.x.0 + i_sd.size.width.0 <= i_fl.origin.x.0 + 0.5, "iPad split-down overlaps float");
+    assert!(i_fl.origin.x.0 + i_fl.size.width.0 <= i_zm.origin.x.0 + 0.5, "iPad float overlaps zoom");
+    assert!(i_zm.origin.x.0 + i_zm.size.width.0 <= i_cl.origin.x.0 + 0.5, "iPad zoom overlaps close");
+    assert!(i_cl.origin.x.0 + i_cl.size.width.0 <= 460.5, "iPad actions overflow 460pt split pane: {i_cl:?}");
     Ok(())
 }
 

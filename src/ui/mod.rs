@@ -19,8 +19,8 @@ pub(crate) use button::{
     glyph_tile, hint_on, icon_action_button, icon_button, icon_text_button, key_bar_divider, key_bar_frame,
     key_bar_frame_with_target, key_button, key_circle_button, key_direction_wheel, key_toggle_button, nav_focus_ring,
     nav_focus_surface, picked_tile_row, picker_button, pressable, section_icon_button, sidebar_icon_button,
-    small_icon_button, small_icon_button_of, system_menu, tile_row, tool_button, update_button, waiting_icon_button,
-    way_button,
+    sized_icon_button, small_icon_button, small_icon_button_of, system_menu, tile_row, tool_button, update_button,
+    waiting_icon_button, way_button,
 };
 pub(crate) use chip::{
     PullRequestChipStatus, Running, check_option, place_mark, pull_request_chip, running_chip, suggestion, where_chip,

@@ -1057,12 +1057,10 @@ pub(in crate::screens) fn close(open: Open) {
     open.close();
 }
 
-/// Registers desktop keyboard shortcuts (`Cmd+T`, `Cmd+D`, `Cmd+Shift+D`, `Cmd+Shift+Enter`,
-/// `Ctrl+PageUp/Down`, and `Ctrl+Shift+Arrows`) for Rex when a Rex pane owns terminal focus.
+/// Registers hardware keyboard shortcuts (`Cmd+T`, `Cmd+D`, `Cmd+Shift+D`, `Cmd+Shift+Enter`,
+/// `Ctrl+PageUp/Down`, and `Ctrl+Shift+Arrows`) for Rex on desktop and iPad/touch hardware
+/// keyboards when a Rex pane owns terminal focus.
 pub(in crate::screens) fn bind_keys(desk: Desk, open: Open) {
-    if !is_desktop() {
-        return;
-    }
     let first = KeyOptions { over_focused: true.into(), when: When::Always, ..KeyOptions::default() };
     let dirs = [
         ("ctrl+shift+left", FocusDir::Left),

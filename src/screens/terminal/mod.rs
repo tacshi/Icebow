@@ -160,9 +160,6 @@ pub(crate) fn toggle_keys(
     start: impl Fn() -> Start + Copy + 'static,
     field: LineField,
 ) {
-    if !is_desktop() {
-        return;
-    }
     let first = KeyOptions { over_focused: true.into(), when: When::Always, ..KeyOptions::default() };
     let visible = move || untracked(|| stage.is_surface_visible(&SurfaceId::terminal()));
     let keys = [("ctrl+shift+left", Way::Left), ("ctrl+shift+right", Way::Right)];
@@ -177,7 +174,7 @@ pub(crate) fn toggle_keys(
     if let Some(kb) = crate::keybindings::current_keybindings() {
         use crate::keybindings::ActionId;
         kb.register_action(ActionId::StageToggleTerminal, move || {
-            if !stage.toggle(SurfaceId::terminal()) {
+            if !stage.toggle(SurfaceId::terminal()) && is_desktop() {
                 field.focus();
             }
             true

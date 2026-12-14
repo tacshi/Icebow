@@ -21,18 +21,43 @@ use crate::{
     screens::terminal::keys,
     ui::{
         Corner, INSTANT, Icon, Ink, NavFocusable, STRONG, Size, Type, Variant, action_tooltip, button, corner, icon,
-        icon_of, ink, label, small_icon_button,
+        icon_of, ink, label, sized_icon_button, small_icon_button,
     },
 };
 
 const SPLIT_GUTTER: f32 = 6.0;
-const DIVIDER_GRIP: f32 = 8.0;
-const FLOAT_RESIZE_GRIP: f32 = 8.0;
 const FLOAT_MIN_SHARE: f32 = 0.22;
-const PANE_HEAD_HEIGHT: f32 = 30.0;
 const DRAG_ACTIVATE_PX: f32 = 6.0;
 const DOUBLE_CLICK_MS: f64 = 360.0;
 const RESIZE_COMMIT_THROTTLE_MS: f64 = 90.0;
+
+pub(super) fn pane_head_height() -> f32 {
+    if is_desktop() { 30.0 } else { 44.0 }
+}
+
+fn pane_action_btn_size() -> f32 {
+    if is_desktop() { 22.0 } else { 36.0 }
+}
+
+fn pane_action_btn_slop() -> f32 {
+    if is_desktop() { 0.0 } else { 4.0 }
+}
+
+fn pane_action_icon_size() -> f32 {
+    if is_desktop() { 16.0 } else { 18.0 }
+}
+
+fn divider_grip() -> f32 {
+    if is_desktop() { 8.0 } else { 20.0 }
+}
+
+fn float_resize_grip() -> f32 {
+    if is_desktop() { 8.0 } else { 20.0 }
+}
+
+fn pane_header_icon_button(glyph: Icon, name: impl Fn() -> SharedString + Copy + 'static) -> nsh_base::ButtonElement {
+    sized_icon_button(glyph, pane_action_icon_size(), pane_action_btn_size(), pane_action_btn_slop(), name)
+}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum FloatResizeEdge {
@@ -98,7 +123,7 @@ pub(super) fn rex_split_stage(
     let dividers = computed(move || layout_state.with(|(_, divs)| divs.clone()));
     let has_splits = move || !dividers.with(Vec::is_empty) || !visible_floating_slots.with(Vec::is_empty);
 
-    if is_desktop() {
+    {
         let opts = KeyOptions { over_focused: true.into(), when: When::Always, ..KeyOptions::default() };
         on_key_with("escape", opts, move |_| {
             if drag.with_untracked(Option::is_some) {
@@ -423,14 +448,16 @@ fn rex_split_pane(
                         .number_of_lines(1_u32)
                         .text_color(|| theme().destructive),
                 )
-                .child(button(Variant::Default, Size::Xs, "Reconnect").on_press(move || {
-                    host.rex_refresh_stream(
-                        retry_key.0.clone(),
-                        retry_key.1.clone(),
-                        retry_key.2.clone(),
-                        Some(DEFAULT_READ_LINES),
-                    );
-                })),
+                .child(button(Variant::Default, if is_desktop() { Size::Xs } else { Size::Sm }, "Reconnect").on_press(
+                    move || {
+                        host.rex_refresh_stream(
+                            retry_key.0.clone(),
+                            retry_key.1.clone(),
+                            retry_key.2.clone(),
+                            Some(DEFAULT_READ_LINES),
+                        );
+                    },
+                )),
         )
     });
 
@@ -550,9 +577,15 @@ fn rex_split_pane(
             // Left lead icon: `>_` (or status dot) at rest, smoothly swaps to `✥` on pill hover when draggable.
             let can_drag_tiled = move || is_split() && !is_zoomed() && !is_floating();
             let can_drag = move || can_drag_tiled() || is_floating();
+            let desktop = is_desktop();
+            let lead_box = if desktop { 13.0 } else { 15.0 };
+            let lead_glyph = if desktop { 12.0 } else { 14.0 };
+            let lead_dot = if desktop { 6.0 } else { 7.0 };
+            let pill_height = if desktop { 22.0 } else { 34.0 };
+            let title_type = if desktop { Type::Micro } else { Type::Meta };
             let lead_icon = view()
                 .relative()
-                .size(px(13.0))
+                .size(px(lead_box))
                 .items_center()
                 .justify_center()
                 .flex_shrink_0()
@@ -570,10 +603,14 @@ fn rex_split_pane(
                         .child(dynamic(move || {
                             let state = title_parts.with(|p| p.3);
                             match state {
-                                RexRowState::Blocked | RexRowState::Working | RexRowState::Error => {
-                                    view().size(px(6.0)).rounded_full().bg(move || state.dot_color()).into_element()
+                                RexRowState::Blocked | RexRowState::Working | RexRowState::Error => view()
+                                    .size(px(lead_dot))
+                                    .rounded_full()
+                                    .bg(move || state.dot_color())
+                                    .into_element(),
+                                RexRowState::Done | RexRowState::Idle => {
+                                    icon(Icon::Terminal, lead_glyph).into_element()
                                 }
-                                RexRowState::Done | RexRowState::Idle => icon(Icon::Terminal, 12.0).into_element(),
                             }
                         })),
                 )
@@ -589,7 +626,7 @@ fn rex_split_pane(
                         .ease_out()
                         .style_when(is_dragging_this, |s| s.opacity(1.0))
                         .style_when(can_drag, |s| s.group_hover(|g| g.opacity(1.0)))
-                        .child(icon(Icon::Move, 12.0)),
+                        .child(icon(Icon::Move, lead_glyph)),
                 );
 
             let drag_block_id = block_for_drag.clone();
@@ -598,8 +635,8 @@ fn rex_split_pane(
                 .flex_row()
                 .items_center()
                 .gap_1p5()
-                .h(px(22.0))
-                .px_1p5()
+                .h(px(pill_height))
+                .px(px(if desktop { 6.0 } else { 8.0 }))
                 .flex_shrink(1.0)
                 .min_w(px(0.0))
                 .overflow_hidden()
@@ -614,7 +651,7 @@ fn rex_split_pane(
                 .test_id(&format!("rex-pane-drag-{}", block_for_drag))
                 .child(lead_icon)
                 .child(
-                    label(move || title_parts.with(|p| p.0.clone()), Type::Micro)
+                    label(move || title_parts.with(|p| p.0.clone()), title_type)
                         .style_when(is_focused, |s| s.font_weight(STRONG))
                         .number_of_lines(1_u32)
                         .flex_shrink(1.0)
@@ -623,7 +660,7 @@ fn rex_split_pane(
                 .child(when(
                     move || !title_parts.with(|p| p.1.is_empty()),
                     move || {
-                        label(move || title_parts.with(|p| p.1.clone()), Type::Micro)
+                        label(move || title_parts.with(|p| p.1.clone()), title_type)
                             .text_color(|| theme().muted_foreground)
                             .number_of_lines(1_u32)
                             .flex_shrink(2.0)
@@ -638,6 +675,7 @@ fn rex_split_pane(
                 .keep_touches(true)
                 .on_responder_grant({
                     let drag_block_id = drag_block_id.clone();
+                    let pill_top_offset = (pane_head_height() - pill_height) / 2.0;
                     move |event: &ResponderEvent| {
                         let s = slot.get_untracked();
                         let sz = room.get_untracked();
@@ -645,7 +683,7 @@ fn rex_split_pane(
                         let pane_x = s.rect.x * sz.width.0 + inset;
                         let pane_y = s.rect.y * sz.height.0 + inset;
                         let start_x = pane_x + 8.0 + event.location.x.0;
-                        let start_y = pane_y + 4.0 + event.location.y.0;
+                        let start_y = pane_y + pill_top_offset + event.location.y.0;
                         let lbl = title_parts.with_untracked(|p| p.2.clone());
                         drag.set(Some(DragPaneState {
                             block_id: drag_block_id.clone(),
@@ -860,7 +898,7 @@ fn rex_split_pane(
                 .flex_row()
                 .items_center()
                 .gap_1()
-                .h(px(PANE_HEAD_HEIGHT))
+                .h(px(pane_head_height()))
                 .px_2()
                 .bg(|| theme().background)
                 .border_b_1()
@@ -963,27 +1001,18 @@ fn floating_resize_handle(
     let start_state = signal(Option::<(String, [f32; 4])>::None);
     let last_bounds: Rc<Cell<Option<[f32; 4]>>> = Rc::new(Cell::new(None));
 
+    let grip = float_resize_grip();
+    let head_h = pane_head_height();
     let base = match edge {
-        FloatResizeEdge::Right => view()
-            .absolute()
-            .top(px(PANE_HEAD_HEIGHT))
-            .right(px(0.0))
-            .bottom(px(FLOAT_RESIZE_GRIP))
-            .w(px(FLOAT_RESIZE_GRIP))
-            .cursor(Cursor::EwResize),
-        FloatResizeEdge::Bottom => view()
-            .absolute()
-            .left(px(0.0))
-            .right(px(FLOAT_RESIZE_GRIP))
-            .bottom(px(0.0))
-            .h(px(FLOAT_RESIZE_GRIP))
-            .cursor(Cursor::NsResize),
-        FloatResizeEdge::BottomRight => view()
-            .absolute()
-            .right(px(0.0))
-            .bottom(px(0.0))
-            .size(px(FLOAT_RESIZE_GRIP + 4.0))
-            .cursor(Cursor::NwseResize),
+        FloatResizeEdge::Right => {
+            view().absolute().top(px(head_h)).right(px(0.0)).bottom(px(grip)).w(px(grip)).cursor(Cursor::EwResize)
+        }
+        FloatResizeEdge::Bottom => {
+            view().absolute().left(px(0.0)).right(px(grip)).bottom(px(0.0)).h(px(grip)).cursor(Cursor::NsResize)
+        }
+        FloatResizeEdge::BottomRight => {
+            view().absolute().right(px(0.0)).bottom(px(0.0)).size(px(grip + 4.0)).cursor(Cursor::NwseResize)
+        }
     };
 
     let grant_last = last_bounds.clone();
@@ -1097,6 +1126,10 @@ fn minimized_floating_bar(
                                 RexRowState::Done | RexRowState::Idle => icon(Icon::FloatPane, 12.0).into_element(),
                             };
 
+                            let desktop = is_desktop();
+                            let chip_h = if desktop { 24.0 } else { 38.0 };
+                            let close_side = if desktop { 18.0 } else { 32.0 };
+                            let close_slop = if desktop { 0.0 } else { 6.0 };
                             Some(
                                 view()
                                     .flex_row()
@@ -1104,9 +1137,9 @@ fn minimized_floating_bar(
                                     .gap_0p5()
                                     .rounded_full()
                                     .bg(|| theme().muted.opacity(0.65))
-                                    .pl_2()
+                                    .pl(px(if desktop { 8.0 } else { 12.0 }))
                                     .pr_1()
-                                    .h(px(24.0))
+                                    .h(px(chip_h))
                                     .child({
                                         let restore_cb_remote = restore_cb.clone();
                                         let restore_target_remote = restore_target.clone();
@@ -1116,6 +1149,12 @@ fn minimized_floating_bar(
                                             .items_center()
                                             .gap_1p5()
                                             .h_full()
+                                            .hit_slop(EdgeInsets {
+                                                top: px(if desktop { 0.0 } else { 3.0 }),
+                                                right: px(0.0),
+                                                bottom: px(if desktop { 0.0 } else { 3.0 }),
+                                                left: px(0.0),
+                                            })
                                             .text_color(|| theme().foreground)
                                             .accessibility_label(format!("Restore floating pane {title_shared}"))
                                             .test_id(&format!("rex-restore-float-{block_id}"))
@@ -1129,17 +1168,21 @@ fn minimized_floating_bar(
                                             })
                                             .child(lead)
                                             .child(
-                                                label(move || title_shared.clone(), Type::Micro)
-                                                    .font_weight(STRONG)
-                                                    .max_w(px(140.0))
-                                                    .number_of_lines(1_u32),
+                                                label(
+                                                    move || title_shared.clone(),
+                                                    if desktop { Type::Micro } else { Type::Meta },
+                                                )
+                                                .font_weight(STRONG)
+                                                .max_w(px(140.0))
+                                                .number_of_lines(1_u32),
                                             )
                                     })
                                     .child({
                                         let close_cb_remote = close_cb.clone();
                                         let target_remote = target.clone();
                                         small_icon_button(Icon::Close, || "Close this pane".into())
-                                            .size(px(18.0))
+                                            .size(px(close_side))
+                                            .hit_slop(EdgeInsets::all(px(close_slop)))
                                             .test_id(&format!("rex-minimized-close-{block_id}"))
                                             .on_press(move || close_cb(target.clone()))
                                             .nav_focus_scoped(NavZone::Session, 4, 20, false, move || {
@@ -1179,8 +1222,8 @@ pub(super) struct PaneHeaderActions {
 /// `[Continue?] [Refresh] | [Split right] [Split down] [Float] [Zoom] [Close]`
 /// (or `[Continue?] [Refresh] | [Minimize] [Dock] [Close]` on floating panes, and
 /// `[Continue?] [Refresh] | [Restore split] [Close]` when zoomed).
-/// On iPad, the top context strip remains visible for `+` and the `•••` pane menu, so the pane
-/// header stays focused on layout controls.
+/// On iPad, the top context strip hides once split/zoomed (moving `+` to the bottom dock) and
+/// the pane header stays focused on touch-sized layout controls (`36pt` visual / `44pt` hit slop).
 pub(super) fn pane_actions_view(
     is_zoomed: impl Fn() -> bool + Copy + 'static,
     is_focused: impl Fn() -> bool + Copy + 'static,
@@ -1252,6 +1295,7 @@ pub(super) fn pane_actions_view(
         let can_zoom = a.can_zoom.clone();
         let block_id = a.block_id;
 
+        let btn_gap = if is_desktop() { 2.0 } else { 4.0 };
         if floating {
             let on_minimize_remote = on_minimize.clone();
             let on_float_remote = on_float.clone();
@@ -1260,7 +1304,7 @@ pub(super) fn pane_actions_view(
             view()
                 .flex_row()
                 .items_center()
-                .gap_0p5()
+                .gap(px(btn_gap))
                 .flex_shrink_0()
                 .transition_opacity()
                 .duration(INSTANT)
@@ -1268,8 +1312,7 @@ pub(super) fn pane_actions_view(
                 .style_when(move || !is_focused(), |s| s.opacity(0.65).group_hover(|g| g.opacity(1.0)))
                 .child(desktop_pane_tools)
                 .child(
-                    small_icon_button(Icon::Minus, || "Minimize floating pane".into())
-                        .size(px(22.0))
+                    pane_header_icon_button(Icon::Minus, || "Minimize floating pane".into())
                         .test_id(&format!("rex-pane-minimize-{block_id}"))
                         .on_press(move || on_minimize())
                         .nav_focus_scoped(NavZone::Session, 1, 140, false, move || {
@@ -1278,8 +1321,7 @@ pub(super) fn pane_actions_view(
                         }),
                 )
                 .child(
-                    small_icon_button(Icon::FloatPane, || "Dock pane".into())
-                        .size(px(22.0))
+                    pane_header_icon_button(Icon::FloatPane, || "Dock pane".into())
                         .rounded_full()
                         .bg(|| theme().ring.opacity(0.16))
                         .text_color(|| theme().ring)
@@ -1299,8 +1341,7 @@ pub(super) fn pane_actions_view(
                         ),
                 )
                 .child(
-                    small_icon_button(Icon::Close, || "Close this pane".into())
-                        .size(px(22.0))
+                    pane_header_icon_button(Icon::Close, || "Close this pane".into())
                         .test_id(&format!("rex-split-close-{block_id}"))
                         .on_press(move || on_close())
                         .nav_focus_scoped(NavZone::Session, 1, 160, false, move || {
@@ -1315,15 +1356,14 @@ pub(super) fn pane_actions_view(
             view()
                 .flex_row()
                 .items_center()
-                .gap_0p5()
+                .gap(px(btn_gap))
                 .flex_shrink_0()
                 .child(desktop_pane_tools)
                 .child(
-                    small_icon_button(
+                    pane_header_icon_button(
                         Icon::Shrink,
                         action_tooltip(|| "Restore split".into(), ActionId::StageZoomTerminal),
                     )
-                    .size(px(22.0))
                     .rounded_full()
                     .bg(|| theme().ring.opacity(0.16))
                     .text_color(|| theme().ring)
@@ -1335,8 +1375,7 @@ pub(super) fn pane_actions_view(
                     }),
                 )
                 .child(
-                    small_icon_button(Icon::Close, || "Close this pane".into())
-                        .size(px(22.0))
+                    pane_header_icon_button(Icon::Close, || "Close this pane".into())
                         .test_id(&format!("rex-split-close-{block_id}"))
                         .on_press(move || on_close())
                         .nav_focus_scoped(NavZone::Session, 1, 160, false, move || {
@@ -1362,7 +1401,7 @@ pub(super) fn pane_actions_view(
             view()
                 .flex_row()
                 .items_center()
-                .gap_0p5()
+                .gap(px(btn_gap))
                 .flex_shrink_0()
                 .transition_opacity()
                 .duration(INSTANT)
@@ -1370,11 +1409,10 @@ pub(super) fn pane_actions_view(
                 .style_when(move || !is_focused(), |s| s.opacity(0.0).group_hover(|g| g.opacity(1.0)))
                 .child(desktop_pane_tools)
                 .child(
-                    small_icon_button(
+                    pane_header_icon_button(
                         Icon::SideBySide,
                         action_tooltip(|| "Split right".into(), ActionId::StageSplitTerminal),
                     )
-                    .size(px(22.0))
                     .disabled(move || adding_r())
                     .test_id(&format!("rex-pane-split-right-{block_id}"))
                     .on_press(move || on_split_right())
@@ -1391,11 +1429,10 @@ pub(super) fn pane_actions_view(
                     ),
                 )
                 .child(
-                    small_icon_button(
+                    pane_header_icon_button(
                         Icon::Stacked,
                         action_tooltip(|| "Split down".into(), ActionId::StageSplitTerminalDown),
                     )
-                    .size(px(22.0))
                     .disabled(move || adding_d())
                     .test_id(&format!("rex-pane-split-down-{block_id}"))
                     .on_press(move || on_split_down())
@@ -1412,8 +1449,7 @@ pub(super) fn pane_actions_view(
                     ),
                 )
                 .child(
-                    small_icon_button(Icon::FloatPane, || "Float pane".into())
-                        .size(px(22.0))
+                    pane_header_icon_button(Icon::FloatPane, || "Float pane".into())
                         .disabled(move || !can_float())
                         .test_id(&format!("rex-pane-float-{block_id}"))
                         .on_press(move || on_float())
@@ -1430,11 +1466,10 @@ pub(super) fn pane_actions_view(
                         ),
                 )
                 .child(
-                    small_icon_button(
+                    pane_header_icon_button(
                         Icon::Expand,
                         action_tooltip(|| "Zoom this pane".into(), ActionId::StageZoomTerminal),
                     )
-                    .size(px(22.0))
                     .disabled(move || !can_zoom())
                     .test_id(&format!("rex-pane-zoom-{block_id}"))
                     .on_press(move || on_zoom())
@@ -1451,8 +1486,7 @@ pub(super) fn pane_actions_view(
                     ),
                 )
                 .child(
-                    small_icon_button(Icon::Close, || "Close this pane".into())
-                        .size(px(22.0))
+                    pane_header_icon_button(Icon::Close, || "Close this pane".into())
                         .test_id(&format!("rex-split-close-{block_id}"))
                         .on_press(move || on_close())
                         .nav_focus_scoped_when(NavZone::Session, 1, 160, false, is_focused, move || {
@@ -1471,21 +1505,22 @@ fn rex_split_divider(
     divider: ReadSignal<SplitDivider>,
     room: Signal<nsh_core::prelude::Size<Points>>,
 ) -> impl IntoElement {
+    let grip = divider_grip();
     let (width, height) = (move || room.get().width.0, move || room.get().height.0);
     let place = move || {
         let d = divider.get();
         match d.direction {
             RexSplitDirection::Horizontal => (
-                (d.within.x + d.within.w * d.ratio) * width() - DIVIDER_GRIP / 2.0,
+                (d.within.x + d.within.w * d.ratio) * width() - grip / 2.0,
                 d.within.y * height(),
-                DIVIDER_GRIP,
+                grip,
                 d.within.h * height(),
             ),
             RexSplitDirection::Vertical => (
                 d.within.x * width(),
-                (d.within.y + d.within.h * d.ratio) * height() - DIVIDER_GRIP / 2.0,
+                (d.within.y + d.within.h * d.ratio) * height() - grip / 2.0,
                 d.within.w * width(),
-                DIVIDER_GRIP,
+                grip,
             ),
         }
     };
