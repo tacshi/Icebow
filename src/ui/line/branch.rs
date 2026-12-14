@@ -1,13 +1,18 @@
+use std::rc::Rc;
+
 use nsh_base::{MenuButtonItem, PopoverEvent, popover, theme};
 use nsh_core::prelude::*;
 
 use super::menu::{card, heading, row, tick, words};
-use crate::ui::{
-    button::system_menu,
-    chip::branch_chip,
-    icons::{Icon, icon},
-    text::{STRONG, Type, label},
-    tokens,
+use crate::{
+    keybindings::{RemoteNavZone, remote_focus_scope},
+    ui::{
+        button::{RemoteFocusable, system_menu},
+        chip::branch_chip,
+        icons::{Icon, icon},
+        text::{STRONG, Type, label},
+        tokens,
+    },
 };
 
 const HEADING: &str = "Where the work goes";
@@ -57,12 +62,15 @@ where
         }
         let listed = signal(false);
         let within = signal(false);
-        let choice = move |choice: ReadSignal<BranchChoice>, _| {
+        let choice = move |choice: ReadSignal<BranchChoice>, idx: ReadSignal<usize>| {
             let key = choice.with_untracked(|choice| choice.key.clone());
+            let key_remote = key.clone();
             let chosen = move || choice.with(|choice| choice.chosen);
+            let enabled = move || choice.with(|choice| choice.enabled);
             let title = move || choice.with(|choice| choice.title.clone());
+            let row_num = idx.get_untracked().saturating_add(1).min(u8::MAX as usize) as u8;
             row()
-                .disabled(move || !choice.with(|choice| choice.enabled))
+                .disabled(move || !enabled())
                 .disabled_style(|s| s.opacity(0.5))
                 .accessibility_label(move || {
                     Some(SharedString::from(if chosen() {
@@ -75,6 +83,18 @@ where
                     on_take(&key);
                     listed.set(false);
                 })
+                .remote_focus_scoped_when(
+                    RemoteNavZone::Session,
+                    row_num,
+                    0,
+                    choice.with_untracked(|c| c.chosen) || row_num == 1,
+                    enabled,
+                    move || {
+                        on_take(&key_remote);
+                        listed.set(false);
+                        true
+                    },
+                )
                 .child(words(title, move || choice.with(|choice| choice.about.clone())))
                 .child(tick(16.0, chosen))
         };
@@ -84,6 +104,10 @@ where
                 row()
                     .accessibility_label(CARRY_ON)
                     .on_press(move || within.set(true))
+                    .remote_focus_scoped(RemoteNavZone::Session, 250, 0, false, move || {
+                        within.set(true);
+                        true
+                    })
                     .child(words(
                         || SharedString::from(format!("{CARRY_ON}\u{2026}")),
                         || SharedString::from("In a folder of its own"),
@@ -105,6 +129,10 @@ where
             let back = row()
                 .accessibility_label("Back to where the work goes")
                 .on_press(move || within.set(false))
+                .remote_focus_scoped(RemoteNavZone::Session, 0, 0, false, move || {
+                    within.set(false);
+                    true
+                })
                 .child(view().flex_shrink_0().text_color(|| theme().muted_foreground).child(icon(Icon::Back, 14.0)))
                 .child(label(CARRY_ON, Type::Meta).font_weight(STRONG).text_color(|| theme().muted_foreground));
             let all = scroll()
@@ -114,9 +142,29 @@ where
             view().gap_0p5().child(back).child(all)
         };
         let list = move || {
-            let panel =
-                if within.get() { untracked(|| carried().into_element()) } else { untracked(|| top().into_element()) };
-            card(300.0).child(panel)
+            remote_focus_scope(
+                RemoteNavZone::Session,
+                move || listed.get(),
+                true,
+                Some(Rc::new(move || {
+                    if within.get_untracked() {
+                        within.set(false);
+                    } else {
+                        listed.set(false);
+                    }
+                    true
+                })),
+                move || {
+                    let panel = dynamic(move || {
+                        if within.get() {
+                            untracked(|| carried().into_element())
+                        } else {
+                            untracked(|| top().into_element())
+                        }
+                    });
+                    card(300.0).child(panel)
+                },
+            )
         };
         super::motion::animate_popover(
             popover()
@@ -134,7 +182,21 @@ where
                 .align(Align::Start)
                 .offset(px(8.0))
                 .margin(px(tokens::MARGIN))
-                .trigger(chip)
+                .trigger(chip.remote_focus_scoped(
+                    crate::keybindings::RemoteNavZone::Session,
+                    2,
+                    30,
+                    false,
+                    move || {
+                        let next = !listed.get_untracked();
+                        if next {
+                            within.set(false);
+                            on_open();
+                        }
+                        listed.set(next);
+                        true
+                    },
+                ))
                 .child(dynamic(list)),
             Placement::Top,
             Align::Start,

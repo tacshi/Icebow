@@ -1,3 +1,5 @@
+use std::rc::Rc;
+
 use alton_proto::{Call, Key};
 use nsh_base::{MenuButtonItem, PopoverEvent, popover, theme};
 use nsh_core::{desktop::WindowMode, element::desktop::current_window, prelude::*};
@@ -5,11 +7,12 @@ use nsh_core::{desktop::WindowMode, element::desktop::current_window, prelude::*
 use crate::{
     desk::Desk,
     host::{Host, off_thread},
+    keybindings::{RemoteMode, RemoteNavZone, remote_focus_scope},
     looking::Looking,
     ui::{
-        Corner, Icon, Ink, Size, Type, Variant, animate_popover, button, check_option, corner, filling, icon_button,
-        icon_of, ink, label, picker_button, result_frame_with, screen_picture, secret_field, small_icon_button,
-        system_menu, waiting_icon_button,
+        Corner, Icon, Ink, RemoteFocusable, Size, Type, Variant, animate_popover, button, check_option, corner,
+        filling, icon_button, icon_of, ink, label, picker_button, result_frame_with, screen_picture, secret_field,
+        small_icon_button, system_menu, waiting_icon_button,
     },
     unlock,
 };
@@ -67,10 +70,10 @@ pub(crate) fn host_action_name(host: Host) -> SharedString {
 }
 
 /// Shared host list rendered inside the toolbar popover and the in-viewer host switcher.
-fn host_list(desk: Desk, active: Option<Host>, listed: Signal<bool>) -> impl Fn() -> View + Clone + 'static {
+fn host_list(desk: Desk, active: Option<Host>, listed: Signal<bool>) -> impl Fn() -> AnyElement + Clone + 'static {
     move || {
         let computers = move || screen_hosts(desk);
-        let row = move |host: ReadSignal<Host>, _| {
+        let row = move |host: ReadSignal<Host>, idx: ReadSignal<usize>| {
             let host = host.get_untracked();
             let chosen = active.is_some_and(|current| current == host);
             let name = move || host.computer_name();
@@ -78,6 +81,11 @@ fn host_list(desk: Desk, active: Option<Host>, listed: Signal<bool>) -> impl Fn(
             let is_current = move || active.is_none() && desk.current() == host;
             let spoken = move || {
                 if asking() { SharedString::from(format!("{}, its system is asking", name())) } else { name() }
+            };
+            let row_num = idx.get_untracked().min(u8::MAX as usize) as u8;
+            let pick_host = move || {
+                listed.set(false);
+                look_at(desk, host);
             };
             crate::ui::pressable()
                 .flex_row()
@@ -89,9 +97,13 @@ fn host_list(desk: Desk, active: Option<Host>, listed: Signal<bool>) -> impl Fn(
                 .hover(|s| s.bg(|| theme().muted))
                 .test_id(&format!("look-at-screen-{}", host.key()))
                 .accessibility_label(move || Some(spoken()))
-                .on_press(move || {
-                    listed.set(false);
-                    look_at(desk, host);
+                .on_press(pick_host)
+                .remote_focus_scoped(RemoteNavZone::Session, row_num, 0, chosen || row_num == 0, move || {
+                    pick_host();
+                    if let Some(kb) = crate::keybindings::current_keybindings() {
+                        kb.set_remote_mode(RemoteMode::Session);
+                    }
+                    true
                 })
                 .child(view().text_color(|| theme().muted_foreground).child(icon_of(|| Icon::Screen, 13.0)))
                 .child(label(name, Type::Step).flex_1().min_w(px(0.0)).number_of_lines(1))
@@ -112,17 +124,28 @@ fn host_list(desk: Desk, active: Option<Host>, listed: Signal<bool>) -> impl Fn(
                     || view().text_color(|| theme().foreground).child(icon_of(|| Icon::Check, 13.0)),
                 ))
         };
-        view()
-            .w(px(236.0))
-            .p_1p5()
-            .gap_0p5()
-            .rounded(|| corner(Corner::Large))
-            .border_1()
-            .border_color(|| theme().border)
-            .bg(|| theme().card)
-            .shadow_lg()
-            .child(label("Screen", Type::Meta).px_2().py_1().text_color(|| theme().muted_foreground))
-            .child(each(computers, |host: &Host| host.key(), row))
+        remote_focus_scope(
+            RemoteNavZone::Session,
+            move || listed.get(),
+            true,
+            Some(Rc::new(move || {
+                listed.set(false);
+                true
+            })),
+            move || {
+                view()
+                    .w(px(236.0))
+                    .p_1p5()
+                    .gap_0p5()
+                    .rounded(|| corner(Corner::Large))
+                    .border_1()
+                    .border_color(|| theme().border)
+                    .bg(|| theme().card)
+                    .shadow_lg()
+                    .child(label("Screen", Type::Meta).px_2().py_1().text_color(|| theme().muted_foreground))
+                    .child(each(computers, |host: &Host| host.key(), row))
+            },
+        )
     }
 }
 
@@ -136,7 +159,17 @@ pub(crate) fn toolbar_button(desk: Desk) -> impl IntoElement {
             let listed = signal(false);
             let trigger = waiting_icon_button(Icon::Screen, move || button_name(desk), move || any_asking(desk))
                 .test_id("look-at-screen")
-                .selected(move || listed.get());
+                .selected(move || listed.get())
+                .remote_focus_scoped(crate::keybindings::RemoteNavZone::Session, 0, 400, false, move || {
+                    let hosts = untracked(|| screen_hosts(desk));
+                    if hosts.len() == 1 {
+                        listed.set(false);
+                        look_at(desk, hosts[0]);
+                    } else {
+                        listed.update(|now| *now = !*now);
+                    }
+                    true
+                });
             animate_popover(
                 popover()
                     .open(move || Some(listed.get()))

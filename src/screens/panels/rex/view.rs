@@ -28,13 +28,14 @@ pub(super) use super::{
 use crate::{
     desk::Desk,
     host::Host,
-    keybindings::ActionId,
+    keybindings::{ActionId, RemoteNavZone},
     screens::terminal::keys,
     ui::{
-        Corner, INSTANT, Icon, Ink, MinimapPulse, STRONG, Size, SwipeRule, TerminalDockTab, TerminalMiniPane, Type,
-        Variant, action_tooltip, button, compact, corner, hint_on, icon, icon_of, icon_text_button, ink, label, panes,
-        path_line, small, small_icon_button, small_icon_button_of, swipe_committed, swipe_exit, swipe_spring,
-        system_menu, terminal_minimap_hud, terminal_tab_dock, terminal_tab_switcher,
+        Corner, INSTANT, Icon, Ink, MinimapPulse, RemoteFocusable, STRONG, Size, SwipeRule, TerminalDockTab,
+        TerminalMiniPane, Type, Variant, action_tooltip, button, compact, corner, hint_on, icon, icon_of,
+        icon_text_button, ink, label, panes, path_line, small, small_icon_button, small_icon_button_of,
+        swipe_committed, swipe_exit, swipe_spring, system_menu, terminal_minimap_hud, terminal_tab_dock,
+        terminal_tab_switcher,
     },
 };
 
@@ -1088,12 +1089,25 @@ pub(super) fn top_bar_windows_strip(
     on_add: impl Fn() + 'static,
     on_close: impl Fn(RexWindowView) + Clone + 'static,
 ) -> View {
+    let on_add = Rc::new(on_add);
+    let on_add_remote = on_add.clone();
     let add_btn = small_icon_button(Icon::Plus, action_tooltip(|| "New tab".into(), ActionId::TerminalNewTab))
         .size(px(26.0))
         .flex_shrink_0()
         .test_id("rex-pane-add")
         .disabled(adding)
-        .on_press(on_add);
+        .on_press(move || on_add())
+        .remote_focus_scoped_when(
+            RemoteNavZone::Session,
+            0,
+            190,
+            false,
+            move || !adding(),
+            move || {
+                on_add_remote();
+                true
+            },
+        );
 
     if windows.len() <= 1 {
         return view().flex_row().items_center().flex_shrink_0().window_drag(false).child(add_btn);
@@ -1101,8 +1115,9 @@ pub(super) fn top_bar_windows_strip(
 
     let titles = disambiguate_window_titles(&windows);
     let tabs =
-        windows.into_iter().zip(titles).map(move |(win, title)| {
+        windows.into_iter().zip(titles).enumerate().map(move |(idx, (win, title))| {
             let is_selected = win.contains_block(&active_block_id);
+            let order = (100 + idx * 10).min(185) as u16;
             let state = win.aggregate_state();
             let title_shared = SharedString::from(title.clone());
             let spoken = SharedString::from(format!("{title}, {}", state.label()));
@@ -1110,9 +1125,13 @@ pub(super) fn top_bar_windows_strip(
             let test_key = format!("rex-pane-tab-{tab_id}");
             let close_key = format!("rex-pane-close-{tab_id}");
             let pick_target = win.primary_pane().map(|p| p.target.clone());
+            let pick_target_remote = pick_target.clone();
             let close_window = win;
+            let close_window_remote = close_window.clone();
             let on_select = on_select.clone();
+            let on_select_remote = on_select.clone();
             let on_close = on_close.clone();
+            let on_close_remote = on_close.clone();
 
             let lead = match state {
                 RexRowState::Blocked | RexRowState::Working | RexRowState::Error => {
@@ -1127,7 +1146,11 @@ pub(super) fn top_bar_windows_strip(
             let close_btn = small_icon_button(Icon::Close, move || close_tip.into())
                 .size(px(20.0))
                 .test_id(&close_key)
-                .on_press(move || on_close(close_window.clone()));
+                .on_press(move || on_close(close_window.clone()))
+                .remote_focus_scoped(RemoteNavZone::Session, 0, order + 5, false, move || {
+                    on_close_remote(close_window_remote.clone());
+                    true
+                });
 
             base_tab()
                 .selected(is_selected)
@@ -1156,6 +1179,12 @@ pub(super) fn top_bar_windows_strip(
                     if let Some(ref target) = pick_target {
                         on_select(target.clone());
                     }
+                })
+                .remote_focus_scoped(RemoteNavZone::Session, 0, order, false, move || {
+                    if let Some(ref target) = pick_target_remote {
+                        on_select_remote(target.clone());
+                    }
+                    true
                 })
                 .child(lead)
                 .child(
@@ -1445,19 +1474,36 @@ pub(super) fn context_strip_view(
 
     let desktop_continue = on_continue.clone();
     let continue_btn = (is_desktop() && show_continue).then(move || {
+        let desktop_continue_remote = desktop_continue.clone();
         icon_text_button(Variant::Ghost, Size::Xs, Icon::MessageForward, "Continue")
             .accessibility_label(|| Some("Continue in Alton".into()))
             .child(hint_on("Continue in Alton", Placement::Bottom))
             .test_id("rex-continue-alton")
             .on_press(move || desktop_continue())
+            .remote_focus_scoped(RemoteNavZone::Session, 1, 100, true, move || {
+                desktop_continue_remote();
+                true
+            })
     });
 
     let desktop_reconnect = on_reconnect.clone();
     let refresh_btn = is_desktop().then(move || {
+        let desktop_reconnect_remote = desktop_reconnect.clone();
         small_icon_button(Icon::Refresh, || "Reconnect terminal stream".into())
             .test_id("rex-refresh-pane")
             .disabled(move || loading)
             .on_press(move || desktop_reconnect())
+            .remote_focus_scoped_when(
+                RemoteNavZone::Session,
+                1,
+                120,
+                false,
+                move || !loading,
+                move || {
+                    desktop_reconnect_remote();
+                    true
+                },
+            )
     });
 
     let split_sep = is_desktop().then(|| {
@@ -1472,26 +1518,62 @@ pub(super) fn context_strip_view(
 
     let desktop_split_r = on_split_right.clone();
     let split_right_btn = is_desktop().then(move || {
+        let desktop_split_r_remote = desktop_split_r.clone();
         small_icon_button(Icon::SideBySide, action_tooltip(|| "Split right".into(), ActionId::StageSplitTerminal))
             .test_id("rex-split-right")
             .disabled(adding_pane)
             .on_press(move || desktop_split_r())
+            .remote_focus_scoped_when(
+                RemoteNavZone::Session,
+                1,
+                140,
+                false,
+                move || !adding_pane(),
+                move || {
+                    desktop_split_r_remote();
+                    true
+                },
+            )
     });
 
     let desktop_split_d = on_split_down.clone();
     let split_down_btn = is_desktop().then(move || {
+        let desktop_split_d_remote = desktop_split_d.clone();
         small_icon_button(Icon::Stacked, action_tooltip(|| "Split down".into(), ActionId::StageSplitTerminalDown))
             .test_id("rex-split-down")
             .disabled(adding_pane)
             .on_press(move || desktop_split_d())
+            .remote_focus_scoped_when(
+                RemoteNavZone::Session,
+                1,
+                160,
+                false,
+                move || !adding_pane(),
+                move || {
+                    desktop_split_d_remote();
+                    true
+                },
+            )
     });
 
     let desktop_float = on_float_pane;
     let float_btn = is_desktop().then(move || {
+        let desktop_float_remote = desktop_float.clone();
         small_icon_button(Icon::FloatPane, || "Float pane".into())
             .test_id("rex-float-pane")
             .disabled(move || !can_float)
             .on_press(move || desktop_float())
+            .remote_focus_scoped_when(
+                RemoteNavZone::Session,
+                1,
+                180,
+                false,
+                move || can_float,
+                move || {
+                    desktop_float_remote();
+                    true
+                },
+            )
     });
 
     let mobile_copy_btn = (!is_desktop()).then(move || {
@@ -1638,11 +1720,16 @@ pub(super) fn blocked_attention_banner(caption: String, mode: BlockedMode, callb
                 .min_w(px(0.0))
                 .text_color(|| ink(Ink::AttentionText)),
         )
-        .child(
+        .child({
+            let dismiss_remote = dismiss_cb.clone();
             small_icon_button(Icon::Close, || "Dismiss attention banner".into())
                 .test_id("rex-attention-dismiss")
-                .on_press(move || dismiss_cb()),
-        );
+                .on_press(move || dismiss_cb())
+                .remote_focus_scoped(RemoteNavZone::Session, 2, 900, false, move || {
+                    dismiss_remote();
+                    true
+                })
+        });
 
     let mode_for_body = mode;
     let body = dynamic(move || {
@@ -1654,7 +1741,9 @@ pub(super) fn blocked_attention_banner(caption: String, mode: BlockedMode, callb
 
         if matches!(mode_for_body, BlockedMode::Auth) {
             let focus_cb = callbacks.on_focus_terminal.clone();
+            let focus_remote = focus_cb.clone();
             let cancel_cb = callbacks.on_write_raw.clone();
+            let cancel_remote = cancel_cb.clone();
             return view()
                 .flex_row()
                 .flex_wrap()
@@ -1663,13 +1752,28 @@ pub(super) fn blocked_attention_banner(caption: String, mode: BlockedMode, callb
                 .child(
                     button(Variant::Primary, btn_size, "Type in terminal")
                         .test_id("rex-auth-focus")
-                        .on_press(move || focus_cb()),
+                        .on_press(move || focus_cb())
+                        .remote_focus_ring_scoped_when(
+                            RemoteNavZone::Session,
+                            3,
+                            10,
+                            true,
+                            || true,
+                            move || {
+                                focus_remote();
+                                true
+                            },
+                        ),
                 )
                 .child(
                     button(Variant::Danger, btn_size, "Cancel (^C)")
                         .test_id("rex-quick-ctrl-c")
                         .accessibility_label(|| Some("Cancel with Control C".into()))
-                        .on_press(move || cancel_cb("\u{0003}")),
+                        .on_press(move || cancel_cb("\u{0003}"))
+                        .remote_focus_scoped(RemoteNavZone::Session, 3, 20, false, move || {
+                            cancel_remote("\u{0003}");
+                            true
+                        }),
                 );
         }
 
@@ -1679,7 +1783,9 @@ pub(super) fn blocked_attention_banner(caption: String, mode: BlockedMode, callb
             let mut row = view().flex_row().flex_wrap().items_center().gap_2();
             for (idx, opt) in options.iter().enumerate() {
                 let select_cb = callbacks.on_select_choice.clone();
+                let select_remote = select_cb.clone();
                 let action = opt.action.clone();
+                let action_remote = action.clone();
                 let title = if opt.label.starts_with("Send ") {
                     opt.label.clone()
                 } else {
@@ -1687,32 +1793,58 @@ pub(super) fn blocked_attention_banner(caption: String, mode: BlockedMode, callb
                 };
                 let spoken = SharedString::from(opt.spoken.clone());
                 let variant = if opt.is_primary { Variant::Primary } else { Variant::Default };
+                let order = (10 + idx * 10).min(u16::MAX as usize) as u16;
                 row = row.child(
                     button(variant, btn_size, title)
                         .test_id(&format!("rex-choice-{idx}"))
                         .accessibility_label(move || Some(spoken.clone()))
-                        .on_press(move || select_cb(&action)),
+                        .on_press(move || select_cb(&action))
+                        .remote_focus_ring_scoped_when(
+                            RemoteNavZone::Session,
+                            3,
+                            order,
+                            opt.is_primary,
+                            || true,
+                            move || {
+                                select_remote(&action_remote);
+                                true
+                            },
+                        ),
                 );
             }
             let esc_cb = callbacks.on_write_raw.clone();
+            let esc_remote = esc_cb.clone();
             let ctrl_c_cb = callbacks.on_write_raw.clone();
+            let ctrl_c_remote = ctrl_c_cb.clone();
             return row
                 .child(
                     button(Variant::Ghost, btn_size, "Reply\u{2026}")
                         .test_id("rex-reply-toggle")
-                        .on_press(move || force_reply.set(true)),
+                        .on_press(move || force_reply.set(true))
+                        .remote_focus_scoped(RemoteNavZone::Session, 3, 200, false, move || {
+                            force_reply.set(true);
+                            true
+                        }),
                 )
                 .child(
                     button(Variant::Ghost, btn_size, "Esc")
                         .test_id("rex-quick-esc")
                         .accessibility_label(|| Some("Send Escape".into()))
-                        .on_press(move || esc_cb("\x1b")),
+                        .on_press(move || esc_cb("\x1b"))
+                        .remote_focus_scoped(RemoteNavZone::Session, 3, 210, false, move || {
+                            esc_remote("\x1b");
+                            true
+                        }),
                 )
                 .child(
                     button(Variant::Danger, btn_size, "Ctrl+C")
                         .test_id("rex-quick-ctrl-c")
                         .accessibility_label(|| Some("Send Control C".into()))
-                        .on_press(move || ctrl_c_cb("\u{0003}")),
+                        .on_press(move || ctrl_c_cb("\u{0003}"))
+                        .remote_focus_scoped(RemoteNavZone::Session, 3, 220, false, move || {
+                            ctrl_c_remote("\u{0003}");
+                            true
+                        }),
                 );
         }
 

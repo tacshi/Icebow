@@ -13,10 +13,13 @@ use super::inbox::{acted_on, at_work, face, gone, needs_you};
 use crate::{
     desk::{Desk, begun},
     host::Host,
-    keybindings::ActionId,
+    keybindings::{ActionId, RemoteNavZone},
     screens::panels::rex,
     timeline::Glimpse,
-    ui::{Face, Glanced, Icon, Ink, Spot, action_tooltip, bindable, glance, glanced, glides, ink, sidebar_icon_button},
+    ui::{
+        Face, Glanced, Icon, Ink, RemoteFocusable, Spot, action_tooltip, bindable, glance, glanced, glides, ink,
+        sidebar_icon_button,
+    },
 };
 
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
@@ -99,6 +102,7 @@ pub(super) fn button(desk: Desk, on_sidebar: impl Fn() -> bool + Copy + 'static)
             let base =
                 move || SharedString::from(if desk.glancing() { "Close Glance" } else { "Glance at the sessions" });
             let name = action_tooltip(base, ActionId::NavGlance);
+            let toggle_glance = move || desk.set_glancing(!untracked(|| desk.glancing()));
             let trigger = sidebar_icon_button(Icon::Glance, name, on_sidebar);
             bindable(
                 ActionId::NavGlance,
@@ -111,7 +115,11 @@ pub(super) fn button(desk: Desk, on_sidebar: impl Fn() -> bool + Copy + 'static)
                                 .text_color(|| theme().foreground)
                         },
                     )
-                    .on_press(move || desk.set_glancing(!untracked(|| desk.glancing()))),
+                    .on_press(toggle_glance)
+                    .remote_focus_scoped(RemoteNavZone::Sidebar, 0, 20, true, move || {
+                        toggle_glance();
+                        true
+                    }),
             )
         },
     )

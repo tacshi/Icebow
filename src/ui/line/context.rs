@@ -1,18 +1,25 @@
 //! Quiet context window progress ring, Compact popover/sheet, and dismissible high-context nudge
 //! bar for the composer Line.
 
+use std::rc::Rc;
+
 use alton_proto::{CompactMode, ContextUsage};
 use nsh_base::{ButtonElement, PopoverEvent, dialog, input, popover, theme};
 use nsh_core::{ModalPresentation, SheetDetent, color::Rgba, element::ImageSrc, prelude::*};
 
 use super::menu::card;
-use crate::ui::{
-    button::{BarButton, Size as ButtonSize, Variant, button, focus_ring, hint_on, small_icon_button},
-    icons::{Icon, data_url},
-    layout::{PageBar, stack, stacked},
-    motion,
-    text::{STRONG, Type, label},
-    tokens::{self, Corner, Ink},
+use crate::{
+    keybindings::{RemoteNavZone, remote_focus_scope},
+    ui::{
+        button::{
+            BarButton, RemoteFocusable, Size as ButtonSize, Variant, button, focus_ring, hint_on, small_icon_button,
+        },
+        icons::{Icon, data_url},
+        layout::{PageBar, stack, stacked},
+        motion,
+        text::{STRONG, Type, label},
+        tokens::{self, Corner, Ink},
+    },
 };
 
 const POPOVER_W: f32 = 276.0;
@@ -262,13 +269,35 @@ fn popover_body(
             button(Variant::Primary, ButtonSize::Sm, || SharedString::from("Compact now"))
                 .test_id("compact-now")
                 .disabled(working)
-                .on_press(move || on_run(CompactMode::Auto)),
+                .on_press(move || on_run(CompactMode::Auto))
+                .remote_focus_ring_scoped_when(
+                    RemoteNavZone::Session,
+                    0,
+                    0,
+                    true,
+                    move || !working(),
+                    move || {
+                        on_run(CompactMode::Auto);
+                        true
+                    },
+                ),
         )
         .child(
             button(Variant::Ghost, ButtonSize::Sm, || SharedString::from("Compact & reset"))
                 .test_id("compact-reset")
                 .disabled(working)
-                .on_press(move || on_run(CompactMode::FreshHandoff)),
+                .on_press(move || on_run(CompactMode::FreshHandoff))
+                .remote_focus_scoped_when(
+                    RemoteNavZone::Session,
+                    0,
+                    10,
+                    false,
+                    move || !working(),
+                    move || {
+                        on_run(CompactMode::FreshHandoff);
+                        true
+                    },
+                ),
         );
 
     let busy_note = when(working, move || {
@@ -334,7 +363,16 @@ where
                 .into_element();
         }
 
-        let trigger = trigger_chip(snapshot, move || open.get());
+        let trigger = trigger_chip(snapshot, move || open.get()).remote_focus_scoped(
+            crate::keybindings::RemoteNavZone::Session,
+            2,
+            50,
+            false,
+            move || {
+                open.update(|now| *now = !*now);
+                true
+            },
+        );
         motion::animate_popover(
             popover()
                 .open(move || Some(open.get()))
@@ -348,7 +386,18 @@ where
                 .offset(px(8.0))
                 .margin(px(tokens::MARGIN))
                 .trigger(trigger)
-                .child(card(POPOVER_W).p_3().child(popover_body(snapshot, focus, run))),
+                .child(dynamic(move || {
+                    remote_focus_scope(
+                        RemoteNavZone::Session,
+                        move || open.get(),
+                        true,
+                        Some(Rc::new(move || {
+                            open.set(false);
+                            true
+                        })),
+                        move || card(POPOVER_W).p_3().child(popover_body(snapshot, focus, run)),
+                    )
+                })),
             Placement::Top,
             Align::End,
         )

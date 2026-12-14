@@ -41,13 +41,13 @@ use super::{
 use crate::{
     desk::{Desk, DeskRequest},
     host::Host,
-    keybindings::{ActionId, RemoteMode, RemoteNavHandlers, RemoteNavPriority, RemoteNavZone},
+    keybindings::{ActionId, RemoteMode, RemoteNavHandlers, RemoteNavPriority, RemoteNavZone, remote_focus_scope},
     stage::SurfaceId,
     ui::{
-        BarTitle, HostGlowInput, Icon, Ink, LineField, OpenLink, PaneSwipes, QuoteCover, STRONG, Top, Type,
-        action_tooltip, away_mark, bar, bar_row, bindable, border_glow, controller_connected_banner, for_form, frame,
-        frame_with_sub, frame_with_swipes, hint_on, ink, label, leave_room_underneath, list_head, panes, pressable,
-        provide_keyboard_accessory, quick_bind_overlay, remote_connected_banner, remote_hud_overlay,
+        BarTitle, HostGlowInput, Icon, Ink, LineField, OpenLink, PaneSwipes, QuoteCover, RemoteFocusable, STRONG, Top,
+        Type, action_tooltip, away_mark, bar, bar_row, bindable, border_glow, controller_connected_banner, for_form,
+        frame, frame_with_sub, frame_with_swipes, hint_on, ink, label, leave_room_underneath, list_head, panes,
+        pressable, provide_keyboard_accessory, quick_bind_overlay, remote_connected_banner, remote_hud_overlay,
         remote_mode_hint_strip, remote_mode_pill, resolve_glow, side_list, side_search, sidebar_icon_button,
         small_icon_button, stack, stacked, steps_aside, toast, way_button,
     },
@@ -247,12 +247,17 @@ fn sidebar_controls(
     let base =
         move || SharedString::from(if desk.side() { "Hide the list of sessions" } else { "Show the list of sessions" });
     let name = action_tooltip(base, ActionId::NavSidebar);
+    let toggle_side = move || glance::toggle_side(desk);
     let side = bindable(
         ActionId::NavSidebar,
         sidebar_icon_button(Icon::Sidebar, name, on_sidebar)
             .accessibility_label(move || Some(base()))
             .test_id("toggle-sessions")
-            .on_press(move || glance::toggle_side(desk)),
+            .on_press(toggle_side)
+            .remote_focus_scoped(RemoteNavZone::Sidebar, 0, 10, false, move || {
+                toggle_side();
+                true
+            }),
     );
     view()
         .flex_row()
@@ -289,11 +294,25 @@ fn top(
             None => BarTitle::plain("Alton"),
         }
     };
-    let way = move |go: Go, glyph: Icon, name: &'static str, key: &str, action: ActionId| {
-        bindable(action, way_button(glyph, name, move || ways.can(go)).test_id(key).on_press(move || ways.go(go)))
+    let way = move |go: Go, glyph: Icon, name: &'static str, key: &str, action: ActionId, order: u16| {
+        let on_go = move || ways.go(go);
+        bindable(
+            action,
+            way_button(glyph, name, move || ways.can(go)).test_id(key).on_press(on_go).remote_focus_scoped_when(
+                RemoteNavZone::Session,
+                0,
+                order,
+                false,
+                move || ways.can(go),
+                move || {
+                    on_go();
+                    true
+                },
+            ),
+        )
     };
-    let back = way(Go::Back, Icon::ChevronLeft, "Back", "go-back", ActionId::NavBack);
-    let forward = way(Go::Forward, Icon::ChevronRight, "Forward", "go-forward", ActionId::NavForward);
+    let back = way(Go::Back, Icon::ChevronLeft, "Back", "go-back", ActionId::NavBack, 10);
+    let forward = way(Go::Forward, Icon::ChevronRight, "Forward", "go-forward", ActionId::NavForward, 20);
     let arrows = view().flex_row().items_center().child(back).child(forward);
     // New session and Search top the list beside the open session, and are hidden with it; only a
     // window with no room for that list has them in its bar.
@@ -302,11 +321,16 @@ fn top(
             move || desk.has_sessions(),
             move || {
                 let named = action_tooltip(|| "Search sessions".into(), ActionId::SessionSearch);
+                let do_search = move || open_search(desk, finder);
                 bindable(
                     ActionId::SessionSearch,
                     small_icon_button(Icon::Search, named)
                         .test_id("search-sessions")
-                        .on_press(move || open_search(desk, finder)),
+                        .on_press(do_search)
+                        .remote_focus_scoped(RemoteNavZone::Session, 0, 50, false, move || {
+                            do_search();
+                            true
+                        }),
                 )
             },
         );
@@ -321,6 +345,7 @@ fn top(
     });
     let screen = looking::toolbar_button(desk);
     let gear = (!panes()).then(|| {
+        let open_settings = move || open.set(Some(settings::first(desk)));
         view()
             .flex_row()
             .items_center()
@@ -330,16 +355,25 @@ fn top(
                 small_icon_button(Icon::Settings, action_tooltip(|| "Settings".into(), ActionId::NavSettings))
                     .accessibility_label(|| Some("Settings".into()))
                     .test_id("open-settings")
-                    .on_press(move || open.set(Some(settings::first(desk)))),
+                    .on_press(open_settings)
+                    .remote_focus_scoped(RemoteNavZone::Session, 0, 700, false, move || {
+                        open_settings();
+                        true
+                    }),
             ))
             .child(when(
                 move || desk.current().github_shown(),
                 move || {
+                    let open_gh = move || github::open_default(desk.current(), ways.gh);
                     bindable(
                         ActionId::NavGitHub,
                         small_icon_button(Icon::PullRequest, action_tooltip(|| "GitHub".into(), ActionId::NavGitHub))
                             .test_id("open-github")
-                            .on_press(move || github::open_default(desk.current(), ways.gh)),
+                            .on_press(open_gh)
+                            .remote_focus_scoped(RemoteNavZone::Session, 0, 710, false, move || {
+                                open_gh();
+                                true
+                            }),
                     )
                 },
             ))
@@ -403,12 +437,20 @@ fn new_button(
         move || {
             let label = move || new_session_label(desk, rex_open);
             let name = action_tooltip(label, ActionId::SessionNew);
+            let do_new = move || new_session(desk, field, composing, rex_open);
             bindable(
                 ActionId::SessionNew,
                 sidebar_icon_button(Icon::Compose, name, on_sidebar)
                     .accessibility_label(move || Some(label()))
                     .test_id("new-session")
-                    .on_press(move || new_session(desk, field, composing, rex_open)),
+                    .on_press(do_new)
+                    .remote_focus_scoped(RemoteNavZone::Sidebar, 0, 30, false, move || {
+                        do_new();
+                        if let Some(kb) = crate::keybindings::current_keybindings() {
+                            kb.set_remote_mode(RemoteMode::Session);
+                        }
+                        true
+                    }),
             )
         },
     )
@@ -421,6 +463,7 @@ fn new_rex_button(desk: Desk, rex_open: rex::Open, on_sidebar: impl Fn() -> bool
         move || any_rex_shown(desk),
         move || {
             let creating = move || rex_open.is_creating();
+            let do_rex = move || start_new_rex(desk, rex_open);
             sidebar_icon_button(Icon::RexNew, || "New Rex session".into(), on_sidebar)
                 .accessibility_label(|| Some("New Rex session".into()))
                 .test_id("new-rex-pane")
@@ -428,7 +471,14 @@ fn new_rex_button(desk: Desk, rex_open: rex::Open, on_sidebar: impl Fn() -> bool
                     s.bg(move || if on_sidebar() { ink(Ink::SidebarAccent) } else { theme().muted })
                         .text_color(|| theme().foreground)
                 })
-                .on_press(move || start_new_rex(desk, rex_open))
+                .on_press(do_rex)
+                .remote_focus_scoped(RemoteNavZone::Sidebar, 0, 40, false, move || {
+                    do_rex();
+                    if let Some(kb) = crate::keybindings::current_keybindings() {
+                        kb.set_remote_mode(RemoteMode::Session);
+                    }
+                    true
+                })
         },
     )
 }
@@ -549,7 +599,13 @@ fn screen(desk: Desk, open: Open, ways: Ways) -> impl IntoElement {
     }
     let composer_blocked =
         move || ways.covered() || ways.rex.is_active() || desk.keybindings().remote_hud_open() || right_stage.is_full();
-    let line = composer::bar(desk, field, ways.gh, composing, composer_blocked, phone, phone.then(|| bars.dock()));
+    let line = remote_focus_scope(
+        RemoteNavZone::Session,
+        move || !composer_blocked(),
+        false,
+        None,
+        move || composer::bar(desk, field, ways.gh, composing, composer_blocked, phone, phone.then(|| bars.dock())),
+    );
     if !(is_desktop() && panes()) {
         desk.set_glancing(false);
     }
@@ -998,7 +1054,10 @@ fn screen(desk: Desk, open: Open, ways: Ways) -> impl IntoElement {
         frame_with_swipes(top, side, pane, move || beside(desk), docked_stage, stage_full, trouble, line, cover, swipes)
     } else if panes() {
         let side_shown = move || beside(desk) && !stage_full() && !ways.full_result();
-        let lead = sidebar_controls(desk, field, ways.composing, ways.rex, side_shown).into_element();
+        let chrome_active = move || !desk.glancing() && !stage_full() && !ways.over();
+        let lead = remote_focus_scope(RemoteNavZone::Sidebar, chrome_active, false, None, move || {
+            sidebar_controls(desk, field, ways.composing, ways.rex, side_shown)
+        });
         let remote_pill =
             remote_mode_pill(desk.keybindings(), is_new_session, move || right_stage.is_open(), cycle_remote_mode)
                 .into_element();
@@ -1008,9 +1067,18 @@ fn screen(desk: Desk, open: Open, ways: Ways) -> impl IntoElement {
                 && desk.keybindings().remote_prompt().is_none()
                 && desk.keybindings().pad_prompt().is_none()
         });
-        let right_bar = top(desk, field, open, ways, finder, terminal_host, remote_pill, true);
+        let right_bar = remote_focus_scope(RemoteNavZone::Session, chrome_active, false, None, move || {
+            top(desk, field, open, ways, finder, terminal_host, remote_pill, true)
+        });
         let pane = glance::over(desk, ways.rex, pane(desk, field, ways.gh, ways.rex, composing, open));
         let (groups, folds) = desktop_inbox(desk, ways.rex, move || ways.palette.set(Some(palette::Mode::Repos)));
+        let foot = remote_focus_scope(
+            RemoteNavZone::Sidebar,
+            move || side_shown() && chrome_active(),
+            false,
+            None,
+            move || side_foot(desk, open, ways.gh),
+        );
         let side = view()
             .flex_1()
             .min_h(px(0.0))
@@ -1021,7 +1089,7 @@ fn screen(desk: Desk, open: Open, ways: Ways) -> impl IntoElement {
                 },
                 |s| s.border_r(px(2.0)).border_color(|| ink(Ink::Live)),
             )
-            .child(side_list(side_head(desk, finder), groups, folds, side_foot(desk, open, ways.gh)));
+            .child(side_list(side_head(desk, finder), groups, folds, foot));
         let line = steps_aside(move || desk.glancing() || ways.rex.is_active(), line);
         let docked_stage = stage::docked(desk, move || beside(desk), field);
         frame_with_sub(
@@ -1046,7 +1114,13 @@ fn screen(desk: Desk, open: Open, ways: Ways) -> impl IntoElement {
                 && desk.keybindings().remote_prompt().is_none()
                 && desk.keybindings().pad_prompt().is_none()
         });
-        let bar = top(desk, field, open, ways, finder, terminal_host, remote_pill, false);
+        let bar = remote_focus_scope(
+            RemoteNavZone::Session,
+            move || !ways.over(),
+            false,
+            None,
+            move || top(desk, field, open, ways, finder, terminal_host, remote_pill, false),
+        );
         let line = steps_aside(move || ways.rex.is_active(), line);
         frame_with_sub(
             Top::Own(bar),
@@ -1188,6 +1262,12 @@ fn rex_blocked_pill(desk: Desk, rex_open: rex::Open) -> impl IntoElement {
         move || {
             let caption = move || SharedString::from(format!("{} Rex blocked", blocked_total.get()));
             let tip = action_tooltip(|| "Open blocked Rex pane".into(), ActionId::NavRex);
+            let open_blocked = move || {
+                let target_host = untracked(|| {
+                    desk.hosts().into_iter().find(|h| h.rex_blocked_count() > 0).unwrap_or_else(|| desk.current())
+                });
+                rex::open_default(desk, target_host, rex_open, true);
+            };
             let pill = pressable()
                 .flex_row()
                 .items_center()
@@ -1201,11 +1281,13 @@ fn rex_blocked_pill(desk: Desk, rex_open: rex::Open) -> impl IntoElement {
                 .hover(|s| s.bg(|| ink(Ink::Attention).opacity(0.2)))
                 .test_id("rex-blocked-pill")
                 .accessibility_label(move || Some(caption()))
-                .on_press(move || {
-                    let target_host = untracked(|| {
-                        desk.hosts().into_iter().find(|h| h.rex_blocked_count() > 0).unwrap_or_else(|| desk.current())
-                    });
-                    rex::open_default(desk, target_host, rex_open, true);
+                .on_press(open_blocked)
+                .remote_focus_scoped(RemoteNavZone::Session, 0, 100, false, move || {
+                    open_blocked();
+                    if let Some(kb) = crate::keybindings::current_keybindings() {
+                        kb.set_remote_mode(RemoteMode::Session);
+                    }
+                    true
                 })
                 .child(hint_on(tip, Placement::Bottom))
                 .child(view().size(px(6.0)).rounded_full().bg(|| ink(Ink::Attention)))

@@ -9,7 +9,7 @@ use nsh_core::{element::IntoChild, geometry::Axis, keymap::When, prelude::*};
 
 use self::rows::{card, note};
 use super::{
-    button::{focus_ring, glyph_tile, icon_button},
+    button::{RemoteFocusable, focus_ring, glyph_tile, icon_button},
     icons::{Icon, icon},
     layout::quiet_search,
     motion,
@@ -180,7 +180,15 @@ pub fn settings_frame<B>(
         .border_b(px(1.0))
         .border_color(|| theme().border)
         .child(crumbs)
-        .child(icon_button(Icon::Close, "Close Settings").on_press(on_close));
+        .child(icon_button(Icon::Close, "Close Settings").on_press(on_close).remote_focus_in_trap(
+            0,
+            900,
+            false,
+            move || {
+                on_close();
+                true
+            },
+        ));
     let held = scroll()
         .flex_1()
         .keyboard_dismiss_mode(KeyboardDismissMode::Interactive)
@@ -251,9 +259,14 @@ fn part_tab(
     on_show: impl Fn(&'static str) + Copy + 'static,
 ) -> impl IntoElement {
     let chosen = move || shown() == part.key;
+    let initial_chosen = untracked(chosen);
     tab()
         .selected(chosen)
         .on_press(move || on_show(part.key))
+        .remote_focus_in_trap(1, 0, initial_chosen, move || {
+            on_show(part.key);
+            true
+        })
         .flex_row()
         .flex_shrink_0()
         .items_center()
@@ -301,6 +314,10 @@ fn beside(
                 Some(SharedString::from(format!("{}: {}", current.name, current.detail)))
             })
             .on_press(on_status)
+            .remote_focus_in_trap(0, 0, false, move || {
+                on_status();
+                true
+            })
             .child(
                 view()
                     .size(px(28.0))

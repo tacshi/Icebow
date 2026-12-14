@@ -2,18 +2,21 @@
 //! (*Work on issue*, *Brainstorm / Plan*, *Review PR*, *Carry on / Fix*, *Resolve conflicts*,
 //! `expectedHeadSha`-verified *Merge PR*, and, once merged, *Delete branch* and *Revert*).
 
+use std::rc::Rc;
+
 use alton_proto::{CheckRollup, GitHubKind, Mergeability, ProjectId, PullSummary, ReviewDecision};
 use nsh_base::theme;
 use nsh_core::prelude::*;
 
 use crate::{
     host::Host,
+    keybindings::{RemoteNavZone, remote_focus_scope},
     timeline,
     ui::{
-        BarButton, GH_READING, GitHubTone, Icon, PageBar, Pick, PickStyle, SegmentedStyle, SwipeRule, Type, for_form,
-        gh_badge, gh_item_row, gh_meta_pill, gh_search_input, glides, label, note, panes, pick as pick_one,
-        result_frame_with, result_sheet_stack, segmented, sheet_page_body, small_icon_button, stacked, swipe_committed,
-        swipe_spring,
+        BarButton, GH_READING, GitHubTone, Icon, PageBar, Pick, PickStyle, RemoteFocusable, SegmentedStyle, SwipeRule,
+        Type, for_form, gh_badge, gh_item_row, gh_meta_pill, gh_search_input, glides, label, note, panes,
+        pick as pick_one, result_frame_with, result_sheet_stack, segmented, sheet_page_body, small_icon_button,
+        stacked, swipe_committed, swipe_spring,
     },
 };
 
@@ -50,7 +53,12 @@ pub(super) fn screen(host: Host, open: Open) -> impl IntoElement {
                 dynamic(move || (heads_in_bar() && !empty.get()).then(|| untracked(|| heads(host, open, false))));
             let tools = move || {
                 (!empty.get()).then(|| {
-                    small_icon_button(Icon::Refresh, || "Refresh GitHub".into()).on_press(move || open.refresh(host))
+                    small_icon_button(Icon::Refresh, || "Refresh GitHub".into())
+                        .on_press(move || open.refresh(host))
+                        .remote_focus_in_trap(0, 800, false, move || {
+                            open.refresh(host);
+                            true
+                        })
                 })
             };
             let tools = dynamic(tools);
@@ -67,15 +75,26 @@ pub(super) fn screen(host: Host, open: Open) -> impl IntoElement {
                     })
                 });
             let of = SharedString::default();
-            result_frame_with(
-                Icon::PullRequest,
-                "GitHub",
-                of,
-                Some(middle),
-                move || open.back(host),
-                tools,
-                Vec::new(),
-                body,
+            remote_focus_scope(
+                RemoteNavZone::Session,
+                move || open.is_open(),
+                true,
+                Some(Rc::new(move || {
+                    open.back(host);
+                    true
+                })),
+                move || {
+                    result_frame_with(
+                        Icon::PullRequest,
+                        "GitHub",
+                        of,
+                        Some(middle),
+                        move || open.back(host),
+                        tools,
+                        Vec::new(),
+                        body,
+                    )
+                },
             )
         },
     )

@@ -15,8 +15,11 @@ use serde_json::{Value, json};
 use crate::{
     desk::Desk,
     host::Host,
+    keybindings::RemoteNavZone,
     stage::{Presentation, Surface, SurfaceContext, SurfaceId, SurfaceScope, SurfaceSpec},
-    ui::{Corner, INSTANT, Icon, Size, Type, Variant, button, corner, icon_of, label, small_icon_button},
+    ui::{
+        Corner, INSTANT, Icon, RemoteFocusable, Size, Type, Variant, button, corner, icon_of, label, small_icon_button,
+    },
 };
 
 mod localhost;
@@ -973,38 +976,65 @@ impl Surface for PreviewSurface {
         let back_btn = compact_nav(
             small_icon_button(Icon::ArrowLeft, || "Back".into())
                 .disabled(move || !can_go_back.get())
-                .on_press(move || web_ref.go_back()),
+                .on_press(move || web_ref.go_back())
+                .remote_focus_scoped_when(
+                    RemoteNavZone::Stage,
+                    0,
+                    10,
+                    false,
+                    move || can_go_back.get(),
+                    move || {
+                        web_ref.go_back();
+                        true
+                    },
+                ),
         );
 
         let fwd_btn = compact_nav(
             small_icon_button(Icon::ArrowRight, || "Forward".into())
                 .disabled(move || !can_go_forward.get())
-                .on_press(move || web_ref.go_forward()),
+                .on_press(move || web_ref.go_forward())
+                .remote_focus_scoped_when(
+                    RemoteNavZone::Stage,
+                    0,
+                    20,
+                    false,
+                    move || can_go_forward.get(),
+                    move || {
+                        web_ref.go_forward();
+                        true
+                    },
+                ),
         );
 
+        let do_reload = move || {
+            if loading.get_untracked() {
+                web_ref.stop_loading();
+            } else {
+                error_msg.set(None);
+                if let Some(open) = stage.opened_preview()
+                    && open.host.elsewhere()
+                    && let Some(remote_port) = open.remote_port
+                    && !open.host.has_tunnel_to(remote_port)
+                {
+                    if let Err(why) =
+                        stage.open_preview_in_stage(open.host, open.session, &open.logical_url, false, None)
+                    {
+                        error_msg.set(Some(why));
+                    }
+                } else {
+                    web_ref.reload();
+                }
+            }
+        };
         let reload_btn = compact_nav(
             small_icon_button(Icon::Refresh, move || {
                 if loading.get() { "Stop loading".into() } else { "Reload preview".into() }
             })
-            .on_press(move || {
-                if loading.get_untracked() {
-                    web_ref.stop_loading();
-                } else {
-                    error_msg.set(None);
-                    if let Some(open) = stage.opened_preview()
-                        && open.host.elsewhere()
-                        && let Some(remote_port) = open.remote_port
-                        && !open.host.has_tunnel_to(remote_port)
-                    {
-                        if let Err(why) =
-                            stage.open_preview_in_stage(open.host, open.session, &open.logical_url, false, None)
-                        {
-                            error_msg.set(Some(why));
-                        }
-                    } else {
-                        web_ref.reload();
-                    }
-                }
+            .on_press(do_reload)
+            .remote_focus_scoped(RemoteNavZone::Stage, 0, 30, true, move || {
+                do_reload();
+                true
             }),
         );
 
@@ -1067,6 +1097,14 @@ impl Surface for PreviewSurface {
         let picking = self.picking;
         let error_count = self.error_count;
 
+        let toggle_pick = move || {
+            let next = !picking.get_untracked();
+            picking.set(next);
+            web_ref.inject_java_script(format!(
+                "window.__altonPreview && window.__altonPreview.setPicking({});",
+                if next { "true" } else { "false" }
+            ));
+        };
         let pick_btn =
             crate::ui::pressable()
                 .flex_row()
@@ -1090,19 +1128,45 @@ impl Surface for PreviewSurface {
                     }))
                 })
                 .test_id("preview-pick-element")
-                .on_press(move || {
-                    let next = !picking.get_untracked();
-                    picking.set(next);
-                    web_ref.inject_java_script(format!(
-                        "window.__altonPreview && window.__altonPreview.setPicking({});",
-                        if next { "true" } else { "false" }
-                    ));
+                .on_press(toggle_pick)
+                .remote_focus_scoped(RemoteNavZone::Stage, 0, 520, false, move || {
+                    toggle_pick();
+                    true
                 })
                 .child(icon_of(|| Icon::Crosshair, 13.0));
 
         let errors_btn = when(
             move || error_count.get() > 0,
             move || {
+                let quote_errors = move || {
+                    let Some(open) = stage.opened_preview() else { return };
+                    let Some(session) = open.session.clone().or_else(|| open.host.open_session().map(|s| s.id)) else {
+                        return;
+                    };
+                    let logical_url = open.logical_url.clone();
+                    let host = open.host;
+                    drop(spawn(async move {
+                        let script = "window.__altonPreview ? window.__altonPreview.console({ level: 'all', clear: false }) : { entries: [] }";
+                        if let Ok(eval) = web_ref.evaluate(script, eval_options()).await {
+                            let errors: Vec<Value> = eval
+                                .value
+                                .get("entries")
+                                .and_then(Value::as_array)
+                                .map(|arr| {
+                                    arr.iter()
+                                        .filter(|e| matches!(e["level"].as_str(), Some("error" | "network")))
+                                        .cloned()
+                                        .collect()
+                                })
+                                .unwrap_or_default();
+                            if !errors.is_empty() {
+                                let quote = format_errors_quote(&errors, &logical_url);
+                                host.ask_about(&session, quote);
+                                after_quote(ctx);
+                            }
+                        }
+                    }));
+                };
                 crate::ui::pressable()
                     .flex_row()
                     .items_center()
@@ -1122,35 +1186,10 @@ impl Surface for PreviewSurface {
                         )))
                     })
                     .test_id("preview-errors-badge")
-                    .on_press(move || {
-                        let Some(open) = stage.opened_preview() else { return };
-                        let Some(session) = open.session.clone().or_else(|| open.host.open_session().map(|s| s.id))
-                        else {
-                            return;
-                        };
-                        let logical_url = open.logical_url.clone();
-                        let host = open.host;
-                        drop(spawn(async move {
-                            let script = "window.__altonPreview ? window.__altonPreview.console({ level: 'all', clear: false }) : { entries: [] }";
-                            if let Ok(eval) = web_ref.evaluate(script, eval_options()).await {
-                                let errors: Vec<Value> = eval
-                                    .value
-                                    .get("entries")
-                                    .and_then(Value::as_array)
-                                    .map(|arr| {
-                                        arr.iter()
-                                            .filter(|e| matches!(e["level"].as_str(), Some("error" | "network")))
-                                            .cloned()
-                                            .collect()
-                                    })
-                                    .unwrap_or_default();
-                                if !errors.is_empty() {
-                                    let quote = format_errors_quote(&errors, &logical_url);
-                                    host.ask_about(&session, quote);
-                                    after_quote(ctx);
-                                }
-                            }
-                        }));
+                    .on_press(quote_errors)
+                    .remote_focus_scoped(RemoteNavZone::Stage, 0, 500, false, move || {
+                        quote_errors();
+                        true
                     })
                     .child(
                         label(move || SharedString::from(format!("{} err", error_count.get())), Type::Micro)
@@ -1160,25 +1199,30 @@ impl Surface for PreviewSurface {
             },
         );
 
+        let open_external = move || {
+            if let Some(open) = stage.opened_preview()
+                && logical_from_nav(&open.load_url, open.remote_port, open.local_port).is_some()
+            {
+                if open.host.elsewhere()
+                    && let Some(remote_port) = open.remote_port
+                    && !open.host.has_tunnel_to(remote_port)
+                {
+                    if let Ok(reopened) =
+                        stage.open_preview_in_stage(open.host, open.session, &open.logical_url, false, None)
+                    {
+                        drop(open_url(reopened.load_url));
+                    }
+                } else {
+                    drop(open_url(open.load_url));
+                }
+            }
+        };
         let external_btn = small_icon_button(Icon::External, || SharedString::from("Open in system browser"))
             .test_id("preview-open-external")
-            .on_press(move || {
-                if let Some(open) = stage.opened_preview()
-                    && logical_from_nav(&open.load_url, open.remote_port, open.local_port).is_some()
-                {
-                    if open.host.elsewhere()
-                        && let Some(remote_port) = open.remote_port
-                        && !open.host.has_tunnel_to(remote_port)
-                    {
-                        if let Ok(reopened) =
-                            stage.open_preview_in_stage(open.host, open.session, &open.logical_url, false, None)
-                        {
-                            drop(open_url(reopened.load_url));
-                        }
-                    } else {
-                        drop(open_url(open.load_url));
-                    }
-                }
+            .on_press(open_external)
+            .remote_focus_scoped(RemoteNavZone::Stage, 0, 540, false, move || {
+                open_external();
+                true
             });
 
         Some(

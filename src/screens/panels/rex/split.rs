@@ -17,11 +17,11 @@ use super::{
 use crate::{
     desk::Desk,
     host::{Host, RexCache},
-    keybindings::ActionId,
+    keybindings::{ActionId, RemoteNavZone},
     screens::terminal::keys,
     ui::{
-        Corner, INSTANT, Icon, Ink, STRONG, Size, Type, Variant, action_tooltip, button, corner, icon, icon_of, ink,
-        label, small_icon_button,
+        Corner, INSTANT, Icon, Ink, RemoteFocusable, STRONG, Size, Type, Variant, action_tooltip, button, corner, icon,
+        icon_of, ink, label, small_icon_button,
     },
 };
 
@@ -1113,7 +1113,10 @@ fn minimized_floating_bar(
                                     .pl_2()
                                     .pr_1()
                                     .h(px(24.0))
-                                    .child(
+                                    .child({
+                                        let restore_cb_remote = restore_cb.clone();
+                                        let restore_target_remote = restore_target.clone();
+                                        let layer_id_remote = layer_id.clone();
                                         nsh_base::button()
                                             .flex_row()
                                             .items_center()
@@ -1123,20 +1126,33 @@ fn minimized_floating_bar(
                                             .accessibility_label(format!("Restore floating pane {title_shared}"))
                                             .test_id(&format!("rex-restore-float-{block_id}"))
                                             .on_press(move || restore_cb(restore_target.clone(), layer_id.clone()))
+                                            .remote_focus_scoped(RemoteNavZone::Session, 4, 10, false, move || {
+                                                restore_cb_remote(
+                                                    restore_target_remote.clone(),
+                                                    layer_id_remote.clone(),
+                                                );
+                                                true
+                                            })
                                             .child(lead)
                                             .child(
                                                 label(move || title_shared.clone(), Type::Micro)
                                                     .font_weight(STRONG)
                                                     .max_w(px(140.0))
                                                     .number_of_lines(1_u32),
-                                            ),
-                                    )
-                                    .child(
+                                            )
+                                    })
+                                    .child({
+                                        let close_cb_remote = close_cb.clone();
+                                        let target_remote = target.clone();
                                         small_icon_button(Icon::Close, || "Close this pane".into())
                                             .size(px(18.0))
                                             .test_id(&format!("rex-minimized-close-{block_id}"))
-                                            .on_press(move || close_cb(target.clone())),
-                                    ),
+                                            .on_press(move || close_cb(target.clone()))
+                                            .remote_focus_scoped(RemoteNavZone::Session, 4, 20, false, move || {
+                                                close_cb_remote(target_remote.clone());
+                                                true
+                                            })
+                                    }),
                             )
                         })),
                 ),
@@ -1178,16 +1194,25 @@ pub(super) fn pane_actions_view(
 ) -> impl IntoElement {
     dynamic(move || {
         let a = actions.clone();
+        let floating = (a.is_floating)();
+        let tools_visible = move || floating || is_zoomed() || is_focused();
         let desktop_pane_tools = is_desktop().then(|| {
             let loading = a.loading.clone();
+            let loading_remote = loading.clone();
             let on_continue = a.on_continue.clone();
+            let on_continue_remote = on_continue.clone();
             let on_reconnect = a.on_reconnect.clone();
+            let on_reconnect_remote = on_reconnect.clone();
             let block_id = a.block_id.clone();
             let continue_btn = (a.show_continue)().then(|| {
                 small_icon_button(Icon::MessageForward, || "Continue in Alton".into())
                     .size(px(22.0))
                     .test_id(&format!("rex-pane-continue-{block_id}"))
                     .on_press(move || on_continue())
+                    .remote_focus_scoped_when(RemoteNavZone::Session, 1, 100, false, tools_visible, move || {
+                        on_continue_remote();
+                        true
+                    })
             });
 
             view()
@@ -1201,7 +1226,18 @@ pub(super) fn pane_actions_view(
                         .size(px(22.0))
                         .test_id(&format!("rex-pane-refresh-{block_id}"))
                         .disabled(move || loading())
-                        .on_press(move || on_reconnect()),
+                        .on_press(move || on_reconnect())
+                        .remote_focus_scoped_when(
+                            RemoteNavZone::Session,
+                            1,
+                            110,
+                            false,
+                            move || tools_visible() && !loading_remote(),
+                            move || {
+                                on_reconnect_remote();
+                                true
+                            },
+                        ),
                 )
                 .child(
                     view()
@@ -1214,7 +1250,6 @@ pub(super) fn pane_actions_view(
                 )
         });
 
-        let floating = (a.is_floating)();
         let on_float = a.on_float.clone();
         let on_minimize = a.on_minimize.clone();
         let on_zoom = a.on_zoom.clone();
@@ -1224,6 +1259,10 @@ pub(super) fn pane_actions_view(
         let block_id = a.block_id;
 
         if floating {
+            let on_minimize_remote = on_minimize.clone();
+            let on_float_remote = on_float.clone();
+            let can_float_remote = can_float.clone();
+            let on_close_remote = on_close.clone();
             view()
                 .flex_row()
                 .items_center()
@@ -1238,7 +1277,11 @@ pub(super) fn pane_actions_view(
                     small_icon_button(Icon::Minus, || "Minimize floating pane".into())
                         .size(px(22.0))
                         .test_id(&format!("rex-pane-minimize-{block_id}"))
-                        .on_press(move || on_minimize()),
+                        .on_press(move || on_minimize())
+                        .remote_focus_scoped(RemoteNavZone::Session, 1, 140, false, move || {
+                            on_minimize_remote();
+                            true
+                        }),
                 )
                 .child(
                     small_icon_button(Icon::FloatPane, || "Dock pane".into())
@@ -1248,16 +1291,33 @@ pub(super) fn pane_actions_view(
                         .text_color(|| theme().ring)
                         .disabled(move || !can_float())
                         .test_id(&format!("rex-pane-float-{block_id}"))
-                        .on_press(move || on_float()),
+                        .on_press(move || on_float())
+                        .remote_focus_scoped_when(
+                            RemoteNavZone::Session,
+                            1,
+                            150,
+                            false,
+                            move || can_float_remote(),
+                            move || {
+                                on_float_remote();
+                                true
+                            },
+                        ),
                 )
                 .child(
                     small_icon_button(Icon::Close, || "Close this pane".into())
                         .size(px(22.0))
                         .test_id(&format!("rex-split-close-{block_id}"))
-                        .on_press(move || on_close()),
+                        .on_press(move || on_close())
+                        .remote_focus_scoped(RemoteNavZone::Session, 1, 160, false, move || {
+                            on_close_remote();
+                            true
+                        }),
                 )
                 .into_element()
         } else if is_zoomed() {
+            let on_zoom_remote = on_zoom.clone();
+            let on_close_remote = on_close.clone();
             view()
                 .flex_row()
                 .items_center()
@@ -1274,20 +1334,37 @@ pub(super) fn pane_actions_view(
                     .bg(|| theme().ring.opacity(0.16))
                     .text_color(|| theme().ring)
                     .test_id("rex-pane-zoom-restore")
-                    .on_press(move || on_zoom()),
+                    .on_press(move || on_zoom())
+                    .remote_focus_scoped(RemoteNavZone::Session, 1, 150, true, move || {
+                        on_zoom_remote();
+                        true
+                    }),
                 )
                 .child(
                     small_icon_button(Icon::Close, || "Close this pane".into())
                         .size(px(22.0))
                         .test_id(&format!("rex-split-close-{block_id}"))
-                        .on_press(move || on_close()),
+                        .on_press(move || on_close())
+                        .remote_focus_scoped(RemoteNavZone::Session, 1, 160, false, move || {
+                            on_close_remote();
+                            true
+                        }),
                 )
                 .into_element()
         } else {
             let adding_r = a.adding.clone();
+            let adding_r_remote = adding_r.clone();
             let adding_d = a.adding;
+            let adding_d_remote = adding_d.clone();
             let on_split_right = a.on_split_right;
+            let on_split_right_remote = on_split_right.clone();
             let on_split_down = a.on_split_down;
+            let on_split_down_remote = on_split_down.clone();
+            let on_float_remote = on_float.clone();
+            let can_float_remote = can_float.clone();
+            let on_zoom_remote = on_zoom.clone();
+            let can_zoom_remote = can_zoom.clone();
+            let on_close_remote = on_close.clone();
             view()
                 .flex_row()
                 .items_center()
@@ -1306,7 +1383,18 @@ pub(super) fn pane_actions_view(
                     .size(px(22.0))
                     .disabled(move || adding_r())
                     .test_id(&format!("rex-pane-split-right-{block_id}"))
-                    .on_press(move || on_split_right()),
+                    .on_press(move || on_split_right())
+                    .remote_focus_scoped_when(
+                        RemoteNavZone::Session,
+                        1,
+                        120,
+                        false,
+                        move || is_focused() && !adding_r_remote(),
+                        move || {
+                            on_split_right_remote();
+                            true
+                        },
+                    ),
                 )
                 .child(
                     small_icon_button(
@@ -1316,14 +1404,36 @@ pub(super) fn pane_actions_view(
                     .size(px(22.0))
                     .disabled(move || adding_d())
                     .test_id(&format!("rex-pane-split-down-{block_id}"))
-                    .on_press(move || on_split_down()),
+                    .on_press(move || on_split_down())
+                    .remote_focus_scoped_when(
+                        RemoteNavZone::Session,
+                        1,
+                        130,
+                        false,
+                        move || is_focused() && !adding_d_remote(),
+                        move || {
+                            on_split_down_remote();
+                            true
+                        },
+                    ),
                 )
                 .child(
                     small_icon_button(Icon::FloatPane, || "Float pane".into())
                         .size(px(22.0))
                         .disabled(move || !can_float())
                         .test_id(&format!("rex-pane-float-{block_id}"))
-                        .on_press(move || on_float()),
+                        .on_press(move || on_float())
+                        .remote_focus_scoped_when(
+                            RemoteNavZone::Session,
+                            1,
+                            140,
+                            false,
+                            move || is_focused() && can_float_remote(),
+                            move || {
+                                on_float_remote();
+                                true
+                            },
+                        ),
                 )
                 .child(
                     small_icon_button(
@@ -1333,13 +1443,28 @@ pub(super) fn pane_actions_view(
                     .size(px(22.0))
                     .disabled(move || !can_zoom())
                     .test_id(&format!("rex-pane-zoom-{block_id}"))
-                    .on_press(move || on_zoom()),
+                    .on_press(move || on_zoom())
+                    .remote_focus_scoped_when(
+                        RemoteNavZone::Session,
+                        1,
+                        150,
+                        false,
+                        move || is_focused() && can_zoom_remote(),
+                        move || {
+                            on_zoom_remote();
+                            true
+                        },
+                    ),
                 )
                 .child(
                     small_icon_button(Icon::Close, || "Close this pane".into())
                         .size(px(22.0))
                         .test_id(&format!("rex-split-close-{block_id}"))
-                        .on_press(move || on_close()),
+                        .on_press(move || on_close())
+                        .remote_focus_scoped_when(RemoteNavZone::Session, 1, 160, false, is_focused, move || {
+                            on_close_remote();
+                            true
+                        }),
                 )
                 .into_element()
         }

@@ -16,8 +16,9 @@ use super::{
 use crate::{
     desk::Desk,
     host::Host,
+    keybindings::RemoteNavZone,
     stage::{Surface, SurfaceBadge, SurfaceContext, SurfaceId, SurfaceScope, SurfaceSpec},
-    ui::{Corner, INSTANT, Icon, Ink, STRONG, Type, corner, fingers, icon_of, ink, label},
+    ui::{Corner, INSTANT, Icon, Ink, RemoteFocusable, STRONG, Type, corner, fingers, icon_of, ink, label},
 };
 
 /// Companion session registered as a built-in [`Surface`] inside the Right Stage.
@@ -197,6 +198,8 @@ impl Surface for SessionSurface {
                 if let Some((host, sidecar)) = is_role.get() {
                     let parent = sidecar.parent.clone();
                     let agent = if sidecar.agent_id.is_empty() { sidecar.handle.clone() } else { sidecar.agent_id };
+                    let parent_remote = parent.clone();
+                    let agent_remote = agent.clone();
                     crate::ui::pressable()
                         .flex_row()
                         .items_center()
@@ -214,6 +217,14 @@ impl Surface for SessionSurface {
                         .on_press(move || {
                             host.ask(Call::ResetSidecar { session: parent.clone(), agent: agent.clone() });
                             stage.close();
+                        })
+                        .remote_focus_scoped(RemoteNavZone::Stage, 0, 500, false, move || {
+                            host.ask(Call::ResetSidecar {
+                                session: parent_remote.clone(),
+                                agent: agent_remote.clone(),
+                            });
+                            stage.close();
+                            true
                         })
                         .child(label("Reset", Type::Meta).font_weight(STRONG))
                         .into_element()
@@ -233,6 +244,10 @@ impl Surface for SessionSurface {
                         .test_id("stage-session-swap")
                         .accessibility_label(|| Some(SharedString::from("Swap with main session")))
                         .on_press(move || swap_beside(desk))
+                        .remote_focus_scoped(RemoteNavZone::Stage, 0, 500, false, move || {
+                            swap_beside(desk);
+                            true
+                        })
                         .child(icon_of(|| Icon::ChevronLeft, 12.0))
                         .child(label("Main", Type::Meta).font_weight(STRONG))
                         .into_element()
@@ -307,11 +322,13 @@ fn sidecar_switcher(desk: Desk, host: Host, parent: SessionId, active: SessionId
             let pills = each(
                 move || siblings.get(),
                 |(id, _, _, _): &(SessionId, String, String, SessionState)| id.0.clone(),
-                move |item, _| {
+                move |item, idx: ReadSignal<usize>| {
                     let (id, handle, agent) = item.with_untracked(|(id, h, a, _)| (id.clone(), h.clone(), a.clone()));
+                    let order = (10 + idx.get_untracked() * 10).min(u16::MAX as usize) as u16;
                     let is_active = id == active.get();
                     let state = move || item.with(|(_, _, _, st)| *st);
                     let id_press = id.clone();
+                    let id_remote = id.clone();
                     let label_text = SharedString::from(format!("@{handle}"));
                     let spoken = SharedString::from(format!("Switch sidecar to @{handle}"));
                     crate::ui::pressable()
@@ -337,6 +354,12 @@ fn sidecar_switcher(desk: Desk, host: Host, parent: SessionId, active: SessionId
                             if !is_active {
                                 desk.stage().open_beside(untracked(|| desk.current()), &host, &id_press);
                             }
+                        })
+                        .remote_focus_scoped(RemoteNavZone::Stage, 1, order, is_active, move || {
+                            if !is_active {
+                                desk.stage().open_beside(untracked(|| desk.current()), &host, &id_remote);
+                            }
+                            true
                         })
                         .child(view().size(px(6.0)).rounded_full().flex_shrink_0().bg(move || state_dot_color(state())))
                         .child(icon_of(move || Icon::of_agent(&agent), 12.0))

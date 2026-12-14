@@ -1,13 +1,18 @@
+use std::rc::Rc;
+
 use nsh_base::{ButtonElement, MenuButtonItem, PopoverEvent, popover, theme};
 use nsh_core::{LayoutAnimation, LayoutCurve, LayoutTransition, keymap::When, platform::Os, prelude::*};
 
 use super::LineField;
-use crate::ui::{
-    button::{LINE_BUTTON, corner_icon_button, focus_ring, icon_button, system_menu},
-    icons::{Icon, icon},
-    motion,
-    text::{STRONG, Type, label},
-    tokens::{self, Corner, Ink},
+use crate::{
+    keybindings::{RemoteNavZone, remote_focus_scope},
+    ui::{
+        button::{LINE_BUTTON, RemoteFocusable, corner_icon_button, focus_ring, icon_button, system_menu},
+        icons::{Icon, icon},
+        motion,
+        text::{STRONG, Type, label},
+        tokens::{self, Corner, Ink},
+    },
 };
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -272,8 +277,13 @@ pub fn add_menu(
 ) -> impl IntoElement {
     let ways = computed(ways);
     let listed = signal(false);
-    let way = move |way: ReadSignal<Adding>, _| {
+    let way = move |way: ReadSignal<Adding>, idx: ReadSignal<usize>| {
         let way = way.get_untracked();
+        let row_num = idx.get_untracked().min(u8::MAX as usize) as u8;
+        let pick = move || {
+            listed.set(false);
+            on_add(way);
+        };
         nsh_base::button()
             .flex_row()
             .items_center()
@@ -287,30 +297,50 @@ pub fn add_menu(
             .hover(|s| s.bg(|| theme().muted))
             .focus_visible(focus_ring)
             .accessibility_label(way.says())
-            .on_press(move || {
-                listed.set(false);
-                on_add(way);
+            .on_press(pick)
+            .remote_focus_scoped(RemoteNavZone::Session, row_num, 0, row_num == 0, move || {
+                pick();
+                true
             })
             .child(view().flex_shrink_0().text_color(|| theme().muted_foreground).child(icon(way.glyph(), 16.0)))
             .child(label(way.name(), Type::Step).flex_1().number_of_lines(1))
             .child(way.keys().map(|keys| label(keys, Type::Micro).text_color(|| theme().muted_foreground)))
     };
     let list = move || {
-        view()
-            .w(px(tokens::floating(216.0)))
-            .p_1p5()
-            .gap_0p5()
-            .rounded(|| tokens::corner(Corner::Large))
-            .border_1()
-            .border_color(|| theme().border)
-            .bg(|| theme().card)
-            .shadow_lg()
-            .child(each(move || ways.get(), |way: &Adding| *way, way))
+        remote_focus_scope(
+            RemoteNavZone::Session,
+            move || listed.get(),
+            true,
+            Some(Rc::new(move || {
+                listed.set(false);
+                true
+            })),
+            move || {
+                view()
+                    .w(px(tokens::floating(216.0)))
+                    .p_1p5()
+                    .gap_0p5()
+                    .rounded(|| tokens::corner(Corner::Large))
+                    .border_1()
+                    .border_color(|| theme().border)
+                    .bg(|| theme().card)
+                    .shadow_lg()
+                    .child(each(move || ways.get(), |way: &Adding| *way, way))
+            },
+        )
     };
     dynamic(move || match ways.get().as_slice() {
         [only] => {
             let only = *only;
-            untracked(|| plus(only.says()).on_press(move || on_add(only)).into_element())
+            untracked(|| {
+                plus(only.says())
+                    .on_press(move || on_add(only))
+                    .remote_focus_scoped(crate::keybindings::RemoteNavZone::Session, 1, 100, false, move || {
+                        on_add(only);
+                        true
+                    })
+                    .into_element()
+            })
         }
         _ if matches!(os(), Os::Ios | Os::Android) => untracked(|| {
             let items = move || ways.with(|ways| add_items(ways));
@@ -330,7 +360,16 @@ pub fn add_menu(
                     .align(Align::Start)
                     .offset(px(8.0))
                     .margin(px(tokens::MARGIN))
-                    .trigger(plus("Attach").selected(move || listed.get()))
+                    .trigger(plus("Attach").selected(move || listed.get()).remote_focus_scoped(
+                        crate::keybindings::RemoteNavZone::Session,
+                        1,
+                        100,
+                        false,
+                        move || {
+                            listed.update(|now| *now = !*now);
+                            true
+                        },
+                    ))
                     .child(dynamic(list)),
                 Placement::Top,
                 Align::Start,

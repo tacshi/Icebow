@@ -20,6 +20,7 @@ use super::{
 use crate::{
     desk::Desk,
     host::{Host, ShownPage, this_device},
+    keybindings::{RemoteNavZone, remote_focus_scope},
     prefs::LocalHost,
     scanner::scans,
     timeline,
@@ -526,7 +527,13 @@ pub(super) fn pane(
     dynamic(move || {
         let shown = shown.get();
         untracked(|| match shown {
-            Pane::Rex => rex::main_view(desk, rex_open).into_element(),
+            Pane::Rex => remote_focus_scope(
+                RemoteNavZone::Session,
+                move || rex_open.is_active() && !desk.glancing() && !desk.stage().is_full(),
+                false,
+                None,
+                move || rex::main_view(desk, rex_open),
+            ),
             Pane::Opened(host, page) => {
                 let id = page_session_id(host, page);
                 opened(desk, host, id, field, gh).into_element()

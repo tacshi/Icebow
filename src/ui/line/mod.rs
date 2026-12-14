@@ -26,7 +26,7 @@ use nsh_core::{element::FileDropEvent, keymap::When, prelude::*};
 
 use self::composer::Composer;
 use super::{
-    button::{commit_icon_button, secondary_commit_icon_button, small_icon_button},
+    button::{RemoteFocusable, commit_icon_button, secondary_commit_icon_button, small_icon_button},
     icons::{Icon, icon},
     motion,
     text::{STRONG, Type, label},
@@ -514,13 +514,28 @@ where
         let commit = when(show_commit, move || {
             let on_stop = on_stop.clone();
             let talk_commit = talk_commit.clone();
+            let do_commit = Rc::new(move || match (&on_stop, &talk_commit) {
+                (Some(stop), _) if stops() => stop(),
+                (_, Some(talk)) if talks() => talk(),
+                _ => send(),
+            });
+            let do_commit_press = Rc::clone(&do_commit);
+            let do_commit_remote = Rc::clone(&do_commit);
+            let is_disabled = move || !ready() || (!stops() && !talks() && empty());
             let btn = commit_icon_button(glyph, name)
-                .disabled(move || !ready() || (!stops() && !talks() && empty()))
-                .on_press(move || match (&on_stop, &talk_commit) {
-                    (Some(stop), _) if stops() => stop(),
-                    (_, Some(talk)) if talks() => talk(),
-                    _ => send(),
-                });
+                .disabled(is_disabled)
+                .on_press(move || do_commit_press())
+                .remote_focus_ring_scoped_when(
+                    crate::keybindings::RemoteNavZone::Session,
+                    1,
+                    900,
+                    false,
+                    move || !is_disabled(),
+                    move || {
+                        do_commit_remote();
+                        true
+                    },
+                );
             let target_action = if untracked(stops) {
                 crate::keybindings::ActionId::ComposerStop
             } else {
@@ -556,6 +571,7 @@ where
             }
             let pill_height = 34.0_f32;
             let scale = motion::press_scale(false);
+            let talk_pill_remote = talk_pill.clone();
             let pill = nsh_base::button()
                 .h(px(pill_height))
                 .px_3()
@@ -578,6 +594,12 @@ where
                     if let Some(talk) = talk_pill.as_ref() {
                         talk();
                     }
+                })
+                .remote_focus_scoped(crate::keybindings::RemoteNavZone::Session, 1, 850, false, move || {
+                    if let Some(talk) = talk_pill_remote.as_ref() {
+                        talk();
+                    }
+                    true
                 })
                 .child(waveform)
                 .child(label("Done", Type::Meta).font_weight(FontWeight::SEMIBOLD).text_color(|| theme().destructive));

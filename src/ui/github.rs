@@ -1,10 +1,12 @@
 //! Styled NSH `ui` primitives for GitHub pull requests, issues, checks, review threads, and search.
 
+use std::rc::Rc;
+
 use nsh_base::{DiffLayout, DiffViewEvent, LinkElement, diff_view, input, tab, tabs, theme};
 use nsh_core::{color::rgb, element::IntoChild, geometry::Axis, prelude::*};
 
 use super::{
-    button::{Size, Variant, button, focus_ring, small_icon_button},
+    button::{RemoteFocusable, Size, Variant, button, focus_ring, small_icon_button},
     icons::{Icon, icon},
     motion,
     text::{STRONG, Type, label, mono, printout},
@@ -268,6 +270,9 @@ pub fn gh_item_row(
             .text_color(|| theme().muted_foreground)
             .child(icon(Icon::ChevronRight, 14.0))
     });
+    let on_press = Rc::new(on_press);
+    let on_press_remote = Rc::clone(&on_press);
+    let initial_selected = untracked(selected);
     nsh_base::button()
         .w_full()
         .min_w(px(0.0))
@@ -288,7 +293,11 @@ pub fn gh_item_row(
         .active(|s| s.bg(|| theme().border))
         .focus_visible(focus_ring)
         .accessibility_label(move || Some(spoken.clone()))
-        .on_press(on_press)
+        .on_press(move || on_press())
+        .remote_focus_in_trap(1, 0, initial_selected, move || {
+            on_press_remote();
+            true
+        })
         .child(view().flex_shrink_0().pt_0p5().text_color(move || tone.fg()).child(icon(glyph, 16.0)))
         .child(view().flex_1().min_w(px(0.0)).gap_0p5().child(top).child(meta_line).child(pills_row))
         .child(chevron)
@@ -439,15 +448,7 @@ fn gh_detail_tabs_with_remote(
                 .child(label(move || text.clone(), Type::Micro).tabular_nums().font_weight(STRONG))
         });
         let indicator = view().h(px(2.0)).w_full().rounded_full().style_when(on, |s| s.bg(|| theme().foreground));
-        let remote_focus = remote_row.and_then(|(zone, row)| {
-            crate::keybindings::current_keybindings().map(|kb| {
-                kb.register_remote_focus(zone, row, idx as u16, false, move || {
-                    on_choose(key);
-                    true
-                })
-            })
-        });
-        tab()
+        let tab_btn = tab()
             .flex_shrink_0()
             .selected(on)
             .on_press(move || on_choose(key))
@@ -461,7 +462,6 @@ fn gh_detail_tabs_with_remote(
             .hover(|s| s.text_color(|| theme().foreground))
             .active(|s| s.bg(|| theme().muted.opacity(0.6)))
             .focus_visible(focus_ring)
-            .style_when(move || remote_focus.is_some_and(|h| h.is_focused()), super::button::remote_focus_surface)
             .style_when(on, |s| s.text_color(|| theme().foreground))
             .accessibility_label(move || Some(spoken.clone()))
             .child(view().h(px(2.0)))
@@ -474,7 +474,17 @@ fn gh_detail_tabs_with_remote(
                     .child(label(item.label, Type::Step).number_of_lines(1).style_when(on, |s| s.font_weight(STRONG)))
                     .child(badge),
             )
-            .child(indicator)
+            .child(indicator);
+        match remote_row {
+            Some((zone, row)) => tab_btn.remote_focus_scoped(zone, row, idx as u16, false, move || {
+                on_choose(key);
+                true
+            }),
+            None => tab_btn.remote_focus_in_scope(1, idx as u16, false, move || {
+                on_choose(key);
+                true
+            }),
+        }
     };
     let strip = tabs()
         .orientation(Some(Axis::Horizontal))

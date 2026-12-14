@@ -9,7 +9,7 @@ use std::{
         Arc,
         atomic::{AtomicU64, Ordering},
     },
-    time::Instant,
+    time::{Duration, Instant},
 };
 
 use nsh_core::{
@@ -83,6 +83,220 @@ impl RemoteNavZone {
     }
 }
 
+/// Window-space rectangle reported by an element's layout pass for 2D spatial TV remote
+/// navigation.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub(crate) struct RemoteFocusRect {
+    pub(crate) x: f32,
+    pub(crate) y: f32,
+    pub(crate) width: f32,
+    pub(crate) height: f32,
+}
+
+impl RemoteFocusRect {
+    pub(crate) fn new(x: f32, y: f32, width: f32, height: f32) -> Self {
+        Self { x, y, width, height }
+    }
+
+    pub(crate) fn is_valid(self) -> bool {
+        self.width.is_finite()
+            && self.height.is_finite()
+            && self.x.is_finite()
+            && self.y.is_finite()
+            && self.width > 0.5
+            && self.height > 0.5
+    }
+
+    pub(crate) fn left(self) -> f32 {
+        self.x
+    }
+
+    pub(crate) fn right(self) -> f32 {
+        self.x + self.width
+    }
+
+    pub(crate) fn top(self) -> f32 {
+        self.y
+    }
+
+    pub(crate) fn bottom(self) -> f32 {
+        self.y + self.height
+    }
+
+    pub(crate) fn center_x(self) -> f32 {
+        self.x + self.width * 0.5
+    }
+
+    pub(crate) fn center_y(self) -> f32 {
+        self.y + self.height * 0.5
+    }
+}
+
+/// Pure 2D spatial neighbor selection (tvOS / CSS Spatial Navigation style).
+///
+/// Horizontal moves stay within the same visual row band so stepping off the end of a toolbar or
+/// chip row crosses into the adjacent zone instead of jumping vertically across the screen.
+/// Vertical moves ignore items on the same horizontal row so slight height differences in a
+/// toolbar never cause Up/Down to wiggle sideways.
+pub(crate) fn pick_spatial_neighbor(
+    current_id: u64,
+    current: RemoteFocusRect,
+    candidates: &[(u64, RemoteFocusRect)],
+    dir_x: isize,
+    dir_y: isize,
+) -> Option<u64> {
+    if !current.is_valid() || (dir_x == 0 && dir_y == 0) {
+        return None;
+    }
+    const EPS: f32 = 2.0;
+    let mut best: Option<(f32, u64)> = None;
+
+    for &(cand_id, cand) in candidates {
+        if cand_id == current_id || !cand.is_valid() {
+            continue;
+        }
+        let score = if dir_x != 0 {
+            let in_dir = if dir_x > 0 {
+                cand.center_x() > current.center_x() + EPS
+                    && (cand.left() >= current.left() + EPS || cand.right() > current.right() + EPS)
+            } else {
+                cand.center_x() < current.center_x() - EPS
+                    && (cand.right() <= current.right() - EPS || cand.left() < current.left() - EPS)
+            };
+            if !in_dir {
+                continue;
+            }
+            let overlap_y = current.bottom().min(cand.bottom()) - current.top().max(cand.top());
+            if overlap_y <= -2.0 {
+                continue;
+            }
+            let ortho_gap = (-overlap_y).max(0.0);
+            let primary_gap = if dir_x > 0 {
+                (cand.left() - current.right()).max(0.0)
+            } else {
+                (current.left() - cand.right()).max(0.0)
+            };
+            let center_x_diff = (cand.center_x() - current.center_x()).abs();
+            let center_y_diff = (cand.center_y() - current.center_y()).abs();
+            primary_gap + ortho_gap * 3.0 + center_y_diff * 0.5 + center_x_diff * 0.05
+        } else {
+            let in_dir = if dir_y > 0 {
+                cand.center_y() > current.center_y() + EPS
+                    && (cand.top() >= current.top() + EPS || cand.bottom() > current.bottom() + EPS)
+            } else {
+                cand.center_y() < current.center_y() - EPS
+                    && (cand.bottom() <= current.bottom() - EPS || cand.top() < current.top() - EPS)
+            };
+            if !in_dir {
+                continue;
+            }
+            let center_y_diff = (cand.center_y() - current.center_y()).abs();
+            let same_row_band = (current.height.min(cand.height) * 0.5).max(8.0);
+            if center_y_diff <= same_row_band {
+                continue;
+            }
+            let overlap_x = current.right().min(cand.right()) - current.left().max(cand.left());
+            let ortho_gap = (-overlap_x).max(0.0);
+            let primary_gap = if dir_y > 0 {
+                (cand.top() - current.bottom()).max(0.0)
+            } else {
+                (current.top() - cand.bottom()).max(0.0)
+            };
+            let center_x_diff = (cand.center_x() - current.center_x()).abs();
+            primary_gap + ortho_gap * 2.5 + center_x_diff * 0.35 + center_y_diff * 0.05
+        };
+
+        if best.is_none_or(|(best_score, _)| score < best_score) {
+            best = Some((score, cand_id));
+        }
+    }
+
+    best.map(|(_, id)| id)
+}
+
+/// Column-crossing spatial neighbor selection used inside multi-column trapping scopes (such as
+/// Settings, Agent/Model/Effort picker, and the GitHub browser) when strict same-row horizontal
+/// stepping finds no item.
+fn pick_spatial_column_neighbor(
+    current_id: u64,
+    current: RemoteFocusRect,
+    candidates: &[(u64, RemoteFocusRect)],
+    dir_x: isize,
+) -> Option<u64> {
+    if !current.is_valid() || dir_x == 0 {
+        return None;
+    }
+    let mut best: Option<(f32, u64)> = None;
+    for &(cand_id, cand) in candidates {
+        if cand_id == current_id || !cand.is_valid() {
+            continue;
+        }
+        let strictly_in_col = if dir_x > 0 {
+            cand.left() >= current.right() - 2.0 && cand.center_x() > current.center_x() + 2.0
+        } else {
+            cand.right() <= current.left() + 2.0 && cand.center_x() < current.center_x() - 2.0
+        };
+        if !strictly_in_col {
+            continue;
+        }
+        let primary_gap =
+            if dir_x > 0 { (cand.left() - current.right()).max(0.0) } else { (current.left() - cand.right()).max(0.0) };
+        let center_y_diff = (cand.center_y() - current.center_y()).abs();
+        let score = center_y_diff + primary_gap * 0.25;
+        if best.is_none_or(|(best_score, _)| score < best_score) {
+            best = Some((score, cand_id));
+        }
+    }
+    best.map(|(_, id)| id)
+}
+
+/// Scoped container for TV remote Navigate focus.
+///
+/// Provided via NSH context so descendant controls automatically inherit their zone and visibility
+/// gate (e.g. hidden `keep_alive` panes or covered surfaces). Trapping scopes (`trap: true`) also
+/// capture focus for popovers, sheets, and modals and restore the prior focus target on close.
+#[derive(Clone)]
+pub(crate) struct RemoteFocusScope {
+    pub(crate) id: u64,
+    pub(crate) zone: RemoteNavZone,
+    pub(crate) enabled: Rc<dyn Fn() -> bool>,
+    pub(crate) trap: bool,
+    pub(crate) on_dismiss: Option<Rc<dyn Fn() -> bool>>,
+}
+
+/// Returns the nearest enclosing [`RemoteFocusScope`] provided in the NSH reactive tree.
+pub(crate) fn current_remote_focus_scope() -> Option<RemoteFocusScope> {
+    use_context::<RemoteFocusScope>()
+}
+
+/// Wraps `build` in an isolated child owner with a [`RemoteFocusScope`] context.
+pub(crate) fn remote_focus_scope<E: IntoElement + 'static>(
+    zone: RemoteNavZone,
+    enabled: impl Fn() -> bool + 'static,
+    trap: bool,
+    on_dismiss: Option<Rc<dyn Fn() -> bool>>,
+    build: impl FnOnce() -> E + 'static,
+) -> AnyElement {
+    let build = std::cell::Cell::new(Some(build));
+    let enabled: Rc<dyn Fn() -> bool> = Rc::new(enabled);
+    dynamic(move || {
+        let scope = RemoteFocusScope {
+            id: next_id(),
+            zone,
+            enabled: Rc::clone(&enabled),
+            trap,
+            on_dismiss: on_dismiss.clone(),
+        };
+        provide_context(scope.clone());
+        if let Some(kb) = current_keybindings() {
+            kb.register_remote_focus_scope(scope);
+        }
+        let build = build.take().expect("remote_focus_scope runs once");
+        untracked(move || build().into_element())
+    })
+    .into_element()
+}
+
 /// Reactive handle returned by [`Keybindings::register_remote_focus`] so a button or chip can
 /// highlight itself whenever it holds TV remote Navigate focus.
 #[derive(Clone, Copy)]
@@ -95,14 +309,22 @@ impl RemoteFocusHandle {
     pub(crate) fn is_focused(self) -> bool {
         self.kb.is_remote_focused(self.id)
     }
+
+    pub(crate) fn measure_now(self) {
+        self.kb.measure_remote_focus_entry(self.id);
+    }
 }
 
 struct RemoteFocusEntry {
     id: u64,
     zone: RemoteNavZone,
+    scope_id: Option<u64>,
+    in_trap: bool,
     row: u8,
     order: u16,
     preferred: bool,
+    bounds: Option<RemoteFocusRect>,
+    element_ref: Option<ElementRef>,
     on_activate: Rc<dyn Fn() -> bool>,
 }
 
@@ -256,6 +478,8 @@ type FeedScroll = Rc<dyn Fn(f32)>;
 
 /// Reactive, `Copy` handle for Alton's customizable keybindings, gamepad & TV remote connection
 /// state, card action stack, and live recorder coordination.
+type SidebarListEnterHandler = Rc<dyn Fn(bool)>;
+
 #[derive(Clone, Copy)]
 pub(crate) struct Keybindings {
     config: Signal<KeybindingsConfig>,
@@ -274,7 +498,14 @@ pub(crate) struct Keybindings {
     remote_focused_id: Signal<Option<u64>>,
     remote_focus_auto: Signal<bool>,
     remote_focus_items: Stored<Vec<RemoteFocusEntry>>,
+    remote_focus_scopes: Stored<Vec<RemoteFocusScope>>,
     remote_focus_version: Signal<u64>,
+    remote_last_user_focus: Stored<Option<(RemoteNavZone, u64)>>,
+    remote_last_focused_by_zone: Stored<HashMap<RemoteNavZone, u64>>,
+    remote_trap_restore: Stored<Vec<(u64, RemoteNavZone, Option<u64>)>>,
+    remote_pending_restore: Stored<Option<(RemoteNavZone, u64)>>,
+    remote_last_activated: Stored<Option<(RemoteNavZone, u64, Instant)>>,
+    on_sidebar_list_enter: Stored<Option<SidebarListEnterHandler>>,
     remote_nav_targets: Stored<Vec<RemoteNavRegistration>>,
     remote_control: Stored<Option<Arc<RemoteControl>>>,
     last_input: Signal<LastInput>,
@@ -344,7 +575,14 @@ impl Keybindings {
             remote_focused_id: signal(None),
             remote_focus_auto: signal(true),
             remote_focus_items: stored(Vec::new()),
+            remote_focus_scopes: stored(Vec::new()),
             remote_focus_version: signal(0),
+            remote_last_user_focus: stored(None),
+            remote_last_focused_by_zone: stored(HashMap::new()),
+            remote_trap_restore: stored(Vec::new()),
+            remote_pending_restore: stored(None),
+            remote_last_activated: stored(None),
+            on_sidebar_list_enter: stored(None),
             remote_nav_targets: stored(Vec::new()),
             remote_control: stored(None),
             last_input: signal(LastInput::Keyboard),
@@ -641,9 +879,17 @@ impl Keybindings {
             self.remote_mode.set(mode);
         }
         if mode == RemoteMode::Navigate {
-            self.remote_nav_zone.set(RemoteNavZone::Sidebar);
-            self.remote_focused_id.set(None);
-            self.remote_focus_auto.set(true);
+            self.refresh_remote_focus_bounds();
+            if let Some(trap) = self.active_trapping_scope() {
+                self.remote_nav_zone.set(trap.zone);
+                self.remote_focus_auto.set(true);
+                let next = self.pick_preferred_in_scope(trap.id);
+                self.set_focused_id(next, false);
+            } else {
+                self.remote_nav_zone.set(RemoteNavZone::Sidebar);
+                self.remote_focused_id.set(None);
+                self.remote_focus_auto.set(true);
+            }
         } else {
             self.remote_focused_id.set(None);
         }
@@ -656,12 +902,39 @@ impl Keybindings {
     }
 
     /// Toggles `RemoteMode::Navigate` (from `Session` or `Stage` -> `Navigate`; from `Navigate` -> `Session`).
+    ///
+    /// When re-entering Navigate mode, restores the user's last explicitly focused control if it is
+    /// still mounted and enabled (or falls back to the Sessions sidebar).
     pub(crate) fn toggle_remote_navigate(self) -> RemoteMode {
         let next = match self.remote_mode.get_untracked() {
             RemoteMode::Navigate => RemoteMode::Session,
             RemoteMode::Session | RemoteMode::Stage => RemoteMode::Navigate,
         };
-        self.set_remote_mode(next);
+        if next != RemoteMode::Navigate {
+            self.set_remote_mode(next);
+            return next;
+        }
+        self.remote_mode.set(RemoteMode::Navigate);
+        self.refresh_remote_focus_bounds();
+        if let Some(trap) = self.active_trapping_scope() {
+            self.remote_nav_zone.set(trap.zone);
+            self.remote_focus_auto.set(true);
+            let next_id = self.pick_preferred_in_scope(trap.id);
+            self.set_focused_id(next_id, false);
+            return next;
+        }
+        let remembered = self.remote_last_user_focus.with(|slot| *slot);
+        if let Some((zone, id)) = remembered
+            && self.has_remote_focus_item(id, Some(zone))
+        {
+            self.remote_nav_zone.set(zone);
+            self.remote_focus_auto.set(false);
+            self.set_focused_id(Some(id), false);
+            return next;
+        }
+        self.remote_nav_zone.set(RemoteNavZone::Sidebar);
+        self.remote_focused_id.set(None);
+        self.remote_focus_auto.set(true);
         next
     }
 
@@ -683,6 +956,15 @@ impl Keybindings {
         self.remote_nav_zone.get_untracked()
     }
 
+    pub(crate) fn has_remote_focused_item(self) -> bool {
+        self.remote_focused_id.get().is_some()
+    }
+
+    pub(crate) fn has_active_trap_scope(self) -> bool {
+        let _ = self.remote_focus_version.get();
+        self.active_trapping_scope().is_some()
+    }
+
     pub(crate) fn has_remote_focus_in_zone(self, zone: RemoteNavZone) -> bool {
         let _ = self.remote_focus_version.get();
         self.remote_focus_items.with(|items| items.iter().any(|item| item.zone == zone))
@@ -692,15 +974,282 @@ impl Keybindings {
         self.remote_mode() == RemoteMode::Navigate && self.remote_focused_id.get() == Some(id)
     }
 
-    /// Switches to `zone` inside Navigate mode, selecting its preferred (or first) focusable item.
-    pub(crate) fn set_remote_nav_zone(self, zone: RemoteNavZone) {
+    pub(crate) fn set_sidebar_list_enter_handler(self, handler: impl Fn(bool) + 'static) {
+        self.on_sidebar_list_enter.with(|slot| *slot = Some(Rc::new(handler)));
+        cleanup(move || {
+            let _ = self.on_sidebar_list_enter.try_with(|slot| *slot = None);
+        });
+    }
+
+    /// Hands focus from the Sidebar session list onto Sidebar chrome (`footer = false` -> top
+    /// sidebar controls, `footer = true` -> bottom footer controls). Returns `true` if a matching
+    /// Sidebar chrome control exists.
+    pub(crate) fn focus_sidebar_chrome(self, footer: bool) -> bool {
+        let target = self.pick_sidebar_chrome(footer);
+        let Some(id) = target else {
+            return false;
+        };
+        self.remote_nav_zone.set(RemoteNavZone::Sidebar);
+        self.remote_focus_auto.set(false);
+        self.set_focused_id(Some(id), true);
+        true
+    }
+
+    /// Returns focus from Sidebar chrome controls back into the Sidebar session list.
+    pub(crate) fn return_to_sidebar_list(self, at_bottom: bool) {
+        self.remote_nav_zone.set(RemoteNavZone::Sidebar);
+        self.remote_focused_id.set(None);
+        self.remote_focus_auto.set(true);
+        let cb = self.on_sidebar_list_enter.with(|slot| slot.clone());
+        if let Some(cb) = cb {
+            cb(at_bottom);
+        }
+    }
+
+    fn pick_sidebar_chrome(self, footer: bool) -> Option<u64> {
+        self.remote_focus_items
+            .try_with(|items| {
+                let mut list: Vec<&RemoteFocusEntry> =
+                    items.iter().filter(|it| it.zone == RemoteNavZone::Sidebar).collect();
+                list.sort_by_key(|it| (it.row, it.order, it.id));
+                if footer {
+                    let foot: Vec<&RemoteFocusEntry> = list.iter().copied().filter(|it| it.row >= 2).collect();
+                    foot.iter().find(|it| it.preferred).or_else(|| foot.first()).or_else(|| list.last()).map(|it| it.id)
+                } else {
+                    let head: Vec<&RemoteFocusEntry> = list.iter().copied().filter(|it| it.row == 0).collect();
+                    head.iter()
+                        .find(|it| it.preferred)
+                        .or_else(|| head.first())
+                        .or_else(|| list.first())
+                        .map(|it| it.id)
+                }
+            })
+            .flatten()
+    }
+
+    fn has_remote_focus_item(self, id: u64, zone: Option<RemoteNavZone>) -> bool {
+        self.remote_focus_items
+            .try_with(|items| items.iter().any(|it| it.id == id && !it.in_trap && zone.is_none_or(|z| it.zone == z)))
+            .unwrap_or(false)
+    }
+
+    fn has_remote_focus_item_in_scope(self, id: u64, scope_id: u64) -> bool {
+        self.remote_focus_items
+            .try_with(|items| items.iter().any(|it| it.id == id && it.scope_id == Some(scope_id)))
+            .unwrap_or(false)
+    }
+
+    fn set_focused_id(self, id: Option<u64>, user_moved: bool) {
+        if user_moved {
+            let _ = self.remote_pending_restore.try_with(|slot| *slot = None);
+        }
+        self.remote_focused_id.set(id);
+        let Some(id) = id else {
+            return;
+        };
+        let info = self
+            .remote_focus_items
+            .try_with(|items| items.iter().find(|it| it.id == id).map(|it| (it.zone, it.in_trap, it.element_ref)));
+        if let Some(Some((zone, in_trap, el))) = info {
+            if user_moved && !in_trap {
+                let _ = self.remote_last_user_focus.try_with(|slot| *slot = Some((zone, id)));
+                let _ = self.remote_last_focused_by_zone.try_with(|map| {
+                    map.insert(zone, id);
+                });
+            }
+            if let Some(el) = el {
+                el.reveal(RevealOptions::default().vertical(ScrollAlignment::Nearest).animated(false));
+            }
+        }
+    }
+
+    fn is_trapping_scope_id(self, scope_id: u64) -> bool {
+        self.remote_focus_scopes.try_with(|scopes| scopes.iter().any(|s| s.id == scope_id && s.trap)).unwrap_or(false)
+    }
+
+    fn active_trapping_scope(self) -> Option<RemoteFocusScope> {
+        self.remote_focus_scopes
+            .try_with(|scopes| scopes.iter().rev().find(|s| s.trap && untracked(|| (s.enabled)())).cloned())
+            .flatten()
+    }
+
+    fn enter_trap_scope(self, scope_id: u64, zone: RemoteNavZone) {
+        if self.remote_mode.get_untracked() != RemoteMode::Navigate {
+            return;
+        }
+        let (saved_zone, saved_id) = if let Some(id) = self.remote_focused_id.get_untracked() {
+            (self.remote_nav_zone.get_untracked(), Some(id))
+        } else if let Some((act_zone, act_id)) = self
+            .remote_last_activated
+            .try_with(|slot| {
+                if slot.is_some_and(|(_, _, at)| at.elapsed() < Duration::from_millis(500)) {
+                    slot.take().map(|(z, id, _)| (z, id))
+                } else {
+                    None
+                }
+            })
+            .flatten()
+        {
+            (act_zone, Some(act_id))
+        } else {
+            (self.remote_nav_zone.get_untracked(), None)
+        };
+        let _ = self.remote_trap_restore.try_with(|stack| {
+            stack.push((scope_id, saved_zone, saved_id));
+        });
+        self.remote_nav_zone.set(zone);
+        self.remote_focus_auto.set(true);
+        let next = self.pick_preferred_in_scope(scope_id);
+        self.set_focused_id(next, false);
+    }
+
+    fn register_remote_focus_scope(self, scope: RemoteFocusScope) {
+        let scope_id = scope.id;
+        let is_trap = scope.trap;
+        let zone = scope.zone;
+        let enabled = Rc::clone(&scope.enabled);
+        let _ = self.remote_focus_scopes.try_with(|scopes| scopes.push(scope));
+        if is_trap {
+            let initially_active = untracked(&*enabled);
+            if initially_active {
+                untracked(|| self.enter_trap_scope(scope_id, zone));
+            }
+            let was_active = std::cell::Cell::new(initially_active);
+            effect(move || {
+                let now = enabled();
+                let prev = was_active.replace(now);
+                if now && !prev {
+                    untracked(|| self.enter_trap_scope(scope_id, zone));
+                } else if !now && prev {
+                    untracked(|| self.restore_after_trap_scope(scope_id));
+                }
+            });
+        }
+        cleanup(move || {
+            let _ = self.remote_focus_scopes.try_with(|scopes| scopes.retain(|s| s.id != scope_id));
+            if is_trap {
+                self.restore_after_trap_scope(scope_id);
+            }
+        });
+    }
+
+    fn restore_after_trap_scope(self, scope_id: u64) {
+        let restored = self
+            .remote_trap_restore
+            .try_with(|stack| stack.iter().rposition(|(sid, _, _)| *sid == scope_id).map(|idx| stack.remove(idx)))
+            .flatten();
+        if let Some((_, saved_zone, saved_id)) = restored
+            && untracked(|| self.remote_mode.try_get()) == Some(RemoteMode::Navigate)
+        {
+            if let Some(trap) = self.active_trapping_scope() {
+                let _ = self.remote_pending_restore.try_with(|slot| *slot = None);
+                let _ = self.remote_nav_zone.try_set(trap.zone);
+                let next = saved_id
+                    .filter(|id| self.has_remote_focus_item_in_scope(*id, trap.id))
+                    .or_else(|| self.pick_preferred_in_scope(trap.id));
+                self.set_focused_id(next, false);
+            } else {
+                let _ = self.remote_nav_zone.try_set(saved_zone);
+                if saved_zone == RemoteNavZone::Sidebar && saved_id.is_none() {
+                    let _ = self.remote_pending_restore.try_with(|slot| *slot = None);
+                    let _ = self.remote_focused_id.try_set(None);
+                } else if let Some(id) = saved_id
+                    && self.has_remote_focus_item(id, Some(saved_zone))
+                {
+                    let _ = self.remote_pending_restore.try_with(|slot| *slot = None);
+                    self.set_focused_id(Some(id), false);
+                } else {
+                    if let Some(id) = saved_id {
+                        let _ = self.remote_pending_restore.try_with(|slot| *slot = Some((saved_zone, id)));
+                    }
+                    if saved_zone != RemoteNavZone::Sidebar {
+                        let next = self.pick_preferred_in_zone(saved_zone);
+                        self.set_focused_id(next, false);
+                    } else {
+                        let _ = self.remote_focused_id.try_set(None);
+                    }
+                }
+            }
+        }
+    }
+
+    fn update_remote_focus_bounds(self, id: u64, rect: RemoteFocusRect) {
+        if !rect.is_valid() {
+            return;
+        }
+        let _ = self.remote_focus_items.try_with(|items| {
+            if let Some(entry) = items.iter_mut().find(|it| it.id == id) {
+                entry.bounds = Some(rect);
+            }
+        });
+    }
+
+    fn update_remote_focus_element_ref(self, id: u64, el: ElementRef) {
+        let _ = self.remote_focus_items.try_with(|items| {
+            if let Some(entry) = items.iter_mut().find(|it| it.id == id) {
+                entry.element_ref = Some(el);
+            }
+        });
+    }
+
+    fn measure_remote_focus_entry(self, id: u64) {
+        let el = self
+            .remote_focus_items
+            .try_with(|items| items.iter().find(|it| it.id == id).and_then(|it| it.element_ref))
+            .flatten();
+        let Some(el) = el else {
+            return;
+        };
+        drop(spawn(async move {
+            if let Some(m) = el.measure().await {
+                self.update_remote_focus_bounds(
+                    id,
+                    RemoteFocusRect::new(m.page.x.0, m.page.y.0, m.frame.size.width.0, m.frame.size.height.0),
+                );
+            }
+        }));
+    }
+
+    fn refresh_remote_focus_bounds(self) {
+        let targets: Vec<(u64, ElementRef)> = self
+            .remote_focus_items
+            .try_with(|items| items.iter().filter_map(|it| it.element_ref.map(|el| (it.id, el))).collect())
+            .unwrap_or_default();
+        if targets.is_empty() {
+            return;
+        }
+        drop(spawn(async move {
+            for (id, el) in targets {
+                if let Some(m) = el.measure().await {
+                    self.update_remote_focus_bounds(
+                        id,
+                        RemoteFocusRect::new(m.page.x.0, m.page.y.0, m.frame.size.width.0, m.frame.size.height.0),
+                    );
+                }
+            }
+        }));
+    }
+
+    fn set_remote_nav_zone_with(self, zone: RemoteNavZone, allow_memory: bool) {
+        let _ = self.remote_pending_restore.try_with(|slot| *slot = None);
         self.remote_nav_zone.set(zone);
         self.remote_focus_auto.set(true);
         if zone == RemoteNavZone::Sidebar {
             self.remote_focused_id.set(None);
         } else {
-            let next = self.pick_preferred_in_zone(zone);
-            self.remote_focused_id.set(next);
+            let remembered = allow_memory
+                .then(|| {
+                    self.remote_last_focused_by_zone
+                        .try_with(|map| map.get(&zone).copied())
+                        .flatten()
+                        .filter(|id| self.has_remote_focus_item(*id, Some(zone)))
+                })
+                .flatten();
+            let next = remembered.or_else(|| self.pick_preferred_in_zone(zone));
+            if remembered.is_some() {
+                self.remote_focus_auto.set(false);
+            }
+            self.set_focused_id(next, false);
         }
     }
 
@@ -710,12 +1259,15 @@ impl Keybindings {
         if self.remote_mode.get_untracked() != RemoteMode::Navigate {
             self.remote_mode.set(RemoteMode::Navigate);
         }
-        self.set_remote_nav_zone(zone);
+        self.set_remote_nav_zone_with(zone, false);
     }
 
     /// Moves Navigate focus left (`dir < 0`) or right (`dir > 0`) across `Sidebar <-> Session <-> Stage`,
     /// skipping empty non-sidebar zones. Returns `true` if focus moved to another zone.
     pub(crate) fn step_remote_zone(self, dir: isize) -> bool {
+        if self.active_trapping_scope().is_some() {
+            return false;
+        }
         let order = [RemoteNavZone::Sidebar, RemoteNavZone::Session, RemoteNavZone::Stage];
         let cur = self.remote_nav_zone.get_untracked();
         let Some(mut idx) = order.iter().position(|z| *z == cur).map(|i| i as isize) else {
@@ -730,26 +1282,40 @@ impl Keybindings {
             let has_items = candidate == RemoteNavZone::Sidebar
                 || self.remote_focus_items.with(|items| items.iter().any(|it| it.zone == candidate));
             if has_items {
-                self.set_remote_nav_zone(candidate);
+                self.set_remote_nav_zone_with(candidate, true);
                 return true;
             }
         }
     }
 
+    #[allow(clippy::too_many_arguments)]
     fn add_remote_focus_entry(
         self,
         id: u64,
         zone: RemoteNavZone,
+        scope_id: Option<u64>,
         row: u8,
         order: u16,
         preferred: bool,
         on_activate: Rc<dyn Fn() -> bool>,
     ) {
+        let in_trap = scope_id.is_some_and(|sid| self.is_trapping_scope_id(sid));
         let inserted = self.remote_focus_items.with(|items| {
             if items.iter().any(|it| it.id == id) {
                 return false;
             }
-            items.push(RemoteFocusEntry { id, zone, row, order, preferred, on_activate });
+            items.push(RemoteFocusEntry {
+                id,
+                zone,
+                scope_id,
+                in_trap,
+                row,
+                order,
+                preferred,
+                bounds: None,
+                element_ref: None,
+                on_activate,
+            });
             true
         });
         if !inserted {
@@ -757,14 +1323,56 @@ impl Keybindings {
         }
         self.remote_focus_version.update(|v| *v = v.wrapping_add(1));
 
-        if self.remote_mode.get_untracked() == RemoteMode::Navigate && self.remote_nav_zone.get_untracked() == zone {
+        if self.remote_mode.get_untracked() != RemoteMode::Navigate {
+            return;
+        }
+        if let Some(trap) = self.active_trapping_scope() {
+            if scope_id == Some(trap.id) {
+                let cur = self.remote_focused_id.get_untracked();
+                let auto = self.remote_focus_auto.get_untracked();
+                let cur_in_trap = cur.is_some_and(|cid| {
+                    self.remote_focus_items
+                        .with(|items| items.iter().any(|it| it.id == cid && it.scope_id == Some(trap.id)))
+                });
+                let cur_is_preferred = cur.is_some_and(|cid| {
+                    self.remote_focus_items.with(|items| items.iter().any(|it| it.id == cid && it.preferred))
+                });
+                if !cur_in_trap || (auto && preferred && !cur_is_preferred) {
+                    self.set_focused_id(Some(id), false);
+                }
+            }
+            return;
+        }
+        if in_trap {
+            return;
+        }
+
+        let matched_pending = self
+            .remote_pending_restore
+            .try_with(|slot| {
+                if *slot == Some((zone, id)) {
+                    *slot = None;
+                    true
+                } else {
+                    false
+                }
+            })
+            .unwrap_or(false);
+        if matched_pending {
+            self.remote_nav_zone.set(zone);
+            self.remote_focus_auto.set(false);
+            self.set_focused_id(Some(id), false);
+            return;
+        }
+
+        if zone != RemoteNavZone::Sidebar && self.remote_nav_zone.get_untracked() == zone {
             let cur = self.remote_focused_id.get_untracked();
             let auto = self.remote_focus_auto.get_untracked();
             let cur_is_preferred = cur.is_some_and(|cid| {
                 self.remote_focus_items.with(|items| items.iter().any(|it| it.id == cid && it.preferred))
             });
             if cur.is_none() || (auto && preferred && !cur_is_preferred) {
-                self.remote_focused_id.set(Some(id));
+                self.set_focused_id(Some(id), false);
             }
         }
     }
@@ -773,26 +1381,52 @@ impl Keybindings {
         let removed = self
             .remote_focus_items
             .try_with(|items| {
-                let before = items.len();
-                items.retain(|it| it.id != id);
-                items.len() != before
+                if let Some(pos) = items.iter().position(|it| it.id == id) {
+                    let entry = items.remove(pos);
+                    Some((entry.scope_id, entry.in_trap))
+                } else {
+                    None
+                }
             })
-            .unwrap_or(false);
-        if !removed {
+            .flatten();
+        let Some((removed_scope, removed_in_trap)) = removed else {
             return;
-        }
+        };
+        let _ = self.remote_last_user_focus.try_with(|slot| {
+            if slot.is_some_and(|(_, last_id)| last_id == id) {
+                *slot = None;
+            }
+        });
+        let _ = self.remote_last_focused_by_zone.try_with(|map| {
+            if map.get(&zone) == Some(&id) {
+                map.remove(&zone);
+            }
+        });
         if let Some(next_ver) = untracked(|| self.remote_focus_version.try_get()).map(|v| v.wrapping_add(1)) {
             let _ = self.remote_focus_version.try_set(next_ver);
         }
         let active_zone = untracked(|| self.remote_nav_zone.try_get()).unwrap_or(RemoteNavZone::Sidebar);
         let was_focused = untracked(|| self.remote_focused_id.try_get()).flatten() == Some(id);
         if was_focused {
-            let next = if active_zone == zone { self.pick_preferred_in_zone(zone) } else { None };
+            let next = if let Some(trap) = self.active_trapping_scope()
+                && removed_scope == Some(trap.id)
+            {
+                self.pick_preferred_in_scope(trap.id)
+            } else if !removed_in_trap && active_zone == zone && zone != RemoteNavZone::Sidebar {
+                self.pick_preferred_in_zone(zone)
+            } else {
+                None
+            };
             let _ = self.remote_focus_auto.try_set(true);
             let _ = self.remote_focused_id.try_set(next);
+            let has_pending_restore = self.remote_pending_restore.try_with(|slot| slot.is_some()).unwrap_or(false);
             if step_back_if_empty
+                && !removed_in_trap
+                && !has_pending_restore
                 && next.is_none()
                 && active_zone == zone
+                && zone != RemoteNavZone::Sidebar
+                && self.active_trapping_scope().is_none()
                 && untracked(|| self.remote_mode.try_get()) == Some(RemoteMode::Navigate)
             {
                 let _ = self.step_remote_zone(-1);
@@ -802,6 +1436,9 @@ impl Keybindings {
 
     /// Registers a focusable control in `zone` for multi-zone TV remote Navigate mode, automatically
     /// cleaning up on unmount and re-targeting focus if the active control unmounts.
+    ///
+    /// If rendered inside an active trapping [`RemoteFocusScope`] (such as the GitHub overlay),
+    /// inherits that scope so D-pad navigation inside the modal reaches this control automatically.
     pub(crate) fn register_remote_focus(
         self,
         zone: RemoteNavZone,
@@ -811,15 +1448,19 @@ impl Keybindings {
         on_activate: impl Fn() -> bool + 'static,
     ) -> RemoteFocusHandle {
         let id = next_id();
-        self.add_remote_focus_entry(id, zone, row, order, preferred, Rc::new(on_activate));
+        let trap_scope = current_remote_focus_scope().filter(|s| s.trap);
+        let eff_zone = trap_scope.as_ref().map_or(zone, |s| s.zone);
+        let scope_id = trap_scope.map(|s| s.id);
+        self.add_remote_focus_entry(id, eff_zone, scope_id, row, order, preferred, Rc::new(on_activate));
         cleanup(move || {
-            self.remove_remote_focus_entry(id, zone, false);
+            self.remove_remote_focus_entry(id, eff_zone, false);
         });
         RemoteFocusHandle { kb: self, id }
     }
 
     /// Registers a focusable control in `zone` only while `enabled()` is true (for surfaces or
     /// toolbars that stay mounted while hidden with `.hidden()`, such as `keep_alive` Stage panes).
+    #[cfg(test)]
     pub(crate) fn register_remote_focus_when(
         self,
         zone: RemoteNavZone,
@@ -829,14 +1470,89 @@ impl Keybindings {
         enabled: impl Fn() -> bool + 'static,
         on_activate: impl Fn() -> bool + 'static,
     ) -> RemoteFocusHandle {
+        self.register_remote_focus_in_scope(zone, None, row, order, preferred, None, enabled, on_activate)
+    }
+
+    /// Registers a focusable control using the nearest enclosing [`RemoteFocusScope`] (falling back
+    /// to `fallback_zone` when no scope is active), combining the scope's enabled gate with
+    /// `enabled()`, and binding `element_ref` immediately for layout measurement and auto-scroll.
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn register_remote_focus_scoped_when(
+        self,
+        fallback_zone: RemoteNavZone,
+        row: u8,
+        order: u16,
+        preferred: bool,
+        element_ref: Option<ElementRef>,
+        enabled: impl Fn() -> bool + 'static,
+        on_activate: impl Fn() -> bool + 'static,
+    ) -> RemoteFocusHandle {
+        let scope = current_remote_focus_scope();
+        let zone = scope.as_ref().map_or(fallback_zone, |s| s.zone);
+        let scope_id = scope.as_ref().map(|s| s.id);
+        let scope_enabled = scope.map(|s| s.enabled);
+        self.register_remote_focus_in_scope(
+            zone,
+            scope_id,
+            row,
+            order,
+            preferred,
+            element_ref,
+            move || scope_enabled.as_ref().is_none_or(|f| f()) && enabled(),
+            on_activate,
+        )
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn register_remote_focus_in_scope(
+        self,
+        zone: RemoteNavZone,
+        scope_id: Option<u64>,
+        row: u8,
+        order: u16,
+        preferred: bool,
+        element_ref: Option<ElementRef>,
+        enabled: impl Fn() -> bool + 'static,
+        on_activate: impl Fn() -> bool + 'static,
+    ) -> RemoteFocusHandle {
         let id = next_id();
         let on_activate: Rc<dyn Fn() -> bool> = Rc::new(on_activate);
+        let saved_ref: Stored<Option<ElementRef>> = stored(element_ref);
+        let saved_bounds: Stored<Option<RemoteFocusRect>> = stored(None);
+        if untracked(&enabled) {
+            self.add_remote_focus_entry(id, zone, scope_id, row, order, preferred, Rc::clone(&on_activate));
+            if let Some(el) = element_ref {
+                self.update_remote_focus_element_ref(id, el);
+            }
+        }
         effect(move || {
             if enabled() {
                 let cb = Rc::clone(&on_activate);
-                untracked(|| self.add_remote_focus_entry(id, zone, row, order, preferred, cb));
+                untracked(|| {
+                    self.add_remote_focus_entry(id, zone, scope_id, row, order, preferred, cb);
+                    if let Some(el) = saved_ref.with(|slot| *slot) {
+                        self.update_remote_focus_element_ref(id, el);
+                    }
+                    if let Some(bounds) = saved_bounds.with(|slot| *slot) {
+                        self.update_remote_focus_bounds(id, bounds);
+                    }
+                });
             } else {
-                untracked(|| self.remove_remote_focus_entry(id, zone, true));
+                untracked(|| {
+                    if let Some((el, bounds)) = self
+                        .remote_focus_items
+                        .try_with(|items| items.iter().find(|it| it.id == id).map(|it| (it.element_ref, it.bounds)))
+                        .flatten()
+                    {
+                        if el.is_some() {
+                            let _ = saved_ref.try_with(|slot| *slot = el);
+                        }
+                        if bounds.is_some() {
+                            let _ = saved_bounds.try_with(|slot| *slot = bounds);
+                        }
+                    }
+                    self.remove_remote_focus_entry(id, zone, true);
+                });
             }
         });
         cleanup(move || {
@@ -848,25 +1564,51 @@ impl Keybindings {
     fn pick_preferred_in_zone(self, zone: RemoteNavZone) -> Option<u64> {
         self.remote_focus_items
             .try_with(|items| {
-                let mut in_zone: Vec<&RemoteFocusEntry> = items.iter().filter(|it| it.zone == zone).collect();
+                let mut in_zone: Vec<&RemoteFocusEntry> =
+                    items.iter().filter(|it| it.zone == zone && !it.in_trap).collect();
                 in_zone.sort_by_key(|it| (it.row, it.order, it.id));
                 in_zone.iter().find(|it| it.preferred).or_else(|| in_zone.first()).map(|it| it.id)
             })
             .flatten()
     }
 
-    fn step_remote_focus_in_zone(self, zone: RemoteNavZone, dir_x: isize, dir_y: isize) -> bool {
-        let sorted: Vec<(u64, u8, u16, bool)> = self.remote_focus_items.with(|items| {
-            let mut list: Vec<(u64, u8, u16, bool)> =
-                items.iter().filter(|it| it.zone == zone).map(|it| (it.id, it.row, it.order, it.preferred)).collect();
-            list.sort_by_key(|&(_, row, order, id_pref)| (row, order, !id_pref));
+    fn pick_preferred_in_scope(self, scope_id: u64) -> Option<u64> {
+        self.remote_focus_items
+            .try_with(|items| {
+                let mut in_scope: Vec<&RemoteFocusEntry> =
+                    items.iter().filter(|it| it.scope_id == Some(scope_id)).collect();
+                in_scope.sort_by_key(|it| (it.row, it.order, it.id));
+                in_scope.iter().find(|it| it.preferred).or_else(|| in_scope.first()).map(|it| it.id)
+            })
+            .flatten()
+    }
+
+    fn step_remote_focus_in_zone(
+        self,
+        zone: RemoteNavZone,
+        trap_scope_id: Option<u64>,
+        dir_x: isize,
+        dir_y: isize,
+    ) -> bool {
+        let sorted: Vec<(u64, u8, u16, bool, Option<RemoteFocusRect>)> = self.remote_focus_items.with(|items| {
+            let mut list: Vec<(u64, u8, u16, bool, Option<RemoteFocusRect>)> = items
+                .iter()
+                .filter(|it| match trap_scope_id {
+                    Some(sid) => it.scope_id == Some(sid),
+                    None => it.zone == zone && !it.in_trap,
+                })
+                .map(|it| (it.id, it.row, it.order, it.preferred, it.bounds))
+                .collect();
+            list.sort_by_key(|&(_, row, order, id_pref, _)| (row, order, !id_pref));
             list
         });
         if sorted.is_empty() {
-            if dir_x < 0 {
-                let _ = self.step_remote_zone(-1);
-            } else if dir_x > 0 {
-                let _ = self.step_remote_zone(1);
+            if trap_scope_id.is_none() {
+                if dir_x < 0 {
+                    let _ = self.step_remote_zone(-1);
+                } else if dir_x > 0 {
+                    let _ = self.step_remote_zone(1);
+                }
             }
             return true;
         }
@@ -875,13 +1617,77 @@ impl Keybindings {
             Some(id) => id,
             None => {
                 let first = sorted.iter().find(|it| it.3).or_else(|| sorted.first()).map(|it| it.0);
-                self.remote_focused_id.set(first);
+                self.set_focused_id(first, false);
                 return true;
             }
         };
-        let Some(&(_, cur_row, _, _)) = sorted.iter().find(|(id, ..)| *id == cur_id) else {
+        let Some(&(_, cur_row, _, _, cur_bounds)) = sorted.iter().find(|(id, ..)| *id == cur_id) else {
             return true;
         };
+
+        // Sidebar chrome vertical transitions hand off cleanly to the Sidebar session list
+        // (and wrap Header <-> Footer so Settings/Quota are 2 taps from the top of the sidebar).
+        if trap_scope_id.is_none() && zone == RemoteNavZone::Sidebar && dir_y != 0 {
+            if cur_row == 0 {
+                if dir_y > 0 {
+                    self.return_to_sidebar_list(false);
+                } else if let Some(foot) = self.pick_sidebar_chrome(true)
+                    && foot != cur_id
+                {
+                    self.remote_focus_auto.set(false);
+                    self.set_focused_id(Some(foot), true);
+                }
+                return true;
+            }
+            let foot_rows: Vec<u8> = {
+                let mut r: Vec<u8> = sorted.iter().filter(|(_, r, ..)| *r >= 2).map(|(_, r, ..)| *r).collect();
+                r.dedup();
+                r
+            };
+            let foot_pos = foot_rows.iter().position(|r| *r == cur_row);
+            if dir_y < 0 && foot_pos == Some(0) {
+                self.return_to_sidebar_list(true);
+                return true;
+            }
+            if dir_y > 0 && foot_pos.is_some_and(|p| p + 1 == foot_rows.len()) {
+                if let Some(head) = self.pick_sidebar_chrome(false)
+                    && head != cur_id
+                {
+                    self.remote_focus_auto.set(false);
+                    self.set_focused_id(Some(head), true);
+                }
+                return true;
+            }
+        }
+
+        // Prefer real 2D spatial stepping whenever layout bounds are available.
+        let bounded: Vec<(u64, RemoteFocusRect)> =
+            sorted.iter().filter_map(|&(id, _, _, _, b)| b.filter(|r| r.is_valid()).map(|r| (id, r))).collect();
+        if let Some(cur_rect) = cur_bounds.filter(|r| r.is_valid())
+            && bounded.len() >= 2
+        {
+            if let Some(next_id) = pick_spatial_neighbor(cur_id, cur_rect, &bounded, dir_x, dir_y).or_else(|| {
+                (trap_scope_id.is_some() && dir_x != 0)
+                    .then(|| pick_spatial_column_neighbor(cur_id, cur_rect, &bounded, dir_x))
+                    .flatten()
+            }) {
+                self.remote_focus_auto.set(false);
+                self.set_focused_id(Some(next_id), true);
+                return true;
+            }
+            if dir_x != 0 {
+                if trap_scope_id.is_none() {
+                    let _ = self.step_remote_zone(dir_x.signum());
+                }
+                return true;
+            }
+            // If all items in this scope/zone have valid bounds and spatial vertical search found
+            // nothing, we're at the vertical boundary; otherwise fall through to row fallback for
+            // any not-yet-measured controls.
+            if bounded.len() == sorted.len() {
+                return true;
+            }
+        }
 
         if dir_x != 0 {
             let row_items: Vec<u64> = sorted.iter().filter(|(_, r, ..)| *r == cur_row).map(|(id, ..)| *id).collect();
@@ -889,14 +1695,14 @@ impl Keybindings {
             if dir_x < 0 {
                 if pos > 0 {
                     self.remote_focus_auto.set(false);
-                    self.remote_focused_id.set(Some(row_items[pos - 1]));
-                } else {
+                    self.set_focused_id(Some(row_items[pos - 1]), true);
+                } else if trap_scope_id.is_none() {
                     let _ = self.step_remote_zone(-1);
                 }
             } else if pos + 1 < row_items.len() {
                 self.remote_focus_auto.set(false);
-                self.remote_focused_id.set(Some(row_items[pos + 1]));
-            } else {
+                self.set_focused_id(Some(row_items[pos + 1]), true);
+            } else if trap_scope_id.is_none() {
                 let _ = self.step_remote_zone(1);
             }
             return true;
@@ -916,7 +1722,7 @@ impl Keybindings {
                     sorted.iter().filter(|(_, r, ..)| *r == next_row).map(|(id, ..)| *id).collect();
                 let target = next_row_items[col.min(next_row_items.len().saturating_sub(1))];
                 self.remote_focus_auto.set(false);
-                self.remote_focused_id.set(Some(target));
+                self.set_focused_id(Some(target), true);
             }
             return true;
         }
@@ -924,38 +1730,62 @@ impl Keybindings {
     }
 
     fn handle_remote_focus_nav(self, trigger: RemoteTrigger, repeat: bool) -> bool {
-        if self.remote_mode.get_untracked() != RemoteMode::Navigate
-            || self.remote_nav_zone.get_untracked() == RemoteNavZone::Sidebar
-            || self.overlay_blocks_cards.get_untracked()
-        {
+        if self.remote_mode.get_untracked() != RemoteMode::Navigate {
             return false;
         }
-        let zone = self.remote_nav_zone.get_untracked();
+        let trap = self.active_trapping_scope();
+        let zone = trap.as_ref().map_or_else(|| self.remote_nav_zone.get_untracked(), |s| s.zone);
+        if trap.is_none() {
+            if self.overlay_blocks_cards.get_untracked() {
+                return false;
+            }
+            if zone == RemoteNavZone::Sidebar && self.remote_focused_id.get_untracked().is_none() {
+                return false;
+            }
+        }
+        let trap_scope_id = trap.as_ref().map(|s| s.id);
         match (trigger.button, trigger.gesture) {
-            (RemoteButton::Up, RemoteGesture::Tap) => self.step_remote_focus_in_zone(zone, 0, -1),
-            (RemoteButton::Down, RemoteGesture::Tap) => self.step_remote_focus_in_zone(zone, 0, 1),
-            (RemoteButton::Left, RemoteGesture::Tap) if !repeat => self.step_remote_focus_in_zone(zone, -1, 0),
-            (RemoteButton::Right, RemoteGesture::Tap) if !repeat => self.step_remote_focus_in_zone(zone, 1, 0),
+            (RemoteButton::Up, RemoteGesture::Tap) => self.step_remote_focus_in_zone(zone, trap_scope_id, 0, -1),
+            (RemoteButton::Down, RemoteGesture::Tap) => self.step_remote_focus_in_zone(zone, trap_scope_id, 0, 1),
+            (RemoteButton::Left, RemoteGesture::Tap) if !repeat => {
+                self.step_remote_focus_in_zone(zone, trap_scope_id, -1, 0)
+            }
+            (RemoteButton::Right, RemoteGesture::Tap) if !repeat => {
+                self.step_remote_focus_in_zone(zone, trap_scope_id, 1, 0)
+            }
             (RemoteButton::Right, RemoteGesture::DoubleTap) if !repeat => {
-                let _ = self.step_remote_focus_in_zone(zone, 1, 0);
-                let cur_zone = self.remote_nav_zone.get_untracked();
-                if cur_zone != RemoteNavZone::Sidebar {
-                    let _ = self.step_remote_focus_in_zone(cur_zone, 1, 0);
+                let _ = self.step_remote_focus_in_zone(zone, trap_scope_id, 1, 0);
+                let cur_zone = trap.as_ref().map_or_else(|| self.remote_nav_zone.get_untracked(), |s| s.zone);
+                if trap.is_some()
+                    || cur_zone != RemoteNavZone::Sidebar
+                    || self.remote_focused_id.get_untracked().is_some()
+                {
+                    let _ = self.step_remote_focus_in_zone(cur_zone, trap_scope_id, 1, 0);
                 }
                 true
             }
             (RemoteButton::Ok, RemoteGesture::Tap) if !repeat => {
-                let target_id = self.remote_focused_id.get_untracked().or_else(|| self.pick_preferred_in_zone(zone));
+                let target_id = self.remote_focused_id.get_untracked().or_else(|| {
+                    trap_scope_id
+                        .and_then(|sid| self.pick_preferred_in_scope(sid))
+                        .or_else(|| self.pick_preferred_in_zone(zone))
+                });
                 let cb = target_id.and_then(|id| {
                     self.remote_focus_items
                         .with(|items| items.iter().find(|it| it.id == id).map(|it| it.on_activate.clone()))
                 });
-                if let Some(cb) = cb {
+                if let (Some(id), Some(cb)) = (target_id, cb) {
+                    let _ = self.remote_last_activated.try_with(|slot| *slot = Some((zone, id, Instant::now())));
                     let _ = cb();
                 }
                 true
             }
             (RemoteButton::Back, RemoteGesture::Tap) if !repeat => {
+                if let Some(dismiss) = trap.as_ref().and_then(|s| s.on_dismiss.as_ref())
+                    && dismiss()
+                {
+                    return true;
+                }
                 if !self.dispatch_card_action(ActionId::CardReject) {
                     self.set_remote_mode(RemoteMode::Session);
                 }
@@ -2294,5 +3124,45 @@ mod tests {
         config.environment.os = Os::MacOs;
         config.viewport = Size::new(Points(400.0), Points(300.0));
         let _app = Headless::start(config).unwrap();
+    }
+
+    #[test]
+    fn spatial_neighbor_prefers_aligned_row_controls_and_avoids_cross_row_sideways_jumps() {
+        // Simulate a 3-band center pane:
+        // Row 0 (Top Toolbar): back (28px tall), activity pill (24px tall, 2px lower), terminal (28px tall)
+        // Row 1 (Composer): attach (left), agent (mid-left), send (right)
+        // Row 2 (Scope + PR): branch (left), pr chip (right)
+        let back = (1, RemoteFocusRect::new(220.0, 10.0, 28.0, 28.0));
+        let activity = (2, RemoteFocusRect::new(560.0, 12.0, 80.0, 24.0));
+        let terminal = (3, RemoteFocusRect::new(660.0, 10.0, 28.0, 28.0));
+        let attach = (4, RemoteFocusRect::new(220.0, 420.0, 28.0, 28.0));
+        let agent = (5, RemoteFocusRect::new(260.0, 420.0, 140.0, 28.0));
+        let send = (6, RemoteFocusRect::new(654.0, 420.0, 34.0, 34.0));
+        let branch = (7, RemoteFocusRect::new(220.0, 466.0, 96.0, 24.0));
+        let pr = (8, RemoteFocusRect::new(600.0, 466.0, 88.0, 24.0));
+        let all = [back, activity, terminal, attach, agent, send, branch, pr];
+
+        // Horizontal steps along Top Toolbar stay in the toolbar row and return None past the edges
+        // (so the caller crosses zones instead of dropping 400px down to the composer).
+        assert_eq!(pick_spatial_neighbor(1, back.1, &all, 1, 0), Some(2));
+        assert_eq!(pick_spatial_neighbor(2, activity.1, &all, 1, 0), Some(3));
+        assert_eq!(pick_spatial_neighbor(3, terminal.1, &all, 1, 0), None);
+        assert_eq!(pick_spatial_neighbor(1, back.1, &all, -1, 0), None);
+
+        // Vertical Up from activity pill ignores the 2px-taller terminal icon beside it on the same row.
+        assert_eq!(pick_spatial_neighbor(2, activity.1, &all, 0, -1), None);
+
+        // Vertical Down from terminal lands on aligned Send button in Composer, then PR chip below.
+        assert_eq!(pick_spatial_neighbor(3, terminal.1, &all, 0, 1), Some(6));
+        assert_eq!(pick_spatial_neighbor(6, send.1, &all, 0, 1), Some(8));
+
+        // Vertical Up from Branch lands on Attach in Composer, then Back in Top Toolbar.
+        assert_eq!(pick_spatial_neighbor(7, branch.1, &all, 0, -1), Some(4));
+        assert_eq!(pick_spatial_neighbor(4, attach.1, &all, 0, -1), Some(1));
+
+        // Horizontal across Composer: Send -> Agent -> Attach -> None (crosses to Sidebar).
+        assert_eq!(pick_spatial_neighbor(6, send.1, &all, -1, 0), Some(5));
+        assert_eq!(pick_spatial_neighbor(5, agent.1, &all, -1, 0), Some(4));
+        assert_eq!(pick_spatial_neighbor(4, attach.1, &all, -1, 0), None);
     }
 }

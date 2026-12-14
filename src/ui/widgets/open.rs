@@ -1,12 +1,17 @@
+use std::rc::Rc;
+
 use nsh_base::{MenuButtonItem, PopoverEvent, popover, theme};
 use nsh_core::prelude::*;
 
-use crate::ui::{
-    button::{Size, focus_ring, system_menu},
-    icons::{Icon, icon},
-    motion,
-    text::{STRONG, Type, label},
-    tokens::{self, Corner, Ink},
+use crate::{
+    keybindings::{RemoteNavZone, current_remote_focus_scope, remote_focus_scope},
+    ui::{
+        button::{RemoteFocusable, Size, focus_ring, system_menu},
+        icons::{Icon, icon},
+        motion,
+        text::{STRONG, Type, label},
+        tokens::{self, Corner, Ink},
+    },
 };
 
 pub type Place = (SharedString, SharedString);
@@ -34,6 +39,7 @@ pub fn open_in(
             .hover(|s| s.bg(|| theme().muted))
             .focus_visible(focus_ring)
     };
+    let parent_zone = current_remote_focus_scope().map_or(RemoteNavZone::Stage, |s| s.zone);
     let main = part()
         .max_w(px(220.0))
         .min_w(px(0.0))
@@ -48,10 +54,19 @@ pub fn open_in(
             if let Some((key, _)) = first() {
                 on_open(&key);
             }
+        })
+        .remote_focus_in_scope(0, 600, false, move || {
+            if let Some((key, _)) = first() {
+                on_open(&key);
+            }
+            true
         });
     let list = move || {
-        let place = move |place: ReadSignal<Place>, _| {
+        let place = move |place: ReadSignal<Place>, idx: ReadSignal<usize>| {
             let (key, name) = place.get_untracked();
+            let key_remote = key.clone();
+            let row_num = idx.get_untracked().min(u8::MAX as usize) as u8;
+            let initial_first = untracked(first).is_some_and(|(first, _)| first == key);
             let is_first = {
                 let key = key.clone();
                 move || first().is_some_and(|(first, _)| first == key)
@@ -72,6 +87,11 @@ pub fn open_in(
                     listed.set(false);
                     on_open(&key);
                 })
+                .remote_focus_scoped(parent_zone, row_num, 0, initial_first || row_num == 0, move || {
+                    listed.set(false);
+                    on_open(&key_remote);
+                    true
+                })
                 .child(label(name, Type::Step).flex_1().min_w(px(0.0)).number_of_lines(1))
                 .child(
                     view()
@@ -82,23 +102,34 @@ pub fn open_in(
                         .child(icon(Icon::Check, 16.0)),
                 )
         };
-        view()
-            .w(px(200.0))
-            .p_1p5()
-            .gap_0p5()
-            .rounded(|| tokens::corner(Corner::Large))
-            .border_1()
-            .border_color(|| theme().border)
-            .bg(|| theme().card)
-            .shadow_lg()
-            .child(
-                label("Open in", Type::Meta)
-                    .px_2()
-                    .py_1p5()
-                    .font_weight(STRONG)
-                    .text_color(|| theme().muted_foreground),
-            )
-            .child(each(places, |place: &Place| place.0.clone(), place))
+        remote_focus_scope(
+            parent_zone,
+            move || listed.get(),
+            true,
+            Some(Rc::new(move || {
+                listed.set(false);
+                true
+            })),
+            move || {
+                view()
+                    .w(px(200.0))
+                    .p_1p5()
+                    .gap_0p5()
+                    .rounded(|| tokens::corner(Corner::Large))
+                    .border_1()
+                    .border_color(|| theme().border)
+                    .bg(|| theme().card)
+                    .shadow_lg()
+                    .child(
+                        label("Open in", Type::Meta)
+                            .px_2()
+                            .py_1p5()
+                            .font_weight(STRONG)
+                            .text_color(|| theme().muted_foreground),
+                    )
+                    .child(each(places, |place: &Place| place.0.clone(), place))
+            },
+        )
     };
     let others = move || {
         let more = part().w(px(26.0)).accessibility_label("Open somewhere else").child(icon(Icon::ChevronDown, 14.0));
@@ -107,6 +138,10 @@ pub fn open_in(
             let open = move |key: &str| on_open(&SharedString::from(key.to_owned()));
             return system_menu(|| "Open somewhere else".into(), items, open, more).into_element();
         }
+        let more = more.remote_focus_in_scope(0, 610, false, move || {
+            listed.update(|open| *open = !*open);
+            true
+        });
         crate::ui::motion::animate_popover(
             popover()
                 .open(move || Some(listed.get()))

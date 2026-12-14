@@ -12,11 +12,11 @@ use super::requests;
 use crate::{
     desk::Desk,
     host::{Host, Reviewed},
-    keybindings::{ActionId, CardPriority, current_keybindings},
+    keybindings::{ActionId, CardPriority, RemoteNavZone, current_keybindings},
     stage::{Presentation, Surface, SurfaceBadge, SurfaceContext, SurfaceId, SurfaceScope, SurfaceSpec},
     ui::{
-        Corner, Icon, Ink, STRONG, Size, Type, Variant, action_button, bindable, compact, corner, icon_of, ink, label,
-        plan_name, quotes_going, reading, small_icon_button_of,
+        Corner, Icon, Ink, RemoteFocusable, STRONG, Size, Type, Variant, action_button, bindable, compact, corner,
+        icon_of, ink, label, plan_name, quotes_going, reading, small_icon_button_of,
     },
 };
 
@@ -96,10 +96,22 @@ fn feedback(desk: Desk, host: Host, ctx: SurfaceContext, session: &SessionId, re
     let revise_click = do_revise.clone();
     let revise = when(saying, move || {
         let revise_click = revise_click.clone();
+        let revise_remote = revise_click.clone();
         bindable(
             ActionId::CardPrimary,
             action_button(Variant::Primary, Size::Sm, "Revise the plan", ActionId::CardPrimary, active)
-                .on_press(move || revise_click()),
+                .on_press(move || revise_click())
+                .remote_focus_ring_scoped_when(
+                    RemoteNavZone::Stage,
+                    3,
+                    10,
+                    true,
+                    || true,
+                    move || {
+                        revise_remote();
+                        true
+                    },
+                ),
         )
     });
     let (choices, handlers) = requests::plan_buttons_bound(
@@ -215,11 +227,7 @@ impl Surface for PlanSurface {
         let copy_btn = when(
             move || open().is_some(),
             move || {
-                small_icon_button_of(
-                    move || if copied.get() { Icon::Check } else { Icon::Copy },
-                    move || if copied.get() { "Copied".into() } else { "Copy".into() },
-                )
-                .on_press(move || {
+                let do_copy = move || {
                     let Some((_, reviewed)) = untracked(open) else { return };
                     drop(set_clipboard_text(reviewed.plan.to_string()));
                     copied.set(true);
@@ -227,6 +235,15 @@ impl Surface for PlanSurface {
                         timer(COPIED).await;
                         let _ = copied.try_set(false);
                     });
+                };
+                small_icon_button_of(
+                    move || if copied.get() { Icon::Check } else { Icon::Copy },
+                    move || if copied.get() { "Copied".into() } else { "Copy".into() },
+                )
+                .on_press(do_copy)
+                .remote_focus_scoped(RemoteNavZone::Stage, 0, 500, false, move || {
+                    do_copy();
+                    true
                 })
             },
         );

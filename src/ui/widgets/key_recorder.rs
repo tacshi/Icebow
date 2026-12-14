@@ -660,35 +660,47 @@ pub(crate) fn remote_mode_hint_strip(
                         RemoteMode::Session => SharedString::from(
                             "\u{25c0} Agent \u{00b7} \u{25b6} Branch \u{00b7} \u{25b2}\u{25bc}/\u{2261} Repos \u{00b7} Hold Mic Speak",
                         ),
-                        RemoteMode::Navigate => match kb.remote_nav_zone() {
-                            RemoteNavZone::Sidebar => {
-                                if kb.has_remote_focus_in_zone(RemoteNavZone::Session) {
-                                    SharedString::from(
-                                        "\u{25b2}\u{25bc} Pick \u{00b7} \u{25b6} Pane \u{00b7} OK Open \u{00b7} < Back",
-                                    )
-                                } else if kb.has_remote_focus_in_zone(RemoteNavZone::Stage) {
-                                    SharedString::from(
-                                        "\u{25b2}\u{25bc} Pick \u{00b7} \u{25b6} Stage \u{00b7} OK Open \u{00b7} < Back",
-                                    )
-                                } else {
-                                    SharedString::from("\u{25b2}\u{25bc} Pick \u{00b7} OK Open \u{00b7} < Back")
+                        RemoteMode::Navigate => {
+                            if kb.has_active_trap_scope() {
+                                SharedString::from(
+                                    "\u{25b2}\u{25bc}\u{25c0}\u{25b6} Pick \u{00b7} OK Select \u{00b7} < Close",
+                                )
+                            } else {
+                                match kb.remote_nav_zone() {
+                                    RemoteNavZone::Sidebar => {
+                                        if kb.has_remote_focused_item() {
+                                            SharedString::from(
+                                                "\u{25c0}\u{25b6} Controls \u{00b7} \u{25b2}\u{25bc} List \u{00b7} OK Act \u{00b7} < Back",
+                                            )
+                                        } else if kb.has_remote_focus_in_zone(RemoteNavZone::Session) {
+                                            SharedString::from(
+                                                "\u{25b2}\u{25bc} Pick \u{00b7} \u{25b6} Pane \u{00b7} OK Open \u{00b7} < Back",
+                                            )
+                                        } else if kb.has_remote_focus_in_zone(RemoteNavZone::Stage) {
+                                            SharedString::from(
+                                                "\u{25b2}\u{25bc} Pick \u{00b7} \u{25b6} Stage \u{00b7} OK Open \u{00b7} < Back",
+                                            )
+                                        } else {
+                                            SharedString::from("\u{25b2}\u{25bc} Pick \u{00b7} OK Open \u{00b7} < Back")
+                                        }
+                                    }
+                                    RemoteNavZone::Session => {
+                                        if kb.has_remote_focus_in_zone(RemoteNavZone::Stage) {
+                                            SharedString::from(
+                                                "\u{25c0} Sidebar \u{00b7} \u{25b2}\u{25bc}\u{25c0}\u{25b6} Controls \u{00b7} \u{25b6} Stage \u{00b7} OK Act",
+                                            )
+                                        } else {
+                                            SharedString::from(
+                                                "\u{25c0} Sidebar \u{00b7} \u{25b2}\u{25bc}\u{25c0}\u{25b6} Controls \u{00b7} OK Act \u{00b7} < Back",
+                                            )
+                                        }
+                                    }
+                                    RemoteNavZone::Stage => SharedString::from(
+                                        "\u{25c0} Pane \u{00b7} \u{25b2}\u{25bc} Sections \u{00b7} \u{25c0}\u{25b6} Pick \u{00b7} OK Act",
+                                    ),
                                 }
                             }
-                            RemoteNavZone::Session => {
-                                if kb.has_remote_focus_in_zone(RemoteNavZone::Stage) {
-                                    SharedString::from(
-                                        "\u{25c0} Sidebar \u{00b7} \u{25c0}\u{25b6} Pick \u{00b7} \u{25b6} Stage \u{00b7} OK Open",
-                                    )
-                                } else {
-                                    SharedString::from(
-                                        "\u{25c0} Sidebar \u{00b7} \u{25c0}\u{25b6} Pick \u{00b7} OK Open \u{00b7} < Back",
-                                    )
-                                }
-                            }
-                            RemoteNavZone::Stage => SharedString::from(
-                                "\u{25c0} Pane \u{00b7} \u{25b2}\u{25bc} Sections \u{00b7} \u{25c0}\u{25b6} Pick \u{00b7} OK Act",
-                            ),
-                        },
+                        }
                         RemoteMode::Stage => SharedString::from(
                             "\u{25b2}\u{25bc} Scroll \u{00b7} \u{25c0}\u{25b6} Tabs \u{00b7} OK Act \u{00b7} < Back",
                         ),

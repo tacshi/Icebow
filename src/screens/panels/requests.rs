@@ -10,11 +10,12 @@ use crate::{
     desk::Desk,
     host::Host,
     keybindings::{
-        ActionId, CardHandlers, CardPriority, RemoteMode, RemoteNavHandlers, RemoteNavPriority, current_keybindings,
+        ActionId, CardHandlers, CardPriority, RemoteMode, RemoteNavHandlers, RemoteNavPriority, RemoteNavZone,
+        current_keybindings, current_remote_focus_scope,
     },
     ui::{
-        Answers, ErrandSelection, Size, Variant, action_button, asking_card, bindable, errand_request_body,
-        plan_tile_bound, questions_form, request_card,
+        Answers, ErrandSelection, RemoteFocusable, Size, Variant, action_button, asking_card, bindable,
+        errand_request_body, plan_tile_bound, questions_form, request_card,
     },
 };
 
@@ -127,11 +128,29 @@ pub(in crate::screens) fn plan_buttons_bound(
             _ => {}
         }
 
+        let in_stage = current_remote_focus_scope().is_some_and(|s| s.zone == RemoteNavZone::Stage);
+        let order = (20 + idx * 10).min(u16::MAX as usize) as u16;
         let shown = move |variant: Variant| {
-            let btn = action_button(variant, Size::Sm, name.get(), slot, active).on_press(move || {
+            let do_pick = move || {
                 host.choose(&session.get(), &asked.get(), &chosen.get());
                 then();
-            });
+            };
+            let btn = action_button(variant, Size::Sm, name.get(), slot, active).on_press(do_pick);
+            let btn = if in_stage {
+                btn.remote_focus_ring_scoped_when(
+                    RemoteNavZone::Stage,
+                    3,
+                    order,
+                    variant == Variant::Primary,
+                    || true,
+                    move || {
+                        do_pick();
+                        true
+                    },
+                )
+            } else {
+                btn
+            };
             bindable(slot, btn)
         };
         let el = match offered.kind {

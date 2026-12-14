@@ -5,12 +5,16 @@ mod network;
 mod own_relay;
 mod paired;
 mod plugins;
+#[cfg(test)]
+mod remote_nav_tests;
 mod shortcuts;
 #[cfg(test)]
 mod shortcuts_tests;
 mod sync;
 mod welcome;
 mod workspace;
+
+use std::rc::Rc;
 
 use alton_proto::HostSettings;
 use nsh_base::{dialog, theme};
@@ -27,6 +31,7 @@ use workspace::{instructions, per_computer, permissions, projects};
 
 use crate::{
     desk::Desk,
+    keybindings::{RemoteNavZone, remote_focus_scope},
     ui::{
         BarButton, HostStatus, Icon, PageBar, Part, compact, grouped_here, grouped_page, overlay_presence, panes,
         result_closes, result_opens, settings_frame, settings_list, stack, stacked,
@@ -213,39 +218,54 @@ pub(crate) fn settings(desk: Desk, open: Open) -> AnyElement {
     });
     let (card_motion, backdrop_motion, on_screen) = overlay_presence(is_open, result_opens, result_closes);
     when(on_screen, move || {
-        let shown = move || {
-            open.get()
-                .filter(|part| *part != LIST)
-                .unwrap_or_else(|| if is_open() { first(desk) } else { last_part.get() })
-        };
-        let body = dynamic(move || {
-            let part = shown();
-            let _own = desk.own();
-            untracked(|| body(desk, open, part))
-        });
-        let host_status = move || {
-            let host = desk.own().unwrap_or_else(|| desk.current());
-            let settings = host.settings();
-            let (online, detail) =
-                host_sidebar_detail(settings.as_ref(), host.elsewhere(), &host.link(), desk.start_failed().is_some());
-            let name = match settings {
-                Some(settings) => SharedString::from(settings.name),
-                None if host.has_host() => host.computer_name(),
-                None => "Host".into(),
-            };
-            HostStatus { name, detail: SharedString::from(detail), online }
-        };
-        settings_frame(
-            parts(desk),
-            shown,
-            move |part| open.set(Some(part)),
-            move || open.set(None),
-            host_status,
-            move || open.set(Some(ABOUT)),
-            &card_motion,
-            &backdrop_motion,
+        remote_focus_scope(
+            RemoteNavZone::Session,
             is_open,
-            body,
+            true,
+            Some(Rc::new(move || {
+                open.set(None);
+                true
+            })),
+            move || {
+                let shown = move || {
+                    open.get()
+                        .filter(|part| *part != LIST)
+                        .unwrap_or_else(|| if is_open() { first(desk) } else { last_part.get() })
+                };
+                let body = dynamic(move || {
+                    let part = shown();
+                    let _own = desk.own();
+                    untracked(|| body(desk, open, part))
+                });
+                let host_status = move || {
+                    let host = desk.own().unwrap_or_else(|| desk.current());
+                    let settings = host.settings();
+                    let (online, detail) = host_sidebar_detail(
+                        settings.as_ref(),
+                        host.elsewhere(),
+                        &host.link(),
+                        desk.start_failed().is_some(),
+                    );
+                    let name = match settings {
+                        Some(settings) => SharedString::from(settings.name),
+                        None if host.has_host() => host.computer_name(),
+                        None => "Host".into(),
+                    };
+                    HostStatus { name, detail: SharedString::from(detail), online }
+                };
+                settings_frame(
+                    parts(desk),
+                    shown,
+                    move |part| open.set(Some(part)),
+                    move || open.set(None),
+                    host_status,
+                    move || open.set(Some(ABOUT)),
+                    &card_motion,
+                    &backdrop_motion,
+                    is_open,
+                    body,
+                )
+            },
         )
     })
     .into_element()

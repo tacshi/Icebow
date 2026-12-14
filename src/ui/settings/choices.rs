@@ -1,17 +1,22 @@
 //! Single-choice selection controls for Settings: segmented bars, host scope switcher,
 //! icon swatches, radio option rows, and dropdown/system-menu pickers.
 
+use std::rc::Rc;
+
 use nsh_base::{ButtonElement, MenuButtonItem, PopoverEvent, popover, tab, tabs, theme};
 use nsh_core::{geometry::Axis, platform::Os, prelude::*};
 use nsh_system_controls::{SegmentedControlItem, segmented_control};
 
 use super::rows::{card, row_button, setting};
-use crate::ui::{
-    button::{Size, focus_ring, system_menu},
-    icons::{Icon, icon},
-    motion,
-    text::{Type, label},
-    tokens::{self, Brand, Corner, Ink, brand, grouped},
+use crate::{
+    keybindings::{RemoteNavZone, current_remote_focus_scope, remote_focus_scope},
+    ui::{
+        button::{RemoteFocusable, Size, focus_ring, system_menu},
+        icons::{Icon, icon},
+        motion,
+        text::{Type, label},
+        tokens::{self, Brand, Corner, Ink, brand, grouped},
+    },
 };
 
 /// Visual layout of a [`segmented`] control.
@@ -55,6 +60,10 @@ fn segmented_icon_bar(
             .selected(on)
             .accessibility_label(says)
             .on_press(move || on_choose(key))
+            .remote_focus_in_scope(2, 100, false, move || {
+                on_choose(key);
+                true
+            })
             .flex_row()
             .items_center()
             .justify_center()
@@ -112,6 +121,10 @@ fn segmented_text_bar(
         tab()
             .selected(on)
             .on_press(move || on_choose(key))
+            .remote_focus_in_scope(2, 100, false, move || {
+                on_choose(key);
+                true
+            })
             .flex_row()
             .min_w(px(0.0))
             .flex_shrink(1.0)
@@ -405,12 +418,18 @@ pub fn ways(
             move || way.with(|way| !way.act.is_empty()),
             move || {
                 let key = way.with_untracked(|way| way.key.clone());
-                view()
-                    .flex_shrink_0()
-                    .pr(px(10.0))
-                    .child(row_button(move || way.with(|way| way.act.clone()), false).on_press(move || on_act(&key)))
+                let key_remote = key.clone();
+                view().flex_shrink_0().pr(px(10.0)).child(
+                    row_button(move || way.with(|way| way.act.clone()), false)
+                        .on_press(move || on_act(&key))
+                        .remote_focus_in_trap(2, 200, false, move || {
+                            on_act(&key_remote);
+                            true
+                        }),
+                )
             },
         );
+        let key_remote = key.clone();
         let row = nsh_base::button()
             .flex_1()
             .min_w(px(0.0))
@@ -429,6 +448,16 @@ pub fn ways(
             .disabled_style(|s| s.opacity(0.55))
             .accessibility_label(spoken)
             .on_press(move || on_choose(&key))
+            .remote_focus_in_trap_when(
+                2,
+                100,
+                false,
+                move || way.with(|way| way.open),
+                move || {
+                    on_choose(&key_remote);
+                    true
+                },
+            )
             .child(mark)
             .child(words)
             .child(says);
@@ -601,13 +630,17 @@ fn pick_popover(
     } else {
         (Placement::Bottom, Align::End, 280.0)
     };
+    let parent_zone = current_remote_focus_scope().map_or(RemoteNavZone::Session, |s| s.zone);
     let list = move || {
-        let row = move |one: ReadSignal<Pick>, _| {
+        let row = move |one: ReadSignal<Pick>, idx: ReadSignal<usize>| {
             let key = one.with_untracked(|one| one.key.clone());
+            let key_remote = key.clone();
             let is_chosen = {
                 let key = key.clone();
                 move || chosen() == key
             };
+            let initial_chosen = untracked(&is_chosen);
+            let row_num = idx.get_untracked().min(u8::MAX as usize) as u8;
             let words = view()
                 .flex_1()
                 .min_w(px(0.0))
@@ -639,6 +672,11 @@ fn pick_popover(
                     listed.set(false);
                     on_pick(&key);
                 })
+                .remote_focus_scoped(parent_zone, row_num, 0, initial_chosen || row_num == 0, move || {
+                    listed.set(false);
+                    on_pick(&key_remote);
+                    true
+                })
                 .child(words)
                 .child(
                     view()
@@ -649,18 +687,39 @@ fn pick_popover(
                         .child(icon(Icon::Check, 16.0)),
                 )
         };
-        // Many choices scroll, rather than run off the window.
-        let choices = view().p_1p5().gap_0p5().child(each(all, |one: &Pick| one.key.clone(), row));
-        view()
-            .w(px(tokens::floating(width)))
-            .rounded(|| tokens::corner(Corner::Large))
-            .border_1()
-            .border_color(|| theme().border)
-            .bg(|| theme().card)
-            .shadow_lg()
-            .overflow_hidden()
-            .child(scroll().max_h(px(PICK_LIST)).child(choices))
+        remote_focus_scope(
+            parent_zone,
+            move || listed.get(),
+            true,
+            Some(Rc::new(move || {
+                listed.set(false);
+                true
+            })),
+            move || {
+                // Many choices scroll, rather than run off the window.
+                let choices = view().p_1p5().gap_0p5().child(each(all, |one: &Pick| one.key.clone(), row));
+                view()
+                    .w(px(tokens::floating(width)))
+                    .rounded(|| tokens::corner(Corner::Large))
+                    .border_1()
+                    .border_color(|| theme().border)
+                    .bg(|| theme().card)
+                    .shadow_lg()
+                    .overflow_hidden()
+                    .child(scroll().max_h(px(PICK_LIST)).child(choices))
+            },
+        )
     };
+    let trigger = trigger.remote_focus_in_scope_when(
+        2,
+        100,
+        false,
+        move || !disabled(),
+        move || {
+            listed.update(|now| *now = !*now && !disabled());
+            true
+        },
+    );
     motion::animate_popover(
         popover()
             .open(move || Some(listed.get()))
