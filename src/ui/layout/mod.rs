@@ -111,7 +111,7 @@ pub(crate) fn foot_aside_signal() -> Option<Signal<bool>> {
 }
 
 /// Signal holding the measured height of the Line's bottom scope row so desktop can paint a
-/// full-width blurred backdrop behind it.
+/// column-width blurred backdrop behind it.
 pub(crate) fn line_scope_height_signal() -> Option<Signal<f32>> {
     use_context::<Underneath>().map(|room| room.scope_height)
 }
@@ -373,7 +373,8 @@ const FADE: f32 = 28.0;
 
 /// Desktop blur backdrop behind the Line's bottom scope row: tucks behind the composer card's
 /// bottom rounded corners (`Corner::Largest` = 20px) and spans through the 4px gap, scope row,
-/// and bottom inset so scrolling transcript text blurs softly beneath it.
+/// and bottom inset, aligned to the centered content column so it never extends over the pane's
+/// scrollbar.
 const SCOPE_BLUR_GAP: f32 = 4.0;
 const SCOPE_BLUR_OVERLAP: f32 = 20.0;
 const SCOPE_BLUR_RADIUS: f32 = 12.0;
@@ -618,14 +619,10 @@ fn desktop_scope_blur(
     inset: f32,
 ) -> Option<View> {
     is_desktop().then(|| {
-        view()
+        let blur = view()
             .test_id("desktop-scope-blur")
-            .absolute()
-            .left_0()
-            .right_0()
-            .bottom_0()
+            .w_full()
             .style_with(move |s| s.h(px(scope_height() + SCOPE_BLUR_GAP + SCOPE_BLUR_OVERLAP + inset)))
-            .style_when(hidden, |s| s.hidden())
             .pointer_events(PointerEvents::None)
             .bg(|| theme().background.opacity(SCOPE_BLUR_TINT))
             .backdrop_blur(px(SCOPE_BLUR_RADIUS))
@@ -636,7 +633,14 @@ fn desktop_scope_blur(
                     ColorStop::from((black(), px(SCOPE_BLUR_OVERLAP))),
                     ColorStop::from((black(), percentage(1.0))),
                 ],
-            )
+            );
+        overlay_column(blur)
+            .absolute()
+            .left_0()
+            .right_0()
+            .bottom_0()
+            .style_when(hidden, |s| s.hidden())
+            .pointer_events(PointerEvents::None)
     })
 }
 
