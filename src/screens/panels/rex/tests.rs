@@ -2649,7 +2649,7 @@ fn sidebar_tabs_switches_between_sessions_and_rex_and_renders_badges() -> Result
     use nsh_engine::{EngineConfig, Root};
     use nsh_testing::Headless;
 
-    use crate::ui::{Icon, SidebarTabBadge, Tone, server_group, sidebar_tabs, small_icon_button};
+    use crate::ui::{Icon, SidebarTabBadge, Tone, section_icon_button, server_group, sidebar_tabs};
 
     static ADDED: OnceLock<Arc<Mutex<Vec<String>>>> = OnceLock::new();
     let added = ADDED.get_or_init(|| Arc::new(Mutex::new(Vec::new()))).clone();
@@ -2673,7 +2673,7 @@ fn sidebar_tabs_switches_between_sessions_and_rex_and_renders_badges() -> Result
                 move || on_rex.get(),
                 move || {
                     let added_for_btn = added_for_btn.clone();
-                    let add = small_icon_button(Icon::Plus, || "New Rex session on rockymac-rex".into())
+                    let add = section_icon_button(Icon::Plus, || "New Rex session on rockymac-rex".into())
                         .test_id("rex-server-add-rockymac")
                         .on_press(move || {
                             added_for_btn.lock().unwrap().push("rockymac".to_owned());

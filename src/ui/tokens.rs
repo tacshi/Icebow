@@ -219,6 +219,12 @@ pub fn small() -> f32 {
     if fingers() { 34.0 } else { 28.0 }
 }
 
+/// Visual height of sidebar section headers (`group`, `server_group`) and their inline trailing
+/// icon buttons so headers with or without actions share identical vertical rhythm.
+pub fn section_header_height() -> f32 {
+    if fingers() { 26.0 } else { 24.0 }
+}
+
 pub fn prose() -> f32 {
     if fingers() { 16.0 } else { 15.0 }
 }

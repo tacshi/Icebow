@@ -299,6 +299,10 @@ fn scrolling() -> Scroll {
     scroll().flex_1().keyboard_dismiss_mode(KeyboardDismissMode::Interactive).keyboard_taps(KeyboardTaps::Handled)
 }
 
+fn section_label_type() -> Type {
+    if tokens::fingers() { Type::Step } else { Type::Meta }
+}
+
 pub fn group<M>(
     name: &'static str,
     tone: Tone,
@@ -319,6 +323,8 @@ pub fn server_group<A, M>(
     empty: Option<&'static str>,
     content: impl IntoChild<M>,
 ) -> View {
+    let step = section_label_type();
+    let head_h = tokens::section_header_height();
     let dot = view()
         .size(px(6.0))
         .flex_shrink_0()
@@ -332,7 +338,7 @@ pub fn server_group<A, M>(
         .gap_1p5()
         .child(dot)
         .child(
-            label(name, Type::Meta)
+            label(name, step)
                 .font_weight(STRONG)
                 .number_of_lines(1_u32)
                 .flex_shrink(1.0)
@@ -340,17 +346,24 @@ pub fn server_group<A, M>(
                 .text_color(|| theme().muted_foreground),
         )
         .child((count > 0).then(|| {
-            label(SharedString::from(count.to_string()), Type::Meta)
+            label(SharedString::from(count.to_string()), step)
                 .tabular_nums()
                 .flex_shrink_0()
                 .text_color(|| theme().muted_foreground)
         }));
-    let head =
-        view().flex_row().items_center().justify_between().gap_2().px_2p5().py_1().child(head_left).child(action);
+    let head = view()
+        .flex_row()
+        .min_h(px(head_h))
+        .items_center()
+        .justify_between()
+        .gap_2()
+        .px_2p5()
+        .child(head_left)
+        .child(action);
     let none = (count == 0)
         .then_some(empty)
         .flatten()
-        .map(|words| label(words, Type::Meta).px_2p5().pb_1p5().text_color(|| theme().muted_foreground));
+        .map(|words| label(words, step).px_2p5().pb_1p5().text_color(|| theme().muted_foreground));
     view().gap_0p5().child(head).child(content).child(none)
 }
 
@@ -555,22 +568,29 @@ fn group_with_action<A, M>(
     empty: Option<&'static str>,
     content: impl IntoChild<M>,
 ) -> View {
+    let step = section_label_type();
+    let head_h = tokens::section_header_height();
     let ink = move || if count() == 0 { Tone::Neutral.ink() } else { tone.ink() };
-    let head_left = view()
+    let head_left =
+        view().flex_row().items_center().gap_1p5().child(label(name, step).font_weight(STRONG).text_color(ink)).child(
+            when(
+                move || count() > 0,
+                move || {
+                    label(move || SharedString::from(count().to_string()), step)
+                        .tabular_nums()
+                        .text_color(|| theme().muted_foreground)
+                },
+            ),
+        );
+    let head = view()
         .flex_row()
+        .min_h(px(head_h))
         .items_center()
-        .gap_1p5()
-        .child(label(name, Type::Meta).font_weight(STRONG).text_color(ink))
-        .child(when(
-            move || count() > 0,
-            move || {
-                label(move || SharedString::from(count().to_string()), Type::Meta)
-                    .tabular_nums()
-                    .text_color(|| theme().muted_foreground)
-            },
-        ));
-    let head =
-        view().flex_row().items_center().justify_between().gap_2().px_3p5().py_1().child(head_left).child(action);
+        .justify_between()
+        .gap_2()
+        .px_3p5()
+        .child(head_left)
+        .child(action);
     let none = empty.map(|words| {
         when(
             move || count() == 0,
@@ -598,6 +618,7 @@ fn fold_with_action<A, M>(
     action: impl IntoChild<A>,
     content: impl IntoChild<M>,
 ) -> View {
+    let step = section_label_type();
     let toggle = nsh_base::button()
         .flex_row()
         .items_center()
@@ -617,10 +638,10 @@ fn fold_with_action<A, M>(
         })
         .on_press(on_toggle)
         .child(icon_of(move || if open() { Icon::ChevronDown } else { Icon::ChevronRight }, 14.0))
-        .child(label(name, Type::Meta).font_weight(STRONG))
+        .child(label(name, step).font_weight(STRONG))
         .child(when(
             move || count() > 0,
-            move || label(move || SharedString::from(count().to_string()), Type::Meta).tabular_nums(),
+            move || label(move || SharedString::from(count().to_string()), step).tabular_nums(),
         ));
     let head = view().flex_row().items_center().justify_between().gap_2().pr_1().child(toggle).child(action);
     view().gap_0p5().child(head).child(content)
