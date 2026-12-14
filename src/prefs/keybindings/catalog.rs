@@ -436,7 +436,7 @@ impl ActionId {
             Self::SessionMute => "Mute or unmute notifications for the open session.",
             Self::SessionChanges => "Open the current session\u{2019}s file diff in Right Stage.",
             Self::SessionFiles => "Open handed files for the current session.",
-            Self::SessionPr => "Open the linked pull request for the current session.",
+            Self::SessionPr => "Open or close the linked pull request for the current session.",
             Self::NavGlance => "Show or hide the Glance grid of active sessions.",
             Self::NavSidebar => "Show or hide the left session list.",
             Self::NavBack => "Navigate back in session history or close the top overlay.",

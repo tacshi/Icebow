@@ -180,9 +180,10 @@ fn tv_remote_and_gamepad_presets_enable_couch_mode_and_expected_bindings() {
             vec![Binding::plugin(RemoteTrigger::tap(RemoteButton::Menu).canonical()), Binding::key("mod+k")]
         );
         assert_eq!(
-            kb.bindings_for(ActionId::StageToggleTerminal),
+            kb.bindings_for(ActionId::SessionPr),
             vec![Binding::plugin(RemoteTrigger::tap(RemoteButton::Tv).canonical())]
         );
+        assert_eq!(kb.bindings_for(ActionId::StageToggleTerminal), vec![Binding::key("mod+j"), Binding::key("ctrl+`")]);
         assert_eq!(
             kb.bindings_for(ActionId::StageToggleFull),
             vec![Binding::plugin(RemoteTrigger::double_tap(RemoteButton::Tv).canonical())]
@@ -1224,4 +1225,82 @@ fn tv_remote_gated_focus_skips_hidden_stage_and_hides_card_ok_badges_in_navigate
 
     app.press("id:exit-nav").unwrap();
     app.wait_for("text:/^OK$/").unwrap();
+}
+
+#[test]
+fn tv_remote_pr_chip_shows_tv_badge_and_toggles_on_tap_tv() {
+    static PR_TOGGLED: AtomicUsize = AtomicUsize::new(0);
+    PR_TOGGLED.store(0, Ordering::SeqCst);
+
+    #[component]
+    fn PrChipHarness() -> impl IntoElement {
+        nsh_core::element::desktop::window().id("main").open(true).content(move || {
+            let kb = Keybindings::in_memory(KeybindingsConfig { arrival_guard_ms: 0, ..KeybindingsConfig::default() });
+            let (_, remote) = enable_tv_remote(kb);
+            provide_context(kb);
+
+            kb.register_action(ActionId::SessionPr, move || {
+                PR_TOGGLED.fetch_add(1, Ordering::SeqCst);
+                true
+            });
+
+            let primary_chip = crate::ui::pull_request_chip(
+                || crate::ui::PullRequestChipStatus::Clear,
+                || SharedString::from("PR #435"),
+            )
+            .child(crate::ui::action_badge(ActionId::SessionPr, false, || true))
+            .test_id("primary-pr-chip");
+
+            let secondary_chip = crate::ui::pull_request_chip(
+                || crate::ui::PullRequestChipStatus::Merged,
+                || SharedString::from("PR #400 · Merged"),
+            )
+            .child(crate::ui::action_badge(ActionId::SessionPr, false, || false))
+            .test_id("secondary-pr-chip");
+
+            view()
+                .gap_1()
+                .child(primary_chip)
+                .child(secondary_chip)
+                .child(
+                    nsh_base::button()
+                        .test_id("tap-tv")
+                        .on_press(move || {
+                            remote.handle_trigger(RemoteTrigger::tap(RemoteButton::Tv), false);
+                        })
+                        .child(text("TapTv")),
+                )
+                .child(
+                    nsh_base::button()
+                        .test_id("enter-nav")
+                        .on_press(move || kb.nav().set_mode(NavMode::Navigate))
+                        .child(text("EnterNav")),
+                )
+                .child(
+                    nsh_base::button()
+                        .test_id("exit-nav")
+                        .on_press(move || kb.nav().set_mode(NavMode::Session))
+                        .child(text("ExitNav")),
+                )
+        })
+    }
+
+    let mut config = EngineConfig::new(Root::of::<PrChipHarness>());
+    config.environment.os = Os::MacOs;
+    config.viewport = Size::new(Points(700.0), Points(400.0));
+    let mut app = Headless::start(config).unwrap();
+
+    // Only the primary PR chip shows the TV remote badge in Session mode.
+    app.wait_for("text:/^TV$/").unwrap();
+    assert_eq!(app.screen().count("text:/^TV$/").unwrap(), 1);
+
+    // Tapping TV dispatches ActionId::SessionPr directly.
+    app.press("id:tap-tv").unwrap();
+    assert_eq!(PR_TOGGLED.load(Ordering::SeqCst), 1);
+
+    // Entering Navigate mode hides the inline remote badge; exiting restores it.
+    app.press("id:enter-nav").unwrap();
+    assert_eq!(app.screen().count("text:/^TV$/").unwrap(), 0);
+    app.press("id:exit-nav").unwrap();
+    app.wait_for("text:/^TV$/").unwrap();
 }
