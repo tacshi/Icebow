@@ -291,8 +291,8 @@ impl Turn {
             }
             return out;
         }
-        let is_new_call = kind == "tool_call_update"
-            && update["toolCallId"].as_str().is_some_and(|id| !self.calls.contains_key(id));
+        let is_new_call =
+            kind == "tool_call_update" && update["toolCallId"].as_str().is_some_and(|id| !self.calls.contains_key(id));
         let (step, extra_steps) = self.steps_for(update);
         let new_step = step.as_ref().is_some_and(|s| !s.update);
         let has_new_extra = extra_steps.iter().any(|s| !s.update);

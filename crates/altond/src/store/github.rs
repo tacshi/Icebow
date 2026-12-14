@@ -28,6 +28,8 @@ pub(crate) struct PrWatchRecord {
     #[serde(default)]
     pub ready_announced: bool,
     #[serde(default)]
+    pub green_announced: bool,
+    #[serde(default)]
     pub conflict_woken: bool,
     #[serde(default)]
     pub since_ms: u64,

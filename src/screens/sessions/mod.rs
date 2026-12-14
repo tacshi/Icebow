@@ -13,6 +13,7 @@ mod diff_comment;
 mod feed;
 mod files;
 mod glance;
+mod goals;
 mod inbox;
 mod pages;
 
@@ -531,6 +532,7 @@ fn screen(desk: Desk, open: Open, ways: Ways) -> impl IntoElement {
     canvas::sync_canvases(desk);
     preview::sync_preview(desk);
     let composing = ways.composing;
+    provide_context(goals::Composer { field, composing, rex: ways.rex });
     let quota = ways.quota;
     let (phone, bars) =
         (!panes() && !is_desktop(), Bars::new(desk, field, open, ways.gh, ways.rex, composing, quota, terminal_host));

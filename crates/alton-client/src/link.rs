@@ -87,6 +87,10 @@ pub struct Step {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum By {
+    CompletionReview {
+        answer: u64,
+        accepted: bool,
+    },
     Agent,
     AgentSaid,
     Moment,

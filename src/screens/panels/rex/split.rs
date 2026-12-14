@@ -1,7 +1,8 @@
 //! True split-pane workspace for Rex sessions: renders all visible panes in the active Rex window
-//! simultaneously with Rex-style pane headers (`>_` -> `✥` hover drag pill, per-pane Split Right /
-//! Split Down / Zoom / Close controls), live 60fps resizable dividers (with double-click equalize),
-//! and 5-zone drag-to-rearrange (split left/right/top/bottom or swap in place).
+//! simultaneously with Rex-style pane headers (`>_` -> `✥` hover drag pill, per-pane desktop
+//! Continue / Copy / Reconnect controls, plus Split Right / Split Down / Zoom / Close controls),
+//! live 60fps resizable dividers (with double-click equalize), and 5-zone drag-to-rearrange
+//! (split left/right/top/bottom or swap in place).
 
 use std::{cell::Cell, collections::HashMap, rc::Rc};
 
@@ -11,7 +12,7 @@ use nsh_core::{keymap::When, prelude::*, time::unix_ms};
 
 use super::{
     DEFAULT_READ_LINES, DropTarget, Open, PaneSlot, RexRowState, RexTarget, RexWindowView, SplitDivider,
-    compute_window_slots, hit_test_drop_target,
+    compute_window_slots, continue_in_alton, hit_test_drop_target,
 };
 use crate::{
     desk::Desk,
@@ -20,7 +21,7 @@ use crate::{
     screens::terminal::keys,
     ui::{
         Corner, INSTANT, Icon, Ink, STRONG, Size, Type, Variant, action_tooltip, button, corner, icon, icon_of, ink,
-        label, small_icon_button,
+        label, small_icon_button, small_icon_button_of,
     },
 };
 
@@ -372,9 +373,23 @@ fn rex_split_pane(
     let is_focused = move || slot.with(|s| s.focused);
     let show_header = move || is_split() || is_zoomed();
     let framed = move || is_split() && !is_zoomed();
+    let copied = signal(false);
+
+    let focus_this_pane = move || {
+        let Some((picked_host, picked_target)) = open.picked() else { return };
+        let target = slot.with_untracked(|s| s.pane.target.clone());
+        let already = picked_host == host && picked_target.block_id == target.block_id;
+        open.mark_focused(true);
+        if !already {
+            open.focus_pane(desk, host, target);
+        } else if is_desktop() {
+            focus_terminal();
+        }
+    };
 
     let pane_header = when(show_header, {
         let block_for_drag = block_id.clone();
+        let pane_key_for_actions = pane_key.clone();
         let host_for_drop = host;
         let on_split_right = on_split_pane.clone();
         let on_split_down = on_split_pane;
@@ -407,16 +422,17 @@ fn rex_split_pane(
                         (!lbl.is_empty()).then_some(lbl)
                     })
                     .unwrap_or("shell");
-                let combined = match short_pwd {
-                    Some(ref p) if !prog.contains(p.as_str()) => format!("{prog} {p}"),
-                    _ => prog.to_owned(),
+                let display_pwd = short_pwd.filter(|p| !prog.contains(p.as_str()));
+                let combined = match display_pwd {
+                    Some(ref p) => format!("{prog} {p}"),
+                    None => prog.to_owned(),
                 };
                 let state = RexRowState::from_raw(
                     snap.as_ref().and_then(|sn| sn.program_state.as_deref()).or(s.pane.program_state.as_deref()),
                 );
                 (
                     SharedString::from(prog.to_owned()),
-                    SharedString::from(short_pwd.unwrap_or_default()),
+                    SharedString::from(display_pwd.unwrap_or_default()),
                     SharedString::from(combined),
                     state,
                 )
@@ -474,7 +490,7 @@ fn rex_split_pane(
                 .gap_1p5()
                 .h(px(22.0))
                 .px_1p5()
-                .max_w(relative(0.75))
+                .flex_shrink(1.0)
                 .min_w(px(0.0))
                 .overflow_hidden()
                 .rounded(|| corner(Corner::Small))
@@ -491,7 +507,8 @@ fn rex_split_pane(
                     label(move || title_parts.with(|p| p.0.clone()), Type::Micro)
                         .style_when(is_focused, |s| s.font_weight(STRONG))
                         .number_of_lines(1_u32)
-                        .flex_shrink_0(),
+                        .flex_shrink(1.0)
+                        .min_w(px(0.0)),
                 )
                 .child(when(
                     move || !title_parts.with(|p| p.1.is_empty()),
@@ -499,7 +516,7 @@ fn rex_split_pane(
                         label(move || title_parts.with(|p| p.1.clone()), Type::Micro)
                             .text_color(|| theme().muted_foreground)
                             .number_of_lines(1_u32)
-                            .flex_shrink(1.0)
+                            .flex_shrink(2.0)
                             .min_w(px(0.0))
                     },
                 ))
@@ -582,99 +599,80 @@ fn rex_split_pane(
                     drag.set(None);
                 });
 
+            let ready_key = pane_key_for_actions.clone();
+            let copy_key = pane_key_for_actions.clone();
+            let loading_key = pane_key_for_actions.clone();
             let split_r = on_split_right.clone();
             let split_d = on_split_down.clone();
             let zoom_cb = on_zoom.clone();
             let close_cb = on_close.clone();
-            let action_block_id = block_for_drag.clone();
 
-            let pane_actions = dynamic(move || {
-                let split_r = split_r.clone();
-                let split_d = split_d.clone();
-                let zoom_cb = zoom_cb.clone();
-                let close_cb = close_cb.clone();
-                let action_block_id = action_block_id.clone();
-                if is_zoomed() {
-                    view()
-                        .flex_row()
-                        .items_center()
-                        .gap_0p5()
-                        .flex_shrink_0()
-                        .child(
-                            small_icon_button(
-                                Icon::Shrink,
-                                action_tooltip(|| "Restore split".into(), ActionId::StageZoomTerminal),
-                            )
-                            .size(px(22.0))
-                            .rounded_full()
-                            .bg(|| theme().ring.opacity(0.16))
-                            .text_color(|| theme().ring)
-                            .test_id("rex-pane-zoom-restore")
-                            .on_press(move || zoom_cb(slot.with_untracked(|s| s.pane.target.clone()))),
-                        )
-                        .child(
-                            small_icon_button(Icon::Close, || "Close this pane".into())
-                                .size(px(22.0))
-                                .test_id(&format!("rex-split-close-{}", action_block_id))
-                                .on_press(move || close_cb(slot.with_untracked(|s| s.pane.target.clone()))),
-                        )
-                        .into_element()
-                } else {
-                    view()
-                        .flex_row()
-                        .items_center()
-                        .gap_0p5()
-                        .flex_shrink_0()
-                        .transition_opacity()
-                        .duration(INSTANT)
-                        .ease_out()
-                        .style_when(move || !is_focused(), |s| s.opacity(0.0).group_hover(|g| g.opacity(1.0)))
-                        .child(
-                            small_icon_button(
-                                Icon::SideBySide,
-                                action_tooltip(|| "Split right".into(), ActionId::StageSplitTerminal),
-                            )
-                            .size(px(22.0))
-                            .test_id(&format!("rex-pane-split-right-{}", action_block_id))
-                            .on_press(move || {
-                                split_r(slot.with_untracked(|s| s.pane.target.clone()), RexAddMode::SplitRight)
-                            }),
-                        )
-                        .child(
-                            small_icon_button(
-                                Icon::Stacked,
-                                action_tooltip(|| "Split down".into(), ActionId::StageSplitTerminalDown),
-                            )
-                            .size(px(22.0))
-                            .test_id(&format!("rex-pane-split-down-{}", action_block_id))
-                            .on_press(move || {
-                                split_d(slot.with_untracked(|s| s.pane.target.clone()), RexAddMode::SplitDown)
-                            }),
-                        )
-                        .child(
-                            small_icon_button(
-                                Icon::Expand,
-                                action_tooltip(|| "Zoom this pane".into(), ActionId::StageZoomTerminal),
-                            )
-                            .size(px(22.0))
-                            .test_id(&format!("rex-pane-zoom-{}", action_block_id))
-                            .on_press(move || zoom_cb(slot.with_untracked(|s| s.pane.target.clone()))),
-                        )
-                        .child(
-                            small_icon_button(Icon::Close, || "Close this pane".into())
-                                .size(px(22.0))
-                                .test_id(&format!("rex-split-close-{}", action_block_id))
-                                .on_press(move || close_cb(slot.with_untracked(|s| s.pane.target.clone()))),
-                        )
-                        .into_element()
-                }
+            let show_continue = computed(move || {
+                slot.with(|s| super::view::pane_shows_continue_button(&s.pane.target, Some(&s.pane), None))
             });
+            let header_actions = PaneHeaderActions {
+                block_id: block_for_drag.clone(),
+                copied,
+                show_continue: Rc::new(move || show_continue.get()),
+                adding: Rc::new(move || cache.with(|c| c.adding_pane)),
+                loading: Rc::new(move || {
+                    cache.with(|c| c.pane_loading && c.pane_target.as_ref() == Some(&loading_key))
+                }),
+                has_output: Rc::new(move || {
+                    host.rex_stream_ready_for(&ready_key)
+                        || snapshot_memo
+                            .with(|s| s.as_ref().is_some_and(|sn| !sn.output.trim_end_matches('\n').is_empty()))
+                }),
+                on_continue: Rc::new(move || {
+                    let target = slot.with_untracked(|s| s.pane.target.clone());
+                    let snap = snapshot_memo.get_untracked();
+                    continue_in_alton(desk, host, open, &target, snap.as_ref());
+                }),
+                on_copy: Rc::new(move || {
+                    let text = host.rex_terminal_text_for(&copy_key).unwrap_or_else(|| {
+                        snapshot_memo.with_untracked(|s| {
+                            s.as_ref().map(|sn| sn.output.trim_end_matches('\n').to_owned()).unwrap_or_default()
+                        })
+                    });
+                    if !text.is_empty() {
+                        drop(set_clipboard_text(text));
+                        copied.set(true);
+                        set_timeout(std::time::Duration::from_millis(1500), move || {
+                            let _ = copied.try_set(false);
+                        });
+                    }
+                }),
+                on_reconnect: Rc::new(move || {
+                    let target = slot.with_untracked(|s| s.pane.target.clone());
+                    host.rex_refresh_stream(
+                        target.host_id,
+                        target.session_id,
+                        target.block_id,
+                        Some(DEFAULT_READ_LINES),
+                    );
+                }),
+                on_split_right: Rc::new(move || {
+                    split_r(slot.with_untracked(|s| s.pane.target.clone()), RexAddMode::SplitRight);
+                }),
+                on_split_down: Rc::new(move || {
+                    split_d(slot.with_untracked(|s| s.pane.target.clone()), RexAddMode::SplitDown);
+                }),
+                on_zoom: Rc::new(move || {
+                    zoom_cb(slot.with_untracked(|s| s.pane.target.clone()));
+                }),
+                on_close: Rc::new(move || {
+                    close_cb(slot.with_untracked(|s| s.pane.target.clone()));
+                }),
+            };
+            let pane_actions = pane_actions_view(is_zoomed, is_focused, header_actions);
+
+            let header_spacer =
+                view().flex_1().min_w(px(0.0)).h_full().on_mouse_up(move |_: &MouseEvent| focus_this_pane());
 
             view()
                 .flex_shrink_0()
                 .flex_row()
                 .items_center()
-                .justify_between()
                 .gap_1()
                 .h(px(PANE_HEAD_HEIGHT))
                 .px_2()
@@ -682,6 +680,7 @@ fn rex_split_pane(
                 .border_b_1()
                 .border_color(|| theme().border.opacity(0.45))
                 .child(drag_pill)
+                .child(header_spacer)
                 .child(pane_actions)
         }
     });
@@ -721,16 +720,6 @@ fn rex_split_pane(
         )
         .style_when(being_dragged, |s| s.opacity(0.55))
         .test_id(&format!("rex-split-pane-{}", block_id))
-        .on_mouse_up(move |_: &MouseEvent| {
-            let target = slot.with_untracked(|s| s.pane.target.clone());
-            let already = open.picked().is_some_and(|(h, t)| h == host && t.block_id == target.block_id);
-            open.mark_focused(true);
-            if !already {
-                open.focus_pane(desk, host, target);
-            } else if is_desktop() {
-                focus_terminal();
-            }
-        })
         .child(pane_header)
         .child(pane_error_strip)
         .child(
@@ -741,9 +730,174 @@ fn rex_split_pane(
                 .min_h(px(0.0))
                 .overflow_hidden()
                 .selectable(true)
+                .on_mouse_up(move |_: &MouseEvent| focus_this_pane())
                 .child(terminal_el)
                 .child(status_overlay),
         )
+}
+
+#[derive(Clone)]
+pub(super) struct PaneHeaderActions {
+    pub block_id: String,
+    pub copied: Signal<bool>,
+    pub show_continue: Rc<dyn Fn() -> bool>,
+    pub adding: Rc<dyn Fn() -> bool>,
+    pub loading: Rc<dyn Fn() -> bool>,
+    pub has_output: Rc<dyn Fn() -> bool>,
+    pub on_continue: Rc<dyn Fn()>,
+    pub on_copy: Rc<dyn Fn()>,
+    pub on_reconnect: Rc<dyn Fn()>,
+    pub on_split_right: Rc<dyn Fn()>,
+    pub on_split_down: Rc<dyn Fn()>,
+    pub on_zoom: Rc<dyn Fn()>,
+    pub on_close: Rc<dyn Fn()>,
+}
+
+/// Trailing action buttons inside each split or zoomed Rex pane header.
+///
+/// On desktop, the top context strip hides once a window splits or zooms, so Continue in Alton,
+/// Copy terminal output, and Reconnect terminal stream move here beside Split / Zoom / Close.
+/// On iPad, the top context strip remains visible for `+` and the `•••` pane menu, so the pane
+/// header stays focused on layout controls.
+pub(super) fn pane_actions_view(
+    is_zoomed: impl Fn() -> bool + Copy + 'static,
+    is_focused: impl Fn() -> bool + Copy + 'static,
+    actions: PaneHeaderActions,
+) -> impl IntoElement {
+    dynamic(move || {
+        let a = actions.clone();
+        let desktop_pane_tools = is_desktop().then(|| {
+            let copied = a.copied;
+            let has_output = a.has_output.clone();
+            let loading = a.loading.clone();
+            let on_continue = a.on_continue.clone();
+            let on_copy = a.on_copy.clone();
+            let on_reconnect = a.on_reconnect.clone();
+            let block_id = a.block_id.clone();
+            let continue_btn = (a.show_continue)().then(|| {
+                small_icon_button(Icon::MessageForward, || "Continue in Alton".into())
+                    .size(px(22.0))
+                    .test_id(&format!("rex-pane-continue-{block_id}"))
+                    .on_press(move || on_continue())
+            });
+
+            view()
+                .flex_row()
+                .items_center()
+                .gap_0p5()
+                .flex_shrink_0()
+                .child(continue_btn)
+                .child(
+                    small_icon_button_of(
+                        move || if copied.get() { Icon::Check } else { Icon::Copy },
+                        move || SharedString::from(if copied.get() { "Copied" } else { "Copy terminal output" }),
+                    )
+                    .size(px(22.0))
+                    .style_when(move || copied.get(), |s| s.text_color(|| ink(Ink::Success)))
+                    .test_id(&format!("rex-pane-copy-{block_id}"))
+                    .disabled(move || !has_output())
+                    .on_press(move || on_copy()),
+                )
+                .child(
+                    small_icon_button(Icon::Refresh, || "Reconnect terminal stream".into())
+                        .size(px(22.0))
+                        .test_id(&format!("rex-pane-refresh-{block_id}"))
+                        .disabled(move || loading())
+                        .on_press(move || on_reconnect()),
+                )
+                .child(
+                    view()
+                        .w(px(1.0))
+                        .h(px(12.0))
+                        .mx_0p5()
+                        .flex_shrink_0()
+                        .bg(|| theme().border.opacity(0.65))
+                        .pointer_events(PointerEvents::None),
+                )
+        });
+
+        let on_zoom = a.on_zoom.clone();
+        let on_close = a.on_close.clone();
+        let block_id = a.block_id;
+        if is_zoomed() {
+            view()
+                .flex_row()
+                .items_center()
+                .gap_0p5()
+                .flex_shrink_0()
+                .child(desktop_pane_tools)
+                .child(
+                    small_icon_button(
+                        Icon::Shrink,
+                        action_tooltip(|| "Restore split".into(), ActionId::StageZoomTerminal),
+                    )
+                    .size(px(22.0))
+                    .rounded_full()
+                    .bg(|| theme().ring.opacity(0.16))
+                    .text_color(|| theme().ring)
+                    .test_id("rex-pane-zoom-restore")
+                    .on_press(move || on_zoom()),
+                )
+                .child(
+                    small_icon_button(Icon::Close, || "Close this pane".into())
+                        .size(px(22.0))
+                        .test_id(&format!("rex-split-close-{block_id}"))
+                        .on_press(move || on_close()),
+                )
+                .into_element()
+        } else {
+            let adding_r = a.adding.clone();
+            let adding_d = a.adding;
+            let on_split_right = a.on_split_right;
+            let on_split_down = a.on_split_down;
+            view()
+                .flex_row()
+                .items_center()
+                .gap_0p5()
+                .flex_shrink_0()
+                .transition_opacity()
+                .duration(INSTANT)
+                .ease_out()
+                .style_when(move || !is_focused(), |s| s.opacity(0.0).group_hover(|g| g.opacity(1.0)))
+                .child(desktop_pane_tools)
+                .child(
+                    small_icon_button(
+                        Icon::SideBySide,
+                        action_tooltip(|| "Split right".into(), ActionId::StageSplitTerminal),
+                    )
+                    .size(px(22.0))
+                    .disabled(move || adding_r())
+                    .test_id(&format!("rex-pane-split-right-{block_id}"))
+                    .on_press(move || on_split_right()),
+                )
+                .child(
+                    small_icon_button(
+                        Icon::Stacked,
+                        action_tooltip(|| "Split down".into(), ActionId::StageSplitTerminalDown),
+                    )
+                    .size(px(22.0))
+                    .disabled(move || adding_d())
+                    .test_id(&format!("rex-pane-split-down-{block_id}"))
+                    .on_press(move || on_split_down()),
+                )
+                .child(
+                    small_icon_button(
+                        Icon::Expand,
+                        action_tooltip(|| "Zoom this pane".into(), ActionId::StageZoomTerminal),
+                    )
+                    .size(px(22.0))
+                    .test_id(&format!("rex-pane-zoom-{block_id}"))
+                    .on_press(move || on_zoom()),
+                )
+                .child(
+                    small_icon_button(Icon::Close, || "Close this pane".into())
+                        .size(px(22.0))
+                        .test_id(&format!("rex-split-close-{block_id}"))
+                        .on_press(move || on_close()),
+                )
+                .into_element()
+        }
+    })
 }
 
 fn rex_split_divider(

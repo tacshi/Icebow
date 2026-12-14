@@ -77,7 +77,7 @@ impl Sessions {
         self.failover_tried.lock().unwrap_or_else(|poisoned| poisoned.into_inner()).remove(session);
     }
 
-    fn record_failover_tried(
+    pub(super) fn record_failover_tried(
         &self,
         session: &SessionId,
         choice: &str,
@@ -98,6 +98,12 @@ impl Sessions {
     /// automatically when `auto_failover` is enabled and a healthy fallback exists, or waits for
     /// the agent to work again.
     pub(super) fn out(self: &Arc<Self>, session: &SessionId, out: Out, said: String) -> tokio::task::JoinHandle<()> {
+        let origin_turn = self
+            .store()
+            .summary(session)
+            .ok()
+            .flatten()
+            .map_or(1, |s| s.recovery.as_ref().map_or(s.turns.max(1), |r| r.turn));
         let choice = self.setup.choice_for(session);
         let live = self.live().get(session).map(|live| live.name.clone()).filter(|name| !name.is_empty());
         let name = live.or_else(|| self.setup.taking_by(&choice).map(|(name, _)| name)).unwrap_or_default();
@@ -122,8 +128,16 @@ impl Sessions {
                             "{name} could not work; automatically continued with {next_name}, told what came before"
                         ),
                     };
-                    let _ = host.asking.end(&session, SessionState::Stopped, &moment);
-                    match host.switch_agent_with_moment(&session, &next_id, true, Some(moment)) {
+                    let active_recovery = alton_proto::Recovery {
+                        turn: origin_turn,
+                        attempts: 1,
+                        limit: 1,
+                        why: moment.clone(),
+                        retry_ms: now.saturating_add(60_000),
+                        given_up: false,
+                    };
+                    let _ = host.asking.end_by_itself(&session, &moment, Some(&active_recovery));
+                    match host.switch_agent_for_failover(&session, &next_id, moment, active_recovery) {
                         Ok(()) => return,
                         Err(why) => {
                             crate::host_log!("{} auto-failover to {next_name} failed: {why:#}", session.0);
@@ -131,6 +145,7 @@ impl Sessions {
                     }
                 }
             }
+            host.forget_recovery(&session);
             let account = match out {
                 Out::Refused => host.setup.account(&choice).await,
                 Out::Spent { .. } => None,
@@ -225,12 +240,13 @@ impl Sessions {
     }
 
     fn go_on(self: &Arc<Self>, session: &SessionId, name: &str) -> Result<()> {
+        let hops = self.store().hops(session).unwrap_or(0);
         let said = Item::Step {
             text: format!("{name} can work again, so this goes on where it stopped"),
             moment: true,
             detail: None,
         };
-        match self.again(session, said, 0, None) {
+        match self.again(session, said, hops, None) {
             Ok(_) => self.ask(session, GO_ON, Vec::new(), None, None),
             Err(_) => self.keep_paused(session, None),
         }

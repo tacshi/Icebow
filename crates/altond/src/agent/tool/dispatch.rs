@@ -40,6 +40,7 @@ pub(super) fn call(home: &Path, session: &SessionId, params: &Value) -> Result<(
         Ok((told(&errand), Some(errand)))
     };
     let asked = |text: String,
+                 capability: Option<String>,
                  to: Option<SessionId>,
                  folders: Vec<String>,
                  agent: Option<String>,
@@ -48,6 +49,7 @@ pub(super) fn call(home: &Path, session: &SessionId, params: &Value) -> Result<(
                  chosen: Vec<Chosen>| Call::Errand {
         session: session.clone(),
         computer: maybe("computer").unwrap_or_default(),
+        capability,
         text,
         to,
         folders,
@@ -60,10 +62,23 @@ pub(super) fn call(home: &Path, session: &SessionId, params: &Value) -> Result<(
     match name {
         LIST => {
             let computer = maybe("computer");
+            let capability = maybe("capability");
             let filtered_single = computer.is_some();
             let running_only = given["running_only"].as_bool().unwrap_or(false);
             let answer = alton_client::ask_once(home, Call::Survey { computer })?;
-            let computers: Vec<Described> = serde_json::from_value(answer["computers"].clone()).unwrap_or_default();
+            let mut computers: Vec<Described> = serde_json::from_value(answer["computers"].clone()).unwrap_or_default();
+            if let Some(cap) = capability.as_deref() {
+                computers.retain(|c| crate::agent::routing::computer_matches_capability(c, cap));
+                if computers.is_empty() {
+                    return Ok((
+                        format!(
+                            "No paired computer advertises capability `{cap}`. Call {LIST} without `capability` to \
+                             inspect all computers."
+                        ),
+                        None,
+                    ));
+                }
+            }
             Ok((listed_with_options(&computers, now_ms(), filtered_single, running_only), None))
         }
         LIST_AGENTS => {
@@ -97,7 +112,16 @@ pub(super) fn call(home: &Path, session: &SessionId, params: &Value) -> Result<(
             };
             errand(alton_client::ask_once(
                 home,
-                asked(text("request")?, None, folders, maybe("agent"), maybe("model"), maybe("effort"), chosen),
+                asked(
+                    text("request")?,
+                    maybe("capability"),
+                    None,
+                    folders,
+                    maybe("agent"),
+                    maybe("model"),
+                    maybe("effort"),
+                    chosen,
+                ),
             )?)
         }
         MESSAGE => {
@@ -108,7 +132,7 @@ pub(super) fn call(home: &Path, session: &SessionId, params: &Value) -> Result<(
             }
             errand(alton_client::ask_once(
                 home,
-                asked(text("message")?, Some(to), Vec::new(), None, None, None, Vec::new()),
+                asked(text("message")?, None, Some(to), Vec::new(), None, None, None, Vec::new()),
             )?)
         }
         WAIT => errand(alton_client::ask_once(home, Call::AwaitErrand { errand: text("errand")?, wait })?),

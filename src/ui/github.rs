@@ -461,7 +461,7 @@ fn gh_detail_tabs_with_remote(
             .hover(|s| s.text_color(|| theme().foreground))
             .active(|s| s.bg(|| theme().muted.opacity(0.6)))
             .focus_visible(focus_ring)
-            .style_when(move || remote_focus.is_some_and(|h| h.is_focused()), super::button::remote_focus_ring)
+            .style_when(move || remote_focus.is_some_and(|h| h.is_focused()), super::button::remote_focus_surface)
             .style_when(on, |s| s.text_color(|| theme().foreground))
             .accessibility_label(move || Some(spoken.clone()))
             .child(view().h(px(2.0)))

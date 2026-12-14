@@ -358,9 +358,13 @@ pub(super) struct Wire {
 #[derive(Debug, Clone)]
 pub(super) struct Refused {
     code: Option<i64>,
+    kind: Option<String>,
     pub(super) said: String,
     out: Option<Out>,
 }
+
+const NON_RETRYABLE_PROVIDER_ERRORS: [&str; 6] =
+    ["prompt is too long", "context length", "context window", "maximum context", "too many tokens", "usage policy"];
 
 impl Refused {
     pub(super) fn is_method_not_found(&self) -> bool {
@@ -378,6 +382,20 @@ impl Refused {
         let lower = self.said.to_ascii_lowercase();
         lower.contains("unsupported protocol") || lower.contains("protocol version")
     }
+
+    fn is_lasting(&self) -> bool {
+        if matches!(self.code, Some(-32700 | -32600 | -32601 | -32602 | -32022)) {
+            return true;
+        }
+        if matches!(
+            self.kind.as_deref(),
+            Some("invalid_request" | "invalid_request_error" | "context_length_exceeded" | "content_policy_violation")
+        ) {
+            return true;
+        }
+        let lower = self.said.to_ascii_lowercase();
+        NON_RETRYABLE_PROVIDER_ERRORS.iter().any(|needle| lower.contains(needle))
+    }
 }
 
 impl std::fmt::Display for Refused {
@@ -390,7 +408,8 @@ impl std::error::Error for Refused {}
 
 pub(super) fn refusal(error: &Value) -> Refused {
     let (out, said) = out::of(error);
-    Refused { code: error["code"].as_i64(), said, out }
+    let kind = error["data"]["errorKind"].as_str().map(str::to_owned);
+    Refused { code: error["code"].as_i64(), kind, said, out }
 }
 
 /// What keeps the agent from working, when that is why it refused, with the words it gave.
@@ -399,6 +418,30 @@ pub(super) fn unable(why: &anyhow::Error) -> Option<(Out, String)> {
         let refused = cause.downcast_ref::<Refused>()?;
         Some((refused.out?, refused.said.clone()))
     })
+}
+
+/// Whether `why` is a transient transport, process, or provider error worth retrying with the
+/// same agent, rather than a permanent spawn, protocol, or context-limit failure.
+pub(super) fn worth_retrying(why: &anyhow::Error) -> bool {
+    if why.to_string() == "no agent command was given" {
+        return false;
+    }
+    for cause in why.chain() {
+        if let Some(io) = cause.downcast_ref::<std::io::Error>()
+            && matches!(
+                io.kind(),
+                std::io::ErrorKind::NotFound | std::io::ErrorKind::PermissionDenied | std::io::ErrorKind::InvalidInput
+            )
+        {
+            return false;
+        }
+        if let Some(refused) = cause.downcast_ref::<Refused>()
+            && refused.is_lasting()
+        {
+            return false;
+        }
+    }
+    true
 }
 
 pub(super) enum Heard {
@@ -756,5 +799,41 @@ W1212 09:38:40.798 16 cache.go:269] Cache(loadCodeAssistResponse): Singleflight 
             unregister_agent_pid(Some(parent_pid));
             assert!(!is_agent_peer_pid(parent_pid));
         }
+    }
+
+    #[test]
+    fn worth_retrying_uses_structured_io_and_jsonrpc_errors_without_false_prose_matches() {
+        let missing = anyhow::Error::new(std::io::Error::new(std::io::ErrorKind::NotFound, "No such file"))
+            .context("`claude-agent-acp` could not be started");
+        assert!(!worth_retrying(&missing));
+
+        let broken_pipe = anyhow::Error::new(std::io::Error::new(std::io::ErrorKind::BrokenPipe, "pipe closed"))
+            .context("the agent stopped listening");
+        assert!(worth_retrying(&broken_pipe));
+
+        let invalid_params = anyhow::Error::new(refusal(&json!({ "code": -32602, "message": "Invalid params" })))
+            .context("The agent could not go on");
+        assert!(!worth_retrying(&invalid_params));
+
+        let too_long = anyhow::Error::new(refusal(&json!({
+            "code": -32603,
+            "message": "Internal error: prompt is too long: 210000 tokens > 200000 maximum"
+        })))
+        .context("The agent could not go on");
+        assert!(!worth_retrying(&too_long));
+
+        let invalid_kind = anyhow::Error::new(refusal(&json!({
+            "code": -32603,
+            "message": "Bad input",
+            "data": { "errorKind": "invalid_request_error" }
+        })));
+        assert!(!worth_retrying(&invalid_kind));
+
+        let overloaded = anyhow::Error::new(refusal(&json!({
+            "code": -32603,
+            "message": "Internal error: Overloaded — user mentioned a valid model in prompt"
+        })))
+        .context("The agent could not go on");
+        assert!(worth_retrying(&overloaded), "echoed user prose must not disable retry on transient -32603");
     }
 }

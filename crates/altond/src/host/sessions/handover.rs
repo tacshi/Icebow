@@ -4,10 +4,10 @@
 
 use std::sync::Arc;
 
-use alton_proto::{Item, SessionId};
+use alton_proto::{Item, Recovery, SessionId};
 use anyhow::{Result, bail};
 
-use super::Sessions;
+use super::{Ask, Sessions};
 use crate::host::shared::Change;
 
 /// What the new agent is told when the person taps one-tap continue from a paused session.
@@ -19,15 +19,26 @@ impl Sessions {
     /// no longer be gone back to or forked from. When `resume` is true, starts a turn on the new
     /// agent immediately so the session continues where the previous agent stopped.
     pub(crate) fn switch_agent(self: &Arc<Self>, session: &SessionId, asked: &str, resume: bool) -> Result<()> {
-        self.switch_agent_with_moment(session, asked, resume, None)
+        self.switch_agent_inner(session, asked, resume, None, None)
     }
 
-    pub(super) fn switch_agent_with_moment(
+    pub(super) fn switch_agent_for_failover(
+        self: &Arc<Self>,
+        session: &SessionId,
+        asked: &str,
+        moment: String,
+        recovery: Recovery,
+    ) -> Result<()> {
+        self.switch_agent_inner(session, asked, true, Some(moment), Some(recovery))
+    }
+
+    fn switch_agent_inner(
         self: &Arc<Self>,
         session: &SessionId,
         asked: &str,
         resume: bool,
         moment: Option<String>,
+        failover_recovery: Option<Recovery>,
     ) -> Result<()> {
         let choice = self.setup.pin(Some(asked))?;
         let Some((name, _)) = self.setup.taking_by(&choice) else { bail!("That agent would not start on this host.") };
@@ -35,10 +46,17 @@ impl Sessions {
         if before == name {
             return Ok(());
         }
+        let hops = self.store().hops(session)?;
         if !self.store().switch_resting_agent(session, &name, &choice)? {
             bail!("It is working: switch its agent once it is done, or stop it first.")
         }
-        drop(self.live().remove(session));
+        if failover_recovery.is_none() {
+            self.forget_recovery(session);
+        }
+        let old_live = self.live().remove(session);
+        if let Some(old) = old_live {
+            let _ = old.asks.send(Ask::Stop);
+        }
         let offered = self.setup.options_of(&name);
         let preferred = self.store().preferred(session)?;
         for chosen in preferred {
@@ -53,14 +71,19 @@ impl Sessions {
             }
         }
         self.clear_points(session)?;
-        let event = self.store().session_changed(session)?;
-        self.tell(Change::Shell(event));
         if resume {
+            if let Some(mut rec) = failover_recovery {
+                rec.retry_ms = 0;
+                rec.given_up = false;
+                let _ = self.store().set_recovery(session, Some(&rec));
+            }
             let text = moment.unwrap_or_else(|| format!("Continued with {name}, told what came before"));
             let said = Item::Step { text, moment: true, detail: None };
-            self.again(session, said, 0, None)?;
+            self.again(session, said, hops, None)?;
             self.ask(session, HANDOVER_GO_ON, Vec::new(), None, None)
         } else {
+            let event = self.store().session_changed(session)?;
+            self.tell(Change::Shell(event));
             let text = moment.unwrap_or_else(|| format!("Went on with {name}, told what came before"));
             self.moment(session, &text);
             Ok(())

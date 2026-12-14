@@ -191,6 +191,13 @@ pub(crate) trait HostBridge: Send + Sync + 'static {
 
     fn canvas_close(&self, scope: &CanvasScope, producer: &str, id: &str) -> Result<bool>;
 
+    fn goals_list(&self) -> Result<Value> {
+        bail!("Goals unavailable")
+    }
+    fn goal_edit(&self, _project: alton_proto::ProjectId, _id: i64, _edit: alton_proto::GoalEdit) -> Result<()> {
+        bail!("Goals unavailable")
+    }
+
     fn sessions_list(&self) -> Result<Vec<SessionSummary>>;
 
     fn session_get(&self, session: &SessionId) -> Result<Option<SessionSummary>>;
@@ -202,6 +209,14 @@ pub(crate) trait HostBridge: Send + Sync + 'static {
     }
 
     fn session_folders(&self, _session: &SessionId) -> Vec<PathBuf> {
+        Vec::new()
+    }
+
+    fn session_projects(&self, _session: &SessionId) -> Vec<Value> {
+        Vec::new()
+    }
+
+    fn all_projects(&self) -> Vec<Value> {
         Vec::new()
     }
 
@@ -547,6 +562,8 @@ fn required_capability(method: &str) -> Option<&'static str> {
         "config.get" => Some(""),
         "canvas.open" | "canvas.update" | "canvas.read" | "canvas.close" => Some("canvas"),
         "tools.register" => Some("tools"),
+        "goals.list" => Some("goals.read"),
+        "goals.edit" => Some("goals.write"),
         "sessions.list" | "sessions.get" => Some("sessions.read"),
         "sessions.post_card" | "sessions.link_item" | "sessions.create" | "sessions.send" => Some("sessions.wake"),
         "triggers.schedule" | "triggers.cancel" | "triggers.list" => Some("triggers"),
@@ -680,6 +697,14 @@ fn dispatch_host_method(ctx: &HostContext, method: &str, params: &Value) -> Resu
             )?;
             ctx.bridge.on_tools_changed();
             Ok(json!({ "mcp_name": spec.mcp_name }))
+        }
+        "goals.list" => ctx.bridge.goals_list(),
+        "goals.edit" => {
+            let project = serde_json::from_value(params["project"].clone())?;
+            let id = params["id"].as_i64().context("Missing goal id")?;
+            let edit = serde_json::from_value(params["edit"].clone())?;
+            ctx.bridge.goal_edit(project, id, edit)?;
+            Ok(json!({"ok":true}))
         }
         "sessions.list" => Ok(json!({ "sessions": ctx.bridge.sessions_list()? })),
         "sessions.get" => {

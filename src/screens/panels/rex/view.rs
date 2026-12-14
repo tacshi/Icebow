@@ -323,17 +323,26 @@ fn detail_session(desk: Desk, host: Host, open: Open, initial_target: RexTarget)
     let strip_zoom = do_zoom_active;
     let strip_close = do_close_pane.clone();
     let context_strip = dynamic(move || {
+        let (is_split, is_zoomed) = active_window_memo.with(|w| {
+            let split = w.panes.len() > 1;
+            (split, split && w.zoomed_block_id.is_some())
+        });
+        if !should_show_context_strip(is_desktop(), is_split, is_zoomed) {
+            return None;
+        }
         let cur_target = active_target.get();
         let snapshot = snapshot_memo.get();
         let loading = cache.with(|c| c.pane_loading);
         let live = cache.with(|c| c.pane_live);
-        let (is_split, is_zoomed) = active_window_memo.with(|w| (w.panes.len() > 1, w.zoomed_block_id.is_some()));
+        let active_pane =
+            active_window_memo.with(|w| w.panes.iter().find(|p| p.target.block_id == cur_target.block_id).cloned());
+        let show_continue = pane_shows_continue_button(&cur_target, active_pane.as_ref(), snapshot.as_ref());
         let on_add = strip_add.clone();
         let on_split_r = strip_split_r.clone();
         let on_split_d = strip_split_d.clone();
         let on_zoom = strip_zoom.clone();
         let on_close = strip_close.clone();
-        untracked(|| {
+        Some(untracked(|| {
             detail_context_strip(
                 desk,
                 host,
@@ -342,6 +351,7 @@ fn detail_session(desk: Desk, host: Host, open: Open, initial_target: RexTarget)
                 snapshot,
                 loading,
                 live,
+                show_continue,
                 is_split,
                 is_zoomed,
                 copied,
@@ -353,7 +363,7 @@ fn detail_session(desk: Desk, host: Host, open: Open, initial_target: RexTarget)
                 on_zoom,
                 on_close,
             )
-        })
+        }))
     });
 
     let blocked_write = send_bytes_active.clone();
@@ -1210,6 +1220,39 @@ pub(super) fn mobile_pane_menu_items(
     sections
 }
 
+pub(super) fn pane_shows_continue_button(
+    target: &RexTarget,
+    active_pane: Option<&RexPaneRow>,
+    snapshot: Option<&RexPaneSnapshot>,
+) -> bool {
+    if let Some(row) = active_pane {
+        return alton_proto::is_rex_agent_pane(
+            row.title.as_deref(),
+            Some(row.target.block_label.as_str()),
+            row.program_state.as_deref(),
+            row.program_kind.as_deref(),
+        );
+    }
+    if let Some(snap) = snapshot {
+        let block_label =
+            if snap.block_label.is_empty() { target.block_label.as_str() } else { snap.block_label.as_str() };
+        return alton_proto::is_rex_agent_pane(
+            snap.title.as_deref(),
+            Some(block_label),
+            snap.program_state.as_deref(),
+            snap.program_kind.as_deref(),
+        );
+    }
+    alton_proto::is_rex_agent_pane(None, Some(target.block_label.as_str()), None, None)
+}
+
+/// Desktop hides the top context strip once the active window is split or zoomed because each
+/// pane header carries its own path, split/zoom/close controls, and pane actions (Continue, Copy,
+/// Reconnect). Mobile and tablet keep the strip for `+` and the `•••` pane menu.
+pub(super) fn should_show_context_strip(desktop: bool, is_split: bool, is_zoomed: bool) -> bool {
+    !desktop || (!is_split && !is_zoomed)
+}
+
 #[allow(clippy::too_many_arguments)]
 fn detail_context_strip(
     desk: Desk,
@@ -1219,6 +1262,7 @@ fn detail_context_strip(
     snapshot: Option<RexPaneSnapshot>,
     loading: bool,
     live: bool,
+    show_continue: bool,
     is_split: bool,
     is_zoomed: bool,
     copied: Signal<bool>,
@@ -1282,6 +1326,7 @@ fn detail_context_strip(
 
     context_strip_view(
         live && !loading,
+        show_continue,
         pwd_shared,
         loading,
         is_split,
@@ -1306,6 +1351,7 @@ fn detail_context_strip(
 #[allow(clippy::too_many_arguments)]
 pub(super) fn context_strip_view(
     show_live: bool,
+    show_continue: bool,
     pwd_shared: SharedString,
     loading: bool,
     is_split: bool,
@@ -1374,7 +1420,7 @@ pub(super) fn context_strip_view(
     .on_press(on_copy);
 
     let desktop_continue = on_continue.clone();
-    let continue_btn = is_desktop().then(move || {
+    let continue_btn = (is_desktop() && show_continue).then(move || {
         icon_text_button(Variant::Ghost, Size::Xs, Icon::MessageForward, "Continue")
             .accessibility_label(|| Some("Continue in Alton".into()))
             .child(hint_on("Continue in Alton", Placement::Bottom))

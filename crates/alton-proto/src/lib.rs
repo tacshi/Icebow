@@ -13,6 +13,7 @@ mod sync;
 mod terminal;
 mod wire;
 
+pub use control::checks;
 pub use control::{
     Answer, Brought, Call, ConsultSidecar, Delivery, Frame, Item, Mention, Point, Quote, Saying, StepDetail, StepFile,
     StepKind, StepStatus, StepSubagent, Todo, TodoState,
@@ -45,9 +46,9 @@ pub use plugin::{
 pub use session::notice;
 pub use session::{
     Asker, Changes, Choice, ChoiceKind, Ci, CiState, Claim, CompactMode, CompactionStatus, CompactionTrigger,
-    ContextUsage, Device, ErrandOffer, Event, FileChangeKind, Handed, Held, MAX_DRAFT_BYTES, Numeric, Opener, Patched,
-    PatchedFile, PatchedProject, PatchedTurn, Paused, Project, PullRequest, Question, QuestionAnswer, Request,
-    RequestDetail, SessionDraft, SessionSidecar, SessionState, SessionSummary, Task, TaskState,
+    ContextUsage, Device, ErrandOffer, Event, FileChangeKind, Goal, GoalEdit, Handed, Held, MAX_DRAFT_BYTES, Numeric,
+    Opener, Patched, PatchedFile, PatchedProject, PatchedTurn, Paused, Project, PullRequest, Question, QuestionAnswer,
+    Recovery, Request, RequestDetail, SessionDraft, SessionSidecar, SessionState, SessionSummary, Task, TaskState,
 };
 pub use settings::{
     AGENT_AUTO, AGENT_CUSTOM, AgentCommand, AgentOffer, AgentOption, AgentQuota, AgentSource, Bringing, Chosen,
@@ -56,7 +57,8 @@ pub use settings::{
     QuotaWindow, ResetTicket, ResetTickets, RexAddMode, RexBlockInfo, RexHostConfig, RexHostDetail, RexHostState,
     RexHostStatus, RexLayoutNode, RexListSnapshot, RexPaneSnapshot, RexSendOutcome, RexSessionInfo, RexSplitDirection,
     RexSplitSide, RexStartOutcome, RexWindowInfo, SignIn, TailscaleLoginRequest, TailscalePeer, TailscaleStatus,
-    active_option_name, clean_rex_pwd, match_option_choice, rex_host_requires_tailscale,
+    active_option_name, clean_rex_pwd, is_rex_agent_pane, is_rex_safe_reply_back_pane, match_option_choice,
+    rex_host_requires_tailscale,
 };
 pub use sidecar::{
     ProviderHandle, SidecarAccess, SidecarContextMode, provider_handle, provider_handles, resolve_provider_handle,

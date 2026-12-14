@@ -183,8 +183,11 @@ fn host_installs_and_runs_sqlite_viewer_and_preview_tunnel_plugins_end_to_end() 
     let mem_summary: PluginSummary = serde_json::from_value(added_mem["plugin"].clone()).unwrap();
     assert_eq!(mem_summary.id, "repo-memory");
     assert_eq!(mem_summary.canvases, vec!["notes"]);
-    assert_eq!(mem_summary.interceptors, vec!["session.turn.before"]);
+    assert_eq!(mem_summary.interceptors, vec!["session.compact.before", "session.turn.before"]);
     assert!(mem_summary.hooks.contains(&"ci.failed".to_owned()));
+    assert!(mem_summary.hooks.contains(&"ci.passed".to_owned()));
+    assert!(mem_summary.hooks.contains(&"pr.merged".to_owned()));
+    assert!(mem_summary.hooks.contains(&"completion.accepted".to_owned()));
 
     let remembered = alton_client::ask_once(
         &home,
@@ -756,7 +759,7 @@ fn host_lists_and_installs_built_in_plugins_over_rpc() {
     let listed = alton_client::ask_once(&home, Call::ListPlugins {}).unwrap();
     let installed: Vec<PluginSummary> = serde_json::from_value(listed["plugins"].clone()).unwrap();
     let built_ins: Vec<BuiltInPlugin> = serde_json::from_value(listed["built_in_plugins"].clone()).unwrap();
-    assert_eq!(built_ins.len(), 4);
+    assert_eq!(built_ins.len(), 5);
     assert!(!built_ins.iter().any(|p| p.id == "ops-pulse" || p.id == "release-checklist"));
     assert_eq!(installed.len(), 2);
     assert!(installed.iter().all(|p| p.built_in && !p.enabled));

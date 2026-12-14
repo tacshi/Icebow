@@ -777,6 +777,7 @@ pub(crate) struct Host {
     sessions_heard: Signal<bool>,
     flush_drafts_after_snapshot: Stored<bool>,
     projects: Signal<Vec<Project>>,
+    draft_goal: Signal<Option<(i64, bool)>>,
     chosen: Signal<Vec<ProjectId>>,
     chosen_used: Signal<bool>,
     agent: Signal<Option<String>>,
@@ -911,6 +912,7 @@ impl Host {
                 sessions_heard: signal(false),
                 flush_drafts_after_snapshot: stored(false),
                 projects: signal(Vec::new()),
+                draft_goal: signal(None),
                 chosen: signal(Vec::new()),
                 chosen_used: signal(false),
                 agent: signal(None),
@@ -1065,6 +1067,7 @@ impl Host {
         self.sessions.set(Vec::new());
         self.sessions_heard.set(false);
         self.projects.set(Vec::new());
+        self.draft_goal.set(None);
         self.chosen.set(Vec::new());
         self.chosen_used.set(false);
         self.agent.set(None);
@@ -1147,6 +1150,11 @@ impl Host {
             }
         }
         self.chosen.update(|chosen| chosen.retain(|id| projects.iter().any(|project| project.id == *id)));
+        if self.draft_goal.with_untracked(|draft| {
+            draft.is_some_and(|(id, _)| !projects.iter().flat_map(|p| &p.goals).any(|g| g.id == id && !g.completed))
+        }) {
+            self.draft_goal.set(None);
+        }
         self.projects.set(projects);
     }
 
@@ -1253,6 +1261,14 @@ impl Host {
         let has_steps = self.steps.with(|all| all.contains_key(&session.id));
         let started_here = self.started_view.with(|view| view.as_ref().is_some_and(|(id, _)| *id == session.id));
         is_syncing_session_steps(session, has_steps, started_here)
+    }
+
+    pub(crate) fn answer_accepted(&self, session: &SessionSummary) -> bool {
+        session.state == SessionState::Done && self.completion(&session.id).is_some_and(|c| c.accepted)
+    }
+
+    pub(crate) fn completion(&self, session: &SessionId) -> Option<timeline::completion::Completion> {
+        self.steps.with(|all| timeline::completion::report(all.get(session)?))
     }
 
     pub(crate) fn timeline(&self, session: &SessionSummary) -> Vec<Block> {
@@ -1640,6 +1656,7 @@ impl Host {
     }
 
     pub(crate) fn close_session(&self) {
+        self.draft_goal.set(None);
         self.hide_start();
         self.shown.set(None);
         self.files.set(None);
@@ -1888,121 +1905,8 @@ impl Host {
         }
     }
 
-    pub(crate) fn tunnels(&self) -> Vec<Tunnel> {
-        self.tunnels.get()
-    }
-
-    fn upsert_tunnel(all: &mut Vec<Tunnel>, remote: u16, local: u16) {
-        if let Some(existing) = all.iter_mut().find(|t| t.remote == remote) {
-            existing.local = local;
-        } else {
-            all.push(Tunnel { remote, local });
-        }
-    }
-
-    pub(crate) fn forward_port(&self, remote: u16) -> Option<u16> {
-        let result = self.client.with(|client| client.forward(remote));
-        match result {
-            Ok(local) => {
-                self.tunnels.update(|all| Self::upsert_tunnel(all, remote, local));
-                self.tunnel_watch.with(|watch| watch.opened(remote));
-                self.ensure_tunnel_watch();
-                Some(local)
-            }
-            Err(why) => {
-                self.say(why);
-                None
-            }
-        }
-    }
-
-    pub(crate) fn stop_forward(&self, remote: u16) {
-        self.client.with(|client| client.stop_forward(remote));
-        self.tunnel_watch.with(|watch| watch.removed(remote));
-        self.tunnels.update(|all| all.retain(|t| t.remote != remote));
-    }
-
-    pub(crate) fn port_prober(&self) -> alton_client::PortProber {
-        self.client.with(|client| client.port_prober())
-    }
-
     pub(crate) fn attached_from(&self, session: &SessionId) -> Option<String> {
         self.sent_along.with(|all| all.get(session).map(|along| along.from.clone()))
-    }
-
-    fn enabled_plugins(&self) -> Vec<PluginSummary> {
-        self.settings.with(|s| {
-            s.as_ref().map(|st| st.plugins.iter().filter(|p| p.enabled).cloned().collect()).unwrap_or_default()
-        })
-    }
-
-    fn has_plugin_source(&self, prefix_lc: &str) -> bool {
-        self.enabled_plugins().iter().any(|p| p.sources.iter().any(|s| s.prefix == prefix_lc))
-    }
-
-    fn normalize_source_query(prefix: &str, query: &str) -> (String, String) {
-        (prefix.trim().to_ascii_lowercase(), query.to_owned())
-    }
-
-    fn dispatch_source_query(self, prefix_lc: String, query: String, seq: u64) {
-        if self.ended.get_untracked() || self.source_query_seq.get_untracked() != seq {
-            return;
-        }
-        let session = self.open.get_untracked();
-        let _ = self.ask(Call::QueryPluginSource { prefix: prefix_lc, query, session });
-    }
-
-    /// Schedules a debounced `Call::QueryPluginSource` for `@<prefix>:<query>`.
-    pub(crate) fn query_plugin_source(&self, prefix: &str, query: &str) {
-        let (prefix_lc, query_clean) = Self::normalize_source_query(prefix, query);
-        if !self.has_plugin_source(&prefix_lc) {
-            return;
-        }
-        let seq = self.source_query_seq.get_untracked().wrapping_add(1);
-        self.source_query_seq.set(seq);
-        let host = *self;
-        self.owner.run(|| {
-            drop(spawn(async move {
-                timer(LOOK_AFTER).await;
-                host.dispatch_source_query(prefix_lc, query_clean, seq);
-            }));
-        });
-    }
-
-    /// Reads autocomplete items strictly matching `(prefix, query)` for an enabled plugin source.
-    /// Returns `None` when `prefix` does not belong to any enabled plugin source.
-    pub(crate) fn read_plugin_source(&self, prefix: &str, query: &str) -> Option<Vec<PluginSourceItem>> {
-        let (prefix_lc, query_clean) = Self::normalize_source_query(prefix, query);
-        if !self.has_plugin_source(&prefix_lc) {
-            return None;
-        }
-        let items = self
-            .source_items
-            .get()
-            .filter(|(ans_prefix, ans_query, _)| ans_prefix == &prefix_lc && ans_query == &query_clean)
-            .map(|(_, _, list)| list)
-            .unwrap_or_default();
-        Some(items)
-    }
-
-    pub(crate) fn plugin_update_preview(&self) -> Option<alton_proto::PluginUpdatePreview> {
-        self.plugin_update_preview.get()
-    }
-
-    pub(crate) fn clear_plugin_update_preview(&self) {
-        self.plugin_update_preview.set(None);
-    }
-
-    pub(crate) fn preview_commands(&self) -> Vec<IncomingPreviewCommand> {
-        self.preview_commands.get()
-    }
-
-    pub(crate) fn reply_preview(&self, request_id: String, ok: bool, result: serde_json::Value) {
-        let _ = self.ask(Call::PreviewReply { request_id, ok, result });
-    }
-
-    pub(crate) fn report_preview_status(&self, open: bool, url: Option<String>) {
-        let _ = self.ask(Call::PreviewStatus { open, url });
     }
 }
 

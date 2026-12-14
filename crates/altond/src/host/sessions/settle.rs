@@ -17,7 +17,7 @@ fn is_pure_resting_helper(summary: &SessionSummary, has_human_said: bool) -> boo
     if !matches!(summary.state, SessionState::Done | SessionState::Stopped) {
         return false;
     }
-    if summary.paused.is_some() || !summary.held.is_empty() {
+    if summary.paused.is_some() || summary.recovering() || !summary.held.is_empty() {
         return false;
     }
     if summary.tasks.iter().any(|task| matches!(task.state, TaskState::Running | TaskState::Paused)) {
@@ -250,6 +250,8 @@ mod tests {
             pinned: false,
             context_usage: None,
             draft: None,
+            recovery: None,
+            project_paths: Vec::new(),
             id: SessionId("w2".into()),
             title: "Helper".into(),
             asked: None,
@@ -301,6 +303,36 @@ mod tests {
         assert!(!is_pure_resting_helper(&SessionSummary { state: SessionState::Waiting, ..base.clone() }, false));
         assert!(!is_pure_resting_helper(
             &SessionSummary { paused: Some(alton_proto::Paused::default()), ..base.clone() },
+            false
+        ));
+        assert!(!is_pure_resting_helper(
+            &SessionSummary {
+                state: SessionState::Stopped,
+                recovery: Some(alton_proto::Recovery {
+                    turn: 1,
+                    attempts: 1,
+                    limit: 2,
+                    why: "The agent stopped unexpectedly.".into(),
+                    retry_ms: 10_000,
+                    given_up: false,
+                }),
+                ..base.clone()
+            },
+            false
+        ));
+        assert!(is_pure_resting_helper(
+            &SessionSummary {
+                state: SessionState::Stopped,
+                recovery: Some(alton_proto::Recovery {
+                    turn: 1,
+                    attempts: 2,
+                    limit: 2,
+                    why: "The agent stopped unexpectedly.".into(),
+                    retry_ms: 0,
+                    given_up: true,
+                }),
+                ..base.clone()
+            },
             false
         ));
         assert!(!is_pure_resting_helper(

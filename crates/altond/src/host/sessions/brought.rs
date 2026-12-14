@@ -10,7 +10,7 @@ use std::{
     time::{Duration, SystemTime, UNIX_EPOCH},
 };
 
-use alton_proto::{Bringing, Item, KeptBy, KeptFolder};
+use alton_proto::{Bringing, FolderListing, Item, KeptBy, KeptFolder, ProjectId};
 use anyhow::{Result, bail};
 
 use super::Sessions;
@@ -31,6 +31,7 @@ const LOOK_EVERY: Duration = Duration::from_secs(60);
 const LOOKED: &str = "history-looked";
 /// A folder the person chose not to bring sessions from.
 const PASSED: &str = "history-passed:";
+const LOOKING: Duration = Duration::from_secs(3);
 
 /// Whether `path` sits inside `home` without passing through any hidden dot-folder (like
 /// `~/.claude` or `~/.codex/worktrees/…`). Paths outside `home` (displayed starting with `/`)
@@ -352,6 +353,39 @@ impl Sessions {
             }
         }
         Settings::write(&self.shared, |s| s.set(LOOKED, &now.to_string()))
+    }
+
+    pub(in crate::host) fn edit_goal(&self, project: &ProjectId, id: i64, edit: alton_proto::GoalEdit) -> Result<()> {
+        let event = self.store().edit_goal(project, id, edit)?;
+        self.tell(Change::Shell(event));
+        Ok(())
+    }
+
+    pub(in crate::host) async fn list_folders(&self, path: Option<String>) -> Result<FolderListing> {
+        let projects: Vec<String> = self.store().projects()?.into_iter().map(|project| project.path).collect();
+        let asked = path.clone();
+        let looked = tokio::task::spawn_blocking(move || match asked {
+            Some(path) => projects::listed(&path, &projects),
+            None => Ok(projects::places(&projects)),
+        });
+        match tokio::time::timeout(LOOKING, looked).await {
+            Ok(looked) => looked?,
+            Err(_) => Ok(FolderListing {
+                at: path,
+                unreadable: Some(
+                    "This computer is asking, on its own screen, whether Alton may look in this folder. Answer it \
+                     there, then try again."
+                        .to_owned(),
+                ),
+                ..FolderListing::default()
+            }),
+        }
+    }
+
+    pub(in crate::host) fn remove_project(&self, project: &ProjectId) -> Result<()> {
+        let Some(removed) = self.store().remove_project(project)? else { bail!("That project is not on this host.") };
+        self.tell(Change::Shell(removed));
+        Ok(())
     }
 }
 

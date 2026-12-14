@@ -4,6 +4,7 @@ mod install;
 mod known;
 pub mod profiles;
 mod quota;
+pub(crate) mod routing;
 
 pub(crate) use account::{Account, Login, own_login};
 pub use install::Listing;

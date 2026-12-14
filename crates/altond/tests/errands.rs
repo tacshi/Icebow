@@ -97,6 +97,72 @@ fn an_agent_starts_a_session_on_its_own_computer_in_two_folders_with_another_age
     assert!(mine[2].starts_with("The new session finished: Looked."), "{mine:?}");
 }
 
+#[test]
+fn a_session_an_agent_started_that_stops_by_itself_is_retried_and_its_answer_still_comes_back() {
+    let (home, _host, own, updates) = on_its_own("errand-retried");
+    let given = serde_json::json!({ "request": "Build it, then crash" });
+    assert!(own.send(&format!("use alton.start_session {given}"), &[], None, None));
+    let (asking, request) = asked(&updates);
+    assert!(own.choose(&asking, &request.id, "ask"));
+    let worker = sessions_when(&updates, |sessions| {
+        sessions.iter().any(|known| known.title == "Build it, then crash" && known.state == SessionState::Done)
+    });
+    let worker = worker.into_iter().find(|known| known.title == "Build it, then crash").unwrap();
+    assert_eq!((worker.turns, worker.recovery), (2, None), "its turn was retried once, and ended well");
+    let done = sessions_when(&updates, |sessions| {
+        sessions.iter().any(|session| session.id == asking && session.state == SessionState::Done)
+    });
+    let done = done.into_iter().find(|session| session.id == asking).unwrap();
+    assert_eq!(done.says, "Asked. It is done, on The Mac.");
+    let mine = steps(&home, &asking, 3);
+    assert!(mine[2].starts_with("The new session finished: Looked."), "{mine:?}");
+}
+
+#[test]
+fn auto_failover_continues_after_retries_are_spent_and_retries_preserve_delegation_hops() {
+    let (home, _host, own, updates) = on_its_own("errand-failover-and-hops");
+    assert!(own.does(Call::Set { key: "auto_failover".into(), value: "true".into() }));
+    until(&updates, |update| matches!(update, Update::Settings(s) if s.auto_failover).then_some(()));
+
+    // 1. Quill fails Turn 1 + 2 retries ("fail always"), then auto_failover hands over to Wren.
+    let start = Saying { text: "Overloaded? fail always".into(), agent: Some("Quill".into()), ..Saying::default() };
+    assert!(own.does(Call::Send(start)));
+    let handed_over = sessions_when(&updates, |sessions| {
+        sessions.iter().any(|s| s.title == "Overloaded? fail always" && s.state == SessionState::Done)
+    })
+    .into_iter()
+    .find(|s| s.title == "Overloaded? fail always")
+    .unwrap();
+    assert_eq!(handed_over.agent, "Wren");
+    assert_eq!((handed_over.turns, handed_over.recovery), (4, None));
+    let history = steps(&home, &handed_over.id, 3);
+    assert!(
+        history.iter().any(|s| s.contains("Retrying Quill did not help; automatically continued with Wren")),
+        "{history:?}"
+    );
+
+    // 2. A delegated worker at MOST_HOPS (hops == 3) that crashes and retries keeps hops == 3,
+    // so attempting `start_session` inside the retry turn is still blocked by MOST_HOPS.
+    let max_hop_worker = Saying {
+        text: "delegate after crash".into(),
+        agent: Some("Wren".into()),
+        from: Some(Asker { session: handed_over.id, title: "Hop 2".into(), on: "The Mac".into(), hops: 2 }),
+        ..Saying::default()
+    };
+    assert!(own.does(Call::Send(max_hop_worker)));
+    let worker = sessions_when(&updates, |sessions| {
+        sessions.iter().any(|s| s.title == "delegate after crash" && s.state == SessionState::Done && s.turns == 2)
+    })
+    .into_iter()
+    .find(|s| s.title == "delegate after crash")
+    .unwrap();
+    assert!(
+        worker.says.contains("passed this work along 3 times"),
+        "expected MOST_HOPS refusal inside retried turn 2, got: {}",
+        worker.says
+    );
+}
+
 /// Has the agent ask for two sessions on its own computer at once, "Look around" and "Tidy up",
 /// and hold on once the person is being asked for both: the session that asks, and what it shows.
 fn two_at_once(own: &Client, updates: &Receiver<Update>) -> (SessionId, Request) {
@@ -481,6 +547,7 @@ fn withdrawing_a_delegated_message_ends_only_that_errand() {
     let errand = ask(Call::Errand {
         session: caller,
         computer: String::new(),
+        capability: None,
         text: "Later".into(),
         to: Some(target.clone()),
         folders: vec![],
@@ -515,6 +582,7 @@ fn a_queued_delegation_collects_the_answer_from_its_assigned_turn() {
     let result = ask(Call::Errand {
         session: caller,
         computer: String::new(),
+        capability: None,
         text: "Second turn".into(),
         to: Some(target),
         folders: vec![],
@@ -678,4 +746,345 @@ fn light_errand_rpcs_avoid_full_history_and_strip_command_catalogs() {
     assert_eq!(seeded.len(), 1);
     assert_eq!(seeded[0].id, target_id);
     drop(light_one);
+}
+
+#[test]
+fn orchestration_routes_separate_requests_and_links_approved_local_workers() {
+    let (home, _host, own, updates) = on_its_own("orchestration");
+    let folder = home.join("workspace");
+    std::fs::create_dir_all(&folder).unwrap();
+    for args in [vec!["init", "-b", "main"], vec!["commit", "--allow-empty", "-m", "initial"]] {
+        assert!(
+            std::process::Command::new("git")
+                .current_dir(&folder)
+                .args(["-c", "user.name=Test", "-c", "user.email=test@example.org", "-c", "commit.gpgsign=false"])
+                .args(args)
+                .output()
+                .unwrap()
+                .status
+                .success()
+        );
+    }
+    let checkout = home.join("worktrees/w1/workspace");
+    assert!(own.add_project(folder.to_str().unwrap()));
+    let project = alton_proto::ProjectId("p1".into());
+    assert!(own.does(Call::EditGoal {
+        project: project.clone(),
+        id: 0,
+        edit: alton_proto::GoalEdit::Create("Release".into())
+    }));
+    let args = serde_json::json!({"request":"Look around","folders":[checkout],"agent":"Wren"});
+    let other = serde_json::json!({"request":"Tidy up","folders":[folder],"agent":"Quill"});
+    let launch = || {
+        Call::Send(Saying {
+            projects: vec![project.clone()],
+            goal: Some(1),
+            coordinate: true,
+            text: format!("use alton.start_session {args}\nuse alton.start_session {other}"),
+            ..Default::default()
+        })
+    };
+    assert!(own.does(launch()));
+    let (parent, first) = asked(&updates);
+    assert!(own.choose(&parent, &first.id, "ask"));
+    let next = sessions_when(&updates, |sessions| {
+        sessions.iter().any(|s| s.id == parent && s.request.as_ref().is_some_and(|r| r.id != first.id))
+    });
+    let second = find(&next, &parent).request.unwrap();
+    assert_ne!(first.what, second.what);
+    assert!(own.choose(&parent, &second.id, "ask"));
+    sessions_when(&updates, |sessions| both_done(sessions) && find(sessions, &parent).state == SessionState::Done);
+    let earlier = steps(&home, &parent, 1);
+    assert!(earlier.iter().any(|line| line.starts_with("**Asked.** It is done, on The Mac.")), "{earlier:?}");
+    let message = last_message(&home, &parent);
+    assert!(message.starts_with("**Asked.** It is done, on The Mac."), "{message}");
+    let (_peer, events) = device(&home);
+    let linked = until(&events, |event| match event {
+        Update::Projects(projects) => projects.iter().find(|p| p.id == project)?.goals.first().cloned(),
+        _ => None,
+    });
+    let db = rusqlite::Connection::open(home.join("state.sqlite")).unwrap();
+    let (path, made): (String, bool) = db
+        .query_row(
+            "SELECT p.path,p.made FROM session_projects p JOIN sessions s ON p.session_id=s.id
+         WHERE s.title='Look around'",
+            [],
+            |r| Ok((r.get(0)?, r.get(1)?)),
+        )
+        .unwrap();
+    assert_eq!(Path::new(&path).canonicalize().unwrap(), checkout.canonicalize().unwrap());
+    assert!(!made);
+    assert_eq!(db.query_row("SELECT count(*) FROM projects", [], |r| r.get::<_, i64>(0)).unwrap(), 1);
+    assert_eq!(linked.coordinator, Some(parent));
+    assert_eq!(linked.sessions.len(), 3);
+    assert!(!linked.completed);
+}
+
+#[test]
+fn orchestration_preserves_partial_results_when_one_worker_is_refused() {
+    let (home, _host, own, updates) = on_its_own("orchestration-refusal");
+    let look = serde_json::json!({"request":"Look around"});
+    let tidy = serde_json::json!({"request":"Tidy up"});
+    assert!(own.send(&format!("use alton.start_session {look}\nuse alton.start_session {tidy}"), &[], None, None));
+    let (parent, first) = asked(&updates);
+    let decide =
+        |r: &Request| own.choose(&parent, &r.id, if r.what.as_deref() == Some("Look around") { "ask" } else { "no" });
+    assert!(decide(&first));
+    let next = sessions_when(&updates, |sessions| {
+        sessions.iter().any(|s| s.id == parent && s.request.as_ref().is_some_and(|r| r.id != first.id))
+    });
+    let second = find(&next, &parent).request.unwrap();
+    assert!(decide(&second));
+    let done =
+        sessions_when(&updates, |sessions| sessions.iter().any(|s| s.id == parent && s.state == SessionState::Done));
+    assert!(done.iter().any(|s| s.title == "Look around"));
+    assert!(!done.iter().any(|s| s.title == "Tidy up"));
+    let result = last_message(&home, &parent);
+    assert!(steps(&home, &parent, 1).iter().any(|line| line.starts_with("**Asked.** It is done, on The Mac.")));
+    assert!(result.contains("The person said no"), "{result}");
+}
+
+#[test]
+fn start_session_balances_live_load_releases_route_guards_and_respects_local_capabilities_and_worktrees() {
+    let (home, _host, own, updates) = on_its_own("errand-resource-routing");
+    assert!(own.does(Call::Unasked { host: alton_proto::HostId("here".into()), unasked: true }));
+
+    // Single-connection `brief_settings_and_overview` returns both settings and overview.
+    let host_ref = alton_client::Host::Here(home.clone());
+    let (brief, overview) = alton_client::brief_settings_and_overview(&host_ref, Duration::from_secs(5))
+        .expect("rpc ok")
+        .expect("light_errand supported");
+    assert_eq!(brief.agents.len(), 2);
+    assert!(overview.is_some());
+
+    // Start a long-running session on Quill (`use alton.claim ... \nand hold on`).
+    let ask = |call| alton_client::ask_once(&home, call).unwrap();
+    let hold_q = "use alton.claim {\"what\":\"slot-q\",\"why\":\"busy\"}\nand hold on";
+    let sent_q = ask(Call::Send(Saying { text: hold_q.into(), agent: Some("quill-acp".into()), ..Saying::default() }));
+    let quill_holder = SessionId(sent_q["session"].as_str().unwrap().into());
+    sessions_when(&updates, |s| {
+        s.iter().any(|it| it.id == quill_holder && !it.claims.is_empty() && it.state == SessionState::Running)
+    });
+
+    // Start a parent session on Quill that also stays `Running`, then issue `start_session` with
+    // `computer: "auto"` and an unindexed local temp directory (simulating an Alton worktree path
+    // outside registered projects). Even under `SubscribeMode::Light { session: None }`,
+    // `start_session` sees Quill's active load (2 running) and routes the worker onto idle Wren!
+    let unindexed_wt = home.join("worktrees/w999/repo");
+    std::fs::create_dir_all(&unindexed_wt).unwrap();
+    let hold_caller = "use alton.claim {\"what\":\"slot-caller\",\"why\":\"calling\"}\nand hold on";
+    let sent =
+        ask(Call::Send(Saying { text: hold_caller.into(), agent: Some("quill-acp".into()), ..Saying::default() }));
+    let caller = SessionId(sent["session"].as_str().unwrap().into());
+    sessions_when(&updates, |s| {
+        s.iter().any(|it| it.id == caller && !it.claims.is_empty() && it.state == SessionState::Running)
+    });
+
+    let routed = ask(Call::Errand {
+        session: caller.clone(),
+        computer: "auto".into(),
+        capability: None,
+        text: "Worker in unindexed worktree".into(),
+        to: None,
+        folders: vec![unindexed_wt.to_string_lossy().into_owned()],
+        agent: Some("auto".into()),
+        model: None,
+        effort: None,
+        chosen: Vec::new(),
+        wait: 10,
+    });
+    assert_eq!(routed["errand"]["state"], "done", "{routed}");
+    let worker_id = SessionId(routed["errand"]["session"].as_str().unwrap().into());
+    let after_worker = sessions_when(&updates, |s| s.iter().any(|it| it.id == worker_id));
+    assert_eq!(find(&after_worker, &worker_id).agent, "Wren");
+
+    // Now stop Quill's first holder and start two busy holders on Wren (`2 active` on Wren vs `1`
+    // caller on Quill); because `RouteGuard` was released once `worker_id` started (not leaked or
+    // double-counted), the next `agent: "auto"` errand routes back to less-loaded Quill!
+    assert!(own.stop(&quill_holder));
+    sessions_when(&updates, |s| s.iter().any(|it| it.id == quill_holder && it.state == SessionState::Stopped));
+    for slot in ["slot-w1", "slot-w2"] {
+        ask(Call::Send(Saying {
+            text: format!("use alton.claim {{\"what\":\"{slot}\",\"why\":\"busy\"}}\nand hold on"),
+            agent: Some("wren-acp".into()),
+            ..Saying::default()
+        }));
+    }
+    sessions_when(&updates, |s| {
+        s.iter().filter(|it| !it.claims.is_empty() && it.state == SessionState::Running && it.agent == "Wren").count()
+            == 2
+    });
+
+    let back_to_quill = ask(Call::Errand {
+        session: caller.clone(),
+        computer: String::new(),
+        capability: None,
+        text: "Second balanced worker".into(),
+        to: None,
+        folders: Vec::new(),
+        agent: Some("auto".into()),
+        model: None,
+        effort: None,
+        chosen: Vec::new(),
+        wait: 10,
+    });
+    assert_eq!(back_to_quill["errand"]["state"], "done", "{back_to_quill}");
+    let second_id = SessionId(back_to_quill["errand"]["session"].as_str().unwrap().into());
+    let after_second = sessions_when(&updates, |s| s.iter().any(|it| it.id == second_id));
+    assert_eq!(find(&after_second, &second_id).agent, "Quill");
+
+    // Omitting `computer` while passing an unsupported `capability` stays on `Place::Here` and
+    // fails fast with a clear `computer: "auto"` hint instead of silently hopping machines.
+    let bad_cap = ask(Call::Errand {
+        session: caller.clone(),
+        computer: String::new(),
+        capability: Some("quantum-asic".into()),
+        text: "Needs quantum".into(),
+        to: None,
+        folders: Vec::new(),
+        agent: None,
+        model: None,
+        effort: None,
+        chosen: Vec::new(),
+        wait: 5,
+    });
+    assert_eq!(bad_cap["errand"]["state"], "failed", "{bad_cap}");
+    let bad_says = bad_cap["errand"]["says"].as_str().unwrap();
+    assert!(bad_says.contains("quantum-asic") && bad_says.contains("computer: \"auto\""), "{bad_says}");
+}
+
+#[test]
+fn errand_survives_partial_crash_retry_and_auto_failover_and_always_does_not_bypass_guardrail_cards() {
+    let home = home("errand-retry-failover-guardrail");
+    let known = |id: &str, name: &str| KnownAgent {
+        id: id.into(),
+        name: name.into(),
+        command: scripted_agent(),
+        found: true,
+        listed: None,
+    };
+    let _host = altond::start(Config {
+        home: home.clone(),
+        pace: Duration::ZERO,
+        agent: None,
+        agents: vec![known("quill-acp", "Quill"), known("ink-acp", "Ink")],
+        editors: Vec::new(),
+        tool: None,
+        link: false,
+        relays: Some(alton_link::Relays::Off),
+    })
+    .unwrap();
+    let (own, updates) = device(&home);
+    connected(&updates);
+    let ask = |call| alton_client::ask_once(&home, call).unwrap();
+    ask(Call::Set { key: "agent".into(), value: "quill-acp".into() });
+    ask(Call::Set { key: "auto_failover".into(), value: "true".into() });
+    ask(Call::Set { key: "failover_order".into(), value: "quill-acp,ink-acp".into() });
+    ask(Call::Set { key: "errand-defaults-only".into(), value: "true".into() });
+    ask(Call::Unasked { host: alton_proto::HostId("here".into()), unasked: true });
+
+    let started = ask(Call::Send(Saying { text: "Coordinator".into(), ..Saying::default() }));
+    let caller = SessionId(started["session"].as_str().unwrap().into());
+    sessions_when(&updates, |s| s.iter().any(|it| it.id == caller && it.state == SessionState::Done));
+
+    // 1. Turn 1 emits partial text before crashing (`speak before crash`), Turn 2 succeeds on retry:
+    //    errand must return Turn 2's final answer rather than Turn 1's aborted partial output.
+    let retried = ask(Call::Errand {
+        session: caller.clone(),
+        computer: String::new(),
+        capability: None,
+        text: "speak before crash".into(),
+        to: None,
+        folders: Vec::new(),
+        agent: None,
+        model: None,
+        effort: None,
+        chosen: Vec::new(),
+        wait: 20,
+    });
+    assert_eq!(retried["errand"]["state"], "done", "{retried}");
+    let retry_ans = retried["errand"]["answer"].as_str().unwrap_or_default();
+    assert!(
+        retry_ans.contains("a session picked up again") && retry_ans.contains("Continue from where you stopped"),
+        "expected retried turn final answer: {retry_ans}"
+    );
+    assert!(!retry_ans.contains("Partial aborted output"), "must not return Turn 1 partial text: {retry_ans}");
+
+    // 2. Worker fails all retries on Quill (`fail always`) and auto-fails over to Ink:
+    //    errand must stay alive across the handover and return Ink's final answer.
+    let failed_over = ask(Call::Errand {
+        session: caller.clone(),
+        computer: String::new(),
+        capability: None,
+        text: "fail always".into(),
+        to: None,
+        folders: Vec::new(),
+        agent: Some("quill-acp".into()),
+        model: None,
+        effort: None,
+        chosen: Vec::new(),
+        wait: 25,
+    });
+    assert_eq!(failed_over["errand"]["state"], "done", "{failed_over}");
+    let fo_session = SessionId(failed_over["errand"]["session"].as_str().unwrap().into());
+    let fo_ans = failed_over["errand"]["answer"].as_str().unwrap_or_default();
+    assert!(fo_ans.contains("Continue where the previous agent stopped"), "{fo_ans}");
+    let after_fo =
+        sessions_when(&updates, |s| s.iter().any(|it| it.id == fo_session && it.state == SessionState::Done));
+    assert_eq!(find(&after_fo, &fo_session).agent, "Ink");
+
+    // 3. Refresh Quill's advertised model catalog, re-require computer approval (`unasked: false`),
+    //    and queue a normal errand followed by a non-default model (`large`) guardrail errand
+    //    (`errand-defaults-only = true`): clicking "Always" on the normal errand must NOT
+    //    auto-approve the queued guardrail card!
+    let refreshed = ask(Call::ListAgents { computer: String::new(), agent: Some("quill-acp".into()), refresh: true });
+    assert!(!refreshed["agents"].as_array().unwrap().is_empty(), "{refreshed}");
+    ask(Call::Unasked { host: alton_proto::HostId("here".into()), unasked: false });
+    let normal = ask(Call::Errand {
+        session: caller.clone(),
+        computer: String::new(),
+        capability: None,
+        text: "Normal worker".into(),
+        to: None,
+        folders: Vec::new(),
+        agent: None,
+        model: None,
+        effort: None,
+        chosen: Vec::new(),
+        wait: 0,
+    });
+    let normal_req_id = format!("errand-{}", normal["errand"]["id"].as_str().unwrap());
+    let waiting1 = sessions_when(&updates, |s| {
+        s.iter().any(|it| it.id == caller && it.request.as_ref().is_some_and(|r| r.id == normal_req_id))
+    });
+    let req1 = find(&waiting1, &caller).request.unwrap();
+    assert!(req1.choices.iter().any(|c| c.id == "always"), "normal card offers Always");
+
+    let guarded = ask(Call::Errand {
+        session: caller.clone(),
+        computer: String::new(),
+        capability: None,
+        text: "Expensive worker".into(),
+        to: None,
+        folders: Vec::new(),
+        agent: Some("quill-acp".into()),
+        model: Some("large".into()),
+        effort: None,
+        chosen: Vec::new(),
+        wait: 1,
+    });
+    assert_eq!(guarded["errand"]["state"], "asking", "{guarded}");
+    let guarded_id = guarded["errand"]["id"].as_str().unwrap().to_owned();
+    let guarded_req_id = format!("errand-{guarded_id}");
+    assert!(own.choose(&caller, &req1.id, "always"));
+
+    // Guarded errand MUST now surface its own approval card (without Always) instead of auto-running!
+    let waiting2 = sessions_when(&updates, |s| {
+        s.iter().any(|it| it.id == caller && it.request.as_ref().is_some_and(|r| r.id == guarded_req_id))
+    });
+    let req2 = find(&waiting2, &caller).request.unwrap();
+    assert!(!req2.choices.iter().any(|c| c.id == "always"), "guardrail card must not offer Always: {req2:?}");
+    assert!(own.choose(&caller, &req2.id, "no"));
+    let guarded_res = ask(Call::AwaitErrand { errand: guarded_id, wait: 5 });
+    assert_eq!(guarded_res["errand"]["state"], "refused", "{guarded_res}");
 }

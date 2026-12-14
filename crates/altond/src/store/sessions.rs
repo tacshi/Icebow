@@ -8,8 +8,9 @@ use anyhow::{Context, Result, bail};
 use rusqlite::{Connection, OptionalExtension, Transaction, params};
 
 use super::{
-    Brought, Grown, Kept, Landing, Left, RawMadePlace, SUMMARY, Store, Then, Timed, add, as_it_stands, bump, changed,
-    held_in, now_ms, push_agent, put, put_said, row, seq, state_name, state_named, summary, summed, write_held,
+    Brought, Grown, Interrupted, Kept, Landing, Left, RawMadePlace, SUMMARY, Store, Then, Timed, add, as_it_stands,
+    bump, changed, held_in, now_ms, push_agent, put, put_said, row, seq, state_name, state_named, summary, summed,
+    write_held,
 };
 use crate::{attached, files::Worktree};
 
@@ -96,7 +97,16 @@ impl Store {
     }
 
     pub(crate) fn handed(&mut self, session: &SessionId, files: &[HandedFile]) -> Result<Option<Event>> {
-        let now = summed(files).map(|handed| serde_json::to_string(&handed)).transpose()?;
+        let mut totals = summed(files);
+        if let Some(current) = totals.as_mut() {
+            let old = query_session_opt_text(&self.db, row(session)?, "handed")?
+                .and_then(|s| serde_json::from_str::<alton_proto::Handed>(&s).ok());
+            if old.is_some_and(|h| h.files == current.files && h.bytes == current.bytes) {
+                return Ok(None);
+            }
+            current.changed_turn = Some(self.turn(session)?);
+        }
+        let now = totals.map(|h| serde_json::to_string(&h)).transpose()?;
         update_session_column_if_changed(&mut self.db, row(session)?, "handed", now.as_deref())
     }
 
@@ -265,8 +275,10 @@ impl Store {
         if !has_said_at_seq(&self.conversation(session)?, to) {
             bail!("That message is no longer in the conversation.")
         }
+        let id = row(session)?;
         let tx = self.db.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
-        let added = add(&tx, row(session)?, &Item::Rewound { to })?;
+        tx.execute("UPDATE sessions SET recovery = NULL WHERE id = ?1 AND recovery IS NOT NULL", [id])?;
+        let added = add(&tx, id, &Item::Rewound { to })?;
         tx.commit()?;
         Ok(added)
     }
@@ -331,6 +343,48 @@ impl Store {
         let event = changed(&tx, id)?;
         tx.commit()?;
         Ok(Some((timed, event)))
+    }
+
+    /// Acceptance belongs to one answer. It never settles the worktree or reorders the inbox.
+    pub(crate) fn review_completion(
+        &mut self,
+        session: &SessionId,
+        turn: u64,
+        answer: u64,
+        previous: u64,
+        accepted: bool,
+    ) -> Result<Timed> {
+        let id = row(session)?;
+        let tx = self.db.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
+        let place = tx
+            .query_row(
+                "UPDATE sessions SET items = items + 1
+             WHERE id = ? AND turns = ? AND state = 'done' AND archived = 0 RETURNING items",
+                params![id, i64::try_from(turn)?],
+                seq,
+            )
+            .optional()?
+            .context("This turn changed. Review the latest answer.")?;
+        let items = query_items_after(&tx, id, Some(Seq(answer.saturating_sub(1))))?;
+        if !matches!(items.first(),Some(Timed{seq:Seq(n),item:Item::Message{turn:t,..},..}) if *n==answer && *t==turn) {
+            bail!("Review the latest answer first.")
+        }
+        let mut latest = 0;
+        for item in items.iter().skip(1) {
+            match item.item {
+                Item::Message { .. } | Item::Said { .. } | Item::Rewound { .. } => {
+                    bail!("The answer changed. Review it again.")
+                }
+                Item::CompletionReview { answer: a, .. } if a == answer => latest = item.seq.0,
+                _ => {}
+            }
+        }
+        if previous != latest {
+            bail!("Another device updated this review. Check the current status.")
+        }
+        let timed = put(&tx, id, place, &Item::CompletionReview { answer, accepted })?;
+        tx.commit()?;
+        Ok(timed)
     }
 
     pub(crate) fn append_any(&mut self, session: &SessionId, item: &Item) -> Result<Option<(Timed, Event)>> {
@@ -557,6 +611,28 @@ impl Store {
         Ok(Some(event))
     }
 
+    /// Stops the running turn that stopped by itself, saying `says`, and keeps Alton's recovery of
+    /// it with the stop, so that no one sees it stopped with no recovery in between.
+    pub(crate) fn stop_by_itself(
+        &mut self,
+        session: &SessionId,
+        says: &str,
+        recovery: Option<&alton_proto::Recovery>,
+    ) -> Result<Option<Event>> {
+        let id = row(session)?;
+        let kept = recovery.map(serde_json::to_string).transpose()?;
+        let tx = self.db.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
+        if !finish_running_turn(&tx, id, SessionState::Stopped, says)? {
+            return Ok(None);
+        }
+        if let Some(kept) = kept {
+            tx.execute("UPDATE sessions SET recovery = ?2 WHERE id = ?1", params![id, kept])?;
+        }
+        let event = changed(&tx, id)?;
+        tx.commit()?;
+        Ok(Some(event))
+    }
+
     pub(crate) fn items_after(&self, session: &SessionId, cursor: Option<Seq>) -> Result<Vec<Timed>> {
         query_items_after(&self.db, row(session)?, cursor)
     }
@@ -577,13 +653,26 @@ impl Store {
         update_session_column_if_changed(&mut self.db, row(session)?, "tasks", kept.as_deref())
     }
 
-    pub(crate) fn interrupt(&mut self, says: &str) -> Result<()> {
+    /// Stops the turns that ran when the host stopped, saying `says`, and names the sessions whose
+    /// turns those were.
+    pub(crate) fn interrupt(&mut self, says: &str) -> Result<Vec<Interrupted>> {
         let tx = self.db.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
-        if interrupt_running_sessions(&tx, says)? {
+        let (interrupted, changed) = interrupt_running_sessions(&tx, says)?;
+        if changed {
             bump(&tx)?;
         }
         tx.commit()?;
-        Ok(())
+        Ok(interrupted)
+    }
+
+    /// Keeps Alton's recovery of the session's turn, or ends it with `None`.
+    pub(crate) fn set_recovery(
+        &mut self,
+        session: &SessionId,
+        recovery: Option<&alton_proto::Recovery>,
+    ) -> Result<Option<Event>> {
+        let kept = recovery.map(serde_json::to_string).transpose()?;
+        update_session_column_if_changed(&mut self.db, row(session)?, "recovery", kept.as_deref())
     }
 }
 
@@ -591,7 +680,8 @@ fn query_active_folders(db: &Connection) -> Result<Vec<PathBuf>> {
     let mut of = db.prepare(
         "SELECT DISTINCT sp.path FROM session_projects sp
          JOIN sessions s ON s.id = sp.session_id
-         WHERE s.state IN ('running', 'waiting')",
+         WHERE s.state IN ('running', 'waiting')
+            OR (s.state = 'stopped' AND coalesce(json_extract(s.recovery, '$.retry_ms'), 0) > 0)",
     )?;
     let paths = of.query_map([], |r| r.get::<_, String>(0))?;
     Ok(paths.collect::<rusqlite::Result<Vec<_>>>()?.into_iter().map(PathBuf::from).collect())
@@ -1277,7 +1367,8 @@ fn apply_archive_transition(tx: &Transaction<'_>, id: i64, key: &str, archived: 
          SET archived = ?2,
              settled = CASE WHEN ?2 THEN settled ELSE 0 END,
              settled_turns = CASE WHEN ?2 THEN settled_turns ELSE turns END,
-             pinned = CASE WHEN ?2 THEN 0 ELSE pinned END
+             pinned = CASE WHEN ?2 THEN 0 ELSE pinned END,
+             recovery = CASE WHEN ?2 THEN NULL ELSE recovery END
          WHERE id = ?1 AND archived != ?2",
         params![id, archived],
     )?;
@@ -1304,6 +1395,7 @@ fn mark_session_settled(tx: &Transaction<'_>, id: i64) -> Result<bool> {
         "UPDATE sessions
          SET settled = 1,
              settled_turns = turns,
+             recovery = NULL,
              state = CASE WHEN state = 'done' THEN 'done' ELSE 'stopped' END
          WHERE id = ?1 AND settled = 0 AND state NOT IN ('running', 'waiting')",
         [id],
@@ -1347,9 +1439,11 @@ fn query_has_human_said(db: &Connection, id: i64) -> Result<bool> {
     Ok(found != 0)
 }
 
+/// Ends the running turn. A turn that ends well also ends Alton's recovery of the turns before it.
 fn finish_running_turn(tx: &Transaction<'_>, id: i64, state: SessionState, says: &str) -> Result<bool> {
     let ended = tx.execute(
-        "UPDATE sessions SET state = ?2, says = ?3, updated_ms = ?4, next = NULL, request = NULL
+        "UPDATE sessions SET state = ?2, says = ?3, updated_ms = ?4, next = NULL, request = NULL,
+         recovery = CASE WHEN ?2 = 'done' THEN NULL ELSE recovery END
          WHERE id = ?1 AND state IN ('running', 'waiting')",
         params![id, state_name(state), says, now_ms()],
     )?;
@@ -1380,14 +1474,27 @@ fn wake_done_session(tx: &Transaction<'_>, id: i64, says: &str) -> Result<bool> 
     Ok(now > 0)
 }
 
-fn interrupt_running_sessions(tx: &Transaction<'_>, says: &str) -> Result<bool> {
+/// Stops the sessions whose turns ran, saying `says`, and names them.
+fn interrupt_running_sessions(tx: &Transaction<'_>, says: &str) -> Result<(Vec<Interrupted>, bool)> {
+    let mut running = tx.prepare(
+        "SELECT id, updated_ms, state = 'running' FROM sessions
+         WHERE state IN ('running', 'waiting') AND archived = 0 AND settled = 0",
+    )?;
+    let rows = running.query_map([], |r| {
+        Ok(Interrupted {
+            session: SessionId(format!("w{}", r.get::<_, i64>(0)?)),
+            moved_ms: r.get::<_, i64>(1)? as u64,
+            worked: r.get(2)?,
+        })
+    })?;
+    let interrupted = rows.collect::<rusqlite::Result<Vec<_>>>()?;
     let changed_rows = tx.execute(
         "UPDATE sessions SET state = 'stopped', says = ?1, updated_ms = ?2, request = NULL
          WHERE state IN ('running', 'waiting')",
         params![says, now_ms()],
     )?;
     let forgotten = tx.execute("UPDATE sessions SET tasks = NULL WHERE tasks IS NOT NULL", [])?;
-    Ok(changed_rows + forgotten > 0)
+    Ok((interrupted, changed_rows + forgotten > 0))
 }
 
 const MAX_DRAFT_ORIGIN_BYTES: usize = 128;

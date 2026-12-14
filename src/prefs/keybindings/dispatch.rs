@@ -736,20 +736,25 @@ impl Keybindings {
         }
     }
 
-    /// Registers a focusable control in `zone` for multi-zone TV remote Navigate mode, automatically
-    /// cleaning up on unmount and re-targeting focus if the active control unmounts.
-    pub(crate) fn register_remote_focus(
+    fn add_remote_focus_entry(
         self,
+        id: u64,
         zone: RemoteNavZone,
         row: u8,
         order: u16,
         preferred: bool,
-        on_activate: impl Fn() -> bool + 'static,
-    ) -> RemoteFocusHandle {
-        let id = next_id();
-        self.remote_focus_items.with(|items| {
-            items.push(RemoteFocusEntry { id, zone, row, order, preferred, on_activate: Rc::new(on_activate) });
+        on_activate: Rc<dyn Fn() -> bool>,
+    ) {
+        let inserted = self.remote_focus_items.with(|items| {
+            if items.iter().any(|it| it.id == id) {
+                return false;
+            }
+            items.push(RemoteFocusEntry { id, zone, row, order, preferred, on_activate });
+            true
         });
+        if !inserted {
+            return;
+        }
         self.remote_focus_version.update(|v| *v = v.wrapping_add(1));
 
         if self.remote_mode.get_untracked() == RemoteMode::Navigate && self.remote_nav_zone.get_untracked() == zone {
@@ -762,18 +767,80 @@ impl Keybindings {
                 self.remote_focused_id.set(Some(id));
             }
         }
+    }
 
+    fn remove_remote_focus_entry(self, id: u64, zone: RemoteNavZone, step_back_if_empty: bool) {
+        let removed = self
+            .remote_focus_items
+            .try_with(|items| {
+                let before = items.len();
+                items.retain(|it| it.id != id);
+                items.len() != before
+            })
+            .unwrap_or(false);
+        if !removed {
+            return;
+        }
+        if let Some(next_ver) = untracked(|| self.remote_focus_version.try_get()).map(|v| v.wrapping_add(1)) {
+            let _ = self.remote_focus_version.try_set(next_ver);
+        }
+        let active_zone = untracked(|| self.remote_nav_zone.try_get()).unwrap_or(RemoteNavZone::Sidebar);
+        let was_focused = untracked(|| self.remote_focused_id.try_get()).flatten() == Some(id);
+        if was_focused {
+            let next = if active_zone == zone { self.pick_preferred_in_zone(zone) } else { None };
+            let _ = self.remote_focus_auto.try_set(true);
+            let _ = self.remote_focused_id.try_set(next);
+            if step_back_if_empty
+                && next.is_none()
+                && active_zone == zone
+                && untracked(|| self.remote_mode.try_get()) == Some(RemoteMode::Navigate)
+            {
+                let _ = self.step_remote_zone(-1);
+            }
+        }
+    }
+
+    /// Registers a focusable control in `zone` for multi-zone TV remote Navigate mode, automatically
+    /// cleaning up on unmount and re-targeting focus if the active control unmounts.
+    pub(crate) fn register_remote_focus(
+        self,
+        zone: RemoteNavZone,
+        row: u8,
+        order: u16,
+        preferred: bool,
+        on_activate: impl Fn() -> bool + 'static,
+    ) -> RemoteFocusHandle {
+        let id = next_id();
+        self.add_remote_focus_entry(id, zone, row, order, preferred, Rc::new(on_activate));
         cleanup(move || {
-            let _ = self.remote_focus_items.try_with(|items| items.retain(|it| it.id != id));
-            if let Some(next_ver) = untracked(|| self.remote_focus_version.try_get()).map(|v| v.wrapping_add(1)) {
-                let _ = self.remote_focus_version.try_set(next_ver);
+            self.remove_remote_focus_entry(id, zone, false);
+        });
+        RemoteFocusHandle { kb: self, id }
+    }
+
+    /// Registers a focusable control in `zone` only while `enabled()` is true (for surfaces or
+    /// toolbars that stay mounted while hidden with `.hidden()`, such as `keep_alive` Stage panes).
+    pub(crate) fn register_remote_focus_when(
+        self,
+        zone: RemoteNavZone,
+        row: u8,
+        order: u16,
+        preferred: bool,
+        enabled: impl Fn() -> bool + 'static,
+        on_activate: impl Fn() -> bool + 'static,
+    ) -> RemoteFocusHandle {
+        let id = next_id();
+        let on_activate: Rc<dyn Fn() -> bool> = Rc::new(on_activate);
+        effect(move || {
+            if enabled() {
+                let cb = Rc::clone(&on_activate);
+                untracked(|| self.add_remote_focus_entry(id, zone, row, order, preferred, cb));
+            } else {
+                untracked(|| self.remove_remote_focus_entry(id, zone, true));
             }
-            if untracked(|| self.remote_focused_id.try_get()).flatten() == Some(id) {
-                let active_zone = untracked(|| self.remote_nav_zone.try_get()).unwrap_or(RemoteNavZone::Sidebar);
-                let next = if active_zone == zone { self.pick_preferred_in_zone(zone) } else { None };
-                let _ = self.remote_focus_auto.try_set(true);
-                let _ = self.remote_focused_id.try_set(next);
-            }
+        });
+        cleanup(move || {
+            self.remove_remote_focus_entry(id, zone, false);
         });
         RemoteFocusHandle { kb: self, id }
     }

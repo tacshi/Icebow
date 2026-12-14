@@ -722,6 +722,8 @@ mod tests {
             pinned: false,
             context_usage: None,
             draft,
+            recovery: None,
+            project_paths: Vec::new(),
         }
     }
 

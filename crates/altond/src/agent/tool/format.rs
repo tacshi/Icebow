@@ -12,6 +12,7 @@ use serde_json::Value;
 use super::{
     CLAIM, LIST_AGENTS, LIST_REX, MESSAGE, MESSAGE_REX, READ_REX, REMOTE_JOB, RUN_ON_COMPUTER, START, START_REX, WAIT,
 };
+use crate::agent::routing;
 
 pub(super) fn listed_terminals(shells: &[Shell]) -> String {
     if shells.is_empty() {
@@ -211,7 +212,7 @@ fn standing(state: SessionState) -> &'static str {
     }
 }
 
-fn described_agent_line(agent: &DescribedAgent) -> String {
+fn described_agent_line(agent: &DescribedAgent, active_sessions: usize) -> String {
     let mut parts = Vec::new();
     if !agent.id.is_empty() && !agent.id.eq_ignore_ascii_case(&agent.name) {
         parts.push(agent.id.clone());
@@ -232,6 +233,9 @@ fn described_agent_line(agent: &DescribedAgent) -> String {
             let label = if win.label.is_empty() { "quota" } else { win.label.as_str() };
             parts.push(format!("{label}: {}%", win.remaining_pct));
         }
+    }
+    if active_sessions > 0 {
+        parts.push(format!("{active_sessions} active"));
     }
     if parts.is_empty() { agent.name.clone() } else { format!("{} ({})", agent.name, parts.join(", ")) }
 }
@@ -404,9 +408,21 @@ pub(super) fn listed_with_options(
                 }
             }
             if !running_only {
+                let agent_load = routing::active_load_from_sessions(&computer.sessions);
                 if !computer.agent_details.is_empty() {
-                    let agents: Vec<String> = computer.agent_details.iter().map(described_agent_line).collect();
+                    let agents: Vec<String> = computer
+                        .agent_details
+                        .iter()
+                        .map(|agent| {
+                            let active = routing::agent_active_load(&agent.id, &agent.name, &agent_load);
+                            described_agent_line(agent, active)
+                        })
+                        .collect();
                     told.push(format!("  Agents: {}", agents.join(", ")));
+                    if let Some((host_auto, hint)) = routing::computer_auto_route_hint(computer) {
+                        let label = if host_auto { "Auto route" } else { "Auto route (with agent: \"auto\")" };
+                        told.push(format!("  {label}: {hint}"));
+                    }
                 } else {
                     let agents: Vec<String> = computer
                         .agents
@@ -492,6 +508,11 @@ pub(super) fn listed_with_options(
             all.push(format!("{who}: not reached. {why}"));
         }
     }
+    let routing_summary = if filtered_single {
+        String::new()
+    } else {
+        routing::fleet_routing_summary(computers).map(|s| format!("\n\n{s}")).unwrap_or_default()
+    };
     let more = if filtered_single || computers.iter().any(|computer| !computer.here) {
         String::new()
     } else {
@@ -499,8 +520,8 @@ pub(super) fn listed_with_options(
             .to_owned()
     };
     format!(
-        "{}{more}\n\nInspect full model lists and options with {LIST_AGENTS}, start work with {START}, run a command \
-         with {RUN_ON_COMPUTER}, or say something to a session with {MESSAGE}.",
+        "{}{routing_summary}{more}\n\nInspect full model lists and options with {LIST_AGENTS}, start work with \
+         {START}, run a command with {RUN_ON_COMPUTER}, or say something to a session with {MESSAGE}.",
         all.join("\n\n")
     )
 }

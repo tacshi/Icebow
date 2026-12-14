@@ -276,6 +276,8 @@ mod tests {
                 pinned: false,
                 context_usage: None,
                 draft: None,
+                recovery: None,
+                project_paths: Vec::new(),
                 id: SessionId(id.into()),
                 title: title.into(),
                 asked: None,

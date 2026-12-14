@@ -25,6 +25,8 @@ pub enum News {
     CiFailed,
     /// Its pull request's watch offers something to do about it.
     Offered,
+    /// Its turn stopped by itself and Alton's retries did not mend it.
+    Failed,
 }
 
 /// What each session last stood at, so that a change in one is news once, as it comes. `K` is
@@ -163,6 +165,8 @@ struct Stands {
     pr_conflicts: bool,
     in_background: bool,
     archived: bool,
+    retrying: bool,
+    gave_up: bool,
 }
 
 impl Stands {
@@ -179,11 +183,16 @@ impl Stands {
             pr_conflicts,
             in_background: has_background_jobs(session),
             archived: session.archived,
+            retrying: session.retrying(),
+            gave_up: session.gave_up(),
         }
     }
 
     fn is_active_child(&self) -> bool {
-        !self.archived && (matches!(self.state, SessionState::Running | SessionState::Waiting) || self.in_background)
+        !self.archived
+            && (matches!(self.state, SessionState::Running | SessionState::Waiting)
+                || self.retrying
+                || self.in_background)
     }
 
     /// The news in a session that stood as `self` and stands as `now`.
@@ -205,6 +214,7 @@ impl Stands {
         turned
             .or((!self.ci_failed && now.ci_failed).then_some(News::CiFailed))
             .or((!self.offered && now.offered).then_some(News::Offered))
+            .or((!self.gave_up && now.gave_up).then_some(News::Failed))
     }
 }
 
@@ -247,12 +257,14 @@ fn notice(news: News, session: &SessionSummary) -> Notice {
         (News::Offered, Some((_, PrOffer::ChecksAwaitingApproval { .. }))) => "Checks await approval",
         (News::Offered, Some((_, PrOffer::ReadyToMerge { .. }))) => "Ready to merge",
         (News::Offered, _) => "Its pull request",
+        (News::Failed, _) => "Stopped",
     };
     let why = match (news, &session.ci, &session.request, offer) {
         (News::CiFailed, Some(ci), _, _) if !ci.failed.is_empty() => ci.failed.join(", "),
         (News::CiFailed, Some(ci), _, _) => format!("On {}", ci.branch),
         (News::NeedsYou, _, Some(request), _) => request.title.clone(),
         (News::Offered, _, _, Some((number, _))) => format!("PR #{number}"),
+        (News::Failed, ..) => session.recovery.as_ref().map(|recovery| recovery.why.clone()).unwrap_or_default(),
         _ => session.says.trim_start_matches(ASKS).trim().to_owned(),
     };
     let body = match glance(&why) {
@@ -541,6 +553,8 @@ mod tests {
             pr_conflicts: false,
             in_background: false,
             archived: false,
+            retrying: false,
+            gave_up: false,
         }
     }
 
@@ -573,6 +587,40 @@ mod tests {
         );
         assert_eq!(done.news(&done, false), None);
         assert_eq!(done.news(&Stands { offered: true, ..done.clone() }, false), Some(News::Offered));
+    }
+
+    #[test]
+    fn a_turn_that_stopped_by_itself_is_news_only_once_alton_stops_retrying_it() {
+        let mut seen = Seen::default();
+        seen.heard(1, &session(json!({"state": "running"})));
+        let recovery = |retry_ms: u64| json!({"turn": 1, "attempts": 2, "limit": 2, "why": "The agent stopped unexpectedly.", "retry_ms": retry_ms});
+        let retrying =
+            session(json!({"state": "stopped", "says": "The agent stopped unexpectedly.", "recovery": recovery(9)}));
+        assert!(retrying.retrying() && !retrying.gave_up());
+        assert_eq!(seen.heard(1, &retrying), None, "a retry waits");
+        assert_eq!(seen.heard(1, &session(json!({"state": "running", "recovery": recovery(0)}))), None);
+        let running_stopped =
+            session(json!({"state": "stopped", "says": "The agent stopped unexpectedly.", "recovery": recovery(0)}));
+        assert!(
+            !running_stopped.gave_up() && running_stopped.recovering(),
+            "a retry that just stopped is not given up yet"
+        );
+        assert!(
+            !session(json!({"state": "waiting", "recovery": recovery(0)})).recovering(),
+            "approval prompts during a retried turn must not look like background recovery"
+        );
+        assert!(!session(json!({"state": "done", "recovery": recovery(0)})).recovering());
+        assert_eq!(seen.heard(1, &running_stopped), None);
+        let mut gave_up = recovery(0);
+        gave_up["given_up"] = json!(true);
+        let left = session(json!({"state": "stopped", "says": "The agent stopped unexpectedly.", "recovery": gave_up}));
+        let (news, notice) = seen.heard(1, &left).expect("Alton stopped retrying");
+        assert_eq!(news, News::Failed);
+        assert_eq!(notice.body, "Stopped \u{b7} The agent stopped unexpectedly.");
+        assert_eq!(seen.heard(1, &left), None);
+        let stopped_by_you = session(json!({"state": "stopped", "says": "Stopped by you."}));
+        seen.heard(2, &session(json!({"state": "running"})));
+        assert_eq!(seen.heard(2, &stopped_by_you), None);
     }
 
     #[test]
@@ -822,7 +870,19 @@ mod tests {
         assert_eq!(seen.heard_with("w1", &session(json!({"state": "running"})), None, false), None);
         assert_eq!(seen.heard_with("w1", &session(json!({"state": "done"})), None, false), None);
 
+        // Grandchild w3 waiting to retry keeps parent w1 suppressed too.
+        let w3_retrying = session(json!({
+            "id": "w3",
+            "state": "stopped",
+            "recovery": {"turn": 1, "attempts": 1, "limit": 2, "why": "Stopped.", "retry_ms": 9_000}
+        }));
+        assert_eq!(seen.heard_with("w3", &w3_retrying, Some("w2"), false), None);
+        assert!(seen.has_running_children(&"w1"));
+        assert_eq!(seen.heard_with("w1", &session(json!({"state": "running"})), None, false), None);
+        assert_eq!(seen.heard_with("w1", &session(json!({"state": "done"})), None, false), None);
+
         // Once grandchild finishes, parent notifies on its next Done turn.
+        assert_eq!(seen.heard_with("w3", &session(json!({"id": "w3", "state": "running"})), Some("w2"), false), None);
         assert_eq!(
             seen.heard_with("w3", &session(json!({"id": "w3", "state": "done"})), Some("w2"), false).map(|v| v.0),
             Some(News::Done)

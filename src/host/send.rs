@@ -467,11 +467,20 @@ impl Host {
         self.home.with(|home| home.as_deref().map_or_else(|| path.to_owned(), |home| from_home(path, home))).into()
     }
 
+    pub(crate) fn select_goal(&self, goal: Option<(i64, bool)>) {
+        self.draft_goal.set(goal);
+    }
+
+    pub(crate) fn selected_goal(&self) -> Option<(i64, bool)> {
+        self.draft_goal.get()
+    }
+
     pub(crate) fn work_in(&self, project: &ProjectId) {
         self.work_in_projects(vec![project.clone()]);
     }
 
     pub(crate) fn work_in_projects(&self, projects: Vec<ProjectId>) {
+        self.draft_goal.set(None);
         batch(|| {
             self.chosen.set(projects);
             self.chosen_used.set(false);
@@ -493,6 +502,7 @@ impl Host {
     }
 
     pub(crate) fn toggle_project(&self, project: &ProjectId) {
+        self.draft_goal.set(None);
         batch(|| {
             self.chosen.update(|chosen| match chosen.iter().position(|id| id == project) {
                 Some(at) => drop(chosen.remove(at)),
@@ -598,6 +608,9 @@ impl Host {
     }
 
     pub(super) fn open_as(&self, to: Option<SessionId>) {
+        if to.is_some() {
+            self.draft_goal.set(None);
+        }
         if let Some((_, prev)) = self.drafts.follow(self.place().home(), to.clone()) {
             self.flush_draft_for(&prev);
         }
@@ -697,6 +710,8 @@ impl Host {
             pinned: false,
             context_usage: None,
             draft: None,
+            recovery: None,
+            project_paths: Vec::new(),
             id: SessionId(STARTING_ID.to_owned()),
             title: title.clone(),
             asked: Some(title),
@@ -823,9 +838,12 @@ impl Host {
         let projects = if starts { self.chosen.get_untracked() } else { Vec::new() };
         let preferred = if starts { preferred } else { Vec::new() };
         let agent = if starts { self.agent.get_untracked() } else { None };
+        let goal = if starts { self.draft_goal.get_untracked() } else { None };
         let (mentions, there) = Self::partition_pointed(pointed, &home);
         let said = move |files: Vec<String>, brought: Vec<Brought>| {
             let saying = Saying {
+                goal: goal.map(|(id, _)| id),
+                coordinate: goal.is_some_and(|(_, coordinate)| coordinate),
                 text,
                 projects,
                 session: open.clone(),
@@ -1070,6 +1088,81 @@ impl Host {
     pub(crate) fn asker(&self) -> alton_client::Asker {
         self.client.with(|client| client.asker())
     }
+
+    fn enabled_plugins(&self) -> Vec<PluginSummary> {
+        self.settings.with(|s| {
+            s.as_ref().map(|st| st.plugins.iter().filter(|p| p.enabled).cloned().collect()).unwrap_or_default()
+        })
+    }
+
+    fn has_plugin_source(&self, prefix_lc: &str) -> bool {
+        self.enabled_plugins().iter().any(|p| p.sources.iter().any(|s| s.prefix == prefix_lc))
+    }
+
+    fn normalize_source_query(prefix: &str, query: &str) -> (String, String) {
+        (prefix.trim().to_ascii_lowercase(), query.to_owned())
+    }
+
+    fn dispatch_source_query(self, prefix_lc: String, query: String, seq: u64) {
+        if self.ended.get_untracked() || self.source_query_seq.get_untracked() != seq {
+            return;
+        }
+        let session = self.open.get_untracked();
+        let _ = self.ask(Call::QueryPluginSource { prefix: prefix_lc, query, session });
+    }
+
+    /// Schedules a debounced `Call::QueryPluginSource` for `@<prefix>:<query>`.
+    pub(crate) fn query_plugin_source(&self, prefix: &str, query: &str) {
+        let (prefix_lc, query_clean) = Self::normalize_source_query(prefix, query);
+        if !self.has_plugin_source(&prefix_lc) {
+            return;
+        }
+        let seq = self.source_query_seq.get_untracked().wrapping_add(1);
+        self.source_query_seq.set(seq);
+        let host = *self;
+        self.owner.run(|| {
+            drop(spawn(async move {
+                timer(LOOK_AFTER).await;
+                host.dispatch_source_query(prefix_lc, query_clean, seq);
+            }));
+        });
+    }
+
+    /// Reads autocomplete items strictly matching `(prefix, query)` for an enabled plugin source.
+    /// Returns `None` when `prefix` does not belong to any enabled plugin source.
+    pub(crate) fn read_plugin_source(&self, prefix: &str, query: &str) -> Option<Vec<PluginSourceItem>> {
+        let (prefix_lc, query_clean) = Self::normalize_source_query(prefix, query);
+        if !self.has_plugin_source(&prefix_lc) {
+            return None;
+        }
+        let items = self
+            .source_items
+            .get()
+            .filter(|(ans_prefix, ans_query, _)| ans_prefix == &prefix_lc && ans_query == &query_clean)
+            .map(|(_, _, list)| list)
+            .unwrap_or_default();
+        Some(items)
+    }
+
+    pub(crate) fn plugin_update_preview(&self) -> Option<alton_proto::PluginUpdatePreview> {
+        self.plugin_update_preview.get()
+    }
+
+    pub(crate) fn clear_plugin_update_preview(&self) {
+        self.plugin_update_preview.set(None);
+    }
+
+    pub(crate) fn preview_commands(&self) -> Vec<IncomingPreviewCommand> {
+        self.preview_commands.get()
+    }
+
+    pub(crate) fn reply_preview(&self, request_id: String, ok: bool, result: serde_json::Value) {
+        let _ = self.ask(Call::PreviewReply { request_id, ok, result });
+    }
+
+    pub(crate) fn report_preview_status(&self, open: bool, url: Option<String>) {
+        let _ = self.ask(Call::PreviewStatus { open, url });
+    }
 }
 
 fn prediction_for(open: &SessionSummary) -> Option<SharedString> {
@@ -1128,6 +1221,8 @@ mod tests {
             pinned: false,
             context_usage: None,
             draft: None,
+            recovery: None,
+            project_paths: Vec::new(),
         }
     }
 

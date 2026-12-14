@@ -1,7 +1,9 @@
-use std::time::Duration;
+use std::{collections::BTreeMap, time::Duration};
 
 use alton_client::{Client, Link, Update};
-use alton_proto::{Call, ErrandState, Event, HostSettings, Item, Saying, SessionId, SessionState, SessionSummary};
+use alton_proto::{
+    Call, Described, ErrandState, Event, HostSettings, Item, Saying, SessionId, SessionState, SessionSummary,
+};
 use anyhow::{Context, Result, anyhow, bail};
 use tokio::sync::{
     broadcast::{self, error::RecvError},
@@ -17,45 +19,61 @@ pub(super) async fn reached(
     computer: &str,
     client: &Client,
     want_settings: bool,
+    need_remote_overview: bool,
     updates: &mut mpsc::UnboundedReceiver<Update>,
-) -> Result<(Latest, Option<HostSettings>)> {
-    let said = async {
-        let mut sessions = None;
-        let mut settings = None;
-        let mut asked = false;
-        let settings_call = |client: &Client| {
-            if client.supports_light_errand() { Call::BriefSettings {} } else { Call::Settings {} }
-        };
-        loop {
-            match updates.recv().await.context("The connection to it went.")? {
-                Update::Link(Link::Connected) if want_settings && !asked => {
-                    asked = client.ask(settings_call(client));
-                }
-                Update::Sessions(now) => {
-                    sessions = Some(now);
-                    if !want_settings {
-                        return Ok((sessions.unwrap(), None));
-                    }
-                    if !asked {
+) -> Result<(Latest, Option<HostSettings>, Option<Described>)> {
+    let (latest, settings) = {
+        let said = async {
+            let mut sessions = None;
+            let mut settings = None;
+            let mut asked = false;
+            let settings_call = |client: &Client| {
+                if client.supports_light_errand() { Call::BriefSettings {} } else { Call::Settings {} }
+            };
+            loop {
+                match updates.recv().await.context("The connection to it went.")? {
+                    Update::Link(Link::Connected) if want_settings && !asked => {
                         asked = client.ask(settings_call(client));
                     }
-                    if settings.is_some() {
-                        return Ok((sessions.unwrap(), settings));
+                    Update::Sessions(now) => {
+                        sessions = Some(now);
+                        if !want_settings {
+                            return Ok((sessions.unwrap(), None));
+                        }
+                        if !asked {
+                            asked = client.ask(settings_call(client));
+                        }
+                        if settings.is_some() {
+                            return Ok((sessions.unwrap(), settings));
+                        }
                     }
-                }
-                Update::Settings(now) => {
-                    settings = Some(*now);
-                    if let Some(sessions) = sessions {
-                        return Ok((sessions, settings));
+                    Update::Settings(now) => {
+                        settings = Some(*now);
+                        if let Some(sessions) = sessions {
+                            return Ok((sessions, settings));
+                        }
                     }
+                    Update::Link(Link::Unpaired) => {
+                        bail!("{computer} no longer shares its sessions with this computer.")
+                    }
+                    _ => {}
                 }
-                Update::Link(Link::Unpaired) => bail!("{computer} no longer shares its sessions with this computer."),
-                _ => {}
             }
-        }
+        };
+        let late = || anyhow!("{computer} did not answer. It may be asleep, switched off, or on another network.");
+        tokio::time::timeout(REACH, said).await.unwrap_or_else(|_| Err(late()))?
     };
-    let late = || anyhow!("{computer} did not answer. It may be asleep, switched off, or on another network.");
-    tokio::time::timeout(REACH, said).await.unwrap_or_else(|_| Err(late()))
+    let overview = if need_remote_overview && client.supports_light_errand() {
+        let asker = client.asker();
+        tokio::task::spawn_blocking(move || asker.ask(Call::PeerOverview {}, LAST_WORDS))
+            .await
+            .ok()
+            .and_then(|res| res.ok())
+            .and_then(|val| serde_json::from_value::<Described>(val["described"].clone()).ok())
+    } else {
+        None
+    };
+    Ok((latest, settings, overview))
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -75,8 +93,10 @@ impl Mine {
     }
 }
 
+/// Whether the session that asked was stopped for good: not one that only waits for Alton to retry
+/// its turn, whose errands go on meanwhile.
 fn stopped(change: &Change, session: &SessionId) -> bool {
-    matches!(change, Change::Shell(Event::Session { session: now, .. }) if now.id == *session && now.state == SessionState::Stopped)
+    matches!(change, Change::Shell(Event::Session { session: now, .. }) if now.id == *session && now.state == SessionState::Stopped && !now.recovering())
 }
 
 pub(super) struct Following<'a> {
@@ -93,6 +113,7 @@ impl Following<'_> {
         said: Saying,
         here: &mut broadcast::Receiver<Change>,
         mut latest: Latest,
+        mut route_guard: Option<super::RouteGuard>,
     ) -> Result<(SessionSummary, Option<String>)> {
         let computer = self.aim.computer.clone();
         if !self.there.ask(Call::Send(said)) {
@@ -101,7 +122,9 @@ impl Following<'_> {
         let reached = tokio::time::sleep(REACH);
         let last_words = tokio::time::sleep(Duration::ZERO);
         tokio::pin!(reached, last_words);
-        let (mut theirs, mut mine, mut answer) = (self.aim.to.clone(), Mine::Unknown, None);
+        let (mut theirs, mut mine) = (self.aim.to.clone(), Mine::Unknown);
+        let mut origin_turn = None::<u64>;
+        let mut messages = BTreeMap::<u64, String>::new();
         let mut done = None::<SessionSummary>;
         loop {
             tokio::select! {
@@ -119,8 +142,12 @@ impl Following<'_> {
                 },
                 update = self.updates.recv() => match update.with_context(|| format!("The connection to {computer} went."))? {
                     Update::Link(Link::Unpaired) => bail!("{computer} no longer shares its sessions with this computer."),
-                    Update::Refused(why) => bail!("{computer} would not take it: {why}"),
+                    Update::Refused(why) => {
+                        route_guard.take();
+                        bail!("{computer} would not take it: {why}")
+                    }
                     Update::Started(session) => {
+                        route_guard.take();
                         if self.aim.to.is_none() {
                             self.host.record_child(&self.entry.session, &self.aim.rule(), &session);
                             self.host.record_spawned(
@@ -138,26 +165,34 @@ impl Following<'_> {
                             );
                             if mine == Mine::Unknown {
                                 mine = Mine::Turn(1);
+                                origin_turn = Some(1);
                             }
                         }
                         self.entry.now.send_modify(|errand| errand.session = Some(session.clone()));
                         theirs = Some(session);
                     }
-                    Update::Sent { turn: Some(turn), .. } => mine = Mine::Turn(turn),
+                    Update::Sent { turn: Some(turn), .. } => {
+                        route_guard.take();
+                        mine = Mine::Turn(turn);
+                        origin_turn = Some(turn);
+                    }
                     Update::Sent { held: Some(held), tracks_delivery, .. } => {
+                        route_guard.take();
                         if !tracks_delivery {
                             bail!("The request was queued. Update the target host to track its result.")
                         }
                         mine = Mine::Held { id: held, turn: None };
+                        origin_turn = None;
                     }
                     Update::Delivery { session, held, turn } if theirs.as_ref() == Some(&session)
                         && matches!(&mine, Mine::Held { id, .. } if id == &held) => {
                         let turn = turn.context("The queued request was withdrawn before it ran.")?;
                         mine = Mine::Held { id: held, turn: Some(turn) };
+                        origin_turn = Some(turn);
                     }
                     Update::Sessions(sessions) => latest = sessions,
-                    Update::Message { session, text, turn } if theirs.as_ref() == Some(&session) && mine.turn() == Some(turn) => {
-                        answer = Some(text)
+                    Update::Message { session, text, turn } if theirs.as_ref() == Some(&session) => {
+                        messages.insert(turn, text);
                     }
                     _ => {}
                 },
@@ -173,11 +208,12 @@ impl Following<'_> {
             {
                 // A failed dispatch restores the same message to the queue for another attempt.
                 *turn = None;
+                origin_turn = None;
                 if let Some(why) = &held.error {
                     self.entry.stands(ErrandState::NeedsYou, why.clone());
                     continue;
                 }
-                if session.state == SessionState::Stopped {
+                if session.state == SessionState::Stopped && !session.recovering() {
                     bail!(
                         "{} was stopped before it took this: it waits there until that session goes on.",
                         self.aim.called()
@@ -187,7 +223,15 @@ impl Following<'_> {
                     .stands(ErrandState::Working, format!("Waiting for {} to finish its turn.", self.aim.called()));
                 continue;
             }
-            let Some(turn) = mine.turn() else { continue };
+            let Some(mut turn) = mine.turn() else { continue };
+            // A turn of theirs that stopped by itself (or failed over automatically) goes on in
+            // the turn Alton retries/continues it in, and ends as that final turn did.
+            if session.turns > turn && session.recovery.as_ref().is_some_and(|recovery| recovery.turn <= turn) {
+                turn = session.turns;
+                mine = Mine::Turn(turn);
+            }
+            let target_turn = if self.aim.to.is_none() { session.turns.max(turn) } else { turn };
+            let current_answer = messages.get(&target_turn).cloned();
             let state = if session.turns > turn { SessionState::Done } else { session.state };
             if session.turns < turn {
                 continue;
@@ -195,8 +239,12 @@ impl Following<'_> {
             match state {
                 SessionState::Running => self.entry.stands(ErrandState::Working, session.says.clone()),
                 SessionState::Waiting => self.entry.stands(ErrandState::NeedsYou, session.says.clone()),
+                SessionState::Stopped if session.recovering() => {
+                    let why = session.recovery.as_ref().map_or("", |recovery| recovery.why.as_str());
+                    self.entry.stands(ErrandState::Working, format!("Retrying where it stopped: {why}"));
+                }
                 SessionState::Stopped => bail!("{} stopped: {}", self.aim.called(), session.says),
-                SessionState::Done if answer.is_some() => {
+                SessionState::Done if current_answer.is_some() => {
                     done = Some(session.clone());
                     break;
                 }
@@ -207,7 +255,16 @@ impl Following<'_> {
                 SessionState::Done => {}
             }
         }
-        Ok((done.context("it was seen to be done")?, answer))
+        let final_done = done.context("it was seen to be done")?;
+        let answer = origin_turn.or_else(|| mine.turn()).and_then(|first| {
+            let last = if self.aim.to.is_none() {
+                final_done.turns.max(mine.turn().unwrap_or(first))
+            } else {
+                mine.turn().unwrap_or(first)
+            };
+            messages.range(first..=last).next_back().map(|(_, text)| text.clone())
+        });
+        Ok((final_done, answer))
     }
 
     async fn call_off(&mut self, theirs: Option<SessionId>, mine: Mine) {

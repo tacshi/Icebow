@@ -583,7 +583,7 @@ impl Sessions {
                 for folder in &req.folders {
                     projects.push(self.project_at(folder)?);
                 }
-                let main_choice = self.setup.pin(req.main_agent.as_deref())?;
+                let (main_choice, _) = self.setup.route_session(req.main_agent.as_deref())?;
                 let main_choice = if main_choice.is_empty() { AGENT_AUTO.to_owned() } else { main_choice };
                 self.begin_draft_parent(&prompt, &projects, &main_choice, req.branching.clone())?
             }

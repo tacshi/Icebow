@@ -326,7 +326,7 @@ fn wait_on_client(
                  saw_terminal_compaction: bool,
                  done_since: Option<Instant>|
      -> bool {
-        if summary.state == SessionState::Running {
+        if summary.state == SessionState::Running || summary.recovering() {
             return false;
         }
         if wait_until_drained && !summary.held.is_empty() {
@@ -504,6 +504,7 @@ fn step_to_entry(step: Step) -> Option<LogEntry> {
         By::Canvas => "canvas",
         By::PluginCard => "plugin card",
         By::Role => "role",
+        By::CompletionReview { .. } => return None,
         By::Spawned => "spawned",
         By::Picture => "picture",
         By::Mentions | By::Todos => return None,
