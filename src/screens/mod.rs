@@ -16,6 +16,8 @@ mod tray;
 #[cfg(any(target_os = "macos", target_os = "ios"))]
 pub(crate) use notices::hear as hear_notices;
 pub(crate) use sessions::sessions;
+#[cfg(test)]
+pub(crate) use terminal::emulators as terminal_emulators;
 
 pub(crate) fn start(show: impl Fn() + Copy + 'static) -> crate::desk::Desk {
     terminal::emulators();
