@@ -84,90 +84,122 @@ pub(in crate::screens) fn act_on_offer(host: Host, open: Open, session: &Session
     }
 }
 
+#[derive(Clone, PartialEq)]
+struct ShownOffer {
+    offer: PrOffer,
+    title: SharedString,
+    detail: SharedString,
+    what: SharedString,
+    primary_label: &'static str,
+}
+
+fn shown_offer(pr_num: u64, offer: PrOffer) -> Option<ShownOffer> {
+    let (title, detail, what, primary_label) = match &offer {
+        PrOffer::FixCi { failed, .. } => (
+            format!("CI failed on PR #{pr_num}"),
+            if failed.is_empty() { "Checks failed".to_owned() } else { failed.join(", ") },
+            "Ask the agent to inspect the failing logs, fix the issue, and push.",
+            "Fix CI",
+        ),
+        PrOffer::AddressComments { count, preview } => (
+            if *count == 1 {
+                format!("New review comment on PR #{pr_num}")
+            } else {
+                format!("{count} new review comments on PR #{pr_num}")
+            },
+            if preview.is_empty() { format!("PR #{pr_num}") } else { preview.clone() },
+            "Ask the agent to review and address the new feedback.",
+            "Address comments",
+        ),
+        PrOffer::ChecksAwaitingApproval { checks, .. } => (
+            format!("Checks on PR #{pr_num} await approval"),
+            if checks.is_empty() { "GitHub Actions".to_owned() } else { checks.join(", ") },
+            "A maintainer needs to approve workflow runs on GitHub.",
+            "Open on GitHub",
+        ),
+        PrOffer::ReadyToMerge { pr, head_sha } => (
+            format!("PR #{pr} is ready to merge"),
+            format!("Approved \u{b7} checks passed \u{b7} {}", head_sha.get(..7).unwrap_or(head_sha)),
+            "Review and confirm merge with head-commit safety check.",
+            "Review & Merge",
+        ),
+        PrOffer::ResolveConflicts { .. } | PrOffer::Unknown => return None,
+    };
+    Some(ShownOffer { offer, title: title.into(), detail: detail.into(), what: what.into(), primary_label })
+}
+
+pub(super) fn offer_banner_for(
+    source: impl Fn() -> Option<(u64, PrOffer)> + Copy + 'static,
+    on_primary: impl Fn(&PrOffer) + Copy + 'static,
+    on_dismiss: impl Fn() + Copy + 'static,
+) -> impl IntoElement {
+    let watch_offer = computed(move || source().and_then(|(pr_num, offer)| shown_offer(pr_num, offer)));
+    when(
+        move || watch_offer.with(Option::is_some),
+        move || {
+            let active_sig = signal(false);
+            let active = move || active_sig.get();
+            let do_primary = Rc::new(move || {
+                let Some(offer) = watch_offer.with_untracked(|w| w.as_ref().map(|w| w.offer.clone())) else {
+                    return false;
+                };
+                on_primary(&offer);
+                true
+            });
+            let do_dismiss = Rc::new(move || {
+                on_dismiss();
+                true
+            });
+            let handlers = CardHandlers {
+                primary: Some(do_primary.clone()),
+                reject: Some(do_dismiss.clone()),
+                choices: vec![do_primary.clone()],
+                ..CardHandlers::default()
+            };
+            let title = move || watch_offer.with(|w| w.as_ref().map(|w| w.title.clone()).unwrap_or_default());
+            let detail = move || watch_offer.with(|w| w.as_ref().map(|w| w.detail.clone()).unwrap_or_default());
+            let what = move || watch_offer.with(|w| w.as_ref().map(|w| w.what.clone()).unwrap_or_default());
+            let primary_label = move || {
+                watch_offer.with(|w| w.as_ref().map(|w| SharedString::from(w.primary_label))).unwrap_or_default()
+            };
+            let primary_btn = bindable(
+                ActionId::CardPrimary,
+                action_button(Variant::Primary, Size::Sm, primary_label, ActionId::CardPrimary, active).on_press(
+                    move || {
+                        let _ = do_primary();
+                    },
+                ),
+            );
+            if let Some(kb) = current_keybindings() {
+                let card_id = kb.register_card(CardPriority::Offer, handlers);
+                effect(move || active_sig.set(kb.is_active_card(card_id)));
+            }
+            offer_card(title, detail, what, primary_btn, move || {
+                let _ = do_dismiss();
+            })
+            .test_id("pr-watch-offer")
+        },
+    )
+}
+
 pub(in crate::screens) fn offer_banner(
     host: Host,
     gh: Open,
     of: impl Fn() -> SessionSummary + Copy + 'static,
 ) -> impl IntoElement {
-    let watch_offer = computed(move || {
-        let session = of();
-        let watch = session.pr_watch.as_ref()?;
-        let offer = watch.pending_offer.clone().filter(|offer| !matches!(offer, PrOffer::ResolveConflicts { .. }))?;
-        Some((watch.number, offer))
-    });
-    when(
-        move || watch_offer.with(Option::is_some),
+    offer_banner_for(
         move || {
-            dynamic(move || {
-                let Some((pr_num, offer)) = watch_offer.get() else { return view().into_element() };
-                let (title, detail, what, primary_label) = match &offer {
-                    PrOffer::FixCi { failed, .. } => (
-                        format!("CI failed on PR #{pr_num}"),
-                        if failed.is_empty() { "Checks failed".to_owned() } else { failed.join(", ") },
-                        "Ask the agent to inspect the failing logs, fix the issue, and push.".to_owned(),
-                        "Fix CI",
-                    ),
-                    PrOffer::AddressComments { count, preview } => (
-                        if *count == 1 {
-                            format!("New review comment on PR #{pr_num}")
-                        } else {
-                            format!("{count} new review comments on PR #{pr_num}")
-                        },
-                        if preview.is_empty() { format!("PR #{pr_num}") } else { preview.clone() },
-                        "Ask the agent to review and address the new feedback.".to_owned(),
-                        "Address comments",
-                    ),
-                    PrOffer::ChecksAwaitingApproval { checks, .. } => (
-                        format!("Checks on PR #{pr_num} await approval"),
-                        if checks.is_empty() { "GitHub Actions".to_owned() } else { checks.join(", ") },
-                        "A maintainer needs to approve workflow runs on GitHub.".to_owned(),
-                        "Open on GitHub",
-                    ),
-                    PrOffer::ReadyToMerge { pr, head_sha } => (
-                        format!("PR #{pr} is ready to merge"),
-                        format!("Approved \u{b7} checks passed \u{b7} {}", head_sha.get(..7).unwrap_or(head_sha)),
-                        "Review and confirm merge with head-commit safety check.".to_owned(),
-                        "Review & Merge",
-                    ),
-                    PrOffer::ResolveConflicts { .. } | PrOffer::Unknown => return view().into_element(),
-                };
-                let active_sig = signal(false);
-                let active = move || active_sig.get();
-                let act_offer = offer.clone();
-                let do_primary = Rc::new(move || {
-                    let session = untracked(of);
-                    act_on_offer(host, gh, &session, &act_offer);
-                    true
-                });
-                let do_dismiss = Rc::new(move || {
-                    let session = untracked(of);
-                    dismiss_offer(host, &session.id);
-                    true
-                });
-                let handlers = CardHandlers {
-                    primary: Some(do_primary.clone()),
-                    reject: Some(do_dismiss.clone()),
-                    choices: vec![do_primary.clone()],
-                    ..CardHandlers::default()
-                };
-                let primary_btn = bindable(
-                    ActionId::CardPrimary,
-                    action_button(Variant::Primary, Size::Sm, primary_label, ActionId::CardPrimary, active).on_press(
-                        move || {
-                            let _ = do_primary();
-                        },
-                    ),
-                );
-                if let Some(kb) = current_keybindings() {
-                    let card_id = kb.register_card(CardPriority::Offer, handlers);
-                    effect(move || active_sig.set(kb.is_active_card(card_id)));
-                }
-                offer_card(title, detail, what, primary_btn, move || {
-                    let _ = do_dismiss();
-                })
-                .test_id("pr-watch-offer")
-                .into_element()
-            })
+            let session = of();
+            let watch = session.pr_watch.as_ref()?;
+            Some((watch.number, watch.pending_offer.clone()?))
+        },
+        move |offer| {
+            let session = untracked(of);
+            act_on_offer(host, gh, &session, offer);
+        },
+        move || {
+            let session = untracked(of);
+            dismiss_offer(host, &session.id);
         },
     )
 }

@@ -431,6 +431,67 @@ fn goal_opens_detail_after_save_and_starts_without_context() -> Result<(), Strin
 }
 
 #[test]
+fn goal_detail_card_updates_in_place_without_remounting_on_session_and_goal_changes() -> Result<(), String> {
+    let bench = Bench::new("goal-card-stable");
+    let _host = bench.host_with_agent();
+    bench.project("storefront");
+    let mut app = bench.mac(PANES);
+    app.wait_for("id:inbox >> id:goals")?;
+    app.press("id:inbox >> id:goals")?;
+    app.press("id:new-goal")?;
+    app.type_text("label:New goal", "Decouple TV remote")?;
+    app.press("Save")?;
+    app.wait_for("id:inbox >> id:goal-detail-card")?;
+
+    let card_id = app.screen().id("id:inbox >> id:goal-detail-card")?;
+
+    // Arm inline delete confirmation so we also prove local editor state survives updates.
+    app.press("id:inbox >> label:Edit goal")?;
+    app.press("id:inbox >> text:/^Delete goal$/")?;
+    app.wait_for("id:inbox >> text:/^Confirm delete goal$/")?;
+
+    // Start a linked session so host.sessions, goal.sessions, and goal.coordinator all update.
+    app.press("id:inbox >> id:run-goal")?;
+    app.wait_for("Coordinate · Decouple TV remote · Unlink")?;
+    app.press("label:Send")?;
+    app.wait_for("text:/Looked\\./")?;
+    app.wait_for("id:inbox >> id:goal-detail-card >> text:/^Lead$/")?;
+
+    assert_eq!(
+        app.screen().id("id:inbox >> id:goal-detail-card")?,
+        card_id,
+        "goal detail card must not remount (and replay its entrance) when linked sessions update"
+    );
+    assert_eq!(
+        app.screen().count("id:inbox >> text:/^Confirm delete goal$/")?,
+        1,
+        "inline edit state stays intact while sessions update"
+    );
+
+    // Goal edits (objective, complete, reopen) also update the card in place without remounting.
+    alton_client::ask_once(
+        &bench.home,
+        alton_proto::Call::EditGoal {
+            project: alton_proto::ProjectId("p1".into()),
+            id: 1,
+            edit: alton_proto::GoalEdit::Objective("Extract into a plugin".into()),
+        },
+    )
+    .unwrap();
+    app.wait_for("id:inbox >> id:goal-detail-card >> text:Extract into a plugin")?;
+    assert_eq!(app.screen().id("id:inbox >> id:goal-detail-card")?, card_id);
+
+    app.press("id:inbox >> label:Complete goal")?;
+    app.wait_for("id:inbox >> id:goal-detail-card >> text:Reopen goal")?;
+    assert_eq!(app.screen().id("id:inbox >> id:goal-detail-card")?, card_id);
+
+    app.press("id:inbox >> label:Reopen goal")?;
+    app.wait_for("id:inbox >> id:goal-detail-card >> id:run-goal")?;
+    assert_eq!(app.screen().id("id:inbox >> id:goal-detail-card")?, card_id);
+    Ok(())
+}
+
+#[test]
 fn switching_machines_keeps_a_shared_project_and_falls_back_to_just_chat() -> Result<(), String> {
     let bench_a = Bench::new("switch-proj-a");
     let home_b = std::env::temp_dir().join(format!("mf-app-switch-proj-b-{}", std::process::id()));

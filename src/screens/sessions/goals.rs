@@ -105,6 +105,23 @@ struct PendingCreatedGoal {
     existing_ids: Vec<i64>,
 }
 
+#[derive(Clone, PartialEq)]
+struct SelectedGoal {
+    host: Host,
+    project_id: alton_proto::ProjectId,
+    project_name: String,
+    project_path: String,
+    project_label: SharedString,
+    goal: Goal,
+}
+
+#[derive(Clone, PartialEq, Eq)]
+struct LinkPickerRow {
+    id: alton_proto::SessionId,
+    title: String,
+    linked: bool,
+}
+
 pub(super) fn panel(desk: Desk) -> impl IntoElement {
     let expanded = signal(false);
     let chosen = signal(None::<(SharedString, i64)>);
@@ -176,15 +193,26 @@ pub(super) fn panel(desk: Desk) -> impl IntoElement {
                 },
             );
 
-            let showing_detail = computed(move || {
-                if creating.get() {
-                    return false;
+            let selected = computed(move || {
+                let (key, id) = chosen.get()?;
+                for (host, p) in desk.projects() {
+                    if host.key() == key
+                        && let Some(goal) = p.goals.iter().find(|g| g.id == id).cloned()
+                    {
+                        let project_label = project_display_name(desk, host, &p);
+                        return Some(SelectedGoal {
+                            host,
+                            project_id: p.id,
+                            project_name: p.name,
+                            project_path: p.path,
+                            project_label,
+                            goal,
+                        });
+                    }
                 }
-                let Some((key, id)) = chosen.get() else {
-                    return false;
-                };
-                desk.projects().iter().any(|(host, p)| host.key() == key && p.goals.iter().any(|g| g.id == id))
+                None
             });
+            let showing_detail = computed(move || !creating.get() && selected.with(Option::is_some));
 
             view().gap_1().child(header).child(when(
                 move || expanded.get(),
@@ -192,21 +220,7 @@ pub(super) fn panel(desk: Desk) -> impl IntoElement {
                     view()
                         .child(when(
                             move || showing_detail.get(),
-                            move || {
-                                dynamic(move || {
-                                    let Some((key, id)) = chosen.get() else {
-                                        return view().into_element();
-                                    };
-                                    for (host, p) in desk.projects() {
-                                        if host.key() == key
-                                            && let Some(g) = p.goals.iter().find(|g| g.id == id)
-                                        {
-                                            return detail(desk, host, &p, g, chosen, picking, editing).into_element();
-                                        }
-                                    }
-                                    view().into_element()
-                                })
-                            },
+                            move || detail(desk, selected, chosen, picking, editing),
                         ))
                         .child(when(
                             move || !showing_detail.get(),
@@ -448,9 +462,10 @@ fn goal_row(
 ) -> impl IntoElement {
     let id = goal.id;
     let goal = stored(goal);
+    let summary = computed(move || goal_summary(host, &goal.get()));
     dynamic(move || {
         let goal = goal.get();
-        let (status, tone) = goal_summary(host, &goal);
+        let (status, tone) = summary.get();
         goal_list_row(
             project.clone(),
             &project_hue_key,
@@ -470,19 +485,24 @@ fn progress(g: &Goal) -> &'static str {
 
 fn detail(
     desk: Desk,
-    host: Host,
-    p: &Project,
-    g: &Goal,
+    selected: Memo<Option<SelectedGoal>>,
     chosen: Signal<Option<(SharedString, i64)>>,
     picking: Signal<bool>,
     editing: Signal<bool>,
 ) -> View {
     use GoalEdit::*;
-    let project = stored(p.id.clone());
-    let id = g.id;
-    let edit = move |edit| host.command(Call::EditGoal { project: project.get(), id, edit });
-    let open = !g.completed;
-    let (status, tone) = goal_summary(host, g);
+    let edit = move |edit| {
+        if let Some(sel) = selected.get_untracked() {
+            sel.host.command(Call::EditGoal { project: sel.project_id, id: sel.goal.id, edit });
+        }
+    };
+    let open = move || selected.with(|sel| sel.as_ref().is_some_and(|s| !s.goal.completed));
+    let summary = computed(move || {
+        selected.with(|sel| match sel {
+            Some(sel) => goal_summary(sel.host, &sel.goal),
+            None => (SharedString::default(), GoalTone::Neutral),
+        })
+    });
 
     let header = goal_detail_header(
         open,
@@ -493,176 +513,229 @@ fn detail(
             chosen.set(None);
         },
         move || {
-            if open && host.selected_goal().is_some_and(|(gid, _)| gid == id) {
-                host.select_goal(None);
+            let Some(sel) = selected.get_untracked() else {
+                return;
+            };
+            let is_open = !sel.goal.completed;
+            if is_open && sel.host.selected_goal().is_some_and(|(gid, _)| gid == sel.goal.id) {
+                sel.host.select_goal(None);
             }
-            edit(Completed(open));
+            sel.host.command(Call::EditGoal { project: sel.project_id, id: sel.goal.id, edit: Completed(is_open) });
         },
         move || editing.set(!editing.get()),
     );
 
-    let mut body = view().px_2p5().pb_2p5().gap_2p5().child(goal_identity(
-        project_display_name(desk, host, p),
-        &p.name,
-        SharedString::from(g.title.clone()),
-        SharedString::from(g.objective.clone()),
-        status,
-        tone,
-    ));
+    let identity = goal_identity(
+        move || selected.with(|sel| sel.as_ref().map(|s| s.project_label.clone()).unwrap_or_default()),
+        move || {
+            selected.with(|sel| sel.as_ref().map(|s| SharedString::from(s.project_name.clone())).unwrap_or_default())
+        },
+        move || selected.with(|sel| sel.as_ref().map(|s| SharedString::from(s.goal.title.clone())).unwrap_or_default()),
+        move || {
+            selected.with(|sel| sel.as_ref().map(|s| SharedString::from(s.goal.objective.clone())).unwrap_or_default())
+        },
+        move || summary.with(|(status, _)| status.clone()),
+        move || summary.with(|(_, tone)| *tone),
+    );
 
     let composer = use_context::<Composer>().expect("session composer");
     let rex = composer.rex;
     let prepare = move |coordinate| {
+        let Some(sel) = selected.get_untracked() else {
+            return;
+        };
         batch(|| {
-            desk.show(&host);
+            desk.show(&sel.host);
             super::new_session(desk, composer.field, composer.composing, composer.rex);
-            desk.start_in(&host, &project.get());
-            host.select_goal(Some((id, coordinate)));
+            desk.start_in(&sel.host, &sel.project_id);
+            sel.host.select_goal(Some((sel.goal.id, coordinate)));
         })
     };
-    if open {
-        let coordinator = stored(g.coordinator.clone());
-        let lead_state = move || {
-            let Some(s) = coordinator.get().and_then(|sid| host.session(&sid)) else {
-                return GoalLeadState::Idle;
-            };
-            match crate::timeline::shown_state(&s) {
-                SessionState::Waiting => GoalLeadState::Waiting,
-                SessionState::Running => GoalLeadState::Working,
-                _ if s.retrying() => GoalLeadState::Working,
-                _ => GoalLeadState::Idle,
-            }
+
+    let lead_state = computed(move || {
+        let Some((host, coordinator)) = selected.with(|sel| sel.as_ref().map(|s| (s.host, s.goal.coordinator.clone())))
+        else {
+            return GoalLeadState::Idle;
         };
-        body = body.child(goal_lead_action(
-            lead_state,
-            move || host.connected(),
-            move || {
-                if lead_state() != GoalLeadState::Idle
-                    && let Some(session) = coordinator.get()
-                {
-                    rex.close();
-                    desk.open_on(&host, &session);
-                    return;
-                }
-                prepare(true);
-            },
-        ));
-    } else {
-        body = body.child(goal_completed_action(move || edit(Completed(false))));
-    }
+        let Some(s) = coordinator.and_then(|sid| host.session(&sid)) else {
+            return GoalLeadState::Idle;
+        };
+        match crate::timeline::shown_state(&s) {
+            SessionState::Waiting => GoalLeadState::Waiting,
+            SessionState::Running => GoalLeadState::Working,
+            _ if s.retrying() => GoalLeadState::Working,
+            _ => GoalLeadState::Idle,
+        }
+    });
+
+    let primary_action = view()
+        .child(when(open, move || {
+            goal_lead_action(
+                move || lead_state.get(),
+                move || selected.with(|sel| sel.as_ref().is_some_and(|s| s.host.connected())),
+                move || {
+                    if lead_state.get_untracked() != GoalLeadState::Idle
+                        && let Some((host, Some(session))) =
+                            selected.with_untracked(|sel| sel.as_ref().map(|s| (s.host, s.goal.coordinator.clone())))
+                    {
+                        rex.close();
+                        desk.open_on(&host, &session);
+                        return;
+                    }
+                    prepare(true);
+                },
+            )
+        }))
+        .child(when(move || !open(), move || goal_completed_action(move || edit(Completed(false)))));
 
     // Sessions sub-section (hidden when a completed goal has no linked sessions)
-    if open || !g.sessions.is_empty() {
-        let mut sessions_col = view().gap_1().child(goal_sessions_header(
-            g.sessions.len(),
-            open,
-            move || picking.get(),
-            move || prepare(false),
-            move || picking.set(!picking.get()),
-        ));
+    let linked_sessions = computed(move || {
+        selected.with(|sel| {
+            sel.as_ref()
+                .map(|s| {
+                    s.goal
+                        .sessions
+                        .iter()
+                        .map(|sid| (s.host, sid.clone(), s.goal.coordinator.as_ref() == Some(sid)))
+                        .collect::<Vec<_>>()
+                })
+                .unwrap_or_default()
+        })
+    });
+    let show_sessions = move || open() || !linked_sessions.with(Vec::is_empty);
 
-        if !g.sessions.is_empty() {
-            let mut list = view().gap_0p5();
-            for session in &g.sessions {
-                let sid = stored(session.clone());
-                let coordinator = g.coordinator.as_ref() == Some(session);
-                list = list.child(dynamic(move || {
-                    let Some(s) = host.session(&sid.get()) else {
-                        return label(SharedString::from(sid.get().0), Type::Meta)
-                            .text_color(|| theme().muted_foreground)
-                            .into_element();
-                    };
-                    let (state, state_tone) = match crate::timeline::shown_state(&s) {
-                        SessionState::Running if s.retrying() => ("Retrying", GoalSessionTone::Attention),
-                        SessionState::Waiting => ("Needs you", GoalSessionTone::Attention),
-                        SessionState::Running => ("Working", GoalSessionTone::Live),
-                        SessionState::Done => ("Done", GoalSessionTone::Neutral),
-                        SessionState::Stopped => ("Stopped", GoalSessionTone::Neutral),
-                    };
-                    let ci = match s.ci.map(|ci| ci.state) {
-                        Some(CiState::Passed) => Some(("CI passed", GoalCiTone::Success)),
-                        Some(CiState::Failed) => Some(("CI failed", GoalCiTone::Danger)),
-                        Some(CiState::Running) => Some(("CI running", GoalCiTone::Neutral)),
-                        Some(CiState::Merged) => Some(("Merged", GoalCiTone::Success)),
-                        _ => None,
-                    };
-                    let files = match s.changes.map(|c| c.files) {
-                        Some(1) => Some(SharedString::from("1 file")),
-                        Some(n) if n > 1 => Some(SharedString::from(format!("{n} files"))),
-                        _ => None,
-                    };
-                    goal_linked_session_row(
-                        GoalSessionItem {
-                            title: SharedString::from(s.title),
-                            coordinator,
-                            state,
-                            state_tone,
-                            ci,
-                            files,
-                        },
-                        move || {
-                            rex.close();
-                            desk.open_on(&host, &sid.get());
-                        },
-                    )
-                    .into_element()
-                }));
-            }
-            sessions_col = sessions_col.child(list);
-        }
+    let sessions_section = when(show_sessions, move || {
+        let list = when(
+            move || !linked_sessions.with(Vec::is_empty),
+            move || {
+                view().gap_0p5().child(each(
+                    move || linked_sessions.get(),
+                    |(host, sid, _)| format!("{}:{}", host.key(), sid.0),
+                    move |entry: ReadSignal<(Host, alton_proto::SessionId, bool)>, _| {
+                        let row_item = computed(move || {
+                            let (host, sid, coordinator) = entry.get();
+                            let s = host.session(&sid)?;
+                            let (state, state_tone) = match crate::timeline::shown_state(&s) {
+                                SessionState::Running if s.retrying() => ("Retrying", GoalSessionTone::Attention),
+                                SessionState::Waiting => ("Needs you", GoalSessionTone::Attention),
+                                SessionState::Running => ("Working", GoalSessionTone::Live),
+                                SessionState::Done => ("Done", GoalSessionTone::Neutral),
+                                SessionState::Stopped => ("Stopped", GoalSessionTone::Neutral),
+                            };
+                            let ci = match s.ci.map(|ci| ci.state) {
+                                Some(CiState::Passed) => Some(("CI passed", GoalCiTone::Success)),
+                                Some(CiState::Failed) => Some(("CI failed", GoalCiTone::Danger)),
+                                Some(CiState::Running) => Some(("CI running", GoalCiTone::Neutral)),
+                                Some(CiState::Merged) => Some(("Merged", GoalCiTone::Success)),
+                                _ => None,
+                            };
+                            let files = match s.changes.map(|c| c.files) {
+                                Some(1) => Some(SharedString::from("1 file")),
+                                Some(n) if n > 1 => Some(SharedString::from(format!("{n} files"))),
+                                _ => None,
+                            };
+                            Some(GoalSessionItem {
+                                title: SharedString::from(s.title),
+                                coordinator,
+                                state,
+                                state_tone,
+                                ci,
+                                files,
+                            })
+                        });
+                        dynamic(move || {
+                            let Some(item) = row_item.get() else {
+                                return label(
+                                    SharedString::from(entry.with_untracked(|(_, sid, _)| sid.0.clone())),
+                                    Type::Meta,
+                                )
+                                .text_color(|| theme().muted_foreground)
+                                .into_element();
+                            };
+                            goal_linked_session_row(item, move || {
+                                let (host, sid) = entry.with_untracked(|(host, sid, _)| (*host, sid.clone()));
+                                rex.close();
+                                desk.open_on(&host, &sid);
+                            })
+                            .into_element()
+                        })
+                    },
+                ))
+            },
+        );
 
-        if open {
-            let name = stored(p.name.clone());
-            let path = stored(p.path.clone());
-            let linked = stored(g.sessions.clone());
-            sessions_col = sessions_col.child(when(
-                move || picking.get(),
-                move || {
-                    dynamic(move || {
-                        let mut choices = view().gap_0p5();
-                        let mut any = false;
-                        for s in host.sessions().into_iter().filter(|s| {
-                            !s.archived
-                                && s.role.is_none()
-                                && (linked.get().contains(&s.id)
-                                    || if s.project_paths.is_empty() {
-                                        s.projects.contains(&name.get())
-                                    } else {
-                                        s.project_paths.contains(&path.get())
-                                    })
-                        }) {
-                            any = true;
-                            let is_linked = linked.get().contains(&s.id);
-                            let add = !is_linked;
-                            let sid = s.id.clone();
+        let picker_rows = computed(move || {
+            let Some((host, name, path, linked)) = selected.with(|sel| {
+                sel.as_ref().map(|s| (s.host, s.project_name.clone(), s.project_path.clone(), s.goal.sessions.clone()))
+            }) else {
+                return Vec::new();
+            };
+            host.sessions()
+                .into_iter()
+                .filter(|s| {
+                    !s.archived
+                        && s.role.is_none()
+                        && (linked.contains(&s.id)
+                            || if s.project_paths.is_empty() {
+                                s.projects.contains(&name)
+                            } else {
+                                s.project_paths.contains(&path)
+                            })
+                })
+                .map(|s| {
+                    let is_linked = linked.contains(&s.id);
+                    LinkPickerRow { id: s.id, title: s.title, linked: is_linked }
+                })
+                .collect::<Vec<_>>()
+        });
+
+        let picker = when(
+            move || open() && picking.get(),
+            move || {
+                dynamic(move || {
+                    let rows = picker_rows.get();
+                    let mut choices = view().gap_0p5();
+                    if rows.is_empty() {
+                        choices = choices.child(
+                            label("No sessions in this project", Type::Meta)
+                                .px_1p5()
+                                .py_1()
+                                .text_color(|| theme().muted_foreground),
+                        );
+                    } else {
+                        for row in rows {
+                            let add = !row.linked;
+                            let sid = row.id.clone();
                             choices = choices.child(goal_link_picker_row(
-                                SharedString::from(s.title),
-                                SharedString::from(s.id.0),
-                                is_linked,
+                                SharedString::from(row.title),
+                                SharedString::from(row.id.0),
+                                row.linked,
                                 move || edit(Session(sid.clone(), add)),
                             ));
                         }
-                        if !any {
-                            choices = choices.child(
-                                label("No sessions in this project", Type::Meta)
-                                    .px_1p5()
-                                    .py_1()
-                                    .text_color(|| theme().muted_foreground),
-                            );
-                        }
-                        goal_link_picker_tray(choices)
-                    })
-                },
-            ));
-        }
+                    }
+                    goal_link_picker_tray(choices)
+                })
+            },
+        );
 
-        body = body.child(goal_divider()).child(sessions_col);
-    }
+        let sessions_col = view()
+            .gap_1()
+            .child(goal_sessions_header(
+                move || linked_sessions.with(Vec::len),
+                open,
+                move || picking.get(),
+                move || prepare(false),
+                move || picking.set(!picking.get()),
+            ))
+            .child(list)
+            .child(picker);
+
+        view().gap_2p5().child(goal_divider()).child(sessions_col)
+    });
 
     // Inline Edit section (toggled via header Edit icon)
-    let title = stored(g.title.clone());
-    let objective = stored(g.objective.clone());
-    body = body.child(when(
+    let edit_section = when(
         move || editing.get(),
         move || {
             let confirm = signal(false);
@@ -672,7 +745,11 @@ fn detail(
                 .child(view().gap_1().child(label("Title", Type::Micro).text_color(|| theme().muted_foreground)).child(
                     quiet_kept_field(
                         "Rename goal",
-                        move || title.get().into(),
+                        move || {
+                            selected
+                                .with(|sel| sel.as_ref().map(|s| SharedString::from(s.goal.title.clone())))
+                                .unwrap_or_default()
+                        },
                         "Goal title",
                         false,
                         move |v| edit(Rename(v)),
@@ -684,7 +761,11 @@ fn detail(
                         .child(label("Objective", Type::Micro).text_color(|| theme().muted_foreground))
                         .child(quiet_kept_field(
                             "Objective",
-                            move || objective.get().into(),
+                            move || {
+                                selected
+                                    .with(|sel| sel.as_ref().map(|s| SharedString::from(s.goal.objective.clone())))
+                                    .unwrap_or_default()
+                            },
                             "Optional objective",
                             false,
                             move |v| edit(Objective(v)),
@@ -697,8 +778,10 @@ fn detail(
                     .w_full()
                     .on_press(move || {
                         if confirm.get() {
-                            if host.selected_goal().is_some_and(|(gid, _)| gid == id) {
-                                host.select_goal(None);
+                            if let Some(sel) = selected.get_untracked()
+                                && sel.host.selected_goal().is_some_and(|(gid, _)| gid == sel.goal.id)
+                            {
+                                sel.host.select_goal(None);
                             }
                             edit(Delete);
                             editing.set(false);
@@ -709,9 +792,18 @@ fn detail(
                     }),
                 )
         },
-    ));
+    );
 
-    goal_card(view().child(header).child(body))
+    let body = view()
+        .px_2p5()
+        .pb_2p5()
+        .gap_2p5()
+        .child(identity)
+        .child(primary_action)
+        .child(sessions_section)
+        .child(edit_section);
+
+    goal_card(view().child(header).child(body)).test_id("goal-detail-card")
 }
 
 pub(super) fn composer(desk: Desk) -> impl IntoElement {
