@@ -790,6 +790,10 @@ pub(crate) struct Mounter {
     keyboard: f32,
     /// How the keyboard last moved (`LayoutCurve::Keyboard`).
     keyboard_motion: KeyboardMotion,
+    /// Timing of an in-flight animated surface resize (such as a rotation), so
+    /// frame updates from the engine animate in lockstep with UIKit's window
+    /// transition instead of snapping mid-rotation.
+    resize_motion: Option<KeyboardMotion>,
     /// The scroll view given a bottom inset to clear the keyboard.
     avoiding: Option<NodeId>,
     /// The screen, modal or surface root whose content moved up to clear
@@ -989,6 +993,7 @@ impl Mounter {
                 start: f64::NEG_INFINITY,
                 ..KeyboardMotion::now(0.25)
             },
+            resize_motion: None,
             avoiding: None,
             panned: None,
             keyboard_pending: false,
@@ -1074,6 +1079,7 @@ impl Mounter {
     }
 
     fn apply_batch(&mut self, batch: MountBatch) {
+        let _ = self.active_resize_motion();
         let initial_inputs = initial_input_layouts(&batch.items);
         let mut animation_changed = false;
         let mut backdrop_changed = false;
@@ -1211,6 +1217,20 @@ impl Mounter {
             self.frame_link.setPaused(false);
         }
         self.backdrop_waiting = candidate;
+    }
+
+    pub(crate) fn set_resize_motion(&mut self, motion: Option<KeyboardMotion>) {
+        self.resize_motion = motion.filter(|_| !reduce_motion());
+    }
+
+    fn active_resize_motion(&mut self) -> Option<KeyboardMotion> {
+        let motion = self.resize_motion?;
+        let elapsed = objc2_quartz_core::CACurrentMediaTime() - motion.start;
+        if reduce_motion() || !(elapsed >= 0.0 && elapsed < motion.duration) {
+            self.resize_motion = None;
+            return None;
+        }
+        Some(motion)
     }
 
     pub(crate) fn resized(&mut self, viewport: Size<Points>) {
@@ -1718,6 +1738,31 @@ impl Mounter {
                             let target = view.retain();
                             animate(&t, self.keyboard_motion, view, self.mtm, move || {
                                 set_frame(&target, frame)
+                            });
+                            true
+                        }
+                        None if !self.created.contains(&id)
+                            && view.bounds().size != CGSize::ZERO
+                            && frame_changed(view, frame)
+                            && let Some(motion) = self.resize_motion =>
+                        {
+                            let target = view.retain();
+                            let is_stack = matches!(s.native, Native::Stack(_));
+                            let block = block2::RcBlock::new(move || {
+                                set_frame(&target, frame);
+                                if is_stack {
+                                    target.layoutIfNeeded();
+                                }
+                            });
+                            motion.aligned(view, || {
+                                UIView::animateWithDuration_delay_options_animations_completion(
+                                    motion.duration,
+                                    0.0,
+                                    motion.options(),
+                                    &block,
+                                    None,
+                                    self.mtm,
+                                )
                             });
                             true
                         }
@@ -4683,7 +4728,9 @@ impl Mounter {
             else {
                 continue;
             };
-            if let Some(coordinator) = stack.nav.transitionCoordinator() {
+            if stack.nav.viewControllers().count() > 0
+                && let Some(coordinator) = stack.nav.transitionCoordinator()
+            {
                 if !self.deferred_stacks.contains(&id) {
                     self.deferred_stacks.push(id);
                     // A modal presented or dismissed over the stack sets the
@@ -7139,6 +7186,20 @@ fn opaque_backdrop(frame: CGRect, viewport: CGSize, color: Color) -> Option<Colo
         && frame.origin.x + frame.size.width >= width
         && frame.origin.y + frame.size.height >= height)
         .then_some(color)
+}
+
+/// Whether `frame` differs from `view`'s current laid-out `bounds` + `center`.
+fn frame_changed(view: &UIView, frame: Bounds<Points>) -> bool {
+    let bounds = view.bounds().size;
+    let center = view.center();
+    let w = frame.size.width.0 as CGFloat;
+    let h = frame.size.height.0 as CGFloat;
+    let cx = (frame.origin.x.0 + frame.size.width.0 / 2.0) as CGFloat;
+    let cy = (frame.origin.y.0 + frame.size.height.0 / 2.0) as CGFloat;
+    (bounds.width - w).abs() > 0.01
+        || (bounds.height - h).abs() > 0.01
+        || (center.x - cx).abs() > 0.01
+        || (center.y - cy).abs() > 0.01
 }
 
 /// Sets a frame through `bounds` + `center`: `frame` is undefined for

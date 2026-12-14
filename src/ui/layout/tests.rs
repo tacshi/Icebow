@@ -887,3 +887,120 @@ fn group_and_server_group_share_vertical_spacing_below_search_on_ios_and_desktop
     }
     Ok(())
 }
+
+#[test]
+fn for_form_keeps_phone_tree_mounted_across_rotation() -> Result<(), String> {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    use nsh_core::platform::{Idiom, Os};
+    use nsh_engine::{EngineConfig, Root};
+    use nsh_testing::Headless;
+
+    static BUILDS: AtomicUsize = AtomicUsize::new(0);
+    BUILDS.store(0, Ordering::SeqCst);
+
+    #[component]
+    fn PhoneRotateBench() -> impl IntoElement {
+        for_form(|| {
+            BUILDS.fetch_add(1, Ordering::SeqCst);
+            view()
+                .flex_1()
+                .child(label(|| format!("compact:{} panes:{}", tokens::compact(), tokens::panes()), Type::Body))
+        })
+    }
+
+    let portrait_safe =
+        nsh_core::Edges { top: Points(59.0), right: Points(0.0), bottom: Points(34.0), left: Points(0.0) };
+    let landscape_safe =
+        nsh_core::Edges { top: Points(0.0), right: Points(59.0), bottom: Points(21.0), left: Points(59.0) };
+
+    let mut cfg = EngineConfig::new(Root::of::<PhoneRotateBench>());
+    cfg.environment.os = Os::Ios;
+    cfg.environment.idiom = Idiom::Phone;
+    cfg.environment.safe_area = portrait_safe;
+    cfg.viewport = Size::new(Points(393.0), Points(852.0));
+    let mut app = Headless::start(cfg).map_err(|e| e.to_string())?;
+    app.wait_for("text:compact:true panes:false")?;
+    assert_eq!(BUILDS.load(Ordering::SeqCst), 1);
+
+    // Mid-rotation before safe area updates: width is 852pt (>= 820) with 0 horizontal safe area,
+    // yet a phone must stay single-column (`panes:false`) and never tear down the tree.
+    app.set_environment("rotate to landscape before safe area", |env| {
+        env.window = Size::new(Points(852.0), Points(393.0));
+        env.safe_area = portrait_safe;
+    })?;
+    app.wait_for("text:compact:false panes:false")?;
+    assert_eq!(BUILDS.load(Ordering::SeqCst), 1, "phone rotation must not rebuild for_form");
+
+    // Landscape safe areas arrive.
+    app.set_environment("landscape safe area settles", |env| {
+        env.window = Size::new(Points(852.0), Points(393.0));
+        env.safe_area = landscape_safe;
+    })?;
+    app.wait_for("text:compact:false panes:false")?;
+    assert_eq!(BUILDS.load(Ordering::SeqCst), 1);
+
+    // Even a Pro Max phone in landscape (across = 838pt >= 820) remains single-column.
+    app.set_environment("pro max landscape", |env| {
+        env.window = Size::new(Points(956.0), Points(440.0));
+        env.safe_area = landscape_safe;
+    })?;
+    app.wait_for("text:compact:false panes:false")?;
+    assert_eq!(BUILDS.load(Ordering::SeqCst), 1);
+
+    // Rotating back to portrait flips `compact()` back to true without rebuilding the tree.
+    app.set_environment("rotate back to portrait", |env| {
+        env.window = Size::new(Points(393.0), Points(852.0));
+        env.safe_area = portrait_safe;
+    })?;
+    app.wait_for("text:compact:true panes:false")?;
+    assert_eq!(BUILDS.load(Ordering::SeqCst), 1);
+    Ok(())
+}
+
+#[test]
+fn for_form_rebuilds_only_when_tablet_crosses_panes_breakpoint() -> Result<(), String> {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    use nsh_core::platform::{Idiom, Os};
+    use nsh_engine::{EngineConfig, Root};
+    use nsh_testing::Headless;
+
+    static BUILDS: AtomicUsize = AtomicUsize::new(0);
+    BUILDS.store(0, Ordering::SeqCst);
+
+    #[component]
+    fn TabletRotateBench() -> impl IntoElement {
+        for_form(|| {
+            BUILDS.fetch_add(1, Ordering::SeqCst);
+            view().flex_1().child(label(|| format!("panes:{}", tokens::panes()), Type::Body))
+        })
+    }
+
+    let mut cfg = EngineConfig::new(Root::of::<TabletRotateBench>());
+    cfg.environment.os = Os::Ios;
+    cfg.environment.idiom = Idiom::Pad;
+    cfg.viewport = Size::new(Points(768.0), Points(1024.0));
+    let mut app = Headless::start(cfg).map_err(|e| e.to_string())?;
+    app.wait_for("text:panes:false")?;
+    assert_eq!(BUILDS.load(Ordering::SeqCst), 1);
+
+    app.set_environment("tablet rotates to landscape", |env| {
+        env.window = Size::new(Points(1024.0), Points(768.0));
+    })?;
+    app.wait_for("text:panes:true")?;
+    assert_eq!(BUILDS.load(Ordering::SeqCst), 2);
+
+    app.set_environment("tablet stays in multi-pane form", |env| {
+        env.window = Size::new(Points(1180.0), Points(820.0));
+    })?;
+    app.wait_for("text:panes:true")?;
+    assert_eq!(BUILDS.load(Ordering::SeqCst), 2);
+
+    app.set_environment("tablet rotates back to portrait", |env| {
+        env.window = Size::new(Points(768.0), Points(1024.0));
+    })?;
+    app.wait_for("text:panes:false")?;
+    assert_eq!(BUILDS.load(Ordering::SeqCst), 3);
+    Ok(())
+}

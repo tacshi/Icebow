@@ -1179,6 +1179,7 @@ fn context_strip_shows_quiet_ghost_continue_on_desktop_and_omits_it_inline_on_ip
     // iPad (`panes()`): exposes `+` inline in the context strip so the bottom edge stays uncluttered.
     let mut ipad_cfg = EngineConfig::new(Root::of::<IpadContextStripBench>());
     ipad_cfg.environment.os = Os::Ios;
+    ipad_cfg.environment.idiom = nsh_core::platform::Idiom::Pad;
     ipad_cfg.viewport = nsh_core::Size::new(Points(920.0), Points(80.0));
     let mut ipad = Headless::start(ipad_cfg).map_err(|e| e.to_string())?;
     ipad.wait_for("id:rex-pane-add")?;

@@ -1,6 +1,7 @@
 use std::rc::Rc;
 
 use alton_proto::{Base, Branching, Quote, SessionId};
+use nsh_base::theme;
 use nsh_core::{keymap::When, prelude::*};
 
 mod bars;
@@ -1229,7 +1230,7 @@ pub(crate) fn sessions(desk: Desk) -> impl IntoElement {
             }
         });
     }
-    let whole = view().relative().flex_1().test_id("screen");
+    let whole = view().relative().flex_1().bg(|| theme().background).test_id("screen");
     let whole = match is_desktop() {
         true => whole.on_mouse_up(move |up: &MouseEvent| match up.button {
             Some(MouseButton::Back) => ways.go(Go::Back),

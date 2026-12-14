@@ -1,5 +1,9 @@
 use nsh_base::{Theme, theme};
-use nsh_core::{color::rgb, platform::Os, prelude::*};
+use nsh_core::{
+    color::rgb,
+    platform::{Idiom, Os},
+    prelude::*,
+};
 
 /// On an iPhone or an iPad Alton takes iOS's own colours: its whites, blacks
 /// and greys, controls in the colour of the text, orange only for what
@@ -187,8 +191,13 @@ pub fn fingers() -> bool {
     !is_desktop() || compact()
 }
 
+/// Minimum window height on touch devices before splitting into side-by-side panes:
+/// landscape phones (390–440pt tall) stay single-column even when wide or before horizontal
+/// safe areas settle during rotation.
+const PANES_MIN_TOUCH_HEIGHT: f32 = 500.0;
+
 pub fn panes() -> bool {
-    across() >= 820.0
+    across() >= 820.0 && (is_desktop() || idiom() == Idiom::Pad || window().height.0 >= PANES_MIN_TOUCH_HEIGHT)
 }
 
 pub const WIDE_STAGE_BREAKPOINT: f32 = 1180.0;

@@ -1424,8 +1424,7 @@ fn card<W, M>(
     means: Vec<SharedString>,
 ) -> View {
     let arrives = motion().entering(motion::request_arrives());
-    let choices = view().gap_2().child(choices);
-    let choices = if tokens::compact() { choices } else { choices.flex_row().flex_wrap() };
+    let choices = view().gap_2().style_when(|| !tokens::compact(), |s| s.flex_row().flex_wrap()).child(choices);
     let means = (!means.is_empty()).then(|| {
         let lines =
             means.into_iter().map(|line| label(line, Type::Meta).text_pretty().text_color(|| theme().muted_foreground));
