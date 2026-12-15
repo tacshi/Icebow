@@ -406,11 +406,12 @@ pub fn nav_bar_tabs(
 /// when a header switches reactively between tabs and a plain or loading status title.
 pub fn nav_bar_title(title: impl Fn() -> BarTitle + Copy + 'static) -> impl IntoElement {
     let title = computed(title);
-    view().h(px(BAR.max(tokens::touch_target()))).max_w(px(260.0)).items_center().justify_center().child(bar_label(
-        title,
-        Type::Title,
-        || false,
-    ))
+    view()
+        .h(px(BAR.max(tokens::touch_target())))
+        .max_w(px(260.0))
+        .items_center()
+        .justify_center()
+        .child(bar_label(title, Type::Title, || false).max_w(px(260.0)))
 }
 
 fn build_sidebar_tabs(
