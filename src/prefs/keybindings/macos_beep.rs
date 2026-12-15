@@ -8,6 +8,7 @@
 //! `NSResponder::doCommandBySelector:@selector(noop:)`, so silencing only those terminal fallback
 //! paths preserves every copy action, menu validation state, and pasteboard behavior untouched.
 
+#[cfg(any(target_os = "macos", test))]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum KeyEventKind {
     KeyDown,
@@ -15,6 +16,7 @@ pub(crate) enum KeyEventKind {
     Other,
 }
 
+#[cfg(any(target_os = "macos", test))]
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub(crate) struct KeyMods {
     pub(crate) command: bool,
@@ -24,15 +26,19 @@ pub(crate) struct KeyMods {
 }
 
 /// macOS virtual key code for ANSI `C` (`kVK_ANSI_C`).
+#[cfg(any(target_os = "macos", test))]
 const KEY_CODE_C: u16 = 0x08;
 /// Contiguous macOS virtual key codes for modifier keys (`kVK_RightCommand` ..= `kVK_Function`,
 /// including Left/Right Command, Shift, CapsLock, Option, Control, and Fn).
+#[cfg(any(target_os = "macos", test))]
 const KEY_CODE_MODIFIER_FIRST: u16 = 0x36;
+#[cfg(any(target_os = "macos", test))]
 const KEY_CODE_MODIFIER_LAST: u16 = 0x3F;
 
 /// Returns `true` when an unhandled terminal responder fallback (`noResponderFor:keyDown:` or
 /// `doCommandBySelector:noop:`) for `kind`/`key_code`/`chars_ignoring_modifiers`/`mods` should be
 /// silently ignored instead of triggering `NSBeep()`.
+#[cfg(any(target_os = "macos", test))]
 pub(crate) fn should_silence_unhandled_key(
     kind: KeyEventKind,
     key_code: u16,

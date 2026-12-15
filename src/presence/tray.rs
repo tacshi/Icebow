@@ -6,13 +6,14 @@ mod macos;
 #[cfg(windows)]
 mod windows;
 
-use std::{
-    path::PathBuf,
-    sync::{Mutex, OnceLock, PoisonError},
-};
+use std::path::PathBuf;
+#[cfg(any(target_os = "macos", windows))]
+use std::sync::{Mutex, OnceLock, PoisonError};
 
 use alton_proto::{AgentOffer, CiState, HostSettings, KeepAwake, SessionId, SessionState, SessionSummary};
-use tokio::sync::mpsc::{UnboundedReceiver, UnboundedSender, unbounded_channel};
+use tokio::sync::mpsc::UnboundedReceiver;
+#[cfg(any(target_os = "macos", windows))]
+use tokio::sync::mpsc::{UnboundedSender, unbounded_channel};
 
 use crate::timeline;
 
@@ -54,6 +55,7 @@ pub(crate) struct TrayState {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
+#[cfg_attr(not(any(target_os = "macos", windows)), allow(dead_code))]
 pub(crate) enum TrayAction {
     OpenApp,
     OpenSession { host_home: PathBuf, id: SessionId },
@@ -63,6 +65,7 @@ pub(crate) enum TrayAction {
     Quit,
 }
 
+#[cfg(any(target_os = "macos", windows))]
 pub(crate) fn keep_awake_label(mode: KeepAwake) -> &'static str {
     match mode {
         KeepAwake::Off => "Off",
@@ -71,11 +74,13 @@ pub(crate) fn keep_awake_label(mode: KeepAwake) -> &'static str {
     }
 }
 
+#[cfg(any(target_os = "macos", windows))]
 struct Bus {
     send: UnboundedSender<TrayAction>,
     recv: Mutex<Option<UnboundedReceiver<TrayAction>>>,
 }
 
+#[cfg(any(target_os = "macos", windows))]
 fn bus() -> &'static Bus {
     static BUS: OnceLock<Bus> = OnceLock::new();
     BUS.get_or_init(|| {
@@ -90,7 +95,14 @@ pub(crate) fn emit(action: TrayAction) {
 }
 
 pub(crate) fn take_actions() -> Option<UnboundedReceiver<TrayAction>> {
-    bus().recv.lock().unwrap_or_else(PoisonError::into_inner).take()
+    #[cfg(any(target_os = "macos", windows))]
+    {
+        bus().recv.lock().unwrap_or_else(PoisonError::into_inner).take()
+    }
+    #[cfg(not(any(target_os = "macos", windows)))]
+    {
+        None
+    }
 }
 
 pub(crate) fn update(state: TrayState) {
