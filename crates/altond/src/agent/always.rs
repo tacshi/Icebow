@@ -5,12 +5,27 @@
 //! or `git log`. A line that does what its words alone do not tell, as one that builds a command
 //! as it runs or writes to a file, is asked about each time.
 
-use std::path::{Component, Path};
+use std::{
+    collections::HashMap,
+    path::{Component, Path, PathBuf},
+};
 
 use alton_proto::{Choice, ChoiceKind, Request};
 use serde_json::Value;
 
 use crate::attached::listed;
+
+/// Shell syntax flavor used when parsing an agent's command line.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub(super) enum Shell {
+    /// POSIX `sh` / `bash` / `zsh`.
+    #[default]
+    Posix,
+    /// PowerShell (`pwsh`, used by Antigravity on Windows): `` ` `` is the escape character (never
+    /// command substitution), `\` is a literal path separator, `@'\n...\n'@` / `@"\n...\n"@` are
+    /// here-strings, and `$var = <literal>` bindings in the same line can be substituted as values.
+    PowerShell,
+}
 
 /// Alton's own "always" among the agent's choices.
 const ALWAYS: &str = "alton-always";
@@ -93,14 +108,6 @@ const CF_NESTED_GROUPS: &[&str] = &[
     "versions",
 ];
 
-/// Whether the agent asked about this call with only a one-time allow (no "always" of its own),
-/// as Antigravity does.
-pub(super) fn asks_once_only(params: &Value) -> bool {
-    let Some(options) = params["options"].as_array() else { return false };
-    options.iter().any(|option| option["kind"] == "allow_once")
-        && !options.iter().any(|option| option["kind"] == "allow_always")
-}
-
 /// The words of the commands the person let the session's agent run without asking: each the
 /// start of such a command.
 pub(super) type Prefixes = Vec<Vec<String>>;
@@ -129,26 +136,55 @@ impl Allowed {
 
     /// Whether what the agent asks is a command line the person let it run without asking, or
     /// (when `routine` is true) a routine non-destructive git / GitHub PR workflow command.
-    pub(super) fn lets(&self, params: &Value, routine: bool) -> bool {
-        let Some(parsed) = command_line(params).and_then(parse_line) else { return false };
+    pub(super) fn lets_for(&self, params: &Value, routine: bool, shell: Shell, roots: &[PathBuf]) -> bool {
+        let Some(parsed) = command_line(params).and_then(|line| parse_line_for(line, shell)) else { return false };
         if parsed.is_empty() {
             return false;
         }
-        if parsed.iter().any(|cmd| cmd.reads.iter().any(|r| is_unsafe_relative_or_rooted_arg(r))) {
-            return false;
-        }
+        let expanded = super::guardian::expanded_roots(roots);
+        let mut effective_cwd = expanded.first().cloned();
         let by_user = |command: &Vec<String>| self.0.iter().any(|prefix| command.starts_with(prefix));
-        if parsed.iter().all(|cmd| by_user(&cmd.words)) {
+
+        let mut all_by_user = true;
+        let mut has_routine = false;
+        let mut all_routine_or_user = true;
+
+        for cmd in &parsed {
+            if cmd.reads.iter().any(|r| !is_safe_read_arg(r, effective_cwd.as_deref(), &expanded)) {
+                return false;
+            }
+            let user_ok = by_user(&cmd.words);
+            if !user_ok {
+                all_by_user = false;
+            }
+            if is_cd(&cmd.words) {
+                let safe_cd = is_safe_dir_arg(&cmd.words[1], effective_cwd.as_deref(), &expanded);
+                if !safe_cd {
+                    if !user_ok {
+                        all_routine_or_user = false;
+                    }
+                } else if let Some(base) = effective_cwd.as_deref() {
+                    effective_cwd = super::guardian::resolve_target_path(&cmd.words[1], base);
+                }
+                continue;
+            }
+            if routine {
+                if is_routine_git_or_gh_at(&cmd.words, effective_cwd.as_deref(), &expanded) {
+                    has_routine = true;
+                } else if !user_ok {
+                    all_routine_or_user = false;
+                }
+            }
+        }
+        if all_by_user {
             return true;
         }
-        if !routine {
-            return false;
-        }
-        let has_routine = parsed.iter().any(|cmd| is_routine_git_or_gh(&cmd.words));
-        has_routine
-            && parsed
-                .iter()
-                .all(|cmd| by_user(&cmd.words) || is_routine_git_or_gh(&cmd.words) || is_safe_relative_cd(&cmd.words))
+        routine && has_routine && all_routine_or_user
+    }
+
+    #[cfg(test)]
+    fn lets(&self, params: &Value, routine: bool) -> bool {
+        self.lets_for(params, routine, Shell::Posix, &[])
     }
 
     /// The person chose `choice` on the request `offered` was put on: when it was Alton's
@@ -168,11 +204,11 @@ impl Allowed {
 
 /// Puts Alton's "always" among the choices of a request to run a command line, after the agent's
 /// own "this once", when the agent offers no "always" of its own.
-pub(super) fn offer(params: &Value, request: &mut Request) -> Option<Offered> {
+pub(super) fn offer(params: &Value, request: &mut Request, shell: Shell) -> Option<Offered> {
     if request.choices.iter().any(|offered| offered.kind == ChoiceKind::AllowAlways) {
         return None;
     }
-    let prefixes = prefixes(command_line(params)?)?;
+    let prefixes = prefixes_for(command_line(params)?, shell)?;
     let at = request.choices.iter().position(|offered| offered.kind == ChoiceKind::AllowOnce)?;
     let once = request.choices[at].clone();
     let named: Vec<String> = prefixes.iter().map(|prefix| prefix.join(" ")).collect();
@@ -188,10 +224,22 @@ pub(super) fn offer(params: &Value, request: &mut Request) -> Option<Offered> {
 /// The command line a request asks to run, as the agent puts it in the call it asks about.
 pub(super) fn command_line(params: &Value) -> Option<&str> {
     let call = &params["toolCall"];
-    if call["kind"] != "execute" {
+    let kind = call["kind"].as_str().unwrap_or_default();
+    let name = call["name"].as_str().unwrap_or_default();
+    let is_exec = kind == "execute"
+        || (kind.is_empty()
+            && matches!(name, "run_command" | "Bash" | "bash" | "shell" | "terminal" | "execute_command"));
+    if !is_exec {
         return None;
     }
-    ["CommandLine", "command"].iter().find_map(|key| call["rawInput"][key].as_str())
+    for container in [&call["rawInput"], &call["args"]] {
+        for key in ["CommandLine", "command"] {
+            if let Some(cmd) = container[key].as_str() {
+                return Some(cmd);
+            }
+        }
+    }
+    None
 }
 
 fn is_subcommand(word: &str) -> bool {
@@ -239,8 +287,40 @@ pub(super) fn is_cd(command: &[String]) -> bool {
         && !command[1].starts_with('~')
 }
 
-fn is_safe_relative_cd(command: &[String]) -> bool {
-    is_cd(command) && !is_unsafe_relative_or_rooted_arg(&command[1])
+fn is_safe_read_arg(raw: &str, effective_cwd: Option<&Path>, expanded_roots: &[PathBuf]) -> bool {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() || trimmed == "/dev/null" {
+        return true;
+    }
+    if expanded_roots.is_empty() {
+        !is_unsafe_relative_or_rooted_arg(trimmed)
+    } else {
+        super::guardian::is_safe_workspace_path(trimmed, effective_cwd, expanded_roots, false)
+    }
+}
+
+fn is_safe_dir_arg(raw: &str, effective_cwd: Option<&Path>, expanded_roots: &[PathBuf]) -> bool {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return false;
+    }
+    if expanded_roots.is_empty() {
+        !is_unsafe_relative_or_rooted_arg(trimmed)
+    } else {
+        super::guardian::is_safe_workspace_path(trimmed, effective_cwd, expanded_roots, true)
+    }
+}
+
+fn is_safe_file_arg(raw: &str, effective_cwd: Option<&Path>, expanded_roots: &[PathBuf]) -> bool {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() || trimmed == "-" || trimmed == "/dev/null" {
+        return false;
+    }
+    if expanded_roots.is_empty() {
+        !is_unsafe_relative_or_rooted_arg(trimmed)
+    } else {
+        super::guardian::is_safe_workspace_path(trimmed, effective_cwd, expanded_roots, true)
+    }
 }
 
 fn is_force_flag(arg: &str) -> bool {
@@ -340,10 +420,14 @@ pub(super) fn is_git_branch_destructive(arg: &str) -> bool {
 
 /// Whether `command` is a routine, non-destructive git or GitHub PR workflow command (e.g.
 /// staging, committing, non-force pushing, merging base to resolve conflicts, creating/viewing PRs)
-/// that should run without an approval prompt when the agent asks only for this once.
-/// Destructive or approval-gated actions (`gh pr merge`, `gh pr review`, `gh pr close`, `gh api`,
-/// `git push --force`, `git reset`, `git clean`, `git branch -D`) always return `false`.
-pub(super) fn is_routine_git_or_gh(command: &[String]) -> bool {
+/// that should run without an approval prompt. Destructive or approval-gated actions
+/// (`gh pr merge`, `gh pr review`, `gh pr close`, `gh api`, `git push --force`, `git reset`,
+/// `git clean`, `git branch -D`) always return `false`.
+pub(super) fn is_routine_git_or_gh_at(
+    command: &[String],
+    effective_cwd: Option<&Path>,
+    expanded_roots: &[PathBuf],
+) -> bool {
     let Some(raw_prog) = command.first() else { return false };
     if raw_prog.contains('/') || raw_prog.contains('\\') {
         return false;
@@ -351,6 +435,7 @@ pub(super) fn is_routine_git_or_gh(command: &[String]) -> bool {
     let program = program_name(raw_prog);
     match program {
         "git" => {
+            let mut git_cwd = effective_cwd.map(Path::to_path_buf);
             let mut at = 1;
             while let Some(arg) = command.get(at).map(String::as_str) {
                 if arg.starts_with("-c")
@@ -365,8 +450,11 @@ pub(super) fn is_routine_git_or_gh(command: &[String]) -> bool {
                     return false;
                 }
                 if let Some(dir) = arg.strip_prefix("-C").filter(|rest| !rest.is_empty()) {
-                    if is_unsafe_relative_or_rooted_arg(dir) {
+                    if !is_safe_dir_arg(dir, git_cwd.as_deref(), expanded_roots) {
                         return false;
+                    }
+                    if let Some(base) = git_cwd.as_deref() {
+                        git_cwd = super::guardian::resolve_target_path(dir, base);
                     }
                     at += 1;
                     continue;
@@ -376,38 +464,65 @@ pub(super) fn is_routine_git_or_gh(command: &[String]) -> bool {
                         let Some(dir) = command.get(at + 1).map(String::as_str) else {
                             return false;
                         };
-                        if is_unsafe_relative_or_rooted_arg(dir) {
+                        if !is_safe_dir_arg(dir, git_cwd.as_deref(), expanded_roots) {
                             return false;
+                        }
+                        if let Some(base) = git_cwd.as_deref() {
+                            git_cwd = super::guardian::resolve_target_path(dir, base);
                         }
                         at += 2;
                     }
-                    "--no-pager" | "-P" | "--paginate" => at += 1,
+                    "--no-pager" | "-P" | "--paginate" | "--no-optional-locks" => at += 1,
                     _ => break,
                 }
             }
             let Some(sub) = command.get(at).map(String::as_str) else { return false };
             let args = &command[at + 1..];
-            let unsafe_git_arg = args.iter().any(|arg| {
-                let a = arg.as_str();
-                a == "--no-index"
-                    || a == "--ext-diff"
-                    || a.starts_with("--output")
+            let mut i = 0;
+            while let Some(arg) = args.get(i).map(String::as_str) {
+                if arg == "--" {
+                    break;
+                }
+                if arg == "--no-index"
+                    || arg == "--ext-diff"
+                    || arg.starts_with("--output")
                     || (matches!(sub, "diff" | "log" | "show")
-                        && (a == "-o" || (a.starts_with("-o") && !a.starts_with("--"))))
-                    || a.starts_with("--open-files-in-pager")
-                    || a.starts_with("--upload-pack")
-                    || a.starts_with("--receive-pack")
-                    || a.starts_with("--exec")
-                    || (sub == "grep" && a.starts_with("-O"))
-                    || (sub == "fetch" && (a == "-u" || (a.starts_with("-u") && !a.starts_with("--"))))
-                    || (sub == "commit"
-                        && (a == "-F"
-                            || a == "--file"
-                            || a.starts_with("--file=")
-                            || (a.starts_with("-F") && !a.starts_with("--"))))
-            });
-            if unsafe_git_arg {
-                return false;
+                        && (arg == "-o" || (arg.starts_with("-o") && !arg.starts_with("--"))))
+                    || arg.starts_with("--open-files-in-pager")
+                    || arg.starts_with("--upload-pack")
+                    || arg.starts_with("--receive-pack")
+                    || arg.starts_with("--exec")
+                    || (sub == "grep" && arg.starts_with("-O"))
+                    || (sub == "fetch" && (arg == "-u" || (arg.starts_with("-u") && !arg.starts_with("--"))))
+                {
+                    return false;
+                }
+                if sub == "commit" {
+                    if matches!(arg, "-F" | "--file") {
+                        let Some(file) = args.get(i + 1).map(String::as_str) else {
+                            return false;
+                        };
+                        if !is_safe_file_arg(file, git_cwd.as_deref(), expanded_roots) {
+                            return false;
+                        }
+                        i += 2;
+                        continue;
+                    }
+                    if let Some(file) = arg
+                        .strip_prefix("--file=")
+                        .or_else(|| (!arg.starts_with("--")).then(|| arg.strip_prefix("-F")).flatten())
+                    {
+                        if !is_safe_file_arg(file, git_cwd.as_deref(), expanded_roots) {
+                            return false;
+                        }
+                        i += 1;
+                        continue;
+                    }
+                    if arg.starts_with('-') && !arg.starts_with("--") && arg[1..].contains('F') {
+                        return false;
+                    }
+                }
+                i += 1;
             }
             match sub {
                 "status" | "diff" | "log" | "show" | "rev-parse" | "rev-list" | "symbolic-ref" | "merge-base"
@@ -431,25 +546,7 @@ pub(super) fn is_routine_git_or_gh(command: &[String]) -> bool {
         "gh" => {
             let Some(group) = command.get(1).map(String::as_str) else { return false };
             let action = command.get(2).map(String::as_str);
-            let has_unsafe_gh_flag = command.iter().skip(1).any(|arg| {
-                let a = arg.as_str();
-                a == "-F"
-                    || a == "--body-file"
-                    || a == "--input"
-                    || a.starts_with("--body-file=")
-                    || a.starts_with("--input=")
-                    || (a.starts_with("-F") && !a.starts_with("--"))
-                    || a == "-R"
-                    || a == "--repo"
-                    || a == "--hostname"
-                    || a.starts_with("--repo=")
-                    || a.starts_with("--hostname=")
-                    || (a.starts_with("-R") && !a.starts_with("--"))
-            });
-            if has_unsafe_gh_flag {
-                return false;
-            }
-            matches!(
+            if !matches!(
                 (group, action),
                 ("pr", Some("create" | "edit" | "ready" | "view" | "list" | "diff" | "checks" | "status"))
                     | ("issue", Some("view" | "list" | "status"))
@@ -457,16 +554,64 @@ pub(super) fn is_routine_git_or_gh(command: &[String]) -> bool {
                     | ("repo", Some("view"))
                     | ("auth", Some("status"))
                     | ("status", _)
-            )
+            ) {
+                return false;
+            }
+            let allow_body_file = matches!((group, action), ("pr", Some("create" | "edit")));
+            let mut i = 1;
+            while let Some(arg) = command.get(i).map(String::as_str) {
+                if arg == "--" {
+                    break;
+                }
+                if arg == "--input"
+                    || arg.starts_with("--input=")
+                    || arg == "-R"
+                    || arg == "--repo"
+                    || arg == "--hostname"
+                    || arg.starts_with("--repo=")
+                    || arg.starts_with("--hostname=")
+                    || (arg.starts_with("-R") && !arg.starts_with("--"))
+                {
+                    return false;
+                }
+                if matches!(arg, "-F" | "--body-file") {
+                    if !allow_body_file {
+                        return false;
+                    }
+                    let Some(file) = command.get(i + 1).map(String::as_str) else {
+                        return false;
+                    };
+                    if !is_safe_file_arg(file, effective_cwd, expanded_roots) {
+                        return false;
+                    }
+                    i += 2;
+                    continue;
+                }
+                if let Some(file) = arg
+                    .strip_prefix("--body-file=")
+                    .or_else(|| (!arg.starts_with("--")).then(|| arg.strip_prefix("-F")).flatten())
+                {
+                    if !allow_body_file || !is_safe_file_arg(file, effective_cwd, expanded_roots) {
+                        return false;
+                    }
+                    i += 1;
+                    continue;
+                }
+                if arg.starts_with('-') && !arg.starts_with("--") && arg[1..].contains('F') {
+                    return false;
+                }
+                i += 1;
+            }
+            true
         }
         _ => false,
     }
 }
 
 /// The start of each command a line runs, once each, or None when there is one Alton cannot tell.
-fn prefixes(line: &str) -> Option<Prefixes> {
+fn prefixes_for(line: &str, shell: Shell) -> Option<Prefixes> {
     let mut all: Prefixes = Vec::new();
-    for command in commands(line)? {
+    for command in commands_for(line, shell)? {
         let base_prog = base_program_lower(&command[0]);
         if is_cd(&command) {
             let prefix = command.clone();
@@ -528,17 +673,358 @@ pub(super) struct ParsedCommand {
     pub reads: Vec<String>,
 }
 
+/// PowerShell automatic / preference / scope variable names that must never be bound as local
+/// literal variables.
+const PS_RESERVED_VARS: &[&str] = &[
+    "_",
+    "args",
+    "confirmpreference",
+    "debugpreference",
+    "env",
+    "error",
+    "erroractionpreference",
+    "global",
+    "informationpreference",
+    "input",
+    "local",
+    "ofs",
+    "private",
+    "pscmdlet",
+    "psdefaultparametervalues",
+    "psitem",
+    "psmoduleautoloadingpreference",
+    "progresspreference",
+    "script",
+    "using",
+    "verbosepreference",
+    "warningpreference",
+    "whatifpreference",
+];
+
+fn is_ps_ident_start(c: char) -> bool {
+    c.is_ascii_alphabetic() || c == '_'
+}
+
+fn is_ps_ident_char(c: char) -> bool {
+    c.is_ascii_alphanumeric() || c == '_'
+}
+
+fn is_ps_word_boundary(next: Option<char>) -> bool {
+    matches!(next, None | Some(' ' | '\t' | '\r' | '\n' | ';' | '|' | '&' | ')'))
+}
+
+/// Parses a strictly static POSIX quoted heredoc command substitution `$(cat <<'DELIM'\n...\nDELIM\n)`
+/// (or `<<-'DELIM'`) starting at `open_paren` (the `(` right after `$`). Because the delimiter is
+/// single-quoted, POSIX shells perform zero expansion or execution inside the body.
+fn parse_quoted_cat_heredoc(chars: &[char], open_paren: usize) -> Option<(String, usize)> {
+    if chars.get(open_paren) != Some(&'(') {
+        return None;
+    }
+    let mut i = open_paren + 1;
+    while matches!(chars.get(i), Some(' ' | '\t')) {
+        i += 1;
+    }
+    if chars.get(i..i + 3) != Some(&['c', 'a', 't']) {
+        return None;
+    }
+    i += 3;
+    if !matches!(chars.get(i), Some(' ' | '\t')) {
+        return None;
+    }
+    while matches!(chars.get(i), Some(' ' | '\t')) {
+        i += 1;
+    }
+    if chars.get(i..i + 2) != Some(&['<', '<']) {
+        return None;
+    }
+    i += 2;
+    let strip_tabs = if chars.get(i) == Some(&'-') {
+        i += 1;
+        true
+    } else {
+        false
+    };
+    while matches!(chars.get(i), Some(' ' | '\t')) {
+        i += 1;
+    }
+    if chars.get(i) != Some(&'\'') {
+        return None;
+    }
+    i += 1;
+    let delim_start = i;
+    while chars.get(i).is_some_and(|c| c.is_ascii_alphanumeric() || *c == '_' || *c == '-') {
+        i += 1;
+    }
+    if i == delim_start || chars.get(i) != Some(&'\'') {
+        return None;
+    }
+    let delim = &chars[delim_start..i];
+    i += 1;
+    while matches!(chars.get(i), Some(' ' | '\t')) {
+        i += 1;
+    }
+    if chars.get(i) == Some(&'\r') {
+        i += 1;
+    }
+    if chars.get(i) != Some(&'\n') {
+        return None;
+    }
+    i += 1;
+
+    let mut body = String::new();
+    let mut seen_line = false;
+    loop {
+        if i >= chars.len() {
+            return None;
+        }
+        let line_start = i;
+        while i < chars.len() && chars[i] != '\n' {
+            i += 1;
+        }
+        let mut line_end = i;
+        if line_end > line_start && chars[line_end - 1] == '\r' {
+            line_end -= 1;
+        }
+        let line_slice = &chars[line_start..line_end];
+        let candidate = if strip_tabs {
+            let tabs = line_slice.iter().take_while(|&&c| c == '\t').count();
+            &line_slice[tabs..]
+        } else {
+            line_slice
+        };
+        if candidate == delim {
+            if i < chars.len() && chars[i] == '\n' {
+                i += 1;
+            }
+            while matches!(chars.get(i), Some(' ' | '\t' | '\r' | '\n')) {
+                i += 1;
+            }
+            if chars.get(i) != Some(&')') {
+                return None;
+            }
+            return Some((body, i + 1));
+        }
+        if seen_line {
+            body.push('\n');
+        }
+        body.extend(line_slice.iter());
+        seen_line = true;
+        if i < chars.len() && chars[i] == '\n' {
+            i += 1;
+        } else {
+            return None;
+        }
+    }
+}
+
+/// Parses a PowerShell single-quoted string starting right after the opening `'`, honoring `''`
+/// as an escaped literal apostrophe.
+fn parse_ps_single_quoted(chars: &[char], mut at: usize) -> Option<(String, usize)> {
+    let mut out = String::new();
+    loop {
+        let c = *chars.get(at)?;
+        at += 1;
+        if c == '\'' {
+            if chars.get(at) == Some(&'\'') {
+                out.push('\'');
+                at += 1;
+            } else {
+                return Some((out, at));
+            }
+        } else {
+            out.push(c);
+        }
+    }
+}
+
+fn push_ps_escape(out: &mut String, esc: char) {
+    match esc {
+        'n' => out.push('\n'),
+        'r' => out.push('\r'),
+        't' => out.push('\t'),
+        '0' => out.push('\0'),
+        other => out.push(other),
+    }
+}
+
+/// Parses a PowerShell double-quoted string starting right after the opening `"`. Backticks are
+/// escape characters (never command substitution), `\` is literal, `""` is an escaped quote, and
+/// `$` is rejected unless it references a pure local literal bound earlier in the same line.
+fn parse_ps_double_quoted(
+    chars: &[char],
+    mut at: usize,
+    local_vars: &HashMap<String, String>,
+) -> Option<(String, usize)> {
+    let mut out = String::new();
+    loop {
+        let c = *chars.get(at)?;
+        at += 1;
+        match c {
+            '"' => {
+                if chars.get(at) == Some(&'"') {
+                    out.push('"');
+                    at += 1;
+                } else {
+                    return Some((out, at));
+                }
+            }
+            '`' => {
+                let esc = *chars.get(at)?;
+                at += 1;
+                push_ps_escape(&mut out, esc);
+            }
+            '$' => {
+                let start = at;
+                if !chars.get(at).copied().is_some_and(is_ps_ident_start) {
+                    return None;
+                }
+                at += 1;
+                while chars.get(at).copied().is_some_and(is_ps_ident_char) {
+                    at += 1;
+                }
+                if matches!(chars.get(at), Some(':' | '.' | '[' | '(')) {
+                    return None;
+                }
+                let name: String = chars[start..at].iter().collect();
+                let value = local_vars.get(&name.to_ascii_lowercase())?;
+                out.push_str(value);
+            }
+            _ => out.push(c),
+        }
+    }
+}
+
+/// Parses a PowerShell here-string (`@'\r?\n...\r?\n'@` or `@"\r?\n...\r?\n"@`) starting right
+/// after the opening quote char. For double-quoted here-strings, any unescaped `$` is rejected.
+fn parse_ps_here_string(chars: &[char], quote: char, after_quote: usize) -> Option<(String, usize)> {
+    let mut i = after_quote;
+    while matches!(chars.get(i), Some(' ' | '\t')) {
+        i += 1;
+    }
+    if chars.get(i) == Some(&'\r') {
+        i += 1;
+    }
+    if chars.get(i) != Some(&'\n') {
+        return None;
+    }
+    i += 1;
+
+    let mut body = String::new();
+    let mut seen_line = false;
+    loop {
+        if i >= chars.len() {
+            return None;
+        }
+        let line_start = i;
+        while i < chars.len() && chars[i] != '\n' {
+            i += 1;
+        }
+        let mut line_end = i;
+        if line_end > line_start && chars[line_end - 1] == '\r' {
+            line_end -= 1;
+        }
+        let line_slice = &chars[line_start..line_end];
+        if line_slice.len() >= 2 && line_slice[0] == quote && line_slice[1] == '@' {
+            let after_close = line_start + 2;
+            if !is_ps_word_boundary(chars.get(after_close).copied()) {
+                return None;
+            }
+            return Some((body, after_close));
+        }
+        if seen_line {
+            body.push('\n');
+        }
+        if quote == '\'' {
+            body.extend(line_slice.iter());
+        } else {
+            let mut j = 0;
+            while j < line_slice.len() {
+                match line_slice[j] {
+                    '`' => {
+                        let esc = *line_slice.get(j + 1)?;
+                        push_ps_escape(&mut body, esc);
+                        j += 2;
+                    }
+                    '$' => return None,
+                    other => {
+                        body.push(other);
+                        j += 1;
+                    }
+                }
+            }
+        }
+        seen_line = true;
+        if i < chars.len() && chars[i] == '\n' {
+            i += 1;
+        } else {
+            return None;
+        }
+    }
+}
+
+/// Parses a pure PowerShell local literal variable assignment `$name = <literal>` at command
+/// start (right after `$`), returning `(lowercase_name, literal_value, next_index)`.
+fn parse_ps_local_assignment(chars: &[char], after_dollar: usize) -> Option<(String, String, usize)> {
+    let mut i = after_dollar;
+    if !chars.get(i).copied().is_some_and(is_ps_ident_start) {
+        return None;
+    }
+    i += 1;
+    while chars.get(i).copied().is_some_and(is_ps_ident_char) {
+        i += 1;
+    }
+    let name: String = chars[after_dollar..i].iter().collect();
+    let lower = name.to_ascii_lowercase();
+    if PS_RESERVED_VARS.contains(&lower.as_str()) {
+        return None;
+    }
+    while matches!(chars.get(i), Some(' ' | '\t')) {
+        i += 1;
+    }
+    if chars.get(i) != Some(&'=') {
+        return None;
+    }
+    i += 1;
+    while matches!(chars.get(i), Some(' ' | '\t')) {
+        i += 1;
+    }
+    let (value, mut next_at) = match (chars.get(i).copied(), chars.get(i + 1).copied()) {
+        (Some('@'), Some(q @ ('\'' | '"'))) => parse_ps_here_string(chars, q, i + 2)?,
+        (Some('\''), _) => parse_ps_single_quoted(chars, i + 1)?,
+        (Some('"'), _) => parse_ps_double_quoted(chars, i + 1, &HashMap::new())?,
+        _ => return None,
+    };
+    while matches!(chars.get(next_at), Some(' ' | '\t')) {
+        next_at += 1;
+    }
+    let ends_stmt = match chars.get(next_at).copied() {
+        None | Some('\n' | '\r' | ';') => true,
+        Some('&') => chars.get(next_at + 1) == Some(&'&'),
+        _ => false,
+    };
+    if !ends_stmt {
+        return None;
+    }
+    Some((lower, value, next_at))
+}
+
 /// A command line as it is read, word by word.
 #[derive(Default)]
 struct Reading {
+    shell: Shell,
     commands: Vec<ParsedCommand>,
     words: Vec<Word>,
     reads: Vec<String>,
     word: Option<Word>,
     target: Option<Target>,
+    local_vars: HashMap<String, String>,
 }
 
 impl Reading {
+    fn new(shell: Shell) -> Self {
+        Self { shell, ..Self::default() }
+    }
+
     fn word(&mut self) -> &mut Word {
         self.word.get_or_insert_with(|| Word { text: String::new(), bare: true })
     }
@@ -555,16 +1041,32 @@ impl Reading {
         word.bare = false;
     }
 
+    fn quoted_str(&mut self, text: &str) {
+        let word = self.word();
+        word.text.push_str(text);
+        word.bare = false;
+    }
+
     /// Reads what is in double quotes from `at`, just after the opening one, and goes on just
     /// after the closing one; None when it runs a command, or never closes.
     fn double_quoted(&mut self, chars: &[char], mut at: usize) -> Option<usize> {
+        if self.shell == Shell::PowerShell {
+            let (text, next_at) = parse_ps_double_quoted(chars, at, &self.local_vars)?;
+            self.quoted_str(&text);
+            return Some(next_at);
+        }
         self.quoted(&[]);
         loop {
             let c = *chars.get(at)?;
             at += 1;
             match c {
                 '"' => return Some(at),
-                '`' | '$' => return None,
+                '`' => return None,
+                '$' => {
+                    let (body, next_at) = parse_quoted_cat_heredoc(chars, at)?;
+                    self.quoted_str(&body);
+                    at = next_at;
+                }
                 '\\' => match chars.get(at) {
                     Some('\n') => at += 1,
                     Some(&escaped @ ('$' | '`' | '"' | '\\')) => {
@@ -622,9 +1124,13 @@ impl Reading {
             return reads.is_empty().then_some(());
         };
         let base = base_program_lower(&program.text);
+        let allow_backslash = self.shell == Shell::PowerShell;
         let named = program.bare
             && !base.is_empty()
-            && program.text.chars().all(|c| c.is_ascii_alphanumeric() || "._/+@:,%-".contains(c))
+            && program
+                .text
+                .chars()
+                .all(|c| c.is_ascii_alphanumeric() || "._/+@:,%-".contains(c) || (allow_backslash && c == '\\'))
             && !UNTOLD.split_whitespace().any(|untold| untold == base);
         if !named {
             return None;
@@ -634,27 +1140,73 @@ impl Reading {
     }
 }
 
-/// Parses `line` into its individual commands and `< file` input redirections, or `None` when the
-/// line contains subshells, variable/brace expansions, unsafe output redirections, or `UNTOLD` wrappers.
-pub(super) fn parse_line(line: &str) -> Option<Vec<ParsedCommand>> {
+/// Parses `line` using the given [`Shell`] syntax into its individual commands and `< file` input
+/// redirections, or `None` when the line contains arbitrary subshells, unknown variable/brace
+/// expansions, unsafe output redirections, or `UNTOLD` wrappers.
+pub(super) fn parse_line_for(line: &str, shell: Shell) -> Option<Vec<ParsedCommand>> {
     let chars: Vec<char> = line.chars().collect();
-    let mut reading = Reading::default();
+    let mut reading = Reading::new(shell);
     let mut at = 0;
     while let Some(&c) = chars.get(at) {
         let next = chars.get(at + 1).copied();
         at += 1;
         match c {
+            '@' if shell == Shell::PowerShell && reading.word.is_none() && matches!(next, Some('\'' | '"')) => {
+                let quote = next?;
+                let (text, next_at) = parse_ps_here_string(&chars, quote, at + 1)?;
+                reading.quoted_str(&text);
+                at = next_at;
+            }
             '\'' => {
-                let end = at + chars[at..].iter().position(|&c| c == '\'')?;
-                reading.quoted(&chars[at..end]);
-                at = end + 1;
+                if shell == Shell::PowerShell {
+                    let (text, next_at) = parse_ps_single_quoted(&chars, at)?;
+                    reading.quoted_str(&text);
+                    at = next_at;
+                } else {
+                    let end = at + chars[at..].iter().position(|&c| c == '\'')?;
+                    reading.quoted(&chars[at..end]);
+                    at = end + 1;
+                }
             }
             '"' => at = reading.double_quoted(&chars, at)?,
             '\\' => {
-                at += 1;
-                match next? {
-                    '\n' => {}
-                    escaped => reading.push(escaped, false),
+                if shell == Shell::PowerShell {
+                    reading.push('\\', true);
+                } else {
+                    at += 1;
+                    match next? {
+                        '\n' => {}
+                        escaped => reading.push(escaped, false),
+                    }
+                }
+            }
+            '`' if shell == Shell::PowerShell => match next {
+                Some('\n') => at += 1,
+                Some('\r') if chars.get(at + 1) == Some(&'\n') => at += 2,
+                _ => return None,
+            },
+            '$' if shell == Shell::PowerShell => {
+                if reading.words.is_empty() && reading.word.is_none() && reading.target.is_none() {
+                    let (name, value, next_at) = parse_ps_local_assignment(&chars, at)?;
+                    reading.local_vars.insert(name, value);
+                    at = next_at;
+                } else if !reading.words.is_empty() && reading.word.is_none() && reading.target.is_none() {
+                    let start = at;
+                    if !chars.get(at).copied().is_some_and(is_ps_ident_start) {
+                        return None;
+                    }
+                    at += 1;
+                    while chars.get(at).copied().is_some_and(is_ps_ident_char) {
+                        at += 1;
+                    }
+                    if !is_ps_word_boundary(chars.get(at).copied()) {
+                        return None;
+                    }
+                    let name: String = chars[start..at].iter().collect();
+                    let value = reading.local_vars.get(&name.to_ascii_lowercase())?.clone();
+                    reading.quoted_str(&value);
+                } else {
+                    return None;
                 }
             }
             '`' | '$' | '{' | '}' => return None,
@@ -696,11 +1248,17 @@ pub(super) fn parse_line(line: &str) -> Option<Vec<ParsedCommand>> {
     Some(reading.commands)
 }
 
-/// The commands a line runs, each as its words, or None when the line does what its words alone
-/// do not tell: runs a command it builds as it goes, writes to a file, sets what a command sees,
-/// or has a command whose program is one of those or is not named plainly.
-pub(super) fn commands(line: &str) -> Option<Vec<Vec<String>>> {
-    parse_line(line).map(|parsed| parsed.into_iter().map(|cmd| cmd.words).collect())
+/// Parses `line` as POSIX shell into its individual commands and `< file` input redirections, or
+/// `None` when the line contains arbitrary subshells, variable/brace expansions, unsafe output
+/// redirections, or `UNTOLD` wrappers.
+pub(super) fn parse_line(line: &str) -> Option<Vec<ParsedCommand>> {
+    parse_line_for(line, Shell::Posix)
+}
+
+/// The commands a line runs under `shell`, each as its words, or None when the line does what its
+/// words alone do not tell.
+pub(super) fn commands_for(line: &str, shell: Shell) -> Option<Vec<Vec<String>>> {
+    parse_line_for(line, shell).map(|parsed| parsed.into_iter().map(|cmd| cmd.words).collect())
 }
 
 #[cfg(test)]
@@ -711,7 +1269,7 @@ mod tests {
     use crate::agent::shape;
 
     fn starts(line: &str) -> Option<Vec<String>> {
-        prefixes(line).map(|all| all.iter().map(|prefix| prefix.join(" ")).collect())
+        prefixes_for(line, Shell::Posix).map(|all| all.iter().map(|prefix| prefix.join(" ")).collect())
     }
 
     /// Antigravity asking to run `line`, as agy 1.5.20 asks.
@@ -728,7 +1286,7 @@ mod tests {
     fn offered(line: &str) -> (Request, Option<Offered>) {
         let asked = asks(line);
         let mut request = shape::request(&asked, 1);
-        let offered = offer(&asked, &mut request);
+        let offered = offer(&asked, &mut request, Shell::Posix);
         (request, offered)
     }
 
@@ -809,7 +1367,7 @@ mod tests {
             { "optionId": "allow-always", "name": "Yes, and allow npm install commands", "kind": "allow_always" }
         ]);
         let mut request = shape::request(&claude, 2);
-        assert!(offer(&claude, &mut request).is_none(), "an agent's own always is kept as it is");
+        assert!(offer(&claude, &mut request, Shell::Posix).is_none(), "an agent's own always is kept as it is");
         assert_eq!(request.choices.len(), 2);
     }
 
@@ -929,12 +1487,128 @@ mod tests {
         assert_eq!(starts("cf --profile prod workers list"), None);
         assert_eq!(starts("cf workers --help"), None);
         assert_eq!(starts("cf workers secrets --help"), None);
-        assert!(asks_once_only(&asks("gh pr merge 3")));
-        let mut with_always = asks("gh pr create --title x");
-        with_always["options"] = json!([
-            { "optionId": "allow-once", "name": "Yes", "kind": "allow_once" },
-            { "optionId": "allow-always", "name": "Yes, always", "kind": "allow_always" }
-        ]);
-        assert!(!asks_once_only(&with_always));
+    }
+
+    #[test]
+    fn posix_quoted_cat_heredoc_and_args_payloads_parse_for_commit_and_pr() {
+        let allowed = Allowed::new(Vec::new());
+        let commit_heredoc = "git commit -m \"$(cat <<'EOF'\nFix `always.rs` & $PATH handling\n\n- Handles {braces} and # headings.\nEOF\n)\"";
+        let pr_heredoc = "gh pr create --title \"Fix commit/pr prompts\" --body \"$(cat <<-'PR_BODY'\n\t## Summary\n\t- Fixes `blur.rs` and $env.\n\tPR_BODY\n)\"";
+        for routine in [commit_heredoc, pr_heredoc, "git --no-optional-locks status"] {
+            assert!(allowed.lets(&asks(routine), true), "should auto-allow: {routine}");
+        }
+
+        // ACP v2 `args` container and execute tool name fallback without `kind`.
+        let v2_args = json!({
+            "toolCall": {
+                "name": "Bash",
+                "args": { "command": commit_heredoc }
+            },
+            "options": [
+                { "optionId": "allow-once", "name": "Yes", "kind": "allow_once" },
+                { "optionId": "allow-always", "name": "Yes, always", "kind": "allow_always" }
+            ]
+        });
+        assert!(allowed.lets_for(&v2_args, true, Shell::Posix, &[]));
+
+        // Unsafe heredoc variants must still be rejected.
+        for rejected in [
+            "git commit -m \"$(cat <<EOF\n$(whoami)\nEOF\n)\"",
+            "git commit -m \"$(cat <<'EOF' && id\nhi\nEOF\n)\"",
+            "git commit -m \"$(cat <<'EOF'\nhi\nEOF\n; id)\"",
+            "git commit -m \"$(cat /etc/passwd <<'EOF'\nhi\nEOF\n)\"",
+            "git commit -m \"$(cat <<'EOF'\nunclosed\"",
+        ] {
+            assert!(!allowed.lets(&asks(rejected), true), "must reject: {rejected}");
+        }
+    }
+
+    #[test]
+    fn powershell_commit_and_pr_quoting_herestrings_and_local_vars_allow_safely() {
+        let allowed = Allowed::new(Vec::new());
+        let ps_lines = [
+            "git add crates\\altond\\src\\agent\\always.rs",
+            "git commit -m \"Fix `\"blur`\" edge`n`nHandles `$var and ``code``\"",
+            "git commit -m 'Fix user''s prompt with `code` and $var'",
+            "gh pr create --title \"Fix blur\" --body \"## Summary`n- Fixes ``src/ui.rs``\"",
+            "gh pr create --title \"Fix blur\" --body \"## Summary`n- Fixes `src/ui.rs` edge\"",
+            "gh pr create --title \"Fix blur\" --body @'\n## Summary\n- Fixes `blur.rs` & don't break $var\n'@",
+            "gh pr create --title \"Fix blur\" --body @\"\n## Summary\n- Fixed blur edge\n\"@",
+            "$body = @'\n## Summary\n- Fixes `blur.rs` and $var\n'@\ngh pr create --title \"Fix blur\" --body $body",
+            "$msg = \"Fix blur`n`nDetails\"; git commit -m $msg && git push -u origin w225",
+        ];
+        for line in ps_lines {
+            assert!(allowed.lets_for(&asks(line), true, Shell::PowerShell, &[]), "PowerShell should allow: {line}");
+        }
+        // Verify Windows backslashes are preserved intact under PowerShell.
+        let parsed = parse_line_for("git add crates\\altond\\src\\lib.rs", Shell::PowerShell).unwrap();
+        assert_eq!(parsed[0].words, ["git", "add", "crates\\altond\\src\\lib.rs"]);
+
+        // Unsafe PowerShell forms must still be rejected.
+        for rejected in [
+            "$env:GIT_SSH_COMMAND = 'sh'; git push",
+            "$body = $(whoami); gh pr create --title x --body $body",
+            "gh pr create --title x --body \"$(whoami)\"",
+            "gh pr create --title x --body @\"\n$(whoami)\n\"@",
+            "$cmd = 'rm'; $cmd -rf /",
+            "$cmd = 'rm'; & $cmd -rf /",
+            "$body = 'hi'; gh pr create --title x --body $body.ToString()",
+            "gh pr create --title x --body $unknownVar",
+            "$body = 'only assignment'",
+            "g`it status",
+        ] {
+            assert!(
+                !allowed.lets_for(&asks(rejected), true, Shell::PowerShell, &[]),
+                "PowerShell must reject: {rejected}"
+            );
+        }
+    }
+
+    #[test]
+    fn workspace_scoped_body_file_commit_file_and_worktree_dirs_allow_inside_roots_only() {
+        let tmp = std::env::temp_dir().join(format!("alton-always-roots-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&tmp);
+        let repo = tmp.join("repo");
+        let outside = tmp.join("outside.txt");
+        std::fs::create_dir_all(repo.join(".git")).unwrap();
+        std::fs::write(repo.join("pr_body.md"), "## Summary\n").unwrap();
+        std::fs::write(repo.join("commit_msg.txt"), "Fix bug\n").unwrap();
+        std::fs::write(&outside, "secret\n").unwrap();
+
+        let allowed = Allowed::new(Vec::new());
+        let roots = vec![repo.clone()];
+        let abs_repo = repo.to_string_lossy().replace('\\', "/");
+        let abs_body = repo.join("pr_body.md").to_string_lossy().replace('\\', "/");
+        let abs_outside = outside.to_string_lossy().replace('\\', "/");
+
+        for ok in [
+            "git commit -F commit_msg.txt",
+            "git commit --file=commit_msg.txt",
+            "gh pr create --title \"Fix\" --body-file pr_body.md",
+            "gh pr edit 12 -F pr_body.md",
+            &format!("gh pr create --title \"Fix\" --body-file \"{abs_body}\""),
+            &format!("git -C \"{abs_repo}\" status"),
+            &format!("cd \"{abs_repo}\" && git commit -m \"Ship\""),
+        ] {
+            assert!(allowed.lets_for(&asks(ok), true, Shell::Posix, &roots), "should allow inside roots: {ok}");
+        }
+
+        for blocked in [
+            "git commit -F -",
+            "git commit -F .git/config",
+            "git commit -F ../outside.txt",
+            &format!("git commit -F \"{abs_outside}\""),
+            "gh pr create --title \"Fix\" --body-file -",
+            "gh pr create --title \"Fix\" --body-file .git/config",
+            "gh pr create --title \"Fix\" --body-file ../outside.txt",
+            &format!("gh pr create --title \"Fix\" --body-file \"{abs_outside}\""),
+            "gh pr view 12 -F pr_body.md",
+            "git commit -aF commit_msg.txt",
+            &format!("cd \"{}\" && git status", tmp.to_string_lossy().replace('\\', "/")),
+        ] {
+            assert!(!allowed.lets_for(&asks(blocked), true, Shell::Posix, &roots), "must block: {blocked}");
+        }
+
+        let _ = std::fs::remove_dir_all(&tmp);
     }
 }

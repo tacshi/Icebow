@@ -136,6 +136,7 @@ fn unasked<'a>(
     allowed: &Allowed,
     routine: bool,
     planning: bool,
+    shell: always::Shell,
     roots: &[PathBuf],
 ) -> Option<&'a Value> {
     if planning {
@@ -145,7 +146,9 @@ fn unasked<'a>(
     if tool::auto_allow(&params["toolCall"]).is_some() {
         return shape::allow_once(params);
     }
-    if guardian::is_hard_gated_or_disallowed(params, roots) || !allowed.lets(params, routine) {
+    if guardian::is_hard_gated_or_disallowed_for(params, roots, shell)
+        || !allowed.lets_for(params, routine, shell, roots)
+    {
         return None;
     }
     shape::allow_once(params)
@@ -244,12 +247,13 @@ impl<F: Fn(u64, Did)> Runner<F> {
         }
         let enriched = self.tool_calls.enrich(params);
         let params = enriched.as_ref();
+        let shell = self.session.as_ref().map_or(always::Shell::Posix, |session| session.wire.dialect.shell());
         let mut roots = self.start.folders.clone();
         roots.push(self.start.outbox.clone());
         roots.push(self.start.inbox.clone());
         roots.push(self.start.attached.clone());
         if self.start.read_only {
-            match guardian::review_read_only(params, &roots) {
+            match guardian::review_read_only_for(params, &roots, shell) {
                 guardian::Verdict::Allow(summary) => {
                     if let Some(yes) = shape::allow_once(params) {
                         (self.did)(
@@ -296,11 +300,9 @@ impl<F: Fn(u64, Did)> Runner<F> {
             }
         }
         let planning = shape::planning(&self.options).is_some();
-        let planning_safe = planning && guardian::review_while_planning(params, &roots);
-        let auto_routine = !planning
-            && (self.session.as_ref().is_some_and(|session| session.wire.dialect.auto_routine_git)
-                || always::asks_once_only(params));
-        let allowed = unasked(params, &self.allowed, auto_routine, planning, &roots)
+        let planning_safe = planning && guardian::review_while_planning_for(params, &roots, shell);
+        let auto_routine = !planning && !self.start.read_only;
+        let allowed = unasked(params, &self.allowed, auto_routine, planning, shell, &roots)
             .or_else(|| shape::allow_once(params).filter(|_| planning_safe && self.allowed_while_planning));
         if let Some(yes) = allowed {
             let outcome = json!({ "outcome": "selected", "optionId": yes });
@@ -308,11 +310,12 @@ impl<F: Fn(u64, Did)> Runner<F> {
             return wire(&mut self.session)?.send(allowed).await;
         }
         if self.start.guardian && !planning {
-            let async_review = guardian::will_run_async_classifier(params, &roots, self.start.classifier.as_ref());
+            let async_review =
+                guardian::will_run_async_classifier_for(params, &roots, self.start.classifier.as_ref(), shell);
             if async_review {
                 (self.did)(self.last, Did::Busy(Some("Guardian reviewing\u{2026}".into())));
             }
-            let verdict = guardian::review(params, &roots, self.start.classifier.as_ref()).await;
+            let verdict = guardian::review_for(params, &roots, self.start.classifier.as_ref(), shell).await;
             if async_review {
                 (self.did)(self.last, Did::Busy(None));
             }
@@ -375,7 +378,7 @@ impl<F: Fn(u64, Did)> Runner<F> {
             }
             None
         } else {
-            always::offer(params, &mut request)
+            always::offer(params, &mut request, shell)
         };
         let allows = shape::allow_once(params).cloned();
         let is_plan = request.plan.is_some();
@@ -556,9 +559,13 @@ mod tests {
             "toolCall": { "toolCallId": "call_claim_1", "title": "MCP Tool claim", "kind": "other" },
             "options": options
         });
-        assert_eq!(unasked(&alton_perm, &allowed, false, false, &[]), None, "raw minimal payload lacks server proof");
+        assert_eq!(
+            unasked(&alton_perm, &allowed, false, false, always::Shell::Posix, &[]),
+            None,
+            "raw minimal payload lacks server proof"
+        );
         let enriched = tracked.enrich(&alton_perm);
-        assert_eq!(unasked(&enriched, &allowed, false, false, &[]), Some(&json!("allow")));
+        assert_eq!(unasked(&enriched, &allowed, false, false, always::Shell::Posix, &[]), Some(&json!("allow")));
 
         // Another MCP server's `claim` tool still prompts.
         let other_perm = json!({
@@ -566,7 +573,7 @@ mod tests {
             "options": options
         });
         let enriched_other = tracked.enrich(&other_perm);
-        assert_eq!(unasked(&enriched_other, &allowed, false, false, &[]), None);
+        assert_eq!(unasked(&enriched_other, &allowed, false, false, always::Shell::Posix, &[]), None);
 
         // Completing a tool call prunes it from the tracker.
         tracked.record(&json!({
@@ -575,7 +582,7 @@ mod tests {
             "status": "completed"
         }));
         let after_done = tracked.enrich(&alton_perm);
-        assert_eq!(unasked(&after_done, &allowed, false, false, &[]), None);
+        assert_eq!(unasked(&after_done, &allowed, false, false, always::Shell::Posix, &[]), None);
 
         // ACP v2 permission request with `subject: { type: "tool_call", toolCall: ... }` normalizes into `toolCall`.
         tracked.record(&json!({
@@ -594,6 +601,79 @@ mod tests {
         });
         let enriched_v2 = tracked.enrich(&v2_perm);
         assert_eq!(enriched_v2["toolCall"]["name"], "mcp__alton__claim");
-        assert_eq!(unasked(&enriched_v2, &allowed, false, false, &[]), Some(&json!("allow")));
+        assert_eq!(unasked(&enriched_v2, &allowed, false, false, always::Shell::Posix, &[]), Some(&json!("allow")));
+    }
+
+    #[test]
+    fn routine_commit_and_pr_auto_allow_for_claude_and_antigravity_without_bypassing_hard_gates() {
+        let tmp = std::env::temp_dir().join(format!("alton-acp-commit-pr-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&tmp);
+        let repo = tmp.join("repo");
+        std::fs::create_dir_all(repo.join(".git")).unwrap();
+        std::fs::write(repo.join("pr_body.md"), "## Summary\n").unwrap();
+
+        let allowed = Allowed::new(Vec::new());
+        let roots = vec![repo.clone()];
+        let claude_options = json!([
+            { "optionId": "allow-once", "name": "Yes", "kind": "allow_once" },
+            { "optionId": "allow-always", "name": "Yes, always", "kind": "allow_always" },
+            { "optionId": "reject-once", "name": "No", "kind": "reject_once" }
+        ]);
+        let req = |cmd: &str| {
+            json!({
+                "toolCall": { "name": "Bash", "kind": "execute", "rawInput": { "command": cmd } },
+                "options": claude_options
+            })
+        };
+
+        let claude_commit = "git commit -m \"$(cat <<'EOF'\n/plan: fix blur\n\n- Updated `src/ui.rs`\nEOF\n)\"";
+        let claude_pr =
+            "gh pr create --title \"Fix blur\" --body \"$(cat <<'EOF'\n## Summary\n- Fixed `blur.rs`\nEOF\n)\"";
+        assert_eq!(
+            unasked(&req(claude_commit), &allowed, true, false, always::Shell::Posix, &roots),
+            Some(&json!("allow-once"))
+        );
+        assert_eq!(
+            unasked(&req(claude_pr), &allowed, true, false, always::Shell::Posix, &roots),
+            Some(&json!("allow-once"))
+        );
+        assert_eq!(
+            unasked(
+                &req("gh pr create --title \"Fix\" --body-file pr_body.md"),
+                &allowed,
+                true,
+                false,
+                always::Shell::Posix,
+                &roots
+            ),
+            Some(&json!("allow-once"))
+        );
+
+        let ps_pr = "$body = @'\n## Summary\n- Fixed `blur.rs`\n'@\ngh pr create --title \"Fix\" --body $body";
+        assert_eq!(
+            unasked(&req(ps_pr), &allowed, true, false, always::Shell::PowerShell, &roots),
+            Some(&json!("allow-once"))
+        );
+
+        // Hard-gated actions and planning mode must still prompt.
+        assert_eq!(unasked(&req("gh pr merge 12"), &allowed, true, false, always::Shell::Posix, &roots), None);
+        assert_eq!(
+            unasked(&req("git push --force origin main"), &allowed, true, false, always::Shell::Posix, &roots),
+            None
+        );
+        assert_eq!(
+            unasked(
+                &req("gh pr create --title \"x\" --body-file /etc/passwd"),
+                &allowed,
+                true,
+                false,
+                always::Shell::Posix,
+                &roots
+            ),
+            None
+        );
+        assert_eq!(unasked(&req(claude_commit), &allowed, true, true, always::Shell::Posix, &roots), None);
+
+        let _ = std::fs::remove_dir_all(&tmp);
     }
 }

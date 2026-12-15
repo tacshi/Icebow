@@ -20,8 +20,10 @@ struct Agent {
     waiting: Option<Value>,
     asked: usize,
     told: Vec<(String, String)>,
-    /// The command lines it still asks to run, one at a time, as Antigravity asks.
+    /// The command lines it still asks to run, one at a time.
     running: std::collections::VecDeque<String>,
+    /// Whether `ask_to_run` offers `allow_always` (Claude Code shape) instead of `allow_once` only.
+    run_with_always: bool,
     later: Option<String>,
     finishing: bool,
     switching: bool,
@@ -736,6 +738,15 @@ impl Agent {
         }
         if let Some((_, lines)) = said.split_once("Run these as Antigravity asks:") {
             self.running = lines.lines().map(str::trim).filter(|line| !line.is_empty()).map(str::to_owned).collect();
+            self.run_with_always = false;
+            self.told.clear();
+            self.waiting = Some(id.clone());
+            return self.ask_to_run();
+        }
+        if let Some((_, blocks)) = asked.split_once("Run these as Claude asks:") {
+            self.running =
+                blocks.split("\n---\n").map(str::trim).filter(|block| !block.is_empty()).map(str::to_owned).collect();
+            self.run_with_always = true;
             self.told.clear();
             self.waiting = Some(id.clone());
             return self.ask_to_run();
@@ -1002,13 +1013,28 @@ test tides ... ok
             self.says(&format!("I was told {}.", told.join(", then ")));
             return answer(&prompt, json!({ "stopReason": "end_turn" }));
         };
-        let call = json!({ "sessionUpdate": "tool_call", "toolCallId": format!("call_{}", self.told.len() + 1),
-            "name": "run_command", "status": "pending", "kind": "execute", "title": line,
-            "rawInput": { "CommandLine": line, "WaitMsBeforeAsync": 5000, "toolSummary": "Look at the repository" } });
-        let options = json!([
-            { "optionId": "allow", "name": "Allow", "kind": "allow_once" },
-            { "optionId": "deny", "name": "Deny", "kind": "reject_once" }
-        ]);
+        let (call, options) = if self.run_with_always {
+            (
+                json!({ "sessionUpdate": "tool_call", "toolCallId": format!("call_{}", self.told.len() + 1),
+                    "name": "Bash", "status": "pending", "kind": "execute", "title": line,
+                    "rawInput": { "command": line, "description": "Run git/gh command" } }),
+                json!([
+                    { "optionId": "allow", "name": "Yes", "kind": "allow_once" },
+                    { "optionId": "always", "name": "Yes, always", "kind": "allow_always" },
+                    { "optionId": "deny", "name": "No", "kind": "reject_once" }
+                ]),
+            )
+        } else {
+            (
+                json!({ "sessionUpdate": "tool_call", "toolCallId": format!("call_{}", self.told.len() + 1),
+                    "name": "run_command", "status": "pending", "kind": "execute", "title": line,
+                    "rawInput": { "CommandLine": line, "WaitMsBeforeAsync": 5000, "toolSummary": "Look at the repository" } }),
+                json!([
+                    { "optionId": "allow", "name": "Allow", "kind": "allow_once" },
+                    { "optionId": "deny", "name": "Deny", "kind": "reject_once" }
+                ]),
+            )
+        };
         let params = json!({ "sessionId": self.session, "toolCall": call, "options": options });
         send(&json!({ "jsonrpc": "2.0", "id": "ask-run", "method": "session/request_permission", "params": params }));
     }
@@ -1588,6 +1614,7 @@ fn main() {
         asked: 0,
         told: Vec::new(),
         running: std::collections::VecDeque::new(),
+        run_with_always: false,
         later: None,
         finishing: false,
         switching: false,
