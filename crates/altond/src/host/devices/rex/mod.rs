@@ -659,6 +659,20 @@ impl RexBridge {
         }
     }
 
+    pub(super) fn remove_blocked_session(&self, host_id: &str, session_id: &str) {
+        let removed = {
+            let mut runtimes = self.runtimes.lock().unwrap_or_else(|e| e.into_inner());
+            runtimes.get_mut(host_id).is_some_and(|rt| {
+                let before = rt.blocked_blocks.len();
+                rt.blocked_blocks.retain(|(sid, _)| sid != session_id);
+                rt.blocked_blocks.len() != before
+            })
+        };
+        if removed {
+            self.shared.tell(Change::Settings);
+        }
+    }
+
     pub(super) fn set_blocked_block(&self, host_id: &str, session_id: String, block_id: String, is_blocked: bool) {
         let block_key = (session_id, block_id);
         let changed = {

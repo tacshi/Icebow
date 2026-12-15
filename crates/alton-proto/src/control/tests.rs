@@ -694,6 +694,12 @@ fn rex_start_watch_and_live_pane_frames_round_trip() {
     assert_eq!(encoded["method"], "rex.rename_session");
     assert_eq!(serde_json::from_value::<Frame>(encoded).unwrap(), rename_session);
 
+    let delete_session =
+        Frame::Req { id: 57, call: Call::RexDeleteSession { host: "studio".into(), session: "session:1".into() } };
+    let encoded = wire(&delete_session);
+    assert_eq!(encoded["method"], "rex.delete_session");
+    assert_eq!(serde_json::from_value::<Frame>(encoded).unwrap(), delete_session);
+
     let list_frame = Frame::RexList(Box::new(crate::RexListSnapshot {
         hosts: vec![crate::RexHostDetail {
             id: "studio".into(),

@@ -316,6 +316,10 @@ pub enum Update {
         session_id: String,
         label: String,
     },
+    RexSessionDeleted {
+        host_id: String,
+        session_id: String,
+    },
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
