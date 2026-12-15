@@ -24,10 +24,10 @@ use crate::{
     ui::{
         Adding, AgentMenu, Along, BranchChoice, BranchMenu, Choosable, Choosing, Computer, ContextMeter,
         ContextNudgeBar, ContextSnapshot, FolderBrowser, Given, Icon, Ink, Line, LineField, Listing, MachinePicker,
-        Offer, Pick, Place, Shown, SidecarOptionChoice, SidecarRouteBar, Size as ButtonSize, Stop, Taker, Type,
-        Variant, WherePicker, add_menu, along_row, button, compact, context_nudge_reason, file_size, fingers, icon_of,
-        ink, label, offer_list, place_mark, quota_subtitle, quoted, small_icon_button, todos_card, where_chip,
-        where_chip_group, worktree_check,
+        Offer, PhoneComposerMenu, Pick, Place, Shown, SidecarOptionChoice, SidecarRouteBar, Size as ButtonSize, Stop,
+        Taker, Type, Variant, WherePicker, add_menu, along_row, button, compact, context_nudge_reason, file_size,
+        fingers, icon_of, ink, label, offer_list, place_mark, quota_subtitle, quoted, small_icon_button, todos_card,
+        where_chip, where_chip_group, worktree_check,
     },
     voice,
 };
@@ -322,33 +322,68 @@ fn scope(desk: Desk, gh: github::Open) -> impl IntoElement {
         .child(made)
 }
 
+/// Compact single-row workspace & branch chips shown above the phone capsule only while composing
+/// a new session; disappears (`0pt`) once in an open session.
+fn phone_new_session_scope(desk: Desk) -> impl IntoElement {
+    let composing = computed(move || desk.current().open_session().is_none());
+    when(
+        move || composing.get(),
+        move || {
+            view()
+                .flex_1()
+                .flex_row()
+                .min_w(px(0.0))
+                .overflow_hidden()
+                .items_center()
+                .gap(px(CHIP_GAP))
+                .child(where_to_work(desk))
+                .child(branching(desk))
+        },
+    )
+}
+
+/// Active PR, dev-server, or background-task chips tucked above the phone capsule only when
+/// present so open sessions without running tray items keep zero extra chrome.
+fn phone_running(desk: Desk, gh: github::Open) -> impl IntoElement {
+    let open = computed(move || desk.current().open_session().map(|session| (desk.current(), session.id)));
+    dynamic(move || match open.get() {
+        Some((host, id)) => untracked(|| {
+            view().flex_row().flex_wrap().items_center().gap(px(CHIP_GAP)).child(tray::running(host, gh, id))
+        })
+        .into_element(),
+        None => view().into_element(),
+    })
+}
+
+fn context_snapshot(desk: Desk) -> Option<ContextSnapshot> {
+    let host = desk.current();
+    let session = host.open_session()?;
+    let usage = session.context_usage?;
+    let working = matches!(session.state, SessionState::Running | SessionState::Waiting);
+    Some(ContextSnapshot {
+        used: usage.used,
+        size: usage.size,
+        cost_micro: usage.cost_micro,
+        currency: usage.currency.map(SharedString::from),
+        compactions: host.compactions_of(&session.id),
+        working,
+    })
+}
+
 fn context_meter(desk: Desk) -> impl IntoElement {
     let has_usage = computed(move || desk.current().open_session().and_then(|s| s.context_usage).is_some());
     when(
         move || has_usage.get(),
         move || {
             let snapshot = move || {
-                let host = desk.current();
-                let Some(session) = host.open_session() else {
-                    return ContextSnapshot {
-                        used: 0,
-                        size: 0,
-                        cost_micro: None,
-                        currency: None,
-                        compactions: 0,
-                        working: false,
-                    };
-                };
-                let usage = session.context_usage.unwrap_or_default();
-                let working = matches!(session.state, SessionState::Running | SessionState::Waiting);
-                ContextSnapshot {
-                    used: usage.used,
-                    size: usage.size,
-                    cost_micro: usage.cost_micro,
-                    currency: usage.currency.map(SharedString::from),
-                    compactions: host.compactions_of(&session.id),
-                    working,
-                }
+                context_snapshot(desk).unwrap_or(ContextSnapshot {
+                    used: 0,
+                    size: 0,
+                    cost_micro: None,
+                    currency: None,
+                    compactions: 0,
+                    working: false,
+                })
             };
             ContextMeter {
                 snapshot,
@@ -624,38 +659,16 @@ fn model_picks(options: &[alton_proto::AgentOption]) -> (SharedString, Vec<Pick>
     }
 }
 
-fn agent(desk: Desk) -> impl IntoElement {
-    let host = move || desk.current();
-    let prefs = desk.prefs();
-    let takers = move || {
-        let host = host();
-        let now = host.now_ms();
-        // A session that is not working can go on with another agent, told what came before.
-        if let Some(open) = host.open_session() {
-            if matches!(open.state, SessionState::Running | SessionState::Waiting) {
-                return Vec::new();
-            }
-            let taker = |agent: alton_proto::AgentOffer| {
-                let chosen = agent.name == open.agent;
-                let quota_note = agent.quota.as_ref().map(|q| quota_subtitle(q, now)).unwrap_or_default().into();
-                let (model_option, models) = model_picks(&agent.options);
-                Taker {
-                    key: agent.id.into(),
-                    name: agent.name.into(),
-                    chosen,
-                    quota: agent.quota,
-                    quota_note,
-                    model_option,
-                    models,
-                }
-            };
-            return host.agents().into_iter().map(taker).collect::<Vec<_>>();
+fn agent_takers(desk: Desk) -> Vec<Taker> {
+    let host = desk.current();
+    let now = host.now_ms();
+    // A session that is not working can go on with another agent, told what came before.
+    if let Some(open) = host.open_session() {
+        if matches!(open.state, SessionState::Running | SessionState::Waiting) {
+            return Vec::new();
         }
-        let usual = host.settings().and_then(|settings| settings.taking);
-        let next = host.next_agent();
         let taker = |agent: alton_proto::AgentOffer| {
-            let is_usual = usual.as_deref() == Some(agent.name.as_str());
-            let chosen = next.as_ref().map_or(is_usual, |next| *next == agent.id);
+            let chosen = agent.name == open.agent;
             let quota_note = agent.quota.as_ref().map(|q| quota_subtitle(q, now)).unwrap_or_default().into();
             let (model_option, models) = model_picks(&agent.options);
             Taker {
@@ -668,51 +681,102 @@ fn agent(desk: Desk) -> impl IntoElement {
                 models,
             }
         };
-        host.agents().into_iter().map(taker).collect::<Vec<_>>()
-    };
-    let take = move |key: &SharedString| {
-        let host = host();
-        if host.open_session().is_some() {
-            return host.switch_agent(key);
+        return host.agents().into_iter().map(taker).collect();
+    }
+    let usual = host.settings().and_then(|settings| settings.taking);
+    let next = host.next_agent();
+    let taker = |agent: alton_proto::AgentOffer| {
+        let is_usual = usual.as_deref() == Some(agent.name.as_str());
+        let chosen = next.as_ref().map_or(is_usual, |next| *next == agent.id);
+        let quota_note = agent.quota.as_ref().map(|q| quota_subtitle(q, now)).unwrap_or_default().into();
+        let (model_option, models) = model_picks(&agent.options);
+        Taker {
+            key: agent.id.into(),
+            name: agent.name.into(),
+            chosen,
+            quota: agent.quota,
+            quota_note,
+            model_option,
+            models,
         }
-        let usual = host.settings().and_then(|settings| settings.taking);
-        let usual = host.agents().into_iter().find(|agent| Some(&agent.name) == usual.as_ref()).map(|agent| agent.id);
-        host.choose_agent(Some(key.to_string()).filter(|key| Some(key) != usual.as_ref()));
     };
-    let all = move || {
-        let host = host();
-        let preferred = host.preferred();
-        let option = |option: alton_proto::AgentOption| {
-            let named =
-                |value: &str| option.choices.iter().find(|choice| choice.value == value).map(|c| c.name.clone());
-            let own = preferred.iter().find(|chosen| chosen.id == option.id).map(|chosen| chosen.value.clone());
-            let usual = Some(option.chosen.clone()).filter(|usual| !usual.is_empty());
-            let chosen = own.clone().or(usual).unwrap_or_else(|| option.current.clone());
-            let choices = option
-                .choices
-                .iter()
-                .map(|c| Pick {
-                    key: c.value.clone().into(),
-                    name: c.name.clone().into(),
-                    about: c.about.clone().into(),
-                })
-                .collect();
-            Choosable {
-                key: option.id.clone().into(),
-                name: option.name.clone().into(),
-                category: option.category.clone().into(),
-                says: named(&chosen).unwrap_or_else(|| chosen.clone()).into(),
-                own: own.is_some(),
-                default_value: option.current.clone().into(),
-                choices,
-                chosen: chosen.into(),
+    host.agents().into_iter().map(taker).collect()
+}
+
+fn take_agent(desk: Desk, key: &SharedString) {
+    let host = desk.current();
+    if host.open_session().is_some() {
+        return host.switch_agent(key);
+    }
+    let usual = host.settings().and_then(|settings| settings.taking);
+    let usual = host.agents().into_iter().find(|agent| Some(&agent.name) == usual.as_ref()).map(|agent| agent.id);
+    host.choose_agent(Some(key.to_string()).filter(|key| Some(key) != usual.as_ref()));
+}
+
+fn agent_options(desk: Desk) -> Vec<Choosable> {
+    let host = desk.current();
+    let preferred = host.preferred();
+    let option = |option: alton_proto::AgentOption| {
+        let named = |value: &str| option.choices.iter().find(|choice| choice.value == value).map(|c| c.name.clone());
+        let own = preferred.iter().find(|chosen| chosen.id == option.id).map(|chosen| chosen.value.clone());
+        let usual = Some(option.chosen.clone()).filter(|usual| !usual.is_empty());
+        let chosen = own.clone().or(usual).unwrap_or_else(|| option.current.clone());
+        let choices = option
+            .choices
+            .iter()
+            .map(|c| Pick { key: c.value.clone().into(), name: c.name.clone().into(), about: c.about.clone().into() })
+            .collect();
+        Choosable {
+            key: option.id.clone().into(),
+            name: option.name.clone().into(),
+            category: option.category.clone().into(),
+            says: named(&chosen).unwrap_or_else(|| chosen.clone()).into(),
+            own: own.is_some(),
+            default_value: option.current.clone().into(),
+            choices,
+            chosen: chosen.into(),
+        }
+    };
+    host.agent_options().into_iter().map(option).collect()
+}
+
+fn agent_menu_title(desk: Desk) -> SharedString {
+    SharedString::from(if desk.current().open_session().is_some() {
+        "For this session"
+    } else {
+        "For the next session"
+    })
+}
+
+fn phone_menu(desk: Desk) -> impl IntoElement {
+    let host = move || desk.current();
+    PhoneComposerMenu {
+        ways: move || ways_to_add(host()),
+        on_add: move |way| add(desk, way),
+        takers: move || agent_takers(desk),
+        on_take: move |key: &SharedString| take_agent(desk, key),
+        title: move || agent_menu_title(desk),
+        options: move || agent_options(desk),
+        on_open: move || host().look_settings(),
+        on_choose: move |option: &SharedString, value: &SharedString| host().prefer(option, value),
+        context: move || context_snapshot(desk),
+        on_compact: move |instructions, mode| {
+            let host = desk.current();
+            if let Some(session) = host.open_session() {
+                host.command(Call::Compact { session: session.id, instructions, mode });
             }
-        };
-        host.agent_options().into_iter().map(option).collect::<Vec<_>>()
-    };
-    let title = move || {
-        SharedString::from(if host().open_session().is_some() { "For this session" } else { "For the next session" })
-    };
+        },
+    }
+    .build()
+}
+
+fn agent(desk: Desk) -> impl IntoElement {
+    let host = move || desk.current();
+    let prefs = desk.prefs();
+    let takers = move || agent_takers(desk);
+    let take = move |key: &SharedString| take_agent(desk, key);
+    let all = move || agent_options(desk);
+    let title = move || agent_menu_title(desk);
     let named = move || match host().open_session() {
         Some(session) => SharedString::from(session.agent),
         None => {
@@ -1592,7 +1656,7 @@ pub(super) fn bar(
         // Back (<) cancels hands-free dictation, pending auto-send, or a freshly dictated/accepted draft.
         kb.register_action(crate::keybindings::ActionId::NavDismiss, dismiss_remote_composer);
         let on_talk: Option<Box<dyn Fn()>> = talk_rc.map(|rc| Box::new(move || rc()) as Box<dyn Fn()>);
-        Line {
+        let built = Line {
             draft: desk.drafts().draft(),
             quotes: desk.drafts().quotes(),
             predicts: move || host().prediction(),
@@ -1633,6 +1697,7 @@ pub(super) fn bar(
                     .child(context_nudge_pill(desk))
                     .child(sidecar_route_pill(desk))
                     .child(editing(desk))
+                    .child(phone.then(|| phone_running(desk, gh)))
                     .child(goes_along(desk, field))
                     .into_element(),
             ),
@@ -1655,15 +1720,19 @@ pub(super) fn bar(
                     Some(SharedString::from(address.to_owned()))
                 }
             })),
+        };
+        if phone {
+            built.build_capsule(Some(phone_menu(desk)), Some(phone_new_session_scope(desk)))
+        } else {
+            built.build(
+                Some(add_menu(move || ways_to_add(host()), move |way| add(desk, way))),
+                Some(agent(desk)),
+                Some(scope(desk, gh)),
+            )
         }
-        .build(
-            Some(add_menu(move || ways_to_add(host()), move |way| add(desk, way))),
-            Some(agent(desk)),
-            Some(scope(desk, gh)),
-        )
     });
     view()
-        .gap_2()
+        .gap(px(if phone { 6.0 } else { 8.0 }))
         .pointer_events(PointerEvents::BoxNone)
         .child(when(move || host().open_session().is_some(), move || dock(desk)))
         .child(line)

@@ -1885,9 +1885,13 @@ mod tests {
         app.wait_for("text:State: ROCKYPC · Just chat").unwrap();
         app.wait_for_gone("id:done-machine", std::time::Duration::from_secs(2)).unwrap();
 
-        // Touch targets on iOS stay at least 44pt tall for both the machine chip and inline pills.
+        // On phones the machine chip stays 28pt visually compact above the capsule while keeping
+        // a 44pt touch target via vertical hit_slop; inline Just-chat pills remain >= 44pt tall.
         let chip_bounds = app.screen().layout("id:machine-chip").unwrap().unwrap().bounds;
-        assert!(chip_bounds.size.height.0 >= 44.0, "machine chip touch target >= 44pt");
+        assert!(
+            (chip_bounds.size.height.0 - 28.0).abs() < 0.5 && chip_bounds.size.width.0 >= 44.0,
+            "machine chip should stay 28pt compact visually on phone, got {chip_bounds:?}"
+        );
         let pill_bounds = app.screen().layout("id:just-chat-machine-pc").unwrap().unwrap().bounds;
         assert!(pill_bounds.size.height.0 >= 44.0, "inline machine pill touch target >= 44pt");
     }

@@ -13,13 +13,16 @@ use super::super::{
 };
 use super::chrome::{
     any_rex_shown, away, away_for, bar_title, beside, effective_sidebar_tab, list_away, new_session, new_session_label,
-    quota_entries, start_new_rex,
+    other_computer, quota_entries, start_new_rex,
 };
 use crate::{
     desk::Desk,
     host::Host,
     stage::SurfaceId,
-    ui::{BarAction, BarButton, BarTitle, Icon, LineField, PageBar, capsule, capsule_button, quota_button_spoken},
+    ui::{
+        BarAction, BarButton, BarTitle, Icon, LineField, PageBar, capsule, capsule_button, place_subtitle,
+        quota_button_spoken,
+    },
 };
 
 /// The GitHub and New Rex button glyphs on iOS, the ones Alton draws elsewhere: SF Symbols has neither.
@@ -369,8 +372,18 @@ impl Bars {
             away if !away.is_empty() => away,
             _ => host.session(&id()).map(|session| SharedString::from(session.title)).unwrap_or_default(),
         };
+        let show_subtitle = move || away(desk).is_empty() && host.session(&id()).is_some();
+        let subtitle = when(show_subtitle, move || {
+            let names = move || {
+                host.session(&id())
+                    .map(|session| session.projects.into_iter().map(SharedString::from).collect::<Vec<_>>())
+                    .unwrap_or_default()
+            };
+            let branch = move || host.session_branch(&id());
+            place_subtitle(move || other_computer(desk, host), names, branch)
+        });
         let results = tray::bar_button(move || Some((host, id())));
-        PageBar::new(title).trail([results, self.computer(), self.new_session()])
+        PageBar::with_subtitle(title, subtitle).trail([results, self.computer(), self.new_session()])
     }
 
     pub(super) fn rex_page(self) -> PageBar {

@@ -258,11 +258,11 @@ impl Adding {
 }
 
 /// The ways to add as the system's menu shows them, each named by its id.
-fn add_items(ways: &[Adding]) -> Vec<MenuButtonItem> {
+pub(super) fn add_items(ways: &[Adding]) -> Vec<MenuButtonItem> {
     ways.iter().map(|way| MenuButtonItem::new(way.name(), way.name()).icon(way.symbol())).collect()
 }
 
-fn added(ways: &[Adding], id: &str) -> Option<Adding> {
+pub(super) fn added(ways: &[Adding], id: &str) -> Option<Adding> {
     ways.iter().copied().find(|way| way.name() == id)
 }
 

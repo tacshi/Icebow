@@ -4,7 +4,7 @@
 use std::rc::Rc;
 
 use alton_proto::{CompactMode, ContextUsage};
-use nsh_base::{ButtonElement, PopoverEvent, dialog, input, popover, theme};
+use nsh_base::{ButtonElement, MenuButtonItem, PopoverEvent, dialog, input, popover, theme};
 use nsh_core::{ModalPresentation, SheetDetent, color::Rgba, element::ImageSrc, prelude::*};
 
 use super::menu::card;
@@ -85,6 +85,70 @@ fn hex(ink: AdaptiveColor) -> String {
     let ink = Rgba::from(color(ink));
     let byte = |part: f32| (part.clamp(0.0, 1.0) * 255.0).round() as u8;
     format!("#{:02x}{:02x}{:02x}", byte(ink.r), byte(ink.g), byte(ink.b))
+}
+
+pub(super) const CONTEXT_MENU_ID: &str = "context\u{1e}open";
+
+pub(super) fn context_is_high(pct: Option<u8>) -> bool {
+    pct.is_some_and(|p| p >= WARN_PCT)
+}
+
+pub(super) fn context_alert_color(pct: Option<u8>) -> Option<AdaptiveColor> {
+    match pct {
+        Some(p) if p >= HIGH_PCT => Some(theme().destructive),
+        Some(p) if p >= WARN_PCT => Some(tokens::ink(Ink::Attention)),
+        _ => None,
+    }
+}
+
+pub(super) fn context_menu_item(snap: &ContextSnapshot) -> MenuButtonItem {
+    let subtitle: SharedString = match snap.percent() {
+        Some(pct) => format!("{pct}% \u{00b7} {}", token_summary(snap)).into(),
+        None => token_summary(snap),
+    };
+    MenuButtonItem::new(CONTEXT_MENU_ID, "Context window\u{2026}").icon("gauge.medium").subtitle(subtitle)
+}
+
+pub(super) fn context_sheet(
+    snapshot: impl Fn() -> ContextSnapshot + Copy + 'static,
+    open: Signal<bool>,
+    on_compact: impl Fn(Option<String>, CompactMode) + Copy + 'static,
+) -> impl IntoElement {
+    let focus = signal(String::new());
+    let run = move |mode: CompactMode| {
+        let instructions = {
+            let raw = focus.get_untracked();
+            let trimmed = raw.trim();
+            (!trimmed.is_empty()).then(|| trimmed.to_owned())
+        };
+        focus.set(String::new());
+        open.set(false);
+        on_compact(instructions, mode);
+    };
+    let close = move || open.set(false);
+    when(
+        move || open.get(),
+        move || {
+            let done = BarButton::new("done-context", Icon::Check, "checkmark", || "Done".into(), close);
+            let keyboard = || keyboard_height().0 > 0.0;
+            let body = view().flex_1().min_h(px(0.0)).pb_keyboard().child(
+                view()
+                    .flex_1()
+                    .min_h(px(0.0))
+                    .px_safe_area()
+                    .pb_safe_area()
+                    .style_when(keyboard, |s| s.pb(px(0.0)))
+                    .child(view().p_4().child(popover_body(snapshot, focus, run))),
+            );
+            let page = stacked("context", Some(PageBar::new(|| "Context".into()).trail([done])), || {}, body);
+            dialog()
+                .presentation(ModalPresentation::FormSheet)
+                .detents(vec![SheetDetent::Medium])
+                .grabber(true)
+                .on_cancel(close)
+                .child(stack(page, None::<View>))
+        },
+    )
 }
 
 fn tone_ink(pct: Option<u8>) -> AdaptiveColor {
@@ -336,30 +400,9 @@ where
         };
 
         if !is_desktop() {
-            let close = move || open.set(false);
-            let sheet = move || {
-                let done = BarButton::new("done-context", Icon::Check, "checkmark", || "Done".into(), close);
-                let keyboard = || keyboard_height().0 > 0.0;
-                let body = view().flex_1().min_h(px(0.0)).pb_keyboard().child(
-                    view()
-                        .flex_1()
-                        .min_h(px(0.0))
-                        .px_safe_area()
-                        .pb_safe_area()
-                        .style_when(keyboard, |s| s.pb(px(0.0)))
-                        .child(view().p_4().child(popover_body(snapshot, focus, run))),
-                );
-                let page = stacked("context", Some(PageBar::new(|| "Context".into()).trail([done])), || {}, body);
-                dialog()
-                    .presentation(ModalPresentation::FormSheet)
-                    .detents(vec![SheetDetent::Medium])
-                    .grabber(true)
-                    .on_cancel(close)
-                    .child(stack(page, None::<View>))
-            };
             return view()
                 .child(trigger_chip(snapshot, move || open.get()).on_press(move || open.set(true)))
-                .child(when(move || open.get(), sheet))
+                .child(context_sheet(snapshot, open, on_compact))
                 .into_element();
         }
 

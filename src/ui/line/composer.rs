@@ -902,6 +902,7 @@ impl Composer {
         size: f32,
         line: f32,
         least: f32,
+        capsule: bool,
     ) -> impl IntoElement {
         let Self {
             draft,
@@ -1120,7 +1121,8 @@ impl Composer {
         };
         let classes = move || {
             let mut classes = RichEditorClasses::default();
-            classes.content = Some(format!("px-3 py-[{}px]", (least - line) / 2.0).into());
+            let pad_x = if capsule { "pl-2.5 pr-1" } else { "px-3" };
+            classes.content = Some(format!("{pad_x} py-[{}px]", (least - line) / 2.0).into());
             classes.placeholder = Some("text-muted-foreground".into());
             let text = format!("text-[{size}px] leading-[{line}px]");
             let code = format!("{text} font-mono bg-muted rounded-md px-2 py-1 my-1");

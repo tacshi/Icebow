@@ -1093,3 +1093,67 @@ fn for_form_rebuilds_only_when_tablet_crosses_panes_breakpoint() -> Result<(), S
     assert_eq!(BUILDS.load(Ordering::SeqCst), 3);
     Ok(())
 }
+
+#[test]
+fn phone_capsule_foot_reduces_total_room_below_and_renders_nav_subtitle() -> Result<(), String> {
+    use nsh_core::platform::{Idiom, Os};
+    use nsh_engine::{EngineConfig, Root};
+    use nsh_testing::Headless;
+
+    use crate::ui::{Line, LineField, place_subtitle};
+
+    #[component]
+    fn PhoneCapsuleFrameBench() -> impl IntoElement {
+        leave_room_underneath();
+        let room = room_below();
+        let subtitle = place_subtitle(|| Some("ROCKYPC".into()), || vec!["Alton".into()], || Some("w219".into()));
+        let page = stacked(
+            "session",
+            Some(PageBar::with_subtitle(|| "Remote Control Feature".into(), subtitle)),
+            || {},
+            view().flex_1().child(label(move || format!("room:{:.0}", room()), Type::Body)),
+        );
+        let foot = Line {
+            draft: signal(String::new()),
+            quotes: signal(Vec::new()),
+            predicts: || None,
+            asks: || "Say what to do next\u{2026}",
+            field: LineField::default(),
+            ready: || true,
+            on_send: |_| {},
+            on_talk: Some(Box::new(|| {})),
+            talking: Some(signal(false)),
+            voice_level: Some(signal(0.0)),
+            stop: Some(crate::ui::Stop { going: Box::new(|| true), on_stop: Box::new(|| {}) }),
+            over: None,
+            has_files: None,
+            on_files: None,
+            on_choose_files: None,
+            takes_return: None,
+            naming: None,
+            picture_at: None,
+            spell_check: None,
+        }
+        .build_capsule(None::<View>, None::<View>);
+        frame(
+            Top::<View>::System,
+            stack(page, None::<View>),
+            view().flex_1(),
+            || false,
+            None::<View>,
+            || false,
+            None::<View>,
+            foot,
+            None::<View>,
+        )
+    }
+
+    let mut cfg = EngineConfig::new(Root::of::<PhoneCapsuleFrameBench>());
+    cfg.environment.os = Os::Ios;
+    cfg.environment.idiom = Idiom::Phone;
+    cfg.viewport = Size::new(Points(390.0), Points(844.0));
+    let mut app = Headless::start(cfg).map_err(|e| e.to_string())?;
+    app.wait_for("id:phone-composer-capsule")?;
+    app.wait_for("text:room:54")?;
+    Ok(())
+}

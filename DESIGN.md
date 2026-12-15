@@ -39,4 +39,19 @@ On multi-pane tablet layouts (`!is_desktop() && panes()`), splitting or zooming 
 | Transient top-right spatial minimap HUD | `Motion` (`minimap_enters` / `minimap_leaves`) + active tile color transition (`INSTANT`, ease-out) | Instant show/hide |
 | Touch pane header & dock button press | Color transition & `press_scale(true)` (`INSTANT`, ease-out) | No scale, instant wash |
 
+# Phone capsule composer
+
+On single-pane phones (`!is_desktop() && !panes()`), the bottom composer collapses into a 44pt floating capsule (`22pt` radius, concentric with the `32pt` inline Talk/Stop/Send circles) paired with a `38pt` external circular `+` button (`44pt`/`48dp` touch targets via `hit_slop`). Attachments, agent/model options, and the context compaction sheet combine into one native platform menu on `+` (with a quiet top-right status dot when context reaches 70%+), while open-session host/project/branch context moves into a single-line subtitle beneath the system navigation bar title and new-session folder/branch chips appear compactly above the capsule only while composing.
+
+## Motion inventory
+
+| Change | Tool & tokens | Reduced motion |
+| --- | --- | --- |
+| External `+` button & inline capsule Talk/Stop/Send press | Background wash & `press_scale(true)` (`INSTANT`, ease-out) | No scale, instant wash |
+| Capsule focus border & listening destructive border tint | Border color transition (`INSTANT`, ease-out) | Instant |
+| Voice dictation waveform bars inside 32pt `Done` pill | Height transition (`INSTANT`, ease-out) driven by `voice_level` | Static idle bar heights |
+| `+` native menu & Context `FormSheet` presentation | Native system menu & `ModalPresentation::FormSheet` sheet physics | Platform reduced-motion presentation |
+| Context warning dot on `+` (>= 70% / >= 88%) | Updates in place alongside accessible label | Instant |
+
+
 
