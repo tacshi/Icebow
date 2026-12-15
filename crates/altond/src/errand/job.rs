@@ -466,6 +466,7 @@ pub(super) async fn run(host: Arc<Host>, entry: Arc<JobEntry>, place: Place, com
         exit_code,
         file: None,
         subagent: None,
+        prompt: None,
     };
     let mut step_emitted = false;
     let fail = |why: anyhow::Error, emitted: bool| {

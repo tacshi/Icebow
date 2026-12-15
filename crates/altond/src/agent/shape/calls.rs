@@ -1833,6 +1833,7 @@ fn call_detail(call: &Call) -> Option<StepDetail> {
         exit_code: call.exit_code,
         file: call.file.clone(),
         subagent,
+        prompt: None,
     };
     let had_detail = call.last_emitted.as_ref().is_some_and(|(_, prev)| prev.is_some());
     if !had_detail

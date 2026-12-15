@@ -339,7 +339,10 @@ pub(crate) enum Entry {
         times: u32,
         detail: Option<StepDetail>,
     },
-    Moment(SharedString),
+    Moment {
+        text: SharedString,
+        detail: Option<StepDetail>,
+    },
     Note(SharedString),
     Picture(Picture),
     Todos(Vec<Todo>),
@@ -517,7 +520,7 @@ impl Work {
             .iter()
             .map(|entry| match entry {
                 Entry::Step { times, .. } => *times,
-                Entry::Moment(_) => 1,
+                Entry::Moment { .. } => 1,
                 Entry::Note(_) | Entry::Picture(_) | Entry::Todos(_) | Entry::Proposal(_) => 0,
             })
             .sum()
@@ -568,7 +571,7 @@ impl Work {
         match self.entries.last()? {
             Entry::Step { text, times: 1, .. } => Some(text.clone()),
             Entry::Step { text, times, .. } => Some(format!("{text} \u{00d7}{times}").into()),
-            Entry::Moment(_) | Entry::Note(_) | Entry::Picture(_) | Entry::Todos(_) | Entry::Proposal(_) => None,
+            Entry::Moment { .. } | Entry::Note(_) | Entry::Picture(_) | Entry::Todos(_) | Entry::Proposal(_) => None,
         }
     }
 
@@ -579,7 +582,7 @@ impl Work {
         let kept = |entry: &Entry| match entry {
             Entry::Todos(_) => !live,
             Entry::Note(_) | Entry::Picture(_) | Entry::Proposal(_) => true,
-            Entry::Step { .. } | Entry::Moment(_) => open,
+            Entry::Step { .. } | Entry::Moment { .. } => open,
         };
         behind.iter().enumerate().filter(|(_, entry)| kept(entry)).map(|(at, entry)| (at, entry.clone())).collect()
     }
@@ -1019,7 +1022,7 @@ fn record_step(built: &mut Building, step: &Step, attached: Option<&Attached>, i
         }
         By::CompletionReview { .. } => {}
         By::Agent => built.step(&step.text, step.detail.as_ref()),
-        By::Moment => built.work.push(Entry::Moment(step.text.clone().into())),
+        By::Moment => built.work.push(Entry::Moment { text: step.text.clone().into(), detail: step.detail.clone() }),
         By::Compacted => {
             built.close(step.at, Stands::Done);
             let card = match &step.compacted {
@@ -1511,7 +1514,10 @@ mod tests {
         let Block::Work(work) = &blocks[1] else { panic!("live work") };
         assert_eq!(work.doing(), None, "the agent is thinking");
         assert_eq!(work.steps(), 2);
-        assert_eq!(work.shown(true).last(), Some(&(1, Entry::Moment("Attached tide.png".into()))));
+        assert_eq!(
+            work.shown(true).last(),
+            Some(&(1, Entry::Moment { text: "Attached tide.png".into(), detail: None }))
+        );
     }
 
     #[test]

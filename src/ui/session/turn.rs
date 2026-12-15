@@ -332,7 +332,7 @@ impl Line {
         match self {
             Line::Entry(Entry::Note(words)) if parse_executor_error(words).is_some() => Look::Error,
             Line::Entry(Entry::Note(_)) => Look::Words,
-            Line::Entry(Entry::Step { .. } | Entry::Moment(_)) => Look::Step,
+            Line::Entry(Entry::Step { .. } | Entry::Moment { .. }) => Look::Step,
             Line::Entry(Entry::Todos(_)) => Look::Todos,
             Line::Entry(Entry::Proposal(_)) => Look::Proposal,
             Line::Entry(Entry::Picture(_)) | Line::Pictures(_) => Look::Pictures,
@@ -343,7 +343,10 @@ impl Line {
     fn words(&self) -> SharedString {
         match self {
             Line::Entry(
-                Entry::Note(words) | Entry::Moment(words) | Entry::Step { text: words, .. } | Entry::Proposal(words),
+                Entry::Note(words)
+                | Entry::Moment { text: words, .. }
+                | Entry::Step { text: words, .. }
+                | Entry::Proposal(words),
             ) => words.clone(),
             Line::Entry(Entry::Picture(_) | Entry::Todos(_)) | Line::Pictures(_) | Line::Subagents(_) => {
                 SharedString::default()
@@ -475,10 +478,11 @@ where
                     }
                     d
                 }),
+                Line::Entry(Entry::Moment { detail, .. }) => detail.clone(),
                 _ => None,
             })
         };
-        let is_moment = line.with_untracked(|(_, line)| matches!(line, Line::Entry(Entry::Moment(_))));
+        let is_moment = line.with_untracked(|(_, line)| matches!(line, Line::Entry(Entry::Moment { .. })));
         let key = move || step_key(work_at, entry_at, detail().as_ref());
         let expanded = move || unfolded.step_open(&key());
         let on_toggle = move || unfolded.fold_step(untracked(key));

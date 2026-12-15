@@ -2,7 +2,7 @@ use std::{collections::HashMap, path::PathBuf};
 
 use alton_proto::{
     Changes, Chosen, Event, HandedFile, HostId, Item, MAX_DRAFT_BYTES, Point, Request, Seq, SessionDraft, SessionId,
-    SessionState, SessionSummary, Task,
+    SessionState, SessionSummary, StepDetail, Task,
 };
 use anyhow::{Context, Result, bail};
 use rusqlite::{Connection, OptionalExtension, Transaction, params};
@@ -411,11 +411,12 @@ impl Store {
         session: &SessionId,
         request: &str,
         said: &str,
+        detail: Option<StepDetail>,
         then: Then<'_>,
     ) -> Result<Option<(Vec<Timed>, Event)>> {
         let id = row(session)?;
         let tx = self.db.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
-        let Some(timed) = apply_request_answer(&tx, id, request, said, then)? else { return Ok(None) };
+        let Some(timed) = apply_request_answer(&tx, id, request, said, detail, then)? else { return Ok(None) };
         let event = changed(&tx, id)?;
         tx.commit()?;
         Ok(Some((timed, event)))
@@ -1268,6 +1269,7 @@ fn apply_request_answer(
     id: i64,
     request: &str,
     said: &str,
+    detail: Option<StepDetail>,
     then: Then<'_>,
 ) -> Result<Option<Vec<Timed>>> {
     let asked: Option<String> = tx
@@ -1283,7 +1285,7 @@ fn apply_request_answer(
         .plan
         .map(|text| Item::Proposal { text })
         .into_iter()
-        .chain([Item::Step { text: said.to_owned(), moment: true, detail: None }])
+        .chain([Item::Step { text: said.to_owned(), moment: true, detail }])
         .collect();
     let last = tx.query_row(
         "UPDATE sessions SET state = ?2, request = ?3, says = ?4, updated_ms = ?5, items = items + ?6
@@ -1299,7 +1301,11 @@ fn apply_request_answer(
 fn resolve_then_transition<'a>(said: &str, then: Then<'a>) -> Result<(&'static str, Option<String>, String)> {
     Ok(match then {
         Then::Asks(next, says) => ("waiting", Some(serde_json::to_string(next)?), says.to_owned()),
-        Then::GoesOn => ("running", None, format!("{said}. Going on")),
+        Then::GoesOn => {
+            let trimmed = said.trim_end();
+            let sep = if trimmed.ends_with(['.', '?', '!']) { " " } else { ". " };
+            ("running", None, format!("{trimmed}{sep}Going on"))
+        }
         Then::Rests(says) => ("done", None, says.to_owned()),
     })
 }

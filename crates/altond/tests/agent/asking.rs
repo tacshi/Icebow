@@ -23,7 +23,10 @@ fn what_the_agent_asks_reaches_every_device_and_the_first_answer_is_the_answer()
     assert_eq!(asked(&other_updates, &session), request);
     assert!(other.choose(&session, &request.id, "yes"));
     let steps = steps_when(&updates, |steps| !steps.is_empty());
-    assert_eq!(steps[0].text, "You chose \u{201c}Yes\u{201d}");
+    assert_eq!(steps[0].text, "You chose \u{201c}Yes\u{201d} \u{2014} npm install lru-cache");
+    let prompt = steps[0].detail.as_ref().and_then(|d| d.prompt.as_deref()).expect("resolved card prompt detail");
+    assert_eq!(prompt.title, "npm install lru-cache");
+    assert_eq!(prompt.choice.as_deref(), Some("Yes"));
     let done = ended(&updates, &session, SessionState::Done);
     assert_eq!((done.says.as_str(), done.request), ("I was told yes.", None));
     device.choose(&session, &request.id, "no");
@@ -374,8 +377,17 @@ fn the_agents_questions_are_asked_whole_and_the_answers_go_back_in_its_own_form(
     );
     assert!(heard.contains(r#""question_1":["Whitby","Staithes"]"#), "{heard}");
     let steps = steps_of(&updates, &session, |steps| steps.iter().any(|step| step.by == By::Moment));
-    let said = steps.iter().find(|step| step.by == By::Moment).map(|step| step.text.as_str());
-    assert_eq!(said, Some("You answered \u{201c}SQLite, for now\u{201d} and \u{201c}Whitby, Staithes\u{201d}"));
+    let moment = steps.iter().find(|step| step.by == By::Moment).expect("answered moment");
+    assert_eq!(
+        moment.text,
+        "You answered Database: \u{201c}SQLite, for now\u{201d} and Ports: \u{201c}Whitby, Staithes\u{201d}"
+    );
+    let prompt = moment.detail.as_ref().and_then(|d| d.prompt.as_deref()).expect("structured Q&A prompt");
+    assert_eq!(prompt.answers.len(), 2);
+    assert_eq!(prompt.answers[0].question, "Which database should hold the tide tables?");
+    assert_eq!(prompt.answers[0].answer, "SQLite, for now");
+    assert_eq!(prompt.answers[1].question, "Which ports should it chart?");
+    assert_eq!(prompt.answers[1].answer, "Whitby, Staithes");
 }
 
 #[test]
@@ -450,7 +462,13 @@ fn what_the_agent_asks_at_once_is_asked_in_turn_and_each_answer_goes_to_what_it_
         steps.iter().filter(|step| step.text.starts_with("You chose")).map(|step| step.text.clone()).collect()
     };
     let steps = steps_when(&updates, |steps| chose(steps).len() == 2);
-    assert_eq!(chose(&steps), ["You chose \u{201c}No\u{201d}", "You chose \u{201c}Yes\u{201d}"]);
+    assert_eq!(
+        chose(&steps),
+        [
+            "You chose \u{201c}No\u{201d} \u{2014} npm install lru-cache",
+            "You chose \u{201c}Yes\u{201d} \u{2014} cargo add serde"
+        ]
+    );
     assert_eq!(ended(&updates, &session, SessionState::Done).says, "I was told no, then yes.");
 }
 
