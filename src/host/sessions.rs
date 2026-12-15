@@ -86,9 +86,15 @@ impl Host {
 
     fn timeline_now(&self, session: &SessionSummary) -> Now {
         let fleeting = self.fleeting_signal(&session.id).get();
+        let has_live_tasks = session
+            .tasks
+            .iter()
+            .any(|task| matches!(task.state, alton_proto::TaskState::Running | alton_proto::TaskState::Paused));
         Now {
             live: session.state == SessionState::Running,
+            waiting: session.state == SessionState::Waiting,
             stopped: session.state == SessionState::Stopped,
+            has_live_tasks,
             begun_ms: session.created_ms,
             since_ms: session.since_ms,
             saying: fleeting.saying,

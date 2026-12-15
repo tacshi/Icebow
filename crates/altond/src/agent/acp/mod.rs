@@ -298,9 +298,24 @@ fn ended_on(plan: String, options: &[AgentOption], turn: u64) -> Did {
 impl Speaking {
     /// A turn about to be spoken, already knowing which background tasks it waits on.
     fn new(words: super::Words, tasks_waiting: Option<String>) -> Self {
-        let mut seen = shape::Turn::with_words(words);
+        Self::with_subagents(words, tasks_waiting, shape::RunningSubagents::default())
+    }
+
+    /// A turn about to be spoken, carrying any async subagents still running from earlier turns.
+    fn with_subagents(words: super::Words, tasks_waiting: Option<String>, carried: shape::RunningSubagents) -> Self {
+        let mut seen = shape::Turn::with_words_and_subagents(words, carried);
         drop(seen.set_tasks_waiting(tasks_waiting));
         Self { seen, ..Self::default() }
+    }
+
+    fn take_running_subagents(&mut self) -> shape::RunningSubagents {
+        self.seen.take_running_subagents()
+    }
+
+    fn finish_running_subagents(&mut self, turn: u64, did: &impl Fn(u64, Did)) {
+        for shown in self.seen.finish_running_subagents() {
+            did(turn, did_of(shown));
+        }
     }
 
     /// When throttled streamed words are due to be flushed.
@@ -581,6 +596,9 @@ struct Runner<F> {
     chosen: VecDeque<(String, String)>,
     choosing: Option<Choosing>,
     tasks: Tasks,
+    /// Running async subagents carried across turn boundaries so later polls, kills, or
+    /// `async_task_*` updates resolve their original timeline steps in place.
+    running_subagents: shape::RunningSubagents,
     ran: Ran,
     tool_calls: ToolCalls,
     waiting: VecDeque<Said>,
@@ -735,6 +753,10 @@ impl<F: Fn(u64, Did)> Runner<F> {
         self.tool_calls.clear();
         match std::mem::replace(&mut self.doing, Doing::Idle) {
             Doing::Prompted { turn, mut speaking, .. } | Doing::OnItsOwn { turn, mut speaking } => {
+                speaking.finish_running_subagents(turn, &self.did);
+                for shown in self.running_subagents.finish_all() {
+                    (self.did)(turn, did_of(shown));
+                }
                 let (message, plan) = speaking.end();
                 if !message.is_empty() {
                     (self.did)(turn, Did::Said(message));
@@ -748,6 +770,9 @@ impl<F: Fn(u64, Did)> Runner<F> {
                 self.steering.clear();
             }
             Doing::Compacting { turn, compaction_id, trigger, .. } => {
+                for shown in self.running_subagents.finish_all() {
+                    (self.did)(turn, did_of(shown));
+                }
                 self.start.words.clear();
                 (self.did)(
                     turn,
@@ -761,7 +786,11 @@ impl<F: Fn(u64, Did)> Runner<F> {
                 );
                 (self.did)(turn, Did::Stopped);
             }
-            Doing::Idle | Doing::Guessing { .. } => {}
+            Doing::Idle | Doing::Guessing { .. } => {
+                for shown in self.running_subagents.finish_all() {
+                    (self.did)(self.last, did_of(shown));
+                }
+            }
         }
         if timed_out {
             crate::host_log!(
@@ -792,6 +821,7 @@ impl<F: Fn(u64, Did)> Runner<F> {
         self.retried_model_turn = None;
         self.last_model_error = None;
         self.tool_calls.clear();
+        self.running_subagents.clear();
         for option in &mut self.options {
             option.current.clear();
         }
@@ -1025,7 +1055,11 @@ impl<F: Fn(u64, Did)> Runner<F> {
         self.plan_answered = false;
         self.tool_calls.clear();
         self.start.words.clear();
-        let speaking = Speaking::new(self.start.words.clone(), self.tasks.waiting_label());
+        let speaking = Speaking::with_subagents(
+            self.start.words.clone(),
+            self.tasks.waiting_label(),
+            std::mem::take(&mut self.running_subagents),
+        );
         self.doing = Doing::Prompted { turn: said.turn, wait: PromptWait::start(asked, is_v2), speaking };
         Ok(())
     }
@@ -1045,6 +1079,8 @@ impl<F: Fn(u64, Did)> Runner<F> {
         if self.steering.is_empty() {
             let turn = *turn;
             let (message, plan) = speaking.end();
+            let carried = speaking.take_running_subagents();
+            self.running_subagents = carried;
             self.active_said = None;
             self.last_replied = message.clone();
             (self.did)(turn, Did::Finished(message));
@@ -1129,13 +1165,18 @@ impl<F: Fn(u64, Did)> Runner<F> {
             Noticed::Woke(why) if can_wake => {
                 self.abandon_guess().await;
                 self.start.words.clear();
-                let speaking = Speaking::new(self.start.words.clone(), self.tasks.waiting_label());
+                let speaking = Speaking::with_subagents(
+                    self.start.words.clone(),
+                    self.tasks.waiting_label(),
+                    std::mem::take(&mut self.running_subagents),
+                );
                 self.doing = Doing::OnItsOwn { turn: self.last, speaking };
                 (self.did)(self.last, Did::Woke(why));
             }
             Noticed::Rested => {
                 if let Doing::OnItsOwn { turn, mut speaking } = std::mem::replace(&mut self.doing, Doing::Idle) {
                     let (message, plan) = speaking.end();
+                    self.running_subagents = speaking.take_running_subagents();
                     if let Some(exec_err) = alton_proto::session_error::parse_executor_error(&message) {
                         let why = self.executor_runtime_error_message(&exec_err);
                         (self.did)(turn, Did::Saying(String::new()));
@@ -1250,8 +1291,18 @@ impl<F: Fn(u64, Did)> Runner<F> {
             }
             Doing::Guessing { state: Guess::Asked(_) | Guess::WaitingIdle, seen, .. } if !aside => {
                 drop(seen.shown(update));
+                if !self.running_subagents.is_empty() {
+                    for shown in self.running_subagents.update(update) {
+                        (self.did)(self.last, did_of(shown));
+                    }
+                }
             }
             Doing::Guessing { turn, .. } => {
+                if !self.running_subagents.is_empty() {
+                    for shown in self.running_subagents.update(update) {
+                        (self.did)(self.last, did_of(shown));
+                    }
+                }
                 if let Some(own) = shape::predicted(update) {
                     let turn = *turn;
                     (self.did)(turn, Did::Next(own));
@@ -1259,6 +1310,11 @@ impl<F: Fn(u64, Did)> Runner<F> {
                 }
             }
             Doing::Idle => {
+                if !self.running_subagents.is_empty() {
+                    for shown in self.running_subagents.update(update) {
+                        (self.did)(self.last, did_of(shown));
+                    }
+                }
                 if let Some(own) = shape::predicted(update) {
                     (self.did)(self.last, Did::Next(own));
                 }
@@ -1685,6 +1741,9 @@ impl<F: Fn(u64, Did)> Runner<F> {
             session.wire.send(json!({ "jsonrpc": "2.0", "id": pending.asked, "result": called_off })).await?;
         }
         if !working {
+            for shown in self.running_subagents.finish_all() {
+                (self.did)(self.last, did_of(shown));
+            }
             return Ok(());
         }
         session.wire.notify("session/cancel", json!({ "sessionId": session.id })).await?;
@@ -1715,6 +1774,7 @@ pub(super) async fn run(
         chosen: VecDeque::new(),
         choosing: None,
         tasks: Tasks::default(),
+        running_subagents: shape::RunningSubagents::default(),
         ran: Ran::default(),
         tool_calls: ToolCalls::default(),
         waiting: VecDeque::new(),
@@ -2106,6 +2166,7 @@ mod tests {
             chosen: VecDeque::new(),
             choosing: None,
             tasks: Tasks::default(),
+            running_subagents: shape::RunningSubagents::default(),
             ran: Ran::default(),
             tool_calls: ToolCalls::default(),
             waiting: VecDeque::new(),
@@ -2186,6 +2247,7 @@ mod tests {
             chosen: VecDeque::new(),
             choosing: None,
             tasks: Tasks::default(),
+            running_subagents: shape::RunningSubagents::default(),
             ran: Ran::default(),
             tool_calls: ToolCalls::default(),
             waiting: VecDeque::new(),
@@ -2312,6 +2374,7 @@ mod tests {
             chosen: VecDeque::new(),
             choosing: None,
             tasks: Tasks::default(),
+            running_subagents: shape::RunningSubagents::default(),
             ran: Ran::default(),
             tool_calls: ToolCalls::default(),
             waiting: VecDeque::new(),

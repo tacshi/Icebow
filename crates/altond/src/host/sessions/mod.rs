@@ -1464,8 +1464,10 @@ impl Sessions {
         }
         let outcome = match did {
             Did::Step { text, detail, update } => {
+                let is_subagent_update = update && detail.as_ref().is_some_and(|d| d.subagent.is_some());
                 let says = (!update).then_some(text.as_str());
-                self.record(session, Item::Step { text: text.clone(), moment: false, detail }, says)
+                let item = Item::Step { text: text.clone(), moment: false, detail };
+                if is_subagent_update { self.record_any(session, item) } else { self.record(session, item, says) }
             }
             Did::Moment(text) => self.record(session, Item::Step { text, moment: true, detail: None }, None),
             Did::Said(text) => {
@@ -1919,6 +1921,14 @@ impl Sessions {
 
     pub(self) fn record(&self, session: &SessionId, item: Item, says: Option<&str>) -> Result<()> {
         if let Some((timed, event)) = self.store().append(session, &item, says)? {
+            self.tell(Change::Item { session: session.clone(), timed });
+            self.tell(Change::Shell(event));
+        }
+        Ok(())
+    }
+
+    pub(self) fn record_any(&self, session: &SessionId, item: Item) -> Result<()> {
+        if let Some((timed, event)) = self.store().append_any(session, &item)? {
             self.tell(Change::Item { session: session.clone(), timed });
             self.tell(Change::Shell(event));
         }
