@@ -134,6 +134,7 @@ impl Host {
     }
 
     fn hear_link(&self, link: Link) {
+        let prev_connected = self.link.with_untracked(|prev| *prev == Link::Connected);
         let back = link == Link::Connected;
         if back {
             self.shells.connected();
@@ -143,12 +144,18 @@ impl Host {
         }
         let known = link != Link::Connecting;
         let let_go = link == Link::Unpaired;
+        let retrying = matches!(link, Link::Connecting | Link::Unreachable | Link::Lost(_));
         if !back {
             self.transport.set(None);
             self.reset_tunnel_watch_streaks();
             self.reset_transient_on_disconnect();
         }
         self.link.set(link);
+        if back || let_go || !retrying {
+            self.clear_offline_grace();
+        } else if prev_connected {
+            self.arm_offline_grace();
+        }
         if let_go {
             self.forget();
             alton_link::ask_leave_to_look();

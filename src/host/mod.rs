@@ -367,7 +367,7 @@ pub(crate) struct Background {
     pub printed: Option<Printed>,
 }
 
-fn handle_lifecycle(client: Stored<Client>, away: Stored<bool>, behind: Stored<bool>, state: Lifecycle) {
+fn handle_lifecycle(host: Host, client: Stored<Client>, away: Stored<bool>, behind: Stored<bool>, state: Lifecycle) {
     match state {
         Lifecycle::Background => {
             away.with(|away| *away = true);
@@ -376,6 +376,9 @@ fn handle_lifecycle(client: Stored<Client>, away: Stored<bool>, behind: Stored<b
         Lifecycle::Inactive => behind.with(|behind| *behind = true),
         Lifecycle::Active => {
             if away.replace(false) {
+                if !untracked(|| host.connected()) {
+                    host.arm_offline_grace();
+                }
                 client.with(|client| client.awake());
             }
             if behind.replace(false) {
@@ -387,15 +390,18 @@ fn handle_lifecycle(client: Stored<Client>, away: Stored<bool>, behind: Stored<b
 
 /// Opens the way to the host again when Alton comes back from the background or a sleep, and tells
 /// the host whenever Alton comes to the front, so it looks at once for work merged meanwhile.
-fn awake_on_return(client: Stored<Client>, ended: Signal<bool>) {
+fn awake_on_return(host: Host, client: Stored<Client>, ended: Signal<bool>) {
     let (away, behind) = (stored(false), stored(false));
     effect(move || {
         if !ended.get_untracked() {
-            handle_lifecycle(client, away, behind, lifecycle());
+            handle_lifecycle(host, client, away, behind, lifecycle());
         }
     });
     effect(move || {
         if !ended.get_untracked() && wake_count() > 0 {
+            if !untracked(|| host.connected()) {
+                host.arm_offline_grace();
+            }
             client.with(|client| client.awake());
         }
     });
@@ -771,9 +777,17 @@ pub(crate) struct PluginAnswerEntry {
     pub result: Result<serde_json::Value, String>,
 }
 
+/// Grace period during which an unreachable computer shows an active connecting spinner on
+/// secondary surfaces (offline peer strip, machine pickers, empty-screen recovery) before settling
+/// into a quiet offline state while retries continue in the background.
+const OFFLINE_SETTLE_DELAY: Duration = Duration::from_secs(10);
+
 #[derive(Clone, Copy)]
 pub(crate) struct Host {
     link: Signal<Link>,
+    offline_settled: Signal<bool>,
+    offline_gen: Stored<u64>,
+    offline_timer_enabled: bool,
     transport: Signal<Option<alton_client::Transport>>,
     sessions: Signal<Vec<SessionSummary>>,
     session_by_id: Stored<HashMap<SessionId, Signal<Option<SessionSummary>>>>,
@@ -928,6 +942,9 @@ impl Host {
                 source_query_seq: signal(0),
                 role_invoked: signal(None),
                 link: signal(Link::Connecting),
+                offline_settled: signal(false),
+                offline_gen: stored(0),
+                offline_timer_enabled: listen,
                 transport: signal(None),
                 sessions: signal(Vec::new()),
                 session_by_id: stored(HashMap::new()),
@@ -1014,11 +1031,12 @@ impl Host {
                 root_owner,
             };
             if listen {
+                host.arm_offline_grace();
                 host.spawn_update_loop(updates);
             }
             host.spawn_clock_loop();
             if listen {
-                awake_on_return(client, host.ended);
+                awake_on_return(host, client, host.ended);
             }
             host.ask_branches_when_chosen();
             host
@@ -1232,6 +1250,45 @@ impl Host {
 
     pub(crate) fn link(&self) -> Link {
         self.link.get()
+    }
+
+    /// True once a disconnected host has remained unreachable past [`OFFLINE_SETTLE_DELAY`].
+    pub(crate) fn offline_settled(&self) -> bool {
+        self.offline_settled.get()
+    }
+
+    #[cfg(test)]
+    pub(crate) fn set_offline_settled_for_test(&self, settled: bool) {
+        self.offline_settled.set(settled);
+    }
+
+    pub(crate) fn arm_offline_grace(self) {
+        let epoch = self.offline_gen.with(|g| {
+            *g = g.wrapping_add(1);
+            *g
+        });
+        let _ = self.offline_settled.try_set(false);
+        if !self.offline_timer_enabled {
+            return;
+        }
+        set_timeout(OFFLINE_SETTLE_DELAY, move || {
+            let still_current = self.offline_gen.try_with(|g| *g == epoch) == Some(true);
+            let active = still_current
+                && !self.ended.get_untracked()
+                && self
+                    .link
+                    .with_untracked(|link| matches!(link, Link::Connecting | Link::Unreachable | Link::Lost(_)));
+            if active {
+                let _ = self.offline_settled.try_set(true);
+            }
+        });
+    }
+
+    pub(crate) fn clear_offline_grace(self) {
+        let _ = self.offline_gen.try_with(|g| {
+            *g = g.wrapping_add(1);
+        });
+        let _ = self.offline_settled.try_set(false);
     }
 
     pub(crate) fn transport(&self) -> Option<alton_client::Transport> {

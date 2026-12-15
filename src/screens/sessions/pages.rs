@@ -14,8 +14,8 @@ use super::super::{
 use super::{
     bars::Bars,
     chrome::{
-        Showing, WhereListed, agents_quota, any_rex_shown, effective_sidebar_tab, link_note, on_computer, showing,
-        sidebar_tab_bar,
+        Showing, WhereListed, agents_quota, any_rex_shown, effective_sidebar_tab, link_note, offline_peers_banner,
+        on_computer, showing, sidebar_tab_bar,
     },
     feed::{opened, page_session_id},
     inbox::inbox,
@@ -28,9 +28,9 @@ use crate::{
     scanner::scans,
     timeline,
     ui::{
-        ChatMachine, LineField, STRONG, Size, TILE, Type, Variant, button, column_list, home, home_around_line,
-        just_chat_row, label, listing_with, note, notice, pairing, panes, path_line, picked_tile_row, project_mark,
-        row_button, rule, search_field, side_search_with, stack, stacked, suggestion, waiting,
+        ChatMachine, LineField, STRONG, Size, TILE, Type, Variant, button, column_list, connecting_notice, home,
+        home_around_line, just_chat_row, label, listing_with, note, notice, pairing, panes, path_line, picked_tile_row,
+        project_mark, row_button, rule, search_field, side_search_with, stack, stacked, suggestion, waiting,
     },
 };
 
@@ -67,8 +67,9 @@ fn search_head(desk: Desk, finder: ElementRef) -> impl IntoElement {
 }
 
 /// Above the sessions on a phone or a tablet: the quiet search field, always at the top
-/// (the `Sessions | Rex` switcher lives in the system navigation bar).
-pub(super) fn quiet_head(desk: Desk, finder: ElementRef, rex_open: rex::Open) -> impl IntoElement {
+/// (the `Sessions | Rex` switcher lives in the system navigation bar), and (when not searching)
+/// the quiet offline-computer strip if any paired peer is offline while another is connected.
+pub(super) fn quiet_head(desk: Desk, finder: ElementRef, rex_open: rex::Open, settings_open: Open) -> impl IntoElement {
     let typed = move || desk.searching().unwrap_or_default();
     let placeholder = move || {
         if effective_sidebar_tab(desk, rex_open) == rex::SidebarTab::Rex {
@@ -92,7 +93,8 @@ pub(super) fn quiet_head(desk: Desk, finder: ElementRef, rex_open: rex::Open) ->
         move |typed| desk.set_search(Some(typed)),
         move || desk.set_search(None),
     );
-    view().mt_1().mb_1p5().child(search)
+    let peers = when(move || desk.searching().is_none(), move || offline_peers_banner(desk, settings_open));
+    view().gap_1p5().mt_1().mb_1p5().child(search).child(peers)
 }
 
 const TRY: [&str; 3] = [
@@ -100,6 +102,47 @@ const TRY: [&str; 3] = [
     "Find the largest files in my Downloads folder",
     "Summarise the PDFs in my Documents folder",
 ];
+
+pub(super) fn connecting_headline(names: &[&str]) -> SharedString {
+    match names {
+        [] => "Connecting\u{2026}".into(),
+        [only] if !only.is_empty() => format!("Connecting to {only}\u{2026}").into(),
+        [_] => "Connecting\u{2026}".into(),
+        [_, _, ..] => "Connecting to your computers\u{2026}".into(),
+    }
+}
+
+fn connecting_page(desk: Desk, host: Host, settings_open: Open) -> AnyElement {
+    let offline_hosts = move || -> Vec<Host> {
+        let paired: Vec<Host> = desk.hosts().into_iter().filter(|h| h.has_host() && !h.connected()).collect();
+        if paired.is_empty() { vec![host] } else { paired }
+    };
+    let headline = move || {
+        let hosts = offline_hosts();
+        let names: Vec<SharedString> = hosts.into_iter().map(|h| h.host_name().unwrap_or_default()).collect();
+        let refs: Vec<&str> = names.iter().map(SharedString::as_str).collect();
+        connecting_headline(&refs)
+    };
+    let peers = move || -> Vec<(SharedString, bool)> {
+        offline_hosts().into_iter().map(|h| (h.computer_name(), h.offline_settled())).collect()
+    };
+    let settled = move || {
+        let hosts = offline_hosts();
+        !hosts.is_empty() && hosts.into_iter().all(|h| h.offline_settled())
+    };
+    let settled_note = move || -> SharedString {
+        if offline_hosts().len() > 1 {
+            "Still trying. They may be asleep or on another network.".into()
+        } else {
+            "Still trying. It may be asleep or on another network.".into()
+        }
+    };
+    connecting_notice(headline, peers, settled, settled_note, move || {
+        button(Variant::Default, Size::Md, "Add another computer")
+            .on_press(move || settings_open.set(Some(settings::PAIRED)))
+    })
+    .into_element()
+}
 
 fn nothing(
     desk: Desk,
@@ -110,7 +153,8 @@ fn nothing(
     showing: Showing,
 ) -> AnyElement {
     match showing {
-        Showing::Sessions | Showing::Reaching => view().flex_1().into_element(),
+        Showing::Sessions => view().flex_1().into_element(),
+        Showing::Reaching => connecting_page(desk, host, settings_open),
         Showing::Nothing => {
             let offer = move |says: &'static str| {
                 suggestion(says).self_center().on_press(move || {
@@ -191,14 +235,6 @@ fn nothing(
             )
             .into_element()
         }
-        Showing::Unreachable => notice(
-            "Your computer is out of reach",
-            "This device is paired with a computer that does not answer. It may be asleep, or on another network. \
-             Alton keeps trying.",
-            button(Variant::Default, Size::Md, "Add another computer")
-                .on_press(move || settings_open.set(Some(settings::PAIRED))),
-        )
-        .into_element(),
     }
 }
 
@@ -231,16 +267,18 @@ pub(super) fn column(
             return untracked(|| {
                 let (groups, folds) = inbox(desk, rex_open);
                 let head = if bars.is_some() {
-                    quiet_head(desk, finder, rex_open).into_element()
+                    quiet_head(desk, finder, rex_open, settings_open).into_element()
                 } else {
                     let tabs =
                         when(move || any_rex_shown(desk), move || view().mt_1().child(sidebar_tab_bar(desk, rex_open)));
                     let search = search_head(desk, finder);
+                    let peers =
+                        when(move || desk.searching().is_none(), move || offline_peers_banner(desk, settings_open));
                     let quota = when(
                         move || desk.searching().is_none() && desk.prefs().quota_strip(),
                         move || view().pb_1().child(agents_quota(desk, false)),
                     );
-                    view().gap_1p5().child(tabs).child(search).child(quota).into_element()
+                    view().gap_1p5().child(tabs).child(search).child(peers).child(quota).into_element()
                 };
                 column_list(head, groups, folds).into_element()
             });
@@ -480,7 +518,7 @@ fn start(desk: Desk, field: LineField) -> impl IntoElement {
                 key: host.key(),
                 name: host.computer_name(),
                 here: host.connected(),
-                says: link_note(desk, &host.link()).into(),
+                says: link_note(desk, &host.link(), host.offline_settled()).into(),
                 chosen: host == current,
             })
             .collect::<Vec<_>>()

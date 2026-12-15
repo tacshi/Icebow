@@ -270,28 +270,40 @@ pub fn live_screen(ink: Ink, size: f32) -> View {
 
 const CRISP_RING_TRACK_SVG: &str = r#"<circle cx="12" cy="12" r="9"/>"#;
 
-/// Crisp `1.75px`-stroke rotating ring indicator (faint track + spinning `Icon::Arc`), used for
-/// active todo rows and live subagent rows so they match the timeline's geometric stroke icons.
-/// Settles to a static arc in `ink` under reduced motion.
-pub fn crisp_ring(ink: Ink, size: f32) -> View {
-    let slot = view().relative().size(px(size)).flex_shrink_0().items_center().justify_center();
+fn ring_with(color: impl Fn() -> AdaptiveColor + Copy + 'static, size: f32) -> View {
+    let slot = view()
+        .relative()
+        .size(px(size))
+        .flex_shrink_0()
+        .items_center()
+        .justify_center()
+        .accessibility_elements_hidden(true);
     let track = view()
         .absolute()
         .inset_0()
         .items_center()
         .justify_center()
-        .text_color(move || tokens::ink(ink).opacity(0.22))
+        .text_color(move || color().opacity(0.22))
         .child(svg_layer(CRISP_RING_TRACK_SVG, size));
     if reduce_motion() {
-        return slot
-            .child(track)
-            .child(view().size(px(size)).text_color(move || tokens::ink(ink)).child(icon(Icon::Arc, size)));
+        return slot.child(track).child(view().size(px(size)).text_color(color).child(icon(Icon::Arc, size)));
     }
     let spin = motion();
     let _ = spin.play(MotionPreset::Spin);
-    slot.child(track).child(
-        view().bind_motion(&spin).size(px(size)).text_color(move || tokens::ink(ink)).child(icon(Icon::Arc, size)),
-    )
+    slot.child(track).child(view().bind_motion(&spin).size(px(size)).text_color(color).child(icon(Icon::Arc, size)))
+}
+
+/// Crisp `1.75px`-stroke rotating ring indicator (faint track + spinning `Icon::Arc`), used for
+/// active todo rows and live subagent rows so they match the timeline's geometric stroke icons.
+/// Settles to a static arc in `ink` under reduced motion.
+pub fn crisp_ring(ink: Ink, size: f32) -> View {
+    ring_with(move || tokens::ink(ink), size)
+}
+
+/// Calm neutral rotating ring in `muted_foreground`, used for connecting/reconnecting states
+/// across navigation bars, offline peer strips, and cold-launch views.
+pub fn muted_ring(size: f32) -> View {
+    ring_with(|| theme().muted_foreground, size)
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -323,7 +335,18 @@ pub fn computer_glyph(reach: impl Fn() -> Reach + Copy + 'static, size: f32) -> 
 
 const SCREEN_MIDDLE: f32 = 10.0 / 24.0;
 
-pub fn away_mark(says: impl Fn() -> SharedString + Copy + 'static) -> View {
+pub fn away_mark(
+    says: impl Fn() -> SharedString + Copy + 'static,
+    loading: impl Fn() -> bool + Copy + 'static,
+) -> View {
+    let is_loading = computed(loading);
+    let glyph = dynamic(move || {
+        if is_loading.get() {
+            untracked(|| muted_ring(13.0))
+        } else {
+            untracked(|| computer_glyph(|| Reach::Away, 16.0))
+        }
+    });
     view()
         .flex_row()
         .flex_shrink(1.0)
@@ -333,13 +356,73 @@ pub fn away_mark(says: impl Fn() -> SharedString + Copy + 'static) -> View {
         .px_1()
         .accessible(true)
         .label(says)
-        .child(view().flex_shrink_0().child(computer_glyph(|| Reach::Away, 16.0)))
+        .child(view().flex_shrink_0().child(glyph))
         .child(
             label(says, Type::Step)
                 .number_of_lines(1)
                 .flex_shrink(1.0)
                 .min_w(px(0.0))
                 .text_color(|| theme().muted_foreground),
+        )
+}
+
+/// Quiet tappable strip naming offline paired computer(s) while at least one other computer is
+/// connected. Shows a calm spinner during initial reconnect, then settles to a static dimmed
+/// computer glyph once past the grace period.
+pub fn offline_peers_strip(
+    says: impl Fn() -> SharedString + Copy + 'static,
+    settled: impl Fn() -> bool + Copy + 'static,
+    on_press: impl Fn() + Copy + 'static,
+) -> impl IntoElement {
+    let is_settled = computed(settled);
+    let leading = dynamic(move || {
+        if is_settled.get() {
+            untracked(|| computer_glyph(|| Reach::Away, 14.0))
+        } else {
+            untracked(|| muted_ring(12.0))
+        }
+    });
+    nsh_base::button()
+        .w_full()
+        .flex_row()
+        .items_center()
+        .justify_between()
+        .gap_2()
+        .px_2p5()
+        .py_1p5()
+        .rounded(|| tokens::corner(tokens::Corner::Medium))
+        .bg(|| theme().muted)
+        .transition_all()
+        .duration(motion::INSTANT)
+        .ease_out()
+        .hover(|s| s.bg(|| theme().accent))
+        .active(|s| s.bg(|| theme().border))
+        .focus_visible(super::button::focus_ring)
+        .test_id("offline-peers-strip")
+        .accessibility_label(move || Some(SharedString::from(format!("{}, open Computers settings", says()))))
+        .on_press(on_press)
+        .child(
+            view()
+                .flex_row()
+                .flex_1()
+                .min_w(px(0.0))
+                .items_center()
+                .gap_1p5()
+                .child(view().flex_shrink_0().child(leading))
+                .child(
+                    label(says, Type::Meta)
+                        .number_of_lines(1)
+                        .flex_shrink(1.0)
+                        .min_w(px(0.0))
+                        .text_color(|| theme().muted_foreground),
+                ),
+        )
+        .child(
+            view()
+                .flex_shrink_0()
+                .text_color(|| theme().muted_foreground)
+                .opacity(0.65)
+                .child(icon(Icon::ChevronRight, 12.0)),
         )
 }
 
