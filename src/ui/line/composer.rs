@@ -74,6 +74,10 @@ pub struct LineField {
     returns: Signal<bool>,
     mounted: Signal<bool>,
     wants_focus: Signal<bool>,
+    /// How many lists of offers (`@` mentions, `/` commands) show under the Line now.
+    offering: Signal<u32>,
+    /// Counts software keyboard returns taken to pick the chosen offer.
+    soft_picked: Signal<u64>,
 }
 
 impl Default for LineField {
@@ -88,6 +92,8 @@ impl Default for LineField {
             returns: signal(false),
             mounted: signal(false),
             wants_focus: signal(false),
+            offering: signal(0),
+            soft_picked: signal(0),
         }
     }
 }
@@ -198,6 +204,23 @@ impl LineField {
                 untracked(&bind);
             }
         });
+    }
+
+    /// A list of offers shows under the Line for as long as the calling scope lives: while one
+    /// does, a software keyboard's return picks the chosen offer instead of adding a new line.
+    pub(super) fn offers_shown(&self) {
+        let offering = self.offering;
+        offering.update(|n| *n += 1);
+        cleanup(move || {
+            if let Some(n) = untracked(|| offering.try_get()) {
+                let _ = offering.try_set(n.saturating_sub(1));
+            }
+        });
+    }
+
+    /// Counts software keyboard returns that asked to pick the chosen offer.
+    pub(super) fn soft_picked(&self) -> u64 {
+        self.soft_picked.get()
     }
 
     /// The keyboard went to another view (the terminal) while something covered the Line: it
@@ -729,6 +752,9 @@ impl PluginSpec for WatchTypedSpace {
 
 struct SubmitOnEnter {
     returned: Signal<u64>,
+    /// Lists of offers showing: a software return picks from them rather than adding a line.
+    offering: Signal<u32>,
+    soft_picked: Signal<u64>,
 }
 
 impl PluginSpec for SubmitOnEnter {
@@ -738,8 +764,17 @@ impl PluginSpec for SubmitOnEnter {
 
     fn handle_key_down(&self, _state: &EditorState, event: &KeyEvent, _dispatch: &mut dyn FnMut(Transaction)) -> bool {
         let plain = !(event.mod_key || event.ctrl || event.alt || event.meta || event.shift);
-        if event.key == "Enter" && plain && !event.soft {
+        if event.key != "Enter" || !plain {
+            return false;
+        }
+        if !event.soft {
             self.returned.update(|times| *times += 1);
+            return true;
+        }
+        // A software keyboard's return adds a new line, unless an offer list is up: then it
+        // picks the chosen offer, as Enter does on a hardware keyboard.
+        if self.offering.get_untracked() > 0 {
+            self.soft_picked.update(|times| *times += 1);
             return true;
         }
         false
@@ -774,6 +809,7 @@ impl PluginSpec for AcceptOnDoubleClick {
 
 fn session(
     returned: Signal<u64>,
+    offers: (Signal<u32>, Signal<u64>),
     chose_files: Signal<u64>,
     accept_on_double_click: Option<(Signal<bool>, Signal<u64>)>,
     typed_space: Arc<AtomicBool>,
@@ -784,7 +820,7 @@ fn session(
         kit.keymap().into_iter().filter(|(key, _)| key == "Enter").map(|(_, command)| command).collect();
     let bindings = vec![("Mod-u".to_owned(), counts(chose_files)), ("Shift-Enter".to_owned(), chain_commands(enters))];
     let mut plugins: Vec<Plugin> = vec![
-        Arc::new(SubmitOnEnter { returned }),
+        Arc::new(SubmitOnEnter { returned, offering: offers.0, soft_picked: offers.1 }),
         Arc::new(WatchTypedSpace { flag: typed_space }),
         keymap(bindings),
         spell::plugin(),
@@ -920,7 +956,13 @@ impl Composer {
         let chip_layout = ChipSurface::provide();
         let accept_on_double_click = is_desktop().then_some((has_prediction, accepted_prediction));
         let typed_space = Arc::new(AtomicBool::new(false));
-        let session = session(returned, chose_files, accept_on_double_click, typed_space.clone());
+        let session = session(
+            returned,
+            (handle.offering, handle.soft_picked),
+            chose_files,
+            accept_on_double_click,
+            typed_space.clone(),
+        );
         let checker = Rc::new(spell::Checker::new());
         let alive = Rc::new(Cell::new(true));
         let spell_gen = Rc::new(Cell::new(0u64));
