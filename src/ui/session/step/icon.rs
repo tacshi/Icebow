@@ -333,6 +333,7 @@ fn classify_text(text: &str) -> StepGlyphKind {
     // Web / fetch / live preview (checked before Read so "Inspecting preview DOM…" maps to Web)
     if text.starts_with("Fetching")
         || text.starts_with("Fetch ")
+        || text.starts_with("Searching web")
         || text.starts_with("Web ")
         || text.starts_with("Browse ")
         || text.starts_with("Opening live dev preview")
@@ -370,7 +371,13 @@ fn classify_text(text: &str) -> StepGlyphKind {
     }
 
     // Read
-    if text.starts_with("Reading\u{2026}") || text.starts_with("Reading...") || text.starts_with("Reading CI logs") {
+    if text.starts_with("Reading\u{2026}")
+        || text.starts_with("Reading...")
+        || text.starts_with("Reading CI logs")
+        || text.starts_with("Loading skill")
+        || text.starts_with("Load skill")
+        || text.starts_with("Loaded skill")
+    {
         return StepGlyphKind::Read;
     }
 
@@ -1105,6 +1112,10 @@ mod tests {
         let auto_detail = StepDetail { kind: Some(StepKind::Automation), ..StepDetail::default() };
         assert_eq!(classify_step("Updated nightly digest", Some(&auto_detail), false), StepGlyphKind::Automation);
         assert_eq!(StepGlyphKind::Automation.resting_icon(), Some(Icon::Refresh));
+        // OpenCode skill and web search fallbacks
+        assert_eq!(classify_step("Load skill android-reverse-engineering", None, false), StepGlyphKind::Read);
+        assert_eq!(classify_step("Loading skill\u{2026}", None, false), StepGlyphKind::Read);
+        assert_eq!(classify_step("Searching web\u{2026}", None, false), StepGlyphKind::Web);
     }
 
     #[test]

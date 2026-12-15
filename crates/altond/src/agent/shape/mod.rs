@@ -9,7 +9,7 @@ mod subagent;
 #[cfg(test)]
 mod tests;
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 use alton_proto::{CompactionStatus, CompactionTrigger, StepDetail, StepKind, StepStatus, Todo, TodoState};
 use serde_json::{Value, json};
@@ -57,6 +57,9 @@ pub(super) enum Shown {
 #[derive(Default)]
 pub(super) struct Turn {
     calls: HashMap<String, Call>,
+    /// Tool call IDs belonging to todo-list tools (`update_steps`, `todowrite`) whose follow-up
+    /// updates may omit `name`/`title` and should stay folded into `Shown::Todos` rather than steps.
+    todo_calls: HashSet<String>,
     doing: String,
     listed: Vec<Todo>,
     /// Active ACP `planId` backing `listed` when populated via `plan_update` (`type: "items"`).
@@ -242,16 +245,39 @@ fn parse_plan_entries(entries: &[Value]) -> Vec<Todo> {
     entries.iter().filter_map(item).collect()
 }
 
-/// Antigravity keeps its to-do list with a tool of its own, `update_steps`, each call of which
-/// carries the whole list: such a call is read as ACP's plan update, which carries to-dos, and is
-/// never a step.
-fn steps_as_todos(update: &Value) -> Option<Value> {
+/// Antigravity (`update_steps`) and OpenCode (`todowrite`) keep their to-do lists with a tool of
+/// their own, each call carrying the whole list: such calls are read as ACP's plan update, which
+/// carries to-dos, and are never steps.
+fn is_todo_tool_call(update: &Value, known_todo: bool) -> bool {
     let call = matches!(update["sessionUpdate"].as_str(), Some("tool_call" | "tool_call_update"));
-    (call && update["name"] == "update_steps").then(|| {
-        let entry = |step: &Value| json!({ "content": step["title"], "status": step["status"] });
-        let entries = update["rawInput"]["steps"].as_array().map(|steps| steps.iter().map(entry).collect::<Vec<_>>());
-        json!({ "sessionUpdate": "plan", "entries": entries })
-    })
+    if !call {
+        return false;
+    }
+    if known_todo {
+        return true;
+    }
+    let name = update["name"].as_str().unwrap_or_default().trim();
+    if matches!(name, "update_steps" | "todo_write" | "update_todo") || name.eq_ignore_ascii_case("todowrite") {
+        return true;
+    }
+    let title = update["title"].as_str().unwrap_or_default().trim();
+    let bare = update["_meta"]["opencode/child-session"]["title"]
+        .as_str()
+        .and_then(|prefix| title.strip_prefix(prefix)?.strip_prefix(": "))
+        .unwrap_or(title)
+        .trim();
+    bare.eq_ignore_ascii_case("todowrite") || matches!(bare, "todo_write" | "update_todo")
+}
+
+fn todo_entries_from_call(update: &Value) -> Option<Vec<Value>> {
+    if let Some(steps) = update["rawInput"]["steps"].as_array() {
+        return Some(steps.iter().map(|step| json!({ "content": step["title"], "status": step["status"] })).collect());
+    }
+    let todos = update["rawInput"]["todos"]
+        .as_array()
+        .or_else(|| update["args"]["todos"].as_array())
+        .or_else(|| update["rawOutput"]["metadata"]["todos"].as_array())?;
+    Some(todos.iter().map(|todo| json!({ "content": todo["content"], "status": todo["status"] })).collect())
 }
 
 /// The plan Antigravity writes for the person to review, its implementation plan: a file of its
@@ -278,8 +304,20 @@ impl Turn {
         self.message.snapshot()
     }
 
+    fn steps_as_todos(&mut self, update: &Value) -> Option<Value> {
+        let id = update["toolCallId"].as_str();
+        let known = id.is_some_and(|id| self.todo_calls.contains(id));
+        if !is_todo_tool_call(update, known) {
+            return None;
+        }
+        if let Some(id) = id {
+            self.todo_calls.insert(id.to_owned());
+        }
+        Some(json!({ "sessionUpdate": "plan", "entries": todo_entries_from_call(update) }))
+    }
+
     pub(super) fn shown(&mut self, update: &Value) -> Vec<Shown> {
-        let as_todos = steps_as_todos(update);
+        let as_todos = self.steps_as_todos(update);
         let update = as_todos.as_ref().unwrap_or(update);
         let kind = update["sessionUpdate"].as_str().unwrap_or_default();
         if matches!(kind, "agent_message_chunk" | "agent_message") {

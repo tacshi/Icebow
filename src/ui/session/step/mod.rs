@@ -5,7 +5,7 @@ mod icon;
 
 use std::time::Duration;
 
-use alton_proto::{StepDetail, StepFile, StepStatus};
+use alton_proto::{StepDetail, StepFile, StepKind, StepStatus};
 use nsh_base::theme;
 use nsh_core::prelude::*;
 
@@ -183,6 +183,16 @@ fn leading_verb(text: &str) -> Option<&str> {
     (!rest.trim().is_empty() && FILE_VERBS.contains(&first)).then_some(first)
 }
 
+fn prefixed_file_verb(text: &str) -> Option<String> {
+    let (prefix, rest) = text.split_once(": ")?;
+    let prefix = prefix.trim();
+    if prefix.is_empty() {
+        return None;
+    }
+    let verb = leading_verb(rest.trim())?;
+    Some(format!("{prefix}: {verb}"))
+}
+
 /// Resolves a step's clickable file reference either from structured `StepDetail::file` or, for
 /// legacy persisted steps, by parsing `<Verb> <path>[#Lstart-end]` from `text`.
 pub(super) fn step_file_parts(text: &str, detail: Option<&StepDetail>) -> Option<StepFileParts> {
@@ -192,11 +202,19 @@ pub(super) fn step_file_parts(text: &str, detail: Option<&StepDetail>) -> Option
         if path.is_empty() {
             return None;
         }
-        let verb = leading_verb(head).unwrap_or("File");
+        let verb = leading_verb(head)
+            .map(str::to_owned)
+            .or_else(|| prefixed_file_verb(head))
+            .or_else(|| match detail.and_then(|d| d.kind) {
+                Some(StepKind::Read) => Some("Read".to_owned()),
+                Some(StepKind::Edit) => Some("Edit".to_owned()),
+                _ => None,
+            })
+            .unwrap_or_else(|| "File".to_owned());
         let display = short_file_name(path);
         let lines = file.lines.map(|range| SharedString::from(format_line_badge(range)));
         return Some(StepFileParts {
-            verb: SharedString::from(verb.to_owned()),
+            verb: SharedString::from(verb),
             display: SharedString::from(display),
             lines,
             target: SharedString::from(file.target()),
@@ -764,6 +782,22 @@ mod tests {
         assert_eq!(mod_parts.display.as_str(), "session/mod.rs");
         assert_eq!(mod_parts.lines.as_deref(), Some("#L42"));
         assert_eq!(mod_parts.target.as_str(), "src/ui/session/mod.rs#L42");
+
+        // Legacy persisted OpenCode steps with bare `"read"` / `"API.md"` fall back to `StepKind` verb.
+        let legacy_read = StepDetail {
+            id: "oc1".into(),
+            kind: Some(StepKind::Read),
+            file: Some(StepFile { path: "/repo/API.md".into(), lines: None }),
+            ..StepDetail::default()
+        };
+        let legacy_parts = step_file_parts("read", Some(&legacy_read)).unwrap();
+        assert_eq!(legacy_parts.verb.as_str(), "Read");
+        assert_eq!(legacy_parts.display.as_str(), "API.md");
+
+        // Projected OpenCode child-session file steps keep their child prefix and verb.
+        let child_parts = step_file_parts("Explore: Read API.md", Some(&legacy_read)).unwrap();
+        assert_eq!(child_parts.verb.as_str(), "Explore: Read");
+        assert_eq!(child_parts.display.as_str(), "API.md");
     }
 
     #[test]
