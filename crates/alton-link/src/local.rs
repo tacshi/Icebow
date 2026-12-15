@@ -6,7 +6,7 @@ use std::{
     time::Duration,
 };
 
-use alton_proto::HostId;
+use alton_proto::{Frame, Hello, HostId, Reader, try_encode_wire};
 use anyhow::{Context, Result, bail};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 
@@ -93,12 +93,25 @@ fn lock_file(home: &Path) -> PathBuf {
     home.join("altond.lock")
 }
 
-struct LocalLock {
+fn ensure_home_dir(home: &Path) -> Result<()> {
+    std::fs::create_dir_all(home).with_context(|| format!("could not make {}", home.display()))?;
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(home, std::fs::Permissions::from_mode(0o700))?;
+    }
+    Ok(())
+}
+
+/// Exclusive process-level lock on `<home>/altond.lock` held for the full lifetime of a running
+/// host (from before `Host::open` through final `Host::shutdown` and PID cleanup).
+pub struct LocalLock {
     _file: std::fs::File,
 }
 
 impl LocalLock {
-    fn acquire(home: &Path) -> Result<Self> {
+    pub fn acquire(home: &Path) -> Result<Self> {
+        ensure_home_dir(home)?;
         let path = lock_file(home);
 
         #[cfg(unix)]
@@ -153,6 +166,52 @@ impl LocalLock {
 
         Ok(Self { _file: file })
     }
+
+    /// Returns `true` when another process currently holds `<home>/altond.lock`.
+    /// Never creates `<home>` or `<home>/altond.lock` if they do not exist yet.
+    pub fn is_held(home: &Path) -> bool {
+        let path = lock_file(home);
+        if !path.exists() {
+            return false;
+        }
+        #[cfg(unix)]
+        {
+            use std::os::unix::io::AsRawFd;
+            let Ok(file) = std::fs::OpenOptions::new().read(true).write(true).open(&path) else {
+                return false;
+            };
+            let rc = unsafe { libc::flock(file.as_raw_fd(), libc::LOCK_EX | libc::LOCK_NB) };
+            if rc == 0 {
+                let _ = unsafe { libc::flock(file.as_raw_fd(), libc::LOCK_UN) };
+                false
+            } else {
+                let err = std::io::Error::last_os_error();
+                err.raw_os_error() == Some(libc::EWOULDBLOCK) || err.raw_os_error() == Some(libc::EAGAIN)
+            }
+        }
+        #[cfg(windows)]
+        {
+            use std::os::windows::fs::OpenOptionsExt;
+            match std::fs::OpenOptions::new().read(true).write(true).share_mode(0).open(&path) {
+                Ok(_) => false,
+                Err(err) => err.raw_os_error() == Some(32) || err.raw_os_error() == Some(33),
+            }
+        }
+        #[cfg(not(any(unix, windows)))]
+        {
+            false
+        }
+    }
+}
+
+struct CleanupPath(Option<PathBuf>);
+
+impl Drop for CleanupPath {
+    fn drop(&mut self) {
+        if let Some(path) = self.0.take() {
+            let _ = std::fs::remove_file(path);
+        }
+    }
 }
 
 enum Listener {
@@ -163,18 +222,12 @@ enum Listener {
 
 pub struct LocalDoor {
     listener: Listener,
-    _lock: LocalLock,
+    _cleanup: CleanupPath,
+    _lock: Option<LocalLock>,
 }
 
-pub fn open_locally(home: &Path, how: Local) -> Result<LocalDoor> {
-    std::fs::create_dir_all(home).with_context(|| format!("could not make {}", home.display()))?;
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt;
-        std::fs::set_permissions(home, std::fs::Permissions::from_mode(0o700))?;
-    }
-    let lock = LocalLock::acquire(home)?;
-    if reach_locally(home).is_ok() {
+fn bind_local_door(home: &Path, how: Local, lock: Option<LocalLock>) -> Result<LocalDoor> {
+    if reach_locally_with_timeout(home, Duration::from_millis(500)).is_ok() {
         bail!("An Alton host is already running here ({}).", home.display())
     }
     #[cfg(unix)]
@@ -184,33 +237,52 @@ pub fn open_locally(home: &Path, how: Local) -> Result<LocalDoor> {
         Local::Socket => {
             let _ = std::fs::remove_file(loopback(home));
             use std::os::unix::fs::PermissionsExt;
-            let socket = socket(home);
-            let listener = std::os::unix::net::UnixListener::bind(&socket)
-                .with_context(|| format!("could not listen on {}", socket.display()))?;
-            std::fs::set_permissions(&socket, std::fs::Permissions::from_mode(0o600))?;
+            let socket_path = socket(home);
+            let listener = std::os::unix::net::UnixListener::bind(&socket_path)
+                .with_context(|| format!("could not listen on {}", socket_path.display()))?;
+            std::fs::set_permissions(&socket_path, std::fs::Permissions::from_mode(0o600))?;
             listener.set_nonblocking(true)?;
-            Ok(LocalDoor { listener: Listener::Socket(listener), _lock: lock })
+            Ok(LocalDoor {
+                listener: Listener::Socket(listener),
+                _cleanup: CleanupPath(Some(socket_path)),
+                _lock: lock,
+            })
         }
         Local::Loopback => {
             let listener = std::net::TcpListener::bind((Ipv4Addr::LOCALHOST, 0))
                 .context("could not listen on this machine's loopback")?;
             listener.set_nonblocking(true)?;
             let kept = Loopback { port: listener.local_addr()?.port(), secret: carrier::secret() };
-            write_loopback(&loopback(home), &kept)?;
-            Ok(LocalDoor { listener: Listener::Loopback(listener, kept.secret), _lock: lock })
+            let loopback_path = loopback(home);
+            write_loopback(&loopback_path, &kept)?;
+            Ok(LocalDoor {
+                listener: Listener::Loopback(listener, kept.secret),
+                _cleanup: CleanupPath(Some(loopback_path)),
+                _lock: lock,
+            })
         }
     }
 }
 
+pub fn open_locally(home: &Path, how: Local) -> Result<LocalDoor> {
+    let lock = LocalLock::acquire(home)?;
+    bind_local_door(home, how, Some(lock))
+}
+
+/// Binds the local door while the caller holds [`LocalLock`] for the full daemon shutdown lifecycle.
+pub fn open_locally_locked(home: &Path, how: Local, _lock: &LocalLock) -> Result<LocalDoor> {
+    bind_local_door(home, how, None)
+}
+
 impl LocalDoor {
     pub async fn answer(self, speak: impl Fn(Hears, Says, Option<u32>) + Send + Sync + 'static) -> Result<()> {
-        let Self { listener, _lock: keep_lock } = self;
+        let Self { listener, _cleanup: keep_cleanup, _lock: keep_lock } = self;
         match listener {
             #[cfg(unix)]
             Listener::Socket(listener) => {
                 let listener = tokio::net::UnixListener::from_std(listener)?;
                 loop {
-                    let _ = &keep_lock;
+                    let _ = (&keep_cleanup, &keep_lock);
                     let (stream, _) = match listener.accept().await {
                         Ok(accepted) => accepted,
                         Err(_) => {
@@ -234,7 +306,7 @@ impl LocalDoor {
                 let speak = std::sync::Arc::new(speak);
                 let handshakes = std::sync::Arc::new(tokio::sync::Semaphore::new(64));
                 loop {
-                    let _ = &keep_lock;
+                    let _ = (&keep_cleanup, &keep_lock);
                     let (mut stream, _) = match listener.accept().await {
                         Ok(accepted) => accepted,
                         Err(_) => {
@@ -265,7 +337,18 @@ impl LocalDoor {
     }
 }
 
-pub fn reach_locally(home: &Path) -> std::io::Result<Line> {
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum LocalHostState {
+    /// No local host is listening or holding `altond.lock`.
+    Absent,
+    /// A local host accepted a connection and completed the `Hello` handshake.
+    Alive,
+    /// `altond.lock` is held or a local socket accepted a connection, yet the host failed to
+    /// answer `Hello` within the probe timeout (still starting/shutting down, or deadlocked).
+    Unresponsive,
+}
+
+fn reach_locally_with_timeout(home: &Path, handshake_timeout: Duration) -> std::io::Result<Line> {
     #[cfg(unix)]
     if let Ok(stream) = std::os::unix::net::UnixStream::connect(socket(home)) {
         stream.set_write_timeout(Some(Duration::from_secs(10)))?;
@@ -279,8 +362,9 @@ pub fn reach_locally(home: &Path) -> std::io::Result<Line> {
     }
     let kept: Loopback = serde_json::from_slice(&std::fs::read(loopback(home))?)?;
     let target = std::net::SocketAddr::from((Ipv4Addr::LOCALHOST, kept.port));
-    let mut stream = TcpStream::connect_timeout(&target, LOCAL_CONNECT_WAIT)?;
-    stream.set_read_timeout(Some(SAYS_SECRET))?;
+    let mut stream = TcpStream::connect_timeout(&target, handshake_timeout.min(LOCAL_CONNECT_WAIT))?;
+    stream.set_read_timeout(Some(handshake_timeout))?;
+    stream.set_write_timeout(Some(handshake_timeout))?;
     stream.write_all(kept.secret.as_bytes())?;
     let mut taken = [0];
     stream.read_exact(&mut taken)?;
@@ -296,6 +380,73 @@ pub fn reach_locally(home: &Path) -> std::io::Result<Line> {
         hang_up: Box::new(move || drop(end.shutdown(std::net::Shutdown::Both))),
         way: None,
     })
+}
+
+pub fn reach_locally(home: &Path) -> std::io::Result<Line> {
+    reach_locally_with_timeout(home, SAYS_SECRET)
+}
+
+/// Probes the local host by completing an application-level `Hello` exchange within `timeout`.
+/// Distinguishes a live daemon (`Alive`) from no daemon (`Absent`) and a wedged/starting/shutting
+/// down daemon (`Unresponsive`).
+pub fn probe_local_host(home: &Path, timeout: Duration) -> LocalHostState {
+    let probe_stream = |read: &mut dyn Read, write: &mut dyn Write| -> bool {
+        let Ok(value) = serde_json::to_value(Frame::Hello(Hello::ours(env!("CARGO_PKG_VERSION")))) else {
+            return false;
+        };
+        let Ok(bytes) = try_encode_wire(&value, false) else { return false };
+        if write.write_all(&bytes).is_err() {
+            return false;
+        }
+        let mut reader = Reader::default();
+        let mut buf = [0u8; 4096];
+        loop {
+            match reader.next_frame() {
+                Ok(Some(value)) => return matches!(serde_json::from_value::<Frame>(value), Ok(Frame::Hello(_))),
+                Ok(None) => {}
+                Err(_) => return false,
+            }
+            match read.read(&mut buf) {
+                Ok(0) | Err(_) => return false,
+                Ok(n) => reader.feed(&buf[..n]),
+            }
+        }
+    };
+
+    #[cfg(unix)]
+    if let Ok(mut stream) = std::os::unix::net::UnixStream::connect(socket(home)) {
+        let _ = stream.set_read_timeout(Some(timeout));
+        let _ = stream.set_write_timeout(Some(timeout));
+        if let Ok(mut writer) = stream.try_clone() {
+            let ok = probe_stream(&mut stream, &mut writer);
+            let _ = stream.shutdown(std::net::Shutdown::Both);
+            return if ok { LocalHostState::Alive } else { LocalHostState::Unresponsive };
+        }
+        return LocalHostState::Unresponsive;
+    }
+
+    if let Ok(bytes) = std::fs::read(loopback(home))
+        && let Ok(kept) = serde_json::from_slice::<Loopback>(&bytes)
+    {
+        let target = std::net::SocketAddr::from((Ipv4Addr::LOCALHOST, kept.port));
+        if let Ok(mut stream) = TcpStream::connect_timeout(&target, timeout.min(LOCAL_CONNECT_WAIT)) {
+            let _ = stream.set_read_timeout(Some(timeout));
+            let _ = stream.set_write_timeout(Some(timeout));
+            let secret_ok = stream.write_all(kept.secret.as_bytes()).is_ok() && {
+                let mut taken = [0];
+                stream.read_exact(&mut taken).is_ok() && taken[0] == 1
+            };
+            if secret_ok && let Ok(mut writer) = stream.try_clone() {
+                let ok = probe_stream(&mut stream, &mut writer);
+                let _ = stream.shutdown(std::net::Shutdown::Both);
+                return if ok { LocalHostState::Alive } else { LocalHostState::Unresponsive };
+            }
+            let _ = stream.shutdown(std::net::Shutdown::Both);
+            return if LocalLock::is_held(home) { LocalHostState::Unresponsive } else { LocalHostState::Absent };
+        }
+    }
+
+    if LocalLock::is_held(home) { LocalHostState::Unresponsive } else { LocalHostState::Absent }
 }
 
 #[cfg(test)]
@@ -426,6 +577,58 @@ mod tests {
         drop(first);
         let second = open_locally(&home, Local::Loopback).expect("reopen after LocalDoor dropped");
         drop(second);
+        let _ = std::fs::remove_dir_all(&home);
+    }
+
+    #[test]
+    fn open_locally_locked_cleans_door_on_drop_while_lock_stays_held_until_explicit_drop() {
+        let home = folder("locked-shutdown");
+        assert!(!LocalLock::is_held(&home));
+        let lock = LocalLock::acquire(&home).expect("acquire lock");
+        assert!(LocalLock::is_held(&home));
+        assert_eq!(probe_local_host(&home, Duration::from_millis(150)), LocalHostState::Unresponsive);
+
+        let door = open_locally_locked(&home, Local::Loopback, &lock).expect("bind locked door");
+        assert!(loopback(&home).exists());
+        // Dropping the door removes `altond.local`, while `lock` keeps concurrent hosts out.
+        drop(door);
+        assert!(!loopback(&home).exists(), "dropping LocalDoor must remove stale loopback file");
+        assert!(LocalLock::is_held(&home), "caller's LocalLock must stay held during teardown");
+        assert!(open_locally(&home, Local::Loopback).is_err(), "new host must not start while lock held");
+
+        drop(lock);
+        assert!(!LocalLock::is_held(&home));
+        assert_eq!(probe_local_host(&home, Duration::from_millis(150)), LocalHostState::Absent);
+        let _ = std::fs::remove_dir_all(&home);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn probe_local_host_distinguishes_absent_unresponsive_and_alive_on_unix() {
+        let home = folder("probe-unix");
+        assert_eq!(probe_local_host(&home, Duration::from_millis(150)), LocalHostState::Absent);
+
+        // Bind a Unix socket that accepts into backlog but never sends Hello (simulates a deadlocked altond).
+        std::fs::create_dir_all(&home).unwrap();
+        let hung = std::os::unix::net::UnixListener::bind(socket(&home)).unwrap();
+        assert_eq!(probe_local_host(&home, Duration::from_millis(150)), LocalHostState::Unresponsive);
+        drop(hung);
+        let _ = std::fs::remove_file(socket(&home));
+
+        // Now serve a Hello response.
+        let door = open_locally(&home, Local::Socket).unwrap();
+        let runtime = tokio::runtime::Builder::new_multi_thread().worker_threads(1).enable_all().build().unwrap();
+        runtime.spawn(door.answer(|mut hears, mut says, _| {
+            tokio::spawn(async move {
+                let mut buf = [0u8; 1024];
+                let _ = hears.read(&mut buf).await;
+                let value = serde_json::to_value(Frame::Hello(Hello::ours("test"))).unwrap();
+                let bytes = try_encode_wire(&value, false).unwrap();
+                let _ = says.write_all(&bytes).await;
+            });
+        }));
+        assert_eq!(probe_local_host(&home, Duration::from_secs(1)), LocalHostState::Alive);
+        drop(runtime);
         let _ = std::fs::remove_dir_all(&home);
     }
 }

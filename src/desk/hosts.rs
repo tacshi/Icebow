@@ -123,10 +123,12 @@ pub(super) fn host_retry_delay(attempts: u32) -> Duration {
     HOST_RETRY_INITIAL.saturating_mul(factor).min(HOST_RETRY_MAX)
 }
 
+static NEXT_START_ATTEMPT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(super) enum Starting {
     Idle,
-    Asked { attempts: u32 },
+    Asked { attempt_id: u64, attempts: u32 },
     Failed { why: String, retry_at: Instant, attempts: u32 },
 }
 
@@ -156,6 +158,9 @@ pub(super) fn pick_failover_host_index(
 
 impl Desk {
     pub(crate) fn start_host(&self) {
+        if matches!(self.starting.get_untracked(), Starting::Asked { .. }) {
+            return;
+        }
         self.start_host_attempt(0);
     }
 
@@ -174,21 +179,26 @@ impl Desk {
 
     fn start_host_attempt(&self, attempts: u32) {
         let Some(own) = self.own() else { return };
+        let attempt_id = NEXT_START_ATTEMPT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        let asked = Starting::Asked { attempt_id, attempts };
         let starting = self.starting;
-        starting.set(Starting::Asked { attempts });
+        let own_sig = self.own;
+        starting.set(asked.clone());
         let asks = async move {
             let cut_short = || Err("Starting it was cut short.".to_owned());
             let started = off_thread(keep_host_running).await.unwrap_or_else(cut_short);
             if let Err(why) = started {
-                starting.set(Starting::Failed {
-                    why,
-                    retry_at: Instant::now() + host_retry_delay(attempts),
-                    attempts: attempts.saturating_add(1),
-                });
+                if own_sig.get_untracked() && !own.connected() && starting.get_untracked() == asked {
+                    starting.set(Starting::Failed {
+                        why,
+                        retry_at: Instant::now() + host_retry_delay(attempts),
+                        attempts: attempts.saturating_add(1),
+                    });
+                }
                 return;
             }
             timer(HOST_ANSWERS).await;
-            if starting.get_untracked() == (Starting::Asked { attempts }) && !own.connected() {
+            if own_sig.get_untracked() && !own.connected() && starting.get_untracked() == asked {
                 starting.set(Starting::Failed {
                     why: "It was started, and has not answered.".to_owned(),
                     retry_at: Instant::now() + host_retry_delay(attempts),

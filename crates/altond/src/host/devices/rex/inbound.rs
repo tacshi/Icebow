@@ -925,7 +925,8 @@ impl RexBridge {
                 }
                 Ok(Ok(_)) => {}
                 Ok(Err(tokio::sync::broadcast::error::RecvError::Lagged(_))) => {
-                    if let Ok(Some(summary)) = self.shared.store().summary(session)
+                    let summary = self.shared.store().summary(session);
+                    if let Ok(Some(summary)) = summary
                         && summary.state != SessionState::Running
                     {
                         let reply = carried_reply.clone().or_else(|| self.last_session_reply(session));

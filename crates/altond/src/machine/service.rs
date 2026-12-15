@@ -1,16 +1,22 @@
 use std::{
     ffi::{OsStr, OsString},
-    path::Path,
+    io::{Read, Seek, SeekFrom, Write},
+    path::{Path, PathBuf},
     process::{Child, Command, Stdio},
-    time::{Duration, Instant},
+    time::{Duration, Instant, SystemTime, UNIX_EPOCH},
 };
 
 use anyhow::{Context, Result, bail};
 
 #[cfg(unix)]
 const SHELL_ANSWERS: Duration = Duration::from_secs(5);
-const SERVE_READY_WAIT: Duration = Duration::from_secs(8);
-const SERVE_READY_POLL: Duration = Duration::from_millis(40);
+const PROBE_WAIT: Duration = Duration::from_millis(800);
+const UNRESPONSIVE_GRACE: Duration = Duration::from_secs(4);
+const STOP_GRACE: Duration = Duration::from_secs(5);
+const KILL_EXIT_WAIT: Duration = Duration::from_secs(2);
+const LOCK_RELEASE_WAIT: Duration = Duration::from_secs(2);
+const SERVE_READY_WAIT: Duration = Duration::from_secs(10);
+const SERVE_READY_POLL: Duration = Duration::from_millis(50);
 
 const LOG: &str = "host.log";
 const PID: &str = "altond.pid";
@@ -39,13 +45,88 @@ pub(crate) fn raise_open_file_limit() {
     }
 }
 
-pub fn write_pid(home: &Path) {
-    let _ = std::fs::create_dir_all(home);
-    let _ = std::fs::write(home.join(PID), std::process::id().to_string());
+/// RAII guard for `<home>/altond.pid` that only removes the file on drop if it still names this
+/// process's PID, preventing a shutting-down host from deleting a newer host's PID file.
+pub struct PidGuard {
+    home: PathBuf,
+    pid: u32,
 }
 
-pub fn remove_pid(home: &Path) {
-    let _ = std::fs::remove_file(home.join(PID));
+impl PidGuard {
+    pub fn write(home: &Path) -> Self {
+        let pid = std::process::id();
+        let _ = std::fs::create_dir_all(home);
+        let _ = std::fs::write(home.join(PID), pid.to_string());
+        Self { home: home.to_path_buf(), pid }
+    }
+}
+
+impl Drop for PidGuard {
+    fn drop(&mut self) {
+        remove_pid_if_matches(&self.home, self.pid);
+    }
+}
+
+fn read_pid(home: &Path) -> Option<u32> {
+    std::fs::read_to_string(home.join(PID)).ok().and_then(|raw| raw.trim().parse::<u32>().ok()).filter(|&pid| pid > 0)
+}
+
+fn remove_pid_if_matches(home: &Path, expected: u32) {
+    if read_pid(home) == Some(expected) {
+        let _ = std::fs::remove_file(home.join(PID));
+    }
+}
+
+fn host_log_len(home: &Path) -> u64 {
+    std::fs::metadata(home.join(LOG)).map_or(0, |meta| meta.len())
+}
+
+fn append_host_log(home: &Path, message: &str) {
+    let _ = std::fs::create_dir_all(home);
+    if let Ok(mut file) = std::fs::OpenOptions::new().create(true).append(true).open(home.join(LOG)) {
+        let secs = SystemTime::now().duration_since(UNIX_EPOCH).unwrap_or_default().as_secs();
+        let _ = writeln!(file, "{} altond: {message}", crate::time::utc_timestamp(secs));
+    }
+}
+
+fn wait_for_lock_release(home: &Path, timeout: Duration) -> bool {
+    let deadline = Instant::now() + timeout;
+    while Instant::now() < deadline {
+        if !alton_link::LocalLock::is_held(home) {
+            return true;
+        }
+        std::thread::sleep(SERVE_READY_POLL);
+    }
+    !alton_link::LocalLock::is_held(home)
+}
+
+fn wait_for_alive(home: &Path, timeout: Duration) -> bool {
+    let deadline = Instant::now() + timeout;
+    while Instant::now() < deadline {
+        let remaining = deadline.saturating_duration_since(Instant::now());
+        let probe_timeout = remaining.min(Duration::from_millis(500)).max(Duration::from_millis(50));
+        if alton_link::probe_local_host(home, probe_timeout) == alton_link::LocalHostState::Alive {
+            return true;
+        }
+        std::thread::sleep(SERVE_READY_POLL);
+    }
+    alton_link::probe_local_host(home, PROBE_WAIT) == alton_link::LocalHostState::Alive
+}
+
+fn replace_unresponsive_host(home: &Path) {
+    let pid = read_pid(home).filter(|&pid| pid != std::process::id());
+    let detail = pid.map(|p| format!(" (pid {p})")).unwrap_or_default();
+    append_host_log(home, &format!("replacing unresponsive Alton host{detail}"));
+    #[cfg(target_os = "macos")]
+    if as_service() {
+        launchd::bootout();
+    }
+    if let Some(pid) = pid {
+        terminate_and_wait(pid, home, Duration::from_secs(3));
+        remove_pid_if_matches(home, pid);
+    } else {
+        wait_for_lock_release(home, LOCK_RELEASE_WAIT);
+    }
 }
 
 #[cfg(windows)]
@@ -55,18 +136,51 @@ const CREATE_NO_WINDOW: u32 = 0x0800_0000;
 
 pub fn start() -> Result<String> {
     let home = alton_link::home();
-    let running = alton_link::reach_locally(&home).is_ok();
+    let mut state = alton_link::probe_local_host(&home, PROBE_WAIT);
+
+    if state == alton_link::LocalHostState::Unresponsive {
+        // The host may be in the middle of starting up or shutting down cleanly; wait briefly
+        // before deciding it is wedged and replacing it.
+        let deadline = Instant::now() + UNRESPONSIVE_GRACE;
+        while Instant::now() < deadline {
+            std::thread::sleep(Duration::from_millis(150));
+            state = alton_link::probe_local_host(&home, PROBE_WAIT);
+            if state != alton_link::LocalHostState::Unresponsive {
+                break;
+            }
+        }
+        if state == alton_link::LocalHostState::Unresponsive {
+            replace_unresponsive_host(&home);
+        }
+    }
+
+    if state == alton_link::LocalHostState::Alive {
+        #[cfg(target_os = "macos")]
+        if as_service() {
+            let program = std::env::current_exe().context("altond could not find its own program")?;
+            let path = login_path();
+            return launchd::keep(&program, &home, &path, true);
+        }
+        return Ok("Alton's host is already running.".to_owned());
+    }
+
     let program = std::env::current_exe().context("altond could not find its own program")?;
     let path = login_path();
     #[cfg(target_os = "macos")]
     if as_service() {
-        return launchd::keep(&program, &home, &path, running);
+        match launchd::keep(&program, &home, &path, false) {
+            Ok(msg) => return Ok(msg),
+            Err(why) => {
+                append_host_log(
+                    &home,
+                    &format!("launchd could not start Alton's host ({why:#}); falling back to detached start"),
+                );
+            }
+        }
     }
-    if running {
-        return Ok("Alton's host is already running.".to_owned());
-    }
+    let log_offset = host_log_len(&home);
     let started = detached(&program, &home, &path)?;
-    let process = wait_until_serving(started, &home)?;
+    let process = wait_until_serving(started, &home, log_offset)?;
     Ok(format!("Started Alton's host (process {process})."))
 }
 
@@ -76,45 +190,95 @@ pub fn stop() -> Result<String> {
     if as_service() {
         launchd::stop()?;
     }
-    let pid = std::fs::read_to_string(home.join(PID))
-        .ok()
-        .and_then(|raw| raw.trim().parse::<u32>().ok())
-        .filter(|&pid| pid > 0 && pid != std::process::id());
+    let pid = read_pid(&home).filter(|&pid| pid != std::process::id());
     if let Some(pid) = pid {
-        terminate_pid(pid);
+        terminate_and_wait(pid, &home, STOP_GRACE);
+        remove_pid_if_matches(&home, pid);
+    } else {
+        wait_for_lock_release(&home, LOCK_RELEASE_WAIT);
     }
-    remove_pid(&home);
     Ok("Stopped Alton's host.".to_owned())
 }
 
 #[cfg(unix)]
-fn terminate_pid(pid: u32) {
-    let Ok(comm) = Command::new("ps").args(["-p", &pid.to_string(), "-o", "comm="]).output() else { return };
-    let name = String::from_utf8_lossy(&comm.stdout);
-    if !name.to_ascii_lowercase().contains("altond") {
+fn is_altond_pid(pid: u32) -> bool {
+    let Ok(comm) = Command::new("ps").args(["-p", &pid.to_string(), "-o", "comm="]).output() else {
+        return false;
+    };
+    comm.status.success() && String::from_utf8_lossy(&comm.stdout).to_ascii_lowercase().contains("altond")
+}
+
+#[cfg(unix)]
+fn pid_alive(pid: u32) -> bool {
+    let Ok(raw) = i32::try_from(pid) else { return false };
+    if raw <= 1 {
+        return false;
+    }
+    // SAFETY: `kill(pid, 0)` only checks process existence without delivering a signal.
+    let rc = unsafe { libc::kill(raw, 0) };
+    rc == 0 || std::io::Error::last_os_error().raw_os_error() == Some(libc::EPERM)
+}
+
+#[cfg(unix)]
+fn terminate_and_wait(pid: u32, home: &Path, grace: Duration) {
+    let Ok(raw) = i32::try_from(pid) else { return };
+    if raw <= 1 || !is_altond_pid(pid) {
         return;
     }
-    let _ = Command::new("/bin/kill").args(["-TERM", &pid.to_string()]).output();
+    // SAFETY: `raw > 1` and verified via `ps` to belong to `altond`.
+    let _ = unsafe { libc::kill(raw, libc::SIGTERM) };
+    let deadline = Instant::now() + grace;
+    while Instant::now() < deadline {
+        if !pid_alive(pid) || !is_altond_pid(pid) {
+            let _ = wait_for_lock_release(home, LOCK_RELEASE_WAIT);
+            return;
+        }
+        std::thread::sleep(SERVE_READY_POLL);
+    }
+    if is_altond_pid(pid) {
+        // SAFETY: `raw > 1` and still verified via `ps` to belong to `altond`.
+        let _ = unsafe { libc::kill(raw, libc::SIGKILL) };
+        let kill_deadline = Instant::now() + KILL_EXIT_WAIT;
+        while Instant::now() < kill_deadline {
+            if !pid_alive(pid) {
+                break;
+            }
+            std::thread::sleep(SERVE_READY_POLL);
+        }
+    }
+    let _ = wait_for_lock_release(home, LOCK_RELEASE_WAIT);
 }
 
 #[cfg(windows)]
-fn terminate_pid(pid: u32) {
+fn is_altond_pid(pid: u32) -> bool {
     let mut check = Command::new("tasklist");
     check.args(["/FI", &format!("PID eq {pid}"), "/FO", "CSV", "/NH"]);
     std::os::windows::process::CommandExt::creation_flags(&mut check, CREATE_NO_WINDOW);
-    if let Ok(out) = check.output()
-        && !String::from_utf8_lossy(&out.stdout).to_ascii_lowercase().contains("altond")
-    {
+    let Ok(out) = check.output() else { return false };
+    out.status.success() && String::from_utf8_lossy(&out.stdout).to_ascii_lowercase().contains("altond")
+}
+
+#[cfg(windows)]
+fn terminate_and_wait(pid: u32, home: &Path, _grace: Duration) {
+    if !is_altond_pid(pid) {
         return;
     }
     let mut cmd = Command::new("taskkill");
     cmd.args(["/PID", &pid.to_string(), "/F"]);
     std::os::windows::process::CommandExt::creation_flags(&mut cmd, CREATE_NO_WINDOW);
     let _ = cmd.output();
+    let deadline = Instant::now() + KILL_EXIT_WAIT;
+    while Instant::now() < deadline {
+        if !is_altond_pid(pid) {
+            break;
+        }
+        std::thread::sleep(SERVE_READY_POLL);
+    }
+    let _ = wait_for_lock_release(home, LOCK_RELEASE_WAIT);
 }
 
 #[cfg(not(any(unix, windows)))]
-fn terminate_pid(_pid: u32) {}
+fn terminate_and_wait(_pid: u32, _home: &Path, _grace: Duration) {}
 
 #[cfg(target_os = "macos")]
 fn as_service() -> bool {
@@ -136,33 +300,74 @@ fn detached(program: &Path, home: &Path, path: &OsStr) -> Result<Child> {
     host.spawn().with_context(|| format!("could not start {}", program.display()))
 }
 
-fn last_host_log_error(log_path: &Path) -> Option<String> {
-    let text = std::fs::read_to_string(log_path).ok()?;
-    text.lines().rev().map(str::trim).filter(|line| !line.is_empty()).find_map(|line| {
-        let msg = line.split_once("altond: ").map_or(line, |(_, rest)| rest).trim();
-        (!msg.is_empty() && !msg.starts_with("serving from ")).then(|| msg.to_owned())
-    })
+fn is_benign_host_log_line(msg: &str) -> bool {
+    msg.starts_with("serving from ")
+        || msg.starts_with("link listening with ")
+        || msg.starts_with("link port changed ")
+        || msg.starts_with("peer link to ")
+        || msg.starts_with("updated reach on ")
+        || msg.starts_with("auto-updated built-in plugin ")
+        || msg.starts_with("retired removed built-in plugin ")
+        || msg.starts_with("replacing unresponsive Alton host")
+        || msg.starts_with("note: run with `RUST_BACKTRACE=1`")
+        || msg.starts_with("note: run with RUST_BACKTRACE=1")
 }
 
-fn wait_until_serving(mut started: Child, home: &Path) -> Result<u32> {
+fn last_host_log_error_since(log_path: &Path, offset: u64) -> Option<String> {
+    let mut file = std::fs::File::open(log_path).ok()?;
+    let len = file.metadata().ok()?.len();
+    let start = if offset <= len { offset } else { 0 };
+    file.seek(SeekFrom::Start(start)).ok()?;
+    let mut buf = Vec::new();
+    file.read_to_end(&mut buf).ok()?;
+    let text = String::from_utf8_lossy(&buf);
+    let lines: Vec<&str> = text.lines().map(str::trim).filter(|line| !line.is_empty()).collect();
+    for (idx, line) in lines.iter().enumerate().rev() {
+        let msg = line.split_once("altond: ").map_or(*line, |(_, rest)| rest).trim();
+        if msg.is_empty() || is_benign_host_log_line(msg) {
+            continue;
+        }
+        if idx > 0 && lines[idx - 1].starts_with("thread '") && lines[idx - 1].contains("panicked at ") {
+            return Some(format!("{} {msg}", lines[idx - 1]));
+        }
+        return Some(msg.to_owned());
+    }
+    None
+}
+
+fn wait_until_serving(started: Child, home: &Path, log_offset: u64) -> Result<u32> {
+    wait_until_serving_for(started, home, log_offset, SERVE_READY_WAIT)
+}
+
+fn wait_until_serving_for(mut started: Child, home: &Path, log_offset: u64, wait: Duration) -> Result<u32> {
     let pid = started.id();
-    let deadline = Instant::now() + SERVE_READY_WAIT;
+    let deadline = Instant::now() + wait;
     while Instant::now() < deadline {
-        if alton_link::reach_locally(home).is_ok() {
+        let remaining = deadline.saturating_duration_since(Instant::now());
+        let probe_timeout = remaining.min(Duration::from_millis(500)).max(Duration::from_millis(50));
+        if alton_link::probe_local_host(home, probe_timeout) == alton_link::LocalHostState::Alive {
             return Ok(pid);
         }
         if let Ok(Some(status)) = started.try_wait() {
-            if alton_link::reach_locally(home).is_ok() {
+            if alton_link::probe_local_host(home, PROBE_WAIT) == alton_link::LocalHostState::Alive {
                 return Ok(pid);
             }
-            if let Some(why) = last_host_log_error(&home.join(LOG)) {
+            if let Some(why) = last_host_log_error_since(&home.join(LOG), log_offset) {
                 bail!("{why}");
             }
             bail!("Alton's host stopped right after starting ({status}).");
         }
         std::thread::sleep(SERVE_READY_POLL);
     }
-    Ok(pid)
+    if alton_link::probe_local_host(home, PROBE_WAIT.min(wait.max(Duration::from_millis(100))))
+        == alton_link::LocalHostState::Alive
+    {
+        return Ok(pid);
+    }
+    if let Some(why) = last_host_log_error_since(&home.join(LOG), log_offset) {
+        bail!("{why}");
+    }
+    bail!("Alton's host did not become ready within {} seconds.", wait.as_secs().max(1))
 }
 
 #[cfg(windows)]
@@ -197,7 +402,6 @@ fn merged(first: &OsStr, then: &OsStr) -> OsString {
 
 #[cfg(unix)]
 fn shell_path() -> Option<OsString> {
-    use std::io::Read;
     const MARK: &str = "__ALTON_PATH__";
     let shell = std::env::var_os("SHELL").filter(|shell| !shell.is_empty()).unwrap_or_else(|| "/bin/sh".into());
     let mut cmd = Command::new(shell);
@@ -338,6 +542,12 @@ mod launchd {
 
     const TRIES: u32 = 30;
 
+    pub(super) fn bootout() {
+        if let Ok(uid) = user_id() {
+            let _ = launchctl(&["bootout", &format!("gui/{uid}/{LABEL}")]);
+        }
+    }
+
     pub(super) fn keep(program: &Path, home: &Path, path: &OsStr, running: bool) -> Result<String> {
         let file = agent_file()?;
         let wanted = definition(program, home, path);
@@ -350,7 +560,11 @@ mod launchd {
         }
         std::fs::create_dir_all(home).with_context(|| format!("could not make {}", home.display()))?;
         let domain = format!("gui/{}", user_id()?);
-        let _ = launchctl(&["bootout", &format!("{domain}/{LABEL}")]);
+        let service = format!("{domain}/{LABEL}");
+        let log_offset = super::host_log_len(home);
+        let _ = launchctl(&["bootout", &service]);
+        let _ = super::wait_for_lock_release(home, super::LOCK_RELEASE_WAIT);
+        let _ = launchctl(&["enable", &service]);
         let file = file.to_string_lossy();
         let mut tried = 1;
         while let Err(why) = launchctl(&["bootstrap", &domain, &file]) {
@@ -359,6 +573,15 @@ mod launchd {
             }
             tried += 1;
             std::thread::sleep(Duration::from_millis(100));
+        }
+        if !super::wait_for_alive(home, super::SERVE_READY_WAIT) {
+            if let Some(why) = super::last_host_log_error_since(&home.join(super::LOG), log_offset) {
+                bail!("{why}");
+            }
+            bail!(
+                "macOS started Alton's host, but it did not become ready within {} seconds.",
+                super::SERVE_READY_WAIT.as_secs()
+            );
         }
         Ok("Alton's host is running, and starts again at each login.".to_owned())
     }
@@ -508,18 +731,74 @@ mod tests {
     }
 
     #[test]
-    fn extracts_last_meaningful_error_from_host_log() {
+    fn extracts_last_meaningful_error_from_host_log_since_offset() {
         let log = std::env::temp_dir().join(format!("alton-host-log-test-{}", std::process::id()));
-        std::fs::write(
-            &log,
-            "2026-12-07T08:40:00Z altond: serving from C:\\Users\\Rocky\\.alton\n\
-             2026-12-07T08:40:01Z altond: could not open C:\\Users\\Rocky\\.alton\\state.sqlite: database is locked\n",
+        let historical = "2026-12-07T08:00:00Z altond: old error from yesterday\n";
+        std::fs::write(&log, historical).unwrap();
+        let offset = historical.len() as u64;
+        assert_eq!(last_host_log_error_since(&log, offset), None);
+
+        let appended = "2026-12-07T08:40:00Z altond: serving from C:\\Users\\Rocky\\.alton\n\
+             2026-12-07T08:40:01Z altond: could not open C:\\Users\\Rocky\\.alton\\state.sqlite: database is locked\n\
+             2026-12-07T08:40:02Z altond: link listening with public\n";
+        let mut file = std::fs::OpenOptions::new().append(true).open(&log).unwrap();
+        file.write_all(appended.as_bytes()).unwrap();
+        assert_eq!(
+            last_host_log_error_since(&log, offset).as_deref(),
+            Some("could not open C:\\Users\\Rocky\\.alton\\state.sqlite: database is locked")
+        );
+
+        let panic_offset = std::fs::metadata(&log).unwrap().len();
+        file.write_all(
+            b"thread 'main' panicked at crates/altond/src/main.rs:10:5:\n\
+              boom\n\
+              note: run with `RUST_BACKTRACE=1` environment variable to display a backtrace\n",
         )
         .unwrap();
         assert_eq!(
-            last_host_log_error(&log).as_deref(),
-            Some("could not open C:\\Users\\Rocky\\.alton\\state.sqlite: database is locked")
+            last_host_log_error_since(&log, panic_offset).as_deref(),
+            Some("thread 'main' panicked at crates/altond/src/main.rs:10:5: boom")
         );
         let _ = std::fs::remove_file(&log);
+    }
+
+    #[test]
+    fn pid_guard_removes_own_pid_and_preserves_newer_pid() {
+        let home = std::env::temp_dir().join(format!("alton-pid-guard-test-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&home);
+        let guard = PidGuard::write(&home);
+        assert_eq!(read_pid(&home), Some(std::process::id()));
+        drop(guard);
+        assert_eq!(read_pid(&home), None);
+
+        let guard = PidGuard::write(&home);
+        let other_pid = std::process::id().wrapping_add(1).max(2);
+        std::fs::write(home.join(PID), other_pid.to_string()).unwrap();
+        drop(guard);
+        assert_eq!(read_pid(&home), Some(other_pid), "PidGuard must not delete a newer host's PID file");
+        let _ = std::fs::remove_dir_all(&home);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn wait_until_serving_errors_on_timeout_and_dead_child() {
+        let home = std::env::temp_dir().join(format!("alton-wait-serve-test-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&home);
+        std::fs::create_dir_all(&home).unwrap();
+
+        let dying = Command::new("/usr/bin/false").spawn().unwrap();
+        let err = wait_until_serving_for(dying, &home, 0, Duration::from_secs(1)).unwrap_err();
+        assert!(err.to_string().contains("stopped right after starting"), "unexpected error: {err:#}");
+
+        let sleeping = Command::new("/bin/sleep").arg("5").spawn().unwrap();
+        let sleep_pid = sleeping.id();
+        let err = wait_until_serving_for(sleeping, &home, 0, Duration::from_millis(250)).unwrap_err();
+        assert!(err.to_string().contains("did not become ready"), "unexpected error: {err:#}");
+        if let Ok(raw) = i32::try_from(sleep_pid) {
+            unsafe {
+                let _ = libc::kill(raw, libc::SIGKILL);
+            }
+        }
+        let _ = std::fs::remove_dir_all(&home);
     }
 }

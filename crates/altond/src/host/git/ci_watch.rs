@@ -1115,6 +1115,8 @@ impl CiWatch {
     fn appeared(&self, session: &SessionId, heard: &Ci, folder: &Path) {
         let says = (heard.state == CiState::Failed).then(|| ci::says(heard));
         let failed = says.as_deref().map(|says| Failed { says, next: ci::FIX });
+        // Drop the `Store` mutex guard before `tell` / `emit_ci_state_hook`, because CI hooks
+        // re-acquire `shared.store()` to read session folders/projects and enqueue plugin events.
         let outcome = self.store().ci_appeared(session, heard, folder, failed);
         match outcome {
             Ok(Some(event)) => {
@@ -1540,10 +1542,19 @@ mod tests {
         let seen = hooks.lock().unwrap().clone();
         assert_eq!(seen, vec!["failed:Some(42):clippy", "passed:Some(42)", "passed:Some(42)", "merged:42"]);
 
-        // 3. Non-PR trunk CI watch (`appeared` / `heard`) emits both Failed and Passed hooks symmetrically.
+        // 3. Non-PR trunk CI watch (`appeared` / `heard`) emits both Failed and Passed hooks symmetrically
+        //    and releases `shared.store()` first so hooks that query/write the store never self-deadlock.
         let trunk_hooks: Arc<Mutex<Vec<String>>> = Arc::new(Mutex::new(Vec::new()));
         let th = trunk_hooks.clone();
+        let hook_shared = watch.shared.clone();
         let _ = watch.on_hook.set(Arc::new(move |h| {
+            let sid = match &h {
+                CiHook::Failed { session, .. }
+                | CiHook::Passed { session, .. }
+                | CiHook::PrMerged { session, .. }
+                | CiHook::PrClosed { session, .. } => session.clone(),
+            };
+            assert!(hook_shared.store().summary(&sid).unwrap().is_some());
             let tag = match h {
                 CiHook::Failed { pr, failed, .. } => format!("failed:{pr:?}:{}", failed.join(",")),
                 CiHook::Passed { pr, .. } => format!("passed:{pr:?}"),
@@ -1565,11 +1576,14 @@ mod tests {
         let trunk_failed = Ci { state: CiState::Failed, failed: vec!["test".into()], ..trunk_running.clone() };
         watch.heard(&session, "t1", Some(&trunk_failed));
 
-        let trunk_running2 = Ci { commit: "t2".into(), ..trunk_running };
+        let trunk_running2 = Ci { commit: "t2".into(), ..trunk_running.clone() };
         watch.shared.store().keep_ci(&session, &trunk_running2, &home).unwrap();
         let trunk_passed = Ci { state: CiState::Passed, ..trunk_running2 };
         watch.heard(&session, "t2", Some(&trunk_passed));
-        assert_eq!(*trunk_hooks.lock().unwrap(), vec!["failed:None:test", "passed:None"]);
+
+        let appeared_passed = Ci { state: CiState::Passed, commit: "t3".into(), ..trunk_running };
+        watch.appeared(&session, &appeared_passed, &home);
+        assert_eq!(*trunk_hooks.lock().unwrap(), vec!["failed:None:test", "passed:None", "passed:None"]);
 
         let _ = std::fs::remove_dir_all(&home);
     }
