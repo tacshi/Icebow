@@ -194,6 +194,7 @@ impl Desk {
                         retry_at: Instant::now() + host_retry_delay(attempts),
                         attempts: attempts.saturating_add(1),
                     });
+                    own.shells().promote_local_fallback();
                 }
                 return;
             }
@@ -204,6 +205,7 @@ impl Desk {
                     retry_at: Instant::now() + host_retry_delay(attempts),
                     attempts: attempts.saturating_add(1),
                 });
+                own.shells().promote_local_fallback();
             }
         };
         self.owner.run(|| drop(spawn(asks)));

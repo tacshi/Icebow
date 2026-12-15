@@ -1,14 +1,21 @@
 mod layout;
+mod local;
 
-use std::collections::HashMap;
+use std::{collections::HashMap, path::PathBuf, sync::Arc, time::Duration};
 
-use alton_client::{Client, Update};
+use alton_client::{Client, Link, Update};
 use alton_proto::{Bytes, Call, Cells, ProjectId, SessionId, Shell, TerminalId};
 use nsh_base::{Terminal, TerminalApi};
 use nsh_core::prelude::*;
 
-pub(crate) use self::layout::{Across, Divider, DraftGeometry, PaneId, Slot, TabHead, Way, clamp_split_share};
-use self::layout::{Tabs, in_scope};
+pub(crate) use self::{
+    layout::{Across, Divider, DraftGeometry, PaneId, Slot, TabHead, Way, clamp_split_share},
+    local::{is_local_terminal_id, local_fallback_supported, preferred_local_folder},
+};
+use self::{
+    layout::{Tabs, in_scope},
+    local::{LocalEvent, LocalTerminals},
+};
 
 /// Whether this build links `libghostty-vt` and can decode binary `GHOSTSNP` Rex snapshots.
 pub(crate) const fn supports_snapshot() -> bool {
@@ -156,6 +163,10 @@ impl Feed {
 #[derive(Clone, Copy)]
 pub(crate) struct Shells {
     client: Stored<Client>,
+    link: Signal<Link>,
+    can_fallback_local: bool,
+    remote_listed: Stored<Vec<Shell>>,
+    local_listed: Stored<Vec<Shell>>,
     listed: Signal<Vec<Shell>>,
     scope: Signal<Option<SessionId>>,
     tabs: Signal<Tabs>,
@@ -165,8 +176,12 @@ pub(crate) struct Shells {
     emptied_tick: Signal<u64>,
     focus_tick: Signal<u64>,
     labels: Signal<HashMap<PaneId, SharedString>>,
+    pending_errors: Signal<HashMap<PaneId, SharedString>>,
     feeds: Stored<HashMap<TerminalId, Feed>>,
     pending: Stored<HashMap<PaneId, Waiting>>,
+    local: Stored<Option<Arc<LocalTerminals>>>,
+    ended: Signal<bool>,
+    owner: Owner,
 }
 
 /// What a pane opens: a shell, a command run for a session, or an agent's own sign-in.
@@ -182,15 +197,32 @@ enum Opening {
 struct Waiting {
     opening: Opening,
     asked_at: Option<Cells>,
+    local_spawning: bool,
+    force_local: bool,
 }
 
 /// The size a shell starts at when its pane is too small for one.
 const SIZE: Cells = Cells { cols: 100, rows: 30 };
 
+/// Brief grace period before falling back to an in-process local shell while `altond` is still
+/// starting or performing its initial handshake on launch.
+const LOCAL_FALLBACK_GRACE: Duration = Duration::from_millis(1500);
+
 impl Shells {
-    pub(crate) fn new(client: Stored<Client>) -> Self {
-        Self {
+    pub(crate) fn new(client: Stored<Client>, link: Signal<Link>, local_host: bool) -> Self {
+        let can_fallback_local = local_host && local_fallback_supported();
+        let (local, local_rx) = if can_fallback_local {
+            let (tx, rx) = tokio::sync::mpsc::unbounded_channel();
+            (Some(LocalTerminals::new(tx)), Some(rx))
+        } else {
+            (None, None)
+        };
+        let shells = Self {
             client,
+            link,
+            can_fallback_local,
+            remote_listed: stored(Vec::new()),
+            local_listed: stored(Vec::new()),
             listed: signal(Vec::new()),
             scope: signal(None),
             tabs: signal(Tabs::default()),
@@ -200,8 +232,70 @@ impl Shells {
             emptied_tick: signal(0),
             focus_tick: signal(0),
             labels: signal(HashMap::new()),
+            pending_errors: signal(HashMap::new()),
             feeds: stored(HashMap::new()),
             pending: stored(HashMap::new()),
+            local: stored(local),
+            ended: signal(false),
+            owner: Owner::current(),
+        };
+        if let Some(mut rx) = local_rx {
+            spawn(async move {
+                while let Some(event) = rx.recv().await {
+                    if shells.ended.get_untracked() {
+                        break;
+                    }
+                    shells.hear_local(event);
+                }
+            });
+        }
+        shells
+    }
+
+    pub(crate) fn can_fallback_local(&self) -> bool {
+        self.can_fallback_local
+    }
+
+    /// Whether a new shell or split can open on this host right now: always true when connected,
+    /// and also true on desktop local hosts thanks to the in-process fallback PTY.
+    pub(crate) fn can_open_shell(&self) -> bool {
+        self.can_fallback_local || self.link.with(|link| *link == Link::Connected)
+    }
+
+    pub(crate) fn is_local(&self, id: &TerminalId) -> bool {
+        is_local_terminal_id(id)
+    }
+
+    pub(crate) fn shutdown(&self) {
+        self.ended.set(true);
+        if let Some(local) = self.local.with(|local| local.clone()) {
+            local.close_all();
+        }
+        self.local_listed.with(Vec::clear);
+    }
+
+    fn combined_listed(&self) -> Vec<Shell> {
+        let mut all = self.remote_listed.with(|all| all.clone());
+        self.local_listed.with(|local| all.extend(local.iter().cloned()));
+        all
+    }
+
+    fn sync_listed(&self) {
+        let combined = self.combined_listed();
+        self.feeds.with(|feeds| feeds.retain(|id, _| combined.iter().any(|shell| &shell.id == id)));
+        self.adopt(&combined);
+        self.listed.set(combined);
+    }
+
+    fn hear_local(&self, event: LocalEvent) {
+        match event {
+            LocalEvent::Output { id, data } => {
+                self.feeds.with(|feeds| feeds.entry(id).or_default().take(&data, false));
+            }
+            LocalEvent::Exited { id } => {
+                self.local_listed.with(|all| all.retain(|shell| shell.id != id));
+                self.sync_listed();
+            }
         }
     }
 
@@ -216,25 +310,41 @@ impl Shells {
         self.client.with(|client| client.ask(call));
     }
 
+    fn close_shell_id(&self, id: TerminalId) {
+        if is_local_terminal_id(&id) {
+            if let Some(local) = self.local.with(|local| local.clone()) {
+                local.close(&id);
+            }
+            self.local_listed.with(|all| all.retain(|shell| shell.id != id));
+            self.feeds.with(|feeds| feeds.remove(&id));
+            self.listed.set(self.combined_listed());
+        } else {
+            self.ask(Call::CloseTerminal { terminal: id });
+        }
+    }
+
     pub(crate) fn hear(&self, update: Update) {
         match update {
             Update::Terminals(shells) => {
-                self.feeds.with(|feeds| feeds.retain(|id, _| shells.iter().any(|shell| &shell.id == id)));
-                self.adopt(&shells);
-                self.listed.set(shells);
+                self.remote_listed.with(|all| *all = shells);
+                self.sync_listed();
             }
             Update::TerminalOpened { shell, tag } => {
-                if !self.listed.with_untracked(|all| all.iter().any(|known| known.id == shell.id)) {
-                    self.listed.update(|all| all.push(shell.clone()));
-                }
+                self.remote_listed.with(|all| {
+                    if !all.iter().any(|known| known.id == shell.id) {
+                        all.push(shell.clone());
+                    }
+                });
+                self.listed.set(self.combined_listed());
                 if let Some(pane) = tag.as_deref().and_then(PaneId::of_tag) {
                     self.pending.with(|pending| pending.remove(&pane));
+                    self.clear_pending_error(pane);
                     if !self.change(|tabs| tabs.opened(pane, shell.id.clone())) {
                         self.ask(Call::CloseTerminal { terminal: shell.id });
                         return;
                     }
                 }
-                self.adopt(&self.listed.get_untracked());
+                self.adopt(&self.combined_listed());
             }
             Update::Output { terminal, data, fresh } => {
                 self.feeds.with(|feeds| feeds.entry(terminal).or_default().take(&data, fresh));
@@ -360,7 +470,7 @@ impl Shells {
             self.close_pane(pane);
         } else {
             self.feeds.with(|feeds| feeds.remove(terminal));
-            self.ask(Call::CloseTerminal { terminal: terminal.clone() });
+            self.close_shell_id(terminal.clone());
         }
     }
 
@@ -419,7 +529,7 @@ impl Shells {
     /// Runs `command` for `session` in a tab of its own and asks the Stage to reveal Terminal.
     pub(crate) fn run(&self, session: SessionId, command: String) {
         let pane = self.change(Tabs::new_tab);
-        self.wait(pane, Opening::Run { session, command });
+        self.wait(pane, Opening::Run { session, command }, false);
         self.reveal_tick.update(|tick| *tick += 1);
         self.refocus();
     }
@@ -427,24 +537,68 @@ impl Shells {
     /// Runs one way `agent` signs in, its own login, in a tab of its own and reveals Terminal.
     pub(crate) fn sign_in(&self, agent: String, way: String) {
         let pane = self.change(Tabs::new_tab);
-        self.wait(pane, Opening::SignIn { agent, way });
+        self.wait(pane, Opening::SignIn { agent, way }, false);
         self.reveal_tick.update(|tick| *tick += 1);
         self.refocus();
     }
 
     pub(crate) fn new_tab(&self, start: Start) {
         let pane = self.change(Tabs::new_tab);
-        self.wait(pane, Opening::Shell(start));
+        self.wait(pane, Opening::Shell(start), false);
+    }
+
+    pub(crate) fn new_local_tab(&self, start: Start) {
+        if !self.can_fallback_local {
+            self.new_tab(start);
+            return;
+        }
+        let pane = self.change(Tabs::new_tab);
+        self.wait(pane, Opening::Shell(start), true);
+        self.refocus();
     }
 
     pub(crate) fn split(&self, across: Across, start: Start) {
         if let Some(pane) = self.change(|tabs| tabs.split(across)) {
-            self.wait(pane, Opening::Shell(start));
+            self.wait(pane, Opening::Shell(start), false);
         }
     }
 
-    fn wait(&self, pane: PaneId, opening: Opening) {
-        self.pending.with(|pending| pending.insert(pane, Waiting { opening, asked_at: None }));
+    fn wait(&self, pane: PaneId, opening: Opening, force_local: bool) {
+        self.clear_pending_error(pane);
+        self.pending
+            .with(|pending| pending.insert(pane, Waiting { opening, asked_at: None, local_spawning: false, force_local }));
+    }
+
+    fn clear_pending_error(&self, pane: PaneId) {
+        if self.pending_errors.with_untracked(|errors| errors.contains_key(&pane)) {
+            self.pending_errors.update(|errors| {
+                errors.remove(&pane);
+            });
+        }
+    }
+
+    pub(crate) fn pending_error(&self, pane: PaneId) -> Option<SharedString> {
+        self.pending_errors.with(|errors| errors.get(&pane).cloned())
+    }
+
+    pub(crate) fn retry_pane(&self, pane: PaneId) {
+        self.clear_pending_error(pane);
+        let ready = self.pending.with(|pending| {
+            let waiting = pending.get(&pane)?;
+            if waiting.local_spawning {
+                return None;
+            }
+            Some((waiting.opening.clone(), waiting.asked_at.unwrap_or(SIZE), waiting.force_local))
+        });
+        if let Some((opening, size, force_local)) = ready {
+            if force_local {
+                if let Opening::Shell(start) = opening {
+                    self.spawn_local_shell(pane, start, size);
+                }
+            } else {
+                self.ask_to_open(pane, opening, size);
+            }
+        }
     }
 
     /// The view of `pane`, which waits for what it opens, took the size `size`: what it opens is
@@ -453,25 +607,171 @@ impl Shells {
         let first = self.pending.with(|pending| {
             let waiting = pending.get_mut(&pane).filter(|waiting| waiting.asked_at.is_none())?;
             waiting.asked_at = Some(size);
-            Some(waiting.opening.clone())
+            Some((waiting.opening.clone(), waiting.force_local))
         });
-        if let Some(opening) = first {
-            self.ask_to_open(pane, opening, size);
+        if let Some((opening, force_local)) = first {
+            if force_local {
+                if let Opening::Shell(start) = opening {
+                    self.spawn_local_shell(pane, start, size);
+                }
+            } else {
+                self.ask_to_open(pane, opening, size);
+            }
         }
     }
 
     /// Asks the host for what `pane` opens, at `size`. A command the host did not hear goes with
     /// its pane, as one that may have run does once the link is back ([`Shells::connected`]); a
-    /// shell is asked for again then.
+    /// shell is asked for again then — or falls back to an in-process local PTY on desktop when
+    /// the local `altond` host is down.
     fn ask_to_open(&self, pane: PaneId, opening: Opening, size: Cells) {
         let (size, tag) = (if size.usable() { size } else { SIZE }, Some(pane.tag()));
-        let (call, runs) = match opening {
-            Opening::Shell(Start { session, projects }) => (Call::OpenTerminal { session, projects, size, tag }, false),
-            Opening::Run { session, command } => (Call::Run { session, command, size, tag }, true),
-            Opening::SignIn { agent, way } => (Call::SignIn { agent, way, size, tag }, true),
+        let (call, runs, shell_start) = match opening {
+            Opening::Shell(start) => {
+                let call = Call::OpenTerminal {
+                    session: start.session.clone(),
+                    projects: start.projects.clone(),
+                    size,
+                    tag,
+                };
+                (call, false, Some(start))
+            }
+            Opening::Run { session, command } => (Call::Run { session, command, size, tag }, true, None),
+            Opening::SignIn { agent, way } => (Call::SignIn { agent, way, size, tag }, true, None),
         };
-        if !self.client.with(|client| client.ask(call)) && runs {
+        if self.client.with(|client| client.ask(call)) {
+            return;
+        }
+        if runs {
             self.close_pane(pane);
+            return;
+        }
+        if self.can_fallback_local
+            && let Some(start) = shell_start
+        {
+            match self.link.get_untracked() {
+                Link::Lost(_) | Link::Unreachable | Link::Unpaired => self.spawn_local_shell(pane, start, size),
+                Link::NoHost | Link::Connecting => self.schedule_local_fallback(pane, size),
+                Link::Connected => self.spawn_local_shell(pane, start, size),
+            }
+        }
+    }
+
+    fn schedule_local_fallback(&self, pane: PaneId, size: Cells) {
+        let shells = *self;
+        self.owner.run(|| {
+            drop(spawn(async move {
+                timer(LOCAL_FALLBACK_GRACE).await;
+                if shells.ended.get_untracked() || shells.link.get_untracked() == Link::Connected {
+                    return;
+                }
+                let start = shells.pending.with(|pending| {
+                    let waiting = pending.get(&pane)?;
+                    if waiting.local_spawning {
+                        return None;
+                    }
+                    match &waiting.opening {
+                        Opening::Shell(start) => Some(start.clone()),
+                        _ => None,
+                    }
+                });
+                if let Some(start) = start {
+                    shells.spawn_local_shell(pane, start, size);
+                }
+            }));
+        });
+    }
+
+    fn spawn_local_shell(&self, pane: PaneId, start: Start, size: Cells) {
+        let Some(local) = self.local.with(|local| local.clone()) else { return };
+        let claimed = self.pending.with(|pending| {
+            let waiting = pending.get_mut(&pane)?;
+            if waiting.local_spawning {
+                return None;
+            }
+            waiting.local_spawning = true;
+            Some(())
+        });
+        if claimed.is_none() {
+            return;
+        }
+        self.clear_pending_error(pane);
+        let size = if size.usable() { size } else { SIZE };
+        let folder = start.folder;
+        let shells = *self;
+        self.owner.run(|| {
+            drop(spawn(async move {
+                let opened = nsh_core::prelude::blocking(move || local.open(folder, size))
+                    .await
+                    .unwrap_or_else(|_| Err("Starting the local shell was interrupted.".to_owned()));
+                if shells.ended.get_untracked() {
+                    if let Ok(shell) = opened
+                        && let Some(local) = shells.local.with(|l| l.clone())
+                    {
+                        local.close(&shell.id);
+                    }
+                    return;
+                }
+                match opened {
+                    Ok(shell) => {
+                        let still_waiting = shells.pending.with(|pending| pending.remove(&pane).is_some());
+                        if !still_waiting || !shells.change(|tabs| tabs.opened(pane, shell.id.clone())) {
+                            if let Some(local) = shells.local.with(|l| l.clone()) {
+                                local.close(&shell.id);
+                            }
+                            return;
+                        }
+                        shells.local_listed.with(|all| all.push(shell));
+                        shells.listed.set(shells.combined_listed());
+                        shells.adopt(&shells.combined_listed());
+                        shells.refocus();
+                    }
+                    Err(why) => {
+                        let still_pending = shells.pending.with(|pending| {
+                            let Some(waiting) = pending.get_mut(&pane) else { return false };
+                            waiting.local_spawning = false;
+                            true
+                        });
+                        if still_pending {
+                            shells.pending_errors.update(|errors| {
+                                errors.insert(pane, SharedString::from(why));
+                            });
+                        }
+                    }
+                }
+            }));
+        });
+    }
+
+    pub(crate) fn link_changed(&self, link: &Link) {
+        if self.can_fallback_local && matches!(link, Link::Lost(_) | Link::Unreachable) {
+            self.promote_local_fallback();
+        }
+    }
+
+    /// Immediately promotes any measured pending shell panes on a local desktop host to in-process
+    /// fallback PTYs (called when `altond` disconnects or fails to start).
+    pub(crate) fn promote_local_fallback(&self) {
+        if !self.can_fallback_local || self.ended.get_untracked() {
+            return;
+        }
+        let waiting: Vec<(PaneId, Start, Cells)> = self.pending.with(|pending| {
+            pending
+                .iter()
+                .filter_map(|(pane, waiting)| {
+                    if waiting.local_spawning {
+                        return None;
+                    }
+                    let size = waiting.asked_at?;
+                    match &waiting.opening {
+                        Opening::Shell(start) => Some((*pane, start.clone(), size)),
+                        _ => None,
+                    }
+                })
+                .collect()
+        });
+        for (pane, start, size) in waiting {
+            self.spawn_local_shell(pane, start, size);
         }
     }
 
@@ -479,7 +779,12 @@ impl Shells {
         let asked: Vec<(PaneId, Opening, Cells)> = self.pending.with(|pending| {
             pending
                 .iter()
-                .filter_map(|(pane, waiting)| Some((*pane, waiting.opening.clone(), waiting.asked_at?)))
+                .filter_map(|(pane, waiting)| {
+                    if waiting.local_spawning || waiting.force_local {
+                        return None;
+                    }
+                    Some((*pane, waiting.opening.clone(), waiting.asked_at?))
+                })
                 .collect()
         });
         for (pane, opening, size) in asked {
@@ -492,8 +797,9 @@ impl Shells {
 
     pub(crate) fn close_pane(&self, pane: PaneId) {
         self.pending.with(|pending| pending.remove(&pane));
+        self.clear_pending_error(pane);
         if let Some(shell) = self.change(|tabs| tabs.close(pane)) {
-            self.ask(Call::CloseTerminal { terminal: shell });
+            self.close_shell_id(shell);
         }
         if self.tabs.with_untracked(Tabs::is_empty) {
             self.notify_emptied();
@@ -502,9 +808,11 @@ impl Shells {
 
     pub(crate) fn close_tab(&self, at: usize) {
         for shell in self.change(|tabs| tabs.close_tab(at)) {
-            self.ask(Call::CloseTerminal { terminal: shell });
+            self.close_shell_id(shell);
         }
         self.pending.with(|pending| pending.retain(|pane, _| self.tabs.with_untracked(|tabs| tabs.has_pane(*pane))));
+        self.pending_errors
+            .update(|errors| errors.retain(|pane, _| self.tabs.with_untracked(|tabs| tabs.has_pane(*pane))));
         self.labels.update(|labels| labels.retain(|pane, _| self.tabs.with_untracked(|tabs| tabs.has_pane(*pane))));
         if self.tabs.with_untracked(Tabs::is_empty) {
             self.notify_emptied();
@@ -589,7 +897,15 @@ impl Shells {
             let feed = feeds.entry(id.clone()).or_default();
             (feed.view, feed.sized, feed.last_sent, feed.deferred) = (Some(view), false, None, None);
         });
-        self.ask(Call::AttachTerminal { terminal: id.clone() });
+        if is_local_terminal_id(id) {
+            if let Some(replay) = self.local.with(|local| local.as_ref().and_then(|local| local.replay(id)))
+                && !replay.is_empty()
+            {
+                self.feeds.with(|feeds| feeds.entry(id.clone()).or_default().take(&replay, true));
+            }
+        } else {
+            self.ask(Call::AttachTerminal { terminal: id.clone() });
+        }
     }
 
     /// Records the viewport's cell dimensions, flushing buffered output immediately while
@@ -598,7 +914,13 @@ impl Shells {
     pub(crate) fn sized_maybe_deferred(&self, id: &TerminalId, size: Cells, defer: bool) {
         let should_send = self.feeds.with(|feeds| feeds.entry(id.clone()).or_default().record_size(size, defer));
         if should_send {
-            self.ask(Call::Resize { terminal: id.clone(), size });
+            if is_local_terminal_id(id) {
+                if let Some(local) = self.local.with(|local| local.clone()) {
+                    local.resize(id, size);
+                }
+            } else {
+                self.ask(Call::Resize { terminal: id.clone(), size });
+            }
         }
     }
 
@@ -606,7 +928,13 @@ impl Shells {
     pub(crate) fn flush_deferred_resize(&self, id: &TerminalId) {
         let next = self.feeds.with(|feeds| feeds.get_mut(id)?.take_deferred());
         if let Some(size) = next {
-            self.ask(Call::Resize { terminal: id.clone(), size });
+            if is_local_terminal_id(id) {
+                if let Some(local) = self.local.with(|local| local.clone()) {
+                    local.resize(id, size);
+                }
+            } else {
+                self.ask(Call::Resize { terminal: id.clone(), size });
+            }
         }
     }
 
@@ -617,13 +945,21 @@ impl Shells {
                 feed.waiting.clear();
             }
         });
-        if self.listed.with_untracked(|all| all.iter().any(|shell| &shell.id == id)) {
+        if !is_local_terminal_id(id)
+            && self.listed.with_untracked(|all| all.iter().any(|shell| &shell.id == id))
+        {
             self.ask(Call::DetachTerminal { terminal: id.clone() });
         }
     }
 
     pub(crate) fn typed(&self, id: &TerminalId, data: &str) {
-        self.ask(Call::Input { terminal: id.clone(), data: Bytes(data.as_bytes().to_vec()) });
+        if is_local_terminal_id(id) {
+            if let Some(local) = self.local.with(|local| local.clone()) {
+                local.input(id, data.as_bytes());
+            }
+        } else {
+            self.ask(Call::Input { terminal: id.clone(), data: Bytes(data.as_bytes().to_vec()) });
+        }
     }
 
     pub(crate) fn clear_input(&self, id: &TerminalId) {
@@ -636,6 +972,10 @@ impl Shells {
 
     pub(crate) fn focused_pane(&self) -> Option<PaneId> {
         self.tabs.with(Tabs::focused)
+    }
+
+    pub(crate) fn focused_has_shell(&self) -> bool {
+        self.tabs.with(Tabs::focused_shell).is_some()
     }
 
     pub(crate) fn focused_is_agent(&self) -> bool {
@@ -736,4 +1076,5 @@ mod tests {
 pub(crate) struct Start {
     pub session: Option<SessionId>,
     pub projects: Vec<ProjectId>,
+    pub folder: Option<PathBuf>,
 }

@@ -1,6 +1,6 @@
 use std::{cell::Cell, collections::HashMap, rc::Rc};
 
-use alton_proto::{Cells, ProgramStatus, Quote, SessionId, Shell, TerminalId};
+use alton_proto::{ProgramStatus, Quote, SessionId, Shell, TerminalId};
 use nsh_base::{
     MenuButtonItem, PopoverEvent, TerminalEvent, input, popover, tab as base_tab, tabs as base_tabs, theme,
 };
@@ -9,7 +9,13 @@ use nsh_core::{element::desktop::MenuItem, geometry::Axis, keymap::When, prelude
 #[cfg(any(target_os = "macos", target_os = "ios", target_os = "windows"))]
 mod ghostty;
 pub(crate) mod keys;
+mod status;
+#[cfg(test)]
+mod tests;
 
+#[cfg(test)]
+use self::status::{PaneWaitingState, waiting_state};
+use self::status::{cells_of, screen, shell_status_strip, waiting_tab_name, waiting_view};
 use crate::{
     desk::Desk,
     host::Host,
@@ -50,9 +56,9 @@ fn clipped(command: &str) -> String {
     }
 }
 
-fn tab_base_name(shell: Option<&Shell>) -> String {
+fn tab_base_name_with(shell: Option<&Shell>, waiting: &str) -> String {
     match shell {
-        None => "Starting\u{2026}".to_owned(),
+        None => waiting.to_owned(),
         Some(shell) if shell.agent => format!("{} \u{b7} {}", shell.title, folder_name(&shell.folder)),
         Some(Shell { dev_server: Some(server), command, .. }) => {
             let name = clipped(server.display_name(command.as_deref()));
@@ -67,6 +73,10 @@ fn tab_base_name(shell: Option<&Shell>) -> String {
             if name.is_empty() { "Shell".to_owned() } else { name }
         }
     }
+}
+
+fn tab_base_name(shell: Option<&Shell>) -> String {
+    tab_base_name_with(shell, "Starting\u{2026}")
 }
 
 fn format_tab_title(base: &str, panes: usize, ended: bool) -> SharedString {
@@ -140,14 +150,19 @@ fn surface_badge_for(shells: &[Shell]) -> Option<SurfaceBadge> {
     }
 }
 
-fn resolved_titles(shells: Shells) -> Vec<SharedString> {
+fn resolved_titles(host: Host, shells: Shells) -> Vec<SharedString> {
     let heads = shells.heads();
+    let link = host.link();
+    let offline_settled = host.offline_settled();
+    let can_fallback_local = shells.can_fallback_local();
     let entries: Vec<(Option<SharedString>, String, usize, bool)> = heads
         .iter()
         .map(|head| {
             let shell = head.shell.as_ref().and_then(|id| shells.shell(id));
             let custom = shells.label(head.first);
-            let base = tab_base_name(shell.as_ref());
+            let has_error = shell.is_none() && shells.pending_error(head.first).is_some();
+            let waiting_label = waiting_tab_name(&link, offline_settled, can_fallback_local, has_error);
+            let base = tab_base_name_with(shell.as_ref(), waiting_label);
             let ended = shell.is_some_and(|s| s.ended.is_some());
             (custom, base, head.panes, ended)
         })
@@ -182,7 +197,10 @@ pub(crate) fn toggle_keys(
         });
         kb.register_action(ActionId::TerminalNewTab, move || {
             if visible() {
-                shells().new_tab(start());
+                let s = shells();
+                if s.can_open_shell() {
+                    s.new_tab(start());
+                }
                 true
             } else {
                 false
@@ -206,7 +224,10 @@ pub(crate) fn toggle_keys(
         });
         kb.register_action(ActionId::StageSplitTerminal, move || {
             if visible() {
-                shells().split(Across::Right, start());
+                let s = shells();
+                if s.can_open_shell() {
+                    s.split(Across::Right, start());
+                }
                 true
             } else {
                 false
@@ -214,7 +235,10 @@ pub(crate) fn toggle_keys(
         });
         kb.register_action(ActionId::StageSplitTerminalDown, move || {
             if visible() {
-                shells().split(Across::Down, start());
+                let s = shells();
+                if s.can_open_shell() {
+                    s.split(Across::Down, start());
+                }
                 true
             } else {
                 false
@@ -314,6 +338,7 @@ fn tab(
             })
     };
     let pinned = move || head.get().pinned;
+    let is_local = move || head.get().shell.as_ref().is_some_and(|id| shells.is_local(id));
     let glyph = move || if pinned() { Icon::Agent } else { Icon::Terminal };
     let status_dot = move || {
         head.get()
@@ -352,7 +377,7 @@ fn tab(
         .h(px(HEAD - 8.0))
         .pl_2p5()
         .pr_1()
-        .max_w(px(200.0))
+        .max_w(px(220.0))
         .overflow_hidden()
         .rounded(|| corner(Corner::Small))
         .transition_colors()
@@ -361,7 +386,10 @@ fn tab(
         .text_color(move || if selected() { theme().foreground } else { theme().muted_foreground })
         .hover(|s| s.text_color(|| theme().foreground))
         .focus_visible(|s| s.outline(px(2.0)).outline_color(|| theme().ring).outline_offset(px(1.0)))
-        .accessibility_label(move || Some(title()))
+        .accessibility_label(move || {
+            let label = title();
+            Some(if is_local() { SharedString::from(format!("{label}, local shell")) } else { label })
+        })
         .on_press(move || {
             let now = unix_ms();
             let was_selected = untracked(selected);
@@ -393,6 +421,15 @@ fn tab(
             },
         ))
         .child(content)
+        .child(when(move || is_local() && !editing.get(), || {
+            view()
+                .flex_shrink_0()
+                .px_1()
+                .py(px(1.0))
+                .rounded(|| corner(Corner::Small))
+                .bg(|| theme().muted)
+                .child(label("Local", Type::Micro).text_color(|| theme().muted_foreground))
+        }))
         .child(when(move || !pinned() && !editing.get(), close))
 }
 
@@ -684,11 +721,13 @@ fn mobile_terminal_action_items(shells: Shells) -> Vec<MenuButtonItem> {
     let heads = shells.heads();
     let active_pinned = heads.get(shown).is_some_and(|head| head.pinned);
     let (is_split, is_zoomed) = shells.active_split_state();
-    let mut actions = vec![
-        MenuButtonItem::new("act:new", "New shell"),
-        MenuButtonItem::new("act:split-right", "Split right"),
-        MenuButtonItem::new("act:split-down", "Split down"),
-    ];
+    let can_open = shells.can_open_shell();
+    let mut actions = Vec::new();
+    if can_open {
+        actions.push(MenuButtonItem::new("act:new", "New shell"));
+        actions.push(MenuButtonItem::new("act:split-right", "Split right"));
+        actions.push(MenuButtonItem::new("act:split-down", "Split down"));
+    }
     if is_split {
         actions.push(MenuButtonItem::new("act:zoom", if is_zoomed { "Restore split" } else { "Zoom pane" }));
     }
@@ -706,9 +745,9 @@ fn handle_mobile_terminal_action(shells: Shells, start: Start, id: &str) {
         return;
     }
     match id {
-        "act:new" => shells.new_tab(start),
-        "act:split-right" => shells.split(Across::Right, start),
-        "act:split-down" => shells.split(Across::Down, start),
+        "act:new" if shells.can_open_shell() => shells.new_tab(start),
+        "act:split-right" if shells.can_open_shell() => shells.split(Across::Right, start),
+        "act:split-down" if shells.can_open_shell() => shells.split(Across::Down, start),
         "act:zoom" => shells.toggle_zoom_focused(),
         "act:close" => shells.close_tab(shells.shown_tab()),
         _ => {}
@@ -725,7 +764,7 @@ fn leading_bar(desk: Desk, active_host: Memo<Host>, on_pick: Rc<dyn Fn(Host)>) -
             let host = active_host.get();
             untracked(|| {
                 let shells = host.shells();
-                let titles = computed(move || resolved_titles(shells));
+                let titles = computed(move || resolved_titles(host, shells));
                 let tab_count = move || shells.heads().len();
                 let active_glyph = move || {
                     let heads = shells.heads();
@@ -807,7 +846,7 @@ fn leading_bar(desk: Desk, active_host: Memo<Host>, on_pick: Rc<dyn Fn(Host)>) -
                 untracked(|| {
                     let shells = host.shells();
                     let heads = move || shells.heads();
-                    let titles = computed(move || resolved_titles(shells));
+                    let titles = computed(move || resolved_titles(host, shells));
                     let shown = move || shells.shown_tab();
                     base_tabs()
                         .orientation(Some(Axis::Horizontal))
@@ -831,11 +870,27 @@ fn leading_bar(desk: Desk, active_host: Memo<Host>, on_pick: Rc<dyn Fn(Host)>) -
                     Icon::Plus,
                     crate::ui::action_tooltip(|| "New shell".into(), crate::keybindings::ActionId::TerminalNewTab),
                 )
-                .on_press(move || active_host.get_untracked().shells().new_tab(start()))
-                .nav_focus_scoped(NavZone::Stage, 0, 300, false, move || {
-                    active_host.get_untracked().shells().new_tab(start());
-                    true
-                }),
+                .disabled(move || !active_host.get().shells().can_open_shell())
+                .on_press(move || {
+                    let shells = active_host.get_untracked().shells();
+                    if shells.can_open_shell() {
+                        shells.new_tab(start());
+                    }
+                })
+                .nav_focus_scoped_when(
+                    NavZone::Stage,
+                    0,
+                    300,
+                    false,
+                    move || active_host.get().shells().can_open_shell(),
+                    move || {
+                        let shells = active_host.get_untracked().shells();
+                        if shells.can_open_shell() {
+                            shells.new_tab(start());
+                        }
+                        true
+                    },
+                ),
             ),
     );
     view()
@@ -878,7 +933,13 @@ fn tools_bar(desk: Desk, active_host: Memo<Host>, visit: Rc<dyn Fn(&SessionId)>)
         let tablet_add = when(panes, move || {
             sized_icon_button(Icon::Plus, 18.0, 36.0, 4.0, || "New shell".into())
                 .test_id("terminal-tab-add")
-                .on_press(move || active_host.get_untracked().shells().new_tab(start()))
+                .disabled(move || !active_host.get().shells().can_open_shell())
+                .on_press(move || {
+                    let shells = active_host.get_untracked().shells();
+                    if shells.can_open_shell() {
+                        shells.new_tab(start());
+                    }
+                })
         });
         return view()
             .flex_row()
@@ -907,22 +968,54 @@ fn tools_bar(desk: Desk, active_host: Memo<Host>, visit: Rc<dyn Fn(&SessionId)>)
                 Icon::SideBySide,
                 crate::ui::action_tooltip(|| "Split right".into(), crate::keybindings::ActionId::StageSplitTerminal),
             )
-            .on_press(move || active_host.get_untracked().shells().split(Across::Right, start()))
-            .nav_focus_scoped(NavZone::Stage, 0, 500, false, move || {
-                active_host.get_untracked().shells().split(Across::Right, start());
-                true
-            }),
+            .disabled(move || !active_host.get().shells().can_open_shell())
+            .on_press(move || {
+                let shells = active_host.get_untracked().shells();
+                if shells.can_open_shell() {
+                    shells.split(Across::Right, start());
+                }
+            })
+            .nav_focus_scoped_when(
+                NavZone::Stage,
+                0,
+                500,
+                false,
+                move || active_host.get().shells().can_open_shell(),
+                move || {
+                    let shells = active_host.get_untracked().shells();
+                    if shells.can_open_shell() {
+                        shells.split(Across::Right, start());
+                    }
+                    true
+                },
+            ),
         )
         .child(
             small_icon_button(
                 Icon::Stacked,
                 crate::ui::action_tooltip(|| "Split down".into(), crate::keybindings::ActionId::StageSplitTerminalDown),
             )
-            .on_press(move || active_host.get_untracked().shells().split(Across::Down, start()))
-            .nav_focus_scoped(NavZone::Stage, 0, 520, false, move || {
-                active_host.get_untracked().shells().split(Across::Down, start());
-                true
-            }),
+            .disabled(move || !active_host.get().shells().can_open_shell())
+            .on_press(move || {
+                let shells = active_host.get_untracked().shells();
+                if shells.can_open_shell() {
+                    shells.split(Across::Down, start());
+                }
+            })
+            .nav_focus_scoped_when(
+                NavZone::Stage,
+                0,
+                520,
+                false,
+                move || active_host.get().shells().can_open_shell(),
+                move || {
+                    let shells = active_host.get_untracked().shells();
+                    if shells.can_open_shell() {
+                        shells.split(Across::Down, start());
+                    }
+                    true
+                },
+            ),
         )
 }
 
@@ -943,47 +1036,6 @@ pub(crate) fn open_command_click(event: &TerminalEvent) {
     }
 }
 
-/// A pane's terminal as it is drawn: the same while its shell starts, to be measured, and once it
-/// shows the shell, so that the shell starts at the size it is shown at. It answers nothing the shell
-/// asks of its terminal: the host does, once, whichever devices show the shell.
-fn screen() -> nsh_base::TerminalElement {
-    nsh_base::terminal()
-        .answers(false)
-        .scrollback(5000)
-        .font_size(px(13.0))
-        .line_height(px(17.0))
-        .cursor_class("bg-foreground/60")
-        .accessibility_label("Terminal")
-        .flex_1()
-        .px_2()
-        .py_1()
-}
-
-/// The size a terminal took, in the cells a shell is told of.
-fn cells_of(event: &TerminalEvent) -> Option<Cells> {
-    let TerminalEvent::Resize(cols, rows) = event else { return None };
-    Some(Cells { cols: (*cols).min(u16::MAX as u32) as u16, rows: (*rows).min(u16::MAX as u32) as u16 })
-}
-
-/// A pane waiting for its shell: an empty terminal, whose size the shell is asked for at
-/// ([`Shells::measured`]), under a word that it is starting.
-fn waiting_view(shells: Shells, slot: ReadSignal<Slot>) -> impl IntoElement {
-    let pane = slot.get_untracked().pane;
-    let starting = view()
-        .absolute()
-        .inset(px(0.0))
-        .items_center()
-        .justify_center()
-        .pointer_events(PointerEvents::None)
-        .child(label("Starting a shell\u{2026}", Type::Meta).text_color(|| theme().muted_foreground));
-    let measured = screen().on_resize(move |event: &TerminalEvent| {
-        if let Some(size) = cells_of(event) {
-            shells.measured(pane, size);
-        }
-    });
-    view().flex_1().relative().child(measured).child(starting)
-}
-
 /// Normalizes selected terminal lines into quoted text: trims trailing cell padding per line,
 /// drops leading and trailing blank lines, and trims a single-line selection while keeping
 /// multi-line indentation intact.
@@ -996,15 +1048,20 @@ fn terminal_quote_text(raw: &str) -> String {
     if first == last { lines[first].trim().to_owned() } else { lines[first..=last].join("\n") }
 }
 
+#[allow(clippy::too_many_arguments)]
 fn shell_view(
+    desk: Desk,
+    host: Host,
     stage: Stage,
     shells: Shells,
     id: TerminalId,
     slot: ReadSignal<Slot>,
     autofocus_allowed: Signal<bool>,
     modifiers: Signal<keys::Modifiers>,
+    start: impl Fn() -> Start + Copy + 'static,
     on_quote: Rc<dyn Fn(Quote)>,
 ) -> impl IntoElement {
+    let is_local = shells.is_local(&id);
     let view_of = component_ref::<nsh_base::Terminal>();
     shells.mounted(&id, view_of);
     let alive = std::rc::Rc::new(std::cell::Cell::new(true));
@@ -1085,49 +1142,59 @@ fn shell_view(
     view()
         .flex_1()
         .min_h(px(0.0))
-        .selectable(true)
-        .selection_menu(selection_menu)
-        .on_text_selection_change(move |event: &TextSelectionEvent| {
-            selected.set(event.text.clone());
-        })
+        .child(shell_status_strip(desk, host, shells, is_local, start))
         .child(
-            screen()
-                .component_ref(&view_of)
-                .leaves_on_escape(true)
-                .on_escape(move || stage.close_surface(&SurfaceId::terminal()))
-                .on_data(move |data: &SharedString| {
-                    if !slot.get_untracked().shown || !untracked(|| shells.is_visible()) {
-                        return;
-                    }
-                    if shells.shell(&typing).is_some_and(|shell| shell.agent) {
-                        return;
-                    }
-                    let armed = modifiers.get_untracked();
-                    if !armed.is_empty() {
-                        let data = keys::apply_modifiers(data, armed);
-                        modifiers.set(keys::Modifiers::default());
-                        shells.typed(&typing, &data);
-                        shells.clear_input(&typing);
-                    } else {
-                        shells.typed(&typing, data);
-                    }
+            view()
+                .flex_1()
+                .min_h(px(0.0))
+                .selectable(true)
+                .selection_menu(selection_menu)
+                .on_text_selection_change(move |event: &TextSelectionEvent| {
+                    selected.set(event.text.clone());
                 })
-                .on_command_click(open_command_click)
-                .on_resize(move |event: &TerminalEvent| {
-                    if let Some(size) = cells_of(event) {
-                        let is_first = first_size.replace(false);
-                        let defer = !is_first && (stage.is_resizing_untracked() || shells.is_resizing_untracked());
-                        shells.sized_maybe_deferred(&sizing, size, defer);
-                        if is_first && wants_focus() {
-                            focus();
-                        }
-                    }
-                }),
+                .child(
+                    screen()
+                        .answers(is_local)
+                        .component_ref(&view_of)
+                        .leaves_on_escape(true)
+                        .on_escape(move || stage.close_surface(&SurfaceId::terminal()))
+                        .on_data(move |data: &SharedString| {
+                            if !slot.get_untracked().shown || !untracked(|| shells.is_visible()) {
+                                return;
+                            }
+                            if shells.shell(&typing).is_some_and(|shell| shell.agent) {
+                                return;
+                            }
+                            let armed = modifiers.get_untracked();
+                            if !armed.is_empty() {
+                                let data = keys::apply_modifiers(data, armed);
+                                modifiers.set(keys::Modifiers::default());
+                                shells.typed(&typing, &data);
+                                shells.clear_input(&typing);
+                            } else {
+                                shells.typed(&typing, data);
+                            }
+                        })
+                        .on_command_click(open_command_click)
+                        .on_resize(move |event: &TerminalEvent| {
+                            if let Some(size) = cells_of(event) {
+                                let is_first = first_size.replace(false);
+                                let defer =
+                                    !is_first && (stage.is_resizing_untracked() || shells.is_resizing_untracked());
+                                shells.sized_maybe_deferred(&sizing, size, defer);
+                                if is_first && wants_focus() {
+                                    focus();
+                                }
+                            }
+                        }),
+                ),
         )
 }
 
 #[allow(clippy::too_many_arguments)]
 fn pane(
+    desk: Desk,
+    host: Host,
     stage: Stage,
     shells: Shells,
     slot: ReadSignal<Slot>,
@@ -1135,6 +1202,7 @@ fn pane(
     room: Signal<Size<Points>>,
     autofocus_allowed: Signal<bool>,
     modifiers: Signal<keys::Modifiers>,
+    start: impl Fn() -> Start + Copy + 'static,
     on_quote: Rc<dyn Fn(Quote)>,
 ) -> impl IntoElement {
     let pane_id = slot.get_untracked().pane;
@@ -1242,10 +1310,11 @@ fn pane(
                 Some(id) => {
                     let on_quote = on_quote.clone();
                     untracked(|| {
-                        shell_view(stage, shells, id, slot, autofocus_allowed, modifiers, on_quote).into_element()
+                        shell_view(desk, host, stage, shells, id, slot, autofocus_allowed, modifiers, start, on_quote)
+                            .into_element()
                     })
                 }
-                None => untracked(|| waiting_view(shells, slot).into_element()),
+                None => untracked(|| waiting_view(desk, host, shells, slot).into_element()),
             }
         })))
         .child(when(can_act, move || {
@@ -1470,7 +1539,7 @@ fn body(
     let minimap = MinimapPulse::new();
     let pan_started = Rc::new(Cell::new(false));
 
-    let titles = computed(move || resolved_titles(shells));
+    let titles = computed(move || resolved_titles(host, shells));
     let dock_tabs = computed(move || dock_tabs_for(shells, titles));
     if !is_desktop() {
         effect(move || {
@@ -1529,7 +1598,7 @@ fn body(
             slots,
             |slot: &Slot| slot.pane,
             move |slot, _| {
-                pane(stage, shells, slot, draft_geometry, room, autofocus_allowed, modifiers, on_quote.clone())
+                pane(desk, host, stage, shells, slot, draft_geometry, room, autofocus_allowed, modifiers, start, on_quote.clone())
             },
         ))
         .child(each(
@@ -1568,7 +1637,7 @@ fn body(
                 },
                 move |bytes| shells.send_to_focused(bytes),
                 move || shells.focused_application_cursor(),
-                move || !shells.focused_is_agent() && shells.is_visible(),
+                move || !shells.focused_is_agent() && shells.focused_has_shell() && shells.is_visible(),
             ),
         )
     });
@@ -1712,12 +1781,19 @@ fn body(
             });
         };
         let on_active = move |_| peek_map.with(|m| m.pulse());
-        let on_add = move || shells.new_tab(start());
+        let on_add = move || {
+            if shells.can_open_shell() {
+                shells.new_tab(start());
+            }
+        };
         // On multi-pane tablet layouts (`panes()`), `+` lives in the Stage terminal header so the
         // bottom stays clean with 1 tab; show only the tab switcher pill when 2+ tabs exist and
         // the software keyboard is closed. On phone, keep the `+` / tab dock visible above the key
         // bar both while typing and when the keyboard is dismissed, matching Rex mobile.
         dynamic(move || {
+            if !shells.can_open_shell() && !shells.focused_has_shell() {
+                return None;
+            }
             if panes() {
                 let multiple = dock_tabs.with(Vec::len) > 1;
                 let typing = keys::soft_keyboard_visible();
@@ -1745,8 +1821,9 @@ fn body(
             }
         })
     });
-    let mobile_keys = (!is_desktop() && shared_keys.is_none())
-        .then(|| when(move || !shells.focused_is_agent(), move || keys::bar(shells, modifiers)));
+    let mobile_keys = (!is_desktop() && shared_keys.is_none()).then(|| {
+        when(move || !shells.focused_is_agent() && shells.focused_has_shell(), move || keys::bar(shells, modifiers))
+    });
     view().flex_1().min_h(px(0.0)).child(panes_area).child(mobile_dock).child(mobile_keys)
 }
 
@@ -1899,188 +1976,5 @@ impl Surface for TerminalSurface {
                 },
             ))
             .into_element()
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    fn shell(folder: &str, ended: Option<u32>) -> Shell {
-        Shell {
-            id: TerminalId("t1".into()),
-            title: "zsh".into(),
-            folder: folder.into(),
-            session: None,
-            ended,
-            cols: 80,
-            rows: 24,
-            agent: false,
-            command: None,
-            dev_server: None,
-            program_status: None,
-        }
-    }
-
-    #[test]
-    fn a_tab_is_named_by_its_folder_and_says_how_many_panes_more_and_when_it_ended() {
-        assert_eq!(tab_title(Some(&shell("/Users/ada/storefront/", None)), 1), "storefront");
-        assert_eq!(tab_title(Some(&shell(r"C:\Users\ada\receipts", None)), 3), "receipts +2");
-        assert_eq!(tab_title(Some(&shell("/Users/ada/notes", Some(0))), 1), "notes (ended)");
-        assert_eq!(tab_title(None, 1), "Starting\u{2026}");
-        let agent = Shell { agent: true, title: "Agent".into(), ..shell("/Users/ada/storefront", None) };
-        assert_eq!(tab_title(Some(&agent), 1), "Agent \u{b7} storefront");
-        let run = |command: &str, ended| Shell { command: Some(command.into()), ..shell("/Users/ada/notes", ended) };
-        assert_eq!(tab_title(Some(&run("rm -rf /tmp/old", Some(0))), 1), "rm -rf /tmp/old (ended)");
-        let long = run("cargo test --workspace --all-features", None);
-        assert_eq!(tab_title(Some(&long), 1), "cargo test --workspace --al\u{2026}");
-        assert_eq!(tab_title(Some(&run("cd app\nnpm test", None)), 1), "cd app\u{2026}");
-        let dev = Shell {
-            dev_server: Some(alton_proto::DevServer { name: Some("web".into()), port: Some(5173), url: None }),
-            command: Some("npm run dev".into()),
-            ..shell("/Users/ada/storefront", None)
-        };
-        assert_eq!(tab_title(Some(&dev), 1), "web \u{b7} :5173");
-    }
-
-    #[test]
-    fn multiple_tabs_in_the_same_folder_get_distinct_labels_while_custom_labels_stick() {
-        let entries = vec![
-            (None, "Alton".into(), 1, false),
-            (None, "Alton".into(), 2, false),
-            (Some("Server".into()), "Alton".into(), 1, false),
-            (None, "Leaflet".into(), 1, true),
-        ];
-        assert_eq!(disambiguate_titles(&entries), vec!["Alton 1", "Alton 2 +1", "Server", "Leaflet (ended)"]);
-    }
-
-    #[test]
-    fn surface_badge_reflects_highest_osc7501_program_status() {
-        let with_status = |state: Option<&str>| Shell {
-            program_status: state.map(|s| ProgramStatus { state: s.into(), kind: None, detail: None }),
-            ..shell("/Users/ada/Alton", None)
-        };
-        assert_eq!(surface_badge_for(&[]), None);
-        assert_eq!(surface_badge_for(&[with_status(None)]), Some(SurfaceBadge::Count(1)));
-        assert_eq!(surface_badge_for(&[with_status(Some("done"))]), Some(SurfaceBadge::Count(1)));
-        assert_eq!(surface_badge_for(&[with_status(None), with_status(Some("working"))]), Some(SurfaceBadge::Live));
-        assert_eq!(
-            surface_badge_for(&[with_status(Some("working")), with_status(Some("error"))]),
-            Some(SurfaceBadge::Attention)
-        );
-        assert_eq!(
-            surface_badge_for(&[with_status(Some("working")), with_status(Some("blocked"))]),
-            Some(SurfaceBadge::Attention)
-        );
-    }
-
-    #[test]
-    fn terminal_quote_text_trims_blank_edges_and_keeps_multiline_indentation() {
-        assert_eq!(terminal_quote_text("   \n\t\n  "), "");
-        assert_eq!(terminal_quote_text("  error[E0499]  "), "error[E0499]");
-        assert_eq!(
-            terminal_quote_text("\n  257 |   add_action(\"Open\");   \n      |   ----------   \n\n"),
-            "  257 |   add_action(\"Open\");\n      |   ----------"
-        );
-    }
-
-    #[test]
-    fn terminal_screen_command_click_opens_links_on_apple_and_ctrl_click_on_windows()
-    -> Result<(), Box<dyn std::error::Error>> {
-        use std::sync::{Mutex, OnceLock};
-
-        use nsh_base::TerminalApi;
-        use nsh_core::platform::Os;
-        use nsh_engine::{EngineConfig, Root};
-        use nsh_testing::Headless;
-
-        fn hits() -> &'static Mutex<Vec<String>> {
-            static HITS: OnceLock<Mutex<Vec<String>>> = OnceLock::new();
-            HITS.get_or_init(|| Mutex::new(Vec::new()))
-        }
-
-        #[component]
-        fn TerminalLinkBench() -> impl IntoElement {
-            emulators();
-            nsh_core::element::desktop::window().id("main").open(true).content(|| {
-                let term = component_ref::<nsh_base::Terminal>();
-                // Mirrors `shell_view` inside a positioned Stage pane: offset from window origin
-                // and wrapped in `.selectable(true)` for selection quoting.
-                view().pl(px(120.0)).pt(px(40.0)).w(px(640.0)).h(px(200.0)).child(
-                    view().flex_1().min_h(px(0.0)).selectable(true).test_id("shell-link-pane").child(
-                        screen()
-                            .component_ref(&term)
-                            .on_resize(move |_: &TerminalEvent| {
-                                let api = term.api::<TerminalApi>().unwrap();
-                                api.write_bytes(
-                                    b"1. Open this link in your browser\r\n   \x1b[34mhttps://auth.openai.com/codex/device\x1b[0m",
-                                );
-                            })
-                            .on_command_click(move |event: &TerminalEvent| {
-                                if let TerminalEvent::CommandClick(line, offset) = event
-                                    && let Some(url) = terminal_url_at(line, *offset as usize)
-                                {
-                                    hits().lock().unwrap().push(url.to_owned());
-                                }
-                            }),
-                    ),
-                )
-            })
-        }
-
-        // macOS: Cmd+hover underlines only the URL; Cmd+click opens it; plain/Ctrl hover & click do not.
-        hits().lock().unwrap().clear();
-        let mut mac_cfg = EngineConfig::new(Root::of::<TerminalLinkBench>());
-        mac_cfg.environment.os = Os::MacOs;
-        mac_cfg.viewport = Size::new(Points(800.0), Points(300.0));
-        let mut mac = Headless::start(mac_cfg).map_err(|e| e.to_string())?;
-        let link = "text:/codex\\/device/";
-        let plain = "text:/Open this link/";
-        let underline = "id:terminal-link-underline";
-        mac.wait_for(link)?;
-        mac.hover(link)?;
-        assert_eq!(mac.screen().count(underline)?, 0, "plain hover should not underline");
-        mac.hold_keys("cmd", true)?;
-        mac.hover(link)?;
-        assert_eq!(mac.screen().count(underline)?, 1, "Cmd+hover over URL should underline");
-        let bar = mac.screen().layout(underline)?.ok_or("missing link underline")?.bounds;
-        assert!(bar.size.width.0 > 100.0, "underline should span URL width: {bar:?}");
-        assert!((bar.size.height.0 - 1.0).abs() < 0.1, "underline should be 1pt tall: {bar:?}");
-        mac.press(link)?;
-        mac.hover(plain)?;
-        assert_eq!(mac.screen().count(underline)?, 0, "Cmd+hover over plain text should clear underline");
-        mac.press(plain)?;
-        mac.hover(link)?;
-        assert_eq!(mac.screen().count(underline)?, 1);
-        mac.hold_keys("cmd", false)?;
-        mac.hover(link)?;
-        assert_eq!(mac.screen().count(underline)?, 0, "releasing Cmd should clear underline");
-        mac.press(link)?;
-        mac.hold_keys("ctrl", true)?;
-        mac.hover(link)?;
-        assert_eq!(mac.screen().count(underline)?, 0, "Ctrl+hover on macOS should not underline");
-        mac.press(link)?;
-        mac.hold_keys("ctrl", false)?;
-        assert_eq!(hits().lock().unwrap().as_slice(), ["https://auth.openai.com/codex/device"]);
-
-        // Windows: Ctrl+hover underlines and Ctrl+click opens the URL; plain hover/click do not.
-        hits().lock().unwrap().clear();
-        let mut win_cfg = EngineConfig::new(Root::of::<TerminalLinkBench>());
-        win_cfg.environment.os = Os::Windows;
-        win_cfg.viewport = Size::new(Points(800.0), Points(300.0));
-        let mut win = Headless::start(win_cfg).map_err(|e| e.to_string())?;
-        win.wait_for(link)?;
-        win.hover(link)?;
-        assert_eq!(win.screen().count(underline)?, 0);
-        win.hold_keys("ctrl", true)?;
-        win.hover(link)?;
-        assert_eq!(win.screen().count(underline)?, 1, "Ctrl+hover on Windows should underline");
-        win.press(link)?;
-        win.hold_keys("ctrl", false)?;
-        win.hover(link)?;
-        assert_eq!(win.screen().count(underline)?, 0, "releasing Ctrl on Windows should clear underline");
-        win.press(link)?;
-        assert_eq!(hits().lock().unwrap().as_slice(), ["https://auth.openai.com/codex/device"]);
-        Ok(())
     }
 }
