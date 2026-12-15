@@ -3265,3 +3265,96 @@ fn ipad_dragging_split_divider_stays_smooth_across_stale_list_refreshes() -> Res
     );
     Ok(())
 }
+
+#[test]
+fn ipad_dragging_pane_pill_shows_gpu_ghost_and_swaps_on_drop() -> Result<(), Box<dyn std::error::Error>> {
+    use alton_proto::{RexLayoutNode, RexSplitDirection, RexWindowInfo};
+    use nsh_core::{
+        geometry::{Point, Points},
+        platform::{Idiom, Os},
+    };
+    use nsh_engine::{EngineConfig, Root};
+    use nsh_testing::{DragOptions, Headless};
+
+    use crate::desk::Desk;
+
+    #[component]
+    fn IpadRearrangeBench() -> impl IntoElement {
+        let root = std::env::temp_dir().join(format!("alton-rex-rearrange-{}", std::process::id()));
+        let home = root.join("mac");
+        let _ = std::fs::create_dir_all(&home);
+        let desk = Desk::test_with_homes(std::slice::from_ref(&home));
+        let host = untracked(|| desk.hosts())[0];
+        let rex_open = super::Open::new();
+
+        let mut snap = sample_snapshot();
+        snap.hosts[0].sessions[0].windows = vec![RexWindowInfo {
+            window_id: "win:1".into(),
+            label: "split".into(),
+            focused_block_id: Some("block:idle".into()),
+            zoomed_block_id: None,
+            layout: Some(RexLayoutNode::Split {
+                split_id: "split:1".into(),
+                direction: RexSplitDirection::Horizontal,
+                ratio: 0.5,
+                before: Box::new(RexLayoutNode::Block { block_id: "block:idle".into() }),
+                after: Box::new(RexLayoutNode::Block { block_id: "block:working".into() }),
+            }),
+            block_ids: vec!["block:idle".into(), "block:working".into()],
+            floating_layers: Vec::new(),
+        }];
+        host.rex_cache().update(|c| {
+            c.list = Some(snap);
+        });
+        rex_open.pick(
+            desk,
+            host,
+            RexTarget {
+                host_id: "studio".into(),
+                host_label: "Studio".into(),
+                session_id: "sess:1".into(),
+                session_label: "main".into(),
+                block_id: "block:idle".into(),
+                block_label: "shell".into(),
+            },
+        );
+
+        let dir_to_clean = root;
+        cleanup(move || {
+            host.end();
+            let _ = std::fs::remove_dir_all(&dir_to_clean);
+        });
+
+        view().flex_1().min_w(px(0.0)).min_h(px(0.0)).child(super::main_view(desk, rex_open))
+    }
+
+    let mut cfg = EngineConfig::new(Root::of::<IpadRearrangeBench>());
+    cfg.environment.os = Os::Ios;
+    cfg.environment.idiom = Idiom::Pad;
+    cfg.viewport = nsh_core::Size::new(Points(1024.0), Points(768.0));
+    let mut app = Headless::start(cfg).map_err(|e| e.to_string())?;
+    app.wait_for("id:rex-pane-drag-block:idle")?;
+    app.wait_for("id:rex-split-pane-block:working")?;
+
+    let idle_before = app.screen().layout("id:rex-split-pane-block:idle")?.ok_or("missing idle pane")?.bounds;
+    let working_before = app.screen().layout("id:rex-split-pane-block:working")?.ok_or("missing working pane")?.bounds;
+    assert!(idle_before.origin.x.0 < working_before.origin.x.0);
+
+    // Drag left pane's pill into the center of the right pane: ghost pill + swap preview appear.
+    app.drag_and_hold("id:rex-pane-drag-block:idle", Point::new(Points(620.0), Points(320.0)), DragOptions::default())?;
+    app.wait_for("id:rex-drag-ghost")?;
+    app.wait_for("id:rex-drop-preview")?;
+
+    // Drop commits the swap cleanly and clears ghost & drop preview.
+    app.drop_held()?;
+    let idle_after = app.screen().layout("id:rex-split-pane-block:idle")?.ok_or("missing idle pane after")?.bounds;
+    let working_after =
+        app.screen().layout("id:rex-split-pane-block:working")?.ok_or("missing working pane after")?.bounds;
+    assert!(
+        idle_after.origin.x.0 > working_after.origin.x.0,
+        "expected panes to swap on drop: idle={idle_after:?}, working={working_after:?}"
+    );
+    assert!(app.screen().layout("id:rex-drag-ghost")?.is_none());
+    assert!(app.screen().layout("id:rex-drop-preview")?.is_none());
+    Ok(())
+}

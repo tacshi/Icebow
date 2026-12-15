@@ -1075,6 +1075,12 @@ fn shell_view(
     };
     let (typing, sizing) = (id.clone(), id.clone());
     let first_size = std::cell::Cell::new(true);
+    let flush_id = id;
+    effect(move || {
+        if !stage.is_resizing() && !shells.is_resizing() {
+            shells.flush_deferred_resize(&flush_id);
+        }
+    });
     view()
         .flex_1()
         .min_h(px(0.0))
@@ -1108,8 +1114,10 @@ fn shell_view(
                 .on_command_click(open_command_click)
                 .on_resize(move |event: &TerminalEvent| {
                     if let Some(size) = cells_of(event) {
-                        shells.sized(&sizing, size);
-                        if first_size.replace(false) && wants_focus() {
+                        let is_first = first_size.replace(false);
+                        let defer = !is_first && (stage.is_resizing_untracked() || shells.is_resizing_untracked());
+                        shells.sized_maybe_deferred(&sizing, size, defer);
+                        if is_first && wants_focus() {
                             focus();
                         }
                     }
@@ -1269,11 +1277,35 @@ fn pane(
         }))
 }
 
-fn dragged(view: View, from: impl Fn() + 'static, by: impl Fn(Point<Points>) + 'static) -> View {
+fn dragged(view: View, shells: Shells, from: impl Fn() + 'static, by: impl Fn(Point<Points>) + 'static) -> View {
+    let held = Rc::new(Cell::new(false));
+    let held_grant = held.clone();
+    let held_release = held.clone();
+    let held_terminate = held.clone();
+    cleanup(move || {
+        if held.replace(false) {
+            shells.end_resize();
+        }
+    });
     view.claim_touches(TouchClaim::on_start().ask(|request: &ClaimRequest| request.claim()))
         .keep_touches(true)
-        .on_responder_grant(move |_: &ResponderEvent| from())
+        .on_responder_grant(move |_: &ResponderEvent| {
+            if !held_grant.replace(true) {
+                shells.begin_resize();
+            }
+            from();
+        })
         .on_responder_move(move |event: &ResponderEvent| by(event.gesture.delta))
+        .on_responder_release(move |_: &ResponderEvent| {
+            if held_release.replace(false) {
+                shells.end_resize();
+            }
+        })
+        .on_responder_terminate(move |_: &ResponderEvent| {
+            if held_terminate.replace(false) {
+                shells.end_resize();
+            }
+        })
 }
 
 fn grip(shells: Shells, divider: ReadSignal<Divider>, room: Signal<Size<Points>>) -> impl IntoElement {
@@ -1302,6 +1334,7 @@ fn grip(shells: Shells, divider: ReadSignal<Divider>, room: Signal<Size<Points>>
         });
     dragged(
         line,
+        shells,
         move || began.set(Some(divider.get_untracked())),
         move |moved| {
             let Some(Divider { path, across, within, at }) = began.get_untracked() else { return };

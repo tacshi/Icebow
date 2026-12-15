@@ -57,6 +57,7 @@ fn animate_split() {
 
 fn dragged(
     view: View,
+    stage: Stage,
     from: impl Fn() + 'static,
     by: impl Fn(Point<Points>) + 'static,
     on_done: impl Fn() + 'static,
@@ -64,11 +65,23 @@ fn dragged(
 ) -> View {
     let last_tap = Rc::new(Cell::new(0.0_f64));
     let moved_any = Rc::new(Cell::new(false));
+    let held = Rc::new(Cell::new(false));
     let moved_start = moved_any.clone();
     let moved_drag = moved_any.clone();
+    let held_grant = held.clone();
+    let held_release = held.clone();
+    let held_terminate = held.clone();
+    cleanup(move || {
+        if held.replace(false) {
+            stage.end_resize();
+        }
+    });
     view.claim_touches(TouchClaim::on_start().ask(|request: &ClaimRequest| request.claim()))
         .keep_touches(true)
         .on_responder_grant(move |_: &ResponderEvent| {
+            if !held_grant.replace(true) {
+                stage.begin_resize();
+            }
             moved_start.set(false);
             from();
         })
@@ -79,6 +92,9 @@ fn dragged(
             by(event.gesture.delta);
         })
         .on_responder_release(move |_: &ResponderEvent| {
+            if held_release.replace(false) {
+                stage.end_resize();
+            }
             if moved_any.get() {
                 on_done();
                 return;
@@ -89,6 +105,11 @@ fn dragged(
                 on_double_tap();
             } else {
                 last_tap.set(now);
+            }
+        })
+        .on_responder_terminate(move |_: &ResponderEvent| {
+            if held_terminate.replace(false) {
+                stage.end_resize();
             }
         })
 }
@@ -907,6 +928,7 @@ fn stage_inner(
             .test_id("stage-split-resize");
         dragged(
             handle,
+            stage,
             move || began.set(untracked(top_height)),
             move |moved| {
                 let total = room.get_untracked();
@@ -1009,6 +1031,7 @@ fn docked_with(
             .test_id("stage-resize");
         dragged(
             handle,
+            stage,
             move || began.set(untracked(width)),
             move |moved| {
                 let next = began.get_untracked() - moved.x.0;

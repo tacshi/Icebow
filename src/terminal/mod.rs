@@ -80,6 +80,8 @@ impl ModeTracker {
 struct Feed {
     view: Option<ComponentRef<Terminal>>,
     sized: bool,
+    last_sent: Option<Cells>,
+    deferred: Option<Cells>,
     waiting: Vec<u8>,
     modes: ModeTracker,
 }
@@ -122,6 +124,33 @@ impl Feed {
             api.write_bytes(&std::mem::take(&mut self.waiting));
         }
     }
+
+    fn record_size(&mut self, size: Cells, defer: bool) -> bool {
+        self.sized = true;
+        self.flush();
+        if !size.usable() {
+            return false;
+        }
+        if defer {
+            self.deferred = Some(size);
+            return false;
+        }
+        self.deferred = None;
+        if self.last_sent == Some(size) {
+            return false;
+        }
+        self.last_sent = Some(size);
+        true
+    }
+
+    fn take_deferred(&mut self) -> Option<Cells> {
+        let size = self.deferred.take()?;
+        if !size.usable() || self.last_sent == Some(size) {
+            return None;
+        }
+        self.last_sent = Some(size);
+        Some(size)
+    }
 }
 
 #[derive(Clone, Copy)]
@@ -130,6 +159,7 @@ pub(crate) struct Shells {
     listed: Signal<Vec<Shell>>,
     scope: Signal<Option<SessionId>>,
     tabs: Signal<Tabs>,
+    resizing: Signal<usize>,
     visible: Signal<bool>,
     reveal_tick: Signal<u64>,
     emptied_tick: Signal<u64>,
@@ -164,6 +194,7 @@ impl Shells {
             listed: signal(Vec::new()),
             scope: signal(None),
             tabs: signal(Tabs::default()),
+            resizing: signal(0),
             visible: signal(false),
             reveal_tick: signal(0),
             emptied_tick: signal(0),
@@ -511,6 +542,25 @@ impl Shells {
         self.tabs.update(|tabs| tabs.resize(path, at));
     }
 
+    pub(crate) fn begin_resize(&self) {
+        let next = self.resizing.get_untracked().saturating_add(1);
+        self.resizing.set(next);
+    }
+
+    pub(crate) fn end_resize(&self) {
+        if let Some(n) = untracked(|| self.resizing.try_get()) {
+            let _ = self.resizing.try_set(n.saturating_sub(1));
+        }
+    }
+
+    pub(crate) fn is_resizing(&self) -> bool {
+        self.resizing.get() > 0
+    }
+
+    pub(crate) fn is_resizing_untracked(&self) -> bool {
+        self.resizing.get_untracked() > 0
+    }
+
     pub(crate) fn toggle_zoom(&self, pane: PaneId) {
         self.tabs.update(|tabs| tabs.toggle_zoom(pane));
         self.refocus();
@@ -533,20 +583,25 @@ impl Shells {
     pub(crate) fn mounted(&self, id: &TerminalId, view: ComponentRef<Terminal>) {
         self.feeds.with(|feeds| {
             let feed = feeds.entry(id.clone()).or_default();
-            (feed.view, feed.sized) = (Some(view), false);
+            (feed.view, feed.sized, feed.last_sent, feed.deferred) = (Some(view), false, None, None);
         });
         self.ask(Call::AttachTerminal { terminal: id.clone() });
     }
 
-    /// The view of shell `id` took the size `size`: the shell takes it too, and what it printed
-    /// before is drawn.
-    pub(crate) fn sized(&self, id: &TerminalId, size: Cells) {
-        self.feeds.with(|feeds| {
-            let feed = feeds.entry(id.clone()).or_default();
-            feed.sized = true;
-            feed.flush();
-        });
-        if size.usable() {
+    /// Records the viewport's cell dimensions, flushing buffered output immediately while
+    /// optionally deferring `Call::Resize` until an active divider/stage drag finishes and
+    /// deduplicating identical sizes.
+    pub(crate) fn sized_maybe_deferred(&self, id: &TerminalId, size: Cells, defer: bool) {
+        let should_send = self.feeds.with(|feeds| feeds.entry(id.clone()).or_default().record_size(size, defer));
+        if should_send {
+            self.ask(Call::Resize { terminal: id.clone(), size });
+        }
+    }
+
+    /// Sends the most recent deferred `Call::Resize` for `id` once dragging finishes.
+    pub(crate) fn flush_deferred_resize(&self, id: &TerminalId) {
+        let next = self.feeds.with(|feeds| feeds.get_mut(id)?.take_deferred());
+        if let Some(size) = next {
             self.ask(Call::Resize { terminal: id.clone(), size });
         }
     }
@@ -554,7 +609,7 @@ impl Shells {
     pub(crate) fn unmounted(&self, id: &TerminalId) {
         self.feeds.with(|feeds| {
             if let Some(feed) = feeds.get_mut(id) {
-                (feed.view, feed.sized) = (None, false);
+                (feed.view, feed.sized, feed.last_sent, feed.deferred) = (None, false, None, None);
                 feed.waiting.clear();
             }
         });
@@ -646,6 +701,30 @@ mod tests {
         // `1049h` does not falsely match `1h`.
         tracker.feed(b"\x1b[?1049h");
         assert!(!tracker.application_cursor);
+    }
+
+    #[test]
+    fn feed_resize_deduplicates_and_defers_until_drag_ends() {
+        let mut feed = Feed::default();
+        let s80 = Cells { cols: 80, rows: 24 };
+        let s90 = Cells { cols: 90, rows: 24 };
+        let s100 = Cells { cols: 100, rows: 24 };
+
+        // First usable size sends immediately; identical repeat is deduplicated.
+        assert!(feed.record_size(s80, false));
+        assert!(!feed.record_size(s80, false));
+
+        // Mid-drag cell crossings defer without sending intermediate resizes.
+        assert!(!feed.record_size(s90, true));
+        assert!(!feed.record_size(s100, true));
+        // Flushing after drag sends only the latest size once.
+        assert_eq!(feed.take_deferred(), Some(s100));
+        assert_eq!(feed.take_deferred(), None);
+
+        // Dragging away and back to the already-sent size sends nothing on flush.
+        assert!(!feed.record_size(s90, true));
+        assert!(!feed.record_size(s100, true));
+        assert_eq!(feed.take_deferred(), None);
     }
 }
 

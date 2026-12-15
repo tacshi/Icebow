@@ -654,32 +654,47 @@ fn reconcile_pending_layer_bounds_prevents_stale_snapback_and_clears_on_confirm_
         rex_reply_hint: String::new(),
     };
 
-    let key = ("studio".to_owned(), "sess:1".to_owned(), "layer:1".to_owned());
     let committed = [0.25, 0.20, 0.50, 0.55];
-    let mut pending = HashMap::from([(key.clone(), (committed, 1000.0))]);
+    let mut pending = rex::PendingRexQueue::default();
+    pending.push(
+        "studio".into(),
+        "sess:1".into(),
+        1000.0,
+        rex::PendingRexOp::ResizeLayer { layer_id: "layer:1".into(), bounds: committed },
+    );
 
     // Stale refresh with older bounds is overridden to keep the committed position.
     let mut stale = make_list(Some([0.10, 0.10, 0.50, 0.55]));
-    rex::reconcile_pending_layer_bounds(&mut pending, &mut stale, 1200.0);
+    assert!(pending.reconcile(&mut stale, 1200.0).is_empty());
     assert_eq!(stale.hosts[0].sessions[0].windows[0].floating_layers[0].bounds, committed);
-    assert!(pending.contains_key(&key));
+    assert_eq!(pending.len(), 1);
 
     // Confirmed refresh with matching bounds clears the pending hold.
     let mut confirmed = make_list(Some([0.2504, 0.1997, 0.50, 0.55]));
-    rex::reconcile_pending_layer_bounds(&mut pending, &mut confirmed, 1300.0);
-    assert!(!pending.contains_key(&key));
+    assert!(pending.reconcile(&mut confirmed, 1300.0).is_empty());
+    assert!(pending.is_empty());
 
     // Expired hold yields to authoritative server bounds.
-    pending.insert(key.clone(), (committed, 1000.0));
+    pending.push(
+        "studio".into(),
+        "sess:1".into(),
+        1000.0,
+        rex::PendingRexOp::ResizeLayer { layer_id: "layer:1".into(), bounds: committed },
+    );
     let mut after_ttl = make_list(Some([0.05, 0.05, 0.50, 0.55]));
-    rex::reconcile_pending_layer_bounds(&mut pending, &mut after_ttl, 3000.0);
+    assert!(pending.reconcile(&mut after_ttl, 3000.0).is_empty());
     assert_eq!(after_ttl.hosts[0].sessions[0].windows[0].floating_layers[0].bounds, [0.05, 0.05, 0.50, 0.55]);
     assert!(pending.is_empty());
 
     // Disappearing layer (docked/closed) drops the pending entry cleanly.
-    pending.insert(key, (committed, 1000.0));
+    pending.push(
+        "studio".into(),
+        "sess:1".into(),
+        1000.0,
+        rex::PendingRexOp::ResizeLayer { layer_id: "layer:1".into(), bounds: committed },
+    );
     let mut docked = make_list(None);
-    rex::reconcile_pending_layer_bounds(&mut pending, &mut docked, 1100.0);
+    assert!(pending.reconcile(&mut docked, 1100.0).is_empty());
     assert!(pending.is_empty());
 }
 
@@ -745,40 +760,220 @@ fn reconcile_pending_split_ratios_prevents_stale_snapback_and_clears_on_confirm_
         _ => None,
     };
 
-    let key = rex::PendingSplitKey {
-        host: "studio".into(),
-        session: "sess:1".into(),
-        before_block: "b1".into(),
-        after_block: "b2".into(),
-        direction: RexSplitDirection::Horizontal,
-    };
     let committed = 0.68_f32;
-    let mut pending = HashMap::from([(key.clone(), (committed, 1000.0))]);
+    let mut pending = rex::PendingRexQueue::default();
+    let push_split = |q: &mut rex::PendingRexQueue| {
+        q.push(
+            "studio".into(),
+            "sess:1".into(),
+            1000.0,
+            rex::PendingRexOp::ResizeSplit {
+                before_block: "b1".into(),
+                after_block: "b2".into(),
+                direction: RexSplitDirection::Horizontal,
+                ratio: committed,
+            },
+        );
+    };
+    push_split(&mut pending);
 
     // Stale refresh with older ratio is overridden to keep the committed divider position
     // without touching unrelated nested splits.
     let mut stale = make_list(Some(0.45), 0.35);
-    rex::reconcile_pending_split_ratios(&mut pending, &mut stale, 1200.0);
+    assert!(pending.reconcile(&mut stale, 1200.0).is_empty());
     assert_eq!(outer_ratio_of(&stale), Some(committed));
     assert_eq!(inner_ratio_of(&stale), Some(0.35));
-    assert!(pending.contains_key(&key));
+    assert_eq!(pending.len(), 1);
 
     // Confirmed refresh with matching ratio clears the pending hold.
     let mut confirmed = make_list(Some(0.6804), 0.35);
-    rex::reconcile_pending_split_ratios(&mut pending, &mut confirmed, 1300.0);
-    assert!(!pending.contains_key(&key));
+    assert!(pending.reconcile(&mut confirmed, 1300.0).is_empty());
+    assert!(pending.is_empty());
 
     // Expired hold yields to authoritative server ratio.
-    pending.insert(key.clone(), (committed, 1000.0));
+    push_split(&mut pending);
     let mut after_ttl = make_list(Some(0.30), 0.35);
-    rex::reconcile_pending_split_ratios(&mut pending, &mut after_ttl, 3000.0);
+    assert!(pending.reconcile(&mut after_ttl, 3000.0).is_empty());
     assert_eq!(outer_ratio_of(&after_ttl), Some(0.30));
     assert!(pending.is_empty());
 
     // Disappearing split (unsplit/closed pane) drops the pending entry cleanly.
-    pending.insert(key, (committed, 1000.0));
+    push_split(&mut pending);
     let mut unsplit = make_list(None, 0.35);
-    rex::reconcile_pending_split_ratios(&mut pending, &mut unsplit, 1100.0);
+    assert!(pending.reconcile(&mut unsplit, 1100.0).is_empty());
+    assert!(pending.is_empty());
+}
+
+#[test]
+fn pending_rex_queue_reconciles_layout_ops_and_flushes_synthetic_float_edits() {
+    use alton_proto::{
+        Call, RexBlockInfo, RexFloatingLayerInfo, RexHostDetail, RexHostState, RexLayoutNode, RexListSnapshot,
+        RexSessionInfo, RexSplitDirection, RexSplitSide, RexWindowInfo,
+    };
+
+    let make_two_pane_list = |zoomed: Option<&str>, b2_floating: Option<(&str, [f32; 4], bool)>| {
+        let (layout, floating_layers) = match b2_floating {
+            Some((layer_id, bounds, minimized)) => (
+                Some(RexLayoutNode::Block { block_id: "b1".into() }),
+                vec![RexFloatingLayerInfo {
+                    layer_id: layer_id.into(),
+                    bounds,
+                    minimized,
+                    layout: Some(RexLayoutNode::Block { block_id: "b2".into() }),
+                    block_ids: vec!["b2".into()],
+                }],
+            ),
+            None => (
+                Some(RexLayoutNode::Split {
+                    split_id: "sp:1".into(),
+                    direction: RexSplitDirection::Horizontal,
+                    ratio: 0.5,
+                    before: Box::new(RexLayoutNode::Block { block_id: "b1".into() }),
+                    after: Box::new(RexLayoutNode::Block { block_id: "b2".into() }),
+                }),
+                Vec::new(),
+            ),
+        };
+        RexListSnapshot {
+            hosts: vec![RexHostDetail {
+                id: "studio".into(),
+                label: "Studio".into(),
+                state: RexHostState::Connected,
+                sessions: vec![RexSessionInfo {
+                    session_id: "sess:1".into(),
+                    label: "dev".into(),
+                    active_window_id: Some("win:1".into()),
+                    windows: vec![RexWindowInfo {
+                        window_id: "win:1".into(),
+                        label: String::new(),
+                        focused_block_id: Some("b1".into()),
+                        zoomed_block_id: zoomed.map(str::to_owned),
+                        layout,
+                        block_ids: vec!["b1".into(), "b2".into()],
+                        floating_layers,
+                    }],
+                    blocks: vec![
+                        RexBlockInfo { block_id: "b1".into(), ..RexBlockInfo::default() },
+                        RexBlockInfo { block_id: "b2".into(), ..RexBlockInfo::default() },
+                    ],
+                }],
+                ..RexHostDetail::default()
+            }],
+            rex_reply_hint: String::new(),
+        }
+    };
+
+    // 1. FloatPane + mid-flight bounds & minimize edit on synthetic `pending-float-b2`.
+    let mut pending = rex::PendingRexQueue::default();
+    let default_bounds = [0.16, 0.14, 0.68, 0.70];
+    let dragged_bounds = [0.30, 0.22, 0.50, 0.55];
+    pending.push(
+        "studio".into(),
+        "sess:1".into(),
+        1000.0,
+        rex::PendingRexOp::FloatPane {
+            block: "b2".into(),
+            bounds: default_bounds,
+            minimized: false,
+            dirty_bounds: false,
+            dirty_minimized: None,
+            dirty_raised: false,
+        },
+    );
+    assert!(pending.update_pending_float_bounds("studio", "sess:1", "b2", dragged_bounds, 1050.0));
+    assert!(pending.update_pending_float_state("studio", "sess:1", "b2", true, false, 1080.0));
+
+    // Stale snapshot where b2 is still tiled replays the float with the user's edited bounds/state.
+    let mut stale_tiled = make_two_pane_list(None, None);
+    assert!(pending.reconcile(&mut stale_tiled, 1100.0).is_empty());
+    let win = &stale_tiled.hosts[0].sessions[0].windows[0];
+    assert_eq!(win.floating_layers.len(), 1);
+    assert_eq!(win.floating_layers[0].bounds, dragged_bounds);
+    assert!(win.floating_layers[0].minimized);
+    assert_eq!(pending.len(), 1);
+
+    // Server confirms float with real `layer:42` at default bounds -> overrides immediately AND
+    // returns follow-up RPCs to commit dragged_bounds + minimized on `layer:42`.
+    let mut server_floated = make_two_pane_list(None, Some(("layer:42", default_bounds, false)));
+    let follow_ups = pending.reconcile(&mut server_floated, 1150.0);
+    let win = &server_floated.hosts[0].sessions[0].windows[0];
+    assert_eq!(win.floating_layers[0].layer_id, "layer:42");
+    assert_eq!(win.floating_layers[0].bounds, dragged_bounds);
+    assert!(win.floating_layers[0].minimized);
+    assert_eq!(follow_ups.len(), 2);
+    assert!(matches!(
+        &follow_ups[0],
+        Call::RexResizeLayer { layer_id, bounds, .. } if layer_id == "layer:42" && *bounds == dragged_bounds
+    ));
+    assert!(matches!(
+        &follow_ups[1],
+        Call::RexSetLayerState { layer_id, minimized: true, focus: false, .. } if layer_id == "layer:42"
+    ));
+    assert_eq!(pending.len(), 2);
+
+    // Once server confirms `layer:42` bounds + minimized state, follow-up holds clear.
+    let mut confirmed_float = make_two_pane_list(None, Some(("layer:42", dragged_bounds, true)));
+    assert!(pending.reconcile(&mut confirmed_float, 1200.0).is_empty());
+    assert!(pending.is_empty());
+
+    // 2. ZoomPane prevents stale unzoomed refresh from flashing back.
+    pending.push(
+        "studio".into(),
+        "sess:1".into(),
+        2000.0,
+        rex::PendingRexOp::ZoomPane { block: "b1".into(), zoomed: Some("b1".into()) },
+    );
+    let mut stale_unzoomed = make_two_pane_list(None, None);
+    pending.reconcile(&mut stale_unzoomed, 2050.0);
+    assert_eq!(stale_unzoomed.hosts[0].sessions[0].windows[0].zoomed_block_id.as_deref(), Some("b1"));
+    assert_eq!(pending.len(), 1);
+    let mut confirmed_zoom = make_two_pane_list(Some("b1"), None);
+    pending.reconcile(&mut confirmed_zoom, 2100.0);
+    assert!(pending.is_empty());
+
+    // 3. SwapPanes and MovePane replay against stale snapshots and clear on confirm.
+    pending.push(
+        "studio".into(),
+        "sess:1".into(),
+        3000.0,
+        rex::PendingRexOp::SwapPanes { block: "b1".into(), other_block: "b2".into(), expected_indices: (1, 0) },
+    );
+    let mut stale_order = make_two_pane_list(None, None);
+    pending.reconcile(&mut stale_order, 3050.0);
+    assert_eq!(stale_order.hosts[0].sessions[0].windows[0].block_ids, vec!["b2", "b1"]);
+    assert_eq!(pending.len(), 1);
+    pending.reconcile(&mut stale_order, 3100.0);
+    assert!(pending.is_empty());
+
+    pending.push(
+        "studio".into(),
+        "sess:1".into(),
+        4000.0,
+        rex::PendingRexOp::MovePane {
+            block: "b2".into(),
+            anchor_block: "b1".into(),
+            direction: RexSplitDirection::Vertical,
+            side: RexSplitSide::Before,
+        },
+    );
+    let mut stale_horiz = make_two_pane_list(None, None);
+    pending.reconcile(&mut stale_horiz, 4050.0);
+    assert_eq!(stale_horiz.hosts[0].sessions[0].windows[0].block_ids, vec!["b2", "b1"]);
+    assert!(matches!(
+        stale_horiz.hosts[0].sessions[0].windows[0].layout,
+        Some(RexLayoutNode::Split { direction: RexSplitDirection::Vertical, .. })
+    ));
+    assert_eq!(pending.len(), 1);
+    pending.reconcile(&mut stale_horiz, 4100.0);
+    assert!(pending.is_empty());
+
+    // 4. ClosePane keeps closed block hidden across stale refresh and clears once absent.
+    pending.push("studio".into(), "sess:1".into(), 5000.0, rex::PendingRexOp::ClosePane { block: "b2".into() });
+    let mut stale_with_b2 = make_two_pane_list(None, None);
+    pending.reconcile(&mut stale_with_b2, 5050.0);
+    assert_eq!(stale_with_b2.hosts[0].sessions[0].windows[0].block_ids, vec!["b1"]);
+    assert_eq!(pending.len(), 1);
+    pending.reconcile(&mut stale_with_b2, 5100.0);
     assert!(pending.is_empty());
 }
 

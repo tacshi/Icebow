@@ -628,6 +628,7 @@ pub(crate) struct Stage {
     prefs: Prefs,
     glancing: Signal<bool>,
     state: Signal<StageState>,
+    resizing: Signal<usize>,
     parked_side: Signal<bool>,
     focus_tick: Signal<u64>,
     registry: Stored<Vec<(SurfaceSpec, Rc<dyn Surface>)>>,
@@ -651,6 +652,7 @@ impl Stage {
             prefs,
             glancing,
             state: signal(StageState::new(width, split_ratio)),
+            resizing: signal(0),
             parked_side: signal(false),
             focus_tick: signal(0),
             registry: stored(Vec::new()),
@@ -906,6 +908,25 @@ impl Stage {
     pub(crate) fn reset_split_ratio(&self) {
         self.state.update(|s| s.split_ratio = DEFAULT_SPLIT_RATIO);
         self.prefs.set_stage_split(None);
+    }
+
+    pub(crate) fn begin_resize(&self) {
+        let next = self.resizing.get_untracked().saturating_add(1);
+        self.resizing.set(next);
+    }
+
+    pub(crate) fn end_resize(&self) {
+        if let Some(n) = untracked(|| self.resizing.try_get()) {
+            let _ = self.resizing.try_set(n.saturating_sub(1));
+        }
+    }
+
+    pub(crate) fn is_resizing(&self) -> bool {
+        self.resizing.get() > 0
+    }
+
+    pub(crate) fn is_resizing_untracked(&self) -> bool {
+        self.resizing.get_untracked() > 0
     }
 
     /// Returns the first open surface that allows bottom splitting (other than `primary`), if any.
