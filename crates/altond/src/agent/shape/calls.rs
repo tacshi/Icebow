@@ -1,7 +1,10 @@
 //! Shaping ACP tool calls into concise human-readable steps and expandable step details: file
 //! verbs, line-change counts, diff previews, ANSI-stripped capped output, and exit codes.
 
+use std::ops::Range;
+
 use alton_proto::{StepDetail, StepFile, StepKind, StepStatus, StepSubagent};
+use imara_diff::{Algorithm, Diff, InternedInput};
 use serde_json::Value;
 
 use super::{STEP, line, subagent::SubagentClose};
@@ -10,6 +13,7 @@ use crate::agent::tool;
 const MAX_STEP_OUTPUT: usize = 16 * 1024;
 const STEP_OUTPUT_HEAD: usize = 8 * 1024;
 const STEP_OUTPUT_TAIL: usize = 7 * 1024;
+const DIFF_CONTEXT: usize = 2;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(super) struct EmittedStep {
@@ -653,35 +657,55 @@ fn lines_of(text: &str) -> Vec<&str> {
     if text.is_empty() { Vec::new() } else { text.lines().collect() }
 }
 
-/// Counts `(added, removed)` lines between `old` and `new`, ignoring unchanged prefix/suffix
-/// context lines and computing line-level LCS on the changed middle.
+/// Computes changed `(old_range, new_range)` line hunks between `old` and `new` via histogram
+/// diff after stripping identical prefix and suffix lines.
+fn diff_hunks(old: &[&str], new: &[&str]) -> Vec<(Range<usize>, Range<usize>)> {
+    let prefix = old.iter().zip(new).take_while(|(a, b)| a == b).count();
+    let old_mid = &old[prefix..];
+    let new_mid = &new[prefix..];
+    let suffix = old_mid.iter().rev().zip(new_mid.iter().rev()).take_while(|(a, b)| a == b).count();
+    let old_end = old.len() - suffix;
+    let new_end = new.len() - suffix;
+    if prefix == old_end && prefix == new_end {
+        return Vec::new();
+    }
+    if prefix == old_end || prefix == new_end {
+        return vec![(prefix..old_end, prefix..new_end)];
+    }
+    let old_slice = &old[prefix..old_end];
+    let new_slice = &new[prefix..new_end];
+    let mut input = InternedInput::default();
+    input.reserve(
+        u32::try_from(old_slice.len()).unwrap_or(u32::MAX),
+        u32::try_from(new_slice.len()).unwrap_or(u32::MAX),
+    );
+    input.update_before(old_slice.iter().copied());
+    input.update_after(new_slice.iter().copied());
+    let mut diff = Diff::compute(Algorithm::Histogram, &input);
+    diff.postprocess_lines(&input);
+    diff.hunks()
+        .map(|hunk| {
+            let before = (prefix + hunk.before.start as usize)..(prefix + hunk.before.end as usize);
+            let after = (prefix + hunk.after.start as usize)..(prefix + hunk.after.end as usize);
+            (before, after)
+        })
+        .collect()
+}
+
+/// Counts `(added, removed)` lines between `old` and `new` via histogram line diff.
 fn line_changes(old: &str, new: &str) -> (usize, usize) {
-    let old = lines_of(old);
-    let new = lines_of(new);
-    let prefix = old.iter().zip(&new).take_while(|(a, b)| a == b).count();
-    let old = &old[prefix..];
-    let new = &new[prefix..];
-    let suffix = old.iter().rev().zip(new.iter().rev()).take_while(|(a, b)| a == b).count();
-    let old = &old[..old.len() - suffix];
-    let new = &new[..new.len() - suffix];
-    if old.is_empty() || new.is_empty() {
-        return (new.len(), old.len());
+    if old == new {
+        return (0, 0);
     }
-    if old.len().saturating_mul(new.len()) > 250_000 {
-        return (new.len(), old.len());
+    let old_lines = lines_of(old);
+    let new_lines = lines_of(new);
+    let mut added = 0;
+    let mut removed = 0;
+    for (before, after) in diff_hunks(&old_lines, &new_lines) {
+        removed += before.len();
+        added += after.len();
     }
-    let (rows, cols) = if old.len() <= new.len() { (new, old) } else { (old, new) };
-    let mut prev = vec![0usize; cols.len() + 1];
-    let mut curr = vec![0usize; cols.len() + 1];
-    for a in rows {
-        for (j, b) in cols.iter().enumerate() {
-            curr[j + 1] = if a == b { prev[j] + 1 } else { prev[j + 1].max(curr[j]) };
-        }
-        std::mem::swap(&mut prev, &mut curr);
-        curr.fill(0);
-    }
-    let common = prev[cols.len()];
-    (new.len() - common, old.len() - common)
+    (added, removed)
 }
 
 /// `(added, removed)` line counts carried by a file-editing tool call, from ACP `diff` content
@@ -933,37 +957,61 @@ fn call_file(update: &Value, name: &str, kind: &str, append: bool, writes: bool,
 }
 
 fn format_diff_preview(old: &str, new: &str) -> String {
+    if old == new {
+        return String::new();
+    }
     let old_lines = lines_of(old);
     let new_lines = lines_of(new);
-    let prefix = old_lines.iter().zip(&new_lines).take_while(|(a, b)| a == b).count();
-    let old_mid = &old_lines[prefix..];
-    let new_mid = &new_lines[prefix..];
-    let suffix = old_mid.iter().rev().zip(new_mid.iter().rev()).take_while(|(a, b)| a == b).count();
-    let old_changed = &old_mid[..old_mid.len() - suffix];
-    let new_changed = &new_mid[..new_mid.len() - suffix];
+    let hunks = diff_hunks(&old_lines, &new_lines);
+    if hunks.is_empty() {
+        return String::new();
+    }
     let mut out = String::new();
-    let ctx_before = prefix.saturating_sub(2);
-    for line in &old_lines[ctx_before..prefix] {
-        out.push_str("  ");
-        out.push_str(line);
-        out.push('\n');
-    }
-    for line in old_changed {
-        out.push_str("- ");
-        out.push_str(line);
-        out.push('\n');
-    }
-    for line in new_changed {
-        out.push_str("+ ");
-        out.push_str(line);
-        out.push('\n');
-    }
-    let ctx_after_start = old_lines.len() - suffix;
-    let ctx_after_end = (ctx_after_start + 2).min(old_lines.len());
-    for line in &old_lines[ctx_after_start..ctx_after_end] {
-        out.push_str("  ");
-        out.push_str(line);
-        out.push('\n');
+    let mut i = 0;
+    while i < hunks.len() {
+        if i > 0 {
+            out.push_str("\u{22ef}\n");
+        }
+        let mut group_end = i;
+        while group_end + 1 < hunks.len()
+            && hunks[group_end + 1].0.start <= hunks[group_end].0.end.saturating_add(2 * DIFF_CONTEXT)
+        {
+            group_end += 1;
+        }
+        let ctx_before = hunks[i].0.start.saturating_sub(DIFF_CONTEXT);
+        for line in &old_lines[ctx_before..hunks[i].0.start] {
+            out.push_str("  ");
+            out.push_str(line);
+            out.push('\n');
+        }
+        for k in i..=group_end {
+            let (before, after) = &hunks[k];
+            if k > i {
+                for line in &old_lines[hunks[k - 1].0.end..before.start] {
+                    out.push_str("  ");
+                    out.push_str(line);
+                    out.push('\n');
+                }
+            }
+            for line in &old_lines[before.clone()] {
+                out.push_str("- ");
+                out.push_str(line);
+                out.push('\n');
+            }
+            for line in &new_lines[after.clone()] {
+                out.push_str("+ ");
+                out.push_str(line);
+                out.push('\n');
+            }
+        }
+        let last_end = hunks[group_end].0.end;
+        let ctx_after_end = last_end.saturating_add(DIFF_CONTEXT).min(old_lines.len());
+        for line in &old_lines[last_end..ctx_after_end] {
+            out.push_str("  ");
+            out.push_str(line);
+            out.push('\n');
+        }
+        i = group_end + 1;
     }
     out.trim_end_matches('\n').to_owned()
 }
@@ -1336,5 +1384,78 @@ mod tests {
     #[test]
     fn strip_ansi_handles_escape_before_multibyte_utf8_without_panicking() {
         assert_eq!(strip_ansi("before\x1b—after\x1b中end"), "beforeafterend");
+    }
+
+    #[test]
+    fn line_changes_and_preview_handle_distant_hunks_in_large_files() {
+        let old_lines: Vec<String> = (1..=2000).map(|n| format!("line {n}")).collect();
+        let mut new_lines = old_lines.clone();
+        new_lines[19] = "line 20 edited".into();
+        new_lines.insert(20, "line 20 extra".into());
+        // Index shifted by +1 after the insertion above: original line 1800 is now at index 1800.
+        new_lines[1800] = "line 1800 edited".into();
+
+        let old = old_lines.join("\n");
+        let new = new_lines.join("\n");
+
+        assert_eq!(line_changes(&old, &new), (3, 2));
+
+        let preview = format_diff_preview(&old, &new);
+        assert_eq!(
+            preview,
+            [
+                "  line 18",
+                "  line 19",
+                "- line 20",
+                "+ line 20 edited",
+                "+ line 20 extra",
+                "  line 21",
+                "  line 22",
+                "\u{22ef}",
+                "  line 1798",
+                "  line 1799",
+                "- line 1800",
+                "+ line 1800 edited",
+                "  line 1801",
+                "  line 1802",
+            ]
+            .join("\n")
+        );
+
+        let mut call = Call::new("big_edit".into(), 0);
+        let update = serde_json::json!({
+            "sessionUpdate": "tool_call_update",
+            "toolCallId": "big_edit",
+            "name": "edit_file",
+            "kind": "edit",
+            "status": "completed",
+            "title": "Edit src/screens/panels/rex/split/mod.rs",
+            "content": [{ "type": "diff", "path": "src/screens/panels/rex/split/mod.rs", "oldText": old, "newText": new }]
+        });
+        let emitted = call.hear("tool_call_update", &update, false).expect("completed edit emits step");
+        assert_eq!(emitted.text, "Edit src/screens/panels/rex/split/mod.rs +3 -2");
+        let detail = emitted.detail.expect("edit carries detail");
+        assert!(!detail.cut);
+        assert_eq!(detail.output.as_deref(), Some(preview.as_str()));
+    }
+
+    #[test]
+    fn format_diff_preview_merges_adjacent_hunks_and_handles_edge_cases() {
+        let old = "a\nb\nc\nd\ne\nf\ng\nh\n";
+        let new = "a\nB\nc\nd\ne\nF\ng\nh\n";
+        assert_eq!(line_changes(old, new), (2, 2));
+        assert_eq!(format_diff_preview(old, new), "  a\n- b\n+ B\n  c\n  d\n  e\n- f\n+ F\n  g\n  h");
+
+        assert_eq!(line_changes(old, old), (0, 0));
+        assert_eq!(format_diff_preview(old, old), "");
+
+        assert_eq!(line_changes("", "x\ny\n"), (2, 0));
+        assert_eq!(format_diff_preview("", "x\ny\n"), "+ x\n+ y");
+
+        assert_eq!(line_changes("x\ny\n", ""), (0, 2));
+        assert_eq!(format_diff_preview("x\ny\n", ""), "- x\n- y");
+
+        assert_eq!(line_changes("a\nb", "a\nb\nc"), (1, 0));
+        assert_eq!(format_diff_preview("a\nb", "a\nb\nc"), "  a\n  b\n+ c");
     }
 }

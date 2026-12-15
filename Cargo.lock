@@ -204,6 +204,7 @@ dependencies = [
  "futures-util",
  "getrandom 0.3.4",
  "httparse",
+ "imara-diff",
  "jpeg-encoder",
  "libc",
  "portable-pty",
