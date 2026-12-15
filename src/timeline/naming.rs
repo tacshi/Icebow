@@ -4,7 +4,7 @@
 //! given files). The person's words and an agent's name them alike; the app shows each as a chip
 //! (`ui::line::mention`) and tells the agent of the sessions the person names.
 
-use std::ops::Range;
+use std::{cell::RefCell, ops::Range};
 
 use nsh_core::prelude::SharedString;
 use regex::Regex;
@@ -47,6 +47,25 @@ pub fn pattern(computers: &[SharedString]) -> String {
         })
         .collect();
     format!(r"{id}(?: on (?P<{ON}>(?i:{})))?", names.join("|"))
+}
+
+/// [`pattern`] for `computers`, compiled: kept while the computers stay the same, since the Line
+/// reads names on every space typed and the timeline on every message drawn.
+fn reader(computers: &[SharedString]) -> Option<Regex> {
+    thread_local! {
+        static KEPT: RefCell<Option<(String, Regex)>> = const { RefCell::new(None) };
+    }
+    let wanted = pattern(computers);
+    KEPT.with_borrow_mut(|kept| {
+        if let Some((made, read)) = kept.as_ref()
+            && *made == wanted
+        {
+            return Some(read.clone());
+        }
+        let read = Regex::new(&wanted).ok()?;
+        *kept = Some((wanted, read.clone()));
+        Some(read)
+    })
 }
 
 /// `name` matched as it is, in a regular expression.
@@ -95,7 +114,7 @@ pub fn names_in(words: &str, computers: &[SharedString]) -> Vec<NameOf> {
     if !may_name(words) {
         return Vec::new();
     }
-    let Ok(read) = Regex::new(&pattern(computers)) else { return Vec::new() };
+    let Some(read) = reader(computers) else { return Vec::new() };
     read.captures_iter(words)
         .filter_map(|found| {
             let joined = [BEFORE, AFTER].iter().any(|side| found.name(side).is_some_and(|by| !by.is_empty()));
@@ -316,7 +335,7 @@ pub fn prose_names_in(words: &str, computers: &[SharedString]) -> Vec<NameOf> {
     if !may_name(words) {
         return Vec::new();
     }
-    let Ok(read) = Regex::new(&pattern(computers)) else { return Vec::new() };
+    let Some(read) = reader(computers) else { return Vec::new() };
     let mut found_all = Vec::new();
     for range in prose_ranges(words) {
         let slice = &words[range.clone()];

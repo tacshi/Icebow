@@ -357,11 +357,12 @@ impl Drafts {
         if self.editing.get_untracked().is_some() {
             return None;
         }
-        let text = self.draft.get_untracked();
-        let should_push = self.sync.with(|all| {
-            let slot = all.entry((home.clone(), session.clone())).or_default();
-            slot.dirty = text != slot.synced_text;
-            slot.dirty && text.len() <= MAX_DRAFT_BYTES
+        let should_push = self.draft.with_untracked(|text| {
+            self.sync.with(|all| {
+                let slot = all.entry((home.clone(), session.clone())).or_default();
+                slot.dirty = *text != slot.synced_text;
+                slot.dirty && text.len() <= MAX_DRAFT_BYTES
+            })
         });
         should_push.then_some((home, session))
     }
