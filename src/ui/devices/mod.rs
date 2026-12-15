@@ -8,7 +8,10 @@ use nsh_core::prelude::*;
 
 use finder::viewfinder;
 use qr::qr_code;
-pub use screen::{device_picture, screen_picture, secret_field};
+pub use screen::{
+    RemoteKey, ScreenAction, ScreenInputMode, device_picture, live_text_field, screen_picture, secret_field,
+    secret_field_with_focus,
+};
 
 use super::{
     button::{Size, Variant, button, focus_ring, icon_text_button, small_icon_button},

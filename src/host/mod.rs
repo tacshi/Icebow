@@ -108,8 +108,8 @@ fn folder_name(file: &std::path::Path) -> String {
 const OFFER_LASTS: Duration = Duration::from_secs(5 * 60);
 const TICK: Duration = Duration::from_secs(20);
 const TROUBLE_SHOWS: Duration = Duration::from_secs(5);
-const LOOK_AGAIN: Duration = Duration::from_millis(400);
-const LOOK_AFTER: Duration = Duration::from_millis(150);
+const LOOK_AFTER: Duration = Duration::from_millis(40);
+const CLIPBOARD_STATUS_SHOWS: Duration = Duration::from_secs(2);
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct Shown {
@@ -864,6 +864,12 @@ pub(crate) struct Host {
     host_name: Signal<Option<SharedString>>,
     home: Signal<Option<String>>,
     shows_screen: Signal<bool>,
+    screen_control: Signal<bool>,
+    screen_clipboard_sync: Signal<bool>,
+    screen_clipboard_status: Signal<Option<SharedString>>,
+    screen_clipboard_status_seq: Stored<u64>,
+    last_pushed_clipboard: Stored<Option<String>>,
+    pending_clipboard_notify: Stored<bool>,
     devices: Signal<Vec<Device>>,
     computers: Signal<Vec<Computer>>,
     invited: Signal<Option<Invitation>>,
@@ -999,6 +1005,12 @@ impl Host {
                 host_name: signal(None),
                 home: signal(None),
                 shows_screen: signal(false),
+                screen_control: signal(false),
+                screen_clipboard_sync: signal(is_desktop()),
+                screen_clipboard_status: signal(None),
+                screen_clipboard_status_seq: stored(0),
+                last_pushed_clipboard: stored(None),
+                pending_clipboard_notify: stored(false),
                 devices: signal(Vec::new()),
                 computers: signal(Vec::new()),
                 invited: signal(None),

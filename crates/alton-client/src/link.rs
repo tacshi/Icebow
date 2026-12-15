@@ -124,6 +124,7 @@ pub enum Update {
     Host(String),
     Home(String),
     ShowsScreen(bool),
+    ScreenControl(bool),
     ChoosesBranches(bool),
     RunsJobs(bool),
     Sessions(Vec<SessionSummary>),
@@ -232,6 +233,11 @@ pub enum Update {
         artifacts: Vec<alton_proto::ArtifactFile>,
     },
     Picture(Box<alton_proto::Picture>),
+    PictureUnchanged {
+        clipboard_seq: Option<u64>,
+    },
+    PictureRefused(String),
+    RemoteClipboard(alton_proto::ClipboardContent),
     Asking {
         asking: bool,
         at_computer: bool,

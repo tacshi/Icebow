@@ -6,7 +6,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
 use crate::{
-    device::{Area, HostActivity, Key, Simulator, SimulatorId, Touch},
+    device::{Area, HostActivity, Key, KeyModifiers, MouseButton, PointerPhase, Simulator, SimulatorId, Touch},
     errand::{JobId, JobShell, JobSync},
     files::HandedFile,
     git::{Branching, GitHubApproval, GitHubKind, GitHubLink, MergeMethod, ReviewVerdict},
@@ -850,13 +850,57 @@ pub enum Call {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         view: Option<Area>,
         width: u32,
+        /// Optional hash of the last picture shown by this client; when the captured pixels match,
+        /// the host replies `{ "unchanged": true }` instead of re-encoding and sending a JPEG.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        since: Option<u64>,
+        /// Optional JPEG quality hint (40..=90) to trade sharpness for speed while actively dragging.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        quality: Option<u8>,
     },
     #[serde(rename = "screen.click")]
-    Click { display: usize, x: f64, y: f64 },
+    Click {
+        display: usize,
+        x: f64,
+        y: f64,
+        #[serde(default, skip_serializing_if = "MouseButton::is_left")]
+        button: MouseButton,
+        #[serde(default = "default_clicks", skip_serializing_if = "is_one")]
+        clicks: u8,
+    },
+    #[serde(rename = "screen.pointer")]
+    Pointer {
+        display: usize,
+        x: f64,
+        y: f64,
+        phase: PointerPhase,
+        #[serde(default, skip_serializing_if = "MouseButton::is_left")]
+        button: MouseButton,
+    },
+    #[serde(rename = "screen.scroll")]
+    Scroll { display: usize, x: f64, y: f64, dx: f64, dy: f64 },
     #[serde(rename = "screen.type")]
     Type { text: String },
     #[serde(rename = "screen.press")]
-    Press { key: Key },
+    Press {
+        key: Key,
+        #[serde(default, skip_serializing_if = "KeyModifiers::is_empty")]
+        modifiers: KeyModifiers,
+    },
+    #[serde(rename = "screen.hotkey")]
+    Hotkey {
+        key: String,
+        #[serde(default, skip_serializing_if = "KeyModifiers::is_empty")]
+        modifiers: KeyModifiers,
+    },
+    #[serde(rename = "screen.clipboard_get")]
+    ClipboardGet {},
+    #[serde(rename = "screen.clipboard_set")]
+    ClipboardSet {
+        text: String,
+        #[serde(default, skip_serializing_if = "is_false")]
+        paste: bool,
+    },
     #[serde(rename = "simulators.look")]
     LookAtSimulator { simulator: SimulatorId, width: u32 },
     #[serde(rename = "simulators.touch")]
@@ -1347,6 +1391,14 @@ pub struct Mention {
     pub title: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub on: Option<String>,
+}
+
+fn default_clicks() -> u8 {
+    1
+}
+
+fn is_one(count: &u8) -> bool {
+    *count == 1
 }
 
 fn is_zero(at: &u64) -> bool {
