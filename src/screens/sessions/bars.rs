@@ -12,14 +12,17 @@ use super::super::{
     simulator, terminal, tray,
 };
 use super::chrome::{
-    any_rex_shown, away, away_for, bar_title, beside, effective_sidebar_tab, list_away, new_session, new_session_label,
-    quota_entries, start_new_rex,
+    any_rex_shown, away, away_for, bar_title, beside, effective_sidebar_tab, list_away, nav_bar_tab_bar, new_session,
+    new_session_label, quota_entries, start_new_rex,
 };
 use crate::{
     desk::Desk,
     host::Host,
     stage::SurfaceId,
-    ui::{BarAction, BarButton, BarTitle, Icon, LineField, PageBar, capsule, capsule_button, quota_button_spoken},
+    ui::{
+        BarAction, BarButton, BarTitle, Icon, LineField, PageBar, capsule, capsule_button, nav_bar_title,
+        quota_button_spoken,
+    },
 };
 
 /// The GitHub and New Rex button glyphs on iOS, the ones Alton draws elsewhere: SF Symbols has neither.
@@ -249,10 +252,30 @@ impl Bars {
         })
     }
 
-    /// The list's bar on a phone: just its title; its controls sit in [`Bars::dock`] at the
-    /// bottom where the thumb is.
+    /// Shared bar for the phone list and tablet sidebar: puts the compact `Sessions | Rex`
+    /// segmented control directly in the navigation bar title slot when Rex is configured and
+    /// connected, falling back to the plain/status title otherwise (while keeping `NavPage::title`
+    /// intact for back buttons and VoiceOver).
+    fn list_bar(self) -> PageBar {
+        let Self { desk, rex, .. } = self;
+        let title = self.title();
+        let show_tabs = computed(move || {
+            any_rex_shown(desk) && list_away(desk).is_empty() && settings::welcome_step(desk).is_none()
+        });
+        let title_view = view().items_center().justify_center().child(dynamic(move || {
+            if show_tabs.get() {
+                untracked(|| nav_bar_tab_bar(desk, rex).into_element())
+            } else {
+                untracked(|| nav_bar_title(title).into_element())
+            }
+        }));
+        PageBar::new(title).with_title_view(title_view)
+    }
+
+    /// The list's bar on a phone: its title or `Sessions | Rex` switcher; its controls sit in
+    /// [`Bars::dock`] at the bottom where the thumb is.
     pub(super) fn list(self) -> PageBar {
-        PageBar::new(self.title())
+        self.list_bar()
     }
 
     /// The list's buttons on a phone, down where the thumb is: utility actions in a floating
@@ -292,10 +315,11 @@ impl Bars {
         PageBar::new(title).trail([self.computer()])
     }
 
-    /// The sessions beside the open one (tablets): just its title at the top; its controls sit at
-    /// the bottom of the sidebar in [`Bars::side_dock`] so the title is never squeezed.
+    /// The sessions beside the open one (tablets): its title or `Sessions | Rex` switcher at the
+    /// top; its controls sit at the bottom of the sidebar in [`Bars::side_dock`] so the header is
+    /// never squeezed.
     pub(super) fn side(self) -> PageBar {
-        PageBar::new(self.title())
+        self.list_bar()
     }
 
     /// The sidebar's controls on a tablet, down where the thumb is: utility actions in a floating
