@@ -214,6 +214,30 @@ enum StreamPhase {
 
 pub(crate) type RexKey = (String, String, String);
 
+/// Active server-vs-viewport grid mismatch for an unclaimed live Rex pane, surfaced by the UI
+/// as a compact 1-tap Fit chip so users can see why a pane is wider/narrower and reclaim it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct RexSizeMismatch {
+    pub server: (u16, u16),
+    pub viewport: (u16, u16),
+}
+
+/// Outcome of explicitly claiming PTY sizing for a watched Rex pane.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub(crate) struct ClaimOutcome {
+    /// Non-`None` when the host should emit `Call::RexResize(cols, rows)`.
+    pub resize: Option<(u16, u16)>,
+    /// True when the pane's observable mismatch state changed (requiring `stream_state_rev` bump).
+    pub state_changed: bool,
+}
+
+/// Outcome of claiming any newly-watched panes whose initial layout arrived before `set_targets`.
+#[derive(Debug, Default, PartialEq, Eq)]
+pub(crate) struct BatchClaimOutcome {
+    pub resizes: Vec<(RexKey, (u16, u16))>,
+    pub state_changed: bool,
+}
+
 struct MountedTerminal {
     id: u64,
     view: ComponentRef<Terminal>,
@@ -224,6 +248,10 @@ struct MountedTerminal {
     /// blank at default `80x24`.
     hydrated: bool,
     viewport_size: Option<(u16, u16)>,
+    /// True once this mount has attempted its initial active-client PTY claim while watched and
+    /// visible. Stays `false` when layout ran before `set_targets` or while unfocused/hidden so a
+    /// subsequent active watch or foreground transition claims cleanly.
+    initial_claim_attempted: bool,
 }
 
 /// Outcome of reporting a mounted terminal's measured viewport dimensions.
@@ -295,6 +323,7 @@ impl PaneFeed {
         self.replay_overflowed = false;
         if let Some(mounted) = self.mounted.as_mut() {
             mounted.hydrated = false;
+            mounted.initial_claim_attempted = false;
         }
         self.phase = StreamPhase::Idle;
         self.server_size = None;
@@ -334,6 +363,15 @@ impl PaneFeed {
             return None;
         }
         mounted.view.api::<TerminalApi>()
+    }
+
+    fn size_mismatch(&self) -> Option<RexSizeMismatch> {
+        if !self.watched || !self.ready || self.claimed {
+            return None;
+        }
+        let server = self.server_size?;
+        let viewport = self.viewport_size()?;
+        (server != viewport).then_some(RexSizeMismatch { server, viewport })
     }
 
     fn record_server_size(&mut self, size: (u16, u16), from_inband_resize: bool) {
@@ -393,6 +431,7 @@ impl PaneFeed {
         delta: &mut RexFeedSignalDelta,
         record_replay: bool,
     ) {
+        let prev_mismatch = self.size_mismatch();
         if record_replay {
             self.record_replay_chunk(data, fresh, nonce);
         }
@@ -494,6 +533,9 @@ impl PaneFeed {
                 self.apply_pieces(api, pieces, is_active, delta);
             }
             StreamPhase::Unsupported => {}
+        }
+        if self.size_mismatch() != prev_mismatch {
+            delta.bump_stream_state_rev = true;
         }
     }
 
@@ -607,6 +649,10 @@ impl RexTerminalFeed {
         self.pane_for(key).is_some_and(|p| p.unsupported)
     }
 
+    pub(crate) fn size_mismatch_for(&self, key: &RexKey) -> Option<RexSizeMismatch> {
+        self.pane_for(key).and_then(PaneFeed::size_mismatch)
+    }
+
     /// Returns the measured viewport size of `key` if mounted and watched.
     pub(crate) fn viewport_size_for(&self, key: &RexKey) -> Option<(u16, u16)> {
         self.pane_for(key).filter(|p| p.watched).and_then(PaneFeed::viewport_size)
@@ -628,7 +674,14 @@ impl RexTerminalFeed {
             self.active_target = Some(key);
             entry.watched = true;
         }
-        entry.mounted = Some(MountedTerminal { id, view, sized: false, hydrated: false, viewport_size: None });
+        entry.mounted = Some(MountedTerminal {
+            id,
+            view,
+            sized: false,
+            hydrated: false,
+            viewport_size: None,
+            initial_claim_attempted: false,
+        });
         entry.claimed = false;
         id
     }
@@ -658,21 +711,15 @@ impl RexTerminalFeed {
     /// Records a mounted terminal's viewport cell capacity `(cols, rows)`, flushes any queued
     /// stream chunks, and returns whether the viewport changed and whether this Alton view
     /// currently owns sizing so the server PTY should resize to match the new viewport.
-    #[cfg_attr(not(test), allow(dead_code))]
-    pub(crate) fn sized(&mut self, mount_id: u64, cols: u16, rows: u16) -> SizedOutcome {
-        self.sized_with_claim(mount_id, cols, rows, true)
+    #[cfg(test)]
+    pub(crate) fn sized(&mut self, mount_id: u64, cols: u16, rows: u16, can_claim: bool) -> SizedOutcome {
+        self.sized_with_claim(mount_id, cols, rows, can_claim)
     }
 
-    /// Like [`Self::sized`], allowing offscreen pager neighbors to flush and render their live
-    /// snapshot (`allow_initial_claim = false`) without eagerly sending `Call::RexResize` to the
-    /// Rex server before the user actually navigates to that pane.
-    pub(crate) fn sized_with_claim(
-        &mut self,
-        mount_id: u64,
-        cols: u16,
-        rows: u16,
-        allow_initial_claim: bool,
-    ) -> SizedOutcome {
+    /// Like [`Self::sized`], allowing unfocused app launches/restarts or offscreen pager neighbors
+    /// (`can_claim = false`) to flush and render their live snapshot and sync their viewport to
+    /// `RexStreamHub` without stealing PTY sizing from another active client.
+    pub(crate) fn sized_with_claim(&mut self, mount_id: u64, cols: u16, rows: u16, can_claim: bool) -> SizedOutcome {
         let Some((key, is_active)) = self.panes.iter().find_map(|(k, p)| {
             p.mounted.as_ref().filter(|m| m.id == mount_id).map(|_| (k.clone(), self.active_target.as_ref() == Some(k)))
         }) else {
@@ -681,8 +728,10 @@ impl RexTerminalFeed {
         let Some(pane) = self.panes.get_mut(&key) else {
             return SizedOutcome::default();
         };
+        let prev_mismatch = pane.size_mismatch();
         let next = (cols, rows);
         let prev_viewport = pane.mounted.as_ref().and_then(|m| m.viewport_size);
+        let is_first_claim = pane.mounted.as_ref().is_some_and(|m| !m.initial_claim_attempted);
         if let Some(mounted) = pane.mounted.as_mut() {
             mounted.sized = true;
             mounted.viewport_size = Some(next);
@@ -690,48 +739,113 @@ impl RexTerminalFeed {
         if !pane.watched {
             return SizedOutcome::default();
         }
-        let (signals, needs_refresh) = pane.flush(is_active);
+        let (mut signals, needs_refresh) = pane.flush(is_active);
+        let viewport_changed = prev_viewport != Some(next);
 
-        if prev_viewport == Some(next) {
+        if can_claim && let Some(mounted) = pane.mounted.as_mut() {
+            mounted.initial_claim_attempted = true;
+        }
+        if !viewport_changed && !(can_claim && is_first_claim) {
+            if pane.size_mismatch() != prev_mismatch {
+                signals.bump_stream_state_rev = true;
+            }
             return SizedOutcome { resized: false, viewport_changed: false, needs_refresh, signals };
         }
-        // Fit on first active layout. Offscreen pager neighbors stay passive until shown on screen
-        // or interacted with; after another client resizes, wait for local input to reclaim sizing.
+        // Fit on first active layout. Offscreen pager neighbors and unfocused mounts stay passive
+        // until shown/active; after another client resizes, wait for active intent (focus/tap,
+        // foreground resume, input, or Fit chip) to reclaim sizing.
         let previously_in_sync = prev_viewport.is_some() && pane.server_size == prev_viewport;
-        let should_claim = if allow_initial_claim {
-            prev_viewport.is_none() || pane.claimed || previously_in_sync
-        } else {
-            pane.claimed
-        };
-        if should_claim && pane.server_size != Some(next) {
+        let resized =
+            can_claim && (is_first_claim || pane.claimed || previously_in_sync) && pane.server_size != Some(next);
+        if resized {
             pane.claimed = true;
-            return SizedOutcome { resized: true, viewport_changed: true, needs_refresh, signals };
         }
-        SizedOutcome { resized: false, viewport_changed: true, needs_refresh, signals }
+        if pane.size_mismatch() != prev_mismatch {
+            signals.bump_stream_state_rev = true;
+        }
+        SizedOutcome { resized, viewport_changed, needs_refresh, signals }
+    }
+
+    /// Claims PTY sizing for any watched panes in `keys` that already measured their viewport
+    /// before `set_targets` marked them watched (or after returning from background), so the
+    /// initial layout race never leaves a newly-opened foreground pane stuck at the old grid size.
+    pub(crate) fn claim_unattempted_for(&mut self, keys: &[RexKey]) -> BatchClaimOutcome {
+        let mut resizes = Vec::new();
+        let mut state_changed = false;
+        for key in keys {
+            let Some(matched) = self
+                .panes
+                .contains_key(key)
+                .then(|| key.clone())
+                .or_else(|| self.panes.keys().find(|k| keys_match(k, &key.0, &key.1, &key.2)).cloned())
+            else {
+                continue;
+            };
+            let Some(pane) = self.panes.get_mut(&matched) else {
+                continue;
+            };
+            if !pane.watched {
+                continue;
+            }
+            let Some(viewport) =
+                pane.mounted.as_ref().filter(|m| !m.initial_claim_attempted).and_then(|m| m.viewport_size)
+            else {
+                continue;
+            };
+            let prev_mismatch = pane.size_mismatch();
+            if let Some(mounted) = pane.mounted.as_mut() {
+                mounted.initial_claim_attempted = true;
+            }
+            if pane.server_size != Some(viewport) {
+                pane.claimed = true;
+                if matches!(pane.phase, StreamPhase::Unsupported) {
+                    pane.server_size = Some(viewport);
+                }
+                resizes.push((matched, viewport));
+            } else {
+                pane.claimed = true;
+            }
+            if pane.size_mismatch() != prev_mismatch {
+                state_changed = true;
+            }
+        }
+        BatchClaimOutcome { resizes, state_changed }
     }
 
     /// Marks this Alton view as the active interacting client for `key` and returns the viewport
     /// size to send when the server grid differs.
-    pub(crate) fn claim_size(&mut self, key: &RexKey) -> Option<(u16, u16)> {
-        let matched = self
+    pub(crate) fn claim_size(&mut self, key: &RexKey) -> ClaimOutcome {
+        let Some(matched) = self
             .panes
             .contains_key(key)
             .then(|| key.clone())
-            .or_else(|| self.panes.keys().find(|k| keys_match(k, &key.0, &key.1, &key.2)).cloned())?;
-        let pane = self.panes.get_mut(&matched)?;
+            .or_else(|| self.panes.keys().find(|k| keys_match(k, &key.0, &key.1, &key.2)).cloned())
+        else {
+            return ClaimOutcome::default();
+        };
+        let Some(pane) = self.panes.get_mut(&matched) else {
+            return ClaimOutcome::default();
+        };
         if !pane.watched {
-            return None;
+            return ClaimOutcome::default();
         }
+        let prev_mismatch = pane.size_mismatch();
         pane.claimed = true;
-        let viewport = pane.viewport_size()?;
-        if pane.server_size != Some(viewport) {
-            if matches!(pane.phase, StreamPhase::Unsupported) {
-                pane.server_size = Some(viewport);
-            }
-            Some(viewport)
-        } else {
-            None
+        if let Some(mounted) = pane.mounted.as_mut() {
+            mounted.initial_claim_attempted = true;
         }
+        let resize = pane.viewport_size().and_then(|viewport| {
+            if pane.server_size != Some(viewport) {
+                if matches!(pane.phase, StreamPhase::Unsupported) {
+                    pane.server_size = Some(viewport);
+                }
+                Some(viewport)
+            } else {
+                None
+            }
+        });
+        let state_changed = pane.size_mismatch() != prev_mismatch;
+        ClaimOutcome { resize, state_changed }
     }
 
     pub(crate) fn terminal_text_for(&self, key: &RexKey) -> Option<String> {
@@ -884,7 +998,7 @@ mod tests {
             let mut feed = RexTerminalFeed::default();
             let mount_id = feed.mount(key.clone(), component_ref::<Terminal>());
             assert_eq!(
-                feed.sized(mount_id, 46, 22),
+                feed.sized(mount_id, 46, 22, true),
                 SizedOutcome {
                     resized: true,
                     viewport_changed: true,
@@ -892,11 +1006,11 @@ mod tests {
                     signals: RexFeedSignalDelta::default(),
                 }
             );
-            assert_eq!(feed.sized(mount_id, 46, 22), SizedOutcome::default());
+            assert_eq!(feed.sized(mount_id, 46, 22, true), SizedOutcome::default());
             feed.panes.get_mut(&key).unwrap().record_server_size((120, 42), true);
-            assert!(!feed.sized(mount_id, 48, 22).resized);
-            assert_eq!(feed.claim_size(&key), Some((48, 22)));
-            assert!(feed.sized(mount_id, 46, 22).resized);
+            assert!(!feed.sized(mount_id, 48, 22, true).resized);
+            assert_eq!(feed.claim_size(&key).resize, Some((48, 22)));
+            assert!(feed.sized(mount_id, 46, 22, true).resized);
             assert_eq!(feed.viewport_size_for_target(), Some((46, 22)));
 
             // Disconnect clears stream target but keeps the mounted view's measured viewport.
@@ -906,7 +1020,7 @@ mod tests {
             // Reconnect restores the measured viewport without waiting for a new layout event.
             assert!(feed.set_target(Some(key.clone())));
             assert_eq!(feed.viewport_size_for_target(), Some((46, 22)));
-            assert_eq!(feed.claim_size(&key), Some((46, 22)));
+            assert_eq!(feed.claim_size(&key).resize, Some((46, 22)));
         });
     }
 
@@ -944,11 +1058,11 @@ mod tests {
             let key = ("rex".to_owned(), "session:1".to_owned(), "block:1".to_owned());
             let mut feed = RexTerminalFeed::default();
             let mount_id = feed.mount(key.clone(), component_ref::<Terminal>());
-            feed.sized(mount_id, 50, 20);
+            feed.sized(mount_id, 50, 20, true);
             feed.panes.get_mut(&key).unwrap().phase = StreamPhase::Unsupported;
 
-            assert_eq!(feed.claim_size(&key), Some((50, 20)));
-            assert_eq!(feed.claim_size(&key), None);
+            assert_eq!(feed.claim_size(&key).resize, Some((50, 20)));
+            assert_eq!(feed.claim_size(&key).resize, None);
         });
     }
 
@@ -962,8 +1076,8 @@ mod tests {
             assert!(feed.set_targets(Some(key_a.clone()), &[key_a.clone(), key_b.clone()], false));
             let id_a = feed.mount(key_a.clone(), component_ref::<Terminal>());
             let id_b = feed.mount(key_b.clone(), component_ref::<Terminal>());
-            assert!(feed.sized(id_a, 80, 30).resized);
-            assert!(feed.sized(id_b, 60, 30).resized);
+            assert!(feed.sized(id_a, 80, 30, true).resized);
+            assert!(feed.sized(id_b, 60, 30, true).resized);
             assert_eq!(feed.viewport_size_for(&key_a), Some((80, 30)));
             assert_eq!(feed.viewport_size_for(&key_b), Some((60, 30)));
 
@@ -1043,7 +1157,7 @@ mod tests {
 
                                     let id1 = mount1.get();
                                     feed.with(|f| {
-                                        let sized = f.sized(id1, 120, 35);
+                                        let sized = f.sized(id1, 120, 35, true);
                                         assert!(sized.resized);
                                         f.take(&key_r1.0, &key_r1.1, &key_r1.2, chunk, true, Some(77));
                                         assert!(f.is_ready(&key_r1));
@@ -1092,7 +1206,7 @@ mod tests {
                                 let res = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
                                     let id2 = mount2.get();
                                     feed.with(|f| {
-                                        let sized = f.sized(id2, 120, 35);
+                                        let sized = f.sized(id2, 120, 35, true);
                                         assert_eq!(
                                             sized,
                                             SizedOutcome {
@@ -1235,7 +1349,7 @@ mod tests {
                                 let id1 = mount1.get();
                                 feed.with(|f| {
                                     f.panes.get_mut(&key_r1).unwrap().max_replay_bytes = snap.len() + 8;
-                                    f.sized(id1, 110, 30);
+                                    f.sized(id1, 110, 30, true);
                                     f.take(&key_r1.0, &key_r1.1, &key_r1.2, snap, true, Some(55));
                                     // Overflow the local replay cap.
                                     f.take(
@@ -1271,7 +1385,7 @@ mod tests {
                                 }
                                 let res = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
                                     let id2 = mount2.get();
-                                    let sized = feed.with(|f| f.sized(id2, 110, 30));
+                                    let sized = feed.with(|f| f.sized(id2, 110, 30, true));
                                     assert_eq!(
                                         sized,
                                         SizedOutcome {
@@ -1315,7 +1429,7 @@ mod tests {
             let key = ("rex".to_owned(), "session:1".to_owned(), "block:1".to_owned());
             let mut feed = RexTerminalFeed::default();
             let mount_id = feed.mount(key.clone(), component_ref::<Terminal>());
-            assert!(feed.sized(mount_id, 120, 35).resized);
+            assert!(feed.sized(mount_id, 120, 35, true).resized);
 
             let pane = feed.panes.get_mut(&key).unwrap();
             // Snapshot restored at 80x24, immediately followed by Rex's mandatory initial resize APC
@@ -1346,7 +1460,7 @@ mod tests {
             assert_eq!(feed.viewport_size_for(&neighbor), Some((90, 30)));
 
             // Once the user navigates to the neighbor, claiming size fits it to the recorded viewport.
-            assert_eq!(feed.claim_size(&neighbor), Some((90, 30)));
+            assert_eq!(feed.claim_size(&neighbor).resize, Some((90, 30)));
         });
     }
 
@@ -1376,6 +1490,92 @@ mod tests {
                 .apply(signals);
             assert_eq!(signals.stream_state_rev.get_untracked(), 1);
             assert_eq!(signals.text_rev.get_untracked(), 2);
+        });
+    }
+
+    #[test]
+    fn passive_mount_does_not_steal_pty_size_and_reports_mismatch_until_claimed() {
+        run_in_engine(|| {
+            let key = ("rex".to_owned(), "session:1".to_owned(), "block:passive".to_owned());
+            let mut feed = RexTerminalFeed::default();
+            let mount_id = feed.mount(key.clone(), component_ref::<Terminal>());
+
+            // Unfocused desktop launch or hidden sibling tab lays out passively: must not steal PTY.
+            let passive = feed.sized(mount_id, 120, 40, false);
+            assert!(!passive.resized, "passive mount must not emit RexResize");
+            assert!(passive.viewport_changed);
+            assert_eq!(feed.size_mismatch_for(&key), None, "no mismatch before stream is ready");
+
+            // Server snapshot arrives at iPhone size 48x38 -> mismatch surfaces.
+            let pane = feed.panes.get_mut(&key).unwrap();
+            pane.ready = true;
+            pane.record_server_size((48, 38), false);
+            assert_eq!(feed.size_mismatch_for(&key), Some(RexSizeMismatch { server: (48, 38), viewport: (120, 40) }));
+
+            // Further passive layout updates keep following passively without stealing, and bump
+            // stream_state_rev because the mismatch viewport changed from 120x40 to 118x40.
+            let passive_update = feed.sized(mount_id, 118, 40, false);
+            assert!(!passive_update.resized);
+            assert!(passive_update.signals.bump_stream_state_rev);
+
+            // Explicit claim (focus, foreground resume, input, or Fit chip) clears mismatch immediately
+            // and requests server resize to our viewport.
+            let claim = feed.claim_size(&key);
+            assert_eq!(claim, ClaimOutcome { resize: Some((118, 40)), state_changed: true });
+            assert_eq!(feed.size_mismatch_for(&key), None, "claimed pane must clear Fit chip immediately");
+
+            // Once claimed, active local resizes continue owning PTY sizing.
+            assert!(feed.sized(mount_id, 116, 40, true).resized);
+        });
+    }
+
+    #[test]
+    fn early_layout_before_watch_and_background_resume_reclaim_on_active_watch() {
+        run_in_engine(|| {
+            let key_a = ("rex".to_owned(), "session:1".to_owned(), "block:a".to_owned());
+            let key_b = ("rex".to_owned(), "session:1".to_owned(), "block:b".to_owned());
+            let mut feed = RexTerminalFeed::default();
+            feed.set_target(Some(key_a));
+
+            // Pane B mounts and measures before `set_targets` watches it.
+            let id_b = feed.mount(key_b.clone(), component_ref::<Terminal>());
+            assert!(!feed.sized(id_b, 48, 38, true).resized);
+
+            // Now `set_targets` activates pane B; `claim_unattempted_for` must emit its initial resize.
+            feed.set_targets(Some(key_b.clone()), std::slice::from_ref(&key_b), false);
+            let batch = feed.claim_unattempted_for(std::slice::from_ref(&key_b));
+            assert_eq!(batch.resizes, vec![(key_b.clone(), (48, 38))]);
+            // A second call must be a no-op once attempted.
+            assert!(feed.claim_unattempted_for(std::slice::from_ref(&key_b)).resizes.is_empty());
+
+            // Simulate mobile entering Lifecycle::Background (unwatch) then returning to foreground.
+            feed.set_targets(None, &[], false);
+            feed.set_targets(Some(key_b.clone()), std::slice::from_ref(&key_b), false);
+            let after_bg = feed.claim_unattempted_for(std::slice::from_ref(&key_b));
+            assert_eq!(after_bg.resizes, vec![(key_b, (48, 38))]);
+        });
+    }
+
+    #[test]
+    fn foreign_resize_surfaces_mismatch_and_bumps_stream_state_rev() {
+        run_in_engine(|| {
+            let key = ("rex".to_owned(), "session:1".to_owned(), "block:foreign".to_owned());
+            let mut feed = RexTerminalFeed::default();
+            let mount_id = feed.mount(key.clone(), component_ref::<Terminal>());
+            assert!(feed.sized(mount_id, 48, 38, true).resized);
+
+            let pane = feed.panes.get_mut(&key).unwrap();
+            pane.ready = true;
+            pane.record_server_size((48, 38), false);
+            assert_eq!(feed.size_mismatch_for(&key), None);
+
+            // Another client widens the PTY to 120x40 -> claim drops and mismatch appears.
+            feed.panes.get_mut(&key).unwrap().record_server_size((120, 40), true);
+            assert_eq!(feed.size_mismatch_for(&key), Some(RexSizeMismatch { server: (120, 40), viewport: (48, 38) }));
+
+            let claim = feed.claim_size(&key);
+            assert_eq!(claim, ClaimOutcome { resize: Some((48, 38)), state_changed: true });
+            assert_eq!(feed.size_mismatch_for(&key), None);
         });
     }
 }

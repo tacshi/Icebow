@@ -10,7 +10,7 @@ use std::{
 
 use alton_proto::{RexAddMode, RexLayoutNode, RexPaneSnapshot, RexSplitDirection, RexSplitSide, clean_rex_pwd};
 use nsh_base::{MenuButtonItem, TerminalApi, TerminalEvent, input, tab as base_tab, tabs as base_tabs, theme};
-use nsh_core::{geometry::Axis, prelude::*};
+use nsh_core::{geometry::Axis, platform::Lifecycle, prelude::*};
 
 use super::{
     ActiveRex, DEFAULT_READ_LINES, Open, RexPaneRow, RexRowState, RexTarget, RexWindowView, compute_window_slots,
@@ -22,7 +22,7 @@ use super::{
     session_panes, session_windows,
     split::{
         SPLIT_GUTTER, StageDragLock, bind_terminal_autofocus as bind_autofocus, empty_state_with_action,
-        pane_head_height, rex_split_stage,
+        pane_head_height, rex_fit_chip, rex_split_stage,
     },
 };
 #[cfg(test)]
@@ -34,7 +34,7 @@ pub(super) use super::{
 pub(super) use crate::screens::terminal::terminal_url_at;
 use crate::{
     desk::Desk,
-    host::Host,
+    host::{Host, RexSizeMismatch},
     keybindings::{ActionId, NavZone},
     screens::terminal::keys,
     ui::{
@@ -369,6 +369,36 @@ fn detail_session(desk: Desk, host: Host, open: Open, initial_target: RexTarget)
     // Narrow phones keep the single-pane swipe pager.
     let use_split_stage = is_desktop() || panes();
 
+    // Reclaim PTY sizing when Alton returns to the foreground while this Rex session is visible
+    // (latest-active-client policy) so picking up a phone or switching back to desktop after
+    // another device resized the pane immediately restores this viewport's aspect ratio.
+    let was_app_active = Cell::new(untracked(|| lifecycle() == Lifecycle::Active));
+    effect(move || {
+        let active_now = lifecycle() == Lifecycle::Active;
+        let became_active = !was_app_active.replace(active_now) && active_now;
+        if !became_active {
+            return;
+        }
+        untracked(|| {
+            if desk.glancing() || desk.stage().is_full() {
+                return;
+            }
+            if use_split_stage {
+                let win = active_window_memo.get_untracked();
+                let active_block = active_target.with_untracked(|t| t.block_id.clone());
+                let (slots, _) = compute_window_slots(&win, &active_block);
+                for slot in slots {
+                    if slot.visible {
+                        host.rex_claim_size(&slot.pane.target.key());
+                    }
+                }
+            } else {
+                let key = active_target.with_untracked(RexTarget::key);
+                host.rex_claim_size(&key);
+            }
+        });
+    });
+
     let strip_add = do_add_window.clone();
     let strip_split_r = do_split_active_right;
     let strip_split_d = do_split_active_down;
@@ -386,6 +416,7 @@ fn detail_session(desk: Desk, host: Host, open: Open, initial_target: RexTarget)
         is_split: bool,
         is_zoomed: bool,
         can_float: bool,
+        size_mismatch: Option<RexSizeMismatch>,
     }
     let context_strip_state = computed(move || -> Option<ContextStripState> {
         let cur_target = active_target.get();
@@ -414,6 +445,7 @@ fn detail_session(desk: Desk, host: Host, open: Open, initial_target: RexTarget)
             (pwd_shared, has_fallback, show_continue)
         });
         let (loading, live) = host.rex_cache().with(|c| (c.pane_loading, c.pane_live));
+        let size_mismatch = host.rex_size_mismatch_for(&cur_target.key());
         Some(ContextStripState {
             target: cur_target,
             pwd_shared,
@@ -424,6 +456,7 @@ fn detail_session(desk: Desk, host: Host, open: Open, initial_target: RexTarget)
             is_split,
             is_zoomed,
             can_float,
+            size_mismatch,
         })
     });
     let context_strip = dynamic(move || {
@@ -449,6 +482,7 @@ fn detail_session(desk: Desk, host: Host, open: Open, initial_target: RexTarget)
                 st.is_split,
                 st.is_zoomed,
                 st.can_float,
+                st.size_mismatch,
                 copied,
                 adding_pane,
                 session_tabs_memo,
@@ -533,7 +567,13 @@ fn detail_session(desk: Desk, host: Host, open: Open, initial_target: RexTarget)
 
     let surface_ref = element_ref();
     let surface_focused = signal(false);
-    surface_ref.on_focus_in(move || surface_focused.set(true));
+    surface_ref.on_focus_in(move || {
+        surface_focused.set(true);
+        if !use_split_stage {
+            let key = active_target.with_untracked(RexTarget::key);
+            host.rex_claim_size(&key);
+        }
+    });
     surface_ref.on_focus_out(move || surface_focused.set(false));
     if !is_desktop()
         && let Some(hub) = shared_keys
@@ -962,10 +1002,12 @@ fn phone_rex_pane(
     let is_shown = move || is_shown_memo.get();
 
     {
-        let claimed_on_active = Cell::new(slot.with_untracked(|s| s.page_delta == 0));
+        let was_active_page = Cell::new(slot.with_untracked(|s| s.page_delta == 0));
         let fit_key = pane_key.clone();
         effect(move || {
-            if page_delta_memo.get() == 0 && !claimed_on_active.replace(true) {
+            let is_active_page = page_delta_memo.get() == 0;
+            let became_active_page = !was_active_page.replace(is_active_page) && is_active_page;
+            if became_active_page && untracked(|| lifecycle() == Lifecycle::Active) {
                 host.rex_claim_size(&fit_key);
             }
         });
@@ -1059,7 +1101,8 @@ fn phone_rex_pane(
             let cols = (*cols).min(u16::MAX as u32) as u16;
             let rows = (*rows).min(u16::MAX as u32) as u16;
             if cols > 0 && rows > 0 {
-                let allow_claim = slot.with_untracked(|s| s.page_delta == 0);
+                let allow_claim = untracked(|| lifecycle() == Lifecycle::Active)
+                    && slot.with_untracked(|s| s.shown && s.page_delta == 0);
                 host.rex_terminal_sized_with_claim(mount_id, &resize_key, cols, rows, allow_claim);
                 if first_size.replace(false) && wants_focus() {
                     focus_terminal();
@@ -1118,7 +1161,11 @@ fn phone_rex_pane(
         .bottom(px(0.0))
         .left(move || {
             let d = page_delta();
-            if d == 0 { Length::from(px(0.0)) } else { Length::from(px(d as f32 * pager_page_stride(surface_width.get()))) }
+            if d == 0 {
+                Length::from(px(0.0))
+            } else {
+                Length::from(px(d as f32 * pager_page_stride(surface_width.get())))
+            }
         })
         .right(move || if page_delta() == 0 { Length::from(px(0.0)) } else { auto() })
         .w(move || if page_delta() == 0 { auto() } else { Length::from(px(surface_width.get().max(0.0))) })
@@ -1235,8 +1282,8 @@ fn mobile_single_pane_pager(
             .collect::<Vec<_>>()
     });
 
-    let panes_stage = view().relative().flex_1().min_w(px(0.0)).min_h(px(0.0)).bind_translate_x(&translate_x).child(
-        each(
+    let panes_stage =
+        view().relative().flex_1().min_w(px(0.0)).min_h(px(0.0)).bind_translate_x(&translate_x).child(each(
             move || mounted_panes.get(),
             |slot: &PhonePaneSlot| slot.pane.target.block_id.clone(),
             move |slot, _| {
@@ -1252,8 +1299,7 @@ fn mobile_single_pane_pager(
                     quiet_current_blocked.clone(),
                 )
             },
-        ),
-    );
+        ));
 
     let minimap_overlay = terminal_minimap_hud(
         move || dock_tabs.get(),
@@ -1799,6 +1845,7 @@ fn detail_context_strip(
     is_split: bool,
     is_zoomed: bool,
     can_float: bool,
+    size_mismatch: Option<RexSizeMismatch>,
     copied: Signal<bool>,
     adding_pane: Memo<bool>,
     session_tabs: Memo<Vec<RexPaneRow>>,
@@ -1849,6 +1896,10 @@ fn detail_context_strip(
     let close_target = target.clone();
     let on_close_active: Rc<dyn Fn()> = Rc::new(move || on_close_pane(close_target.clone()));
     let on_pick_pane: Rc<dyn Fn(RexTarget)> = Rc::new(move |picked| open.focus_pane(desk, host, picked));
+    let fit_key = target.key();
+    let on_fit: Rc<dyn Fn()> = Rc::new(move || {
+        host.rex_claim_size(&fit_key);
+    });
 
     context_strip_view(
         live && !loading,
@@ -1858,10 +1909,12 @@ fn detail_context_strip(
         is_split,
         is_zoomed,
         can_float,
+        size_mismatch,
         copied,
         move || adding_pane.get(),
         has_output,
         on_copy,
+        on_fit,
         on_continue,
         on_reconnect,
         target.block_id,
@@ -1885,10 +1938,12 @@ pub(super) fn context_strip_view(
     is_split: bool,
     is_zoomed: bool,
     can_float: bool,
+    size_mismatch: Option<RexSizeMismatch>,
     copied: Signal<bool>,
     adding_pane: impl Fn() -> bool + Copy + 'static,
     has_output: impl Fn() -> bool + 'static,
     on_copy: impl Fn() + 'static,
+    on_fit: Rc<dyn Fn()>,
     on_continue: Rc<dyn Fn()>,
     on_reconnect: Rc<dyn Fn()>,
     active_block: String,
@@ -2018,6 +2073,8 @@ pub(super) fn context_strip_view(
             )
     });
 
+    let fit_chip = size_mismatch.map(|mismatch| rex_fit_chip(mismatch, "rex-fit-size", on_fit));
+
     let mobile_copy_btn = (!is_desktop()).then(move || {
         small_icon_button_of(
             move || if copied.get() { Icon::Check } else { Icon::Copy },
@@ -2117,6 +2174,7 @@ pub(super) fn context_strip_view(
                 .child(split_right_btn)
                 .child(split_down_btn)
                 .child(float_btn)
+                .child(fit_chip)
                 .child(mobile_copy_btn)
                 .child(tablet_add_btn)
                 .child(mobile_panes_menu),

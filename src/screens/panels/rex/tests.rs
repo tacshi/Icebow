@@ -1072,10 +1072,12 @@ fn context_strip_shows_quiet_ghost_continue_on_desktop_and_omits_it_inline_on_ip
             false,
             false,
             can_float,
+            None,
             copied,
             || false,
             || true,
             || {},
+            Rc::new(|| {}),
             Rc::new(move || {
                 cont.fetch_add(1, Ordering::Relaxed);
             }),
@@ -1898,10 +1900,12 @@ fn desktop_context_strip_exposes_split_right_split_down_and_disabled_float_on_si
                 false,
                 false,
                 false,
+                None,
                 copied,
                 || false,
                 || true,
                 || {},
+                Rc::new(|| {}),
                 Rc::new(|| {}),
                 Rc::new(|| {}),
                 "block:idle".into(),
@@ -3777,7 +3781,8 @@ fn ipad_swipe_reveals_next_pane_side_by_side_without_clipping() -> Result<(), Bo
     assert!(!next_before.hidden, "immediate next pane must be pre-laid-out offscreen, not display:none");
 
     let expected_gap = SPLIT_GUTTER + PAGER_PAGE_GAP;
-    let actual_gap = next_before.bounds.origin.x.0 - (first_before.bounds.origin.x.0 + first_before.bounds.size.width.0);
+    let actual_gap =
+        next_before.bounds.origin.x.0 - (first_before.bounds.origin.x.0 + first_before.bounds.size.width.0);
     assert!(
         (actual_gap - expected_gap).abs() < 1.5,
         "next pane must sit right next to current pane across gap={expected_gap}: actual_gap={actual_gap}, first={:?}, next={:?}",
@@ -3887,7 +3892,8 @@ fn iphone_swipe_reveals_next_pane_side_by_side_and_settles() -> Result<(), Box<d
     assert!(pager.clips, "phone outer pager must clip to viewport");
     assert!(!stage.clips, "phone sliding stage must NOT clip adjacent panes");
     assert!(!next_before.hidden, "immediate next phone pane must be laid out offscreen right next to current pane");
-    let actual_gap = next_before.bounds.origin.x.0 - (first_before.bounds.origin.x.0 + first_before.bounds.size.width.0);
+    let actual_gap =
+        next_before.bounds.origin.x.0 - (first_before.bounds.origin.x.0 + first_before.bounds.size.width.0);
     assert!(
         (actual_gap - PAGER_PAGE_GAP).abs() < 1.5,
         "next phone pane must sit right next to current pane across PAGER_PAGE_GAP={PAGER_PAGE_GAP}: actual_gap={actual_gap}, first={:?}, next={:?}",
@@ -3932,5 +3938,85 @@ fn iphone_swipe_reveals_next_pane_side_by_side_and_settles() -> Result<(), Box<d
         !next_after.hidden && (next_gap - PAGER_PAGE_GAP).abs() < 1.5,
         "new next phone pane must line up to the right across PAGER_PAGE_GAP: next_gap={next_gap}"
     );
+    Ok(())
+}
+
+#[test]
+fn context_strip_fit_chip_shows_server_cols_without_fit_text_and_triggers_claim() -> Result<(), String> {
+    use std::{
+        rc::Rc,
+        sync::{
+            Arc, OnceLock,
+            atomic::{AtomicUsize, Ordering},
+        },
+        time::Duration,
+    };
+
+    use nsh_core::platform::{Idiom, Os};
+    use nsh_engine::{EngineConfig, Root};
+    use nsh_testing::Headless;
+
+    static FITTED: OnceLock<Arc<AtomicUsize>> = OnceLock::new();
+    let fitted = FITTED.get_or_init(|| Arc::new(AtomicUsize::new(0))).clone();
+    fitted.store(0, Ordering::Relaxed);
+
+    #[component]
+    fn MobileFitChipBench() -> impl IntoElement {
+        let fit_count = FITTED.get().unwrap().clone();
+        let mismatch = signal(Some(crate::host::RexSizeMismatch { server: (120, 40), viewport: (48, 38) }));
+        let copied = signal(false);
+        let sessions = group_sessions(&sample_snapshot());
+        let panes = sessions[0].panes.clone();
+        let tabs = computed(move || panes.clone());
+        view().w(px(390.0)).h(px(80.0)).child(dynamic(move || {
+            let fit_count = fit_count.clone();
+            context_strip_view(
+                true,
+                false,
+                "~/Code/personal/rust/Alton".into(),
+                false,
+                false,
+                false,
+                false,
+                mismatch.get(),
+                copied,
+                || false,
+                || true,
+                || {},
+                Rc::new(move || {
+                    fit_count.fetch_add(1, Ordering::Relaxed);
+                    mismatch.set(None);
+                }),
+                Rc::new(|| {}),
+                Rc::new(|| {}),
+                "block:idle".into(),
+                tabs,
+                Rc::new(|_| {}),
+                Rc::new(|| {}),
+                Rc::new(|| {}),
+                Rc::new(|| {}),
+                Rc::new(|| {}),
+                Rc::new(|| {}),
+                Rc::new(|| {}),
+            )
+        }))
+    }
+
+    let mut cfg = EngineConfig::new(Root::of::<MobileFitChipBench>());
+    cfg.environment.os = Os::Ios;
+    cfg.environment.idiom = Idiom::Phone;
+    cfg.viewport = nsh_core::Size::new(Points(390.0), Points(120.0));
+    let mut app = Headless::start(cfg).map_err(|e| e.to_string())?;
+    app.wait_for("id:rex-fit-size")?;
+
+    let screen = app.screen();
+    let texts = screen.texts();
+    assert!(texts.contains(&"120c"), "expected server column label `120c`, got: {texts:?}");
+    assert!(!texts.iter().any(|t| t.contains("Fit")), "fit chip must not render visible `Fit` text: {texts:?}");
+    app.wait_for("label:Fit terminal to this screen (120 by 40)")?;
+
+    app.press("id:rex-fit-size")?;
+    assert_eq!(fitted.load(Ordering::Relaxed), 1);
+    app.wait_for_gone("id:rex-fit-size", Duration::from_secs(2))?;
     Ok(())
 }
