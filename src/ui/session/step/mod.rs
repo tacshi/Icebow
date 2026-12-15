@@ -5,7 +5,7 @@ mod icon;
 
 use std::time::Duration;
 
-use alton_proto::{StepDetail, StepFile, StepKind, StepStatus};
+use alton_proto::{StepDetail, StepFile, StepKind, StepPromptAnswer, StepStatus};
 use nsh_base::theme;
 use nsh_core::prelude::*;
 
@@ -561,6 +561,150 @@ pub(super) fn step_drawer(detail: impl Fn() -> Option<StepDetail> + Copy + 'stat
     )
 }
 
+fn prompt_drawer(detail: impl Fn() -> Option<StepDetail> + Copy + 'static) -> View {
+    let arrives = motion().entering(motion::line_arrives());
+    let prompt = move || detail().and_then(|d| d.prompt).map(|p| *p);
+    let title = move || -> SharedString { prompt().map(|p| p.title).unwrap_or_default().into() };
+    let status_label = move || -> SharedString {
+        let Some(p) = prompt() else { return SharedString::default() };
+        if p.expired {
+            return "Expired".into();
+        }
+        p.choice.map(SharedString::from).unwrap_or_default()
+    };
+    let is_expired = move || prompt().is_some_and(|p| p.expired);
+    let what = move || -> SharedString { prompt().and_then(|p| p.what).unwrap_or_default().into() };
+    let has_what = move || !what().trim().is_empty();
+    let answers = move || prompt().map(|p| p.answers.into_iter().enumerate().collect::<Vec<_>>()).unwrap_or_default();
+    let has_answers = move || prompt().is_some_and(|p| !p.answers.is_empty());
+    let show_header = move || {
+        let Some(p) = prompt() else { return false };
+        if let [only] = p.answers.as_slice()
+            && only.question.trim() == p.title.trim()
+            && p.choice.is_none()
+            && !p.expired
+        {
+            return false;
+        }
+        !p.title.trim().is_empty() || p.choice.is_some() || p.expired
+    };
+
+    let header = when(show_header, move || {
+        view()
+            .w_full()
+            .flex_row()
+            .items_start()
+            .justify_between()
+            .gap_2()
+            .px_3()
+            .py_2()
+            .bg(|| theme().muted.opacity(0.45))
+            .style_when(
+                move || has_what() || has_answers(),
+                |s| s.border_b_1().border_color(|| theme().border.opacity(0.7)),
+            )
+            .child(when(
+                move || !title().trim().is_empty(),
+                move || {
+                    label(title, Type::Step)
+                        .font_weight(FontWeight::MEDIUM)
+                        .text_pretty()
+                        .selectable(true)
+                        .flex_1()
+                        .min_w(px(0.0))
+                        .text_color(|| theme().foreground)
+                },
+            ))
+            .child(when(
+                move || !status_label().is_empty(),
+                move || {
+                    label(status_label, Type::Micro).flex_shrink_0().style_with(move |s| {
+                        if is_expired() {
+                            s.text_color(|| theme().destructive)
+                        } else {
+                            s.text_color(|| theme().muted_foreground)
+                        }
+                    })
+                },
+            ))
+    });
+
+    let what_body = when(has_what, move || {
+        view().w_full().child(
+            scroll().max_h(px(DRAWER_MAX_H)).w_full().child(
+                view()
+                    .w_full()
+                    .px_3()
+                    .py_2p5()
+                    .flex_row()
+                    .items_start()
+                    .justify_between()
+                    .gap_2()
+                    .child(
+                        mono(what, Type::Micro)
+                            .selectable(true)
+                            .flex_1()
+                            .min_w(px(0.0))
+                            .text_color(|| theme().foreground),
+                    )
+                    .child(drawer_copy_button(what)),
+            ),
+        )
+    });
+
+    let answers_body = when(has_answers, move || {
+        let skipped = move || prompt().is_some_and(|p| p.choice.is_some());
+        let row = move |item: ReadSignal<(usize, StepPromptAnswer)>, _| {
+            let idx = item.with_untracked(|(i, _)| *i);
+            let header_text = move || SharedString::from(item.with(|(_, qa)| qa.header.clone()));
+            let question_text = move || SharedString::from(item.with(|(_, qa)| qa.question.clone()));
+            let answer_text = move || SharedString::from(item.with(|(_, qa)| qa.answer.clone()));
+            let has_ans = move || !answer_text().trim().is_empty();
+            let empty_ans = move || SharedString::from(if skipped() { "Skipped" } else { "No answer" });
+            view()
+                .w_full()
+                .gap_1()
+                .style_when(move || idx > 0, |s| s.pt_2().border_t_1().border_color(|| theme().border.opacity(0.55)))
+                .child(when(
+                    move || !header_text().is_empty(),
+                    move || label(header_text, Type::Micro).font_weight(STRONG).text_color(|| theme().muted_foreground),
+                ))
+                .child(
+                    label(question_text, Type::Meta)
+                        .text_pretty()
+                        .selectable(true)
+                        .text_color(|| theme().muted_foreground),
+                )
+                .child(
+                    when(has_ans, move || {
+                        label(answer_text, Type::Step).text_pretty().selectable(true).text_color(|| theme().foreground)
+                    })
+                    .otherwise(move || label(empty_ans, Type::Meta).text_color(|| theme().muted_foreground)),
+                )
+        };
+        view().w_full().child(scroll().max_h(px(DRAWER_MAX_H)).w_full().child(
+            view().w_full().px_3().py_2p5().gap_2().child(each(
+                answers,
+                |(idx, _): &(usize, StepPromptAnswer)| *idx,
+                row,
+            )),
+        ))
+    });
+
+    view().bind_motion(&arrives).w_full().pl(px(DOT_SLOT + 6.0)).pt_1().pb_0p5().child(
+        view()
+            .w_full()
+            .rounded(|| tokens::corner(Corner::Medium))
+            .bg(|| theme().card)
+            .border_1()
+            .border_color(|| theme().border)
+            .overflow_hidden()
+            .child(header)
+            .child(what_body)
+            .child(answers_body),
+    )
+}
+
 /// Renders one timeline step (or moment): clickable file chip when referencing a file, expandable
 /// drawer when carrying command/output/diff details, or a quiet plain row otherwise.
 pub(super) fn step_row(
@@ -574,6 +718,9 @@ pub(super) fn step_row(
 ) -> View {
     let arrives = motion().entering(motion::line_arrives());
     let file_parts = computed(move || {
+        if is_moment {
+            return None;
+        }
         let text = words();
         let det = detail();
         step_file_parts(&text, det.as_ref())
@@ -682,11 +829,11 @@ pub(super) fn step_row(
                 }))
             };
             let row_h = step_row_height();
+            let pad_y = ((row_h - STEP_LINE) * 0.5).max(1.0);
             nsh_base::button()
                 .flex_row()
-                .items_center()
+                .style_with(move |s| if is_moment { s.items_start().py(px(pad_y)) } else { s.items_center().py_0p5() })
                 .gap_1p5()
-                .py_0p5()
                 .pr_1p5()
                 .min_h(px(row_h))
                 .self_start()
@@ -704,17 +851,22 @@ pub(super) fn step_row(
                     on_toggle();
                     true
                 })
-                .child(step_glyph(kind, status, row_h))
+                .child(step_glyph(kind, status, if is_moment { STEP_LINE } else { row_h }))
                 .child(computer_chip(detail))
-                .child(label(base, Type::Step).number_of_lines(1_u32).flex_shrink(1.0).min_w(px(0.0)).style_with(
-                    move |s| {
-                        if expanded() {
-                            s.text_color(|| theme().foreground)
-                        } else {
-                            s.text_color(|| theme().muted_foreground)
-                        }
-                    },
-                ))
+                .child(
+                    label(base, Type::Step)
+                        .number_of_lines(if is_moment { 2_u32 } else { 1_u32 })
+                        .line_height(px(STEP_LINE))
+                        .flex_shrink(1.0)
+                        .min_w(px(0.0))
+                        .style_with(move |s| {
+                            if expanded() {
+                                s.text_color(|| theme().foreground)
+                            } else {
+                                s.text_color(|| theme().muted_foreground)
+                            }
+                        }),
+                )
                 .child(diff_badges(words))
                 .child(failure_badge(detail))
                 .child(when(
@@ -723,6 +875,8 @@ pub(super) fn step_row(
                 ))
                 .child(
                     view()
+                        .h(px(if is_moment { STEP_LINE } else { row_h }))
+                        .justify_center()
                         .flex_shrink_0()
                         .text_color(|| theme().muted_foreground)
                         .child(icon_of(move || if expanded() { Icon::ChevronDown } else { Icon::ChevronRight }, 13.0)),
@@ -765,11 +919,13 @@ pub(super) fn step_row(
         })
     });
 
-    view()
-        .bind_motion(&arrives)
-        .w_full()
-        .child(row_body)
-        .child(when(move || expandable() && expanded(), move || step_drawer(detail)))
+    view().bind_motion(&arrives).w_full().child(row_body).child(when(
+        move || expandable() && expanded(),
+        move || {
+            when(move || detail().is_some_and(|d| d.prompt.is_some()), move || prompt_drawer(detail))
+                .otherwise(move || step_drawer(detail))
+        },
+    ))
 }
 
 #[cfg(test)]
@@ -868,6 +1024,7 @@ mod tests {
             exit_code: Some(0),
             file: None,
             subagent: None,
+            prompt: None,
         };
         let file_detail = StepDetail {
             id: "file-1".into(),
@@ -982,6 +1139,7 @@ mod tests {
             exit_code: Some(1),
             file: None,
             subagent: None,
+            prompt: None,
         });
         let content = move || {
             view().size_full().p_4().child(step_row(
@@ -1400,6 +1558,121 @@ mod tests {
         app.wait_for("text:exit 2")?;
         app.wait_for("text:/You answered/")?;
         assert_eq!(app.screen().count("id:step-status-dot")?, 23);
+        Ok(())
+    }
+
+    #[component]
+    fn PromptMomentBench() -> impl IntoElement {
+        let open_choice = signal(false);
+        let open_qa = signal(false);
+        let simple_detail = stored(StepDetail {
+            id: "prompt:r1".into(),
+            prompt: Some(Box::new(alton_proto::StepPrompt {
+                title: "npm install lru-cache".into(),
+                what: None,
+                choice: Some("Allow".into()),
+                answers: Vec::new(),
+                expired: false,
+            })),
+            ..StepDetail::default()
+        });
+        let choice_detail = stored(StepDetail {
+            id: "prompt:pv1".into(),
+            prompt: Some(Box::new(alton_proto::StepPrompt {
+                title: "Run JavaScript in live preview?".into(),
+                what: Some("document.querySelector('h1').textContent".into()),
+                choice: Some("Allow".into()),
+                answers: Vec::new(),
+                expired: false,
+            })),
+            ..StepDetail::default()
+        });
+        let qa_detail = stored(StepDetail {
+            id: "prompt:q1".into(),
+            prompt: Some(Box::new(alton_proto::StepPrompt {
+                title: String::new(),
+                what: None,
+                choice: None,
+                answers: vec![
+                    StepPromptAnswer {
+                        header: "Database".into(),
+                        question: "Which database should hold the tide tables?".into(),
+                        answer: "SQLite, for now".into(),
+                    },
+                    StepPromptAnswer {
+                        header: "Ports".into(),
+                        question: "Which ports should it chart?".into(),
+                        answer: "Whitby, Staithes".into(),
+                    },
+                ],
+                expired: false,
+            })),
+            ..StepDetail::default()
+        });
+        let content = move || {
+            view()
+                .size_full()
+                .p_4()
+                .gap_2()
+                .child(step_row(
+                    || SharedString::from("You chose \u{201c}Allow\u{201d} \u{2014} npm install lru-cache"),
+                    move || Some(simple_detail.get()),
+                    SharedString::default,
+                    true,
+                    || false,
+                    || {},
+                    |_| {},
+                ))
+                .child(step_row(
+                    || SharedString::from("You chose \u{201c}Allow\u{201d} \u{2014} Run JavaScript in live preview?"),
+                    move || Some(choice_detail.get()),
+                    SharedString::default,
+                    true,
+                    move || open_choice.get(),
+                    move || open_choice.update(|open| *open = !*open),
+                    |_| {},
+                ))
+                .child(step_row(
+                    || {
+                        SharedString::from(
+                            "You answered Database: \u{201c}SQLite, for now\u{201d} and Ports: \u{201c}Whitby, Staithes\u{201d}",
+                        )
+                    },
+                    move || Some(qa_detail.get()),
+                    SharedString::default,
+                    true,
+                    move || open_qa.get(),
+                    move || open_qa.update(|open| *open = !*open),
+                    |_| {},
+                ))
+        };
+        nsh_core::element::desktop::window().id("main").open(true).content(content)
+    }
+
+    #[test]
+    fn prompt_moment_row_expands_approval_body_and_multi_question_qa() -> Result<(), String> {
+        use nsh_core::platform::Os;
+        use nsh_engine::{EngineConfig, Root};
+        use nsh_testing::Headless;
+
+        let mut config = EngineConfig::new(Root::of::<PromptMomentBench>());
+        config.environment.os = Os::Windows;
+        config.viewport = nsh_core::Size::new(Points(560.0), Points(520.0));
+        let mut app = Headless::start(config).map_err(|e| e.to_string())?;
+
+        app.wait_for("text:/You chose \u{201c}Allow\u{201d} \u{2014} npm install lru-cache/")?;
+        app.wait_for("text:/Run JavaScript in live preview/")?;
+        app.press("label:/Run JavaScript in live preview.*Show details/")?;
+        app.wait_for("text:/document\\.querySelector\\('h1'\\)\\.textContent/")?;
+        app.wait_for("label:Copy")?;
+
+        app.press("label:/Database:.*Show details/")?;
+        app.wait_for("text:Which database should hold the tide tables?")?;
+        app.wait_for("text:Which ports should it chart?")?;
+        app.wait_for("text:Whitby, Staithes")?;
+
+        app.press("label:/Run JavaScript in live preview.*Hide details/")?;
+        app.wait_for("label:/Run JavaScript in live preview.*Show details/")?;
         Ok(())
     }
 }

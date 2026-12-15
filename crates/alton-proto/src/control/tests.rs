@@ -70,6 +70,7 @@ fn events_and_items_carry_their_place() {
             exit_code: Some(0),
             file: Some(StepFile { path: "src/main.rs".into(), lines: Some((10, 20)) }),
             subagent: None,
+            prompt: None,
         }),
     };
     let detailed_json = serde_json::to_value(&detailed).unwrap();
@@ -102,6 +103,23 @@ fn events_and_items_carry_their_place() {
     };
     let sub_json = serde_json::to_value(&sub_step).unwrap();
     assert_eq!(serde_json::from_value::<Item>(sub_json).unwrap(), sub_step);
+    let prompt_step = Item::Step {
+        text: "You chose \u{201c}Allow\u{201d} \u{2014} Run JavaScript in live preview?".into(),
+        moment: true,
+        detail: Some(StepDetail {
+            id: "prompt:pv1".into(),
+            prompt: Some(Box::new(StepPrompt {
+                title: "Run JavaScript in live preview?".into(),
+                what: Some("document.title".into()),
+                choice: Some("Allow".into()),
+                answers: Vec::new(),
+                expired: false,
+            })),
+            ..StepDetail::default()
+        }),
+    };
+    let prompt_json = serde_json::to_value(&prompt_step).unwrap();
+    assert_eq!(serde_json::from_value::<Item>(prompt_json).unwrap(), prompt_step);
     let timed = json!({ "frame": "item", "session": "w1", "seq": 3, "at": 1700, "item": "step", "text": "Run" });
     let Frame::Item { at, .. } = serde_json::from_value::<Frame>(timed).unwrap() else { panic!("an item") };
     assert_eq!(at, 1700);
