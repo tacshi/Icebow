@@ -50,6 +50,20 @@ const MAX_ZOOM: f32 = 4.0;
 const DOUBLE_TAP_ZOOM: f32 = 2.5;
 const DOUBLE_TAP_MS: f64 = 280.0;
 const SINGLE_TAP_DELAY_MS: u64 = 260;
+const MOBILE_BAR_HEIGHT: f32 = 52.0;
+const MOBILE_BAR_GAP: f32 = 8.0;
+
+/// Resting stage size and vertical scroll content insets for a mobile full-screen picture page:
+/// clears the status bar, floating top bar, home indicator, and horizontal safe-area cutouts while
+/// letting the enclosing zoom scroll view expand edge-to-edge when zoomed.
+pub(super) fn mobile_stage(room: (f32, f32), safe: nsh_core::EdgeInsets) -> ((f32, f32), nsh_core::EdgeInsets) {
+    let top = safe.top.0 + MOBILE_BAR_HEIGHT + MOBILE_BAR_GAP;
+    let bottom = safe.bottom.0.max(MOBILE_BAR_GAP);
+    let side = safe.left.0.max(safe.right.0);
+    let insets = nsh_core::EdgeInsets { top: px(top), right: px(0.0), bottom: px(bottom), left: px(0.0) };
+    let size = ((room.0 - side * 2.0).max(0.0), (room.1 - top - bottom).max(0.0));
+    (size, insets)
+}
 
 /// Whether releasing a downward drag on the full-screen picture viewer (`distance` points down at
 /// `velocity_y` points per second, in a viewport `height` tall) should dismiss it.
@@ -139,9 +153,11 @@ fn mobile_zoom_page(
             });
         }
     };
+    let stage = move || mobile_stage(room.get(), safe_area()).0;
+    let stage_insets = move || mobile_stage(room.get(), safe_area()).1;
     let content = framed.style_with(move |s| {
         if src_is_svg() {
-            let (w, h) = svg_card_size(room.get(), natural.get());
+            let (w, h) = svg_card_size(stage(), natural.get());
             s.p_3().rounded(|| tokens::corner(Corner::Large)).bg(|| theme().card).overflow_hidden().w(px(w)).h(px(h))
         } else {
             s.w_full().h_full()
@@ -151,6 +167,7 @@ fn mobile_zoom_page(
         .element_ref(&zoom_ref)
         .w_full()
         .h_full()
+        .content_inset(stage_insets)
         .zoom_range(1.0, MAX_ZOOM)
         .center_content(true)
         .bounces_zoom(true)
@@ -169,8 +186,8 @@ fn mobile_zoom_page(
         })
         .child(
             view()
-                .w(move || px(room.get().0))
-                .h(move || px(room.get().1))
+                .w(move || px(stage().0))
+                .h(move || px(stage().1))
                 .items_center()
                 .justify_center()
                 .focusable(false)
@@ -290,7 +307,12 @@ fn mobile_picture_bar(
         .right_0()
         .pt_safe_area()
         .px_safe_area()
-        .bg(|| tokens::ink(Ink::Scrim).opacity(0.45))
+        .pb(px(MOBILE_BAR_GAP))
+        .bg_linear_to_b()
+        .gradient_from(|| tokens::ink(Ink::Scrim).opacity(0.84))
+        .gradient_via(|| tokens::ink(Ink::Scrim).opacity(0.68))
+        .gradient_via_position(Percentage(0.75))
+        .gradient_to(|| tokens::ink(Ink::Scrim).opacity(0.0))
         .transition_opacity()
         .duration(motion::INSTANT)
         .ease_out()
@@ -299,7 +321,7 @@ fn mobile_picture_bar(
         .test_id("picture-bar")
         .child(
             view()
-                .h(px(52.0))
+                .h(px(MOBILE_BAR_HEIGHT))
                 .px_3()
                 .flex_row()
                 .items_center()

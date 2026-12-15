@@ -69,13 +69,26 @@ fn mobile_fullscreen_viewer_overlays_bar_without_pushing_image_down_and_supports
     app.wait_for("id:picture-bar")?;
     app.wait_for("text:/^1 of 2$/")?;
 
-    // In landscape (844x390), the image strip fills the full height from y=0 — not pushed down by the bar.
+    // In landscape (844x390), the scroll strip still spans the full viewport for edge-to-edge zoom,
+    // while the resting picture stage is inset to clear the top bar, home indicator, and side safe areas.
     let strip_bounds = app.screen().layout("id:pictures")?.ok_or_else(|| "pictures not laid out".to_owned())?.bounds;
     let bar_bounds =
         app.screen().layout("id:picture-bar")?.ok_or_else(|| "picture-bar not laid out".to_owned())?.bounds;
+    let framed0_bounds =
+        app.screen().layout("label:Picture: Screenshot")?.ok_or_else(|| "framed picture missing".to_owned())?.bounds;
     assert!(strip_bounds.origin.y.0 <= 1.0, "strip starts at top edge, not pushed down: {:?}", strip_bounds);
     assert!((strip_bounds.size.height.0 - 390.0).abs() <= 1.0, "strip fills full landscape height: {:?}", strip_bounds);
     assert!(bar_bounds.origin.y.0 <= 1.0, "floating bar overlays top edge: {:?}", bar_bounds);
+    let expected_w = 844.0 - 62.0 * 2.0;
+    let expected_h = 390.0 - bar_bounds.size.height.0 - 21.0;
+    assert!(
+        (framed0_bounds.size.width.0 - expected_w).abs() <= 1.0,
+        "landscape stage width must clear left/right safe areas: framed={framed0_bounds:?} expected_w={expected_w}"
+    );
+    assert!(
+        (framed0_bounds.size.height.0 - expected_h).abs() <= 1.0,
+        "landscape stage height must clear top bar and home indicator: framed={framed0_bounds:?} bar={bar_bounds:?}"
+    );
 
     // Copy and Save buttons work and show confirmation labels.
     app.press("id:copy-picture")?;
@@ -89,6 +102,82 @@ fn mobile_fullscreen_viewer_overlays_bar_without_pushing_image_down_and_supports
     // Close button fires on_back.
     app.press("label:Close")?;
     assert_eq!(CLOSED.load(Ordering::SeqCst), 1);
+    Ok(())
+}
+
+#[test]
+fn mobile_stage_insets_clear_status_bar_top_bar_and_safe_areas() {
+    let portrait_safe =
+        nsh_core::EdgeInsets { top: Points(59.0), right: Points(0.0), bottom: Points(34.0), left: Points(0.0) };
+    let (portrait_size, portrait_insets) = mobile_stage((393.0, 852.0), portrait_safe);
+    assert_eq!(portrait_insets.top.0, 119.0);
+    assert_eq!(portrait_insets.bottom.0, 34.0);
+    assert_eq!(portrait_insets.left.0, 0.0);
+    assert_eq!(portrait_insets.right.0, 0.0);
+    assert_eq!(portrait_size, (393.0, 699.0));
+
+    let landscape_safe =
+        nsh_core::EdgeInsets { top: Points(0.0), right: Points(62.0), bottom: Points(21.0), left: Points(62.0) };
+    let (landscape_size, landscape_insets) = mobile_stage((844.0, 390.0), landscape_safe);
+    assert_eq!(landscape_insets.top.0, 60.0);
+    assert_eq!(landscape_insets.bottom.0, 21.0);
+    assert_eq!(landscape_size, (720.0, 309.0));
+
+    // Zero viewport before first layout stays non-negative.
+    let (empty_size, _) = mobile_stage((0.0, 0.0), portrait_safe);
+    assert_eq!(empty_size, (0.0, 0.0));
+}
+
+#[test]
+fn mobile_portrait_viewer_clears_status_bar_top_bar_and_home_indicator() -> Result<(), String> {
+    use nsh_engine::{EngineConfig, Root};
+    use nsh_testing::Headless;
+
+    #[component]
+    fn PortraitViewer() -> impl IntoElement {
+        let shots = stored(vec![
+            Shot { name: "Before".into(), src: "data:image/png;base64,iVBORw0KGgo=".into() },
+            Shot { name: "Middle".into(), src: "data:image/png;base64,iVBORw0KGgo=".into() },
+            Shot { name: "After mobile canvas fix".into(), src: "data:image/png;base64,iVBORw0KGgo=".into() },
+        ]);
+        pictures(move || shots.with(|all| all.clone()), 2, |_, _| {}, |_, _| {}, Some(|_| {}), || {})
+    }
+
+    let mut config = EngineConfig::new(Root::of::<PortraitViewer>());
+    config.environment.os = nsh_core::platform::Os::Ios;
+    config.viewport = Size::new(Points(393.0), Points(852.0));
+    config.environment.safe_area =
+        nsh_core::Edges { top: Points(59.0), right: Points(0.0), bottom: Points(34.0), left: Points(0.0) };
+    let mut app = Headless::start(config).map_err(|e| e.to_string())?;
+    app.wait_for("id:pictures")?;
+    app.wait_for("id:picture-bar")?;
+    app.wait_for("text:/^3 of 3$/")?;
+    app.wait_for("id:picture-page-2")?;
+
+    let strip_bounds = app.screen().layout("id:pictures")?.ok_or("pictures missing")?.bounds;
+    let bar_bounds = app.screen().layout("id:picture-bar")?.ok_or("picture-bar missing")?.bounds;
+    let page_bounds = app.screen().layout("id:picture-page-2")?.ok_or("picture-page-2 missing")?.bounds;
+    let framed_bounds =
+        app.screen().layout("label:Picture: After mobile canvas fix")?.ok_or("framed picture missing")?.bounds;
+
+    assert!(strip_bounds.origin.y.0 <= 1.0, "strip fills full viewport for zoom/swipe: {strip_bounds:?}");
+    assert!((strip_bounds.size.height.0 - 852.0).abs() <= 1.0, "strip height is full screen: {strip_bounds:?}");
+
+    let bar_bottom = bar_bounds.origin.y.0 + bar_bounds.size.height.0;
+    let expected_stage_h = 852.0 - bar_bottom - 34.0;
+    assert!(
+        (bar_bottom - (59.0 + 52.0 + 8.0)).abs() <= 1.0,
+        "bar includes status bar safe area, toolbar, and fade gap: {bar_bounds:?}"
+    );
+    assert!(
+        (page_bounds.size.width.0 - 393.0).abs() <= 1.0 && (page_bounds.size.height.0 - expected_stage_h).abs() <= 1.0,
+        "picture page must size to the inset stage below bar and above home indicator: page={page_bounds:?} bar={bar_bounds:?}"
+    );
+    assert!(
+        (framed_bounds.size.width.0 - 393.0).abs() <= 1.0
+            && (framed_bounds.size.height.0 - expected_stage_h).abs() <= 1.0,
+        "picture must size to the inset stage below bar and above home indicator: framed={framed_bounds:?} bar={bar_bounds:?}"
+    );
     Ok(())
 }
 
