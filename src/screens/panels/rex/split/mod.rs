@@ -30,7 +30,9 @@ use crate::{
     desk::Desk,
     host::Host,
     screens::terminal::keys,
-    ui::{Corner, INSTANT, Icon, Ink, STRONG, Size, Type, Variant, button, corner, icon, ink, label},
+    ui::{
+        Corner, INSTANT, Icon, Ink, STRONG, Size, Type, Variant, button, corner, icon, ink, label, pager_page_stride,
+    },
 };
 
 pub(super) const SPLIT_GUTTER: f32 = 6.0;
@@ -168,7 +170,7 @@ pub(super) fn rex_split_stage(
     modifiers: Signal<keys::Modifiers>,
     term_refs: Stored<HashMap<String, ComponentRef<nsh_base::Terminal>>>,
     stage_drag: StageDragLock,
-    pager_dragging: Signal<bool>,
+    paged: bool,
     on_user_input: Rc<dyn Fn()>,
     on_add_window: Rc<dyn Fn()>,
     on_split_pane: Rc<dyn Fn(RexTarget, RexAddMode)>,
@@ -224,15 +226,16 @@ pub(super) fn rex_split_stage(
     let visible_tiled_slots = computed(move || {
         visible_slots.with(|slots| slots.iter().filter(|s| s.floating.is_none()).cloned().collect::<Vec<_>>())
     });
-    // Keep sibling windows' panes mounted (styled `display: none` at rest, positioned at `±width`
-    // while `pager_dragging` is active) so swiping between Rex windows on iPad both glides the
-    // adjacent window smoothly onto screen with zero black void AND hands off first responder
-    // atomically without dropping/bouncing the iOS software keyboard.
+    // Keep sibling windows' panes mounted so swiping between Rex windows on iPad both glides the
+    // adjacent window smoothly onto screen from frame 1 (already laid out offscreen at `±stride`,
+    // clipped by the outer pager's `overflow_hidden`) AND hands off first responder atomically
+    // without dropping/bouncing the iOS software keyboard. Further-away windows stay `display: none`.
+    let room_ready = computed(move || room.with(|s| s.width.0 > 0.0));
     let mounted_slots = computed(move || {
         let active_win_id = active_window.with(|w| w.window_id.clone());
         let active_block = active_target.with(|t| t.block_id.clone());
         let windows = session_windows.get();
-        let dragging_pager = pager_dragging.get();
+        let show_neighbors = paged && room_ready.get();
         let active_win_idx = windows.iter().position(|w| w.window_id == active_win_id).unwrap_or(0);
         let mut out = Vec::new();
         let mut seen = std::collections::HashSet::new();
@@ -240,9 +243,9 @@ pub(super) fn rex_split_stage(
             let is_active_win = win_idx == active_win_idx;
             let delta = if is_active_win {
                 Some(0_isize)
-            } else if dragging_pager && win_idx + 1 == active_win_idx {
+            } else if show_neighbors && win_idx + 1 == active_win_idx {
                 Some(-1)
-            } else if dragging_pager && win_idx == active_win_idx + 1 {
+            } else if show_neighbors && win_idx == active_win_idx + 1 {
                 Some(1)
             } else {
                 None
@@ -325,8 +328,7 @@ pub(super) fn rex_split_stage(
         .flex_1()
         .min_w(px(0.0))
         .min_h(px(0.0))
-        .overflow_hidden()
-        .bg(|| theme().muted.opacity(0.45))
+        .when(!paged, |v| v.overflow_hidden().bg(|| theme().muted.opacity(0.45)))
         .test_id("rex-split-stage")
         .on_layout(move |bounds: &Bounds<Points>| {
             if room.get_untracked() != bounds.size {
@@ -542,7 +544,8 @@ fn rex_split_pane(
             && !stage.is_resizing()
             && let Some((cols, rows)) = deferred_size.take()
         {
-            host.rex_terminal_sized(mount_id, &flush_key, cols, rows);
+            let allow_claim = stage_slot.with_untracked(|s| s.page_delta == 0);
+            host.rex_terminal_sized_with_claim(mount_id, &flush_key, cols, rows, allow_claim);
         }
     });
     let pad_x = if is_desktop() { 14.0 } else { 8.0 };
@@ -592,7 +595,8 @@ fn rex_split_pane(
                     on_resize_deferred.set(Some((cols, rows)));
                 } else {
                     on_resize_deferred.set(None);
-                    host.rex_terminal_sized(mount_id, &resize_key, cols, rows);
+                    let allow_claim = stage_slot.with_untracked(|s| s.page_delta == 0);
+                    host.rex_terminal_sized_with_claim(mount_id, &resize_key, cols, rows, allow_claim);
                 }
                 if is_first && wants_focus() {
                     focus_terminal();
@@ -694,6 +698,15 @@ fn rex_split_pane(
     let can_zoom_memo = computed(move || stage_slot.with(|s| s.slot.can_zoom));
     let page_delta_memo = computed(move || stage_slot.with(|s| s.page_delta));
     let is_shown_memo = computed(move || stage_slot.with(|s| s.shown));
+    {
+        let claimed_on_active = Cell::new(stage_slot.with_untracked(|s| s.page_delta == 0));
+        let fit_key = pane_key.clone();
+        effect(move || {
+            if page_delta_memo.get() == 0 && !claimed_on_active.replace(true) {
+                host.rex_claim_size(&fit_key);
+            }
+        });
+    }
     let is_split = move || is_split_memo.get();
     let is_zoomed = move || is_zoomed_memo.get();
     let is_focused = move || is_focused_memo.get();
@@ -1277,7 +1290,8 @@ fn rex_split_pane(
             if is_full_single() {
                 Length::from(px(inset()))
             } else {
-                Length::from(px(page_delta() as f32 * width() + rect().x * width() + inset()))
+                let page_x = page_delta() as f32 * pager_page_stride(width());
+                Length::from(px(page_x + rect().x * width() + inset()))
             }
         })
         .top(
@@ -1321,6 +1335,8 @@ fn rex_split_pane(
         )
         .style_when(move || !is_blocked() && !is_focused(), |s| s.border_color(|| theme().border.opacity(0.7)))
         .style_when(move || !is_shown(), |s| s.hidden())
+        .style_when(move || page_delta() != 0, |s| s.pointer_events(PointerEvents::None))
+        .accessibility_elements_hidden(move || page_delta() != 0)
         .style_when(being_dragged, |s| s.opacity(0.55))
         .test_id(&test_id)
         .child(pane_header)

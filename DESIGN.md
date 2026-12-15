@@ -34,8 +34,8 @@ On multi-pane tablet layouts (`!is_desktop() && panes()`), splitting or zooming 
 
 | Change | Tool & tokens | Reduced motion |
 | --- | --- | --- |
-| Horizontal tab swipe drag on iPad Rex | Direct 1:1 GPU translation via `AnimatedValue` (`bind_translate_x`) driven by `pan_values` | 1:1 follow, instant commit |
-| Swipe commit exit / snap-back | `AnimatedValue::timing` (`swipe_exit`) on commit; `AnimatedValue::spring` (`swipe_spring`) on cancel | Jumps immediately |
+| Horizontal tab swipe drag on touch Rex & Terminal pagers | Direct 1:1 GPU translation via `AnimatedValue` (`bind_translate_x`) driven by `pan_values`, with immediate prev/next panes laid out side by side across `PAGER_PAGE_GAP` (`12pt`) | 1:1 follow, instant commit |
+| Swipe commit settle / snap-back | `AnimatedValue::spring` (`pager_spring`, critically damped `BASE`) on commit; `AnimatedValue::spring` (`swipe_spring`) on cancel | Jumps immediately |
 | Transient top-right spatial minimap HUD | `Motion` (`minimap_enters` / `minimap_leaves`) + active tile color transition (`INSTANT`, ease-out) | Instant show/hide |
 | Touch pane header & dock button press | Color transition & `press_scale(true)` (`INSTANT`, ease-out) | No scale, instant wash |
 

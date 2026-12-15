@@ -25,6 +25,15 @@ const EDGE_STRETCH: [f32; 6] = [0.0, 12.3, 22.2, 30.3, 37.2, 41.9];
 const EDGE_PULL_NEG: [f32; 6] = [-600.0, -300.0, -150.0, -75.0, -30.0, 0.0];
 const EDGE_STRETCH_NEG: [f32; 6] = [-41.9, -37.2, -30.3, -22.2, -12.3, 0.0];
 pub const PAGER_EDGE_CLAMP: f32 = 600.0;
+/// Inter-page gutter (pt) separating adjacent terminal panes/windows as they glide side by side
+/// during a horizontal swipe, keeping page boundaries crisp on both rounded tablet cards and
+/// full-bleed phone terminals.
+pub const PAGER_PAGE_GAP: f32 = 12.0;
+
+/// Horizontal distance (pt) from one page's origin to its immediate neighbor in a swipe pager.
+pub fn pager_page_stride(width: f32) -> f32 {
+    width.max(0.0) + PAGER_PAGE_GAP
+}
 
 /// GPU-bound horizontal translation for a swipe pager: tracks finger travel 1:1 when dragging
 /// toward an adjacent tab (`has_prev` / `has_next` == 1.0) and applies UIKit-like rubber-band

@@ -1073,9 +1073,16 @@ impl Host {
         self.rex_feed.with(|feed| feed.unmount(mount_id));
     }
 
-    pub(crate) fn rex_terminal_sized(&self, mount_id: u64, key: &(String, String, String), cols: u16, rows: u16) {
+    pub(crate) fn rex_terminal_sized_with_claim(
+        &self,
+        mount_id: u64,
+        key: &(String, String, String),
+        cols: u16,
+        rows: u16,
+        allow_initial_claim: bool,
+    ) {
         let signals = self.rex_feed_signals();
-        let outcome = self.rex_feed.with(|feed| feed.sized(mount_id, cols, rows));
+        let outcome = self.rex_feed.with(|feed| feed.sized_with_claim(mount_id, cols, rows, allow_initial_claim));
         outcome.signals.apply(signals);
         if outcome.needs_refresh {
             let target = self

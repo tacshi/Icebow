@@ -18,9 +18,10 @@ use crate::{
     terminal::{Across, Divider, DraftGeometry, Shells, Slot, Start, TabHead, Way, clamp_split_share},
     ui::{
         BarButton, Corner, INSTANT, Icon, Ink, LineField, MinimapPulse, NavFocusable, PAGER_EDGE_CLAMP, SwipeRule,
-        TerminalDockTab, TerminalMiniPane, Type, corner, icon_of, ink, label, pager_edge_translate_x, panes,
-        sized_icon_button, small_icon_button, swipe_committed, swipe_exit, swipe_spring, system_menu,
-        terminal_minimap_hud_at, terminal_stack_icon, terminal_tab_dock, terminal_tab_switcher, tool_button,
+        TerminalDockTab, TerminalMiniPane, Type, corner, icon_of, ink, label, pager_edge_translate_x,
+        pager_page_stride, pager_spring, panes, sized_icon_button, small_icon_button, swipe_committed, swipe_spring,
+        system_menu, terminal_minimap_hud_at, terminal_stack_icon, terminal_tab_dock, terminal_tab_switcher,
+        tool_button,
     },
 };
 
@@ -1132,7 +1133,6 @@ fn pane(
     slot: ReadSignal<Slot>,
     draft_geometry: Memo<Option<DraftGeometry>>,
     room: Signal<Size<Points>>,
-    dragging: Signal<bool>,
     autofocus_allowed: Signal<bool>,
     modifiers: Signal<keys::Modifiers>,
     on_quote: Rc<dyn Fn(Quote)>,
@@ -1156,7 +1156,7 @@ fn pane(
         if s.shown {
             return Some(0);
         }
-        if dragging.get() && s.visible_in_tab {
+        if !is_desktop() && room.with(|r| r.width.0 > 0.0) && s.visible_in_tab {
             let cur = shells.shown_tab();
             if s.tab + 1 == cur {
                 return Some(-1);
@@ -1190,7 +1190,7 @@ fn pane(
         .absolute()
         .left(move || {
             if placed_explicitly() {
-                let page_x = tab_delta().unwrap_or(0) as f32 * width();
+                let page_x = tab_delta().unwrap_or(0) as f32 * pager_page_stride(width());
                 Length::from(px(page_x + rect().x * width() + inset()))
             } else {
                 Length::from(px(0.0))
@@ -1228,6 +1228,8 @@ fn pane(
         .overflow_hidden()
         .bg(|| theme().background)
         .style_when(move || tab_delta().is_none(), |s| s.hidden())
+        .style_when(move || tab_delta().is_some_and(|d| d != 0), |s| s.pointer_events(PointerEvents::None))
+        .accessibility_elements_hidden(move || tab_delta().is_some_and(|d| d != 0))
         .style_when(framed, |s| s.rounded(|| corner(Corner::Medium)).border_1())
         .style_when(move || framed() && focused(), |s| s.border_color(|| theme().foreground.opacity(0.22)))
         .style_when(move || framed() && !focused(), |s| s.border_color(|| theme().border.opacity(0.7)))
@@ -1443,7 +1445,6 @@ fn body(
     let has_prev = animated_value(0.0);
     let has_next = animated_value(0.0);
     let translate_x = pager_edge_translate_x(&drag_x, &has_prev, &has_next);
-    let dragging = signal(false);
     let settling = signal(false);
     let preview_tab = signal(Option::<usize>::None);
     let minimap = MinimapPulse::new();
@@ -1499,7 +1500,7 @@ fn body(
     });
     let slots = move || shells.slots();
     let dividers = move || shells.dividers();
-    let has_splits = move || !dividers().is_empty();
+    let has_gutter = move || !dividers().is_empty() || (!is_desktop() && shells.heads().len() > 1);
     let panes_stage = view()
         .absolute()
         .inset(px(0.0))
@@ -1508,17 +1509,7 @@ fn body(
             slots,
             |slot: &Slot| slot.pane,
             move |slot, _| {
-                pane(
-                    stage,
-                    shells,
-                    slot,
-                    draft_geometry,
-                    room,
-                    dragging,
-                    autofocus_allowed,
-                    modifiers,
-                    on_quote.clone(),
-                )
+                pane(stage, shells, slot, draft_geometry, room, autofocus_allowed, modifiers, on_quote.clone())
             },
         ))
         .child(each(
@@ -1578,7 +1569,7 @@ fn body(
         .min_h(px(0.0))
         .relative()
         .overflow_hidden()
-        .style_when(has_splits, |s| s.bg(|| theme().muted.opacity(0.45)))
+        .style_when(has_gutter, |s| s.bg(|| theme().muted.opacity(0.45)))
         .on_layout(move |bounds: &Bounds<Points>| {
             if room.get_untracked() != bounds.size {
                 room.set(bounds.size);
@@ -1604,7 +1595,6 @@ fn body(
                     return;
                 }
                 pan_started_on_start.set(true);
-                dragging.set(true);
                 start_map.set_dragging(true);
             })
             .on_pan_end(move |event: &PanEvent| {
@@ -1614,12 +1604,12 @@ fn body(
                 }
                 if !was_started {
                     drag_x.set(0.0);
-                    dragging.set(false);
                     preview_tab.set(None);
                     return;
                 }
                 let dx = event.value_x.unwrap_or(event.translation.x.0);
                 let width = room.get_untracked().width.0.max(240.0);
+                let stride = pager_page_stride(width);
                 let shown = shells.shown_tab();
                 let count = shells.heads().len();
                 let target = if event.origin.x.0 <= 24.0 {
@@ -1628,12 +1618,12 @@ fn body(
                     && shown + 1 < count
                     && swipe_committed(event.cancelled, -dx, -event.velocity_x, width, SwipeRule::HORIZONTAL_TAB)
                 {
-                    Some((shown + 1, -width))
+                    Some((shown + 1, -stride))
                 } else if dx > 0.0
                     && shown > 0
                     && swipe_committed(event.cancelled, dx, event.velocity_x, width, SwipeRule::HORIZONTAL_TAB)
                 {
-                    Some((shown - 1, width))
+                    Some((shown - 1, stride))
                 } else {
                     None
                 };
@@ -1646,21 +1636,15 @@ fn body(
                             autofocus_allowed.set(keep_focus);
                             shells.show_tab_with_focus(next_tab, keep_focus);
                             drag_x.set(0.0);
-                            dragging.set(false);
                             preview_tab.set(None);
                             end_map.set_dragging(false);
                         });
                     } else {
                         settling.set(true);
-                        let (ms, easing) = swipe_exit(
-                            dx.abs(),
-                            event.velocity_x.abs(),
-                            width,
-                            SwipeRule::HORIZONTAL_TAB.flick_velocity,
-                        );
+                        let velocity = event.velocity_x;
                         let settle_map = end_map;
                         spawn(async move {
-                            let _ = drag_x.timing(dest_x, ms, easing).await;
+                            let _ = drag_x.spring(dest_x, pager_spring(velocity)).await;
                             let keep_focus = panes_focused.get_untracked();
                             let still_same = untracked(|| shells.shown_tab() == shown);
                             batch(|| {
@@ -1669,7 +1653,6 @@ fn body(
                                     shells.show_tab_with_focus(next_tab, keep_focus);
                                 }
                                 drag_x.set(0.0);
-                                dragging.set(false);
                                 settling.set(false);
                                 preview_tab.set(None);
                                 settle_map.set_dragging(false);
@@ -1678,7 +1661,6 @@ fn body(
                     }
                 } else if reduce_motion() || dx.abs() <= 1.0 {
                     drag_x.set(0.0);
-                    dragging.set(false);
                     preview_tab.set(None);
                     end_map.set_dragging(false);
                 } else {
@@ -1690,7 +1672,6 @@ fn body(
                     let velocity = event.velocity_x;
                     spawn(async move {
                         let _ = drag_x.spring(0.0, swipe_spring(velocity)).await;
-                        dragging.set(false);
                         settling.set(false);
                         preview_tab.set(None);
                         end_map.set_dragging(false);

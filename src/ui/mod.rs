@@ -54,7 +54,8 @@ pub(crate) use line::{
 pub(crate) use line::{Mentions, Named};
 pub(crate) use motion::{
     BASE, INSTANT, SwipeRule, animate_popover, glides, palette_closes, palette_opens, remote_strip_arrives,
-    remote_strip_moves, result_closes, result_opens, stage_moves, swipe_committed, swipe_exit, swipe_spring,
+    remote_strip_moves, result_closes, result_opens, stage_moves, pager_spring, swipe_committed, swipe_exit,
+    swipe_spring,
     words_rise,
 };
 pub(crate) use session::{
@@ -98,8 +99,10 @@ pub(crate) use widgets::quota::{
     QuotaEntry, QuotaTone, UseTicketAction, quota_button_spoken, quota_details_with, quota_sheet, quota_strip,
     quota_subtitle,
 };
+#[cfg(test)]
+pub(crate) use widgets::terminal::PAGER_PAGE_GAP;
 pub(crate) use widgets::terminal::{
-    MinimapPulse, PAGER_EDGE_CLAMP, TerminalDockTab, TerminalMiniPane, pager_edge_translate_x, terminal_minimap_hud,
-    terminal_minimap_hud_at, terminal_stack_icon, terminal_tab_dock, terminal_tab_switcher,
+    MinimapPulse, PAGER_EDGE_CLAMP, TerminalDockTab, TerminalMiniPane, pager_edge_translate_x, pager_page_stride,
+    terminal_minimap_hud, terminal_minimap_hud_at, terminal_stack_icon, terminal_tab_dock, terminal_tab_switcher,
 };
 pub(crate) use widgets::tunnels::{TunnelRow, tunnels_card};
