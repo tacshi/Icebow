@@ -115,7 +115,9 @@ impl Host {
             Update::RexSent(sent) => self.hear_rex_sent(*sent),
             Update::RexStarted(started) => self.hear_rex_started(*started),
             Update::RexPaneAdded(added) => self.hear_rex_pane_added(*added),
-            Update::RexPaneClosed { .. } | Update::RexSessionRenamed { .. } => self.rex_refresh_list(None),
+            Update::RexPaneClosed { .. } | Update::RexSessionRenamed { .. } | Update::RexSessionDeleted { .. } => {
+                self.rex_refresh_list(None)
+            }
             Update::Reach { .. }
             | Update::Joined { .. }
             | Update::RunsJobs(_)

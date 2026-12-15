@@ -987,6 +987,36 @@ impl Host {
         }
     }
 
+    pub(crate) fn rex_delete_session(&self, host: String, session: String) {
+        let mut was_watching = false;
+        self.rex.update(|r| {
+            if let Some(list) = r.list.as_mut()
+                && let Some(h) = list.hosts.iter_mut().find(|h| h.id == host || h.label.eq_ignore_ascii_case(&host))
+            {
+                h.sessions.retain(|s| s.session_id != session);
+            }
+            let same_host = |h: &str| h == host || h.eq_ignore_ascii_case(&host);
+            r.panes.retain(|(h, s, _), _| !(same_host(h) && s == &session));
+            r.pane_errors.retain(|(h, s, _), _| !(same_host(h) && s == &session));
+            if r.pane
+                .as_ref()
+                .is_some_and(|p| (p.host_id == host || p.host.eq_ignore_ascii_case(&host)) && p.session_id == session)
+            {
+                r.pane = None;
+            }
+            if r.pane_target.as_ref().is_some_and(|(h, s, _)| same_host(h) && s == &session) {
+                was_watching = true;
+            }
+        });
+        if was_watching {
+            self.rex_watch_window(None);
+        }
+        if !self.ask(Call::RexDeleteSession { host, session }) {
+            self.say("The host did not hear that.");
+            self.rex_refresh_list(None);
+        }
+    }
+
     pub(crate) fn rex_start_pane(
         &self,
         host: String,

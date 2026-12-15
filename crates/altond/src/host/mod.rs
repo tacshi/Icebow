@@ -1120,6 +1120,7 @@ impl Host {
             Call::RexClosePane { host, session, block } => self.rex.close_pane(&host, &session, &block).await,
             Call::RexCloseWindow { host, session, window } => self.rex.close_window(&host, &session, &window).await,
             Call::RexRenameSession { host, session, label } => self.rex.rename_session(&host, &session, &label).await,
+            Call::RexDeleteSession { host, session } => self.rex.delete_session(&host, &session).await,
             Call::RexTailnetPeers {} => {
                 let peers = self.rex.tailnet_peers().await?;
                 Ok(json!({ "peers": peers }))

@@ -85,6 +85,7 @@ pub(super) fn rex_split_stage(
     host: Host,
     open: Open,
     cache: Memo<RexCache>,
+    session_windows: Memo<Vec<RexWindowView>>,
     active_window: Memo<RexWindowView>,
     active_target: Memo<RexTarget>,
     modifiers: Signal<keys::Modifiers>,
@@ -111,6 +112,41 @@ pub(super) fn rex_split_stage(
     });
     let visible_tiled_slots = computed(move || {
         visible_slots.with(|slots| slots.iter().filter(|s| s.floating.is_none()).cloned().collect::<Vec<_>>())
+    });
+    // Keep sibling windows' panes mounted (styled `display: none`) so swiping between Rex windows
+    // on iPad hands off first responder atomically in one batch instead of unmounting the focused
+    // terminal and causing the iOS software keyboard to drop and bounce back up.
+    let mounted_slots = computed(move || {
+        let active_win_id = active_window.with(|w| w.window_id.clone());
+        let active_block = active_target.with(|t| t.block_id.clone());
+        let windows = session_windows.get();
+        let mut out = Vec::new();
+        let mut seen = std::collections::HashSet::new();
+        for win in &windows {
+            let is_active_win = win.window_id == active_win_id;
+            let focus_id = if is_active_win { active_block.as_str() } else { "" };
+            let (slots, _) = compute_window_slots(win, focus_id);
+            for mut slot in slots {
+                if !slot.visible || !seen.insert(slot.pane.target.block_id.clone()) {
+                    continue;
+                }
+                if !is_active_win {
+                    slot.visible = false;
+                    slot.focused = false;
+                }
+                out.push(slot);
+            }
+        }
+        if out.is_empty() {
+            out = visible_slots.get();
+        }
+        out
+    });
+    let mounted_tiled_slots = computed(move || {
+        mounted_slots.with(|slots| slots.iter().filter(|s| s.floating.is_none()).cloned().collect::<Vec<_>>())
+    });
+    let mounted_floating_slots = computed(move || {
+        mounted_slots.with(|slots| slots.iter().filter(|s| s.floating.is_some()).cloned().collect::<Vec<_>>())
     });
     let visible_floating_slots = computed(move || {
         visible_slots.with(|slots| slots.iter().filter(|s| s.floating.is_some()).cloned().collect::<Vec<_>>())
@@ -166,7 +202,7 @@ pub(super) fn rex_split_stage(
             }
         })
         .child(each(
-            move || visible_tiled_slots.get(),
+            move || mounted_tiled_slots.get(),
             |slot: &PaneSlot| slot.pane.target.block_id.clone(),
             move |slot, _| {
                 rex_split_pane(
@@ -196,7 +232,7 @@ pub(super) fn rex_split_stage(
             move |div, _| rex_split_divider(host_for_div, session_for_div, div, room),
         ))
         .child(each(
-            move || visible_floating_slots.get(),
+            move || mounted_floating_slots.get(),
             |slot: &PaneSlot| slot.pane.target.block_id.clone(),
             move |slot, _| {
                 rex_split_pane(
@@ -284,8 +320,10 @@ fn rex_split_pane(
         let alive = alive.clone();
         move || {
             alive.get()
+                && slot.with_untracked(|s| s.visible && s.focused)
                 && untracked(|| {
-                    !desk.glancing()
+                    open.autofocus_allowed_untracked()
+                        && !desk.glancing()
                         && !desk.stage().is_full()
                         && (crate::ui::panes() || !desk.stage().is_open())
                         && open.picked().is_some_and(|(h, t)| h == host && t.key() == focus_key)
@@ -296,8 +334,8 @@ fn rex_split_pane(
         term_ref,
         move || {
             let tick = open.focus_tick();
-            let focused = slot.with(|s| s.focused);
-            if focused { tick } else { 0 }
+            let active = slot.with(|s| s.visible && s.focused);
+            if active && open.autofocus_allowed() { tick } else { 0 }
         },
         wants_focus.clone(),
     );
@@ -972,6 +1010,7 @@ fn rex_split_pane(
             move || framed() && !is_blocked() && !is_focused(),
             |s| s.border_color(|| theme().border.opacity(0.7)),
         )
+        .style_when(move || !slot.with(|s| s.visible), |s| s.hidden())
         .style_when(being_dragged, |s| s.opacity(0.55))
         .test_id(&test_id)
         .child(pane_header)

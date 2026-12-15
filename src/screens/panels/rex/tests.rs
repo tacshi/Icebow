@@ -2742,3 +2742,133 @@ fn sidebar_tabs_switches_between_sessions_and_rex_and_renders_badges() -> Result
     app.wait_for("id:sessions-body")?;
     Ok(())
 }
+
+#[test]
+fn rex_sidebar_context_menu_exposes_destructive_delete_session() {
+    let normal = super::sidebar::session_context_acts(false);
+    let keys: Vec<&str> = normal.iter().map(|a| a.key).collect();
+    assert_eq!(keys, vec!["continue", "rename", "refresh", "delete"]);
+    let delete = normal.last().unwrap();
+    assert_eq!(delete.name, "Delete session");
+    assert_eq!(delete.symbol, "trash");
+    assert!(delete.destructive);
+    assert!(normal[..3].iter().all(|a| !a.destructive));
+
+    let with_ack = super::sidebar::session_context_acts(true);
+    let ack_keys: Vec<&str> = with_ack.iter().map(|a| a.key).collect();
+    assert_eq!(ack_keys, vec!["acknowledge", "continue", "rename", "refresh", "delete"]);
+    assert!(with_ack.last().unwrap().destructive);
+}
+
+#[test]
+fn swipe_pane_switch_preserves_keyboard_open_and_dismissed_states() -> Result<(), Box<dyn std::error::Error>> {
+    use std::sync::{Arc, Mutex, OnceLock};
+
+    use nsh_base::TerminalEvent;
+    use nsh_core::{
+        geometry::Points,
+        platform::{Idiom, Os},
+    };
+    use nsh_engine::{EngineConfig, Root};
+    use nsh_testing::Headless;
+
+    type TypedLog = Arc<Mutex<Vec<(usize, String)>>>;
+    static TYPED: OnceLock<TypedLog> = OnceLock::new();
+    let typed = TYPED.get_or_init(|| Arc::new(Mutex::new(Vec::new()))).clone();
+    typed.lock().unwrap().clear();
+
+    #[component]
+    fn SwipeKeyboardStateBench() -> impl IntoElement {
+        let open = super::Open::new();
+        let active_pane = signal(0_usize);
+        let surface_ref = element_ref();
+        let surface_focused = signal(false);
+        surface_ref.on_focus_in(move || surface_focused.set(true));
+        surface_ref.on_focus_out(move || surface_focused.set(false));
+
+        let term_ref = component_ref::<nsh_base::Terminal>();
+        let wants_focus = move || open.autofocus_allowed_untracked() && !surface_focused.get_untracked();
+        let focus_terminal = bind_terminal_autofocus(term_ref, move || open.focus_tick(), wants_focus);
+        let first_size = std::cell::Cell::new(true);
+        let log = TYPED.get().unwrap().clone();
+
+        let swipe_to = move |next: usize| {
+            let keep_focus = surface_focused.get_untracked();
+            batch(|| {
+                active_pane.set(next);
+                open.autofocus_allowed.set(keep_focus);
+                if keep_focus {
+                    open.refocus();
+                }
+            });
+        };
+
+        let term = nsh_base::terminal()
+            .component_ref(&term_ref)
+            .answers(false)
+            .auto_resize(false)
+            .test_id("persistent-rex-term")
+            .flex_1()
+            .min_w(px(0.0))
+            .min_h(px(0.0))
+            .on_data(move |data: &SharedString| {
+                log.lock().unwrap().push((active_pane.get_untracked(), data.to_string()));
+            })
+            .on_resize(move |ev: &TerminalEvent| {
+                if matches!(ev, TerminalEvent::Resize(cols, rows) if *cols > 0 && *rows > 0)
+                    && first_size.replace(false)
+                    && wants_focus()
+                {
+                    focus_terminal();
+                }
+            });
+
+        view()
+            .flex_1()
+            .min_w(px(0.0))
+            .min_h(px(0.0))
+            .child(
+                view()
+                    .flex_row()
+                    .gap_2()
+                    .child(
+                        nsh_base::button()
+                            .test_id("swipe-next")
+                            .on_press(move || swipe_to((active_pane.get_untracked() + 1) % 2))
+                            .child(text("Swipe")),
+                    )
+                    .child(nsh_base::button().test_id("dismiss-kb").on_press(dismiss_keyboard).child(text("Hide")))
+                    .child(text(move || format!("focused:{}", surface_focused.get())).test_id("focus-state")),
+            )
+            .child(view().element_ref(&surface_ref).flex_1().min_w(px(0.0)).min_h(px(0.0)).child(term))
+    }
+
+    let mut cfg = EngineConfig::new(Root::of::<SwipeKeyboardStateBench>());
+    cfg.environment.os = Os::Ios;
+    cfg.environment.idiom = Idiom::Phone;
+    cfg.viewport = nsh_core::Size::new(Points(390.0), Points(844.0));
+    let mut app = Headless::start(cfg).map_err(|e| e.to_string())?;
+    app.wait_for("id:persistent-rex-term")?;
+    app.wait_for("text:focused:true")?;
+
+    // 1. Swiping while keyboard is open keeps the persistent terminal focused without dropping it.
+    app.press("id:swipe-next")?;
+    app.wait_for("text:focused:true")?;
+    app.press_keys(&["a"])?;
+    assert_eq!(typed.lock().unwrap().as_slice(), &[(1, "a".to_owned())]);
+
+    // 2. Dismissing the keyboard and swiping keeps the keyboard dismissed (does not re-focus).
+    app.press("id:dismiss-kb")?;
+    app.wait_for("text:focused:false")?;
+    app.press("id:swipe-next")?;
+    app.wait_for("text:focused:false")?;
+
+    // 3. Tapping back into the terminal restores focus, and swiping keeps it open again.
+    app.press("id:persistent-rex-term")?;
+    app.wait_for("text:focused:true")?;
+    app.press("id:swipe-next")?;
+    app.wait_for("text:focused:true")?;
+    app.press_keys(&["b"])?;
+    assert_eq!(typed.lock().unwrap().as_slice(), &[(1, "a".to_owned()), (1, "b".to_owned())]);
+    Ok(())
+}

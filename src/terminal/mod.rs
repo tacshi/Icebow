@@ -481,8 +481,14 @@ impl Shells {
     }
 
     pub(crate) fn show_tab(&self, at: usize) {
+        self.show_tab_with_focus(at, true);
+    }
+
+    pub(crate) fn show_tab_with_focus(&self, at: usize, refocus: bool) {
         self.tabs.update(|tabs| tabs.show(at));
-        self.refocus();
+        if refocus {
+            self.refocus();
+        }
     }
 
     pub(crate) fn step_tab(&self, by: isize) {

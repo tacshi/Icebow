@@ -1207,6 +1207,7 @@ impl Connection {
                 | Call::RexClosePane { .. }
                 | Call::RexCloseWindow { .. }
                 | Call::RexRenameSession { .. }
+                | Call::RexDeleteSession { .. }
                 | Call::RexTailnetPeers {}
         ) || matches!(
             call,

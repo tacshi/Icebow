@@ -177,6 +177,10 @@ async fn blocked_rex_pane_dedupes_resets_on_unblock_and_respects_mute_toggle() {
     let notified = tokio::time::timeout(Duration::from_secs(1), pane_rx.recv()).await.unwrap().unwrap();
     assert_eq!(notified, (status.id.clone(), "session:1".to_owned(), "block:abc".to_owned()));
 
+    // 6. Deleting a session clears all blocked blocks belonging to that session.
+    rex.remove_blocked_session(&status.id, "session:1");
+    assert_eq!(rex.statuses()[0].blocked_count, 0);
+
     let _ = std::fs::remove_dir_all(&home);
 }
 
@@ -612,6 +616,17 @@ async fn end_to_end_two_way_messaging_against_real_rex_server() {
     assert!(
         !sess_after_close.blocks.iter().any(|b| b.block_id == added_bid),
         "expected closed pane to be removed from session blocks"
+    );
+
+    let deleted = bridge
+        .delete_session(&host_status.id, &started_sid)
+        .await
+        .expect("RexBridge::delete_session against real Rex server");
+    assert_eq!(deleted["session_id"], json!(started_sid));
+    let after_delete = fetch_rex_sessions(&client).await.expect("list sessions after delete_session");
+    assert!(
+        !after_delete.iter().any(|s| s.session_id == started_sid),
+        "expected deleted session to be removed from session list: {after_delete:?}"
     );
 
     client.close();
