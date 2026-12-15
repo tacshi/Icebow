@@ -11,10 +11,11 @@ use super::{
     PaneDragChannels, SPLIT_GUTTER,
 };
 use crate::{
+    host::RexSizeMismatch,
     keybindings::{ActionId, NavZone},
     ui::{
-        Corner, INSTANT, Icon, NavFocusable, STRONG, Size, Type, Variant, action_tooltip, button, corner, icon,
-        icon_of, label, sized_icon_button, small_icon_button, system_menu,
+        Corner, INSTANT, Icon, NavFocusable, STRONG, Size, Type, Variant, action_tooltip, button, corner, hint_on,
+        icon, icon_of, label, mono, press_scale, sized_icon_button, small_icon_button, system_menu,
     },
 };
 
@@ -32,6 +33,64 @@ fn pane_action_icon_size() -> f32 {
 
 fn pane_header_icon_button(glyph: Icon, name: impl Fn() -> SharedString + Copy + 'static) -> nsh_base::ButtonElement {
     sized_icon_button(glyph, pane_action_icon_size(), pane_action_btn_size(), pane_action_btn_slop(), name)
+}
+
+/// Compact 1-tap Fit chip shown when a live Rex pane's server grid differs from this viewport's
+/// capacity (`[FitScreen icon] {cols}c`, without "Fit" text). Uses theme tokens, native button
+/// semantics, desktop tooltip, screen-reader label, and 44pt vertical touch target on mobile.
+pub(in crate::screens::panels::rex) fn rex_fit_chip(
+    mismatch: RexSizeMismatch,
+    test_id: &str,
+    on_fit: Rc<dyn Fn()>,
+) -> nsh_base::ButtonElement {
+    let desktop = is_desktop();
+    let cols_label = SharedString::from(format!("{}c", mismatch.server.0));
+    let spoken =
+        SharedString::from(format!("Fit terminal to this screen ({} by {})", mismatch.server.0, mismatch.server.1));
+    let tip = format!(
+        "Fit to this pane ({}\u{00d7}{} \u{2192} {}\u{00d7}{})",
+        mismatch.server.0, mismatch.server.1, mismatch.viewport.0, mismatch.viewport.1
+    );
+    let height = if desktop { 22.0 } else { 26.0 };
+    let pad_x = if desktop { 6.0 } else { 8.0 };
+    let icon_size = if desktop { 12.0 } else { 13.0 };
+    let on_press_cb = on_fit.clone();
+    let on_remote_cb = on_fit;
+    let scale = press_scale(true);
+
+    let chip = nsh_base::button()
+        .flex_row()
+        .items_center()
+        .flex_shrink_0()
+        .gap_1()
+        .h(px(height))
+        .px(px(pad_x))
+        .rounded_full()
+        .border_1()
+        .border_color(|| theme().border.opacity(0.85))
+        .bg(|| theme().muted.opacity(0.75))
+        .text_color(|| theme().foreground)
+        .transition_colors()
+        .duration(INSTANT)
+        .ease_out()
+        .hover(|s| s.bg(|| theme().muted).border_color(|| theme().foreground.opacity(0.25)))
+        .active(move |s| s.bg(|| theme().muted).scale(scale))
+        .focus_visible(|s| s.outline(px(2.0)).outline_color(|| theme().ring).outline_offset(px(1.0)))
+        .accessibility_label(move || Some(spoken.clone()))
+        .test_id(test_id)
+        .on_press(move || on_press_cb())
+        .nav_focus_scoped(NavZone::Session, 1, 90, false, move || {
+            on_remote_cb();
+            true
+        })
+        .child(view().flex_shrink_0().text_color(|| theme().muted_foreground).child(icon(Icon::FitScreen, icon_size)))
+        .child(mono(move || cols_label.clone(), Type::Micro).tabular_nums().number_of_lines(1_u32));
+
+    if desktop {
+        chip.child(hint_on(tip, Placement::Bottom))
+    } else {
+        chip.hit_slop(EdgeInsets { top: px(9.0), right: px(4.0), bottom: px(9.0), left: px(4.0) })
+    }
 }
 
 pub(super) fn minimized_floating_bar(

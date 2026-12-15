@@ -19,7 +19,7 @@ use std::collections::HashMap;
 
 use alton_proto::{ProjectId, RexAddMode, RexBlockInfo, RexHostState, RexListSnapshot, RexPaneSnapshot, clean_rex_pwd};
 use nsh_base::theme;
-use nsh_core::{keymap::When, prelude::*};
+use nsh_core::{keymap::When, platform::Lifecycle, prelude::*};
 
 pub use self::layout::{
     DropTarget, FocusDir, PaneSlot, RexWindowView, SplitDivider, compute_window_slots, default_float_bounds,
@@ -789,13 +789,16 @@ impl Open {
         });
 
         // 2. Keep all visible split panes in the active Rex window live-watched while shown, and
-        // stop cleanly when switching/closing.
+        // stop cleanly when switching/closing or when mobile enters the background (so
+        // `RexStreamHub` immediately auto-fits any remaining desktop watcher to its own width).
         let watched_host: Stored<Option<Host>> = stored(None);
         effect(move || {
             let cur = self.active();
+            let mobile_backgrounded = !is_desktop() && lifecycle() == Lifecycle::Background;
             let connected = cur.as_ref().is_some_and(|a| a.host().connected());
+            let should_watch = connected && !mobile_backgrounded;
             let visible_blocks = match &cur {
-                Some(ActiveRex::Pane { host, target }) if connected => host.rex_list().with(|list| {
+                Some(ActiveRex::Pane { host, target }) if should_watch => host.rex_list().with(|list| {
                     list.as_ref()
                         .map(|list| watched_blocks_for_list(list, target, is_desktop(), crate::ui::panes()))
                         .unwrap_or_else(|| vec![target.block_id.clone()])
@@ -805,7 +808,7 @@ impl Open {
             untracked(|| {
                 let prev = watched_host.get();
                 match cur {
-                    Some(ActiveRex::Pane { host, target }) if connected => {
+                    Some(ActiveRex::Pane { host, target }) if should_watch => {
                         if let Some(old) = prev
                             && old != host
                         {

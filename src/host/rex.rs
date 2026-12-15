@@ -2,7 +2,7 @@ use alton_proto::{
     Bytes, Call, RexAddMode, RexFloatingLayerInfo, RexHostDetail, RexLayoutNode, RexListSnapshot, RexSplitDirection,
     RexSplitSide, RexWindowInfo,
 };
-use nsh_core::{prelude::*, time::unix_ms};
+use nsh_core::{platform::Lifecycle, prelude::*, time::unix_ms};
 
 use super::{Host, RexCache, rex_feed};
 
@@ -1000,10 +1000,26 @@ impl Host {
         let key = (host.clone(), session.clone(), block.clone());
         let watched_keys: Vec<(String, String, String)> =
             blocks.iter().map(|b| (host.clone(), session.clone(), b.clone())).collect();
-        let (changed, known_viewport, (active_ready, active_unsupported)) = self.rex_feed.with(|feed| {
-            let changed = feed.set_targets(Some(key.clone()), &watched_keys, force_refresh);
-            (changed, feed.viewport_size_for(&key), feed.active_stream_flags())
-        });
+        let app_active = untracked(|| lifecycle() == Lifecycle::Active);
+        let (changed, known_viewport, initial_resizes, (active_ready, active_unsupported)) =
+            self.rex_feed.with(|feed| {
+                let mut changed = feed.set_targets(Some(key.clone()), &watched_keys, force_refresh);
+                let vp = feed.viewport_size_for(&key);
+                let initial_resizes = if force_refresh {
+                    let claim = feed.claim_size(&key);
+                    changed |= claim.state_changed;
+                    claim.resize.into_iter().map(|sz| (key.clone(), sz)).collect()
+                } else if app_active {
+                    // Only claim the primary active pane here; `watched_keys` may also include
+                    // pre-watched offscreen pager neighbors that must stay passive until shown.
+                    let batch = feed.claim_unattempted_for(std::slice::from_ref(&key));
+                    changed |= batch.state_changed;
+                    batch.resizes
+                } else {
+                    Vec::new()
+                };
+                (changed, vp, initial_resizes, feed.active_stream_flags())
+            });
         if self.rex_stream_ready.get_untracked() != active_ready {
             self.rex_stream_ready.set(active_ready);
         }
@@ -1047,8 +1063,10 @@ impl Host {
                 r.pane_loading = false;
                 r.pane_error = Some("The host did not hear that.".to_owned());
             });
-        } else if force_refresh && let Some((cols, rows)) = known_viewport {
-            self.rex_resize(key.0, key.1, key.2, cols, rows);
+        } else {
+            for (rkey, (cols, rows)) in initial_resizes {
+                self.rex_resize(rkey.0, rkey.1, rkey.2, cols, rows);
+            }
         }
     }
 
@@ -1079,10 +1097,10 @@ impl Host {
         key: &(String, String, String),
         cols: u16,
         rows: u16,
-        allow_initial_claim: bool,
+        can_claim: bool,
     ) {
         let signals = self.rex_feed_signals();
-        let outcome = self.rex_feed.with(|feed| feed.sized_with_claim(mount_id, cols, rows, allow_initial_claim));
+        let outcome = self.rex_feed.with(|feed| feed.sized_with_claim(mount_id, cols, rows, can_claim));
         outcome.signals.apply(signals);
         if outcome.needs_refresh {
             let target = self
@@ -1122,12 +1140,21 @@ impl Host {
         }
     }
 
-    /// Claims PTY sizing for a Rex terminal when the user types or interacts, sending
-    /// `Call::RexResize` only if the viewport size differs from the server's current grid.
+    /// Claims PTY sizing for a Rex terminal when the user focuses, foregrounds, types, or taps
+    /// Fit, sending `Call::RexResize` only if the viewport size differs from the server's grid.
     pub(crate) fn rex_claim_size(&self, key: &(String, String, String)) {
-        if let Some((cols, rows)) = self.rex_feed.with(|feed| feed.claim_size(key)) {
+        let outcome = self.rex_feed.with(|feed| feed.claim_size(key));
+        if outcome.state_changed {
+            self.rex_stream_state_rev.update(|n| *n = n.wrapping_add(1));
+        }
+        if let Some((cols, rows)) = outcome.resize {
             self.rex_resize(key.0.clone(), key.1.clone(), key.2.clone(), cols, rows);
         }
+    }
+
+    pub(crate) fn rex_size_mismatch_for(&self, key: &(String, String, String)) -> Option<rex_feed::RexSizeMismatch> {
+        let _ = self.rex_stream_state_rev.get();
+        self.rex_feed.with(|feed| feed.size_mismatch_for(key))
     }
 
     pub(crate) fn rex_stream_ready_for(&self, key: &(String, String, String)) -> bool {

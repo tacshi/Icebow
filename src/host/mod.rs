@@ -2134,6 +2134,7 @@ mod pictures;
 mod rex;
 pub(crate) use rex::layout_resize_split;
 mod rex_feed;
+pub(crate) use rex_feed::RexSizeMismatch;
 mod send;
 mod sessions;
 mod tunnels;

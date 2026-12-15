@@ -14,14 +14,14 @@ use std::{
 
 use alton_proto::{RexAddMode, RexSplitDirection, clean_rex_pwd};
 use nsh_base::{TerminalApi, TerminalEvent, theme};
-use nsh_core::{keymap::When, prelude::*, time::unix_ms};
+use nsh_core::{keymap::When, platform::Lifecycle, prelude::*, time::unix_ms};
 
-pub(super) use self::chrome::empty_state_with_action;
 #[cfg(test)]
 pub(super) use self::chrome::{PaneHeaderActions, pane_actions_view};
 #[cfg(not(test))]
 use self::chrome::{PaneHeaderActions, pane_actions_view};
 use self::chrome::{drag_ghost_pill, drop_preview_overlay, minimized_floating_bar};
+pub(super) use self::chrome::{empty_state_with_action, rex_fit_chip};
 use super::{
     DEFAULT_READ_LINES, DropTarget, Open, PaneSlot, RexRowState, RexTarget, RexWindowView, SplitDivider,
     compute_window_slots, continue_in_alton, hit_test_drop_target, layout::Rect,
@@ -507,8 +507,10 @@ fn rex_split_pane(
 
     let focus_this_pane: Rc<dyn Fn(bool)> = Rc::new({
         let raise = raise_if_floating.clone();
+        let claim_key = pane_key.clone();
         move |refocus_desktop_terminal: bool| {
             raise();
+            host.rex_claim_size(&claim_key);
             let Some((picked_host, picked_target)) = untracked(|| open.picked()) else { return };
             let target = stage_slot.with_untracked(|s| s.slot.pane.target.clone());
             let already = picked_host == host && picked_target.block_id == target.block_id;
@@ -538,14 +540,16 @@ fn rex_split_pane(
     let deferred_size: Rc<Cell<Option<(u16, u16)>>> = Rc::new(Cell::new(None));
     let on_resize_deferred = deferred_size.clone();
     let flush_key = pane_key.clone();
+    let can_claim_pane = move || {
+        untracked(|| lifecycle() == Lifecycle::Active) && stage_slot.with_untracked(|s| s.shown && s.page_delta == 0)
+    };
     let stage = desk.stage();
     effect(move || {
         if !stage_drag.active()
             && !stage.is_resizing()
             && let Some((cols, rows)) = deferred_size.take()
         {
-            let allow_claim = stage_slot.with_untracked(|s| s.page_delta == 0);
-            host.rex_terminal_sized_with_claim(mount_id, &flush_key, cols, rows, allow_claim);
+            host.rex_terminal_sized_with_claim(mount_id, &flush_key, cols, rows, can_claim_pane());
         }
     });
     let pad_x = if is_desktop() { 14.0 } else { 8.0 };
@@ -595,8 +599,7 @@ fn rex_split_pane(
                     on_resize_deferred.set(Some((cols, rows)));
                 } else {
                     on_resize_deferred.set(None);
-                    let allow_claim = stage_slot.with_untracked(|s| s.page_delta == 0);
-                    host.rex_terminal_sized_with_claim(mount_id, &resize_key, cols, rows, allow_claim);
+                    host.rex_terminal_sized_with_claim(mount_id, &resize_key, cols, rows, can_claim_pane());
                 }
                 if is_first && wants_focus() {
                     focus_terminal();
@@ -1180,6 +1183,17 @@ fn rex_split_pane(
                 .child(drag_pill)
                 .child(header_spacer);
 
+            let fit_key = pane_key.clone();
+            let fit_test_id = format!("rex-pane-fit-{}", block_for_drag);
+            let fit_chip = dynamic(move || {
+                let mismatch = host.rex_size_mismatch_for(&fit_key)?;
+                let claim_key = fit_key.clone();
+                let on_fit: Rc<dyn Fn()> = Rc::new(move || {
+                    host.rex_claim_size(&claim_key);
+                });
+                Some(rex_fit_chip(mismatch, &fit_test_id, on_fit))
+            });
+
             let header_focus = focus_cb;
             let header_test_id = format!("rex-pane-header-{}", block_for_drag);
             view()
@@ -1203,6 +1217,7 @@ fn rex_split_pane(
                     }
                 })
                 .child(header_drag_area)
+                .child(fit_chip)
                 .child(pane_actions)
         }
     };
