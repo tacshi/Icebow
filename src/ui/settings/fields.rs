@@ -55,21 +55,28 @@ where
 }
 
 fn styled_input(placeholder: &'static str, field_label: SharedString) -> Input {
-    input()
+    let height = Size::Md.height();
+    let field = input()
         .placeholder(placeholder)
         .placeholder_color(|| color(theme().muted_foreground))
         .caret_color(|| color(theme().ring))
         .label(field_label)
         .flex_1()
         .min_w(px(0.0))
-        .h(px(tokens::control()))
+        .h(px(height))
         .px_3()
-        .text_size(px(if tokens::fingers() { 16.0 } else { 14.0 }))
-        .rounded(|| tokens::corner(Corner::Medium))
+        .text_size(px(Size::Md.text().size()))
+        .rounded(|| tokens::corner(Size::Md.corner()))
         .border_1()
         .border_color(|| theme().border)
         .focus(|s| s.border_color(|| theme().ring))
-        .bg(|| if tokens::grouped() { theme().card } else { theme().background })
+        .bg(|| if tokens::grouped() { theme().card } else { theme().background });
+    if is_desktop() {
+        field
+    } else {
+        let reach = ((tokens::touch_target() - height) / 2.0).max(0.0);
+        field.hit_slop(EdgeInsets { top: px(reach), right: px(0.0), bottom: px(reach), left: px(0.0) })
+    }
 }
 
 pub fn kept_field(

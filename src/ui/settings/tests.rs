@@ -45,3 +45,73 @@ fn grouped_page_adds_safe_area_to_scroll_padding() -> Result<(), String> {
     );
     Ok(())
 }
+
+#[test]
+fn masked_secret_input_matches_save_button_height_across_platforms() -> Result<(), String> {
+    use nsh_core::platform::Os;
+    use nsh_engine::{EngineConfig, Root};
+    use nsh_testing::Headless;
+
+    use super::fields::{MaskedFieldCopy, masked_secret_field};
+
+    #[component]
+    fn SecretFieldBench() -> impl IntoElement {
+        let body = || {
+            view().w_full().p_4().child(masked_secret_field(
+                || SharedString::from("Face ID unlock password"),
+                || false,
+                || false,
+                MaskedFieldCopy {
+                    saved_note: "Password saved for Face ID unlock.",
+                    show_dot: false,
+                    change_label: "Change",
+                    clear_label: "Forget",
+                    placeholder: "Computer password for Face ID unlock",
+                    password_autofill: true,
+                    trim_input: false,
+                },
+                |_| {},
+                || {},
+            ))
+        };
+        if is_desktop() {
+            nsh_core::element::desktop::window().id("main").open(true).content(body).into_element()
+        } else {
+            body().into_element()
+        }
+    }
+
+    for (os, width, expected_h) in
+        [(Os::Ios, 390.0, 40.0), (Os::Android, 412.0, 40.0), (Os::MacOs, 800.0, 34.0), (Os::MacOs, 420.0, 40.0)]
+    {
+        let mut config = EngineConfig::new(Root::of::<SecretFieldBench>());
+        config.environment.os = os;
+        config.viewport = nsh_core::Size::new(Points(width), Points(640.0));
+        let mut app = Headless::start(config).map_err(|e| e.to_string())?;
+        app.wait_for("label:Face ID unlock password")?;
+        let input = app
+            .screen()
+            .layout("label:Face ID unlock password")?
+            .ok_or_else(|| format!("{os:?} input missing"))?
+            .bounds;
+        let save = app.screen().layout("role:button")?.ok_or_else(|| format!("{os:?} Save button missing"))?.bounds;
+        assert!(
+            (input.size.height.0 - expected_h).abs() <= 0.5,
+            "{os:?} ({width}pt) input height should be {expected_h}, got {:?}",
+            input
+        );
+        assert!(
+            (input.size.height.0 - save.size.height.0).abs() <= 0.5,
+            "{os:?} ({width}pt) input height ({}) must match Save button height ({})",
+            input.size.height.0,
+            save.size.height.0
+        );
+        assert!(
+            (input.origin.y.0 - save.origin.y.0).abs() <= 0.5,
+            "{os:?} ({width}pt) input top ({}) must align with Save button top ({})",
+            input.origin.y.0,
+            save.origin.y.0
+        );
+    }
+    Ok(())
+}
