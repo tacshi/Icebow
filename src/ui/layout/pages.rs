@@ -1,10 +1,40 @@
 use super::*;
+enum PageTitle {
+    Plain(Memo<BarTitle>),
+    WithSubtitle(Memo<BarTitle>, AnyElement),
+    Custom(AnyElement),
+}
+
+/// Horizontal width reserved in a system navigation bar for the leading back or sidebar button,
+/// its outer margin, and breathing room beside the title.
+const BAR_LEAD_RESERVE: f32 = 76.0;
+/// Horizontal width reserved on the trailing side when no trailing bar buttons are shown.
+const BAR_TRAIL_EMPTY_RESERVE: f32 = 20.0;
+/// Base outer margin and gap on the trailing side when one or more bar buttons are shown.
+const BAR_TRAIL_BASE_RESERVE: f32 = 36.0;
+/// Per-button width inside the trailing bar button pill/group (matches iOS Liquid Glass pills and
+/// Android 48pt action buttons).
+const BAR_TRAIL_BUTTON_WIDTH: f32 = 54.0;
+/// Minimum title width budget so an unusually narrow viewport never collapses the title completely.
+const BAR_TITLE_MIN_WIDTH: f32 = 80.0;
+
+/// Maximum width for a `PageBar` custom title view so long session titles truncate cleanly between
+/// the leading and trailing navigation bar buttons instead of bleeding behind them.
+pub(super) fn bar_title_max_width(bar_width: f32, trail_count: usize) -> f32 {
+    let trail = if trail_count == 0 {
+        BAR_TRAIL_EMPTY_RESERVE
+    } else {
+        BAR_TRAIL_BASE_RESERVE + BAR_TRAIL_BUTTON_WIDTH * (trail_count as f32)
+    };
+    (bar_width - BAR_LEAD_RESERVE - trail).max(BAR_TITLE_MIN_WIDTH)
+}
+
 /// The bar the system draws over a page of a stack on a phone: its title, a
 /// button at its start and buttons at its end. It steps aside while the
 /// keyboard leaves it no room.
 pub struct PageBar {
     title: Box<dyn Fn() -> SharedString>,
-    title_view: Option<AnyElement>,
+    title_view: Option<PageTitle>,
     lead: Option<BarButton>,
     trail: Vec<BarButton>,
 }
@@ -19,17 +49,10 @@ impl PageBar {
     /// single capsule).
     pub fn titled_with_subtitle<S>(title: impl Fn() -> BarTitle + 'static, subtitle: impl IntoChild<S>) -> Self {
         let title = computed(title);
-        let view = view()
-            .test_id("session-bar-title")
-            .min_w_0()
-            .when(os() == nsh_core::platform::Os::Ios, |v| v.items_center())
-            .justify_center()
-            .child(bar_label(title, Type::Step, || false))
-            .child(subtitle)
-            .into_element();
+        let subtitle = view().flex_row().flex_shrink(1.0).min_w_0().items_center().child(subtitle).into_element();
         Self {
             title: Box::new(move || title.with(BarTitle::full)),
-            title_view: Some(view),
+            title_view: Some(PageTitle::WithSubtitle(title, subtitle)),
             lead: None,
             trail: Vec::new(),
         }
@@ -37,17 +60,16 @@ impl PageBar {
 
     pub fn titled(title: impl Fn() -> BarTitle + 'static) -> Self {
         let title = computed(title);
-        let view = bar_label(title, Type::Title, || false).into_element();
         Self {
             title: Box::new(move || title.with(BarTitle::full)),
-            title_view: Some(view),
+            title_view: Some(PageTitle::Plain(title)),
             lead: None,
             trail: Vec::new(),
         }
     }
 
     pub fn with_title_view(self, view: impl IntoElement) -> Self {
-        Self { title_view: Some(view.into_element()), ..self }
+        Self { title_view: Some(PageTitle::Custom(view.into_element())), ..self }
     }
 
     pub fn lead(self, button: BarButton) -> Self {
@@ -59,9 +81,25 @@ impl PageBar {
         Self { trail: buttons.into_iter().collect(), ..self }
     }
 
-    fn over(self, page: NavPage) -> NavPage {
+    fn over(self, page: NavPage, page_width: Signal<f32>) -> NavPage {
         let Self { title, title_view, lead, trail } = self;
         let (squeezed, ground) = (squeezed(), tokens::page());
+        let trail_for_budget = trail.clone();
+        let budget = computed(move || {
+            let measured = page_width.get();
+            let bar_width = if measured > 0.0 {
+                if tokens::panes() {
+                    measured
+                } else {
+                    let edges = safe_area();
+                    (measured - edges.left.0 - edges.right.0).max(0.0)
+                }
+            } else {
+                tokens::across_width()
+            };
+            let visible_trail = trail_for_budget.iter().filter(|button| button.visible()).count();
+            bar_title_max_width(bar_width, visible_trail)
+        });
         // The bar is Alton's own background: under it, the system's would
         // show its own white, not the page's. Its title takes Alton's ink:
         // Android's own follows the system theme, black on a dark page.
@@ -73,7 +111,35 @@ impl PageBar {
             })
             .header_shadow_visible(false);
         let page = match title_view {
-            Some(view) => page.header_title(view),
+            Some(PageTitle::Plain(title)) => page.header_title(
+                bar_label(title, Type::Title, || false)
+                    .test_id("page-bar-title")
+                    .overflow_hidden()
+                    .style_with(move |s| s.max_w(px(budget.get()))),
+            ),
+            Some(PageTitle::WithSubtitle(title, subtitle)) => page.header_title(
+                view()
+                    .test_id("session-bar-title")
+                    .min_w_0()
+                    .overflow_hidden()
+                    .style_with(move |s| s.max_w(px(budget.get())))
+                    .when(os() == nsh_core::platform::Os::Ios, |v| v.items_center())
+                    .justify_center()
+                    .child(
+                        bar_label(title, Type::Step, || false)
+                            .test_id("session-bar-title-line")
+                            .style_with(move |s| s.max_w(px(budget.get()))),
+                    )
+                    .child(
+                        view()
+                            .flex_row()
+                            .min_w_0()
+                            .items_center()
+                            .style_with(move |s| s.max_w(px(budget.get())))
+                            .child(subtitle),
+                    ),
+            ),
+            Some(PageTitle::Custom(view)) => page.header_title(view),
             None => page,
         };
         let page = match lead {
@@ -106,14 +172,26 @@ pub fn stacked<M>(
     content: impl IntoChild<M>,
 ) -> NavPage {
     let content = view().flex_1().min_h(px(0.0)).bg(tokens::page()).child(content);
-    // Laid out under the system's bar, its top is where the bar ends.
-    let content = match use_context::<Overhead>().filter(|_| bar.is_some()) {
-        Some(overhead) => content.on_layout(move |laid: &Bounds<Points>| overhead.set_reach(laid.origin.y.0)),
-        None => content,
+    let page_width = signal(0.0_f32);
+    // Laid out under the system's bar: its top is where the bar ends and its width is the bar's
+    // width (whether full-screen on a phone or a detail pane on a tablet).
+    let content = if bar.is_some() {
+        let overhead = use_context::<Overhead>();
+        content.on_layout(move |laid: &Bounds<Points>| {
+            if let Some(overhead) = overhead {
+                overhead.set_reach(laid.origin.y.0);
+            }
+            let width = laid.size.width.0;
+            if (page_width.get_untracked() - width).abs() > 0.5 {
+                page_width.set(width);
+            }
+        })
+    } else {
+        content
     };
     let page = nav_page().key(key).pop_on_back(!is_desktop()).on_dismiss(on_back).child(content);
     match bar {
-        Some(bar) => bar.over(page),
+        Some(bar) => bar.over(page, page_width),
         None => page.header_visible(false),
     }
 }

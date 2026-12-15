@@ -1310,6 +1310,14 @@ impl BarButton {
         }
     }
 
+    /// Whether this button currently occupies a slot in the navigation bar.
+    pub(super) fn visible(&self) -> bool {
+        if !self.shown.as_ref().is_none_or(|shown| shown()) {
+            return false;
+        }
+        self.menu.as_ref().is_none_or(|menu| !menu().is_empty())
+    }
+
     /// The system's button, while it is shown.
     pub(super) fn item(&self) -> Option<HeaderItem> {
         if !self.shown.as_ref().is_none_or(|shown| shown()) {

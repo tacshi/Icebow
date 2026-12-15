@@ -1256,3 +1256,153 @@ fn nav_bar_tabs_fits_navigation_bar_and_switches_with_title_fallback() -> Result
     }
     Ok(())
 }
+
+#[test]
+fn page_bar_long_title_and_subtitle_fit_between_nav_buttons_and_react_to_trail_and_rotation() -> Result<(), String> {
+    use nsh_core::platform::{Idiom, Os};
+    use nsh_engine::{EngineConfig, Root};
+    use nsh_testing::Headless;
+
+    use crate::ui::{BarButton, Icon, place_subtitle};
+
+    const LONG_TITLE: &str = "I suggest removing these on iPhone as we can use the dropdown below. Do you agree?";
+
+    #[component]
+    fn LongSessionBarBench() -> impl IntoElement {
+        let show_third = signal(false);
+        let subtitle = place_subtitle(
+            || Some("RockyMac-Studio-Workstation".into()),
+            || vec!["Alton-Very-Long-Project-Name".into()],
+            || Some("feature/very-long-branch-name".into()),
+        );
+        let third = BarButton::new("results", Icon::File, "doc", || "Results".into(), || {})
+            .shown_when(move || show_third.get());
+        let computer = BarButton::new("computer", Icon::Computer, "desktopcomputer", || "Computer".into(), || {});
+        let new_session = BarButton::new("new", Icon::Compose, "square.and.pencil", || "New".into(), || {});
+        let page = stacked(
+            "session",
+            Some(PageBar::titled_with_subtitle(|| BarTitle::plain(LONG_TITLE), subtitle).trail([
+                third,
+                computer,
+                new_session,
+            ])),
+            || {},
+            view().flex_1().child(
+                nsh_base::button()
+                    .test_id("toggle-third")
+                    .on_press(move || show_third.update(|shown| *shown = !*shown))
+                    .child(text("Toggle third")),
+            ),
+        );
+        view()
+            .style_with(|s| {
+                let size = window();
+                s.w(px(size.width.0)).h(px(size.height.0))
+            })
+            .child(stack(page, None::<View>))
+    }
+
+    let mut cfg = EngineConfig::new(Root::of::<LongSessionBarBench>());
+    cfg.environment.os = Os::Ios;
+    cfg.environment.idiom = Idiom::Phone;
+    cfg.viewport = Size::new(Points(393.0), Points(852.0));
+    let mut app = Headless::start(cfg).map_err(|e| e.to_string())?;
+    app.wait_for("id:session-bar-title")?;
+    app.wait_for("id:session-bar-title-line")?;
+    app.wait_for("id:session-bar-subtitle")?;
+
+    let expected_two = pages::bar_title_max_width(393.0, 2);
+    let title_box = app.screen().layout("id:session-bar-title")?.ok_or("missing session-bar-title")?.bounds.size;
+    let title_line =
+        app.screen().layout("id:session-bar-title-line")?.ok_or("missing session-bar-title-line")?.bounds.size;
+    let subtitle_box =
+        app.screen().layout("id:session-bar-subtitle")?.ok_or("missing session-bar-subtitle")?.bounds.size;
+
+    assert!(
+        title_box.width.0 <= expected_two + 0.5,
+        "2-button portrait title box {} exceeded budget {}",
+        title_box.width.0,
+        expected_two
+    );
+    assert!(
+        title_line.width.0 <= expected_two + 0.5,
+        "2-button portrait title line {} exceeded budget {}",
+        title_line.width.0,
+        expected_two
+    );
+    assert!(
+        subtitle_box.width.0 <= expected_two + 0.5,
+        "2-button portrait subtitle {} exceeded budget {}",
+        subtitle_box.width.0,
+        expected_two
+    );
+
+    // Showing a 3rd trailing button shrinks the title budget reactively so it never hits the pill.
+    app.press("id:toggle-third")?;
+    app.settle();
+    let expected_three = pages::bar_title_max_width(393.0, 3);
+    assert!(expected_three < expected_two);
+    let title_three = app.screen().layout("id:session-bar-title")?.ok_or("missing session-bar-title")?.bounds.size;
+    assert!(
+        title_three.width.0 <= expected_three + 0.5,
+        "3-button portrait title box {} exceeded budget {}",
+        title_three.width.0,
+        expected_three
+    );
+
+    // Rotating to landscape widens the available bar space so more of the title fits.
+    app.set_environment("rotate to landscape", |env| {
+        env.window = Size::new(Points(852.0), Points(393.0));
+        env.safe_area = EdgeInsets { top: Points(0.0), right: Points(59.0), bottom: Points(21.0), left: Points(59.0) };
+    })?;
+    app.settle();
+    let title_land = app.screen().layout("id:session-bar-title")?.ok_or("missing session-bar-title")?.bounds.size;
+    assert!(
+        title_land.width.0 > expected_two,
+        "landscape title box {} should expand beyond portrait budget {}",
+        title_land.width.0,
+        expected_two
+    );
+    Ok(())
+}
+
+#[test]
+fn page_bar_plain_titled_clamps_long_title() -> Result<(), String> {
+    use nsh_core::platform::{Idiom, Os};
+    use nsh_engine::{EngineConfig, Root};
+    use nsh_testing::Headless;
+
+    use crate::ui::{BarButton, Icon};
+
+    const LONG_TITLE: &str = "I suggest removing these on iPhone as we can use the dropdown below. Do you agree?";
+
+    #[component]
+    fn PlainTitledBarBench() -> impl IntoElement {
+        let computer = BarButton::new("computer", Icon::Computer, "desktopcomputer", || "Computer".into(), || {});
+        let page = stacked(
+            "composing",
+            Some(PageBar::titled(|| BarTitle::plain(LONG_TITLE)).trail([computer])),
+            || {},
+            view().flex_1(),
+        );
+        let size = window();
+        view().w(px(size.width.0)).h(px(size.height.0)).child(stack(page, None::<View>))
+    }
+
+    let mut cfg = EngineConfig::new(Root::of::<PlainTitledBarBench>());
+    cfg.environment.os = Os::Ios;
+    cfg.environment.idiom = Idiom::Phone;
+    cfg.viewport = Size::new(Points(393.0), Points(852.0));
+    let mut app = Headless::start(cfg).map_err(|e| e.to_string())?;
+    app.wait_for("id:page-bar-title")?;
+
+    let expected = pages::bar_title_max_width(393.0, 1);
+    let title = app.screen().layout("id:page-bar-title")?.ok_or("missing page-bar-title")?.bounds.size;
+    assert!(
+        title.width.0 <= expected + 0.5,
+        "plain PageBar::titled width {} exceeded budget {}",
+        title.width.0,
+        expected
+    );
+    Ok(())
+}

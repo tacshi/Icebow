@@ -1,7 +1,12 @@
 use std::rc::Rc;
 
 use nsh_base::{ButtonElement, PopoverEvent, dialog, popover, theme};
-use nsh_core::{ModalPresentation, SheetDetent, keymap::When, platform::Os, prelude::*};
+use nsh_core::{
+    ModalPresentation, SheetDetent,
+    keymap::When,
+    platform::{Idiom, Os},
+    prelude::*,
+};
 
 use crate::{
     keybindings::{NavZone, focus_scope},
@@ -1064,6 +1069,10 @@ fn wide_ios_chat_row() -> bool {
     os() == Os::Ios && !tokens::compact()
 }
 
+fn hide_chat_machine_pills() -> bool {
+    !is_desktop() && (idiom() == Idiom::Phone || tokens::compact())
+}
+
 fn chat_machine_button() -> ButtonElement {
     let button = nsh_base::button().flex_row().flex_shrink_0().items_center().px_2();
     if wide_ios_chat_row() {
@@ -1249,9 +1258,10 @@ fn chat_machine_overflow(
 }
 
 /// The `Just chat` row on the start page.
-/// With a single computer it stays the classic single-click row; with multiple paired computers it
-/// embeds direct 1-click machine pills right inside the row (wrapping cleanly on narrow screens
-/// and collapsing 4+ machines into a `+N` overflow menu).
+/// With a single computer—or on phones and compact mobile views, where the machine dropdown sits
+/// directly below—it stays the classic single-tap row; on desktop and wide tablets with multiple
+/// paired computers it embeds direct 1-click machine pills on the right (collapsing 4+ machines
+/// into a `+N` overflow menu).
 pub fn just_chat_row(
     machines: impl Fn() -> Vec<ChatMachine> + Copy + 'static,
     picked: impl Fn() -> bool + Copy + 'static,
@@ -1259,16 +1269,17 @@ pub fn just_chat_row(
     on_chat: impl Fn() + Copy + 'static,
     on_pick_machine: impl Fn(&SharedString) + Copy + 'static,
 ) -> AnyElement {
-    let multi = computed(move || machines().len() > 1);
+    let show_pills = computed(move || machines().len() > 1 && !hide_chat_machine_pills());
     let compact_layout = computed(|| tokens::fingers() && !wide_ios_chat_row());
     dynamic(move || {
-        let is_multi = multi.get();
+        let with_pills = show_pills.get();
         let is_compact = compact_layout.get();
         untracked(move || {
             let under = muted("General assistant, no folder", Type::Meta).number_of_lines(1);
             let key_hint = shortcut.map(|s| muted(s, Type::Meta).number_of_lines(1));
-            if !is_multi {
+            if !with_pills {
                 return picked_tile_row(glyph_tile(Icon::Chat), "Just chat", under, view().child(key_hint), picked)
+                    .test_id("just-chat-row")
                     .accessibility_label("Just chat, no folder")
                     .on_press(on_chat)
                     .into_element();
@@ -1854,6 +1865,7 @@ mod tests {
 
         let mut config = EngineConfig::new(Root::of::<MachineAndChatBench>());
         config.environment.os = Os::Ios;
+        config.environment.idiom = Idiom::Pad;
         config.viewport = Size { width: px(820.0), height: px(1024.0) };
         let mut app = nsh_testing::Headless::start(config).unwrap();
         app.wait_for("id:just-chat-machines-more").unwrap();
@@ -1870,13 +1882,23 @@ mod tests {
 
     #[test]
     fn machine_picker_mobile_sheet_switches_and_dismisses() {
-        use nsh_core::platform::Os;
+        use nsh_core::platform::{Idiom, Os};
         use nsh_engine::{EngineConfig, Root};
 
         let mut config = EngineConfig::new(Root::of::<MachineAndChatBench>());
         config.environment.os = Os::Ios;
+        config.environment.idiom = Idiom::Phone;
         config.viewport = Size { width: px(390.0), height: px(844.0) };
         let mut app = nsh_testing::Headless::start(config).unwrap();
+
+        // On iPhone, inline Just-chat machine pills are hidden because the machine dropdown sits
+        // directly below; tapping Just chat still switches to folderless chat.
+        app.wait_for("id:just-chat-row").unwrap();
+        assert_eq!(app.screen().count("id:just-chat-machine-mac").unwrap(), 0);
+        assert_eq!(app.screen().count("id:just-chat-machine-pc").unwrap(), 0);
+        assert_eq!(app.screen().count("id:just-chat-machines-more").unwrap(), 0);
+        app.press("id:just-chat-row").unwrap();
+        app.wait_for("text:State: This Mac · Just chat").unwrap();
 
         app.wait_for("id:machine-chip").unwrap();
         app.press("id:machine-chip").unwrap();
@@ -1886,14 +1908,21 @@ mod tests {
         app.wait_for_gone("id:done-machine", std::time::Duration::from_secs(2)).unwrap();
 
         // On phones the machine chip stays 28pt visually compact above the capsule while keeping
-        // a 44pt touch target via vertical hit_slop; inline Just-chat pills remain >= 44pt tall.
+        // a 44pt touch target via vertical hit_slop.
         let chip_bounds = app.screen().layout("id:machine-chip").unwrap().unwrap().bounds;
         assert!(
             (chip_bounds.size.height.0 - 28.0).abs() < 0.5 && chip_bounds.size.width.0 >= 44.0,
             "machine chip should stay 28pt compact visually on phone, got {chip_bounds:?}"
         );
-        let pill_bounds = app.screen().layout("id:just-chat-machine-pc").unwrap().unwrap().bounds;
-        assert!(pill_bounds.size.height.0 >= 44.0, "inline machine pill touch target >= 44pt");
+
+        // Staying on iPhone in landscape still keeps the machine pills hidden.
+        app.set_environment("iphone landscape", |env| {
+            env.window = Size::new(Points(844.0), Points(390.0));
+        })
+        .unwrap();
+        app.settle();
+        assert_eq!(app.screen().count("id:just-chat-machine-mac").unwrap(), 0);
+        assert_eq!(app.screen().count("id:just-chat-machines-more").unwrap(), 0);
     }
 
     #[test]
