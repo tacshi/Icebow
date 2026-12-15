@@ -637,7 +637,7 @@ impl Desk {
     }
 
     /// Switches the active computer to `host` for composing a new session, preserving any chosen
-    /// projects that also exist on `host` and falling back to Just chat otherwise.
+    /// projects that also exist on `host` and falling back to No project otherwise.
     pub(crate) fn work_on(&self, host: &Host) {
         if untracked(|| !host.connected()) {
             self.pinned_offline.replace(Some(host.place().home().clone()));
@@ -659,7 +659,7 @@ impl Desk {
         }
     }
 
-    /// Readies the Line for a folderless ("Just chat") session on `host`, closing whatever was open
+    /// Readies the Line for a folderless ("No project") session on `host`, closing whatever was open
     /// there even when `host` is already the current computer.
     pub(crate) fn chat_on(&self, host: &Host) {
         if untracked(|| !host.connected()) {

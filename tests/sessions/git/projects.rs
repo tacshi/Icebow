@@ -7,7 +7,7 @@ fn a_project_is_ticked_in_the_line_and_the_session_runs_in_it() -> Result<(), St
     let mut app = bench.app(COLUMN);
     app.wait_for("Nothing here yet")?;
     compose(&mut app)?;
-    app.wait_for("label:Where: Just chat")?;
+    app.wait_for("label:Where: No project")?;
     bench.project("storefront");
     app.wait_for("label:Where: storefront")?;
     app.press("label:Where: storefront")?;
@@ -72,7 +72,7 @@ fn the_line_names_the_branch_of_the_folder_chosen_and_follows_it_when_switched()
     let mut app = bench.mac(COLUMN);
     app.wait_for("Nothing here yet")?;
     bench.repository("tide-tables");
-    app.press("label:Where: Just chat")?;
+    app.press("label:Where: No project")?;
     app.press("label:tide-tables")?;
     app.press_key("Escape")?;
     app.wait_for(NEW_FROM_MAIN)?;
@@ -95,7 +95,7 @@ fn a_new_branch_starts_from_main_or_from_the_branch_checked_out_once_that_holds_
     bench.repository("tide-tables");
     let folder = bench.home.join("code/tide-tables");
     git(&folder, &["switch", "--quiet", "-c", "tide-fix"]);
-    app.press("label:Where: Just chat")?;
+    app.press("label:Where: No project")?;
     app.press("label:tide-tables")?;
     app.press_key("Escape")?;
     app.wait_for(NEW_FROM_MAIN)?;
@@ -135,7 +135,7 @@ fn a_session_carries_on_an_open_pull_request_on_its_branch_in_a_folder_of_its_ow
     git(&folder, &["branch", "tide-fix"]);
     git(&folder, &["branch", "harbour-lights"]);
     std::fs::write(folder.join(".git/fake-open-pr"), "tide-fix").unwrap();
-    app.press("label:Where: Just chat")?;
+    app.press("label:Where: No project")?;
     app.press("label:tide-tables")?;
     app.wait_for(NEW_FROM_MAIN)?;
     app.press_key("Escape")?;
@@ -162,7 +162,7 @@ fn a_session_in_a_worktree_shows_the_branch_it_is_on_once_it_is_renamed_there() 
     let mut app = bench.mac(COLUMN);
     app.wait_for("Nothing here yet")?;
     bench.repository("tide-tables");
-    app.press("label:Where: Just chat")?;
+    app.press("label:Where: No project")?;
     app.press("label:tide-tables")?;
     app.wait_for(NEW_FROM_MAIN)?;
     app.press_key("Escape")?;
@@ -194,7 +194,7 @@ fn a_project_is_removed_in_settings_and_not_from_the_picker() -> Result<(), Stri
     app.press("label:Remove storefront")?;
     app.wait_for("text:/^No projects yet.$/")?;
     close_settings(&mut app)?;
-    app.press("label:Where: Just chat")?;
+    app.press("label:Where: No project")?;
     app.wait_for("text:/^No projects yet\\.$/")?;
     assert!(bench.home.join("code/storefront/.git").is_dir());
     Ok(())
@@ -226,7 +226,7 @@ fn a_session_sent_for_shows_what_was_said_while_its_folder_is_still_being_made()
     git(&folder, &["commit", "--quiet", "-m", "first"]);
     git(&folder, &["branch", "tide-fix"]);
     bench.project("tide-tables");
-    app.press("label:Where: Just chat")?;
+    app.press("label:Where: No project")?;
     app.press("label:tide-tables")?;
     app.wait_for(NEW_FROM_MAIN)?;
     app.press_key("Escape")?;
@@ -324,13 +324,13 @@ fn switching_machines_keeps_a_shared_project_and_falls_back_to_just_chat() -> Re
 
     // Wait for BetaPC to appear and its projects snapshot to arrive.
     app.wait_for("id:machine-chip")?;
-    app.wait_for("label:/^Just chat on BetaPC/")?;
+    app.wait_for("label:/^No project on BetaPC/")?;
     app.wait_until("BetaPC projects arrived", Duration::from_secs(10), |s| {
         s.count("label:Work in Alton").unwrap_or(0) == 2
     })?;
 
     // Pick Alton on This Mac, then switch machines via the machine chip: BetaPC also has Alton,
-    // so Alton stays selected instead of resetting to Just chat.
+    // so Alton stays selected instead of resetting to No project.
     app.press("label:/^Where: /")?;
     app.wait_for("label:/^Alton(, chosen)?$/")?;
     app.press("label:/^Alton(, chosen)?$/")?;
@@ -351,7 +351,7 @@ fn switching_machines_keeps_a_shared_project_and_falls_back_to_just_chat() -> Re
     app.wait_for("label:Where: Alton")?;
 
     // Pick MacOnly on This Mac, then switch to BetaPC (which doesn't have MacOnly):
-    // falls back to Just chat.
+    // falls back to No project.
     app.press("label:Where: Alton")?;
     app.wait_for("label:/^MacOnly(, chosen)?$/")?;
     app.press("label:/^MacOnly(, chosen)?$/")?;
@@ -361,10 +361,10 @@ fn switching_machines_keeps_a_shared_project_and_falls_back_to_just_chat() -> Re
     app.wait_for("label:BetaPC")?;
     app.press("label:BetaPC")?;
     app.wait_for("label:Machine: BetaPC")?;
-    app.wait_for("label:Where: Just chat")?;
+    app.wait_for("label:Where: No project")?;
 
-    // Tapping BetaPC's Just chat inline pill while Alton is selected on This Mac still explicitly
-    // switches to Just chat on BetaPC.
+    // Tapping BetaPC's No project inline pill while Alton is selected on This Mac still explicitly
+    // switches to No project on BetaPC.
     app.press("id:machine-chip")?;
     app.wait_for("label:This Mac")?;
     app.press("label:This Mac")?;
@@ -372,9 +372,9 @@ fn switching_machines_keeps_a_shared_project_and_falls_back_to_just_chat() -> Re
     app.wait_for("label:/^Alton(, chosen)?$/")?;
     app.press("label:/^Alton(, chosen)?$/")?;
     app.wait_for("label:Where: Alton")?;
-    app.press("label:/^Just chat on BetaPC/")?;
+    app.press("label:/^No project on BetaPC/")?;
     app.wait_for("label:Machine: BetaPC")?;
-    app.wait_for("label:Where: Just chat")?;
+    app.wait_for("label:Where: No project")?;
 
     drop(app);
     drop(host_b);

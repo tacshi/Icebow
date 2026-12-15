@@ -874,10 +874,10 @@ fn matching_projects_keeps_same_project_across_machines_and_falls_back_to_just_c
     let pc_personal_app = make("p15", "app", Some("me/app"));
     assert!(super::matching_projects(&[mac_work_app], &[pc_personal_app]).is_empty());
 
-    // Missing project on the target machine falls back to empty (Just chat).
+    // Missing project on the target machine falls back to empty (No project).
     assert!(super::matching_projects(std::slice::from_ref(&mac_alton), std::slice::from_ref(&pc_other)).is_empty());
 
-    // Just chat on the source machine stays Just chat on the target machine.
+    // No project on the source machine stays No project on the target machine.
     assert!(super::matching_projects(&[], &[pc_alton.clone(), pc_other.clone()]).is_empty());
 
     // Multi-project selection keeps all matching projects in order and drops unmatched ones.

@@ -82,7 +82,7 @@ pub struct WherePicker<Computers, Choose, Pick, Toggle, Chat, Add, Said, Open, T
     pub on_pick: Pick,
     /// Adds or removes this folder on the active device without closing the picker.
     pub on_toggle: Toggle,
-    /// Clears chosen folders on the active device so the next session runs as Just chat.
+    /// Clears chosen folders on the active device so the next session runs without a project.
     pub on_chat: Chat,
     pub on_add: Add,
     pub browser: FolderBrowser<Said, Open, Take>,
@@ -707,15 +707,15 @@ where
                 move || {
                     let chat_chosen = move || !has_active_chosen();
                     let row = tile_row(
-                        glyph_tile(Icon::Chat),
-                        "Just chat",
-                        muted("General assistant, no folder", Type::Micro),
+                        glyph_tile(Icon::Agent),
+                        "No project",
+                        muted("Full agent, not tied to a folder", Type::Micro),
                         tick(chat_chosen),
                     )
                     .test_id("where-just-chat")
                     .selected(chat_chosen)
                     .style_when(chat_chosen, |s| s.bg(|| theme().muted.opacity(0.55)))
-                    .accessibility_label(move || spoken("Just chat".into(), chat_chosen()))
+                    .accessibility_label(move || spoken("No project".into(), chat_chosen()))
                     .on_press(move || {
                         on_chat();
                         close();
@@ -1014,7 +1014,7 @@ where
     }
 }
 
-/// Splits paired machines into `(inline, overflow)` for the `Just chat` row.
+/// Splits paired machines into `(inline, overflow)` for the `No project` row.
 /// Up to `max_inline` machines fit inline; when more exist, `max_inline - 1` stay inline
 /// (always keeping the currently chosen machine visible) and the rest move to `+N`.
 fn split_inline_machines(machines: &[ChatMachine], max_inline: usize) -> (Vec<ChatMachine>, Vec<ChatMachine>) {
@@ -1046,7 +1046,7 @@ fn split_inline_machines(machines: &[ChatMachine], max_inline: usize) -> (Vec<Ch
 }
 
 fn spoken_chat_machine(name: &str, here: bool, says: &str, active: bool) -> SharedString {
-    let mut text = format!("Just chat on {name}");
+    let mut text = format!("No project on {name}");
     if !here && !says.is_empty() {
         text.push_str(", ");
         text.push_str(says);
@@ -1059,9 +1059,9 @@ fn spoken_chat_machine(name: &str, here: bool, says: &str, active: bool) -> Shar
 
 fn chat_machine_tip(name: &str, here: bool, says: &str) -> SharedString {
     if !here && !says.is_empty() {
-        format!("Just chat on {name} \u{00b7} {says}").into()
+        format!("No project on {name} \u{00b7} {says}").into()
     } else {
-        format!("Just chat on {name}").into()
+        format!("No project on {name}").into()
     }
 }
 
@@ -1209,7 +1209,7 @@ fn chat_machine_overflow(
             let done = BarButton::new("done-chat-machines", Icon::Check, "checkmark", || "Done".into(), close);
             let body = view().flex_1().min_h(px(0.0)).px_safe_area().pb_safe_area().child(view().p_4().child(rows()));
             let page =
-                stacked("chat-machines", Some(PageBar::new(|| "Just chat on".into()).trail([done])), || {}, body);
+                stacked("chat-machines", Some(PageBar::new(|| "No project on".into()).trail([done])), || {}, body);
             dialog()
                 .presentation(ModalPresentation::FormSheet)
                 .detents(vec![SheetDetent::Medium])
@@ -1233,7 +1233,7 @@ fn chat_machine_overflow(
             .border_color(|| theme().border)
             .bg(|| theme().card)
             .shadow_lg()
-            .child(muted("Just chat on", Type::Meta).font_weight(STRONG).px_1p5().py_1())
+            .child(muted("No project on", Type::Meta).font_weight(STRONG).px_1p5().py_1())
             .child(rows())
     };
     super::motion::animate_popover(
@@ -1257,7 +1257,7 @@ fn chat_machine_overflow(
     .into_element()
 }
 
-/// The `Just chat` row on the start page.
+/// The `No project` row on the start page.
 /// With a single computer—or on phones and compact mobile views, where the machine dropdown sits
 /// directly below—it stays the classic single-tap row; on desktop and wide tablets with multiple
 /// paired computers it embeds direct 1-click machine pills on the right (collapsing 4+ machines
@@ -1275,12 +1275,12 @@ pub fn just_chat_row(
         let with_pills = show_pills.get();
         let is_compact = compact_layout.get();
         untracked(move || {
-            let under = muted("General assistant, no folder", Type::Meta).number_of_lines(1);
+            let under = muted("Full agent, not tied to a folder", Type::Meta).number_of_lines(1);
             let key_hint = shortcut.map(|s| muted(s, Type::Meta).number_of_lines(1));
             if !with_pills {
-                return picked_tile_row(glyph_tile(Icon::Chat), "Just chat", under, view().child(key_hint), picked)
+                return picked_tile_row(glyph_tile(Icon::Agent), "No project", under, view().child(key_hint), picked)
                     .test_id("just-chat-row")
-                    .accessibility_label("Just chat, no folder")
+                    .accessibility_label("No project, full agent")
                     .on_press(on_chat)
                     .into_element();
             }
@@ -1305,14 +1305,14 @@ pub fn just_chat_row(
                 .active(|s| s.bg(|| theme().border))
                 .focus_visible(focus_ring)
                 .selected(picked)
-                .accessibility_label("Just chat, no folder")
+                .accessibility_label("No project, full agent")
                 .on_press(on_chat)
-                .child(glyph_tile(Icon::Chat))
+                .child(glyph_tile(Icon::Agent))
                 .child(
                     view()
                         .flex_1()
                         .min_w(px(0.0))
-                        .child(label("Just chat", Type::Step).font_weight(STRONG).number_of_lines(1))
+                        .child(label("No project", Type::Step).font_weight(STRONG).number_of_lines(1))
                         .child(under),
                 );
 
@@ -1807,7 +1807,7 @@ mod tests {
             };
             let status = text(move || {
                 let active = computers.with(|list| active_computer(list).map(|c| c.name.clone())).unwrap_or_default();
-                let mode = if folderless.get() { "Just chat" } else { "Project" };
+                let mode = if folderless.get() { "No project" } else { "Project" };
                 SharedString::from(format!("State: {active} · {mode}"))
             });
             let machine = MachinePicker { computers: move || computers.get(), on_choose }.build();
@@ -1839,24 +1839,24 @@ mod tests {
         app.wait_for("id:just-chat-machine-pc").unwrap();
         app.wait_for("id:just-chat-machines-more").unwrap();
 
-        // One click on ROCKYPC switches both machine and Just chat immediately.
+        // One click on ROCKYPC switches both machine and No project immediately.
         app.press("id:just-chat-machine-pc").unwrap();
-        app.wait_for("text:State: ROCKYPC · Just chat").unwrap();
-        app.wait_for("label:Just chat on ROCKYPC, chosen").unwrap();
+        app.wait_for("text:State: ROCKYPC · No project").unwrap();
+        app.wait_for("label:No project on ROCKYPC, chosen").unwrap();
 
         // Overflow menu opens and lets the user pick an overflow machine (LinuxBox),
         // which then stays visible as an inline pill.
         app.press("id:just-chat-machines-more").unwrap();
-        app.wait_for("label:Just chat on LinuxBox").unwrap();
-        app.press("label:Just chat on LinuxBox").unwrap();
-        app.wait_for("text:State: LinuxBox · Just chat").unwrap();
+        app.wait_for("label:No project on LinuxBox").unwrap();
+        app.press("label:No project on LinuxBox").unwrap();
+        app.wait_for("text:State: LinuxBox · No project").unwrap();
         app.wait_for("id:just-chat-machine-linux").unwrap();
 
         // Split machine chip switches machine directly and closes immediately.
         app.press("id:machine-chip").unwrap();
         app.wait_for("label:This Mac").unwrap();
         app.press("label:This Mac").unwrap();
-        app.wait_for("text:State: This Mac · Just chat").unwrap();
+        app.wait_for("text:State: This Mac · No project").unwrap();
     }
 
     #[test]
@@ -1877,7 +1877,7 @@ mod tests {
             assert!((pill.origin.y.0 + 14.0 - row.origin.y.0 - row.size.height.0 / 2.0).abs() < 1.0);
         }
         app.press("id:just-chat-machine-pc").unwrap();
-        app.wait_for("text:State: ROCKYPC · Just chat").unwrap();
+        app.wait_for("text:State: ROCKYPC · No project").unwrap();
     }
 
     #[test]
@@ -1891,20 +1891,20 @@ mod tests {
         config.viewport = Size { width: px(390.0), height: px(844.0) };
         let mut app = nsh_testing::Headless::start(config).unwrap();
 
-        // On iPhone, inline Just-chat machine pills are hidden because the machine dropdown sits
-        // directly below; tapping Just chat still switches to folderless chat.
+        // On iPhone, inline No-project machine pills are hidden because the machine dropdown sits
+        // directly below; tapping No project still switches to a folderless session.
         app.wait_for("id:just-chat-row").unwrap();
         assert_eq!(app.screen().count("id:just-chat-machine-mac").unwrap(), 0);
         assert_eq!(app.screen().count("id:just-chat-machine-pc").unwrap(), 0);
         assert_eq!(app.screen().count("id:just-chat-machines-more").unwrap(), 0);
         app.press("id:just-chat-row").unwrap();
-        app.wait_for("text:State: This Mac · Just chat").unwrap();
+        app.wait_for("text:State: This Mac · No project").unwrap();
 
         app.wait_for("id:machine-chip").unwrap();
         app.press("id:machine-chip").unwrap();
         app.wait_for("id:done-machine").unwrap();
         app.press("label:ROCKYPC").unwrap();
-        app.wait_for("text:State: ROCKYPC · Just chat").unwrap();
+        app.wait_for("text:State: ROCKYPC · No project").unwrap();
         app.wait_for_gone("id:done-machine", std::time::Duration::from_secs(2)).unwrap();
 
         // On phones the machine chip stays 28pt visually compact above the capsule while keeping
@@ -1946,9 +1946,9 @@ mod tests {
         // Offline machine inside the overflow menu exposes its status in its accessible label
         // rather than relying on dot color alone.
         app.press("id:just-chat-machines-more").unwrap();
-        app.wait_for("label:Just chat on Mac Mini, Disconnected").unwrap();
+        app.wait_for("label:No project on Mac Mini, Disconnected").unwrap();
         app.press_key("escape").unwrap();
-        app.wait_for_gone("label:Just chat on Mac Mini, Disconnected", std::time::Duration::from_secs(2)).unwrap();
+        app.wait_for_gone("label:No project on Mac Mini, Disconnected", std::time::Duration::from_secs(2)).unwrap();
     }
 
     #[component]
@@ -1958,7 +1958,7 @@ mod tests {
             vec![ChatMachine { key: "mac".into(), name: "This Mac".into(), here: true, says: "".into(), chosen: true }]
         };
         let content = move || {
-            let status = text(move || if folderless.get() { "Mode: Just chat" } else { "Mode: Project" });
+            let status = text(move || if folderless.get() { "Mode: No project" } else { "Mode: Project" });
             let row = just_chat_row(
                 machines,
                 move || folderless.get(),
@@ -1981,10 +1981,10 @@ mod tests {
         config.viewport = Size { width: px(800.0), height: px(600.0) };
         let mut app = nsh_testing::Headless::start(config).unwrap();
 
-        app.wait_for("label:Just chat, no folder").unwrap();
+        app.wait_for("label:No project, full agent").unwrap();
         assert_eq!(app.screen().count("id:just-chat-machine-mac").unwrap(), 0);
         assert_eq!(app.screen().count("id:just-chat-machines-more").unwrap(), 0);
-        app.press("label:Just chat, no folder").unwrap();
-        app.wait_for("text:Mode: Just chat").unwrap();
+        app.press("label:No project, full agent").unwrap();
+        app.wait_for("text:Mode: No project").unwrap();
     }
 }
