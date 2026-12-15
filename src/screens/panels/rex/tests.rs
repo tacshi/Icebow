@@ -2996,3 +2996,109 @@ fn ipad_dragging_floating_pane_does_not_pan_or_switch_pane_beneath() -> Result<(
     app.wait_for("id:rex-split-pane-block:blocked")?;
     Ok(())
 }
+
+#[test]
+fn ipad_tapping_split_pane_body_or_header_focuses_pane_and_moves_toolbar() -> Result<(), Box<dyn std::error::Error>> {
+    use alton_proto::{RexLayoutNode, RexSplitDirection, RexWindowInfo};
+    use nsh_core::{
+        geometry::Points,
+        platform::{Idiom, Os},
+    };
+    use nsh_engine::{EngineConfig, Root};
+    use nsh_testing::Headless;
+
+    use crate::desk::Desk;
+
+    #[component]
+    fn IpadSplitPaneTapFocusBench() -> impl IntoElement {
+        let root = std::env::temp_dir().join(format!("alton-rex-tap-focus-{}", std::process::id()));
+        let home = root.join("mac");
+        let _ = std::fs::create_dir_all(&home);
+        let desk = Desk::test_with_homes(std::slice::from_ref(&home));
+        let host = untracked(|| desk.hosts())[0];
+        let rex_open = super::Open::new();
+
+        let mut snap = sample_snapshot();
+        snap.hosts[0].sessions[0].windows = vec![RexWindowInfo {
+            window_id: "win:1".into(),
+            label: "shell".into(),
+            focused_block_id: Some("block:working".into()),
+            zoomed_block_id: None,
+            layout: Some(RexLayoutNode::Split {
+                split_id: "split:1".into(),
+                direction: RexSplitDirection::Horizontal,
+                ratio: 0.5,
+                before: Box::new(RexLayoutNode::Block { block_id: "block:idle".into() }),
+                after: Box::new(RexLayoutNode::Block { block_id: "block:working".into() }),
+            }),
+            block_ids: vec!["block:idle".into(), "block:working".into()],
+            floating_layers: Vec::new(),
+        }];
+        host.rex_cache().update(|c| {
+            c.list = Some(snap);
+        });
+        rex_open.pick(
+            desk,
+            host,
+            RexTarget {
+                host_id: "studio".into(),
+                host_label: "Studio".into(),
+                session_id: "sess:1".into(),
+                session_label: "main".into(),
+                block_id: "block:working".into(),
+                block_label: "build".into(),
+            },
+        );
+
+        let dir_to_clean = root;
+        cleanup(move || {
+            host.end();
+            let _ = std::fs::remove_dir_all(&dir_to_clean);
+        });
+
+        view()
+            .flex_1()
+            .min_w(px(0.0))
+            .min_h(px(0.0))
+            .child(
+                text(move || {
+                    let active = rex_open.picked().map(|(_, t)| t.block_id).unwrap_or_default();
+                    format!("active:{active}")
+                })
+                .test_id("active-pane-probe"),
+            )
+            .child(super::main_view(desk, rex_open))
+    }
+
+    let mut cfg = EngineConfig::new(Root::of::<IpadSplitPaneTapFocusBench>());
+    cfg.environment.os = Os::Ios;
+    cfg.environment.idiom = Idiom::Pad;
+    cfg.viewport = nsh_core::Size::new(Points(1024.0), Points(768.0));
+    let mut app = Headless::start(cfg).map_err(|e| e.to_string())?;
+    app.wait_for("id:rex-terminal-block:idle")?;
+    app.wait_for("id:rex-terminal-block:working")?;
+    app.wait_for("text:active:block:working")?;
+
+    // 1. Tapping inside the unfocused left pane's terminal body (not its titlebar) must focus
+    //    that pane so the active selection and pane header toolbar move to it.
+    app.press("id:rex-terminal-block:idle")?;
+    app.wait_for("text:active:block:idle")?;
+    assert!(
+        app.screen().layout("id:rex-pane-actions-block:idle")?.is_some(),
+        "focused left pane must show its header actions toolbar"
+    );
+
+    // 2. Tapping the unfocused right pane's header (outside its drag pill) focuses the right pane
+    //    without accidentally triggering its hidden Close button.
+    app.press("id:rex-pane-header-block:working")?;
+    app.wait_for("text:active:block:working")?;
+    assert!(
+        app.screen().layout("id:rex-split-pane-block:working")?.is_some(),
+        "tapping an unfocused pane header must focus it rather than trigger hidden actions"
+    );
+
+    // 3. Tapping back inside the left terminal body focuses the left pane again.
+    app.press("id:rex-terminal-block:idle")?;
+    app.wait_for("text:active:block:idle")?;
+    Ok(())
+}

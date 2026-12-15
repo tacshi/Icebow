@@ -1157,6 +1157,14 @@ fn pane(
     });
     let can_act = move || can_act.get();
     let shell = computed(move || slot.get().shell);
+    let body_ref = element_ref();
+    body_ref.on_focus_in(move || {
+        let s = slot.get_untracked();
+        if s.shown && !s.focused {
+            autofocus_allowed.set(true);
+            shells.focus(s.pane);
+        }
+    });
     let (width, height) = (move || room.get().width.0, move || room.get().height.0);
     let inset = move || if framed() { GUTTER / 2.0 } else { 0.0 };
     view()
@@ -1209,13 +1217,17 @@ fn pane(
             autofocus_allowed.set(true);
             shells.focus(slot.get_untracked().pane);
         })
-        .child(dynamic(move || match shell.get() {
-            Some(id) => {
-                let on_quote = on_quote.clone();
-                untracked(|| shell_view(stage, shells, id, slot, autofocus_allowed, modifiers, on_quote).into_element())
+        .child(view().element_ref(&body_ref).flex_1().min_w(px(0.0)).min_h(px(0.0)).child(dynamic(move || {
+            match shell.get() {
+                Some(id) => {
+                    let on_quote = on_quote.clone();
+                    untracked(|| {
+                        shell_view(stage, shells, id, slot, autofocus_allowed, modifiers, on_quote).into_element()
+                    })
+                }
+                None => untracked(|| waiting_view(shells, slot).into_element()),
             }
-            None => untracked(|| waiting_view(shells, slot).into_element()),
-        }))
+        })))
         .child(when(can_act, move || {
             let zoom_button = move || {
                 dynamic(move || {
@@ -1240,7 +1252,14 @@ fn pane(
                 .bg(|| theme().card.opacity(0.9))
                 .border_1()
                 .border_color(|| theme().border)
-                .style_when(move || !focused(), |s| s.opacity(0.0).group_hover(|s| s.opacity(1.0)))
+                .style_when(
+                    move || !focused(),
+                    |s| {
+                        s.opacity(0.0)
+                            .pointer_events(PointerEvents::None)
+                            .group_hover(|s| s.opacity(1.0).pointer_events(PointerEvents::Auto))
+                    },
+                )
                 .child(when(is_split, zoom_button))
                 .child(
                     small_icon_button(Icon::Close, || "Close this pane".into())
