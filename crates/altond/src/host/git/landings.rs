@@ -195,10 +195,14 @@ async fn look(
         if !github {
             return Looked::Waiting { open: None };
         }
+        let repos = files::repositories_in(folders);
         for (repo, number) in open_pulls {
-            let folder = folders
+            let folder = repos
                 .iter()
-                .find(|f| files::is_repository(f) && (repo.is_empty() || files::repo_slug(f).as_deref() == Some(repo)))
+                .find(|f| {
+                    repo.is_empty()
+                        || files::repo_slug(f).as_deref().is_some_and(|slug| slug.eq_ignore_ascii_case(repo))
+                })
                 .cloned();
             let Some(folder) = folder else { return Looked::Waiting { open: None } };
             let Ok((detail, _)) = files::github::pull(&folder, *number).await else {

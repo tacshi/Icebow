@@ -21,19 +21,43 @@ impl Remotes {
     }
 
     /// What was pushed since these remotes were seen: a remote branch that a push, not a fetch or a
-    /// pull, has moved to the commit the folder is on. It names the branch on the remote, which need
-    /// not be the folder's own.
+    /// pull, has moved since `self` was captured, preferring the one matching `HEAD`.
+    #[cfg_attr(not(test), allow(dead_code))]
     pub(crate) fn pushed_since(&self, folder: &Path) -> Option<Pushed> {
-        let commit = word(git(folder).args(["rev-parse", "--verify", "HEAD"])).ok()?;
+        self.pushed_all_since(folder).into_iter().next()
+    }
+
+    /// All remote branches moved by a push (not a fetch or pull) since `self` was captured.
+    /// Pushes matching `HEAD` come first; branches pushed before switching away are still included.
+    pub(crate) fn pushed_all_since(&self, folder: &Path) -> Vec<Pushed> {
+        let head = word(git(folder).args(["rev-parse", "--verify", "HEAD"])).ok();
         let now = Remotes::of(folder);
-        let (name, _) = now
-            .0
-            .iter()
-            .filter(|(name, at)| *at == commit && !self.0.contains(&(name.clone(), at.clone())))
-            .find(|(name, _)| by_push(folder, name))?;
-        let branch = branch_on_remote(name);
-        let trunk = trunk(folder).is_some_and(|trunk| trunk == branch);
-        Some(Pushed { branch, commit, trunk })
+        let repo_trunk = trunk(folder);
+        let mut at_head = Vec::new();
+        let mut other = Vec::new();
+        for (name, at) in &now.0 {
+            if self.0.contains(&(name.clone(), at.clone())) || !by_push(folder, name) {
+                continue;
+            }
+            let branch = branch_on_remote(name);
+            if branch.is_empty() {
+                continue;
+            }
+            let pushed = Pushed { trunk: repo_trunk.as_deref() == Some(branch.as_str()), branch, commit: at.clone() };
+            if head.as_deref() == Some(at.as_str()) {
+                if !at_head.contains(&pushed) {
+                    at_head.push(pushed);
+                }
+            } else if !other.contains(&pushed) {
+                other.push(pushed);
+            }
+        }
+        for pushed in other {
+            if !at_head.contains(&pushed) {
+                at_head.push(pushed);
+            }
+        }
+        at_head
     }
 }
 
@@ -112,6 +136,17 @@ mod tests {
         let onto = before.pushed_since(&folder).expect("a branch pushed onto main is a push");
         assert_eq!(onto.branch, "main", "it names the branch pushed to, not the one the folder is on");
         assert!(onto.trunk);
+
+        run(&folder, &["switch", "--quiet", "-c", "feat/other"]);
+        std::fs::write(folder.join("tides.csv"), "fri,07:15\n").unwrap();
+        run(&folder, &["commit", "--quiet", "-am", "friday"]);
+        let before = Remotes::of(&folder);
+        run(&folder, &["push", "--quiet", "-u", "origin", "feat/other"]);
+        run(&folder, &["switch", "--quiet", "main"]);
+        let after_switch = before.pushed_all_since(&folder);
+        assert_eq!(after_switch.len(), 1);
+        assert_eq!(after_switch[0].branch, "feat/other");
+        assert!(!after_switch[0].trunk);
         let _ = std::fs::remove_dir_all(&place);
     }
 }

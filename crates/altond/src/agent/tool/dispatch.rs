@@ -376,7 +376,7 @@ pub(super) fn call(home: &Path, session: &SessionId, params: &Value) -> Result<(
                 title: maybe("title").unwrap_or_default(),
                 url: maybe("url").unwrap_or_default(),
                 state: String::new(),
-                repo: String::new(),
+                repo: maybe("repo").unwrap_or_default(),
                 head_sha: None,
                 draft: false,
             };

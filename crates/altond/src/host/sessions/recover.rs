@@ -389,7 +389,16 @@ impl Sessions {
             };
             (places, inherited)
         };
-        for mut place in places.into_iter().filter(|place| files::is_repository(&place.path)) {
+        let mut direct_repos = Vec::new();
+        let mut non_repo_roots = Vec::new();
+        for place in places {
+            if files::is_repository(&place.path) {
+                direct_repos.push(place);
+            } else {
+                non_repo_roots.push(place.path);
+            }
+        }
+        for mut place in direct_repos {
             let prior = inherited.get(&place.position).filter(|sha| !sha.is_empty()).cloned();
             let (scratch, folder) = (self.shared.home().join("tmp"), place.path.clone());
             let name = format!("refs/alton/turns/{}/{turn}/before", session.0);
@@ -405,6 +414,22 @@ impl Sessions {
                 }
                 Ok(Err(why)) => crate::host_log!("{} was not kept before a turn: {why:#}", place.path.display()),
                 Err(_) => {}
+            }
+        }
+        if !non_repo_roots.is_empty() {
+            let nested = tokio::task::spawn_blocking(move || {
+                files::repositories_in(&non_repo_roots)
+                    .into_iter()
+                    .map(|folder| {
+                        let remotes = files::Remotes::of(&folder);
+                        (folder, remotes)
+                    })
+                    .collect::<Vec<_>>()
+            })
+            .await
+            .unwrap_or_default();
+            for (folder, remotes) in nested {
+                self.ci.remember(session, &folder, remotes);
             }
         }
     }
@@ -430,12 +455,12 @@ impl Sessions {
                 let files = files::changed(&folder, &before, &after)?.len() as u32;
                 let own = files::Branch::of_its_own(&folder);
                 let (branch, head) = own.map(|own| (own.name, own.head)).unzip();
-                let pushed = remotes.and_then(|remotes| remotes.pushed_since(&folder));
+                let pushed = remotes.map(|remotes| remotes.pushed_all_since(&folder)).unwrap_or_default();
                 anyhow::Ok((Left { after, files, branch, head }, pushed))
             });
             match compared.await {
                 Ok(Ok((left, pushed))) => {
-                    pushes.extend(pushed.map(|pushed| (repository.path.clone(), pushed)));
+                    pushes.extend(pushed.into_iter().map(|pushed| (repository.path.clone(), pushed)));
                     let differ = left.files;
                     let _ = self.store().keep_after(session, turn, repository.position, &left);
                     if differ > 0 {
@@ -445,6 +470,23 @@ impl Sessions {
                 }
                 Ok(Err(why)) => crate::host_log!("{} was not kept after a turn: {why:#}", repository.path.display()),
                 Err(_) => {}
+            }
+        }
+        if ended {
+            let extra = self.ci.take_remembered(session);
+            if !extra.is_empty() {
+                let extra_pushes = tokio::task::spawn_blocking(move || {
+                    let mut found = Vec::new();
+                    for (folder, remotes) in extra {
+                        for pushed in remotes.pushed_all_since(&folder) {
+                            found.push((folder.clone(), pushed));
+                        }
+                    }
+                    found
+                })
+                .await
+                .unwrap_or_default();
+                pushes.extend(extra_pushes);
             }
         }
         if files > 0

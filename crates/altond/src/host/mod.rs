@@ -868,7 +868,7 @@ impl Host {
                 self.reject_if_read_only_role(&session, "link_github_item")?;
                 let linked = self.github.link(&session, link).await?;
                 if linked.kind == alton_proto::GitHubKind::PullRequest
-                    && let Ok(folder) = self.github.session_folder(&session)
+                    && let Ok(folder) = self.github.session_folder_for(&session, &linked.repo)
                 {
                     self.plugins.emit_hook(
                         "pr.event",

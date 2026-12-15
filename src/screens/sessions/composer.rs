@@ -294,7 +294,7 @@ fn scope(desk: Desk, gh: github::Open) -> impl IntoElement {
     });
     let open = computed(move || desk.current().open_session().map(|session| (desk.current(), session.id)));
     let made = dynamic(move || match open.get() {
-        Some((host, id)) => untracked(|| tray::running(host, gh, id)).into_element(),
+        Some((host, id)) => untracked(|| tray::running(host, gh, id, !fingers())).into_element(),
         None => view().into_element(),
     });
     let meter = context_meter(desk);
@@ -349,7 +349,7 @@ fn phone_running(desk: Desk, gh: github::Open) -> impl IntoElement {
     let open = computed(move || desk.current().open_session().map(|session| (desk.current(), session.id)));
     dynamic(move || match open.get() {
         Some((host, id)) => untracked(|| {
-            view().flex_row().flex_wrap().items_center().gap(px(CHIP_GAP)).child(tray::running(host, gh, id))
+            view().flex_row().flex_wrap().items_center().gap(px(CHIP_GAP)).child(tray::running(host, gh, id, true))
         })
         .into_element(),
         None => view().into_element(),

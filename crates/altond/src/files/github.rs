@@ -146,6 +146,61 @@ pub(crate) fn repo_slug(folder: &Path) -> Option<String> {
     parse_github_slug(&origin)
 }
 
+/// Extracts `(owner/repo, kind, number)` from a GitHub pull request or issue URL.
+pub(crate) fn parse_github_item_url(url: &str) -> Option<(String, alton_proto::GitHubKind, u64)> {
+    fn valid_part(part: &str) -> bool {
+        !part.is_empty()
+            && part != "."
+            && part != ".."
+            && part.bytes().all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b'.'))
+    }
+    let trimmed = url.trim();
+    let rest = if let Some(prefix) = trimmed.get(..8).filter(|s| s.eq_ignore_ascii_case("https://")) {
+        &trimmed[prefix.len()..]
+    } else {
+        let prefix = trimmed.get(..7).filter(|s| s.eq_ignore_ascii_case("http://"))?;
+        &trimmed[prefix.len()..]
+    };
+    let (host, path_and_more) = rest.split_once('/')?;
+    if !host.eq_ignore_ascii_case("github.com") && !host.eq_ignore_ascii_case("www.github.com") {
+        return None;
+    }
+    let path = path_and_more.split(['#', '?']).next().unwrap_or("").trim_end_matches('/');
+    let mut parts = path.split('/');
+    let owner = parts.next().filter(|s| valid_part(s))?;
+    let repo = parts.next().filter(|s| valid_part(s))?;
+    let kind = match parts.next()? {
+        "pull" => alton_proto::GitHubKind::PullRequest,
+        "issues" => alton_proto::GitHubKind::Issue,
+        _ => return None,
+    };
+    let number = parts.next()?.parse::<u64>().ok().filter(|&n| n > 0)?;
+    if parts.next().is_some() {
+        return None;
+    }
+    Some((format!("{owner}/{repo}"), kind, number))
+}
+
+/// Extracts distinct `(owner/repo, number)` pairs from GitHub pull request URLs mentioned in text.
+pub(crate) fn extract_github_pull_urls(text: &str) -> Vec<(String, u64)> {
+    let mut found: Vec<(String, u64)> = Vec::new();
+    let mut rest = text;
+    while let Some(pos) = rest.find("http://").into_iter().chain(rest.find("https://")).min() {
+        let slice = &rest[pos..];
+        let end = slice
+            .find(|c: char| c.is_whitespace() || matches!(c, ')' | ']' | '>' | '"' | '\'' | '`'))
+            .unwrap_or(slice.len());
+        let candidate = slice[..end].trim_end_matches(['.', ',', ';', ':']);
+        if let Some((repo, alton_proto::GitHubKind::PullRequest, number)) = parse_github_item_url(candidate)
+            && !found.iter().any(|(r, n)| *n == number && r.eq_ignore_ascii_case(&repo))
+        {
+            found.push((repo, number));
+        }
+        rest = &slice[end.max(1)..];
+    }
+    found
+}
+
 /// Cached GitHub rate-limit snapshot (kept in `HOME/github-rate.json`, refreshed via free call).
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub(crate) struct QuotaStatus {
@@ -1629,5 +1684,23 @@ mod tests {
         assert!(files[0].patch.starts_with("--- /dev/null\n+++ b/src/new.rs\n@@ -0,0 +1,2 @@"));
         assert!(files[1].patch.starts_with("--- a/src/old.rs\n+++ b/src/renamed.rs\n@@ -1 +1 @@"));
         assert!(files[2].patch.is_empty());
+    }
+
+    #[test]
+    fn parse_and_extract_github_pull_urls_handles_multiple_repos_and_punctuation() {
+        assert_eq!(
+            parse_github_item_url("https://github.com/tacshi/115Lab/pull/150"),
+            Some(("tacshi/115Lab".into(), alton_proto::GitHubKind::PullRequest, 150))
+        );
+        assert_eq!(
+            parse_github_item_url("https://github.com/tacshi/Portkey/issues/9#issuecomment-1"),
+            Some(("tacshi/Portkey".into(), alton_proto::GitHubKind::Issue, 9))
+        );
+        let reply = "Opened pull requests:\n\
+            - 115Lab (feat/115life-39.2.1 -> main): https://github.com/tacshi/115Lab/pull/150.\n\
+            - Portkey (w1412 -> main): [PR #3](https://github.com/tacshi/Portkey/pull/3)\n\
+            - Duplicate: https://github.com/TACSHI/115lab/pull/150\n\
+            - Issue ignored: https://github.com/tacshi/Portkey/issues/4";
+        assert_eq!(extract_github_pull_urls(reply), vec![("tacshi/115Lab".into(), 150), ("tacshi/Portkey".into(), 3)]);
     }
 }

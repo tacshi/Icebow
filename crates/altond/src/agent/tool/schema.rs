@@ -382,6 +382,7 @@ pub(super) fn tools() -> Value {
                 "properties": {
                     "kind": { "type": "string", "enum": ["pull_request", "issue"] },
                     "number": { "type": "integer", "description": "PR or issue number." },
+                    "repo": { "type": "string", "description": "GitHub repository slug (owner/repo) when the session spans multiple repositories." },
                     "title": { "type": "string", "description": "Title (auto-fetched if omitted)." },
                     "url": { "type": "string", "description": "Web URL (auto-fetched if omitted)." }
                 },

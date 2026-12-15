@@ -425,7 +425,7 @@ pub(in crate::screens) fn open_link(host: Host, open: Open, link: &GitHubLink, s
     }
 }
 
-pub(super) fn parse_github_repo_slug(url: &str) -> Option<String> {
+pub(in crate::screens) fn parse_github_repo_slug(url: &str) -> Option<String> {
     let trimmed = url.trim();
     let rest = if let Some(prefix) = trimmed.get(..8).filter(|s| s.eq_ignore_ascii_case("https://")) {
         &trimmed[prefix.len()..]
@@ -494,7 +494,14 @@ pub(super) fn resolve_link_project(
     let session_gh: Vec<&Project> =
         projects.iter().filter(|p| p.github && session_projects.iter().any(|name| name == &p.name)).collect();
     if session_gh.len() == 1 {
-        return Some(session_gh[0].id.clone());
+        let only = session_gh[0];
+        let link_slug = url_slug.as_deref().or_else(|| (!link.repo.is_empty()).then_some(link.repo.as_str()));
+        let mismatched_in_multi_folder_session = session_projects.len() > 1
+            && link_slug
+                .is_some_and(|slug| only.github_repo.as_deref().is_some_and(|repo| !repo.eq_ignore_ascii_case(slug)));
+        if !mismatched_in_multi_folder_session {
+            return Some(only.id.clone());
+        }
     }
     if session_gh.len() > 1 {
         let slugs = [url_slug.as_deref(), (!link.repo.is_empty()).then_some(link.repo.as_str())];

@@ -20,7 +20,7 @@ pub(crate) use branch::{
     is_trunk, left_of, on_branch, on_trunk, sync_trunk, tidy_landed_branch,
 };
 pub(crate) use find::find;
-pub(crate) use github::{BranchPr, repo_slug};
+pub(crate) use github::{BranchPr, extract_github_pull_urls, parse_github_item_url, repo_slug};
 pub(crate) use remote::{Pushed, Remotes};
 pub(crate) use worktree::Worktree;
 
@@ -29,6 +29,88 @@ const MOST: usize = 400_000;
 pub(crate) fn is_repository(folder: &Path) -> bool {
     let git = folder.join(".git");
     git.is_file() || git.join("HEAD").is_file()
+}
+
+const SKIP_NESTED_DIRS: &[&str] = &["node_modules", "target", "vendor", "dist", "build", "__pycache__", "venv"];
+const MAX_NESTED_DEPTH: usize = 2;
+const MAX_NESTED_VISITED: usize = 256;
+const MAX_NESTED_REPOS: usize = 32;
+
+/// All git repositories belonging to `folders`: each direct git repository, plus any nested git
+/// repositories (up to two levels deep) inside non-repository workspace folders.
+pub(crate) fn repositories_in(folders: &[PathBuf]) -> Vec<PathBuf> {
+    let mut repos = Vec::new();
+    let mut non_repos = Vec::new();
+    for folder in folders {
+        if is_repository(folder) {
+            if !repos.contains(folder) {
+                repos.push(folder.clone());
+            }
+        } else {
+            non_repos.push(folder);
+        }
+    }
+    let home = std::env::var_os("HOME").or_else(|| std::env::var_os("USERPROFILE")).map(PathBuf::from);
+    for root in non_repos {
+        if root.parent().is_none() || home.as_ref().is_some_and(|h| h == root) {
+            continue;
+        }
+        let mut visited = 0usize;
+        let mut found = 0usize;
+        scan_nested_repos(root, 0, &mut visited, &mut found, &mut repos);
+    }
+    repos
+}
+
+/// Finds the repository in `folders` (including nested repos) matching `repo` or `url`'s GitHub
+/// slug, falling back to the first repository when neither specifies a repository slug.
+pub(crate) fn find_repository_for(folders: &[PathBuf], repo: &str, url: &str) -> Option<PathBuf> {
+    let repos = repositories_in(folders);
+    let wanted = if !repo.trim().is_empty() {
+        Some(repo.trim().to_owned())
+    } else {
+        parse_github_item_url(url).map(|(slug, _, _)| slug)
+    };
+    match wanted.as_deref() {
+        Some(slug) => repos.into_iter().find(|f| repo_slug(f).as_deref().is_some_and(|s| s.eq_ignore_ascii_case(slug))),
+        None => repos.into_iter().next(),
+    }
+}
+
+fn scan_nested_repos(dir: &Path, depth: usize, visited: &mut usize, found: &mut usize, repos: &mut Vec<PathBuf>) {
+    if depth >= MAX_NESTED_DEPTH || *visited >= MAX_NESTED_VISITED || *found >= MAX_NESTED_REPOS {
+        return;
+    }
+    let Ok(entries) = std::fs::read_dir(dir) else {
+        return;
+    };
+    let mut children: Vec<PathBuf> = entries
+        .flatten()
+        .filter_map(|entry| {
+            let name = entry.file_name();
+            let name = name.to_str()?;
+            if name.starts_with('.') || SKIP_NESTED_DIRS.contains(&name) {
+                return None;
+            }
+            let path = entry.path();
+            path.is_dir().then_some(path)
+        })
+        .collect();
+    children.sort();
+    for child in children {
+        if *visited >= MAX_NESTED_VISITED || *found >= MAX_NESTED_REPOS {
+            break;
+        }
+        *visited += 1;
+        if is_repository(&child) {
+            if !repos.contains(&child) {
+                repos.push(child);
+                *found += 1;
+            }
+        } else {
+            scan_nested_repos(&child, depth + 1, visited, found, repos);
+        }
+    }
 }
 
 fn git_program() -> std::ffi::OsString {
@@ -354,5 +436,31 @@ mod tests {
         assert_eq!(first_change("--- a/x\n+++ b/x\n@@ -0,0 +1,2 @@\n+one\n+two\n"), Some(1));
         assert_eq!(first_change(picture), None);
         assert_eq!(first_change(""), None);
+    }
+
+    #[test]
+    fn repositories_in_discovers_direct_and_nested_repos_without_duplicates() {
+        let root = std::env::temp_dir().join(format!("mf-files-{}-nested", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let make_repo = |path: &Path| {
+            std::fs::create_dir_all(path.join(".git")).unwrap();
+            std::fs::write(path.join(".git/HEAD"), "ref: refs/heads/main\n").unwrap();
+        };
+        let workspace = root.join("115");
+        let lab = workspace.join("115Lab");
+        let api = workspace.join("packages/api");
+        let portkey = root.join("Portkey");
+        let hidden = workspace.join(".hidden-repo");
+        let ignored = workspace.join("node_modules/ignored-repo");
+        make_repo(&lab);
+        make_repo(&api);
+        make_repo(&portkey);
+        make_repo(&hidden);
+        make_repo(&ignored);
+
+        let found = repositories_in(&[workspace.clone(), portkey.clone(), lab.clone()]);
+        assert_eq!(found, vec![portkey, lab, api]);
+
+        let _ = std::fs::remove_dir_all(&root);
     }
 }
