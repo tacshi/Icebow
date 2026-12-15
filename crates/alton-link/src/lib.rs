@@ -22,7 +22,10 @@ pub use kept::{
 };
 pub use line::Line;
 pub use listen::{Gate, Invitation, Linked, Listening, Reached, listen, listen_with_tsnet};
-pub use local::{LocalDoor, home, machine_name, open_locally, other, others, own_program, reach_locally};
+pub use local::{
+    LocalDoor, LocalHostState, LocalLock, home, machine_name, open_locally, open_locally_locked, other, others,
+    own_program, probe_local_host, reach_locally,
+};
 pub use nearby::ask_leave_to_look;
 pub use pairing::{Code, Given, NotACode, PairError, Ticket, pair, push_action_tag, push_host_key, verify_push_action};
 pub use proxy::{

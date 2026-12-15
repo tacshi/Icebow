@@ -318,8 +318,9 @@ impl Pairing {
     }
 
     pub(in crate::host) async fn shutdown_tsnet(&self) {
-        let _guard = self.tsnet_ops.lock().await;
-        self.tsnet.stop().await;
+        // Bound waiting on `tsnet_ops` so a slow/stalled start or restart cannot block `SIGTERM`.
+        let _guard = tokio::time::timeout(Duration::from_millis(800), self.tsnet_ops.lock()).await.ok();
+        let _ = tokio::time::timeout(Duration::from_millis(1500), self.tsnet.stop()).await;
     }
 
     pub(in crate::host) async fn set_tsnet_enabled(&self, enabled: bool, fallback_listen: bool) -> Result<()> {

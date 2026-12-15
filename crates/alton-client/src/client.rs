@@ -50,6 +50,7 @@ fn compaction_label(
 const RETRY: Duration = Duration::from_millis(1000);
 const ANSWERS: Duration = Duration::from_secs(3);
 const HELLO_TIMEOUT: Duration = Duration::from_secs(15);
+const LOCAL_HELLO_TIMEOUT: Duration = Duration::from_secs(5);
 const SUBSCRIBE_IDLE_TIMEOUT: Duration = Duration::from_secs(12);
 const KEEPALIVE_IDLE: Duration = Duration::from_secs(25);
 const KEEPALIVE_RESPONSE: Duration = Duration::from_secs(8);
@@ -73,6 +74,15 @@ impl Default for WatchdogConfig {
             keepalive_idle: KEEPALIVE_IDLE,
             keepalive_response: KEEPALIVE_RESPONSE,
             poll_interval: WATCHDOG_POLL,
+        }
+    }
+}
+
+impl WatchdogConfig {
+    fn for_host(host: &Host) -> Self {
+        match host {
+            Host::Here(_) => Self { hello_timeout: LOCAL_HELLO_TIMEOUT, ..Self::default() },
+            Host::Linked { .. } => Self::default(),
         }
     }
 }
@@ -452,6 +462,7 @@ impl Client {
             wake_cv: Condvar::new(),
             dial_cancel: Mutex::new(None),
         });
+        let watchdog = WatchdogConfig::for_host(&host);
         let keeper = Keeper {
             host: host.clone(),
             subscribe,
@@ -460,8 +471,9 @@ impl Client {
             sessions: Sessions::default(),
             timelines: HashMap::new(),
             dialed: None,
-            watchdog: WatchdogConfig::default(),
+            watchdog,
             subscribe_synced: None,
+            last_link: None,
         };
         std::thread::spawn(move || keeper.keep());
         Self { host, shared }
@@ -639,9 +651,17 @@ struct Keeper {
     dialed: Option<HostId>,
     watchdog: WatchdogConfig,
     subscribe_synced: Option<Arc<AtomicBool>>,
+    last_link: Option<Link>,
 }
 
 impl Keeper {
+    fn emit_link(&mut self, link: Link) {
+        if self.last_link.as_ref() != Some(&link) {
+            emit(&self.hear, Update::Link(link.clone()));
+            self.last_link = Some(link);
+        }
+    }
+
     fn closed(&self) -> bool {
         self.shared.closed.load(Ordering::Relaxed)
     }
@@ -671,8 +691,7 @@ impl Keeper {
         if let Some(name) = self.kept().and_then(|home| alton_link::host_name(home)) {
             emit(&self.hear, Update::Host(name));
         }
-        emit(&self.hear, Update::Link(Link::Connecting));
-        let mut last = None;
+        self.emit_link(Link::Connecting);
         while !self.closed() {
             let link = self.connection().unwrap_or_else(Link::Lost);
             for (session, timeline) in &mut self.timelines {
@@ -705,10 +724,7 @@ impl Keeper {
             }
             let again = self.shared.again.swap(false, Ordering::Relaxed);
             let link = if again { Link::Connecting } else { link };
-            if last.as_ref() != Some(&link) {
-                emit(&self.hear, Update::Link(link.clone()));
-                last = Some(link);
-            }
+            self.emit_link(link);
             if !again {
                 let guard = self.shared.wake_lock.lock().unwrap_or_else(|p| p.into_inner());
                 let seen_epoch = *guard;
@@ -793,19 +809,21 @@ impl Keeper {
             // Publish the shutdown handle before waiting for the handshake.
             *out = Some(Out { send: None, hang_up: hang_up.clone() });
         }
+        let is_local = matches!(self.host, Host::Here(_));
         let ours = Hello::ours(env!("CARGO_PKG_VERSION"));
         let hello = serde_json::to_value(Frame::Hello(ours.clone())).map_err(|e| e.to_string())?;
         let hello_bytes = try_encode_wire(&hello, false).map_err(|e| e.to_string())?;
         if write.write_all(&hello_bytes).is_err() {
             hang_up();
-            return Err("The connection to the host was lost.".to_owned());
+            return if is_local { Ok(Link::NoHost) } else { Err("The connection to the host was lost.".to_owned()) };
         }
         let handshake_done = Arc::new(AtomicBool::new(false));
-        let monitor_liveness = matches!(self.host, Host::Linked { .. });
+        let subscribe_stalled = Arc::new(AtomicBool::new(false));
         {
             let shared = Arc::clone(&self.shared);
             let done = Arc::clone(&handshake_done);
             let synced = Arc::clone(&subscribe_synced);
+            let stalled = Arc::clone(&subscribe_stalled);
             let finished = Arc::clone(&conn_done);
             let last_read = Arc::clone(&last_read_ms);
             let timeout_hangup = hang_up.clone();
@@ -824,9 +842,6 @@ impl Keeper {
                     }
                     return;
                 }
-                if !monitor_liveness {
-                    return;
-                }
                 let mut baseline_ms = epoch.elapsed().as_millis().min(u64::MAX as u128) as u64;
                 while !finished.load(Ordering::Acquire) {
                     std::thread::sleep(cfg.poll_interval);
@@ -839,7 +854,8 @@ impl Keeper {
 
                     if !synced.load(Ordering::Acquire) {
                         if idle >= cfg.subscribe_idle_timeout {
-                            shared.hang_up(true);
+                            stalled.store(true, Ordering::Release);
+                            shared.hang_up(!is_local);
                             return;
                         }
                         continue;
@@ -904,7 +920,7 @@ impl Keeper {
             }
             Err(why) => {
                 hang_up();
-                return Err(why);
+                return if is_local { Ok(Link::NoHost) } else { Err(why) };
             }
         }
         std::thread::Builder::new()
@@ -989,9 +1005,17 @@ impl Keeper {
             self.timelines.retain(|s, _| !drop_set.contains(s));
             self.shared.cursors.lock().unwrap_or_else(|p| p.into_inner()).retain(|s, _| !drop_set.contains(s));
         }
-        emit(&self.hear, Update::Link(Link::Connected));
+        self.emit_link(Link::Connected);
         loop {
-            let frame = next(&mut stream, &mut reader)?;
+            let frame = match next(&mut stream, &mut reader) {
+                Ok(frame) => frame,
+                Err(why) => {
+                    if is_local && subscribe_stalled.load(Ordering::Acquire) {
+                        return Ok(Link::NoHost);
+                    }
+                    return Err(why);
+                }
+            };
             self.shared.heard.fetch_add(1, Ordering::Relaxed);
             match frame {
                 Frame::Event(event) => {

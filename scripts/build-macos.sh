@@ -58,7 +58,13 @@ stop_running() {
     sleep 0.1
   done
   pids="$(pids_of "$1")"
-  [[ -z "$pids" ]] || kill -KILL $pids 2>/dev/null || true
+  if [[ -n "$pids" ]]; then
+    kill -KILL $pids 2>/dev/null || true
+    for _ in {1..20}; do
+      [[ -n "$(pids_of "$1")" ]] || break
+      sleep 0.1
+    done
+  fi
 }
 
 runs_under() {
@@ -83,12 +89,12 @@ replace_debug_app() {
   else
     failed="the new build could not be put in place"
   fi
-  if [[ -n "$host_ran" && -x "$daemon" ]] && ! "$daemon" start; then
-    failed="${failed:-its host did not start again}"
+  if [[ -z "$failed" && -n "$host_ran" && -x "$daemon" ]] && ! "$daemon" start; then
+    failed="its host did not start again"
   fi
-  if [[ -n "$was_open" && -d "$DEBUG_APP" ]]; then
+  if [[ -z "$failed" && -n "$was_open" && -d "$DEBUG_APP" ]]; then
     echo "Opening the debug app again"
-    open "$DEBUG_APP" || failed="${failed:-the debug app did not open again}"
+    open "$DEBUG_APP" || failed="the debug app did not open again"
   fi
   [[ -z "$failed" ]] || die "$failed"
 }
