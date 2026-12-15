@@ -1154,7 +1154,7 @@ fn phone_capsule_foot_reduces_total_room_below_and_renders_nav_subtitle() -> Res
     cfg.viewport = Size::new(Points(390.0), Points(844.0));
     let mut app = Headless::start(cfg).map_err(|e| e.to_string())?;
     app.wait_for("id:phone-composer-capsule")?;
-    app.wait_for("text:room:54")?;
+    app.wait_for("text:room:62")?;
     Ok(())
 }
 

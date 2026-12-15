@@ -29,8 +29,8 @@ use nsh_core::{element::FileDropEvent, keymap::When, prelude::*};
 use self::composer::Composer;
 use super::{
     button::{
-        CAPSULE_ACTION, NavFocusable, capsule_commit_icon_button, capsule_secondary_commit_icon_button,
-        commit_icon_button, secondary_commit_icon_button, small_icon_button,
+        NavFocusable, capsule_action_size, capsule_commit_icon_button, capsule_height, capsule_inset,
+        capsule_secondary_commit_icon_button, commit_icon_button, secondary_commit_icon_button, small_icon_button,
     },
     icons::{Icon, icon},
     motion,
@@ -286,9 +286,10 @@ where
         self.build_inner(adds, agent, scope, false)
     }
 
-    /// Ultra-compact phone capsule Line: a single 44pt pill beside an external circular `+` button
-    /// (`plus`), with any active `top_scope` (such as new-session folder/branch chips) tucked above
-    /// the capsule and zero extra chrome underneath.
+    /// Compact phone capsule Line: a single-row pill matching the bottom tools [`super::capsule`]
+    /// height beside an external circular `+` button (`plus`), with any active `top_scope` (such
+    /// as new-session folder/branch chips) tucked above the capsule and zero extra chrome
+    /// underneath.
     pub fn build_capsule<P: IntoElement, S: IntoElement>(self, plus: Option<P>, top_scope: Option<S>) -> View {
         self.build_inner(plus, None::<View>, top_scope, true)
     }
@@ -326,7 +327,8 @@ where
         }
         let on_files: Option<Rc<dyn Fn(Given)>> = on_files.map(Rc::from);
         let fingers = tokens::fingers();
-        let least = if capsule { CAPSULE_ACTION } else { tokens::control() };
+        let capsule_action = capsule_action_size();
+        let least = if capsule { capsule_action } else { tokens::control() };
         let attached = computed(move || has_files.as_ref().is_some_and(|has| has()));
         let replied = move || quotes.with(|quotes| quotes.iter().any(|quote| !quote.reply.trim().is_empty()));
         let has_role_quote = move || quotes.with(|quotes| quotes.iter().any(|quote| quote.quoted_sidecar().is_some()));
@@ -384,7 +386,11 @@ where
                 untracked(choose);
             }
         });
-        let placeholder = move || if ghost().is_some() { String::new() } else { asks().to_owned() };
+        let asks: Rc<dyn Fn() -> &'static str> = Rc::new(asks);
+        let editor_asks = Rc::clone(&asks);
+        let placeholder = move || {
+            if capsule || ghost().is_some() { String::new() } else { editor_asks().to_owned() }
+        };
         let field = Composer {
             draft,
             returned,
@@ -399,6 +405,36 @@ where
             accepted_prediction,
         }
         .build(placeholder, size, LINE, least, capsule);
+        let capsule_placeholder = capsule.then(|| {
+            let asks = Rc::clone(&asks);
+            when(
+                move || blank.get() && ghost().is_none(),
+                move || {
+                    let asks = Rc::clone(&asks);
+                    view()
+                        .absolute()
+                        .left_0()
+                        .right_0()
+                        .top_0()
+                        .h(px(least))
+                        .pl_2p5()
+                        .pr_1()
+                        .flex_row()
+                        .items_center()
+                        .overflow_hidden()
+                        .pointer_events(PointerEvents::None)
+                        .child(
+                            text(move || SharedString::from(asks()))
+                                .text_size(px(size))
+                                .number_of_lines(1_u32)
+                                .flex_shrink(1.0)
+                                .min_w(px(0.0))
+                                .pointer_events(PointerEvents::None)
+                                .text_color(|| theme().muted_foreground),
+                        )
+                },
+            )
+        });
         let ghost_overlay = when(
             move || ghost().is_some(),
             move || {
@@ -471,7 +507,8 @@ where
                     }))
             },
         );
-        let field = view().relative().flex_1().min_w(px(0.0)).child(field).child(ghost_overlay);
+        let field =
+            view().relative().flex_1().min_w(px(0.0)).child(field).child(capsule_placeholder).child(ghost_overlay);
         let offer = when(
             move || ghost().is_some(),
             move || {
@@ -494,7 +531,7 @@ where
                                 .font_weight(FontWeight::MEDIUM)
                                 .text_color(|| theme().muted_foreground),
                         );
-                    let btn_h = if capsule { CAPSULE_ACTION } else { tokens::small() };
+                    let btn_h = if capsule { capsule_action } else { tokens::small() };
                     let reach_y = ((tokens::touch_target() - btn_h) / 2.0).max(0.0);
                     nsh_base::button()
                         .h(px(btn_h))
@@ -597,7 +634,7 @@ where
                         .ease_out(),
                 );
             }
-            let pill_height = if capsule { CAPSULE_ACTION } else { 34.0_f32 };
+            let pill_height = if capsule { capsule_action } else { 34.0_f32 };
             let scale = motion::press_scale(false);
             let talk_pill_remote = talk_pill.clone();
             let pill = nsh_base::button()
@@ -651,8 +688,17 @@ where
                 },
             )
         });
+        let capsule_pad = capsule_inset();
+        let capsule_radius = capsule_height() / 2.0;
         let line = view()
-            .when(capsule, |v| v.flex_1().min_w(px(0.0)).py(px(5.0)).pl(px(2.0)).pr(px(5.0)).rounded(px(22.0)))
+            .when(capsule, |v| {
+                v.flex_1()
+                    .min_w(px(0.0))
+                    .py(px(capsule_pad))
+                    .pl(px(2.0))
+                    .pr(px(capsule_pad))
+                    .rounded(px(capsule_radius))
+            })
             .when(!capsule, |v| v.p_2p5().rounded(|| tokens::corner(Corner::Largest)))
             .border_1()
             .border_color(|| theme().border)
@@ -690,9 +736,9 @@ where
                 .child(listening_pill)
                 .child(talk_extra)
                 .child(commit);
-            let inner_row = view().flex_row().items_end().gap_1().child(field.flex_1().min_w(px(0.0))).child(actions);
+            let inner_row = view().flex_row().items_end().gap_0p5().child(field.flex_1().min_w(px(0.0))).child(actions);
             let pill = line.test_id("phone-composer-capsule").gap_1().child(about).child(inner_row);
-            let plus = adds.map(|plus| view().flex_shrink_0().mb(px(3.0)).child(plus));
+            let plus = adds.map(|plus| view().flex_shrink_0().child(plus));
             let row = view().flex_row().items_end().gap_2().child(plus).child(pill);
             let scope_row = scope.map(|scope| view().flex_row().items_center().min_w(px(0.0)).px_1().child(scope));
             return view().gap_1p5().child(over).child(scope_row).child(row);
@@ -1636,14 +1682,36 @@ mod tests {
     }
 
     #[test]
-    fn phone_capsule_stays_44pt_single_row_with_external_plus_and_compact_actions() {
+    fn phone_capsule_matches_tools_dock_height_with_external_plus_and_compact_actions() {
         use nsh_core::platform::Os;
         use nsh_engine::{EngineConfig, Root};
         use nsh_testing::Headless;
 
+        use crate::ui::button::{BarButton, capsule, capsule_button};
+
         #[component]
         fn CapsulePhoneLine() -> impl IntoElement {
             let high_ctx = signal(false);
+            let tools = view()
+                .flex_row()
+                .items_center()
+                .justify_between()
+                .child(
+                    capsule([
+                        BarButton::new("t-settings", Icon::Settings, "gearshape", || "Settings".into(), || {}),
+                        BarButton::new("t-gh", Icon::PullRequest, "arrow.triangle.pull", || "GitHub".into(), || {}),
+                        BarButton::new("t-computer", Icon::Computer, "display", || "Computer".into(), || {}),
+                        BarButton::new("t-quota", Icon::Gauge, "gauge.medium", || "Quota".into(), || {}),
+                    ])
+                    .test_id("tools-capsule"),
+                )
+                .child(view().test_id("tools-fab").child(capsule_button(BarButton::new(
+                    "t-new",
+                    Icon::Compose,
+                    "square.and.pencil",
+                    || "New session".into(),
+                    || {},
+                ))));
             let plus = PhoneComposerMenu {
                 ways: || vec![Adding::Photos, Adding::Files],
                 on_add: |_| {},
@@ -1689,7 +1757,7 @@ mod tests {
             }
             .build_capsule(Some(plus), None::<View>)
             .test_id("the-line");
-            view().w_full().p_4().child(line).child(
+            view().w_full().p_4().gap_4().child(tools).child(line).child(
                 nsh_base::button()
                     .test_id("raise-context")
                     .on_press(move || high_ctx.set(true))
@@ -1703,48 +1771,55 @@ mod tests {
             config.environment.os = os;
             config.viewport = Size::new(Points(width), Points(800.0));
             let mut app = Headless::start(config).unwrap();
+            app.wait_for("id:tools-capsule").unwrap();
+            app.wait_for("id:tools-fab").unwrap();
             app.wait_for("id:phone-composer-capsule").unwrap();
             app.wait_for("id:capsule-plus").unwrap();
             app.wait_for("label:Talk").unwrap();
             app.wait_for("label:Stop").unwrap();
 
+            let tools_capsule = app.screen().layout("id:tools-capsule").unwrap().unwrap().bounds;
+            let tools_fab = app.screen().layout("id:tools-fab").unwrap().unwrap().bounds;
             let whole = app.screen().layout("id:the-line").unwrap().unwrap().bounds;
-            let capsule = app.screen().layout("id:phone-composer-capsule").unwrap().unwrap().bounds;
+            let capsule_box = app.screen().layout("id:phone-composer-capsule").unwrap().unwrap().bounds;
             let plus = app.screen().layout("id:capsule-plus").unwrap().unwrap().bounds;
             let talk = app.screen().layout("label:Talk").unwrap().unwrap().bounds;
             let stop = app.screen().layout("label:Stop").unwrap().unwrap().bounds;
 
-            if width >= 360.0 {
-                assert!(
-                    (whole.size.height.0 - 44.0).abs() <= 1.0 && (capsule.size.height.0 - 44.0).abs() <= 1.0,
-                    "os={os:?} width={width}: capsule should be 44pt single-row, got whole={whole:?} capsule={capsule:?}"
-                );
-            } else {
-                // At 320pt (SE 1st gen) the 20-char working placeholder may wrap cleanly to 2 lines (64pt),
-                // still dramatically shorter than the previous 114pt card and never overflowing.
-                assert!(
-                    capsule.size.height.0 <= 65.0,
-                    "os={os:?} width={width}: capsule grew unexpectedly tall: {capsule:?}"
-                );
-            }
+            let expected_h = if os == Os::Ios { 52.0 } else { 58.0 };
+            let expected_action = if os == Os::Ios { 38.0 } else { 42.0 };
             assert!(
-                (plus.size.width.0 - 38.0).abs() < 0.5 && (plus.size.height.0 - 38.0).abs() < 0.5,
-                "os={os:?} width={width}: external + should be 38x38pt visual, got {plus:?}"
+                (tools_capsule.size.height.0 - expected_h).abs() < 0.5
+                    && (tools_fab.size.height.0 - expected_h).abs() < 0.5,
+                "os={os:?}: tools dock should be {expected_h}pt tall, got pill={tools_capsule:?} fab={tools_fab:?}"
             );
             assert!(
-                plus.origin.x.0 + plus.size.width.0 < capsule.origin.x.0,
-                "external + ({plus:?}) must sit outside to the left of capsule ({capsule:?})"
+                (whole.size.height.0 - tools_capsule.size.height.0).abs() < 0.5
+                    && (capsule_box.size.height.0 - tools_capsule.size.height.0).abs() < 0.5,
+                "os={os:?} width={width}: input capsule should match tools height ({expected_h}pt), got whole={whole:?} capsule={capsule_box:?}"
             );
             assert!(
-                (talk.size.width.0 - 32.0).abs() < 0.5
-                    && (talk.size.height.0 - 32.0).abs() < 0.5
-                    && (stop.size.width.0 - 32.0).abs() < 0.5
-                    && (stop.size.height.0 - 32.0).abs() < 0.5,
-                "os={os:?} width={width}: Talk ({talk:?}) and Stop ({stop:?}) should be matching 32pt circles"
+                (plus.origin.y.0 - capsule_box.origin.y.0).abs() < 0.5,
+                "os={os:?} width={width}: + ({plus:?}) and input capsule ({capsule_box:?}) should share top/bottom edges"
             );
             assert!(
-                stop.origin.x.0 + stop.size.width.0 <= capsule.origin.x.0 + capsule.size.width.0 + 0.5,
-                "os={os:?} width={width}: Stop ({stop:?}) overflowed capsule ({capsule:?})"
+                (plus.size.width.0 - expected_h).abs() < 0.5 && (plus.size.height.0 - expected_h).abs() < 0.5,
+                "os={os:?} width={width}: external + should match {expected_h}x{expected_h}pt tools height, got {plus:?}"
+            );
+            assert!(
+                plus.origin.x.0 + plus.size.width.0 < capsule_box.origin.x.0,
+                "external + ({plus:?}) must sit outside to the left of capsule ({capsule_box:?})"
+            );
+            assert!(
+                (talk.size.width.0 - expected_action).abs() < 0.5
+                    && (talk.size.height.0 - expected_action).abs() < 0.5
+                    && (stop.size.width.0 - expected_action).abs() < 0.5
+                    && (stop.size.height.0 - expected_action).abs() < 0.5,
+                "os={os:?} width={width}: Talk ({talk:?}) and Stop ({stop:?}) should be matching {expected_action}pt circles"
+            );
+            assert!(
+                stop.origin.x.0 + stop.size.width.0 <= capsule_box.origin.x.0 + capsule_box.size.width.0 + 0.5,
+                "os={os:?} width={width}: Stop ({stop:?}) overflowed capsule ({capsule_box:?})"
             );
             assert!(
                 app.screen().layout("id:capsule-plus-alert").unwrap().is_none(),
@@ -1756,7 +1831,7 @@ mod tests {
     }
 
     #[test]
-    fn phone_capsule_voice_dictation_keeps_44pt_height_and_sends() {
+    fn phone_capsule_voice_dictation_keeps_tools_height_and_sends() {
         use nsh_core::platform::Os;
         use nsh_engine::{EngineConfig, Root};
         use nsh_testing::Headless;
@@ -1811,8 +1886,8 @@ mod tests {
         app.wait_for("label:Stop listening").unwrap();
         let capsule = app.screen().layout("id:phone-composer-capsule").unwrap().unwrap().bounds;
         assert!(
-            (capsule.size.height.0 - 44.0).abs() <= 1.0,
-            "capsule height must stay 44pt while listening, got {capsule:?}"
+            (capsule.size.height.0 - 52.0).abs() <= 1.0,
+            "capsule height must stay 52pt while listening, got {capsule:?}"
         );
 
         app.press("id:dictate-words").unwrap();

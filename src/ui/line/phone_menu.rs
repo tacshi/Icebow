@@ -1,6 +1,6 @@
 //! Unified phone composer `+` menu: combines Attachments (`Photos`, `Files`), Agent & Model
 //! options, and Context window compaction into one native platform menu so the phone composer
-//! stays a single 44pt capsule row.
+//! stays a single capsule row matching the bottom tools dock height.
 
 use alton_proto::CompactMode;
 use nsh_base::MenuButtonItem;
