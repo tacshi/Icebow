@@ -13,7 +13,7 @@ use super::{
 
 fn chosen(names: &[SharedString]) -> SharedString {
     match names {
-        [] => "Just chat".into(),
+        [] => "No project".into(),
         [only] => only.clone(),
         [first, rest @ ..] => format!("{first} +{}", rest.len()).into(),
     }
@@ -109,11 +109,11 @@ pub fn where_chip(
         let (folders, branch, on) = (chosen(&names()), spoken_branch(branch()), spoken_on(computer()));
         format!("Where: {folders}{branch}{on}").into()
     };
-    let lead = icon_of(move || if names().is_empty() { Icon::Chat } else { Icon::Folder }, 14.0);
+    let lead = icon_of(move || if names().is_empty() { Icon::Agent } else { Icon::Folder }, 14.0);
     menu_chip(Some(lead), place_named(computer, names, branch), spoken).max_w(px(WHERE_MOST))
 }
 
-/// Clears the chosen folders inside `where_chip_group` in one tap so the next session runs as Just chat.
+/// Clears the chosen folders inside `where_chip_group` in one tap so the next session runs without a project.
 fn clear_where_chip() -> ButtonElement {
     let phone = !is_desktop() && !tokens::panes();
     let height = if phone { tray_chip_height() } else { tokens::small() };
@@ -132,8 +132,8 @@ fn clear_where_chip() -> ButtonElement {
         .hover(|s| s.bg(|| theme().muted).text_color(|| theme().foreground))
         .active(|s| s.bg(|| theme().muted).text_color(|| theme().foreground))
         .focus_visible(focus_ring)
-        .accessibility_label("Switch to Just chat")
-        .child(hint_on("Switch to Just chat", Placement::Top))
+        .accessibility_label("Switch to No project")
+        .child(hint_on("Switch to No project", Placement::Top))
         .child(icon(Icon::Close, 12.0))
 }
 
@@ -681,16 +681,16 @@ mod tests {
     }
 
     #[test]
-    fn where_chip_says_just_chat_when_empty_and_names_folders_otherwise() {
-        assert_eq!(chosen(&[]), "Just chat");
+    fn where_chip_says_no_project_when_empty_and_names_folders_otherwise() {
+        assert_eq!(chosen(&[]), "No project");
         assert_eq!(chosen(&["Alton".into()]), "Alton");
         assert_eq!(chosen(&["Alton".into(), "aSnap".into()]), "Alton +1");
     }
 
     #[test]
     fn place_mark_names_remote_computer_when_viewing_another_host() {
-        assert_eq!(on(Some("ROCKYPC".into()), chosen(&[])), "ROCKYPC \u{00b7} Just chat");
-        assert_eq!(on(None, chosen(&[])), "Just chat");
+        assert_eq!(on(Some("ROCKYPC".into()), chosen(&[])), "ROCKYPC \u{00b7} No project");
+        assert_eq!(on(None, chosen(&[])), "No project");
         assert_eq!(place_mark_spoken(None, &[], None), "Runs in no folder");
         assert_eq!(place_mark_spoken(Some("ROCKYPC".into()), &[], None), "Runs in no folder, on ROCKYPC");
         assert_eq!(

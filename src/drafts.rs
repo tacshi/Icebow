@@ -1,5 +1,5 @@
 //! What the Line holds and has not sent: one shared new-session draft across all computers,
-//! projects, and Just chat, plus a draft per open session. Agent option overrides for a new session
+//! projects, and No project, plus a draft per open session. Agent option overrides for a new session
 //! stay scoped to the host they were chosen for. The draft of the place shown is in signals the
 //! Line reads and writes; the others wait aside until their place is shown again. What is sent is
 //! taken out of its draft, and what the host does not take is put back in it.

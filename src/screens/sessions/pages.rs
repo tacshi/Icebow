@@ -384,9 +384,9 @@ pub(super) fn keep_order<T, K: PartialEq>(kept: &mut Vec<K>, ranked: Vec<T>, key
 
 fn shortcut_hint() -> &'static str {
     if os() == nsh_core::platform::Os::MacOs {
-        "\u{2318}0 for Just chat \u{00b7} \u{2318}1 to \u{2318}5 picks a project"
+        "\u{2318}0 for no project \u{00b7} \u{2318}1 to \u{2318}5 picks a project"
     } else {
-        "Ctrl+0 for Just chat \u{00b7} Ctrl+1 to Ctrl+5 picks a project"
+        "Ctrl+0 for no project \u{00b7} Ctrl+1 to Ctrl+5 picks a project"
     }
 }
 

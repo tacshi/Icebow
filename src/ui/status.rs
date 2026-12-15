@@ -558,7 +558,7 @@ fn tile(name: Option<&SharedString>, side: f32) -> View {
                     .text_color(ink),
             )
         }
-        None => tile.bg(|| theme().muted).text_color(|| theme().muted_foreground).child(icon(Icon::Chat, side * 0.6)),
+        None => tile.bg(|| theme().muted).text_color(|| theme().muted_foreground).child(icon(Icon::Agent, side * 0.6)),
     }
 }
 

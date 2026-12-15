@@ -434,7 +434,7 @@ fn what_is_said_becomes_a_session_that_runs_to_its_last_sentence() -> Result<(),
     app.wait_for("Nothing here yet")?;
     say(&mut app, "Tidy the changelog")?;
     app.wait_for("Tidy the changelog")?;
-    app.wait_for("Just chat")?;
+    app.wait_for("No project")?;
     app.wait_for("Reading what you asked >> nth=0")?;
     app.wait_for("Finding none connected yet >> nth=0")?;
     app.wait_for("text:/^Nothing was done: no agent is connected/")?;
@@ -1817,7 +1817,7 @@ fn a_session_holding_a_claim_says_what_it_holds_in_the_list() -> Result<(), Stri
     let bench = Bench::new("claim");
     let _host = computer(&bench.home, true);
     let mut app = bench.app(PANES);
-    app.wait_for("label:Where: Just chat")?;
+    app.wait_for("label:Where: No project")?;
     say(&mut app, r#"and hold on: use alton.claim {"what":"iOS  simulator","why":"Running the UI tests"}"#)?;
     app.wait_for("id:inbox >> label:/, holds iOS simulator, scripted_agent$/")?;
     app.wait_for("id:inbox >> text:/^\u{00b7} holds iOS simulator$/")?;
