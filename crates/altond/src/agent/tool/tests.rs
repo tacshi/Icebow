@@ -206,7 +206,12 @@ fn the_draw_call_is_known_as_each_installed_adapter_told_it() {
         "sessionUpdate": "tool_call", "toolCallId": "call_oc_1", "name": "alton_draw",
         "status": "pending", "kind": "other", "title": "alton_draw", "rawInput": drawn
     });
-    for told in [&claude_0_113, &codex_2_12, &antigravity_1_5_20, &opencode_2_5] {
+    let gemini_cli = json!({
+        "sessionUpdate": "tool_call", "toolCallId": "call_gem_1",
+        "status": "pending", "kind": "other", "title": "Draw a circle",
+        "_meta": { "gemini-cli": { "mcp": { "server_name": "alton", "tool_name": "draw" } } }
+    });
+    for told in [&claude_0_113, &codex_2_12, &antigravity_1_5_20, &opencode_2_5, &gemini_cli] {
         assert_eq!(own(told), Some("Drawing\u{2026}"), "{told}");
     }
     assert_eq!(own(&json!({ "title": "alton: draw" })), Some("Drawing\u{2026}"));
@@ -221,7 +226,7 @@ fn the_draw_call_is_known_as_each_installed_adapter_told_it() {
     assert_eq!(auto_allow(&json!({ "title": "alton/draw" })), None);
     assert_eq!(auto_allow(&json!({ "title": "alton: draw" })), None);
     assert_eq!(auto_allow(&json!({ "title": "alton_draw" })), None);
-    for told in [&claude_0_113, &codex_2_12, &antigravity_1_5_20, &opencode_2_5] {
+    for told in [&claude_0_113, &codex_2_12, &antigravity_1_5_20, &opencode_2_5, &gemini_cli] {
         assert_eq!(auto_allow(told), Some("Drawing\u{2026}"), "{told}");
     }
 }

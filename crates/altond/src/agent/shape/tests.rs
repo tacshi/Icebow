@@ -2415,3 +2415,301 @@ fn opencode_shell_subagent_todowrite_question_and_child_session_steps_parse_clea
     let Shown::Step { text, .. } = &child_shell[0] else { panic!("child shell") };
     assert_eq!(text, "Explore: Run ls -la");
 }
+
+#[test]
+fn other_acp_providers_pi_amp_omp_gemini_and_copilot_shape_cleanly() {
+    let mut turn = Turn::default();
+
+    // Pi (`pi-acp`): incremental chunks via `_meta.terminal_output.data`, and `oldText`/`newText` edits.
+    turn.shown(&json!({
+        "sessionUpdate": "tool_call",
+        "toolCallId": "pi_sh",
+        "title": "cargo check",
+        "kind": "execute",
+        "status": "in_progress",
+        "rawInput": { "command": "cargo check" },
+        "_meta": { "terminal_info": { "terminal_id": "pi_sh", "cwd": "/repo" } }
+    }));
+    turn.shown(&json!({
+        "sessionUpdate": "tool_call_update",
+        "toolCallId": "pi_sh",
+        "status": "in_progress",
+        "_meta": { "terminal_output": { "terminal_id": "pi_sh", "data": "Compiling a\n" } }
+    }));
+    let pi_done = turn.shown(&json!({
+        "sessionUpdate": "tool_call_update",
+        "toolCallId": "pi_sh",
+        "status": "completed",
+        "_meta": {
+            "terminal_output": { "terminal_id": "pi_sh", "data": "Finished\n" },
+            "terminal_exit": { "terminal_id": "pi_sh", "exit_code": 0 }
+        }
+    }));
+    let Shown::Step { detail: Some(detail), .. } = &pi_done[0] else { panic!("pi bash") };
+    assert_eq!(detail.output.as_deref(), Some("Compiling a\nFinished"));
+    assert_eq!(detail.exit_code, Some(0));
+
+    let pi_edit = turn.shown(&json!({
+        "sessionUpdate": "tool_call",
+        "toolCallId": "pi_edit",
+        "title": "edit",
+        "kind": "edit",
+        "status": "completed",
+        "rawInput": { "path": "src/lib.rs", "oldText": "a\n", "newText": "a\nb\n" }
+    }));
+    let Shown::Step { text, detail: Some(detail), .. } = &pi_edit[0] else { panic!("pi edit") };
+    assert_eq!(text, "Edit src/lib.rs +1");
+    assert_eq!(detail.kind, Some(StepKind::Edit));
+
+    // Amp (`amp-acp`): colon-prefixed titles (`Bash: ...`, `read_file: ...`, `create_file: ...`, `WebFetch: ...`),
+    // `old_str`/`new_str`, and `mcp__*` sent with `kind: "fetch"` must still classify as StepKind::Tool.
+    let amp_bash = turn.shown(&json!({
+        "sessionUpdate": "tool_call",
+        "toolCallId": "amp_1",
+        "name": "Bash",
+        "title": "Bash: git status",
+        "kind": "execute",
+        "status": "completed",
+        "rawInput": { "cmd": "git status" }
+    }));
+    assert_eq!(new_step_texts(&amp_bash), ["Run git status"]);
+
+    let amp_read = turn.shown(&json!({
+        "sessionUpdate": "tool_call",
+        "toolCallId": "amp_2",
+        "name": "read_file",
+        "title": "read_file: src/main.rs",
+        "kind": "read",
+        "status": "completed",
+        "rawInput": { "path": "src/main.rs" }
+    }));
+    assert_eq!(new_step_texts(&amp_read), ["Read src/main.rs"]);
+
+    let amp_edit = turn.shown(&json!({
+        "sessionUpdate": "tool_call",
+        "toolCallId": "amp_3",
+        "name": "edit_file",
+        "title": "edit_file: src/main.rs",
+        "kind": "edit",
+        "status": "completed",
+        "rawInput": { "path": "src/main.rs", "old_str": "old\n", "new_str": "new1\nnew2\n" }
+    }));
+    assert_eq!(new_step_texts(&amp_edit), ["Edit src/main.rs +2 -1"]);
+
+    let amp_fetch = turn.shown(&json!({
+        "sessionUpdate": "tool_call",
+        "toolCallId": "amp_4",
+        "name": "WebFetch",
+        "title": "WebFetch: https://example.com",
+        "kind": "fetch",
+        "status": "completed",
+        "rawInput": { "url": "https://example.com" }
+    }));
+    assert_eq!(new_step_texts(&amp_fetch), ["Fetch https://example.com"]);
+
+    let amp_mcp = turn.shown(&json!({
+        "sessionUpdate": "tool_call",
+        "toolCallId": "amp_5",
+        "name": "mcp__linear__list_issues",
+        "title": "mcp__linear__list_issues",
+        "kind": "fetch",
+        "status": "completed"
+    }));
+    let Shown::Step { detail: Some(detail), .. } = &amp_mcp[0] else { panic!("amp mcp") };
+    assert_eq!(detail.kind, Some(StepKind::Tool));
+
+    // OMP (`omp acp`): `"$ "` execute prefix, `_meta.intent`, `skill://` internal URLs (no broken file chip), `todo`.
+    let omp_bash = turn.shown(&json!({
+        "sessionUpdate": "tool_call",
+        "toolCallId": "omp_1",
+        "name": "bash",
+        "title": "$ ls -la",
+        "kind": "execute",
+        "status": "completed",
+        "rawInput": { "command": "ls -la" }
+    }));
+    assert_eq!(new_step_texts(&omp_bash), ["Run ls -la"]);
+
+    let omp_intent = turn.shown(&json!({
+        "sessionUpdate": "tool_call",
+        "toolCallId": "omp_2",
+        "name": "bash",
+        "title": "$ cargo test --workspace",
+        "kind": "execute",
+        "status": "completed",
+        "rawInput": { "command": "cargo test --workspace" },
+        "_meta": { "intent": "Run workspace tests" }
+    }));
+    assert_eq!(new_step_texts(&omp_intent), ["Run workspace tests"]);
+
+    let omp_skill = turn.shown(&json!({
+        "sessionUpdate": "tool_call",
+        "toolCallId": "omp_3",
+        "name": "read",
+        "title": "skill://react",
+        "kind": "read",
+        "status": "completed",
+        "rawInput": { "path": "skill://react" }
+    }));
+    let Shown::Step { text, detail: Some(detail), .. } = &omp_skill[0] else { panic!("omp skill") };
+    assert_eq!(text, "Load skill react");
+    assert_eq!(detail.kind, Some(StepKind::Read));
+    assert_eq!(detail.file, None, "skill:// URI must not create a broken file chip");
+
+    let omp_todo = turn.shown(&json!({
+        "sessionUpdate": "tool_call",
+        "toolCallId": "omp_4",
+        "name": "todo",
+        "title": "todo",
+        "kind": "think",
+        "status": "completed"
+    }));
+    let Shown::Step { text, detail: Some(detail), .. } = &omp_todo[0] else { panic!("omp todo") };
+    assert_eq!(text, "Update todos");
+    assert_eq!(detail.kind, Some(StepKind::Plan));
+
+    // Gemini CLI (`gemini --acp`): `_meta["gemini-cli"]["mcp"]` classifies as StepKind::Tool.
+    let gemini_mcp = turn.shown(&json!({
+        "sessionUpdate": "tool_call",
+        "toolCallId": "gem_1",
+        "title": "Search issues",
+        "kind": "other",
+        "status": "completed",
+        "_meta": { "gemini-cli": { "mcp": { "server_name": "linear", "tool_name": "search" } } }
+    }));
+    let Shown::Step { detail: Some(detail), .. } = &gemini_mcp[0] else { panic!("gemini mcp") };
+    assert_eq!(detail.kind, Some(StepKind::Tool));
+}
+
+#[test]
+fn latest_codex_claude_and_antigravity_tool_shapes_parse_cleanly() {
+    let mut turn = Turn::default();
+
+    // Codex `CollabAgentReporter` camelCase tools (`spawnAgent`, `sendInput`, `wait`, `closeAgent`, `resumeAgent`).
+    let spawn = turn.shown(&json!({
+        "sessionUpdate": "tool_call",
+        "toolCallId": "cx_spawn",
+        "title": "spawnAgent",
+        "kind": "other",
+        "status": "in_progress",
+        "rawInput": {
+            "prompt": "Audit auth routes\nCheck token refresh.",
+            "senderThreadId": "t_root",
+            "receiverThreadIds": ["t_sub_1"]
+        }
+    }));
+    let Shown::Step { text, detail: Some(detail), .. } = &spawn[0] else { panic!("codex spawnAgent") };
+    assert_eq!(text, "Subagent \u{00b7} Audit auth routes");
+    assert_eq!(detail.kind, Some(StepKind::Subagent));
+
+    let msg = turn.shown(&json!({
+        "sessionUpdate": "tool_call",
+        "toolCallId": "cx_msg",
+        "title": "sendInput",
+        "kind": "other",
+        "status": "completed",
+        "rawInput": { "prompt": "Also check OAuth", "receiverThreadIds": ["t_sub_1"] }
+    }));
+    let Shown::Step { text, detail: Some(detail), .. } = &msg[0] else { panic!("codex sendInput") };
+    assert_eq!(text, "Message subagent");
+    assert_eq!(detail.kind, Some(StepKind::Subagent));
+
+    let wait = turn.shown(&json!({
+        "sessionUpdate": "tool_call",
+        "toolCallId": "cx_wait",
+        "title": "wait",
+        "kind": "other",
+        "status": "completed",
+        "rawInput": { "receiverThreadIds": ["t_sub_1"] }
+    }));
+    let Shown::Step { text, detail: Some(detail), .. } = &wait[0] else { panic!("codex wait") };
+    assert_eq!(text, "Wait for subagents");
+    assert_eq!(detail.kind, Some(StepKind::Subagent));
+
+    // Codex `SubagentActivityReporter` classifies as StepKind::Subagent instead of generic Other.
+    let act = turn.shown(&json!({
+        "sessionUpdate": "tool_call",
+        "toolCallId": "cx_act",
+        "title": "Start subagent auditor",
+        "kind": "other",
+        "status": "in_progress",
+        "rawInput": { "agentThreadId": "t_sub_2", "agentPath": "/root/auditor", "activityKind": "started" }
+    }));
+    let Shown::Step { text, detail: Some(detail), .. } = &act[0] else { panic!("codex subagent activity") };
+    assert_eq!(text, "Start subagent auditor");
+    assert_eq!(detail.kind, Some(StepKind::Subagent));
+
+    // Codex `WebSearchReporter` uses `kind: "search"` and should classify as StepKind::Web.
+    let web = turn.shown(&json!({
+        "sessionUpdate": "tool_call",
+        "toolCallId": "cx_web",
+        "title": "Web search: rust acp",
+        "kind": "search",
+        "status": "completed",
+        "rawInput": { "type": "webSearch", "query": "rust acp" }
+    }));
+    let Shown::Step { detail: Some(detail), .. } = &web[0] else { panic!("codex web search") };
+    assert_eq!(detail.kind, Some(StepKind::Web));
+
+    // Claude Code `Skill`, `AskUserQuestion`, `SendMessage`, `TaskList`, `TaskStop`, `Monitor`, `PowerShell`.
+    let claude_skill = turn.shown(&json!({
+        "sessionUpdate": "tool_call",
+        "toolCallId": "cl_skill",
+        "name": "Skill",
+        "title": "Load skill: commit",
+        "kind": "other",
+        "status": "completed",
+        "rawInput": { "skill": "commit" }
+    }));
+    let Shown::Step { text, detail: Some(detail), .. } = &claude_skill[0] else { panic!("claude skill") };
+    assert_eq!(text, "Load skill commit");
+    assert_eq!(detail.kind, Some(StepKind::Read));
+
+    let claude_ask = turn.shown(&json!({
+        "sessionUpdate": "tool_call",
+        "toolCallId": "cl_ask",
+        "name": "AskUserQuestion",
+        "title": "Asking for your input",
+        "kind": "other",
+        "status": "in_progress"
+    }));
+    assert!(!claude_ask.iter().any(|item| matches!(item, Shown::Step { .. })), "{claude_ask:?}");
+
+    let claude_msg = turn.shown(&json!({
+        "sessionUpdate": "tool_call",
+        "toolCallId": "cl_msg",
+        "name": "SendMessage",
+        "title": "SendMessage",
+        "kind": "other",
+        "status": "completed",
+        "rawInput": { "to": "researcher", "message": "Check tests" }
+    }));
+    let Shown::Step { text, detail: Some(detail), .. } = &claude_msg[0] else { panic!("claude SendMessage") };
+    assert_eq!(text, "Message subagent \u{00b7} researcher");
+    assert_eq!(detail.kind, Some(StepKind::Subagent));
+
+    let claude_tasks = turn.shown(&json!({
+        "sessionUpdate": "tool_call",
+        "toolCallId": "cl_tasks",
+        "name": "TaskList",
+        "title": "List tasks",
+        "kind": "think",
+        "status": "completed"
+    }));
+    let Shown::Step { detail: Some(detail), .. } = &claude_tasks[0] else { panic!("claude TaskList") };
+    assert_eq!(detail.kind, Some(StepKind::Plan));
+
+    // Antigravity `schedule` maps to StepKind::Automation with a clean label.
+    let agy_timer = turn.shown(&json!({
+        "sessionUpdate": "tool_call",
+        "toolCallId": "ag_sched",
+        "name": "schedule",
+        "title": "Run schedule",
+        "kind": "other",
+        "status": "completed",
+        "rawInput": { "DurationSeconds": 60, "Prompt": "Check build" }
+    }));
+    let Shown::Step { text, detail: Some(detail), .. } = &agy_timer[0] else { panic!("agy schedule") };
+    assert_eq!(text, "Set a timer");
+    assert_eq!(detail.kind, Some(StepKind::Automation));
+}

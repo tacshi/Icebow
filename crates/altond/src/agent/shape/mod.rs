@@ -257,7 +257,7 @@ fn is_todo_tool_call(update: &Value, known_todo: bool) -> bool {
         return true;
     }
     let name = update["name"].as_str().unwrap_or_default().trim();
-    if name == "update_steps" || name.eq_ignore_ascii_case("todowrite") {
+    if matches!(name, "update_steps" | "todo_write" | "update_todo") || name.eq_ignore_ascii_case("todowrite") {
         return true;
     }
     let title = update["title"].as_str().unwrap_or_default().trim();
@@ -266,7 +266,7 @@ fn is_todo_tool_call(update: &Value, known_todo: bool) -> bool {
         .and_then(|prefix| title.strip_prefix(prefix)?.strip_prefix(": "))
         .unwrap_or(title)
         .trim();
-    bare.eq_ignore_ascii_case("todowrite")
+    bare.eq_ignore_ascii_case("todowrite") || matches!(bare, "todo_write" | "update_todo")
 }
 
 fn todo_entries_from_call(update: &Value) -> Option<Vec<Value>> {

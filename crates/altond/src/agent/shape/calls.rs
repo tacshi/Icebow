@@ -44,6 +44,7 @@ pub(super) struct Call {
     brief: Option<String>,
     is_skill: bool,
     skill: Option<String>,
+    is_web_search: bool,
     suppressed: bool,
     subagent: bool,
     subagent_meta: Option<StepSubagent>,
@@ -245,7 +246,7 @@ impl Call {
             return Some("Writing a plan\u{2026}");
         }
         let tool = self.effective_tool();
-        if matches!(tool, "ask_question" | "question") {
+        if matches!(tool, "ask_question" | "AskUserQuestion" | "question") {
             return None;
         }
         if is_guardian_call(self) {
@@ -258,11 +259,11 @@ impl Call {
             return Some("Loading skill\u{2026}");
         }
         match tool {
-            "invoke_subagent" | "Agent" | "Task" | "task" | "subagent" | "spawn_agent" => {
+            "invoke_subagent" | "Agent" | "Task" | "task" | "subagent" | "spawn_agent" | "spawnAgent" => {
                 return Some("Starting a subagent\u{2026}");
             }
             "run_workflow" => return Some("Starting a workflow\u{2026}"),
-            "manage_subagents" => return Some("Checking on subagents\u{2026}"),
+            "manage_subagents" | "ListAgents" => return Some("Checking on subagents\u{2026}"),
             "webfetch" | "web_fetch" | "WebFetch" | "fetch_url" | "read_url_content" => {
                 return Some("Fetching\u{2026}");
             }
@@ -336,8 +337,10 @@ impl Call {
         if let Some(changes) = diff_changes(update, &tool_name, &self.kind) {
             self.changes = Some(changes);
         }
-        let described =
-            ["description", "Description", "toolSummary"].into_iter().find_map(|key| update["rawInput"][key].as_str());
+        let described = ["description", "Description", "toolSummary"]
+            .into_iter()
+            .find_map(|key| update["rawInput"][key].as_str())
+            .or_else(|| update["_meta"]["intent"].as_str());
         if let Some(purpose) = described.filter(|said| !said.trim().is_empty()) {
             self.purpose = Some(purpose.to_owned());
         }
@@ -349,9 +352,15 @@ impl Call {
             }
             None => {}
         }
-        if is_opencode_question_call(update, &tool_name, &self.kind) {
+        if is_question_tool_call(update, &tool_name, &self.kind) {
             self.suppressed = true;
             self.shown = true;
+        }
+        if is_codex_web_search(update, self.bare_title()) {
+            self.is_web_search = true;
+        }
+        if is_codex_subagent_activity(update) {
+            self.subagent = true;
         }
         if let Some(sub) = super::subagent::describe(update, &self.name, self.bare_title()) {
             self.subagent = true;
@@ -427,18 +436,29 @@ impl Call {
             self.exit_code = Some(code);
         }
         let chunk_is_skill = match &chunk {
-            Some(OutputChunk::Append(text) | OutputChunk::Replace(text)) => looks_like_skill_output(text),
+            Some(OutputChunk::Append(text) | OutputChunk::Replace(text) | OutputChunk::TerminalOutput(text)) => {
+                looks_like_skill_output(text)
+            }
             None => false,
         };
-        if tool_name.eq_ignore_ascii_case("skill") || chunk_is_skill || looks_like_skill_output(&self.output) {
+        let uri_skill = self.read.as_deref().and_then(skill_uri_name).or_else(|| skill_uri_name(self.bare_title()));
+        if tool_name.eq_ignore_ascii_case("skill")
+            || uri_skill.is_some()
+            || chunk_is_skill
+            || looks_like_skill_output(&self.output)
+        {
             self.is_skill = true;
         }
         if self.is_skill {
             let sample = match &chunk {
-                Some(OutputChunk::Append(text) | OutputChunk::Replace(text)) => text.as_str(),
+                Some(OutputChunk::Append(text) | OutputChunk::Replace(text) | OutputChunk::TerminalOutput(text)) => {
+                    text.as_str()
+                }
                 None => self.output.as_str(),
             };
-            if let Some(skill) = extract_skill_name(update, &self.title, self.child_prefix.as_deref(), sample) {
+            if let Some(skill) =
+                uri_skill.or_else(|| extract_skill_name(update, &self.title, self.child_prefix.as_deref(), sample))
+            {
                 self.skill = Some(skill);
             }
         }
@@ -447,6 +467,18 @@ impl Call {
                 self.output.push_str(&delta);
                 if self.is_skill && looks_like_skill_output(&self.output) {
                     self.output = strip_skill_content_tags(&self.output);
+                }
+                if self.output.len() > MAX_STEP_OUTPUT * 2 {
+                    let (capped, _) = cap_output(&self.output);
+                    self.output = capped;
+                    self.output_cut = true;
+                }
+            }
+            Some(OutputChunk::TerminalOutput(chunk_text)) => {
+                if !self.output.is_empty() && chunk_text.starts_with(&self.output) {
+                    self.output = chunk_text;
+                } else {
+                    self.output.push_str(&chunk_text);
                 }
                 if self.output.len() > MAX_STEP_OUTPUT * 2 {
                     let (capped, _) = cap_output(&self.output);
@@ -583,6 +615,14 @@ fn antigravity_purpose(update: &Value) -> Option<Option<String>> {
             }
             _ => None,
         },
+        "schedule" => {
+            let label = if update["rawInput"]["CronExpression"].as_str().is_some_and(|s| !s.trim().is_empty()) {
+                "Set a recurring schedule"
+            } else {
+                "Set a timer"
+            };
+            Some(Some(label.to_owned()))
+        }
         "ask_question" => Some(None),
         _ => None,
     }
@@ -618,11 +658,52 @@ fn is_generic_shell_title(title: &str) -> bool {
         || title.eq_ignore_ascii_case("terminal")
         || title.eq_ignore_ascii_case("bash")
         || title.eq_ignore_ascii_case("shell")
+        || title.eq_ignore_ascii_case("exec")
+        || title.eq_ignore_ascii_case("eval")
+        || title.eq_ignore_ascii_case("powershell")
+        || title.eq_ignore_ascii_case("shell_command")
+        || title.eq_ignore_ascii_case("code_exec")
         || title.eq_ignore_ascii_case("run_command")
+        || title.eq_ignore_ascii_case("run_shell_command")
         || title.eq_ignore_ascii_case("manage_task")
 }
 
-fn is_opencode_question_call(update: &Value, tool_name: &str, kind: &str) -> bool {
+/// Strips redundant shell prefixes from execute titles (`"$ ls -la"` from OMP, `"Bash: ls -la"` /
+/// `"shell_command: ls -la"` from Amp).
+fn clean_execute_title<'a>(title: &'a str, name: &str) -> &'a str {
+    let trimmed = title.trim();
+    if let Some(rest) = trimmed.strip_prefix("$ ").map(str::trim).filter(|s| !s.is_empty()) {
+        return rest;
+    }
+    if let Some((prefix, rest)) = trimmed.split_once(": ")
+        && (is_generic_shell_title(prefix) || (!name.is_empty() && prefix.trim().eq_ignore_ascii_case(name.trim())))
+        && !rest.trim().is_empty()
+    {
+        return rest.trim();
+    }
+    trimmed
+}
+
+/// Whether `path` uses a non-file URI scheme (such as OMP's `skill://`, `help://`, `proc://`, or
+/// `https://`), which is not a local filesystem path.
+fn has_non_file_uri_scheme(path: &str) -> bool {
+    let Some((scheme, _)) = path.trim().split_once("://") else {
+        return false;
+    };
+    !scheme.is_empty()
+        && !scheme.eq_ignore_ascii_case("file")
+        && scheme.bytes().all(|b| b.is_ascii_alphanumeric() || matches!(b, b'+' | b'-' | b'.'))
+}
+
+fn skill_uri_name(raw: &str) -> Option<String> {
+    let rest = raw.trim().strip_prefix("skill://")?.trim().trim_matches('/');
+    (!rest.is_empty()).then(|| rest.to_owned())
+}
+
+fn is_question_tool_call(update: &Value, tool_name: &str, kind: &str) -> bool {
+    if tool_name == "AskUserQuestion" {
+        return true;
+    }
     if !tool_name.eq_ignore_ascii_case("question") {
         return false;
     }
@@ -630,6 +711,18 @@ fn is_opencode_question_call(update: &Value, tool_name: &str, kind: &str) -> boo
         return true;
     }
     matches!(kind, "" | "other") && update["rawInput"].as_object().is_none_or(serde_json::Map::is_empty)
+}
+
+fn is_codex_web_search(update: &Value, bare_title: &str) -> bool {
+    update["rawInput"]["type"] == "webSearch"
+        || bare_title.starts_with("Web search:")
+        || bare_title == "Web search"
+        || bare_title.starts_with("Open page:")
+        || bare_title.starts_with("Find in page")
+}
+
+fn is_codex_subagent_activity(update: &Value) -> bool {
+    update["rawInput"]["agentThreadId"].is_string() && update["rawInput"]["activityKind"].is_string()
 }
 
 fn looks_like_skill_output(text: &str) -> bool {
@@ -674,6 +767,7 @@ fn extract_skill_name(update: &Value, title: &str, child_prefix: Option<&str>, o
     let bare = strip_child_prefix(title.trim(), child_prefix).trim();
     if let Some(rest) = bare
         .strip_prefix("Loaded skill:")
+        .or_else(|| bare.strip_prefix("Load skill:"))
         .or_else(|| bare.strip_prefix("Load skill "))
         .or_else(|| bare.strip_prefix("loaded skill:"))
     {
@@ -742,14 +836,19 @@ fn is_bare_file_tool_title(title: &str, name: &str) -> bool {
         "read"
             | "read_file"
             | "read_many_files"
+            | "view"
             | "view_file"
             | "edit"
             | "edit_file"
             | "multiedit"
             | "multi_edit"
+            | "str_replace"
+            | "str_replace_editor"
+            | "str_replace_based_edit_tool"
             | "write"
             | "write_file"
             | "write_to_file"
+            | "create"
             | "create_file"
             | "append_file"
             | "patch"
@@ -761,6 +860,7 @@ fn is_bare_file_tool_title(title: &str, name: &str) -> bool {
             | "move_file"
             | "rename_file"
             | "grep"
+            | "ast_grep"
             | "glob"
             | "search"
             | "find"
@@ -850,14 +950,16 @@ fn is_web_tool(tool_name: &str) -> bool {
 /// The verb for a file operation whose ACP title says only `File …` or a bare tool name.
 fn file_verb(name: &str, kind: &str, append: bool, writes: bool, patches: bool) -> Option<&'static str> {
     match name {
-        "read_file" | "read_many_files" | "view_file" | "view_file_outline" | "view_code_item" | "read" | "Read" => {
-            Some("Read")
-        }
+        "read_file" | "read_many_files" | "view" | "view_file" | "view_file_outline" | "view_code_item" | "read"
+        | "Read" => Some("Read"),
         "edit_file"
         | "replace_file_content"
         | "multi_replace_file_content"
         | "multi_edit"
         | "multiedit"
+        | "str_replace"
+        | "str_replace_editor"
+        | "str_replace_based_edit_tool"
         | "apply_patch"
         | "replace"
         | "patch"
@@ -866,7 +968,7 @@ fn file_verb(name: &str, kind: &str, append: bool, writes: bool, patches: bool) 
         | "MultiEdit"
         | "NotebookEdit" => Some("Edit"),
         "append_file" => Some("Append"),
-        "write_file" | "write_to_file" | "create_file" | "write" | "Write" => {
+        "write_file" | "write_to_file" | "create_file" | "create" | "write" | "Write" => {
             Some(if append { "Append" } else { "Write" })
         }
         "delete_file" | "remove_file" | "delete" => Some("Delete"),
@@ -884,6 +986,7 @@ fn file_verb(name: &str, kind: &str, append: bool, writes: bool, patches: bool) 
         | "search"
         | "find"
         | "grep"
+        | "ast_grep"
         | "Glob"
         | "Grep"
         | "LS"
@@ -960,16 +1063,18 @@ fn call_file_count(call: &Value) -> usize {
 }
 
 /// Whether `call`'s `rawInput` carries diff/patch targets (`Target`, `Edits`, `old_string`,
-/// `oldString`, `edits`, or `patchText`).
+/// `oldString`, `old_str`, `oldText`, `edits`, or `patchText`).
 fn patches_file(call: &Value) -> bool {
     let input = &call["rawInput"];
-    ["Target", "Edits", "old_string", "oldString", "edits", "patchText"].iter().any(|k| !input[k].is_null())
+    ["Target", "Edits", "old_string", "oldString", "old_str", "oldText", "edits", "patchText"]
+        .iter()
+        .any(|k| !input[k].is_null())
 }
 
 /// Whether `call`'s `rawInput` carries whole-file content without diff targets.
 fn writes_whole_file(call: &Value) -> bool {
     let input = &call["rawInput"];
-    let has_content = input["Content"].is_string() || input["content"].is_string();
+    let has_content = input["Content"].is_string() || input["content"].is_string() || input["text"].is_string();
     has_content && !patches_file(call)
 }
 
@@ -1000,6 +1105,27 @@ fn format_file_title(
                 let file = match path.filter(|_| climbs) {
                     Some(path) => homely(path, crate::projects::home_dir().as_deref()),
                     None => named.to_owned(),
+                };
+                return Some(format!("{verb} {file}"));
+            }
+            // Colon-prefixed tool titles from Amp (`read_file: src/main.rs`) and OMP (`edit: src/main.rs`).
+            if let Some(verb) = verb
+                && let Some((prefix, rest)) = title.split_once(": ")
+                && is_bare_file_tool_title(prefix, name)
+                && !rest.trim().is_empty()
+            {
+                let rest = rest.trim();
+                if verb == "Search" {
+                    let label = search_verb(if !name.is_empty() { name } else { prefix });
+                    return Some(match query.map(str::trim).filter(|q| !q.is_empty()) {
+                        Some(q) => format!("{label} {q}"),
+                        None => format!("{label} {rest}"),
+                    });
+                }
+                let climbs = rest.starts_with("../") || rest.starts_with("..\\");
+                let file = match path.filter(|_| climbs) {
+                    Some(path) => homely(path, crate::projects::home_dir().as_deref()),
+                    None => rest.to_owned(),
                 };
                 return Some(format!("{verb} {file}"));
             }
@@ -1160,9 +1286,13 @@ fn diff_changes(update: &Value, name: &str, kind: &str) -> Option<(usize, usize)
         }
     }
     let input = &update["rawInput"];
-    for (list, old_key, new_key) in
-        [("Edits", "Target", "Replacement"), ("edits", "old_string", "new_string"), ("edits", "oldString", "newString")]
-    {
+    for (list, old_key, new_key) in [
+        ("Edits", "Target", "Replacement"),
+        ("edits", "old_string", "new_string"),
+        ("edits", "oldString", "newString"),
+        ("edits", "old_str", "new_str"),
+        ("edits", "oldText", "newText"),
+    ] {
         if let Some(edits) = input[list].as_array().filter(|edits| !edits.is_empty()) {
             let (mut added, mut removed, mut any) = (0, 0, false);
             for edit in edits {
@@ -1178,7 +1308,13 @@ fn diff_changes(update: &Value, name: &str, kind: &str) -> Option<(usize, usize)
             }
         }
     }
-    for (old_key, new_key) in [("Target", "Replacement"), ("old_string", "new_string"), ("oldString", "newString")] {
+    for (old_key, new_key) in [
+        ("Target", "Replacement"),
+        ("old_string", "new_string"),
+        ("oldString", "newString"),
+        ("old_str", "new_str"),
+        ("oldText", "newText"),
+    ] {
         if let (Some(old), Some(new)) = (input[old_key].as_str(), input[new_key].as_str()) {
             return Some(line_changes(old, new));
         }
@@ -1206,8 +1342,12 @@ fn diff_changes(update: &Value, name: &str, kind: &str) -> Option<(usize, usize)
     {
         return Some(counts);
     }
-    let writes = matches!(name, "write_file" | "write_to_file" | "write" | "Write") || kind == "edit";
-    if writes && let Some(content) = input["Content"].as_str().or_else(|| input["content"].as_str()) {
+    let writes =
+        matches!(name, "write_file" | "write_to_file" | "create_file" | "create" | "write" | "Write") || kind == "edit";
+    if writes
+        && let Some(content) =
+            input["Content"].as_str().or_else(|| input["content"].as_str()).or_else(|| input["text"].as_str())
+    {
         return Some((lines_of(content).len(), 0));
     }
     None
@@ -1330,7 +1470,8 @@ fn input_u32(update: &Value, keys: &[&str]) -> Option<u32> {
 }
 
 fn call_command(update: &Value, tool_name: &str, verb: Option<&str>, kind: &str) -> Option<String> {
-    if let Some(cmd) = input_str(update, &["command", "CommandLine", "cmd", "script"]) {
+    if let Some(cmd) = input_str(update, &["command", "CommandLine", "cmd", "shell_command", "shellCommand", "script"])
+    {
         return Some(cmd.to_owned());
     }
     if verb == Some("Search") {
@@ -1414,6 +1555,9 @@ fn call_file(update: &Value, name: &str, kind: &str, append: bool, writes: bool,
                 (files.len() == 1).then(|| files.into_iter().next()).flatten()
             })?;
     let clean = raw_path.strip_prefix(r"\\?\").unwrap_or(&raw_path).to_owned();
+    if has_non_file_uri_scheme(&clean) {
+        return None;
+    }
     Some(StepFile { path: clean, lines: call_lines(update) })
 }
 
@@ -1479,9 +1623,13 @@ fn format_diff_preview(old: &str, new: &str) -> String {
 
 fn diff_preview_from_input(update: &Value) -> Option<String> {
     let input = &update["rawInput"];
-    for (list, old_key, new_key) in
-        [("Edits", "Target", "Replacement"), ("edits", "old_string", "new_string"), ("edits", "oldString", "newString")]
-    {
+    for (list, old_key, new_key) in [
+        ("Edits", "Target", "Replacement"),
+        ("edits", "old_string", "new_string"),
+        ("edits", "oldString", "newString"),
+        ("edits", "old_str", "new_str"),
+        ("edits", "oldText", "newText"),
+    ] {
         if let Some(edits) = input[list].as_array().filter(|edits| !edits.is_empty()) {
             let mut blocks = Vec::new();
             for edit in edits {
@@ -1497,7 +1645,13 @@ fn diff_preview_from_input(update: &Value) -> Option<String> {
             }
         }
     }
-    for (old_key, new_key) in [("Target", "Replacement"), ("old_string", "new_string"), ("oldString", "newString")] {
+    for (old_key, new_key) in [
+        ("Target", "Replacement"),
+        ("old_string", "new_string"),
+        ("oldString", "newString"),
+        ("old_str", "new_str"),
+        ("oldText", "newText"),
+    ] {
         if let (Some(old), Some(new)) = (input[old_key].as_str(), input[new_key].as_str()) {
             let preview = format_diff_preview(old, new);
             if !preview.is_empty() {
@@ -1526,6 +1680,7 @@ fn parse_exit_code_preamble(text: &str) -> (Option<i32>, &str) {
 enum OutputChunk {
     Append(String),
     Replace(String),
+    TerminalOutput(String),
 }
 
 fn extract_output(update: &Value, is_read: bool) -> (Option<OutputChunk>, Option<i32>) {
@@ -1548,7 +1703,7 @@ fn extract_output(update: &Value, is_read: bool) -> (Option<OutputChunk>, Option
     if let Some(full) = meta["terminal_output"]["data"].as_str()
         && !full.is_empty()
     {
-        return (Some(OutputChunk::Replace(strip_ansi(full))), exit_code);
+        return (Some(OutputChunk::TerminalOutput(strip_ansi(full))), exit_code);
     }
     if is_read {
         return (None, exit_code);
@@ -1642,7 +1797,7 @@ fn call_detail(call: &Call) -> Option<StepDetail> {
             if call.kind != "execute" {
                 return None;
             }
-            let title = call.bare_title();
+            let title = clean_execute_title(call.bare_title(), &call.name);
             (!is_generic_shell_title(title)).then(|| title.to_owned())
         })
     };
@@ -1693,7 +1848,10 @@ fn call_detail(call: &Call) -> Option<StepDetail> {
 }
 
 fn is_mcp_call(update: &Value, name: &str, title: &str) -> bool {
-    if update["_meta"]["is_mcp_tool_call"] == true || update["_meta"]["jetbrains"]["air"]["mcp"].is_object() {
+    if update["_meta"]["is_mcp_tool_call"] == true
+        || update["_meta"]["jetbrains"]["air"]["mcp"].is_object()
+        || update["_meta"]["gemini-cli"]["mcp"].is_object()
+    {
         return true;
     }
     if matches!(name, "call_mcp_tool" | "read_resource" | "list_resources" | "list_mcp_resources" | "read_mcp_resource")
@@ -1732,7 +1890,10 @@ fn call_kind(call: &Call) -> Option<StepKind> {
     if call.is_skill || tool.eq_ignore_ascii_case("skill") {
         return Some(StepKind::Read);
     }
-    if call.kind == "fetch" || is_web_tool(tool) {
+    if call.is_mcp {
+        return Some(StepKind::Tool);
+    }
+    if call.kind == "fetch" || call.is_web_search || is_web_tool(tool) {
         return Some(StepKind::Web);
     }
     if let Some(verb) = file_verb(tool, &call.kind, call.append, call.writes, call.patches) {
@@ -1742,21 +1903,23 @@ fn call_kind(call: &Call) -> Option<StepKind> {
             _ => StepKind::Edit,
         });
     }
+    match tool {
+        "run_command" | "run_shell_command" | "Bash" | "bash" | "shell" | "shell_command" | "code_exec" | "exec"
+        | "eval" | "powershell" | "PowerShell" | "terminal" | "execute_command" | "command_status"
+        | "send_command_input" | "manage_task" | "Monitor" | "cd" => return Some(StepKind::Command),
+        "ToolSearch" => return Some(StepKind::Search),
+        "write_plan" | "update_plan" | "update_steps" | "TodoWrite" | "todowrite" | "todo_write" | "update_todo"
+        | "todo" | "todoread" | "TaskCreate" | "TaskUpdate" | "TaskList" | "TaskGet" | "ExitPlanMode"
+        | "EnterPlanMode" => {
+            return Some(StepKind::Plan);
+        }
+        "schedule" => return Some(StepKind::Automation),
+        _ => {}
+    }
     match call.kind.as_str() {
         "execute" => return Some(StepKind::Command),
         "think" => return Some(StepKind::Think),
         _ => {}
-    }
-    match tool {
-        "run_command" | "Bash" | "bash" | "shell" | "terminal" | "execute_command" | "command_status"
-        | "send_command_input" | "manage_task" | "cd" => return Some(StepKind::Command),
-        "ToolSearch" => return Some(StepKind::Search),
-        "write_plan" | "update_plan" | "update_steps" | "TodoWrite" | "todowrite" | "todoread" | "TaskCreate"
-        | "TaskUpdate" | "ExitPlanMode" | "EnterPlanMode" => return Some(StepKind::Plan),
-        _ => {}
-    }
-    if call.is_mcp {
-        return Some(StepKind::Tool);
     }
     if call.command.is_some() {
         return Some(StepKind::Command);
@@ -1764,12 +1927,22 @@ fn call_kind(call: &Call) -> Option<StepKind> {
     None
 }
 
-fn format_opencode_tool_title(call: &Call, bare_title: &str) -> Option<String> {
+fn format_provider_tool_title(call: &Call, bare_title: &str) -> Option<String> {
     let tool = call.effective_tool();
     if call.is_skill || tool.eq_ignore_ascii_case("skill") {
         return Some(match call.skill.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
             Some(name) => format!("Load skill {name}"),
             None => "Load skill".to_owned(),
+        });
+    }
+    if let Some((prefix, rest)) = bare_title.split_once(": ")
+        && is_web_tool(prefix.trim())
+        && !rest.trim().is_empty()
+    {
+        let rest = rest.trim();
+        return Some(match prefix.trim().to_ascii_lowercase().as_str() {
+            "webfetch" | "web_fetch" | "fetch_url" | "read_url_content" => format!("Fetch {rest}"),
+            _ => format!("Web search {rest}"),
         });
     }
     let bare_is_tool = bare_title.is_empty() || bare_title.eq_ignore_ascii_case(tool);
@@ -1789,6 +1962,7 @@ fn format_opencode_tool_title(call: &Call, bare_title: &str) -> Option<String> {
             Some(path) => format!("cd {}", homely(path, crate::projects::home_dir().as_deref())),
             None => "cd".to_owned(),
         }),
+        "todo" => Some("Update todos".to_owned()),
         "todoread" => Some("Read todos".to_owned()),
         "wait" => Some("Wait for background work".to_owned()),
         "cancel" => Some("Cancel background work".to_owned()),
@@ -1807,8 +1981,8 @@ fn step(call: &Call) -> Option<String> {
     }
     let words = match (&call.purpose, call.kind.as_str()) {
         (Some(purpose), _) => purpose.clone(),
-        (None, "execute") => format!("Run {title}"),
-        (None, _) => format_opencode_tool_title(call, title)
+        (None, "execute") => format!("Run {}", clean_execute_title(title, &call.name)),
+        (None, _) => format_provider_tool_title(call, title)
             .or_else(|| {
                 format_file_title(
                     Some(title),

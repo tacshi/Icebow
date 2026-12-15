@@ -243,7 +243,9 @@ fn mcp_tool_title_matches(title: Option<&str>, tool: &str) -> bool {
 }
 
 fn own_inner(call: &Value, strict: bool, lookup: fn(&str) -> Option<&'static str>) -> Option<&'static str> {
-    if let Some(found) = from_mcp_pair(&call["_meta"]["jetbrains"]["air"]["mcp"], lookup) {
+    if let Some(found) = from_mcp_pair(&call["_meta"]["jetbrains"]["air"]["mcp"], lookup)
+        .or_else(|| from_mcp_pair(&call["_meta"]["gemini-cli"]["mcp"], lookup))
+    {
         return Some(found);
     }
     let is_mcp = call["_meta"]["is_mcp_tool_call"] == true;

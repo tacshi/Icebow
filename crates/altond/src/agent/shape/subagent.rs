@@ -205,7 +205,8 @@ fn is_background_launch(update: &Value) -> bool {
 
 fn has_agent_wait_ids(update: &Value) -> bool {
     for container in [&update["rawInput"], &update["args"]] {
-        if container["ids"].is_array() || container["agent_ids"].is_array() {
+        if container["ids"].is_array() || container["agent_ids"].is_array() || container["receiverThreadIds"].is_array()
+        {
             return true;
         }
     }
@@ -216,9 +217,11 @@ fn has_agent_wait_ids(update: &Value) -> bool {
 pub(super) fn describe(update: &Value, name: &str, title: &str) -> Option<Subagent> {
     let tool = canonical_tool(name, title);
     match tool {
-        "invoke_subagent" | "Agent" | "Task" | "task" | "subagent" | "dispatch_agent" | "spawn_agent" => {
+        "invoke_subagent" | "Agent" | "Task" | "task" | "subagent" | "dispatch_agent" | "spawn_agent"
+        | "spawnAgent" => {
             let role_like = input_str(update, &["Role", "role", "description", "Description", "name", "Name"]);
-            let async_launch = matches!(tool, "invoke_subagent" | "spawn_agent") || is_background_launch(update);
+            let async_launch =
+                matches!(tool, "invoke_subagent" | "spawn_agent" | "spawnAgent") || is_background_launch(update);
             Some(Subagent {
                 label: spawn_label(update),
                 fallback: "Start subagent",
@@ -242,11 +245,11 @@ pub(super) fn describe(update: &Value, name: &str, title: &str) -> Option<Subage
                 close: None,
             })
         }
-        "send_message" | "send_input" => {
-            let recipient = input_str(update, &["Recipient", "recipient", "name", "Name", "target"])
+        "send_message" | "SendMessage" | "send_input" | "sendInput" => {
+            let recipient = input_str(update, &["Recipient", "recipient", "to", "name", "Name", "target"])
                 .filter(|r| !looks_like_opaque_id(r));
             let label = recipient.map(|r| format!("Message subagent \u{00b7} {r}"));
-            let brief = input_str(update, &["Message", "message", "input", "Input"]).map(str::to_owned);
+            let brief = input_str(update, &["Message", "message", "input", "Input", "prompt"]).map(str::to_owned);
             Some(Subagent {
                 label,
                 fallback: "Message subagent",
@@ -257,9 +260,18 @@ pub(super) fn describe(update: &Value, name: &str, title: &str) -> Option<Subage
                 close: None,
             })
         }
-        "manage_subagents" => {
+        "resumeAgent" | "resume_agent" => Some(Subagent {
+            label: Some("Resume subagent".to_owned()),
+            fallback: "Resume subagent",
+            brief: input_str(update, &["prompt", "Prompt"]).map(str::to_owned),
+            detail: None,
+            is_poll: false,
+            async_launch: false,
+            close: None,
+        }),
+        "manage_subagents" | "ListAgents" => {
             let action = input_str(update, &["Action", "action"]);
-            let is_poll = !matches!(action, Some("kill" | "kill_all"));
+            let is_poll = tool == "ListAgents" || !matches!(action, Some("kill" | "kill_all"));
             let close = match action {
                 Some("kill_all") => Some(SubagentClose::AllSubagents),
                 Some("kill") => {
@@ -285,10 +297,13 @@ pub(super) fn describe(update: &Value, name: &str, title: &str) -> Option<Subage
                 close,
             })
         }
-        "close_agent" => {
-            let ids = input_str(update, &["id", "agent_id", "agentId", "conversationId"])
-                .map(|id| vec![id.to_owned()])
-                .unwrap_or_default();
+        "close_agent" | "closeAgent" | "TaskStop" => {
+            let mut ids = input_str_list(update, &["receiverThreadIds", "ids", "agent_ids"]);
+            if ids.is_empty()
+                && let Some(id) = input_str(update, &["id", "agent_id", "agentId", "task_id", "conversationId"])
+            {
+                ids.push(id.to_owned());
+            }
             let close = Some(if ids.is_empty() { SubagentClose::AllSubagents } else { SubagentClose::Ids(ids) });
             Some(Subagent {
                 label: Some("Stop subagent".to_owned()),
@@ -301,7 +316,7 @@ pub(super) fn describe(update: &Value, name: &str, title: &str) -> Option<Subage
             })
         }
         "wait" if has_agent_wait_ids(update) => {
-            let ids = input_str_list(update, &["ids", "agent_ids"]);
+            let ids = input_str_list(update, &["ids", "agent_ids", "receiverThreadIds"]);
             let close = (!ids.is_empty()).then_some(SubagentClose::Ids(ids));
             Some(Subagent {
                 label: Some("Wait for subagents".to_owned()),
