@@ -19,7 +19,10 @@ impl Host {
         match update {
             Update::Link(link) => self.hear_link(link),
             Update::Transport(transport) => self.transport.set(transport),
-            Update::Host(name) => self.host_name.set(Some(name.into())),
+            Update::Host(name) => {
+                self.host_name.set(Some(name.into()));
+                self.mark_cache_dirty();
+            }
             Update::Home(home) => self.home.set(Some(home)),
             Update::ShowsScreen(shows) => self.shows_screen.set(shows),
             Update::ScreenControl(control) => self.screen_control.set(control),
@@ -349,6 +352,7 @@ impl Host {
             self.sessions.set(sessions);
             self.sessions_heard.set(true);
         });
+        self.mark_cache_dirty();
         if self.connected() && self.flush_drafts_after_snapshot.replace(false) {
             self.flush_dirty_drafts();
         }
@@ -376,6 +380,7 @@ impl Host {
             steps_sig.set(Some(steps));
             self.bump_timeline_rev(&session);
         });
+        self.mark_cache_dirty();
     }
 
     fn hear_printed(&self, printed: Printed) {
@@ -811,9 +816,7 @@ impl Host {
     }
 
     fn clear_unloaded_views(&self, why: &str) {
-        if self.looking.with_untracked(|looking| {
-            looking.as_ref().is_some_and(|l| l.waiting() && l.size().is_none())
-        }) {
+        if self.looking.with_untracked(|looking| looking.as_ref().is_some_and(|l| l.waiting() && l.size().is_none())) {
             let msg = SharedString::from(why.to_owned());
             self.looking.update(|looking| looking.iter_mut().for_each(|looking| looking.refuse(msg.clone())));
         }

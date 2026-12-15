@@ -143,17 +143,23 @@ fn fallback_agents_filters_unavailable_and_ranks_healthiest_first() {
 
 #[test]
 fn unified_sessions_list_title_clears_when_any_paired_computer_is_connected() {
-    assert_eq!(list_away_for(&[], false), None);
-    assert_eq!(list_away_for(&[Link::Unreachable], false), Some(("Connecting\u{2026}", true)));
-    assert_eq!(list_away_for(&[Link::Unreachable, Link::Connected], false), None);
-    assert_eq!(list_away_for(&[Link::Unreachable, Link::Connecting], false), Some(("Connecting\u{2026}", true)));
+    assert_eq!(list_away_for(&[], false, false), None);
+    assert_eq!(list_away_for(&[Link::Unreachable], false, false), Some(("Connecting\u{2026}", true)));
+    assert_eq!(list_away_for(&[Link::Unreachable], false, true), Some(("Offline", false)));
+    assert_eq!(list_away_for(&[Link::Unreachable, Link::Connected], false, false), None);
+    assert_eq!(list_away_for(&[Link::Unreachable, Link::Connecting], false, false), Some(("Connecting\u{2026}", true)));
+    assert_eq!(list_away_for(&[Link::Unreachable, Link::Unreachable], false, true), Some(("Offline", false)));
     assert_eq!(
-        list_away_for(&[Link::Unreachable, Link::Lost("gone".into())], false),
+        list_away_for(&[Link::Unreachable, Link::Lost("gone".into())], false, false),
         Some(("Connecting\u{2026}", true))
     );
-    assert_eq!(list_away_for(&[Link::Lost("a".into()), Link::Lost("b".into())], false), Some(("Disconnected", false)));
-    assert_eq!(list_away_for(&[Link::NoHost], false), Some(("Starting\u{2026}", true)));
-    assert_eq!(list_away_for(&[Link::NoHost], true), Some(("Not running", false)));
+    assert_eq!(list_away_for(&[Link::Unreachable, Link::Lost("gone".into())], false, true), Some(("Offline", false)));
+    assert_eq!(
+        list_away_for(&[Link::Lost("a".into()), Link::Lost("b".into())], false, false),
+        Some(("Disconnected", false))
+    );
+    assert_eq!(list_away_for(&[Link::NoHost], false, false), Some(("Starting\u{2026}", true)));
+    assert_eq!(list_away_for(&[Link::NoHost], true, false), Some(("Not running", false)));
 }
 
 #[test]
@@ -677,9 +683,15 @@ fn unreachable_host_shows_loading_state_and_quiet_offline_peer_strip() -> Result
     cfg.environment.reduce_motion = true;
     let mut app = Headless::start(cfg).map_err(|e| e.to_string())?;
 
-    // 1. Cold launch with unreachable paired computers shows the calm loading screen (never "Out of reach").
+    // 1. Cold launch with unreachable paired computers shows the calm loading screen (never "Out of reach"),
+    //    and shows only ONE "Connecting" indicator across the whole screen (not repeated in top bar or peer rows).
     app.wait_for("id:connecting-notice")?;
     app.wait_for("text:/Connecting to your computers/")?;
+    assert_eq!(
+        app.screen().count("text:/Connecting/")?,
+        1,
+        "must show only a single Connecting headline rather than repeating Connecting in top bar and peer rows"
+    );
     assert_eq!(
         app.screen().count("text:/out of reach/i")?,
         0,
@@ -691,9 +703,10 @@ fn unreachable_host_shows_loading_state_and_quiet_offline_peer_strip() -> Result
         "recovery action must stay hidden until grace period settles"
     );
 
-    // 2. Once settled past grace period, recovery hint + action gently appear.
+    // 2. Once settled past grace period, peer rows quietly show Offline and recovery hint + action gently appear.
     app.press("id:trigger-settle-all")?;
     app.wait_for("text:/Add another computer/")?;
+    assert_eq!(app.screen().count("text:Offline")?, 2, "both settled peers should show quiet Offline labels");
 
     // 3. When RockyMac connects while Studio PC stays unreachable, Sessions list shows quiet peer strip.
     app.press("id:trigger-connect-mac")?;
@@ -712,5 +725,77 @@ fn unreachable_host_shows_loading_state_and_quiet_offline_peer_strip() -> Result
         "offline peer strip must disappear once all paired computers connect"
     );
 
+    Ok(())
+}
+
+#[test]
+fn phone_cold_launch_with_cached_sessions_skips_connecting_wall() -> Result<(), String> {
+    use alton_client::{Link, Update};
+    use alton_proto::{SessionId, SessionState, SessionSummary};
+    use nsh_core::{
+        geometry::{Points, Size},
+        prelude::*,
+    };
+    use nsh_engine::{EngineConfig, Root};
+    use nsh_testing::Headless;
+
+    use super::inbox::gone;
+    use crate::desk::Desk;
+
+    #[component]
+    fn PhoneCachedLaunchHarness() -> impl IntoElement {
+        nsh_core::element::desktop::window().id("main").open(true).content(|| {
+            let root = std::env::temp_dir().join(format!("alton-phone-cached-launch-{}", std::process::id()));
+            let mac_home = root.join("mac");
+            let pc_home = root.join("pc");
+            let _ = std::fs::remove_dir_all(&root);
+            let _ = std::fs::create_dir_all(&mac_home);
+            let _ = std::fs::create_dir_all(&pc_home);
+
+            let desk = Desk::test_with_homes(&[mac_home.clone(), pc_home.clone()]);
+            let hosts = untracked(|| desk.hosts());
+            let (mac, pc) = (hosts[0], hosts[1]);
+
+            // Both computers are still connecting/unreachable, but RockyMac already hydrated a cached session.
+            mac.hear_for_test(Update::Host("RockyMac".into()));
+            mac.hear_for_test(Update::Link(Link::Unreachable));
+            mac.hear_for_test(Update::Sessions(vec![SessionSummary {
+                title: "Cached iPhone Session".into(),
+                projects: vec!["Alton".into()],
+                state: SessionState::Done,
+                settled: false,
+                updated_ms: 5_000,
+                created_ms: 1_000,
+                since_ms: 4_000,
+                turns: 1,
+                agent: "Antigravity".into(),
+                ..gone(&SessionId("w42".into()))
+            }]));
+            pc.hear_for_test(Update::Host("ROCKYPC".into()));
+            pc.hear_for_test(Update::Link(Link::Unreachable));
+
+            let dir_to_clean = root.clone();
+            cleanup(move || {
+                mac.end();
+                pc.end();
+                let _ = std::fs::remove_dir_all(&dir_to_clean);
+            });
+
+            view().flex_1().child(super::sessions(desk))
+        })
+    }
+
+    let mut cfg = EngineConfig::new(Root::of::<PhoneCachedLaunchHarness>());
+    cfg.viewport = Size::new(Points(390.0), Points(844.0));
+    cfg.environment.reduce_motion = true;
+    let mut app = Headless::start(cfg).map_err(|e| e.to_string())?;
+
+    // Cached session is immediately visible and full-screen connecting wall never appears.
+    app.wait_for("text:Cached iPhone Session")?;
+    assert_eq!(
+        app.screen().count("id:connecting-notice")?,
+        0,
+        "full-page connecting notice must not appear when cached sessions are available"
+    );
     Ok(())
 }

@@ -682,3 +682,141 @@ fn reconcile_pending_layer_bounds_prevents_stale_snapback_and_clears_on_confirm_
     rex::reconcile_pending_layer_bounds(&mut pending, &mut docked, 1100.0);
     assert!(pending.is_empty());
 }
+
+#[test]
+fn remote_host_hydrates_local_cache_on_cold_start_and_clears_on_unpair() -> Result<(), String> {
+    use alton_client::{By, Link, Step, Update};
+    use nsh_core::prelude::*;
+    use nsh_engine::{EngineConfig, Root};
+    use nsh_testing::Headless;
+
+    #[component]
+    fn CacheHydrationHarness() -> impl IntoElement {
+        let home = std::env::temp_dir().join(format!("alton-host-hydrate-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&home);
+        std::fs::create_dir_all(&home).unwrap();
+
+        let host_id = HostId("c".repeat(64));
+        alton_link::pair_with(&home, &host_id, &["127.0.0.1:4433".into()], "RockyMac").unwrap();
+
+        let sid = SessionId("w77".into());
+        let cached_summary = SessionSummary {
+            id: sid.clone(),
+            title: "Cached session".into(),
+            asked: None,
+            projects: vec!["Alton".into()],
+            state: SessionState::Done,
+            says: "All done.".into(),
+            updated_ms: 5_000,
+            settled: false,
+            next: None,
+            request: None,
+            changes: None,
+            handed: None,
+            attached: None,
+            chosen: Vec::new(),
+            held: Vec::new(),
+            agent: "Antigravity".into(),
+            agents: Vec::new(),
+            since_ms: 4_000,
+            turns: 1,
+            archived: false,
+            created_ms: 1_000,
+            tasks: Vec::new(),
+            ci: None,
+            forks: false,
+            worktree_branch: None,
+            claims: Vec::new(),
+            links: Vec::new(),
+            plugin_links: Vec::new(),
+            pr_watch: None,
+            paused: None,
+            from: None,
+            role: None,
+            pinned: false,
+            context_usage: None,
+            draft: None,
+            recovery: None,
+            project_paths: Vec::new(),
+        };
+        let cached_project = Project {
+            id: ProjectId("p1".into()),
+            name: "Alton".into(),
+            path: "/code/Alton".into(),
+            repository: true,
+            branch: None,
+            github: false,
+            github_repo: None,
+            added_ms: 100,
+        };
+        let cached_step = Step {
+            text: "Cached reply".into(),
+            by: By::AgentSaid,
+            about: Vec::new(),
+            from: None,
+            drawn: None,
+            canvas: None,
+            plugin_card: None,
+            role: None,
+            spawned: None,
+            compacted: None,
+            detail: None,
+            files: Vec::new(),
+            mentions: Vec::new(),
+            todos: Vec::new(),
+            at: 2_000,
+            seq: 1,
+            point: None,
+        };
+        let mut steps = HashMap::new();
+        steps.insert(sid.clone(), vec![cached_step]);
+        let snap = cache::build_snapshot(
+            Some(host_id.clone()),
+            Some("RockyMac".into()),
+            vec![cached_summary.clone()],
+            vec![cached_project],
+            None,
+            &steps,
+        );
+        let guard = AtomicU64::new(1);
+        cache::save_if_current(&home, &snap, &guard, 1);
+
+        let shown = signal(home.clone());
+        let shared = Shared::new(shown);
+        let host = Host::start_test_with_cache(Place::Elsewhere { home: home.clone(), code: None }, shared);
+
+        // Immediately hydrated before any network connection.
+        assert!(!host.connected());
+        assert!(!host.sessions_heard());
+        assert_eq!(host.host_name().as_deref(), Some("RockyMac"));
+        assert!(host.has_sessions());
+        assert_eq!(host.sessions().len(), 1);
+        assert_eq!(host.sessions()[0].title, "Cached session");
+        assert_eq!(host.projects().len(), 1);
+        assert!(!host.is_syncing_steps(&cached_summary), "cached timeline skips loading state");
+
+        // Live snapshot replaces cached sessions cleanly and marks sessions_heard = true.
+        host.hear_for_test(Update::Link(Link::Connected));
+        host.hear_for_test(Update::Sessions(vec![SessionSummary {
+            title: "Live session".into(),
+            ..cached_summary.clone()
+        }]));
+        assert!(host.sessions_heard());
+        assert_eq!(host.sessions()[0].title, "Live session");
+
+        // Unpairing clears in-memory state and removes the disk cache file.
+        host.hear_for_test(Update::Link(Link::Unpaired));
+        assert!(!host.has_sessions());
+        assert_eq!(cache::load(&home, Some(&host_id)), None);
+
+        host.end();
+        let _ = std::fs::remove_dir_all(&home);
+        view().child(text("hydrated-ok"))
+    }
+
+    let mut cfg = EngineConfig::new(Root::of::<CacheHydrationHarness>());
+    cfg.environment.reduce_motion = true;
+    let mut app = Headless::start(cfg).map_err(|e| e.to_string())?;
+    app.wait_for("text:hydrated-ok")?;
+    Ok(())
+}

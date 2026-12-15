@@ -4,6 +4,7 @@ use alton_proto::{
     PluginSummary, PluginUpdatePreview, Point, PreviewCommand, Project, SessionId, SessionSummary, Shell, Simulator,
     SimulatorPicture, TerminalId,
 };
+use serde::{Deserialize, Serialize};
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Link {
@@ -15,14 +16,14 @@ pub enum Link {
     Lost(String),
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct CanvasRef {
     pub producer: String,
     pub id: String,
     pub rev: u64,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct PluginCardRef {
     pub plugin: String,
     pub card_id: String,
@@ -32,7 +33,7 @@ pub struct PluginCardRef {
     pub actions: Vec<PluginCardAction>,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct RoleRef {
     pub handle: String,
     pub label: String,
@@ -41,7 +42,7 @@ pub struct RoleRef {
 }
 
 /// A child session started from this session via `start_session`.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct SpawnedRef {
     pub child: SessionId,
     pub computer: String,
@@ -53,7 +54,7 @@ pub struct SpawnedRef {
 }
 
 /// A context compaction event folded in-place by `id` in the session timeline.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct CompactionRef {
     pub id: String,
     pub status: CompactionStatus,
@@ -64,28 +65,41 @@ pub struct CompactionRef {
     pub error: Option<String>,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Step {
     pub text: String,
     pub by: By,
+    #[serde(default)]
     pub about: Vec<alton_proto::Quote>,
+    #[serde(default)]
     pub from: Option<String>,
+    #[serde(default)]
     pub drawn: Option<String>,
+    #[serde(default)]
     pub canvas: Option<CanvasRef>,
+    #[serde(default)]
     pub plugin_card: Option<PluginCardRef>,
+    #[serde(default)]
     pub role: Option<RoleRef>,
+    #[serde(default)]
     pub spawned: Option<SpawnedRef>,
+    #[serde(default)]
     pub compacted: Option<CompactionRef>,
+    #[serde(default)]
     pub detail: Option<alton_proto::StepDetail>,
+    #[serde(default)]
     pub files: Vec<HandedFile>,
+    #[serde(default)]
     pub mentions: Vec<alton_proto::Mention>,
+    #[serde(default)]
     pub todos: Vec<alton_proto::Todo>,
     pub at: u64,
     pub seq: u64,
+    #[serde(default)]
     pub point: Option<Point>,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub enum By {
     CompletionReview {
         answer: u64,

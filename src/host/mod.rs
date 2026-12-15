@@ -2,6 +2,10 @@ use std::{
     collections::{HashMap, HashSet},
     path::PathBuf,
     rc::Rc,
+    sync::{
+        Arc,
+        atomic::{AtomicU64, Ordering},
+    },
     time::Duration,
 };
 
@@ -372,8 +376,12 @@ fn handle_lifecycle(host: Host, client: Stored<Client>, away: Stored<bool>, behi
         Lifecycle::Background => {
             away.with(|away| *away = true);
             behind.with(|behind| *behind = true);
+            host.flush_cache_now();
         }
-        Lifecycle::Inactive => behind.with(|behind| *behind = true),
+        Lifecycle::Inactive => {
+            behind.with(|behind| *behind = true);
+            host.flush_cache_now();
+        }
         Lifecycle::Active => {
             if away.replace(false) {
                 if !untracked(|| host.connected()) {
@@ -788,6 +796,9 @@ pub(crate) struct Host {
     offline_settled: Signal<bool>,
     offline_gen: Stored<u64>,
     offline_timer_enabled: bool,
+    cache_enabled: bool,
+    cache_dirty: Stored<bool>,
+    cache_gen: Stored<Arc<AtomicU64>>,
     transport: Signal<Option<alton_client::Transport>>,
     sessions: Signal<Vec<SessionSummary>>,
     session_by_id: Stored<HashMap<SessionId, Signal<Option<SessionSummary>>>>,
@@ -919,19 +930,41 @@ impl Eq for Host {}
 
 impl Host {
     pub(crate) fn start(place: Place, shared: Shared) -> Self {
-        Self::start_inner(place, shared, true)
+        let cache_enabled = matches!(place, Place::Elsewhere { .. });
+        Self::start_inner(place, shared, true, cache_enabled)
     }
 
     #[cfg(test)]
     pub(crate) fn start_test(place: Place, shared: Shared) -> Self {
-        Self::start_inner(place, shared, false)
+        Self::start_inner(place, shared, false, false)
     }
 
-    fn start_inner(place: Place, shared: Shared, listen: bool) -> Self {
+    #[cfg(test)]
+    pub(crate) fn start_test_with_cache(place: Place, shared: Shared) -> Self {
+        Self::start_inner(place, shared, false, true)
+    }
+
+    fn start_inner(place: Place, shared: Shared, listen: bool, cache_enabled: bool) -> Self {
         let root_owner = stored(None);
         let (root, host) = create_root(|| {
             let (heard, updates) = tokio::sync::mpsc::unbounded_channel();
             let elsewhere = matches!(place, Place::Elsewhere { .. });
+            let paired_now = elsewhere && alton_link::paired(place.home());
+            let cached = if cache_enabled && paired_now {
+                cache::load(place.home(), alton_link::host_of(place.home()).as_ref())
+            } else {
+                None
+            };
+            let (cached_name, initial_sessions, initial_projects, initial_steps_map) = match cached {
+                Some(c) => (c.host_name, c.sessions, c.projects, c.steps),
+                None => (None, Vec::new(), Vec::new(), HashMap::new()),
+            };
+            let initial_host_name: Option<SharedString> = cached_name
+                .or_else(|| paired_now.then(|| alton_link::host_name(place.home())).flatten())
+                .map(SharedString::from);
+            let initial_session_ids: HashSet<SessionId> = initial_sessions.iter().map(|s| s.id.clone()).collect();
+            let initial_steps: HashMap<SessionId, Signal<Option<Vec<Step>>>> =
+                initial_steps_map.into_iter().map(|(id, steps)| (id, signal(Some(steps)))).collect();
             let client = Client::connect(place.host(), move |update| {
                 let _ = heard.send(update);
             });
@@ -951,13 +984,16 @@ impl Host {
                 offline_settled: signal(false),
                 offline_gen: stored(0),
                 offline_timer_enabled: listen,
+                cache_enabled,
+                cache_dirty: stored(false),
+                cache_gen: stored(Arc::new(AtomicU64::new(0))),
                 transport: signal(None),
-                sessions: signal(Vec::new()),
+                sessions: signal(initial_sessions),
                 session_by_id: stored(HashMap::new()),
-                session_ids: signal(HashSet::new()),
+                session_ids: signal(initial_session_ids),
                 sessions_heard: signal(false),
                 flush_drafts_after_snapshot: stored(false),
-                projects: signal(Vec::new()),
+                projects: signal(initial_projects),
                 chosen: signal(Vec::new()),
                 chosen_used: signal(false),
                 agent: signal(None),
@@ -978,7 +1014,7 @@ impl Host {
                 kept: signal(None),
                 found: signal(None),
                 patched: signal(None),
-                steps: stored(HashMap::new()),
+                steps: stored(initial_steps),
                 fleeting: stored(HashMap::new()),
                 timeline_rev: stored(HashMap::new()),
                 sent_along: signal(HashMap::new()),
@@ -1019,7 +1055,7 @@ impl Host {
                 asking_at_computer: signal(false),
                 activity: signal(HostActivity::default()),
                 pushes: signal(false),
-                host_name: signal(None),
+                host_name: signal(initial_host_name),
                 home: signal(None),
                 shows_screen: signal(false),
                 screen_control: signal(false),
@@ -1117,11 +1153,73 @@ impl Host {
     }
 
     fn forget(&self) {
+        self.clear_cache();
         batch(|| {
             self.forget_sessions_and_drafts();
             self.forget_views_and_files();
             self.forget_host_state();
         });
+    }
+
+    pub(super) fn mark_cache_dirty(self) {
+        if !self.cache_enabled || self.ended.get_untracked() || !self.sessions_heard.get_untracked() {
+            return;
+        }
+        self.cache_dirty.replace(true);
+        let next_gen = self.cache_gen.with(|g| g.fetch_add(1, Ordering::AcqRel).wrapping_add(1));
+        set_timeout(cache::CACHE_WRITE_DEBOUNCE, move || {
+            self.flush_cache_if_current(next_gen);
+        });
+    }
+
+    fn flush_cache_if_current(self, expected_gen: u64) {
+        if !self.cache_enabled || self.cache_dirty.try_with(|d| *d) != Some(true) {
+            return;
+        }
+        let still_current = self.cache_gen.try_with(|g| g.load(Ordering::Acquire) == expected_gen) == Some(true);
+        if still_current && !self.ended.get_untracked() {
+            self.write_cache_async(expected_gen);
+        }
+    }
+
+    pub(crate) fn flush_cache_now(self) {
+        if !self.cache_enabled || self.ended.get_untracked() || !self.cache_dirty.get() {
+            return;
+        }
+        let next_gen = self.cache_gen.with(|g| g.fetch_add(1, Ordering::AcqRel).wrapping_add(1));
+        self.write_cache_async(next_gen);
+    }
+
+    fn write_cache_async(self, write_gen: u64) {
+        self.cache_dirty.replace(false);
+        let home = self.place().home().clone();
+        let host_name = self.host_name.get_untracked().map(|s| s.to_string());
+        let sessions = self.sessions.get_untracked();
+        let projects = self.projects.get_untracked();
+        let open_session = self.open.get_untracked();
+        let steps: HashMap<SessionId, Vec<Step>> = self.steps.with(|all| {
+            all.iter().filter_map(|(id, sig)| sig.with_untracked(|s| s.clone()).map(|s| (id.clone(), s))).collect()
+        });
+        let guard = self.cache_gen.with(|g| Arc::clone(g));
+        self.task(async move {
+            let _ = off_thread(move || {
+                let host_id = alton_link::host_of(&home);
+                if host_id.is_none() {
+                    return;
+                }
+                let snap = cache::build_snapshot(host_id, host_name, sessions, projects, open_session.as_ref(), &steps);
+                cache::save_if_current(&home, &snap, &guard, write_gen);
+            })
+            .await;
+        });
+    }
+
+    fn clear_cache(self) {
+        self.cache_dirty.replace(false);
+        self.cache_gen.with(|g| g.fetch_add(1, Ordering::AcqRel));
+        if self.elsewhere {
+            cache::clear(self.place().home());
+        }
     }
 
     fn forget_sessions_and_drafts(&self) {
@@ -1232,6 +1330,7 @@ impl Host {
         }
         self.chosen.update(|chosen| chosen.retain(|id| projects.iter().any(|project| project.id == *id)));
         self.projects.set(projects);
+        self.mark_cache_dirty();
     }
 
     fn task(&self, task: impl std::future::Future<Output = ()> + 'static) {
@@ -1999,6 +2098,7 @@ pub(crate) struct IncomingPreviewCommand {
     pub command: alton_proto::PreviewCommand,
 }
 
+mod cache;
 mod hear;
 mod pictures;
 mod rex;

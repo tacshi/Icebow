@@ -227,17 +227,11 @@ where
                 untracked(|| {
                     let count = items.len();
                     let list = items.into_iter().enumerate().fold(view().w_full(), |col, (idx, (name, is_settled))| {
-                        let status = if is_settled {
-                            label("Offline", Type::Meta).text_color(|| theme().muted_foreground).into_element()
-                        } else {
+                        let status = is_settled.then(|| {
                             view()
-                                .flex_row()
-                                .items_center()
-                                .gap_1p5()
-                                .child(status::muted_ring(11.0))
-                                .child(label("Connecting", Type::Meta).text_color(|| theme().muted_foreground))
-                                .into_element()
-                        };
+                                .flex_shrink_0()
+                                .child(label("Offline", Type::Meta).text_color(|| theme().muted_foreground))
+                        });
                         let row = view()
                             .flex_row()
                             .items_center()
@@ -266,7 +260,7 @@ where
                                             .text_color(|| theme().foreground),
                                     ),
                             )
-                            .child(view().flex_shrink_0().child(status));
+                            .child(status);
                         col.child(row)
                     });
                     list.into_element()
