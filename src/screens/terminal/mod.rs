@@ -18,9 +18,9 @@ use crate::{
     terminal::{Across, Divider, Shells, Slot, Start, TabHead, Way},
     ui::{
         BarButton, Corner, INSTANT, Icon, Ink, LineField, MinimapPulse, NavFocusable, SwipeRule, TerminalDockTab,
-        TerminalMiniPane, Type, corner, icon_of, ink, label, panes, small_icon_button, swipe_committed, swipe_exit,
-        swipe_spring, system_menu, terminal_minimap_hud, terminal_stack_icon, terminal_tab_dock, terminal_tab_switcher,
-        tool_button,
+        TerminalMiniPane, Type, corner, icon_of, ink, label, panes, sized_icon_button, small_icon_button,
+        swipe_committed, swipe_exit, swipe_spring, system_menu, terminal_minimap_hud, terminal_stack_icon,
+        terminal_tab_dock, terminal_tab_switcher, tool_button,
     },
 };
 
@@ -613,26 +613,32 @@ fn machine_picker(desk: Desk, active: Memo<Host>, on_pick: Rc<dyn Fn(Host)>) -> 
                 )
             }
         };
+        let desktop = is_desktop();
         let trigger = crate::ui::pressable()
             .flex_row()
             .items_center()
-            .gap_1()
-            .h(px(HEAD - 10.0))
-            .px_2()
-            .max_w(px(150.0))
+            .gap(px(if desktop { 4.0 } else { 6.0 }))
+            .h(px(if desktop { HEAD - 10.0 } else { 34.0 }))
+            .px(px(if desktop { 8.0 } else { 10.0 }))
+            .max_w(px(if desktop { 150.0 } else { 170.0 }))
             .overflow_hidden()
             .rounded(|| corner(Corner::Small))
             .bg(|| theme().muted.opacity(0.6))
             .text_color(|| theme().foreground)
             .hover(|s| s.bg(|| theme().muted))
             .accessibility_label(move || Some(SharedString::from(format!("Terminal computer: {}", active_name()))))
-            .child(view().flex_shrink_0().child(icon_of(|| Icon::Computer, 12.0)))
-            .child(label(active_name, Type::Meta).number_of_lines(1).flex_shrink(1.0).min_w(px(0.0)))
+            .child(view().flex_shrink_0().child(icon_of(move || Icon::Computer, if desktop { 12.0 } else { 14.0 })))
+            .child(
+                label(active_name, if desktop { Type::Meta } else { Type::Step })
+                    .number_of_lines(1)
+                    .flex_shrink(1.0)
+                    .min_w(px(0.0)),
+            )
             .child(
                 view()
                     .flex_shrink_0()
                     .text_color(|| theme().muted_foreground)
-                    .child(icon_of(|| Icon::ChevronDown, 11.0)),
+                    .child(icon_of(move || Icon::ChevronDown, if desktop { 11.0 } else { 12.0 })),
             );
         if !is_desktop() {
             let items = move || {
@@ -751,12 +757,12 @@ fn leading_bar(desk: Desk, active_host: Memo<Host>, on_pick: Rc<dyn Fn(Host)>) -
                     .min_w(px(0.0))
                     .items_center()
                     .gap_1p5()
-                    .h(px(HEAD - 4.0))
-                    .px_1p5()
+                    .h(px(36.0))
+                    .px_2()
                     .rounded(|| corner(Corner::Small))
                     .child(terminal_stack_icon(active_glyph, tab_count))
                     .child(
-                        label(active_title, Type::Meta)
+                        label(active_title, Type::Step)
                             .font_weight(FontWeight::MEDIUM)
                             .number_of_lines(1)
                             .flex_shrink(1.0)
@@ -766,7 +772,7 @@ fn leading_bar(desk: Desk, active_host: Memo<Host>, on_pick: Rc<dyn Fn(Host)>) -
                         view()
                             .flex_shrink_0()
                             .text_color(|| theme().muted_foreground)
-                            .child(icon_of(|| Icon::ChevronDown, 11.0)),
+                            .child(icon_of(|| Icon::ChevronDown, 12.0)),
                     );
                 system_menu(
                     move || SharedString::from(format!("Shell: {}", active_title())),
@@ -852,12 +858,12 @@ fn tools_bar(desk: Desk, active_host: Memo<Host>, visit: Rc<dyn Fn(&SessionId)>)
             untracked(|| {
                 let shells = host.shells();
                 let trigger = view()
-                    .size(px(HEAD - 6.0))
+                    .size(px(36.0))
                     .items_center()
                     .justify_center()
                     .rounded(|| corner(Corner::Small))
                     .text_color(|| theme().muted_foreground)
-                    .child(icon_of(|| Icon::More, 15.0));
+                    .child(icon_of(|| Icon::More, 18.0));
                 system_menu(
                     || "Terminal actions".into(),
                     move || vec![MenuButtonItem::section("Terminal", mobile_terminal_action_items(shells))],
@@ -869,7 +875,7 @@ fn tools_bar(desk: Desk, active_host: Memo<Host>, visit: Rc<dyn Fn(&SessionId)>)
             })
         });
         let tablet_add = when(panes, move || {
-            small_icon_button(Icon::Plus, || "New shell".into())
+            sized_icon_button(Icon::Plus, 18.0, 36.0, 4.0, || "New shell".into())
                 .test_id("terminal-tab-add")
                 .on_press(move || active_host.get_untracked().shells().new_tab(start()))
         });
