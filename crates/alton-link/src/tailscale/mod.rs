@@ -4,6 +4,7 @@
 mod cli;
 #[cfg(any(target_os = "ios", target_os = "android"))]
 pub(crate) mod ffi;
+pub(crate) mod nudge;
 #[cfg(not(any(target_os = "ios", target_os = "android")))]
 pub(crate) mod sidecar;
 pub(crate) mod wire;
@@ -190,6 +191,31 @@ pub(crate) fn root_home_for(home: &Path) -> &Path {
     home
 }
 
+pub(crate) struct TsnetDialError {
+    pub(crate) error: anyhow::Error,
+    /// `true` when the built-in `tsnet` transport failed with an error that could stem from a
+    /// stale local mobile socket/route (e.g. timeout or transport I/O error), as opposed to the
+    /// node not being started, the target not being in the tailnet, or active TCP refusal.
+    pub(crate) embedded_nudgeable: bool,
+}
+
+impl std::fmt::Display for TsnetDialError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "{:#}", self.error)
+    }
+}
+
+impl std::fmt::Debug for TsnetDialError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("TsnetDialError")
+            .field("error", &self.error)
+            .field("embedded_nudgeable", &self.embedded_nudgeable)
+            .finish()
+    }
+}
+
+impl std::error::Error for TsnetDialError {}
+
 /// Connects to a `tsnet:<host>:<port>` endpoint over either the local built-in `alton-tsnet`
 /// sidecar (when active) OR plain OS TCP through system Tailscale (so Phase 1 mobile/desktop
 /// clients running the Tailscale app can reach built-in-Tailscale hosts).
@@ -199,19 +225,29 @@ pub(crate) async fn dial_tsnet_target(
     expected_host: EndpointId,
     target_host: &str,
     port: u16,
-) -> Result<TsnetConn> {
+) -> std::result::Result<TsnetConn, TsnetDialError> {
     let root = root_home_for(home);
     let label = format_host_port(target_host, port);
 
     #[cfg(test)]
     if let Some(stream) = test_mock::dial(target_host, port).await {
-        return connect_mtls_yamux(stream, local_key, expected_host, Some(label)).await;
+        return connect_mtls_yamux(stream, local_key, expected_host, Some(label))
+            .await
+            .map_err(|error| TsnetDialError { error, embedded_nudgeable: false });
     }
 
     let sidecar_label = label.clone();
     let sidecar_fut = async {
-        let stream = dial_via_sidecar(root, target_host, port).await?;
-        connect_mtls_yamux(stream, local_key, expected_host, Some(sidecar_label)).await
+        let stream = match dial_via_sidecar(root, target_host, port).await {
+            Ok(stream) => stream,
+            Err(err) => {
+                let embedded_nudgeable = nudge::is_nudgeable_embedded_dial_error(&err);
+                return Err((err, embedded_nudgeable));
+            }
+        };
+        // TCP through embedded `tsnet` already succeeded; a subsequent mTLS failure is not a
+        // stale local socket/route problem.
+        connect_mtls_yamux(stream, local_key, expected_host, Some(sidecar_label)).await.map_err(|err| (err, false))
     };
     let os_label = label.clone();
     let os_fut = async {
@@ -225,16 +261,26 @@ pub(crate) async fn dial_tsnet_target(
     tokio::select! {
         res = &mut sidecar_fut => match res {
             Ok(conn) => Ok(conn),
-            Err(sidecar_err) => match os_fut.await {
+            Err((sidecar_err, embedded_nudgeable)) => match os_fut.await {
                 Ok(conn) => Ok(conn),
-                Err(os_err) => bail!("tsnet dial to {label} failed (built-in: {sidecar_err:#}; system: {os_err:#})"),
+                Err(os_err) => Err(TsnetDialError {
+                    error: anyhow::anyhow!(
+                        "tsnet dial to {label} failed (built-in: {sidecar_err:#}; system: {os_err:#})"
+                    ),
+                    embedded_nudgeable,
+                }),
             },
         },
         res = &mut os_fut => match res {
             Ok(conn) => Ok(conn),
             Err(os_err) => match sidecar_fut.await {
                 Ok(conn) => Ok(conn),
-                Err(sidecar_err) => bail!("tsnet dial to {label} failed (system: {os_err:#}; built-in: {sidecar_err:#})"),
+                Err((sidecar_err, embedded_nudgeable)) => Err(TsnetDialError {
+                    error: anyhow::anyhow!(
+                        "tsnet dial to {label} failed (system: {os_err:#}; built-in: {sidecar_err:#})"
+                    ),
+                    embedded_nudgeable,
+                }),
             },
         },
     }
@@ -519,5 +565,80 @@ mod tests {
             "127.0.0.1:44330".parse().unwrap(),
         ]);
         assert!(rejected.is_empty(), "non-tailnet, non-Fake-IP addresses must be rejected: {rejected:?}");
+    }
+
+    #[test]
+    fn offline_first_host_does_not_disrupt_online_second_host_over_tsnet() {
+        let dir = std::env::temp_dir().join(format!("alton-tsnet-multi-host-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let online_host_dir = dir.join("online_host");
+        let client_root = dir.join("client");
+        std::fs::create_dir_all(&online_host_dir).unwrap();
+        std::fs::create_dir_all(&client_root).unwrap();
+
+        let gate = Arc::new(TestGate { trusted: Mutex::new(Vec::new()) });
+        let supervisor = TsnetSupervisor::new(online_host_dir.clone());
+        let listening = runtime()
+            .block_on(listen_with_tsnet(
+                &online_host_dir.join("host.key"),
+                gate.clone(),
+                &Relays::Tailscale,
+                Some(supervisor.clone()),
+            ))
+            .unwrap();
+        let linked = listening.linked();
+
+        let (mock_addr, accept_task) = runtime().block_on(async {
+            let listener = tokio::net::TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).await.unwrap();
+            let addr = listener.local_addr().unwrap();
+            let sup = supervisor.clone();
+            let task = tokio::spawn(async move {
+                while let Ok((stream, peer)) = listener.accept().await {
+                    let _ = stream.set_nodelay(true);
+                    sup.inject_test_inbound(Box::new(stream), peer.to_string());
+                }
+            });
+            (addr, task)
+        });
+
+        // Pair host 0 (client_root) to an offline tsnet target, and host 1 (client_root/hosts/<id>)
+        // to the running mock tsnet host.
+        let offline_key = SecretKey::generate();
+        let offline_host_id = alton_proto::HostId(offline_key.public().to_string());
+        pair_with(&client_root, &offline_host_id, &["tsnet:100.99.42.99:44330".to_owned()], "OfflineMac").unwrap();
+
+        let virtual_ip = "100.99.42.8";
+        let tsnet_reach = format!("tsnet:{virtual_ip}:44330");
+        let _route = test_mock::register(virtual_ip, 44330, mock_addr);
+        assert!(linked.set_tailscale_with_tsnet(Vec::new(), None, vec![tsnet_reach.clone()]));
+
+        let online_client_dir = crate::other(&client_root, &linked.host);
+        std::fs::create_dir_all(&online_client_dir).unwrap();
+        let device = crate::device_of(&online_client_dir).unwrap();
+        gate.trust(&device, "Phone");
+        pair_with(&online_client_dir, &linked.host, std::slice::from_ref(&tsnet_reach), "OnlinePC").unwrap();
+
+        let mut online_line = dial(&online_client_dir).expect("second host over tsnet: must connect");
+        assert_eq!(online_line.way.as_ref().and_then(|w| w.transport()), Some(Transport::Tailscale));
+
+        // Repeatedly fail dialing host 0 while host 1 exchanges traffic.
+        let cancel = crate::DialCancel::new();
+        let cancel_soon = cancel.clone();
+        let fail_thread = std::thread::spawn(move || {
+            std::thread::sleep(Duration::from_millis(120));
+            cancel_soon.cancel();
+        });
+        assert!(crate::dial_until(&client_root, &cancel).is_err());
+        fail_thread.join().unwrap();
+
+        online_line.write.write_all(b"still-live").unwrap();
+        let mut buf = [0u8; 10];
+        online_line.read.read_exact(&mut buf).unwrap();
+        assert_eq!(&buf, b"still-live");
+
+        (online_line.hang_up)();
+        accept_task.abort();
+        runtime().block_on(listening.close());
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

@@ -37,6 +37,20 @@ fn should_recover_network_route(prev: Option<NetworkKind>, next: NetworkKind) ->
     before != next
 }
 
+/// Only full OS background suspension (`Lifecycle::Background`) freezes in-process sockets on
+/// iOS/Android. Transient `Lifecycle::Inactive` transitions (Notification Center, Control Center,
+/// system sheets, cold-launch activation) must not trigger `tsnet` rebinds or disrupt live links.
+fn should_recover_on_lifecycle(was_backgrounded: &mut bool, next: Lifecycle) -> bool {
+    match next {
+        Lifecycle::Background => {
+            *was_backgrounded = true;
+            false
+        }
+        Lifecycle::Inactive => false,
+        Lifecycle::Active => std::mem::replace(was_backgrounded, false),
+    }
+}
+
 fn should_nudge_tsnet(st: &EmbeddedTailscaleStatus) -> bool {
     st.enabled
         && matches!(
@@ -171,20 +185,15 @@ impl ClientTsnet {
         }
 
         // On iOS/Android, OS suspension freezes in-process sockets; nudge `tsnet` and `iroh` when
-        // returning to the foreground so tunnels recover promptly before reconnecting hosts.
+        // returning from full background so tunnels recover promptly before reconnecting hosts.
         if cfg!(any(target_os = "ios", target_os = "android")) {
-            let was_away = stored(false);
+            let was_backgrounded = stored(false);
             let trigger = trigger_recovery;
-            effect(move || match lifecycle() {
-                Lifecycle::Background | Lifecycle::Inactive => {
-                    was_away.replace(true);
-                }
-                Lifecycle::Active => {
-                    if was_away.with(|away| *away) {
-                        was_away.replace(false);
-                        let st = untracked(|| status_sig.get());
-                        trigger(should_nudge_tsnet(&st));
-                    }
+            effect(move || {
+                let state = lifecycle();
+                if was_backgrounded.with(|away| should_recover_on_lifecycle(away, state)) {
+                    let st = untracked(|| status_sig.get());
+                    trigger(should_nudge_tsnet(&st));
                 }
             });
         }
@@ -359,5 +368,23 @@ mod tests {
         assert!(should_recover_network_route(Some(NetworkKind::None), NetworkKind::Cellular));
         assert!(should_recover_network_route(Some(NetworkKind::None), NetworkKind::Wifi));
         assert!(should_recover_network_route(Some(NetworkKind::Wired), NetworkKind::Wifi));
+    }
+
+    #[test]
+    fn lifecycle_recovery_only_triggers_after_background_not_transient_inactive() {
+        let mut was_backgrounded = false;
+
+        // Cold launch Inactive -> Active and foreground Inactive blips must not trigger rebind.
+        assert!(!should_recover_on_lifecycle(&mut was_backgrounded, Lifecycle::Inactive));
+        assert!(!should_recover_on_lifecycle(&mut was_backgrounded, Lifecycle::Active));
+        assert!(!should_recover_on_lifecycle(&mut was_backgrounded, Lifecycle::Inactive));
+        assert!(!should_recover_on_lifecycle(&mut was_backgrounded, Lifecycle::Active));
+
+        // Full backgrounding (often preceded/followed by Inactive on iOS) triggers once on Active.
+        assert!(!should_recover_on_lifecycle(&mut was_backgrounded, Lifecycle::Inactive));
+        assert!(!should_recover_on_lifecycle(&mut was_backgrounded, Lifecycle::Background));
+        assert!(!should_recover_on_lifecycle(&mut was_backgrounded, Lifecycle::Inactive));
+        assert!(should_recover_on_lifecycle(&mut was_backgrounded, Lifecycle::Active));
+        assert!(!should_recover_on_lifecycle(&mut was_backgrounded, Lifecycle::Active));
     }
 }
