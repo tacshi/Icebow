@@ -34,10 +34,8 @@ pub(super) fn new_pane_view(desk: Desk, host: Host, open: Open, initial_rex_host
                 FolderChoice { name: p.name, path: p.path, display }
             })
             .collect();
-        host.rex_cache().with(|r| {
-            let hosts: Vec<(String, String, Option<String>)> = r
-                .list
-                .as_ref()
+        let hosts: Vec<(String, String, Option<String>)> = host.rex_list().with(|list| {
+            list.as_ref()
                 .map(|l| {
                     l.hosts
                         .iter()
@@ -45,9 +43,9 @@ pub(super) fn new_pane_view(desk: Desk, host: Host, open: Open, initial_rex_host
                         .map(|h| (h.id.clone(), h.label.clone(), h.icon.clone()))
                         .collect()
                 })
-                .unwrap_or_default();
-            (hosts, folders, r.starting, r.start_error.clone())
-        })
+                .unwrap_or_default()
+        });
+        host.rex_cache().with(|r| (hosts, folders, r.starting, r.start_error.clone()))
     });
 
     let use_remote_browser = !is_desktop() || host.elsewhere();

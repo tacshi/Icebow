@@ -3,7 +3,7 @@
 //! session; Glance pressed again, Escape or Back goes back to what the pane showed, which stays
 //! under it as it was. A computer's, while the list of sessions has room beside the pane.
 
-use std::{cell::Cell, path::PathBuf};
+use std::{cell::Cell, collections::HashMap, path::PathBuf};
 
 use alton_proto::{CiState, SessionId, SessionState, SessionSummary};
 use nsh_base::theme;
@@ -37,20 +37,18 @@ fn rex_at_work(state: rex::RexRowState) -> bool {
 }
 
 /// Partition connected Rex sessions across all hosts into `(needs_you, working)` keys.
-fn active_rex_keys(desk: Desk) -> (Vec<Key>, Vec<Key>) {
+type RexSessionMap = HashMap<(PathBuf, String, String), rex::RexSessionRow>;
+
+fn active_rex_keys(sessions: &RexSessionMap) -> (Vec<Key>, Vec<Key>) {
     let mut needs = Vec::new();
     let mut working = Vec::new();
-    for host in desk.hosts() {
-        let home = host.place().home().clone();
-        let rows = host.rex_cache().with(|r| r.list.as_ref().map(rex::group_sessions).unwrap_or_default());
-        for row in rows {
-            let state = row.aggregate_state();
-            let key = Key::Rex { home: home.clone(), host_id: row.host_id, session_id: row.session_id };
-            if rex_needs_you(state) {
-                needs.push(key);
-            } else if rex_at_work(state) {
-                working.push(key);
-            }
+    for ((home, host_id, session_id), row) in sessions {
+        let state = row.aggregate_state();
+        let key = Key::Rex { home: home.clone(), host_id: host_id.clone(), session_id: session_id.clone() };
+        if rex_needs_you(state) {
+            needs.push(key);
+        } else if rex_at_work(state) {
+            working.push(key);
         }
     }
     (needs, working)
@@ -77,7 +75,7 @@ fn rex_counts(desk: Desk) -> (usize, usize) {
     let mut needing = 0;
     for host in desk.hosts() {
         let cached =
-            host.rex_cache().with(|r| r.list.as_ref().map(|l| rex_counts_from_sessions(&rex::group_sessions(l))));
+            host.rex_list().with(|list| list.as_ref().map(|l| rex_counts_from_sessions(&rex::group_sessions(l))));
         match cached {
             Some((w, n)) => {
                 working += w;
@@ -93,11 +91,15 @@ fn rex_counts(desk: Desk) -> (usize, usize) {
 
 /// The button after the one that shows or hides the list of sessions.
 pub(super) fn button(desk: Desk, on_sidebar: impl Fn() -> bool + Copy + 'static) -> impl IntoElement {
+    let show = computed(move || {
+        if desk.has_sessions() {
+            return true;
+        }
+        let (rex_working, rex_needing) = rex_counts(desk);
+        rex_working + rex_needing > 0
+    });
     when(
-        move || {
-            let (rex_working, rex_needing) = rex_counts(desk);
-            desk.has_sessions() || rex_working + rex_needing > 0
-        },
+        move || show.get(),
         move || {
             let base =
                 move || SharedString::from(if desk.glancing() { "Close Glance" } else { "Glance at the sessions" });
@@ -153,7 +155,21 @@ fn at_work_line(working: usize, needing: usize) -> String {
 
 /// The pane with Glance over it while it shows.
 pub(super) fn over(desk: Desk, rex_open: rex::Open, pane: impl IntoElement) -> View {
-    let tiles = tiles(desk);
+    let rex_sessions: Memo<RexSessionMap> = computed(move || {
+        let mut map = HashMap::new();
+        for host in desk.hosts() {
+            let home = host.place().home().clone();
+            host.rex_list().with(|list| {
+                if let Some(list) = list {
+                    for row in rex::group_sessions(list) {
+                        map.insert((home.clone(), row.host_id.clone(), row.session_id.clone()), row);
+                    }
+                }
+            });
+        }
+        map
+    });
+    let tiles = tiles(desk, rex_sessions);
     let open = move || {
         if let Some((host, target)) = rex_open.picked() {
             return Some(Key::Rex {
@@ -189,13 +205,13 @@ pub(super) fn over(desk: Desk, rex_open: rex::Open, pane: impl IntoElement) -> V
         pane,
         move || tiles.get(),
         open,
-        move |key, spot| tile(desk, rex_open, key, spot),
+        move |key, spot| tile(desk, rex_open, rex_sessions, key, spot),
         none,
     )
 }
 
 /// The tiles of Glance while it shows, kept in their places, each one's session followed.
-fn tiles(desk: Desk) -> Memo<Vec<Key>> {
+fn tiles(desk: Desk, rex_sessions: Memo<RexSessionMap>) -> Memo<Vec<Key>> {
     let was = Cell::new(false);
     let kept = stored(Vec::new());
     let tiles = computed(move || {
@@ -207,7 +223,7 @@ fn tiles(desk: Desk) -> Memo<Vec<Key>> {
         let listed = desk.sessions();
         let all: Vec<Seen> =
             listed.iter().map(|listed| (Key::Session(listed.key().0, listed.key().1), &listed.session)).collect();
-        let (rex_needs, rex_working) = active_rex_keys(desk);
+        let (rex_needs, rex_working) = rex_sessions.with(active_rex_keys);
         let now = if opening {
             wanted(&all, &rex_needs, &rex_working)
         } else {
@@ -260,7 +276,7 @@ fn placed(before: &[Key], all: &[Seen], rex_needs: &[Key], rex_working: &[Key]) 
     kept.chain(new).cloned().collect()
 }
 
-fn tile(desk: Desk, rex_open: rex::Open, key: Key, spot: Spot) -> AnyElement {
+fn tile(desk: Desk, rex_open: rex::Open, rex_sessions: Memo<RexSessionMap>, key: Key, spot: Spot) -> AnyElement {
     match key {
         Key::Session(home, id) => {
             let host = untracked(|| desk.hosts()).into_iter().find(|host| *host.place().home() == home);
@@ -279,32 +295,13 @@ fn tile(desk: Desk, rex_open: rex::Open, key: Key, spot: Spot) -> AnyElement {
         Key::Rex { home, host_id, session_id } => {
             let host = untracked(|| desk.hosts()).into_iter().find(|host| *host.place().home() == home);
             let Some(host) = host else { return view().into_element() };
-            let key_tuple = (host_id, session_id);
+            let key_tuple = (home, host_id, session_id);
             let lookup_key = key_tuple.clone();
-            let find_row = move || {
-                host.rex_cache().with(|r| {
-                    r.list.as_ref().and_then(|list| {
-                        rex::group_sessions(list)
-                            .into_iter()
-                            .find(|row| row.host_id == lookup_key.0 && row.session_id == lookup_key.1)
-                    })
-                })
-            };
+            let row_memo = computed(move || rex_sessions.with(|map| map.get(&lookup_key).cloned()));
             let press_key = key_tuple;
-            let seen = move || {
-                let row = find_row();
-                rex_glanced(desk, host, row.as_ref())
-            };
+            let seen = move || row_memo.with(|row| rex_glanced(desk, host, row.as_ref()));
             glanced(seen, spot, move || {
-                let row = untracked(|| {
-                    host.rex_cache().with_untracked(|r| {
-                        r.list.as_ref().and_then(|list| {
-                            rex::group_sessions(list)
-                                .into_iter()
-                                .find(|row| row.host_id == press_key.0 && row.session_id == press_key.1)
-                        })
-                    })
-                });
+                let row = rex_sessions.with_untracked(|map| map.get(&press_key).cloned());
                 if let Some(row) = row {
                     rex_open.pick_session(desk, host, &row);
                 } else {

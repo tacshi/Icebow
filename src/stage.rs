@@ -337,12 +337,10 @@ struct StageState {
     last_surface: Option<SurfaceId>,
     split_bottom: Option<SurfaceId>,
     open_order: Vec<SurfaceId>,
-    width: f32,
-    split_ratio: f32,
 }
 
 impl StageState {
-    fn new(width: f32, split_ratio: f32) -> Self {
+    fn new() -> Self {
         Self {
             mode: StageMode::Closed,
             opens_as: StageMode::Docked,
@@ -350,8 +348,6 @@ impl StageState {
             last_surface: None,
             split_bottom: None,
             open_order: Vec::new(),
-            width,
-            split_ratio,
         }
     }
 
@@ -628,6 +624,9 @@ pub(crate) struct Stage {
     prefs: Prefs,
     glancing: Signal<bool>,
     state: Signal<StageState>,
+    width: Signal<f32>,
+    split_ratio: Signal<f32>,
+    resizing: Signal<usize>,
     parked_side: Signal<bool>,
     focus_tick: Signal<u64>,
     registry: Stored<Vec<(SurfaceSpec, Rc<dyn Surface>)>>,
@@ -650,7 +649,10 @@ impl Stage {
             owner: nsh_core::element::Owner::current(),
             prefs,
             glancing,
-            state: signal(StageState::new(width, split_ratio)),
+            state: signal(StageState::new()),
+            width: signal(width),
+            split_ratio: signal(split_ratio),
+            resizing: signal(0),
             parked_side: signal(false),
             focus_tick: signal(0),
             registry: stored(Vec::new()),
@@ -755,11 +757,11 @@ impl Stage {
     }
 
     pub(crate) fn width(&self) -> f32 {
-        self.state.with(|s| s.width)
+        self.width.get()
     }
 
     pub(crate) fn split_ratio(&self) -> f32 {
-        self.state.with(|s| s.split_ratio)
+        self.split_ratio.get()
     }
 
     pub(crate) fn parked_side(&self) -> bool {
@@ -880,32 +882,59 @@ impl Stage {
 
     pub(crate) fn preview_width(&self, width: f32) {
         let clamped = width.clamp(MIN_STAGE_WIDTH, 1600.0).round();
-        self.state.update(|s| s.width = clamped);
+        if self.width.get_untracked() != clamped {
+            self.width.set(clamped);
+        }
     }
 
     pub(crate) fn commit_width(&self) {
-        let width = self.state.with_untracked(|s| s.width);
+        let width = self.width.get_untracked();
         self.prefs.set_stage_width(Some(width));
     }
 
     pub(crate) fn reset_width(&self) {
-        self.state.update(|s| s.width = DEFAULT_STAGE_WIDTH);
+        if self.width.get_untracked() != DEFAULT_STAGE_WIDTH {
+            self.width.set(DEFAULT_STAGE_WIDTH);
+        }
         self.prefs.set_stage_width(None);
     }
 
     pub(crate) fn preview_split_ratio(&self, ratio: f32) {
         let clamped = (ratio.clamp(0.2, 0.8) * 100.0).round() / 100.0;
-        self.state.update(|s| s.split_ratio = clamped);
+        if self.split_ratio.get_untracked() != clamped {
+            self.split_ratio.set(clamped);
+        }
     }
 
     pub(crate) fn commit_split_ratio(&self) {
-        let ratio = self.state.with_untracked(|s| s.split_ratio);
+        let ratio = self.split_ratio.get_untracked();
         self.prefs.set_stage_split(Some(ratio));
     }
 
     pub(crate) fn reset_split_ratio(&self) {
-        self.state.update(|s| s.split_ratio = DEFAULT_SPLIT_RATIO);
+        if self.split_ratio.get_untracked() != DEFAULT_SPLIT_RATIO {
+            self.split_ratio.set(DEFAULT_SPLIT_RATIO);
+        }
         self.prefs.set_stage_split(None);
+    }
+
+    pub(crate) fn begin_resize(&self) {
+        let next = self.resizing.get_untracked().saturating_add(1);
+        self.resizing.set(next);
+    }
+
+    pub(crate) fn end_resize(&self) {
+        if let Some(n) = untracked(|| self.resizing.try_get()) {
+            let _ = self.resizing.try_set(n.saturating_sub(1));
+        }
+    }
+
+    pub(crate) fn is_resizing(&self) -> bool {
+        self.resizing.get() > 0
+    }
+
+    pub(crate) fn is_resizing_untracked(&self) -> bool {
+        self.resizing.get_untracked() > 0
     }
 
     /// Returns the first open surface that allows bottom splitting (other than `primary`), if any.
@@ -1363,7 +1392,7 @@ mod tests {
 
     #[test]
     fn stage_state_handles_open_toggle_split_cycle_and_close() {
-        let mut s = StageState::new(DEFAULT_STAGE_WIDTH, DEFAULT_SPLIT_RATIO);
+        let mut s = StageState::new();
         let term = SurfaceId::terminal();
         let sim = SurfaceId::simulator();
         let canvas = SurfaceId::canvas("demo", "board");
@@ -1419,7 +1448,7 @@ mod tests {
 
     #[test]
     fn session_surface_splits_cleanly_above_terminal() {
-        let mut s = StageState::new(DEFAULT_STAGE_WIDTH, DEFAULT_SPLIT_RATIO);
+        let mut s = StageState::new();
         let session = SurfaceId::session();
         let term = SurfaceId::terminal();
 
@@ -1444,7 +1473,7 @@ mod tests {
 
     #[test]
     fn file_surface_splits_cleanly_above_terminal() {
-        let mut s = StageState::new(DEFAULT_STAGE_WIDTH, DEFAULT_SPLIT_RATIO);
+        let mut s = StageState::new();
         let file = SurfaceId::file();
         let term = SurfaceId::terminal();
 
@@ -1474,7 +1503,7 @@ mod tests {
 
     #[test]
     fn github_surface_coexists_with_file_and_splits_above_terminal() {
-        let mut s = StageState::new(DEFAULT_STAGE_WIDTH, DEFAULT_SPLIT_RATIO);
+        let mut s = StageState::new();
         let file = SurfaceId::file();
         let gh = SurfaceId::github();
         let term = SurfaceId::terminal();
@@ -1505,7 +1534,7 @@ mod tests {
 
     #[test]
     fn plan_surface_coexists_with_file_and_splits_above_terminal() {
-        let mut s = StageState::new(DEFAULT_STAGE_WIDTH, DEFAULT_SPLIT_RATIO);
+        let mut s = StageState::new();
         let plan = SurfaceId::plan();
         let file = SurfaceId::file();
         let term = SurfaceId::terminal();
@@ -1539,7 +1568,7 @@ mod tests {
 
     #[test]
     fn changes_surface_splits_cleanly_above_terminal_and_expands_full() {
-        let mut s = StageState::new(DEFAULT_STAGE_WIDTH, DEFAULT_SPLIT_RATIO);
+        let mut s = StageState::new();
         let changes = SurfaceId::changes();
         let term = SurfaceId::terminal();
 
@@ -1565,7 +1594,7 @@ mod tests {
 
     #[test]
     fn handed_files_surface_coexists_with_single_file_surface() {
-        let mut s = StageState::new(DEFAULT_STAGE_WIDTH, DEFAULT_SPLIT_RATIO);
+        let mut s = StageState::new();
         let files = SurfaceId::files();
         let file = SurfaceId::file();
 
@@ -1585,7 +1614,7 @@ mod tests {
 
     #[test]
     fn preview_surface_splits_cleanly_above_terminal_and_expands_full() {
-        let mut s = StageState::new(DEFAULT_STAGE_WIDTH, DEFAULT_SPLIT_RATIO);
+        let mut s = StageState::new();
         let preview = SurfaceId::preview();
         let term = SurfaceId::terminal();
 
@@ -1609,7 +1638,7 @@ mod tests {
 
     #[test]
     fn split_stage_keeps_preview_reachable_when_third_tab_opens() {
-        let mut s = StageState::new(DEFAULT_STAGE_WIDTH, DEFAULT_SPLIT_RATIO);
+        let mut s = StageState::new();
         let preview = SurfaceId::preview();
         let term = SurfaceId::terminal();
         let file = SurfaceId::file();
@@ -1887,13 +1916,13 @@ mod tests {
 
     #[test]
     fn closing_settled_surfaces_closes_stage_only_when_no_other_surface_remains() {
-        let mut sole = StageState::new(DEFAULT_STAGE_WIDTH, DEFAULT_SPLIT_RATIO);
+        let mut sole = StageState::new();
         sole.open(SurfaceId::github());
         assert!(sole.is_open());
         sole.close_surface(&SurfaceId::github());
         assert!(!sole.is_open(), "Stage closes automatically when the settled PR was the only surface");
 
-        let mut with_terminal = StageState::new(DEFAULT_STAGE_WIDTH, DEFAULT_SPLIT_RATIO);
+        let mut with_terminal = StageState::new();
         with_terminal.open(SurfaceId::terminal());
         with_terminal.open(SurfaceId::github());
         with_terminal.open(SurfaceId::preview());

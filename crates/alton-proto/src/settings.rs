@@ -974,7 +974,7 @@ fn is_zero_usize(n: &usize) -> bool {
 }
 
 /// Split orientation matching Rex's `session.view` / `session.new_split` vocabulary.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum RexSplitDirection {
     /// Side-by-side (`before` on the left, `after` on the right).

@@ -57,6 +57,7 @@ fn animate_split() {
 
 fn dragged(
     view: View,
+    stage: Stage,
     from: impl Fn() + 'static,
     by: impl Fn(Point<Points>) + 'static,
     on_done: impl Fn() + 'static,
@@ -64,11 +65,23 @@ fn dragged(
 ) -> View {
     let last_tap = Rc::new(Cell::new(0.0_f64));
     let moved_any = Rc::new(Cell::new(false));
+    let held = Rc::new(Cell::new(false));
     let moved_start = moved_any.clone();
     let moved_drag = moved_any.clone();
+    let held_grant = held.clone();
+    let held_release = held.clone();
+    let held_terminate = held.clone();
+    cleanup(move || {
+        if held.replace(false) {
+            stage.end_resize();
+        }
+    });
     view.claim_touches(TouchClaim::on_start().ask(|request: &ClaimRequest| request.claim()))
         .keep_touches(true)
         .on_responder_grant(move |_: &ResponderEvent| {
+            if !held_grant.replace(true) {
+                stage.begin_resize();
+            }
             moved_start.set(false);
             from();
         })
@@ -79,6 +92,9 @@ fn dragged(
             by(event.gesture.delta);
         })
         .on_responder_release(move |_: &ResponderEvent| {
+            if held_release.replace(false) {
+                stage.end_resize();
+            }
             if moved_any.get() {
                 on_done();
                 return;
@@ -89,6 +105,11 @@ fn dragged(
                 on_double_tap();
             } else {
                 last_tap.set(now);
+            }
+        })
+        .on_responder_terminate(move |_: &ResponderEvent| {
+            if held_terminate.replace(false) {
+                stage.end_resize();
             }
         })
 }
@@ -451,8 +472,9 @@ fn hand_back(whole: ElementRef, stage: Stage, field: LineField) {
 
 fn fill_button(stage: Stage, focusable: impl Fn() -> bool + Copy + 'static) -> impl IntoElement {
     let tool = |glyph: Icon, name: &'static str| stage_header_icon_button(glyph, move || name.into());
+    let is_full = computed(move || stage.is_full());
     dynamic(move || {
-        let full = stage.is_full();
+        let full = is_full.get();
         let (glyph, name) = if full { (Icon::Shrink, "Back to a window") } else { (Icon::Expand, "Fill the window") };
         untracked(|| {
             tool(glyph, name).on_press(move || stage.toggle_full()).nav_focus_scoped_when(
@@ -907,6 +929,7 @@ fn stage_inner(
             .test_id("stage-split-resize");
         dragged(
             handle,
+            stage,
             move || began.set(untracked(top_height)),
             move |moved| {
                 let total = room.get_untracked();
@@ -1009,6 +1032,7 @@ fn docked_with(
             .test_id("stage-resize");
         dragged(
             handle,
+            stage,
             move || began.set(untracked(width)),
             move |moved| {
                 let next = began.get_untracked() - moved.x.0;
@@ -1805,5 +1829,61 @@ mod tests {
 
         let _ = std::fs::remove_dir_all(dir);
         Ok(())
+    }
+
+    #[test]
+    fn width_and_split_ratio_previews_do_not_notify_stage_state_readers() {
+        use std::sync::{Arc, Mutex};
+
+        type Outcome = Arc<Mutex<Option<Result<(), String>>>>;
+        let outcome: Outcome = Arc::new(Mutex::new(None));
+        static SLOT: Mutex<Option<Outcome>> = Mutex::new(None);
+        *SLOT.lock().unwrap() = Some(Arc::clone(&outcome));
+
+        #[component]
+        fn StageSignalBench() -> impl IntoElement {
+            let res = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                let dir = std::env::temp_dir().join(format!("alton-stage-signal-{}", std::process::id()));
+                let stage = Stage::new(Prefs::start(dir.clone()), signal(false));
+                stage.open(SurfaceId::terminal());
+
+                let (state_reads, width_reads, split_reads) =
+                    (Rc::new(Cell::new(0_usize)), Rc::new(Cell::new(0_usize)), Rc::new(Cell::new(0_usize)));
+                let (s_m, w_m, r_m) = (Rc::clone(&state_reads), Rc::clone(&width_reads), Rc::clone(&split_reads));
+                let state_memo = computed(move || {
+                    s_m.set(s_m.get() + 1);
+                    (stage.is_open(), stage.is_full(), stage.primary())
+                });
+                let width_memo = computed(move || {
+                    w_m.set(w_m.get() + 1);
+                    stage.width()
+                });
+                let split_memo = computed(move || {
+                    r_m.set(r_m.get() + 1);
+                    stage.split_ratio()
+                });
+
+                let _ = (state_memo.get(), width_memo.get(), split_memo.get());
+                stage.preview_width(640.0);
+                stage.preview_width(640.0);
+                stage.preview_split_ratio(0.62);
+                stage.preview_split_ratio(0.62);
+                let _ = (state_memo.get(), width_memo.get(), split_memo.get());
+
+                assert_eq!(state_reads.get(), 1, "preview drags must not wake StageState subscribers");
+                assert_eq!(width_reads.get(), 2);
+                assert_eq!(split_reads.get(), 2);
+                let _ = std::fs::remove_dir_all(&dir);
+            }))
+            .map_err(|_| "Stage signal isolation test panicked".to_owned());
+            if let Some(slot) = SLOT.lock().unwrap().take() {
+                *slot.lock().unwrap() = Some(res);
+            }
+            text("stage-ok").test_id("stage-signal-ok")
+        }
+
+        let mut app = Headless::start(EngineConfig::new(Root::of::<StageSignalBench>())).unwrap();
+        app.wait_for("id:stage-signal-ok").unwrap();
+        outcome.lock().unwrap().clone().unwrap().unwrap();
     }
 }

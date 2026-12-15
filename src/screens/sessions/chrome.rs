@@ -266,10 +266,11 @@ pub(super) fn rex_tab_badge(desk: Desk, rex_open: rex::Open) -> Option<SidebarTa
     let mut working = 0_usize;
     let mut total = 0_usize;
     for host in desk.hosts() {
-        let cached = host.rex_cache().with(|r| r.list.clone());
-        match cached {
-            Some(list) => {
-                for row in rex::group_sessions(&list) {
+        let mut had_list = false;
+        host.rex_list().with(|list| {
+            if let Some(list) = list {
+                had_list = true;
+                for row in rex::group_sessions(list) {
                     total += 1;
                     let state = rex_open.effective_session_state(host, &row);
                     if state.is_attention() {
@@ -279,9 +280,9 @@ pub(super) fn rex_tab_badge(desk: Desk, rex_open: rex::Open) -> Option<SidebarTa
                     }
                 }
             }
-            None => {
-                attention += host.rex_blocked_count();
-            }
+        });
+        if !had_list {
+            attention += host.rex_blocked_count();
         }
     }
     if attention > 0 {
@@ -341,8 +342,8 @@ pub(super) fn start_new_rex(desk: Desk, rex_open: rex::Open) {
         desk.hosts()
             .into_iter()
             .find(|h| {
-                h.rex_cache().with_untracked(|r| {
-                    r.list.as_ref().is_some_and(|l| l.hosts.iter().any(|rh| rh.state == RexHostState::Connected))
+                h.rex_list().with_untracked(|list| {
+                    list.as_ref().is_some_and(|l| l.hosts.iter().any(|rh| rh.state == RexHostState::Connected))
                 })
             })
             .or_else(|| desk.hosts().into_iter().find(|h| h.rex_shown()))

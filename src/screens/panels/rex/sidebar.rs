@@ -20,11 +20,12 @@ pub(in crate::screens) fn sidebar_session_row(
     desk: Desk,
     host: Host,
     open: Open,
-    row: RexSessionRow,
+    row: Memo<RexSessionRow>,
     show_host: bool,
 ) -> impl IntoElement {
-    let host_id = row.host_id.clone();
-    let session_id = row.session_id.clone();
+    let initial = row.get_untracked();
+    let host_id = initial.host_id;
+    let session_id = initial.session_id;
     let sel_host_id = host_id.clone();
     let sel_session_id = session_id.clone();
     let is_selected = computed(move || open.is_session_picked(host, &sel_host_id, &sel_session_id));
@@ -34,70 +35,92 @@ pub(in crate::screens) fn sidebar_session_row(
     let (step, line) = if touch { (Type::Title, 22.0) } else { (Type::Body, 20.0) };
     let (small, head_h) = if touch { (Type::Step, 22.0) } else { (Type::Meta, 20.0) };
 
-    let state_kind = open.effective_session_state(host, &row);
-    let can_ack = matches!(state_kind, RexRowState::Done | RexRowState::Error);
-    let recedes = state_kind == RexRowState::Idle;
-    let pane_count = row.panes.len();
-    let primary = row.primary_pane().cloned();
-    let host_text = SharedString::from(if !row.host_display().is_empty() {
-        row.host_display().to_owned()
-    } else {
-        "Rex".to_owned()
-    });
-    let meta_suffix = match (show_host, pane_count > 1) {
-        (true, true) => Some(SharedString::from(format!("\u{00b7} {host_text} \u{00b7} {pane_count} panes"))),
-        (true, false) => Some(SharedString::from(format!("\u{00b7} {host_text}"))),
-        (false, true) => Some(SharedString::from(format!("\u{00b7} {pane_count} panes"))),
-        (false, false) => None,
-    };
-    let title_text = SharedString::from(sidebar_session_title(&row));
-    let state_word = (state_kind != RexRowState::Idle).then(|| SharedString::from(state_kind.label()));
-
-    let detail_line = primary
-        .as_ref()
-        .and_then(|p| p.program_detail.as_deref())
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-        .map(ToOwned::to_owned);
-    let is_prompt_detail = state_kind == RexRowState::Blocked && detail_line.is_some();
-    let sub_text = SharedString::from(
-        detail_line
-            .or_else(|| primary.as_ref().and_then(|p| p.pwd.as_deref()).map(|p| host.written(p).to_string()))
-            .or_else(|| {
-                primary
-                    .as_ref()
-                    .and_then(|p| p.title.as_deref())
-                    .map(str::trim)
-                    .filter(|s| !s.is_empty())
-                    .map(ToOwned::to_owned)
-            })
-            .unwrap_or_default(),
-    );
-
-    let spoken = SharedString::from(if pane_count > 1 {
-        format!("{title_text}, {host_text}, {pane_count} panes, {}", state_kind.label())
-    } else {
-        format!("{title_text}, {host_text}, {}", state_kind.label())
-    });
-
-    let suffix_el = meta_suffix.map(|txt| {
-        label(move || txt.clone(), small)
-            .flex_shrink_0()
-            .number_of_lines(1_u32)
-            .text_color(|| theme().muted_foreground.opacity(0.8))
-    });
-
-    let state_el = state_word.map(|word| {
-        label(move || word.clone(), small).flex_shrink_0().number_of_lines(1_u32).style_with(move |s| {
-            let s = match state_kind {
-                RexRowState::Blocked => s.font_weight(STRONG).text_color(|| ink(Ink::AttentionText)),
-                RexRowState::Working => s.font_weight(STRONG).text_color(|| ink(Ink::Live)),
-                RexRowState::Error => s.font_weight(STRONG).text_color(|| theme().destructive),
-                RexRowState::Done | RexRowState::Idle => s.text_color(|| theme().muted_foreground),
-            };
-            if can_ack { s.group_hover(|s| s.opacity(0.0)) } else { s }
+    let state_kind = computed(move || row.with(|r| open.effective_session_state(host, r)));
+    let can_ack = computed(move || matches!(state_kind.get(), RexRowState::Done | RexRowState::Error));
+    let recedes = computed(move || state_kind.get() == RexRowState::Idle);
+    let title_text = computed(move || row.with(|r| SharedString::from(sidebar_session_title(r))));
+    let meta_suffix = computed(move || {
+        row.with(|r| {
+            let pane_count = r.panes.len();
+            let host_text = if !r.host_display().is_empty() { r.host_display() } else { "Rex" };
+            match (show_host, pane_count > 1) {
+                (true, true) => Some(SharedString::from(format!("\u{00b7} {host_text} \u{00b7} {pane_count} panes"))),
+                (true, false) => Some(SharedString::from(format!("\u{00b7} {host_text}"))),
+                (false, true) => Some(SharedString::from(format!("\u{00b7} {pane_count} panes"))),
+                (false, false) => None,
+            }
         })
     });
+    let state_word = computed(move || {
+        let kind = state_kind.get();
+        (kind != RexRowState::Idle).then(|| SharedString::from(kind.label()))
+    });
+    let sub_meta = computed(move || {
+        let kind = state_kind.get();
+        row.with(|r| {
+            let primary = r.primary_pane();
+            let detail_line = primary
+                .and_then(|p| p.program_detail.as_deref())
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map(ToOwned::to_owned);
+            let is_prompt_detail = kind == RexRowState::Blocked && detail_line.is_some();
+            let sub_text = SharedString::from(
+                detail_line
+                    .or_else(|| primary.and_then(|p| p.pwd.as_deref()).map(|p| host.written(p).to_string()))
+                    .or_else(|| {
+                        primary
+                            .and_then(|p| p.title.as_deref())
+                            .map(str::trim)
+                            .filter(|s| !s.is_empty())
+                            .map(ToOwned::to_owned)
+                    })
+                    .unwrap_or_default(),
+            );
+            (sub_text, is_prompt_detail)
+        })
+    });
+    let spoken = computed(move || {
+        let title = title_text.get();
+        let kind = state_kind.get();
+        row.with(|r| {
+            let pane_count = r.panes.len();
+            let host_text = if !r.host_display().is_empty() { r.host_display() } else { "Rex" };
+            SharedString::from(if pane_count > 1 {
+                format!("{title}, {host_text}, {pane_count} panes, {}", kind.label())
+            } else {
+                format!("{title}, {host_text}, {}", kind.label())
+            })
+        })
+    });
+
+    let suffix_el = when(
+        move || meta_suffix.with(Option::is_some),
+        move || {
+            label(move || meta_suffix.get().unwrap_or_default(), small)
+                .flex_shrink_0()
+                .number_of_lines(1_u32)
+                .text_color(|| theme().muted_foreground.opacity(0.8))
+        },
+    );
+
+    let state_el = when(
+        move || state_word.with(Option::is_some),
+        move || {
+            label(move || state_word.get().unwrap_or_default(), small)
+                .flex_shrink_0()
+                .number_of_lines(1_u32)
+                .style_with(move |s| {
+                    let s = match state_kind.get() {
+                        RexRowState::Blocked => s.font_weight(STRONG).text_color(|| ink(Ink::AttentionText)),
+                        RexRowState::Working => s.font_weight(STRONG).text_color(|| ink(Ink::Live)),
+                        RexRowState::Error => s.font_weight(STRONG).text_color(|| theme().destructive),
+                        RexRowState::Done | RexRowState::Idle => s.text_color(|| theme().muted_foreground),
+                    };
+                    if can_ack.get() { s.group_hover(|s| s.opacity(0.0)) } else { s }
+                })
+        },
+    );
 
     let top = view()
         .flex_row()
@@ -112,7 +135,7 @@ pub(in crate::screens) fn sidebar_session_row(
                 .items_center()
                 .gap_1p5()
                 .child(
-                    label(move || title_text.clone(), step)
+                    label(move || title_text.get(), step)
                         .font_weight(STRONG)
                         .line_height(px(line))
                         .number_of_lines(1_u32)
@@ -137,18 +160,21 @@ pub(in crate::screens) fn sidebar_session_row(
         host.rex_rename_session(rename_host_id.clone(), rename_session_id.clone(), next);
     };
 
-    let bottom = (!sub_text.is_empty()).then(|| {
-        label(move || sub_text.clone(), small).mt_0p5().number_of_lines(1_u32).style_with(move |s| {
-            if is_prompt_detail {
-                s.font_weight(FontWeight::MEDIUM).text_color(|| ink(Ink::AttentionText))
-            } else {
-                s.text_color(|| theme().muted_foreground)
-            }
-        })
-    });
+    let bottom = when(
+        move || sub_meta.with(|(txt, _)| !txt.is_empty()),
+        move || {
+            label(move || sub_meta.with(|(txt, _)| txt.clone()), small).mt_0p5().number_of_lines(1_u32).style_with(
+                move |s| {
+                    if sub_meta.with(|(_, is_prompt)| *is_prompt) {
+                        s.font_weight(FontWeight::MEDIUM).text_color(|| ink(Ink::AttentionText))
+                    } else {
+                        s.text_color(|| theme().muted_foreground)
+                    }
+                },
+            )
+        },
+    );
 
-    let pick_row = row.clone();
-    let ack_row = row.clone();
     let wash = || if is_desktop() && panes() { ink(Ink::SidebarAccent) } else { theme().muted };
     let row_btn = nsh_base::button()
         .w_full()
@@ -161,37 +187,44 @@ pub(in crate::screens) fn sidebar_session_row(
         .ease_out()
         .hover(move |s| s.bg(move || wash().opacity(0.6)))
         .style_when(move || is_selected.get(), |s| s.bg(|| ink(Ink::Selection)))
-        .style_when(move || recedes && !is_selected.get(), |s| s.opacity(0.78).group_hover(|s| s.opacity(1.0)))
+        .style_when(move || recedes.get() && !is_selected.get(), |s| s.opacity(0.78).group_hover(|s| s.opacity(1.0)))
         .active(|s| s.bg(|| theme().border))
         .focus_visible(|s| s.outline(px(2.0)).outline_color(|| theme().ring).outline_offset(px(1.0)).opacity(1.0))
         .test_id(&key)
-        .accessibility_label(move || Some(spoken.clone()))
+        .accessibility_label(move || Some(spoken.get()))
         .selected(move || is_selected.get())
         .on_press(move || {
             if !editing.get_untracked() {
-                open.pick_session(desk, host, &pick_row);
+                let latest = row.get_untracked();
+                open.pick_session(desk, host, &latest);
             }
         })
         .child(top)
         .child(bottom);
 
-    let ack_btn = can_ack.then(move || {
-        crate::ui::small_icon_button(Icon::Settle, || "Acknowledge".into())
-            .absolute()
-            .top(px(head_h / 2.0 - 4.0))
-            .right(px(4.0))
-            .opacity(0.0)
-            .pointer_events(PointerEvents::None)
-            .group_hover(|s| s.opacity(1.0).pointer_events(PointerEvents::Auto))
-            .focus_visible(|s| s.opacity(1.0))
-            .test_id(&format!("{key}-ack"))
-            .on_press(move || open.acknowledge_session(host, &ack_row, true))
-    });
+    let ack_test_id = format!("{key}-ack");
+    let ack_btn = when(
+        move || can_ack.get(),
+        move || {
+            crate::ui::small_icon_button(Icon::Settle, || "Acknowledge".into())
+                .absolute()
+                .top(px(head_h / 2.0 - 4.0))
+                .right(px(4.0))
+                .opacity(0.0)
+                .pointer_events(PointerEvents::None)
+                .group_hover(|s| s.opacity(1.0).pointer_events(PointerEvents::Auto))
+                .focus_visible(|s| s.opacity(1.0))
+                .test_id(&ack_test_id)
+                .on_press(move || {
+                    let latest = row.get_untracked();
+                    open.acknowledge_session(host, &latest, true);
+                })
+        },
+    );
     let row_shell = view().relative().group().child(row_btn).child(ack_btn);
 
-    let ctx_row = stored(row);
     let act = move |act_key: &'static str| {
-        let session = ctx_row.get();
+        let session = row.get_untracked();
         match act_key {
             "acknowledge" => {
                 open.acknowledge_session(host, &session, true);
@@ -299,7 +332,7 @@ pub(in crate::screens) fn sidebar_session_row(
 
     let normal_row = view().style_when(move || editing.get(), |s| s.hidden()).child(offering(
         row_shell,
-        move || session_context_acts(can_ack),
+        move || session_context_acts(can_ack.get()),
         act,
     ));
 

@@ -925,8 +925,8 @@ fn screen(desk: Desk, open: Open, ways: Ways) -> impl IntoElement {
                 let viewing_blocked = untracked(|| {
                     ways.rex.picked().is_some_and(|(h, target)| {
                         h == target_host
-                            && h.rex_cache().with_untracked(|r| {
-                                r.list.as_ref().is_some_and(|l| {
+                            && h.rex_list().with_untracked(|list| {
+                                list.as_ref().is_some_and(|l| {
                                     rex::flatten_panes(l)
                                         .iter()
                                         .any(|row| row.target.key() == target.key() && row.is_blocked())
@@ -1286,8 +1286,8 @@ fn rex_blocked_pill(desk: Desk, rex_open: rex::Open) -> impl IntoElement {
             return false;
         }
         let Some((host, target)) = rex_open.picked() else { return false };
-        host.rex_cache().with(|r| {
-            r.list.as_ref().is_some_and(|l| {
+        host.rex_list().with(|list| {
+            list.as_ref().is_some_and(|l| {
                 rex::flatten_panes(l).iter().any(|row| row.target.key() == target.key() && row.is_blocked())
             })
         })

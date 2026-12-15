@@ -1,3 +1,5 @@
+use std::collections::HashMap;
+
 use alton_proto::{SessionId, Shell, TerminalId};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
@@ -135,6 +137,16 @@ pub(crate) struct Divider {
     pub across: Across,
     pub within: Rect,
     pub at: f32,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub(crate) struct DraftGeometry {
+    pub rects: HashMap<PaneId, Rect>,
+    pub dividers: HashMap<Vec<bool>, Divider>,
+}
+
+pub(crate) fn clamp_split_share(at: f32) -> f32 {
+    at.clamp(LEAST_SHARE, 1.0 - LEAST_SHARE)
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -414,8 +426,32 @@ impl Tabs {
     pub(crate) fn resize(&mut self, path: &[bool], at: f32) {
         let Some(tab) = self.tabs.get_mut(self.shown) else { return };
         if let Some(Node::Split { at: kept, .. }) = tab.root.at_path(path) {
-            *kept = at.clamp(LEAST_SHARE, 1.0 - LEAST_SHARE);
+            *kept = clamp_split_share(at);
         }
+    }
+
+    /// Computes live pane and divider geometry for the active tab with a provisional split ratio
+    /// applied to `path`, without mutating `Tabs` or touching sibling tabs.
+    pub(crate) fn preview_geometry(&self, path: &[bool], at: f32) -> DraftGeometry {
+        let Some(tab) = self.tabs.get(self.shown) else {
+            return DraftGeometry { rects: HashMap::new(), dividers: HashMap::new() };
+        };
+        let mut root = tab.root.clone();
+        if let Some(Node::Split { at: kept, .. }) = root.at_path(path) {
+            *kept = clamp_split_share(at);
+        }
+        let mut panes = Vec::new();
+        root.panes(Rect::WHOLE, &mut panes);
+        let rects = panes
+            .into_iter()
+            .map(|(pane, _, rect)| (pane, if tab.zoomed == Some(pane) { Rect::WHOLE } else { rect }))
+            .collect();
+        let mut raw_dividers = Vec::new();
+        if tab.zoomed.is_none() {
+            root.dividers(Rect::WHOLE, &mut Vec::new(), &mut raw_dividers);
+        }
+        let dividers = raw_dividers.into_iter().map(|d| (d.path.clone(), d)).collect();
+        DraftGeometry { rects, dividers }
     }
 
     pub(crate) fn slots(&self) -> Vec<Slot> {
@@ -668,5 +704,23 @@ mod tests {
         tabs.close(right);
         assert_eq!(rects(&tabs), vec![(left.0, Rect::WHOLE)]);
         assert!(!tabs.slots()[0].zoomed);
+    }
+
+    #[test]
+    fn preview_geometry_applies_provisional_ratio_without_mutating_tabs() {
+        let mut tabs = Tabs::default();
+        let left = tabs.new_tab();
+        let right = tabs.split(Across::Right).unwrap();
+        let path = tabs.dividers()[0].path.clone();
+        let before = tabs.clone();
+
+        let draft = tabs.preview_geometry(&path, 0.72);
+        assert_eq!(tabs, before, "preview_geometry must not mutate Tabs");
+        assert!((draft.rects[&left].w - 0.72).abs() < 1e-4);
+        assert!((draft.rects[&right].w - 0.28).abs() < 1e-4);
+        assert!((draft.dividers[&path].at - 0.72).abs() < 1e-4);
+
+        let clamped = tabs.preview_geometry(&path, 0.99);
+        assert_eq!(clamped.dividers[&path].at, 1.0 - LEAST_SHARE);
     }
 }

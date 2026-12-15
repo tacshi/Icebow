@@ -464,7 +464,6 @@ pub(crate) struct GitHubCache {
 /// Cached state for the in-app Rex attention panel & quick-reply inspector.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub(crate) struct RexCache {
-    pub list: Option<alton_proto::RexListSnapshot>,
     pub list_loading: bool,
     pub list_error: Option<String>,
     pub pane: Option<alton_proto::RexPaneSnapshot>,
@@ -838,11 +837,13 @@ pub(crate) struct Host {
     listing: Signal<Option<FolderListing>>,
     rex_peers: Signal<Vec<alton_proto::TailscalePeer>>,
     rex_peers_loading: Signal<bool>,
+    rex_list: Signal<Option<alton_proto::RexListSnapshot>>,
     rex: Signal<RexCache>,
     rex_feed: Stored<rex_feed::RexTerminalFeed>,
-    rex_pending_layer_bounds: Stored<rex::PendingLayerBoundsMap>,
+    rex_pending_ops: Stored<rex::PendingRexQueue>,
     rex_stream_ready: Signal<bool>,
     rex_stream_unsupported: Signal<bool>,
+    rex_stream_state_rev: Signal<u64>,
     rex_text_rev: Signal<u64>,
     /// The folders where the agents' own apps kept sessions not brought in yet, once asked.
     kept: Signal<Option<Vec<KeptFolder>>>,
@@ -1030,11 +1031,13 @@ impl Host {
                 listing: signal(None),
                 rex_peers: signal(Vec::new()),
                 rex_peers_loading: signal(false),
+                rex_list: signal(None),
                 rex: signal(RexCache::default()),
                 rex_feed: stored(rex_feed::RexTerminalFeed::default()),
-                rex_pending_layer_bounds: stored(HashMap::new()),
+                rex_pending_ops: stored(rex::PendingRexQueue::default()),
                 rex_stream_ready: signal(false),
                 rex_stream_unsupported: signal(false),
+                rex_stream_state_rev: signal(0),
                 rex_text_rev: signal(0),
                 kept: signal(None),
                 found: signal(None),
@@ -2129,6 +2132,7 @@ mod cache;
 mod hear;
 mod pictures;
 mod rex;
+pub(crate) use rex::layout_resize_split;
 mod rex_feed;
 mod send;
 mod sessions;

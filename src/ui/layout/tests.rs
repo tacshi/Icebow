@@ -908,8 +908,8 @@ fn group_and_server_group_share_vertical_spacing_below_search_on_ios_and_desktop
             );
             let rex_list = server_group(
                 "rockymac-rex",
-                true,
-                3,
+                || true,
+                || 3,
                 section_icon_button(Icon::Plus, || "New Rex session on rockymac-rex".into()).test_id("rex-add"),
                 Some("No sessions"),
                 view().test_id("first-rex-row").h(px(40.0)).child(text("default-session")),

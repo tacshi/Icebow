@@ -15,7 +15,7 @@ use crate::{
     host::Host,
     keybindings::{NavZone, focus_scope},
     stage::{Stage, Surface, SurfaceBadge, SurfaceContext, SurfaceId, SurfaceScope, SurfaceSpec},
-    terminal::{Across, Divider, Shells, Slot, Start, TabHead, Way},
+    terminal::{Across, Divider, DraftGeometry, Shells, Slot, Start, TabHead, Way, clamp_split_share},
     ui::{
         BarButton, Corner, INSTANT, Icon, Ink, LineField, MinimapPulse, NavFocusable, PAGER_EDGE_CLAMP, SwipeRule,
         TerminalDockTab, TerminalMiniPane, Type, corner, icon_of, ink, label, pager_edge_translate_x, panes,
@@ -1075,6 +1075,12 @@ fn shell_view(
     };
     let (typing, sizing) = (id.clone(), id.clone());
     let first_size = std::cell::Cell::new(true);
+    let flush_id = id;
+    effect(move || {
+        if !stage.is_resizing() && !shells.is_resizing() {
+            shells.flush_deferred_resize(&flush_id);
+        }
+    });
     view()
         .flex_1()
         .min_h(px(0.0))
@@ -1108,8 +1114,10 @@ fn shell_view(
                 .on_command_click(open_command_click)
                 .on_resize(move |event: &TerminalEvent| {
                     if let Some(size) = cells_of(event) {
-                        shells.sized(&sizing, size);
-                        if first_size.replace(false) && wants_focus() {
+                        let is_first = first_size.replace(false);
+                        let defer = !is_first && (stage.is_resizing_untracked() || shells.is_resizing_untracked());
+                        shells.sized_maybe_deferred(&sizing, size, defer);
+                        if is_first && wants_focus() {
                             focus();
                         }
                     }
@@ -1122,17 +1130,27 @@ fn pane(
     stage: Stage,
     shells: Shells,
     slot: ReadSignal<Slot>,
+    draft_geometry: Memo<Option<DraftGeometry>>,
     room: Signal<Size<Points>>,
     dragging: Signal<bool>,
     autofocus_allowed: Signal<bool>,
     modifiers: Signal<keys::Modifiers>,
     on_quote: Rc<dyn Fn(Quote)>,
 ) -> impl IntoElement {
-    let rect = move || slot.get().rect;
-    let is_split = move || slot.get().split;
-    let is_zoomed = move || slot.get().zoomed;
+    let pane_id = slot.get_untracked().pane;
+    let rect_memo = computed(move || {
+        draft_geometry
+            .with(|d| d.as_ref().and_then(|g| g.rects.get(&pane_id).copied()))
+            .unwrap_or_else(|| slot.with(|s| s.rect))
+    });
+    let rect = move || rect_memo.get();
+    let is_split_memo = computed(move || slot.with(|s| s.split));
+    let is_split = move || is_split_memo.get();
+    let is_zoomed_memo = computed(move || slot.with(|s| s.zoomed));
+    let is_zoomed = move || is_zoomed_memo.get();
     let framed = move || is_split() && !is_zoomed();
-    let focused = move || slot.get().focused;
+    let focused_memo = computed(move || slot.with(|s| s.focused));
+    let focused = move || focused_memo.get();
     let tab_delta = move || -> Option<isize> {
         let s = slot.get();
         if s.shown {
@@ -1269,17 +1287,65 @@ fn pane(
         }))
 }
 
-fn dragged(view: View, from: impl Fn() + 'static, by: impl Fn(Point<Points>) + 'static) -> View {
+fn dragged(
+    view: View,
+    shells: Shells,
+    from: impl Fn() + 'static,
+    by: impl Fn(Point<Points>) + 'static,
+    on_end: impl Fn() + 'static,
+) -> View {
+    let held = Rc::new(Cell::new(false));
+    let held_grant = held.clone();
+    let held_release = held.clone();
+    let held_terminate = held.clone();
+    let on_end = Rc::new(on_end);
+    let end_release = on_end.clone();
+    let end_terminate = on_end.clone();
+    cleanup(move || {
+        if held.replace(false) {
+            on_end();
+            shells.end_resize();
+        }
+    });
     view.claim_touches(TouchClaim::on_start().ask(|request: &ClaimRequest| request.claim()))
         .keep_touches(true)
-        .on_responder_grant(move |_: &ResponderEvent| from())
+        .on_responder_grant(move |_: &ResponderEvent| {
+            if !held_grant.replace(true) {
+                shells.begin_resize();
+            }
+            from();
+        })
         .on_responder_move(move |event: &ResponderEvent| by(event.gesture.delta))
+        .on_responder_release(move |_: &ResponderEvent| {
+            if held_release.replace(false) {
+                end_release();
+                shells.end_resize();
+            }
+        })
+        .on_responder_terminate(move |_: &ResponderEvent| {
+            if held_terminate.replace(false) {
+                end_terminate();
+                shells.end_resize();
+            }
+        })
 }
 
-fn grip(shells: Shells, divider: ReadSignal<Divider>, room: Signal<Size<Points>>) -> impl IntoElement {
+fn grip(
+    shells: Shells,
+    divider: ReadSignal<Divider>,
+    split_draft: Signal<Option<(Vec<bool>, f32)>>,
+    draft_geometry: Memo<Option<DraftGeometry>>,
+    room: Signal<Size<Points>>,
+) -> impl IntoElement {
     let (width, height) = (move || room.get().width.0, move || room.get().height.0);
+    let div_path = divider.get_untracked().path;
+    let current_divider = computed(move || {
+        draft_geometry
+            .with(|d| d.as_ref().and_then(|g| g.dividers.get(&div_path).cloned()))
+            .unwrap_or_else(|| divider.get())
+    });
     let place = move || {
-        let Divider { across, within, at, .. } = divider.get();
+        let Divider { across, within, at, .. } = current_divider.get();
         match across {
             Across::Right => {
                 ((within.x + within.w * at) * width() - GRIP / 2.0, within.y * height(), GRIP, within.h * height())
@@ -1296,13 +1362,14 @@ fn grip(shells: Shells, divider: ReadSignal<Divider>, room: Signal<Size<Points>>
         .top(move || px(place().1))
         .w(move || px(place().2))
         .h(move || px(place().3))
-        .style_with(move |s| match divider.get().across {
+        .style_with(move |s| match current_divider.get().across {
             Across::Right => s.cursor(Cursor::ColResize),
             Across::Down => s.cursor(Cursor::RowResize),
         });
     dragged(
         line,
-        move || began.set(Some(divider.get_untracked())),
+        shells,
+        move || began.set(Some(current_divider.get_untracked())),
         move |moved| {
             let Some(Divider { path, across, within, at }) = began.get_untracked() else { return };
             let (width, height) = untracked(|| (width(), height()));
@@ -1310,7 +1377,21 @@ fn grip(shells: Shells, divider: ReadSignal<Divider>, room: Signal<Size<Points>>
                 Across::Right => moved.x.0 / (within.w * width).max(1.0),
                 Across::Down => moved.y.0 / (within.h * height).max(1.0),
             };
-            shells.resize_split(&path, at + share);
+            let next = clamp_split_share(at + share);
+            let unchanged = split_draft
+                .with_untracked(|cur| cur.as_ref().is_some_and(|(p, r)| *p == path && (*r - next).abs() < 1e-4));
+            if !unchanged {
+                split_draft.set(Some((path, next)));
+            }
+        },
+        move || {
+            let pending = untracked(|| split_draft.try_get()).flatten();
+            if let Some((path, at)) = pending {
+                batch(|| {
+                    shells.resize_split(&path, at);
+                    let _ = split_draft.try_set(None);
+                });
+            }
         },
     )
 }
@@ -1411,6 +1492,11 @@ fn body(
         });
     }
 
+    let split_draft = signal(Option::<(Vec<bool>, f32)>::None);
+    let draft_geometry = computed(move || {
+        let (path, at) = split_draft.get()?;
+        Some(shells.draft_geometry(&path, at))
+    });
     let slots = move || shells.slots();
     let dividers = move || shells.dividers();
     let has_splits = move || !dividers().is_empty();
@@ -1421,9 +1507,25 @@ fn body(
         .child(each(
             slots,
             |slot: &Slot| slot.pane,
-            move |slot, _| pane(stage, shells, slot, room, dragging, autofocus_allowed, modifiers, on_quote.clone()),
+            move |slot, _| {
+                pane(
+                    stage,
+                    shells,
+                    slot,
+                    draft_geometry,
+                    room,
+                    dragging,
+                    autofocus_allowed,
+                    modifiers,
+                    on_quote.clone(),
+                )
+            },
         ))
-        .child(each(dividers, |divider: &Divider| divider.path.clone(), move |divider, _| grip(shells, divider, room)));
+        .child(each(
+            dividers,
+            |divider: &Divider| divider.path.clone(),
+            move |divider, _| grip(shells, divider, split_draft, draft_geometry, room),
+        ));
 
     let hud_minimap = minimap;
     let minimap_overlay = (!is_desktop()).then(move || {

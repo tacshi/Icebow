@@ -117,9 +117,7 @@ fn fitted_base(
     if room.width.0 <= 0.0 || room.height.0 <= 0.0 {
         return None;
     }
-    let natural = if zoomed
-        && let Some(g) = geometry
-    {
+    let natural = if zoomed && let Some(g) = geometry {
         Size::new(Points(g.display_w as f32), Points(g.display_h as f32))
     } else if let Some(nat) = pictures.with_untracked(Pictures::shown_size) {
         nat
@@ -406,9 +404,7 @@ fn tap_mark(at: Signal<Point<Points>>, shown: Signal<bool>, secondary: Signal<bo
         .size_full()
         .rounded_full()
         .border_2()
-        .border_color(move || {
-            if secondary.get() { theme().primary } else { ink(Ink::ScrimForeground).opacity(0.9) }
-        })
+        .border_color(move || if secondary.get() { theme().primary } else { ink(Ink::ScrimForeground).opacity(0.9) })
         .bg(move || if secondary.get() { theme().primary.opacity(0.22) } else { ink(Ink::Scrim).opacity(0.2) })
         .opacity(move || if shown.get() { 1.0_f32 } else { 0.0 })
         .scale(move || if shown.get() || reduce_motion() { 1.0_f32 } else { 0.65 })
@@ -545,26 +541,27 @@ fn screen_picture_with(
         }
     };
 
-    let apply_pinch = move |start_zoom: ZoomView, start_mid: Point<Points>, start_dist: f32, mid: Point<Points>, dist: f32| {
-        let room_sz = room.get_untracked();
-        let Some(base) = fitted_base(pictures, untracked(geometry), room_sz, true) else { return };
-        let factor = f64::from(dist / start_dist.max(1.0));
-        let next_scale = (start_zoom.scale * factor).clamp(1.0, 4.0);
-        let (sx0, sy0, sw, sh) = start_zoom.rect();
-        // Anchor display point under start_mid to remain under current mid.
-        let vx0 = f64::from((start_mid.x.0 - base.origin.x.0) / base.size.width.0).clamp(0.0, 1.0);
-        let vy0 = f64::from((start_mid.y.0 - base.origin.y.0) / base.size.height.0).clamp(0.0, 1.0);
-        let anchor_fx = sx0 + vx0 * sw;
-        let anchor_fy = sy0 + vy0 * sh;
-        let vx1 = f64::from((mid.x.0 - base.origin.x.0) / base.size.width.0).clamp(0.0, 1.0);
-        let vy1 = f64::from((mid.y.0 - base.origin.y.0) / base.size.height.0).clamp(0.0, 1.0);
-        let next_w = 1.0 / next_scale;
-        let next_cx = anchor_fx - (vx1 - 0.5) * next_w;
-        let next_cy = anchor_fy - (vy1 - 0.5) * next_w;
-        let next = ZoomView::clamped(next_scale, next_cx, next_cy);
-        zoom.set(next);
-        commit_zoom(next, false);
-    };
+    let apply_pinch =
+        move |start_zoom: ZoomView, start_mid: Point<Points>, start_dist: f32, mid: Point<Points>, dist: f32| {
+            let room_sz = room.get_untracked();
+            let Some(base) = fitted_base(pictures, untracked(geometry), room_sz, true) else { return };
+            let factor = f64::from(dist / start_dist.max(1.0));
+            let next_scale = (start_zoom.scale * factor).clamp(1.0, 4.0);
+            let (sx0, sy0, sw, sh) = start_zoom.rect();
+            // Anchor display point under start_mid to remain under current mid.
+            let vx0 = f64::from((start_mid.x.0 - base.origin.x.0) / base.size.width.0).clamp(0.0, 1.0);
+            let vy0 = f64::from((start_mid.y.0 - base.origin.y.0) / base.size.height.0).clamp(0.0, 1.0);
+            let anchor_fx = sx0 + vx0 * sw;
+            let anchor_fy = sy0 + vy0 * sh;
+            let vx1 = f64::from((mid.x.0 - base.origin.x.0) / base.size.width.0).clamp(0.0, 1.0);
+            let vy1 = f64::from((mid.y.0 - base.origin.y.0) / base.size.height.0).clamp(0.0, 1.0);
+            let next_w = 1.0 / next_scale;
+            let next_cx = anchor_fx - (vx1 - 0.5) * next_w;
+            let next_cy = anchor_fy - (vy1 - 0.5) * next_w;
+            let next = ZoomView::clamped(next_scale, next_cx, next_cy);
+            zoom.set(next);
+            commit_zoom(next, false);
+        };
 
     let touch_event = move |event: &TouchEvent| {
         let now = if event.timestamp > 0.0 { event.timestamp } else { unix_ms() };
@@ -586,7 +583,12 @@ fn screen_picture_with(
                         && prev.mode == ScreenGestureMode::Dragging
                     {
                         if let Some((x, y)) = share_point(prev.last_point, true) {
-                            on_action(ScreenAction::Pointer { x, y, phase: PointerPhase::Up, button: MouseButton::Left });
+                            on_action(ScreenAction::Pointer {
+                                x,
+                                y,
+                                phase: PointerPhase::Up,
+                                button: MouseButton::Left,
+                            });
                         }
                         on_action(ScreenAction::Dragging(false));
                     }
@@ -640,7 +642,8 @@ fn screen_picture_with(
                 if touch_hold {
                     spawn(async move {
                         timer(HOLD_AFTER).await;
-                        let Some(mut current) = gesture.try_get().flatten().filter(|g| g.hold_round == Some(this)) else {
+                        let Some(mut current) = gesture.try_get().flatten().filter(|g| g.hold_round == Some(this))
+                        else {
                             return;
                         };
                         if current.mode == ScreenGestureMode::Pending {
@@ -660,7 +663,9 @@ fn screen_picture_with(
                 {
                     if matches!(
                         current.mode,
-                        ScreenGestureMode::Pending | ScreenGestureMode::RightClickPending | ScreenGestureMode::TrackpadMove
+                        ScreenGestureMode::Pending
+                            | ScreenGestureMode::RightClickPending
+                            | ScreenGestureMode::TrackpadMove
                     ) {
                         current.hold_round = None;
                         current.mode = ScreenGestureMode::TwoFingerPending;
@@ -676,7 +681,13 @@ fn screen_picture_with(
                     if current.mode == ScreenGestureMode::Pinching || dist_delta >= PINCH_THRESHOLD_PT {
                         current.mode = ScreenGestureMode::Pinching;
                         current.last_point = mid;
-                        apply_pinch(current.pinch_start_zoom, current.pinch_start_mid, current.pinch_start_dist, mid, dist);
+                        apply_pinch(
+                            current.pinch_start_zoom,
+                            current.pinch_start_mid,
+                            current.pinch_start_dist,
+                            mid,
+                            dist,
+                        );
                         gesture.set(Some(current));
                         return;
                     }
@@ -923,7 +934,12 @@ fn screen_picture_with(
                         } else {
                             return;
                         };
-                        on_action(ScreenAction::Pointer { x: tx, y: ty, phase: PointerPhase::Up, button: MouseButton::Left });
+                        on_action(ScreenAction::Pointer {
+                            x: tx,
+                            y: ty,
+                            phase: PointerPhase::Up,
+                            button: MouseButton::Left,
+                        });
                         on_action(ScreenAction::Dragging(false));
                     }
                     ScreenGestureMode::RightClickPending => {
@@ -954,7 +970,9 @@ fn screen_picture_with(
                             }
                             let clicks = last_click.with(|prev| {
                                 let count = match *prev {
-                                    Some(last) if (now - last.timestamp).abs() <= DOUBLE_CLICK_MS => (last.count + 1).min(3),
+                                    Some(last) if (now - last.timestamp).abs() <= DOUBLE_CLICK_MS => {
+                                        (last.count + 1).min(3)
+                                    }
                                     _ => 1,
                                 };
                                 *prev = Some(LastClick { at: to, timestamp: now, count });
@@ -1122,9 +1140,14 @@ fn screen_picture_with(
         .focusable(move || taking.get())
         .capture_keys(move || if taking.get() { KeyCapture::All } else { KeyCapture::None })
         .on_layout(move |bounds: &Bounds<Points>| {
-            room.set(bounds.size);
-            if bounds.size.width.0 > 1.0 {
-                on_action(ScreenAction::Resize((bounds.size.width.0 * 2.0).round() as u32));
+            let prev = room.get_untracked();
+            if prev != bounds.size {
+                room.set(bounds.size);
+                let next_px = (bounds.size.width.0 * 2.0).round() as u32;
+                let prev_px = (prev.width.0 * 2.0).round() as u32;
+                if bounds.size.width.0 > 1.0 && next_px != prev_px {
+                    on_action(ScreenAction::Resize(next_px));
+                }
             }
         })
         .claim_touches(TouchClaim::on_start().ask(|request: &ClaimRequest| request.claim()))
@@ -1341,7 +1364,11 @@ fn device_picture_with(
         .accessible(true)
         .role(AccessibilityRole::Button)
         .label("The simulator\u{2019}s screen")
-        .on_layout(move |bounds: &Bounds<Points>| room.set(bounds.size))
+        .on_layout(move |bounds: &Bounds<Points>| {
+            if room.get_untracked() != bounds.size {
+                room.set(bounds.size);
+            }
+        })
         .claim_touches(TouchClaim::on_start().ask(|request: &ClaimRequest| request.claim()))
         .keep_touches(true)
         .on_responder_grant(granted)
@@ -1416,7 +1443,17 @@ pub fn secret_field(
     on_send: impl Fn(String) + Copy + 'static,
     on_empty_return: Option<impl Fn() + Copy + 'static>,
 ) -> View {
-    secret_field_with_focus(name, invites, acts, masked, auto_focus, field_ref, on_send, on_empty_return, None::<fn(bool)>)
+    secret_field_with_focus(
+        name,
+        invites,
+        acts,
+        masked,
+        auto_focus,
+        field_ref,
+        on_send,
+        on_empty_return,
+        None::<fn(bool)>,
+    )
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -1708,7 +1745,10 @@ mod tests {
         ctrl_z.modifiers.ctrl = true;
         assert_eq!(
             remote_key_for(&ctrl_z, false),
-            Some(RemoteKey::Hotkey { key: "z".into(), modifiers: KeyModifiers { primary: true, ..Default::default() } })
+            Some(RemoteKey::Hotkey {
+                key: "z".into(),
+                modifiers: KeyModifiers { primary: true, ..Default::default() }
+            })
         );
 
         // Multi-modifier chords & function keys forward cleanly while Alt+F4 stays local.
@@ -1775,14 +1815,8 @@ mod tests {
                 p.arrived("frame".into());
                 p.loaded(0, Size::new(Points(400.0), Points(800.0)));
             });
-            let geom = FrameGeometry {
-                display_w: 400.0,
-                display_h: 800.0,
-                pic_x0: 0.0,
-                pic_y0: 0.0,
-                pic_w: 1.0,
-                pic_h: 1.0,
-            };
+            let geom =
+                FrameGeometry { display_w: 400.0, display_h: 800.0, pic_x0: 0.0, pic_y0: 0.0, pic_w: 1.0, pic_h: 1.0 };
             crate::app_window().id("touch-screen").open(true).content(move || {
                 let surface = screen_picture_with(
                     pictures,
@@ -2138,14 +2172,8 @@ mod tests {
                 p.arrived("frame".into());
                 p.loaded(0, Size::new(Points(800.0), Points(600.0)));
             });
-            let geom = FrameGeometry {
-                display_w: 800.0,
-                display_h: 600.0,
-                pic_x0: 0.0,
-                pic_y0: 0.0,
-                pic_w: 1.0,
-                pic_h: 1.0,
-            };
+            let geom =
+                FrameGeometry { display_w: 800.0, display_h: 600.0, pic_x0: 0.0, pic_y0: 0.0, pic_w: 1.0, pic_h: 1.0 };
             crate::app_window().id("drag").open(true).content(move || {
                 let push = move |entry: String| {
                     log.update(|s| {
@@ -2212,10 +2240,7 @@ mod tests {
         app.touch(&[TouchPointer::new(
             3,
             vec![
-                TouchAction::Down {
-                    target: "id:remote-drag".into(),
-                    position: Some(Point::new(px(100.0), px(100.0))),
-                },
+                TouchAction::Down { target: "id:remote-drag".into(), position: Some(Point::new(px(100.0), px(100.0))) },
                 TouchAction::Pause { duration: Some(Duration::from_millis(40)) },
                 TouchAction::Move { position: Point::new(px(320.0), px(280.0)) },
                 TouchAction::Pause { duration: Some(Duration::from_millis(50)) },
