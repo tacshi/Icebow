@@ -3333,10 +3333,11 @@ impl Mounter {
     }
 
     /// A JS responder took the touches on `id`: with `block`, the scroll
-    /// views around it stop scrolling and the stacks around it take no
-    /// swipe back until it lets go, and the presses of the views around it
-    /// end without a press (the finger is the responder's: a drag of a
-    /// selection handle is no tap on the text).
+    /// views around it stop scrolling, the native pan/pinch/rotation/gate
+    /// recognizers and stacks around it stay out of its touches until it
+    /// lets go, and the presses of the views around it end without a press
+    /// (the finger is the responder's: a drag of a selection handle is no
+    /// tap on the text).
     fn set_js_responder(&mut self, id: NodeId, block: bool) {
         self.clear_js_responder();
         if !block {
@@ -3356,13 +3357,33 @@ impl Mounter {
             let scroll = v
                 .downcast_ref::<UIScrollView>()
                 .map(|scroll| Retained::into_super(scroll.panGestureRecognizer()));
+            // Ancestor views' own continuous gestures (pan, pinch, rotation,
+            // pan-activation gate) must yield while a descendant responder
+            // holds the touches.
+            let ancestor_gestures: Vec<Retained<UIGestureRecognizer>> = (v.tag() >= 0)
+                .then(|| self.slot(v.tag() as NodeId))
+                .flatten()
+                .filter(|slot| std::ptr::eq(slot.native.view(), &*v))
+                .map(|slot| {
+                    let g = &slot.gestures;
+                    [
+                        g.pan.as_ref().map(|r| Retained::into_super(r.clone())),
+                        g.pinch.as_ref().map(|r| Retained::into_super(r.clone())),
+                        g.rotation.as_ref().map(|r| Retained::into_super(r.clone())),
+                        g.gate.as_ref().map(|r| Retained::into_super(r.clone())),
+                    ]
+                    .into_iter()
+                    .flatten()
+                    .collect()
+                })
+                .unwrap_or_default();
             // A stack's view: its controller is the next responder.
             let swipes = v
                 .nextResponder()
                 .and_then(|r| r.downcast::<UINavigationController>().ok())
                 .map(|nav| crate::navigation::back_swipes(&nav))
                 .unwrap_or_default();
-            for gesture in scroll.into_iter().chain(swipes) {
+            for gesture in scroll.into_iter().chain(ancestor_gestures).chain(swipes) {
                 if gesture.isEnabled() {
                     // Turning it off also cancels a gesture that began.
                     gesture.setEnabled(false);

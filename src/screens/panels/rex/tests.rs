@@ -2872,3 +2872,127 @@ fn swipe_pane_switch_preserves_keyboard_open_and_dismissed_states() -> Result<()
     assert_eq!(typed.lock().unwrap().as_slice(), &[(1, "a".to_owned()), (1, "b".to_owned())]);
     Ok(())
 }
+
+#[test]
+fn ipad_dragging_floating_pane_does_not_pan_or_switch_pane_beneath() -> Result<(), Box<dyn std::error::Error>> {
+    use alton_proto::{RexFloatingLayerInfo, RexLayoutNode, RexWindowInfo};
+    use nsh_core::{
+        geometry::{Point, Points},
+        platform::{Idiom, Os},
+    };
+    use nsh_engine::{EngineConfig, Root};
+    use nsh_testing::{DragOptions, Headless};
+
+    use crate::desk::Desk;
+
+    #[component]
+    fn IpadFloatingDragBench() -> impl IntoElement {
+        let root = std::env::temp_dir().join(format!("alton-rex-float-drag-{}", std::process::id()));
+        let home = root.join("mac");
+        let _ = std::fs::create_dir_all(&home);
+        let desk = Desk::test_with_homes(std::slice::from_ref(&home));
+        let host = untracked(|| desk.hosts())[0];
+        let rex_open = super::Open::new();
+
+        let mut snap = sample_snapshot();
+        snap.hosts[0].sessions[0].windows = vec![
+            RexWindowInfo {
+                window_id: "win:1".into(),
+                label: "first".into(),
+                focused_block_id: Some("block:working".into()),
+                zoomed_block_id: None,
+                layout: Some(RexLayoutNode::Block { block_id: "block:idle".into() }),
+                block_ids: vec!["block:idle".into(), "block:working".into()],
+                floating_layers: vec![RexFloatingLayerInfo {
+                    layer_id: "layer:f1".into(),
+                    bounds: [0.20, 0.15, 0.50, 0.60],
+                    minimized: false,
+                    layout: Some(RexLayoutNode::Block { block_id: "block:working".into() }),
+                    block_ids: vec!["block:working".into()],
+                }],
+            },
+            RexWindowInfo {
+                window_id: "win:2".into(),
+                label: "second".into(),
+                focused_block_id: Some("block:blocked".into()),
+                zoomed_block_id: None,
+                layout: Some(RexLayoutNode::Block { block_id: "block:blocked".into() }),
+                block_ids: vec!["block:blocked".into()],
+                floating_layers: Vec::new(),
+            },
+        ];
+        host.rex_cache().update(|c| {
+            c.list = Some(snap);
+        });
+        rex_open.pick(
+            desk,
+            host,
+            RexTarget {
+                host_id: "studio".into(),
+                host_label: "Studio".into(),
+                session_id: "sess:1".into(),
+                session_label: "main".into(),
+                block_id: "block:working".into(),
+                block_label: "build".into(),
+            },
+        );
+
+        let dir_to_clean = root;
+        cleanup(move || {
+            host.end();
+            let _ = std::fs::remove_dir_all(&dir_to_clean);
+        });
+
+        view().flex_1().min_w(px(0.0)).min_h(px(0.0)).child(super::main_view(desk, rex_open))
+    }
+
+    let mut cfg = EngineConfig::new(Root::of::<IpadFloatingDragBench>());
+    cfg.environment.os = Os::Ios;
+    cfg.environment.idiom = Idiom::Pad;
+    cfg.viewport = nsh_core::Size::new(Points(1024.0), Points(768.0));
+    let mut app = Headless::start(cfg).map_err(|e| e.to_string())?;
+    app.wait_for("id:rex-terminal-pager")?;
+    app.wait_for("id:rex-floating-pane-block:working")?;
+    app.wait_for("id:rex-pane-drag-block:working")?;
+
+    let tiled_before = app.screen().layout("id:rex-split-pane-block:idle")?.ok_or("missing tiled pane")?.bounds;
+    let float_before =
+        app.screen().layout("id:rex-floating-pane-block:working")?.ok_or("missing floating pane")?.bounds;
+
+    // 1. Dragging the floating pane right moves only the floating pane; the tiled pane beneath stays put.
+    app.drag("id:rex-pane-drag-block:working", Point::new(Points(180.0), Points(20.0)), DragOptions::default())?;
+    let tiled_after_right =
+        app.screen().layout("id:rex-split-pane-block:idle")?.ok_or("tiled pane vanished after right drag")?.bounds;
+    let float_after_right =
+        app.screen().layout("id:rex-floating-pane-block:working")?.ok_or("missing floating pane")?.bounds;
+    assert!(
+        float_after_right.origin.x.0 > float_before.origin.x.0 + 100.0,
+        "expected floating pane to move right: before={float_before:?}, after={float_after_right:?}"
+    );
+    assert!(
+        (tiled_after_right.origin.x.0 - tiled_before.origin.x.0).abs() < 1.0
+            && (tiled_after_right.origin.y.0 - tiled_before.origin.y.0).abs() < 1.0,
+        "tiled pane beneath should not move during floating pane drag: before={tiled_before:?}, after={tiled_after_right:?}"
+    );
+
+    // 2. Dragging the floating pane left (past the horizontal tab-swipe threshold) must NOT switch windows.
+    app.drag("id:rex-pane-drag-block:working", Point::new(Points(-240.0), Points(0.0)), DragOptions::default())?;
+    let tiled_after_left =
+        app.screen().layout("id:rex-split-pane-block:idle")?.ok_or("tiled pane switched away on left drag")?.bounds;
+    let float_after_left =
+        app.screen().layout("id:rex-floating-pane-block:working")?.ok_or("missing floating pane")?.bounds;
+    assert!(
+        float_after_left.origin.x.0 < float_after_right.origin.x.0 - 100.0,
+        "expected floating pane to move left: before={float_after_right:?}, after={float_after_left:?}"
+    );
+    assert!(
+        (tiled_after_left.origin.x.0 - tiled_before.origin.x.0).abs() < 1.0
+            && (tiled_after_left.origin.y.0 - tiled_before.origin.y.0).abs() < 1.0,
+        "tiled pane beneath should stay fixed after left drag: before={tiled_before:?}, after={tiled_after_left:?}"
+    );
+
+    // 3. After releasing the floating pane, swiping on the pager itself still switches to window 2.
+    app.drag("id:rex-split-pane-block:idle", Point::new(Points(-360.0), Points(0.0)), DragOptions::default())?;
+    app.wait_for("id:rex-split-pane-block:blocked")?;
+    Ok(())
+}

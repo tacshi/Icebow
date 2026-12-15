@@ -20,7 +20,7 @@ use super::{
     fallback_after_window_close,
     prompt::{BlockedBannerState, BlockedMode, BlockedPromptStabilizer, PromptAction, encode_prompt_action},
     session_panes, session_windows,
-    split::{bind_terminal_autofocus as bind_autofocus, empty_state_with_action, rex_split_stage},
+    split::{StageDragLock, bind_terminal_autofocus as bind_autofocus, empty_state_with_action, rex_split_stage},
 };
 #[cfg(test)]
 pub(super) use super::{
@@ -575,6 +575,7 @@ fn detail_session(desk: Desk, host: Host, open: Open, initial_target: RexTarget)
     });
 
     let terminal_workspace = if use_split_stage {
+        let stage_drag = StageDragLock::new();
         let stage = rex_split_stage(
             desk,
             host,
@@ -585,6 +586,7 @@ fn detail_session(desk: Desk, host: Host, open: Open, initial_target: RexTarget)
             active_target,
             modifiers,
             term_refs,
+            stage_drag,
             quiet_current_blocked,
             do_split_pane,
             do_close_pane,
@@ -605,6 +607,7 @@ fn detail_session(desk: Desk, host: Host, open: Open, initial_target: RexTarget)
                 minimap,
                 surface_ref,
                 surface_focused,
+                stage_drag,
                 stage,
             )
         } else {
@@ -731,6 +734,7 @@ fn tablet_split_pager(
     minimap: MinimapPulse,
     surface_ref: ElementRef,
     surface_focused: Signal<bool>,
+    stage_drag: StageDragLock,
     stage: View,
 ) -> View {
     let drag_x = animated_value(0.0);
@@ -762,15 +766,21 @@ fn tablet_split_pager(
         })
         .pan_values(Some(&drag_x), None)
         .pan_activation(PanActivation::default().active_offset_x(px(18.0)).fail_offset_y(px(12.0)))
-        .pan_enabled(move || !settling.get() && session_windows_memo.with(Vec::len) > 1)
+        .pan_enabled(move || !settling.get() && !stage_drag.active() && session_windows_memo.with(Vec::len) > 1)
         .on_pan_start(move |event: &PanEvent| {
-            if event.origin.x.0 <= 24.0 || settling.get_untracked() {
+            if event.origin.x.0 <= 24.0 || settling.get_untracked() || stage_drag.active_untracked() {
                 return;
             }
             start_map.set_dragging(true);
         })
         .on_pan_end(move |event: &PanEvent| {
             if settling.get_untracked() {
+                return;
+            }
+            if stage_drag.active_untracked() {
+                drag_x.set(0.0);
+                preview_index.set(None);
+                end_map.set_dragging(false);
                 return;
             }
             let dx = event.value_x.unwrap_or(event.translation.x.0);

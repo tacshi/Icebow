@@ -78,6 +78,63 @@ struct DragPaneState {
     target: Option<DropTarget>,
 }
 
+#[derive(Clone, Copy)]
+pub(super) struct StageDragLock {
+    count: Signal<usize>,
+}
+
+impl StageDragLock {
+    pub(super) fn new() -> Self {
+        Self { count: signal(0) }
+    }
+
+    pub(super) fn active(self) -> bool {
+        self.count.get() > 0
+    }
+
+    pub(super) fn active_untracked(self) -> bool {
+        self.count.get_untracked() > 0
+    }
+
+    fn handle(self) -> StageDragHandle {
+        let held = Rc::new(Cell::new(false));
+        let cleanup_held = held.clone();
+        let count = self.count;
+        cleanup(move || {
+            if cleanup_held.replace(false)
+                && let Some(n) = untracked(|| count.try_get())
+            {
+                let _ = count.try_set(n.saturating_sub(1));
+            }
+        });
+        StageDragHandle { count, held }
+    }
+}
+
+#[derive(Clone)]
+struct StageDragHandle {
+    count: Signal<usize>,
+    held: Rc<Cell<bool>>,
+}
+
+impl StageDragHandle {
+    fn acquire(&self) {
+        if !self.held.replace(true)
+            && let Some(n) = untracked(|| self.count.try_get())
+        {
+            let _ = self.count.try_set(n + 1);
+        }
+    }
+
+    fn release(&self) {
+        if self.held.replace(false)
+            && let Some(n) = untracked(|| self.count.try_get())
+        {
+            let _ = self.count.try_set(n.saturating_sub(1));
+        }
+    }
+}
+
 /// Interactive split-pane and floating-pane stage for the active Rex window (desktop & wide tablet layouts).
 #[allow(clippy::too_many_arguments)]
 pub(super) fn rex_split_stage(
@@ -90,6 +147,7 @@ pub(super) fn rex_split_stage(
     active_target: Memo<RexTarget>,
     modifiers: Signal<keys::Modifiers>,
     term_refs: Stored<HashMap<String, ComponentRef<nsh_base::Terminal>>>,
+    stage_drag: StageDragLock,
     on_user_input: Rc<dyn Fn()>,
     on_split_pane: Rc<dyn Fn(RexTarget, RexAddMode)>,
     on_close_pane: Rc<dyn Fn(RexTarget)>,
@@ -214,6 +272,7 @@ pub(super) fn rex_split_stage(
                     visible_tiled_slots,
                     room,
                     drag,
+                    stage_drag,
                     modifiers,
                     term_refs,
                     tiled_input.clone(),
@@ -229,7 +288,7 @@ pub(super) fn rex_split_stage(
         .child(each(
             move || dividers.get(),
             |div: &SplitDivider| div.key.clone(),
-            move |div, _| rex_split_divider(host_for_div, session_for_div, div, room),
+            move |div, _| rex_split_divider(host_for_div, session_for_div, div, room, stage_drag),
         ))
         .child(each(
             move || mounted_floating_slots.get(),
@@ -244,6 +303,7 @@ pub(super) fn rex_split_stage(
                     visible_tiled_slots,
                     room,
                     drag,
+                    stage_drag,
                     modifiers,
                     term_refs,
                     float_input.clone(),
@@ -271,6 +331,7 @@ fn rex_split_pane(
     all_slots: Memo<Vec<PaneSlot>>,
     room: Signal<nsh_core::prelude::Size<Points>>,
     drag: Signal<Option<DragPaneState>>,
+    stage_drag: StageDragLock,
     modifiers: Signal<keys::Modifiers>,
     term_refs: Stored<HashMap<String, ComponentRef<nsh_base::Terminal>>>,
     on_user_input: Rc<dyn Fn()>,
@@ -668,6 +729,10 @@ fn rex_split_pane(
                 );
 
             let drag_block_id = block_for_drag.clone();
+            let pill_drag_lock = stage_drag.handle();
+            let pill_grant_lock = pill_drag_lock.clone();
+            let pill_release_lock = pill_drag_lock.clone();
+            let pill_terminate_lock = pill_drag_lock;
             let drag_pill = view()
                 .group()
                 .flex_row()
@@ -715,6 +780,7 @@ fn rex_split_pane(
                     let drag_block_id = drag_block_id.clone();
                     let pill_top_offset = (pane_head_height() - pill_height) / 2.0;
                     move |event: &ResponderEvent| {
+                        pill_grant_lock.acquire();
                         let s = slot.get_untracked();
                         let sz = room.get_untracked();
                         let inset = if s.split && !s.zoomed { SPLIT_GUTTER / 2.0 } else { 0.0 };
@@ -755,6 +821,7 @@ fn rex_split_pane(
                     drag.set(Some(st));
                 })
                 .on_responder_release(move |_: &ResponderEvent| {
+                    pill_release_lock.release();
                     let Some(st) = drag.get_untracked() else { return };
                     drag.set(None);
                     let target = slot.with_untracked(|s| s.pane.target.clone());
@@ -782,6 +849,7 @@ fn rex_split_pane(
                     }
                 })
                 .on_responder_terminate(move |_: &ResponderEvent| {
+                    pill_terminate_lock.release();
                     drag.set(None);
                 });
 
@@ -855,6 +923,10 @@ fn rex_split_pane(
             // On floating panes, the entire titlebar leading area (pill + empty spacer) acts as a
             // direct 1:1 GPU-translated drag handle so moving a floating window requires zero
             // per-frame layout passes or mid-drag RPC round-trips.
+            let float_drag_lock = stage_drag.handle();
+            let float_grant_lock = float_drag_lock.clone();
+            let float_release_lock = float_drag_lock.clone();
+            let float_terminate_lock = float_drag_lock;
             let grant_moved = floating_moved.clone();
             let grant_raise = raise_cb.clone();
             let grant_last_bounds = floating_last_bounds.clone();
@@ -881,6 +953,7 @@ fn rex_split_pane(
                 .on_responder_grant(move |_: &ResponderEvent| {
                     let s = slot.get_untracked();
                     if let Some(fl) = s.floating {
+                        float_grant_lock.acquire();
                         grant_raise();
                         grant_moved.set(false);
                         grant_last_bounds.set(None);
@@ -907,6 +980,7 @@ fn rex_split_pane(
                     move_ty.set((ny - cur_rect.y) * h);
                 })
                 .on_responder_release(move |_: &ResponderEvent| {
+                    float_release_lock.release();
                     let Some((layer_id, _)) = floating_move_start.get_untracked() else { return };
                     let final_bounds = release_last_bounds.take();
                     let moved = release_moved.get();
@@ -923,6 +997,7 @@ fn rex_split_pane(
                     });
                 })
                 .on_responder_terminate(move |_: &ResponderEvent| {
+                    float_terminate_lock.release();
                     floating_move_start.set(None);
                     terminate_last_bounds.set(None);
                     move_tx.set(0.0);
@@ -968,9 +1043,16 @@ fn rex_split_pane(
             .absolute()
             .inset(px(0.0))
             .pointer_events(PointerEvents::BoxNone)
-            .child(floating_resize_handle(host, slot, room, floating_resize_draft, FloatResizeEdge::Right))
-            .child(floating_resize_handle(host, slot, room, floating_resize_draft, FloatResizeEdge::Bottom))
-            .child(floating_resize_handle(host, slot, room, floating_resize_draft, FloatResizeEdge::BottomRight))
+            .child(floating_resize_handle(host, slot, room, floating_resize_draft, stage_drag, FloatResizeEdge::Right))
+            .child(floating_resize_handle(host, slot, room, floating_resize_draft, stage_drag, FloatResizeEdge::Bottom))
+            .child(floating_resize_handle(
+                host,
+                slot,
+                room,
+                floating_resize_draft,
+                stage_drag,
+                FloatResizeEdge::BottomRight,
+            ))
     });
 
     let test_id = if slot.with_untracked(|s| s.floating.is_some()) {
@@ -1035,10 +1117,15 @@ fn floating_resize_handle(
     slot: ReadSignal<PaneSlot>,
     room: Signal<nsh_core::prelude::Size<Points>>,
     draft: Signal<Option<[f32; 4]>>,
+    stage_drag: StageDragLock,
     edge: FloatResizeEdge,
 ) -> View {
     let start_state = signal(Option::<(String, [f32; 4])>::None);
     let last_bounds: Rc<Cell<Option<[f32; 4]>>> = Rc::new(Cell::new(None));
+    let drag_lock = stage_drag.handle();
+    let grant_lock = drag_lock.clone();
+    let release_lock = drag_lock.clone();
+    let terminate_lock = drag_lock;
 
     let grip = float_resize_grip();
     let head_h = pane_head_height();
@@ -1063,6 +1150,7 @@ fn floating_resize_handle(
         .on_responder_grant(move |_: &ResponderEvent| {
             let s = slot.get_untracked();
             if let Some(fl) = s.floating {
+                grant_lock.acquire();
                 start_state.set(Some((fl.layer_id, [s.rect.x, s.rect.y, s.rect.w, s.rect.h])));
                 grant_last.set(None);
             }
@@ -1086,6 +1174,7 @@ fn floating_resize_handle(
             draft.set(Some(next));
         })
         .on_responder_release(move |_: &ResponderEvent| {
+            release_lock.release();
             let Some((layer_id, _)) = start_state.get_untracked() else { return };
             let final_bounds = release_last.take();
             let target = slot.with_untracked(|s| s.pane.target.clone());
@@ -1098,6 +1187,7 @@ fn floating_resize_handle(
             });
         })
         .on_responder_terminate(move |_: &ResponderEvent| {
+            terminate_lock.release();
             start_state.set(None);
             terminate_last.set(None);
             draft.set(None);
@@ -1543,7 +1633,12 @@ fn rex_split_divider(
     active_target: Memo<RexTarget>,
     divider: ReadSignal<SplitDivider>,
     room: Signal<nsh_core::prelude::Size<Points>>,
+    stage_drag: StageDragLock,
 ) -> impl IntoElement {
+    let drag_lock = stage_drag.handle();
+    let grant_lock = drag_lock.clone();
+    let release_lock = drag_lock.clone();
+    let terminate_lock = drag_lock;
     let grip = divider_grip();
     let (width, height) = (move || room.get().width.0, move || room.get().height.0);
     let place = move || {
@@ -1606,6 +1701,7 @@ fn rex_split_divider(
         .claim_touches(TouchClaim::on_start().ask(|request: &ClaimRequest| request.claim()))
         .keep_touches(true)
         .on_responder_grant(move |_: &ResponderEvent| {
+            grant_lock.acquire();
             began.set(Some(divider.get_untracked()));
             last_ratio.set(None);
             grant_moved_far.set(false);
@@ -1640,6 +1736,7 @@ fn rex_split_divider(
             );
         })
         .on_responder_release(move |_: &ResponderEvent| {
+            release_lock.release();
             let Some(start) = began.get_untracked() else { return };
             began.set(None);
             let final_ratio = last_ratio.get_untracked();
@@ -1674,6 +1771,7 @@ fn rex_split_divider(
             }
         })
         .on_responder_terminate(move |_: &ResponderEvent| {
+            terminate_lock.release();
             began.set(None);
             last_ratio.set(None);
         })
