@@ -379,13 +379,23 @@ where
         });
         let size = tokens::prose();
         let returned = signal(0_u64);
+        let takes_return: Option<Rc<dyn Fn() -> bool>> = takes_return.map(Rc::from);
+        let takes = takes_return.clone();
         effect(move || {
             if returned.get() > 0 {
                 untracked(|| {
-                    if !takes_return.as_ref().is_some_and(|takes| takes()) {
+                    if !takes.as_ref().is_some_and(|takes| takes()) {
                         send();
                     }
                 });
+            }
+        });
+        // A software keyboard's return while offers show picks the chosen one; it never sends.
+        effect(move || {
+            if handle.soft_picked() > 0
+                && let Some(takes) = takes_return.as_ref()
+            {
+                untracked(|| takes());
             }
         });
         let chose_files = signal(0_u64);
@@ -1011,6 +1021,98 @@ mod tests {
         // Plain Enter on Magic Keyboard sends the multiline draft.
         app.press_key("enter").unwrap();
         app.wait_for("text:sent:Run the tests|now|pls").unwrap();
+    }
+
+    #[test]
+    fn on_ipad_software_return_picks_the_chosen_mention_instead_of_adding_a_line() {
+        use nsh_core::platform::Os;
+        use nsh_engine::{EngineConfig, Root};
+        use nsh_testing::Headless;
+
+        use crate::ui::icons::Icon;
+
+        #[component]
+        fn IpadMentions() -> impl IntoElement {
+            let draft = signal(String::new());
+            let sent = signal(String::new());
+            let field = LineField::default();
+            field.focus();
+            let asking = move || draft.with(|draft| draft.rsplit(' ').next().is_some_and(|word| word.starts_with('@')));
+            let offers = move || {
+                if asking() {
+                    vec![Offer { key: "codex".into(), glyph: Icon::At, title: "@codex".into(), under: "Codex".into() }]
+                } else {
+                    Vec::new()
+                }
+            };
+            let pick = move || {
+                draft.update(|draft| {
+                    let kept = draft.rsplit_once(' ').map_or("", |(kept, _)| kept).to_owned();
+                    *draft = format!("{kept} @codex ").trim_start().to_owned();
+                });
+            };
+            let over = offer_list(
+                "Point at",
+                offers,
+                Choosing { at: || 0, by: |_: isize| {}, field },
+                move |_: &SharedString| pick(),
+            );
+            let line = Line {
+                draft,
+                quotes: signal(Vec::new()),
+                predicts: || None,
+                asks: || "Say what you want\u{2026}",
+                field,
+                ready: || true,
+                on_send: move |words| sent.set(words),
+                on_talk: None,
+                talking: None,
+                voice_level: None,
+                stop: None,
+                over: Some(view().child(over).into_element()),
+                has_files: None,
+                on_files: None,
+                on_choose_files: None,
+                takes_return: Some(Box::new(move || {
+                    let asked = untracked(asking);
+                    if asked {
+                        pick();
+                    }
+                    asked
+                })),
+                naming: None,
+                picture_at: None,
+                spell_check: None,
+            }
+            .build(None::<View>, None::<View>, None::<View>);
+            view()
+                .w_full()
+                .p_4()
+                .child(line)
+                .child(text(move || format!("focused:{}", field.is_focused())))
+                .child(text(move || format!("draft:{}", draft.get().replace('\n', "|"))))
+                .child(text(move || format!("sent:{}", sent.get().replace('\n', "|"))))
+        }
+
+        let mut config = EngineConfig::new(Root::of::<IpadMentions>());
+        config.environment.os = Os::Ios;
+        config.viewport = Size::new(Points(1024.0), Points(768.0));
+        let mut app = Headless::start(config).unwrap();
+        app.wait_for("id:line").unwrap();
+        app.wait_for("text:focused:true").unwrap();
+
+        app.type_text("id:line", "ask @co").unwrap();
+        app.wait_for("text:@codex").unwrap();
+
+        // Software keyboard Return (entering "\n" through the sink) picks the offer, adding no line.
+        app.type_text("id:line", "\n").unwrap();
+        app.wait_for("text:draft:ask @codex ").unwrap();
+        app.wait_for("text:sent:").unwrap();
+
+        // With no offers up, software Return goes back to adding a new line.
+        app.type_text("id:line", "\nnow").unwrap();
+        app.wait_for("text:draft:ask @codex |now").unwrap();
+        app.wait_for("text:sent:").unwrap();
     }
 
     #[test]

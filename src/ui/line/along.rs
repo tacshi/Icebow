@@ -514,6 +514,7 @@ where
     when(
         move || gathered.with(|offers| !offers.is_empty()),
         move || {
+            field.offers_shown();
             let takes = KeyOptions { when: When::Always, over_focused: true.into(), ..KeyOptions::default() };
             let steps = KeyOptions { repeat: true, ..takes };
             field.bind_while_focused(move || {
@@ -530,11 +531,13 @@ where
                 }
             });
             view().pb_1p5().border_b_1().border_color(|| theme().border).child(
-                scroll().max_h(px(OFFER_LIST_MAX_H)).label(does).child(view().gap_0p5().child(each(
-                    offers,
-                    |offer: &Offer| offer.key.clone(),
-                    row,
-                ))),
+                // A tap on an offer picks it with the keyboard up: by default a tap in a scroll view
+                // only puts the keyboard away, and the row under it never hears it.
+                scroll()
+                    .max_h(px(OFFER_LIST_MAX_H))
+                    .keyboard_taps(KeyboardTaps::Always)
+                    .label(does)
+                    .child(view().gap_0p5().child(each(offers, |offer: &Offer| offer.key.clone(), row))),
             )
         },
     )
