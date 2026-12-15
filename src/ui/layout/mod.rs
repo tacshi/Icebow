@@ -374,6 +374,9 @@ pub struct SidebarTabBadge {
     pub tone: Tone,
 }
 
+const NAV_BAR_TABS_WIDTH: f32 = 216.0;
+const NAV_BAR_TABS_SEGMENT_HEIGHT: f32 = 28.0;
+
 /// Two-segment `Sessions | Rex` switcher for the top of the sidebar, with one sliding
 /// `Ink::SegmentActive` selection background and a status badge on `Rex`.
 pub fn sidebar_tabs(
@@ -381,13 +384,56 @@ pub fn sidebar_tabs(
     rex_badge: impl Fn() -> Option<SidebarTabBadge> + Copy + 'static,
     on_pick: impl Fn(bool) + Copy + 'static,
 ) -> impl IntoElement {
+    build_sidebar_tabs(rex_selected, rex_badge, on_pick, false)
+}
+
+/// Compact pill-shaped `Sessions | Rex` switcher sized for the mobile/tablet system navigation
+/// bar (`PageBar::with_title_view`), centered in a full touch-target vertical band.
+pub fn nav_bar_tabs(
+    rex_selected: impl Fn() -> bool + Copy + 'static,
+    rex_badge: impl Fn() -> Option<SidebarTabBadge> + Copy + 'static,
+    on_pick: impl Fn(bool) + Copy + 'static,
+) -> impl IntoElement {
+    view().h(px(BAR.max(tokens::touch_target()))).items_center().justify_center().child(build_sidebar_tabs(
+        rex_selected,
+        rex_badge,
+        on_pick,
+        true,
+    ))
+}
+
+/// Centered plain navigation-bar title matching [`PageBar::titled`], used alongside
+/// [`nav_bar_tabs`] when a header switches reactively between tabs and a plain/status title.
+pub fn nav_bar_title(title: impl Fn() -> SharedString + Copy + 'static) -> impl IntoElement {
+    view()
+        .h(px(BAR.max(tokens::touch_target())))
+        .max_w(px(260.0))
+        .items_center()
+        .justify_center()
+        .child(label(title, Type::Title).number_of_lines(1_u32).text_color(|| theme().foreground))
+}
+
+fn build_sidebar_tabs(
+    rex_selected: impl Fn() -> bool + Copy + 'static,
+    rex_badge: impl Fn() -> Option<SidebarTabBadge> + Copy + 'static,
+    on_pick: impl Fn(bool) + Copy + 'static,
+    in_nav_bar: bool,
+) -> impl IntoElement {
     let pad = 3.0_f32;
-    let seg_h = if is_desktop() && !tokens::fingers() { 26.0 } else { tokens::control() - pad * 2.0 };
-    let text_step = if is_desktop() && !tokens::fingers() { Type::Meta } else { Type::Step };
-    let inner_w = signal(0.0_f32);
-    let slide_x = animated_value(0.0_f32);
-    let initialized = std::cell::Cell::new(false);
+    let seg_h = if in_nav_bar {
+        NAV_BAR_TABS_SEGMENT_HEIGHT
+    } else if is_desktop() && !tokens::fingers() {
+        26.0
+    } else {
+        tokens::control() - pad * 2.0
+    };
+    let text_step = if !in_nav_bar && is_desktop() && !tokens::fingers() { Type::Meta } else { Type::Step };
+    let initial_inner = if in_nav_bar { NAV_BAR_TABS_WIDTH - pad * 2.0 } else { 0.0 };
     let selected = computed(rex_selected);
+    let inner_w = signal(initial_inner);
+    let initial_slide = if in_nav_bar && selected.get_untracked() { initial_inner / 2.0 } else { 0.0 };
+    let slide_x = animated_value(initial_slide);
+    let initialized = std::cell::Cell::new(false);
 
     effect(move || {
         let on_rex = selected.get();
@@ -406,6 +452,13 @@ pub fn sidebar_tabs(
         }
     });
 
+    let tab_hit_slop = if in_nav_bar && !is_desktop() {
+        let reach_y = ((tokens::touch_target() - seg_h) / 2.0).max(0.0);
+        Some(EdgeInsets { top: px(reach_y), right: px(0.0), bottom: px(reach_y), left: px(0.0) })
+    } else {
+        None
+    };
+
     let indicator = view()
         .absolute()
         .top(px(pad))
@@ -413,7 +466,8 @@ pub fn sidebar_tabs(
         .left(px(pad))
         .pointer_events(PointerEvents::None)
         .style_with(move |s| s.w(px((inner_w.get() / 2.0).max(0.0))))
-        .rounded(|| tokens::corner(Corner::Small))
+        .when(in_nav_bar, |v| v.rounded_full())
+        .when(!in_nav_bar, |v| v.rounded(|| tokens::corner(Corner::Small)))
         .bg(|| tokens::ink(Ink::SegmentActive))
         .shadow_sm()
         .bind_translate_x(&slide_x);
@@ -436,7 +490,9 @@ pub fn sidebar_tabs(
         .justify_center()
         .gap_1p5()
         .px_2()
-        .rounded(|| tokens::corner(Corner::Small))
+        .when(in_nav_bar, |t| t.rounded_full())
+        .when(!in_nav_bar, |t| t.rounded(|| tokens::corner(Corner::Small)))
+        .when(tab_hit_slop.is_some(), |t| t.hit_slop(tab_hit_slop.unwrap()))
         .text_color(|| theme().muted_foreground)
         .transition_colors()
         .duration(motion::INSTANT)
@@ -521,7 +577,9 @@ pub fn sidebar_tabs(
         .justify_center()
         .gap_1p5()
         .px_2()
-        .rounded(|| tokens::corner(Corner::Small))
+        .when(in_nav_bar, |t| t.rounded_full())
+        .when(!in_nav_bar, |t| t.rounded(|| tokens::corner(Corner::Small)))
+        .when(tab_hit_slop.is_some(), |t| t.hit_slop(tab_hit_slop.unwrap()))
         .text_color(|| theme().muted_foreground)
         .transition_colors()
         .duration(motion::INSTANT)
@@ -536,15 +594,13 @@ pub fn sidebar_tabs(
         )
         .child(badge_view);
 
-    tabs()
+    let track = tabs()
         .test_id("sidebar-tabs")
         .orientation(Some(Axis::Horizontal))
         .accessibility_label("Sidebar view")
         .relative()
         .flex_row()
-        .self_stretch()
         .p(px(pad))
-        .rounded(|| tokens::corner(Corner::Medium))
         .bg(|| tokens::ink(Ink::Segment))
         .on_layout(move |bounds: &Bounds<Points>| {
             let next = (bounds.size.width.0 - pad * 2.0).max(0.0);
@@ -557,7 +613,13 @@ pub fn sidebar_tabs(
         })
         .child(indicator)
         .child(sessions_tab)
-        .child(rex_tab)
+        .child(rex_tab);
+
+    if in_nav_bar {
+        track.w(px(NAV_BAR_TABS_WIDTH)).rounded_full()
+    } else {
+        track.self_stretch().rounded(|| tokens::corner(Corner::Medium))
+    }
 }
 
 fn group_with_action<A, M>(

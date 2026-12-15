@@ -16,8 +16,8 @@ use crate::{
     keybindings::{ActionId, NavZone},
     ui::{
         BarTitle, Icon, LineField, NavFocusable, QuotaEntry, SidebarTabBadge, Tone, TunnelRow, Updates, Updating,
-        action_tooltip, bindable, foot_icon_button, panes, quota_sheet, quota_strip, sidebar_tabs, tunnels_card,
-        update_button,
+        action_tooltip, bindable, foot_icon_button, nav_bar_tabs, panes, quota_sheet, quota_strip, sidebar_tabs,
+        tunnels_card, update_button,
     },
 };
 
@@ -196,7 +196,8 @@ pub(super) fn rex_tab_badge(desk: Desk, rex_open: rex::Open) -> Option<SidebarTa
     }
 }
 
-/// Shared `Sessions | Rex` sidebar tab switcher, rendered only when a Rex server is configured.
+/// Shared `Sessions | Rex` sidebar tab switcher for desktop, rendered only when a Rex server is
+/// configured.
 pub(super) fn sidebar_tab_bar(desk: Desk, rex_open: rex::Open) -> impl IntoElement {
     when(
         move || any_rex_shown(desk),
@@ -208,6 +209,17 @@ pub(super) fn sidebar_tab_bar(desk: Desk, rex_open: rex::Open) -> impl IntoEleme
                     rex_open.set_sidebar_tab(if on_rex { rex::SidebarTab::Rex } else { rex::SidebarTab::Sessions });
                 },
             )
+        },
+    )
+}
+
+/// Compact `Sessions | Rex` switcher sized for the mobile/tablet system navigation bar title slot.
+pub(super) fn nav_bar_tab_bar(desk: Desk, rex_open: rex::Open) -> impl IntoElement {
+    nav_bar_tabs(
+        move || effective_sidebar_tab(desk, rex_open) == rex::SidebarTab::Rex,
+        move || rex_tab_badge(desk, rex_open),
+        move |on_rex| {
+            rex_open.set_sidebar_tab(if on_rex { rex::SidebarTab::Rex } else { rex::SidebarTab::Sessions });
         },
     )
 }

@@ -1093,3 +1093,102 @@ fn for_form_rebuilds_only_when_tablet_crosses_panes_breakpoint() -> Result<(), S
     assert_eq!(BUILDS.load(Ordering::SeqCst), 3);
     Ok(())
 }
+
+#[test]
+fn nav_bar_tabs_fits_navigation_bar_and_switches_with_title_fallback() -> Result<(), String> {
+    use nsh_core::platform::Os;
+    use nsh_engine::{EngineConfig, Root};
+    use nsh_testing::Headless;
+
+    #[component]
+    fn NavBarTabsBench() -> impl IntoElement {
+        leave_room_underneath();
+        let show_tabs = signal(true);
+        let on_rex = signal(false);
+        let badge = signal(Some(SidebarTabBadge { count: 3, tone: Tone::Neutral }));
+        let title_view = view().test_id("nav-title-slot").items_center().justify_center().child(dynamic(move || {
+            if show_tabs.get() {
+                untracked(|| {
+                    nav_bar_tabs(move || on_rex.get(), move || badge.get(), move |next| on_rex.set(next)).into_element()
+                })
+            } else {
+                untracked(|| nav_bar_title(|| "Connecting\u{2026}".into()).into_element())
+            }
+        }));
+        let page = stacked(
+            "list",
+            Some(
+                PageBar::new(move || if on_rex.get() { "Rex".into() } else { "Sessions".into() })
+                    .with_title_view(title_view),
+            ),
+            || {},
+            view()
+                .flex_1()
+                .gap_2()
+                .child(
+                    view()
+                        .test_id("active-tab")
+                        .child(text(move || if on_rex.get() { "tab:rex" } else { "tab:sessions" })),
+                )
+                .child(
+                    nsh_base::button()
+                        .test_id("toggle-mode")
+                        .on_press(move || show_tabs.update(|v| *v = !*v))
+                        .child(text("Toggle")),
+                ),
+        );
+        let size = window();
+        view().w(px(size.width.0)).h(px(size.height.0)).child(stack(page, None::<View>))
+    }
+
+    for (os, viewport, min_touch) in [
+        (Os::Ios, Size::new(Points(390.0), Points(844.0)), 44.0_f32),
+        (Os::Android, Size::new(Points(400.0), Points(800.0)), 48.0_f32),
+    ] {
+        let mut cfg = EngineConfig::new(Root::of::<NavBarTabsBench>());
+        cfg.environment.os = os;
+        cfg.environment.reduce_motion = true;
+        cfg.viewport = viewport;
+        let mut app = Headless::start(cfg).map_err(|e| e.to_string())?;
+        app.wait_for("id:sidebar-tabs")?;
+        app.wait_for("id:sidebar-tab-rex-badge")?;
+        app.wait_for("text:tab:sessions")?;
+
+        let slot = app.screen().layout("id:nav-title-slot")?.ok_or("missing nav-title-slot")?.bounds.size;
+        let track = app.screen().layout("id:sidebar-tabs")?.ok_or("missing sidebar-tabs")?.bounds.size;
+        let sessions = app.screen().layout("id:sidebar-tab-sessions")?.ok_or("missing sessions tab")?.bounds.size;
+        let rex = app.screen().layout("id:sidebar-tab-rex")?.ok_or("missing rex tab")?.bounds.size;
+
+        assert!(
+            (slot.height.0 - min_touch).abs() <= 0.5,
+            "{os:?}: nav-bar title slot height must cover touch target ({slot:?}, expected {min_touch})"
+        );
+        assert!(
+            (track.width.0 - NAV_BAR_TABS_WIDTH).abs() <= 0.5,
+            "{os:?}: nav_bar_tabs width must be {NAV_BAR_TABS_WIDTH}, got {}",
+            track.width.0
+        );
+        assert!(
+            (track.height.0 - (NAV_BAR_TABS_SEGMENT_HEIGHT + 6.0)).abs() <= 0.5,
+            "{os:?}: nav_bar_tabs visual height must be 34pt, got {}",
+            track.height.0
+        );
+        assert!(
+            (sessions.width.0 - rex.width.0).abs() <= 0.5 && sessions.width.0 >= min_touch,
+            "{os:?}: equal balanced halves meeting touch width ({sessions:?} vs {rex:?})"
+        );
+
+        app.press("id:sidebar-tab-rex")?;
+        app.wait_for("text:tab:rex")?;
+
+        app.press("id:sidebar-tab-sessions")?;
+        app.wait_for("text:tab:sessions")?;
+
+        app.press("id:toggle-mode")?;
+        app.wait_for("text:Connecting\u{2026}")?;
+
+        app.press("id:toggle-mode")?;
+        app.wait_for("id:sidebar-tabs")?;
+    }
+    Ok(())
+}

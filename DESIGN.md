@@ -12,7 +12,7 @@ Keep the docked hint strip in place behind modal overlays (`cover_layer`) so ope
 
 # Sidebar Sessions | Rex tabs
 
-When a Rex server is configured, a two-segment `Sessions | Rex` tab switcher sits at the top of the sidebar above Search, replacing the top-bar `New Rex session` button and separating task-scoped Alton sessions from persistent server-grouped Rex sessions.
+When a Rex server is configured, a two-segment `Sessions | Rex` tab switcher separates task-scoped Alton sessions from persistent server-grouped Rex sessions (replacing the top-bar `New Rex session` button). On desktop it sits at the top of the sidebar above Search; on phones and tablets it sits inside the system navigation bar's title slot (`nav_bar_tabs`, a compact 216×34pt pill centered inside a 44pt/48dp touch band) so the bar does not repeat `"Sessions"` / `"Rex"` above the switcher, falling back to a plain/status title (`nav_bar_title`) when no Rex server is configured or hosts are offline.
 
 ## Motion inventory
 
