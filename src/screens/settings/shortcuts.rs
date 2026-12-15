@@ -10,8 +10,8 @@ use crate::{
     keybindings::{ActionGroup, ActionId, BadgeMode, GlyphStyle, Preset},
     plugins::DesktopPlugins,
     ui::{
-        Corner, Icon, STRONG, SegmentedStyle, Size, Type, Variant, binding_chips, button, corner, group_of, icon,
-        key_recorder, label, note, row_button, rule, segmented, setting, status_note, toggle,
+        Corner, Icon, NavFocusable, STRONG, SegmentedStyle, Size, Type, Variant, binding_chips, button, corner,
+        group_of, icon, key_recorder, label, note, row_button, rule, segmented, setting, status_note, toggle,
     },
 };
 
@@ -76,12 +76,17 @@ pub(crate) fn shortcuts_view(kb: crate::keybindings::Keybindings, plugins: Optio
             let switch_to_gamepad = when(
                 move || kb.connected_pad().is_some() && kb.preset() != Preset::Gamepad,
                 move || {
-                    button(Variant::Soft, Size::Xs, "Use Gamepad").test_id("shortcuts-use-gamepad").on_press(
-                        move || {
+                    button(Variant::Soft, Size::Xs, "Use Gamepad")
+                        .test_id("shortcuts-use-gamepad")
+                        .on_press(move || {
                             recording_action.set(None);
                             kb.accept_pad_prompt();
-                        },
-                    )
+                        })
+                        .nav_focus_in_trap(2, 15, false, move || {
+                            recording_action.set(None);
+                            kb.accept_pad_prompt();
+                            true
+                        })
                 },
             );
             view().child(rule()).child(
@@ -127,10 +132,17 @@ pub(crate) fn shortcuts_view(kb: crate::keybindings::Keybindings, plugins: Optio
             view().child(rule()).child(setting(
                 "Custom overrides",
                 "Restore every action in this profile back to its default bindings.",
-                row_button("Reset all", false).test_id("shortcuts-reset-all").on_press(move || {
-                    recording_action.set(None);
-                    kb.reset_all();
-                }),
+                row_button("Reset all", false)
+                    .test_id("shortcuts-reset-all")
+                    .on_press(move || {
+                        recording_action.set(None);
+                        kb.reset_all();
+                    })
+                    .nav_focus_in_trap(2, 25, false, move || {
+                        recording_action.set(None);
+                        kb.reset_all();
+                        true
+                    }),
                 false,
             ))
         },
@@ -196,35 +208,43 @@ pub(crate) fn shortcuts_view(kb: crate::keybindings::Keybindings, plugins: Optio
     );
 
     // --- Filter bar ------------------------------------------------------------------------
-    let search_bar = view()
-        .mb_2()
-        .flex_row()
-        .items_center()
-        .gap_2()
-        .h(px(36.0))
-        .px_3()
-        .rounded(|| corner(Corner::Medium))
-        .border_1()
-        .border_color(|| theme().border)
-        .bg(|| theme().card)
-        .child(view().text_color(|| theme().muted_foreground).child(icon(Icon::Search, 14.0)))
-        .child(
-            input()
-                .value(move || filter.get())
-                .on_change(move |text: &str| filter.set(text.to_owned()))
-                .placeholder("Filter actions, cards, or keys\u{2026}")
-                .placeholder_color(|| color(theme().muted_foreground))
-                .caret_color(|| color(theme().ring))
-                .label("Filter shortcuts")
-                .test_id("shortcuts-filter")
-                .flex_1()
-                .min_w(px(0.0))
-                .text_size(px(13.5)),
-        )
-        .child(when(
-            move || filter.with(|q| !q.is_empty()),
-            move || button(Variant::Ghost, Size::Xs, "Clear").on_press(move || filter.set(String::new())),
-        ));
+    let search_bar =
+        view()
+            .mb_2()
+            .flex_row()
+            .items_center()
+            .gap_2()
+            .h(px(36.0))
+            .px_3()
+            .rounded(|| corner(Corner::Medium))
+            .border_1()
+            .border_color(|| theme().border)
+            .bg(|| theme().card)
+            .child(view().text_color(|| theme().muted_foreground).child(icon(Icon::Search, 14.0)))
+            .child(
+                input()
+                    .value(move || filter.get())
+                    .on_change(move |text: &str| filter.set(text.to_owned()))
+                    .placeholder("Filter actions, cards, or keys\u{2026}")
+                    .placeholder_color(|| color(theme().muted_foreground))
+                    .caret_color(|| color(theme().ring))
+                    .label("Filter shortcuts")
+                    .test_id("shortcuts-filter")
+                    .flex_1()
+                    .min_w(px(0.0))
+                    .text_size(px(13.5)),
+            )
+            .child(when(
+                move || filter.with(|q| !q.is_empty()),
+                move || {
+                    button(Variant::Ghost, Size::Xs, "Clear")
+                        .on_press(move || filter.set(String::new()))
+                        .nav_focus_in_trap(2, 40, false, move || {
+                            filter.set(String::new());
+                            true
+                        })
+                },
+            ));
 
     // --- Grouped action rows ---------------------------------------------------------------
     let groups_view = dynamic(move || {
@@ -336,6 +356,14 @@ fn action_row(
                 } else {
                     recording_action.set(Some(action));
                 }
+            })
+            .nav_focus_in_trap(2, 60, false, move || {
+                if recording_action.get_untracked() == Some(action) {
+                    recording_action.set(None);
+                } else {
+                    recording_action.set(Some(action));
+                }
+                true
             });
 
     let reset_btn = when(
@@ -344,6 +372,10 @@ fn action_row(
             button(Variant::Ghost, Size::Xs, "Reset")
                 .test_id(&format!("reset-{}", action.id()))
                 .on_press(move || kb.reset_action(action))
+                .nav_focus_in_trap(2, 61, false, move || {
+                    kb.reset_action(action);
+                    true
+                })
         },
     );
 

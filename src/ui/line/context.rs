@@ -487,12 +487,20 @@ where
             .child(
                 button(Variant::Default, ButtonSize::Sm, || SharedString::from("Compact"))
                     .test_id("context-nudge-compact")
-                    .on_press(on_compact),
+                    .on_press(on_compact)
+                    .nav_focus_scoped(NavZone::Session, 1, 70, false, move || {
+                        on_compact();
+                        true
+                    }),
             )
             .child(
                 small_icon_button(Icon::Close, || "Dismiss context suggestion".into())
                     .test_id("context-nudge-dismiss")
-                    .on_press(on_dismiss),
+                    .on_press(on_dismiss)
+                    .nav_focus_scoped(NavZone::Session, 1, 72, false, move || {
+                        on_dismiss();
+                        true
+                    }),
             )
     }
 }

@@ -371,22 +371,39 @@ fn ticket_stub_trailing(stub: TicketStubAction, active: bool) -> impl IntoElemen
             let on_use = on_use.clone();
             let ticket_id = ticket_id.clone();
             let confirm_label = SharedString::from(format!("Confirm using {spoken_target}"));
+            let on_use_nav = on_use.clone();
+            let ticket_id_nav = ticket_id.clone();
             return view()
                 .flex_row()
                 .items_center()
                 .gap_1()
                 .pr_1p5()
                 .flex_shrink_0()
-                .child(button(Variant::Ghost, Size::Xs, "Cancel").on_press(move || confirming.set(None)))
-                .child(button(Variant::Primary, Size::Xs, "Confirm").accessibility_label(confirm_label).on_press(
-                    move || {
-                        confirming.set(None);
-                        (on_use)(ticket_id.clone());
-                    },
-                ))
+                .child(
+                    button(Variant::Ghost, Size::Xs, "Cancel")
+                        .on_press(move || confirming.set(None))
+                        .nav_focus_in_trap(2, 100, false, move || {
+                            confirming.set(None);
+                            true
+                        }),
+                )
+                .child(
+                    button(Variant::Primary, Size::Xs, "Confirm")
+                        .accessibility_label(confirm_label)
+                        .on_press(move || {
+                            confirming.set(None);
+                            (on_use)(ticket_id.clone());
+                        })
+                        .nav_focus_in_trap(2, 101, false, move || {
+                            confirming.set(None);
+                            (on_use_nav)(ticket_id_nav.clone());
+                            true
+                        }),
+                )
                 .into_element();
         }
-        let confirm_key = confirm_key.clone();
+        let confirm_key_press = confirm_key.clone();
+        let confirm_key_nav = confirm_key.clone();
         let use_label = SharedString::from(format!("Use {spoken_target}"));
         let tear_off = pressable()
             .self_stretch()
@@ -405,7 +422,11 @@ fn ticket_stub_trailing(stub: TicketStubAction, active: bool) -> impl IntoElemen
             .hover(|s| s.bg(|| tokens::ink(Ink::Live).opacity(0.12)))
             .active(|s| s.bg(|| tokens::ink(Ink::Live).opacity(0.22)))
             .accessibility_label(use_label)
-            .on_press(move || confirming.set(Some(confirm_key.clone())))
+            .on_press(move || confirming.set(Some(confirm_key_press.clone())))
+            .nav_focus_in_trap(2, 100, false, move || {
+                confirming.set(Some(confirm_key_nav.clone()));
+                true
+            })
             .child(label("Use", Type::Micro).font_weight(STRONG).number_of_lines(1));
         view()
             .flex_row()
@@ -937,9 +958,20 @@ pub fn quota_sheet(
     on_close: impl Fn() + Copy + 'static,
 ) -> AnyElement {
     let of = move || SharedString::from(updated_phrase(&entries(), now_ms()));
-    let refresh = refresh_button(checking, on_refresh);
-    let body = view().px_4().pt_1().pb_4().test_id("quota-sheet").child(quota_sections(entries, now_ms, true));
-    dialog_frame_with("Quota", of, on_close, refresh, body)
+    crate::keybindings::focus_scope(
+        crate::keybindings::NavZone::Session,
+        || true,
+        true,
+        Some(Rc::new(move || {
+            on_close();
+            true
+        })),
+        move || {
+            let refresh = refresh_button(checking, on_refresh);
+            let body = view().px_4().pt_1().pb_4().test_id("quota-sheet").child(quota_sections(entries, now_ms, true));
+            dialog_frame_with("Quota", of, on_close, refresh, body)
+        },
+    )
 }
 
 /// Packs collapsed strip entries into balanced rows of at most [`MAX_ROW_SLOTS`] entries each:
@@ -994,7 +1026,7 @@ pub fn quota_strip(
             .focus_visible(focus_ring)
             .accessibility_label(move || Some(strip_spoken(&entries(), open.get())))
             .on_press(toggle)
-            .nav_focus_scoped(crate::keybindings::NavZone::Sidebar, 2, 10, false, move || {
+            .nav_focus_scoped(crate::keybindings::NavZone::Sidebar, 20, 10, false, move || {
                 toggle();
                 true
             })

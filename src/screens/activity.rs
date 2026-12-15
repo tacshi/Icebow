@@ -240,126 +240,6 @@ pub(crate) fn button(desk: Desk, rex_open: rex::Open, visible: impl Fn() -> bool
                 );
 
             let content = move || {
-                let summary = move || {
-                    let (needs, working, done, _) = counts.get();
-                    SharedString::from(activity_summary(needs, working, done))
-                };
-                let header = view()
-                    .p_2()
-                    .border_b_1()
-                    .border_color(|| theme().border)
-                    .gap_1()
-                    .child(
-                        label(summary, Type::Meta)
-                            .px_2p5()
-                            .py_1()
-                            .tabular_nums()
-                            .text_color(|| theme().muted_foreground),
-                    )
-                    .child(quiet_search(
-                        element_ref(),
-                        "Search activity",
-                        move || filter.get(),
-                        move |text| filter.set(text),
-                        move || filter.set(String::new()),
-                    ));
-
-                let rows = scroll().max_h(px(280.0)).child(dynamic(move || {
-                    let q = filter.get();
-                    let filtered: Vec<ActivityItem> =
-                        items.with(|all| all.iter().filter(|item| matches_filter(item, &q)).cloned().collect());
-                    if filtered.is_empty() {
-                        let empty = if q.trim().is_empty() { "No active sessions" } else { "No matching sessions" };
-                        return view()
-                            .py_8()
-                            .px_4()
-                            .items_center()
-                            .child(label(empty, Type::Meta).text_color(|| theme().muted_foreground))
-                            .into_element();
-                    }
-                    let several = desk.several();
-                    let mut children = Vec::with_capacity(filtered.len());
-                    for item in filtered {
-                        let dot_color = match item.kind {
-                            Kind::NeedsYou => ink(Ink::Attention),
-                            Kind::Working => ink(Ink::Live),
-                            Kind::Done => theme().muted_foreground,
-                        };
-                        let status_color = match item.kind {
-                            Kind::NeedsYou => ink(Ink::AttentionText),
-                            Kind::Working => ink(Ink::Live),
-                            Kind::Done => theme().muted_foreground,
-                        };
-                        let place = match &item.target {
-                            ActivityTarget::Session(_) => {
-                                if several {
-                                    format!("{} \u{00b7} {} \u{00b7} {}", item.folder, item.id_label, item.computer)
-                                } else {
-                                    format!("{} \u{00b7} {}", item.folder, item.id_label)
-                                }
-                            }
-                            ActivityTarget::Rex(_) => {
-                                if several {
-                                    format!("{} \u{00b7} {}", item.folder, item.computer)
-                                } else {
-                                    item.folder.clone()
-                                }
-                            }
-                        };
-                        let host = item.host;
-                        let target = item.target.clone();
-                        let row_idx = children.len().min(u8::MAX as usize) as u8;
-                        let pick_item = Rc::new(move || {
-                            open.set(false);
-                            filter.set(String::new());
-                            match &target {
-                                ActivityTarget::Session(id) => desk.open_on(&host, id),
-                                ActivityTarget::Rex(session) => rex_open.pick_session(desk, host, session),
-                            }
-                        });
-                        let pick_press = Rc::clone(&pick_item);
-                        let pick_remote = Rc::clone(&pick_item);
-                        let row = crate::ui::pressable()
-                            .flex_row()
-                            .items_center()
-                            .gap_2p5()
-                            .px_2p5()
-                            .py_2()
-                            .rounded(|| corner(Corner::Medium))
-                            .hover(|s| s.bg(|| theme().muted))
-                            .active(|s| s.bg(|| theme().border))
-                            .on_press(move || pick_press())
-                            .nav_focus_scoped(NavZone::Session, row_idx, 0, row_idx == 0, move || {
-                                pick_remote();
-                                if let Some(kb) = crate::keybindings::current_keybindings() {
-                                    kb.nav().set_mode(NavMode::Session);
-                                }
-                                true
-                            })
-                            .child(view().size(px(7.0)).rounded_full().flex_shrink_0().bg(dot_color))
-                            .child(
-                                view()
-                                    .flex_1()
-                                    .min_w(px(0.0))
-                                    .gap_0p5()
-                                    .child(label(item.title, Type::Step).font_weight(STRONG).number_of_lines(1))
-                                    .child(
-                                        label(place, Type::Meta)
-                                            .number_of_lines(1)
-                                            .text_color(|| theme().muted_foreground),
-                                    ),
-                            )
-                            .child(
-                                label(item.kind.text(), Type::Meta)
-                                    .flex_shrink_0()
-                                    .font_weight(STRONG)
-                                    .text_color(status_color),
-                            );
-                        children.push(row.into_element());
-                    }
-                    view().p_2().gap_0p5().child(children).into_element()
-                }));
-
                 focus_scope(
                     NavZone::Session,
                     move || open.get(),
@@ -370,6 +250,130 @@ pub(crate) fn button(desk: Desk, rex_open: rex::Open, visible: impl Fn() -> bool
                         true
                     })),
                     move || {
+                        let summary = move || {
+                            let (needs, working, done, _) = counts.get();
+                            SharedString::from(activity_summary(needs, working, done))
+                        };
+                        let header = view()
+                            .p_2()
+                            .border_b_1()
+                            .border_color(|| theme().border)
+                            .gap_1()
+                            .child(
+                                label(summary, Type::Meta)
+                                    .px_2p5()
+                                    .py_1()
+                                    .tabular_nums()
+                                    .text_color(|| theme().muted_foreground),
+                            )
+                            .child(quiet_search(
+                                element_ref(),
+                                "Search activity",
+                                move || filter.get(),
+                                move |text| filter.set(text),
+                                move || filter.set(String::new()),
+                            ));
+
+                        let rows = scroll().max_h(px(280.0)).child(dynamic(move || {
+                            let q = filter.get();
+                            let filtered: Vec<ActivityItem> =
+                                items.with(|all| all.iter().filter(|item| matches_filter(item, &q)).cloned().collect());
+                            if filtered.is_empty() {
+                                let empty =
+                                    if q.trim().is_empty() { "No active sessions" } else { "No matching sessions" };
+                                return view()
+                                    .py_8()
+                                    .px_4()
+                                    .items_center()
+                                    .child(label(empty, Type::Meta).text_color(|| theme().muted_foreground))
+                                    .into_element();
+                            }
+                            let several = desk.several();
+                            let mut children = Vec::with_capacity(filtered.len());
+                            for item in filtered {
+                                let dot_color = match item.kind {
+                                    Kind::NeedsYou => ink(Ink::Attention),
+                                    Kind::Working => ink(Ink::Live),
+                                    Kind::Done => theme().muted_foreground,
+                                };
+                                let status_color = match item.kind {
+                                    Kind::NeedsYou => ink(Ink::AttentionText),
+                                    Kind::Working => ink(Ink::Live),
+                                    Kind::Done => theme().muted_foreground,
+                                };
+                                let place = match &item.target {
+                                    ActivityTarget::Session(_) => {
+                                        if several {
+                                            format!(
+                                                "{} \u{00b7} {} \u{00b7} {}",
+                                                item.folder, item.id_label, item.computer
+                                            )
+                                        } else {
+                                            format!("{} \u{00b7} {}", item.folder, item.id_label)
+                                        }
+                                    }
+                                    ActivityTarget::Rex(_) => {
+                                        if several {
+                                            format!("{} \u{00b7} {}", item.folder, item.computer)
+                                        } else {
+                                            item.folder.clone()
+                                        }
+                                    }
+                                };
+                                let host = item.host;
+                                let target = item.target.clone();
+                                let row_idx = children.len().min(u8::MAX as usize) as u8;
+                                let pick_item = Rc::new(move || {
+                                    open.set(false);
+                                    filter.set(String::new());
+                                    match &target {
+                                        ActivityTarget::Session(id) => desk.open_on(&host, id),
+                                        ActivityTarget::Rex(session) => rex_open.pick_session(desk, host, session),
+                                    }
+                                });
+                                let pick_press = Rc::clone(&pick_item);
+                                let pick_remote = Rc::clone(&pick_item);
+                                let row = crate::ui::pressable()
+                                    .flex_row()
+                                    .items_center()
+                                    .gap_2p5()
+                                    .px_2p5()
+                                    .py_2()
+                                    .rounded(|| corner(Corner::Medium))
+                                    .hover(|s| s.bg(|| theme().muted))
+                                    .active(|s| s.bg(|| theme().border))
+                                    .on_press(move || pick_press())
+                                    .nav_focus_scoped(NavZone::Session, row_idx, 0, row_idx == 0, move || {
+                                        pick_remote();
+                                        if let Some(kb) = crate::keybindings::current_keybindings() {
+                                            kb.nav().set_mode(NavMode::Session);
+                                        }
+                                        true
+                                    })
+                                    .child(view().size(px(7.0)).rounded_full().flex_shrink_0().bg(dot_color))
+                                    .child(
+                                        view()
+                                            .flex_1()
+                                            .min_w(px(0.0))
+                                            .gap_0p5()
+                                            .child(label(item.title, Type::Step).font_weight(STRONG).number_of_lines(1))
+                                            .child(
+                                                label(place, Type::Meta)
+                                                    .number_of_lines(1)
+                                                    .text_color(|| theme().muted_foreground),
+                                            ),
+                                    )
+                                    .child(
+                                        label(item.kind.text(), Type::Meta)
+                                            .flex_shrink_0()
+                                            .font_weight(STRONG)
+                                            .text_color(status_color),
+                                    );
+                                children.push(row.into_element());
+                            }
+                            view().p_2().gap_0p5().child(children).into_element()
+                        }));
+
                         view()
                             .style_with(|s| s.w(px(crate::ui::floating(320.0))))
                             .overflow_hidden()

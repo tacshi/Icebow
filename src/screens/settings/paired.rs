@@ -11,8 +11,8 @@ use crate::{
     host::{Host, off_thread},
     scanner::scans,
     ui::{
-        Devices, Icon, MaskedFieldCopy, Paired, SegmentedStyle, Type, glyph_tile, group_of, kept_field, label, listed,
-        masked_secret_field, note, pairing, row_button, segmented, setting, spaced, tile_row,
+        Devices, Icon, MaskedFieldCopy, NavFocusable, Paired, SegmentedStyle, Type, glyph_tile, group_of, kept_field,
+        label, listed, masked_secret_field, note, pairing, row_button, segmented, setting, spaced, tile_row,
     },
     unlock,
 };
@@ -73,6 +73,10 @@ fn computers(desk: Desk, open: Open) -> impl IntoElement {
                 row_button("Remove", true)
                     .accessibility_label(move || Some(SharedString::from(format!("Remove {}", name()))))
                     .on_press(move || desk.forget(&host))
+                    .nav_focus_in_trap(2, 10, false, move || {
+                        desk.forget(&host);
+                        true
+                    })
                     .into_element(),
             )
         } else {
@@ -83,6 +87,10 @@ fn computers(desk: Desk, open: Open) -> impl IntoElement {
                         row_button("Try again", false)
                             .accessibility_label(move || Some(SharedString::from(format!("Start {}", name()))))
                             .on_press(move || desk.start_host())
+                            .nav_focus_in_trap(2, 10, false, move || {
+                                desk.start_host();
+                                true
+                            })
                     },
                 )
                 .into_element(),
@@ -116,6 +124,13 @@ fn computers(desk: Desk, open: Open) -> impl IntoElement {
                         host.command(Call::Unasked { host: id, unasked: false });
                         host.look_settings();
                     }
+                })
+                .nav_focus_in_trap(2, 20, false, move || {
+                    if let Some((host, id)) = desk.own().zip(id.get()) {
+                        host.command(Call::Unasked { host: id, unasked: false });
+                        host.look_settings();
+                    }
+                    true
                 });
             let says = note(if own {
                 "Agents on this computer start and message sessions here without asking you first."
@@ -245,7 +260,13 @@ fn add_computer(desk: Desk, then: impl Fn() + Copy + 'static) -> impl IntoElemen
                 alton_link::ask_leave_to_look();
                 adding.set(true);
             };
-            return view().mx(px(-6.0)).child(add.on_press(start)).into_element();
+            return view()
+                .mx(px(-6.0))
+                .child(add.on_press(start).nav_focus_in_trap(2, 30, false, move || {
+                    start();
+                    true
+                }))
+                .into_element();
         }
         let add = move |given: &str| {
             desk.add(given, move || {

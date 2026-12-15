@@ -28,7 +28,7 @@ pub use notice::{RoleCardStatus, RoleCards};
 pub use tile::{Glanced, glanced};
 
 use super::{
-    button::{focus_ring, mobile_hit_slop, small_icon_button},
+    button::{NavFocusable, focus_ring, mobile_hit_slop, small_icon_button},
     icons::{Icon, icon, icon_of},
     motion,
     status::{session_badge_on, spoken},
@@ -1275,6 +1275,7 @@ pub fn waiting_list<S>(
 ) -> impl IntoElement {
     let row = move |waiting: ReadSignal<Waiting>, _| {
         let key = waiting.with_untracked(|waiting| waiting.key.clone());
+        let key_nav = key.clone();
         let text = move || waiting.with(|waiting| waiting.text.clone());
         let name = move || SharedString::from(format!("Take back \u{201c}{}\u{201d}", text()));
         view()
@@ -1282,7 +1283,15 @@ pub fn waiting_list<S>(
             .items_start()
             .gap_2()
             .child(label(text, Type::Body).flex_1().min_w(px(0.0)).text_pretty())
-            .child(small_icon_button(Icon::Close, name).on_press(move || on_take_back(&key)))
+            .child(small_icon_button(Icon::Close, name).on_press(move || on_take_back(&key)).nav_focus_in_scope(
+                10,
+                30,
+                false,
+                move || {
+                    on_take_back(&key_nav);
+                    true
+                },
+            ))
     };
     view()
         .gap_1p5()
@@ -1357,6 +1366,10 @@ pub(super) fn request_details(details: Vec<RequestDetail>) -> View {
                     Some(SharedString::from(format!("{verb} {}", title.get())))
                 })
                 .on_press(move || open.update(|v| *v = !*v))
+                .nav_focus_in_scope(10, (10 + index).min(u16::MAX as usize) as u16, false, move || {
+                    open.update(|v| *v = !*v);
+                    true
+                })
                 .child(
                     view()
                         .flex_row()
@@ -1419,9 +1432,19 @@ pub fn offer_card<M>(
     on_ignore: impl Fn() + 'static,
 ) -> View {
     let title = label(title, Type::Body).font_weight(STRONG).pr(px(tokens::small()));
+    let on_ignore = Rc::new(on_ignore);
+    let on_ignore_nav = Rc::clone(&on_ignore);
     let ignore = super::button::bindable(
         crate::keybindings::ActionId::CardReject,
-        small_icon_button(Icon::Close, || "Ignore".into()).on_press(on_ignore),
+        small_icon_button(Icon::Close, || "Ignore".into()).on_press(move || on_ignore()).nav_focus_in_scope(
+            10,
+            90,
+            false,
+            move || {
+                on_ignore_nav();
+                true
+            },
+        ),
     );
     let ignore = view().absolute().top_2().right_2().child(ignore);
     let command = command.into_reactive();

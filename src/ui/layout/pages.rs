@@ -411,6 +411,10 @@ pub fn listing_with<H: IntoElement, M>(
             .focus_visible(focus_ring)
             .accessibility_label(move || Some(more()))
             .on_press(on_more)
+            .nav_focus_in_scope(12, 10, false, move || {
+                on_more();
+                true
+            })
             .child(label(more, Type::Meta))
             .child(icon(Icon::ChevronRight, 12.0))
     });

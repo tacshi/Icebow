@@ -543,19 +543,36 @@ fn remote_mode_indicator_and_hud_reflect_active_mode_changes() {
 }
 
 #[test]
-fn top_bar_palette_button_is_excluded_from_remote_navigate_focus() {
+fn top_bar_palette_button_is_focusable_and_opens_palette_in_remote_navigate() {
     #[component]
     fn TopBarFocusHarness() -> impl IntoElement {
         nsh_core::element::desktop::window().id("main").open(true).content(move || {
             let kb = Keybindings::in_memory(KeybindingsConfig { arrival_guard_ms: 0, ..KeybindingsConfig::default() });
-            let _ = enable_tv_remote(kb);
+            let (_, remote) = enable_tv_remote(kb);
             provide_context(kb);
             let palette_open = signal(None);
             let has_session_focus = move || kb.nav().has_focus_in_zone(NavZone::Session);
             view()
                 .flex_row()
+                .gap_2()
                 .child(crate::screens::palette::button(palette_open))
-                .child(text(move || format!("session_focus:{}", has_session_focus())))
+                .child(
+                    nsh_base::button()
+                        .test_id("focus-pane")
+                        .on_press(move || kb.nav().focus_zone(NavZone::Session))
+                        .child(text("FocusPane")),
+                )
+                .child(
+                    nsh_base::button()
+                        .test_id("r-ok")
+                        .on_press(move || {
+                            remote.handle_trigger(RemoteTrigger::tap(RemoteButton::Ok), false);
+                        })
+                        .child(text("OK")),
+                )
+                .child(text(move || {
+                    format!("session_focus:{} opened:{}", has_session_focus(), palette_open.get().is_some())
+                }))
         })
     }
 
@@ -564,7 +581,10 @@ fn top_bar_palette_button_is_excluded_from_remote_navigate_focus() {
     config.viewport = Size::new(Points(760.0), Points(480.0));
     let mut app = Headless::start(config).unwrap();
     app.wait_for("id:open-palette").unwrap();
-    app.wait_for("text:session_focus:false").unwrap();
+    app.wait_for("text:session_focus:true opened:false").unwrap();
+    app.press("id:focus-pane").unwrap();
+    app.press("id:r-ok").unwrap();
+    app.wait_for("text:session_focus:true opened:true").unwrap();
 }
 
 #[test]

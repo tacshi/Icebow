@@ -534,10 +534,10 @@ impl SpatialNav {
         });
     }
 
-    /// Hands focus from the Sidebar session list onto Sidebar chrome (`footer = false` -> top
-    /// sidebar controls, `footer = true` -> bottom footer controls).
+    /// Hands focus from the Sidebar session list onto Sidebar chrome (`footer = false` -> bottom
+    /// row of top sidebar chrome, `footer = true` -> top row of bottom footer chrome).
     pub(crate) fn focus_sidebar_chrome(self, footer: bool) -> bool {
-        let Some(id) = self.pick_sidebar_chrome(footer) else {
+        let Some(id) = self.pick_sidebar_chrome_row(footer, !footer) else {
             return false;
         };
         self.zone.set(NavZone::Sidebar);
@@ -557,21 +557,22 @@ impl SpatialNav {
         }
     }
 
-    fn pick_sidebar_chrome(self, footer: bool) -> Option<u64> {
+    fn pick_sidebar_chrome_row(self, footer: bool, bottom_edge: bool) -> Option<u64> {
         self.focus_items
             .try_with(|items| {
-                let mut list: Vec<&FocusEntry> = items.iter().filter(|it| it.zone == NavZone::Sidebar).collect();
+                let mut list: Vec<&FocusEntry> =
+                    items.iter().filter(|it| it.zone == NavZone::Sidebar && !it.in_trap).collect();
                 list.sort_by_key(|it| (it.row, it.order, it.id));
-                if footer {
-                    let foot: Vec<&FocusEntry> = list.iter().copied().filter(|it| it.row >= 2).collect();
-                    foot.iter().find(|it| it.preferred).or_else(|| foot.first()).or_else(|| list.last()).map(|it| it.id)
+                let half: Vec<&FocusEntry> =
+                    list.iter().copied().filter(|it| if footer { it.row >= 2 } else { it.row <= 1 }).collect();
+                let target_row = if bottom_edge { half.last() } else { half.first() }.map(|it| it.row);
+                if let Some(row) = target_row {
+                    let row_items: Vec<&FocusEntry> = half.iter().copied().filter(|it| it.row == row).collect();
+                    row_items.iter().find(|it| it.preferred).or_else(|| row_items.first()).map(|it| it.id)
+                } else if footer {
+                    list.last().map(|it| it.id)
                 } else {
-                    let head: Vec<&FocusEntry> = list.iter().copied().filter(|it| it.row == 0).collect();
-                    head.iter()
-                        .find(|it| it.preferred)
-                        .or_else(|| head.first())
-                        .or_else(|| list.first())
-                        .map(|it| it.id)
+                    list.first().map(|it| it.id)
                 }
             })
             .flatten()
@@ -984,6 +985,7 @@ impl SpatialNav {
 
     /// Registers a focusable control in `zone` for multi-zone Navigate mode, automatically
     /// cleaning up on unmount and re-targeting focus if the active control unmounts.
+    #[cfg(test)]
     pub(crate) fn register_focus(
         self,
         zone: NavZone,
@@ -1079,6 +1081,7 @@ impl SpatialNav {
                     if let Some(bounds) = saved_bounds.with(|slot| *slot) {
                         self.update_focus_bounds(id, bounds);
                     }
+                    self.measure_focus_entry(id);
                 });
             } else {
                 untracked(|| {
@@ -1160,41 +1163,66 @@ impl SpatialNav {
             return true;
         };
 
+        let mut sidebar_half_only: Option<bool> = None;
         if trap_scope_id.is_none() && zone == NavZone::Sidebar && dir_y != 0 {
-            if cur_row == 0 {
-                if dir_y > 0 {
+            if cur_row <= 1 {
+                let head_rows: Vec<u8> = {
+                    let mut r: Vec<u8> = sorted.iter().filter(|(_, r, ..)| *r <= 1).map(|(_, r, ..)| *r).collect();
+                    r.dedup();
+                    r
+                };
+                let head_pos = head_rows.iter().position(|r| *r == cur_row);
+                if dir_y > 0 && head_pos.is_some_and(|p| p + 1 == head_rows.len()) {
                     self.return_to_sidebar_list(false);
-                } else if let Some(foot) = self.pick_sidebar_chrome(true)
-                    && foot != cur_id
-                {
-                    self.focus_auto.set(false);
-                    self.set_focused_id(Some(foot), true);
+                    return true;
                 }
-                return true;
-            }
-            let foot_rows: Vec<u8> = {
-                let mut r: Vec<u8> = sorted.iter().filter(|(_, r, ..)| *r >= 2).map(|(_, r, ..)| *r).collect();
-                r.dedup();
-                r
-            };
-            let foot_pos = foot_rows.iter().position(|r| *r == cur_row);
-            if dir_y < 0 && foot_pos == Some(0) {
-                self.return_to_sidebar_list(true);
-                return true;
-            }
-            if dir_y > 0 && foot_pos.is_some_and(|p| p + 1 == foot_rows.len()) {
-                if let Some(head) = self.pick_sidebar_chrome(false)
-                    && head != cur_id
-                {
-                    self.focus_auto.set(false);
-                    self.set_focused_id(Some(head), true);
+                if dir_y < 0 && head_pos == Some(0) {
+                    if let Some(foot) = self.pick_sidebar_chrome_row(true, true)
+                        && foot != cur_id
+                    {
+                        self.focus_auto.set(false);
+                        self.set_focused_id(Some(foot), true);
+                    }
+                    return true;
                 }
-                return true;
+                sidebar_half_only = Some(false);
+            } else {
+                let foot_rows: Vec<u8> = {
+                    let mut r: Vec<u8> = sorted.iter().filter(|(_, r, ..)| *r >= 2).map(|(_, r, ..)| *r).collect();
+                    r.dedup();
+                    r
+                };
+                let foot_pos = foot_rows.iter().position(|r| *r == cur_row);
+                if dir_y < 0 && foot_pos == Some(0) {
+                    self.return_to_sidebar_list(true);
+                    return true;
+                }
+                if dir_y > 0 && foot_pos.is_some_and(|p| p + 1 == foot_rows.len()) {
+                    if let Some(head) = self.pick_sidebar_chrome_row(false, false)
+                        && head != cur_id
+                    {
+                        self.focus_auto.set(false);
+                        self.set_focused_id(Some(head), true);
+                    }
+                    return true;
+                }
+                sidebar_half_only = Some(true);
             }
         }
 
+        let in_sidebar_half = |row: u8| match sidebar_half_only {
+            Some(false) => row <= 1,
+            Some(true) => row >= 2,
+            None => true,
+        };
+        let half_sorted: Vec<(u64, u8, u16, bool, Option<FocusRect>)> = if sidebar_half_only.is_some() {
+            sorted.iter().copied().filter(|(_, r, ..)| in_sidebar_half(*r)).collect()
+        } else {
+            sorted
+        };
+
         let bounded: Vec<(u64, FocusRect)> =
-            sorted.iter().filter_map(|&(id, _, _, _, b)| b.filter(|r| r.is_valid()).map(|r| (id, r))).collect();
+            half_sorted.iter().filter_map(|&(id, _, _, _, b)| b.filter(|r| r.is_valid()).map(|r| (id, r))).collect();
         if let Some(cur_rect) = cur_bounds.filter(|r| r.is_valid())
             && bounded.len() >= 2
         {
@@ -1213,13 +1241,14 @@ impl SpatialNav {
                 }
                 return true;
             }
-            if bounded.len() == sorted.len() {
+            if bounded.len() == half_sorted.len() {
                 return true;
             }
         }
 
         if dir_x != 0 {
-            let row_items: Vec<u64> = sorted.iter().filter(|(_, r, ..)| *r == cur_row).map(|(id, ..)| *id).collect();
+            let row_items: Vec<u64> =
+                half_sorted.iter().filter(|(_, r, ..)| *r == cur_row).map(|(id, ..)| *id).collect();
             let pos = row_items.iter().position(|id| *id == cur_id).unwrap_or(0);
             if dir_x < 0 {
                 if pos > 0 {
@@ -1238,17 +1267,17 @@ impl SpatialNav {
         }
 
         if dir_y != 0 {
-            let mut rows: Vec<u8> = sorted.iter().map(|(_, r, ..)| *r).collect();
+            let mut rows: Vec<u8> = half_sorted.iter().map(|(_, r, ..)| *r).collect();
             rows.dedup();
             let r_pos = rows.iter().position(|r| *r == cur_row).unwrap_or(0);
             let next_r_pos = (r_pos as isize + dir_y.signum()).clamp(0, rows.len().saturating_sub(1) as isize) as usize;
             let next_row = rows[next_r_pos];
             if next_row != cur_row {
                 let cur_row_items: Vec<u64> =
-                    sorted.iter().filter(|(_, r, ..)| *r == cur_row).map(|(id, ..)| *id).collect();
+                    half_sorted.iter().filter(|(_, r, ..)| *r == cur_row).map(|(id, ..)| *id).collect();
                 let col = cur_row_items.iter().position(|id| *id == cur_id).unwrap_or(0);
                 let next_row_items: Vec<u64> =
-                    sorted.iter().filter(|(_, r, ..)| *r == next_row).map(|(id, ..)| *id).collect();
+                    half_sorted.iter().filter(|(_, r, ..)| *r == next_row).map(|(id, ..)| *id).collect();
                 let target = next_row_items[col.min(next_row_items.len().saturating_sub(1))];
                 self.focus_auto.set(false);
                 self.set_focused_id(Some(target), true);

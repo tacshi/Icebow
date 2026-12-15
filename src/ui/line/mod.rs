@@ -258,10 +258,15 @@ fn quotes_going_with(quotes: Signal<Vec<Quote>>, picture_at: Option<PictureAt>) 
                     .min_w(px(0.0))
                     .text_color(|| theme().foreground)
             }))
-            .child(
+            .child({
+                let gone_nav = gone.clone();
                 small_icon_button(Icon::Close, || "Ask without this".into())
-                    .on_press(move || quotes.update(|quotes| quotes.retain(|kept| kept.words != gone))),
-            )
+                    .on_press(move || quotes.update(|quotes| quotes.retain(|kept| kept.words != gone)))
+                    .nav_focus_in_scope(1, 60, false, move || {
+                        quotes.update(|quotes| quotes.retain(|kept| kept.words != gone_nav));
+                        true
+                    })
+            })
     };
     when(
         move || quotes.with(|quotes| !quotes.is_empty()),
@@ -498,6 +503,10 @@ where
                             })
                             .accessibility_label(|| Some(SharedString::from("Use suggestion")))
                             .on_press(take)
+                            .nav_focus_scoped(crate::keybindings::NavZone::Session, 1, 800, false, move || {
+                                take();
+                                true
+                            })
                             .child(dynamic(move || plugin_icon().map(|ic| icon(ic, 10.0))))
                             .child(when(is_pad, || icon(Icon::Gamepad, 10.0)))
                             .child(label(hint_text, Type::Micro).font_weight(FontWeight::MEDIUM));

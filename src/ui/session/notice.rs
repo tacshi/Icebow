@@ -12,7 +12,7 @@ use crate::{
     keybindings::{ActionId, CardHandlers, CardPriority, current_keybindings},
     timeline::{RoleCard, SpawnedCard},
     ui::{
-        button::{Size, action_badge, bindable, focus_ring, sized_button},
+        button::{NavFocusable, Size, action_badge, bindable, focus_ring, sized_button},
         icons::{Icon, icon, icon_of},
         line::Fill,
         motion,
@@ -419,7 +419,14 @@ fn card_action_button(
             .selected(viewing)
             .test_id(&format!("open-{}", untracked(source).trim_start_matches('@')))
             .accessibility_label(move || Some(SharedString::from(format!("{} {}", action().label(), source()))))
-            .on_press(move || open_it())
+            .on_press({
+                let open_it = Rc::clone(&open_it);
+                move || open_it()
+            })
+            .nav_focus_in_scope(10, 20, false, move || {
+                open_it();
+                true
+            })
             .child(lead)
             .child(label(move || SharedString::from(action().label()), Type::Meta).number_of_lines(1).style_with(
                 move |s| s.font_weight(if action() == CardAction::Open { FontWeight::MEDIUM } else { STRONG }),
@@ -587,6 +594,10 @@ pub(super) fn automated_card(
                 }))
             })
             .on_press(move || open.update(|v| *v = !*v))
+            .nav_focus_in_scope(10, 25, false, move || {
+                open.update(|v| *v = !*v);
+                true
+            })
             .child(icon_of(move || if open.get() { Icon::ChevronDown } else { Icon::ChevronRight }, 13.0))
             .child(label(move || SharedString::from(if open.get() { "Hide prompt" } else { "Prompt" }), Type::Micro))
             .child(action_badge(ActionId::CardInspect, false, active)),

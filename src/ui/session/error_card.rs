@@ -8,7 +8,7 @@ use nsh_base::theme;
 use nsh_core::{element::IntoChild, prelude::*};
 
 use crate::ui::{
-    button::{focus_ring, mobile_hit_slop},
+    button::{NavFocusable, focus_ring, mobile_hit_slop},
     icons::{Icon, icon_of},
     motion,
     text::{STRONG, Type, label, mono},
@@ -122,6 +122,10 @@ fn details_section(
                 Some(SharedString::from(if open.get() { "Hide technical details" } else { "Show technical details" }))
             })
             .on_press(move || open.update(|v| *v = !*v))
+            .nav_focus_in_scope(10, 30, false, move || {
+                open.update(|v| *v = !*v);
+                true
+            })
             .child(icon_of(move || if open.get() { Icon::ChevronDown } else { Icon::ChevronRight }, 13.0))
             .child(label(move || SharedString::from(if open.get() { "Hide details" } else { "Details" }), Type::Micro));
 
@@ -161,6 +165,17 @@ fn details_section(
                                 let _ = copied.try_set(false);
                             });
                         }
+                    })
+                    .nav_focus_in_scope(10, 32, false, move || {
+                        if let Some(raw) = untracked(detail) {
+                            drop(set_clipboard_text(raw.to_string()));
+                            copied.set(true);
+                            spawn(async move {
+                                timer(COPIED_DURATION).await;
+                                let _ = copied.try_set(false);
+                            });
+                        }
+                        true
                     })
                     .child(icon_of(move || if copied.get() { Icon::Check } else { Icon::Copy }, 12.0))
                     .child(label(

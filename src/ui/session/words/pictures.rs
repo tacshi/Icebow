@@ -14,7 +14,7 @@ use nsh_core::{ResizeMode, element::ImageSrc, prelude::*};
 
 use super::super::drawing::WIDE;
 use crate::ui::{
-    button::focus_ring,
+    button::{NavFocusable, focus_ring},
     text::{Type, label},
     tokens::{self, Corner},
 };
@@ -209,6 +209,8 @@ fn picture(name: SharedString, address: SharedString, look: impl Fn() + 'static)
     };
     let spoken = SharedString::from(format!("Look at {name}"));
     let unseen = move || label(name.clone(), Type::Meta).number_of_lines(1).text_color(|| theme().muted_foreground);
+    let look = Rc::new(look);
+    let look_nav = Rc::clone(&look);
     nsh_base::button()
         .style_with(move |s| if failed.get() { s.px_2().py_1() } else { s.w(px(wide())).max_w(relative(1.0)) })
         .rounded(|| tokens::corner(Corner::Medium))
@@ -219,7 +221,17 @@ fn picture(name: SharedString, address: SharedString, look: impl Fn() + 'static)
         .focus_visible(focus_ring)
         .disabled(move || failed.get())
         .accessibility_label(move || Some(spoken.clone()))
-        .on_press(look)
+        .on_press(move || look())
+        .nav_focus_in_scope_when(
+            10,
+            35,
+            false,
+            move || !failed.get(),
+            move || {
+                look_nav();
+                true
+            },
+        )
         .child(when(move || !failed.get(), seen))
         .child(when(move || failed.get(), unseen))
 }

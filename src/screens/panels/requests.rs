@@ -136,12 +136,14 @@ pub(in crate::screens) fn plan_buttons_bound(
                 then();
             };
             let btn = action_button(variant, Size::Sm, name.get(), slot, active).on_press(do_pick);
-            let btn = if in_stage {
+            let zone = if in_stage { NavZone::Stage } else { NavZone::Session };
+            let row = if in_stage { 3 } else { 10 };
+            let btn = if variant == Variant::Primary {
                 btn.nav_focus_ring_scoped_when(
-                    NavZone::Stage,
-                    3,
+                    zone,
+                    row,
                     order,
-                    variant == Variant::Primary,
+                    in_stage,
                     || true,
                     move || {
                         do_pick();
@@ -149,7 +151,10 @@ pub(in crate::screens) fn plan_buttons_bound(
                     },
                 )
             } else {
-                btn
+                btn.nav_focus_scoped(zone, row, order, false, move || {
+                    do_pick();
+                    true
+                })
             };
             bindable(slot, btn)
         };
@@ -211,6 +216,7 @@ fn questions(host: Host, session: SessionId, request: Request, place: SharedStri
         true
     });
     let primary_btn = primary.clone();
+    let primary_nav = primary.clone();
     let primary_label = move || SharedString::from(if nav.is_last() { "Answer" } else { "Next" });
     let primary_disabled = move || if nav.is_last() { !answers.given() } else { !nav.current_answered() };
     let answer = bindable(
@@ -219,7 +225,15 @@ fn questions(host: Host, session: SessionId, request: Request, place: SharedStri
             .disabled(primary_disabled)
             .on_press(move || {
                 let _ = primary_btn();
-            }),
+            })
+            .nav_focus_ring_scoped_when(
+                NavZone::Session,
+                10,
+                50,
+                false,
+                move || !primary_disabled(),
+                move || primary_nav(),
+            ),
     );
     let mut reject_handler: Option<Rc<dyn Fn() -> bool>> = None;
     let skips: Vec<AnyElement> = request
@@ -236,11 +250,20 @@ fn questions(host: Host, session: SessionId, request: Request, place: SharedStri
             if idx == 0 {
                 reject_handler = Some(press.clone());
             }
+            let press_nav = press.clone();
             bindable(
                 slot,
-                action_button(Variant::Default, Size::Sm, name, slot, active).on_press(move || {
-                    let _ = press();
-                }),
+                action_button(Variant::Default, Size::Sm, name, slot, active)
+                    .on_press(move || {
+                        let _ = press();
+                    })
+                    .nav_focus_scoped(
+                        NavZone::Session,
+                        10,
+                        (60 + idx * 10).min(u16::MAX as usize) as u16,
+                        false,
+                        move || press_nav(),
+                    ),
             )
         })
         .collect();
@@ -353,12 +376,17 @@ fn errand_allows(
             } else {
                 action_button(variant, Size::Sm, name, slot, active)
             };
-            bindable(
-                slot,
-                btn.on_press(move || {
-                    let _ = invoke();
-                }),
-            )
+            let invoke_nav = invoke.clone();
+            let order = (20 + idx * 10).min(u16::MAX as usize) as u16;
+            let btn = btn.on_press(move || {
+                let _ = invoke();
+            });
+            let btn = if variant == Variant::Primary {
+                btn.nav_focus_ring_scoped_when(NavZone::Session, 10, order, false, || true, move || invoke_nav())
+            } else {
+                btn.nav_focus_scoped(NavZone::Session, 10, order, false, move || invoke_nav())
+            };
+            bindable(slot, btn)
         })
         .collect();
     let is_active = register_card_and_active(CardPriority::Request, handlers);
@@ -407,12 +435,17 @@ fn allows(host: Host, session: SessionId, request: Request, place: SharedString)
                 }
                 _ => {}
             }
-            bindable(
-                slot,
-                action_button(variant, Size::Sm, name, slot, active).on_press(move || {
-                    let _ = invoke();
-                }),
-            )
+            let invoke_nav = invoke.clone();
+            let order = (20 + idx * 10).min(u16::MAX as usize) as u16;
+            let btn = action_button(variant, Size::Sm, name, slot, active).on_press(move || {
+                let _ = invoke();
+            });
+            let btn = if variant == Variant::Primary {
+                btn.nav_focus_ring_scoped_when(NavZone::Session, 10, order, false, || true, move || invoke_nav())
+            } else {
+                btn.nav_focus_scoped(NavZone::Session, 10, order, false, move || invoke_nav())
+            };
+            bindable(slot, btn)
         })
         .collect();
     let is_active = register_card_and_active(CardPriority::Request, handlers);

@@ -5,7 +5,7 @@ use nsh_core::prelude::*;
 
 use super::rows::{named_row, note, row_button};
 use crate::ui::{
-    button::{Size, TILE, Variant, button, glyph_tile, small_icon_button, tile_row},
+    button::{NavFocusable, Size, TILE, Variant, button, glyph_tile, small_icon_button, tile_row},
     icons::{Icon, icon},
     status::project_mark,
     text::{STRONG, Type, label, path_line},
@@ -76,7 +76,15 @@ where
             .items_center()
             .gap_1()
             .px_0p5()
-            .child(small_icon_button(Icon::Back, || "Back".into()).on_press(back))
+            .child(small_icon_button(Icon::Back, || "Back".into()).on_press(back).nav_focus_in_scope(
+                1,
+                10,
+                false,
+                move || {
+                    back();
+                    true
+                },
+            ))
             .child(
                 label(heading, Type::Meta)
                     .number_of_lines(1)
@@ -94,8 +102,13 @@ where
             );
             let opens =
                 view().flex_shrink_0().text_color(|| theme().muted_foreground).child(icon(Icon::ChevronRight, 16.0));
+            let path_nav = path.clone();
             tile_row(glyph_tile(glyph), move || folder.with(|folder| folder.name.clone()), under, opens)
                 .on_press(move || on_open(Some(path.clone())))
+                .nav_focus_in_scope(2, 20, false, move || {
+                    on_open(Some(path_nav.clone()));
+                    true
+                })
         };
         let quiet = |says: SharedString| {
             label(says, Type::Step).px_1p5().py_1().text_pretty().text_color(|| theme().muted_foreground)
@@ -128,12 +141,29 @@ where
                         format!("Add {}", at().map(|at| named(&at)).unwrap_or_default())
                     })
                 };
-                view().pt_1().child(button(Variant::Primary, Size::Md, says).max_w(relative(1.0)).on_press(move || {
-                    if let Some(at) = at() {
-                        on_take(at);
-                        on_leave();
-                    }
-                }))
+                view().pt_1().child(
+                    button(Variant::Primary, Size::Md, says)
+                        .max_w(relative(1.0))
+                        .on_press(move || {
+                            if let Some(at) = at() {
+                                on_take(at);
+                                on_leave();
+                            }
+                        })
+                        .nav_focus_ring_in_scope_when(
+                            3,
+                            10,
+                            false,
+                            move || at().is_some(),
+                            move || {
+                                if let Some(at) = at() {
+                                    on_take(at);
+                                    on_leave();
+                                }
+                                true
+                            },
+                        ),
+                )
             },
         );
         view().gap_1().child(top).child(body).child(take)
@@ -173,10 +203,15 @@ where
         let project = move |kept: ReadSignal<Kept>, _| {
             let key = kept.with_untracked(|kept| kept.key.clone());
             let name = move || kept.with(|kept| kept.name.clone());
+            let key_nav = key.clone();
             let remove = row_button("Remove", true)
                 .disabled(move || !here())
                 .accessibility_label(move || Some(SharedString::from(format!("Remove {}", name()))))
-                .on_press(move || on_remove(&key));
+                .on_press(move || on_remove(&key))
+                .nav_focus_in_scope_when(2, 100, false, here, move || {
+                    on_remove(&key_nav);
+                    true
+                });
             let mark = project_mark(&kept.with_untracked(|kept| kept.name.clone()), TILE);
             named_row(mark, name, path_line(move || kept.with(|kept| kept.path.clone())), remove)
         };
@@ -204,7 +239,11 @@ where
             let add = tile_row(glyph_tile(Icon::Plus), "Add a folder\u{2026}", None::<View>, view())
                 .disabled(move || !here())
                 .disabled_style(|s| s.opacity(0.55))
-                .on_press(start);
+                .on_press(start)
+                .nav_focus_in_scope_when(2, 120, false, here, move || {
+                    start();
+                    true
+                });
             view().mx(px(-6.0)).child(add).into_element()
         });
         view()

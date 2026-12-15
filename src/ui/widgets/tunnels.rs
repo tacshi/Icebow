@@ -6,13 +6,16 @@ use std::rc::Rc;
 use nsh_base::theme;
 use nsh_core::prelude::*;
 
-use crate::ui::{
-    button::{focus_ring, hint_on},
-    icons::{Icon, icon},
-    motion,
-    status::broadcast_arcs,
-    text::{STRONG, Type, label, mono},
-    tokens::{self, Corner, Ink},
+use crate::{
+    keybindings::NavZone,
+    ui::{
+        button::{NavFocusable, focus_ring, hint_on},
+        icons::{Icon, icon},
+        motion,
+        status::broadcast_arcs,
+        text::{STRONG, Type, label, mono},
+        tokens::{self, Corner, Ink},
+    },
 };
 
 /// One active tunnel row rendered inside [`tunnels_card`].
@@ -107,6 +110,10 @@ pub fn tunnels_card(
                         .focus_visible(focus_ring)
                         .accessibility_label("Stop all active tunnels")
                         .on_press(on_stop_all)
+                        .nav_focus_scoped(NavZone::Sidebar, 5, 10, false, move || {
+                            on_stop_all();
+                            true
+                        })
                         .test_id("stop-all-tunnels")
                         .child(label("Stop all", Type::Micro).font_weight(FontWeight::MEDIUM))
                 },
@@ -159,6 +166,8 @@ pub fn tunnels_card(
                                 .text_color(|| theme().foreground),
                         );
 
+                    let on_open_nav = on_open.clone();
+                    let on_stop_nav = on_stop.clone();
                     let open_row = nsh_base::button()
                         .flex_1()
                         .min_w(px(0.0))
@@ -177,6 +186,10 @@ pub fn tunnels_card(
                         .focus_visible(focus_ring)
                         .accessibility_label(open_spoken)
                         .on_press(move || entry.with_untracked(|row| on_open(row)))
+                        .nav_focus_scoped(NavZone::Sidebar, 6, 10, false, move || {
+                            entry.with_untracked(|row| on_open_nav(row));
+                            true
+                        })
                         .child(port_badge)
                         .child(label(target, Type::Meta).flex_1().min_w(px(0.0)).number_of_lines(1).style_with(
                             move |s| {
@@ -211,6 +224,10 @@ pub fn tunnels_card(
                         .focus_visible(focus_ring)
                         .accessibility_label(stop_spoken)
                         .on_press(move || entry.with_untracked(|row| on_stop(row)))
+                        .nav_focus_scoped(NavZone::Sidebar, 6, 20, false, move || {
+                            entry.with_untracked(|row| on_stop_nav(row));
+                            true
+                        })
                         .child(hint_on("Stop tunnel", Placement::Top))
                         .child(icon(Icon::Close, 12.0));
 

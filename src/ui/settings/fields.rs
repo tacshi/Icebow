@@ -5,7 +5,7 @@ use nsh_core::{AutoFill, element::IntoChild, prelude::*};
 
 use super::rows::{note, row_button};
 use crate::ui::{
-    button::{Size, Variant, button},
+    button::{NavFocusable, Size, Variant, button},
     tokens::{self, Corner, Ink},
 };
 
@@ -92,8 +92,19 @@ pub fn kept_field(
         .on_change(move |text: &str| typing.type_in(text))
         .on_submit(move |_: &str| typing.keep());
     let field = if plain { field.auto_capitalize(AutoCapitalize::None).auto_correct(false) } else { field };
-    let save =
-        button(Variant::Default, Size::Md, "Save").disabled(move || !typing.differs()).on_press(move || typing.keep());
+    let save = button(Variant::Default, Size::Md, "Save")
+        .disabled(move || !typing.differs())
+        .on_press(move || typing.keep())
+        .nav_focus_in_scope_when(
+            2,
+            150,
+            false,
+            move || typing.differs(),
+            move || {
+                typing.keep();
+                true
+            },
+        );
     view().flex_row().items_center().gap_2().child(field).child(save)
 }
 
@@ -114,7 +125,18 @@ pub fn quiet_kept_field(
     let field = if plain { field.auto_capitalize(AutoCapitalize::None).auto_correct(false) } else { field };
     let save = when(
         move || typing.differs(),
-        move || button(Variant::Primary, Size::Md, "Save").on_press(move || typing.keep()),
+        move || {
+            button(Variant::Primary, Size::Md, "Save").on_press(move || typing.keep()).nav_focus_ring_in_scope_when(
+                2,
+                150,
+                false,
+                move || typing.differs(),
+                move || {
+                    typing.keep();
+                    true
+                },
+            )
+        },
     );
     view().flex_row().items_center().gap_2().child(field).child(save)
 }
@@ -164,12 +186,29 @@ pub(crate) fn masked_secret_field(
                 row = row.child(view().size(px(7.0)).flex_shrink_0().rounded_full().bg(|| tokens::ink(Ink::Success)));
             }
             row.child(note(saved_note).flex_1().min_w(px(120.0)))
-                .child(row_button(change_lbl, false).on_press(move || editing.set(true)))
-                .child(row_button(clear_lbl, true).on_press(move || {
-                    editing.set(false);
-                    typed.set(String::new());
-                    on_clear();
-                }))
+                .child(row_button(change_lbl, false).on_press(move || editing.set(true)).nav_focus_in_scope(
+                    2,
+                    150,
+                    false,
+                    move || {
+                        editing.set(true);
+                        true
+                    },
+                ))
+                .child(
+                    row_button(clear_lbl, true)
+                        .on_press(move || {
+                            editing.set(false);
+                            typed.set(String::new());
+                            on_clear();
+                        })
+                        .nav_focus_in_scope(2, 160, false, move || {
+                            editing.set(false);
+                            typed.set(String::new());
+                            on_clear();
+                            true
+                        }),
+                )
         },
     );
     let placeholder = copy.placeholder;
@@ -188,17 +227,30 @@ pub(crate) fn masked_secret_field(
             if autofill {
                 field = field.auto_fill(AutoFill::Password);
             }
+            let can_save =
+                move || !busy() && typed.with(|s| !(if trim_input { s.trim().is_empty() } else { s.is_empty() }));
             let save = button(Variant::Default, Size::Md, "Save")
-                .disabled(move || busy() || typed.with(|s| if trim_input { s.trim().is_empty() } else { s.is_empty() }))
-                .on_press(commit);
+                .disabled(move || !can_save())
+                .on_press(commit)
+                .nav_focus_in_scope_when(2, 150, false, can_save, move || {
+                    commit();
+                    true
+                });
             let cancel = when(
                 move || editing.get(),
                 move || {
-                    row_button("Cancel", false).on_press(move || {
-                        typed.set(String::new());
-                        editing.set(false);
-                        dismiss_keyboard();
-                    })
+                    row_button("Cancel", false)
+                        .on_press(move || {
+                            typed.set(String::new());
+                            editing.set(false);
+                            dismiss_keyboard();
+                        })
+                        .nav_focus_in_scope(2, 160, false, move || {
+                            typed.set(String::new());
+                            editing.set(false);
+                            dismiss_keyboard();
+                            true
+                        })
                 },
             );
             view().flex_row().flex_wrap().items_center().gap_2().child(field).child(save).child(cancel)
@@ -253,11 +305,37 @@ pub(super) fn kept_words_with<E>(
     let theirs = move || !altons().is_empty() && kept().trim() != altons().trim();
     let back = when(
         move || theirs() && !typing.differs(),
-        move || row_button("Use Alton\u{2019}s words", false).on_press(move || on_keep(altons().to_string())),
+        move || {
+            row_button("Use Alton\u{2019}s words", false)
+                .on_press(move || on_keep(altons().to_string()))
+                .nav_focus_in_scope(2, 140, false, move || {
+                    on_keep(altons().to_string());
+                    true
+                })
+        },
     );
-    let cancel = when(move || typing.differs(), move || row_button("Cancel", false).on_press(move || typing.let_go()));
-    let save =
-        button(Variant::Default, Size::Sm, "Save").disabled(move || !typing.differs()).on_press(move || typing.keep());
+    let cancel = when(
+        move || typing.differs(),
+        move || {
+            row_button("Cancel", false).on_press(move || typing.let_go()).nav_focus_in_scope(2, 145, false, move || {
+                typing.let_go();
+                true
+            })
+        },
+    );
+    let save = button(Variant::Default, Size::Sm, "Save")
+        .disabled(move || !typing.differs())
+        .on_press(move || typing.keep())
+        .nav_focus_in_scope_when(
+            2,
+            150,
+            false,
+            move || typing.differs(),
+            move || {
+                typing.keep();
+                true
+            },
+        );
     let acts = view()
         .flex_row()
         .flex_wrap()

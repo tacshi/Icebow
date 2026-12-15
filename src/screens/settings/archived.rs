@@ -10,8 +10,8 @@ use crate::{
     host::Host,
     timeline,
     ui::{
-        Corner, Icon, Type, corner, glyph_tile, group_of, label, mono, note, row_button, rule, setting, spaced,
-        tile_row,
+        Corner, Icon, NavFocusable, Type, corner, glyph_tile, group_of, label, mono, note, row_button, rule, setting,
+        spaced, tile_row,
     },
 };
 
@@ -71,6 +71,7 @@ pub(super) fn about(desk: Desk) -> impl IntoElement {
     let app = app_info().and_then(|info| info.version).unwrap_or_else(|| env!("CARGO_PKG_VERSION").to_owned());
     let app_for_copy = app.clone();
     let copied_info = signal(false);
+    let app_for_copy_nav = app.clone();
     let copy_info = row_button(
         move || -> SharedString { if copied_info.get() { "Copied".into() } else { "Copy debug info".into() } },
         false,
@@ -80,6 +81,13 @@ pub(super) fn about(desk: Desk) -> impl IntoElement {
         drop(set_clipboard_text(info));
         copied_info.set(true);
         set_timeout(COPIED_FOR, move || copied_info.set(false));
+    })
+    .nav_focus_in_trap(2, 10, false, move || {
+        let info = untracked(|| format_debug_info(&app_for_copy_nav, host, &desk.hosts()));
+        drop(set_clipboard_text(info));
+        copied_info.set(true);
+        set_timeout(COPIED_FOR, move || copied_info.set(false));
+        true
     });
     let host_says = move || {
         SharedString::from(match host.settings() {
@@ -102,7 +110,12 @@ pub(super) fn about(desk: Desk) -> impl IntoElement {
     let kept = when(
         move || !host.elsewhere() && !folder().is_empty(),
         move || {
-            let show = row_button("Show the folder", false).on_press(move || drop(open_path(folder())));
+            let show = row_button("Show the folder", false)
+                .on_press(move || drop(open_path(folder())))
+                .nav_focus_in_trap(2, 20, false, move || {
+                    drop(open_path(folder()));
+                    true
+                });
             view().child(rule()).child(setting(
                 "Where the host keeps its files",
                 move || SharedString::from(folder()),
@@ -141,6 +154,14 @@ pub(super) fn about(desk: Desk) -> impl IntoElement {
                         if !next {
                             refresh();
                         }
+                    })
+                    .nav_focus_in_trap(2, 30, false, move || {
+                        let next = !paused.get_untracked();
+                        paused.set(next);
+                        if !next {
+                            refresh();
+                        }
+                        true
                     }),
                 )
                 .child(
@@ -154,12 +175,28 @@ pub(super) fn about(desk: Desk) -> impl IntoElement {
                             copied_log.set(true);
                             set_timeout(COPIED_FOR, move || copied_log.set(false));
                         }
+                    })
+                    .nav_focus_in_trap(2, 31, false, move || {
+                        if let Some(text) = log_text.get_untracked() {
+                            drop(set_clipboard_text(text));
+                            copied_log.set(true);
+                            set_timeout(COPIED_FOR, move || copied_log.set(false));
+                        }
+                        true
                     }),
                 )
-                .child(row_button("Open file", false).on_press(move || {
-                    let path = untracked(log_path);
-                    drop(open_path(path.to_string_lossy().into_owned()));
-                }));
+                .child(
+                    row_button("Open file", false)
+                        .on_press(move || {
+                            let path = untracked(log_path);
+                            drop(open_path(path.to_string_lossy().into_owned()));
+                        })
+                        .nav_focus_in_trap(2, 32, false, move || {
+                            let path = untracked(log_path);
+                            drop(open_path(path.to_string_lossy().into_owned()));
+                            true
+                        }),
+                );
             let log_view = scroll()
                 .w_full()
                 .min_w(px(0.0))
@@ -251,10 +288,19 @@ pub(super) fn archived(desk: Desk, open: Open) -> impl IntoElement {
             .on_press(move || {
                 open.set(None);
                 desk.open_on(&host, &id.get());
+            })
+            .nav_focus_in_trap(2, 10, false, move || {
+                open.set(None);
+                desk.open_on(&host, &id.get());
+                true
             });
         let restore = row_button("Bring back", false)
             .accessibility_label(move || Some(SharedString::from(format!("Bring back {}", title()))))
-            .on_press(move || host.command(Call::Archive { session: id.get(), archived: false }));
+            .on_press(move || host.command(Call::Archive { session: id.get(), archived: false }))
+            .nav_focus_in_trap(2, 11, false, move || {
+                host.command(Call::Archive { session: id.get(), archived: false });
+                true
+            });
         view()
             .child(when(move || index.get() > 0, rule))
             .child(view().flex_row().items_center().gap_2().py_1().child(open_row).child(restore))

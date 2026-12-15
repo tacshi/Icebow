@@ -30,7 +30,7 @@ mod print;
 use crate::{
     desk::Desk,
     host::{Host, downloads, off_thread},
-    keybindings::NavZone,
+    keybindings::{NavZone, focus_scope},
     stage::{Surface, SurfaceContext, SurfaceId, SurfaceScope, SurfaceSpec},
     ui::{
         Corner, Icon, NavFocusable, STRONG, Size, Type, Variant, button, corner, icon_text_button, label, mono,
@@ -318,136 +318,254 @@ fn build_share_drawer(props: ShareDrawerProps) -> impl IntoElement {
             let publish_action = Rc::clone(&trigger_publish);
             let save_html_action = Rc::clone(&trigger_export);
             let open_drop_action = Rc::clone(&trigger_export);
-            view()
-                .w_full()
-                .px_3()
-                .py_2p5()
-                .gap_2()
-                .bg(|| theme().card)
-                .border_b_1()
-                .border_color(|| theme().border)
-                .child(
+            focus_scope(
+                NavZone::Stage,
+                move || open.get(),
+                true,
+                Some(Rc::new(move || {
+                    open.set(false);
+                    true
+                })),
+                move || {
+                    let save_html_nav = Rc::clone(&save_html_action);
+                    let open_drop_nav = Rc::clone(&open_drop_action);
                     view()
-                        .flex_row()
-                        .items_center()
-                        .justify_between()
+                        .w_full()
+                        .px_3()
+                        .py_2p5()
                         .gap_2()
+                        .bg(|| theme().card)
+                        .border_b_1()
+                        .border_color(|| theme().border)
                         .child(
                             view()
-                                .flex_1()
-                                .min_w(px(0.0))
-                                .gap_0p5()
-                                .child(label("Share canvas", Type::Step).font_weight(STRONG))
+                                .flex_row()
+                                .items_center()
+                                .justify_between()
+                                .gap_2()
                                 .child(
-                                    label(
-                                        "Publishes a standalone snapshot. Public to anyone with the link for 60 minutes.",
-                                        Type::Meta,
-                                    )
-                                    .text_color(|| theme().muted_foreground),
+                                    view()
+                                        .flex_1()
+                                        .min_w(px(0.0))
+                                        .gap_0p5()
+                                        .child(label("Share canvas", Type::Step).font_weight(STRONG))
+                                        .child(
+                                            label(
+                                                "Publishes a standalone snapshot. Public to anyone with the link for 60 minutes.",
+                                                Type::Meta,
+                                            )
+                                            .text_color(|| theme().muted_foreground),
+                                        ),
+                                )
+                                .child(
+                                    small_icon_button(Icon::Close, || "Close share panel".into())
+                                        .on_press(move || open.set(false))
+                                        .nav_focus_in_trap(0, 100, false, move || {
+                                            open.set(false);
+                                            true
+                                        }),
                                 ),
                         )
-                        .child(
-                            small_icon_button(Icon::Close, || "Close share panel".into())
-                                .on_press(move || open.set(false)),
-                        ),
-                )
-                .child(when(
-                    move || is_plugin_canvas,
-                    || {
-                        label(
-                            "Plugin canvas: live host actions are disabled in shared snapshots.",
-                            Type::Micro,
-                        )
-                        .text_color(|| theme().muted_foreground)
-                    },
-                ))
-                .child(dynamic(move || {
-                    let publish_now = Rc::clone(&publish_action);
-                    let retry_now = Rc::clone(&publish_action);
-                    let republish_now = Rc::clone(&publish_action);
-                    match state.get() {
-                        ShareState::Idle => view()
-                            .gap_1()
-                            .child(
-                                view()
-                                    .flex_row()
-                                    .flex_wrap()
-                                    .items_center()
-                                    .gap_1p5()
+                        .child(when(
+                            move || is_plugin_canvas,
+                            || {
+                                label(
+                                    "Plugin canvas: live host actions are disabled in shared snapshots.",
+                                    Type::Micro,
+                                )
+                                .text_color(|| theme().muted_foreground)
+                            },
+                        ))
+                        .child(dynamic(move || {
+                            let publish_now = Rc::clone(&publish_action);
+                            let publish_nav = Rc::clone(&publish_action);
+                            let retry_now = Rc::clone(&publish_action);
+                            let retry_nav = Rc::clone(&publish_action);
+                            let republish_now = Rc::clone(&publish_action);
+                            let republish_nav = Rc::clone(&publish_action);
+                            match state.get() {
+                                ShareState::Idle => view()
+                                    .gap_1()
                                     .child(
-                                        icon_text_button(
-                                            Variant::Primary,
-                                            Size::Sm,
-                                            Icon::Globe,
-                                            "Publish temporary link",
-                                        )
-                                        .on_press(move || publish_now()),
-                                    ),
-                            )
-                            .child(
-                                label(
-                                    "Uses Cloudflare Drop via the cf CLI (auto-runs via bunx/npx if not installed).",
-                                    Type::Micro,
-                                )
-                                .text_color(|| theme().muted_foreground),
-                            )
-                            .into_element(),
-                        ShareState::Publishing => view()
-                            .gap_1()
-                            .child(
-                                view().flex_row().items_center().gap_2().child(
-                                    icon_text_button(
-                                        Variant::Primary,
-                                        Size::Sm,
-                                        Icon::Globe,
-                                        "Publishing\u{2026}",
+                                        view()
+                                            .flex_row()
+                                            .flex_wrap()
+                                            .items_center()
+                                            .gap_1p5()
+                                            .child(
+                                                icon_text_button(
+                                                    Variant::Primary,
+                                                    Size::Sm,
+                                                    Icon::Globe,
+                                                    "Publish temporary link",
+                                                )
+                                                .on_press(move || publish_now())
+                                                .nav_focus_in_trap(1, 10, true, move || {
+                                                    publish_nav();
+                                                    true
+                                                }),
+                                            ),
                                     )
-                                    .disabled(|| true),
-                                ),
-                            )
-                            .child(
-                                label(
-                                    "Uploading standalone snapshot. First publish may fetch the cf CLI.",
-                                    Type::Micro,
-                                )
-                                .text_color(|| theme().muted_foreground),
-                            )
-                            .into_element(),
-                        ShareState::Published(shared) => {
-                            let live_url = shared.url.clone();
-                            let copy_live = shared.url.clone();
-                            let open_live = shared.url.clone();
-                            let claim = shared.claim_url.clone();
-                            let meta = if shared.runner.is_empty() {
-                                "Live for ~60 minutes".to_owned()
-                            } else {
-                                format!("Live for ~60 minutes \u{b7} via {}", shared.runner)
-                            };
-                            let claim_btn = claim.filter(|u| crate::ui::is_safe_http_url(u)).map(|claim_url| {
-                                icon_text_button(
-                                    Variant::Soft,
-                                    Size::Xs,
-                                    Icon::External,
-                                    "Claim on Cloudflare",
-                                )
-                                .on_press(move || {
-                                    if crate::ui::is_safe_http_url(&claim_url) {
-                                        drop(open_url(claim_url.clone()));
-                                    }
-                                })
-                            });
+                                    .child(
+                                        label(
+                                            "Uses Cloudflare Drop via the cf CLI (auto-runs via bunx/npx if not installed).",
+                                            Type::Micro,
+                                        )
+                                        .text_color(|| theme().muted_foreground),
+                                    )
+                                    .into_element(),
+                                ShareState::Publishing => view()
+                                    .gap_1()
+                                    .child(
+                                        view().flex_row().items_center().gap_2().child(
+                                            icon_text_button(
+                                                Variant::Primary,
+                                                Size::Sm,
+                                                Icon::Globe,
+                                                "Publishing\u{2026}",
+                                            )
+                                            .disabled(|| true),
+                                        ),
+                                    )
+                                    .child(
+                                        label(
+                                            "Uploading standalone snapshot. First publish may fetch the cf CLI.",
+                                            Type::Micro,
+                                        )
+                                        .text_color(|| theme().muted_foreground),
+                                    )
+                                    .into_element(),
+                                ShareState::Published(shared) => {
+                                    let live_url = shared.url.clone();
+                                    let copy_live = shared.url.clone();
+                                    let copy_live_nav = shared.url.clone();
+                                    let open_live = shared.url.clone();
+                                    let open_live_nav = shared.url.clone();
+                                    let claim = shared.claim_url.clone();
+                                    let meta = if shared.runner.is_empty() {
+                                        "Live for ~60 minutes".to_owned()
+                                    } else {
+                                        format!("Live for ~60 minutes \u{b7} via {}", shared.runner)
+                                    };
+                                    let claim_btn = claim.filter(|u| crate::ui::is_safe_http_url(u)).map(|claim_url| {
+                                        let claim_nav = claim_url.clone();
+                                        icon_text_button(
+                                            Variant::Soft,
+                                            Size::Xs,
+                                            Icon::External,
+                                            "Claim on Cloudflare",
+                                        )
+                                        .on_press(move || {
+                                            if crate::ui::is_safe_http_url(&claim_url) {
+                                                drop(open_url(claim_url.clone()));
+                                            }
+                                        })
+                                        .nav_focus_in_trap(1, 30, false, move || {
+                                            if crate::ui::is_safe_http_url(&claim_nav) {
+                                                drop(open_url(claim_nav.clone()));
+                                            }
+                                            true
+                                        })
+                                    });
+                                    view()
+                                        .gap_1p5()
+                                        .p_2()
+                                        .rounded(|| corner(Corner::Small))
+                                        .border_1()
+                                        .border_color(|| theme().border)
+                                        .bg(|| theme().muted.opacity(0.45))
+                                        .child(
+                                            mono(live_url, Type::Micro)
+                                                .number_of_lines(1)
+                                                .text_color(|| theme().foreground),
+                                        )
+                                        .child(
+                                            view()
+                                                .flex_row()
+                                                .flex_wrap()
+                                                .items_center()
+                                                .gap_1p5()
+                                                .child(
+                                                    icon_text_button(
+                                                        Variant::Default,
+                                                        Size::Xs,
+                                                        if copied_url.get() { Icon::Check } else { Icon::Copy },
+                                                        if copied_url.get() { "Copied" } else { "Copy link" },
+                                                    )
+                                                    .on_press(move || {
+                                                        drop(set_clipboard_text(copy_live.clone()));
+                                                        copied_url.set(true);
+                                                        owner.run(move || {
+                                                            spawn(async move {
+                                                                timer(copied_flash).await;
+                                                                let _ = copied_url.try_set(false);
+                                                            });
+                                                        });
+                                                    })
+                                                    .nav_focus_in_trap(1, 10, true, move || {
+                                                        drop(set_clipboard_text(copy_live_nav.clone()));
+                                                        copied_url.set(true);
+                                                        owner.run(move || {
+                                                            spawn(async move {
+                                                                timer(copied_flash).await;
+                                                                let _ = copied_url.try_set(false);
+                                                            });
+                                                        });
+                                                        true
+                                                    }),
+                                                )
+                                                .child(
+                                                    icon_text_button(Variant::Default, Size::Xs, Icon::External, "Open")
+                                                        .on_press(move || {
+                                                            if crate::ui::is_safe_http_url(&open_live) {
+                                                                drop(open_url(open_live.clone()));
+                                                            }
+                                                        })
+                                                        .nav_focus_in_trap(1, 20, false, move || {
+                                                            if crate::ui::is_safe_http_url(&open_live_nav) {
+                                                                drop(open_url(open_live_nav.clone()));
+                                                            }
+                                                            true
+                                                        }),
+                                                )
+                                                .child(claim_btn)
+                                                .child(
+                                                    small_icon_button(Icon::Refresh, || "Publish again".into())
+                                                        .on_press(move || republish_now())
+                                                        .nav_focus_in_trap(1, 40, false, move || {
+                                                            republish_nav();
+                                                            true
+                                                        }),
+                                                ),
+                                        )
+                                        .child(label(meta, Type::Micro).text_color(|| theme().muted_foreground))
+                                        .into_element()
+                                }
+                                ShareState::Failed(why) => view()
+                                    .gap_1p5()
+                                    .p_2()
+                                    .rounded(|| corner(Corner::Small))
+                                    .border_1()
+                                    .border_color(|| theme().destructive.opacity(0.35))
+                                    .bg(|| theme().destructive.opacity(0.06))
+                                    .child(label(why, Type::Meta).text_color(|| theme().destructive))
+                                    .child(
+                                        view().flex_row().items_center().gap_1p5().child(
+                                            button(Variant::Default, Size::Xs, "Try again")
+                                                .on_press(move || retry_now())
+                                                .nav_focus_in_trap(1, 10, true, move || {
+                                                    retry_nav();
+                                                    true
+                                                }),
+                                        ),
+                                    )
+                                    .into_element(),
+                            }
+                        }))
+                        .child(view().h(px(1.0)).w_full().bg(|| theme().border))
+                        .child(
                             view()
                                 .gap_1p5()
-                                .p_2()
-                                .rounded(|| corner(Corner::Small))
-                                .border_1()
-                                .border_color(|| theme().border)
-                                .bg(|| theme().muted.opacity(0.45))
-                                .child(
-                                    mono(live_url, Type::Micro)
-                                        .number_of_lines(1)
-                                        .text_color(|| theme().foreground),
-                                )
                                 .child(
                                     view()
                                         .flex_row()
@@ -457,114 +575,69 @@ fn build_share_drawer(props: ShareDrawerProps) -> impl IntoElement {
                                         .child(
                                             icon_text_button(
                                                 Variant::Default,
-                                                Size::Xs,
-                                                if copied_url.get() { Icon::Check } else { Icon::Copy },
-                                                if copied_url.get() { "Copied" } else { "Copy link" },
+                                                Size::Sm,
+                                                Icon::Download,
+                                                "Export standalone HTML",
                                             )
-                                            .on_press(move || {
-                                                drop(set_clipboard_text(copy_live.clone()));
-                                                copied_url.set(true);
-                                                owner.run(move || {
-                                                    spawn(async move {
-                                                        timer(copied_flash).await;
-                                                        let _ = copied_url.try_set(false);
-                                                    });
-                                                });
+                                            .on_press(move || save_html_action(false))
+                                            .nav_focus_in_trap(2, 10, false, move || {
+                                                save_html_nav(false);
+                                                true
                                             }),
                                         )
                                         .child(
-                                            icon_text_button(Variant::Default, Size::Xs, Icon::External, "Open")
-                                                .on_press(move || {
-                                                    if crate::ui::is_safe_http_url(&open_live) {
-                                                        drop(open_url(open_live.clone()));
-                                                    }
-                                                }),
-                                        )
-                                        .child(claim_btn)
-                                        .child(
-                                            small_icon_button(Icon::Refresh, || "Publish again".into())
-                                                .on_press(move || republish_now()),
+                                            icon_text_button(
+                                                Variant::Soft,
+                                                Size::Sm,
+                                                Icon::External,
+                                                "Export & open Cloudflare Drop",
+                                            )
+                                            .on_press(move || open_drop_action(true))
+                                            .nav_focus_in_trap(2, 20, false, move || {
+                                                open_drop_nav(true);
+                                                true
+                                            }),
                                         ),
                                 )
-                                .child(label(meta, Type::Micro).text_color(|| theme().muted_foreground))
-                                .into_element()
-                        }
-                        ShareState::Failed(why) => view()
-                            .gap_1p5()
-                            .p_2()
-                            .rounded(|| corner(Corner::Small))
-                            .border_1()
-                            .border_color(|| theme().destructive.opacity(0.35))
-                            .bg(|| theme().destructive.opacity(0.06))
-                            .child(label(why, Type::Meta).text_color(|| theme().destructive))
-                            .child(
-                                view().flex_row().items_center().gap_1p5().child(
-                                    button(Variant::Default, Size::Xs, "Try again").on_press(move || retry_now()),
-                                ),
-                            )
-                            .into_element(),
-                    }
-                }))
-                .child(view().h(px(1.0)).w_full().bg(|| theme().border))
-                .child(
-                    view()
-                        .gap_1p5()
-                        .child(
-                            view()
-                                .flex_row()
-                                .flex_wrap()
-                                .items_center()
-                                .gap_1p5()
                                 .child(
-                                    icon_text_button(
-                                        Variant::Default,
-                                        Size::Sm,
-                                        Icon::Download,
-                                        "Export standalone HTML",
+                                    label(
+                                        "No Cloudflare CLI or Node.js needed \u{2014} drag the exported HTML file onto cloudflare.com/drop.",
+                                        Type::Micro,
                                     )
-                                    .on_press(move || save_html_action(false)),
+                                    .text_color(|| theme().muted_foreground),
                                 )
-                                .child(
-                                    icon_text_button(
-                                        Variant::Soft,
-                                        Size::Sm,
-                                        Icon::External,
-                                        "Export & open Cloudflare Drop",
-                                    )
-                                    .on_press(move || open_drop_action(true)),
-                                ),
+                                .child(dynamic(move || {
+                                    exported.get().map(|snap| {
+                                        let reveal_target = snap.path.clone();
+                                        view()
+                                            .flex_row()
+                                            .items_center()
+                                            .justify_between()
+                                            .gap_2()
+                                            .child(
+                                                label(format!("Saved {}", snap.file_name), Type::Micro)
+                                                    .flex_1()
+                                                    .min_w(px(0.0))
+                                                    .number_of_lines(1)
+                                                    .text_color(|| theme().muted_foreground),
+                                            )
+                                            .child(when(is_desktop, move || {
+                                                let reveal_target = reveal_target.clone();
+                                                let reveal_nav = reveal_target.clone();
+                                                button(Variant::Ghost, Size::Xs, "Show")
+                                                    .on_press(move || {
+                                                        drop(reveal_path(reveal_target.clone()));
+                                                    })
+                                                    .nav_focus_in_trap(3, 10, false, move || {
+                                                        drop(reveal_path(reveal_nav.clone()));
+                                                        true
+                                                    })
+                                            }))
+                                    })
+                                })),
                         )
-                        .child(
-                            label(
-                                "No Cloudflare CLI or Node.js needed \u{2014} drag the exported HTML file onto cloudflare.com/drop.",
-                                Type::Micro,
-                            )
-                            .text_color(|| theme().muted_foreground),
-                        )
-                        .child(dynamic(move || {
-                            exported.get().map(|snap| {
-                                let reveal_target = snap.path.clone();
-                                view()
-                                    .flex_row()
-                                    .items_center()
-                                    .justify_between()
-                                    .gap_2()
-                                    .child(
-                                        label(format!("Saved {}", snap.file_name), Type::Micro)
-                                            .flex_1()
-                                            .min_w(px(0.0))
-                                            .number_of_lines(1)
-                                            .text_color(|| theme().muted_foreground),
-                                    )
-                                    .child(when(is_desktop, move || {
-                                        let reveal_target = reveal_target.clone();
-                                        button(Variant::Ghost, Size::Xs, "Show").on_press(move || {
-                                            drop(reveal_path(reveal_target.clone()));
-                                        })
-                                    }))
-                            })
-                        })),
-                )
+                },
+            )
         },
     )
 }
@@ -1357,10 +1430,18 @@ impl Surface for CanvasSurface {
                                 .min_w(px(0.0))
                                 .text_color(|| theme().muted_foreground),
                         )
-                        .child(button(Variant::Default, Size::Sm, "Reload").on_press(move || {
-                            error_msg.set(None);
-                            reload_nonce.update(|n| *n += 1);
-                        }))
+                        .child(
+                            button(Variant::Default, Size::Sm, "Reload")
+                                .on_press(move || {
+                                    error_msg.set(None);
+                                    reload_nonce.update(|n| *n += 1);
+                                })
+                                .nav_focus_scoped(NavZone::Stage, 1, 10, false, move || {
+                                    error_msg.set(None);
+                                    reload_nonce.update(|n| *n += 1);
+                                    true
+                                }),
+                        )
                 },
             ))
             .child(mounted_web)

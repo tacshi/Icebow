@@ -1,6 +1,8 @@
 //! What an agent asks the person besides leave to do something: to approve its plan, which the
 //! person can read whole first, and questions, answered by picking or in their own words.
 
+use std::rc::Rc;
+
 use alton_proto::{OptionChoice, Question, QuestionAnswer};
 use nsh_base::{input, theme};
 use nsh_core::prelude::*;
@@ -8,7 +10,7 @@ use nsh_core::prelude::*;
 use crate::{
     keybindings::{ActionId, current_keybindings},
     ui::{
-        button::{action_badge, bindable, focus_ring, small_icon_button},
+        button::{NavFocusable, action_badge, bindable, focus_ring, small_icon_button},
         icons::{Icon, icon},
         motion,
         text::{STRONG, Type, label, mono},
@@ -73,6 +75,8 @@ pub fn plan_tile_bound(
         .child(label("Read the whole plan", Type::Step).font_weight(STRONG))
         .child(icon(Icon::ChevronRight, 14.0))
         .child(action_badge(ActionId::CardInspect, false, active));
+    let on_read = Rc::new(on_read);
+    let on_read_nav = Rc::clone(&on_read);
     let tile = nsh_base::button()
         .items_stretch()
         .p_3()
@@ -88,7 +92,11 @@ pub fn plan_tile_bound(
         .focus_visible(focus_ring)
         .accessibility_label(move || Some(SharedString::from(format!("Read the whole plan: {}", name()))))
         .test_id("plan-tile")
-        .on_press(on_read)
+        .on_press(move || on_read())
+        .nav_focus_in_scope(10, 15, false, move || {
+            on_read_nav();
+            true
+        })
         .child(named)
         .child(when(
             move || !opening().is_empty(),
@@ -283,6 +291,16 @@ fn option_row(
         .on_press(move || {
             let _ = nav.pick_option(question_index, &value.get());
         })
+        .nav_focus_in_scope_when(
+            10,
+            (20 + index).min(u16::MAX as usize) as u16,
+            false,
+            move || nav.at.get() == question_index,
+            move || {
+                let _ = nav.pick_option(question_index, &value.get());
+                true
+            },
+        )
         .child(mark(many, picked))
         .child(words)
         .child(ok_hint)
@@ -546,7 +564,17 @@ fn pager(
             let btn = small_icon_button(glyph, move || name.into())
                 .disabled(stuck)
                 .style_when(stuck, |s| s.opacity(0.35))
-                .on_press(move || at.update(|n| *n = by(*n).min(count - 1)));
+                .on_press(move || at.update(|n| *n = by(*n).min(count - 1)))
+                .nav_focus_in_scope_when(
+                    10,
+                    if action == ActionId::CardPrevPage { 5 } else { 6 },
+                    false,
+                    move || !stuck(),
+                    move || {
+                        at.update(|n| *n = by(*n).min(count - 1));
+                        true
+                    },
+                );
             bindable(action, btn)
         };
     let back =
@@ -575,6 +603,12 @@ fn pager(
                 let n = at.get_untracked();
                 answers.clear(&asked.get()[n].0);
                 at.set((n + 1).min(count - 1));
+            })
+            .nav_focus_in_scope(10, 8, false, move || {
+                let n = at.get_untracked();
+                answers.clear(&asked.get()[n].0);
+                at.set((n + 1).min(count - 1));
+                true
             })
             .child(label("Skip", Type::Step).font_weight(FontWeight::MEDIUM))
             .child(action_badge(ActionId::CardSkip, false, active));

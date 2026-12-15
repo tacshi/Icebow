@@ -33,7 +33,7 @@ use crate::{
         is_video, lasted,
     },
     ui::{
-        button::{Size as ButtonSize, Variant, button, focus_ring, icon_text_button_of, message_act},
+        button::{NavFocusable, Size as ButtonSize, Variant, button, focus_ring, icon_text_button_of, message_act},
         icons::{Icon, icon, icon_of},
         line::{Along, Fill, Naming, Shown, went_along},
         motion,
@@ -71,6 +71,11 @@ fn canvas_card(shown: impl Fn() -> CanvasCard + Copy + 'static, on_go: impl Fn(G
         .on_press(move || {
             let card = untracked(shown);
             on_go(Going::Canvas { producer: card.producer, id: card.id });
+        })
+        .nav_focus_in_scope(10, 20, false, move || {
+            let card = untracked(shown);
+            on_go(Going::Canvas { producer: card.producer, id: card.id });
+            true
         })
         .child(
             view()
@@ -152,15 +157,7 @@ fn copy_act(words: impl Fn() -> SharedString + 'static) -> ButtonElement {
 
 fn send_to_main_act(words: impl Fn() -> SharedString + 'static, send: Rc<dyn Fn(&str)>) -> ButtonElement {
     let sent = signal(false);
-    icon_text_button_of(
-        Variant::Default,
-        ButtonSize::Xs,
-        move || if sent.get() { Icon::Check } else { Icon::Quote },
-        move || SharedString::from(if sent.get() { "Quoted" } else { "Quote in Main" }),
-    )
-    .test_id("reply-send-to-main")
-    .accessibility_label(|| Some(SharedString::from("Quote reply in Main composer")))
-    .on_press(move || {
+    let do_send = Rc::new(move || {
         let text = words();
         if text.trim().is_empty() {
             return;
@@ -171,6 +168,20 @@ fn send_to_main_act(words: impl Fn() -> SharedString + 'static, send: Rc<dyn Fn(
             timer(COPIED).await;
             sent.set(false);
         });
+    });
+    let do_send_nav = Rc::clone(&do_send);
+    icon_text_button_of(
+        Variant::Default,
+        ButtonSize::Xs,
+        move || if sent.get() { Icon::Check } else { Icon::Quote },
+        move || SharedString::from(if sent.get() { "Quoted" } else { "Quote in Main" }),
+    )
+    .test_id("reply-send-to-main")
+    .accessibility_label(|| Some(SharedString::from("Quote reply in Main composer")))
+    .on_press(move || do_send())
+    .nav_focus_in_scope(10, 45, false, move || {
+        do_send_nav();
+        true
     })
 }
 
@@ -514,6 +525,8 @@ fn shot(picture: impl Fn() -> Picture + Copy + 'static, look: impl Fn() + 'stati
         .object_fit(ResizeMode::Contain)
         .fade_duration(180.0)
         .on_load(loaded);
+    let look = Rc::new(look);
+    let look_nav = Rc::clone(&look);
     nsh_base::button()
         .flex_shrink_0()
         .rounded(|| tokens::corner(Corner::Medium))
@@ -523,7 +536,11 @@ fn shot(picture: impl Fn() -> Picture + Copy + 'static, look: impl Fn() + 'stati
         .bg(|| theme().muted)
         .focus_visible(focus_ring)
         .accessibility_label(move || Some(SharedString::from(format!("Look at {}", name()))))
-        .on_press(look)
+        .on_press(move || look())
+        .nav_focus_in_scope(10, 35, false, move || {
+            look_nav();
+            true
+        })
         .child(seen)
 }
 
@@ -551,6 +568,8 @@ fn head(
 ) -> ButtonElement {
     let says = move || summed(&stretch());
     let folds = move || stretch().steps() > 0;
+    let on_fold = Rc::new(on_fold);
+    let on_fold_nav = Rc::clone(&on_fold);
     nsh_base::button()
         .flex_row()
         .items_center()
@@ -577,7 +596,11 @@ fn head(
                 (true, false) => SharedString::from(format!("{says}. Show the steps")),
             })
         })
-        .on_press(on_fold)
+        .on_press(move || on_fold())
+        .nav_focus_in_scope_when(10, 15, false, folds, move || {
+            on_fold_nav();
+            true
+        })
         .child(
             view()
                 .w(px(DOT_SLOT))
@@ -653,6 +676,10 @@ fn going(work_at: usize, stretch: impl Fn() -> Work + Copy + 'static, unfolded: 
             .focus_visible(focus_ring)
             .accessibility_label(spoken)
             .on_press(on_toggle)
+            .nav_focus_in_scope(10, 20, false, move || {
+                on_toggle();
+                true
+            })
             .child(step_glyph(live_kind, || StepStatus::Running, live_line_h))
             .child(computer_chip(detail))
             .child(
@@ -1120,6 +1147,14 @@ pub fn history(
                             target_limit.set(next);
                             rendered_limit.set(next);
                         });
+                    })
+                    .nav_focus_in_scope(10, 5, false, move || {
+                        let next = target_limit.get_untracked().saturating_add(DEFAULT_WINDOW);
+                        batch(|| {
+                            target_limit.set(next);
+                            rendered_limit.set(next);
+                        });
+                        true
                     }),
                 )
             },
@@ -1421,10 +1456,11 @@ fn quoted_picture(
     address: SharedString,
     on_look: impl Fn(Vec<(SharedString, SharedString)>, usize) + Copy + 'static,
 ) -> View {
-    let look = {
+    let look = Rc::new({
         let (name, address) = (name.clone(), address.clone());
         move || on_look(vec![(name.clone(), address.clone())], 0)
-    };
+    });
+    let look_nav = Rc::clone(&look);
     let label_name = name.clone();
     let shot = nsh_base::button()
         .size(px(THUMBNAIL))
@@ -1442,7 +1478,11 @@ fn quoted_picture(
             };
             Some(label)
         })
-        .on_press(look)
+        .on_press(move || look())
+        .nav_focus_in_scope(10, 35, false, move || {
+            look_nav();
+            true
+        })
         .child(image(ImageSrc::from(address)).size_full().object_fit(ResizeMode::Cover).fade_duration(180.0));
     view().border_l(px(3.0)).border_color(|| theme().border).pl_2p5().items_start().child(shot)
 }
@@ -1608,6 +1648,8 @@ fn sent_pictures(
             .ease_out()
             .style_when(move || !is_uploading(), |s| s.opacity(0.0))
             .child(when(is_uploading, || muted_ring(18.0)));
+        let look = Rc::new(look);
+        let look_nav = Rc::clone(&look);
         nsh_base::button()
             .relative()
             .size(px(THUMBNAIL))
@@ -1619,7 +1661,11 @@ fn sent_pictures(
             .focus_visible(focus_ring)
             .disabled(move || !is_ready())
             .accessibility_label(move || Some(spoken()))
-            .on_press(look)
+            .on_press(move || look())
+            .nav_focus_in_scope_when(10, 35, false, is_ready, move || {
+                look_nav();
+                true
+            })
             .child(under)
             .child(remote)
             .child(upload_overlay)

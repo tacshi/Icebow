@@ -20,14 +20,15 @@ use super::{
 use crate::{
     desk::{self, AttachKind, Desk, Offered, ProviderOffer},
     host::Host,
+    keybindings::NavZone,
     timeline::{self, is_picture, is_video, naming},
     ui::{
         Adding, AgentMenu, Along, BranchChoice, BranchMenu, Choosable, Choosing, Computer, ContextMeter,
         ContextNudgeBar, ContextSnapshot, FolderBrowser, Given, Icon, Ink, Line, LineField, Listing, MachinePicker,
-        Offer, PhoneComposerMenu, Pick, Place, Shown, SidecarOptionChoice, SidecarRouteBar, Size as ButtonSize, Stop,
-        Taker, Type, Variant, WherePicker, add_menu, along_row, button, compact, context_nudge_reason, file_size,
-        fingers, icon_of, ink, label, offer_list, place_mark, quota_subtitle, quoted, small_icon_button, todos_card,
-        where_chip, where_chip_group, worktree_check,
+        NavFocusable, Offer, PhoneComposerMenu, Pick, Place, Shown, SidecarOptionChoice, SidecarRouteBar,
+        Size as ButtonSize, Stop, Taker, Type, Variant, WherePicker, add_menu, along_row, button, compact,
+        context_nudge_reason, file_size, fingers, icon_of, ink, label, offer_list, place_mark, quota_subtitle, quoted,
+        small_icon_button, todos_card, where_chip, where_chip_group, worktree_check,
     },
     voice,
 };
@@ -441,9 +442,14 @@ fn editing(desk: Desk) -> impl IntoElement {
     when(
         move || editing.with(Option::is_some),
         move || {
-            let keep = small_icon_button(Icon::Close, || "Keep what you said".into()).on_press(move || {
-                desk.drafts().cancel_edit();
-            });
+            let keep = small_icon_button(Icon::Close, || "Keep what you said".into())
+                .on_press(move || {
+                    desk.drafts().cancel_edit();
+                })
+                .nav_focus_scoped(NavZone::Session, 1, 70, false, move || {
+                    desk.drafts().cancel_edit();
+                    true
+                });
             view()
                 .flex_row()
                 .items_center()
@@ -1477,14 +1483,19 @@ pub(super) fn bar(
                     .child(when(
                         move || auto_send_pending.get() || remote_draft_ready.get().is_some(),
                         move || {
-                            button(Variant::Ghost, ButtonSize::Xs, move || {
-                                SharedString::from(if auto_send_pending.get() { "Cancel" } else { "Discard" })
-                            })
-                            .on_press(move || {
+                            let cancel_voice = move || {
                                 auto_send_pending.set(false);
                                 auto_send_seq.update(|s| *s = s.wrapping_add(1));
                                 remote_draft_ready.set(None);
                                 desk.drafts().draft().set(String::new());
+                            };
+                            button(Variant::Ghost, ButtonSize::Xs, move || {
+                                SharedString::from(if auto_send_pending.get() { "Cancel" } else { "Discard" })
+                            })
+                            .on_press(cancel_voice)
+                            .nav_focus_scoped(NavZone::Session, 1, 80, false, move || {
+                                cancel_voice();
+                                true
                             })
                         },
                     ))

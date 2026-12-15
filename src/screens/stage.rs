@@ -551,13 +551,14 @@ fn switcher_bar(
             let switch_to = chosen.clone();
             let switch_remote = chosen.clone();
             let close_id = chosen.clone();
+            let close_id_nav = chosen.clone();
             let tab_test_id = format!("stage-tab-{}", chosen.as_str());
             let close_test_id = format!("stage-tab-close-{}", chosen.as_str());
             let close_aria = spec
                 .as_ref()
                 .map(|s| s.close_label)
                 .unwrap_or_else(|| computed(|| SharedString::from("Close surface")));
-            let order = 100_u16.saturating_add(idx.get_untracked().min(99) as u16);
+            let order = 100_u16.saturating_add((idx.get_untracked().min(99) as u16) * 2);
             view()
                 .flex_row()
                 .flex_shrink_0()
@@ -612,7 +613,18 @@ fn switcher_bar(
                         .hit_slop(close_slop)
                         .mr(px(2.0))
                         .test_id(&close_test_id)
-                        .on_press(move || stage.close_surface(&close_id)),
+                        .on_press(move || stage.close_surface(&close_id))
+                        .nav_focus_scoped_when(
+                            NavZone::Stage,
+                            0,
+                            order.saturating_add(1),
+                            false,
+                            focusable,
+                            move || {
+                                stage.close_surface(&close_id_nav);
+                                true
+                            },
+                        ),
                 )
         },
     );
@@ -1370,7 +1382,16 @@ pub(crate) fn sheet(desk: Desk, field: LineField) -> impl IntoElement {
         .bind_translate_x(&right)
         .bind_translate_y(&down)
         .child(grabber)
-        .child(stage_inner(move || desk.glancing(), stage, shown, false, field))
+        .child(crate::keybindings::focus_scope(
+            NavZone::Stage,
+            move || stage.is_open() && !desk.glancing(),
+            true,
+            Some(Rc::new(move || {
+                stage.close();
+                true
+            })),
+            move || stage_inner(move || desk.glancing(), stage, shown, false, field),
+        ))
         .child(back_edge_anchor);
     let body = if !is_desktop() {
         body.pan_values(Some(&drag_x), None)

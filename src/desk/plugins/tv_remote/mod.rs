@@ -103,6 +103,7 @@ impl TvRemoteConfig {
 #[derive(Clone, Copy)]
 pub(crate) struct TvRemotePlugin {
     kb: Keybindings,
+    owner: Owner,
     enabled: Signal<bool>,
     config: Signal<TvRemoteConfig>,
     connected: Signal<Option<RemoteInfo>>,
@@ -117,6 +118,7 @@ impl TvRemotePlugin {
     pub(crate) fn new(kb: Keybindings) -> Self {
         let plugin = Self {
             kb,
+            owner: Owner::current(),
             enabled: signal(false),
             config: signal(TvRemoteConfig::default()),
             connected: signal(None),
@@ -134,6 +136,14 @@ impl TvRemotePlugin {
                 }
             });
         }
+        cleanup(move || {
+            let _ = plugin.generation.try_with(|g| *g = g.wrapping_add(1));
+            let _ = plugin.control.try_with(|slot| {
+                if let Some(control) = slot.take() {
+                    control.stop();
+                }
+            });
+        });
         plugin
     }
 
@@ -302,45 +312,57 @@ impl TvRemotePlugin {
     }
 
     fn spawn_hardware_loop(self, cfg: TvRemoteConfig) {
+        let wake = cfg.background_mode == RemoteBackgroundMode::WakeOnPower;
+        let Some((rx, control)) = alton_tv_remote::start(cfg.exclusive_capture, wake) else {
+            return;
+        };
+        control.set_app_active(untracked(|| lifecycle() == Lifecycle::Active));
+        self.attach_event_loop(rx, control);
+    }
+
+    fn attach_event_loop(self, mut rx: tokio::sync::mpsc::UnboundedReceiver<RemoteEvent>, control: Arc<RemoteControl>) {
         let epoch = self.generation.with(|g| {
             *g = g.wrapping_add(1);
             *g
         });
-        let wake = cfg.background_mode == RemoteBackgroundMode::WakeOnPower;
-        let Some((mut rx, control)) = alton_tv_remote::start(cfg.exclusive_capture, wake) else {
-            return;
-        };
-        control.set_app_active(untracked(|| lifecycle() == Lifecycle::Active));
-        self.control.replace(Some(control));
-        drop(spawn(async move {
-            while let Some(event) = rx.recv().await {
-                if self.generation.try_with(|g| *g != epoch).unwrap_or(true) {
-                    break;
+        if let Some(prev) = self.control.with(|slot| slot.replace(control)) {
+            prev.stop();
+        }
+        // Spawn on `self.owner` (Desk's root owner), NOT the caller's transient `effect` owner:
+        // `DesktopPlugins::watch` runs inside a reactive `effect` on `host.settings()`, so a task
+        // attached to that effect's owner would be aborted the very next time `HostSettings`
+        // updates (e.g. opening Settings → Plugins), silently killing the HID remote loop.
+        self.owner.run(|| {
+            drop(spawn(async move {
+                while let Some(event) = rx.recv().await {
+                    if self.generation.try_with(|g| *g != epoch).unwrap_or(true) {
+                        break;
+                    }
+                    match event {
+                        RemoteEvent::Connected(info) => self.handle_connection(Some(info)),
+                        RemoteEvent::Disconnected => self.handle_connection(None),
+                        RemoteEvent::Trigger { trigger, repeat } => {
+                            self.handle_trigger(trigger, repeat);
+                        }
+                        RemoteEvent::MicPressed => {
+                            self.handle_mic(true);
+                        }
+                        RemoteEvent::MicReleased => {
+                            self.handle_mic(false);
+                        }
+                        RemoteEvent::MicDoubleTapped => {
+                            self.handle_mic_double_tap();
+                        }
+                        RemoteEvent::PausedChanged(paused) => {
+                            let _ = self.paused.try_set(paused);
+                        }
+                        RemoteEvent::WakeApp => {
+                            self.kb.wake_app();
+                        }
+                    }
                 }
-                match event {
-                    RemoteEvent::Connected(info) => self.handle_connection(Some(info)),
-                    RemoteEvent::Disconnected => self.handle_connection(None),
-                    RemoteEvent::Trigger { trigger, repeat } => {
-                        self.handle_trigger(trigger, repeat);
-                    }
-                    RemoteEvent::MicPressed => {
-                        self.handle_mic(true);
-                    }
-                    RemoteEvent::MicReleased => {
-                        self.handle_mic(false);
-                    }
-                    RemoteEvent::MicDoubleTapped => {
-                        self.handle_mic_double_tap();
-                    }
-                    RemoteEvent::PausedChanged(paused) => {
-                        let _ = self.paused.try_set(paused);
-                    }
-                    RemoteEvent::WakeApp => {
-                        self.kb.wake_app();
-                    }
-                }
-            }
-        }));
+            }));
+        });
     }
 
     fn sync_lifecycle(self, active: bool) {
@@ -360,7 +382,22 @@ impl TvRemotePlugin {
             return false;
         }
         self.control
-            .try_with(|slot| slot.as_ref().is_some_and(|control| control.should_suppress_any(candidates, now)))
+            .try_with(|slot| {
+                slot.as_ref().is_some_and(|control| {
+                    if control.should_suppress_any(candidates, now) {
+                        return true;
+                    }
+                    // When a native HID TV remote is connected and actively capturing, suppress
+                    // unmodified `Key::Home` and `Key::F(1)` even if macOS delivers the leaked
+                    // `NSEvent` before `IOHIDDevice`'s input callback records it; otherwise
+                    // `k("home")` / `k("f1")` fire `NavGlance` immediately and hijack
+                    // `Hold Home` / `2× Home` / `Tap TV`.
+                    matches!(stroke.key, Key::Home | Key::F(1))
+                        && stroke.modifiers == nsh_core::keymap::Modifiers::default()
+                        && control.should_seize()
+                        && self.connected.with_untracked(Option::is_some)
+                })
+            })
             .unwrap_or(false)
     }
 
@@ -425,6 +462,15 @@ impl TvRemotePlugin {
     #[cfg(test)]
     pub(crate) fn set_test_control(self, control: Arc<RemoteControl>) {
         self.control.replace(Some(control));
+    }
+
+    #[cfg(test)]
+    pub(crate) fn attach_test_event_loop(
+        self,
+        rx: tokio::sync::mpsc::UnboundedReceiver<RemoteEvent>,
+        control: Arc<RemoteControl>,
+    ) {
+        self.attach_event_loop(rx, control);
     }
 }
 

@@ -14,7 +14,7 @@ pub use screen::{
 };
 
 use super::{
-    button::{Size, Variant, button, focus_ring, icon_text_button, small_icon_button},
+    button::{NavFocusable, Size, Variant, button, focus_ring, icon_text_button, small_icon_button},
     icons::{Icon, icon},
     motion,
     text::{STRONG, Type, label},
@@ -112,10 +112,15 @@ where
                 .hover(|s| s.bg(|| theme().muted))
                 .focus(|s| s.bg(|| theme().muted));
             let named = view().flex_1().min_w(px(0.0)).child(name).child(state);
+            let key_nav = key.clone();
             let remove = small_icon_button(Icon::Close, move || {
                 SharedString::from(format!("Remove {}", device.with(|device| device.name.clone())))
             })
-            .on_press(move || on_remove(&key));
+            .on_press(move || on_remove(&key))
+            .nav_focus_in_scope(2, 15, false, move || {
+                on_remove(&key_nav);
+                true
+            });
             view().flex_row().items_center().gap_2p5().p_1p5().child(tile(Icon::Phone)).child(named).child(remove)
         };
         let none = when(
@@ -129,9 +134,16 @@ where
             },
         );
         let adding = dynamic(move || match code() {
-            None => action(Icon::Plus, "Add a device\u{2026}").on_press(on_invite).into_element(),
+            None => action(Icon::Plus, "Add a device\u{2026}")
+                .on_press(on_invite)
+                .nav_focus_in_scope(2, 20, false, move || {
+                    on_invite();
+                    true
+                })
+                .into_element(),
             Some(offered) => {
                 let Invitation { code, long } = offered;
+                let long_nav = long.clone();
                 let spoken: Vec<String> = code.digits().chars().map(String::from).collect();
                 let shown = label(SharedString::from(code.to_string()), Type::Head)
                     .self_center()
@@ -148,8 +160,23 @@ where
                     .flex_row()
                     .justify_center()
                     .gap_2()
-                    .child(button(Variant::Default, Size::Sm, "Copy a long code").on_press(move || on_copy(&long)))
-                    .child(button(Variant::Default, Size::Sm, "New code").on_press(on_invite));
+                    .child(
+                        button(Variant::Default, Size::Sm, "Copy a long code")
+                            .on_press(move || on_copy(&long))
+                            .nav_focus_in_scope(2, 21, false, move || {
+                                on_copy(&long_nav);
+                                true
+                            }),
+                    )
+                    .child(button(Variant::Default, Size::Sm, "New code").on_press(on_invite).nav_focus_in_scope(
+                        2,
+                        22,
+                        false,
+                        move || {
+                            on_invite();
+                            true
+                        },
+                    ));
                 let muted =
                     |says: &'static str| label(says, Type::Step).text_pretty().text_color(|| theme().muted_foreground);
                 view()
@@ -219,7 +246,13 @@ pub fn pairing(
         .caret_style(|s| s.w(px(1.5)).h(px(cell.2)).bg(theme().foreground));
     let ready = move || !tried() && code.with(|code| code.len() == DIGITS as usize);
     let says = move || SharedString::from(if tried() { "Pairing\u{2026}" } else { "Pair" });
-    let pair = button(Variant::Primary, Size::Md, says).disabled(move || !ready()).on_press(on_pair);
+    let pair = button(Variant::Primary, Size::Md, says)
+        .disabled(move || !ready())
+        .on_press(on_pair)
+        .nav_focus_in_scope_when(2, 30, false, ready, move || {
+            on_pair();
+            true
+        });
     let trouble = signal(None::<&'static str>);
     let why = when(
         move || trouble.get().is_some(),
@@ -231,7 +264,7 @@ pub fn pairing(
         },
     );
     if !scans() {
-        let paste = button(Variant::Default, Size::Md, "Paste a long code").disabled(tried).on_press(move || {
+        let do_paste = move || {
             if tried() {
                 return;
             }
@@ -242,7 +275,20 @@ pub fn pairing(
                     trouble.set(Some("There is no long code to paste. Copy it on the other computer first."));
                 }
             });
-        });
+        };
+        let paste = button(Variant::Default, Size::Md, "Paste a long code")
+            .disabled(tried)
+            .on_press(do_paste)
+            .nav_focus_in_scope_when(
+                2,
+                31,
+                false,
+                move || !tried(),
+                move || {
+                    do_paste();
+                    true
+                },
+            );
         return view().w_full().gap_2().child(field).child(pair).child(paste).child(why);
     }
     let (looking, read) = (signal(false), signal(false));
@@ -252,11 +298,24 @@ pub fn pairing(
             read.set(false);
         }
     });
-    let scan = icon_text_button(Variant::Default, Size::Md, Icon::Scan, "Scan").on_press(move || {
-        dismiss_keyboard();
-        trouble.set(None);
-        looking.set(true);
-    });
+    let scan = icon_text_button(Variant::Default, Size::Md, Icon::Scan, "Scan")
+        .on_press(move || {
+            dismiss_keyboard();
+            trouble.set(None);
+            looking.set(true);
+        })
+        .nav_focus_in_scope_when(
+            2,
+            31,
+            false,
+            move || !looking.get(),
+            move || {
+                dismiss_keyboard();
+                trouble.set(None);
+                looking.set(true);
+                true
+            },
+        );
     let entry = view()
         .gap_2()
         .style_when(move || looking.get(), |s| s.hidden())
@@ -283,7 +342,12 @@ pub fn pairing(
                     s.text_color(|| theme().muted_foreground)
                 }
             });
-            let cancel = button(Variant::Default, Size::Md, "Cancel").on_press(move || looking.set(false));
+            let cancel = button(Variant::Default, Size::Md, "Cancel")
+                .on_press(move || looking.set(false))
+                .nav_focus_in_scope(2, 32, false, move || {
+                    looking.set(false);
+                    true
+                });
             view()
                 .items_center()
                 .gap_3()

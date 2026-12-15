@@ -1,8 +1,10 @@
+use std::rc::Rc;
+
 use nsh_base::{ButtonElement, theme};
 use nsh_core::{element::IntoChild, prelude::*};
 
 use super::{
-    button::{Size, focus_ring, hint_on},
+    button::{NavFocusable, Size, focus_ring, hint_on},
     github::GitHubTone,
     icons::{Icon, icon, icon_of},
     motion,
@@ -10,6 +12,7 @@ use super::{
     text::{STRONG, Type, label},
     tokens::{self, Corner, Ink},
 };
+use crate::keybindings::NavZone;
 
 fn chosen(names: &[SharedString]) -> SharedString {
     match names {
@@ -151,7 +154,10 @@ pub fn where_chip_group<T: IntoElement>(
             .flex_shrink_0()
             .items_center()
             .child(view().w(px(1.0)).h(px(14.0)).flex_shrink_0().bg(|| theme().border.opacity(0.75)))
-            .child(clear_where_chip().on_press(on_clear))
+            .child(clear_where_chip().on_press(on_clear).nav_focus_scoped(NavZone::Session, 2, 25, false, move || {
+                on_clear();
+                true
+            }))
     });
     view()
         .flex_row()
@@ -415,9 +421,15 @@ pub fn worktree_check(
 ) -> impl IntoElement {
     let phone = !is_desktop() && !tokens::panes();
     let height = if phone { tray_chip_height() } else { tokens::small() };
+    let on_change = Rc::new(on_change);
+    let on_nav = Rc::clone(&on_change);
     nsh_base::checkbox()
         .checked(checked)
         .on_change(move |apart: &bool| on_change(*apart))
+        .nav_focus_scoped(NavZone::Session, 2, 30, false, move || {
+            on_nav(!untracked(checked));
+            true
+        })
         .h(px(height))
         .when(phone, |c| c.hit_slop(tray_chip_hit_slop(height)))
         .flex_row()
@@ -454,9 +466,15 @@ pub fn check_option(
     on_change: impl Fn(bool) + 'static,
 ) -> impl IntoElement {
     let title = title.into();
+    let on_change = Rc::new(on_change);
+    let on_nav = Rc::clone(&on_change);
     nsh_base::checkbox()
         .checked(checked)
         .on_change(move |value: &bool| on_change(*value))
+        .nav_focus_in_scope(2, 100, false, move || {
+            on_nav(!untracked(checked));
+            true
+        })
         .h(px(tokens::small()))
         .flex_row()
         .flex_shrink_0()

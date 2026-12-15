@@ -7,8 +7,8 @@ use nsh_base::{input, theme};
 use nsh_core::prelude::*;
 
 use crate::ui::{
-    Corner, Ink, STRONG, SegmentedStyle, Size, Type, Variant, button, corner, fingers, grouped, ink, label, mono, note,
-    row_button, rule, segmented,
+    Corner, Ink, NavFocusable, STRONG, SegmentedStyle, Size, Type, Variant, button, corner, fingers, grouped, ink,
+    label, mono, note, row_button, rule, segmented,
 };
 
 const INSTALL_SCRIPT_URL: &str = "https://raw.githubusercontent.com/tacshi/Alton/main/scripts/install-relay.sh";
@@ -163,12 +163,26 @@ pub(super) fn own_relay_panel(
     )
     .disabled(move || matches!(probe.get(), ProbeState::Testing) || draft.get().trim().is_empty())
     .accessibility_label(|| Some("Test relay connection".into()))
-    .on_press(run_probe);
+    .on_press(run_probe)
+    .nav_focus_in_trap_when(
+        2,
+        10,
+        false,
+        move || !matches!(probe.get(), ProbeState::Testing) && !draft.get().trim().is_empty(),
+        move || {
+            run_probe();
+            true
+        },
+    );
 
     let save_btn = button(Variant::Default, Size::Md, "Save")
         .disabled(move || !differs())
         .accessibility_label(|| Some("Save relay address".into()))
-        .on_press(save);
+        .on_press(save)
+        .nav_focus_in_trap_when(2, 11, false, differs, move || {
+            save();
+            true
+        });
 
     let probe_status = when(
         move || !matches!(probe.get(), ProbeState::Idle | ProbeState::Testing),
@@ -198,7 +212,11 @@ pub(super) fn own_relay_panel(
             false,
         )
         .accessibility_label(|| Some("Toggle self-hosted relay setup instructions".into()))
-        .on_press(move || show_setup.update(|open| *open = !*open)),
+        .on_press(move || show_setup.update(|open| *open = !*open))
+        .nav_focus_in_trap(2, 20, false, move || {
+            show_setup.update(|open| *open = !*open);
+            true
+        }),
     );
 
     let setup_drawer = when(
@@ -236,6 +254,13 @@ pub(super) fn own_relay_panel(
                         drop(set_clipboard_text(cmd));
                         copied.set(true);
                         set_timeout(Duration::from_secs(2), move || copied.set(false));
+                    })
+                    .nav_focus_in_trap(2, 30, false, move || {
+                        let cmd = relay_setup_command(setup_method.get_untracked(), &setup_domain.get_untracked());
+                        drop(set_clipboard_text(cmd));
+                        copied.set(true);
+                        set_timeout(Duration::from_secs(2), move || copied.set(false));
+                        true
                     });
 
             view().gap_2p5().child(rule()).child(

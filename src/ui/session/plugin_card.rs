@@ -10,7 +10,7 @@ use crate::{
     keybindings::{ActionId, CardHandlers, CardPriority, current_keybindings},
     timeline::{Going, PluginCardData},
     ui::{
-        button::{Size as ButtonSize, Variant, action_button, bindable},
+        button::{NavFocusable, Size as ButtonSize, Variant, action_button, bindable},
         icons::{Icon, icon},
         text::{STRONG, Type, label},
         tokens::{self, Corner, Ink},
@@ -121,19 +121,51 @@ pub(super) fn plugin_card(
                 ActionId::card_choice(idx).unwrap_or(ActionId::CardSecondary)
             };
             let variant = if is_primary { Variant::Primary } else { Variant::Default };
-            bindable(
-                slot,
-                action_button(variant, ButtonSize::Sm, lbl, slot, active).on_press(move || {
+            let act_id_nav = act_id.clone();
+            let trigger = move || {
+                let cur = untracked(shown);
+                let open_canvas = act.with_untracked(|a| SharedString::from(a.open_canvas.clone()));
+                on_go(Going::PluginCardAction {
+                    plugin: cur.plugin,
+                    card_id: cur.card_id,
+                    action_id: act_id.clone(),
+                    open_canvas,
+                });
+            };
+            let btn = action_button(variant, ButtonSize::Sm, lbl, slot, active).on_press(trigger);
+            let order = (20 + idx * 10).min(u16::MAX as usize) as u16;
+            let btn = if is_primary {
+                btn.nav_focus_ring_in_scope_when(
+                    10,
+                    order,
+                    false,
+                    || true,
+                    move || {
+                        let cur = untracked(shown);
+                        let open_canvas = act.with_untracked(|a| SharedString::from(a.open_canvas.clone()));
+                        on_go(Going::PluginCardAction {
+                            plugin: cur.plugin,
+                            card_id: cur.card_id,
+                            action_id: act_id_nav.clone(),
+                            open_canvas,
+                        });
+                        true
+                    },
+                )
+            } else {
+                btn.nav_focus_in_scope(10, order, false, move || {
                     let cur = untracked(shown);
                     let open_canvas = act.with_untracked(|a| SharedString::from(a.open_canvas.clone()));
                     on_go(Going::PluginCardAction {
                         plugin: cur.plugin,
                         card_id: cur.card_id,
-                        action_id: act_id.clone(),
+                        action_id: act_id_nav.clone(),
                         open_canvas,
                     });
-                }),
-            )
+                    true
+                })
+            };
+            bindable(slot, btn)
         };
         view().flex_row().flex_wrap().items_center().gap_2().pt_1().child(each(
             actions,

@@ -326,11 +326,19 @@ pub fn is_safe_http_url(url: &str) -> bool {
 /// what it is of, and where it is on GitHub.
 pub fn gh_detail_head(glyph: Icon, tone: GitHubTone, title: SharedString, of: SharedString, url: String) -> View {
     let shows = is_safe_http_url(&url).then(|| {
-        small_icon_button(Icon::External, || "Open on GitHub".into()).on_press(move || {
-            if is_safe_http_url(&url) {
-                drop(open_url(url.clone()));
-            }
-        })
+        let url_nav = url.clone();
+        small_icon_button(Icon::External, || "Open on GitHub".into())
+            .on_press(move || {
+                if is_safe_http_url(&url) {
+                    drop(open_url(url.clone()));
+                }
+            })
+            .nav_focus_in_scope(0, 90, false, move || {
+                if is_safe_http_url(&url_nav) {
+                    drop(open_url(url_nav.clone()));
+                }
+                true
+            })
     });
     let row = view()
         .w_full()
@@ -386,11 +394,26 @@ pub fn gh_check_row(name: String, state: String, tone: GitHubTone, url: String) 
         .active(|s| s.bg(|| theme().border))
         .focus_visible(focus_ring)
         .accessibility_label(move || Some(spoken.clone()))
-        .on_press(move || {
-            if is_safe_http_url(&url) {
-                drop(open_url(url.clone()));
+        .on_press({
+            let url = url.clone();
+            move || {
+                if is_safe_http_url(&url) {
+                    drop(open_url(url.clone()));
+                }
             }
         })
+        .nav_focus_in_scope_when(
+            2,
+            20,
+            false,
+            move || has_url,
+            move || {
+                if is_safe_http_url(&url) {
+                    drop(open_url(url.clone()));
+                }
+                true
+            },
+        )
         .child(view().flex_shrink_0().text_color(move || tone.fg()).child(icon(glyph, 14.0)))
         .child(label(move || name_s.clone(), Type::Step).number_of_lines(1).flex_1().min_w(px(0.0)))
         .child(label(move || state_s.clone(), Type::Meta).text_color(move || tone.fg()).flex_shrink_0())
@@ -650,11 +673,19 @@ pub fn gh_check_log_row(
         }
     };
     let external = is_safe_http_url(&url).then(|| {
-        small_icon_button(Icon::External, || "Open check on GitHub".into()).on_press(move || {
-            if is_safe_http_url(&url) {
-                drop(open_url(url.clone()));
-            }
-        })
+        let url_nav = url.clone();
+        small_icon_button(Icon::External, || "Open check on GitHub".into())
+            .on_press(move || {
+                if is_safe_http_url(&url) {
+                    drop(open_url(url.clone()));
+                }
+            })
+            .nav_focus_in_scope(2, 21, false, move || {
+                if is_safe_http_url(&url_nav) {
+                    drop(open_url(url_nav.clone()));
+                }
+                true
+            })
     });
     let min_h = if tokens::fingers() { 44.0 } else { 32.0 };
     let trigger = nsh_base::button()
@@ -675,6 +706,10 @@ pub fn gh_check_log_row(
         .focus_visible(focus_ring)
         .accessibility_label(move || Some(spoken()))
         .on_press(on_toggle)
+        .nav_focus_in_scope(2, 20, false, move || {
+            on_toggle();
+            true
+        })
         .child(view().flex_shrink_0().text_color(|| GitHubTone::Danger.fg()).child(icon(Icon::Conflict, 14.0)))
         .child(label(move || name_s.clone(), Type::Step).number_of_lines(1).flex_1().min_w(px(0.0)))
         .child(label(move || state_s.clone(), Type::Meta).text_color(|| GitHubTone::Danger.fg()).flex_shrink_0())
@@ -692,6 +727,7 @@ pub fn gh_check_log_row(
                 .into_element(),
             GhCheckLogState::Loaded(text) => {
                 let copy_text = text.clone();
+                let copy_text_nav = text.clone();
                 let copy_label = move || if copied.get() { "Copied" } else { "Copy log" };
                 let bar = view()
                     .flex_row()
@@ -701,17 +737,33 @@ pub fn gh_check_log_row(
                     .child(
                         label("Failure log", Type::Micro).font_weight(STRONG).text_color(|| theme().muted_foreground),
                     )
-                    .child(button(Variant::Default, Size::Sm, copy_label).on_press(move || {
-                        drop(set_clipboard_text(copy_text.to_string()));
-                        copied.set(true);
-                    }));
+                    .child(
+                        button(Variant::Default, Size::Sm, copy_label)
+                            .on_press(move || {
+                                drop(set_clipboard_text(copy_text.to_string()));
+                                copied.set(true);
+                            })
+                            .nav_focus_in_scope(2, 25, false, move || {
+                                drop(set_clipboard_text(copy_text_nav.to_string()));
+                                copied.set(true);
+                                true
+                            }),
+                    );
                 view().p_2p5().gap_1p5().child(bar).child(printout(move || text.clone())).into_element()
             }
             GhCheckLogState::Error(why) => view()
                 .p_3()
                 .gap_2()
                 .child(label(move || why.clone(), Type::Meta).text_pretty().text_color(|| theme().muted_foreground))
-                .child(button(Variant::Default, Size::Sm, "Retry").self_start().on_press(on_retry))
+                .child(button(Variant::Default, Size::Sm, "Retry").self_start().on_press(on_retry).nav_focus_in_scope(
+                    2,
+                    25,
+                    false,
+                    move || {
+                        on_retry();
+                        true
+                    },
+                ))
                 .into_element(),
         });
         view()
@@ -800,6 +852,10 @@ pub fn gh_file_diff_card(
         .focus_visible(focus_ring)
         .accessibility_label(move || Some(spoken()))
         .on_press(on_toggle)
+        .nav_focus_in_scope(2, 30, false, move || {
+            on_toggle();
+            true
+        })
         .child(view().flex_shrink_0().text_color(|| theme().muted_foreground).child(dynamic(move || {
             icon(if expanded() { Icon::ChevronDown } else { Icon::ChevronRight }, 14.0).into_element()
         })))
@@ -895,11 +951,23 @@ pub fn gh_comment_composer(
         .border_color(|| theme().border)
         .bg(|| theme().muted.opacity(0.25))
         .child(label("Markdown supported", Type::Micro).text_color(|| theme().muted_foreground))
-        .child(button(Variant::Primary, Size::Sm, says).disabled(move || !can_send()).on_press(move || {
-            if can_send() {
-                on_submit();
-            }
-        }));
+        .child(
+            button(Variant::Primary, Size::Sm, says)
+                .disabled(move || !can_send())
+                .on_press(move || {
+                    if can_send() {
+                        on_submit();
+                    }
+                })
+                .nav_focus_in_scope_when(2, 40, false, can_send, move || {
+                    if can_send() {
+                        on_submit();
+                        true
+                    } else {
+                        false
+                    }
+                }),
+        );
     view()
         .w_full()
         .overflow_hidden()
@@ -929,6 +997,8 @@ pub fn gh_section_toggle(
         move || if open() { label_open.clone() } else { label_closed.clone() }
     };
     let spoken = text.clone();
+    let on_toggle = Rc::new(on_toggle);
+    let on_toggle_nav = Rc::clone(&on_toggle);
     nsh_base::button()
         .self_start()
         .min_h(px(min_h))
@@ -945,7 +1015,11 @@ pub fn gh_section_toggle(
         .active(|s| s.bg(|| theme().border))
         .focus_visible(focus_ring)
         .accessibility_label(move || Some(spoken()))
-        .on_press(on_toggle)
+        .on_press(move || on_toggle())
+        .nav_focus_in_scope(2, 35, false, move || {
+            on_toggle_nav();
+            true
+        })
         .child(dynamic(move || icon(if open() { Icon::ChevronDown } else { Icon::ChevronRight }, 14.0).into_element()))
         .child(label(text, Type::Meta).font_weight(STRONG))
 }
@@ -960,7 +1034,17 @@ pub fn gh_search_input(
 ) -> View {
     let clear = when(
         move || !value().is_empty(),
-        move || small_icon_button(Icon::Close, || "Clear filter".into()).on_press(on_clear),
+        move || {
+            small_icon_button(Icon::Close, || "Clear filter".into()).on_press(on_clear).nav_focus_in_scope(
+                0,
+                50,
+                false,
+                move || {
+                    on_clear();
+                    true
+                },
+            )
+        },
     );
     view()
         .flex_1()

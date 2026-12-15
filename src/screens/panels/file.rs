@@ -365,125 +365,194 @@ fn binary_file_view(
         .border_1()
         .border_color(|| theme().border)
         .child(icon_of(move || Icon::of_file(&name()), 28.0));
-    let actions = dynamic(move || {
-        let state = saved();
-        let local = is_local();
-        let safe = safe_open();
-        let downloadable = can_download();
-        let phone = cfg!(any(target_os = "ios", target_os = "android"));
-        let saving = matches!(state, Some(Saved::Saving));
-        let has_saved = matches!(state, Some(Saved::At(_)));
-        let failed = matches!(state, Some(Saved::Failed));
-        let preview_action = pdf_opt_in();
-        untracked(move || {
-            let mut row = view().flex_row().flex_wrap().items_center().justify_center().gap_2().pt_2();
-            if let Some((says, glyph)) = preview_action {
-                row = row.child(icon_text_button(Variant::Soft, Size::Md, glyph, says).on_press(on_preview));
-            }
-            if phone {
-                if saving {
+    let actions =
+        dynamic(move || {
+            let state = saved();
+            let local = is_local();
+            let safe = safe_open();
+            let downloadable = can_download();
+            let phone = cfg!(any(target_os = "ios", target_os = "android"));
+            let saving = matches!(state, Some(Saved::Saving));
+            let has_saved = matches!(state, Some(Saved::At(_)));
+            let failed = matches!(state, Some(Saved::Failed));
+            let preview_action = pdf_opt_in();
+            untracked(move || {
+                let mut row = view().flex_row().flex_wrap().items_center().justify_center().gap_2().pt_2();
+                if let Some((says, glyph)) = preview_action {
+                    row =
+                        row.child(
+                            icon_text_button(Variant::Soft, Size::Md, glyph, says)
+                                .on_press(on_preview)
+                                .nav_focus_scoped(NavZone::Stage, 1, 10, false, move || {
+                                    on_preview();
+                                    true
+                                }),
+                        );
+                }
+                if phone {
+                    if saving {
+                        row = row.child(
+                            icon_text_button(Variant::Soft, Size::Md, Icon::Download, "Downloading\u{2026}")
+                                .disabled(true),
+                        );
+                    } else if has_saved {
+                        row = row.child(icon_text_button(Variant::Primary, Size::Md, Icon::Share, "Share").on_press(
+                            move || {
+                                if let Some((host, _)) = untracked(open) {
+                                    host.save_opened_file(false);
+                                }
+                            },
+                        ));
+                    } else if downloadable {
+                        let says = if failed { "Try again" } else { "Download" };
+                        row = row.child(icon_text_button(Variant::Primary, Size::Md, Icon::Download, says).on_press(
+                            move || {
+                                if let Some((host, _)) = untracked(open) {
+                                    host.save_opened_file(false);
+                                }
+                            },
+                        ));
+                    }
+                    return row.into_element();
+                }
+                if local {
+                    if safe {
+                        row = row.child(
+                            icon_text_button(Variant::Primary, Size::Md, Icon::External, "Open")
+                                .on_press(move || {
+                                    if let Some((host, _)) = untracked(open) {
+                                        host.open_opened_file();
+                                    }
+                                })
+                                .nav_focus_scoped(NavZone::Stage, 1, 20, true, move || {
+                                    if let Some((host, _)) = untracked(open) {
+                                        host.open_opened_file();
+                                    }
+                                    true
+                                }),
+                        );
+                    }
+                    if downloadable {
+                        let (glyph, says) = if saving {
+                            (Icon::Download, "Downloading\u{2026}")
+                        } else if has_saved {
+                            (Icon::Check, "Show saved")
+                        } else if failed {
+                            (Icon::Download, "Try again")
+                        } else {
+                            (Icon::Download, "Download")
+                        };
+                        row = row.child(
+                            icon_text_button(Variant::Soft, Size::Md, glyph, says)
+                                .disabled(saving)
+                                .on_press(move || {
+                                    if let Some((host, _)) = untracked(open) {
+                                        host.save_opened_file(false);
+                                    }
+                                })
+                                .nav_focus_scoped_when(
+                                    NavZone::Stage,
+                                    1,
+                                    30,
+                                    false,
+                                    move || !saving,
+                                    move || {
+                                        if let Some((host, _)) = untracked(open) {
+                                            host.save_opened_file(false);
+                                        }
+                                        true
+                                    },
+                                ),
+                        );
+                    }
+                    let reveal_variant = if safe { Variant::Soft } else { Variant::Primary };
+                    row = row.child(
+                        icon_text_button(reveal_variant, Size::Md, Icon::Folder, "Show in folder")
+                            .on_press(move || {
+                                if let Some((host, _)) = untracked(open) {
+                                    host.reveal_opened_file();
+                                }
+                            })
+                            .nav_focus_scoped(NavZone::Stage, 1, 40, !safe, move || {
+                                if let Some((host, _)) = untracked(open) {
+                                    host.reveal_opened_file();
+                                }
+                                true
+                            }),
+                    );
+                } else if saving {
                     row = row.child(
                         icon_text_button(Variant::Soft, Size::Md, Icon::Download, "Downloading\u{2026}").disabled(true),
                     );
                 } else if has_saved {
-                    row = row.child(icon_text_button(Variant::Primary, Size::Md, Icon::Share, "Share").on_press(
-                        move || {
-                            if let Some((host, _)) = untracked(open) {
-                                host.save_opened_file(false);
-                            }
-                        },
-                    ));
-                } else if downloadable {
-                    let says = if failed { "Try again" } else { "Download" };
-                    row = row.child(icon_text_button(Variant::Primary, Size::Md, Icon::Download, says).on_press(
-                        move || {
-                            if let Some((host, _)) = untracked(open) {
-                                host.save_opened_file(false);
-                            }
-                        },
-                    ));
-                }
-                return row.into_element();
-            }
-            if local {
-                if safe {
-                    row = row.child(icon_text_button(Variant::Primary, Size::Md, Icon::External, "Open").on_press(
-                        move || {
-                            if let Some((host, _)) = untracked(open) {
-                                host.open_opened_file();
-                            }
-                        },
-                    ));
-                }
-                if downloadable {
-                    let (glyph, says) = if saving {
-                        (Icon::Download, "Downloading\u{2026}")
-                    } else if has_saved {
-                        (Icon::Check, "Show saved")
-                    } else if failed {
-                        (Icon::Download, "Try again")
-                    } else {
-                        (Icon::Download, "Download")
-                    };
-                    row = row.child(icon_text_button(Variant::Soft, Size::Md, glyph, says).disabled(saving).on_press(
-                        move || {
-                            if let Some((host, _)) = untracked(open) {
-                                host.save_opened_file(false);
-                            }
-                        },
-                    ));
-                }
-                let reveal_variant = if safe { Variant::Soft } else { Variant::Primary };
-                row = row.child(icon_text_button(reveal_variant, Size::Md, Icon::Folder, "Show in folder").on_press(
-                    move || {
-                        if let Some((host, _)) = untracked(open) {
-                            host.reveal_opened_file();
-                        }
-                    },
-                ));
-            } else if saving {
-                row = row.child(
-                    icon_text_button(Variant::Soft, Size::Md, Icon::Download, "Downloading\u{2026}").disabled(true),
-                );
-            } else if has_saved {
-                if safe {
-                    row = row.child(icon_text_button(Variant::Primary, Size::Md, Icon::External, "Open").on_press(
-                        move || {
-                            if let Some((host, _)) = untracked(open) {
-                                host.open_opened_file();
-                            }
-                        },
-                    ));
-                }
-                let reveal_variant = if safe { Variant::Soft } else { Variant::Primary };
-                row = row.child(icon_text_button(reveal_variant, Size::Md, Icon::Folder, "Show in folder").on_press(
-                    move || {
-                        if let Some((host, _)) = untracked(open) {
-                            host.reveal_opened_file();
-                        }
-                    },
-                ));
-            } else if downloadable {
-                if safe {
-                    row = row.child(icon_text_button(Variant::Primary, Size::Md, Icon::External, "Open").on_press(
-                        move || {
-                            if let Some((host, _)) = untracked(open) {
-                                host.open_opened_file();
-                            }
-                        },
-                    ));
-                }
-                let dl_variant = if safe { Variant::Soft } else { Variant::Primary };
-                let says = if failed { "Try again" } else { "Download" };
-                row = row.child(icon_text_button(dl_variant, Size::Md, Icon::Download, says).on_press(move || {
-                    if let Some((host, _)) = untracked(open) {
-                        host.save_opened_file(false);
+                    if safe {
+                        row = row.child(
+                            icon_text_button(Variant::Primary, Size::Md, Icon::External, "Open")
+                                .on_press(move || {
+                                    if let Some((host, _)) = untracked(open) {
+                                        host.open_opened_file();
+                                    }
+                                })
+                                .nav_focus_scoped(NavZone::Stage, 1, 20, true, move || {
+                                    if let Some((host, _)) = untracked(open) {
+                                        host.open_opened_file();
+                                    }
+                                    true
+                                }),
+                        );
                     }
-                }));
-            }
-            row.into_element()
-        })
-    });
+                    let reveal_variant = if safe { Variant::Soft } else { Variant::Primary };
+                    row = row.child(
+                        icon_text_button(reveal_variant, Size::Md, Icon::Folder, "Show in folder")
+                            .on_press(move || {
+                                if let Some((host, _)) = untracked(open) {
+                                    host.reveal_opened_file();
+                                }
+                            })
+                            .nav_focus_scoped(NavZone::Stage, 1, 40, !safe, move || {
+                                if let Some((host, _)) = untracked(open) {
+                                    host.reveal_opened_file();
+                                }
+                                true
+                            }),
+                    );
+                } else if downloadable {
+                    if safe {
+                        row = row.child(
+                            icon_text_button(Variant::Primary, Size::Md, Icon::External, "Open")
+                                .on_press(move || {
+                                    if let Some((host, _)) = untracked(open) {
+                                        host.open_opened_file();
+                                    }
+                                })
+                                .nav_focus_scoped(NavZone::Stage, 1, 20, true, move || {
+                                    if let Some((host, _)) = untracked(open) {
+                                        host.open_opened_file();
+                                    }
+                                    true
+                                }),
+                        );
+                    }
+                    let dl_variant = if safe { Variant::Soft } else { Variant::Primary };
+                    let says = if failed { "Try again" } else { "Download" };
+                    row = row.child(
+                        icon_text_button(dl_variant, Size::Md, Icon::Download, says)
+                            .on_press(move || {
+                                if let Some((host, _)) = untracked(open) {
+                                    host.save_opened_file(false);
+                                }
+                            })
+                            .nav_focus_scoped(NavZone::Stage, 1, 30, !safe, move || {
+                                if let Some((host, _)) = untracked(open) {
+                                    host.save_opened_file(false);
+                                }
+                                true
+                            }),
+                    );
+                }
+                row.into_element()
+            })
+        });
     let card = view()
         .w_full()
         .max_w(px(BINARY_CARD))
@@ -976,6 +1045,10 @@ impl Surface for FileSurface {
                                 move || {
                                     small_icon_button(Icon::Quote, || "Quote this and say something about it".into())
                                         .on_press(move || replying.set(Some(selection.get_untracked())))
+                                        .nav_focus_scoped(NavZone::Stage, 3, 10, false, move || {
+                                            replying.set(Some(selection.get_untracked()));
+                                            true
+                                        })
                                 },
                             );
                             let reply = when(

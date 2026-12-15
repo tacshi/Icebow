@@ -12,7 +12,7 @@ use super::step::step_key;
 use crate::{
     timeline::StepKey,
     ui::{
-        button::focus_ring,
+        button::{NavFocusable, focus_ring},
         icons::{Icon, icon, icon_of},
         motion,
         status::crisp_ring,
@@ -232,6 +232,18 @@ fn copy_result_button(text_to_copy: impl Fn() -> SharedString + Copy + 'static) 
                 let _ = copied.try_set(false);
             });
         })
+        .nav_focus_in_scope(10, 35, false, move || {
+            let value = untracked(text_to_copy);
+            if !value.is_empty() {
+                drop(set_clipboard_text(value.to_string()));
+                copied.set(true);
+                spawn(async move {
+                    timer(COPIED).await;
+                    let _ = copied.try_set(false);
+                });
+            }
+            true
+        })
         .child(icon_of(move || if copied.get() { Icon::Check } else { Icon::Copy }, 12.0))
 }
 
@@ -351,6 +363,10 @@ fn subagent_row(
         .disabled(move || !expandable())
         .accessibility_label(spoken)
         .on_press(on_toggle)
+        .nav_focus_in_scope_when(10, 30, false, expandable, move || {
+            on_toggle();
+            true
+        })
         .child(mark)
         .child(
             view()
@@ -553,6 +569,10 @@ pub(super) fn subagents_card(
             Some(SharedString::from(format!("{}, {}. {toggle}", heading(), summary_text())))
         })
         .on_press(move || open.update(|v| *v = !*v))
+        .nav_focus_in_scope(10, 25, false, move || {
+            open.update(|v| *v = !*v);
+            true
+        })
         .child(view().flex_shrink_0().text_color(|| theme().muted_foreground).child(icon(Icon::Fork, 13.5)))
         .child(label(heading, Type::Step).font_weight(STRONG).number_of_lines(1).text_color(|| theme().foreground))
         .child(pill)

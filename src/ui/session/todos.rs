@@ -2,13 +2,16 @@ use alton_proto::{Todo, TodoState};
 use nsh_base::theme;
 use nsh_core::{color::Rgba, element::ImageSrc, prelude::*};
 
-use crate::ui::{
-    button::focus_ring,
-    icons::{Icon, data_url, icon, icon_of},
-    motion,
-    status::crisp_ring,
-    text::{Type, label},
-    tokens::{self, Corner, Ink},
+use crate::{
+    keybindings::NavZone,
+    ui::{
+        button::{NavFocusable, focus_ring},
+        icons::{Icon, data_url, icon, icon_of},
+        motion,
+        status::crisp_ring,
+        text::{Type, label},
+        tokens::{self, Corner, Ink},
+    },
 };
 
 const MARK: f32 = 16.0;
@@ -122,6 +125,10 @@ pub fn todos_card(items: impl Fn() -> Vec<Todo> + Copy + 'static, live: bool, do
             Some(SharedString::from(format!("To-dos, {done} of {all} done. {toggles}")))
         })
         .on_press(move || open.update(|open| *open = !*open))
+        .nav_focus_scoped(NavZone::Session, if docked { 1 } else { 10 }, 50, false, move || {
+            open.update(|open| *open = !*open);
+            true
+        })
         .child(ring(counts))
         .child(label(headline, Type::Step).flex_1().min_w(px(0.0)).number_of_lines(1).font_weight(FontWeight::MEDIUM))
         .child(label(tally, Type::Meta).tabular_nums().text_color(|| theme().muted_foreground))

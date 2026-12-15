@@ -8,8 +8,8 @@ use nsh_core::prelude::*;
 
 use crate::{
     host::Host,
-    keybindings::{ActionId, CardHandlers, CardPriority, current_keybindings},
-    ui::{Size, Variant, action_button, bindable, is_safe_http_url, offer_card},
+    keybindings::{ActionId, CardHandlers, CardPriority, NavZone, current_keybindings},
+    ui::{NavFocusable, Size, Variant, action_button, bindable, is_safe_http_url, offer_card},
 };
 
 use super::state::{Open, open_link};
@@ -162,13 +162,14 @@ pub(super) fn offer_banner_for(
             let primary_label = move || {
                 watch_offer.with(|w| w.as_ref().map(|w| SharedString::from(w.primary_label))).unwrap_or_default()
             };
+            let do_primary_nav = do_primary.clone();
             let primary_btn = bindable(
                 ActionId::CardPrimary,
-                action_button(Variant::Primary, Size::Sm, primary_label, ActionId::CardPrimary, active).on_press(
-                    move || {
+                action_button(Variant::Primary, Size::Sm, primary_label, ActionId::CardPrimary, active)
+                    .on_press(move || {
                         let _ = do_primary();
-                    },
-                ),
+                    })
+                    .nav_focus_ring_scoped_when(NavZone::Session, 10, 20, false, || true, move || do_primary_nav()),
             );
             if let Some(kb) = current_keybindings() {
                 let card_id = kb.register_card(CardPriority::Offer, handlers);

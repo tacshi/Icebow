@@ -9,7 +9,7 @@ use super::step::compacting_glyph;
 use crate::{
     timeline::{CompactionCard, Going},
     ui::{
-        button::{Size as ButtonSize, Variant, button, focus_ring},
+        button::{NavFocusable, Size as ButtonSize, Variant, button, focus_ring},
         icons::{Icon, icon, icon_of},
         motion,
         text::{STRONG, Type, label},
@@ -114,6 +114,12 @@ pub(super) fn compaction_divider(
                 expanded.update(|open| *open = !*open);
             }
         })
+        .nav_focus_in_scope_when(10, 20, false, has_summary, move || {
+            if untracked(has_summary) {
+                expanded.update(|open| *open = !*open);
+            }
+            true
+        })
         .child(pill_content);
 
     let line = || view().flex_1().h(px(1.0)).bg(|| theme().border.opacity(0.7));
@@ -123,11 +129,14 @@ pub(super) fn compaction_divider(
 
     let recovery = when(is_failed, move || {
         view().w_full().flex_row().justify_center().pt_0p5().child(
-            button(Variant::Default, ButtonSize::Sm, || SharedString::from("Compact via fresh handoff")).on_press(
-                move || {
+            button(Variant::Default, ButtonSize::Sm, || SharedString::from("Compact via fresh handoff"))
+                .on_press(move || {
                     on_go(Going::Compact { instructions: None, mode: CompactMode::FreshHandoff });
-                },
-            ),
+                })
+                .nav_focus_in_scope(10, 25, false, move || {
+                    on_go(Going::Compact { instructions: None, mode: CompactMode::FreshHandoff });
+                    true
+                }),
         )
     });
 

@@ -13,8 +13,8 @@ use crate::{
     host::Host,
     timeline,
     ui::{
-        AgentRow, Corner, Icon, Pick, PickStyle, STRONG, Type, UseTicketAction, agent_split, corner, file_size,
-        group_of, kept_field, label, listed, note, pick, quota_details_with, row_button, rule, setting,
+        AgentRow, Corner, Icon, NavFocusable, Pick, PickStyle, STRONG, Type, UseTicketAction, agent_split, corner,
+        file_size, group_of, kept_field, label, listed, note, pick, quota_details_with, row_button, rule, setting,
         small_icon_button,
     },
 };
@@ -214,7 +214,15 @@ fn agent_on(host: Host, open: Open) -> impl IntoElement {
         .items_center()
         .gap_2()
         .child(view().flex_1().min_w(px(0.0)).child(note(checked).number_of_lines(1)))
-        .child(row_button("Check again", false).on_press(move || host.check_agents()));
+        .child(row_button("Check again", false).on_press(move || host.check_agents()).nav_focus_in_trap(
+            2,
+            10,
+            false,
+            move || {
+                host.check_agents();
+                true
+            },
+        ));
     let act = move |key: &SharedString| {
         let agent = settings().agents.into_iter().find(|agent| *agent.id == **key);
         match agent.filter(signs_in).and_then(|agent| agent.sign_ins.first().cloned()) {
@@ -296,24 +304,43 @@ fn agent_on(host: Host, open: Open) -> impl IntoElement {
                         let down_ids = current_ids.clone();
                         let remove_ids = current_ids.clone();
                         let remove_id = agent.id.clone();
+                        let up_ids_nav = up_ids.clone();
+                        let down_ids_nav = down_ids.clone();
+                        let remove_ids_nav = remove_ids.clone();
+                        let remove_id_nav = remove_id.clone();
                         let controls = view()
                             .flex_row()
                             .items_center()
                             .gap_1()
                             .child((index > 0).then(|| {
-                                small_icon_button(Icon::ChevronUp, || "Move up".into()).on_press(move || {
-                                    host.set("failover_order", &move_in_order(&up_ids, index, -1));
-                                })
+                                small_icon_button(Icon::ChevronUp, || "Move up".into())
+                                    .on_press(move || {
+                                        host.set("failover_order", &move_in_order(&up_ids, index, -1));
+                                    })
+                                    .nav_focus_in_trap(2, 30, false, move || {
+                                        host.set("failover_order", &move_in_order(&up_ids_nav, index, -1));
+                                        true
+                                    })
                             }))
                             .child((index + 1 < count).then(|| {
-                                small_icon_button(Icon::ChevronDown, || "Move down".into()).on_press(move || {
-                                    host.set("failover_order", &move_in_order(&down_ids, index, 1));
-                                })
+                                small_icon_button(Icon::ChevronDown, || "Move down".into())
+                                    .on_press(move || {
+                                        host.set("failover_order", &move_in_order(&down_ids, index, 1));
+                                    })
+                                    .nav_focus_in_trap(2, 31, false, move || {
+                                        host.set("failover_order", &move_in_order(&down_ids_nav, index, 1));
+                                        true
+                                    })
                             }))
                             .child((count > 1).then(|| {
-                                small_icon_button(Icon::Close, || "Exclude from failover".into()).on_press(move || {
-                                    host.set("failover_order", &remove_from_order(&remove_ids, &remove_id));
-                                })
+                                small_icon_button(Icon::Close, || "Exclude from failover".into())
+                                    .on_press(move || {
+                                        host.set("failover_order", &remove_from_order(&remove_ids, &remove_id));
+                                    })
+                                    .nav_focus_in_trap(2, 32, false, move || {
+                                        host.set("failover_order", &remove_from_order(&remove_ids_nav, &remove_id_nav));
+                                        true
+                                    })
                             }));
                         let under = if index == 0 { "First choice" } else { "Fallback" };
                         listed(Icon::Agent, format!("{}. {}", index + 1, agent.name), under, || false, controls)
@@ -326,8 +353,14 @@ fn agent_on(host: Host, open: Open) -> impl IntoElement {
                         .map(|agent| {
                             let ids = current_ids.clone();
                             let id = agent.id.clone();
+                            let ids_nav = ids.clone();
+                            let id_nav = id.clone();
                             row_button(format!("Include {}", agent.name), false)
                                 .on_press(move || host.set("failover_order", &add_to_order(&ids, &id)))
+                                .nav_focus_in_trap(2, 35, false, move || {
+                                    host.set("failover_order", &add_to_order(&ids_nav, &id_nav));
+                                    true
+                                })
                                 .into_element()
                         })
                         .collect();
@@ -478,14 +511,16 @@ fn agent_body(host: Host, open: Open, key: SharedString, changes: bool) -> impl 
     );
     let disabled_note =
         when(disabled, || note("Hidden from new sessions and the quota bar. Existing sessions keep their history."));
-    let start = dynamic(move || {
-        let s = settings();
-        let (usual, startable, disabled) = (usual(), startable(), disabled());
-        let is_auto = s.agent == AGENT_AUTO;
-        let enabled_count = s.agents.iter().filter(|agent| agent.found && !agent.disabled).count();
-        let multi = enabled_count >= 2;
-        let can_return_auto = multi || (custom && enabled_count >= 1);
-        untracked(|| match () {
+    let start =
+        dynamic(move || {
+            let s = settings();
+            let (usual, startable, disabled) = (usual(), startable(), disabled());
+            let is_auto = s.agent == AGENT_AUTO;
+            let enabled_count = s.agents.iter().filter(|agent| agent.found && !agent.disabled).count();
+            let multi = enabled_count >= 2;
+            let can_return_auto = multi || (custom && enabled_count >= 1);
+            untracked(|| {
+                match () {
             _ if disabled => view().into_element(),
             _ if usual && is_auto && multi && !custom && changes => setting(
                 "New sessions",
@@ -494,7 +529,12 @@ fn agent_body(host: Host, open: Open, key: SharedString, changes: bool) -> impl 
                     called(host),
                     named()
                 )),
-                row_button("Pin as default", false).on_press(move || host.set("agent", &key.get())),
+                row_button("Pin as default", false)
+                    .on_press(move || host.set("agent", &key.get()))
+                    .nav_focus_in_trap(2, 70, false, move || {
+                        host.set("agent", &key.get());
+                        true
+                    }),
                 false,
             )
             .into_element(),
@@ -509,7 +549,12 @@ fn agent_body(host: Host, open: Open, key: SharedString, changes: bool) -> impl 
                     "Pinned as the default on {}. For one session, pick another in the line.",
                     called(host)
                 )),
-                row_button("Use automatic", false).on_press(move || host.set("agent", AGENT_AUTO)),
+                row_button("Use automatic", false)
+                    .on_press(move || host.set("agent", AGENT_AUTO))
+                    .nav_focus_in_trap(2, 70, false, move || {
+                        host.set("agent", AGENT_AUTO);
+                        true
+                    }),
                 false,
             )
             .into_element(),
@@ -524,14 +569,20 @@ fn agent_body(host: Host, open: Open, key: SharedString, changes: bool) -> impl 
             _ if startable => setting(
                 "New sessions",
                 "For one session, pick another in the line.",
-                row_button("Make default", false).on_press(move || host.set("agent", &key.get())),
+                row_button("Make default", false)
+                    .on_press(move || host.set("agent", &key.get()))
+                    .nav_focus_in_trap(2, 70, false, move || {
+                        host.set("agent", &key.get());
+                        true
+                    }),
                 false,
             )
             .into_element(),
             _ if custom => note("Give the command that starts it, and new sessions can start with it.").into_element(),
             _ => note("Once it is installed, new sessions can start with it.").into_element(),
-        })
-    });
+        }
+            })
+        });
     let ways =
         move || offer().filter(|agent| agent.found && !agent.disabled).map(|agent| agent.sign_ins).unwrap_or_default();
     let can_sign_out = move || {
@@ -549,18 +600,29 @@ fn agent_body(host: Host, open: Open, key: SharedString, changes: bool) -> impl 
                     _ => "Its own sign-in runs in Alton\u{2019}s terminal, so you can finish it from a phone.",
                 })
             };
-            let buttons = each(
-                ways,
-                |way: &alton_proto::SignIn| way.id.clone(),
-                move |way, _| {
-                    let (id, name) = way.with_untracked(|way| (way.id.clone(), way.name.clone()));
-                    row_button(name, false).on_press(move || sign_in(host, open, &key.get(), &id))
-                },
-            );
+            let buttons =
+                each(
+                    ways,
+                    |way: &alton_proto::SignIn| way.id.clone(),
+                    move |way, _| {
+                        let (id, name) = way.with_untracked(|way| (way.id.clone(), way.name.clone()));
+                        let id_nav = id.clone();
+                        row_button(name, false)
+                            .on_press(move || sign_in(host, open, &key.get(), &id))
+                            .nav_focus_in_trap(2, 80, false, move || {
+                                sign_in(host, open, &key.get(), &id_nav);
+                                true
+                            })
+                    },
+                );
             let sign_out = when(can_sign_out, move || {
                 row_button("Sign out", true)
                     .accessibility_label(move || Some(SharedString::from(format!("Sign out of {}", named()))))
                     .on_press(move || host.command(Call::SignOutAgent { agent: key.get().to_string() }))
+                    .nav_focus_in_trap(2, 81, false, move || {
+                        host.command(Call::SignOutAgent { agent: key.get().to_string() });
+                        true
+                    })
             });
             let heading = move || -> SharedString {
                 if offer().is_some_and(|agent| agent.signed_in == Some(true)) {
@@ -708,71 +770,98 @@ fn agent_body(host: Host, open: Open, key: SharedString, changes: bool) -> impl 
                         || agent.source == AgentSource::Managed)
             })
     };
-    let managed_copy = when(show_managed_copy, move || {
-        let about = move || {
-            let agent = offer().unwrap_or_default();
-            if agent.version.is_empty() {
-                if agent.needs_adapter {
-                    return SharedString::from(format!(
-                        "Not installed. Install Alton\u{2019}s {} adapter to run your own install.",
-                        agent.id
-                    ));
+    let managed_copy =
+        when(show_managed_copy, move || {
+            let about = move || {
+                let agent = offer().unwrap_or_default();
+                if agent.version.is_empty() {
+                    if agent.needs_adapter {
+                        return SharedString::from(format!(
+                            "Not installed. Install Alton\u{2019}s {} adapter to run your own install.",
+                            agent.id
+                        ));
+                    }
+                    return SharedString::from(
+                        "Not installed. Install Alton\u{2019}s managed copy to use or keep as a fallback.",
+                    );
                 }
-                return SharedString::from(
-                    "Not installed. Install Alton\u{2019}s managed copy to use or keep as a fallback.",
-                );
-            }
-            let ver = &agent.version;
-            if effective_source(&agent) != AgentSource::Managed {
-                SharedString::from(format!("Version {ver}. Kept on disk while another source is active."))
-            } else if !agent.latest.is_empty() {
-                SharedString::from(format!("Version {ver} ({} is available).", agent.latest))
-            } else {
-                SharedString::from(format!("Version {ver}. Removes Alton\u{2019}s copy from this computer."))
-            }
-        };
-        let is_missing = move || offer().is_some_and(|agent| agent.version.is_empty());
-        let has_installed = move || offer().is_some_and(|agent| !agent.version.is_empty());
-        let has_update = move || offer().is_some_and(|agent| !agent.version.is_empty() && !agent.latest.is_empty());
-        let controls = view()
-            .flex_row()
-            .flex_wrap()
-            .items_center()
-            .gap_2()
-            .child(when(is_missing, move || {
-                row_button("Install", false)
-                    .on_press(move || host.command(Call::InstallAgent { agent: key.get().to_string() }))
-            }))
-            .child(when(
-                move || has_update() && !confirming_uninstall.get(),
-                move || {
-                    row_button("Update", false)
-                        .on_press(move || host.command(Call::InstallAgent { agent: key.get().to_string() }))
-                },
-            ))
-            .child(when(
-                move || has_installed() && !confirming_uninstall.get(),
-                move || {
-                    row_button("Uninstall", true)
-                        .accessibility_label(move || Some(SharedString::from(format!("Uninstall {}", named()))))
-                        .on_press(move || confirming_uninstall.set(true))
-                },
-            ))
-            .child(when(
-                move || has_installed() && confirming_uninstall.get(),
-                move || row_button("Cancel", false).on_press(move || confirming_uninstall.set(false)),
-            ))
-            .child(when(
-                move || has_installed() && confirming_uninstall.get(),
-                move || {
-                    row_button("Confirm uninstall", true).on_press(move || {
-                        confirming_uninstall.set(false);
-                        host.command(Call::UninstallAgent { agent: key.get().to_string() });
-                    })
-                },
-            ));
-        view().gap_3().child(rule()).child(setting("Alton\u{2019}s copy", about, controls, true))
-    });
+                let ver = &agent.version;
+                if effective_source(&agent) != AgentSource::Managed {
+                    SharedString::from(format!("Version {ver}. Kept on disk while another source is active."))
+                } else if !agent.latest.is_empty() {
+                    SharedString::from(format!("Version {ver} ({} is available).", agent.latest))
+                } else {
+                    SharedString::from(format!("Version {ver}. Removes Alton\u{2019}s copy from this computer."))
+                }
+            };
+            let is_missing = move || offer().is_some_and(|agent| agent.version.is_empty());
+            let has_installed = move || offer().is_some_and(|agent| !agent.version.is_empty());
+            let has_update = move || offer().is_some_and(|agent| !agent.version.is_empty() && !agent.latest.is_empty());
+            let controls =
+                view()
+                    .flex_row()
+                    .flex_wrap()
+                    .items_center()
+                    .gap_2()
+                    .child(when(is_missing, move || {
+                        row_button("Install", false)
+                            .on_press(move || host.command(Call::InstallAgent { agent: key.get().to_string() }))
+                            .nav_focus_in_trap(2, 90, false, move || {
+                                host.command(Call::InstallAgent { agent: key.get().to_string() });
+                                true
+                            })
+                    }))
+                    .child(when(
+                        move || has_update() && !confirming_uninstall.get(),
+                        move || {
+                            row_button("Update", false)
+                                .on_press(move || host.command(Call::InstallAgent { agent: key.get().to_string() }))
+                                .nav_focus_in_trap(2, 91, false, move || {
+                                    host.command(Call::InstallAgent { agent: key.get().to_string() });
+                                    true
+                                })
+                        },
+                    ))
+                    .child(when(
+                        move || has_installed() && !confirming_uninstall.get(),
+                        move || {
+                            row_button("Uninstall", true)
+                                .accessibility_label(move || Some(SharedString::from(format!("Uninstall {}", named()))))
+                                .on_press(move || confirming_uninstall.set(true))
+                                .nav_focus_in_trap(2, 92, false, move || {
+                                    confirming_uninstall.set(true);
+                                    true
+                                })
+                        },
+                    ))
+                    .child(when(
+                        move || has_installed() && confirming_uninstall.get(),
+                        move || {
+                            row_button("Cancel", false)
+                                .on_press(move || confirming_uninstall.set(false))
+                                .nav_focus_in_trap(2, 92, false, move || {
+                                    confirming_uninstall.set(false);
+                                    true
+                                })
+                        },
+                    ))
+                    .child(when(
+                        move || has_installed() && confirming_uninstall.get(),
+                        move || {
+                            row_button("Confirm uninstall", true)
+                                .on_press(move || {
+                                    confirming_uninstall.set(false);
+                                    host.command(Call::UninstallAgent { agent: key.get().to_string() });
+                                })
+                                .nav_focus_in_trap(2, 93, false, move || {
+                                    confirming_uninstall.set(false);
+                                    host.command(Call::UninstallAgent { agent: key.get().to_string() });
+                                    true
+                                })
+                        },
+                    ));
+            view().gap_3().child(rule()).child(setting("Alton\u{2019}s copy", about, controls, true))
+        });
     let options = move || {
         let settings = settings();
         if usual() { settings.options } else { offer().map(|agent| agent.options).unwrap_or_default() }

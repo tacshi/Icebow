@@ -1257,6 +1257,16 @@ fn pane(
                     small_icon_button(glyph, move || tip.into())
                         .size(px(20.0))
                         .on_press(move || shells.toggle_zoom(slot.get_untracked().pane))
+                        .nav_focus_in_scope_when(
+                            2,
+                            10,
+                            false,
+                            move || focused() && slot.with(|s| s.shown),
+                            move || {
+                                shells.toggle_zoom(slot.get_untracked().pane);
+                                true
+                            },
+                        )
                         .into_element()
                 })
             };
@@ -1284,7 +1294,17 @@ fn pane(
                 .child(
                     small_icon_button(Icon::Close, || "Close this pane".into())
                         .size(px(20.0))
-                        .on_press(move || shells.close_pane(slot.get_untracked().pane)),
+                        .on_press(move || shells.close_pane(slot.get_untracked().pane))
+                        .nav_focus_in_scope_when(
+                            2,
+                            20,
+                            false,
+                            move || focused() && slot.with(|s| s.shown),
+                            move || {
+                                shells.close_pane(slot.get_untracked().pane);
+                                true
+                            },
+                        ),
                 )
         }))
 }
@@ -1869,7 +1889,13 @@ impl Surface for TerminalSurface {
                         .inset(px(0.0))
                         .overflow_hidden()
                         .style_when(move || active_host.get() != host, |s| s.hidden())
-                        .child(body(desk, host, ctx.stage, host.shells(), start, on_quote))
+                        .child(focus_scope(
+                            NavZone::Stage,
+                            move || active_host.get() == host,
+                            false,
+                            None,
+                            move || body(desk, host, ctx.stage, host.shells(), start, on_quote),
+                        ))
                 },
             ))
             .into_element()

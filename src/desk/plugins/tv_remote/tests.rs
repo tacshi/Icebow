@@ -218,3 +218,177 @@ fn remote_mode_cycles_nav_targets_respect_priority_and_menu_falls_back_to_palett
     config.viewport = Size::new(Points(400.0), Points(300.0));
     let _app = Headless::start(config).unwrap();
 }
+
+#[test]
+fn plugin_event_loop_survives_host_settings_effect_reruns() {
+    use std::sync::Mutex;
+
+    use tokio::sync::mpsc::{UnboundedSender, unbounded_channel};
+
+    static REMOTE_TX: Mutex<Option<UnboundedSender<RemoteEvent>>> = Mutex::new(None);
+    static CONTROL_SLOT: Mutex<Option<Arc<RemoteControl>>> = Mutex::new(None);
+
+    #[component]
+    fn SettingsRerunHarness() -> impl IntoElement {
+        nsh_core::element::desktop::window().id("main").open(true).content(move || {
+            let kb = Keybindings::in_memory(KeybindingsConfig { arrival_guard_ms: 0, ..KeybindingsConfig::default() });
+            let plugin = TvRemotePlugin::new(kb);
+            kb.set_preset(Preset::plugin(TV_REMOTE_PRESET_KEY));
+
+            let settings_rev = signal(0_u32);
+            let cycle_hits = signal(0_usize);
+            let pr_hits = signal(0_usize);
+            let attached = stored(false);
+
+            kb.register_action(ActionId::NavCycleMode, move || {
+                cycle_hits.update(|n| *n += 1);
+                true
+            });
+            kb.register_action(ActionId::SessionPr, move || {
+                pr_hits.update(|n| *n += 1);
+                true
+            });
+
+            // Mirrors `DesktopPlugins::watch`: a reactive `effect` watching `host.settings()`
+            // activates `tv-remote` and spawns the hardware event loop on first run, then re-runs
+            // whenever `HostSettings` refreshes (e.g. opening Settings -> Plugins).
+            effect(move || {
+                let _rev = settings_rev.get();
+                plugin.set_active(true, TvRemoteConfig::default());
+                let first = attached.with(|done| {
+                    if *done {
+                        false
+                    } else {
+                        *done = true;
+                        true
+                    }
+                });
+                if first {
+                    let (tx, rx) = unbounded_channel::<RemoteEvent>();
+                    let control = RemoteControl::noop();
+                    *REMOTE_TX.lock().unwrap() = Some(tx);
+                    *CONTROL_SLOT.lock().unwrap() = Some(Arc::clone(&control));
+                    plugin.attach_test_event_loop(rx, control);
+                }
+            });
+
+            view()
+                .child(
+                    nsh_base::button()
+                        .test_id("bump-settings")
+                        .on_press(move || settings_rev.update(|n| *n += 1))
+                        .child(text("BumpSettings")),
+                )
+                .child(
+                    nsh_base::button()
+                        .test_id("disable-plugin")
+                        .on_press(move || plugin.set_active(false, TvRemoteConfig::default()))
+                        .child(text("Disable")),
+                )
+                .child(text(move || {
+                    format!(
+                        "rev:{} conn:{} cycle:{} pr:{}",
+                        settings_rev.get(),
+                        plugin.connected().is_some(),
+                        cycle_hits.get(),
+                        pr_hits.get(),
+                    )
+                }))
+        })
+    }
+
+    let mut config = EngineConfig::new(Root::of::<SettingsRerunHarness>());
+    config.environment.os = Os::MacOs;
+    config.viewport = Size::new(Points(400.0), Points(300.0));
+    let mut app = Headless::start(config).unwrap();
+    app.wait_for("text:rev:0 conn:false cycle:0 pr:0").unwrap();
+
+    // Connect a simulated native remote.
+    let tx = REMOTE_TX.lock().unwrap().as_ref().unwrap().clone();
+    tx.send(RemoteEvent::Connected(RemoteInfo {
+        name: "Xiaomi RC003".into(),
+        vendor_id: 0x2717,
+        product_id: 0x32B8,
+        has_mic: true,
+    }))
+    .unwrap();
+    app.wait_for("text:rev:0 conn:true cycle:0 pr:0").unwrap();
+
+    // Simulate repeated `HostSettings` updates (opening Settings -> Plugins, polling, etc.).
+    app.press("id:bump-settings").unwrap();
+    app.wait_for("text:rev:1 conn:true cycle:0 pr:0").unwrap();
+    app.press("id:bump-settings").unwrap();
+    app.wait_for("text:rev:2 conn:true cycle:0 pr:0").unwrap();
+    app.press("id:bump-settings").unwrap();
+    app.wait_for("text:rev:3 conn:true cycle:0 pr:0").unwrap();
+
+    // The event loop must still be alive (`tx` open, `control` running) and dispatch triggers!
+    assert!(!tx.is_closed(), "remote event loop rx was dropped after HostSettings effect rerun");
+    assert!(!CONTROL_SLOT.lock().unwrap().as_ref().unwrap().is_stopped());
+
+    tx.send(RemoteEvent::Trigger { trigger: RemoteTrigger::hold(RemoteButton::Home), repeat: false }).unwrap();
+    app.wait_for("text:rev:3 conn:true cycle:1 pr:0").unwrap();
+
+    tx.send(RemoteEvent::Trigger { trigger: RemoteTrigger::tap(RemoteButton::Tv), repeat: false }).unwrap();
+    app.wait_for("text:rev:3 conn:true cycle:1 pr:1").unwrap();
+
+    // Disabling the plugin stops the control handle cleanly.
+    app.press("id:disable-plugin").unwrap();
+    app.wait_for("text:rev:3 conn:false cycle:1 pr:1").unwrap();
+    assert!(CONTROL_SLOT.lock().unwrap().as_ref().unwrap().is_stopped());
+}
+
+#[test]
+fn leaked_home_and_f1_are_suppressed_while_native_remote_is_connected_and_seizing() {
+    static GLANCE_HITS: AtomicUsize = AtomicUsize::new(0);
+    GLANCE_HITS.store(0, Ordering::SeqCst);
+
+    #[component]
+    fn HomeSuppressionHarness() -> impl IntoElement {
+        let kb = Keybindings::in_memory(KeybindingsConfig { arrival_guard_ms: 0, ..KeybindingsConfig::default() });
+        let plugin = TvRemotePlugin::new(kb);
+        plugin.set_active(true, TvRemoteConfig::default());
+        kb.set_preset(Preset::plugin(TV_REMOTE_PRESET_KEY));
+        let control = RemoteControl::noop();
+        plugin.set_test_control(Arc::clone(&control));
+
+        kb.register_action(ActionId::NavGlance, || {
+            GLANCE_HITS.fetch_add(1, Ordering::SeqCst);
+            true
+        });
+
+        // While disconnected, keyboard Home still triggers NavGlance.
+        assert!(kb.dispatch_keystroke("home"));
+        assert_eq!(GLANCE_HITS.load(Ordering::SeqCst), 1);
+
+        // Once a native HID remote is connected and actively seizing, unmodified Home and F1 are
+        // suppressed even before `record_hid_input` so leaked NSEvents cannot hijack Hold Home.
+        plugin.simulate_connection(Some(RemoteInfo {
+            name: "Xiaomi RC003".into(),
+            vendor_id: 0x2717,
+            product_id: 0x32B8,
+            has_mic: true,
+        }));
+        assert!(!kb.dispatch_keystroke("home"));
+        assert!(!kb.dispatch_keystroke("f1"));
+        assert_eq!(GLANCE_HITS.load(Ordering::SeqCst), 1);
+
+        // Pausing capture or disconnecting restores normal keyboard Home dispatch.
+        control.set_paused(true);
+        assert!(kb.dispatch_keystroke("home"));
+        assert_eq!(GLANCE_HITS.load(Ordering::SeqCst), 2);
+
+        control.set_paused(false);
+        assert!(!kb.dispatch_keystroke("home"));
+        plugin.simulate_connection(None);
+        assert!(kb.dispatch_keystroke("home"));
+        assert_eq!(GLANCE_HITS.load(Ordering::SeqCst), 3);
+
+        nsh_core::element::desktop::window().id("main").open(true).content(view)
+    }
+
+    let mut config = EngineConfig::new(Root::of::<HomeSuppressionHarness>());
+    config.environment.os = Os::MacOs;
+    config.viewport = Size::new(Points(400.0), Points(300.0));
+    let _app = Headless::start(config).unwrap();
+}

@@ -133,7 +133,7 @@ pub fn toggle(
         .hit_slop(hit)
         .checked(checked)
         .on_change(move |value: &bool| on_change(*value))
-        .nav_focus_ring_in_trap_when(
+        .nav_focus_ring_in_scope_when(
             2,
             100,
             false,
@@ -294,7 +294,7 @@ pub fn allowances(
                     row_button(act, false)
                         .accessibility_label(move || Some(spoken.clone()))
                         .on_press(move || on_act(&key))
-                        .nav_focus_in_trap(2, 200, false, move || {
+                        .nav_focus_in_scope(2, 200, false, move || {
                             on_act(&key_remote);
                             true
                         })

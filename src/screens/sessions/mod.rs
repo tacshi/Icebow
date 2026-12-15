@@ -650,7 +650,15 @@ fn screen(desk: Desk, open: Open, ways: Ways) -> impl IntoElement {
         .pointer_events(PointerEvents::BoxNone)
         .child(when(
             move || is_desktop() && panes() && desk.side() && !beside(desk) && !right_stage.is_full(),
-            move || corner_foot(desk, open, ways.gh),
+            move || {
+                focus_scope(
+                    NavZone::Sidebar,
+                    move || !desk.glancing() && !right_stage.is_full() && !ways.over(),
+                    false,
+                    None,
+                    move || corner_foot(desk, open, ways.gh),
+                )
+            },
         ))
         .child(dynamic(move || tray_host.get().map(|host| untracked(|| tray::sheet(host, ways.gh).into_element()))))
         .child(dynamic(move || {
@@ -892,7 +900,7 @@ fn screen(desk: Desk, open: Open, ways: Ways) -> impl IntoElement {
             true
         });
         kb.register_action(ActionId::NavGlance, move || {
-            if panes() {
+            if panes() && !untracked(|| ways.over()) {
                 desk.set_glancing(!untracked(|| desk.glancing()));
                 true
             } else {
@@ -1015,7 +1023,8 @@ fn screen(desk: Desk, open: Open, ways: Ways) -> impl IntoElement {
                 desk.set_glancing(false);
                 let showing_same_pr = untracked(|| {
                     right_stage.is_open()
-                        && right_stage.primary() == Some(SurfaceId::github())
+                        && (right_stage.primary() == Some(SurfaceId::github())
+                            || right_stage.split_bottom() == Some(SurfaceId::github()))
                         && right_stage.opened_github_item().is_some_and(|item| {
                             item.kind == alton_proto::GitHubKind::PullRequest && item.number == link.number
                         })
@@ -1103,10 +1112,10 @@ fn screen(desk: Desk, open: Open, ways: Ways) -> impl IntoElement {
         let lead = focus_scope(NavZone::Sidebar, chrome_active, false, None, move || {
             sidebar_controls(desk, field, ways.composing, ways.rex, side_shown)
         });
-        let plugin_pill =
-            plugins.top_bar_widgets(is_new_session, move || right_stage.is_open(), cycle_nav_mode).into_element();
         let plugin_strip = plugins.docked_strips(is_new_session);
         let right_bar = focus_scope(NavZone::Session, chrome_active, false, None, move || {
+            let plugin_pill =
+                plugins.top_bar_widgets(is_new_session, move || right_stage.is_open(), cycle_nav_mode).into_element();
             top(desk, field, open, ways, finder, terminal_host, plugin_pill, true)
         });
         let pane = glance::over(desk, ways.rex, pane(desk, field, ways.gh, ways.rex, composing, open));
@@ -1118,6 +1127,13 @@ fn screen(desk: Desk, open: Open, ways: Ways) -> impl IntoElement {
             None,
             move || side_foot(desk, open, ways.gh),
         );
+        let head = focus_scope(
+            NavZone::Sidebar,
+            move || side_shown() && chrome_active(),
+            false,
+            None,
+            move || side_head(desk, finder, ways.rex),
+        );
         let side = view()
             .flex_1()
             .min_h(px(0.0))
@@ -1128,7 +1144,7 @@ fn screen(desk: Desk, open: Open, ways: Ways) -> impl IntoElement {
                 },
                 |s| s.border_r(px(2.0)).border_color(|| ink(Ink::Live)),
             )
-            .child(side_list(side_head(desk, finder, ways.rex), groups, folds, foot));
+            .child(side_list(head, groups, folds, foot));
         let line = steps_aside(move || desk.glancing() || ways.rex.is_active(), line);
         let docked_stage = stage::docked(desk, move || beside(desk), field);
         frame_with_sub(
@@ -1144,15 +1160,18 @@ fn screen(desk: Desk, open: Open, ways: Ways) -> impl IntoElement {
             cover,
         )
     } else if is_desktop() {
-        let plugin_pill =
-            plugins.top_bar_widgets(is_new_session, move || right_stage.is_open(), cycle_nav_mode).into_element();
         let plugin_strip = plugins.docked_strips(is_new_session);
         let bar = focus_scope(
             NavZone::Session,
             move || !ways.over(),
             false,
             None,
-            move || top(desk, field, open, ways, finder, terminal_host, plugin_pill, false),
+            move || {
+                let plugin_pill = plugins
+                    .top_bar_widgets(is_new_session, move || right_stage.is_open(), cycle_nav_mode)
+                    .into_element();
+                top(desk, field, open, ways, finder, terminal_host, plugin_pill, false)
+            },
         );
         let line = steps_aside(move || ways.rex.is_active(), line);
         frame_with_sub(

@@ -28,9 +28,10 @@ use crate::{
     scanner::scans,
     timeline,
     ui::{
-        ChatMachine, LineField, STRONG, Size, TILE, Type, Variant, button, column_list, connecting_notice, home,
-        home_around_line, just_chat_row, label, listing_with, note, notice, pairing, panes, path_line, picked_tile_row,
-        project_mark, row_button, rule, search_field, side_search_with, stack, stacked, suggestion, waiting,
+        ChatMachine, LineField, NavFocusable, STRONG, Size, TILE, Type, Variant, button, column_list,
+        connecting_notice, home, home_around_line, just_chat_row, label, listing_with, note, notice, pairing, panes,
+        path_line, picked_tile_row, project_mark, row_button, rule, search_field, side_search_with, stack, stacked,
+        suggestion, waiting,
     },
 };
 
@@ -140,6 +141,10 @@ fn connecting_page(desk: Desk, host: Host, settings_open: Open) -> AnyElement {
     connecting_notice(headline, peers, settled, settled_note, move || {
         button(Variant::Default, Size::Md, "Add another computer")
             .on_press(move || settings_open.set(Some(settings::PAIRED)))
+            .nav_focus_scoped(NavZone::Session, 1, 10, true, move || {
+                settings_open.set(Some(settings::PAIRED));
+                true
+            })
     })
     .into_element()
 }
@@ -156,21 +161,43 @@ fn nothing(
         Showing::Sessions => view().flex_1().into_element(),
         Showing::Reaching => connecting_page(desk, host, settings_open),
         Showing::Nothing => {
-            let offer = move |says: &'static str| {
-                suggestion(says).self_center().on_press(move || {
+            let offer = move |(idx, says): (usize, &'static str)| {
+                let take = move || {
                     desk.drafts().draft().set(says.to_owned());
                     if !panes() && !is_desktop() {
                         composing.set(true);
                     }
                     field.focus();
-                })
+                };
+                suggestion(says).self_center().on_press(take).nav_focus_scoped(
+                    NavZone::Session,
+                    (idx + 1) as u8,
+                    10,
+                    idx == 0,
+                    move || {
+                        take();
+                        true
+                    },
+                )
             };
-            let tries = view().gap_2().child(TRY.into_iter().map(offer).collect::<Vec<_>>());
+            let tries = view().gap_2().child(TRY.into_iter().enumerate().map(offer).collect::<Vec<_>>());
             home("Nothing here yet", tries).into_element()
         }
         Showing::NoHost => dynamic(move || match desk.start_failed() {
             Some(why) => untracked(|| {
-                let again = button(Variant::Primary, Size::Md, "Try again").on_press(move || desk.start_host());
+                let again = button(Variant::Primary, Size::Md, "Try again")
+                    .on_press(move || desk.start_host())
+                    .nav_focus_ring_scoped_when(
+                        NavZone::Session,
+                        1,
+                        10,
+                        true,
+                        || true,
+                        move || {
+                            desk.start_host();
+                            true
+                        },
+                    );
                 notice("Alton\u{2019}s host did not start", why, again).into_element()
             }),
             None => untracked(|| view().flex_1().child(waiting("Starting Alton\u{2019}s host\u{2026}")).into_element()),
@@ -219,7 +246,16 @@ fn nothing(
                     .gap_2()
                     .items_start()
                     .child(note(hint))
-                    .child(row_button(label, false).on_press(move || desk.set_local_host(true)))
+                    .child(row_button(label, false).on_press(move || desk.set_local_host(true)).nav_focus_scoped(
+                        NavZone::Session,
+                        2,
+                        10,
+                        false,
+                        move || {
+                            desk.set_local_host(true);
+                            true
+                        },
+                    ))
             });
             notice(
                 title,
@@ -477,9 +513,14 @@ fn start(desk: Desk, field: LineField) -> impl IntoElement {
             move || desk.current() == there && there.works_in(&id)
         };
         let picked = computed(picked);
+        let id_nav = id.clone();
         picked_tile_row(project_mark(&name, TILE), name.clone(), under, ago, move || picked.get())
             .accessibility_label(SharedString::from(format!("Work in {name}")))
             .on_press(move || pick(there, &id))
+            .nav_focus_scoped(NavZone::Session, 1, 20, false, move || {
+                pick(there, &id_nav);
+                true
+            })
     };
     let pinned = computed(move || {
         let here = desk.current();
@@ -677,11 +718,13 @@ pub(super) fn pane(
             });
             PaneActive::provide(active);
             let id = page_session_id(host, page);
-            view()
-                .absolute()
-                .inset(px(0.0))
-                .style_when(move || !active.get(), |s| s.hidden())
-                .child(opened(desk, host, id, field, gh))
+            view().absolute().inset(px(0.0)).style_when(move || !active.get(), |s| s.hidden()).child(focus_scope(
+                NavZone::Session,
+                move || active.get() && !desk.glancing() && !desk.stage().is_full(),
+                false,
+                None,
+                move || opened(desk, host, id, field, gh),
+            ))
         },
     );
 
@@ -692,18 +735,23 @@ pub(super) fn pane(
                 let Some(current) = non_opened.get() else {
                     return view().into_element();
                 };
+                let pane_visible = move || !desk.glancing() && !desk.stage().is_full();
                 untracked(|| match current {
                     Pane::Rex => focus_scope(
                         NavZone::Session,
-                        move || rex_open.is_active() && !desk.glancing() && !desk.stage().is_full(),
+                        move || rex_open.is_active() && pane_visible(),
                         false,
                         None,
                         move || rex::main_view(desk, rex_open),
                     ),
                     Pane::Opened(..) => view().into_element(),
-                    Pane::Welcome(step) => settings::welcome(desk, step, settings_open),
-                    Pane::Start => start(desk, field).into_element(),
-                    Pane::Nothing(host, other) => nothing(desk, host, field, composing, settings_open, other),
+                    Pane::Welcome(step) => focus_scope(NavZone::Session, pane_visible, false, None, move || {
+                        settings::welcome(desk, step, settings_open)
+                    }),
+                    Pane::Start => focus_scope(NavZone::Session, pane_visible, false, None, move || start(desk, field)),
+                    Pane::Nothing(host, other) => focus_scope(NavZone::Session, pane_visible, false, None, move || {
+                        nothing(desk, host, field, composing, settings_open, other)
+                    }),
                 })
             }))
         },

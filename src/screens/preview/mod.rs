@@ -1442,10 +1442,18 @@ impl Surface for PreviewSurface {
                                 .text_color(|| theme().muted_foreground)
                                 .flex_1(),
                         )
-                        .child(button(Variant::Default, Size::Sm, "Reload").on_press(move || {
-                            error_msg.set(None);
-                            web_ref.reload();
-                        }))
+                        .child(
+                            button(Variant::Default, Size::Sm, "Reload")
+                                .on_press(move || {
+                                    error_msg.set(None);
+                                    web_ref.reload();
+                                })
+                                .nav_focus_scoped(NavZone::Stage, 1, 10, false, move || {
+                                    error_msg.set(None);
+                                    web_ref.reload();
+                                    true
+                                }),
+                        )
                 },
             ))
             .child(when(

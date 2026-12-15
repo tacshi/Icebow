@@ -2,7 +2,7 @@
 //! recipes, stdio MCP server quick-connect (`Call::AddMcpPlugin`), local folder installer, and
 //! installed plugin management (health scorecards, Stage shortcuts, config fields, Keychain secrets).
 
-use std::collections::BTreeMap;
+use std::{collections::BTreeMap, rc::Rc};
 
 use alton_proto::{
     BuiltInPlugin, Call, CanvasScope, PluginConfigField, PluginConfigKind, PluginScheduleSummary, PluginSecretStatus,
@@ -18,9 +18,10 @@ use crate::{
     host::Host,
     stage::SurfaceId,
     ui::{
-        Corner, Ink, Pick, PickStyle, STRONG, SegmentedStyle, Size, Type, Variant, button, corner, fingers, group_of,
-        ink, kept_field, label, mono, note, pick, plugin_install_bar, plugin_scorecard_strip, plugin_secret_field,
-        plugin_source_card, plugin_update_box, pressable, row_button, rule, segmented, setting, spaced, toggle,
+        Corner, Ink, NavFocusable, Pick, PickStyle, STRONG, SegmentedStyle, Size, Type, Variant, button, corner,
+        fingers, group_of, ink, kept_field, label, mono, note, pick, plugin_install_bar, plugin_scorecard_strip,
+        plugin_secret_field, plugin_source_card, plugin_update_box, pressable, row_button, rule, segmented, setting,
+        spaced, toggle,
     },
 };
 
@@ -232,13 +233,23 @@ fn remove_plugin_button(
     on_remove: impl Fn(String) + 'static,
 ) -> impl IntoElement {
     let pid_remove = stored(plugin_id.to_owned());
-    row_button("Remove", true).test_id(&format!("settings-plugin-remove-{plugin_id}")).on_press(move || {
-        // Read the owner-scoped `Stored` id BEFORE collapsing `expanded`, because setting
-        // `expanded` to `None` immediately disposes the `when(is_open, ...)` owner that owns it.
-        let plugin = pid_remove.get();
-        expanded.set(None);
-        on_remove(plugin);
-    })
+    let on_remove = Rc::new(on_remove);
+    let on_remove_nav = Rc::clone(&on_remove);
+    row_button("Remove", true)
+        .test_id(&format!("settings-plugin-remove-{plugin_id}"))
+        .on_press(move || {
+            // Read the owner-scoped `Stored` id BEFORE collapsing `expanded`, because setting
+            // `expanded` to `None` immediately disposes the `when(is_open, ...)` owner that owns it.
+            let plugin = pid_remove.get();
+            expanded.set(None);
+            on_remove(plugin);
+        })
+        .nav_focus_in_trap(2, 180, false, move || {
+            let plugin = pid_remove.get();
+            expanded.set(None);
+            on_remove_nav(plugin);
+            true
+        })
 }
 
 fn plugins_body(desk: Desk, host: Host, open: Open) -> impl IntoElement {
@@ -323,8 +334,15 @@ fn plugins_body(desk: Desk, host: Host, open: Open) -> impl IntoElement {
     let starter_chips: Vec<AnyElement> = STARTERS
         .iter()
         .copied()
-        .map(|(caption, prompt)| {
-            button(Variant::Soft, Size::Xs, caption).on_press(move || start_creator_chat(prompt)).into_element()
+        .enumerate()
+        .map(|(idx, (caption, prompt))| {
+            button(Variant::Soft, Size::Xs, caption)
+                .on_press(move || start_creator_chat(prompt))
+                .nav_focus_in_trap(2, (70 + idx * 5) as u16, false, move || {
+                    start_creator_chat(prompt);
+                    true
+                })
+                .into_element()
         })
         .collect();
 
@@ -357,7 +375,11 @@ fn plugins_body(desk: Desk, host: Host, open: Open) -> impl IntoElement {
                 .child(
                     button(Variant::Primary, Size::Sm, "+ New plugin chat")
                         .test_id("plugins-new-chat")
-                        .on_press(move || start_creator_chat(DEFAULT_CREATOR_PROMPT)),
+                        .on_press(move || start_creator_chat(DEFAULT_CREATOR_PROMPT))
+                        .nav_focus_ring_in_trap_when(2, 60, false, || true, move || {
+                            start_creator_chat(DEFAULT_CREATOR_PROMPT);
+                            true
+                        }),
                 ),
         )
         .child(
@@ -468,7 +490,17 @@ fn plugins_body(desk: Desk, host: Host, open: Open) -> impl IntoElement {
                                 button(Variant::Soft, Size::Md, "Add")
                                     .test_id("plugins-add-mcp")
                                     .disabled(move || mcp_command.with(|s| s.trim().is_empty()))
-                                    .on_press(submit_mcp),
+                                    .on_press(submit_mcp)
+                                    .nav_focus_in_trap_when(
+                                        2,
+                                        115,
+                                        false,
+                                        move || !mcp_command.with(|s| s.trim().is_empty()),
+                                        move || {
+                                            submit_mcp();
+                                            true
+                                        },
+                                    ),
                             ),
                     )
                     .child(note(
@@ -640,6 +672,10 @@ fn plugins_body(desk: Desk, host: Host, open: Open) -> impl IntoElement {
             .py_2p5()
             .test_id(&format!("settings-plugin-{id}"))
             .on_press(toggle_open)
+            .nav_focus_in_trap(2, 120, false, move || {
+                toggle_open();
+                true
+            })
             .child(
                 view()
                     .w(px(7.0))
@@ -667,13 +703,23 @@ fn plugins_body(desk: Desk, host: Host, open: Open) -> impl IntoElement {
                 move || plugin.with(|p| p.enabled && !p.canvases.is_empty()),
                 move || {
                     let p_id = pid_stage.get();
-                    button(Variant::Soft, Size::Xs, "Open Stage").on_press(move || {
-                        if let Some(slug) = plugin.with_untracked(|p| p.canvases.first().cloned()) {
-                            desk.show(&host);
-                            open.set(None);
-                            desk.stage().open(SurfaceId::canvas_scoped(&CanvasScope::Host, &p_id, &slug));
-                        }
-                    })
+                    let p_id_nav = p_id.clone();
+                    button(Variant::Soft, Size::Xs, "Open Stage")
+                        .on_press(move || {
+                            if let Some(slug) = plugin.with_untracked(|p| p.canvases.first().cloned()) {
+                                desk.show(&host);
+                                open.set(None);
+                                desk.stage().open(SurfaceId::canvas_scoped(&CanvasScope::Host, &p_id, &slug));
+                            }
+                        })
+                        .nav_focus_in_trap(2, 130, false, move || {
+                            if let Some(slug) = plugin.with_untracked(|p| p.canvases.first().cloned()) {
+                                desk.show(&host);
+                                open.set(None);
+                                desk.stage().open(SurfaceId::canvas_scoped(&CanvasScope::Host, &p_id_nav, &slug));
+                            }
+                            true
+                        })
                 },
             )
         };
@@ -767,12 +813,20 @@ fn plugins_body(desk: Desk, host: Host, open: Open) -> impl IntoElement {
                     let one_canvas = move |cid: ReadSignal<String>, _| {
                         let slug = cid.get_untracked();
                         let p_id = pid_canvas.get();
+                        let (slug_nav, p_id_nav) = (slug.clone(), p_id.clone());
                         let caption = format!("Open Stage: {slug}");
-                        button(Variant::Soft, Size::Xs, caption).on_press(move || {
-                            desk.show(&host);
-                            open.set(None);
-                            desk.stage().open(SurfaceId::canvas_scoped(&CanvasScope::Host, &p_id, &slug));
-                        })
+                        button(Variant::Soft, Size::Xs, caption)
+                            .on_press(move || {
+                                desk.show(&host);
+                                open.set(None);
+                                desk.stage().open(SurfaceId::canvas_scoped(&CanvasScope::Host, &p_id, &slug));
+                            })
+                            .nav_focus_in_trap(2, 140, false, move || {
+                                desk.show(&host);
+                                open.set(None);
+                                desk.stage().open(SurfaceId::canvas_scoped(&CanvasScope::Host, &p_id_nav, &slug_nav));
+                                true
+                            })
                     };
                     view().flex_row().flex_wrap().items_center().gap_2().child(each(
                         list,
@@ -1003,6 +1057,8 @@ fn plugins_body(desk: Desk, host: Host, open: Open) -> impl IntoElement {
                             SharedString::from(format!("Update to v{next_ver}"))
                         }
                     };
+                    let pid_for_apply_nav = pid_for_apply.clone();
+                    let expected_hash_nav = expected_hash.clone();
                     box_el = box_el.child(
                         view()
                             .flex_row()
@@ -1020,11 +1076,30 @@ fn plugins_body(desk: Desk, host: Host, open: Open) -> impl IntoElement {
                                             plugin: pid_for_apply.clone(),
                                             expected_hash: expected_hash.clone(),
                                         });
-                                    }),
+                                    })
+                                    .nav_focus_ring_in_trap_when(
+                                        2,
+                                        150,
+                                        false,
+                                        move || !is_applying(),
+                                        move || {
+                                            applying_update.set(Some(pid_for_apply_nav.clone()));
+                                            host.clear_plugin_update_preview();
+                                            host.command(Call::ApplyPluginUpdate {
+                                                plugin: pid_for_apply_nav.clone(),
+                                                expected_hash: expected_hash_nav.clone(),
+                                            });
+                                            true
+                                        },
+                                    ),
                             )
                             .child(
                                 button(Variant::Default, Size::Xs, "Cancel")
-                                    .on_press(move || host.clear_plugin_update_preview()),
+                                    .on_press(move || host.clear_plugin_update_preview())
+                                    .nav_focus_in_trap(2, 155, false, move || {
+                                        host.clear_plugin_update_preview();
+                                        true
+                                    }),
                             ),
                     );
                 } else if upd.can_apply {
@@ -1037,6 +1112,7 @@ fn plugins_body(desk: Desk, host: Host, open: Open) -> impl IntoElement {
                             SharedString::from("Review update")
                         }
                     };
+                    let pid_for_preview_nav = pid_for_preview.clone();
                     box_el = box_el.child(
                         view().flex_row().items_center().gap_2().child(
                             button(Variant::Primary, Size::Xs, review_caption)
@@ -1045,7 +1121,18 @@ fn plugins_body(desk: Desk, host: Host, open: Open) -> impl IntoElement {
                                 .on_press(move || {
                                     previewing_update.set(Some(pid_for_preview.clone()));
                                     host.command(Call::PreviewPluginUpdate { plugin: pid_for_preview.clone() });
-                                }),
+                                })
+                                .nav_focus_ring_in_trap_when(
+                                    2,
+                                    150,
+                                    false,
+                                    move || !is_previewing(),
+                                    move || {
+                                        previewing_update.set(Some(pid_for_preview_nav.clone()));
+                                        host.command(Call::PreviewPluginUpdate { plugin: pid_for_preview_nav.clone() });
+                                        true
+                                    },
+                                ),
                         ),
                     );
                 } else if !upd.url.is_empty() {
@@ -1065,7 +1152,11 @@ fn plugins_body(desk: Desk, host: Host, open: Open) -> impl IntoElement {
                 .pt_1()
                 .child(
                     row_button("Reload plugin", false)
-                        .on_press(move || host.command(Call::ReloadPlugin { plugin: pid_reload.get() })),
+                        .on_press(move || host.command(Call::ReloadPlugin { plugin: pid_reload.get() }))
+                        .nav_focus_in_trap(2, 175, false, move || {
+                            host.command(Call::ReloadPlugin { plugin: pid_reload.get() });
+                            true
+                        }),
                 )
                 .child(remove_plugin_button(&pid, expanded, move |plugin| {
                     host.command(Call::RemovePlugin { plugin });
@@ -1125,17 +1216,28 @@ fn plugins_body(desk: Desk, host: Host, open: Open) -> impl IntoElement {
         let caption = move || {
             if is_installing() { SharedString::from("Installing\u{2026}") } else { SharedString::from("Install") }
         };
+        let do_install = move || {
+            let pid = id_stored.get();
+            if host.ask(Call::InstallBuiltInPlugin { plugin: pid.clone() }) {
+                installing.set(Some(pid));
+            } else {
+                host.say("The host did not hear that.");
+            }
+        };
         let action = button(Variant::Soft, Size::Xs, caption)
             .test_id(&install_test_id)
             .disabled(is_installing)
-            .on_press(move || {
-                let pid = id_stored.get();
-                if host.ask(Call::InstallBuiltInPlugin { plugin: pid.clone() }) {
-                    installing.set(Some(pid));
-                } else {
-                    host.say("The host did not hear that.");
-                }
-            });
+            .on_press(do_install)
+            .nav_focus_in_trap_when(
+                2,
+                190,
+                false,
+                move || !is_installing(),
+                move || {
+                    do_install();
+                    true
+                },
+            );
 
         let row = view()
             .flex_row()
@@ -1196,17 +1298,28 @@ fn plugins_body(desk: Desk, host: Host, open: Open) -> impl IntoElement {
                     SharedString::from("Check for updates")
                 }
             };
+            let check_updates = move || {
+                if host.ask(Call::CheckPluginUpdates { plugin: None }) {
+                    checking_updates.set(true);
+                } else {
+                    host.say("The host did not hear that.");
+                }
+            };
             view().flex_row().items_center().justify_end().pb_2().child(
                 button(Variant::Soft, Size::Xs, caption)
                     .test_id("plugins-check-updates")
                     .disabled(move || checking_updates.get())
-                    .on_press(move || {
-                        if host.ask(Call::CheckPluginUpdates { plugin: None }) {
-                            checking_updates.set(true);
-                        } else {
-                            host.say("The host did not hear that.");
-                        }
-                    }),
+                    .on_press(check_updates)
+                    .nav_focus_in_trap_when(
+                        2,
+                        118,
+                        false,
+                        move || !checking_updates.get(),
+                        move || {
+                            check_updates();
+                            true
+                        },
+                    ),
             )
         },
     );

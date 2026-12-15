@@ -1434,9 +1434,27 @@ pub(crate) fn focus_scope<E: IntoElement + 'static>(
     let build = std::cell::Cell::new(Some(build));
     let enabled: Rc<dyn Fn() -> bool> = Rc::new(enabled);
     dynamic(move || {
-        let scope = FocusScope::new(zone, Rc::clone(&enabled), trap, on_dismiss.clone());
+        let parent = super::spatial::current_focus_scope();
+        let combined_enabled: Rc<dyn Fn() -> bool> = if !trap && let Some(ref p) = parent {
+            let p_en = Rc::clone(&p.enabled);
+            let own_en = Rc::clone(&enabled);
+            Rc::new(move || p_en() && own_en())
+        } else {
+            Rc::clone(&enabled)
+        };
+        let (scope, should_register) = if !trap
+            && let Some(p) = parent
+            && p.trap
+        {
+            (
+                FocusScope { id: p.id, zone: p.zone, enabled: combined_enabled, trap: true, on_dismiss: p.on_dismiss },
+                false,
+            )
+        } else {
+            (FocusScope::new(zone, combined_enabled, trap, on_dismiss.clone()), true)
+        };
         provide_context(scope.clone());
-        if let Some(kb) = current_keybindings() {
+        if should_register && let Some(kb) = current_keybindings() {
             kb.nav().register_focus_scope(scope);
         }
         let build = build.take().expect("focus_scope runs once");

@@ -13,7 +13,7 @@ use nsh_core::{
 use crate::{
     looking::{FrameGeometry, ZoomView},
     ui::{
-        button::commit_icon_button,
+        button::{NavFocusable, commit_icon_button},
         icons::Icon,
         motion,
         tokens::{self, Ink, ink},
@@ -1504,7 +1504,19 @@ pub fn secret_field_with_focus(
         Some(handle) => field.element_ref(handle),
         None => field,
     };
-    let go = commit_icon_button(|| Icon::Onward, acts).disabled(move || typed.with(String::is_empty)).on_press(send);
+    let go = commit_icon_button(|| Icon::Onward, acts)
+        .disabled(move || typed.with(String::is_empty))
+        .on_press(send)
+        .nav_focus_in_scope_when(
+            2,
+            25,
+            false,
+            move || typed.with(|t| !t.is_empty()),
+            move || {
+                send();
+                true
+            },
+        );
     view()
         .flex_row()
         .flex_1()
