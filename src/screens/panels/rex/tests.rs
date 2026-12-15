@@ -12,15 +12,16 @@ use super::{
         classify_blocked_prompt, encode_prompt_action, select_blocked_screen,
     },
     sidebar::{sidebar_pane_title, sidebar_session_title},
-    split::{PaneHeaderActions, pane_actions_view, pane_head_height},
+    split::{PaneHeaderActions, SPLIT_GUTTER, pane_actions_view, pane_head_height},
     status_badge,
     view::{
         AttentionCallbacks, FolderChoice, bind_terminal_autofocus, blocked_attention_banner, context_strip_view,
         mobile_pane_menu_items, new_pane_form, pane_shows_continue_button, resolve_swipe_tab_step,
         should_show_context_strip, top_bar_panes_strip,
     },
+    watched_blocks_for_list,
 };
-use crate::ui::{GitHubTone, Listing};
+use crate::ui::{GitHubTone, Listing, PAGER_PAGE_GAP};
 
 fn sample_snapshot() -> RexListSnapshot {
     RexListSnapshot {
@@ -3597,6 +3598,339 @@ fn ipad_and_desktop_keep_consistent_pane_height_top_gap_tools_dock_and_minimap_a
                 .abs()
                 < 0.5,
         "desktop trailing tools shifted: split={d_split_close:?}, single={d_single_close:?}"
+    );
+    Ok(())
+}
+
+#[test]
+fn watched_blocks_for_list_includes_adjacent_windows_on_tablet_and_adjacent_panes_on_phone() {
+    use alton_proto::{RexLayoutNode, RexWindowInfo};
+
+    let mut snap = sample_snapshot();
+    // Add a fourth terminal block so we can test 3+ windows/panes and confirm non-adjacent ones stay excluded.
+    snap.hosts[0].sessions[0].blocks.push(RexBlockInfo {
+        block_id: "block:fourth".into(),
+        label: "fourth".into(),
+        creator_name: "com.superlogical.terminal".into(),
+        title: Some("zsh".into()),
+        pwd: Some("/tmp".into()),
+        program_state: Some("idle".into()),
+        program_kind: None,
+        program_detail: None,
+    });
+    snap.hosts[0].sessions[0].windows = vec![
+        RexWindowInfo {
+            window_id: "win:0".into(),
+            label: "w0".into(),
+            focused_block_id: Some("block:idle".into()),
+            zoomed_block_id: None,
+            layout: Some(RexLayoutNode::Block { block_id: "block:idle".into() }),
+            block_ids: vec!["block:idle".into()],
+            floating_layers: Vec::new(),
+        },
+        RexWindowInfo {
+            window_id: "win:1".into(),
+            label: "w1".into(),
+            focused_block_id: Some("block:working".into()),
+            zoomed_block_id: None,
+            layout: Some(RexLayoutNode::Block { block_id: "block:working".into() }),
+            block_ids: vec!["block:working".into()],
+            floating_layers: Vec::new(),
+        },
+        RexWindowInfo {
+            window_id: "win:2".into(),
+            label: "w2".into(),
+            focused_block_id: Some("block:blocked".into()),
+            zoomed_block_id: None,
+            layout: Some(RexLayoutNode::Block { block_id: "block:blocked".into() }),
+            block_ids: vec!["block:blocked".into()],
+            floating_layers: Vec::new(),
+        },
+        RexWindowInfo {
+            window_id: "win:3".into(),
+            label: "w3".into(),
+            focused_block_id: Some("block:fourth".into()),
+            zoomed_block_id: None,
+            layout: Some(RexLayoutNode::Block { block_id: "block:fourth".into() }),
+            block_ids: vec!["block:fourth".into()],
+            floating_layers: Vec::new(),
+        },
+    ];
+
+    let target_w0 = RexTarget {
+        host_id: "studio".into(),
+        host_label: "Studio".into(),
+        session_id: "sess:1".into(),
+        session_label: "main".into(),
+        block_id: "block:idle".into(),
+        block_label: "shell".into(),
+    };
+    let target_w1 = RexTarget { block_id: "block:working".into(), ..target_w0.clone() };
+
+    // Desktop only watches the active window.
+    assert_eq!(watched_blocks_for_list(&snap, &target_w0, true, true), vec!["block:idle"]);
+    assert_eq!(watched_blocks_for_list(&snap, &target_w1, true, true), vec!["block:working"]);
+
+    // Tablet watches active window + immediate prev & next windows (not win:3 when on win:1).
+    assert_eq!(watched_blocks_for_list(&snap, &target_w0, false, true), vec!["block:idle", "block:working"]);
+    assert_eq!(
+        watched_blocks_for_list(&snap, &target_w1, false, true),
+        vec!["block:working", "block:idle", "block:blocked"]
+    );
+
+    // Phone watches active pane + immediate prev & next panes (session block order: idle, blocked, working, fourth).
+    assert_eq!(watched_blocks_for_list(&snap, &target_w0, false, false), vec!["block:idle", "block:blocked"]);
+    let target_p1 = RexTarget { block_id: "block:blocked".into(), ..target_w0 };
+    assert_eq!(
+        watched_blocks_for_list(&snap, &target_p1, false, false),
+        vec!["block:blocked", "block:idle", "block:working"]
+    );
+}
+
+#[test]
+fn ipad_swipe_reveals_next_pane_side_by_side_without_clipping() -> Result<(), Box<dyn std::error::Error>> {
+    use alton_proto::{RexLayoutNode, RexWindowInfo};
+    use nsh_core::{
+        geometry::{Point, Points},
+        platform::{Idiom, Os},
+    };
+    use nsh_engine::{EngineConfig, Root};
+    use nsh_testing::{DragOptions, Headless};
+
+    use crate::desk::Desk;
+
+    #[component]
+    fn IpadSideBySideSwipeBench() -> impl IntoElement {
+        let root = std::env::temp_dir().join(format!("alton-rex-side-by-side-ipad-{}", std::process::id()));
+        let home = root.join("mac");
+        let _ = std::fs::create_dir_all(&home);
+        let desk = Desk::test_with_homes(std::slice::from_ref(&home));
+        let host = untracked(|| desk.hosts())[0];
+        let rex_open = super::Open::new();
+
+        let mut snap = sample_snapshot();
+        snap.hosts[0].sessions[0].windows = vec![
+            RexWindowInfo {
+                window_id: "win:1".into(),
+                label: "first".into(),
+                focused_block_id: Some("block:idle".into()),
+                zoomed_block_id: None,
+                layout: Some(RexLayoutNode::Block { block_id: "block:idle".into() }),
+                block_ids: vec!["block:idle".into()],
+                floating_layers: Vec::new(),
+            },
+            RexWindowInfo {
+                window_id: "win:2".into(),
+                label: "second".into(),
+                focused_block_id: Some("block:blocked".into()),
+                zoomed_block_id: None,
+                layout: Some(RexLayoutNode::Block { block_id: "block:blocked".into() }),
+                block_ids: vec!["block:blocked".into()],
+                floating_layers: Vec::new(),
+            },
+        ];
+        host.rex_list().set(Some(snap));
+        rex_open.pick(
+            desk,
+            host,
+            RexTarget {
+                host_id: "studio".into(),
+                host_label: "Studio".into(),
+                session_id: "sess:1".into(),
+                session_label: "main".into(),
+                block_id: "block:idle".into(),
+                block_label: "shell".into(),
+            },
+        );
+
+        let dir_to_clean = root;
+        cleanup(move || {
+            host.end();
+            let _ = std::fs::remove_dir_all(&dir_to_clean);
+        });
+
+        view().flex_1().min_w(px(0.0)).min_h(px(0.0)).child(super::main_view(desk, rex_open))
+    }
+
+    let mut cfg = EngineConfig::new(Root::of::<IpadSideBySideSwipeBench>());
+    cfg.environment.os = Os::Ios;
+    cfg.environment.idiom = Idiom::Pad;
+    cfg.viewport = nsh_core::Size::new(Points(1024.0), Points(768.0));
+    let mut app = Headless::start(cfg).map_err(|e| e.to_string())?;
+    app.wait_for("id:rex-split-pane-block:idle")?;
+
+    let nodes = app.screen().layout_nodes();
+    let find_node = |id: &str| {
+        nodes
+            .iter()
+            .find(|n| n.test_id.as_deref() == Some(id))
+            .cloned()
+            .ok_or_else(|| format!("missing layout node `{id}`"))
+    };
+    let pager = find_node("rex-terminal-pager")?;
+    let stage = find_node("rex-split-stage")?;
+    let first_before = find_node("rex-split-pane-block:idle")?;
+    let next_before = find_node("rex-split-pane-block:blocked")?;
+
+    assert!(pager.clips, "outer pager must clip to the viewport");
+    assert!(!stage.clips, "sliding rex-split-stage must NOT clip adjacent panes (overflow_hidden regression)");
+    assert!(!next_before.hidden, "immediate next pane must be pre-laid-out offscreen, not display:none");
+
+    let expected_gap = SPLIT_GUTTER + PAGER_PAGE_GAP;
+    let actual_gap = next_before.bounds.origin.x.0 - (first_before.bounds.origin.x.0 + first_before.bounds.size.width.0);
+    assert!(
+        (actual_gap - expected_gap).abs() < 1.5,
+        "next pane must sit right next to current pane across gap={expected_gap}: actual_gap={actual_gap}, first={:?}, next={:?}",
+        first_before.bounds,
+        next_before.bounds
+    );
+    assert!(
+        (next_before.bounds.origin.y.0 - first_before.bounds.origin.y.0).abs() < 0.5
+            && (next_before.bounds.size.width.0 - first_before.bounds.size.width.0).abs() < 0.5
+            && (next_before.bounds.size.height.0 - first_before.bounds.size.height.0).abs() < 0.5,
+        "next pane size & vertical alignment must match current pane: first={:?}, next={:?}",
+        first_before.bounds,
+        next_before.bounds
+    );
+
+    // Swiping left settles the next pane seamlessly onto the active slot and parks the previous pane to its left.
+    app.drag("id:rex-split-pane-block:idle", Point::new(Points(-320.0), Points(0.0)), DragOptions::default())?;
+    app.wait_for("id:rex-split-pane-block:blocked")?;
+    let after_nodes = app.screen().layout_nodes();
+    let settled = after_nodes
+        .iter()
+        .find(|n| n.test_id.as_deref() == Some("rex-split-pane-block:blocked"))
+        .ok_or("missing settled next pane")?;
+    let prev_after = after_nodes
+        .iter()
+        .find(|n| n.test_id.as_deref() == Some("rex-split-pane-block:idle"))
+        .ok_or("missing previous pane after swipe")?;
+    assert!(
+        (settled.bounds.origin.x.0 - first_before.bounds.origin.x.0).abs() < 1.0,
+        "settled next pane did not land on active origin: expected={}, got={:?}",
+        first_before.bounds.origin.x.0,
+        settled.bounds
+    );
+    let prev_gap = settled.bounds.origin.x.0 - (prev_after.bounds.origin.x.0 + prev_after.bounds.size.width.0);
+    assert!(
+        !prev_after.hidden && (prev_gap - expected_gap).abs() < 1.5,
+        "previous pane must stay parked immediately to the left across gap={expected_gap}: prev_gap={prev_gap}, prev={:?}, settled={:?}",
+        prev_after.bounds,
+        settled.bounds
+    );
+    Ok(())
+}
+
+#[test]
+fn iphone_swipe_reveals_next_pane_side_by_side_and_settles() -> Result<(), Box<dyn std::error::Error>> {
+    use nsh_core::{
+        geometry::{Point, Points},
+        platform::{Idiom, Os},
+    };
+    use nsh_engine::{EngineConfig, Root};
+    use nsh_testing::{DragOptions, Headless};
+
+    use crate::desk::Desk;
+
+    #[component]
+    fn IphoneSideBySideSwipeBench() -> impl IntoElement {
+        let root = std::env::temp_dir().join(format!("alton-rex-side-by-side-iphone-{}", std::process::id()));
+        let home = root.join("mac");
+        let _ = std::fs::create_dir_all(&home);
+        let desk = Desk::test_with_homes(std::slice::from_ref(&home));
+        let host = untracked(|| desk.hosts())[0];
+        let rex_open = super::Open::new();
+
+        host.rex_list().set(Some(sample_snapshot()));
+        rex_open.pick(
+            desk,
+            host,
+            RexTarget {
+                host_id: "studio".into(),
+                host_label: "Studio".into(),
+                session_id: "sess:1".into(),
+                session_label: "main".into(),
+                block_id: "block:idle".into(),
+                block_label: "shell".into(),
+            },
+        );
+
+        let dir_to_clean = root;
+        cleanup(move || {
+            host.end();
+            let _ = std::fs::remove_dir_all(&dir_to_clean);
+        });
+
+        view().flex_1().min_w(px(0.0)).min_h(px(0.0)).child(super::main_view(desk, rex_open))
+    }
+
+    let mut cfg = EngineConfig::new(Root::of::<IphoneSideBySideSwipeBench>());
+    cfg.environment.os = Os::Ios;
+    cfg.environment.idiom = Idiom::Phone;
+    cfg.viewport = nsh_core::Size::new(Points(390.0), Points(844.0));
+    let mut app = Headless::start(cfg).map_err(|e| e.to_string())?;
+    app.wait_for("id:rex-phone-pane-block:idle")?;
+
+    let nodes = app.screen().layout_nodes();
+    let find_node = |id: &str| {
+        nodes
+            .iter()
+            .find(|n| n.test_id.as_deref() == Some(id))
+            .cloned()
+            .ok_or_else(|| format!("missing phone layout node `{id}`"))
+    };
+    let pager = find_node("rex-terminal-pager")?;
+    let first_before = find_node("rex-phone-pane-block:idle")?;
+    let next_before = find_node("rex-phone-pane-block:blocked")?;
+    let stage = nodes.iter().find(|n| n.id == first_before.parent).ok_or("missing phone pager stage")?;
+
+    assert!(pager.clips, "phone outer pager must clip to viewport");
+    assert!(!stage.clips, "phone sliding stage must NOT clip adjacent panes");
+    assert!(!next_before.hidden, "immediate next phone pane must be laid out offscreen right next to current pane");
+    let actual_gap = next_before.bounds.origin.x.0 - (first_before.bounds.origin.x.0 + first_before.bounds.size.width.0);
+    assert!(
+        (actual_gap - PAGER_PAGE_GAP).abs() < 1.5,
+        "next phone pane must sit right next to current pane across PAGER_PAGE_GAP={PAGER_PAGE_GAP}: actual_gap={actual_gap}, first={:?}, next={:?}",
+        first_before.bounds,
+        next_before.bounds
+    );
+    assert!(
+        (next_before.bounds.size.width.0 - first_before.bounds.size.width.0).abs() < 0.5
+            && (next_before.bounds.size.height.0 - first_before.bounds.size.height.0).abs() < 0.5,
+        "next phone pane size must match current pane: first={:?}, next={:?}",
+        first_before.bounds,
+        next_before.bounds
+    );
+
+    // Swiping left settles `block:blocked` onto active origin and lines up both prev (`idle`) and next (`working`).
+    app.drag("id:rex-phone-pane-block:idle", Point::new(Points(-160.0), Points(0.0)), DragOptions::default())?;
+    app.wait_for("id:rex-phone-pane-block:blocked")?;
+    let after_nodes = app.screen().layout_nodes();
+    let find_after = |id: &str| {
+        after_nodes
+            .iter()
+            .find(|n| n.test_id.as_deref() == Some(id))
+            .cloned()
+            .ok_or_else(|| format!("missing phone node `{id}` after swipe"))
+    };
+    let settled = find_after("rex-phone-pane-block:blocked")?;
+    let prev_after = find_after("rex-phone-pane-block:idle")?;
+    let next_after = find_after("rex-phone-pane-block:working")?;
+    assert!(
+        (settled.bounds.origin.x.0 - first_before.bounds.origin.x.0).abs() < 1.0,
+        "settled phone pane did not land at active origin: expected={}, got={:?}",
+        first_before.bounds.origin.x.0,
+        settled.bounds
+    );
+    let prev_gap = settled.bounds.origin.x.0 - (prev_after.bounds.origin.x.0 + prev_after.bounds.size.width.0);
+    let next_gap = next_after.bounds.origin.x.0 - (settled.bounds.origin.x.0 + settled.bounds.size.width.0);
+    assert!(
+        !prev_after.hidden && (prev_gap - PAGER_PAGE_GAP).abs() < 1.5,
+        "previous phone pane must park to the left across PAGER_PAGE_GAP: prev_gap={prev_gap}"
+    );
+    assert!(
+        !next_after.hidden && (next_gap - PAGER_PAGE_GAP).abs() < 1.5,
+        "new next phone pane must line up to the right across PAGER_PAGE_GAP: next_gap={next_gap}"
     );
     Ok(())
 }

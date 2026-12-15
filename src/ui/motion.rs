@@ -659,6 +659,15 @@ pub fn swipe_spring(velocity: f32) -> Spring {
     spring
 }
 
+/// Critically damped spring (`damping_ratio = 1.0`) seeded with the user's release `velocity`
+/// (pt/s) for settling a side-by-side horizontal pager onto the target page with continuous throw
+/// momentum and zero edge overshoot.
+pub fn pager_spring(velocity: f32) -> Spring {
+    let mut spring = Spring::new(BASE).damping_ratio(1.0);
+    spring.velocity = Some(velocity);
+    spring
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

@@ -40,9 +40,9 @@ use crate::{
     ui::{
         Corner, INSTANT, Icon, Ink, MinimapPulse, NavFocusable, PAGER_EDGE_CLAMP, STRONG, Size, SwipeRule,
         TerminalDockTab, TerminalMiniPane, Type, Variant, action_tooltip, button, compact, corner, hint_on, icon,
-        icon_of, icon_text_button, ink, label, pager_edge_translate_x, panes, path_line, small, small_icon_button,
-        small_icon_button_of, swipe_committed, swipe_exit, swipe_spring, system_menu, terminal_minimap_hud,
-        terminal_minimap_hud_at, terminal_tab_dock,
+        icon_of, icon_text_button, ink, label, pager_edge_translate_x, pager_page_stride, pager_spring, panes,
+        path_line, small, small_icon_button, small_icon_button_of, swipe_committed, swipe_spring, system_menu,
+        terminal_minimap_hud, terminal_minimap_hud_at, terminal_tab_dock,
     },
 };
 
@@ -613,7 +613,7 @@ fn detail_session(desk: Desk, host: Host, open: Open, initial_target: RexTarget)
 
     let terminal_workspace = if use_split_stage {
         let stage_drag = StageDragLock::new();
-        let pager_dragging = signal(false);
+        let paged = tablet_state.is_some();
         let stage = rex_split_stage(
             desk,
             host,
@@ -624,7 +624,7 @@ fn detail_session(desk: Desk, host: Host, open: Open, initial_target: RexTarget)
             modifiers,
             term_refs,
             stage_drag,
-            pager_dragging,
+            paged,
             quiet_current_blocked,
             do_add_window.clone(),
             do_split_pane,
@@ -647,7 +647,6 @@ fn detail_session(desk: Desk, host: Host, open: Open, initial_target: RexTarget)
                 surface_ref,
                 surface_focused,
                 stage_drag,
-                pager_dragging,
                 stage,
             )
         } else {
@@ -659,7 +658,6 @@ fn detail_session(desk: Desk, host: Host, open: Open, initial_target: RexTarget)
             host,
             open,
             active_target,
-            snapshot_memo,
             session_tabs_memo,
             adding_pane,
             modifiers,
@@ -669,7 +667,6 @@ fn detail_session(desk: Desk, host: Host, open: Open, initial_target: RexTarget)
             alive,
             quiet_current_blocked,
             do_add_window.clone(),
-            send_bytes_active.clone(),
         )
     };
 
@@ -761,7 +758,6 @@ fn tablet_split_pager(
     surface_ref: ElementRef,
     surface_focused: Signal<bool>,
     stage_drag: StageDragLock,
-    pager_dragging: Signal<bool>,
     stage: View,
 ) -> View {
     let drag_x = animated_value(0.0);
@@ -818,7 +814,6 @@ fn tablet_split_pager(
                 return;
             }
             pan_started_on_start.set(true);
-            pager_dragging.set(true);
             start_map.set_dragging(true);
         })
         .on_pan_end(move |event: &PanEvent| {
@@ -829,7 +824,6 @@ fn tablet_split_pager(
             if !was_started || stage_drag.active_untracked() {
                 drag_x.set(0.0);
                 preview_index.set(None);
-                pager_dragging.set(false);
                 if was_started {
                     end_map.set_dragging(false);
                 }
@@ -849,16 +843,16 @@ fn tablet_split_pager(
                 windows.len(),
             );
 
-            if let Some((next_idx, dest_x)) = target_step
+            if let Some((next_idx, dir_width)) = target_step
                 && let Some(next_target) =
                     windows.get(next_idx).and_then(|w| w.primary_pane()).map(|p| p.target.clone())
             {
+                let dest_x = dir_width.signum() * pager_page_stride(width);
                 preview_index.set(Some(next_idx));
                 if reduce_motion() || (dest_x - dx).abs() <= 1.0 {
                     let keep_focus = surface_focused.get_untracked();
                     batch(|| {
                         drag_x.set(0.0);
-                        pager_dragging.set(false);
                         preview_index.set(None);
                         end_map.set_dragging(false);
                         open.switch_pane(desk, host, next_target, keep_focus);
@@ -868,16 +862,14 @@ fn tablet_split_pager(
                     let token = settle_gen.get().wrapping_add(1);
                     settle_gen.set(token);
                     let gen_check = settle_gen.clone();
-                    let (ms, easing) =
-                        swipe_exit(dx.abs(), event.velocity_x.abs(), width, SwipeRule::HORIZONTAL_TAB.flick_velocity);
+                    let velocity = event.velocity_x;
                     let settle_map = end_map;
                     spawn(async move {
-                        let _ = drag_x.timing(dest_x, ms, easing).await;
+                        let _ = drag_x.spring(dest_x, pager_spring(velocity)).await;
                         let keep_focus = surface_focused.get_untracked();
                         let still_valid = gen_check.get() == token && active_win_idx.get_untracked() == current;
                         batch(|| {
                             drag_x.set(0.0);
-                            pager_dragging.set(false);
                             settling.set(false);
                             preview_index.set(None);
                             settle_map.set_dragging(false);
@@ -889,7 +881,6 @@ fn tablet_split_pager(
                 }
             } else if reduce_motion() || dx.abs() <= 1.0 {
                 drag_x.set(0.0);
-                pager_dragging.set(false);
                 preview_index.set(None);
                 end_map.set_dragging(false);
             } else {
@@ -902,7 +893,6 @@ fn tablet_split_pager(
                 spawn(async move {
                     let _ = drag_x.spring(0.0, swipe_spring(velocity)).await;
                     batch(|| {
-                        pager_dragging.set(false);
                         settling.set(false);
                         preview_index.set(None);
                         end_map.set_dragging(false);
@@ -914,13 +904,240 @@ fn tablet_split_pager(
         .child(minimap_overlay)
 }
 
+#[derive(Debug, Clone, PartialEq)]
+struct PhonePaneSlot {
+    pane: RexPaneRow,
+    /// Horizontal page offset relative to the active pane (`-1` prev, `0` active, `+1` next).
+    page_delta: isize,
+    /// True for the active pane and (once measured) its immediate `-1` / `+1` neighbors.
+    shown: bool,
+}
+
+#[allow(clippy::too_many_arguments)]
+fn phone_rex_pane(
+    desk: Desk,
+    host: Host,
+    open: Open,
+    slot: ReadSignal<PhonePaneSlot>,
+    surface_width: Signal<f32>,
+    modifiers: Signal<keys::Modifiers>,
+    term_refs: Stored<HashMap<String, ComponentRef<nsh_base::Terminal>>>,
+    alive: Rc<Cell<bool>>,
+    quiet_current_blocked: Rc<dyn Fn()>,
+) -> impl IntoElement {
+    let initial_target = slot.with_untracked(|s| s.pane.target.clone());
+    let pane_key = initial_target.key();
+    let block_id = initial_target.block_id.clone();
+
+    let term_ref = component_ref::<nsh_base::Terminal>();
+    let mount_id = host.rex_mount_terminal(pane_key.clone(), term_ref);
+    let reg_block = block_id.clone();
+    term_refs.with(|map| {
+        map.insert(reg_block, term_ref);
+    });
+    let unreg_block = block_id.clone();
+    cleanup(move || {
+        host.rex_unmount_terminal(mount_id);
+        let _ = term_refs.try_with(|map| {
+            map.remove(&unreg_block);
+        });
+    });
+
+    let snap_key = pane_key.clone();
+    let snapshot_memo = computed(move || {
+        host.rex_cache().with(|c| {
+            c.panes.get(&snap_key).cloned().or_else(|| {
+                c.pane.clone().filter(|p| {
+                    (p.host_id == snap_key.0 || p.host.eq_ignore_ascii_case(&initial_target.host_label))
+                        && p.session_id == snap_key.1
+                        && p.block_id == snap_key.2
+                })
+            })
+        })
+    });
+
+    let page_delta_memo = computed(move || slot.with(|s| s.page_delta));
+    let is_shown_memo = computed(move || slot.with(|s| s.shown));
+    let page_delta = move || page_delta_memo.get();
+    let is_shown = move || is_shown_memo.get();
+
+    {
+        let claimed_on_active = Cell::new(slot.with_untracked(|s| s.page_delta == 0));
+        let fit_key = pane_key.clone();
+        effect(move || {
+            if page_delta_memo.get() == 0 && !claimed_on_active.replace(true) {
+                host.rex_claim_size(&fit_key);
+            }
+        });
+    }
+
+    let focus_key = pane_key.clone();
+    let wants_focus = {
+        let alive = alive.clone();
+        move || {
+            alive.get()
+                && slot.with_untracked(|s| s.shown && s.page_delta == 0)
+                && untracked(|| {
+                    open.autofocus_allowed_untracked()
+                        && !desk.glancing()
+                        && !desk.stage().is_full()
+                        && !desk.stage().is_open()
+                        && open.picked().is_some_and(|(h, t)| h == host && t.key() == focus_key)
+                })
+        }
+    };
+    let focus_terminal = bind_autofocus(
+        term_ref,
+        move || {
+            let tick = open.focus_tick();
+            let active = slot.with(|s| s.shown && s.page_delta == 0);
+            if active && open.autofocus_allowed() { tick } else { 0 }
+        },
+        wants_focus.clone(),
+    );
+
+    let unsup_key = pane_key.clone();
+    effect(move || {
+        if !host.rex_stream_unsupported_for(&unsup_key) {
+            return;
+        }
+        let Some(snap) = snapshot_memo.get() else { return };
+        if let Some(api) = term_ref.api::<TerminalApi>() {
+            api.reset();
+            let normalized = snap.output.replace('\n', "\r\n");
+            api.write_bytes(normalized.as_bytes());
+        }
+    });
+
+    let send_key = pane_key.clone();
+    let send_bytes = move |bytes: &str| {
+        if bytes.is_empty() {
+            return;
+        }
+        open.mark_focused(true);
+        host.rex_claim_size(&send_key);
+        host.rex_write(send_key.0.clone(), send_key.1.clone(), send_key.2.clone(), bytes.as_bytes().to_vec());
+    };
+
+    let resize_key = pane_key.clone();
+    let first_size = Cell::new(true);
+    let term_test_id = format!("rex-terminal-{}", block_id);
+    let pane_test_id = format!("rex-phone-pane-{}", block_id);
+
+    let term = nsh_base::terminal()
+        .component_ref(&term_ref)
+        .answers(false)
+        .auto_resize(false)
+        .scrollback(5000)
+        .font_size(px(13.0))
+        .line_height(px(17.0))
+        .cursor_class("bg-foreground/60")
+        .accessibility_label("Rex terminal")
+        .test_id(&term_test_id)
+        .flex_1()
+        .min_w(px(0.0))
+        .min_h(px(0.0))
+        .px(px(8.0))
+        .py(px(6.0))
+        .on_data(move |data: &SharedString| {
+            quiet_current_blocked();
+            let armed = modifiers.get_untracked();
+            if !armed.is_empty() {
+                let encoded = keys::apply_modifiers(data, armed);
+                modifiers.set(keys::Modifiers::default());
+                send_bytes(&encoded);
+                if let Some(api) = term_ref.api::<TerminalApi>() {
+                    api.clear_input();
+                }
+            } else {
+                send_bytes(data);
+            }
+        })
+        .on_command_click(crate::screens::terminal::open_command_click)
+        .on_resize(move |event: &TerminalEvent| {
+            let TerminalEvent::Resize(cols, rows) = event else { return };
+            let cols = (*cols).min(u16::MAX as u32) as u16;
+            let rows = (*rows).min(u16::MAX as u32) as u16;
+            if cols > 0 && rows > 0 {
+                let allow_claim = slot.with_untracked(|s| s.page_delta == 0);
+                host.rex_terminal_sized_with_claim(mount_id, &resize_key, cols, rows, allow_claim);
+                if first_size.replace(false) && wants_focus() {
+                    focus_terminal();
+                }
+            }
+        });
+
+    let overlay_key = pane_key;
+    let status_overlay = dynamic(move || {
+        if host.rex_stream_ready_for(&overlay_key) {
+            return None;
+        }
+        let pane_error = host.rex_cache().with(|c| {
+            c.pane_errors
+                .get(&overlay_key)
+                .cloned()
+                .or_else(|| if c.pane_target.as_ref() == Some(&overlay_key) { c.pane_error.clone() } else { None })
+        });
+        let snapshot = snapshot_memo.get();
+        if let Some(err) = pane_error.filter(|e| !e.trim().is_empty())
+            && snapshot.is_none()
+        {
+            let retry_key = overlay_key.clone();
+            return Some(
+                view().absolute().inset(px(0.0)).items_center().justify_center().bg(|| theme().background).child(
+                    empty_state_with_action(err, "Reconnect", move || {
+                        host.rex_refresh_stream(
+                            retry_key.0.clone(),
+                            retry_key.1.clone(),
+                            retry_key.2.clone(),
+                            Some(DEFAULT_READ_LINES),
+                        );
+                    }),
+                ),
+            );
+        }
+        if snapshot.is_none() {
+            return Some(
+                view()
+                    .absolute()
+                    .inset(px(0.0))
+                    .items_center()
+                    .justify_center()
+                    .pointer_events(PointerEvents::None)
+                    .child(
+                        label("Connecting to Rex terminal\u{2026}", Type::Meta).text_color(|| theme().muted_foreground),
+                    ),
+            );
+        }
+        None
+    });
+
+    view()
+        .absolute()
+        .top(px(0.0))
+        .bottom(px(0.0))
+        .left(move || {
+            let d = page_delta();
+            if d == 0 { Length::from(px(0.0)) } else { Length::from(px(d as f32 * pager_page_stride(surface_width.get()))) }
+        })
+        .right(move || if page_delta() == 0 { Length::from(px(0.0)) } else { auto() })
+        .w(move || if page_delta() == 0 { auto() } else { Length::from(px(surface_width.get().max(0.0))) })
+        .overflow_hidden()
+        .bg(|| theme().background)
+        .style_when(move || !is_shown(), |s| s.hidden())
+        .style_when(move || page_delta() != 0, |s| s.pointer_events(PointerEvents::None))
+        .accessibility_elements_hidden(move || page_delta() != 0)
+        .test_id(&pane_test_id)
+        .child(term)
+        .child(status_overlay)
+}
+
 #[allow(clippy::too_many_arguments)]
 fn mobile_single_pane_pager(
     desk: Desk,
     host: Host,
     open: Open,
     active_target: Memo<RexTarget>,
-    snapshot_memo: Memo<Option<RexPaneSnapshot>>,
     session_tabs_memo: Memo<Vec<RexPaneRow>>,
     adding_pane: Memo<bool>,
     modifiers: Signal<keys::Modifiers>,
@@ -930,7 +1147,6 @@ fn mobile_single_pane_pager(
     alive: Rc<Cell<bool>>,
     quiet_current_blocked: Rc<dyn Fn()>,
     do_add_window: Rc<dyn Fn()>,
-    send_bytes: Rc<dyn Fn(&str)>,
 ) -> View {
     let active_index = computed(move || {
         let cur_block = active_target.with(|t| t.block_id.clone());
@@ -976,8 +1192,9 @@ fn mobile_single_pane_pager(
     let translate_x = pager_edge_translate_x(&drag_x, &has_prev, &has_next);
     let settling = signal(false);
     let preview_index = signal(Option::<usize>::None);
-    let surface_width = signal(360.0_f32);
+    let surface_width = signal(0.0_f32);
     let pan_started = Rc::new(Cell::new(false));
+    let settle_gen = Rc::new(Cell::new(0_u64));
 
     {
         let pulse_map = minimap;
@@ -991,181 +1208,52 @@ fn mobile_single_pane_pager(
         });
     }
 
-    // Keep one persistent `nsh_base::Terminal` mounted across pane switches on phone so swiping
-    // never unmounts the focused input (avoiding UIKit `resignFirstResponder` -> keyboard drop/jump)
-    // and naturally preserves whether the keyboard is currently open or dismissed.
-    let active_block_key = computed(move || active_target.with(|t| t.key()));
-    let term_ref = component_ref::<nsh_base::Terminal>();
-    let measured_size: Rc<Cell<Option<(u16, u16)>>> = Rc::new(Cell::new(None));
-    type RexMountSlot = Rc<RefCell<Option<(u64, (String, String, String))>>>;
-    let active_mount: RexMountSlot = Rc::new(RefCell::new(None));
-
-    {
-        let mount_slot = active_mount.clone();
-        let sized_slot = measured_size.clone();
-        effect(move || {
-            let key = active_block_key.get();
-            let prev = mount_slot.borrow().clone();
-            if let Some((_, ref prev_key)) = prev
-                && prev_key == &key
-            {
-                return;
-            }
-            if let Some((old_id, old_key)) = prev {
-                host.rex_unmount_terminal(old_id);
-                let _ = term_refs.try_with(|map| {
-                    map.remove(&old_key.2);
-                });
-                if let Some(api) = term_ref.api::<TerminalApi>() {
-                    api.reset();
-                    api.clear_input();
-                }
-            }
-            let mount_id = host.rex_mount_terminal(key.clone(), term_ref);
-            let reg_block = key.2.clone();
-            term_refs.with(|map| {
-                map.insert(reg_block, term_ref);
-            });
-            *mount_slot.borrow_mut() = Some((mount_id, key.clone()));
-            if let Some((cols, rows)) = sized_slot.get() {
-                host.rex_terminal_sized(mount_id, &key, cols, rows);
-            }
-        });
-    }
-
-    {
-        let cleanup_slot = active_mount.clone();
-        cleanup(move || {
-            if let Some((old_id, old_key)) = cleanup_slot.borrow_mut().take() {
-                host.rex_unmount_terminal(old_id);
-                let _ = term_refs.try_with(|map| {
-                    map.remove(&old_key.2);
-                });
-            }
-        });
-    }
-
-    let wants_focus = {
-        let alive = alive.clone();
-        move || {
-            alive.get()
-                && untracked(|| {
-                    open.autofocus_allowed_untracked()
-                        && !surface_focused.get_untracked()
-                        && !desk.glancing()
-                        && !desk.stage().is_full()
-                        && !desk.stage().is_open()
-                        && open.picked().is_some_and(|(h, t)| h == host && t.key() == active_block_key.get_untracked())
-                })
-        }
-    };
-    let focus_terminal = bind_autofocus(term_ref, move || open.focus_tick(), wants_focus.clone());
-
-    effect(move || {
-        let unsup_key = active_block_key.get();
-        if !host.rex_stream_unsupported_for(&unsup_key) {
-            return;
-        }
-        let Some(snap) = snapshot_memo.get() else { return };
-        if let Some(api) = term_ref.api::<TerminalApi>() {
-            api.reset();
-            let normalized = snap.output.replace('\n', "\r\n");
-            api.write_bytes(normalized.as_bytes());
-        }
+    // Keep sibling session panes mounted with the immediate `-1` / `+1` neighbors laid out
+    // offscreen at `±stride` (clipped by the outer pager's `overflow_hidden`) so swiping glides
+    // the adjacent live pane seamlessly onto screen AND hands off first responder atomically
+    // without dropping/bouncing the iOS software keyboard.
+    let room_ready = computed(move || surface_width.get() > 0.0);
+    let mounted_panes = computed(move || {
+        let panes = session_tabs_memo.get();
+        let cur = active_index.get();
+        let show_neighbors = room_ready.get();
+        panes
+            .into_iter()
+            .enumerate()
+            .map(|(idx, pane)| {
+                let delta = if idx == cur {
+                    Some(0_isize)
+                } else if show_neighbors && idx + 1 == cur {
+                    Some(-1)
+                } else if show_neighbors && idx == cur + 1 {
+                    Some(1)
+                } else {
+                    None
+                };
+                PhonePaneSlot { pane, page_delta: delta.unwrap_or(0), shown: delta.is_some() }
+            })
+            .collect::<Vec<_>>()
     });
 
-    let data_send = send_bytes.clone();
-    let quiet = quiet_current_blocked.clone();
-    let first_size = Cell::new(true);
-    let resize_mount = active_mount;
-    let resize_size = measured_size;
-
-    let term = nsh_base::terminal()
-        .component_ref(&term_ref)
-        .answers(false)
-        .auto_resize(false)
-        .scrollback(5000)
-        .font_size(px(13.0))
-        .line_height(px(17.0))
-        .cursor_class("bg-foreground/60")
-        .accessibility_label("Rex terminal")
-        .test_id("rex-terminal")
-        .flex_1()
-        .min_w(px(0.0))
-        .min_h(px(0.0))
-        .px(px(8.0))
-        .py(px(6.0))
-        .on_data(move |data: &SharedString| {
-            quiet();
-            let armed = modifiers.get_untracked();
-            if !armed.is_empty() {
-                let encoded = keys::apply_modifiers(data, armed);
-                modifiers.set(keys::Modifiers::default());
-                data_send(&encoded);
-                if let Some(api) = term_ref.api::<TerminalApi>() {
-                    api.clear_input();
-                }
-            } else {
-                data_send(data);
-            }
-        })
-        .on_command_click(crate::screens::terminal::open_command_click)
-        .on_resize(move |event: &TerminalEvent| {
-            let TerminalEvent::Resize(cols, rows) = event else { return };
-            let cols = (*cols).min(u16::MAX as u32) as u16;
-            let rows = (*rows).min(u16::MAX as u32) as u16;
-            if cols > 0 && rows > 0 {
-                resize_size.set(Some((cols, rows)));
-                if let Some((mount_id, resize_key)) = resize_mount.borrow().clone() {
-                    host.rex_terminal_sized(mount_id, &resize_key, cols, rows);
-                }
-                if first_size.replace(false) && wants_focus() {
-                    focus_terminal();
-                }
-            }
-        });
-
-    let status_overlay = dynamic(move || {
-        let overlay_key = active_block_key.get();
-        if host.rex_stream_ready_for(&overlay_key) {
-            return None;
-        }
-        let pane_error = host.rex_cache().with(|c| c.pane_error.clone());
-        let snapshot = snapshot_memo.get();
-        if let Some(err) = pane_error.filter(|e| !e.trim().is_empty())
-            && snapshot.is_none()
-        {
-            let retry_key = overlay_key.clone();
-            return Some(
-                view().absolute().inset(px(0.0)).items_center().justify_center().bg(|| theme().background).child(
-                    empty_state_with_action(err, "Reconnect", move || {
-                        host.rex_refresh_stream(
-                            retry_key.0.clone(),
-                            retry_key.1.clone(),
-                            retry_key.2.clone(),
-                            Some(DEFAULT_READ_LINES),
-                        );
-                    }),
-                ),
-            );
-        }
-        if host.rex_cache().with(|c| c.pane_loading) && snapshot.is_none() {
-            return Some(
-                view()
-                    .absolute()
-                    .inset(px(0.0))
-                    .items_center()
-                    .justify_center()
-                    .pointer_events(PointerEvents::None)
-                    .child(
-                        label("Connecting to Rex terminal\u{2026}", Type::Meta).text_color(|| theme().muted_foreground),
-                    ),
-            );
-        }
-        None
-    });
-
-    let active_terminal = view().relative().flex_1().min_w(px(0.0)).min_h(px(0.0)).child(term).child(status_overlay);
+    let panes_stage = view().relative().flex_1().min_w(px(0.0)).min_h(px(0.0)).bind_translate_x(&translate_x).child(
+        each(
+            move || mounted_panes.get(),
+            |slot: &PhonePaneSlot| slot.pane.target.block_id.clone(),
+            move |slot, _| {
+                phone_rex_pane(
+                    desk,
+                    host,
+                    open,
+                    slot,
+                    surface_width,
+                    modifiers,
+                    term_refs,
+                    alive.clone(),
+                    quiet_current_blocked.clone(),
+                )
+            },
+        ),
+    );
 
     let minimap_overlay = terminal_minimap_hud(
         move || dock_tabs.get(),
@@ -1185,7 +1273,7 @@ fn mobile_single_pane_pager(
         .min_h(px(0.0))
         .overflow_hidden()
         .selectable(true)
-        .bg(|| theme().background)
+        .bg(|| theme().muted.opacity(0.45))
         .test_id("rex-terminal-pager")
         .on_layout(move |bounds: &Bounds<Points>| {
             if bounds.size.width.0 > 0.0 && (surface_width.get_untracked() - bounds.size.width.0).abs() > 0.5 {
@@ -1227,9 +1315,10 @@ fn mobile_single_pane_pager(
                 panes.len(),
             );
 
-            if let Some((next_idx, dest_x)) = target_step
+            if let Some((next_idx, dir_width)) = target_step
                 && let Some(next_pane) = panes.get(next_idx).cloned()
             {
+                let dest_x = dir_width.signum() * pager_page_stride(width);
                 preview_index.set(Some(next_idx));
                 if reduce_motion() || (dest_x - dx).abs() <= 1.0 {
                     let keep_focus = surface_focused.get_untracked();
@@ -1241,19 +1330,21 @@ fn mobile_single_pane_pager(
                     });
                 } else {
                     settling.set(true);
-                    let (ms, easing) =
-                        swipe_exit(dx.abs(), event.velocity_x.abs(), width, SwipeRule::HORIZONTAL_TAB.flick_velocity);
+                    let token = settle_gen.get().wrapping_add(1);
+                    settle_gen.set(token);
+                    let gen_check = settle_gen.clone();
+                    let velocity = event.velocity_x;
                     let settle_map = end_map;
                     spawn(async move {
-                        let _ = drag_x.timing(dest_x, ms, easing).await;
+                        let _ = drag_x.spring(dest_x, pager_spring(velocity)).await;
                         let keep_focus = surface_focused.get_untracked();
-                        let still_same = active_index.get_untracked() == current;
+                        let still_valid = gen_check.get() == token && active_index.get_untracked() == current;
                         batch(|| {
                             drag_x.set(0.0);
                             settling.set(false);
                             preview_index.set(None);
                             settle_map.set_dragging(false);
-                            if still_same {
+                            if still_valid {
                                 open.switch_pane(desk, host, next_pane.target, keep_focus);
                             }
                         });
@@ -1278,7 +1369,7 @@ fn mobile_single_pane_pager(
                 });
             }
         })
-        .child(view().flex_1().min_w(px(0.0)).min_h(px(0.0)).bind_translate_x(&translate_x).child(active_terminal))
+        .child(panes_stage)
         .child(minimap_overlay);
 
     let peek_map = stored(minimap);

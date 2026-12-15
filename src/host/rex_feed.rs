@@ -658,7 +658,21 @@ impl RexTerminalFeed {
     /// Records a mounted terminal's viewport cell capacity `(cols, rows)`, flushes any queued
     /// stream chunks, and returns whether the viewport changed and whether this Alton view
     /// currently owns sizing so the server PTY should resize to match the new viewport.
+    #[cfg_attr(not(test), allow(dead_code))]
     pub(crate) fn sized(&mut self, mount_id: u64, cols: u16, rows: u16) -> SizedOutcome {
+        self.sized_with_claim(mount_id, cols, rows, true)
+    }
+
+    /// Like [`Self::sized`], allowing offscreen pager neighbors to flush and render their live
+    /// snapshot (`allow_initial_claim = false`) without eagerly sending `Call::RexResize` to the
+    /// Rex server before the user actually navigates to that pane.
+    pub(crate) fn sized_with_claim(
+        &mut self,
+        mount_id: u64,
+        cols: u16,
+        rows: u16,
+        allow_initial_claim: bool,
+    ) -> SizedOutcome {
         let Some((key, is_active)) = self.panes.iter().find_map(|(k, p)| {
             p.mounted.as_ref().filter(|m| m.id == mount_id).map(|_| (k.clone(), self.active_target.as_ref() == Some(k)))
         }) else {
@@ -681,9 +695,15 @@ impl RexTerminalFeed {
         if prev_viewport == Some(next) {
             return SizedOutcome { resized: false, viewport_changed: false, needs_refresh, signals };
         }
-        // Fit on first layout. After another client resizes, wait for local input to reclaim sizing.
+        // Fit on first active layout. Offscreen pager neighbors stay passive until shown on screen
+        // or interacted with; after another client resizes, wait for local input to reclaim sizing.
         let previously_in_sync = prev_viewport.is_some() && pane.server_size == prev_viewport;
-        if (prev_viewport.is_none() || pane.claimed || previously_in_sync) && pane.server_size != Some(next) {
+        let should_claim = if allow_initial_claim {
+            prev_viewport.is_none() || pane.claimed || previously_in_sync
+        } else {
+            pane.claimed
+        };
+        if should_claim && pane.server_size != Some(next) {
             pane.claimed = true;
             return SizedOutcome { resized: true, viewport_changed: true, needs_refresh, signals };
         }
@@ -1308,6 +1328,25 @@ mod tests {
             // A subsequent resize APC to a different size from another client yields ownership.
             pane.record_server_size((100, 30), true);
             assert!(!pane.claimed, "foreign resize to a different size must yield claim");
+        });
+    }
+
+    #[test]
+    fn passive_neighbor_layout_records_viewport_without_claiming_server_pty() {
+        run_in_engine(|| {
+            let active = ("rex".to_owned(), "session:1".to_owned(), "block:active".to_owned());
+            let neighbor = ("rex".to_owned(), "session:1".to_owned(), "block:next".to_owned());
+            let mut feed = RexTerminalFeed::default();
+            feed.set_targets(Some(active.clone()), &[active, neighbor.clone()], false);
+            let mount_id = feed.mount(neighbor.clone(), component_ref::<Terminal>());
+
+            let sized = feed.sized_with_claim(mount_id, 90, 30, false);
+            assert!(!sized.resized, "offscreen neighbor layout must stay passive and not send RexResize");
+            assert!(sized.viewport_changed);
+            assert_eq!(feed.viewport_size_for(&neighbor), Some((90, 30)));
+
+            // Once the user navigates to the neighbor, claiming size fits it to the recorded viewport.
+            assert_eq!(feed.claim_size(&neighbor), Some((90, 30)));
         });
     }
 

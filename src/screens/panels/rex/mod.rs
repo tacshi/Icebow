@@ -534,21 +534,11 @@ impl Open {
     }
 
     fn visible_blocks_for(host: Host, target: &RexTarget) -> Vec<String> {
-        if !is_desktop() && !crate::ui::panes() {
-            return vec![target.block_id.clone()];
-        }
         host.rex_list().with_untracked(|list| {
             let Some(list) = list.as_ref() else {
                 return vec![target.block_id.clone()];
             };
-            let windows = session_windows(list, &target.host_id, &target.host_label, &target.session_id);
-            if let Some(win) = windows.into_iter().find(|w| w.contains_block(&target.block_id)) {
-                let ids: Vec<String> = win.panes.into_iter().map(|p| p.target.block_id).collect();
-                if !ids.is_empty() {
-                    return ids;
-                }
-            }
-            vec![target.block_id.clone()]
+            watched_blocks_for_list(list, target, is_desktop(), crate::ui::panes())
         })
     }
 
@@ -805,23 +795,11 @@ impl Open {
             let cur = self.active();
             let connected = cur.as_ref().is_some_and(|a| a.host().connected());
             let visible_blocks = match &cur {
-                Some(ActiveRex::Pane { host, target }) if connected => {
-                    if !is_desktop() && !crate::ui::panes() {
-                        vec![target.block_id.clone()]
-                    } else {
-                        host.rex_list().with(|list| {
-                            list.as_ref()
-                                .and_then(|list| {
-                                    session_windows(list, &target.host_id, &target.host_label, &target.session_id)
-                                        .into_iter()
-                                        .find(|w| w.contains_block(&target.block_id))
-                                        .map(|w| w.panes.into_iter().map(|p| p.target.block_id).collect::<Vec<_>>())
-                                })
-                                .filter(|ids| !ids.is_empty())
-                                .unwrap_or_else(|| vec![target.block_id.clone()])
-                        })
-                    }
-                }
+                Some(ActiveRex::Pane { host, target }) if connected => host.rex_list().with(|list| {
+                    list.as_ref()
+                        .map(|list| watched_blocks_for_list(list, target, is_desktop(), crate::ui::panes()))
+                        .unwrap_or_else(|| vec![target.block_id.clone()])
+                }),
                 _ => Vec::new(),
             };
             untracked(|| {
@@ -1479,6 +1457,58 @@ pub(super) fn session_panes(
         }
     }
     Vec::new()
+}
+
+/// Returns the ordered block IDs to keep live-watched for `target`:
+/// - Desktop: all panes in the active window.
+/// - Touch tablet (`!desktop && tablet_panes`): all panes in the active window plus the immediate
+///   previous and next windows so swiping horizontally reveals live, already-rendered panes.
+/// - Touch phone (`!desktop && !tablet_panes`): the active pane plus its immediate previous and
+///   next sibling panes in the session.
+pub(super) fn watched_blocks_for_list(
+    list: &RexListSnapshot,
+    target: &RexTarget,
+    desktop: bool,
+    tablet_panes: bool,
+) -> Vec<String> {
+    let mut out = vec![target.block_id.clone()];
+    let mut push_unique = |id: &str| {
+        if !id.is_empty() && !out.iter().any(|existing| existing == id) {
+            out.push(id.to_owned());
+        }
+    };
+    if !desktop && !tablet_panes {
+        let panes = session_panes(list, &target.host_id, &target.host_label, &target.session_id);
+        if let Some(idx) = panes.iter().position(|p| p.target.block_id == target.block_id) {
+            if idx > 0 {
+                push_unique(&panes[idx - 1].target.block_id);
+            }
+            if idx + 1 < panes.len() {
+                push_unique(&panes[idx + 1].target.block_id);
+            }
+        }
+        return out;
+    }
+
+    let windows = session_windows(list, &target.host_id, &target.host_label, &target.session_id);
+    if let Some(active_idx) = windows.iter().position(|w| w.contains_block(&target.block_id)) {
+        for pane in &windows[active_idx].panes {
+            push_unique(&pane.target.block_id);
+        }
+        if !desktop {
+            if active_idx > 0 {
+                for pane in &windows[active_idx - 1].panes {
+                    push_unique(&pane.target.block_id);
+                }
+            }
+            if active_idx + 1 < windows.len() {
+                for pane in &windows[active_idx + 1].panes {
+                    push_unique(&pane.target.block_id);
+                }
+            }
+        }
+    }
+    out
 }
 
 pub(super) fn pane_tab_base_title(row: &RexPaneRow) -> String {
