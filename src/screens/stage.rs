@@ -19,7 +19,7 @@ use crate::{
     },
     ui::{
         BASE, Corner, INSTANT, Icon, Ink, LineField, MARGIN, NavFocusable, SwipeRule, Type, across_width, arriving,
-        compact, corner, icon_of, ink, label, panes, room_above, room_below, small_icon_button, stage_moves,
+        compact, corner, icon_of, ink, label, panes, room_above, room_below, sized_icon_button, small, stage_moves,
         swipe_committed, swipe_exit, swipe_spring, wide_stage,
     },
 };
@@ -27,6 +27,26 @@ use crate::{
 const HEAD: f32 = 34.0;
 const GRIP: f32 = 6.0;
 const DOUBLE_TAP_MS: f64 = 400.0;
+
+fn stage_head_height() -> f32 {
+    if is_desktop() { HEAD } else { 44.0 }
+}
+
+fn stage_action_btn_size() -> f32 {
+    if is_desktop() { small() } else { 36.0 }
+}
+
+fn stage_action_btn_slop() -> f32 {
+    if is_desktop() { 0.0 } else { 4.0 }
+}
+
+fn stage_action_icon_size() -> f32 {
+    if is_desktop() { 16.0 } else { 18.0 }
+}
+
+fn stage_header_icon_button(glyph: Icon, name: impl Fn() -> SharedString + Copy + 'static) -> nsh_base::ButtonElement {
+    sized_icon_button(glyph, stage_action_icon_size(), stage_action_btn_size(), stage_action_btn_slop(), name)
+}
 
 fn animate_split() {
     if !reduce_motion() {
@@ -430,7 +450,7 @@ fn hand_back(whole: ElementRef, stage: Stage, field: LineField) {
 }
 
 fn fill_button(stage: Stage, focusable: impl Fn() -> bool + Copy + 'static) -> impl IntoElement {
-    let tool = |glyph: Icon, name: &'static str| small_icon_button(glyph, move || name.into());
+    let tool = |glyph: Icon, name: &'static str| stage_header_icon_button(glyph, move || name.into());
     dynamic(move || {
         let full = stage.is_full();
         let (glyph, name) = if full { (Icon::Shrink, "Back to a window") } else { (Icon::Expand, "Fill the window") };
@@ -457,7 +477,7 @@ fn close_button(
 ) -> impl IntoElement {
     let on_close = std::rc::Rc::new(on_close);
     let close_for_remote = std::rc::Rc::clone(&on_close);
-    small_icon_button(Icon::Close, label_text).on_press(move || on_close()).nav_focus_scoped_when(
+    stage_header_icon_button(Icon::Close, label_text).on_press(move || on_close()).nav_focus_scoped_when(
         NavZone::Stage,
         0,
         900,
@@ -482,6 +502,19 @@ fn switcher_bar(
 ) -> impl IntoElement {
     let open = move || shown.switcher_tabs(split_active());
     let primary = move || shown.primary();
+    let desktop = is_desktop();
+    let pill_h = if desktop { HEAD - 8.0 } else { 36.0 };
+    let pill_max_w = if desktop { 180.0 } else { 220.0 };
+    let tab_icon_size = if desktop { 12.0 } else { 15.0 };
+    let tab_text_type = if desktop { Type::Meta } else { Type::Step };
+    let close_size = if desktop { 20.0 } else { 32.0 };
+    let close_icon_size = if desktop { 14.0 } else { 16.0 };
+    let tab_v_slop = if desktop { 0.0 } else { 4.0 };
+    let close_slop = if desktop {
+        EdgeInsets::all(px(3.0))
+    } else {
+        EdgeInsets { top: px(6.0), right: px(4.0), bottom: px(6.0), left: px(2.0) }
+    };
     let pills = each(
         open,
         |id: &SurfaceId| id.clone(),
@@ -497,86 +530,101 @@ fn switcher_bar(
             let switch_remote = chosen.clone();
             let close_id = chosen.clone();
             let tab_test_id = format!("stage-tab-{}", chosen.as_str());
+            let close_test_id = format!("stage-tab-close-{}", chosen.as_str());
             let close_aria = spec
                 .as_ref()
                 .map(|s| s.close_label)
                 .unwrap_or_else(|| computed(|| SharedString::from("Close surface")));
             let order = 100_u16.saturating_add(idx.get_untracked().min(99) as u16);
-            crate::ui::pressable()
+            view()
                 .flex_row()
                 .flex_shrink_0()
                 .items_center()
-                .gap_1()
-                .h(px(HEAD - 8.0))
-                .max_w(px(180.0))
-                .overflow_hidden()
-                .pl_2()
-                .pr_1()
+                .h(px(pill_h))
+                .max_w(px(pill_max_w))
                 .rounded(|| corner(Corner::Small))
                 .transition_colors()
                 .duration(INSTANT)
-                .text_color(move || if selected.get() { theme().foreground } else { theme().muted_foreground })
-                .selected(move || selected.get())
                 .style_when(move || selected.get(), |s| s.bg(|| ink(Ink::Selection)))
-                .active(|s| s.bg(|| theme().border))
-                .hover(|s| s.text_color(|| theme().foreground))
-                .accessibility_label(move || Some(title.get()))
-                .test_id(&tab_test_id)
-                .on_press(move || stage.focus_surface(switch_to.clone()))
-                .nav_focus_scoped_when(NavZone::Stage, 0, order, false, focusable, move || {
-                    stage.focus_surface(switch_remote.clone());
-                    true
-                })
-                .child(view().flex_shrink_0().child(icon_of(move || glyph, 12.0)))
-                .child(label(move || title.get(), Type::Meta).number_of_lines(1).flex_shrink(1.0).min_w(px(0.0)))
                 .child(
-                    small_icon_button(Icon::Close, move || close_aria.get())
-                        .size(px(18.0))
-                        .flex_shrink_0()
-                        .hit_slop(EdgeInsets::all(px(if is_desktop() { 4.0 } else { 13.0 })))
+                    crate::ui::pressable()
+                        .flex_row()
+                        .flex_shrink(1.0)
+                        .min_w(px(0.0))
+                        .h_full()
+                        .items_center()
+                        .gap(px(if desktop { 4.0 } else { 6.0 }))
+                        .pl(px(if desktop { 8.0 } else { 10.0 }))
+                        .pr(px(if desktop { 4.0 } else { 6.0 }))
+                        .rounded(|| corner(Corner::Small))
+                        .hit_slop(EdgeInsets {
+                            top: px(tab_v_slop),
+                            right: px(0.0),
+                            bottom: px(tab_v_slop),
+                            left: px(0.0),
+                        })
+                        .transition_colors()
+                        .duration(INSTANT)
+                        .text_color(move || if selected.get() { theme().foreground } else { theme().muted_foreground })
+                        .role(AccessibilityRole::Tab)
+                        .selected(move || selected.get())
+                        .active(|s| s.bg(|| theme().border))
+                        .hover(|s| s.text_color(|| theme().foreground))
+                        .accessibility_label(move || Some(title.get()))
+                        .test_id(&tab_test_id)
+                        .on_press(move || stage.focus_surface(switch_to.clone()))
+                        .nav_focus_scoped_when(NavZone::Stage, 0, order, false, focusable, move || {
+                            stage.focus_surface(switch_remote.clone());
+                            true
+                        })
+                        .child(view().flex_shrink_0().child(icon_of(move || glyph, tab_icon_size)))
+                        .child(
+                            label(move || title.get(), tab_text_type)
+                                .number_of_lines(1)
+                                .flex_shrink(1.0)
+                                .min_w(px(0.0)),
+                        ),
+                )
+                .child(
+                    sized_icon_button(Icon::Close, close_icon_size, close_size, 0.0, move || close_aria.get())
+                        .hit_slop(close_slop)
+                        .mr(px(2.0))
+                        .test_id(&close_test_id)
                         .on_press(move || stage.close_surface(&close_id)),
                 )
         },
     );
-    let split_btn = when(
-        move || !split_active() && can_split() && stage.splittable_candidate().is_some(),
-        move || {
-            let do_split = move || {
-                if let Some(candidate) = untracked(|| stage.splittable_candidate()) {
-                    animate_split();
-                    stage.toggle_split_below(candidate);
-                }
-            };
-            small_icon_button(Icon::Stacked, || "Split below".into()).on_press(do_split).nav_focus_scoped_when(
-                NavZone::Stage,
-                0,
-                750,
-                false,
-                focusable,
-                move || {
-                    do_split();
-                    true
-                },
-            )
-        },
-    );
-    let unsplit_btn = when(split_active, move || {
-        let do_unsplit = move || {
-            animate_split();
-            stage.unsplit();
-        };
-        small_icon_button(Icon::Stacked, || "Unsplit panel".into()).on_press(do_unsplit).nav_focus_scoped_when(
-            NavZone::Stage,
-            0,
-            750,
-            false,
-            focusable,
+    let split_btn =
+        when(
+            move || !split_active() && can_split() && stage.splittable_candidate().is_some(),
             move || {
-                do_unsplit();
-                true
+                let do_split = move || {
+                    if let Some(candidate) = untracked(|| stage.splittable_candidate()) {
+                        animate_split();
+                        stage.toggle_split_below(candidate);
+                    }
+                };
+                stage_header_icon_button(Icon::Stacked, || "Split below".into())
+                    .on_press(do_split)
+                    .nav_focus_scoped_when(NavZone::Stage, 0, 750, false, focusable, move || {
+                        do_split();
+                        true
+                    })
             },
-        )
-    });
+        );
+    let unsplit_btn =
+        when(split_active, move || {
+            let do_unsplit = move || {
+                animate_split();
+                stage.unsplit();
+            };
+            stage_header_icon_button(Icon::Stacked, || "Unsplit panel".into())
+                .on_press(do_unsplit)
+                .nav_focus_scoped_when(NavZone::Stage, 0, 750, false, focusable, move || {
+                    do_unsplit();
+                    true
+                })
+        });
     let close_active = move || {
         if let Some(id) = untracked(|| stage.primary()) {
             stage.close_surface(&id);
@@ -603,19 +651,25 @@ fn switcher_bar(
         .flex_shrink_0()
         .items_center()
         .gap_1()
-        .h(px(HEAD))
-        .px_1p5()
+        .h(px(stage_head_height()))
+        .px(px(if desktop { 6.0 } else { 8.0 }))
         .bg(|| theme().muted.opacity(0.22))
         .border_b(px(1.0))
         .border_color(|| theme().border.opacity(0.6))
         .test_id("stage-switcher")
         .child(
+            // Keep taps active while Terminal or another input holds keyboard focus, and disable
+            // horizontal bounce so a short 2-3 tab strip never steals slightly sloppy touch taps.
             scroll()
                 .horizontal()
+                .bounces(false)
+                .scrollbar(false)
+                .keyboard_taps(KeyboardTaps::Always)
                 .flex_1()
                 .min_w(px(0.0))
+                .h_full()
                 .label("Stage surfaces")
-                .child(view().flex_row().items_center().gap_1().child(pills)),
+                .child(view().flex_row().items_center().h_full().gap(px(if desktop { 4.0 } else { 6.0 })).child(pills)),
         )
         .child(split_btn)
         .child(unsplit_btn)
@@ -746,7 +800,7 @@ fn surface_pane(
                                 animate_split();
                                 stage.unsplit();
                             };
-                            small_icon_button(Icon::Stacked, || "Unsplit panel".into())
+                            stage_header_icon_button(Icon::Stacked, || "Unsplit panel".into())
                                 .on_press(do_unsplit)
                                 .nav_focus_scoped_when(NavZone::Stage, 0, 700, false, header_focusable, move || {
                                     do_unsplit();
@@ -780,8 +834,8 @@ fn surface_pane(
                         .flex_shrink_0()
                         .items_center()
                         .gap_1()
-                        .h(px(HEAD))
-                        .px_1p5()
+                        .h(px(stage_head_height()))
+                        .px(px(if is_desktop() { 6.0 } else { 8.0 }))
                         .border_b(px(1.0))
                         .border_color(|| theme().border.opacity(0.6))
                         .style_when(move || !show_header(), |s| s.hidden())
@@ -1000,7 +1054,7 @@ fn docked_with(
         view()
             .absolute()
             .left(px(0.0))
-            .top(px(HEAD))
+            .top(px(stage_head_height()))
             .bottom(px(0.0))
             .w(px(22.0))
             .test_id("stage-close-swipe")
@@ -1270,7 +1324,7 @@ pub(crate) fn sheet(desk: Desk, field: LineField) -> impl IntoElement {
                 view()
                     .absolute()
                     .left(px(0.0))
-                    .top(px(HEAD))
+                    .top(px(stage_head_height()))
                     .bottom(px(0.0))
                     .w(px(4.0))
                     .pointer_events(PointerEvents::None)
@@ -1625,7 +1679,7 @@ mod tests {
         // Docked: terminal pane stays below the 24pt iPad status bar even before Overhead reports.
         let docked_body = app.screen().layout("id:test-surface-body")?.ok_or("docked body missing")?.bounds;
         assert!(
-            docked_body.origin.y.0 >= 24.0 + HEAD - 0.5,
+            docked_body.origin.y.0 >= 24.0 + 44.0 - 0.5,
             "docked tablet stage header must clear top safe area: {docked_body:?}"
         );
 
@@ -1634,8 +1688,119 @@ mod tests {
         app.wait_for("id:test-surface-body")?;
         let full_body = app.screen().layout("id:test-surface-body")?.ok_or("full body missing")?.bounds;
         assert!(
-            full_body.origin.y.0 >= 24.0 + HEAD - 0.5,
+            full_body.origin.y.0 >= 24.0 + 44.0 - 0.5,
             "fullscreen tablet stage header must clear top safe area: {full_body:?}"
+        );
+
+        let _ = std::fs::remove_dir_all(dir);
+        Ok(())
+    }
+
+    struct SecondTestSurface;
+
+    impl Surface for SecondTestSurface {
+        fn spec(&self) -> SurfaceSpec {
+            SurfaceSpec {
+                id: SurfaceId::github(),
+                scope: SurfaceScope::Host,
+                title: computed(|| SharedString::from("PR #465")),
+                close_label: computed(|| SharedString::from("Close pull request")),
+                icon: Icon::PullRequest,
+                symbol: "arrow.triangle.pull",
+                min_width: 400.0,
+                can_split_bottom: false,
+                keep_alive: false,
+                available: computed(|| true),
+                badge: computed(|| None),
+            }
+        }
+
+        fn body(&self, _ctx: SurfaceContext) -> AnyElement {
+            view().flex_1().test_id("second-surface-body").child(label("PR body", Type::Body)).into_element()
+        }
+    }
+
+    #[test]
+    fn tablet_stage_switcher_tabs_are_tappable_and_closable() -> Result<(), String> {
+        static ACTIVE: AtomicBool = AtomicBool::new(false);
+        ACTIVE.store(false, Ordering::SeqCst);
+        let dir = std::env::temp_dir().join(format!("alton-stage-switcher-test-{}", std::process::id()));
+
+        #[component]
+        fn SwitcherBench() -> impl IntoElement {
+            let dir = std::env::temp_dir().join(format!("alton-stage-switcher-test-{}", std::process::id()));
+            let prefs = Prefs::start(dir);
+            let glancing = signal(false);
+            let stage = Stage::new(prefs, glancing);
+            stage.register(TestSurface(&ACTIVE));
+            stage.register(SecondTestSurface);
+            stage.open(SurfaceId::terminal());
+            stage.open(SurfaceId::github());
+            stage.focus_surface(SurfaceId::terminal());
+            let field = LineField::default();
+
+            let beside = view().flex_1().min_w(px(0.0)).test_id("beside").child(
+                nsh_base::button()
+                    .test_id("open-pr")
+                    .on_press(move || {
+                        stage.open(SurfaceId::github());
+                        stage.focus_surface(SurfaceId::terminal());
+                    })
+                    .child(label("Open PR", Type::Body)),
+            );
+            view().flex_1().flex_row().min_h(px(0.0)).child(beside).child(docked_with(
+                stage,
+                move || glancing.get(),
+                || true,
+                field,
+            ))
+        }
+
+        let mut config = EngineConfig::new(Root::of::<SwitcherBench>());
+        config.environment.os = Os::Ios;
+        config.environment.safe_area = EdgeInsets { top: px(24.0), right: px(0.0), bottom: px(20.0), left: px(0.0) };
+        config.viewport = Size::new(Points(1180.0), Points(820.0));
+        let mut app = Headless::start(config).map_err(|e| e.to_string())?;
+        app.wait_for("id:stage-switcher")?;
+        let switcher = app.screen().layout("id:stage-switcher")?.ok_or("switcher missing")?.bounds;
+        let term_tab = app.screen().layout("id:stage-tab-terminal")?.ok_or("term tab missing")?.bounds;
+        let gh_tab = app.screen().layout("id:stage-tab-github")?.ok_or("gh tab missing")?.bounds;
+        let gh_close = app.screen().layout("id:stage-tab-close-github")?.ok_or("gh close missing")?.bounds;
+
+        // Touch switcher bar and tab targets match Rex's 44pt header / 36pt pill touch ergonomics.
+        assert!((switcher.size.height.0 - 44.0).abs() <= 0.5, "tablet switcher bar should be 44pt tall: {switcher:?}");
+        assert!((term_tab.size.height.0 - 36.0).abs() <= 0.5, "tablet terminal tab should be 36pt tall: {term_tab:?}");
+        assert!((gh_tab.size.height.0 - 36.0).abs() <= 0.5, "tablet PR tab should be 36pt tall: {gh_tab:?}");
+        assert!(
+            gh_close.size.width.0 >= 31.5 && gh_close.size.height.0 >= 31.5,
+            "tablet PR tab close button should be generously sized: {gh_close:?}"
+        );
+        assert!(
+            gh_close.origin.x.0 >= gh_tab.origin.x.0 + gh_tab.size.width.0 - 0.5,
+            "tab close button must sit beside the tab trigger without overlapping it: tab={gh_tab:?}, close={gh_close:?}"
+        );
+
+        // Tapping the PR tab focuses it and shows its body.
+        app.press("id:stage-tab-github")?;
+        app.wait_for("id:second-surface-body")?;
+
+        // Tapping the PR tab's close button closes it and collapses the switcher back to Terminal.
+        app.press("id:stage-tab-close-github")?;
+        app.wait_for("id:test-surface-body")?;
+        assert!(
+            app.screen().layout("id:stage-switcher")?.is_none(),
+            "closing the second surface collapses the switcher bar"
+        );
+        assert!(app.screen().layout("id:second-surface-body")?.is_none(), "closed PR surface body is no longer shown");
+
+        // Reopen PR as an inactive tab beside Terminal and close it directly without focusing it first.
+        app.press("id:open-pr")?;
+        app.wait_for("id:stage-tab-close-github")?;
+        app.press("id:stage-tab-close-github")?;
+        app.wait_for("id:test-surface-body")?;
+        assert!(
+            app.screen().layout("id:stage-switcher")?.is_none(),
+            "closing an inactive PR tab removes it and collapses the switcher bar"
         );
 
         let _ = std::fs::remove_dir_all(dir);
