@@ -304,6 +304,19 @@ impl Desk {
                 }
             }
         });
+        effect(move || {
+            let epoch = desk.client_tsnet.network_epoch();
+            if epoch > 0 {
+                for host in untracked(|| desk.hosts()) {
+                    if host.elsewhere() {
+                        if !untracked(|| host.connected()) {
+                            host.arm_offline_grace();
+                        }
+                        host.reconnect();
+                    }
+                }
+            }
+        });
         desk.watch_role_invocations();
         desk.watch_drafts();
         desk.watch_shared_config();

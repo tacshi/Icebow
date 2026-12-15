@@ -278,3 +278,46 @@ func TestWatchLoopSkipsInteractiveLoginWhenAuthURLPresentOrAuthKeySet(t *testing
 		})
 	}
 }
+
+func TestRunNetworkChangeSequenceOrdersNetMonBeforeRebindAndStatus(t *testing.T) {
+	var order []string
+	runNetworkChangeSequence(
+		context.Background(),
+		func(context.Context) { order = append(order, "netmon") },
+		func() { order = append(order, "rebind") },
+		func() { order = append(order, "restun") },
+		func(context.Context) { order = append(order, "status") },
+	)
+	want := []string{"netmon", "rebind", "restun", "status"}
+	if len(order) != len(want) {
+		t.Fatalf("unexpected step count: got %v, want %v", order, want)
+	}
+	for i := range want {
+		if order[i] != want[i] {
+			t.Fatalf("unexpected order at %d: got %v, want %v", i, order, want)
+		}
+	}
+}
+
+func TestRunNetworkChangeSequenceStopsWhenCancelled(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	var rebindCalled, statusCalled bool
+	runNetworkChangeSequence(
+		ctx,
+		func(context.Context) { cancel() },
+		func() { rebindCalled = true },
+		func() {},
+		func(context.Context) { statusCalled = true },
+	)
+	if rebindCalled || statusCalled {
+		t.Fatalf("cancelled context must skip rebind (%v) and status (%v)", rebindCalled, statusCalled)
+	}
+}
+
+func TestControllerHandlesNetworkChangeOp(t *testing.T) {
+	ctrl := NewTestController(io.Discard, nil)
+	resp := ctrl.handle(ControlRequest{ID: 42, Op: "network_change"})
+	if !resp.OK || resp.ID != 42 {
+		t.Fatalf("unexpected network_change response: %+v", resp)
+	}
+}

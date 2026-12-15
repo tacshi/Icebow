@@ -337,6 +337,11 @@ func (c *Controller) handle(req ControlRequest) ControlResponse {
 			_ = c.node.Stop()
 		}
 		return ControlResponse{ID: req.ID, OK: true}
+	case "network_change":
+		if c.node != nil {
+			c.node.NetworkChange(context.Background())
+		}
+		return ControlResponse{ID: req.ID, OK: true}
 	default:
 		return ControlResponse{ID: req.ID, OK: false, Error: fmt.Sprintf("unknown op %q", req.Op)}
 	}

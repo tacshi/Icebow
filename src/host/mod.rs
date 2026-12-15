@@ -383,13 +383,18 @@ fn handle_lifecycle(host: Host, client: Stored<Client>, away: Stored<bool>, behi
             host.flush_cache_now();
         }
         Lifecycle::Active => {
-            if away.replace(false) {
+            let woke_from_background = away.replace(false);
+            if woke_from_background {
                 if !untracked(|| host.connected()) {
                     host.arm_offline_grace();
                 }
                 client.with(|client| client.awake());
             }
             if behind.replace(false) {
+                if !woke_from_background && !untracked(|| host.connected()) {
+                    host.arm_offline_grace();
+                    client.with(|client| client.awake());
+                }
                 client.with(|client| client.ask(Call::InFront {}));
             }
         }

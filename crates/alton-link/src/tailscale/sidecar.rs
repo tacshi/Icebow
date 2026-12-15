@@ -902,8 +902,31 @@ impl TsnetSupervisor {
         self.start_locked(&mut slot, cfg, None, listen).await
     }
 
-    /// Nudges the supervisor on foreground resume / network change (no-op on desktop sidecar).
-    pub async fn network_change(&self) {}
+    /// Nudges `alton-tsnet` on wake / OS network route changes so magicsock rebinds and refreshes
+    /// DERP connections synchronously.
+    pub async fn network_change(&self) {
+        let slot = self.running.lock().await;
+        if let Some(running) = slot.as_ref() {
+            let _ = running
+                .request(ControlReq {
+                    id: 0,
+                    op: "network_change",
+                    state_dir: None,
+                    hostname: None,
+                    control_url: None,
+                    auth_key: None,
+                    dial_listen: None,
+                    dial_token: None,
+                    alton_port: None,
+                    port: None,
+                    forward_addr: None,
+                    forward_token: None,
+                    allowed_targets: None,
+                    denied_pids: None,
+                })
+                .await;
+        }
+    }
 
     /// Logs out from the tailnet, wipes persisted `state/`, and stops `alton-tsnet`.
     pub async fn logout(&self) -> Result<()> {
@@ -999,6 +1022,10 @@ impl TsnetSupervisor {
         let _ = std::fs::remove_file(dial_sock_path(&self.root_home));
     }
 }
+
+/// Desktop sidecar nudging is driven explicitly via [`TsnetSupervisor::network_change`];
+/// dial-failure auto-nudging is mobile-only.
+pub(crate) async fn nudge_on_dial_failure() {}
 
 fn detected_machine_name() -> Option<String> {
     if let Ok(name) = std::env::var("COMPUTERNAME")

@@ -458,6 +458,35 @@ pub(crate) async fn cached_client_endpoint(key: SecretKey, relays: &Relays) -> R
     Ok(fresh)
 }
 
+/// Nudges all cached client [`Endpoint`]s after an OS network route transition (e.g., Wi-Fi <-> 5G),
+/// closing any public/custom-relay endpoint whose relay connection dropped so subsequent dials bind
+/// cleanly on the new route.
+pub(crate) async fn nudge_client_endpoints() {
+    let entries: Vec<(([u8; 32], String), Endpoint)> = {
+        let pool = client_endpoint_pool().lock().unwrap_or_else(|e| e.into_inner());
+        pool.iter().map(|(k, ep)| (k.clone(), ep.clone())).collect()
+    };
+    for (cache_key, ep) in entries {
+        if ep.is_closed() {
+            let mut pool = client_endpoint_pool().lock().unwrap_or_else(|e| e.into_inner());
+            pool.remove(&cache_key);
+            continue;
+        }
+        let uses_relay = cache_key.1 != "off" && cache_key.1 != "tailscale";
+        if uses_relay && !has_connected_relay(&ep) {
+            let removed = {
+                let mut pool = client_endpoint_pool().lock().unwrap_or_else(|e| e.into_inner());
+                pool.remove(&cache_key)
+            };
+            if let Some(dead) = removed {
+                dead.close().await;
+            }
+        } else {
+            ep.network_change().await;
+        }
+    }
+}
+
 /// Nudges a cached client [`Endpoint`] after a failed dial; if its configured relay is disconnected,
 /// evicts and awaits `close()` synchronously so the next retry binds cleanly without overlapping two
 /// same-key relay registrations.

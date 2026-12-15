@@ -12,15 +12,40 @@ use std::{
 };
 
 use alton_proto::{EmbeddedTailscaleState, EmbeddedTailscaleStatus, TailscaleLoginRequest};
-use nsh_core::{platform::Lifecycle, prelude::*};
+use nsh_core::{
+    platform::{Lifecycle, NetworkKind},
+    prelude::*,
+};
 
 #[derive(Clone, Copy)]
 pub(crate) struct ClientTsnet {
     home: Stored<PathBuf>,
     supervisor: Stored<Arc<alton_link::TsnetSupervisor>>,
     status: Signal<EmbeddedTailscaleStatus>,
+    network_epoch: Signal<u64>,
     client_owned: Stored<Arc<AtomicBool>>,
     op_gen: Stored<Arc<AtomicU64>>,
+}
+
+fn should_recover_network_route(prev: Option<NetworkKind>, next: NetworkKind) -> bool {
+    let Some(before) = prev else {
+        return false;
+    };
+    if before == NetworkKind::Unknown || matches!(next, NetworkKind::Unknown | NetworkKind::None) {
+        return false;
+    }
+    before != next
+}
+
+fn should_nudge_tsnet(st: &EmbeddedTailscaleStatus) -> bool {
+    st.enabled
+        && matches!(
+            st.state,
+            EmbeddedTailscaleState::Starting
+                | EmbeddedTailscaleState::Running
+                | EmbeddedTailscaleState::NeedsLogin
+                | EmbeddedTailscaleState::NeedsMachineAuth
+        )
 }
 
 impl ClientTsnet {
@@ -32,10 +57,15 @@ impl ClientTsnet {
         let client_owned = Arc::new(AtomicBool::new(!local_host_on));
         let op_gen = Arc::new(AtomicU64::new(1));
         let resuming = Arc::new(AtomicBool::new(false));
+        let pending_again = Arc::new(AtomicBool::new(false));
+        let pending_tsnet = Arc::new(AtomicBool::new(false));
+        let (net_tx, mut net_rx) = tokio::sync::watch::channel(0_u64);
+        let net_tx = Arc::new(net_tx);
         let this = Self {
             home: stored(home.clone()),
             supervisor: stored(supervisor.clone()),
             status: signal(initial),
+            network_epoch: signal(0),
             client_owned: stored(client_owned),
             op_gen: stored(op_gen),
         };
@@ -60,15 +90,91 @@ impl ClientTsnet {
             }
         }));
 
+        // Single writer to `network_epoch`: bumps after `tsnet` + `iroh` finish rebinding.
+        let epoch_sig = this.network_epoch;
+        drop(spawn(async move {
+            loop {
+                let changed = crate::host::off_thread(move || {
+                    let mut rx = net_rx;
+                    let ok = alton_link::block_on_link(rx.changed()).is_ok();
+                    let next = *rx.borrow_and_update();
+                    ok.then_some((rx, next))
+                })
+                .await;
+                let Some((next_rx, next_epoch)) = changed.flatten() else {
+                    break;
+                };
+                net_rx = next_rx;
+                epoch_sig.set(next_epoch);
+            }
+        }));
+
         if !local_host_on && saved_cfg.enabled && alton_link::is_tsnet_available() {
             this.launch_client(saved_cfg, None, false);
         }
 
-        // On iOS/Android, OS suspension freezes in-process sockets; nudge `tsnet` when returning
-        // to the foreground so tunnels recover promptly without requiring the Tailscale app.
+        let trigger_recovery = {
+            let sup = supervisor;
+            Arc::new(move |nudge_tsnet: bool| {
+                if nudge_tsnet {
+                    pending_tsnet.store(true, Ordering::Release);
+                }
+                if resuming.swap(true, Ordering::AcqRel) {
+                    pending_again.store(true, Ordering::Release);
+                    return;
+                }
+                let sup = sup.clone();
+                let resuming = resuming.clone();
+                let pending_again = pending_again.clone();
+                let pending_tsnet = pending_tsnet.clone();
+                let net_tx = net_tx.clone();
+                alton_link::spawn_on_link(async move {
+                    loop {
+                        pending_again.store(false, Ordering::Release);
+                        let do_tsnet = pending_tsnet.swap(false, Ordering::AcqRel);
+                        if do_tsnet {
+                            sup.network_change().await;
+                        }
+                        alton_link::network_changed().await;
+                        net_tx.send_modify(|v| *v = v.wrapping_add(1));
+                        if !pending_again.swap(false, Ordering::AcqRel) {
+                            resuming.store(false, Ordering::Release);
+                            if pending_again.swap(false, Ordering::AcqRel) && !resuming.swap(true, Ordering::AcqRel) {
+                                continue;
+                            }
+                            break;
+                        }
+                    }
+                });
+            })
+        };
+
+        // Observe OS network route transitions (e.g. Wi-Fi <-> 5G or offline -> online) so `tsnet`
+        // and cached `iroh` endpoints rebind immediately and hosts reconnect on the fresh route.
+        {
+            let last_kind = stored(None::<NetworkKind>);
+            let trigger = trigger_recovery.clone();
+            effect(move || {
+                let kind = network().kind;
+                let prev = last_kind.with(|seen| {
+                    let before = *seen;
+                    if kind != NetworkKind::Unknown {
+                        *seen = Some(kind);
+                    }
+                    before
+                });
+                if should_recover_network_route(prev, kind) {
+                    let st = untracked(|| status_sig.get());
+                    trigger(should_nudge_tsnet(&st));
+                }
+            });
+        }
+
+        // On iOS/Android, OS suspension freezes in-process sockets; nudge `tsnet` and `iroh` when
+        // returning to the foreground so tunnels recover promptly before reconnecting hosts.
         if cfg!(any(target_os = "ios", target_os = "android")) {
             let was_away = stored(false);
-            let sup_for_resume = supervisor;
+            let trigger = trigger_recovery;
             effect(move || match lifecycle() {
                 Lifecycle::Background | Lifecycle::Inactive => {
                     was_away.replace(true);
@@ -77,21 +183,7 @@ impl ClientTsnet {
                     if was_away.with(|away| *away) {
                         was_away.replace(false);
                         let st = untracked(|| status_sig.get());
-                        let should_nudge = st.enabled
-                            && matches!(
-                                st.state,
-                                EmbeddedTailscaleState::Running
-                                    | EmbeddedTailscaleState::NeedsLogin
-                                    | EmbeddedTailscaleState::NeedsMachineAuth
-                            );
-                        if should_nudge && !resuming.swap(true, Ordering::AcqRel) {
-                            let sup = sup_for_resume.clone();
-                            let flag = resuming.clone();
-                            alton_link::spawn_on_link(async move {
-                                sup.network_change().await;
-                                flag.store(false, Ordering::Release);
-                            });
-                        }
+                        trigger(should_nudge_tsnet(&st));
                     }
                 }
             });
@@ -102,6 +194,10 @@ impl ClientTsnet {
 
     pub(crate) fn status(self) -> EmbeddedTailscaleStatus {
         self.status.get()
+    }
+
+    pub(crate) fn network_epoch(self) -> u64 {
+        self.network_epoch.get()
     }
 
     pub(crate) fn sync_allowed_targets(self) {
@@ -244,4 +340,24 @@ fn collect_client_tsnet_targets(home: &Path) -> Vec<String> {
         }
     }
     targets
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn route_recovery_triggers_on_online_interface_switch_and_reconnect_not_initial_or_offline() {
+        assert!(!should_recover_network_route(None, NetworkKind::Wifi));
+        assert!(!should_recover_network_route(Some(NetworkKind::Unknown), NetworkKind::Wifi));
+        assert!(!should_recover_network_route(Some(NetworkKind::Wifi), NetworkKind::Wifi));
+        assert!(!should_recover_network_route(Some(NetworkKind::Wifi), NetworkKind::None));
+        assert!(!should_recover_network_route(Some(NetworkKind::Cellular), NetworkKind::Unknown));
+
+        assert!(should_recover_network_route(Some(NetworkKind::Wifi), NetworkKind::Cellular));
+        assert!(should_recover_network_route(Some(NetworkKind::Cellular), NetworkKind::Wifi));
+        assert!(should_recover_network_route(Some(NetworkKind::None), NetworkKind::Cellular));
+        assert!(should_recover_network_route(Some(NetworkKind::None), NetworkKind::Wifi));
+        assert!(should_recover_network_route(Some(NetworkKind::Wired), NetworkKind::Wifi));
+    }
 }

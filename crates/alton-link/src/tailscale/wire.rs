@@ -709,4 +709,44 @@ mod tests {
 
         client_conn.close(b"done");
     }
+
+    #[tokio::test]
+    async fn large_payload_above_two_megabytes_streams_cleanly_over_tsnet_yamux() {
+        let host_key = SecretKey::generate();
+        let device_key = SecretKey::generate();
+        let (client_io, server_io) = tokio::io::duplex(64 * 1024);
+
+        let (client_conn, server_conn) = tokio::try_join!(
+            connect_mtls_yamux(client_io, &device_key, host_key.public(), None),
+            accept_mtls_yamux(server_io, &host_key, None),
+        )
+        .unwrap();
+
+        let payload: Vec<u8> = (0..(2 * 1024 * 1024 + 4096)).map(|i| (i % 251) as u8).collect();
+        let expected = payload.clone();
+
+        let srv = server_conn.clone();
+        let sender = tokio::spawn(async move {
+            let (mut s, mut r) = srv.accept_bi().await.unwrap();
+            let mut req = [0u8; 4];
+            r.read_exact(&mut req).await.unwrap();
+            assert_eq!(&req, b"snap");
+            s.write_all(&payload).await.unwrap();
+            s.finish().await.unwrap();
+        });
+
+        let (mut cs, mut cr) = client_conn.open_bi().await.unwrap();
+        cs.write_all(b"snap").await.unwrap();
+        cs.flush().await.unwrap();
+        let mut got = Vec::with_capacity(expected.len());
+        tokio::time::timeout(Duration::from_secs(5), cr.read_to_end(&mut got))
+            .await
+            .expect("2+ MiB snapshot transfer must not stall in yamux")
+            .unwrap();
+        sender.await.unwrap();
+        assert_eq!(got.len(), expected.len());
+        assert_eq!(got, expected);
+
+        client_conn.close(b"done");
+    }
 }

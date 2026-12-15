@@ -34,6 +34,46 @@ pub enum DialError {
     Device(String),
 }
 
+/// Cooperative cancellation token for an in-flight [`dial_until`] call (e.g. when the OS switches
+/// network routes or the client closes while waiting on stale sockets).
+#[derive(Clone, Default)]
+pub struct DialCancel {
+    cancelled: std::sync::Arc<std::sync::atomic::AtomicBool>,
+    notify: std::sync::Arc<tokio::sync::Notify>,
+}
+
+impl DialCancel {
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    pub fn cancel(&self) {
+        self.cancelled.store(true, std::sync::atomic::Ordering::Release);
+        self.notify.notify_waiters();
+    }
+
+    pub fn is_cancelled(&self) -> bool {
+        self.cancelled.load(std::sync::atomic::Ordering::Acquire)
+    }
+
+    async fn cancelled(&self) {
+        loop {
+            let notified = self.notify.notified();
+            if self.is_cancelled() {
+                return;
+            }
+            notified.await;
+        }
+    }
+}
+
+async fn wait_cancelled(cancel: Option<&DialCancel>) {
+    match cancel {
+        Some(c) => c.cancelled().await,
+        None => std::future::pending().await,
+    }
+}
+
 struct Dialed {
     ep_index: Option<usize>,
     connection: LinkConn,
@@ -196,17 +236,26 @@ async fn open_client_endpoint(
 async fn await_race_winner(
     race: &mut tokio::task::JoinSet<anyhow::Result<Dialed>>,
     budget: Duration,
+    cancel: Option<&DialCancel>,
 ) -> Option<Dialed> {
-    let deadline = Instant::now() + budget;
+    let deadline = tokio::time::Instant::from_std(Instant::now() + budget);
     while !race.is_empty() {
-        let Ok(joined) = tokio::time::timeout_at(tokio::time::Instant::from_std(deadline), race.join_next()).await
-        else {
+        if cancel.is_some_and(DialCancel::is_cancelled) {
             return None;
-        };
-        match joined {
-            Some(Ok(Ok(dialed))) => return Some(dialed),
-            Some(_) => {}
-            None => return None,
+        }
+        tokio::select! {
+            biased;
+            () = wait_cancelled(cancel) => return None,
+            joined = tokio::time::timeout_at(deadline, race.join_next()) => {
+                let Ok(joined) = joined else {
+                    return None;
+                };
+                match joined {
+                    Some(Ok(Ok(dialed))) => return Some(dialed),
+                    Some(_) => {}
+                    None => return None,
+                }
+            }
         }
     }
     None
@@ -227,7 +276,13 @@ fn detach_close_all_except(endpoints: Vec<(usize, iroh::Endpoint)>, keep: Option
 }
 
 pub fn dial(home: &Path) -> Result<Line, DialError> {
-    dial_with_options(home, DialOptions::production(), nearby::look_host)
+    dial_with_options(home, DialOptions::production(), nearby::look_host, None)
+}
+
+/// Dials a paired host just like [`dial`], but aborts promptly with [`DialError::Unreachable`] if
+/// `cancel` is triggered while waiting on stale routes.
+pub fn dial_until(home: &Path, cancel: &DialCancel) -> Result<Line, DialError> {
+    dial_with_options(home, DialOptions::production(), nearby::look_host, Some(cancel.clone()))
 }
 
 #[cfg(test)]
@@ -246,13 +301,21 @@ where
     options.discovery_head_start = fallback_patience.min(DISCOVERY_HEAD_START);
     options.fallback_patience = fallback_patience;
     options.allow_public_upgrade = allow_public_upgrade;
-    dial_with_options(home, options, discover_lan)
+    dial_with_options(home, options, discover_lan, None)
 }
 
-fn dial_with_options<F>(home: &Path, options: DialOptions, discover_lan: F) -> Result<Line, DialError>
+fn dial_with_options<F>(
+    home: &Path,
+    options: DialOptions,
+    discover_lan: F,
+    cancel: Option<DialCancel>,
+) -> Result<Line, DialError>
 where
     F: FnOnce(&HostId) -> Option<Vec<String>> + Send + 'static,
 {
+    if cancel.as_ref().is_some_and(DialCancel::is_cancelled) {
+        return Err(DialError::Unreachable);
+    }
     let paired = kept::paired_host(home).ok_or(DialError::Unpaired)?;
     let (host, reach) = (paired.host.clone(), paired.reach.clone());
     let key = identity(&home.join("device.key")).map_err(|why| DialError::Device(format!("{why:#}")))?;
@@ -322,6 +385,7 @@ where
         loop {
             tokio::select! {
                 biased;
+                () = wait_cancelled(cancel.as_ref()) => break,
                 res = race.join_next(), if !race.is_empty() => {
                     if let Some(Ok(Ok(dialed))) = res {
                         winner = Some(dialed);
@@ -350,18 +414,33 @@ where
         }
 
         let mut upgraded_public_ep: Option<(usize, iroh::Endpoint)> = None;
-        if winner.is_none() {
+        if winner.is_none() && !cancel.as_ref().is_some_and(DialCancel::is_cancelled) {
             // If the concurrent local daemon peer bridge is still opening (e.g. slow WAN relay),
             // let it finish briefly before launching the full fallback race.
-            if bridge_pending
-                && let Ok(Ok(Some(bridged))) = tokio::time::timeout(Duration::from_secs(2), &mut bridge_task).await
-            {
-                race.abort_all();
-                if ephemeral_eps {
-                    let opened = std::mem::take(&mut *endpoints.lock().unwrap_or_else(|e| e.into_inner()));
-                    let _ = detach_close_all_except(opened, None);
+            if bridge_pending {
+                let bridged = tokio::select! {
+                    biased;
+                    () = wait_cancelled(cancel.as_ref()) => None,
+                    res = tokio::time::timeout(Duration::from_secs(2), &mut bridge_task) => {
+                        res.ok().and_then(Result::ok).flatten()
+                    }
+                };
+                if let Some(bridged) = bridged {
+                    race.abort_all();
+                    if ephemeral_eps {
+                        let opened = std::mem::take(&mut *endpoints.lock().unwrap_or_else(|e| e.into_inner()));
+                        let _ = detach_close_all_except(opened, None);
+                    }
+                    return Ok(bridged);
                 }
-                return Ok(bridged);
+                if cancel.as_ref().is_some_and(DialCancel::is_cancelled) {
+                    race.abort_all();
+                    if ephemeral_eps {
+                        let opened = std::mem::take(&mut *endpoints.lock().unwrap_or_else(|e| e.into_inner()));
+                        let _ = detach_close_all_except(opened, None);
+                    }
+                    return Err(DialError::Unreachable);
+                }
             }
 
             let fallback_started = Instant::now();
@@ -418,12 +497,13 @@ where
             }
 
             let stage_a_budget = options.discovery_head_start.min(options.fallback_patience);
-            winner = await_race_winner(&mut race, stage_a_budget).await;
+            winner = await_race_winner(&mut race, stage_a_budget, cancel.as_ref()).await;
 
             // Stage B: if Pkarr/DNS is blocked or delayed across networks, inject alternate public
             // relay candidates onto the SAME single public `Endpoint` (`RemoteStateActor` Multipath)
             // so hung relays never serialize setup AND `SameEndpointIdConnected` never evicts our key.
             if winner.is_none()
+                && !cancel.as_ref().is_some_and(DialCancel::is_cancelled)
                 && can_use_public_fallback
                 && let Some((pub_slot, pub_ep)) = &upgraded_public_ep
             {
@@ -438,10 +518,10 @@ where
                 }
             }
 
-            if winner.is_none() {
+            if winner.is_none() && !cancel.as_ref().is_some_and(DialCancel::is_cancelled) {
                 let remaining = options.fallback_patience.saturating_sub(fallback_started.elapsed());
                 if !remaining.is_zero() {
-                    winner = await_race_winner(&mut race, remaining).await;
+                    winner = await_race_winner(&mut race, remaining, cancel.as_ref()).await;
                 }
             }
         }
@@ -451,13 +531,19 @@ where
         let Some(dialed) = winner else {
             if ephemeral_eps {
                 let _ = detach_close_all_except(opened, None);
-            } else {
+            } else if !cancel.as_ref().is_some_and(DialCancel::is_cancelled) {
                 recover_client_endpoint(&key, &relays, &primary_ep).await;
                 if let Some((slot, pub_ep)) = &upgraded_public_ep
                     && *slot != 0
                 {
                     recover_client_endpoint(&key, &Relays::Public, pub_ep).await;
                 }
+                if has_tsnet {
+                    tailscale::nudge_on_dial_failure().await;
+                }
+            }
+            if cancel.as_ref().is_some_and(DialCancel::is_cancelled) {
+                return Err(DialError::Unreachable);
             }
             let bridge_home = home_owned.clone();
             let bridge_host = host_for_clear.clone();
@@ -784,6 +870,7 @@ mod tests {
                 relay_only: true,
             },
             |_| None,
+            None,
         )
         .expect("fresh discovery endpoint resolves live relay across networks");
         let mut buf = Vec::new();
@@ -814,6 +901,7 @@ mod tests {
                 relay_only: true,
             },
             |_| None,
+            None,
         )
         .expect("per-relay sweep recovers when Pkarr/DNS is blocked");
         buf.clear();
@@ -914,6 +1002,7 @@ mod tests {
                 relay_only: true,
             },
             |_| None,
+            None,
         )
         .expect("live relay wins despite hung relays ahead of it");
         let dial_elapsed = started.elapsed();
@@ -1010,6 +1099,7 @@ mod tests {
                 relay_only: true,
             },
             |_| None,
+            None,
         )
         .expect("slow relay dial succeeds");
         let mut got = Vec::new();
@@ -1030,5 +1120,46 @@ mod tests {
         });
         let _ = std::fs::remove_dir_all(&host_dir);
         let _ = std::fs::remove_dir_all(&client_dir);
+    }
+
+    #[test]
+    fn dial_until_aborts_stalled_dial_promptly_when_cancelled() {
+        let client_dir = folder("cancel-dial");
+        let _ = device_of(&client_dir).unwrap();
+        let fake_host = HostId(iroh::SecretKey::generate().public().to_string());
+        // RFC 5737 TEST-NET-1 blackhole IP forces dial to wait out head_start + fallback_patience.
+        keep(&client_dir, &fake_host, &["192.0.2.1:55399".to_owned()]).unwrap();
+
+        let cancel = DialCancel::new();
+        let trigger = cancel.clone();
+        std::thread::spawn(move || {
+            std::thread::sleep(Duration::from_millis(120));
+            trigger.cancel();
+        });
+
+        let started = Instant::now();
+        let res = dial_with_options(
+            &client_dir,
+            DialOptions {
+                head_start: Duration::from_secs(5),
+                discovery_head_start: Duration::from_secs(5),
+                fallback_patience: Duration::from_secs(10),
+                allow_public_upgrade: false,
+                relay_pool: Vec::new(),
+                test_relay_map: None,
+                test_lookup: None,
+                relay_only: false,
+            },
+            |_| None,
+            Some(cancel),
+        );
+        let elapsed = started.elapsed();
+        let _ = std::fs::remove_dir_all(&client_dir);
+
+        assert_eq!(res.err(), Some(DialError::Unreachable));
+        assert!(
+            elapsed < Duration::from_secs(2),
+            "cancelled dial must abort promptly instead of waiting 15s (took {elapsed:?})"
+        );
     }
 }
