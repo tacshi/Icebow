@@ -44,9 +44,9 @@ pub(crate) struct Said {
     pub text: SharedString,
     pub about: Vec<Quote>,
     pub from: Option<SharedString>,
-    pub pictures: Vec<Picture>,
+    pub pictures: Vec<SentPicture>,
     /// The files and folders sent with it that are not pictures: shown by their names.
-    pub files: Vec<HandedFile>,
+    pub files: Vec<SentFile>,
     pub mentions: Vec<Mention>,
     pub at: u64,
     pub back: Option<Back>,
@@ -107,6 +107,59 @@ pub(crate) struct Picture {
     pub address: SharedString,
 }
 
+/// Loading or upload state of a picture sent with a user message.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum PictureLoad {
+    /// Local file preview on the sending device while uploading (`uploading == true`) or
+    /// awaiting the host's `Update::Attached` URL (`uploading == false`).
+    Uploading { local: SharedString, uploading: bool },
+    /// Picture is known to be attached, awaiting its `Update::Attached` URL from the host.
+    Pending,
+    /// Resolved URL ready to display and open in the picture viewer.
+    Ready(SharedString),
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct SentPicture {
+    pub name: SharedString,
+    pub load: PictureLoad,
+}
+
+impl SentPicture {
+    pub(crate) fn ready_address(&self) -> Option<&SharedString> {
+        match &self.load {
+            PictureLoad::Ready(address) => Some(address),
+            PictureLoad::Uploading { .. } | PictureLoad::Pending => None,
+        }
+    }
+}
+
+/// A non-picture file or folder sent with a user message, in its confirmed, uploading, or
+/// pending-metadata state.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum SentFile {
+    Ready(HandedFile),
+    Uploading { name: SharedString, bytes: Option<u64>, is_dir: bool, uploading: bool },
+    Pending { name: Option<SharedString> },
+}
+
+/// Local attachment metadata captured on submit so the optimistic Turn 1 bubble reserves the
+/// exact attachment slots immediately before upload and `Update::Attached` complete.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct LocalAttachment {
+    pub name: SharedString,
+    pub local_path: SharedString,
+    pub bytes: Option<u64>,
+    pub is_dir: bool,
+    pub is_picture: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct PendingFirstAttachments {
+    pub items: Vec<LocalAttachment>,
+    pub uploading: bool,
+}
+
 /// Whether a session's steps show pictures kept beside it: a picture of its own, or one its
 /// agent's words show.
 pub(crate) fn shows_pictures(steps: &[Step]) -> bool {
@@ -137,15 +190,103 @@ fn shows_as_picture(file: &HandedFile) -> bool {
     file.place.is_empty() && is_picture(&file.name)
 }
 
-/// What a message sent, as its bubble shows it: its pictures, once this device knows where it
-/// loads them, and its other files and folders.
+/// What a message sent, as its bubble shows it: its pictures (resolved once this device knows
+/// where it loads them, or pending placeholders beforehand so the bubble never shifts down), and
+/// its other files and folders.
 fn sent<'a>(
     attached: Option<&Attached>,
     files: impl IntoIterator<Item = &'a HandedFile>,
-) -> (Vec<Picture>, Vec<HandedFile>) {
+) -> (Vec<SentPicture>, Vec<SentFile>) {
     let (pictures, others): (Vec<_>, Vec<_>) = files.into_iter().partition(|file| shows_as_picture(file));
-    let pictures = attached.map(|attached| attached.pictures(pictures)).unwrap_or_default();
-    (pictures, others.into_iter().cloned().collect())
+    let pictures = pictures
+        .into_iter()
+        .map(|file| {
+            let load = match attached {
+                Some(attached) => PictureLoad::Ready(alton_client::address(&attached.from, file).into()),
+                None => PictureLoad::Pending,
+            };
+            SentPicture { name: file.name.clone().into(), load }
+        })
+        .collect();
+    let others = others.into_iter().cloned().map(SentFile::Ready).collect();
+    (pictures, others)
+}
+
+fn parse_first_attached_moment(steps: &[Step], expected: usize) -> Option<Vec<SharedString>> {
+    if expected == 0 {
+        return None;
+    }
+    let first_turn_end = steps.iter().position(|step| step.by == By::Person).unwrap_or(steps.len());
+    let listed = steps[..first_turn_end]
+        .iter()
+        .find_map(|step| (step.by == By::Moment).then(|| step.text.strip_prefix("Attached ")).flatten())?
+        .trim();
+    if listed.is_empty() {
+        return None;
+    }
+    if expected == 1 {
+        return Some(vec![SharedString::from(listed.to_owned())]);
+    }
+    let (head, last) = listed.rsplit_once(" and ")?;
+    let mut names: Vec<SharedString> = head
+        .split(", ")
+        .map(str::trim)
+        .filter(|name| !name.is_empty())
+        .map(|name| SharedString::from(name.to_owned()))
+        .collect();
+    let last = last.trim();
+    if !last.is_empty() {
+        names.push(SharedString::from(last.to_owned()));
+    }
+    (names.len() == expected).then_some(names)
+}
+
+fn pending_first_slots(
+    pending: Option<&PendingFirstAttachments>,
+    attached_count: u32,
+    steps: &[Step],
+) -> (Vec<SentPicture>, Vec<SentFile>) {
+    if let Some(pending) = pending {
+        let mut pictures = Vec::new();
+        let mut files = Vec::new();
+        for item in &pending.items {
+            if item.is_picture && !item.is_dir {
+                pictures.push(SentPicture {
+                    name: item.name.clone(),
+                    load: PictureLoad::Uploading { local: item.local_path.clone(), uploading: pending.uploading },
+                });
+            } else {
+                files.push(SentFile::Uploading {
+                    name: item.name.clone(),
+                    bytes: item.bytes,
+                    is_dir: item.is_dir,
+                    uploading: pending.uploading,
+                });
+            }
+        }
+        return (pictures, files);
+    }
+    let later_files: usize = steps.iter().filter(|step| step.by == By::Person).map(|step| step.files.len()).sum();
+    let remaining = (attached_count as usize).saturating_sub(later_files);
+    if remaining == 0 {
+        return (Vec::new(), Vec::new());
+    }
+    if let Some(names) = parse_first_attached_moment(steps, remaining) {
+        let mut pictures = Vec::new();
+        let mut files = Vec::new();
+        for name in names {
+            if is_picture(&name) {
+                pictures.push(SentPicture { name, load: PictureLoad::Pending });
+            } else {
+                files.push(SentFile::Pending { name: Some(name) });
+            }
+        }
+        return (pictures, files);
+    }
+    let pictures = (0..remaining.min(4))
+        .map(|_| SentPicture { name: SharedString::default(), load: PictureLoad::Pending })
+        .collect();
+    (pictures, Vec::new())
 }
 
 /// Where the picture this device loads from `address`, served from `from`, is kept beside its
@@ -364,6 +505,8 @@ pub(crate) struct Now {
     pub saying: Option<String>,
     pub busy: Option<String>,
     pub attached: Option<Attached>,
+    pub pending_first: Option<PendingFirstAttachments>,
+    pub attached_count: u32,
     pub idle: bool,
     pub forks: bool,
 }
@@ -752,7 +895,8 @@ fn answered(text: &str) -> Vec<Block> {
 
 pub(crate) fn build(steps: &[Step], now: Now, first: Option<Said>) -> Vec<Block> {
     let attached = now.attached.as_ref();
-    let first = first.map(|first| attach_first_said(first, attached, steps));
+    let first =
+        first.map(|first| attach_first_said(first, attached, now.pending_first.as_ref(), now.attached_count, steps));
     let mut built =
         Building { blocks: first.map(Block::Said).into_iter().collect(), work: Vec::new(), from_ms: 0, last_ms: 0 };
     built.mark(now.begun_ms);
@@ -763,8 +907,17 @@ pub(crate) fn build(steps: &[Step], now: Now, first: Option<Said>) -> Vec<Block>
     built.blocks
 }
 
-fn attach_first_said(first: Said, attached: Option<&Attached>, steps: &[Step]) -> Said {
-    let (pictures, files) = attached.map(|a| sent(Some(a), a.first(steps))).unwrap_or_default();
+fn attach_first_said(
+    first: Said,
+    attached: Option<&Attached>,
+    pending_first: Option<&PendingFirstAttachments>,
+    attached_count: u32,
+    steps: &[Step],
+) -> Said {
+    let (pictures, files) = match attached {
+        Some(attached) => sent(Some(attached), attached.first(steps)),
+        None => pending_first_slots(pending_first, attached_count, steps),
+    };
     Said { pictures, files, ..first }
 }
 
@@ -1492,14 +1645,135 @@ mod tests {
                 _ => None,
             })
             .collect();
-        let shown = |said: &Said| said.pictures.iter().map(|picture| picture.address.to_string()).collect::<Vec<_>>();
+        let shown = |said: &Said| {
+            said.pictures
+                .iter()
+                .filter_map(|picture| picture.ready_address().map(ToString::to_string))
+                .collect::<Vec<_>>()
+        };
         assert_eq!(shown(said[0]), ["http://h/a1%2Ftide.png"]);
-        assert_eq!(said[0].files, [notes, folder], "a file and a folder go with the first message");
+        assert_eq!(
+            said[0].files,
+            [SentFile::Ready(notes), SentFile::Ready(folder)],
+            "a file and a folder go with the first message"
+        );
         assert_eq!(shown(said[1]), ["http://h/b2%2Fmoon.jpg"]);
-        assert_eq!(said[1].files, std::slice::from_ref(&flash), "a video goes with its own message, by name");
+        assert_eq!(said[1].files, [SentFile::Ready(flash.clone())], "a video goes with its own message, by name");
         let unknown = build(&[later], Now::default(), first());
         let Block::Said(said) = &unknown[1] else { panic!("what was said") };
-        assert_eq!((said.pictures.len(), &said.files), (0, &vec![flash]), "named before pictures can load");
+        assert_eq!(
+            said.pictures,
+            [SentPicture { name: "moon.jpg".into(), load: PictureLoad::Pending }],
+            "follow-up pictures reserve a pending placeholder before Update::Attached resolves their URL"
+        );
+        assert_eq!(said.files, [SentFile::Ready(flash)]);
+    }
+
+    #[test]
+    fn pending_first_attachments_reserve_local_previews_and_uploading_files_before_host_attached() {
+        let pending = PendingFirstAttachments {
+            uploading: true,
+            items: vec![
+                LocalAttachment {
+                    name: "Pasted image.png".into(),
+                    local_path: "/tmp/pasted.png".into(),
+                    bytes: Some(42_000),
+                    is_dir: false,
+                    is_picture: true,
+                },
+                LocalAttachment {
+                    name: "spec.pdf".into(),
+                    local_path: "/tmp/spec.pdf".into(),
+                    bytes: Some(128_000),
+                    is_dir: false,
+                    is_picture: false,
+                },
+                LocalAttachment {
+                    name: "assets".into(),
+                    local_path: "/tmp/assets".into(),
+                    bytes: None,
+                    is_dir: true,
+                    is_picture: false,
+                },
+            ],
+        };
+        let blocks = build(&[], Now { pending_first: Some(pending.clone()), ..Now::default() }, first());
+        let Block::Said(said) = &blocks[0] else { panic!("first said") };
+        assert_eq!(
+            said.pictures,
+            [SentPicture {
+                name: "Pasted image.png".into(),
+                load: PictureLoad::Uploading { local: "/tmp/pasted.png".into(), uploading: true },
+            }]
+        );
+        assert_eq!(
+            said.files,
+            [
+                SentFile::Uploading { name: "spec.pdf".into(), bytes: Some(128_000), is_dir: false, uploading: true },
+                SentFile::Uploading { name: "assets".into(), bytes: None, is_dir: true, uploading: true },
+            ]
+        );
+
+        // Once Update::Attached arrives, confirmed host attachments supersede pending_first.
+        let confirmed = Attached {
+            from: "http://h/".into(),
+            files: vec![HandedFile {
+                name: "Pasted image.png".into(),
+                bytes: 42_000,
+                at: "a1".into(),
+                place: String::new(),
+            }],
+        };
+        let resolved =
+            build(&[], Now { attached: Some(confirmed), pending_first: Some(pending), ..Now::default() }, first());
+        let Block::Said(said) = &resolved[0] else { panic!("first said") };
+        assert_eq!(
+            said.pictures,
+            [SentPicture {
+                name: "Pasted image.png".into(),
+                load: PictureLoad::Ready("http://h/a1%2FPasted%20image.png".into())
+            }]
+        );
+        assert!(said.files.is_empty());
+    }
+
+    #[test]
+    fn cold_open_infers_turn_one_placeholders_from_attached_count_and_moment_without_shifting() {
+        // Turn 1 with mixed attachments named in By::Moment before Update::Attached arrives.
+        let steps = [step(By::Moment, "Attached Pasted image.png, notes.pdf and hero.webp", 1_000)];
+        let blocks = build(&steps, Now { attached_count: 3, ..Now::default() }, first());
+        let Block::Said(said) = &blocks[0] else { panic!("first said") };
+        assert_eq!(
+            said.pictures,
+            [
+                SentPicture { name: "Pasted image.png".into(), load: PictureLoad::Pending },
+                SentPicture { name: "hero.webp".into(), load: PictureLoad::Pending },
+            ]
+        );
+        assert_eq!(said.files, [SentFile::Pending { name: Some("notes.pdf".into()) }]);
+
+        // Single attachment whose filename contains commas and "and" stays intact.
+        let tricky = [step(By::Moment, "Attached draft, v1 and final.png", 1_000)];
+        let blocks = build(&tricky, Now { attached_count: 1, ..Now::default() }, first());
+        let Block::Said(said) = &blocks[0] else { panic!("first said") };
+        assert_eq!(said.pictures, [SentPicture { name: "draft, v1 and final.png".into(), load: PictureLoad::Pending }]);
+
+        // When all session attachments belong to a later By::Person turn, Turn 1 gets no placeholder.
+        let later = Step {
+            files: vec![HandedFile { name: "later.png".into(), bytes: 1, at: "b2".into(), place: String::new() }],
+            ..step(By::Person, "Follow-up", 2_000)
+        };
+        let blocks = build(&[later], Now { attached_count: 1, ..Now::default() }, first());
+        let Block::Said(turn1) = &blocks[0] else { panic!("turn 1") };
+        let Block::Said(turn2) = &blocks[1] else { panic!("turn 2") };
+        assert!(turn1.pictures.is_empty() && turn1.files.is_empty());
+        assert_eq!(turn2.pictures, [SentPicture { name: "later.png".into(), load: PictureLoad::Pending }]);
+
+        // Before steps arrive, fallback reserves up to 4 generic pending slots.
+        let blocks = build(&[], Now { attached_count: 6, ..Now::default() }, first());
+        let Block::Said(said) = &blocks[0] else { panic!("first said") };
+        assert_eq!(said.pictures.len(), 4);
+        assert!(said.pictures.iter().all(|p| p.load == PictureLoad::Pending));
     }
 
     #[test]

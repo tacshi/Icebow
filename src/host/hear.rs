@@ -316,7 +316,16 @@ impl Host {
         if self.artifacts.with_untracked(|all| all.keys().any(|id| !Self::is_session_known(sessions, id))) {
             self.artifacts.update(|all| all.retain(|id, _| Self::is_session_known(sessions, id)));
         }
-        let starting_active = self.starting.with_untracked(Option::is_some);
+        let starting_id = self.starting.with_untracked(|s| s.as_ref().map(|p| p.summary.id.clone()));
+        let keep_pending = |id: &SessionId| {
+            (starting_id.is_some() && id.0 == STARTING_ID)
+                || starting_id.as_ref() == Some(id)
+                || Self::is_session_known(sessions, id)
+        };
+        if self.pending_first_attachments.with_untracked(|all| all.keys().any(|id| !keep_pending(id))) {
+            self.pending_first_attachments.update(|all| all.retain(|id, _| keep_pending(id)));
+        }
+        let starting_active = starting_id.is_some();
         self.unfolded.with(|all| {
             all.retain(|id, _| (starting_active && id.0 == STARTING_ID) || Self::is_session_known(sessions, id))
         });
@@ -449,6 +458,17 @@ impl Host {
                 self.starting.update(|starting| {
                     (follow, promoted_seq) = resolve_started(starting, &session, known);
                 });
+            }
+            let has_attached = self.sent_along.with_untracked(|all| all.contains_key(&session));
+            let mut promoted_attachments = false;
+            if self.pending_first_attachments.with_untracked(|all| all.contains_key(&SessionId(STARTING_ID.to_owned())))
+            {
+                self.pending_first_attachments.update(|all| {
+                    promoted_attachments = promote_pending_attachments(all, &session, has_attached);
+                });
+            }
+            if promoted_attachments {
+                self.bump_timeline_rev(&session);
             }
             if let Some(seq) = promoted_seq {
                 self.unfolded.with(|all| {
@@ -788,6 +808,9 @@ impl Host {
         let along = timeline::Attached { from: from.clone(), files: files.clone() };
         batch(|| {
             self.sent_along.update(|all| drop(all.insert(session.clone(), along)));
+            if self.pending_first_attachments.with_untracked(|all| all.contains_key(&session)) {
+                self.pending_first_attachments.update(|all| drop(all.remove(&session)));
+            }
             self.bump_timeline_rev(&session);
         });
         self.heard_files(Files { session, from: Some(from), files, attached: true });

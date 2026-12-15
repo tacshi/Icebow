@@ -289,6 +289,34 @@ fn optimistic_start_keeps_one_stable_page_identity_through_started_and_sessions_
 }
 
 #[test]
+fn promote_pending_attachments_moves_starting_entry_to_real_session_and_clears_uploading() {
+    let starting_id = SessionId(STARTING_ID.to_owned());
+    let w222 = SessionId("w222".to_owned());
+    let entry = crate::timeline::PendingFirstAttachments {
+        uploading: true,
+        items: vec![crate::timeline::LocalAttachment {
+            name: "Pasted image.png".into(),
+            local_path: "/tmp/pasted.png".into(),
+            bytes: Some(12_345),
+            is_dir: false,
+            is_picture: true,
+        }],
+    };
+
+    let mut pending = HashMap::from([(starting_id.clone(), entry.clone())]);
+    assert!(promote_pending_attachments(&mut pending, &w222, false));
+    assert!(!pending.contains_key(&starting_id));
+    let promoted = pending.get(&w222).expect("promoted to real session id");
+    assert!(!promoted.uploading, "upload completed before host assigned a session id");
+    assert_eq!(promoted.items, entry.items);
+
+    // If Update::Attached already landed for the real session, promotion drops the pending entry.
+    let mut pending = HashMap::from([(starting_id.clone(), entry)]);
+    assert!(!promote_pending_attachments(&mut pending, &w222, true));
+    assert!(pending.is_empty());
+}
+
+#[test]
 fn remote_host_refreshes_computers_even_when_devices_event_keeps_same_ids_after_join() {
     let pc = Device { id: DeviceId("pc".into()), name: "ROCKYPC".into(), added_ms: 1, here: true };
     let prev = vec![pc.clone()];

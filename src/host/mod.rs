@@ -709,6 +709,22 @@ fn resolve_page_session_id(
     }
 }
 
+fn promote_pending_attachments(
+    pending: &mut HashMap<SessionId, timeline::PendingFirstAttachments>,
+    session: &SessionId,
+    has_attached: bool,
+) -> bool {
+    let Some(mut entry) = pending.remove(&SessionId(STARTING_ID.to_owned())) else {
+        return false;
+    };
+    if has_attached {
+        return false;
+    }
+    entry.uploading = false;
+    pending.insert(session.clone(), entry);
+    true
+}
+
 fn is_syncing_session_steps(session: &SessionSummary, has_steps: bool, started_here: bool) -> bool {
     if has_steps || session.id.0 == STARTING_ID || session.turns == 0 {
         return false;
@@ -836,6 +852,10 @@ pub(crate) struct Host {
     fleeting: Stored<HashMap<SessionId, Signal<Fleeting>>>,
     timeline_rev: Stored<HashMap<SessionId, Signal<u64>>>,
     sent_along: Signal<HashMap<SessionId, timeline::Attached>>,
+    /// Optimistic Turn 1 attachments captured on submit, keyed by `SessionId` (initially
+    /// `STARTING_ID`, promoted to the real id on `Update::Started`, and cleared once
+    /// `Update::Attached` arrives or the start fails/is forgotten).
+    pending_first_attachments: Signal<HashMap<SessionId, timeline::PendingFirstAttachments>>,
     /// The stretches of each session's work the person opened to their steps or folded, by their
     /// place in its conversation.
     unfolded: Stored<HashMap<SessionId, Signal<Folds>>>,
@@ -1023,6 +1043,7 @@ impl Host {
                 fleeting: stored(HashMap::new()),
                 timeline_rev: stored(HashMap::new()),
                 sent_along: signal(HashMap::new()),
+                pending_first_attachments: signal(HashMap::new()),
                 unfolded: stored(HashMap::new()),
                 background: signal(None),
                 tray: signal(None),
@@ -1261,6 +1282,7 @@ impl Host {
             all.clear();
         });
         self.sent_along.set(HashMap::new());
+        self.pending_first_attachments.set(HashMap::new());
         self.unfolded.with(HashMap::clear);
         self.open_as(None);
         self.starting.set(None);

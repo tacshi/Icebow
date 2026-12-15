@@ -1,7 +1,7 @@
 use std::{rc::Rc, time::Duration};
 
 use alton_proto::{
-    HandedFile, Mention, Quote, SessionId, StepStatus,
+    Mention, Quote, SessionId, StepStatus,
     session_error::{AgentError, AgentErrorKind, parse_executor_error},
 };
 use nsh_base::{
@@ -28,14 +28,16 @@ use super::{
 };
 use crate::{
     timeline::{
-        Answer, Back, Block, CanvasCard, CompactionCard, Entry, Folds, Fork, Going, Picture, PluginCardData, Reply,
-        RoleCard, Said, SpawnedCard, Stands, StepKey, Visual, Work, ago, is_video, lasted,
+        Answer, Back, Block, CanvasCard, CompactionCard, Entry, Folds, Fork, Going, Picture, PictureLoad,
+        PluginCardData, Reply, RoleCard, Said, SentFile, SentPicture, SpawnedCard, Stands, StepKey, Visual, Work, ago,
+        is_video, lasted,
     },
     ui::{
         button::{Size as ButtonSize, Variant, button, focus_ring, icon_text_button_of, message_act},
         icons::{Icon, icon, icon_of},
         line::{Along, Fill, Naming, Shown, went_along},
         motion,
+        status::muted_ring,
         text::{STRONG, Type, label, quoted},
         tokens::{self, Corner, Ink},
     },
@@ -823,7 +825,11 @@ fn pictures_in(blocks: &[Block]) -> Vec<(SharedString, SharedString)> {
     for block in blocks {
         match block {
             Block::Said(said) => {
-                all.extend(said.pictures.iter().map(seen));
+                all.extend(
+                    said.pictures
+                        .iter()
+                        .filter_map(|picture| Some((picture.name.clone(), picture.ready_address()?.clone()))),
+                );
                 all.extend(words::pictures_in(&said.text));
             }
             Block::Work(work) => {
@@ -1166,7 +1172,12 @@ fn said(
     let from = move || of().from;
     let along = move || {
         let said = of();
-        said.files.iter().map(sent_file).chain(said.mentions.iter().map(pointed_at)).collect::<Vec<_>>()
+        said.files
+            .iter()
+            .enumerate()
+            .map(|(idx, file)| sent_file(idx, file))
+            .chain(said.mentions.iter().map(pointed_at))
+            .collect::<Vec<_>>()
     };
     let about_keyed = move || about().into_iter().enumerate().collect::<Vec<_>>();
     let has_bubble = move || !words().trim().is_empty() || !about().is_empty();
@@ -1317,14 +1328,37 @@ fn swipe_to_quote(
 }
 
 /// A file or folder sent with a message that is not a picture, as its card names it.
-fn sent_file(file: &HandedFile) -> Along {
-    let name = SharedString::from(file.name.clone());
-    match file.place.as_str() {
-        "" => {
-            let shown = if is_video(&name) { Shown::Video } else { Shown::File };
-            Along::file(format!("file {}/{}", file.at, file.name).into(), name, Some(file.bytes), shown)
+fn sent_file(idx: usize, file: &SentFile) -> Along {
+    match file {
+        SentFile::Ready(file) => {
+            let name = SharedString::from(file.name.clone());
+            match file.place.as_str() {
+                "" => {
+                    let shown = if is_video(&name) { Shown::Video } else { Shown::File };
+                    Along::file(format!("sent-file {idx} {}", file.name).into(), name, Some(file.bytes), shown)
+                }
+                _ => Along::folder(format!("sent-folder {idx} {}", file.name).into(), name),
+            }
         }
-        place => Along::folder(format!("folder {place}").into(), name),
+        SentFile::Uploading { name, bytes, is_dir, uploading } => {
+            let key: SharedString =
+                if *is_dir { format!("sent-folder {idx} {name}") } else { format!("sent-file {idx} {name}") }.into();
+            if *uploading {
+                Along::uploading(key, name.clone())
+            } else if *is_dir {
+                Along::folder(key, name.clone())
+            } else {
+                let shown = if is_video(name) { Shown::Video } else { Shown::File };
+                Along::file(key, name.clone(), *bytes, shown)
+            }
+        }
+        SentFile::Pending { name } => {
+            let key: SharedString = match name {
+                Some(name) => format!("sent-file {idx} {name}").into(),
+                None => format!("sent-pending {idx}").into(),
+            };
+            Along::pending(key, name.clone())
+        }
     }
 }
 
@@ -1413,34 +1447,189 @@ fn quoted_picture(
     view().border_l(px(3.0)).border_color(|| theme().border).pl_2p5().items_start().child(shot)
 }
 
+fn sent_picture_label(name: &str, load: &PictureLoad) -> SharedString {
+    match load {
+        PictureLoad::Uploading { uploading: true, .. } => {
+            if name.is_empty() {
+                "Uploading picture".into()
+            } else {
+                format!("Uploading {name}").into()
+            }
+        }
+        PictureLoad::Uploading { uploading: false, .. } | PictureLoad::Pending => {
+            if name.is_empty() {
+                "Loading picture".into()
+            } else {
+                format!("Loading {name}").into()
+            }
+        }
+        PictureLoad::Ready(_) => {
+            if name.is_empty() {
+                "Look at picture".into()
+            } else {
+                format!("Look at {name}").into()
+            }
+        }
+    }
+}
+
+fn sent_picture_placeholder(failed: bool) -> View {
+    let glyph = view()
+        .size_full()
+        .items_center()
+        .justify_center()
+        .text_color(|| theme().muted_foreground)
+        .style_when(move || failed, |s| s.opacity(0.55))
+        .child(icon(Icon::Photo, 20.0));
+    if failed || reduce_motion() {
+        glyph
+    } else {
+        let pulse = motion();
+        let _ = pulse.play(motion::glows());
+        glyph.bind_motion(&pulse)
+    }
+}
+
 fn sent_pictures(
-    all: impl Fn() -> Vec<Picture> + Copy + 'static,
+    all: impl Fn() -> Vec<SentPicture> + Copy + 'static,
     on_look: impl Fn(Vec<(SharedString, SharedString)>, usize) + Copy + 'static,
 ) -> impl IntoElement {
     let keyed = move || all().into_iter().enumerate().collect::<Vec<_>>();
-    let one = move |picture: ReadSignal<(usize, Picture)>, _| {
-        let (at, name) = picture.with_untracked(|(at, picture)| (*at, picture.name.clone()));
-        let address = move || picture.with(|(_, picture)| ImageSrc::from(picture.address.clone()));
+    let one = move |picture: ReadSignal<(usize, SentPicture)>, _| {
+        let at = picture.with_untracked(|(at, _)| *at);
+        let initial_local = picture.with_untracked(|(_, picture)| match &picture.load {
+            PictureLoad::Uploading { local, .. } => Some(local.clone()),
+            PictureLoad::Pending | PictureLoad::Ready(_) => None,
+        });
+        let last_local = stored(initial_local);
+        let ready_loaded = signal(false);
+        let ready_failed = signal(false);
+        let local_failed = signal(false);
+        let ready_url = computed(move || {
+            picture.with(|(_, picture)| match &picture.load {
+                PictureLoad::Ready(address) => Some(address.clone()),
+                PictureLoad::Uploading { local, .. } => {
+                    last_local.replace(Some(local.clone()));
+                    None
+                }
+                PictureLoad::Pending => None,
+            })
+        });
+        let is_uploading =
+            move || picture.with(|(_, picture)| matches!(picture.load, PictureLoad::Uploading { uploading: true, .. }));
+        let is_ready = move || ready_url.with(Option::is_some) && !ready_failed.get();
+        let spoken = move || picture.with(|(_, picture)| sent_picture_label(&picture.name, &picture.load));
         let look = move || {
-            let pairs = all().into_iter().map(|picture| (picture.name, picture.address)).collect();
-            on_look(pairs, at);
+            let current = all();
+            let Some(target) = current.get(at).and_then(SentPicture::ready_address).cloned() else {
+                return;
+            };
+            let pairs: Vec<(SharedString, SharedString)> = current
+                .into_iter()
+                .filter_map(|picture| Some((picture.name.clone(), picture.ready_address()?.clone())))
+                .collect();
+            if let Some(pos) = pairs.iter().position(|(_, address)| *address == target) {
+                on_look(pairs, pos);
+            }
         };
+        let local_src = computed(move || {
+            let failed = ready_failed.get();
+            if ready_loaded.get() && !failed {
+                return None;
+            }
+            if failed || local_failed.get() {
+                return None;
+            }
+            picture
+                .with(|(_, picture)| match &picture.load {
+                    PictureLoad::Uploading { local, .. } => {
+                        last_local.replace(Some(local.clone()));
+                        Some(local.clone())
+                    }
+                    PictureLoad::Pending | PictureLoad::Ready(_) => None,
+                })
+                .or_else(|| last_local.get())
+        });
+        let show_under = computed(move || ready_failed.get() || !ready_loaded.get());
+        let under = dynamic(move || {
+            if !show_under.get() {
+                return view().into_element();
+            }
+            let failed = ready_failed.get();
+            match local_src.get() {
+                Some(src) => untracked(|| {
+                    view()
+                        .absolute()
+                        .inset_0()
+                        .child(
+                            image(ImageSrc::from(src))
+                                .size_full()
+                                .object_fit(ResizeMode::Cover)
+                                .fade_duration(0.0)
+                                .on_error(move |_: &str| local_failed.set(true)),
+                        )
+                        .into_element()
+                }),
+                None => {
+                    untracked(|| view().absolute().inset_0().child(sent_picture_placeholder(failed)).into_element())
+                }
+            }
+        });
+        let remote = dynamic(move || {
+            let Some(url) = ready_url.get() else {
+                return view().into_element();
+            };
+            untracked(|| {
+                ready_loaded.set(false);
+                ready_failed.set(false);
+                view()
+                    .absolute()
+                    .inset_0()
+                    .child(
+                        image(ImageSrc::from(url))
+                            .size_full()
+                            .object_fit(ResizeMode::Cover)
+                            .fade_duration(if reduce_motion() { 0.0 } else { 180.0 })
+                            .on_load(move |_: &Size<DevicePixels>| ready_loaded.set(true))
+                            .on_error(move |_: &str| ready_failed.set(true)),
+                    )
+                    .into_element()
+            })
+        });
+        let upload_overlay = view()
+            .absolute()
+            .inset_0()
+            .items_center()
+            .justify_center()
+            .bg(|| theme().background.opacity(0.52))
+            .pointer_events(PointerEvents::None)
+            .transition_opacity()
+            .duration(if reduce_motion() { 0.0 } else { motion::INSTANT })
+            .ease_out()
+            .style_when(move || !is_uploading(), |s| s.opacity(0.0))
+            .child(when(is_uploading, || muted_ring(18.0)));
         nsh_base::button()
+            .relative()
             .size(px(THUMBNAIL))
             .rounded(|| tokens::corner(Corner::Medium))
             .overflow_hidden()
+            .border_1()
+            .border_color(|| theme().border)
             .bg(|| theme().muted)
             .focus_visible(focus_ring)
-            .accessibility_label(move || Some(SharedString::from(format!("Look at {name}"))))
+            .disabled(move || !is_ready())
+            .accessibility_label(move || Some(spoken()))
             .on_press(look)
-            .child(image(address).size_full().object_fit(ResizeMode::Cover).fade_duration(180.0))
+            .child(under)
+            .child(remote)
+            .child(upload_overlay)
     };
     when(
         move || !all().is_empty(),
         move || {
             view().flex_row().flex_wrap().justify_end().gap_1p5().max_w(relative(BUBBLE)).child(each(
                 keyed,
-                |(at, picture): &(usize, Picture)| (*at, picture.address.clone()),
+                |(at, picture): &(usize, SentPicture)| (*at, picture.name.clone()),
                 one,
             ))
         },
@@ -1528,5 +1717,33 @@ mod tests {
         assert_eq!(shape(&Block::Answer(Answer { text: "All tests passed.".into(), reply: None })), Shape::Answer);
         assert_eq!(Line::Entry(Entry::Note(raw.into())).look(), Look::Error);
         assert_eq!(Line::Entry(Entry::Note("Compiling now.".into())).look(), Look::Words);
+    }
+
+    #[test]
+    fn sent_file_keys_stay_stable_across_uploading_and_ready_states() {
+        let uploading =
+            SentFile::Uploading { name: "spec.pdf".into(), bytes: Some(2_400), is_dir: false, uploading: true };
+        let ready = SentFile::Ready(alton_proto::HandedFile {
+            name: "spec.pdf".into(),
+            bytes: 2_400,
+            at: "a1".into(),
+            place: String::new(),
+        });
+        assert_eq!(sent_file(0, &uploading).key, sent_file(0, &ready).key);
+        assert_eq!(sent_file(0, &uploading).shown, Shown::Uploading);
+        assert_eq!(sent_file(0, &ready).shown, Shown::File);
+
+        assert_eq!(
+            sent_picture_label(
+                "Pasted image.png",
+                &PictureLoad::Uploading { local: "/tmp/a.png".into(), uploading: true }
+            ),
+            "Uploading Pasted image.png"
+        );
+        assert_eq!(sent_picture_label("", &PictureLoad::Pending), "Loading picture");
+        assert_eq!(
+            sent_picture_label("Pasted image.png", &PictureLoad::Ready("http://h/a.png".into())),
+            "Look at Pasted image.png"
+        );
     }
 }
