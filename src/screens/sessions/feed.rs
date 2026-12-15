@@ -801,7 +801,18 @@ fn opened_feed_live(
         .min_h(px(0.0))
         .relative()
         .child(feed)
-        .child(when(move || syncing.get(), || waiting("Opening\u{2026}")))
+        .child(when(
+            move || syncing.get(),
+            move || {
+                waiting(move || {
+                    if !host.connected() && host.offline_settled() {
+                        SharedString::from("Available when online")
+                    } else {
+                        SharedString::from("Opening\u{2026}")
+                    }
+                })
+            },
+        ))
         .into_element()
 }
 

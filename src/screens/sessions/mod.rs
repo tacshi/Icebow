@@ -376,6 +376,15 @@ fn top(
     });
     let away = move || {
         let active_host = ways.rex.active().map(|active| active.host()).unwrap_or_else(|| desk.current());
+        if !ways.rex.is_active()
+            && !desk.glancing()
+            && desk.current().shown_page().is_none()
+            && settings::welcome_step(desk).is_none()
+            && !desk.has_sessions()
+            && chrome::showing(active_host) == chrome::Showing::Reaching
+        {
+            return None;
+        }
         away_badge_for(desk, active_host)
     };
     let away = when(

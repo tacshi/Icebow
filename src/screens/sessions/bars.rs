@@ -12,8 +12,9 @@ use super::super::{
     simulator, terminal, tray,
 };
 use super::chrome::{
-    any_rex_shown, away_badge, away_badge_for, bar_title, beside, effective_sidebar_tab, list_away_badge,
-    nav_bar_tab_bar, new_session, new_session_label, other_computer, quota_entries, start_new_rex,
+    Showing, any_rex_shown, away_badge, away_badge_for, bar_title, beside, effective_sidebar_tab, list_away_badge,
+    list_showing_connecting, nav_bar_tab_bar, new_session, new_session_label, other_computer, quota_entries, showing,
+    start_new_rex,
 };
 use crate::{
     desk::Desk,
@@ -229,7 +230,7 @@ impl Bars {
     fn title(self) -> impl Fn() -> BarTitle + Copy + 'static {
         let Self { desk, rex, .. } = self;
         move || {
-            if !desk.hosts().iter().any(Host::has_host) {
+            if !desk.hosts().iter().any(Host::has_host) || list_showing_connecting(desk) {
                 return BarTitle::default();
             }
             match list_away_badge(desk) {
@@ -349,6 +350,14 @@ impl Bars {
         let rex_open = self.rex;
         let title = move || {
             let active_host = rex_open.active().map(|active| active.host()).unwrap_or_else(|| desk.current());
+            if !rex_open.is_active()
+                && desk.current().shown_page().is_none()
+                && settings::welcome_step(desk).is_none()
+                && !desk.has_sessions()
+                && showing(active_host) == Showing::Reaching
+            {
+                return BarTitle::default();
+            }
             match away_badge_for(desk, active_host) {
                 Some(badge) => badge.into_bar_title(),
                 None => rex_open
