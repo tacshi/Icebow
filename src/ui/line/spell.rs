@@ -17,6 +17,7 @@ use nsh_base::rich_editor::{
     view::EditorSession,
 };
 use serde_json::Value;
+use tokio::sync::oneshot;
 
 const SPELL_PLUGIN_KEY: &str = "composer-spellcheck";
 const SPELL_META_KEY: &str = "composer-spellcheck-issues";
@@ -312,24 +313,54 @@ pub(super) fn replace_issue(session: &EditorSession, issue: &Issue, replacement:
     session.dispatch(tr).is_ok()
 }
 
-/// Checks every eligible textblock in `doc` using `checker`.
-pub(super) fn check_doc(doc: &Node, checker: &Checker, mode: CheckMode) -> Vec<Issue> {
-    if !checker.is_enabled() {
-        return Vec::new();
+/// A check of a document's textblocks handed to the system checker, which answers off the main
+/// thread so typing never waits on it.
+pub(super) struct Check {
+    blocks: Vec<CheckedBlock>,
+    answers: Vec<oneshot::Receiver<Vec<RawIssue>>>,
+}
+
+impl Check {
+    /// The issues found, once the checker has answered for every block.
+    pub(super) async fn issues(self) -> Vec<Issue> {
+        let mut raws = Vec::with_capacity(self.answers.len());
+        for answer in self.answers {
+            raws.push(answer.await.unwrap_or_default());
+        }
+        issues_of(self.blocks, raws)
     }
+
+    #[cfg(all(test, target_os = "macos"))]
+    fn wait(self) -> Vec<Issue> {
+        let raws = self.answers.into_iter().map(|answer| answer.blocking_recv().unwrap_or_default()).collect();
+        issues_of(self.blocks, raws)
+    }
+}
+
+/// Asks `checker` to check every eligible textblock in `doc`.
+pub(super) fn check_doc(doc: &Node, checker: &Checker, mode: CheckMode) -> Check {
     const MAX_CHECKED_UTF16: usize = 8_192;
-    let blocks = extract_blocks(doc);
+    let mut blocks = Vec::new();
+    if checker.is_enabled() {
+        let mut checked_utf16 = 0usize;
+        for block in extract_blocks(doc) {
+            if block.text.trim().is_empty() {
+                continue;
+            }
+            if checked_utf16 >= MAX_CHECKED_UTF16 {
+                break;
+            }
+            checked_utf16 = checked_utf16.saturating_add(block.utf16_len);
+            blocks.push(block);
+        }
+    }
+    let answers = blocks.iter().map(|block| checker.request(&block.text, mode)).collect();
+    Check { blocks, answers }
+}
+
+fn issues_of(blocks: Vec<CheckedBlock>, raws: Vec<Vec<RawIssue>>) -> Vec<Issue> {
     let mut out = Vec::new();
-    let mut checked_utf16 = 0usize;
-    for block in blocks {
-        if block.text.trim().is_empty() {
-            continue;
-        }
-        if checked_utf16 >= MAX_CHECKED_UTF16 {
-            break;
-        }
-        checked_utf16 = checked_utf16.saturating_add(block.utf16_len);
-        let raw = checker.check_text(&block.text, mode);
+    for (block, raw) in blocks.into_iter().zip(raws) {
         for item in raw {
             if item.start >= item.end || item.end > block.utf16_len {
                 continue;
@@ -488,12 +519,16 @@ fn slice_utf16(text: &str, start: usize, end: usize) -> Option<&str> {
 
 #[cfg(target_os = "macos")]
 mod platform {
+    use std::{ptr::NonNull, sync::Mutex};
+
+    use block2::RcBlock;
     use objc2::rc::Retained;
     use objc2_app_kit::NSSpellChecker;
     use objc2_foundation::{
-        NSArray, NSGrammarCorrections, NSGrammarRange, NSGrammarUserDescription, NSInteger, NSRange, NSString,
-        NSTextCheckingType, NSValue,
+        NSArray, NSGrammarCorrections, NSGrammarRange, NSGrammarUserDescription, NSInteger, NSOrthography, NSRange,
+        NSString, NSTextCheckingResult, NSTextCheckingType, NSTextCheckingTypes, NSValue,
     };
+    use tokio::sync::oneshot;
 
     use super::{CheckMode, IssueKind, RawIssue};
 
@@ -513,103 +548,43 @@ mod platform {
             true
         }
 
-        pub(super) fn check_text(&self, text: &str, mode: CheckMode) -> Vec<RawIssue> {
+        /// Asks the system checker to check `text`; it answers on a background queue, so checking
+        /// (grammar especially) never blocks typing on the main thread.
+        pub(super) fn request(&self, text: &str, mode: CheckMode) -> oneshot::Receiver<Vec<RawIssue>> {
+            let (answer, answered) = oneshot::channel();
             let ns = NSString::from_str(text);
             let len = ns.length();
             if len == 0 {
-                return Vec::new();
+                let _ = answer.send(Vec::new());
+                return answered;
             }
+            let answer = Mutex::new(Some(answer));
+            let handler = RcBlock::new(
+                move |_: NSInteger,
+                      results: NonNull<NSArray<NSTextCheckingResult>>,
+                      _: NonNull<NSOrthography>,
+                      _: NSInteger| {
+                    // SAFETY: `results` is valid until this completion block returns.
+                    let results = unsafe { results.as_ref() };
+                    if let Some(answer) = answer.lock().unwrap_or_else(|e| e.into_inner()).take() {
+                        let _ = answer.send(raw_issues(results));
+                    }
+                },
+            );
             let checker = NSSpellChecker::sharedSpellChecker();
-            let types = match mode {
-                CheckMode::SpellingOnly => NSTextCheckingType::Orthography.0 | NSTextCheckingType::Spelling.0,
-                CheckMode::Full => {
-                    NSTextCheckingType::Orthography.0 | NSTextCheckingType::Spelling.0 | NSTextCheckingType::Grammar.0
-                }
-            };
-            let results = unsafe {
-                checker.checkString_range_types_options_inSpellDocumentWithTag_orthography_wordCount(
+            // SAFETY: NSSpellChecker's documented asynchronous API; it keeps `ns` and runs the
+            // completion block once, on a background queue.
+            unsafe {
+                checker.requestCheckingOfString_range_types_options_inSpellDocumentWithTag_completionHandler(
                     &ns,
                     NSRange::new(0, len),
-                    types,
+                    types(mode),
                     None,
                     self.tag,
-                    None,
-                    std::ptr::null_mut(),
-                )
-            };
-            let mut out = Vec::new();
-            for result in results.iter() {
-                let kind = result.resultType();
-                if kind == NSTextCheckingType::Spelling {
-                    let r = result.range();
-                    if r.length > 0 {
-                        out.push(RawIssue {
-                            start: r.location,
-                            end: r.location + r.length,
-                            kind: IssueKind::Spelling,
-                            detail: None,
-                            suggestions: Vec::new(),
-                        });
-                    }
-                } else if kind == NSTextCheckingType::Grammar {
-                    let base = result.range();
-                    let mut pushed_detail = false;
-                    if let Some(details) = result.grammarDetails() {
-                        for dict in details.iter() {
-                            let detail_range = unsafe {
-                                dict.objectForKey(NSGrammarRange)
-                                    .and_then(|obj| obj.downcast::<NSValue>().ok())
-                                    .map(|val| val.rangeValue())
-                            };
-                            let (start, end) = match detail_range {
-                                Some(dr) if dr.length > 0 => {
-                                    (base.location + dr.location, base.location + dr.location + dr.length)
-                                }
-                                _ if base.length > 0 => (base.location, base.location + base.length),
-                                _ => continue,
-                            };
-                            let detail = unsafe {
-                                dict.objectForKey(NSGrammarUserDescription)
-                                    .and_then(|obj| obj.downcast::<NSString>().ok())
-                                    .map(|s| s.to_string())
-                                    .filter(|s| !s.trim().is_empty())
-                            };
-                            let suggestions = unsafe {
-                                dict.objectForKey(NSGrammarCorrections)
-                                    .and_then(|obj| obj.downcast::<NSArray>().ok())
-                                    .map(|arr| {
-                                        let mut list = Vec::new();
-                                        for item in arr.iter() {
-                                            if let Ok(s) = item.downcast::<NSString>() {
-                                                let text = s.to_string();
-                                                if !text.is_empty() && !list.contains(&text) {
-                                                    list.push(text);
-                                                }
-                                            }
-                                            if list.len() >= MAX_GUESSES {
-                                                break;
-                                            }
-                                        }
-                                        list
-                                    })
-                                    .unwrap_or_default()
-                            };
-                            out.push(RawIssue { start, end, kind: IssueKind::Grammar, detail, suggestions });
-                            pushed_detail = true;
-                        }
-                    }
-                    if !pushed_detail && base.length > 0 {
-                        out.push(RawIssue {
-                            start: base.location,
-                            end: base.location + base.length,
-                            kind: IssueKind::Grammar,
-                            detail: None,
-                            suggestions: Vec::new(),
-                        });
-                    }
-                }
+                    Some(&handler),
+                );
             }
-            out
+            answered
         }
 
         pub fn guesses(&self, block_text: &str, start_utf16: usize, len_utf16: usize) -> Vec<String> {
@@ -658,10 +633,96 @@ mod platform {
             }
         }
     }
+
+    fn types(mode: CheckMode) -> NSTextCheckingTypes {
+        let spelling = NSTextCheckingType::Orthography.0 | NSTextCheckingType::Spelling.0;
+        match mode {
+            CheckMode::SpellingOnly => spelling,
+            CheckMode::Full => spelling | NSTextCheckingType::Grammar.0,
+        }
+    }
+
+    fn raw_issues(results: &NSArray<NSTextCheckingResult>) -> Vec<RawIssue> {
+        let mut out = Vec::new();
+        for result in results.iter() {
+            let kind = result.resultType();
+            if kind == NSTextCheckingType::Spelling {
+                let r = result.range();
+                if r.length > 0 {
+                    out.push(RawIssue {
+                        start: r.location,
+                        end: r.location + r.length,
+                        kind: IssueKind::Spelling,
+                        detail: None,
+                        suggestions: Vec::new(),
+                    });
+                }
+            } else if kind == NSTextCheckingType::Grammar {
+                let base = result.range();
+                let mut pushed_detail = false;
+                if let Some(details) = result.grammarDetails() {
+                    for dict in details.iter() {
+                        let detail_range = unsafe {
+                            dict.objectForKey(NSGrammarRange)
+                                .and_then(|obj| obj.downcast::<NSValue>().ok())
+                                .map(|val| val.rangeValue())
+                        };
+                        let (start, end) = match detail_range {
+                            Some(dr) if dr.length > 0 => {
+                                (base.location + dr.location, base.location + dr.location + dr.length)
+                            }
+                            _ if base.length > 0 => (base.location, base.location + base.length),
+                            _ => continue,
+                        };
+                        let detail = unsafe {
+                            dict.objectForKey(NSGrammarUserDescription)
+                                .and_then(|obj| obj.downcast::<NSString>().ok())
+                                .map(|s| s.to_string())
+                                .filter(|s| !s.trim().is_empty())
+                        };
+                        let suggestions = unsafe {
+                            dict.objectForKey(NSGrammarCorrections)
+                                .and_then(|obj| obj.downcast::<NSArray>().ok())
+                                .map(|arr| {
+                                    let mut list = Vec::new();
+                                    for item in arr.iter() {
+                                        if let Ok(s) = item.downcast::<NSString>() {
+                                            let text = s.to_string();
+                                            if !text.is_empty() && !list.contains(&text) {
+                                                list.push(text);
+                                            }
+                                        }
+                                        if list.len() >= MAX_GUESSES {
+                                            break;
+                                        }
+                                    }
+                                    list
+                                })
+                                .unwrap_or_default()
+                        };
+                        out.push(RawIssue { start, end, kind: IssueKind::Grammar, detail, suggestions });
+                        pushed_detail = true;
+                    }
+                }
+                if !pushed_detail && base.length > 0 {
+                    out.push(RawIssue {
+                        start: base.location,
+                        end: base.location + base.length,
+                        kind: IssueKind::Grammar,
+                        detail: None,
+                        suggestions: Vec::new(),
+                    });
+                }
+            }
+        }
+        out
+    }
 }
 
 #[cfg(not(target_os = "macos"))]
 mod platform {
+    use tokio::sync::oneshot;
+
     use super::{CheckMode, RawIssue};
 
     pub struct Checker;
@@ -675,8 +736,10 @@ mod platform {
             false
         }
 
-        pub(super) fn check_text(&self, _text: &str, _mode: CheckMode) -> Vec<RawIssue> {
-            Vec::new()
+        pub(super) fn request(&self, _text: &str, _mode: CheckMode) -> oneshot::Receiver<Vec<RawIssue>> {
+            let (answer, answered) = oneshot::channel();
+            let _ = answer.send(Vec::new());
+            answered
         }
 
         pub fn guesses(&self, _block_text: &str, _start_utf16: usize, _len_utf16: usize) -> Vec<String> {
@@ -886,7 +949,7 @@ mod tests {
         let schema = test_schema();
         let doc = doc_with_paragraph(&schema, "We should keep locks in small time granualarity. Do you agree?");
         let checker = Checker::new();
-        let issues = check_doc(&doc, &checker, CheckMode::Full);
+        let issues = check_doc(&doc, &checker, CheckMode::Full).wait();
         let found = issues
             .iter()
             .find(|issue| issue.word == "granualarity" && issue.kind == IssueKind::Spelling)
@@ -896,7 +959,7 @@ mod tests {
 
         // Ignoring the word removes it from subsequent checks for this tag.
         checker.ignore_word("granualarity");
-        let after = check_doc(&doc, &checker, CheckMode::Full);
+        let after = check_doc(&doc, &checker, CheckMode::Full).wait();
         assert!(after.iter().all(|issue| issue.word != "granualarity"), "ignored word should no longer be flagged");
     }
 
@@ -906,12 +969,12 @@ mod tests {
         let schema = test_schema();
         let doc = doc_with_paragraph(&schema, "This is an test. He went to the the store. I has a apple.");
         let checker = Checker::new();
-        let spelling_only = check_doc(&doc, &checker, CheckMode::SpellingOnly);
+        let spelling_only = check_doc(&doc, &checker, CheckMode::SpellingOnly).wait();
         assert!(
             spelling_only.iter().all(|i| i.kind == IssueKind::Spelling),
             "SpellingOnly mode should not return grammar issues, got: {spelling_only:?}"
         );
-        let issues = check_doc(&doc, &checker, CheckMode::Full);
+        let issues = check_doc(&doc, &checker, CheckMode::Full).wait();
         let grammar: Vec<&Issue> = issues.iter().filter(|i| i.kind == IssueKind::Grammar).collect();
         assert!(
             !grammar.is_empty(),

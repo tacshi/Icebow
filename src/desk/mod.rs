@@ -382,7 +382,7 @@ impl Desk {
         const DRAFT_SYNC_DEBOUNCE: std::time::Duration = std::time::Duration::from_millis(500);
         let sync_seq = stored(0_u64);
         effect(move || {
-            let _ = self.drafts.draft().get();
+            self.drafts.draft().with(|_| ());
             let Some((home, session)) = untracked(|| self.drafts.note_local_edit()) else {
                 return;
             };

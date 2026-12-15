@@ -936,15 +936,28 @@ impl Composer {
             let checker = checker.clone();
             let alive = alive.clone();
             let spell_enabled = spell_enabled.clone();
+            let owner = Owner::current();
             Rc::new(move |mode: spell::CheckMode| {
                 if !alive.get() || !untracked(|| spell_enabled()) || session.composing() {
                     return;
                 }
-                let issues = spell::check_doc(session.state().doc(), &checker, mode);
-                match mode {
-                    spell::CheckMode::SpellingOnly => spell::apply_spelling_issues(&session, issues),
-                    spell::CheckMode::Full => spell::apply_issues(&session, issues),
-                }
+                let doc = session.state().doc().clone();
+                let check = spell::check_doc(&doc, &checker, mode);
+                let (session, alive, enabled) = (session.clone(), alive.clone(), spell_enabled.clone());
+                owner.run(|| {
+                    drop(spawn(async move {
+                        let issues = check.issues().await;
+                        // Issues found in words since changed would land on the wrong letters.
+                        let stale = session.composing() || !session.state().doc().ptr_eq(&doc);
+                        if !alive.get() || stale || !untracked(|| enabled()) {
+                            return;
+                        }
+                        match mode {
+                            spell::CheckMode::SpellingOnly => spell::apply_spelling_issues(&session, issues),
+                            spell::CheckMode::Full => spell::apply_issues(&session, issues),
+                        }
+                    }))
+                });
             })
         };
         let cancel_spell = {
@@ -1053,16 +1066,15 @@ impl Composer {
         let naming_put = naming.clone();
         let spell_after_put = schedule_spell.clone();
         effect(move || {
-            let text = draft.get();
-            if *wanted.borrow() != text {
-                *wanted.borrow_mut() = text.clone();
-                untracked(|| {
-                    put(&into, handle, &text, naming_put.as_ref());
-                    asked_after_put();
-                    after_put();
-                    spell_after_put(false);
-                });
-            }
+            // What the Line wrote itself comes back here with every letter: compare it in place.
+            let Some(text) = draft.with(|text| (*wanted.borrow() != *text).then(|| text.clone())) else { return };
+            *wanted.borrow_mut() = text.clone();
+            untracked(|| {
+                put(&into, handle, &text, naming_put.as_ref());
+                asked_after_put();
+                after_put();
+                spell_after_put(false);
+            });
         });
         let sync_from_session: Rc<dyn Fn()> = {
             let from = session.clone();
@@ -1105,7 +1117,7 @@ impl Composer {
             if typed_space.swap(false, Ordering::Relaxed) && chip_before_space(&from, naming.as_ref()) {
                 return;
             }
-            if spell_menu.get_untracked().is_some() {
+            if spell_menu.with_untracked(Option::is_some) {
                 spell_menu.set(None);
             }
             let text = markdown_of(from.state().doc());

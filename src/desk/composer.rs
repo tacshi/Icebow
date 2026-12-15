@@ -949,8 +949,8 @@ impl Desk {
     }
 
     pub(crate) fn commands(&self) -> Vec<AgentCommand> {
-        let draft = self.drafts.draft().get();
-        let Some(asked) = command_asked(&draft).map(str::to_lowercase) else { return Vec::new() };
+        let asked = self.drafts.draft().with(|draft| command_asked(draft).map(str::to_lowercase));
+        let Some(asked) = asked else { return Vec::new() };
         let mut found: Vec<(u8, AgentCommand)> = self
             .current()
             .agent_commands()
@@ -962,8 +962,8 @@ impl Desk {
     }
 
     pub(crate) fn artifact_offers(&self) -> Vec<ArtifactFile> {
-        let draft = self.drafts.draft().get();
-        let Some(query) = artifact_asked(&draft) else { return Vec::new() };
+        let query = self.drafts.draft().with(|draft| artifact_asked(draft).map(str::to_owned));
+        let Some(query) = query else { return Vec::new() };
         let host = self.current();
         let Some(session) = host.open_session() else { return Vec::new() };
         let all = host.artifacts_of(&session.id);
@@ -972,7 +972,7 @@ impl Desk {
         }
         let mut ranked: Vec<(u8, ArtifactFile)> = all
             .into_iter()
-            .filter_map(|artifact| Some((crate::host::artifact_match_rank(&artifact, query)?, artifact)))
+            .filter_map(|artifact| Some((crate::host::artifact_match_rank(&artifact, &query)?, artifact)))
             .collect();
         ranked.sort_by_key(|(rank, _)| *rank);
         ranked.into_iter().map(|(_, artifact)| artifact).take(OFFERED).collect()

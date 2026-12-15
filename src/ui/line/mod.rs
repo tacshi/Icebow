@@ -337,8 +337,12 @@ where
         let attached = computed(move || has_files.as_ref().is_some_and(|has| has()));
         let replied = move || quotes.with(|quotes| quotes.iter().any(|quote| !quote.reply.trim().is_empty()));
         let has_role_quote = move || quotes.with(|quotes| quotes.iter().any(|quote| quote.quoted_sidecar().is_some()));
-        let empty =
-            move || draft.with(|text| text.trim().is_empty()) && !replied() && !has_role_quote() && !attached.get();
+        // A memo: the buttons that follow it change only when the Line empties or fills, not
+        // with every letter typed.
+        let empty = computed(move || {
+            draft.with(|text| text.trim().is_empty()) && !replied() && !has_role_quote() && !attached.get()
+        });
+        let empty = move || empty.get();
         let send = move || {
             handle.sync();
             let text = draft.get_untracked().trim().to_owned();

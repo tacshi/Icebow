@@ -459,6 +459,10 @@ where
     By: Fn(isize) + Copy + 'static,
 {
     let Choosing { at: chosen, by, field } = choosing;
+    // Gathered once per change of what they follow (the `@` asked, the sessions), however many
+    // places below read them: gathering ranks every session of every computer.
+    let gathered = computed(offers);
+    let offers = move || gathered.get();
     let row = move |offer: ReadSignal<Offer>, at: ReadSignal<usize>| {
         let key = offer.with_untracked(|offer| offer.key.clone());
         let key_nav = key.clone();
@@ -508,7 +512,7 @@ where
             ))
     };
     when(
-        move || !offers().is_empty(),
+        move || gathered.with(|offers| !offers.is_empty()),
         move || {
             let takes = KeyOptions { when: When::Always, over_focused: true.into(), ..KeyOptions::default() };
             let steps = KeyOptions { repeat: true, ..takes };

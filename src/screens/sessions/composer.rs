@@ -595,8 +595,7 @@ fn goes_along(desk: Desk, field: LineField) -> impl IntoElement {
     let last_artifact_load = stored(None::<(std::path::PathBuf, SessionId)>);
     let last_artifact_query = stored(None::<String>);
     effect(move || {
-        let draft = desk.drafts().draft().get();
-        let query = desk::artifact_asked(&draft).map(str::to_owned);
+        let query = desk.drafts().draft().with(|draft| desk::artifact_asked(draft).map(str::to_owned));
         if last_artifact_query.replace(query.clone()) != query {
             desk.reset_offered();
         }
@@ -876,6 +875,11 @@ fn take_offered(desk: Desk, field: LineField, offered: &Offered) {
 
 /// Leading `@provider` currently typed in the draft (used to display the minimal sidecar route bar).
 fn leading_provider_in_draft(desk: Desk) -> Option<ProviderOffer> {
+    // Gathering the providers copies every agent and its options: only a draft that starts with
+    // `@` can name one, so the rest of what is typed skips it.
+    if !desk.drafts().draft().with(|draft| draft.trim_start().starts_with('@')) {
+        return None;
+    }
     let draft = desk.drafts().draft().get();
     let providers = desk.providers();
     let mut tokens: Vec<&str> = Vec::new();
