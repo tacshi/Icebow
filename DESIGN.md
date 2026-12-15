@@ -39,4 +39,24 @@ On multi-pane tablet layouts (`!is_desktop() && panes()`), splitting or zooming 
 | Transient top-right spatial minimap HUD | `Motion` (`minimap_enters` / `minimap_leaves`) + active tile color transition (`INSTANT`, ease-out) | Instant show/hide |
 | Touch pane header & dock button press | Color transition & `press_scale(true)` (`INSTANT`, ease-out) | No scale, instant wash |
 
+# Remote Screen Control
+
+The Screen viewer puts the live remote screen front and center. On desktop, it supports direct click, double-click, right-click, middle-click, live dragging, smooth scrolling, touchpad pinch-to-zoom (with sharp host-side cropping), and full hardware keyboard/shortcut forwarding (with global Alton shortcut suspension while capturing) alongside a quiet bottom control strip for inline text typing, sticky modifiers, quick keys, and clipboard sharing. On mobile, it defaults to Virtual Trackpad mode (switchable with Direct Touch) with a crisp virtual cursor, pinch-to-zoom + auto-pan, a collapsible floating thumb-zone HUD (mode toggle, Drag-Lock, Right-Click, Live Keyboard, Shortcuts, Clipboard), a live-streaming keyboard bar with CJK/IME support, and subtle haptic feedback.
+
+## Motion inventory
+
+| Change | Tool & tokens | Reduced motion |
+| --- | --- | --- |
+| Tap / click feedback ring on remote screen | Opacity & scale transition (`INSTANT`, ease-out) fading out after tap; primary tint for right-click | Opacity-only flash, no scale |
+| Drag origin dot & live pointer ring | Opacity & scale transition (`INSTANT`, ease-out) following pointer in real time | Instant appear/disappear, no scale |
+| Touch long-press (right-click) hold ring | Opacity & scale transition (`INSTANT`, ease-out) | Instant appear/disappear, no scale |
+| Virtual trackpad cursor & drag-lock halo | Instant 1:1 pointer tracking with primary halo fade (`INSTANT`, ease-out) while drag-locked | Instant halo show/hide |
+| Pinch-to-zoom viewport & zoom reset pill | Direct 1:1 gesture-driven framing with instant host-side sharp crop swap; reset pill hover/press (`INSTANT`, ease-out) | No extra zoom bounce; instant pill state |
+| Mobile thumb-zone HUD & live keyboard bar | Collapsible floating labeled pill & keyboard-docked bar using shared `pressable` / `small_icon_button` / `corner_icon_button_of` / `button` (`INSTANT`, ease-out) | Instant show/hide, no scale |
+| Controls guide (`How to control`) | Desktop: shared `animate_popover` (`BASE` ease-out enter, `INSTANT` ease-in exit); Mobile: centered card over subtle scrim | Instant open/close |
+| Clipboard & Shortcuts popover menus | Shared `animate_popover` (`BASE` ease-out enter, `INSTANT` ease-in exit from trigger) | Instant open/close |
+| Sticky modifier & one-shot right-click keycaps | Shared `key_toggle_button` primary fill & press scale (`INSTANT`, ease-out) | Instant fill, no scale |
+| Clipboard status feedback pill | Opacity transition (`INSTANT`, ease-out) in place | Instant show/hide |
+| Toolbar & control-strip buttons | Shared `button` / `small_icon_button` / `key_button` hover wash & press scale (`INSTANT`, ease-out) | No scale, instant wash |
+
 

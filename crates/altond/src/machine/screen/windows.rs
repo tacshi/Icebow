@@ -3,23 +3,30 @@ use std::{
     ffi::c_void,
     mem::{size_of, size_of_val},
     ptr::{null, null_mut},
+    sync::{
+        Mutex,
+        atomic::{AtomicU8, Ordering},
+    },
     thread::sleep,
-    time::Duration,
+    time::{Duration, Instant},
 };
 
-use super::{Asking, holds, inside};
-use alton_proto::{Area, Bytes, Display, Key, Picture, Prompt};
+use super::{Asking, LookOutcome, MAX_CLIPBOARD_BYTES, PROMPT_CACHE_TTL, hash_frame, holds, inside};
+use alton_proto::{
+    Area, Bytes, ClipboardContent, Display, Key, KeyModifiers, MouseButton, Picture, PointerPhase, Prompt,
+};
 use anyhow::{Result, anyhow, bail};
 use jpeg_encoder::{ColorType, Encoder};
 use windows_sys::{
     Win32::{
-        Foundation::{CloseHandle, HWND, INVALID_HANDLE_VALUE, LPARAM, POINT, RECT},
+        Foundation::{CloseHandle, GlobalFree, HWND, INVALID_HANDLE_VALUE, LPARAM, POINT, RECT},
         Graphics::{
             Dwm::{DWMWA_CLOAKED, DwmGetWindowAttribute},
             Gdi::{
-                BI_RGB, BITMAPINFO, BITMAPINFOHEADER, CAPTUREBLT, CreateCompatibleDC, CreateDIBSection, DIB_RGB_COLORS,
-                DeleteDC, DeleteObject, EnumDisplayMonitors, GdiFlush, GetDC, GetMonitorInfoW, HALFTONE, HDC, HMONITOR,
-                MONITORINFO, ReleaseDC, SRCCOPY, SelectObject, SetBrushOrgEx, SetStretchBltMode, StretchBlt,
+                BI_RGB, BITMAPINFO, BITMAPINFOHEADER, CAPTUREBLT, COLORONCOLOR, CreateCompatibleDC, CreateDIBSection,
+                DIB_RGB_COLORS, DeleteDC, DeleteObject, EnumDisplayMonitors, GdiFlush, GetDC, GetMonitorInfoW,
+                HALFTONE, HDC, HMONITOR, MONITORINFO, ReleaseDC, SRCCOPY, SelectObject, SetBrushOrgEx,
+                SetStretchBltMode, StretchBlt,
             },
         },
         Security::{
@@ -27,9 +34,15 @@ use windows_sys::{
             TokenIntegrityLevel,
         },
         System::{
+            DataExchange::{
+                CloseClipboard, EmptyClipboard, GetClipboardData, GetClipboardSequenceNumber,
+                IsClipboardFormatAvailable, OpenClipboard, SetClipboardData,
+            },
             Diagnostics::ToolHelp::{
                 CreateToolhelp32Snapshot, PROCESSENTRY32W, Process32FirstW, Process32NextW, TH32CS_SNAPPROCESS,
             },
+            Memory::{GMEM_MOVEABLE, GlobalAlloc, GlobalLock, GlobalSize, GlobalUnlock},
+            Ole::CF_UNICODETEXT,
             RemoteDesktop::{
                 ProcessIdToSessionId, WTS_CURRENT_SERVER_HANDLE, WTS_CURRENT_SESSION, WTS_PROCESS_INFOW,
                 WTS_SESSIONSTATE_LOCK, WTSEnumerateProcessesW, WTSFreeMemory, WTSINFOEXW, WTSQuerySessionInformationW,
@@ -48,9 +61,11 @@ use windows_sys::{
             HiDpi::{DPI_AWARENESS_CONTEXT, DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2, SetThreadDpiAwarenessContext},
             Input::KeyboardAndMouse::{
                 INPUT, INPUT_0, INPUT_KEYBOARD, INPUT_MOUSE, KEYBDINPUT, KEYEVENTF_EXTENDEDKEY, KEYEVENTF_KEYUP,
-                KEYEVENTF_UNICODE, MAPVK_VK_TO_VSC, MOUSEEVENTF_LEFTDOWN, MOUSEEVENTF_LEFTUP, MOUSEEVENTF_MOVE,
-                MOUSEEVENTF_RIGHTDOWN, MOUSEEVENTF_RIGHTUP, MOUSEINPUT, MapVirtualKeyW, SendInput, VIRTUAL_KEY,
-                VK_BACK, VK_DOWN, VK_ESCAPE, VK_LEFT, VK_RETURN, VK_RIGHT, VK_TAB, VK_UP,
+                KEYEVENTF_UNICODE, MAPVK_VK_TO_VSC, MOUSEEVENTF_HWHEEL, MOUSEEVENTF_LEFTDOWN, MOUSEEVENTF_LEFTUP,
+                MOUSEEVENTF_MIDDLEDOWN, MOUSEEVENTF_MIDDLEUP, MOUSEEVENTF_MOVE, MOUSEEVENTF_RIGHTDOWN,
+                MOUSEEVENTF_RIGHTUP, MOUSEEVENTF_WHEEL, MOUSEINPUT, MapVirtualKeyW, SendInput, VIRTUAL_KEY, VK_BACK,
+                VK_CONTROL, VK_DELETE, VK_DOWN, VK_END, VK_ESCAPE, VK_HOME, VK_LEFT, VK_LWIN, VK_MENU, VK_NEXT,
+                VK_PRIOR, VK_RETURN, VK_RIGHT, VK_SHIFT, VK_SPACE, VK_TAB, VK_UP,
             },
             WindowsAndMessaging::{
                 EnumWindows, FindWindowExW, GetClassNameW, GetForegroundWindow, GetSystemMetrics, GetWindowRect,
@@ -72,11 +87,17 @@ const ABOVE: &str = "Windows lets only a person at that computer use that window
 const NOT_TAKEN: &str = "Windows gave no picture of that computer\u{2019}s screen.";
 const NOT_MOVED: &str = "Windows kept that from the computer\u{2019}s mouse and keyboard.";
 
-const REST: Duration = Duration::from_millis(300);
-const HOLD: Duration = Duration::from_millis(60);
+const REST: Duration = Duration::from_millis(15);
+const HOLD: Duration = Duration::from_millis(12);
+const CLICK_GAP: Duration = Duration::from_millis(25);
+const PASTE_SETTLE: Duration = Duration::from_millis(15);
 const QUALITY: u8 = 70;
+const FAST_QUALITY_CUTOFF: u8 = 60;
 const NARROWEST: u32 = 64;
 const WIDEST: u32 = 4096;
+
+static HELD_BUTTONS: AtomicU8 = AtomicU8::new(0);
+static PROMPT_CACHE: Mutex<Option<(Instant, Option<Prompt>)>> = Mutex::new(None);
 
 /// Executables that host Windows permission, consent, credential, or SmartScreen dialogs.
 const ASKERS: [&str; 5] =
@@ -231,7 +252,32 @@ fn in_pixels(view: Area) -> Area {
     Area { x, y, width: (view.x + view.width).ceil() - x, height: (view.y + view.height).ceil() - y }
 }
 
-pub(super) fn look(display: usize, view: Option<Area>, width: u32) -> Result<Picture> {
+fn clipboard_seq() -> Option<u64> {
+    Some(u64::from(unsafe { GetClipboardSequenceNumber() }))
+}
+
+fn cached_prompt(monitors: &[Monitor]) -> Option<Prompt> {
+    let now = Instant::now();
+    if let Ok(guard) = PROMPT_CACHE.lock()
+        && let Some((at, prompt)) = *guard
+        && now.saturating_duration_since(at) < PROMPT_CACHE_TTL
+    {
+        return prompt;
+    }
+    let prompt = found_prompt_on(monitors).map(|found| found.prompt);
+    if let Ok(mut guard) = PROMPT_CACHE.lock() {
+        *guard = Some((now, prompt));
+    }
+    prompt
+}
+
+pub(super) fn look(
+    display: usize,
+    view: Option<Area>,
+    width: u32,
+    since: Option<u64>,
+    quality: Option<u8>,
+) -> Result<LookOutcome> {
     let _pixels = Pixels::counted();
     reachable()?;
     wake();
@@ -246,23 +292,33 @@ pub(super) fn look(display: usize, view: Option<Area>, width: u32) -> Result<Pic
     }
     let width = width.clamp(NARROWEST, WIDEST).min(taken_width);
     let height = (u64::from(taken_height) * u64::from(width) / u64::from(taken_width)).max(1) as u32;
+    let quality = quality.map_or(QUALITY, |q| q.clamp(40, 90));
+    let fast = quality < FAST_QUALITY_CUTOFF;
     let from = Area { x: f64::from(monitor.left) + view.x, y: f64::from(monitor.top) + view.y, ..view };
-    let Some(bgra) = take(from, width, height) else { bail!(NOT_TAKEN) };
-    Ok(Picture {
+    let Some(bgra) = take(from, width, height, fast) else { bail!(NOT_TAKEN) };
+    let hash = hash_frame(&bgra, display, view, width, height);
+    let clip_seq = clipboard_seq();
+    if since == Some(hash) {
+        return Ok(LookOutcome::Unchanged { clipboard_seq: clip_seq });
+    }
+    Ok(LookOutcome::Picture(Picture {
         displays: all.iter().map(Monitor::described).collect(),
         display,
         view,
-        jpeg: Bytes(jpeg(&bgra, width, height)?),
+        jpeg: Bytes(jpeg(&bgra, width, height, quality)?),
         width,
         height,
         locked: false,
-        prompt: found_prompt_on(&all).map(|found| found.prompt),
-    })
+        prompt: cached_prompt(&all),
+        hash: Some(hash),
+        clipboard_seq: clip_seq,
+        os: Some("windows".into()),
+    }))
 }
 
 /// The pixels of `from` on the desktop, made `width` by `height`, four bytes each (blue, green, red
 /// and one unused), from the top row down.
-fn take(from: Area, width: u32, height: u32) -> Option<Vec<u8>> {
+fn take(from: Area, width: u32, height: u32, fast: bool) -> Option<Vec<u8>> {
     let header = BITMAPINFOHEADER {
         biSize: size_of::<BITMAPINFOHEADER>() as u32,
         biWidth: width as i32,
@@ -284,8 +340,10 @@ fn take(from: Area, width: u32, height: u32) -> Option<Vec<u8>> {
         let mut taken = None;
         if !bitmap.is_null() && !bits.is_null() && !memory.is_null() {
             let before = SelectObject(memory, bitmap);
-            SetStretchBltMode(memory, HALFTONE);
-            SetBrushOrgEx(memory, 0, 0, null_mut());
+            SetStretchBltMode(memory, if fast { COLORONCOLOR } else { HALFTONE });
+            if !fast {
+                SetBrushOrgEx(memory, 0, 0, null_mut());
+            }
             let (x, y) = (from.x as i32, from.y as i32);
             let (from_width, from_height) = (from.width as i32, from.height as i32);
             let (to_width, to_height) = (width as i32, height as i32);
@@ -311,9 +369,9 @@ fn take(from: Area, width: u32, height: u32) -> Option<Vec<u8>> {
     }
 }
 
-fn jpeg(bgra: &[u8], width: u32, height: u32) -> Result<Vec<u8>> {
+fn jpeg(bgra: &[u8], width: u32, height: u32, quality: u8) -> Result<Vec<u8>> {
     let mut jpeg = Vec::new();
-    Encoder::new(&mut jpeg, QUALITY)
+    Encoder::new(&mut jpeg, quality)
         .encode(bgra, u16::try_from(width)?, u16::try_from(height)?, ColorType::Bgra)
         .map_err(|why| anyhow!("The picture could not be made a JPEG: {why}"))?;
     Ok(jpeg)
@@ -611,7 +669,11 @@ fn kept(window: HWND) -> bool {
 }
 
 fn mouse(flags: u32) -> INPUT {
-    let mi = MOUSEINPUT { dx: 0, dy: 0, mouseData: 0, dwFlags: flags, time: 0, dwExtraInfo: 0 };
+    mouse_with_data(flags, 0)
+}
+
+fn mouse_with_data(flags: u32, data: u32) -> INPUT {
+    let mi = MOUSEINPUT { dx: 0, dy: 0, mouseData: data, dwFlags: flags, time: 0, dwExtraInfo: 0 };
     INPUT { r#type: INPUT_MOUSE, Anonymous: INPUT_0 { mi } }
 }
 
@@ -621,6 +683,9 @@ fn keyboard(key: VIRTUAL_KEY, scan: u16, flags: u32) -> INPUT {
 }
 
 fn send(inputs: &[INPUT]) -> Result<()> {
+    if inputs.is_empty() {
+        return Ok(());
+    }
     let sent = unsafe { SendInput(inputs.len() as u32, inputs.as_ptr(), size_of::<INPUT>() as i32) };
     if sent as usize != inputs.len() {
         bail!(NOT_MOVED)
@@ -628,14 +693,35 @@ fn send(inputs: &[INPUT]) -> Result<()> {
     Ok(())
 }
 
-pub(super) fn click(display: usize, x: f64, y: f64) -> Result<()> {
-    let _pixels = Pixels::counted();
-    reachable()?;
+fn button_bit(button: MouseButton) -> u8 {
+    match button {
+        MouseButton::Left => 1 << 0,
+        MouseButton::Right => 1 << 1,
+        MouseButton::Middle => 1 << 2,
+    }
+}
+
+fn button_flags(button: MouseButton) -> (u32, u32) {
+    let swapped = unsafe { GetSystemMetrics(SM_SWAPBUTTON) } != 0;
+    match (button, swapped) {
+        (MouseButton::Left, false) | (MouseButton::Right, true) => (MOUSEEVENTF_LEFTDOWN, MOUSEEVENTF_LEFTUP),
+        (MouseButton::Right, false) | (MouseButton::Left, true) => (MOUSEEVENTF_RIGHTDOWN, MOUSEEVENTF_RIGHTUP),
+        (MouseButton::Middle, _) => (MOUSEEVENTF_MIDDLEDOWN, MOUSEEVENTF_MIDDLEUP),
+    }
+}
+
+fn screen_point(display: usize, x: f64, y: f64) -> Result<POINT> {
     let Some(monitor) = displays().get(display).copied() else { bail!("That computer has no such display.") };
     if !holds(&monitor.whole(), x, y) {
         bail!("That is not on the computer\u{2019}s screen.")
     }
-    let at = POINT { x: monitor.left + x as i32, y: monitor.top + y as i32 };
+    Ok(POINT { x: monitor.left + x as i32, y: monitor.top + y as i32 })
+}
+
+pub(super) fn click(display: usize, x: f64, y: f64, button: MouseButton, clicks: u8) -> Result<()> {
+    let _pixels = Pixels::counted();
+    reachable()?;
+    let at = screen_point(display, x, y)?;
     if kept(unsafe { WindowFromPoint(at) }) {
         bail!(ABOVE)
     }
@@ -644,14 +730,90 @@ pub(super) fn click(display: usize, x: f64, y: f64) -> Result<()> {
         bail!(NOT_MOVED)
     }
     sleep(REST);
-    let (down, up) = if unsafe { GetSystemMetrics(SM_SWAPBUTTON) } != 0 {
-        (MOUSEEVENTF_RIGHTDOWN, MOUSEEVENTF_RIGHTUP)
-    } else {
-        (MOUSEEVENTF_LEFTDOWN, MOUSEEVENTF_LEFTUP)
-    };
-    send(&[mouse(down)])?;
-    sleep(HOLD);
-    send(&[mouse(up)])
+    let (down, up) = button_flags(button);
+    let count = clicks.clamp(1, 3);
+    for idx in 0..count {
+        if idx > 0 {
+            sleep(CLICK_GAP);
+        }
+        send(&[mouse(down)])?;
+        sleep(HOLD);
+        send(&[mouse(up)])?;
+    }
+    Ok(())
+}
+
+pub(super) fn pointer(display: usize, x: f64, y: f64, phase: PointerPhase, button: MouseButton) -> Result<()> {
+    let _pixels = Pixels::counted();
+    reachable()?;
+    let at = screen_point(display, x, y)?;
+    if matches!(phase, PointerPhase::Down) && kept(unsafe { WindowFromPoint(at) }) {
+        bail!(ABOVE)
+    }
+    wake();
+    if unsafe { SetCursorPos(at.x, at.y) } == 0 {
+        bail!(NOT_MOVED)
+    }
+    let (down, up) = button_flags(button);
+    let bit = button_bit(button);
+    match phase {
+        PointerPhase::Move => Ok(()),
+        PointerPhase::Down => {
+            sleep(Duration::from_millis(5));
+            send(&[mouse(down)])?;
+            HELD_BUTTONS.fetch_or(bit, Ordering::SeqCst);
+            Ok(())
+        }
+        PointerPhase::Drag => send(&[mouse(MOUSEEVENTF_MOVE)]),
+        PointerPhase::Up => {
+            HELD_BUTTONS.fetch_and(!bit, Ordering::SeqCst);
+            send(&[mouse(up)])
+        }
+    }
+}
+
+pub(super) fn release_pointers() -> Result<()> {
+    let held = HELD_BUTTONS.swap(0, Ordering::SeqCst);
+    if held == 0 {
+        return Ok(());
+    }
+    for button in [MouseButton::Left, MouseButton::Right, MouseButton::Middle] {
+        if held & button_bit(button) != 0 {
+            let (_, up) = button_flags(button);
+            let _ = send(&[mouse(up)]);
+        }
+    }
+    Ok(())
+}
+
+fn wheel_delta(points: f64) -> i32 {
+    // NSH reports wheel notches as 3 lines * 16pt = 48pt; 48 * 2.5 = 120 (exact Win32 WHEEL_DELTA).
+    (points * 2.5).round().clamp(-3600.0, 3600.0) as i32
+}
+
+pub(super) fn scroll(display: usize, x: f64, y: f64, dx: f64, dy: f64) -> Result<()> {
+    let _pixels = Pixels::counted();
+    reachable()?;
+    let at = screen_point(display, x, y)?;
+    if kept(unsafe { WindowFromPoint(at) }) {
+        bail!(ABOVE)
+    }
+    wake();
+    if unsafe { SetCursorPos(at.x, at.y) } == 0 {
+        bail!(NOT_MOVED)
+    }
+    let mut events = Vec::with_capacity(2);
+    // Positive `dy` scrolls down in DOM/NSH coordinates, which is negative in Win32 MOUSEEVENTF_WHEEL.
+    let v = wheel_delta(-dy);
+    if v != 0 {
+        events.push(mouse_with_data(MOUSEEVENTF_WHEEL, v as u32));
+    }
+    // Positive `dx` scrolls right in both DOM/NSH and Win32 MOUSEEVENTF_HWHEEL.
+    let h = wheel_delta(dx);
+    if h != 0 {
+        events.push(mouse_with_data(MOUSEEVENTF_HWHEEL, h as u32));
+    }
+    send(&events)
 }
 
 /// The keys that type `text` as it is written, whatever the keyboard's layout or input method.
@@ -681,21 +843,221 @@ fn key_for(key: Key) -> (VIRTUAL_KEY, bool) {
         Key::Return => (VK_RETURN, false),
         Key::Tab => (VK_TAB, false),
         Key::Delete => (VK_BACK, false),
+        Key::ForwardDelete => (VK_DELETE, true),
         Key::Escape => (VK_ESCAPE, false),
         Key::Left => (VK_LEFT, true),
         Key::Right => (VK_RIGHT, true),
         Key::Down => (VK_DOWN, true),
         Key::Up => (VK_UP, true),
+        Key::Home => (VK_HOME, true),
+        Key::End => (VK_END, true),
+        Key::PageUp => (VK_PRIOR, true),
+        Key::PageDown => (VK_NEXT, true),
+        Key::Space => (VK_SPACE, false),
+        Key::Meta => (VK_LWIN, true),
+        Key::F1 => (0x70, false),
+        Key::F2 => (0x71, false),
+        Key::F3 => (0x72, false),
+        Key::F4 => (0x73, false),
+        Key::F5 => (0x74, false),
+        Key::F6 => (0x75, false),
+        Key::F7 => (0x76, false),
+        Key::F8 => (0x77, false),
+        Key::F9 => (0x78, false),
+        Key::F10 => (0x79, false),
+        Key::F11 => (0x7A, false),
+        Key::F12 => (0x7B, false),
     }
 }
 
-pub(super) fn press(key: Key) -> Result<()> {
+fn modifier_vks(modifiers: KeyModifiers) -> Vec<VIRTUAL_KEY> {
+    let mut mods = Vec::with_capacity(4);
+    if modifiers.ctrl || modifiers.primary {
+        mods.push(VK_CONTROL);
+    }
+    if modifiers.shift {
+        mods.push(VK_SHIFT);
+    }
+    if modifiers.alt {
+        mods.push(VK_MENU);
+    }
+    if modifiers.meta {
+        mods.push(VK_LWIN);
+    }
+    mods
+}
+
+fn vk_input(vk: VIRTUAL_KEY, extended: bool, up: bool) -> INPUT {
+    let scan = unsafe { MapVirtualKeyW(u32::from(vk), MAPVK_VK_TO_VSC) } as u16;
+    let mut flags = if extended { KEYEVENTF_EXTENDEDKEY } else { 0 };
+    if up {
+        flags |= KEYEVENTF_KEYUP;
+    }
+    keyboard(vk, scan, flags)
+}
+
+fn send_vk_chord(vk: VIRTUAL_KEY, extended: bool, modifiers: KeyModifiers) -> Result<()> {
+    let mods = modifier_vks(modifiers);
+    let mut events = Vec::with_capacity(mods.len() * 2 + 2);
+    for &m in &mods {
+        events.push(vk_input(m, false, false));
+    }
+    events.push(vk_input(vk, extended, false));
+    events.push(vk_input(vk, extended, true));
+    for &m in mods.iter().rev() {
+        events.push(vk_input(m, false, true));
+    }
+    send(&events)
+}
+
+pub(super) fn press(key: Key, modifiers: KeyModifiers) -> Result<()> {
     keys_land()?;
     wake();
-    let (key, extended) = key_for(key);
-    let scan = unsafe { MapVirtualKeyW(u32::from(key), MAPVK_VK_TO_VSC) } as u16;
-    let flags = if extended { KEYEVENTF_EXTENDEDKEY } else { 0 };
-    send(&[keyboard(key, scan, flags), keyboard(key, scan, flags | KEYEVENTF_KEYUP)])
+    let (vk, extended) = key_for(key);
+    send_vk_chord(vk, extended, modifiers)
+}
+
+fn hotkey_vk(key: &str) -> Option<(VIRTUAL_KEY, bool)> {
+    let mut chars = key.chars();
+    let ch = chars.next()?;
+    if chars.next().is_some() {
+        return None;
+    }
+    match ch {
+        'a'..='z' | 'A'..='Z' => Some((ch.to_ascii_uppercase() as VIRTUAL_KEY, false)),
+        '0'..='9' => Some((ch as VIRTUAL_KEY, false)),
+        ' ' => Some((VK_SPACE, false)),
+        '-' => Some((0xBD, false)),
+        '_' => Some((0xBD, true)),
+        '=' => Some((0xBB, false)),
+        '+' => Some((0xBB, true)),
+        '[' => Some((0xDB, false)),
+        '{' => Some((0xDB, true)),
+        ']' => Some((0xDD, false)),
+        '}' => Some((0xDD, true)),
+        ';' => Some((0xBA, false)),
+        ':' => Some((0xBA, true)),
+        '\'' => Some((0xDE, false)),
+        '"' => Some((0xDE, true)),
+        ',' => Some((0xBC, false)),
+        '<' => Some((0xBC, true)),
+        '.' => Some((0xBE, false)),
+        '>' => Some((0xBE, true)),
+        '/' => Some((0xBF, false)),
+        '?' => Some((0xBF, true)),
+        '\\' => Some((0xDC, false)),
+        '|' => Some((0xDC, true)),
+        '`' => Some((0xC0, false)),
+        '~' => Some((0xC0, true)),
+        _ => None,
+    }
+}
+
+pub(super) fn hotkey(key: &str, mut modifiers: KeyModifiers) -> Result<()> {
+    keys_land()?;
+    wake();
+    let Some((vk, needs_shift)) = hotkey_vk(key) else {
+        bail!("That key shortcut is not supported.")
+    };
+    if needs_shift {
+        modifiers.shift = true;
+    }
+    send_vk_chord(vk, false, modifiers)
+}
+
+fn open_clipboard_retry() -> Result<()> {
+    for _ in 0..10 {
+        if unsafe { OpenClipboard(null_mut()) } != 0 {
+            return Ok(());
+        }
+        sleep(Duration::from_millis(5));
+    }
+    bail!("Windows clipboard is busy right now.")
+}
+
+fn normalize_crlf_for_windows(text: &str) -> String {
+    let mut out = String::with_capacity(text.len());
+    let mut prev_cr = false;
+    for ch in text.chars() {
+        if ch == '\n' && !prev_cr {
+            out.push('\r');
+        }
+        out.push(ch);
+        prev_cr = ch == '\r';
+    }
+    out
+}
+
+pub(super) fn clipboard_get() -> Result<ClipboardContent> {
+    reachable()?;
+    let seq = clipboard_seq();
+    if unsafe { IsClipboardFormatAvailable(u32::from(CF_UNICODETEXT)) } == 0 {
+        return Ok(ClipboardContent { text: None, seq });
+    }
+    open_clipboard_retry()?;
+    let result = (|| -> Result<Option<String>> {
+        let handle = unsafe { GetClipboardData(u32::from(CF_UNICODETEXT)) };
+        if handle.is_null() {
+            return Ok(None);
+        }
+        let max_units = (unsafe { GlobalSize(handle) } / 2).min(MAX_CLIPBOARD_BYTES / 2);
+        if max_units == 0 {
+            return Ok(None);
+        }
+        let ptr = unsafe { GlobalLock(handle) } as *const u16;
+        if ptr.is_null() {
+            return Ok(None);
+        }
+        let units = unsafe { std::slice::from_raw_parts(ptr, max_units) };
+        let len = units.iter().position(|&u| u == 0).unwrap_or(units.len());
+        let text = String::from_utf16_lossy(&units[..len]).replace("\r\n", "\n");
+        unsafe { GlobalUnlock(handle) };
+        Ok(Some(text))
+    })();
+    unsafe { CloseClipboard() };
+    Ok(ClipboardContent { text: result?, seq: clipboard_seq().or(seq) })
+}
+
+pub(super) fn clipboard_set(text: &str, paste: bool) -> Result<()> {
+    reachable()?;
+    if text.len() > MAX_CLIPBOARD_BYTES {
+        bail!("Clipboard text is too large to share.")
+    }
+    let normalized = normalize_crlf_for_windows(text);
+    let mut wide: Vec<u16> = normalized.encode_utf16().collect();
+    wide.push(0);
+    let byte_len = wide.len() * size_of::<u16>();
+    open_clipboard_retry()?;
+    let write_res = (|| -> Result<()> {
+        if unsafe { EmptyClipboard() } == 0 {
+            bail!("Could not clear Windows clipboard.")
+        }
+        let hmem = unsafe { GlobalAlloc(GMEM_MOVEABLE, byte_len) };
+        if hmem.is_null() {
+            bail!("Could not allocate Windows clipboard memory.")
+        }
+        let dst = unsafe { GlobalLock(hmem) } as *mut u16;
+        if dst.is_null() {
+            unsafe { GlobalFree(hmem) };
+            bail!("Could not lock Windows clipboard memory.")
+        }
+        unsafe {
+            std::ptr::copy_nonoverlapping(wide.as_ptr(), dst, wide.len());
+            GlobalUnlock(hmem);
+            if SetClipboardData(u32::from(CF_UNICODETEXT), hmem).is_null() {
+                GlobalFree(hmem);
+                bail!("Could not write Windows clipboard.")
+            }
+        }
+        Ok(())
+    })();
+    unsafe { CloseClipboard() };
+    write_res?;
+    if paste {
+        sleep(PASTE_SETTLE);
+        hotkey("v", KeyModifiers { primary: true, ..Default::default() })?;
+    }
+    Ok(())
 }
 
 #[cfg(test)]
@@ -729,8 +1091,37 @@ mod tests {
     #[test]
     fn delete_is_the_key_that_takes_back_a_character_and_the_arrows_are_extended() {
         assert_eq!(key_for(Key::Delete), (VK_BACK, false));
+        assert_eq!(key_for(Key::ForwardDelete), (VK_DELETE, true));
         assert_eq!(key_for(Key::Return), (VK_RETURN, false));
-        assert!([Key::Left, Key::Right, Key::Up, Key::Down].into_iter().all(|key| key_for(key).1));
+        assert_eq!(key_for(Key::Space), (VK_SPACE, false));
+        assert!([Key::Left, Key::Right, Key::Up, Key::Down, Key::Home, Key::End, Key::PageUp, Key::PageDown]
+            .into_iter()
+            .all(|key| key_for(key).1));
+    }
+
+    #[test]
+    fn primary_modifier_maps_to_control_on_windows_and_hotkeys_resolve_ascii() {
+        assert_eq!(modifier_vks(KeyModifiers { primary: true, ..Default::default() }), vec![VK_CONTROL]);
+        assert_eq!(
+            modifier_vks(KeyModifiers { primary: true, shift: true, ..Default::default() }),
+            vec![VK_CONTROL, VK_SHIFT]
+        );
+        assert_eq!(hotkey_vk("v"), Some((b'V' as u16, false)));
+        assert_eq!(hotkey_vk("C"), Some((b'C' as u16, false)));
+        assert_eq!(hotkey_vk("9"), Some((b'9' as u16, false)));
+        assert_eq!(hotkey_vk("+"), Some((0xBB, true)));
+        assert_eq!(hotkey_vk("?"), Some((0xBF, true)));
+        assert_eq!(hotkey_vk("ab"), None);
+        assert_eq!(key_for(Key::F5), (0x74, false));
+        assert_eq!(key_for(Key::Meta), (VK_LWIN, true));
+    }
+
+    #[test]
+    fn wheel_delta_clamps_and_crlf_normalizes_without_doubling() {
+        assert_eq!(wheel_delta(48.0), 120);
+        assert_eq!(wheel_delta(-48.0), -120);
+        assert_eq!(wheel_delta(5000.0), 3600);
+        assert_eq!(normalize_crlf_for_windows("a\nb\r\nc\n"), "a\r\nb\r\nc\r\n");
     }
 
     #[test]

@@ -26,7 +26,10 @@ pub(crate) use chip::{
     PullRequestChipStatus, Running, check_option, place_mark, pull_request_chip, running_chip, suggestion, where_chip,
     where_chip_group, worktree_check,
 };
-pub(crate) use devices::{Devices, Paired, device_picture, pairing, screen_picture, secret_field};
+pub(crate) use devices::{
+    Devices, Paired, RemoteKey, ScreenAction, ScreenInputMode, device_picture, live_text_field, pairing,
+    screen_picture, secret_field, secret_field_with_focus,
+};
 pub(crate) use github::{
     GH_READING, GhCheckLogState, GhDetailTab, GitHubTone, gh_badge, gh_check_log_row, gh_check_row, gh_comment_card,
     gh_comment_composer, gh_detail_foot, gh_detail_head, gh_detail_tabs, gh_detail_tabs_in_stage, gh_file_diff_card,

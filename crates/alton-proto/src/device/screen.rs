@@ -72,6 +72,17 @@ pub struct Picture {
     pub locked: bool,
     #[serde(default)]
     pub prompt: Option<Prompt>,
+    /// Fast content hash of the captured pixels so subsequent `screen.look` calls can skip
+    /// re-encoding and re-sending unchanged frames.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub hash: Option<u64>,
+    /// Monotonic host clipboard change counter so the viewer detects remote copies without
+    /// polling clipboard contents on every frame.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub clipboard_seq: Option<u64>,
+    /// Remote host operating system (`"macos"` or `"windows"`) for OS-aware shortcut labels.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub os: Option<String>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
@@ -80,17 +91,89 @@ pub struct Prompt {
     pub area: Area,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum MouseButton {
+    #[default]
+    Left,
+    Right,
+    Middle,
+}
+
+impl MouseButton {
+    pub fn is_left(&self) -> bool {
+        *self == Self::Left
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum PointerPhase {
+    Move,
+    Down,
+    Drag,
+    Up,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub struct KeyModifiers {
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub shift: bool,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub ctrl: bool,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub alt: bool,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub meta: bool,
+    /// Cross-OS shortcut modifier: Command on macOS hosts, Control on Windows hosts.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub primary: bool,
+}
+
+impl KeyModifiers {
+    pub fn is_empty(&self) -> bool {
+        !self.shift && !self.ctrl && !self.alt && !self.meta && !self.primary
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub struct ClipboardContent {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub text: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub seq: Option<u64>,
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Key {
     Return,
     Escape,
     Delete,
+    ForwardDelete,
     Tab,
     Left,
     Right,
     Up,
     Down,
+    Home,
+    End,
+    PageUp,
+    PageDown,
+    Space,
+    Meta,
+    F1,
+    F2,
+    F3,
+    F4,
+    F5,
+    F6,
+    F7,
+    F8,
+    F9,
+    F10,
+    F11,
+    F12,
 }
 
 #[cfg(test)]
@@ -104,6 +187,8 @@ mod tests {
         let picture: Picture = serde_json::from_str(wire).unwrap();
         assert_eq!(picture.jpeg.0, vec![0xff, 0xd8, 0xff]);
         assert!(!picture.locked && picture.prompt.is_none() && !picture.displays[0].main);
+        assert_eq!(picture.hash, None);
+        assert_eq!(picture.clipboard_seq, None);
     }
 
     #[test]

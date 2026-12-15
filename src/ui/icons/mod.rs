@@ -76,6 +76,8 @@ pub enum Icon {
     Rewind,
     Edit,
     Copy,
+    Clipboard,
+    ClipboardPaste,
     Download,
     Run,
     Home,
@@ -313,6 +315,12 @@ impl Icon {
             }
             Icon::Plan => {
                 r#"<rect width="8" height="4" x="8" y="2" rx="1" ry="1"/><path d="M16 4h2a2 2 0 0 1 2 2v14a2 2 0 0 1-2 2H6a2 2 0 0 1-2-2V6a2 2 0 0 1 2-2h2"/><path d="M12 11h4"/><path d="M12 16h4"/><path d="M8 11h.01"/><path d="M8 16h.01"/>"#
+            }
+            Icon::Clipboard => {
+                r#"<rect width="8" height="4" x="8" y="2" rx="1" ry="1"/><path d="M16 4h2a2 2 0 0 1 2 2v14a2 2 0 0 1-2 2H6a2 2 0 0 1-2-2V6a2 2 0 0 1 2-2h2"/>"#
+            }
+            Icon::ClipboardPaste => {
+                r#"<path d="M15 2H9a1 1 0 0 0-1 1v2c0 .6.4 1 1 1h6c.6 0 1-.4 1-1V3c0-.6-.4-1-1-1Z"/><path d="M8 4H6a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2M16 4h2a2 2 0 0 1 2 2v2M11 14h10"/><path d="m17 10 4 4-4 4"/>"#
             }
             Icon::Run => {
                 r#"<path d="M5 5a2 2 0 0 1 3.008-1.728l11.997 6.998a2 2 0 0 1 .003 3.458l-12 7A2 2 0 0 1 5 19z"/>"#
@@ -628,6 +636,8 @@ mod tests {
             Icon::Remote,
             Icon::Cloud,
             Icon::WifiOff,
+            Icon::Clipboard,
+            Icon::ClipboardPaste,
         ] {
             let drawing = nsh_core::svg::drawing(&glyph.bar_symbol()).expect("valid step icon SVG");
             assert!(!drawing.ops.is_empty(), "{glyph:?} produced empty vector drawing");

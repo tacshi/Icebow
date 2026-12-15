@@ -19,8 +19,8 @@ pub use control::{
     StepKind, StepStatus, StepSubagent, Todo, TodoState,
 };
 pub use device::{
-    Area, Display, HostActivity, Key, Permission, Permissions, Picture, Prompt, Simulator, SimulatorButton,
-    SimulatorId, SimulatorPicture, Spot, System, Touch,
+    Area, ClipboardContent, Display, HostActivity, Key, KeyModifiers, MouseButton, Permission, Permissions, Picture,
+    PointerPhase, Prompt, Simulator, SimulatorButton, SimulatorId, SimulatorPicture, Spot, System, Touch,
 };
 pub use errand::{
     Computer, Described, DescribedAgent, DescribedConfig, Errand, ErrandState, JobId, JobShell, JobState, JobStatus,

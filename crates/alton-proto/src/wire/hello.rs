@@ -22,6 +22,8 @@ pub enum Feature {
     ResponseParts,
     /// The host's screen can be seen and used from elsewhere.
     Screen,
+    /// Enriched remote control: dragging, right/double clicking, scrolling, hotkeys, and clipboard sharing.
+    ScreenControl,
     /// A new session's branch can be chosen: `Saying::branching` and `Call::Branches`.
     Branches,
     /// The host runs agentless remote jobs (`jobs.start`, `jobs.status`, `jobs.stop`, `jobs.files`).
@@ -38,6 +40,7 @@ impl Feature {
             Feature::EventParts => "event_parts",
             Feature::ResponseParts => "response_parts",
             Feature::Screen => "screen",
+            Feature::ScreenControl => "screen_control",
             Feature::Branches => "branches",
             Feature::Jobs => "jobs",
             Feature::Deflate => "deflate",

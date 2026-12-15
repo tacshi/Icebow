@@ -721,3 +721,57 @@ fn rex_start_watch_and_live_pane_frames_round_trip() {
     assert_eq!(encoded["frame"], "rex_list");
     assert_eq!(serde_json::from_value::<Frame>(encoded).unwrap(), list_frame);
 }
+
+#[test]
+fn screen_control_calls_stay_backward_compatible_and_round_trip() {
+    // Plain left single-click omits button/clicks so older hosts still parse it unchanged.
+    let plain_click =
+        Frame::Req { id: 1, call: Call::Click { display: 0, x: 100.0, y: 200.0, button: MouseButton::Left, clicks: 1 } };
+    let encoded = wire(&plain_click);
+    assert_eq!(encoded["params"], json!({ "display": 0, "x": 100.0, "y": 200.0 }));
+    assert_eq!(serde_json::from_value::<Frame>(encoded).unwrap(), plain_click);
+
+    // Double right-click carries button and click count.
+    let right_dbl = Frame::Req {
+        id: 2,
+        call: Call::Click { display: 1, x: 50.0, y: 75.0, button: MouseButton::Right, clicks: 2 },
+    };
+    let encoded = wire(&right_dbl);
+    assert_eq!(encoded["params"]["button"], "right");
+    assert_eq!(encoded["params"]["clicks"], 2);
+    assert_eq!(serde_json::from_value::<Frame>(encoded).unwrap(), right_dbl);
+
+    // Drag pointer, scroll, hotkey, and clipboard round-trip cleanly.
+    let drag = Frame::Req {
+        id: 3,
+        call: Call::Pointer { display: 0, x: 300.0, y: 400.0, phase: PointerPhase::Drag, button: MouseButton::Left },
+    };
+    assert_eq!(serde_json::from_value::<Frame>(wire(&drag)).unwrap(), drag);
+
+    let scroll = Frame::Req { id: 4, call: Call::Scroll { display: 0, x: 100.0, y: 200.0, dx: 0.0, dy: -120.0 } };
+    assert_eq!(serde_json::from_value::<Frame>(wire(&scroll)).unwrap(), scroll);
+
+    let hotkey = Frame::Req {
+        id: 5,
+        call: Call::Hotkey { key: "v".into(), modifiers: KeyModifiers { primary: true, ..Default::default() } },
+    };
+    assert_eq!(serde_json::from_value::<Frame>(wire(&hotkey)).unwrap(), hotkey);
+
+    let clip_get = Frame::Req { id: 6, call: Call::ClipboardGet {} };
+    assert_eq!(serde_json::from_value::<Frame>(wire(&clip_get)).unwrap(), clip_get);
+
+    let clip_set = Frame::Req { id: 7, call: Call::ClipboardSet { text: "hello".into(), paste: true } };
+    assert_eq!(serde_json::from_value::<Frame>(wire(&clip_set)).unwrap(), clip_set);
+
+    // Legacy screen.look without `since` or `quality` still deserializes cleanly.
+    let legacy_look = json!({
+        "frame": "req",
+        "id": 8,
+        "method": "screen.look",
+        "params": { "display": 0, "width": 1600 }
+    });
+    assert_eq!(
+        serde_json::from_value::<Frame>(legacy_look).unwrap(),
+        Frame::Req { id: 8, call: Call::Look { display: 0, view: None, width: 1600, since: None, quality: None } }
+    );
+}
