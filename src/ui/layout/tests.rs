@@ -809,14 +809,31 @@ fn desktop_scope_blur_covers_scope_row_and_hides_when_stepped_aside() -> Result<
     app.wait_for("id:desktop-scope-blur")?;
 
     let blur = app.screen().layout("id:desktop-scope-blur")?.ok_or("missing desktop-scope-blur")?.bounds;
+    let right_fade = app
+        .screen()
+        .layout("id:desktop-scope-blur-right-fade")?
+        .ok_or("missing desktop-scope-blur-right-fade")?
+        .bounds;
     let place = app.screen().layout("id:scope-place")?.ok_or("missing scope-place")?.bounds;
     let meter = app.screen().layout("id:scope-meter")?.ok_or("missing scope-meter")?.bounds;
 
-    let expected_x = (900.0 - tokens::COLUMN) * 0.5;
+    let column_x = (900.0 - tokens::COLUMN) * 0.5;
+    let expected_right = 900.0 - tokens::inset();
     assert!(
-        (blur.size.width.0 - tokens::COLUMN).abs() <= 1.0 && (blur.origin.x.0 - expected_x).abs() <= 1.0,
-        "scope blur must align to the centered content column ({expected_x}..{}): {blur:?}",
-        expected_x + tokens::COLUMN
+        blur.origin.x.0.abs() <= 1.0 && (blur.size.width.0 - expected_right).abs() <= 1.0,
+        "scope blur must span from the pane's leading edge to right inset ({expected_right}) so no sharp edge appears at the column boundary ({column_x}): {blur:?}"
+    );
+    assert!(
+        blur.origin.x.0 + SCOPE_BLUR_RADIUS <= column_x
+            && blur.origin.x.0 + blur.size.width.0 >= column_x + tokens::COLUMN + SCOPE_BLUR_RADIUS,
+        "scope blur ({blur:?}) must extend past both column edges ({column_x}..{}) for natural Gaussian falloff",
+        column_x + tokens::COLUMN
+    );
+    assert!(
+        (right_fade.size.width.0 - SCOPE_BLUR_SIDE_FADE).abs() <= 1.0
+            && (right_fade.origin.x.0 + right_fade.size.width.0 - (blur.origin.x.0 + blur.size.width.0)).abs() <= 1.0
+            && (right_fade.size.height.0 - blur.size.height.0).abs() <= 1.0,
+        "right fade ({right_fade:?}) must align flush with the blur's trailing edge ({blur:?})"
     );
     assert!(
         blur.origin.x.0 <= place.origin.x.0 + 0.5
@@ -853,8 +870,8 @@ fn desktop_scope_blur_covers_scope_row_and_hides_when_stepped_aside() -> Result<
         "desktop-scope-blur must hide when stepped aside: {hidden:?}"
     );
 
-    // In a narrow pane (below COLUMN + 2 * inset), the blur still stays inset from both edges so
-    // the right-edge scrollbar remains unaffected.
+    // In a narrow pane (below COLUMN + 2 * inset), the blur still reaches the left edge (no
+    // floating vertical seam) and stays inset from the right edge so the scrollbar stays clear.
     let mut narrow_cfg = EngineConfig::new(Root::of::<DesktopScopeBlurBench>());
     narrow_cfg.environment.os = Os::MacOs;
     narrow_cfg.environment.reduce_motion = true;
@@ -863,10 +880,18 @@ fn desktop_scope_blur_covers_scope_row_and_hides_when_stepped_aside() -> Result<
     narrow_app.wait_for("id:scope-place")?;
     narrow_app.wait_for("id:desktop-scope-blur")?;
     let narrow_blur = narrow_app.screen().layout("id:desktop-scope-blur")?.ok_or("missing desktop-scope-blur")?.bounds;
+    let narrow_fade = narrow_app
+        .screen()
+        .layout("id:desktop-scope-blur-right-fade")?
+        .ok_or("missing desktop-scope-blur-right-fade")?
+        .bounds;
     assert!(
-        (narrow_blur.origin.x.0 - tokens::inset()).abs() <= 1.0
-            && (narrow_blur.size.width.0 - (500.0 - 2.0 * tokens::inset())).abs() <= 1.0,
-        "narrow-pane scope blur must stay inset from both edges to keep the scrollbar clear: {narrow_blur:?}"
+        narrow_blur.origin.x.0.abs() <= 1.0 && (narrow_blur.size.width.0 - (500.0 - tokens::inset())).abs() <= 1.0,
+        "narrow-pane scope blur must reach the left edge and stay inset from the right scrollbar: {narrow_blur:?}"
+    );
+    assert!(
+        (narrow_fade.origin.x.0 + narrow_fade.size.width.0 - (500.0 - tokens::inset())).abs() <= 1.0,
+        "narrow-pane right fade must soften the trailing edge next to the scrollbar: {narrow_fade:?}"
     );
     Ok(())
 }

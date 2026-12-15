@@ -113,7 +113,7 @@ pub(crate) fn foot_aside_signal() -> Option<Signal<bool>> {
 }
 
 /// Signal holding the measured height of the Line's bottom scope row so desktop can paint a
-/// column-width blurred backdrop behind it.
+/// blurred backdrop behind it.
 pub(crate) fn line_scope_height_signal() -> Option<Signal<f32>> {
     use_context::<Underneath>().map(|room| room.scope_height)
 }
@@ -719,12 +719,14 @@ const FADE: f32 = 28.0;
 
 /// Desktop blur backdrop behind the Line's bottom scope row: tucks behind the composer card's
 /// bottom rounded corners (`Corner::Largest` = 20px) and spans through the 4px gap, scope row,
-/// and bottom inset, aligned to the centered content column so it never extends over the pane's
-/// scrollbar.
+/// and bottom inset. Extends to the pane's leading edge and stays inset from the trailing edge so
+/// it never paints over the scrollbar; a trailing surface fade softens the right boundary in
+/// narrow panes so the blur never stops with a sharp vertical edge on either side.
 const SCOPE_BLUR_GAP: f32 = 4.0;
 const SCOPE_BLUR_OVERLAP: f32 = 20.0;
 const SCOPE_BLUR_RADIUS: f32 = 12.0;
 const SCOPE_BLUR_TINT: f32 = 0.72;
+const SCOPE_BLUR_SIDE_FADE: f32 = 16.0;
 
 /// What a bar names at its middle: a title, and optionally the project it belongs to, whose
 /// prefix (`Alton/`) wears that project's colour (or a Rex server prefix with a Rex mark).
@@ -981,28 +983,44 @@ fn desktop_scope_blur(
     inset: f32,
 ) -> Option<View> {
     is_desktop().then(|| {
+        let vertical_mask = || {
+            vec![
+                ColorStop::from((transparent_black(), px(0.0))),
+                ColorStop::from((black(), px(SCOPE_BLUR_OVERLAP))),
+                ColorStop::from((black(), percentage(1.0))),
+            ]
+        };
         let blur = view()
-            .test_id("desktop-scope-blur")
-            .w_full()
-            .style_with(move |s| s.h(px(scope_height() + SCOPE_BLUR_GAP + SCOPE_BLUR_OVERLAP + inset)))
+            .size_full()
             .pointer_events(PointerEvents::None)
             .bg(|| theme().background.opacity(SCOPE_BLUR_TINT))
             .backdrop_blur(px(SCOPE_BLUR_RADIUS))
-            .mask_linear(
-                deg(180.0),
-                vec![
-                    ColorStop::from((transparent_black(), px(0.0))),
-                    ColorStop::from((black(), px(SCOPE_BLUR_OVERLAP))),
-                    ColorStop::from((black(), percentage(1.0))),
-                ],
-            );
-        overlay_column(blur)
+            .mask_linear(deg(180.0), vertical_mask());
+        let right_fade = view()
+            .test_id("desktop-scope-blur-right-fade")
+            .absolute()
+            .right_0()
+            .top_0()
+            .bottom_0()
+            .w(px(SCOPE_BLUR_SIDE_FADE))
+            .pointer_events(PointerEvents::None)
+            .bg_linear_to_r()
+            .gradient_from(|| theme().background.opacity(0.0))
+            .gradient_via(|| theme().background.opacity(0.55))
+            .gradient_via_position(Percentage(0.6))
+            .gradient_to(|| theme().background)
+            .mask_linear(deg(180.0), vertical_mask());
+        view()
+            .test_id("desktop-scope-blur")
             .absolute()
             .left_0()
-            .right_0()
+            .right(px(inset))
             .bottom_0()
+            .style_with(move |s| s.h(px(scope_height() + SCOPE_BLUR_GAP + SCOPE_BLUR_OVERLAP + inset)))
             .style_when(hidden, |s| s.hidden())
             .pointer_events(PointerEvents::None)
+            .child(blur)
+            .child(right_fade)
     })
 }
 
