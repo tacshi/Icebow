@@ -7,7 +7,7 @@ use std::{
 use alton_client::{Client, Link, SubscribeMode, Update};
 use alton_proto::{
     AGENT_AUTO, AgentOffer, Call, Computer, Described, DescribedAgent, DescribedConfig, Event, HostSettings,
-    JobSummary, OptionKind, Project, SessionState, SessionSummary, active_option_name,
+    JobSummary, MachineResources, OptionKind, Project, SessionState, SessionSummary, active_option_name,
 };
 use anyhow::{Result, bail};
 use serde_json::{Value, json};
@@ -96,6 +96,7 @@ fn described(
     auto_allow: bool,
     local_defaults_only: bool,
     settings: &HostSettings,
+    resources: Option<MachineResources>,
     projects: Vec<Project>,
     sessions: Vec<SessionSummary>,
     jobs: Vec<JobSummary>,
@@ -110,6 +111,7 @@ fn described(
         last_seen_ms: 0,
         system: settings.system.clone(),
         machine: settings.machine.clone(),
+        resources,
         config: Some(described_config(settings, auto_allow, local_defaults_only)),
         agents,
         agent_details,
@@ -136,7 +138,19 @@ pub(crate) fn here(host: &Host) -> Described {
     };
     let name = if settings.name.is_empty() { "This computer".to_owned() } else { settings.name.clone() };
     let jobs = host.running_jobs();
-    described(name, true, true, settings.unasked, settings.errand_defaults_only, &settings, projects, sessions, jobs)
+    let resources = host.resources();
+    described(
+        name,
+        true,
+        true,
+        settings.unasked,
+        settings.errand_defaults_only,
+        &settings,
+        resources,
+        projects,
+        sessions,
+        jobs,
+    )
 }
 
 async fn fetch_remote_jobs(reached: &Client) -> Vec<JobSummary> {
@@ -207,6 +221,7 @@ async fn there(host: Arc<Host>, computer: Computer, reaching: Duration) -> Descr
                 computer.unasked,
                 local_defaults_only,
                 &peer.settings,
+                None,
                 peer.projects,
                 peer.sessions,
                 jobs,
@@ -266,7 +281,18 @@ async fn wait_for_description(
     answering: Duration,
 ) -> Option<Described> {
     let peer = wait_for_peer(updates, ask_settings, reaching, answering).await?;
-    Some(described(name, false, peer.runs_jobs, false, false, &peer.settings, peer.projects, peer.sessions, Vec::new()))
+    Some(described(
+        name,
+        false,
+        peer.runs_jobs,
+        false,
+        false,
+        &peer.settings,
+        None,
+        peer.projects,
+        peer.sessions,
+        Vec::new(),
+    ))
 }
 
 async fn remote_settings_and_load(
@@ -697,7 +723,8 @@ mod tests {
             .unwrap(),
         ];
 
-        let out = described("Studio".into(), false, true, true, true, &settings, Vec::new(), sessions, Vec::new());
+        let out =
+            described("Studio".into(), false, true, true, true, &settings, None, Vec::new(), sessions, Vec::new());
         let ids: Vec<&str> = out.sessions.iter().map(|s| s.id.0.as_str()).collect();
         assert!(ids.contains(&"w13"), "waiting session past MOST_SESSIONS should be kept: {ids:?}");
         assert!(ids.contains(&"w14"), "running session past MOST_SESSIONS should be kept: {ids:?}");

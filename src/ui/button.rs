@@ -57,14 +57,14 @@ impl Size {
         }
     }
 
-    fn corner(self) -> Corner {
+    pub(super) fn corner(self) -> Corner {
         match self {
             Size::Xs => Corner::Small,
             Size::Sm | Size::Md => Corner::Medium,
         }
     }
 
-    fn text(self) -> Type {
+    pub(super) fn text(self) -> Type {
         match self {
             Size::Xs => Type::Meta,
             Size::Sm | Size::Md => Type::Step,

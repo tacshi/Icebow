@@ -1,14 +1,21 @@
 use std::{
     ffi::{CStr, c_char, c_void},
-    sync::Mutex,
+    io::Write,
+    process::{Command, Stdio},
+    sync::{
+        Mutex,
+        atomic::{AtomicU8, Ordering},
+    },
     thread::sleep,
-    time::Duration,
+    time::{Duration, Instant},
 };
 
-use alton_proto::{Area, Bytes, Display, Key, Picture, Prompt};
+use alton_proto::{
+    Area, Bytes, ClipboardContent, Display, Key, KeyModifiers, MouseButton, Picture, PointerPhase, Prompt,
+};
 use anyhow::{Result, bail};
 
-use super::{Asking, holds, inside};
+use super::{Asking, LookOutcome, MAX_CLIPBOARD_BYTES, PROMPT_CACHE_TTL, hash_frame, holds, inside};
 
 const NOT_SEEN: &str = "Alton\u{2019}s host on that computer may not see its screen yet. Allow that in \
     Alton\u{2019}s Settings, under Permissions, at the computer.";
@@ -17,11 +24,17 @@ const NOT_MOVED: &str = "Alton\u{2019}s host on that computer may not use its mo
 
 const ASKERS: [&str; 4] = ["UserNotificationCenter", "universalAccessAuthWarn", "SecurityAgent", "CoreServicesUIAgent"];
 
-const REST: Duration = Duration::from_millis(300);
-const HOLD: Duration = Duration::from_millis(60);
+const REST: Duration = Duration::from_millis(15);
+const HOLD: Duration = Duration::from_millis(12);
+const CLICK_GAP: Duration = Duration::from_millis(25);
+const PASTE_SETTLE: Duration = Duration::from_millis(15);
 const QUALITY: f64 = 0.7;
 const NARROWEST: u32 = 64;
 const WIDEST: u32 = 4096;
+
+static HELD_BUTTONS: AtomicU8 = AtomicU8::new(0);
+static LAST_POINTER: Mutex<(f64, f64)> = Mutex::new((0.0, 0.0));
+static PROMPT_CACHE: Mutex<Option<(Instant, Option<Prompt>)>> = Mutex::new(None);
 
 #[repr(C)]
 #[derive(Debug, Clone, Copy, Default)]
@@ -59,10 +72,21 @@ unsafe extern "C" {
         info: u32,
     ) -> Ref;
     fn CGBitmapContextCreateImage(context: Ref) -> Ref;
+    fn CGBitmapContextGetData(context: Ref) -> *const u8;
+    fn CGBitmapContextGetBytesPerRow(context: Ref) -> usize;
     fn CGContextSetInterpolationQuality(context: Ref, quality: i32);
     fn CGContextDrawImage(context: Ref, rect: CGRect, image: Ref);
     fn CGContextRelease(context: Ref);
     fn CGEventCreateMouseEvent(source: Ref, kind: u32, at: CGPoint, button: u32) -> Ref;
+    fn CGEventSetIntegerValueField(event: Ref, field: u32, value: i64);
+    fn CGEventCreateScrollWheelEvent2(
+        source: Ref,
+        units: u32,
+        wheel_count: u32,
+        wheel1: i32,
+        wheel2: i32,
+        wheel3: i32,
+    ) -> Ref;
     fn CGEventCreateKeyboardEvent(source: Ref, key: u16, down: bool) -> Ref;
     fn CGEventSetFlags(event: Ref, flags: u64);
     fn CGEventKeyboardSetUnicodeString(event: Ref, length: usize, text: *const u16);
@@ -136,12 +160,30 @@ const NOT_THE_DESKTOP: u32 = 1 << 4;
 const MOUSE_MOVED: u32 = 5;
 const LEFT_DOWN: u32 = 1;
 const LEFT_UP: u32 = 2;
+const RIGHT_DOWN: u32 = 3;
+const RIGHT_UP: u32 = 4;
+const LEFT_DRAGGED: u32 = 6;
+const RIGHT_DRAGGED: u32 = 7;
+const OTHER_DOWN: u32 = 25;
+const OTHER_UP: u32 = 26;
+const OTHER_DRAGGED: u32 = 27;
 const LEFT: u32 = 0;
+const RIGHT: u32 = 1;
+const CENTER: u32 = 2;
+const CLICK_STATE_FIELD: u32 = 1;
+const SCROLL_UNIT_PIXEL: u32 = 0;
 const HARDWARE: u32 = 0;
 const SHIFT: u64 = 0x0002_0000;
+const CONTROL: u64 = 0x0004_0000;
+const ALTERNATE: u64 = 0x0008_0000;
+const COMMAND: u64 = 0x0010_0000;
 const SHIFT_KEY: u16 = 56;
+const CONTROL_KEY: u16 = 59;
+const OPTION_KEY: u16 = 58;
+const COMMAND_KEY: u16 = 55;
 const PIXELS: u32 = 6 | (2 << 12);
 const HIGH_QUALITY: i32 = 3;
+const LOW_QUALITY: i32 = 1;
 const EVERY_IMAGE: *mut c_void = std::ptr::without_provenance_mut(usize::MAX - 1);
 
 struct Owned(Ref);
@@ -198,7 +240,53 @@ fn wake() {
     unsafe { IOPMAssertionDeclareUserActivity(name.0, 0, &mut *assertion) };
 }
 
-pub(super) fn look(display: usize, view: Option<Area>, width: u32) -> Result<Picture> {
+fn clipboard_seq() -> Option<u64> {
+    unsafe {
+        let get_class = dlsym(EVERY_IMAGE, c"objc_getClass".as_ptr());
+        let reg_sel = dlsym(EVERY_IMAGE, c"sel_registerName".as_ptr());
+        let msg_send = dlsym(EVERY_IMAGE, c"objc_msgSend".as_ptr());
+        if get_class.is_null() || reg_sel.is_null() || msg_send.is_null() {
+            return None;
+        }
+        let get_class: unsafe extern "C" fn(*const c_char) -> Ref = std::mem::transmute(get_class);
+        let reg_sel: unsafe extern "C" fn(*const c_char) -> Ref = std::mem::transmute(reg_sel);
+        let send_ref: unsafe extern "C" fn(Ref, Ref) -> Ref = std::mem::transmute(msg_send);
+        let send_isize: unsafe extern "C" fn(Ref, Ref) -> isize = std::mem::transmute(msg_send);
+        let cls = get_class(c"NSPasteboard".as_ptr());
+        if cls.is_null() {
+            return None;
+        }
+        let general = send_ref(cls, reg_sel(c"generalPasteboard".as_ptr()));
+        if general.is_null() {
+            return None;
+        }
+        let count = send_isize(general, reg_sel(c"changeCount".as_ptr()));
+        Some(count.max(0) as u64)
+    }
+}
+
+fn cached_prompt() -> Option<Prompt> {
+    let now = Instant::now();
+    if let Ok(guard) = PROMPT_CACHE.lock()
+        && let Some((at, prompt)) = *guard
+        && now.saturating_duration_since(at) < PROMPT_CACHE_TTL
+    {
+        return prompt;
+    }
+    let found = prompt();
+    if let Ok(mut guard) = PROMPT_CACHE.lock() {
+        *guard = Some((now, found));
+    }
+    found
+}
+
+pub(super) fn look(
+    display: usize,
+    view: Option<Area>,
+    width: u32,
+    since: Option<u64>,
+    quality: Option<u8>,
+) -> Result<LookOutcome> {
     if unsafe { CGPreflightScreenCaptureAccess() } == 0 {
         bail!(NOT_SEEN)
     }
@@ -215,20 +303,34 @@ pub(super) fn look(display: usize, view: Option<Area>, width: u32) -> Result<Pic
     let view = view.and_then(|view| inside(view, whole.width, whole.height)).unwrap_or(whole);
     let rect = CGRect { origin: CGPoint { x: view.x, y: view.y }, size: CGPoint { x: view.width, y: view.height } };
     let Some(image) = Owned::new(unsafe { take(id, rect) }) else { bail!(NOT_SEEN) };
-    let jpeg = jpeg(&image, width)?;
-    Ok(Picture {
+    let quality_f64 = quality.map_or(QUALITY, |q| f64::from(q.clamp(40, 90)) / 100.0);
+    let clip_seq = clipboard_seq();
+    let Some((jpeg_bytes, out_w, out_h, hash)) = jpeg(&image, display, view, width, since, quality_f64)? else {
+        return Ok(LookOutcome::Unchanged { clipboard_seq: clip_seq });
+    };
+    Ok(LookOutcome::Picture(Picture {
         displays: described(&all),
         display,
         view,
-        jpeg: Bytes(jpeg.0),
-        width: jpeg.1,
-        height: jpeg.2,
+        jpeg: Bytes(jpeg_bytes),
+        width: out_w,
+        height: out_h,
         locked: locked(),
-        prompt: prompt(),
-    })
+        prompt: cached_prompt(),
+        hash: Some(hash),
+        clipboard_seq: clip_seq,
+        os: Some("macos".into()),
+    }))
 }
 
-fn jpeg(image: &Owned, width: u32) -> Result<(Vec<u8>, u32, u32)> {
+fn jpeg(
+    image: &Owned,
+    display: usize,
+    view: Area,
+    width: u32,
+    since: Option<u64>,
+    quality_val: f64,
+) -> Result<Option<(Vec<u8>, u32, u32, u64)>> {
     let (taken_width, taken_height) = unsafe { (CGImageGetWidth(image.0), CGImageGetHeight(image.0)) };
     if taken_width == 0 || taken_height == 0 {
         bail!(NOT_SEEN)
@@ -245,9 +347,21 @@ fn jpeg(image: &Owned, width: u32) -> Result<(Vec<u8>, u32, u32)> {
         if context.is_null() {
             bail!("The picture could not be made smaller.")
         }
-        CGContextSetInterpolationQuality(context, HIGH_QUALITY);
+        CGContextSetInterpolationQuality(context, if quality_val < 0.6 { LOW_QUALITY } else { HIGH_QUALITY });
         let all = CGRect { origin: CGPoint::default(), size: CGPoint { x: width as f64, y: height as f64 } };
         CGContextDrawImage(context, all, image.0);
+        let data_ptr = CGBitmapContextGetData(context);
+        let row_bytes = CGBitmapContextGetBytesPerRow(context);
+        let hash = if !data_ptr.is_null() && row_bytes > 0 {
+            let pixels = std::slice::from_raw_parts(data_ptr, row_bytes * height);
+            hash_frame(pixels, display, view, width as u32, height as u32)
+        } else {
+            0
+        };
+        if hash != 0 && since == Some(hash) {
+            CGContextRelease(context);
+            return Ok(None);
+        }
         let smaller = CGBitmapContextCreateImage(context);
         CGContextRelease(context);
         let Some(smaller) = Owned::new(smaller) else { bail!("The picture could not be made smaller.") };
@@ -259,7 +373,7 @@ fn jpeg(image: &Owned, width: u32) -> Result<(Vec<u8>, u32, u32)> {
         else {
             bail!("The picture could not be made a JPEG.")
         };
-        let quality = Owned::new(CFNumberCreate(std::ptr::null(), DOUBLE, (&QUALITY as *const f64).cast()));
+        let quality = Owned::new(CFNumberCreate(std::ptr::null(), DOUBLE, (&quality_val as *const f64).cast()));
         let properties = quality.as_ref().and_then(|quality| {
             let keys = [kCGImageDestinationLossyCompressionQuality];
             let values = [quality.0];
@@ -282,7 +396,7 @@ fn jpeg(image: &Owned, width: u32) -> Result<(Vec<u8>, u32, u32)> {
             bail!("The picture could not be made a JPEG.")
         }
         let bytes = std::slice::from_raw_parts(ptr, len as usize).to_vec();
-        Ok((bytes, width as u32, height as u32))
+        Ok(Some((bytes, width as u32, height as u32, hash)))
     }
 }
 
@@ -353,50 +467,180 @@ fn post(event: Ref) {
     unsafe { CGEventPost(HARDWARE, event.0) };
 }
 
-fn mouse(kind: u32, at: CGPoint) {
-    post(unsafe { CGEventCreateMouseEvent(std::ptr::null(), kind, at, LEFT) });
+fn button_bit(button: MouseButton) -> u8 {
+    match button {
+        MouseButton::Left => 1 << 0,
+        MouseButton::Right => 1 << 1,
+        MouseButton::Middle => 1 << 2,
+    }
 }
 
-pub(super) fn click(display: usize, x: f64, y: f64) -> Result<()> {
-    may_move()?;
+fn button_spec(button: MouseButton) -> (u32, u32, u32, u32) {
+    match button {
+        MouseButton::Left => (LEFT, LEFT_DOWN, LEFT_DRAGGED, LEFT_UP),
+        MouseButton::Right => (RIGHT, RIGHT_DOWN, RIGHT_DRAGGED, RIGHT_UP),
+        MouseButton::Middle => (CENTER, OTHER_DOWN, OTHER_DRAGGED, OTHER_UP),
+    }
+}
+
+fn mouse_event(kind: u32, at: CGPoint, button: u32, click_state: Option<i64>) {
+    unsafe {
+        let event = CGEventCreateMouseEvent(std::ptr::null(), kind, at, button);
+        if !event.is_null()
+            && let Some(state) = click_state
+        {
+            CGEventSetIntegerValueField(event, CLICK_STATE_FIELD, state);
+        }
+        post(event);
+    }
+}
+
+fn screen_point(display: usize, x: f64, y: f64) -> Result<CGPoint> {
     let Some(&(_, bounds)) = displays().get(display) else { bail!("That computer has no such display.") };
     let on = Area { x: 0.0, y: 0.0, width: bounds.size.x, height: bounds.size.y };
     if !holds(&on, x, y) {
         bail!("That is not on the computer\u{2019}s screen.")
     }
     let at = CGPoint { x: bounds.origin.x + x, y: bounds.origin.y + y };
+    if let Ok(mut last) = LAST_POINTER.lock() {
+        *last = (at.x, at.y);
+    }
+    Ok(at)
+}
+
+pub(super) fn click(display: usize, x: f64, y: f64, button: MouseButton, clicks: u8) -> Result<()> {
+    may_move()?;
+    let at = screen_point(display, x, y)?;
+    let (cg_btn, down, _, up) = button_spec(button);
     wake();
-    mouse(MOUSE_MOVED, at);
+    mouse_event(MOUSE_MOVED, at, LEFT, None);
     sleep(REST);
-    mouse(LEFT_DOWN, at);
-    sleep(HOLD);
-    mouse(LEFT_UP, at);
+    let count = clicks.clamp(1, 3);
+    for idx in 1..=count {
+        if idx > 1 {
+            sleep(CLICK_GAP);
+        }
+        mouse_event(down, at, cg_btn, Some(i64::from(idx)));
+        sleep(HOLD);
+        mouse_event(up, at, cg_btn, Some(i64::from(idx)));
+    }
     Ok(())
 }
 
-fn key(code: u16, down: bool, shift: bool) {
+pub(super) fn pointer(display: usize, x: f64, y: f64, phase: PointerPhase, button: MouseButton) -> Result<()> {
+    may_move()?;
+    let at = screen_point(display, x, y)?;
+    let (cg_btn, down, dragged, up) = button_spec(button);
+    let bit = button_bit(button);
+    wake();
+    match phase {
+        PointerPhase::Move => mouse_event(MOUSE_MOVED, at, LEFT, None),
+        PointerPhase::Down => {
+            mouse_event(MOUSE_MOVED, at, LEFT, None);
+            sleep(Duration::from_millis(5));
+            mouse_event(down, at, cg_btn, Some(1));
+            HELD_BUTTONS.fetch_or(bit, Ordering::SeqCst);
+        }
+        PointerPhase::Drag => mouse_event(dragged, at, cg_btn, None),
+        PointerPhase::Up => {
+            HELD_BUTTONS.fetch_and(!bit, Ordering::SeqCst);
+            mouse_event(up, at, cg_btn, Some(1));
+        }
+    }
+    Ok(())
+}
+
+pub(super) fn release_pointers() -> Result<()> {
+    let held = HELD_BUTTONS.swap(0, Ordering::SeqCst);
+    if held == 0 {
+        return Ok(());
+    }
+    let (x, y) = LAST_POINTER.lock().map(|p| *p).unwrap_or((0.0, 0.0));
+    let at = CGPoint { x, y };
+    for button in [MouseButton::Left, MouseButton::Right, MouseButton::Middle] {
+        if held & button_bit(button) != 0 {
+            let (cg_btn, _, _, up) = button_spec(button);
+            mouse_event(up, at, cg_btn, Some(1));
+        }
+    }
+    Ok(())
+}
+
+pub(super) fn scroll(display: usize, x: f64, y: f64, dx: f64, dy: f64) -> Result<()> {
+    may_move()?;
+    let at = screen_point(display, x, y)?;
+    wake();
+    mouse_event(MOUSE_MOVED, at, LEFT, None);
+    // macOS pixel scroll uses positive wheel1 for scrolling up and positive wheel2 for scrolling left.
+    let wheel1 = (-dy).round().clamp(-2000.0, 2000.0) as i32;
+    let wheel2 = (-dx).round().clamp(-2000.0, 2000.0) as i32;
+    if wheel1 != 0 || wheel2 != 0 {
+        post(unsafe { CGEventCreateScrollWheelEvent2(std::ptr::null(), SCROLL_UNIT_PIXEL, 2, wheel1, wheel2, 0) });
+    }
+    Ok(())
+}
+
+fn modifier_flags(modifiers: KeyModifiers) -> u64 {
+    let mut flags = 0u64;
+    if modifiers.shift {
+        flags |= SHIFT;
+    }
+    if modifiers.ctrl {
+        flags |= CONTROL;
+    }
+    if modifiers.alt {
+        flags |= ALTERNATE;
+    }
+    if modifiers.meta || modifiers.primary {
+        flags |= COMMAND;
+    }
+    flags
+}
+
+fn modifier_codes(modifiers: KeyModifiers) -> Vec<(u16, u64)> {
+    let mut mods = Vec::with_capacity(4);
+    if modifiers.meta || modifiers.primary {
+        mods.push((COMMAND_KEY, COMMAND));
+    }
+    if modifiers.ctrl {
+        mods.push((CONTROL_KEY, CONTROL));
+    }
+    if modifiers.alt {
+        mods.push((OPTION_KEY, ALTERNATE));
+    }
+    if modifiers.shift {
+        mods.push((SHIFT_KEY, SHIFT));
+    }
+    mods
+}
+
+fn key_with_flags(code: u16, down: bool, flags: u64) {
     unsafe {
         let event = CGEventCreateKeyboardEvent(std::ptr::null(), code, down);
         if !event.is_null() {
-            CGEventSetFlags(event, if shift { SHIFT } else { 0 });
+            CGEventSetFlags(event, flags);
         }
         post(event);
     }
-    sleep(Duration::from_millis(12));
+    sleep(Duration::from_millis(4));
 }
 
-fn tap(code: u16, shift: bool) {
-    if shift {
-        key(SHIFT_KEY, true, true);
+fn tap_with_modifiers(code: u16, modifiers: KeyModifiers) {
+    let mods = modifier_codes(modifiers);
+    let mut active = 0u64;
+    for &(mod_code, flag) in &mods {
+        active |= flag;
+        key_with_flags(mod_code, true, active);
     }
-    key(code, true, shift);
-    key(code, false, shift);
-    if shift {
-        key(SHIFT_KEY, false, false);
+    let flags = modifier_flags(modifiers);
+    key_with_flags(code, true, flags);
+    key_with_flags(code, false, flags);
+    for &(mod_code, flag) in mods.iter().rev() {
+        active &= !flag;
+        key_with_flags(mod_code, false, active);
     }
 }
 
-#[cfg(test)]
 fn keycode(character: char) -> Option<(u16, bool)> {
     const PLAIN: &str = "asdfhgzxcv\0bqweryt123465=97-80]ou[ip\0lj'k;\\,/nm.\0 `";
     const SHIFTED: &str = "ASDFHGZXCV\0BQWERYT!@#$^%+(&_*)}OU{IP\0LJ\"K:|<?NM>\0 ~";
@@ -407,44 +651,131 @@ fn keycode(character: char) -> Option<(u16, bool)> {
     find(PLAIN).map(|at| (at as u16, false)).or_else(|| find(SHIFTED).map(|at| (at as u16, true)))
 }
 
-fn type_character(character: char) {
-    let mut units = [0u16; 2];
-    let units = character.encode_utf16(&mut units);
-    for down in [true, false] {
-        unsafe {
-            let event = CGEventCreateKeyboardEvent(std::ptr::null(), 0, down);
-            if !event.is_null() {
-                CGEventKeyboardSetUnicodeString(event, units.len(), units.as_ptr());
-            }
-            post(event);
-        }
-        sleep(Duration::from_millis(12));
-    }
-}
-
 pub(super) fn type_text(text: &str) -> Result<()> {
     may_move()?;
     wake();
-    for character in text.chars() {
-        type_character(character);
+    let utf16: Vec<u16> = text.encode_utf16().collect();
+    // Batch up to 16 UTF-16 units per CGEvent so typing whole phrases is dramatically faster.
+    let mut offset = 0;
+    while offset < utf16.len() {
+        let mut end = (offset + 16).min(utf16.len());
+        // Never split a UTF-16 surrogate pair across two events.
+        if end < utf16.len() && (0xD800..=0xDBFF).contains(&utf16[end - 1]) {
+            end = (end + 1).min(utf16.len());
+        }
+        let chunk = &utf16[offset..end];
+        for down in [true, false] {
+            unsafe {
+                let event = CGEventCreateKeyboardEvent(std::ptr::null(), 0, down);
+                if !event.is_null() {
+                    CGEventKeyboardSetUnicodeString(event, chunk.len(), chunk.as_ptr());
+                }
+                post(event);
+            }
+            sleep(Duration::from_millis(2));
+        }
+        offset = end;
     }
     Ok(())
 }
 
-pub(super) fn press(key: Key) -> Result<()> {
+pub(super) fn press(key: Key, modifiers: KeyModifiers) -> Result<()> {
     may_move()?;
     wake();
     let code = match key {
         Key::Return => 36,
         Key::Tab => 48,
+        Key::Space => 49,
         Key::Delete => 51,
         Key::Escape => 53,
+        Key::Home => 115,
+        Key::PageUp => 116,
+        Key::ForwardDelete => 117,
+        Key::End => 119,
+        Key::PageDown => 121,
         Key::Left => 123,
         Key::Right => 124,
         Key::Down => 125,
         Key::Up => 126,
+        Key::Meta => COMMAND_KEY,
+        Key::F1 => 122,
+        Key::F2 => 120,
+        Key::F3 => 99,
+        Key::F4 => 118,
+        Key::F5 => 96,
+        Key::F6 => 97,
+        Key::F7 => 98,
+        Key::F8 => 100,
+        Key::F9 => 101,
+        Key::F10 => 109,
+        Key::F11 => 103,
+        Key::F12 => 111,
     };
-    tap(code, false);
+    tap_with_modifiers(code, modifiers);
+    Ok(())
+}
+
+pub(super) fn hotkey(key: &str, mut modifiers: KeyModifiers) -> Result<()> {
+    may_move()?;
+    wake();
+    let mut chars = key.chars();
+    let Some(ch) = chars.next() else {
+        bail!("That key shortcut is not supported.")
+    };
+    if chars.next().is_some() {
+        bail!("That key shortcut is not supported.")
+    }
+    let Some((code, shifted)) = keycode(ch.to_ascii_lowercase()).or_else(|| keycode(ch)) else {
+        bail!("That key shortcut is not supported.")
+    };
+    if shifted {
+        modifiers.shift = true;
+    }
+    tap_with_modifiers(code, modifiers);
+    Ok(())
+}
+
+pub(super) fn clipboard_get() -> Result<ClipboardContent> {
+    let seq = clipboard_seq();
+    let output = Command::new("/usr/bin/pbpaste")
+        .env("LC_CTYPE", "UTF-8")
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .output()?;
+    if !output.status.success() {
+        return Ok(ClipboardContent { text: None, seq });
+    }
+    let bytes = if output.stdout.len() > MAX_CLIPBOARD_BYTES {
+        &output.stdout[..MAX_CLIPBOARD_BYTES]
+    } else {
+        &output.stdout[..]
+    };
+    let text = String::from_utf8_lossy(bytes).into_owned();
+    let text = (!text.is_empty()).then_some(text);
+    Ok(ClipboardContent { text, seq: clipboard_seq().or(seq) })
+}
+
+pub(super) fn clipboard_set(text: &str, paste: bool) -> Result<()> {
+    if text.len() > MAX_CLIPBOARD_BYTES {
+        bail!("Clipboard text is too large to share.")
+    }
+    let mut child = Command::new("/usr/bin/pbcopy")
+        .env("LC_CTYPE", "UTF-8")
+        .stdin(Stdio::piped())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .spawn()?;
+    if let Some(mut stdin) = child.stdin.take() {
+        stdin.write_all(text.as_bytes())?;
+    }
+    let status = child.wait()?;
+    if !status.success() {
+        bail!("Could not write macOS clipboard.")
+    }
+    if paste {
+        sleep(PASTE_SETTLE);
+        hotkey("v", KeyModifiers { primary: true, ..Default::default() })?;
+    }
     Ok(())
 }
 

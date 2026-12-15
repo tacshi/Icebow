@@ -26,7 +26,10 @@ pub(crate) use chip::{
     PullRequestChipStatus, Running, check_option, place_mark, place_subtitle, pull_request_chip, running_chip,
     suggestion, where_chip, where_chip_group, worktree_check,
 };
-pub(crate) use devices::{Devices, Paired, device_picture, pairing, screen_picture, secret_field};
+pub(crate) use devices::{
+    Devices, Paired, RemoteKey, ScreenAction, ScreenInputMode, device_picture, live_text_field, pairing,
+    screen_picture, secret_field, secret_field_with_focus,
+};
 pub(crate) use github::{
     GH_READING, GhCheckLogState, GhDetailTab, GitHubTone, gh_badge, gh_check_log_row, gh_check_row, gh_comment_card,
     gh_comment_composer, gh_detail_foot, gh_detail_head, gh_detail_tabs, gh_detail_tabs_in_stage, gh_file_diff_card,
@@ -35,12 +38,12 @@ pub(crate) use github::{
 };
 pub(crate) use icons::{Icon, icon, icon_of};
 pub(crate) use layout::{
-    BAR, BarTitle, PageBar, PaneSwipes, Shot, SidebarTabBadge, Top, arriving, bar, bar_row, column_list, dialog_frame,
-    filling, fold, following, following_in_stage, foot_aside_signal, for_form, frame, frame_with_sub,
-    frame_with_swipes, group, home, home_around_line, leave_room_underneath, listing_with, notice, overlay_presence,
-    panes, pictures, provide_keyboard_accessory, quiet_search, result_frame_with, result_sheet_stack, room_above,
-    room_below, row, search_field, server_group, sheet_page_body, side_list, side_search_with, sidebar_tabs, stack,
-    stacked, toast, waiting,
+    BAR, BarTitle, PageBar, PaneSwipes, Shot, SidebarTabBadge, Top, arriving, bar, bar_row, column_list,
+    connecting_notice, dialog_frame, filling, fold, following, following_in_stage, foot_aside_signal, for_form, frame,
+    frame_with_sub, frame_with_swipes, group, home, home_around_line, leave_room_underneath, listing_with,
+    nav_bar_tabs, nav_bar_title, notice, overlay_presence, panes, pictures, provide_keyboard_accessory, quiet_search,
+    result_frame_with, result_sheet_stack, room_above, room_below, row, search_field, server_group, sheet_page_body,
+    side_list, side_search_with, sidebar_tabs, stack, stacked, toast, waiting,
 };
 pub(crate) use line::{
     Adding, AgentMenu, Along, BranchChoice, BranchMenu, ChatMachine, Choosable, Choosing, Computer, ContextMeter,
@@ -78,7 +81,7 @@ pub(crate) use settings::{
     },
     settings_frame, settings_list,
 };
-pub(crate) use status::{Tone, away_mark, project_mark, tell_projects_apart};
+pub(crate) use status::{Tone, away_mark, offline_peers_strip, project_mark, tell_projects_apart};
 pub(crate) use text::{STRONG, Type, label, mono, path_line, printout, quoted};
 pub(crate) use tokens::{
     Brand, Corner, Ink, MARGIN, WIDE_STAGE_BREAKPOINT, across_width, compact, corner, fingers, floating, grouped,

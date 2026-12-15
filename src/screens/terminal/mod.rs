@@ -994,6 +994,7 @@ fn shell_view(
     shells: Shells,
     id: TerminalId,
     slot: ReadSignal<Slot>,
+    autofocus_allowed: Signal<bool>,
     modifiers: Signal<keys::Modifiers>,
     on_quote: Rc<dyn Fn(Quote)>,
 ) -> impl IntoElement {
@@ -1009,7 +1010,7 @@ fn shell_view(
     let wants_focus = {
         let alive = alive.clone();
         move || {
-            if !alive.get() {
+            if !alive.get() || !autofocus_allowed.get_untracked() {
                 return false;
             }
             let slot = slot.get_untracked();
@@ -1039,7 +1040,11 @@ fn shell_view(
         let focused = active_pane.get();
         let open = shells.is_visible();
         let _ = shells.focus_tick();
-        if focused && open && untracked(|| stage.is_surface_visible(&SurfaceId::terminal())) {
+        if focused
+            && open
+            && autofocus_allowed.get_untracked()
+            && untracked(|| stage.is_surface_visible(&SurfaceId::terminal()))
+        {
             untracked(focus);
             // When the terminal window or tab was hidden (`display: none`), its unhide style
             // update can commit after this effect; focusing again on the next tick runs once the
@@ -1113,6 +1118,7 @@ fn pane(
     slot: ReadSignal<Slot>,
     room: Signal<Size<Points>>,
     dragging: Signal<bool>,
+    autofocus_allowed: Signal<bool>,
     modifiers: Signal<keys::Modifiers>,
     on_quote: Rc<dyn Fn(Quote)>,
 ) -> impl IntoElement {
@@ -1193,11 +1199,14 @@ fn pane(
         .style_when(framed, |s| s.rounded(|| corner(Corner::Medium)).border_1())
         .style_when(move || framed() && focused(), |s| s.border_color(|| theme().foreground.opacity(0.22)))
         .style_when(move || framed() && !focused(), |s| s.border_color(|| theme().border.opacity(0.7)))
-        .on_mouse_up(move |_: &MouseEvent| shells.focus(slot.get_untracked().pane))
+        .on_mouse_up(move |_: &MouseEvent| {
+            autofocus_allowed.set(true);
+            shells.focus(slot.get_untracked().pane);
+        })
         .child(dynamic(move || match shell.get() {
             Some(id) => {
                 let on_quote = on_quote.clone();
-                untracked(|| shell_view(stage, shells, id, slot, modifiers, on_quote).into_element())
+                untracked(|| shell_view(stage, shells, id, slot, autofocus_allowed, modifiers, on_quote).into_element())
             }
             None => untracked(|| waiting_view(shells, slot).into_element()),
         }))
@@ -1345,6 +1354,28 @@ fn body(
         });
     }
 
+    let panes_ref = element_ref();
+    let panes_focused = signal(false);
+    let autofocus_allowed = signal(true);
+    panes_ref.on_focus_in(move || {
+        panes_focused.set(true);
+        autofocus_allowed.set(true);
+    });
+    panes_ref.on_focus_out(move || panes_focused.set(false));
+    {
+        let last_tick = Cell::new(untracked(|| shells.focus_tick()));
+        let was_visible = Cell::new(untracked(|| shells.is_visible()));
+        effect(move || {
+            let tick = shells.focus_tick();
+            let visible = shells.is_visible();
+            let tick_bumped = last_tick.replace(tick) != tick;
+            let reopened = !was_visible.replace(visible) && visible;
+            if tick_bumped || reopened {
+                autofocus_allowed.set(true);
+            }
+        });
+    }
+
     let slots = move || shells.slots();
     let dividers = move || shells.dividers();
     let has_splits = move || !dividers().is_empty();
@@ -1355,7 +1386,7 @@ fn body(
         .child(each(
             slots,
             |slot: &Slot| slot.pane,
-            move |slot, _| pane(stage, shells, slot, room, dragging, modifiers, on_quote.clone()),
+            move |slot, _| pane(stage, shells, slot, room, dragging, autofocus_allowed, modifiers, on_quote.clone()),
         ))
         .child(each(dividers, |divider: &Divider| divider.path.clone(), move |divider, _| grip(shells, divider, room)));
 
@@ -1369,7 +1400,6 @@ fn body(
         )
     });
 
-    let panes_ref = element_ref();
     let bound_target_id = (!is_desktop()).then_some(shared_keys).flatten().map(|hub| {
         hub.bind(
             panes_ref,
@@ -1458,11 +1488,15 @@ fn body(
                 if let Some((next_tab, dest_x)) = target {
                     preview_tab.set(Some(next_tab));
                     if reduce_motion() || (dest_x - dx).abs() <= 1.0 {
-                        shells.show_tab(next_tab);
-                        drag_x.set(0.0);
-                        dragging.set(false);
-                        preview_tab.set(None);
-                        end_map.set_dragging(false);
+                        let keep_focus = panes_focused.get_untracked();
+                        batch(|| {
+                            autofocus_allowed.set(keep_focus);
+                            shells.show_tab_with_focus(next_tab, keep_focus);
+                            drag_x.set(0.0);
+                            dragging.set(false);
+                            preview_tab.set(None);
+                            end_map.set_dragging(false);
+                        });
                     } else {
                         settling.set(true);
                         let (ms, easing) = swipe_exit(
@@ -1474,12 +1508,16 @@ fn body(
                         let settle_map = end_map;
                         spawn(async move {
                             let _ = drag_x.timing(dest_x, ms, easing).await;
-                            shells.show_tab(next_tab);
-                            drag_x.set(0.0);
-                            dragging.set(false);
-                            settling.set(false);
-                            preview_tab.set(None);
-                            settle_map.set_dragging(false);
+                            let keep_focus = panes_focused.get_untracked();
+                            batch(|| {
+                                autofocus_allowed.set(keep_focus);
+                                shells.show_tab_with_focus(next_tab, keep_focus);
+                                drag_x.set(0.0);
+                                dragging.set(false);
+                                settling.set(false);
+                                preview_tab.set(None);
+                                settle_map.set_dragging(false);
+                            });
                         });
                     }
                 } else if reduce_motion() || dx.abs() <= 1.0 {
@@ -1505,7 +1543,13 @@ fn body(
 
     let mobile_dock = (!is_desktop()).then(move || {
         let peek_map = stored(minimap);
-        let on_select = move |index| shells.show_tab(index);
+        let on_select = move |index| {
+            let keep_focus = panes_focused.get_untracked();
+            batch(|| {
+                autofocus_allowed.set(keep_focus);
+                shells.show_tab_with_focus(index, keep_focus);
+            });
+        };
         let on_active = move |_| peek_map.with(|m| m.pulse());
         let on_add = move || shells.new_tab(start());
         // On multi-pane tablet layouts (`panes()`), `+` lives in the Stage terminal header so the

@@ -89,7 +89,7 @@ fn sysctl_string(name: &str) -> Option<String> {
 }
 
 #[cfg(target_os = "macos")]
-fn sysctl_u64(name: &str) -> Option<u64> {
+pub(super) fn sysctl_u64(name: &str) -> Option<u64> {
     let cname = std::ffi::CString::new(name).ok()?;
     let mut value: u64 = 0;
     let mut len = std::mem::size_of::<u64>();
@@ -444,7 +444,7 @@ fn adb_in(sdk_root: &Path) -> PathBuf {
     }
 }
 
-fn find_on_path(binary: &str) -> Option<PathBuf> {
+pub(super) fn find_on_path(binary: &str) -> Option<PathBuf> {
     let path_var = env::var_os("PATH")?;
     for dir in env::split_paths(&path_var) {
         let candidate = dir.join(binary);
@@ -462,7 +462,7 @@ fn find_on_path(binary: &str) -> Option<PathBuf> {
     None
 }
 
-fn run_quiet(program: impl AsRef<std::ffi::OsStr>, args: &[&str], timeout: Duration) -> Option<String> {
+pub(super) fn run_quiet(program: impl AsRef<std::ffi::OsStr>, args: &[&str], timeout: Duration) -> Option<String> {
     let mut cmd = Command::new(program);
     cmd.args(args).stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::null());
     #[cfg(target_os = "windows")]

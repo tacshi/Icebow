@@ -12,7 +12,7 @@ Keep the docked hint strip in place behind modal overlays (`cover_layer`) so ope
 
 # Sidebar Sessions | Rex tabs
 
-When a Rex server is configured, a two-segment `Sessions | Rex` tab switcher sits at the top of the sidebar above Search, replacing the top-bar `New Rex session` button and separating task-scoped Alton sessions from persistent server-grouped Rex sessions.
+When a Rex server is configured, a two-segment `Sessions | Rex` tab switcher separates task-scoped Alton sessions from persistent server-grouped Rex sessions (replacing the top-bar `New Rex session` button). On desktop it sits at the top of the sidebar above Search; on phones and tablets it sits inside the system navigation bar's title slot (`nav_bar_tabs`, a compact 216×34pt pill centered inside a 44pt/48dp touch band) so the bar does not repeat `"Sessions"` / `"Rex"` above the switcher, falling back to a plain/status title (`nav_bar_title`) when no Rex server is configured or hosts are offline.
 
 ## Motion inventory
 
@@ -39,6 +39,26 @@ On multi-pane tablet layouts (`!is_desktop() && panes()`), splitting or zooming 
 | Transient top-right spatial minimap HUD | `Motion` (`minimap_enters` / `minimap_leaves`) + active tile color transition (`INSTANT`, ease-out) | Instant show/hide |
 | Touch pane header & dock button press | Color transition & `press_scale(true)` (`INSTANT`, ease-out) | No scale, instant wash |
 
+# Remote Screen Control
+
+The Screen viewer puts the live remote screen front and center. On desktop, it supports direct click, double-click, right-click, middle-click, live dragging, smooth scrolling, touchpad pinch-to-zoom (with sharp host-side cropping), and full hardware keyboard/shortcut forwarding (with global Alton shortcut suspension while capturing) alongside a quiet bottom control strip for inline text typing, sticky modifiers, quick keys, and clipboard sharing. On mobile, it defaults to Virtual Trackpad mode (switchable with Direct Touch) with a crisp virtual cursor, pinch-to-zoom + auto-pan, a collapsible floating thumb-zone HUD (mode toggle, Drag-Lock, Right-Click, Live Keyboard, Shortcuts, Clipboard), a live-streaming keyboard bar with CJK/IME support, and subtle haptic feedback.
+
+## Motion inventory
+
+| Change | Tool & tokens | Reduced motion |
+| --- | --- | --- |
+| Tap / click feedback ring on remote screen | Opacity & scale transition (`INSTANT`, ease-out) fading out after tap; primary tint for right-click | Opacity-only flash, no scale |
+| Drag origin dot & live pointer ring | Opacity & scale transition (`INSTANT`, ease-out) following pointer in real time | Instant appear/disappear, no scale |
+| Touch long-press (right-click) hold ring | Opacity & scale transition (`INSTANT`, ease-out) | Instant appear/disappear, no scale |
+| Virtual trackpad cursor & drag-lock halo | Instant 1:1 pointer tracking with primary halo fade (`INSTANT`, ease-out) while drag-locked | Instant halo show/hide |
+| Pinch-to-zoom viewport & zoom reset pill | Direct 1:1 gesture-driven framing with instant host-side sharp crop swap; reset pill hover/press (`INSTANT`, ease-out) | No extra zoom bounce; instant pill state |
+| Mobile thumb-zone HUD & live keyboard bar | Collapsible floating labeled pill & keyboard-docked bar using shared `pressable` / `small_icon_button` / `corner_icon_button_of` / `button` (`INSTANT`, ease-out) | Instant show/hide, no scale |
+| Controls guide (`How to control`) | Desktop: shared `animate_popover` (`BASE` ease-out enter, `INSTANT` ease-in exit); Mobile: centered card over subtle scrim | Instant open/close |
+| Clipboard & Shortcuts popover menus | Shared `animate_popover` (`BASE` ease-out enter, `INSTANT` ease-in exit from trigger) | Instant open/close |
+| Sticky modifier & one-shot right-click keycaps | Shared `key_toggle_button` primary fill & press scale (`INSTANT`, ease-out) | Instant fill, no scale |
+| Clipboard status feedback pill | Opacity transition (`INSTANT`, ease-out) in place | Instant show/hide |
+| Toolbar & control-strip buttons | Shared `button` / `small_icon_button` / `key_button` hover wash & press scale (`INSTANT`, ease-out) | No scale, instant wash |
+
 # Phone capsule composer
 
 On single-pane phones (`!is_desktop() && !panes()`), the bottom composer collapses into a 44pt floating capsule (`22pt` radius, concentric with the `32pt` inline Talk/Stop/Send circles) paired with a `38pt` external circular `+` button (`44pt`/`48dp` touch targets via `hit_slop`). Attachments, agent/model options, and the context compaction sheet combine into one native platform menu on `+` (with a quiet top-right status dot when context reaches 70%+), while open-session host/project/branch context moves into a single-line subtitle beneath the system navigation bar title and new-session folder/branch chips appear compactly above the capsule only while composing.
@@ -52,6 +72,5 @@ On single-pane phones (`!is_desktop() && !panes()`), the bottom composer collaps
 | Voice dictation waveform bars inside 32pt `Done` pill | Height transition (`INSTANT`, ease-out) driven by `voice_level` | Static idle bar heights |
 | `+` native menu & Context `FormSheet` presentation | Native system menu & `ModalPresentation::FormSheet` sheet physics | Platform reduced-motion presentation |
 | Context warning dot on `+` (>= 70% / >= 88%) | Updates in place alongside accessible label | Instant |
-
 
 

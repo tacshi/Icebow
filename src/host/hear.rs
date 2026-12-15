@@ -22,6 +22,7 @@ impl Host {
             Update::Host(name) => self.host_name.set(Some(name.into())),
             Update::Home(home) => self.home.set(Some(home)),
             Update::ShowsScreen(shows) => self.shows_screen.set(shows),
+            Update::ScreenControl(control) => self.screen_control.set(control),
             Update::ChoosesBranches(chooses) => self.chooses_branches.set(chooses),
             Update::Sessions(sessions) => self.hear_sessions(sessions),
             Update::Projects(projects) => self.heard_projects(projects),
@@ -64,6 +65,9 @@ impl Host {
             Update::Settings(settings) => self.hear_settings(*settings),
             Update::Permissions(stand) => self.hear_permissions(stand),
             Update::Picture(picture) => self.hear_picture(*picture),
+            Update::PictureUnchanged { clipboard_seq } => self.hear_picture_unchanged(clipboard_seq),
+            Update::PictureRefused(why) => self.hear_picture_refused(why),
+            Update::RemoteClipboard(content) => self.hear_remote_clipboard(content),
             Update::Asking { asking, at_computer } => {
                 self.asking.set(asking);
                 self.asking_at_computer.set(asking && at_computer);
@@ -115,7 +119,9 @@ impl Host {
             Update::RexSent(sent) => self.hear_rex_sent(*sent),
             Update::RexStarted(started) => self.hear_rex_started(*started),
             Update::RexPaneAdded(added) => self.hear_rex_pane_added(*added),
-            Update::RexPaneClosed { .. } | Update::RexSessionRenamed { .. } => self.rex_refresh_list(None),
+            Update::RexPaneClosed { .. } | Update::RexSessionRenamed { .. } | Update::RexSessionDeleted { .. } => {
+                self.rex_refresh_list(None)
+            }
             Update::Reach { .. }
             | Update::Joined { .. }
             | Update::RunsJobs(_)
@@ -132,6 +138,7 @@ impl Host {
     }
 
     fn hear_link(&self, link: Link) {
+        let prev_connected = self.link.with_untracked(|prev| *prev == Link::Connected);
         let back = link == Link::Connected;
         if back {
             self.shells.connected();
@@ -141,12 +148,18 @@ impl Host {
         }
         let known = link != Link::Connecting;
         let let_go = link == Link::Unpaired;
+        let retrying = matches!(link, Link::Connecting | Link::Unreachable | Link::Lost(_));
         if !back {
             self.transport.set(None);
             self.reset_tunnel_watch_streaks();
             self.reset_transient_on_disconnect();
         }
         self.link.set(link);
+        if back || let_go || !retrying {
+            self.clear_offline_grace();
+        } else if prev_connected {
+            self.arm_offline_grace();
+        }
         if let_go {
             self.forget();
             alton_link::ask_leave_to_look();
@@ -606,8 +619,64 @@ impl Host {
 
     fn hear_picture(&self, picture: alton_proto::Picture) {
         if self.looking.with_untracked(Option::is_some) {
-            self.looking.update(|looking| looking.iter_mut().for_each(|looking| looking.shown(picture.clone())));
-            self.look_in(LOOK_AGAIN);
+            let mut clip_changed = false;
+            let now = unix_ms();
+            let mut delay = Duration::from_millis(200);
+            self.looking.update(|looking| {
+                if let Some(looking) = looking.as_mut() {
+                    clip_changed = looking.shown(picture.clone());
+                    delay = looking.next_delay(now, false);
+                }
+            });
+            if clip_changed && self.screen_clipboard_sync.get_untracked() {
+                self.pull_remote_clipboard(false);
+            }
+            self.look_in(delay);
+        }
+    }
+
+    fn hear_picture_unchanged(&self, clipboard_seq: Option<u64>) {
+        if self.looking.with_untracked(Option::is_some) {
+            let mut clip_changed = false;
+            let now = unix_ms();
+            let mut delay = Duration::from_millis(320);
+            self.looking.update(|looking| {
+                if let Some(looking) = looking.as_mut() {
+                    clip_changed = looking.unchanged(clipboard_seq);
+                    delay = looking.next_delay(now, true);
+                }
+            });
+            if clip_changed && self.screen_clipboard_sync.get_untracked() {
+                self.pull_remote_clipboard(false);
+            }
+            self.look_in(delay);
+        }
+    }
+
+    fn hear_picture_refused(&self, why: String) {
+        if self.looking.with_untracked(Option::is_some) {
+            let msg = SharedString::from(why);
+            self.looking.update(|looking| looking.iter_mut().for_each(|looking| looking.refuse(msg.clone())));
+        }
+    }
+
+    fn hear_remote_clipboard(&self, content: alton_proto::ClipboardContent) {
+        let notify = self.pending_clipboard_notify.replace(false);
+        let Some(text) = content.text.filter(|t| !t.is_empty()) else {
+            if notify {
+                self.flash_clipboard_status("Remote clipboard is empty");
+            }
+            return;
+        };
+        let is_echo = self.last_pushed_clipboard.with(|last| last.as_deref() == Some(text.as_str()));
+        if is_echo && !notify {
+            return;
+        }
+        drop(set_clipboard_text(text));
+        if notify {
+            self.flash_clipboard_status(format!("Copied from {}", self.computer_name()));
+        } else {
+            self.flash_clipboard_status("Synced clipboard");
         }
     }
 
@@ -742,7 +811,9 @@ impl Host {
     }
 
     fn clear_unloaded_views(&self, why: &str) {
-        if self.looking.with_untracked(|looking| looking.as_ref().is_some_and(Looking::waiting)) {
+        if self.looking.with_untracked(|looking| {
+            looking.as_ref().is_some_and(|l| l.waiting() && l.size().is_none())
+        }) {
             let msg = SharedString::from(why.to_owned());
             self.looking.update(|looking| looking.iter_mut().for_each(|looking| looking.refuse(msg.clone())));
         }

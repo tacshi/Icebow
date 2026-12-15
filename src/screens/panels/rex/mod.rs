@@ -373,6 +373,7 @@ pub(in crate::screens) struct Open {
     sidebar_tab: Signal<SidebarTab>,
     prefer_blocked: Signal<Option<(Host, bool)>>,
     focus_tick: Signal<u64>,
+    autofocus_allowed: Signal<bool>,
     has_focus: Signal<bool>,
     acked: Signal<AckedRexStates>,
 }
@@ -384,6 +385,7 @@ impl Open {
             sidebar_tab: signal(SidebarTab::Sessions),
             prefer_blocked: signal(None),
             focus_tick: signal(0),
+            autofocus_allowed: signal(true),
             has_focus: signal(false),
             acked: signal(AckedRexStates::default()),
         }
@@ -449,7 +451,16 @@ impl Open {
         self.focus_tick.get()
     }
 
+    pub(super) fn autofocus_allowed(self) -> bool {
+        self.autofocus_allowed.get()
+    }
+
+    pub(super) fn autofocus_allowed_untracked(self) -> bool {
+        self.autofocus_allowed.get_untracked()
+    }
+
     pub(in crate::screens) fn refocus(self) {
+        self.autofocus_allowed.set(true);
         self.focus_tick.update(|tick| *tick += 1);
     }
 
@@ -542,6 +553,10 @@ impl Open {
     }
 
     pub(in crate::screens) fn pick(self, desk: Desk, host: Host, target: RexTarget) {
+        self.pick_with_focus(desk, host, target, true);
+    }
+
+    fn pick_with_focus(self, desk: Desk, host: Host, target: RexTarget, focus_keyboard: bool) {
         let host_id = target.host_id.clone();
         let session_id = target.session_id.clone();
         let block_id = target.block_id.clone();
@@ -555,7 +570,10 @@ impl Open {
             self.sidebar_tab.set(SidebarTab::Rex);
             self.active.set(Some(ActiveRex::Pane { host, target }));
             self.mark_focused(true);
-            self.refocus();
+            self.autofocus_allowed.set(focus_keyboard);
+            if focus_keyboard {
+                self.refocus();
+            }
         });
         host.rex_watch_window(Some((host_id, session_id, block_id, blocks, Some(DEFAULT_READ_LINES))));
     }
@@ -563,10 +581,17 @@ impl Open {
     /// Picks a pane inside the active Rex session and notifies the Rex server (`session.focus_block`)
     /// so focus stays mirrored across Alton and native Rex clients.
     pub(super) fn focus_pane(self, desk: Desk, host: Host, target: RexTarget) {
+        self.switch_pane(desk, host, target, true);
+    }
+
+    /// Switches panes/windows inside the active Rex session while preserving the caller's
+    /// keyboard focus/dismiss state (so mobile swipes neither drop an open keyboard nor pop up
+    /// a dismissed one).
+    pub(super) fn switch_pane(self, desk: Desk, host: Host, target: RexTarget, keep_focus: bool) {
         let host_id = target.host_id.clone();
         let session_id = target.session_id.clone();
         let block_id = target.block_id.clone();
-        self.pick(desk, host, target);
+        self.pick_with_focus(desk, host, target, keep_focus);
         host.rex_focus_pane(host_id, session_id, block_id);
     }
 

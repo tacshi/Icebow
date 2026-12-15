@@ -22,7 +22,7 @@ use crate::{
     machine::terminals::{Out, Terminals},
     machine::{
         permissions,
-        screen::{self, Act, Input as ScreenInput},
+        screen::{self, Act, Input as ScreenInput, LookOutcome},
     },
     projects,
 };
@@ -87,9 +87,19 @@ impl WatchedSessions {
 
 fn screen_input(call: &Call) -> Option<ScreenInput> {
     match call {
-        Call::Click { display, x, y } => Some(ScreenInput::Click { display: *display, x: *x, y: *y }),
+        Call::Click { display, x, y, button, clicks } => {
+            Some(ScreenInput::Click { display: *display, x: *x, y: *y, button: *button, clicks: *clicks })
+        }
+        Call::Pointer { display, x, y, phase, button } => {
+            Some(ScreenInput::Pointer { display: *display, x: *x, y: *y, phase: *phase, button: *button })
+        }
+        Call::Scroll { display, x, y, dx, dy } => {
+            Some(ScreenInput::Scroll { display: *display, x: *x, y: *y, dx: *dx, dy: *dy })
+        }
         Call::Type { text } => Some(ScreenInput::Type(text.clone())),
-        Call::Press { key } => Some(ScreenInput::Press(*key)),
+        Call::Press { key, modifiers } => Some(ScreenInput::Press { key: *key, modifiers: *modifiers }),
+        Call::Hotkey { key, modifiers } => Some(ScreenInput::Hotkey { key: key.clone(), modifiers: *modifiers }),
+        Call::ClipboardSet { text, paste } => Some(ScreenInput::ClipboardSet { text: text.clone(), paste: *paste }),
         _ => None,
     }
 }
@@ -713,6 +723,7 @@ pub(crate) async fn accept(door: LocalDoor, host: Arc<Host>, terminals: Arc<Term
             shell_light: None,
             ui_registered: false,
             preview_open: false,
+            pointer_held: false,
             watching: WatchedSessions::default(),
             following: Following::default(),
         };
@@ -746,6 +757,7 @@ pub(crate) async fn serve(
         shell_light: None,
         ui_registered: false,
         preview_open: false,
+        pointer_held: false,
         watching: WatchedSessions::default(),
         following: Following::default(),
     };
@@ -788,12 +800,16 @@ struct Connection {
     shell_light: Option<Option<SessionId>>,
     ui_registered: bool,
     preview_open: bool,
+    pointer_held: bool,
     watching: WatchedSessions,
     following: Following,
 }
 
 impl Drop for Connection {
     fn drop(&mut self) {
+        if self.pointer_held {
+            drop(screen::enqueue_input(ScreenInput::ReleasePointers));
+        }
         if self.ui_registered {
             self.host.preview_ui_disconnected();
         }
@@ -909,6 +925,7 @@ impl Connection {
         let home = projects::canonical_home().map(|home| home.to_string_lossy().into_owned());
         let ours = Hello { name: self.host.name(), home, ..Hello::ours(env!("CARGO_PKG_VERSION")) }
             .with(Feature::Screen, screen::shown())
+            .with(Feature::ScreenControl, screen::shown())
             .with(Feature::Jobs, true)
             .with(Feature::LightErrand, true);
         let hello_wait =
@@ -1033,6 +1050,16 @@ impl Connection {
                                     );
                                     self.send(&Frame::Res { id, answer }).await?;
                                 } else {
+                                    match &input {
+                                        ScreenInput::Pointer { phase: alton_proto::PointerPhase::Down, .. } => {
+                                            self.pointer_held = true;
+                                        }
+                                        ScreenInput::Pointer { phase: alton_proto::PointerPhase::Up, .. }
+                                        | ScreenInput::ReleasePointers => {
+                                            self.pointer_held = false;
+                                        }
+                                        _ => {}
+                                    }
                                     self.host.note_screen(self.device.as_ref());
                                     let done = screen::enqueue_input(input);
                                     let handle = in_flight.spawn(async move {
@@ -1126,8 +1153,13 @@ impl Connection {
                 | Call::Claim { .. }
                 | Call::Look { .. }
                 | Call::Click { .. }
+                | Call::Pointer { .. }
+                | Call::Scroll { .. }
                 | Call::Type { .. }
                 | Call::Press { .. }
+                | Call::Hotkey { .. }
+                | Call::ClipboardGet {}
+                | Call::ClipboardSet { .. }
                 | Call::Send(_)
                 | Call::Branches { .. }
                 | Call::OpenPr { .. }
@@ -1207,6 +1239,7 @@ impl Connection {
                 | Call::RexClosePane { .. }
                 | Call::RexCloseWindow { .. }
                 | Call::RexRenameSession { .. }
+                | Call::RexDeleteSession { .. }
                 | Call::RexTailnetPeers {}
         ) || matches!(
             call,
@@ -1230,7 +1263,12 @@ impl Connection {
             if screen == Screen::Own {
                 bail!("A computer\u{2019}s screen is shown to a device elsewhere, not to the computer itself.")
             }
-            Ok(screen::act(act).await?.map_or(Value::Null, |picture| json!({ "picture": picture })))
+            match screen::act(act).await? {
+                LookOutcome::Picture(picture) => Ok(json!({ "picture": picture })),
+                LookOutcome::Unchanged { clipboard_seq } => {
+                    Ok(json!({ "unchanged": true, "clipboard_seq": clipboard_seq }))
+                }
+            }
         };
         match call {
             Call::Need { session, permission, why, wait } => {
@@ -1307,11 +1345,19 @@ impl Connection {
                 let asking = errands_only()?.asking(&session);
                 Ok(json!({ "told": host.claim(&session, &what, &why, wait, &asking).await? }))
             }
-            Call::Look { display, view, width } => {
+            Call::Look { display, view, width, since, quality } => {
                 if screen != Screen::Own {
                     host.note_screen(device.as_ref());
                 }
-                on_screen(Act::Look { display, view, width }).await
+                on_screen(Act::Look { display, view, width, since, quality }).await
+            }
+            Call::ClipboardGet {} => {
+                if screen == Screen::Own {
+                    bail!("A computer\u{2019}s clipboard is shared with a device elsewhere, not with the computer itself.")
+                }
+                host.note_screen(device.as_ref());
+                let clipboard = screen::clipboard_get().await?;
+                Ok(json!({ "clipboard": clipboard }))
             }
             call @ Call::PreviewCommand { .. } => {
                 errands_only()?;

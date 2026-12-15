@@ -1207,6 +1207,17 @@ pub struct Act {
     pub name: &'static str,
     /// Its SF Symbol, in the system's menu.
     pub symbol: &'static str,
+    pub destructive: bool,
+}
+
+impl Act {
+    pub const fn new(key: &'static str, name: &'static str, symbol: &'static str) -> Self {
+        Self { key, name, symbol, destructive: false }
+    }
+
+    pub const fn destructive(key: &'static str, name: &'static str, symbol: &'static str) -> Self {
+        Self { key, name, symbol, destructive: true }
+    }
 }
 
 pub fn offering(
@@ -1215,14 +1226,14 @@ pub fn offering(
     on_act: impl Fn(&'static str) + Copy + 'static,
 ) -> impl IntoElement {
     let act = move |act: ReadSignal<Act>, _| {
-        let Act { key, name, .. } = act.get_untracked();
+        let Act { key, name, destructive, .. } = act.get_untracked();
         nsh_base::menu_item()
             .on_select(move || on_act(key))
             .px_3()
             .py_2()
             .rounded(|| tokens::corner(Corner::Small))
             .hover(|s| s.bg(|| theme().muted))
-            .child(label(name, Type::Step))
+            .child(label(name, Type::Step).style_when(move || destructive, |s| s.text_color(|| theme().destructive)))
     };
     nsh_base::context_menu()
         .popup_style(|s| {
@@ -1236,7 +1247,10 @@ pub fn offering(
         })
         .disabled(move || acts().is_empty())
         .items(move || {
-            acts().iter().map(|act| MenuButtonItem::new(act.key, act.name).icon(act.symbol)).collect::<Vec<_>>()
+            acts()
+                .iter()
+                .map(|act| MenuButtonItem::new(act.key, act.name).icon(act.symbol).destructive(act.destructive))
+                .collect::<Vec<_>>()
         })
         .on_select(move |key: &SharedString| {
             if let Some(act) = acts().into_iter().find(|act| act.key == key.as_str()) {
@@ -1779,9 +1793,9 @@ mod tests {
                     row,
                     || {
                         vec![
-                            Act { key: "pin", name: "Pin", symbol: "pin" },
-                            Act { key: "settle", name: "Settle", symbol: "checkmark.circle" },
-                            Act { key: "archive", name: "Archive", symbol: "archivebox" },
+                            Act::new("pin", "Pin", "pin"),
+                            Act::new("settle", "Settle", "checkmark.circle"),
+                            Act::new("archive", "Archive", "archivebox"),
                         ]
                     },
                     |key| {

@@ -125,6 +125,7 @@ enum Asking {
     Watch(SessionId),
     JobFiles,
     StartJob,
+    Look,
     RexList,
     RexRead,
     RexSend,
@@ -132,6 +133,7 @@ enum Asking {
     RexAddPane,
     RexClosePane,
     RexRenameSession,
+    RexDeleteSession,
     PluginCall {
         scope: CanvasScope,
         plugin: String,
@@ -204,6 +206,7 @@ impl Shared {
             Call::Push { .. } | Call::Unpush {} => Asking::Push,
             Call::JobFiles { .. } => Asking::JobFiles,
             Call::StartJob { .. } => Asking::StartJob,
+            Call::Look { .. } => Asking::Look,
             Call::RexList { .. } => Asking::RexList,
             Call::RexRead { .. } => Asking::RexRead,
             Call::RexSend { .. } => Asking::RexSend,
@@ -211,6 +214,7 @@ impl Shared {
             Call::RexAddPane { .. } => Asking::RexAddPane,
             Call::RexClosePane { .. } => Asking::RexClosePane,
             Call::RexRenameSession { .. } => Asking::RexRenameSession,
+            Call::RexDeleteSession { .. } => Asking::RexDeleteSession,
             Call::PluginCall { plugin, session, canvas: Some(canvas), call_id, .. } if !call_id.is_empty() => {
                 Asking::PluginCall {
                     scope: match session {
@@ -721,6 +725,7 @@ impl Keeper {
                     self.shared.doors.go(way);
                 }
                 emit(&self.hear, Update::ShowsScreen(theirs.has(Feature::Screen)));
+                emit(&self.hear, Update::ScreenControl(theirs.has(Feature::ScreenControl)));
                 emit(&self.hear, Update::ChoosesBranches(theirs.has(Feature::Branches)));
                 emit(&self.hear, Update::RunsJobs(theirs.has(Feature::Jobs)));
                 self.named(theirs.name);
@@ -1252,6 +1257,13 @@ impl Keeper {
                         emit(&self.hear, Update::RexSessionRenamed { host_id, session_id, label });
                     }
                 }
+                if matches!(asked.asking, Asking::RexDeleteSession) {
+                    let host_id = value["host_id"].as_str().unwrap_or_default().to_owned();
+                    let session_id = value["session_id"].as_str().unwrap_or_default().to_owned();
+                    if !session_id.is_empty() {
+                        emit(&self.hear, Update::RexSessionDeleted { host_id, session_id });
+                    }
+                }
                 if let Some(peers) = value.get("peers")
                     && let Ok(peers) = serde_json::from_value(peers.clone())
                 {
@@ -1343,6 +1355,16 @@ impl Keeper {
                 }
                 if let Ok(picture) = serde_json::from_value(value["picture"].clone()) {
                     emit(&self.hear, Update::Picture(Box::new(picture)));
+                } else if matches!(asked.asking, Asking::Look) && value["unchanged"] == true {
+                    emit(
+                        &self.hear,
+                        Update::PictureUnchanged { clipboard_seq: value["clipboard_seq"].as_u64() },
+                    );
+                }
+                if let Some(clipboard) = value.get("clipboard")
+                    && let Ok(content) = serde_json::from_value::<alton_proto::ClipboardContent>(clipboard.clone())
+                {
+                    emit(&self.hear, Update::RemoteClipboard(content));
                 }
                 if let Ok(picture) = serde_json::from_value(value["simulator_picture"].clone()) {
                     emit(&self.hear, Update::SimulatorPicture(Box::new(picture)));
@@ -1401,6 +1423,9 @@ impl Keeper {
                 if let Asking::Watch(session) = asked.asking {
                     self.shared.watched.lock().unwrap_or_else(|p| p.into_inner()).retain(|s| *s != session);
                 }
+            }
+            Answer::Error(why) if matches!(asked.asking, Asking::Look) => {
+                emit(&self.hear, Update::PictureRefused(why))
             }
             Answer::Error(why) => {
                 if let Asking::PluginCall { scope, plugin, canvas, call_id } = asked.asking {

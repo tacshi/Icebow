@@ -785,6 +785,29 @@ impl RexBridge {
         }))
     }
 
+    /// Destroys a Rex session and all of its windows and panes (`session.destroy`).
+    pub(in crate::host) async fn delete_session(self: &Arc<Self>, host: &str, session: &str) -> Result<Value> {
+        let (cfg, client) = self.connected_client(host)?;
+        client
+            .call(
+                "session.destroy",
+                json!({
+                    "session_id": session,
+                }),
+                REX_RPC_TIMEOUT,
+            )
+            .await
+            .context("delete Rex session")?;
+
+        self.remove_blocked_session(&cfg.id, session);
+        self.schedule_list_refresh();
+
+        Ok(json!({
+            "host_id": cfg.id,
+            "session_id": session,
+        }))
+    }
+
     /// Reads screen/scrollback text plus live metadata (title, pwd, OSC 7501 status) from a Rex
     /// terminal block as a typed [`RexPaneSnapshot`].
     pub(in crate::host) async fn read_snapshot(

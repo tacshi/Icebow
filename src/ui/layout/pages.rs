@@ -14,24 +14,25 @@ impl PageBar {
         Self { title: Box::new(title), title_view: None, lead: None, trail: Vec::new() }
     }
 
-    /// A system navigation bar title paired with a quiet single-line subtitle underneath (e.g.
-    /// host, project, and branch on phone sessions where the bottom composer is a single capsule).
-    pub fn with_subtitle<S>(title: impl Fn() -> SharedString + 'static, subtitle: impl IntoChild<S>) -> Self {
+    /// A `BarTitle` (including loading/away badges) paired with a quiet single-line subtitle
+    /// underneath (e.g. host, project, and branch on phone sessions where the bottom composer is a
+    /// single capsule).
+    pub fn titled_with_subtitle<S>(title: impl Fn() -> BarTitle + 'static, subtitle: impl IntoChild<S>) -> Self {
         let title = computed(title);
         let view = view()
             .test_id("session-bar-title")
             .min_w_0()
             .when(os() == nsh_core::platform::Os::Ios, |v| v.items_center())
             .justify_center()
-            .child(
-                label(move || title.get(), Type::Step)
-                    .font_weight(STRONG)
-                    .number_of_lines(1)
-                    .text_color(|| theme().foreground),
-            )
+            .child(bar_label(title, Type::Step, || false))
             .child(subtitle)
             .into_element();
-        Self { title: Box::new(move || title.get()), title_view: Some(view), lead: None, trail: Vec::new() }
+        Self {
+            title: Box::new(move || title.with(BarTitle::full)),
+            title_view: Some(view),
+            lead: None,
+            trail: Vec::new(),
+        }
     }
 
     pub fn titled(title: impl Fn() -> BarTitle + 'static) -> Self {
@@ -43,6 +44,10 @@ impl PageBar {
             lead: None,
             trail: Vec::new(),
         }
+    }
+
+    pub fn with_title_view(self, view: impl IntoElement) -> Self {
+        Self { title_view: Some(view.into_element()), ..self }
     }
 
     pub fn lead(self, button: BarButton) -> Self {
@@ -120,6 +125,110 @@ pub fn notice<M>(
 ) -> View {
     let words = said(title, words).child(view().mt_2().w_full().items_center().child(more));
     middle(view().w_full().max_w(px(NOTICE)).child(words))
+}
+
+/// Calm full-page loading view while reaching paired computer(s) on cold launch.
+/// Shows a centered spinner and headline immediately, lists each computer when multiple are
+/// paired, and gently reveals a recovery hint + action once the offline grace period elapses.
+pub fn connecting_notice<A>(
+    headline: impl Fn() -> SharedString + Copy + 'static,
+    peers: impl Fn() -> Vec<(SharedString, bool)> + Copy + 'static,
+    settled: impl Fn() -> bool + Copy + 'static,
+    settled_note: impl Fn() -> SharedString + Copy + 'static,
+    action: impl Fn() -> A + Copy + 'static,
+) -> View
+where
+    A: IntoElement + 'static,
+{
+    let peer_rows = computed(peers);
+    let peer_card = when(
+        move || peer_rows.with(|rows| rows.len() > 1),
+        move || {
+            let rows = dynamic(move || {
+                let items = peer_rows.get();
+                untracked(|| {
+                    let count = items.len();
+                    let list = items.into_iter().enumerate().fold(view().w_full(), |col, (idx, (name, is_settled))| {
+                        let status = if is_settled {
+                            label("Offline", Type::Meta).text_color(|| theme().muted_foreground).into_element()
+                        } else {
+                            view()
+                                .flex_row()
+                                .items_center()
+                                .gap_1p5()
+                                .child(status::muted_ring(11.0))
+                                .child(label("Connecting", Type::Meta).text_color(|| theme().muted_foreground))
+                                .into_element()
+                        };
+                        let row = view()
+                            .flex_row()
+                            .items_center()
+                            .justify_between()
+                            .gap_2()
+                            .px_3()
+                            .py_2()
+                            .style_when(
+                                move || idx + 1 < count,
+                                |s| s.border_b(px(1.0)).border_color(|| theme().border),
+                            )
+                            .child(
+                                view()
+                                    .flex_row()
+                                    .flex_1()
+                                    .min_w(px(0.0))
+                                    .items_center()
+                                    .gap_2()
+                                    .child(status::computer_glyph(|| status::Reach::Away, 14.0))
+                                    .child(
+                                        label(name, Type::Meta)
+                                            .font_weight(FontWeight::MEDIUM)
+                                            .number_of_lines(1)
+                                            .flex_shrink(1.0)
+                                            .min_w(px(0.0))
+                                            .text_color(|| theme().foreground),
+                                    ),
+                            )
+                            .child(view().flex_shrink_0().child(status));
+                        col.child(row)
+                    });
+                    list.into_element()
+                })
+            });
+            view()
+                .mt_2()
+                .w_full()
+                .max_w(px(280.0))
+                .rounded(|| tokens::corner(Corner::Medium))
+                .border_1()
+                .border_color(|| theme().border)
+                .bg(|| theme().card)
+                .overflow_hidden()
+                .child(rows)
+        },
+    );
+    let recovery = when(settled, move || {
+        let arrives = motion().entering(motion::line_arrives());
+        view()
+            .mt_3()
+            .items_center()
+            .gap_3()
+            .bind_motion(&arrives)
+            .child(label(settled_note, Type::Meta).text_center().text_pretty().text_color(|| theme().muted_foreground))
+            .child(action())
+    });
+    let body = view()
+        .w_full()
+        .max_w(px(NOTICE))
+        .items_center()
+        .gap_2p5()
+        .test_id("connecting-notice")
+        .child(status::muted_ring(22.0))
+        .child(
+            label(headline, Type::Body).font_weight(FontWeight::MEDIUM).text_center().text_color(|| theme().foreground),
+        )
+        .child(peer_card)
+        .child(recovery);
+    middle(body)
 }
 
 const NOTICE: f32 = 320.0;

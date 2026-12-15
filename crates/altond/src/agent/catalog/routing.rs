@@ -5,8 +5,8 @@
 use std::collections::{HashMap, HashSet};
 
 use alton_proto::{
-    AGENT_AUTO, AgentOffer, Described, DescribedAgent, HostSettings, MachineInfo, OptionKind, SessionState,
-    SessionSummary,
+    AGENT_AUTO, AgentOffer, Described, DescribedAgent, HostSettings, MachineInfo, MachineResources, MemoryPressure,
+    OptionKind, SessionState, SessionSummary,
 };
 use anyhow::{Result, bail};
 
@@ -18,6 +18,158 @@ pub(crate) enum HealthTier {
     Healthy,
     LowQuota,
     Unavailable,
+}
+
+/// Coarse live host resource pressure tier used by `computer: "auto"` routing and `list_computers`
+/// so routing avoids flapping on small utilization ticks.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+pub(crate) enum ResourcePressure {
+    Comfortable,
+    Busy,
+    Constrained,
+    Critical,
+}
+
+impl ResourcePressure {
+    pub(crate) fn label(self) -> &'static str {
+        match self {
+            Self::Comfortable => "comfortable",
+            Self::Busy => "busy",
+            Self::Constrained => "constrained",
+            Self::Critical => "critical",
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct ResourceAssessment {
+    pub(crate) pressure: ResourcePressure,
+    pub(crate) reason: Option<String>,
+}
+
+const LOW_BATTERY_PCT: u8 = 20;
+
+fn format_short_mb(mb: u64) -> String {
+    if mb >= 10_240 {
+        format!("{} GB", (mb + 512) / 1024)
+    } else if mb >= 1024 {
+        format!("{:.1} GB", mb as f64 / 1024.0)
+    } else {
+        format!("{mb} MB")
+    }
+}
+
+fn wants_gpu_capability(capability: Option<&str>) -> bool {
+    capability.is_some_and(|cap| {
+        let lower = cap.trim().to_ascii_lowercase();
+        lower == "cuda" || lower == "gpu"
+    })
+}
+
+/// Evaluates coarse live resource pressure for a computer.
+///
+/// Missing telemetry (`resources: None`, e.g. from older peers) returns `Comfortable` so
+/// mixed-version fleets degrade gracefully without penalizing older hosts.
+pub(crate) fn assess_resource_pressure(
+    machine: &MachineInfo,
+    resources: Option<&MachineResources>,
+    wants_gpu: bool,
+) -> ResourceAssessment {
+    let Some(res) = resources else {
+        return ResourceAssessment { pressure: ResourcePressure::Comfortable, reason: None };
+    };
+    let mut pressure = ResourcePressure::Comfortable;
+    let mut reason: Option<String> = None;
+    let mut elevate = |tier: ResourcePressure, why: String| {
+        if tier > pressure {
+            pressure = tier;
+            reason = Some(why);
+        }
+    };
+
+    // 1. OS-reported memory pressure (e.g. macOS kernel level)
+    match res.memory_pressure {
+        Some(MemoryPressure::Critical) => elevate(ResourcePressure::Critical, "memory pressure critical".to_owned()),
+        Some(MemoryPressure::Warn) => elevate(ResourcePressure::Constrained, "memory pressure".to_owned()),
+        _ => {}
+    }
+
+    // 2. Available RAM
+    if let Some(avail_mb) = res.memory_avail_mb {
+        let avail_pct = avail_mb.saturating_mul(100).checked_div(machine.memory_mb).map(|p| p.min(100));
+        if avail_mb < 1024 || (avail_mb < 2048 && avail_pct.is_some_and(|p| p < 10)) {
+            elevate(ResourcePressure::Critical, format!("low RAM ({} free)", format_short_mb(avail_mb)));
+        } else if avail_mb < 4096 && avail_pct.is_none_or(|p| p < 20) {
+            elevate(ResourcePressure::Constrained, format!("low RAM ({} free)", format_short_mb(avail_mb)));
+        } else if avail_mb < 8192 && avail_pct.is_some_and(|p| p < 35) {
+            elevate(ResourcePressure::Busy, format!("RAM tight ({} free)", format_short_mb(avail_mb)));
+        }
+    }
+
+    // 3. Free disk space
+    if let Some(disk_mb) = res.disk_avail_mb {
+        if disk_mb < 2048 {
+            elevate(ResourcePressure::Critical, format!("disk nearly full ({} free)", format_short_mb(disk_mb)));
+        } else if disk_mb < 10_240 {
+            elevate(ResourcePressure::Constrained, format!("low disk ({} free)", format_short_mb(disk_mb)));
+        }
+    }
+
+    // 4. CPU utilization / normalized 1m load average
+    let load_ratio_pct = match (res.load_avg_1m_x100, machine.cores) {
+        (Some(load_x100), cores) if cores > 0 => Some(load_x100 / cores),
+        _ => None,
+    };
+    if res.cpu_used_pct.is_some_and(|p| p >= 85) {
+        elevate(ResourcePressure::Constrained, format!("CPU {}%", res.cpu_used_pct.unwrap_or(0)));
+    } else if load_ratio_pct.is_some_and(|r| r >= 125) {
+        let load = res.load_avg_1m_x100.unwrap_or(0) as f64 / 100.0;
+        elevate(ResourcePressure::Constrained, format!("high load ({load:.1}/{})", machine.cores));
+    } else if res.cpu_used_pct.is_some_and(|p| p >= 55) {
+        elevate(ResourcePressure::Busy, format!("CPU {}%", res.cpu_used_pct.unwrap_or(0)));
+    } else if load_ratio_pct.is_some_and(|r| r >= 75) {
+        let load = res.load_avg_1m_x100.unwrap_or(0) as f64 / 100.0;
+        elevate(ResourcePressure::Busy, format!("busy load ({load:.1}/{})", machine.cores));
+    }
+
+    // 5. Battery (demote only when unplugged AND low battery)
+    if res.on_battery == Some(true)
+        && let Some(pct) = res.battery_pct
+        && pct <= LOW_BATTERY_PCT
+    {
+        elevate(ResourcePressure::Constrained, format!("low battery ({pct}%)"));
+    }
+
+    // 6. Discrete GPU utilization (considered when the caller requested GPU/CUDA)
+    if wants_gpu && !res.gpus.is_empty() {
+        let best_gpu_pressure = res
+            .gpus
+            .iter()
+            .map(|gpu| {
+                let vram_free_pct = gpu
+                    .vram_free_mb
+                    .zip(gpu.vram_total_mb)
+                    .and_then(|(free, total)| free.saturating_mul(100).checked_div(total))
+                    .map(|p| p.min(100));
+                if gpu.vram_free_mb.is_some_and(|f| f < 512) || vram_free_pct.is_some_and(|p| p < 10) {
+                    (ResourcePressure::Critical, "GPU VRAM full".to_owned())
+                } else if gpu.util_pct.is_some_and(|u| u >= 85) || vram_free_pct.is_some_and(|p| p < 20) {
+                    (ResourcePressure::Constrained, "GPU busy".to_owned())
+                } else if gpu.util_pct.is_some_and(|u| u >= 55) {
+                    (ResourcePressure::Busy, "GPU active".to_owned())
+                } else {
+                    (ResourcePressure::Comfortable, String::new())
+                }
+            })
+            .min_by_key(|(p, _)| *p);
+        if let Some((gpu_tier, gpu_why)) = best_gpu_pressure
+            && !gpu_why.is_empty()
+        {
+            elevate(gpu_tier, gpu_why);
+        }
+    }
+
+    ResourceAssessment { pressure, reason }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -491,13 +643,28 @@ fn active_workload(computer: &Described) -> usize {
 }
 
 /// Picks the best online computer for `computer: "auto"` or capability-targeted errands.
+#[cfg(test)]
 pub(crate) fn rank_computers(
     computers: &[Described],
     capability: Option<&str>,
     requested_agent: Option<&str>,
     folders: &[String],
 ) -> Result<ComputerRoute> {
+    rank_computers_with_in_flight(computers, capability, requested_agent, folders, &HashMap::new())
+}
+
+/// Picks the best online computer for `computer: "auto"`, incorporating any in-flight errand
+/// dispatches (`computer_key -> count`) so concurrent `start_session(computer: "auto")` calls
+/// balance across idle machines before sessions register.
+pub(crate) fn rank_computers_with_in_flight(
+    computers: &[Described],
+    capability: Option<&str>,
+    requested_agent: Option<&str>,
+    folders: &[String],
+    in_flight_by_computer: &HashMap<String, usize>,
+) -> Result<ComputerRoute> {
     let cap = capability.map(str::trim).filter(|s| !s.is_empty());
+    let wants_gpu = wants_gpu_capability(cap);
     let mut cap_matches_offline = Vec::new();
     let mut folder_mismatch = Vec::new();
     let mut unhealthy = Vec::new();
@@ -535,16 +702,31 @@ pub(crate) fn rank_computers(
             unhealthy.push(computer.name.clone());
             continue;
         };
-        let workload = active_workload(computer);
+        let key = computer.name.trim().to_ascii_lowercase();
+        let in_flight = in_flight_by_computer.get(&key).copied().unwrap_or(0);
+        let workload = active_workload(computer) + in_flight;
+        let assessment = assess_resource_pressure(&computer.machine, computer.resources.as_ref(), wants_gpu);
         let auto_allow = computer.config.as_ref().is_some_and(|c| c.auto_allow);
-        candidates.push((tier, workload, bucket, !computer.here, !auto_allow, idx, computer, agent_note, load));
+        candidates.push((
+            tier,
+            assessment.pressure,
+            workload,
+            bucket,
+            !computer.here,
+            !auto_allow,
+            idx,
+            computer,
+            assessment,
+            agent_note,
+            load,
+        ));
     }
 
-    candidates.sort_by_key(|(tier, workload, bucket, not_here, not_auto, idx, _, _, _)| {
-        (*tier, *workload, *bucket, *not_here, *not_auto, *idx)
+    candidates.sort_by_key(|(tier, pressure, workload, bucket, not_here, not_auto, idx, _, _, _, _)| {
+        (*tier, *pressure, *workload, *bucket, *not_here, *not_auto, *idx)
     });
 
-    if let Some((_, workload, _, _, _, _, chosen, agent_note, load)) = candidates.first() {
+    if let Some((_, _, workload, _, _, _, _, chosen, assessment, agent_note, load)) = candidates.first() {
         let mut parts = Vec::new();
         if let Some(cap) = cap {
             parts.push(cap.to_owned());
@@ -553,6 +735,12 @@ pub(crate) fn rank_computers(
             parts.push("idle".to_owned());
         } else {
             parts.push(format!("{workload} active"));
+        }
+        if assessment.pressure >= ResourcePressure::Constrained {
+            match assessment.reason.as_deref() {
+                Some(why) => parts.push(format!("{}: {why}", assessment.pressure.label())),
+                None => parts.push(assessment.pressure.label().to_owned()),
+            }
         }
         if !agent_note.is_empty() {
             parts.push(agent_note.clone());
@@ -615,6 +803,8 @@ pub(crate) fn computer_auto_route_hint(computer: &Described) -> Option<(bool, St
 
 struct RankedFleetComputer<'a> {
     tier: HealthTier,
+    pressure: ResourcePressure,
+    pressure_reason: Option<String>,
     workload: usize,
     bucket: u8,
     not_here: bool,
@@ -647,8 +837,11 @@ pub(crate) fn fleet_routing_summary(computers: &[Described]) -> Option<String> {
                 None if computer.agent_details.is_empty() => (HealthTier::Healthy, 1, None),
                 None => (HealthTier::Unavailable, 3, Some("no healthy provider".to_owned())),
             };
+            let assessment = assess_resource_pressure(&computer.machine, computer.resources.as_ref(), false);
             RankedFleetComputer {
                 tier,
+                pressure: assessment.pressure,
+                pressure_reason: assessment.reason,
                 workload: active_workload(computer),
                 bucket,
                 not_here: !computer.here,
@@ -658,15 +851,22 @@ pub(crate) fn fleet_routing_summary(computers: &[Described]) -> Option<String> {
             }
         })
         .collect();
-    ranked.sort_by_key(|c| (c.tier, c.workload, c.bucket, c.not_here, c.idx));
+    ranked.sort_by_key(|c| (c.tier, c.pressure, c.workload, c.bucket, c.not_here, c.idx));
     let items: Vec<String> = ranked
         .into_iter()
         .map(|entry| {
-            let load_text = if entry.workload == 0 { "idle".to_owned() } else { format!("{} active", entry.workload) };
-            match entry.note {
-                Some(note) => format!("{} ({load_text}, {note})", entry.computer.name),
-                None => format!("{} ({load_text})", entry.computer.name),
+            let mut parts = Vec::new();
+            parts.push(if entry.workload == 0 { "idle".to_owned() } else { format!("{} active", entry.workload) });
+            if entry.pressure >= ResourcePressure::Constrained {
+                match entry.pressure_reason.as_deref() {
+                    Some(why) => parts.push(format!("{}: {why}", entry.pressure.label())),
+                    None => parts.push(entry.pressure.label().to_owned()),
+                }
             }
+            if let Some(note) = entry.note {
+                parts.push(note);
+            }
+            format!("{} ({})", entry.computer.name, parts.join(", "))
         })
         .collect();
     Some(format!("Routing order (best available first): {}", items.join(" > ")))
@@ -1020,5 +1220,141 @@ mod tests {
         );
         let picked = rank_computers(&[busy_computer, idle_computer], None, Some("auto"), &[]).unwrap();
         assert_eq!(picked.name, "IdleBox");
+    }
+
+    #[test]
+    fn resource_pressure_routing_avoids_saturated_or_low_ram_or_low_battery_hosts() {
+        let mut local = described_computer(
+            "LocalMac",
+            true,
+            &["metal"],
+            0,
+            vec![described_agent("claude", "Claude Code", Some(true), Some(85))],
+            &[],
+        );
+        local.machine.cores = 10;
+        local.machine.memory_mb = 16_384;
+        local.resources = Some(MachineResources {
+            cpu_used_pct: Some(15),
+            load_avg_1m_x100: Some(150),
+            memory_avail_mb: Some(10_240),
+            memory_pressure: Some(MemoryPressure::Normal),
+            disk_avail_mb: Some(120_000),
+            on_battery: Some(true),
+            battery_pct: Some(75),
+            ..MachineResources::default()
+        });
+
+        let mut remote = described_computer(
+            "StudioBox",
+            false,
+            &["metal"],
+            0,
+            vec![described_agent("claude", "Claude Code", Some(true), Some(85))],
+            &[],
+        );
+        remote.machine.cores = 24;
+        remote.machine.memory_mb = 131_072;
+        remote.resources = Some(MachineResources {
+            cpu_used_pct: Some(10),
+            load_avg_1m_x100: Some(120),
+            memory_avail_mb: Some(98_304),
+            memory_pressure: Some(MemoryPressure::Normal),
+            disk_avail_mb: Some(500_000),
+            on_battery: Some(false),
+            ..MachineResources::default()
+        });
+
+        // Both comfortable and idle (even though local is on healthy 75% battery) -> prefers local.
+        let picked = rank_computers(&[local.clone(), remote.clone()], None, Some("auto"), &[]).unwrap();
+        assert_eq!(picked.name, "LocalMac");
+
+        // Local drops to low battery (18%) -> routes to StudioBox.
+        local.resources.as_mut().unwrap().battery_pct = Some(18);
+        let picked = rank_computers(&[local.clone(), remote.clone()], None, Some("auto"), &[]).unwrap();
+        assert_eq!(picked.name, "StudioBox");
+
+        // Local plugged back in, but pegged at 92% CPU (0 Alton sessions) while StudioBox has 1 active session -> StudioBox wins.
+        local.resources.as_mut().unwrap().on_battery = Some(false);
+        local.resources.as_mut().unwrap().cpu_used_pct = Some(92);
+        let mut busy_remote = described_computer(
+            "StudioBox",
+            false,
+            &["metal"],
+            1,
+            vec![described_agent("claude", "Claude Code", Some(true), Some(85))],
+            &[],
+        );
+        busy_remote.machine = remote.machine.clone();
+        busy_remote.resources = remote.resources.clone();
+        let picked = rank_computers(&[local.clone(), busy_remote.clone()], None, Some("auto"), &[]).unwrap();
+        assert_eq!(picked.name, "StudioBox");
+
+        // Fleet routing summary demotes the constrained host and states why.
+        let summary = fleet_routing_summary(&[local, busy_remote]).unwrap();
+        assert!(summary.starts_with("Routing order (best available first): StudioBox"), "{summary}");
+        assert!(summary.contains("LocalMac (idle, constrained: CPU 92%"), "{summary}");
+    }
+
+    #[test]
+    fn gpu_pressure_applies_to_gpu_capability_requests_and_in_flight_balances_concurrent_dispatches() {
+        let mut gpu_busy = described_computer(
+            "GpuA",
+            true,
+            &["cuda"],
+            0,
+            vec![described_agent("codex", "Codex", Some(true), Some(90))],
+            &[],
+        );
+        gpu_busy.machine.cores = 16;
+        gpu_busy.machine.memory_mb = 65_536;
+        gpu_busy.resources = Some(MachineResources {
+            cpu_used_pct: Some(20),
+            memory_avail_mb: Some(40_000),
+            disk_avail_mb: Some(200_000),
+            gpus: vec![alton_proto::GpuUtilization {
+                util_pct: Some(96),
+                vram_free_mb: Some(1_000),
+                vram_total_mb: Some(24_576),
+            }],
+            ..MachineResources::default()
+        });
+
+        let mut gpu_free = described_computer(
+            "GpuB",
+            false,
+            &["cuda"],
+            0,
+            vec![described_agent("codex", "Codex", Some(true), Some(90))],
+            &[],
+        );
+        gpu_free.machine.cores = 16;
+        gpu_free.machine.memory_mb = 65_536;
+        gpu_free.resources = Some(MachineResources {
+            cpu_used_pct: Some(20),
+            memory_avail_mb: Some(40_000),
+            disk_avail_mb: Some(200_000),
+            gpus: vec![alton_proto::GpuUtilization {
+                util_pct: Some(5),
+                vram_free_mb: Some(22_000),
+                vram_total_mb: Some(24_576),
+            }],
+            ..MachineResources::default()
+        });
+
+        // Non-GPU request ignores GPU VRAM fullness -> prefers local GpuA.
+        let non_gpu = rank_computers(&[gpu_busy.clone(), gpu_free.clone()], None, Some("auto"), &[]).unwrap();
+        assert_eq!(non_gpu.name, "GpuA");
+
+        // CUDA request respects GPU pressure -> picks GpuB.
+        let cuda_pick = rank_computers(&[gpu_busy.clone(), gpu_free.clone()], Some("cuda"), Some("auto"), &[]).unwrap();
+        assert_eq!(cuda_pick.name, "GpuB");
+
+        // Concurrent in-flight dispatch on GpuA balances the second non-GPU call onto GpuB.
+        let mut in_flight = HashMap::new();
+        in_flight.insert("gpua".into(), 1);
+        let balanced =
+            rank_computers_with_in_flight(&[gpu_busy, gpu_free], None, Some("auto"), &[], &in_flight).unwrap();
+        assert_eq!(balanced.name, "GpuB");
     }
 }

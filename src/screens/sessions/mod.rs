@@ -18,8 +18,9 @@ mod pages;
 
 use bars::Bars;
 use chrome::{
-    WhereListed, agents_quota_sheet, any_rex_shown, away_for, bar_title, beside, corner_foot, effective_sidebar_tab,
-    new_session, new_session_label, open_search, rex_total_blocked_count, side_foot, sidebar_tab_bar, tablet_foot,
+    WhereListed, agents_quota_sheet, any_rex_shown, away_badge_for, bar_title, beside, corner_foot,
+    effective_sidebar_tab, new_session, new_session_label, open_search, rex_total_blocked_count, side_foot,
+    sidebar_tab_bar, tablet_foot,
 };
 use feed::open_session_link;
 use files::looked_at;
@@ -375,9 +376,17 @@ fn top(
     });
     let away = move || {
         let active_host = ways.rex.active().map(|active| active.host()).unwrap_or_else(|| desk.current());
-        away_for(desk, active_host)
+        away_badge_for(desk, active_host)
     };
-    let away = when(move || !away().is_empty(), move || view().ml_2().child(away_mark(away)));
+    let away = when(
+        move || away().is_some(),
+        move || {
+            view().ml_2().child(away_mark(
+                move || away().map(|badge| badge.text).unwrap_or_default(),
+                move || away().is_some_and(|badge| badge.loading),
+            ))
+        },
+    );
     let lead = view().flex_row().items_center().min_w(px(0.0)).child(arrows).child(starts).child(away);
     let tools = tools(desk, terminal_host, field);
     let results = tray::button(host, ways.gh);
@@ -1054,7 +1063,8 @@ fn screen(desk: Desk, open: Open, ways: Ways) -> impl IntoElement {
     let stage_full = move || right_stage.is_full() && !desk.glancing();
     if panes() && !is_desktop() {
         let (groups, folds) = inbox(desk, ways.rex);
-        let list = side_list(quiet_head(desk, finder, ways.rex), groups, folds, tablet_foot(desk, bars.side_dock()));
+        let list =
+            side_list(quiet_head(desk, finder, ways.rex, open), groups, folds, tablet_foot(desk, bars.side_dock()));
         let side = stacked("side", Some(bars.side()), || {}, list);
         let pane = stacked("pane", Some(bars.pane()), || {}, pane(desk, field, ways.gh, ways.rex, composing, open));
         let (side, pane) = (stack(side, None::<View>), stack(pane, None::<View>));

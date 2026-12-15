@@ -186,6 +186,9 @@ pub(crate) struct Keybindings {
     /// Active input-plugin trigger capture listener while recording in Settings or Quick-Bind.
     plugin_capture: Stored<Option<(u64, PluginCaptureCallback)>>,
     is_recording: Signal<bool>,
+    /// True while the remote screen viewer surface has keyboard capture, suspending Alton's global
+    /// shortcut bindings so chords like Cmd/Ctrl+K/N/T/F/P/Escape reach the remote computer.
+    remote_screen_capturing: Signal<bool>,
     handlers: Stored<HashMap<ActionId, Vec<(u64, ActionHandler)>>>,
     cards: Stored<Vec<CardRegistration>>,
     cards_version: Signal<u64>,
@@ -240,6 +243,7 @@ impl Keybindings {
             pad_capture: stored(None),
             plugin_capture: stored(None),
             is_recording: signal(false),
+            remote_screen_capturing: signal(false),
             handlers: stored(HashMap::new()),
             cards: stored(Vec::new()),
             cards_version: signal(0),
@@ -1017,6 +1021,12 @@ impl Keybindings {
         self.is_recording.set(active);
     }
 
+    pub(crate) fn set_remote_screen_capturing(self, capturing: bool) {
+        if self.remote_screen_capturing.get_untracked() != capturing {
+            self.remote_screen_capturing.set(capturing);
+        }
+    }
+
     pub(crate) fn set_overlay_blocks_cards(self, blocked: bool) {
         if self.overlay_blocks_cards.get_untracked() != blocked {
             self.overlay_blocks_cards.set(blocked);
@@ -1294,6 +1304,9 @@ impl Keybindings {
     pub(crate) fn keyboard_host(self) -> impl IntoElement {
         dynamic(move || {
             let _ = self.revision.get();
+            if self.remote_screen_capturing.get() {
+                return view().into_element();
+            }
             let desktop = is_desktop();
             untracked(|| {
                 let current_os = current_os();

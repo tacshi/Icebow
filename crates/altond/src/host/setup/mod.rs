@@ -128,6 +128,8 @@ pub(super) struct Setup {
     rex: std::sync::OnceLock<Arc<super::devices::RexBridge>>,
     /// Cached static hardware, OS, and coarse capability summary for this host.
     machine: Mutex<MachineInfo>,
+    /// On-demand, cached sampler for live host resource metrics.
+    resources: crate::machine::resources::ResourceSampler,
 }
 
 impl Setup {
@@ -153,6 +155,7 @@ impl Setup {
             plugins: std::sync::OnceLock::new(),
             rex: std::sync::OnceLock::new(),
             machine: Mutex::new(fast_machine),
+            resources: crate::machine::resources::ResourceSampler::new(),
         });
         setup.sync_agent_prefs();
         setup.sync_proxy();
@@ -801,6 +804,15 @@ impl Setup {
         let mut info = self.machine.lock().unwrap_or_else(|e| e.into_inner()).clone();
         info.note = self.setting(MACHINE_NOTE).unwrap_or_default();
         info
+    }
+
+    /// On-demand, cached live resource snapshot (CPU/load, available RAM, disk, GPU, battery).
+    pub(super) fn resources(&self) -> Option<alton_proto::MachineResources> {
+        let has_cuda = {
+            let info = self.machine.lock().unwrap_or_else(|e| e.into_inner());
+            info.capabilities.iter().any(|cap| cap.eq_ignore_ascii_case("cuda"))
+        };
+        self.resources.sample(has_cuda, self.shared.home())
     }
 
     fn system_label() -> &'static str {

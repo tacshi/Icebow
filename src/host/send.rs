@@ -252,11 +252,13 @@ impl Host {
 
     pub(crate) fn look_at_screen(&self) {
         self.looking.set(Some(Looking::default()));
+        self.screen_clipboard_status.set(None);
         self.look();
     }
 
     pub(crate) fn stop_looking(&self) {
         self.looking.set(None);
+        self.screen_clipboard_status.set(None);
     }
 
     pub(crate) fn looking(&self) -> Option<Looking> {
@@ -279,21 +281,155 @@ impl Host {
         self.shows_screen.get()
     }
 
+    pub(crate) fn screen_control(&self) -> bool {
+        self.screen_control.get()
+    }
+
+    pub(crate) fn screen_clipboard_sync(&self) -> bool {
+        self.screen_clipboard_sync.get()
+    }
+
+    pub(crate) fn set_screen_clipboard_sync(&self, enabled: bool) {
+        self.screen_clipboard_sync.set(enabled);
+        let msg = if enabled { "Clipboard sync on" } else { "Clipboard sync off" };
+        self.flash_clipboard_status(msg);
+    }
+
+    pub(crate) fn screen_clipboard_status(&self) -> Option<SharedString> {
+        self.screen_clipboard_status.get()
+    }
+
+    pub(super) fn flash_clipboard_status(&self, words: impl Into<SharedString>) {
+        let words = words.into();
+        let seq = self.screen_clipboard_status_seq.with(|n| {
+            *n = n.wrapping_add(1);
+            *n
+        });
+        self.screen_clipboard_status.set(Some(words));
+        let host = *self;
+        self.task(async move {
+            timer(CLIPBOARD_STATUS_SHOWS).await;
+            if host.screen_clipboard_status_seq.try_with(|n| *n == seq) == Some(true) {
+                let _ = host.screen_clipboard_status.try_set(None);
+            }
+        });
+    }
+
+    pub(crate) fn sharpen_screen(&self, width: u32) {
+        self.looking.update(|looking| looking.iter_mut().for_each(|looking| looking.sharpen(width)));
+    }
+
+    pub(crate) fn set_screen_zoom(&self, zoom: crate::looking::ZoomView) {
+        let now = unix_ms();
+        let mut changed = false;
+        let waiting = self.looking.with_untracked(|looking| looking.as_ref().is_some_and(Looking::waiting));
+        self.looking.update(|looking| {
+            if let Some(looking) = looking.as_mut() {
+                changed = looking.set_zoom(zoom, now);
+            }
+        });
+        if changed && !waiting {
+            self.look_in(LOOK_AFTER);
+        }
+    }
+
+    pub(crate) fn set_screen_dragging(&self, dragging: bool) {
+        let now = unix_ms();
+        let waiting = self.looking.with_untracked(|looking| looking.as_ref().is_some_and(Looking::waiting));
+        self.looking.update(|looking| looking.iter_mut().for_each(|looking| looking.set_dragging(dragging, now)));
+        if !waiting {
+            self.look_in(LOOK_AFTER);
+        }
+    }
+
     pub(crate) fn see_whole_screen(&self, whole: bool) {
         self.looking.update(|looking| looking.iter_mut().for_each(|looking| looking.choose_whole(whole)));
         self.look_in(LOOK_AFTER);
     }
 
     pub(crate) fn send_screen_input(&self, calls: impl IntoIterator<Item = Call>) {
+        let now = unix_ms();
+        let mut sent = false;
         for call in calls {
-            self.ask(call);
+            if self.ask(call) {
+                sent = true;
+            }
         }
-        self.look_in(LOOK_AFTER);
+        if sent {
+            let waiting = self.looking.with_untracked(|looking| looking.as_ref().is_some_and(Looking::waiting));
+            self.looking.update(|looking| looking.iter_mut().for_each(|looking| looking.mark_active(now)));
+            if !waiting {
+                self.look_in(LOOK_AFTER);
+            }
+        }
+    }
+
+    pub(crate) fn pull_remote_clipboard(&self, notify: bool) {
+        if !self.screen_control.get_untracked() {
+            if notify {
+                self.flash_clipboard_status("Update host for clipboard sync");
+            }
+            return;
+        }
+        if notify {
+            self.pending_clipboard_notify.replace(true);
+        }
+        self.ask(Call::ClipboardGet {});
+    }
+
+    pub(crate) fn push_remote_clipboard(&self, text: String, paste: bool) {
+        if !self.screen_control.get_untracked() {
+            if paste {
+                self.send_screen_input([Call::Type { text }]);
+                self.flash_clipboard_status("Typed clipboard");
+            } else {
+                self.flash_clipboard_status("Update host for clipboard sync");
+            }
+            return;
+        }
+        self.last_pushed_clipboard.replace(Some(text.clone()));
+        self.send_screen_input([Call::ClipboardSet { text, paste }]);
+        self.flash_clipboard_status(if paste { "Pasted clipboard" } else { "Sent to clipboard" });
+    }
+
+    pub(crate) fn paste_local_clipboard_to_screen(&self, paste: bool) {
+        let host = *self;
+        self.task(async move {
+            let text = clipboard_text().await;
+            if text.is_empty() {
+                host.flash_clipboard_status("Clipboard is empty");
+                return;
+            }
+            host.push_remote_clipboard(text, paste);
+        });
+    }
+
+    pub(crate) fn copy_from_screen_to_local(&self, cut: bool) {
+        if !self.screen_control.get_untracked() {
+            self.flash_clipboard_status("Update host for clipboard sync");
+            return;
+        }
+        let key = if cut { "x" } else { "c" };
+        self.send_screen_input([Call::Hotkey {
+            key: key.to_owned(),
+            modifiers: alton_proto::KeyModifiers { primary: true, ..Default::default() },
+        }]);
+        let host = *self;
+        self.task(async move {
+            timer(Duration::from_millis(80)).await;
+            if host.looking.try_get().flatten().is_some() {
+                host.pull_remote_clipboard(true);
+            }
+        });
     }
 
     pub(super) fn look(&self) {
+        let supports_control = self.screen_control.get_untracked();
         let next = self.looking.with_untracked(|looking| {
-            looking.as_ref().filter(|looking| !looking.waiting() && looking.refused().is_none()).map(Looking::next)
+            looking
+                .as_ref()
+                .filter(|looking| !looking.waiting() && looking.refused().is_none())
+                .map(|looking| looking.next_for(supports_control))
         });
         if let Some(next) = next
             && self.ask(next)

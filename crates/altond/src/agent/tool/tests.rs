@@ -443,6 +443,90 @@ fn list_computers_surfaces_machine_specs_capabilities_and_note() {
 }
 
 #[test]
+fn list_computers_formats_live_resources_including_running_only_and_omits_when_offline() {
+    let busy_workstation = Described {
+        name: "LinuxBox".into(),
+        here: true,
+        system: "Linux".into(),
+        machine: alton_proto::MachineInfo {
+            os_version: "Ubuntu 24.04".into(),
+            arch: "x86_64".into(),
+            cpu: "AMD Ryzen 9 7950X".into(),
+            cores: 32,
+            memory_mb: 65_536,
+            gpus: vec![alton_proto::MachineGpu { name: "NVIDIA GeForce RTX 4090".into(), vram_mb: 24_576 }],
+            capabilities: vec!["cuda".into(), "docker".into()],
+            note: String::new(),
+        },
+        resources: Some(alton_proto::MachineResources {
+            sampled_ms: 1_700_000_000_000,
+            cpu_used_pct: Some(88),
+            load_avg_1m_x100: Some(2910),
+            memory_avail_mb: Some(3_174),
+            memory_pressure: None,
+            disk_avail_mb: Some(184_320),
+            gpus: vec![alton_proto::GpuUtilization {
+                util_pct: Some(91),
+                vram_free_mb: Some(2_458),
+                vram_total_mb: Some(24_576),
+            }],
+            on_battery: None,
+            battery_pct: None,
+        }),
+        ..Described::default()
+    };
+    let laptop = Described {
+        name: "MacBook".into(),
+        here: false,
+        system: "macOS".into(),
+        machine: alton_proto::MachineInfo {
+            os_version: "macOS 15.4".into(),
+            arch: "arm64".into(),
+            cpu: "Apple M3 Max".into(),
+            cores: 16,
+            memory_mb: 65_536,
+            capabilities: vec!["metal".into()],
+            ..alton_proto::MachineInfo::default()
+        },
+        resources: Some(alton_proto::MachineResources {
+            sampled_ms: 1_700_000_000_000,
+            cpu_used_pct: Some(12),
+            load_avg_1m_x100: Some(140),
+            memory_avail_mb: Some(49_152),
+            memory_pressure: Some(alton_proto::MemoryPressure::Normal),
+            disk_avail_mb: Some(430_080),
+            on_battery: Some(true),
+            battery_pct: Some(18),
+            ..alton_proto::MachineResources::default()
+        }),
+        ..Described::default()
+    };
+    let full = listed_with_options(&[busy_workstation.clone(), laptop], 1_700_000_000_000, false, false);
+    assert!(
+        full.contains(
+            "  Resources: CPU 88% (load 29.1/32) \u{b7} RAM 3.1/64 GB free \u{b7} Disk 180 GB free \u{b7} GPU: 91% util, 2.4/24 GB VRAM free [constrained]"
+        ),
+        "{full}"
+    );
+    assert!(
+        full.contains(
+            "  Resources: CPU 12% (load 1.4/16) \u{b7} RAM 48/64 GB free \u{b7} Disk 420 GB free \u{b7} Battery 18% [constrained]"
+        ),
+        "{full}"
+    );
+
+    // `running_only: true` keeps the live Resources line.
+    let running = listed_with_options(std::slice::from_ref(&busy_workstation), 1_700_000_000_000, true, true);
+    assert!(running.contains("  Resources: CPU 88%"), "{running}");
+
+    // Offline peer never prints a Resources line.
+    let mut offline = busy_workstation;
+    offline.unreached = Some("Asleep".into());
+    let offline_text = listed_with_options(&[offline], 1_700_000_000_000, true, false);
+    assert!(!offline_text.contains("Resources:"), "{offline_text}");
+}
+
+#[test]
 fn list_computers_surfaces_config_running_tasks_filters_and_cached_offline_peers() {
     let listed_tools = tools();
     let list_schema = listed_tools.as_array().unwrap().iter().find(|t| t["name"] == LIST).unwrap();

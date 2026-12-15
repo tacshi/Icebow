@@ -1446,7 +1446,7 @@ const MUTE: &str = "mute";
 const UNMUTE: &str = "unmute";
 
 fn acts(session: &SessionSummary, muted: bool, can_beside: bool) -> Vec<Act> {
-    let act = |key, name, symbol| Act { key, name, symbol };
+    let act = Act::new;
     let archive = act(ARCHIVE, "Archive", "archivebox");
     let mut items = Vec::new();
     if can_beside && !session.archived {

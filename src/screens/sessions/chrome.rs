@@ -16,8 +16,8 @@ use crate::{
     keybindings::{ActionId, NavZone},
     ui::{
         BarTitle, Icon, LineField, NavFocusable, QuotaEntry, SidebarTabBadge, Tone, TunnelRow, Updates, Updating,
-        action_tooltip, bindable, foot_icon_button, panes, quota_sheet, quota_strip, sidebar_tabs, tunnels_card,
-        update_button,
+        action_tooltip, bindable, foot_icon_button, nav_bar_tabs, offline_peers_strip, panes, quota_sheet, quota_strip,
+        sidebar_tabs, tunnels_card, update_button,
     },
 };
 
@@ -29,7 +29,6 @@ pub(super) enum Showing {
     NoHost,
     Lost,
     Unpaired,
-    Unreachable,
 }
 
 pub(super) fn showing(host: Host) -> Showing {
@@ -38,11 +37,10 @@ pub(super) fn showing(host: Host) -> Showing {
     }
     match host.link() {
         Link::Connected => Showing::Nothing,
-        Link::Connecting => Showing::Reaching,
+        Link::Connecting | Link::Unreachable => Showing::Reaching,
         Link::NoHost => Showing::NoHost,
         Link::Lost(_) => Showing::Lost,
         Link::Unpaired => Showing::Unpaired,
-        Link::Unreachable => Showing::Unreachable,
     }
 }
 
@@ -73,15 +71,40 @@ pub(super) fn bar_title(session: &SessionSummary) -> BarTitle {
     }
 }
 
-pub(super) fn link_note(desk: Desk, link: &Link) -> &'static str {
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(super) struct LinkBadge {
+    pub text: SharedString,
+    pub loading: bool,
+}
+
+impl LinkBadge {
+    pub(super) fn into_bar_title(self) -> BarTitle {
+        if self.loading { BarTitle::loading(self.text) } else { BarTitle::plain(self.text) }
+    }
+}
+
+pub(super) fn link_badge(desk: Desk, link: &Link) -> Option<LinkBadge> {
+    let (text, loading) = match link {
+        Link::Connected => return None,
+        Link::Connecting | Link::Unreachable => ("Connecting\u{2026}", true),
+        Link::NoHost if desk.start_failed().is_none() => ("Starting\u{2026}", true),
+        Link::NoHost => ("Not running", false),
+        Link::Lost(_) => ("Disconnected", false),
+        Link::Unpaired => ("Not paired", false),
+    };
+    Some(LinkBadge { text: text.into(), loading })
+}
+
+pub(super) fn link_note(desk: Desk, link: &Link, settled: bool) -> &'static str {
     match link {
         Link::Connected => "",
         Link::Connecting => "Connecting\u{2026}",
+        Link::Unreachable if !settled => "Connecting\u{2026}",
+        Link::Unreachable => "Offline",
         Link::NoHost if desk.start_failed().is_none() => "Starting\u{2026}",
         Link::NoHost => "Not running",
         Link::Lost(_) => "Disconnected",
         Link::Unpaired => "Not paired",
-        Link::Unreachable => "Out of reach",
     }
 }
 
@@ -95,47 +118,105 @@ pub(super) fn other_computer(desk: Desk, host: Host) -> Option<SharedString> {
     (desk.several() && host.elsewhere()).then(|| host.computer_name())
 }
 
-pub(super) fn away_for(desk: Desk, host: Host) -> SharedString {
-    let note = link_note(desk, &host.link());
+pub(super) fn away_badge_for(desk: Desk, host: Host) -> Option<LinkBadge> {
+    if !host.has_host() {
+        return None;
+    }
+    let badge = link_badge(desk, &host.link())?;
     match on_computer(desk, host) {
-        _ if note.is_empty() || !host.has_host() => SharedString::default(),
-        Some(computer) => format!("{computer} \u{00b7} {note}").into(),
-        None => note.into(),
+        Some(computer) => {
+            Some(LinkBadge { text: format!("{computer} \u{00b7} {}", badge.text).into(), loading: badge.loading })
+        }
+        None => Some(badge),
     }
 }
 
-pub(super) fn away(desk: Desk) -> SharedString {
-    away_for(desk, desk.current())
+pub(super) fn away_badge(desk: Desk) -> Option<LinkBadge> {
+    away_badge_for(desk, desk.current())
 }
 
-/// Pure link-status resolution for the unified multi-computer Sessions list header: empty whenever
-/// at least one paired computer is connected so an offline peer does not hijack the shared title.
-pub(super) fn list_away_for(links: &[Link], start_failed: bool) -> &'static str {
+/// Pure link-status resolution for the unified multi-computer Sessions list header: `None`
+/// whenever at least one paired computer is connected so an offline peer does not hijack the
+/// shared title. Returns `(label, loading)`.
+pub(super) fn list_away_for(links: &[Link], start_failed: bool) -> Option<(&'static str, bool)> {
     if links.is_empty() || links.contains(&Link::Connected) {
-        return "";
+        return None;
     }
     if links.len() == 1 {
         return match &links[0] {
-            Link::Connected => "",
-            Link::Connecting => "Connecting\u{2026}",
-            Link::NoHost if !start_failed => "Starting\u{2026}",
-            Link::NoHost => "Not running",
-            Link::Lost(_) => "Disconnected",
-            Link::Unpaired => "Not paired",
-            Link::Unreachable => "Out of reach",
+            Link::Connected => None,
+            Link::Connecting | Link::Unreachable => Some(("Connecting\u{2026}", true)),
+            Link::NoHost if !start_failed => Some(("Starting\u{2026}", true)),
+            Link::NoHost => Some(("Not running", false)),
+            Link::Lost(_) => Some(("Disconnected", false)),
+            Link::Unpaired => Some(("Not paired", false)),
         };
     }
-    if links.contains(&Link::Connecting) {
-        return "Connecting\u{2026}";
+    if links.iter().any(|link| matches!(link, Link::Connecting | Link::Unreachable)) {
+        return Some(("Connecting\u{2026}", true));
     }
-    "Out of reach"
+    if links.contains(&Link::NoHost) && !start_failed {
+        return Some(("Starting\u{2026}", true));
+    }
+    Some(("Disconnected", false))
 }
 
-/// Link notice for the unified multi-computer Sessions list header: empty whenever at least one
+/// Link notice for the unified multi-computer Sessions list header: `None` whenever at least one
 /// paired computer is connected (so another offline computer does not hijack the shared list title).
-pub(super) fn list_away(desk: Desk) -> SharedString {
+pub(super) fn list_away_badge(desk: Desk) -> Option<LinkBadge> {
     let links: Vec<Link> = desk.hosts().into_iter().filter(Host::has_host).map(|host| host.link()).collect();
-    list_away_for(&links, desk.start_failed().is_some()).into()
+    list_away_for(&links, desk.start_failed().is_some()).map(|(text, loading)| LinkBadge { text: text.into(), loading })
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(super) struct OfflinePeersSummary {
+    pub text: SharedString,
+    pub settled: bool,
+}
+
+/// Pure formatter for the quiet multi-computer offline peer strip shown when at least one paired
+/// computer is connected while one or more other paired computers are offline.
+pub(super) fn format_offline_peers(peers: &[(&str, bool)]) -> Option<OfflinePeersSummary> {
+    if peers.is_empty() {
+        return None;
+    }
+    let settled = peers.iter().all(|(_, is_settled)| *is_settled);
+    let names = match peers {
+        [(only, _)] => (*only).to_owned(),
+        [(first, _), (second, _)] => format!("{first}, {second}"),
+        [(first, _), rest @ ..] => format!("{first} and {} others", rest.len()),
+        [] => return None,
+    };
+    let text = if settled { format!("{names} offline") } else { format!("Connecting to {names}\u{2026}") };
+    Some(OfflinePeersSummary { text: text.into(), settled })
+}
+
+/// Quiet tappable banner naming offline paired computer(s) while at least one paired computer is
+/// connected. Tapping opens Settings → Computers.
+pub(super) fn offline_peers_banner(desk: Desk, open: Open) -> impl IntoElement {
+    let summary = computed(move || {
+        let hosts: Vec<Host> = desk.hosts().into_iter().filter(Host::has_host).collect();
+        if hosts.len() < 2 || !hosts.iter().any(Host::connected) {
+            return None;
+        }
+        let offline: Vec<(SharedString, bool)> = hosts
+            .into_iter()
+            .filter(|host| !host.connected() && host.link() != Link::Unpaired)
+            .map(|host| (host.computer_name(), host.offline_settled()))
+            .collect();
+        let refs: Vec<(&str, bool)> = offline.iter().map(|(name, settled)| (name.as_str(), *settled)).collect();
+        format_offline_peers(&refs)
+    });
+    when(
+        move || summary.with(Option::is_some),
+        move || {
+            offline_peers_strip(
+                move || summary.with(|s| s.as_ref().map(|s| s.text.clone()).unwrap_or_default()),
+                move || summary.with(|s| s.as_ref().is_some_and(|s| s.settled)),
+                move || open.set(Some(settings::PAIRED)),
+            )
+        },
+    )
 }
 
 pub(super) fn beside(desk: Desk) -> bool {
@@ -196,7 +277,8 @@ pub(super) fn rex_tab_badge(desk: Desk, rex_open: rex::Open) -> Option<SidebarTa
     }
 }
 
-/// Shared `Sessions | Rex` sidebar tab switcher, rendered only when a Rex server is configured.
+/// Shared `Sessions | Rex` sidebar tab switcher for desktop, rendered only when a Rex server is
+/// configured.
 pub(super) fn sidebar_tab_bar(desk: Desk, rex_open: rex::Open) -> impl IntoElement {
     when(
         move || any_rex_shown(desk),
@@ -208,6 +290,17 @@ pub(super) fn sidebar_tab_bar(desk: Desk, rex_open: rex::Open) -> impl IntoEleme
                     rex_open.set_sidebar_tab(if on_rex { rex::SidebarTab::Rex } else { rex::SidebarTab::Sessions });
                 },
             )
+        },
+    )
+}
+
+/// Compact `Sessions | Rex` switcher sized for the mobile/tablet system navigation bar title slot.
+pub(super) fn nav_bar_tab_bar(desk: Desk, rex_open: rex::Open) -> impl IntoElement {
+    nav_bar_tabs(
+        move || effective_sidebar_tab(desk, rex_open) == rex::SidebarTab::Rex,
+        move || rex_tab_badge(desk, rex_open),
+        move |on_rex| {
+            rex_open.set_sidebar_tab(if on_rex { rex::SidebarTab::Rex } else { rex::SidebarTab::Sessions });
         },
     )
 }
@@ -412,7 +505,13 @@ pub(super) fn side_foot(desk: Desk, open: Open, gh: github::Open) -> impl IntoEl
     let lead =
         view().flex_row().items_center().gap_1().child(settings_button(desk, open)).child(github_button(desk, gh));
     let bar = view().flex_row().items_center().justify_between().child(lead).child(agents_update(desk));
-    view().flex_1().gap_2().child(active_tunnels(desk)).child(agents_quota(desk, true)).child(bar)
+    view()
+        .flex_1()
+        .gap_2()
+        .child(offline_peers_banner(desk, open))
+        .child(active_tunnels(desk))
+        .child(agents_quota(desk, true))
+        .child(bar)
 }
 
 pub(super) fn tablet_foot(desk: Desk, dock: impl IntoElement) -> impl IntoElement {

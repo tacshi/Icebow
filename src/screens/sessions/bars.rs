@@ -12,16 +12,16 @@ use super::super::{
     simulator, terminal, tray,
 };
 use super::chrome::{
-    any_rex_shown, away, away_for, bar_title, beside, effective_sidebar_tab, list_away, new_session, new_session_label,
-    other_computer, quota_entries, start_new_rex,
+    any_rex_shown, away_badge, away_badge_for, bar_title, beside, effective_sidebar_tab, list_away_badge,
+    nav_bar_tab_bar, new_session, new_session_label, other_computer, quota_entries, start_new_rex,
 };
 use crate::{
     desk::Desk,
     host::Host,
     stage::SurfaceId,
     ui::{
-        BarAction, BarButton, BarTitle, Icon, LineField, PageBar, capsule, capsule_button, place_subtitle,
-        quota_button_spoken,
+        BarAction, BarButton, BarTitle, Icon, LineField, PageBar, capsule, capsule_button, nav_bar_title,
+        place_subtitle, quota_button_spoken,
     },
 };
 
@@ -226,16 +226,16 @@ impl Bars {
         .shown_when(move || !quota_entries(desk).is_empty())
     }
 
-    fn title(self) -> impl Fn() -> SharedString + Copy + 'static {
+    fn title(self) -> impl Fn() -> BarTitle + Copy + 'static {
         let Self { desk, rex, .. } = self;
         move || {
             if !desk.hosts().iter().any(Host::has_host) {
-                return SharedString::default();
+                return BarTitle::default();
             }
-            match list_away(desk) {
-                away if !away.is_empty() => away,
-                _ if effective_sidebar_tab(desk, rex) == rex::SidebarTab::Rex => "Rex".into(),
-                _ => "Sessions".into(),
+            match list_away_badge(desk) {
+                Some(badge) => badge.into_bar_title(),
+                None if effective_sidebar_tab(desk, rex) == rex::SidebarTab::Rex => BarTitle::plain("Rex"),
+                None => BarTitle::plain("Sessions"),
             }
         }
     }
@@ -252,10 +252,30 @@ impl Bars {
         })
     }
 
-    /// The list's bar on a phone: just its title; its controls sit in [`Bars::dock`] at the
-    /// bottom where the thumb is.
+    /// Shared bar for the phone list and tablet sidebar: puts the compact `Sessions | Rex`
+    /// segmented control directly in the navigation bar title slot when Rex is configured and
+    /// connected, falling back to the plain/status title otherwise (while keeping `NavPage::title`
+    /// intact for back buttons and VoiceOver).
+    fn list_bar(self) -> PageBar {
+        let Self { desk, rex, .. } = self;
+        let title = self.title();
+        let show_tabs = computed(move || {
+            any_rex_shown(desk) && list_away_badge(desk).is_none() && settings::welcome_step(desk).is_none()
+        });
+        let title_view = view().items_center().justify_center().child(dynamic(move || {
+            if show_tabs.get() {
+                untracked(|| nav_bar_tab_bar(desk, rex).into_element())
+            } else {
+                untracked(|| nav_bar_title(title).into_element())
+            }
+        }));
+        PageBar::new(move || title().full()).with_title_view(title_view)
+    }
+
+    /// The list's bar on a phone: its title or `Sessions | Rex` switcher; its controls sit in
+    /// [`Bars::dock`] at the bottom where the thumb is.
     pub(super) fn list(self) -> PageBar {
-        PageBar::new(self.title())
+        self.list_bar()
     }
 
     /// The list's buttons on a phone, down where the thumb is: utility actions in a floating
@@ -288,17 +308,18 @@ impl Bars {
     /// The new-session page's bar on a phone.
     pub(super) fn composing(self) -> PageBar {
         let desk = self.desk;
-        let title = move || match away(desk) {
-            away if !away.is_empty() => away,
-            _ => "New session".into(),
+        let title = move || match away_badge(desk) {
+            Some(badge) => badge.into_bar_title(),
+            None => BarTitle::plain("New session"),
         };
-        PageBar::new(title).trail([self.computer()])
+        PageBar::titled(title).trail([self.computer()])
     }
 
-    /// The sessions beside the open one (tablets): just its title at the top; its controls sit at
-    /// the bottom of the sidebar in [`Bars::side_dock`] so the title is never squeezed.
+    /// The sessions beside the open one (tablets): its title or `Sessions | Rex` switcher at the
+    /// top; its controls sit at the bottom of the sidebar in [`Bars::side_dock`] so the header is
+    /// never squeezed.
     pub(super) fn side(self) -> PageBar {
-        PageBar::new(self.title())
+        self.list_bar()
     }
 
     /// The sidebar's controls on a tablet, down where the thumb is: utility actions in a floating
@@ -328,9 +349,9 @@ impl Bars {
         let rex_open = self.rex;
         let title = move || {
             let active_host = rex_open.active().map(|active| active.host()).unwrap_or_else(|| desk.current());
-            match away_for(desk, active_host) {
-                away if !away.is_empty() => BarTitle::plain(away),
-                _ => rex_open
+            match away_badge_for(desk, active_host) {
+                Some(badge) => badge.into_bar_title(),
+                None => rex_open
                     .bar_title()
                     .or_else(|| desk.current().shown_session().as_ref().map(bar_title))
                     .unwrap_or_default(),
@@ -368,11 +389,13 @@ impl Bars {
 
     pub(super) fn session(self, host: Host, id: impl Fn() -> SessionId + Copy + 'static) -> PageBar {
         let desk = self.desk;
-        let title = move || match away(desk) {
-            away if !away.is_empty() => away,
-            _ => host.session(&id()).map(|session| SharedString::from(session.title)).unwrap_or_default(),
+        let title = move || match away_badge_for(desk, host) {
+            Some(badge) => badge.into_bar_title(),
+            None => BarTitle::plain(
+                host.session(&id()).map(|session| SharedString::from(session.title)).unwrap_or_default(),
+            ),
         };
-        let show_subtitle = move || away(desk).is_empty() && host.session(&id()).is_some();
+        let show_subtitle = move || away_badge_for(desk, host).is_none() && host.session(&id()).is_some();
         let subtitle = when(show_subtitle, move || {
             let names = move || {
                 host.session(&id())
@@ -383,7 +406,7 @@ impl Bars {
             place_subtitle(move || other_computer(desk, host), names, branch)
         });
         let results = tray::bar_button(move || Some((host, id())));
-        PageBar::with_subtitle(title, subtitle).trail([results, self.computer(), self.new_session()])
+        PageBar::titled_with_subtitle(title, subtitle).trail([results, self.computer(), self.new_session()])
     }
 
     pub(super) fn rex_page(self) -> PageBar {
