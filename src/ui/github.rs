@@ -8,7 +8,7 @@ use nsh_core::{color::rgb, element::IntoChild, geometry::Axis, prelude::*};
 use super::{
     button::{NavFocusable, Size, Variant, button, focus_ring, small_icon_button},
     icons::{Icon, icon},
-    motion,
+    motion, status,
     text::{STRONG, Type, label, mono, printout},
     tokens::{self, Corner, Ink, corner},
 };
@@ -93,15 +93,46 @@ pub fn gh_state(glyph: Icon, text: impl Into<SharedString>, tone: GitHubTone) ->
         .child(label(move || text.clone(), Type::Step).font_weight(STRONG))
 }
 
+fn gh_glyph(glyph: Icon, tone: GitHubTone, size: f32) -> View {
+    if glyph == Icon::Arc {
+        status::ring_with(move || tone.fg(), size)
+    } else {
+        view().flex_shrink_0().text_color(move || tone.fg()).child(icon(glyph, size))
+    }
+}
+
+fn gh_glyph_when(glyph: Icon, tone: GitHubTone, size: f32, active: impl Fn() -> bool + Copy + 'static) -> View {
+    if glyph == Icon::Arc {
+        status::ring_when(move || tone.fg(), size, active)
+    } else {
+        view().flex_shrink_0().text_color(move || tone.fg()).child(icon(glyph, size))
+    }
+}
+
 /// One line of what stands between a pull request and its merge, as GitHub's merge box says it:
 /// a glyph in its tone, what is so, and what follows from it.
 pub fn gh_status(glyph: Icon, tone: GitHubTone, says: impl Into<SharedString>, then: Option<SharedString>) -> View {
+    gh_status_with(gh_glyph(glyph, tone, 16.0), says, then)
+}
+
+/// Like [`gh_status`], gating any animated glyph (such as [`Icon::Arc`]) on `active` so offscreen
+/// tabs do not tick while hidden.
+pub fn gh_status_when(
+    glyph: Icon,
+    tone: GitHubTone,
+    says: impl Into<SharedString>,
+    then: Option<SharedString>,
+    active: impl Fn() -> bool + Copy + 'static,
+) -> View {
+    gh_status_with(gh_glyph_when(glyph, tone, 16.0, active), says, then)
+}
+
+fn gh_status_with(glyph: View, says: impl Into<SharedString>, then: Option<SharedString>) -> View {
     let says: SharedString = says.into();
     let single = then.is_none();
     let then =
         then.map(|then| label(move || then.clone(), Type::Meta).text_pretty().text_color(|| theme().muted_foreground));
-    let mark = view().flex_shrink_0().text_color(move || tone.fg()).child(icon(glyph, 16.0));
-    let mark = if single { mark } else { mark.pt_0p5() };
+    let mark = if single { glyph } else { view().flex_shrink_0().pt_0p5().child(glyph) };
     let row = view().flex_row().gap_2().min_h(px(20.0));
     let row = if single { row.items_center() } else { row.items_start() };
     row.child(mark).child(
@@ -177,7 +208,7 @@ pub fn gh_badge(glyph: Icon, text: impl Into<SharedString>, tone: GitHubTone) ->
         .text_color(move || tone.fg())
         .accessible(true)
         .label(move || spoken.clone())
-        .child(icon(glyph, 12.0))
+        .child(gh_glyph(glyph, tone, 12.0))
         .child(label(move || text.clone(), Type::Meta).font_weight(STRONG))
 }
 
@@ -366,16 +397,18 @@ pub fn gh_detail_head(glyph: Icon, tone: GitHubTone, title: SharedString, of: Sh
 }
 
 /// One CI check row inside the PR detail view.
-pub fn gh_check_row(name: String, state: String, tone: GitHubTone, url: String) -> impl IntoElement {
+pub fn gh_check_row(
+    glyph: Icon,
+    name: String,
+    state: String,
+    tone: GitHubTone,
+    url: String,
+    active: impl Fn() -> bool + Copy + 'static,
+) -> impl IntoElement {
     let has_url = is_safe_http_url(&url);
     let name_s = SharedString::from(name.clone());
     let state_s = SharedString::from(state.clone());
     let spoken = SharedString::from(format!("{name}: {state}"));
-    let glyph = match tone {
-        GitHubTone::Danger => Icon::Conflict,
-        GitHubTone::Success => Icon::Check,
-        _ => Icon::Arc,
-    };
     let end = has_url
         .then(|| view().flex_shrink_0().text_color(|| theme().muted_foreground).child(icon(Icon::External, 13.0)));
     nsh_base::button()
@@ -414,7 +447,7 @@ pub fn gh_check_row(name: String, state: String, tone: GitHubTone, url: String) 
                 true
             },
         )
-        .child(view().flex_shrink_0().text_color(move || tone.fg()).child(icon(glyph, 14.0)))
+        .child(gh_glyph_when(glyph, tone, 14.0, active))
         .child(label(move || name_s.clone(), Type::Step).number_of_lines(1).flex_1().min_w(px(0.0)))
         .child(label(move || state_s.clone(), Type::Meta).text_color(move || tone.fg()).flex_shrink_0())
         .child(end)
@@ -1268,5 +1301,55 @@ mod tests {
         app.wait_for("id:gh-file-diff").unwrap();
         let bounds = app.screen().layout("id:gh-file-diff").unwrap().expect("diff_view laid out").bounds;
         assert!(bounds.size.height.0 >= 40.0, "expanded diff_view should have non-zero height: {:?}", bounds);
+    }
+
+    #[component]
+    fn RunningChecksBench() -> impl IntoElement {
+        let active = signal(false);
+        let content = move || {
+            view()
+                .gap_2()
+                .child(
+                    button(Variant::Default, Size::Sm, "Toggle checks")
+                        .on_press(move || active.update(|on| *on = !*on)),
+                )
+                .child(
+                    view()
+                        .gap_1()
+                        .style_when(move || !active.get(), |s| s.hidden())
+                        .child(gh_status_when(
+                            Icon::Arc,
+                            GitHubTone::Warning,
+                            "3 of 9 checks running",
+                            None,
+                            move || active.get(),
+                        ))
+                        .child(gh_check_row(
+                            Icon::Arc,
+                            "Test".into(),
+                            "Running".into(),
+                            GitHubTone::Warning,
+                            "https://github.com/ada/alton/actions/runs/42/job/1".into(),
+                            move || active.get(),
+                        ))
+                        .child(gh_badge(Icon::Arc, "Running", GitHubTone::Warning)),
+                )
+        };
+        nsh_core::element::desktop::window().id("main").open(true).content(content)
+    }
+
+    #[test]
+    fn running_check_spinners_activate_when_shown_and_honor_reduce_motion() {
+        for reduced in [false, true] {
+            let mut config = EngineConfig::new(Root::of::<RunningChecksBench>());
+            config.environment.os = Os::Windows;
+            config.environment.reduce_motion = reduced;
+            let mut app = Headless::start(config).unwrap();
+            app.wait_for("text:/^Toggle checks$/").unwrap();
+            app.press("text:/^Toggle checks$/").unwrap();
+            app.wait_for("text:/^3 of 9 checks running$/").unwrap();
+            app.wait_for("label:Test: Running").unwrap();
+            app.press("text:/^Toggle checks$/").unwrap();
+        }
     }
 }

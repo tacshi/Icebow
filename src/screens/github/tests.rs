@@ -3,10 +3,10 @@ use alton_proto::{
 };
 use nsh_core::prelude::*;
 
-use crate::ui::{GitHubTone, Size, Variant, button, offer_card};
+use crate::ui::{GitHubTone, Icon, Size, Variant, button, offer_card};
 
 use super::{
-    detail::{check_sort_rank, checks_tab_badge},
+    detail::{check_presentation, check_sort_rank, checks_tab_badge},
     markdown::{
         display_body, is_safe_markdown_link_url, issue_brainstorm_prompt, issue_work_prompt, pr_conflict_prompt,
         pr_review_prompt, sanitize_github_markdown,
@@ -392,4 +392,42 @@ fn sanitizes_untrusted_github_markdown_images_and_validates_link_schemes() {
 
     // `<img ...>` without `src` must terminate cleanly rather than looping on `>`.
     assert_eq!(sanitize_github_markdown("<img alt=\"preview\"> <img alt>"), "[Image] [Image]");
+}
+
+#[test]
+fn check_presentation_assigns_spinner_only_to_running_checks() {
+    let check = |status: &str, conclusion: &str, awaiting_approval: bool| CheckItem {
+        name: "Test".into(),
+        status: status.into(),
+        conclusion: conclusion.into(),
+        url: String::new(),
+        required: false,
+        awaiting_approval,
+    };
+
+    assert_eq!(
+        check_presentation(&check("in_progress", "", false)),
+        (Icon::Arc, GitHubTone::Warning, "Running".into())
+    );
+    assert_eq!(check_presentation(&check("queued", "", false)), (Icon::Arc, GitHubTone::Warning, "Running".into()));
+    assert_eq!(
+        check_presentation(&check("waiting", "", true)),
+        (Icon::Eye, GitHubTone::Warning, "Awaiting approval".into())
+    );
+    assert_eq!(
+        check_presentation(&check("completed", "success", false)),
+        (Icon::Check, GitHubTone::Success, "Passed".into())
+    );
+    assert_eq!(
+        check_presentation(&check("completed", "failure", false)),
+        (Icon::Conflict, GitHubTone::Danger, "Failed".into())
+    );
+    assert_eq!(
+        check_presentation(&check("completed", "skipped", false)),
+        (Icon::Minus, GitHubTone::Neutral, "skipped".into())
+    );
+    assert_eq!(
+        check_presentation(&check("completed", "cancelled", false)),
+        (Icon::Minus, GitHubTone::Neutral, "cancelled".into())
+    );
 }
