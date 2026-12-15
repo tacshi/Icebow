@@ -1014,15 +1014,34 @@ fn commit_glyph() -> f32 {
     if tokens::fingers() { 22.0 } else { 16.0 }
 }
 
-pub const CAPSULE_ACTION: f32 = 32.0;
-pub const CAPSULE_PLUS: f32 = 38.0;
+/// Total outer height of the floating bottom tools [`capsule`] and [`capsule_button`]:
+/// `52pt` on iOS (`44pt` control + `8pt` glass padding) and `58dp` on Android (`48dp`
+/// control + `8dp` padding + `2dp` frosted border).
+pub fn capsule_height() -> f32 {
+    let base = tokens::control() + 8.0;
+    if os() == nsh_core::platform::Os::Ios { base } else { base + 2.0 }
+}
+
+/// Diameter of inline circular actions (Talk, Stop, Send) and the voice-dictation `Done` pill
+/// inside the phone capsule composer (`38pt` on iOS, `42dp` on Android), keeping full platform
+/// touch targets (`44×44pt` / `48×48dp`) via `hit_slop`.
+pub fn capsule_action_size() -> f32 {
+    if os() == nsh_core::platform::Os::Ios { 38.0 } else { 42.0 }
+}
+
+/// Vertical and trailing padding inside the phone capsule composer's `1pt` border so its
+/// single-row outer height matches [`capsule_height`] and stays concentric with
+/// [`capsule_action_size`].
+pub fn capsule_inset() -> f32 {
+    (capsule_height() - 2.0 - capsule_action_size()) / 2.0
+}
 
 fn capsule_action_hit_slop() -> EdgeInsets {
     if is_desktop() {
         return EdgeInsets::all(px(0.0));
     }
-    let reach_y = ((tokens::touch_target() - CAPSULE_ACTION) / 2.0).max(0.0);
-    EdgeInsets { top: px(reach_y), right: px(3.0), bottom: px(reach_y), left: px(3.0) }
+    let reach = ((tokens::touch_target() - capsule_action_size()) / 2.0).max(0.0);
+    EdgeInsets::all(px(reach))
 }
 
 pub fn commit_icon_button(
@@ -1041,15 +1060,16 @@ pub fn commit_icon_button(
         .child(icon_of(glyph, commit_glyph()))
 }
 
-/// Compact circular primary action button (`32pt` visual, platform touch target via `hit_slop`)
-/// inside the phone capsule composer.
+/// Compact circular primary action button (`38pt` on iOS / `42dp` on Android, full platform touch
+/// target via `hit_slop`) inside the phone capsule composer.
 pub fn capsule_commit_icon_button(
     glyph: impl Fn() -> Icon + 'static,
     name: impl Fn() -> &'static str + 'static,
 ) -> ButtonElement {
     let scale = motion::press_scale(true);
+    let side = capsule_action_size();
     nsh_base::button()
-        .size(px(CAPSULE_ACTION))
+        .size(px(side))
         .hit_slop(capsule_action_hit_slop())
         .flex_shrink_0()
         .items_center()
@@ -1065,7 +1085,7 @@ pub fn capsule_commit_icon_button(
         .text_color(|| theme().primary_foreground)
         .hover(|s| s.bg(|| tokens::ink(Ink::PrimaryHover)))
         .disabled_style(|s| s.bg(|| theme().muted).text_color(|| theme().muted_foreground))
-        .child(icon_of(glyph, 16.0))
+        .child(icon_of(glyph, 18.0))
 }
 
 /// A secondary round action button beside [`commit_icon_button`] in the Line (such as Talk while
@@ -1087,15 +1107,17 @@ pub fn secondary_commit_icon_button(glyph: Icon, name: impl Fn() -> SharedString
         .child(icon(glyph, commit_glyph()))
 }
 
-/// Compact circular secondary action button (`32pt` visual, platform touch target via `hit_slop`)
-/// beside [`capsule_commit_icon_button`] in the phone capsule composer.
+/// Compact circular secondary action button (`38pt` on iOS / `42dp` on Android, full platform
+/// touch target via `hit_slop`) beside [`capsule_commit_icon_button`] in the phone capsule
+/// composer.
 pub fn capsule_secondary_commit_icon_button(
     glyph: Icon,
     name: impl Fn() -> SharedString + Copy + 'static,
 ) -> ButtonElement {
     let scale = motion::press_scale(true);
+    let side = capsule_action_size();
     nsh_base::button()
-        .size(px(CAPSULE_ACTION))
+        .size(px(side))
         .hit_slop(capsule_action_hit_slop())
         .flex_shrink_0()
         .items_center()
@@ -1111,25 +1133,26 @@ pub fn capsule_secondary_commit_icon_button(
         .hover(|s| s.bg(|| theme().border))
         .active(move |s| s.bg(|| theme().border).scale(scale))
         .disabled_style(|s| s.bg(|| theme().muted).text_color(|| theme().muted_foreground))
-        .child(icon(glyph, 16.0))
+        .child(icon(glyph, 18.0))
 }
 
-/// External circular `+` trigger (`38pt` visual, full 44pt/48dp touch target via `hit_slop`) beside
-/// the phone capsule composer, optionally showing a quiet top-right status dot when context usage
-/// crosses the warning threshold.
+/// External circular `+` trigger matching [`capsule_height`] (`52pt` on iOS / `58dp` on Android)
+/// beside the phone capsule composer, optionally showing a quiet top-right status dot when context
+/// usage crosses the warning threshold.
 pub fn capsule_plus_button(
     name: impl Fn() -> SharedString + Copy + 'static,
     alert_dot: impl Fn() -> Option<AdaptiveColor> + Copy + 'static,
 ) -> ButtonElement {
     let scale = motion::press_scale(true);
+    let side = capsule_height();
     let dot = when(
         move || alert_dot().is_some(),
         move || {
             view()
                 .test_id("capsule-plus-alert")
                 .absolute()
-                .top(px(0.0))
-                .right(px(0.0))
+                .top(px(2.0))
+                .right(px(2.0))
                 .size(px(9.0))
                 .rounded_full()
                 .border_1()
@@ -1141,8 +1164,8 @@ pub fn capsule_plus_button(
     nsh_base::button()
         .test_id("capsule-plus")
         .relative()
-        .size(px(CAPSULE_PLUS))
-        .hit_slop(square_hit_slop(CAPSULE_PLUS))
+        .size(px(side))
+        .hit_slop(square_hit_slop(side))
         .flex_shrink_0()
         .items_center()
         .justify_center()
