@@ -94,6 +94,8 @@ impl Host {
             saying: fleeting.saying,
             busy: fleeting.busy,
             attached: self.sent_along.with(|all| all.get(&session.id).cloned()),
+            pending_first: self.pending_first_attachments.with(|all| all.get(&session.id).cloned()),
+            attached_count: session.attached.as_ref().map_or(0, |a| a.files),
             idle: matches!(session.state, SessionState::Done | SessionState::Stopped),
             forks: session.forks,
         }

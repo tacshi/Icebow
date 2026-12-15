@@ -10,6 +10,7 @@ use crate::{
         button::{LINE_BUTTON, NavFocusable, corner_icon_button, focus_ring, icon_button, system_menu},
         icons::{Icon, icon},
         motion,
+        status::muted_ring,
         text::{STRONG, Type, label},
         tokens::{self, Corner, Ink},
     },
@@ -22,12 +23,14 @@ pub enum Shown {
     Folder,
     Session,
     Picture(SharedString),
+    Uploading,
+    Pending,
 }
 
 impl Shown {
     fn glyph(&self, name: &str) -> Icon {
         match self {
-            Shown::Picture(_) | Shown::File => Icon::of_file(name),
+            Shown::Picture(_) | Shown::File | Shown::Uploading | Shown::Pending => Icon::of_file(name),
             Shown::Video => match Icon::of_file(name) {
                 Icon::File => Icon::Video,
                 glyph => glyph,
@@ -64,14 +67,26 @@ impl Along {
         Along { key, name, under: "Folder".into(), shown: Shown::Folder }
     }
 
+    /// A file or folder currently uploading to a remote host.
+    pub fn uploading(key: SharedString, name: SharedString) -> Along {
+        Along { key, name, under: "Uploading\u{2026}".into(), shown: Shown::Uploading }
+    }
+
+    /// A pending attachment placeholder awaiting metadata from the host.
+    pub fn pending(key: SharedString, name: Option<SharedString>) -> Along {
+        Along { key, name: name.unwrap_or_default(), under: "Loading\u{2026}".into(), shown: Shown::Pending }
+    }
+
     /// What a screen reader says of it: going along with what is said, or `sent` with it.
     fn says(&self, sent: bool) -> SharedString {
-        let what = match (&self.shown, sent) {
-            (Shown::Session, _) => "Pointed at",
-            (_, false) => "Attached",
-            (_, true) => "Sent",
-        };
-        format!("{what}: {}", self.name).into()
+        match (&self.shown, sent) {
+            (Shown::Uploading, _) => format!("Uploading: {}", self.name).into(),
+            (Shown::Pending, _) if self.name.is_empty() => "Loading attachment".into(),
+            (Shown::Pending, _) => format!("Loading: {}", self.name).into(),
+            (Shown::Session, _) => format!("Pointed at: {}", self.name).into(),
+            (_, false) => format!("Attached: {}", self.name).into(),
+            (_, true) => format!("Sent: {}", self.name).into(),
+        }
     }
 }
 
@@ -93,9 +108,54 @@ fn side() -> f32 {
     if tokens::fingers() { 64.0 } else { 56.0 }
 }
 
-fn card(thing: ReadSignal<Along>, glyph: Icon) -> View {
+fn card(thing: ReadSignal<Along>) -> View {
     let name = move || thing.with(|thing| thing.name.clone());
     let under = move || thing.with(|thing| thing.under.clone());
+    let well_state =
+        computed(move || thing.with(|thing| (matches!(thing.shown, Shown::Uploading), thing.shown.glyph(&thing.name))));
+    let is_skeleton =
+        computed(move || thing.with(|thing| matches!(thing.shown, Shown::Pending) && thing.name.is_empty()));
+    let well = view()
+        .size(px(32.0))
+        .flex_shrink_0()
+        .items_center()
+        .justify_center()
+        .rounded(|| tokens::corner(Corner::Small))
+        .bg(|| theme().card)
+        .text_color(|| theme().muted_foreground)
+        .child(dynamic(move || {
+            let (uploading, glyph) = well_state.get();
+            if uploading {
+                untracked(|| muted_ring(15.0).into_element())
+            } else {
+                untracked(|| icon(glyph, 16.0).into_element())
+            }
+        }));
+    let meta = dynamic(move || {
+        if is_skeleton.get() {
+            untracked(|| {
+                let top = view().w(px(108.0)).h(px(10.0)).rounded_full().bg(|| theme().muted_foreground.opacity(0.22));
+                let bottom = view().w(px(64.0)).h(px(8.0)).rounded_full().bg(|| theme().muted_foreground.opacity(0.16));
+                let bars = view().flex_shrink(1.0).min_w(px(0.0)).gap_1p5().child(top).child(bottom);
+                if reduce_motion() {
+                    bars.into_element()
+                } else {
+                    let pulse = motion();
+                    let _ = pulse.play(motion::glows());
+                    bars.bind_motion(&pulse).into_element()
+                }
+            })
+        } else {
+            untracked(|| {
+                view()
+                    .flex_shrink(1.0)
+                    .min_w(px(0.0))
+                    .child(label(name, Type::Step).font_weight(STRONG).number_of_lines(1))
+                    .child(label(under, Type::Meta).number_of_lines(1).text_color(|| theme().muted_foreground))
+                    .into_element()
+            })
+        }
+    });
     view()
         .h(px(side()))
         .max_w(px(240.0))
@@ -105,24 +165,8 @@ fn card(thing: ReadSignal<Along>, glyph: Icon) -> View {
         .pl_3()
         .rounded(|| tokens::corner(Corner::Medium))
         .bg(|| theme().muted)
-        .child(
-            view()
-                .size(px(32.0))
-                .flex_shrink_0()
-                .items_center()
-                .justify_center()
-                .rounded(|| tokens::corner(Corner::Small))
-                .bg(|| theme().card)
-                .text_color(|| theme().muted_foreground)
-                .child(icon(glyph, 16.0)),
-        )
-        .child(
-            view()
-                .flex_shrink(1.0)
-                .min_w(px(0.0))
-                .child(label(name, Type::Step).font_weight(STRONG).number_of_lines(1))
-                .child(label(under, Type::Meta).number_of_lines(1).text_color(|| theme().muted_foreground)),
-        )
+        .child(well)
+        .child(meta)
 }
 
 fn thumbnail(src: SharedString, failed: Signal<bool>) -> View {
@@ -170,10 +214,7 @@ pub fn along_row(
                     .child(thumbnail(src, failed))
                     .into_element()
             }
-            shown => {
-                let glyph = shown.glyph(&thing.with_untracked(|thing| thing.name.clone()));
-                card(thing, glyph).pr_7().into_element()
-            }
+            _ => card(thing).pr_7().into_element(),
         });
         let off = corner_icon_button(Icon::Close, move || format!("Take off {}", name()).into())
             .absolute()
@@ -197,8 +238,7 @@ pub fn along_row(
 
 pub fn went_along(all: impl Fn() -> Vec<Along> + Copy + 'static) -> impl IntoElement {
     let tile = |thing: ReadSignal<Along>, _| {
-        let glyph = thing.with_untracked(|thing| thing.shown.glyph(&thing.name));
-        card(thing, glyph).pr_3().accessible(true).label(move || thing.with(|thing| thing.says(true)))
+        card(thing).pr_3().accessible(true).label(move || thing.with(|thing| thing.says(true)))
     };
     when(
         move || !all().is_empty(),
@@ -503,5 +543,20 @@ mod tests {
         assert_eq!(Shown::Video.glyph("untitled"), Icon::Video);
         assert_eq!(clip.says(false), "Attached: IMG_0349.MOV");
         assert_eq!(clip.says(true), "Sent: IMG_0349.MOV");
+    }
+
+    #[test]
+    fn uploading_and_pending_cards_expose_clear_subtitles_and_accessible_labels() {
+        let uploading = Along::uploading("sent-file 0 spec.pdf".into(), "spec.pdf".into());
+        assert_eq!(uploading.under, "Uploading\u{2026}");
+        assert_eq!(uploading.says(true), "Uploading: spec.pdf");
+
+        let named_pending = Along::pending("sent-file 0 spec.pdf".into(), Some("spec.pdf".into()));
+        assert_eq!(named_pending.under, "Loading\u{2026}");
+        assert_eq!(named_pending.says(true), "Loading: spec.pdf");
+
+        let skeleton_pending = Along::pending("sent-pending 0".into(), None);
+        assert_eq!(skeleton_pending.name, "");
+        assert_eq!(skeleton_pending.says(true), "Loading attachment");
     }
 }

@@ -877,6 +877,29 @@ impl Host {
         }
     }
 
+    fn local_attachments(files: &[PathBuf]) -> Vec<timeline::LocalAttachment> {
+        files
+            .iter()
+            .map(|path| {
+                let name: SharedString = path
+                    .file_name()
+                    .map_or_else(|| path.to_string_lossy(), |name| name.to_string_lossy())
+                    .into_owned()
+                    .into();
+                let is_dir = path.is_dir();
+                let bytes = (!is_dir).then(|| std::fs::metadata(path).ok().map(|meta| meta.len())).flatten();
+                let is_picture = !is_dir && timeline::is_picture(&name);
+                timeline::LocalAttachment {
+                    name,
+                    local_path: path.to_string_lossy().into_owned().into(),
+                    bytes,
+                    is_dir,
+                    is_picture,
+                }
+            })
+            .collect()
+    }
+
     fn take_outgoing_send(
         &self,
         text: String,
@@ -911,6 +934,18 @@ impl Host {
                         Self::worktree_branch_of(branching),
                         unix_ms() as u64,
                     );
+                    let starting_id = SessionId(STARTING_ID.to_owned());
+                    let items = Self::local_attachments(&taken.attached);
+                    self.pending_first_attachments.update(|pending| {
+                        if items.is_empty() {
+                            pending.remove(&starting_id);
+                        } else {
+                            pending.insert(
+                                starting_id,
+                                timeline::PendingFirstAttachments { items, uploading: self.elsewhere },
+                            );
+                        }
+                    });
                     self.started_view.set(None);
                     self.starting.set(Some(PendingStart { seq, session: None, summary, shown: true }));
                 }
@@ -1003,7 +1038,22 @@ impl Host {
             let fetched = off_thread(move || Self::fetch_remote_send_inputs(crosses, &address, &files, &there)).await;
             host.sending.set(false);
             match fetched {
-                Some(Ok((files, brought))) => host.give(said(files, brought), outgoing),
+                Some(Ok((files, brought))) => {
+                    if starts {
+                        let starting_id = SessionId(STARTING_ID.to_owned());
+                        if host
+                            .pending_first_attachments
+                            .with_untracked(|all| all.get(&starting_id).is_some_and(|p| p.uploading))
+                        {
+                            host.pending_first_attachments.update(|all| {
+                                if let Some(entry) = all.get_mut(&starting_id) {
+                                    entry.uploading = false;
+                                }
+                            });
+                        }
+                    }
+                    host.give(said(files, brought), outgoing);
+                }
                 Some(Err(why)) => host.put_back(outgoing, why),
                 None => host.put_back(outgoing, "That could not be sent."),
             }
@@ -1040,6 +1090,10 @@ impl Host {
                 }
             } else {
                 self.starting.set(None);
+                let starting_id = SessionId(STARTING_ID.to_owned());
+                if self.pending_first_attachments.with_untracked(|all| all.contains_key(&starting_id)) {
+                    self.pending_first_attachments.update(|all| drop(all.remove(&starting_id)));
+                }
                 if self.branching.get_untracked().is_none() {
                     self.branching.set(branching);
                 }

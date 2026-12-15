@@ -73,4 +73,19 @@ On single-pane phones (`!is_desktop() && !panes()`), the bottom composer collaps
 | `+` native menu & Context `FormSheet` presentation | Native system menu & `ModalPresentation::FormSheet` sheet physics | Platform reduced-motion presentation |
 | Context warning dot on `+` (>= 70% / >= 88%) | Updates in place alongside accessible label | Instant |
 
+# Zero-shift attachment placeholders
+
+Attachments sent above a user bubble reserve their exact `64×64` thumbnail (`THUMBNAIL`, `Corner::Medium`, `1px` `border` on `muted`) or `56pt`/`64pt` file-card slot immediately from submit through host metadata and remote image load so the bubble and working steps below never shift downward. On the sending device, local image previews appear immediately under a subtle `background`-tinted scrim with `muted_ring` while uploading to a remote host, and file cards show `muted_ring` + `"Uploading…"` until confirmed. On other devices or cold opens before `Update::Attached` returns, known picture slots and Turn 1 attachments render bordered `muted` placeholders with `Icon::Photo` or skeleton bars in place.
+
+## Motion inventory
+
+| Change | Tool & tokens | Reduced motion |
+| --- | --- | --- |
+| Uploading attachment ring (image scrim & file card well) | Shared `muted_ring` (`MotionPreset::Spin`) | Static arc |
+| Pending placeholder tile & skeleton bars (awaiting URL / decode) | `motion::glows()` opacity breath (`1100ms` alternate) | Static muted surface & glyph |
+| Upload scrim clearing once upload finishes | Opacity transition (`INSTANT`, ease-out) | Instant |
+| Placeholder / local preview → loaded remote thumbnail | Image `fade_duration(180.0)` over stable `(index, name)` frame | Instant (`0ms`) |
+| Uploading / pending file card → confirmed file card | In-place icon & subtitle swap without layout shift | Instant |
+
+
 
