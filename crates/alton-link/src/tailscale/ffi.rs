@@ -409,6 +409,32 @@ impl TsnetSupervisor {
     }
 }
 
+#[cfg(alton_tsnet_ffi)]
+static LAST_DIAL_FAILURE_NUDGE: Mutex<Option<std::time::Instant>> = Mutex::new(None);
+
+#[cfg(alton_tsnet_ffi)]
+const DIAL_FAILURE_NUDGE_COOLDOWN: std::time::Duration = std::time::Duration::from_secs(10);
+
+/// Rate-limited self-heal for mobile in-process `tsnet` when a `tsnet:` dial fails without an
+/// intervening OS route-change callback.
+pub(crate) async fn nudge_on_dial_failure() {
+    #[cfg(alton_tsnet_ffi)]
+    {
+        let should_nudge = {
+            let mut last = LAST_DIAL_FAILURE_NUDGE.lock().unwrap_or_else(|e| e.into_inner());
+            if last.is_some_and(|at| at.elapsed() < DIAL_FAILURE_NUDGE_COOLDOWN) {
+                false
+            } else {
+                *last = Some(std::time::Instant::now());
+                true
+            }
+        };
+        if should_nudge {
+            let _ = tokio::task::spawn_blocking(|| unsafe { sys::alton_tsnet_network_change() }).await;
+        }
+    }
+}
+
 /// Dials a tailnet target through the in-process `libalton_tsnet.{a,so}` node over a Unix `socketpair`.
 pub(crate) async fn dial_via_sidecar(_root_home: &Path, host: &str, port: u16) -> Result<BoxStream> {
     #[cfg(not(alton_tsnet_ffi))]

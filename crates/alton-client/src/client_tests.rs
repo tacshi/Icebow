@@ -1,0 +1,432 @@
+use std::{os::unix::net::UnixListener, sync::mpsc};
+
+use alton_proto::try_encode_wire;
+
+use super::*;
+
+#[test]
+fn a_local_peer_that_stops_reading_cannot_block_send_or_close() {
+    let home = tempfile::tempdir().unwrap();
+    let listener = UnixListener::bind(home.path().join("altond.sock")).unwrap();
+    let (ready, connected) = mpsc::channel();
+    let client = Client::connect(Host::Here(home.path().to_owned()), move |event| {
+        if matches!(event, Update::Link(Link::Connected)) {
+            let _ = ready.send(());
+        }
+    });
+    let (mut peer, _) = listener.accept().unwrap();
+    peer.set_read_timeout(Some(Duration::from_secs(3))).unwrap();
+    let mut reader = Reader::default();
+    assert!(matches!(next(&mut peer, &mut reader), Ok(Frame::Hello(_))));
+    let hello = serde_json::to_value(Frame::Hello(Hello::ours("test"))).unwrap();
+    peer.write_all(&try_encode_wire(&hello, false).unwrap()).unwrap();
+    connected.recv_timeout(Duration::from_secs(3)).unwrap();
+    let (done, closed) = mpsc::channel();
+    let sender =
+        std::thread::spawn(move || {
+            for _ in 0..16 {
+                assert!(client.ask(Call::Input {
+                    terminal: TerminalId("t1".into()),
+                    data: alton_proto::Bytes(vec![0; 128 * 1024])
+                }));
+            }
+            client.close();
+            done.send(()).unwrap();
+        });
+    closed.recv_timeout(Duration::from_secs(4)).expect("backpressure blocked the caller");
+    sender.join().unwrap();
+}
+
+#[test]
+fn subscribe_and_watch_are_queued_before_link_connected_callbacks_run() {
+    let (peer_read, client_write) = std::io::pipe().unwrap();
+    let (client_read, mut peer_write) = std::io::pipe().unwrap();
+    let mut peer_read = peer_read;
+
+    let host = Host::Here(PathBuf::from("/tmp/alton-pipe-test"));
+    let shared = test_shared();
+    shared.watched.lock().unwrap().push(SessionId("w1".into()));
+    let client = Client { host: host.clone(), shared: Arc::clone(&shared) };
+    let client_for_cb = Client { host: host.clone(), shared: Arc::clone(&shared) };
+    let (tx_connected, rx_connected) = mpsc::channel();
+
+    let mut keeper = Keeper {
+        host,
+        subscribe: SubscribeMode::Full,
+        shared,
+        hear: Arc::new(Mutex::new(Box::new(move |event| {
+            if matches!(event, Update::Link(Link::Connected)) {
+                assert!(client_for_cb.ask(Call::Settings {}));
+                let _ = tx_connected.send(());
+            }
+        }))),
+        sessions: Sessions::default(),
+        timelines: HashMap::new(),
+        dialed: None,
+        watchdog: WatchdogConfig::default(),
+        subscribe_synced: None,
+    };
+
+    let runner = std::thread::spawn(move || {
+        let line =
+            Line { read: Box::new(client_read), write: Box::new(client_write), hang_up: Box::new(|| {}), way: None };
+        let _ = keeper.run_line(line);
+    });
+
+    let mut reader = Reader::default();
+    assert!(matches!(next(&mut peer_read, &mut reader), Ok(Frame::Hello(_))));
+    let hello = serde_json::to_value(Frame::Hello(Hello::ours("test"))).unwrap();
+    peer_write.write_all(&try_encode_wire(&hello, false).unwrap()).unwrap();
+
+    rx_connected.recv_timeout(Duration::from_secs(3)).unwrap();
+
+    // Read frames until we see `Call::Settings` and verify `Call::Subscribe` and `Call::Watch` preceded it.
+    let mut saw_subscribe = false;
+    let mut saw_watch = false;
+    let mut saw_settings = false;
+    for _ in 0..8 {
+        if let Ok(Frame::Req { call, .. }) = next(&mut peer_read, &mut reader) {
+            match call {
+                Call::Subscribe { .. } => {
+                    assert!(!saw_settings, "Call::Subscribe must arrive before Link::Connected requests");
+                    saw_subscribe = true;
+                }
+                Call::Watch { session, .. } if session.0 == "w1" => {
+                    assert!(saw_subscribe, "Call::Watch must follow Call::Subscribe");
+                    assert!(!saw_settings, "initial Call::Watch must precede Link::Connected requests");
+                    saw_watch = true;
+                }
+                Call::Settings {} => {
+                    saw_settings = true;
+                    break;
+                }
+                _ => {}
+            }
+        }
+    }
+    assert!(saw_subscribe && saw_watch && saw_settings);
+    client.close();
+    drop(peer_write);
+    drop(peer_read);
+    runner.join().unwrap();
+}
+
+#[test]
+fn watch_confirms_empty_sessions_drops_failed_ones_quietly_and_reuses_saved_cursor() {
+    let (peer_read, client_write) = std::io::pipe().unwrap();
+    let (client_read, mut peer_write) = std::io::pipe().unwrap();
+    let mut peer_read = peer_read;
+
+    let host = Host::Here(PathBuf::from("/tmp/alton-pipe-watch-test"));
+    let shared = test_shared();
+    let client = Client { host: host.clone(), shared: Arc::clone(&shared) };
+    let (tx_updates, rx_updates) = mpsc::channel();
+
+    let mut keeper = Keeper {
+        host,
+        subscribe: SubscribeMode::None,
+        shared: Arc::clone(&shared),
+        hear: Arc::new(Mutex::new(Box::new(move |event| {
+            let _ = tx_updates.send(event);
+        }))),
+        sessions: Sessions::default(),
+        timelines: HashMap::new(),
+        dialed: None,
+        watchdog: WatchdogConfig::default(),
+        subscribe_synced: None,
+    };
+
+    let runner = std::thread::spawn(move || {
+        let line =
+            Line { read: Box::new(client_read), write: Box::new(client_write), hang_up: Box::new(|| {}), way: None };
+        let _ = keeper.run_line(line);
+    });
+
+    let mut reader = Reader::default();
+    assert!(matches!(next(&mut peer_read, &mut reader), Ok(Frame::Hello(_))));
+    let hello = serde_json::to_value(Frame::Hello(Hello::ours("test"))).unwrap();
+    peer_write.write_all(&try_encode_wire(&hello, false).unwrap()).unwrap();
+
+    loop {
+        if matches!(rx_updates.recv_timeout(Duration::from_secs(3)).unwrap(), Update::Link(Link::Connected)) {
+            break;
+        }
+    }
+
+    let send_frame = |peer_write: &mut std::io::PipeWriter, frame: Frame| {
+        let val = serde_json::to_value(frame).unwrap();
+        peer_write.write_all(&try_encode_wire(&val, false).unwrap()).unwrap();
+    };
+
+    // 1) Empty session watch emits Update::Steps([],) upon Answer::Ok.
+    assert!(client.ask(Call::Watch { session: SessionId("empty".into()), cursor: None }));
+    let Frame::Req { id: empty_id, call: Call::Watch { session, cursor } } = next(&mut peer_read, &mut reader).unwrap()
+    else {
+        panic!("expected Call::Watch for empty");
+    };
+    assert_eq!(session.0, "empty");
+    assert_eq!(cursor, None);
+    send_frame(&mut peer_write, Frame::Res { id: empty_id, answer: Answer::Ok(serde_json::json!({ "seq": 0 })) });
+    let update = rx_updates.recv_timeout(Duration::from_secs(3)).unwrap();
+    assert!(matches!(update, Update::Steps { session, steps } if session.0 == "empty" && steps.is_empty()));
+
+    // 2) Failed watch quietly removes the session from watched without emitting Update::Refused.
+    assert!(client.ask(Call::Watch { session: SessionId("gone".into()), cursor: None }));
+    let Frame::Req { id: gone_id, call: Call::Watch { session, .. } } = next(&mut peer_read, &mut reader).unwrap()
+    else {
+        panic!("expected Call::Watch for gone");
+    };
+    assert_eq!(session.0, "gone");
+    send_frame(&mut peer_write, Frame::Res { id: gone_id, answer: Answer::Error("not found".into()) });
+    // Send a live item for "w1" so we know the previous error frame was processed without Refused.
+    assert!(client.ask(Call::Watch { session: SessionId("w1".into()), cursor: None }));
+    let Frame::Req { id: w1_id, call: Call::Watch { session, cursor } } = next(&mut peer_read, &mut reader).unwrap()
+    else {
+        panic!("expected Call::Watch for w1");
+    };
+    assert_eq!(session.0, "w1");
+    assert_eq!(cursor, None);
+    send_frame(
+        &mut peer_write,
+        Frame::Item {
+            session: SessionId("w1".into()),
+            seq: Seq(7),
+            at: 100,
+            item: Item::Message { text: "hello".into(), turn: 1 },
+        },
+    );
+    send_frame(&mut peer_write, Frame::Res { id: w1_id, answer: Answer::Ok(serde_json::json!({ "seq": 7 })) });
+    let mut saw_w1_steps = false;
+    for _ in 0..4 {
+        match rx_updates.recv_timeout(Duration::from_secs(3)).unwrap() {
+            Update::Refused(why) => panic!("failed Call::Watch must not emit Refused: {why}"),
+            Update::Steps { session, steps } if session.0 == "w1" => {
+                assert_eq!(steps.len(), 1);
+                saw_w1_steps = true;
+                break;
+            }
+            _ => {}
+        }
+    }
+    assert!(saw_w1_steps);
+    assert!(
+        !shared.watched.lock().unwrap().iter().any(|s| s.0 == "gone"),
+        "failed Call::Watch must be removed from watched"
+    );
+
+    // 3) Evicting w1 from watched and re-watching it reuses its saved cursor (Seq(7)).
+    shared.watched.lock().unwrap().retain(|s| s.0 != "w1");
+    assert!(client.ask(Call::Watch { session: SessionId("w1".into()), cursor: None }));
+    let Frame::Req { call: Call::Watch { session, cursor }, .. } = next(&mut peer_read, &mut reader).unwrap() else {
+        panic!("expected re-watch for w1");
+    };
+    assert_eq!(session.0, "w1");
+    assert_eq!(cursor, Some(Seq(7)), "re-watch must resume from saved cursor");
+
+    client.close();
+    drop(peer_write);
+    drop(peer_read);
+    runner.join().unwrap();
+}
+
+fn test_shared() -> Arc<Shared> {
+    Arc::new(Shared {
+        out: Mutex::new(None),
+        code: Mutex::new(None),
+        next_id: AtomicU64::new(1),
+        watched: Mutex::new(Vec::new()),
+        cursors: Mutex::new(HashMap::new()),
+        following: Mutex::new(Vec::new()),
+        pushed: Mutex::new(None),
+        asked: Mutex::new(Vec::new()),
+        closed: AtomicBool::new(false),
+        doors: Doors::default(),
+        heard: AtomicU64::new(0),
+        again: AtomicBool::new(false),
+        compress: AtomicBool::new(false),
+        light_errand: AtomicBool::new(false),
+        wake_lock: Mutex::new(0),
+        wake_cv: Condvar::new(),
+        dial_cancel: Mutex::new(None),
+    })
+}
+
+#[test]
+fn subscribe_error_hangs_up_so_client_reconnects_instead_of_staying_empty() {
+    let (mut peer_read, client_write) = std::io::pipe().unwrap();
+    let (client_read, peer_write) = std::io::pipe().unwrap();
+    let peer_write = Arc::new(Mutex::new(Some(peer_write)));
+    let hangup_writer = Arc::clone(&peer_write);
+    let hung_up = Arc::new(AtomicBool::new(false));
+    let hung_up_flag = Arc::clone(&hung_up);
+
+    let shared = test_shared();
+    let host = Host::Linked { home: PathBuf::from("/tmp/alton-subscribe-err-test"), code: None, name: "test".into() };
+    let mut keeper = Keeper {
+        host,
+        subscribe: SubscribeMode::Full,
+        shared: Arc::clone(&shared),
+        hear: Arc::new(Mutex::new(Box::new(|_| {}))),
+        sessions: Sessions::default(),
+        timelines: HashMap::new(),
+        dialed: None,
+        watchdog: WatchdogConfig::default(),
+        subscribe_synced: None,
+    };
+
+    let runner = std::thread::spawn(move || {
+        let line = Line {
+            read: Box::new(client_read),
+            write: Box::new(client_write),
+            hang_up: Box::new(move || {
+                hung_up_flag.store(true, Ordering::Release);
+                hangup_writer.lock().unwrap().take();
+            }),
+            way: None,
+        };
+        keeper.run_line(line)
+    });
+
+    let mut reader = Reader::default();
+    assert!(matches!(next(&mut peer_read, &mut reader), Ok(Frame::Hello(_))));
+    let hello = serde_json::to_value(Frame::Hello(Hello::ours("test"))).unwrap();
+    peer_write.lock().unwrap().as_mut().unwrap().write_all(&try_encode_wire(&hello, false).unwrap()).unwrap();
+
+    let Frame::Req { id: sub_id, call: Call::Subscribe { .. } } = next(&mut peer_read, &mut reader).unwrap() else {
+        panic!("expected Call::Subscribe");
+    };
+    let err_frame = Frame::Res { id: sub_id, answer: Answer::Error("store busy".into()) };
+    let bytes = try_encode_wire(&serde_json::to_value(err_frame).unwrap(), false).unwrap();
+    peer_write.lock().unwrap().as_mut().unwrap().write_all(&bytes).unwrap();
+
+    let _ = runner.join().unwrap();
+    assert!(hung_up.load(Ordering::Acquire), "Subscribe error must hang up instead of remaining connected");
+    assert!(shared.again.load(Ordering::Relaxed), "Subscribe error must request immediate reconnect");
+}
+
+#[test]
+fn linked_watchdog_hangs_up_when_subscribe_snapshot_stalls() {
+    let (mut peer_read, client_write) = std::io::pipe().unwrap();
+    let (client_read, peer_write) = std::io::pipe().unwrap();
+    let peer_write = Arc::new(Mutex::new(Some(peer_write)));
+    let hangup_writer = Arc::clone(&peer_write);
+    let hung_up = Arc::new(AtomicBool::new(false));
+    let hung_up_flag = Arc::clone(&hung_up);
+
+    let shared = test_shared();
+    let host = Host::Linked { home: PathBuf::from("/tmp/alton-sub-stall-test"), code: None, name: "test".into() };
+    let mut keeper = Keeper {
+        host,
+        subscribe: SubscribeMode::Full,
+        shared: Arc::clone(&shared),
+        hear: Arc::new(Mutex::new(Box::new(|_| {}))),
+        sessions: Sessions::default(),
+        timelines: HashMap::new(),
+        dialed: None,
+        watchdog: WatchdogConfig {
+            hello_timeout: Duration::from_secs(2),
+            subscribe_idle_timeout: Duration::from_millis(120),
+            keepalive_idle: Duration::from_secs(5),
+            keepalive_response: Duration::from_millis(120),
+            poll_interval: Duration::from_millis(20),
+        },
+        subscribe_synced: None,
+    };
+
+    let runner = std::thread::spawn(move || {
+        let line = Line {
+            read: Box::new(client_read),
+            write: Box::new(client_write),
+            hang_up: Box::new(move || {
+                hung_up_flag.store(true, Ordering::Release);
+                hangup_writer.lock().unwrap().take();
+            }),
+            way: None,
+        };
+        keeper.run_line(line)
+    });
+
+    let mut reader = Reader::default();
+    assert!(matches!(next(&mut peer_read, &mut reader), Ok(Frame::Hello(_))));
+    let hello = serde_json::to_value(Frame::Hello(Hello::ours("test"))).unwrap();
+    peer_write.lock().unwrap().as_mut().unwrap().write_all(&try_encode_wire(&hello, false).unwrap()).unwrap();
+
+    // Peer accepts Hello but stalls forever before delivering the snapshot or Subscribe Ok.
+    let started = Instant::now();
+    let _ = runner.join().unwrap();
+    assert!(hung_up.load(Ordering::Acquire), "stalled initial subscribe must trigger hang_up");
+    assert!(shared.again.load(Ordering::Relaxed));
+    assert!(started.elapsed() < Duration::from_secs(2));
+}
+
+#[test]
+fn linked_watchdog_probes_idle_connection_and_hangs_up_when_half_open() {
+    let (mut peer_read, client_write) = std::io::pipe().unwrap();
+    let (client_read, peer_write) = std::io::pipe().unwrap();
+    let peer_write = Arc::new(Mutex::new(Some(peer_write)));
+    let hangup_writer = Arc::clone(&peer_write);
+    let hung_up = Arc::new(AtomicBool::new(false));
+    let hung_up_flag = Arc::clone(&hung_up);
+
+    let shared = test_shared();
+    let host = Host::Linked { home: PathBuf::from("/tmp/alton-keepalive-test"), code: None, name: "test".into() };
+    let mut keeper = Keeper {
+        host,
+        subscribe: SubscribeMode::None,
+        shared: Arc::clone(&shared),
+        hear: Arc::new(Mutex::new(Box::new(|_| {}))),
+        sessions: Sessions::default(),
+        timelines: HashMap::new(),
+        dialed: None,
+        watchdog: WatchdogConfig {
+            hello_timeout: Duration::from_secs(2),
+            subscribe_idle_timeout: Duration::from_secs(2),
+            keepalive_idle: Duration::from_millis(80),
+            keepalive_response: Duration::from_millis(120),
+            poll_interval: Duration::from_millis(20),
+        },
+        subscribe_synced: None,
+    };
+
+    let runner = std::thread::spawn(move || {
+        let line = Line {
+            read: Box::new(client_read),
+            write: Box::new(client_write),
+            hang_up: Box::new(move || {
+                hung_up_flag.store(true, Ordering::Release);
+                hangup_writer.lock().unwrap().take();
+            }),
+            way: None,
+        };
+        keeper.run_line(line)
+    });
+
+    let mut reader = Reader::default();
+    assert!(matches!(next(&mut peer_read, &mut reader), Ok(Frame::Hello(_))));
+    let hello = serde_json::to_value(Frame::Hello(Hello::ours("test"))).unwrap();
+    peer_write.lock().unwrap().as_mut().unwrap().write_all(&try_encode_wire(&hello, false).unwrap()).unwrap();
+
+    // Watchdog should emit a lightweight Call::Devices keepalive probe after keepalive_idle.
+    let probe = next(&mut peer_read, &mut reader).unwrap();
+    assert!(matches!(probe, Frame::Req { call: Call::Devices {}, .. }), "expected keepalive Devices probe: {probe:?}");
+
+    // Peer stays silent (half-open TCP/tsnet); watchdog must hang up promptly.
+    let started = Instant::now();
+    let _ = runner.join().unwrap();
+    assert!(hung_up.load(Ordering::Acquire), "unanswered keepalive probe must hang up half-open link");
+    assert!(shared.again.load(Ordering::Relaxed));
+    assert!(started.elapsed() < Duration::from_secs(2));
+}
+
+#[test]
+fn awake_cancels_in_flight_dial_and_wakes_disconnected_keeper() {
+    let shared = test_shared();
+    let cancel = DialCancel::new();
+    *shared.dial_cancel.lock().unwrap() = Some(cancel.clone());
+
+    shared.look_again();
+
+    assert!(cancel.is_cancelled(), "look_again while disconnected must cancel any in-flight dial");
+    assert!(shared.again.load(Ordering::Relaxed), "look_again while disconnected must request immediate retry");
+    assert_eq!(*shared.wake_lock.lock().unwrap(), 1, "look_again must bump wake_epoch to interrupt RETRY sleep");
+}

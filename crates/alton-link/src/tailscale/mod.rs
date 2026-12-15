@@ -26,11 +26,11 @@ pub(crate) use cli::{
 #[cfg(any(target_os = "ios", target_os = "android"))]
 pub use ffi::{AsyncByteStream, BoxStream, TsnetSupervisor, find_tsnet_binary};
 #[cfg(any(target_os = "ios", target_os = "android"))]
-pub(crate) use ffi::{dial_via_sidecar, tsnet_dir};
+pub(crate) use ffi::{dial_via_sidecar, nudge_on_dial_failure, tsnet_dir};
 #[cfg(not(any(target_os = "ios", target_os = "android")))]
 pub use sidecar::{AsyncByteStream, BoxStream, TsnetSupervisor, find_tsnet_binary};
 #[cfg(not(any(target_os = "ios", target_os = "android")))]
-pub(crate) use sidecar::{dial_via_sidecar, tsnet_dir};
+pub(crate) use sidecar::{dial_via_sidecar, nudge_on_dial_failure, tsnet_dir};
 use wire::{TsnetConn, connect_mtls_yamux};
 
 /// Whether built-in Tailscale (`alton-tsnet` sidecar on desktop, or `libalton_tsnet.a` on mobile)
@@ -87,7 +87,7 @@ pub(crate) fn write_private_file(path: &Path, bytes: &[u8]) -> Result<()> {
     Ok(())
 }
 
-const OS_TAILNET_DIAL_TIMEOUT: Duration = Duration::from_secs(6);
+const OS_TAILNET_DIAL_TIMEOUT: Duration = Duration::from_secs(3);
 
 /// Persisted built-in Tailscale configuration stored at `<ALTON_HOME>/tsnet/config.json`.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]

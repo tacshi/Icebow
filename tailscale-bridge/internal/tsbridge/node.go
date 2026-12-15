@@ -16,6 +16,7 @@ import (
 	"tailscale.com/client/local"
 	"tailscale.com/ipn"
 	"tailscale.com/ipn/ipnstate"
+	"tailscale.com/net/netmon"
 	"tailscale.com/tsnet"
 )
 
@@ -63,6 +64,7 @@ type Dialer interface {
 // and Phase 2 mobile C-ABI wrapper (capi) share identical lifecycle and status logic.
 type Node struct {
 	lifecycleMu sync.Mutex
+	netChangeMu sync.Mutex
 	mu          sync.Mutex
 	gen         uint64
 	srv         *tsnet.Server
@@ -70,6 +72,7 @@ type Node struct {
 	cfg         Config
 	ctx         context.Context
 	cancel      context.CancelFunc
+	routeUnreg  func()
 	bgWG        sync.WaitGroup
 	status      StatusSnapshot
 	magicSuffix string
@@ -155,6 +158,10 @@ func (n *Node) Start(cfg Config) error {
 
 	ctx, cancel := context.WithCancel(context.Background())
 
+	routeUnreg := startDefaultRouteMonitor(func() {
+		n.NetworkChange(context.Background())
+	})
+
 	n.mu.Lock()
 	n.gen++
 	gen := n.gen
@@ -163,6 +170,7 @@ func (n *Node) Start(cfg Config) error {
 	n.cfg = cfg
 	n.ctx = ctx
 	n.cancel = cancel
+	n.routeUnreg = routeUnreg
 	n.magicSuffix = ""
 	n.mu.Unlock()
 
@@ -192,14 +200,19 @@ func (n *Node) stopLocked(emitStopped bool) error {
 	n.gen++
 	srv := n.srv
 	cancel := n.cancel
+	routeUnreg := n.routeUnreg
 	cfg := n.cfg
 	n.srv = nil
 	n.lc = nil
 	n.ctx = nil
 	n.cancel = nil
+	n.routeUnreg = nil
 	n.magicSuffix = ""
 	n.mu.Unlock()
 
+	if routeUnreg != nil {
+		routeUnreg()
+	}
 	if cancel != nil {
 		cancel()
 	}
@@ -419,8 +432,15 @@ func resolveTailnetPeerIP(ctx context.Context, lc *local.Client, host string) (n
 	return netip.Addr{}, fmt.Errorf("target host %q is not a peer in this tailnet", host)
 }
 
-// NetworkChange nudges the embedded node to re-probe interfaces, rebind magicsock/DERP, and
-// refresh status (e.g. after iOS/Android foreground resume or Wi-Fi/cellular switches).
+const (
+	networkChangeTimeout    = 5 * time.Second
+	netMonRefreshWaitBudget = 600 * time.Millisecond
+)
+
+// NetworkChange synchronously refreshes netmon interface state, rebinds magicsock/DERP, and
+// refreshes node status (e.g. after iOS/Android foreground resume or Wi-Fi/cellular switches).
+// Waiting for netmon before calling Rebind ensures magicsock sees the new default route and closes
+// stale DERP connections bound to the previous interface.
 func (n *Node) NetworkChange(ctx context.Context) {
 	n.mu.Lock()
 	srv := n.srv
@@ -434,31 +454,97 @@ func (n *Node) NetworkChange(ctx context.Context) {
 	}
 	n.bgWG.Add(1)
 	n.mu.Unlock()
+	defer n.bgWG.Done()
 
-	go func() {
-		defer n.bgWG.Done()
-		probeCtx, cancel := context.WithTimeout(nodeCtx, 5*time.Second)
-		defer cancel()
-		if ctx != nil {
-			go func() {
+	probeCtx, cancel := context.WithTimeout(nodeCtx, networkChangeTimeout)
+	defer cancel()
+	if ctx != nil {
+		stopWatch := context.AfterFunc(ctx, cancel)
+		defer stopWatch()
+	}
+
+	n.netChangeMu.Lock()
+	defer n.netChangeMu.Unlock()
+	if probeCtx.Err() != nil || !n.isCurrentGen(gen) {
+		return
+	}
+
+	sys := srv.Sys()
+	var nm *netmon.Monitor
+	if sys != nil {
+		nm = sys.NetMon.Get()
+	}
+	runNetworkChangeSequence(
+		probeCtx,
+		func(waitCtx context.Context) {
+			if nm == nil {
+				return
+			}
+			refreshed := make(chan struct{}, 1)
+			unreg := nm.RegisterChangeCallback(func(*netmon.ChangeDelta) {
 				select {
-				case <-ctx.Done():
-					cancel()
-				case <-probeCtx.Done():
+				case refreshed <- struct{}{}:
+				default:
 				}
-			}()
-		}
-		if sys := srv.Sys(); sys != nil {
-			if nm := sys.NetMon.Get(); nm != nil {
-				nm.InjectEvent()
+			})
+			defer unreg()
+			nm.InjectEvent()
+			t := time.NewTimer(netMonRefreshWaitBudget)
+			defer t.Stop()
+			select {
+			case <-refreshed:
+			case <-t.C:
+			case <-waitCtx.Done():
 			}
-			if ms := sys.MagicSock.Get(); ms != nil {
-				ms.Rebind()
-				ms.ReSTUN("alton-network-change")
+		},
+		func() {
+			if sys != nil {
+				if ms := sys.MagicSock.Get(); ms != nil {
+					ms.Rebind()
+				}
 			}
-		}
-		n.refreshStatus(probeCtx, gen, localIPNClient{lc: lc}, cfg, nil, "", "")
-	}()
+		},
+		func() {
+			if sys != nil {
+				if ms := sys.MagicSock.Get(); ms != nil {
+					ms.ReSTUN("alton-network-change")
+				}
+			}
+		},
+		func(statusCtx context.Context) {
+			n.refreshStatus(statusCtx, gen, localIPNClient{lc: lc}, cfg, nil, "", "")
+		},
+	)
+}
+
+func runNetworkChangeSequence(
+	ctx context.Context,
+	refreshNetMon func(context.Context),
+	rebind func(),
+	restun func(),
+	refreshStatus func(context.Context),
+) {
+	if ctx.Err() != nil {
+		return
+	}
+	if refreshNetMon != nil {
+		refreshNetMon(ctx)
+	}
+	if ctx.Err() != nil {
+		return
+	}
+	if rebind != nil {
+		rebind()
+	}
+	if restun != nil {
+		restun()
+	}
+	if ctx.Err() != nil {
+		return
+	}
+	if refreshStatus != nil {
+		refreshStatus(ctx)
+	}
 }
 
 type ipnBusWatcher interface {

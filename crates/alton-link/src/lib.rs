@@ -14,7 +14,7 @@ mod relays;
 mod tailscale;
 
 pub use carrier::{Hears, Local, RelayProbe, Says, Transport, probe_relay, probe_relay_async, valid_host};
-pub use dial::{DialError, dial, dial_via_local_daemon};
+pub use dial::{DialCancel, DialError, dial, dial_until, dial_via_local_daemon};
 pub use doors::{Doors, PortProbe, Way, probe_local, probe_local_async};
 pub use kept::{
     awaiting_vouch, device_of, host_name, host_of, keep_host_name, keep_pending_vouch, keep_reach, keep_screen,
@@ -63,6 +63,11 @@ where
     F: std::future::Future<Output = ()> + Send + 'static,
 {
     carrier::runtime().spawn(future);
+}
+
+/// Nudges all cached client `iroh` endpoints after an OS network route transition (e.g., Wi-Fi <-> 5G).
+pub async fn network_changed() {
+    carrier::nudge_client_endpoints().await;
 }
 
 /// Updates the process-wide proxy settings. Returns `true` if they changed, and then drops the

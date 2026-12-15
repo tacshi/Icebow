@@ -495,8 +495,9 @@ impl Pairing {
         }
         *last = Some(Instant::now());
         drop(last);
+        let tsnet = self.tsnet.clone();
         handle.spawn(async move {
-            linked.network_change().await;
+            tokio::join!(linked.network_change(), tsnet.network_change());
         });
     }
 
