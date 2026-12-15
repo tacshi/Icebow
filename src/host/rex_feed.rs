@@ -23,6 +23,7 @@ const SNAPSHOT_MAGIC: &[u8; 8] = b"GHOSTSNP";
 pub(crate) struct RexFeedSignals {
     pub ready: Signal<bool>,
     pub unsupported: Signal<bool>,
+    pub stream_state_rev: Signal<u64>,
     pub text_rev: Signal<u64>,
 }
 
@@ -32,6 +33,7 @@ pub(crate) struct RexFeedSignals {
 pub(crate) struct RexFeedSignalDelta {
     pub ready: Option<bool>,
     pub unsupported: Option<bool>,
+    pub bump_stream_state_rev: bool,
     pub bump_text_rev: bool,
 }
 
@@ -46,6 +48,9 @@ impl RexFeedSignalDelta {
             && signals.unsupported.get_untracked() != unsupported
         {
             signals.unsupported.set(unsupported);
+        }
+        if self.bump_stream_state_rev {
+            signals.stream_state_rev.update(|n| *n = n.wrapping_add(1));
         }
         if self.bump_text_rev {
             signals.text_rev.update(|n| *n = n.wrapping_add(1));
@@ -359,6 +364,7 @@ impl PaneFeed {
                         wrote_bytes = true;
                         if !self.ready {
                             self.ready = true;
+                            delta.bump_stream_state_rev = true;
                             if is_active {
                                 delta.ready = Some(true);
                             }
@@ -396,6 +402,7 @@ impl PaneFeed {
         if fresh {
             if self.unsupported {
                 self.unsupported = false;
+                delta.bump_stream_state_rev = true;
                 if is_active {
                     delta.unsupported = Some(false);
                 }
@@ -413,7 +420,10 @@ impl PaneFeed {
                 // explicitly enables it.
                 api.write_bytes(b"\x1b[?25l");
                 if data.is_empty() {
-                    self.ready = true;
+                    if !self.ready {
+                        self.ready = true;
+                        delta.bump_stream_state_rev = true;
+                    }
                     if is_active {
                         delta.ready = Some(true);
                     }
@@ -441,7 +451,10 @@ impl PaneFeed {
                         let pieces = apc.push_pieces(&trailing);
                         self.phase = StreamPhase::Streaming { apc };
                         self.record_server_size(snap_size, false);
-                        self.ready = true;
+                        if !self.ready {
+                            self.ready = true;
+                            delta.bump_stream_state_rev = true;
+                        }
                         if is_active {
                             delta.ready = Some(true);
                         }
@@ -463,7 +476,10 @@ impl PaneFeed {
                             self.apply_pieces(api, pieces, is_active, delta);
                         } else {
                             buf.clear();
-                            self.unsupported = true;
+                            if !self.unsupported {
+                                self.unsupported = true;
+                                delta.bump_stream_state_rev = true;
+                            }
                             if is_active {
                                 delta.unsupported = Some(true);
                             }
@@ -1066,6 +1082,7 @@ mod tests {
                                                 signals: RexFeedSignalDelta {
                                                     ready: Some(true),
                                                     unsupported: None,
+                                                    bump_stream_state_rev: false,
                                                     bump_text_rev: true,
                                                 },
                                             }
@@ -1291,6 +1308,35 @@ mod tests {
             // A subsequent resize APC to a different size from another client yields ownership.
             pane.record_server_size((100, 30), true);
             assert!(!pane.claimed, "foreign resize to a different size must yield claim");
+        });
+    }
+
+    #[test]
+    fn delta_apply_separates_stream_state_rev_from_text_rev() {
+        run_in_engine(|| {
+            let signals = RexFeedSignals {
+                ready: signal(false),
+                unsupported: signal(false),
+                stream_state_rev: signal(0),
+                text_rev: signal(0),
+            };
+            // First chunk makes stream ready -> bumps both stream_state_rev and text_rev.
+            RexFeedSignalDelta {
+                ready: Some(true),
+                unsupported: None,
+                bump_stream_state_rev: true,
+                bump_text_rev: true,
+            }
+            .apply(signals);
+            assert!(signals.ready.get_untracked());
+            assert_eq!(signals.stream_state_rev.get_untracked(), 1);
+            assert_eq!(signals.text_rev.get_untracked(), 1);
+
+            // Subsequent PTY output chunks only bump text_rev, leaving stream_state_rev untouched.
+            RexFeedSignalDelta { ready: None, unsupported: None, bump_stream_state_rev: false, bump_text_rev: true }
+                .apply(signals);
+            assert_eq!(signals.stream_state_rev.get_untracked(), 1);
+            assert_eq!(signals.text_rev.get_untracked(), 2);
         });
     }
 }

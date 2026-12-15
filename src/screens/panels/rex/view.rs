@@ -84,7 +84,6 @@ pub(in crate::screens) fn main_view(desk: Desk, open: Open) -> impl IntoElement 
 }
 
 fn detail_session(desk: Desk, host: Host, open: Open, initial_target: RexTarget) -> impl IntoElement {
-    let cache = computed(move || host.rex_cache().get());
     let copied = signal(false);
     let shared_keys = keys::TerminalKeys::current();
     let modifiers = shared_keys.map_or_else(|| signal(keys::Modifiers::default()), keys::TerminalKeys::modifiers);
@@ -108,7 +107,7 @@ fn detail_session(desk: Desk, host: Host, open: Open, initial_target: RexTarget)
     let snapshot_memo = computed(move || {
         let cur = active_target.get();
         let key = cur.key();
-        cache.with(|c| {
+        host.rex_cache().with(|c| {
             c.panes.get(&key).cloned().or_else(|| {
                 c.pane.clone().filter(|p| {
                     (p.host_id == cur.host_id || p.host.eq_ignore_ascii_case(&cur.host_label))
@@ -123,9 +122,8 @@ fn detail_session(desk: Desk, host: Host, open: Open, initial_target: RexTarget)
     let tabs_host_label = initial_target.host_label.clone();
     let tabs_session_id = initial_target.session_id.clone();
     let session_tabs_memo = computed(move || {
-        let listed = cache.with(|c| {
-            c.list
-                .as_ref()
+        let listed = host.rex_list().with(|list| {
+            list.as_ref()
                 .map(|list| session_panes(list, &tabs_host_id, &tabs_host_label, &tabs_session_id))
                 .unwrap_or_default()
         });
@@ -148,9 +146,8 @@ fn detail_session(desk: Desk, host: Host, open: Open, initial_target: RexTarget)
     let win_host_label = initial_target.host_label.clone();
     let win_session_id = initial_target.session_id.clone();
     let session_windows_memo = computed(move || {
-        let listed = cache.with(|c| {
-            c.list
-                .as_ref()
+        let listed = host.rex_list().with(|list| {
+            list.as_ref()
                 .map(|list| session_windows(list, &win_host_id, &win_host_label, &win_session_id))
                 .unwrap_or_default()
         });
@@ -210,7 +207,7 @@ fn detail_session(desk: Desk, host: Host, open: Open, initial_target: RexTarget)
             })
     });
 
-    let adding_pane = computed(move || cache.with(|c| c.adding_pane));
+    let adding_pane = computed(move || host.rex_cache().with(|c| c.adding_pane));
     let cwd_for_target = move |target: &RexTarget| -> Option<String> {
         let key = target.key();
         host.rex_cache().with_untracked(|c| {
@@ -378,24 +375,59 @@ fn detail_session(desk: Desk, host: Host, open: Open, initial_target: RexTarget)
     let strip_float = do_float_active;
     let strip_zoom = do_zoom_active;
     let strip_close = do_close_pane.clone();
-    let context_strip = dynamic(move || {
+    #[derive(Clone, PartialEq)]
+    struct ContextStripState {
+        target: RexTarget,
+        pwd_shared: SharedString,
+        has_fallback: bool,
+        loading: bool,
+        live: bool,
+        show_continue: bool,
+        is_split: bool,
+        is_zoomed: bool,
+        can_float: bool,
+    }
+    let context_strip_state = computed(move || -> Option<ContextStripState> {
         let cur_target = active_target.get();
-        let (is_split, is_zoomed, can_float) = active_window_memo.with(|w| {
+        let (is_split, is_zoomed, can_float, active_pane) = active_window_memo.with(|w| {
             let split = w.panes.len() > 1;
             let tiled_count = w.tiled_pane_count();
             let floating = w.is_floating_block(&cur_target.block_id);
             let can_float = if floating { tiled_count >= 1 } else { tiled_count > 1 };
-            (split, split && w.zoomed_block_id.is_some(), can_float)
+            let active_pane = w.panes.iter().find(|p| p.target.block_id == cur_target.block_id).cloned();
+            (split, split && w.zoomed_block_id.is_some(), can_float, active_pane)
         });
         if !should_show_context_strip(use_split_stage, is_split, is_zoomed) {
             return None;
         }
-        let snapshot = snapshot_memo.get();
-        let loading = cache.with(|c| c.pane_loading);
-        let live = cache.with(|c| c.pane_live);
-        let active_pane =
-            active_window_memo.with(|w| w.panes.iter().find(|p| p.target.block_id == cur_target.block_id).cloned());
-        let show_continue = pane_shows_continue_button(&cur_target, active_pane.as_ref(), snapshot.as_ref());
+        let (pwd_shared, has_fallback, show_continue) = snapshot_memo.with(|snapshot| {
+            let pwd_shared = snapshot
+                .as_ref()
+                .and_then(|s| {
+                    s.pwd.as_deref().map(clean_rex_pwd).filter(|p| !p.is_empty()).map(|p| host.written(&p)).or_else(
+                        || s.title.as_deref().map(str::trim).filter(|t| !t.is_empty()).map(|t| t.to_owned().into()),
+                    )
+                })
+                .unwrap_or_default();
+            let has_fallback = snapshot.as_ref().is_some_and(|s| !s.output.trim_end_matches('\n').is_empty());
+            let show_continue = pane_shows_continue_button(&cur_target, active_pane.as_ref(), snapshot.as_ref());
+            (pwd_shared, has_fallback, show_continue)
+        });
+        let (loading, live) = host.rex_cache().with(|c| (c.pane_loading, c.pane_live));
+        Some(ContextStripState {
+            target: cur_target,
+            pwd_shared,
+            has_fallback,
+            loading,
+            live,
+            show_continue,
+            is_split,
+            is_zoomed,
+            can_float,
+        })
+    });
+    let context_strip = dynamic(move || {
+        let st = context_strip_state.get()?;
         let on_add = strip_add.clone();
         let on_split_r = strip_split_r.clone();
         let on_split_d = strip_split_d.clone();
@@ -407,14 +439,16 @@ fn detail_session(desk: Desk, host: Host, open: Open, initial_target: RexTarget)
                 desk,
                 host,
                 open,
-                cur_target,
-                snapshot,
-                loading,
-                live,
-                show_continue,
-                is_split,
-                is_zoomed,
-                can_float,
+                st.target,
+                st.pwd_shared,
+                st.has_fallback,
+                snapshot_memo,
+                st.loading,
+                st.live,
+                st.show_continue,
+                st.is_split,
+                st.is_zoomed,
+                st.can_float,
                 copied,
                 adding_pane,
                 session_tabs_memo,
@@ -584,7 +618,6 @@ fn detail_session(desk: Desk, host: Host, open: Open, initial_target: RexTarget)
             desk,
             host,
             open,
-            cache,
             session_windows_memo,
             active_window_memo,
             active_target,
@@ -625,7 +658,6 @@ fn detail_session(desk: Desk, host: Host, open: Open, initial_target: RexTarget)
             desk,
             host,
             open,
-            cache,
             active_target,
             snapshot_memo,
             session_tabs_memo,
@@ -887,7 +919,6 @@ fn mobile_single_pane_pager(
     desk: Desk,
     host: Host,
     open: Open,
-    cache: Memo<crate::host::RexCache>,
     active_target: Memo<RexTarget>,
     snapshot_memo: Memo<Option<RexPaneSnapshot>>,
     session_tabs_memo: Memo<Vec<RexPaneRow>>,
@@ -1099,7 +1130,7 @@ fn mobile_single_pane_pager(
         if host.rex_stream_ready_for(&overlay_key) {
             return None;
         }
-        let pane_error = cache.with(|c| c.pane_error.clone());
+        let pane_error = host.rex_cache().with(|c| c.pane_error.clone());
         let snapshot = snapshot_memo.get();
         if let Some(err) = pane_error.filter(|e| !e.trim().is_empty())
             && snapshot.is_none()
@@ -1118,7 +1149,7 @@ fn mobile_single_pane_pager(
                 ),
             );
         }
-        if cache.with(|c| c.pane_loading) && snapshot.is_none() {
+        if host.rex_cache().with(|c| c.pane_loading) && snapshot.is_none() {
             return Some(
                 view()
                     .absolute()
@@ -1329,44 +1360,49 @@ fn close_window_for_session(
 /// collapses to a quiet `+` button when the session has a single window, and expands into inline
 /// window tabs + `+` once 2+ windows exist.
 pub(in crate::screens) fn top_bar_panes(desk: Desk, open: Open) -> impl IntoElement {
-    dynamic(move || {
+    let state = computed(move || -> Option<(Host, RexTarget, Vec<RexWindowView>)> {
         if desk.glancing() {
             return None;
         }
         let (host, target) = open.picked()?;
-        let windows = host.rex_cache().with(|c| {
-            let listed = c
-                .list
-                .as_ref()
+        let listed = host.rex_list().with(|list| {
+            list.as_ref()
                 .map(|list| session_windows(list, &target.host_id, &target.host_label, &target.session_id))
-                .unwrap_or_default();
-            if !listed.is_empty() {
-                return listed;
-            }
-            let snap = c.pane.as_ref().filter(|p| {
-                (p.host_id == target.host_id || p.host.eq_ignore_ascii_case(&target.host_label))
-                    && p.session_id == target.session_id
-                    && p.block_id == target.block_id
-            });
-            let id = target.block_id.clone();
-            vec![RexWindowView {
-                window_id: id.clone(),
-                label: String::new(),
-                focused_block_id: Some(id.clone()),
-                zoomed_block_id: None,
-                layout: Some(RexLayoutNode::Block { block_id: id }),
-                floating_layers: Vec::new(),
-                panes: vec![RexPaneRow {
-                    target: target.clone(),
-                    title: snap.and_then(|s| s.title.clone()),
-                    pwd: snap.and_then(|s| s.pwd.as_deref().map(clean_rex_pwd).filter(|p| !p.is_empty())),
-                    program_state: snap.and_then(|s| s.program_state.clone()),
-                    program_kind: snap.and_then(|s| s.program_kind.clone()),
-                    program_detail: snap.and_then(|s| s.program_detail.clone()),
-                }],
-                server_window: false,
-            }]
+                .unwrap_or_default()
         });
+        let windows = if !listed.is_empty() {
+            listed
+        } else {
+            host.rex_cache().with(|c| {
+                let snap = c.pane.as_ref().filter(|p| {
+                    (p.host_id == target.host_id || p.host.eq_ignore_ascii_case(&target.host_label))
+                        && p.session_id == target.session_id
+                        && p.block_id == target.block_id
+                });
+                let id = target.block_id.clone();
+                vec![RexWindowView {
+                    window_id: id.clone(),
+                    label: String::new(),
+                    focused_block_id: Some(id.clone()),
+                    zoomed_block_id: None,
+                    layout: Some(RexLayoutNode::Block { block_id: id }),
+                    floating_layers: Vec::new(),
+                    panes: vec![RexPaneRow {
+                        target: target.clone(),
+                        title: snap.and_then(|s| s.title.clone()),
+                        pwd: snap.and_then(|s| s.pwd.as_deref().map(clean_rex_pwd).filter(|p| !p.is_empty())),
+                        program_state: snap.and_then(|s| s.program_state.clone()),
+                        program_kind: snap.and_then(|s| s.program_kind.clone()),
+                        program_detail: snap.and_then(|s| s.program_detail.clone()),
+                    }],
+                    server_window: false,
+                }]
+            })
+        };
+        Some((host, target, windows))
+    });
+    dynamic(move || {
+        let (host, target, windows) = state.get()?;
         let active_block = target.block_id.clone();
         let add_target = target.clone();
         let windows_for_close = windows.clone();
@@ -1663,7 +1699,9 @@ fn detail_context_strip(
     host: Host,
     open: Open,
     target: RexTarget,
-    snapshot: Option<RexPaneSnapshot>,
+    pwd_shared: SharedString,
+    has_fallback: bool,
+    snapshot_memo: Memo<Option<RexPaneSnapshot>>,
     loading: bool,
     live: bool,
     show_continue: bool,
@@ -1680,23 +1718,14 @@ fn detail_context_strip(
     on_zoom_pane: Rc<dyn Fn()>,
     on_close_pane: Rc<dyn Fn(RexTarget)>,
 ) -> View {
-    let pwd_shared =
-        snapshot
-            .as_ref()
-            .and_then(|s| {
-                s.pwd.as_deref().map(clean_rex_pwd).filter(|p| !p.is_empty()).map(|p| host.written(&p)).or_else(|| {
-                    s.title.as_deref().map(str::trim).filter(|t| !t.is_empty()).map(|t| t.to_owned().into())
-                })
-            })
-            .unwrap_or_default();
-
-    let copy_fallback = snapshot.as_ref().map(|s| s.output.trim_end_matches('\n').to_owned()).unwrap_or_default();
-    let has_fallback = !copy_fallback.is_empty();
     let copy_key = target.key();
     let ready_key = copy_key.clone();
     let has_output = move || has_fallback || host.rex_stream_ready_for(&ready_key);
     let on_copy = move || {
-        let text = host.rex_terminal_text_for(&copy_key).unwrap_or_else(|| copy_fallback.clone());
+        let fallback = snapshot_memo
+            .with_untracked(|s| s.as_ref().map(|snap| snap.output.trim_end_matches('\n').to_owned()))
+            .unwrap_or_default();
+        let text = host.rex_terminal_text_for(&copy_key).unwrap_or(fallback);
         if !text.is_empty() {
             drop(set_clipboard_text(text));
             copied.set(true);
@@ -1707,13 +1736,13 @@ fn detail_context_strip(
     };
 
     let continue_target = target.clone();
-    let continue_snap = snapshot;
     let on_continue: Rc<dyn Fn()> = Rc::new(move || {
         let latest_target = untracked(|| open.picked())
             .filter(|(h, t)| *h == host && t.key() == continue_target.key())
             .map(|(_, t)| t)
             .unwrap_or_else(|| continue_target.clone());
-        continue_in_alton(desk, host, open, &latest_target, continue_snap.as_ref());
+        let snap = snapshot_memo.get_untracked();
+        continue_in_alton(desk, host, open, &latest_target, snap.as_ref());
     });
 
     let refresh_target = target.clone();

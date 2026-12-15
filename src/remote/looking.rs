@@ -124,11 +124,8 @@ impl Looking {
         let base_width = self.target_width.unwrap_or(DEFAULT_WIDTH).clamp(MIN_WIDTH, WHOLE);
         let width = if self.dragging { base_width.min(DRAG_MAX_WIDTH) } else { base_width };
         let since = if supports_control { self.last_hash } else { None };
-        let quality = if supports_control {
-            Some(if self.dragging { DRAG_QUALITY } else { SETTLED_QUALITY })
-        } else {
-            None
-        };
+        let quality =
+            if supports_control { Some(if self.dragging { DRAG_QUALITY } else { SETTLED_QUALITY }) } else { None };
         let Some(picture) = &self.picture else {
             return Call::Look { display: 0, view: None, width: WHOLE, since: None, quality };
         };
@@ -302,13 +299,24 @@ impl Looking {
         changed
     }
 
-    pub(crate) fn sharpen(&mut self, width: u32) {
+    fn quantized_width(width: u32) -> u32 {
         let clamped = width.clamp(MIN_WIDTH, WHOLE);
         // Quantize to 64px buckets so tiny resize jitters do not invalidate the frame hash cache.
-        let quantized = ((clamped + 32) / 64 * 64).clamp(MIN_WIDTH, WHOLE);
+        ((clamped + 32) / 64 * 64).clamp(MIN_WIDTH, WHOLE)
+    }
+
+    pub(crate) fn would_sharpen(&self, width: u32) -> bool {
+        self.target_width != Some(Self::quantized_width(width))
+    }
+
+    pub(crate) fn sharpen(&mut self, width: u32) -> bool {
+        let quantized = Self::quantized_width(width);
         if self.target_width != Some(quantized) {
             self.target_width = Some(quantized);
             self.last_hash = None;
+            true
+        } else {
+            false
         }
     }
 
@@ -466,13 +474,7 @@ mod tests {
         // Drag release clamps out-of-bounds coordinates onto the visible view edges.
         assert_eq!(
             looking.pointer(1.2, -0.1, PointerPhase::Up, MouseButton::Left),
-            Some(Call::Pointer {
-                display: 1,
-                x: 984.0,
-                y: 90.0,
-                phase: PointerPhase::Up,
-                button: MouseButton::Left,
-            })
+            Some(Call::Pointer { display: 1, x: 984.0, y: 90.0, phase: PointerPhase::Up, button: MouseButton::Left })
         );
     }
 
@@ -528,13 +530,7 @@ mod tests {
         assert_eq!(looking.next_delay(1000.0, false), DELAY_DRAG);
         assert_eq!(
             looking.next_for(true),
-            Call::Look {
-                display: 1,
-                view: None,
-                width: DRAG_MAX_WIDTH,
-                since: Some(42),
-                quality: Some(DRAG_QUALITY),
-            }
+            Call::Look { display: 1, view: None, width: DRAG_MAX_WIDTH, since: Some(42), quality: Some(DRAG_QUALITY) }
         );
         looking.set_dragging(false, 1100.0);
         assert_eq!(looking.next_delay(1100.0, false), DELAY_PENDING);
@@ -543,5 +539,19 @@ mod tests {
             looking.next_for(true),
             Call::Look { display: 1, view: None, width: WHOLE, since: None, quality: Some(SETTLED_QUALITY) }
         );
+    }
+
+    #[test]
+    fn sharpen_reports_change_only_across_64px_buckets() {
+        let mut looking = Looking::default();
+        assert!(looking.would_sharpen(1000));
+        assert!(looking.sharpen(1000));
+        // 1000 and 1015 both quantize to 1024 -> no-op.
+        assert!(!looking.would_sharpen(1015));
+        assert!(!looking.sharpen(1015));
+        // 1100 quantizes to 1088 -> real bucket crossing.
+        assert!(looking.would_sharpen(1100));
+        assert!(looking.sharpen(1100));
+        assert!(!looking.would_sharpen(1100));
     }
 }

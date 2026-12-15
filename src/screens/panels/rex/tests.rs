@@ -2719,8 +2719,8 @@ fn sidebar_tabs_switches_between_sessions_and_rex_and_renders_badges() -> Result
                         });
                     view().test_id("rex-body").child(server_group(
                         "rockymac-rex",
-                        true,
-                        1,
+                        || true,
+                        || 1,
                         add,
                         Some("No sessions"),
                         text("default-session"),
@@ -2927,9 +2927,7 @@ fn ipad_dragging_floating_pane_does_not_pan_or_switch_pane_beneath() -> Result<(
                 floating_layers: Vec::new(),
             },
         ];
-        host.rex_cache().update(|c| {
-            c.list = Some(snap);
-        });
+        host.rex_list().set(Some(snap));
         rex_open.pick(
             desk,
             host,
@@ -3040,9 +3038,7 @@ fn ipad_tapping_split_pane_body_or_header_focuses_pane_and_moves_toolbar() -> Re
             block_ids: vec!["block:idle".into(), "block:working".into()],
             floating_layers: Vec::new(),
         }];
-        host.rex_cache().update(|c| {
-            c.list = Some(snap);
-        });
+        host.rex_list().set(Some(snap));
         rex_open.pick(
             desk,
             host,
@@ -3152,9 +3148,7 @@ fn ipad_dragging_split_divider_stays_smooth_across_stale_list_refreshes() -> Res
             snap
         };
 
-        host.rex_cache().update(|c| {
-            c.list = Some(make_snap(0.50, "shell-initial"));
-        });
+        host.rex_list().set(Some(make_snap(0.50, "shell-initial")));
         rex_open.pick(
             desk,
             host,
@@ -3169,9 +3163,8 @@ fn ipad_dragging_split_divider_stays_smooth_across_stale_list_refreshes() -> Res
         );
 
         let cached_ratio_label = move || {
-            let r = host.rex_cache().with(|c| {
-                c.list
-                    .as_ref()
+            let r = host.rex_list().with(|list| {
+                list.as_ref()
                     .and_then(|l| l.hosts.first())
                     .and_then(|h| h.sessions.first())
                     .and_then(|s| s.windows.first())
@@ -3186,9 +3179,7 @@ fn ipad_dragging_split_divider_stays_smooth_across_stale_list_refreshes() -> Res
 
         let opts = KeyOptions { over_focused: true.into(), when: When::Always, ..KeyOptions::default() };
         on_key_with("f9", opts, move |_| {
-            host.rex_cache().update(|c| {
-                c.list = Some(make_snap(0.50, "shell-stale-refresh"));
-            });
+            host.rex_list().set(Some(make_snap(0.50, "shell-stale-refresh")));
         });
 
         let dir_to_clean = root;
@@ -3309,9 +3300,7 @@ fn ipad_dragging_pane_pill_shows_gpu_ghost_and_swaps_on_drop() -> Result<(), Box
             block_ids: vec!["block:idle".into(), "block:working".into()],
             floating_layers: Vec::new(),
         }];
-        host.rex_cache().update(|c| {
-            c.list = Some(snap);
-        });
+        host.rex_list().set(Some(snap));
         rex_open.pick(
             desk,
             host,
@@ -3417,9 +3406,7 @@ fn ipad_and_desktop_keep_consistent_pane_height_top_gap_tools_dock_and_minimap_a
                 floating_layers: Vec::new(),
             },
         ];
-        host.rex_cache().update(|c| {
-            c.list = Some(snap);
-        });
+        host.rex_list().set(Some(snap));
         rex_open.pick(
             desk,
             host,

@@ -7,7 +7,7 @@ use alton_proto::{Bytes, Call, Cells, ProjectId, SessionId, Shell, TerminalId};
 use nsh_base::{Terminal, TerminalApi};
 use nsh_core::prelude::*;
 
-pub(crate) use self::layout::{Across, Divider, PaneId, Slot, TabHead, Way};
+pub(crate) use self::layout::{Across, Divider, DraftGeometry, PaneId, Slot, TabHead, Way, clamp_split_share};
 use self::layout::{Tabs, in_scope};
 
 /// Whether this build links `libghostty-vt` and can decode binary `GHOSTSNP` Rex snapshots.
@@ -540,6 +540,10 @@ impl Shells {
 
     pub(crate) fn resize_split(&self, path: &[bool], at: f32) {
         self.tabs.update(|tabs| tabs.resize(path, at));
+    }
+
+    pub(crate) fn draft_geometry(&self, path: &[bool], at: f32) -> DraftGeometry {
+        self.tabs.with(|tabs| tabs.preview_geometry(path, at))
     }
 
     pub(crate) fn begin_resize(&self) {

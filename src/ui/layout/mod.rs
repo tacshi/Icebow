@@ -317,8 +317,8 @@ pub fn group<M>(
 /// an optional trailing action (such as `+` to start a new session on that server).
 pub fn server_group<A, M>(
     name: impl IntoReactive<SharedString>,
-    connected: bool,
-    count: usize,
+    connected: impl Fn() -> bool + Copy + 'static,
+    count: impl Fn() -> usize + Copy + 'static,
     action: impl IntoChild<A>,
     empty: Option<&'static str>,
     content: impl IntoChild<M>,
@@ -329,7 +329,7 @@ pub fn server_group<A, M>(
         .size(px(6.0))
         .flex_shrink_0()
         .rounded_full()
-        .bg(move || if connected { tokens::ink(Ink::Success) } else { theme().muted_foreground.opacity(0.45) });
+        .bg(move || if connected() { tokens::ink(Ink::Success) } else { theme().muted_foreground.opacity(0.45) });
     let head_left = view()
         .flex_row()
         .flex_1()
@@ -345,12 +345,15 @@ pub fn server_group<A, M>(
                 .min_w(px(0.0))
                 .text_color(|| theme().muted_foreground),
         )
-        .child((count > 0).then(|| {
-            label(SharedString::from(count.to_string()), step)
-                .tabular_nums()
-                .flex_shrink_0()
-                .text_color(|| theme().muted_foreground)
-        }));
+        .child(when(
+            move || count() > 0,
+            move || {
+                label(move || SharedString::from(count().to_string()), step)
+                    .tabular_nums()
+                    .flex_shrink_0()
+                    .text_color(|| theme().muted_foreground)
+            },
+        ));
     let head = view()
         .flex_row()
         .min_h(px(head_h))
@@ -360,10 +363,9 @@ pub fn server_group<A, M>(
         .px_2p5()
         .child(head_left)
         .child(action);
-    let none = (count == 0)
-        .then_some(empty)
-        .flatten()
-        .map(|words| label(words, step).px_2p5().pb_1p5().text_color(|| theme().muted_foreground));
+    let none = empty.map(|words| {
+        when(move || count() == 0, move || label(words, step).px_2p5().pb_1p5().text_color(|| theme().muted_foreground))
+    });
     view().gap_0p5().child(head).child(content).child(none)
 }
 

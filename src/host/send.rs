@@ -316,7 +316,13 @@ impl Host {
     }
 
     pub(crate) fn sharpen_screen(&self, width: u32) {
-        self.looking.update(|looking| looking.iter_mut().for_each(|looking| looking.sharpen(width)));
+        if self.looking.with_untracked(|looking| looking.as_ref().is_some_and(|l| l.would_sharpen(width))) {
+            self.looking.update(|looking| {
+                if let Some(looking) = looking.as_mut() {
+                    looking.sharpen(width);
+                }
+            });
+        }
     }
 
     pub(crate) fn set_screen_zoom(&self, zoom: crate::looking::ZoomView) {

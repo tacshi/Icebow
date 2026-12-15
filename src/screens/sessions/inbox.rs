@@ -433,14 +433,21 @@ fn build_inbox(
     });
     let on_rex_tab = computed(move || effective_sidebar_tab(desk, rex_open) == rex::SidebarTab::Rex);
     let rex_servers = computed(move || {
-        let mut out = Vec::new();
-        for host in desk.hosts() {
-            let Some(list) = host.rex_cache().with(|r| r.list.clone()) else { continue };
-            for server in rex::group_by_server(&list) {
-                out.push(ListedRexServer { host, group: server });
-            }
-        }
-        out
+        desk.hosts()
+            .into_iter()
+            .flat_map(|host| {
+                host.rex_list().with(|list| {
+                    list.as_ref()
+                        .map(|l| {
+                            rex::group_by_server(l)
+                                .into_iter()
+                                .map(|group| ListedRexServer { host, group })
+                                .collect::<Vec<_>>()
+                        })
+                        .unwrap_or_default()
+                })
+            })
+            .collect::<Vec<_>>()
     });
     let rex_loading = computed(move || {
         desk.hosts().into_iter().any(|host| host.rex_shown() && host.rex_cache().with(|r| r.list_loading))
@@ -459,14 +466,11 @@ fn build_inbox(
     let multi_rex_servers = computed(move || rex_servers.with(|servers| servers.len() > 1));
     let rex_row = move |show_host: bool| {
         move |item: ReadSignal<ListedRex>, _: ReadSignal<usize>| {
-            dynamic(move || {
-                let known = item.get();
-                let (h, rid, sid) = known.key();
-                untracked(|| {
-                    let row = rex::sidebar_session_row(desk, known.host, rex_open, known.row, show_host);
-                    nav.wrap(NavKey::Rex(h, rid, sid), row)
-                })
-            })
+            let known = item.get_untracked();
+            let (h, rid, sid) = known.key();
+            let row_memo = computed(move || item.with(|i| i.row.clone()));
+            let row = rex::sidebar_session_row(desk, known.host, rex_open, row_memo, show_host);
+            nav.wrap(NavKey::Rex(h, rid, sid), row)
         }
     };
     let threads_in = move |bucket: InboxBucket| {
@@ -649,33 +653,27 @@ fn build_inbox(
             move || rex_servers.get(),
             ListedRexServer::key,
             move |item: ReadSignal<ListedRexServer>, _: ReadSignal<usize>| {
-                dynamic(move || {
-                    let sv = item.get();
-                    untracked(|| {
-                        let host = sv.host;
-                        let server_id = sv.group.host_id.clone();
-                        let server_name = SharedString::from(sv.group.display_name().to_owned());
-                        let add_tip = stored(SharedString::from(format!("New Rex session on {server_name}")));
-                        let add_btn = section_icon_button(Icon::Plus, move || add_tip.get())
-                            .test_id(&format!("rex-server-add-{server_id}"))
-                            .on_press(move || {
-                                rex_open.start_creating_for(desk, host, Some(server_id.clone()));
-                            });
-                        let count = sv.group.sessions.len();
-                        let rows = sv
-                            .group
-                            .sessions
-                            .into_iter()
-                            .map(|row| {
-                                let item = ListedRex { host, row };
-                                let (h, rid, sid) = item.key();
-                                let el = rex::sidebar_session_row(desk, host, rex_open, item.row, false);
-                                nav.wrap(NavKey::Rex(h, rid, sid), el)
-                            })
-                            .collect::<Vec<_>>();
-                        server_group(server_name, sv.group.connected, count, add_btn, Some("No sessions"), rows)
-                    })
+                let sv0 = item.get_untracked();
+                let (host, server_id) = (sv0.host, sv0.group.host_id);
+                let name = computed(move || item.with(|s| SharedString::from(s.group.display_name().to_owned())));
+                let add_btn = section_icon_button(Icon::Plus, move || {
+                    SharedString::from(format!("New Rex session on {}", name.get()))
                 })
+                .test_id(&format!("rex-server-add-{server_id}"))
+                .on_press(move || rex_open.start_creating_for(desk, host, Some(server_id.clone())));
+                let rows = each(
+                    move || item.with(|s| s.group.sessions.clone()),
+                    |r: &rex::RexSessionRow| (r.host_id.clone(), r.session_id.clone()),
+                    move |row: ReadSignal<rex::RexSessionRow>, _| {
+                        let r0 = row.get_untracked();
+                        let row_memo = computed(move || row.get());
+                        let el = rex::sidebar_session_row(desk, host, rex_open, row_memo, false);
+                        nav.wrap(NavKey::Rex(host.key().to_string(), r0.host_id, r0.session_id), el)
+                    },
+                );
+                let connected = move || item.with(|s| s.group.connected);
+                let count = move || item.with(|s| s.group.sessions.len());
+                server_group(move || name.get(), connected, count, add_btn, Some("No sessions"), rows)
             },
         ))
         .child(when(

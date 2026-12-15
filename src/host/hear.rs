@@ -249,7 +249,10 @@ impl Host {
         }
         self.ask(Call::Settings {});
         self.ask(Call::Computers {});
-        if self.rex_shown() || self.rex.with_untracked(|r| r.list.is_some() || r.list_error.is_some()) {
+        if self.rex_shown()
+            || self.rex_list.with_untracked(Option::is_some)
+            || self.rex.with_untracked(|r| r.list_error.is_some())
+        {
             self.rex_refresh_list(None);
         }
         if let Some(session) = self.open.get_untracked() {
@@ -610,7 +613,7 @@ impl Host {
             }
         }
         let needs_rex_list = has_connected_rex
-            && (prev_rex.as_ref() != Some(&next_rex) || self.rex.with_untracked(|r| r.list.is_none()));
+            && (prev_rex.as_ref() != Some(&next_rex) || self.rex_list.with_untracked(Option::is_none));
         if needs_rex_list && !self.rex.with_untracked(|r| r.list_loading) {
             self.rex_refresh_list(None);
         }
@@ -845,29 +848,51 @@ impl Host {
 
     fn hear_rex_list(&self, mut list: alton_proto::RexListSnapshot) {
         self.apply_pending_rex_ops(&mut list);
-        self.rex.update(|r| {
-            r.list = Some(list);
-            r.list_loading = false;
-            r.list_error = None;
-        });
+        if self.rex_list.with_untracked(|cur| cur.as_ref() != Some(&list)) {
+            self.rex_list.set(Some(list));
+        }
+        if self.rex.with_untracked(|r| r.list_loading || r.list_error.is_some()) {
+            self.rex.update(|r| {
+                r.list_loading = false;
+                r.list_error = None;
+            });
+        }
     }
 
     fn hear_rex_read(&self, pane: alton_proto::RexPaneSnapshot) {
+        // Keep the cached list's block metadata in sync with live pane updates so badges in
+        // the Rex panel, Glance, and Command Palette reflect status recovery immediately,
+        // without notifying `rex_list` subscribers when only terminal output changed.
+        let metadata_changed = self.rex_list.with_untracked(|list| {
+            list.as_ref()
+                .and_then(|l| l.hosts.iter().find(|h| h.id == pane.host_id || h.label.eq_ignore_ascii_case(&pane.host)))
+                .and_then(|h| h.sessions.iter().find(|s| s.session_id == pane.session_id))
+                .and_then(|s| s.blocks.iter().find(|b| b.block_id == pane.block_id))
+                .is_some_and(|blk| {
+                    blk.title != pane.title
+                        || blk.pwd != pane.pwd
+                        || blk.program_state != pane.program_state
+                        || blk.program_kind != pane.program_kind
+                        || blk.program_detail != pane.program_detail
+                })
+        });
+        if metadata_changed {
+            self.rex_list.update(|list| {
+                if let Some(list) = list.as_mut()
+                    && let Some(host) =
+                        list.hosts.iter_mut().find(|h| h.id == pane.host_id || h.label.eq_ignore_ascii_case(&pane.host))
+                    && let Some(sess) = host.sessions.iter_mut().find(|s| s.session_id == pane.session_id)
+                    && let Some(blk) = sess.blocks.iter_mut().find(|b| b.block_id == pane.block_id)
+                {
+                    blk.title = pane.title.clone();
+                    blk.pwd = pane.pwd.clone();
+                    blk.program_state = pane.program_state.clone();
+                    blk.program_kind = pane.program_kind.clone();
+                    blk.program_detail = pane.program_detail.clone();
+                }
+            });
+        }
         self.rex.update(|r| {
-            // Keep the cached list's block metadata in sync with live pane updates so badges in
-            // the Rex panel, Glance, and Command Palette reflect status recovery immediately.
-            if let Some(list) = r.list.as_mut()
-                && let Some(host) =
-                    list.hosts.iter_mut().find(|h| h.id == pane.host_id || h.label.eq_ignore_ascii_case(&pane.host))
-                && let Some(sess) = host.sessions.iter_mut().find(|s| s.session_id == pane.session_id)
-                && let Some(blk) = sess.blocks.iter_mut().find(|b| b.block_id == pane.block_id)
-            {
-                blk.title = pane.title.clone();
-                blk.pwd = pane.pwd.clone();
-                blk.program_state = pane.program_state.clone();
-                blk.program_kind = pane.program_kind.clone();
-                blk.program_detail = pane.program_detail.clone();
-            }
             let key = (pane.host_id.clone(), pane.session_id.clone(), pane.block_id.clone());
             r.pane_errors.remove(&key);
             r.pane_exited_keys.remove(&key);

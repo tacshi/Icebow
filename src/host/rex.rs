@@ -876,6 +876,10 @@ impl Host {
         self.rex
     }
 
+    pub(crate) fn rex_list(&self) -> Signal<Option<alton_proto::RexListSnapshot>> {
+        self.rex_list
+    }
+
     pub(crate) fn rex_refresh_list(&self, host: Option<String>) {
         self.rex.update(|r| {
             r.list_loading = true;
@@ -921,11 +925,16 @@ impl Host {
     pub(crate) fn rex_watch_window(&self, target: Option<RexWatchWindowTarget>) {
         let Some((host, session, focused_block, mut blocks, lines)) = target else {
             let was_live = self.rex.with_untracked(|r| r.pane_live);
-            self.rex_feed.with(|feed| {
-                feed.set_targets(None, &[], false);
-            });
-            self.rex_stream_ready.set(false);
-            self.rex_stream_unsupported.set(false);
+            let changed = self.rex_feed.with(|feed| feed.set_targets(None, &[], false));
+            if self.rex_stream_ready.get_untracked() {
+                self.rex_stream_ready.set(false);
+            }
+            if self.rex_stream_unsupported.get_untracked() {
+                self.rex_stream_unsupported.set(false);
+            }
+            if changed {
+                self.rex_stream_state_rev.update(|n| *n = n.wrapping_add(1));
+            }
             if !was_live {
                 return;
             }
@@ -991,12 +1000,19 @@ impl Host {
         let key = (host.clone(), session.clone(), block.clone());
         let watched_keys: Vec<(String, String, String)> =
             blocks.iter().map(|b| (host.clone(), session.clone(), b.clone())).collect();
-        let (known_viewport, (active_ready, active_unsupported)) = self.rex_feed.with(|feed| {
-            feed.set_targets(Some(key.clone()), &watched_keys, force_refresh);
-            (feed.viewport_size_for(&key), feed.active_stream_flags())
+        let (changed, known_viewport, (active_ready, active_unsupported)) = self.rex_feed.with(|feed| {
+            let changed = feed.set_targets(Some(key.clone()), &watched_keys, force_refresh);
+            (changed, feed.viewport_size_for(&key), feed.active_stream_flags())
         });
-        self.rex_stream_ready.set(active_ready);
-        self.rex_stream_unsupported.set(active_unsupported);
+        if self.rex_stream_ready.get_untracked() != active_ready {
+            self.rex_stream_ready.set(active_ready);
+        }
+        if self.rex_stream_unsupported.get_untracked() != active_unsupported {
+            self.rex_stream_unsupported.set(active_unsupported);
+        }
+        if changed {
+            self.rex_stream_state_rev.update(|n| *n = n.wrapping_add(1));
+        }
         self.rex_text_rev.update(|n| *n = n.wrapping_add(1));
 
         self.rex.update(|r| {
@@ -1040,6 +1056,7 @@ impl Host {
         rex_feed::RexFeedSignals {
             ready: self.rex_stream_ready,
             unsupported: self.rex_stream_unsupported,
+            stream_state_rev: self.rex_stream_state_rev,
             text_rev: self.rex_text_rev,
         }
     }
@@ -1107,12 +1124,12 @@ impl Host {
     }
 
     pub(crate) fn rex_stream_ready_for(&self, key: &(String, String, String)) -> bool {
-        let _ = self.rex_text_rev.get();
+        let _ = self.rex_stream_state_rev.get();
         self.rex_feed.with(|feed| feed.is_ready(key))
     }
 
     pub(crate) fn rex_stream_unsupported_for(&self, key: &(String, String, String)) -> bool {
-        let _ = self.rex_text_rev.get();
+        let _ = self.rex_stream_state_rev.get();
         self.rex_feed.with(|feed| feed.is_unsupported(key))
     }
 
@@ -1199,8 +1216,8 @@ impl Host {
         commit: bool,
     ) {
         let ratio = ratio.clamp(0.10, 0.90);
-        self.rex.update(|r| {
-            if let Some(list) = r.list.as_mut()
+        self.rex_list.update(|list| {
+            if let Some(list) = list.as_mut()
                 && let Some(h) = list.hosts.iter_mut().find(|h| h.id == host || h.label.eq_ignore_ascii_case(&host))
                 && let Some(s) = h.sessions.iter_mut().find(|s| s.session_id == session)
             {
@@ -1249,8 +1266,8 @@ impl Host {
             return;
         }
         let mut moved = false;
-        self.rex.update(|r| {
-            if let Some(list) = r.list.as_mut()
+        self.rex_list.update(|list| {
+            if let Some(list) = list.as_mut()
                 && let Some(h) = list.hosts.iter_mut().find(|h| h.id == host || h.label.eq_ignore_ascii_case(&host))
                 && let Some(s) = h.sessions.iter_mut().find(|s| s.session_id == session)
             {
@@ -1292,8 +1309,8 @@ impl Host {
             return;
         }
         let mut expected_indices = None;
-        self.rex.update(|r| {
-            if let Some(list) = r.list.as_mut()
+        self.rex_list.update(|list| {
+            if let Some(list) = list.as_mut()
                 && let Some(h) = list.hosts.iter_mut().find(|h| h.id == host || h.label.eq_ignore_ascii_case(&host))
                 && let Some(s) = h.sessions.iter_mut().find(|s| s.session_id == session)
             {
@@ -1336,8 +1353,8 @@ impl Host {
     /// Optimistically zooms or restores a split pane and commits `Call::RexZoomPane`.
     pub(crate) fn rex_zoom_pane(&self, host: String, session: String, block: String, zoom: Option<bool>) {
         let mut resolved_zoom: Option<Option<String>> = None;
-        self.rex.update(|r| {
-            if let Some(list) = r.list.as_mut()
+        self.rex_list.update(|list| {
+            if let Some(list) = list.as_mut()
                 && let Some(h) = list.hosts.iter_mut().find(|h| h.id == host || h.label.eq_ignore_ascii_case(&host))
                 && let Some(s) = h.sessions.iter_mut().find(|s| s.session_id == session)
                 && let Some(win) = s.windows.iter_mut().find(|w| w.block_ids.iter().any(|b| b == &block))
@@ -1382,8 +1399,8 @@ impl Host {
     pub(crate) fn rex_float_pane(&self, host: String, session: String, block: String, bounds: [f32; 4]) {
         let bounds = clamp_floating_bounds(bounds);
         let mut floated = false;
-        self.rex.update(|r| {
-            if let Some(list) = r.list.as_mut()
+        self.rex_list.update(|list| {
+            if let Some(list) = list.as_mut()
                 && let Some(h) = list.hosts.iter_mut().find(|h| h.id == host || h.label.eq_ignore_ascii_case(&host))
                 && let Some(s) = h.sessions.iter_mut().find(|s| s.session_id == session)
             {
@@ -1431,8 +1448,8 @@ impl Host {
         commit: bool,
     ) {
         let bounds = clamp_floating_bounds(bounds);
-        self.rex.update(|r| {
-            if let Some(list) = r.list.as_mut()
+        self.rex_list.update(|list| {
+            if let Some(list) = list.as_mut()
                 && let Some(h) = list.hosts.iter_mut().find(|h| h.id == host || h.label.eq_ignore_ascii_case(&host))
                 && let Some(s) = h.sessions.iter_mut().find(|s| s.session_id == session)
             {
@@ -1471,9 +1488,8 @@ impl Host {
     /// No-ops when the layer is already topmost so dragging does not trigger a redundant layout
     /// update or stale `RexList` round-trip.
     pub(crate) fn rex_raise_layer(&self, host: String, session: String, layer_id: String) {
-        let needs_raise = self.rex.with_untracked(|r| {
-            r.list
-                .as_ref()
+        let needs_raise = self.rex_list.with_untracked(|list| {
+            list.as_ref()
                 .and_then(|list| list.hosts.iter().find(|h| h.id == host || h.label.eq_ignore_ascii_case(&host)))
                 .and_then(|h| h.sessions.iter().find(|s| s.session_id == session))
                 .is_some_and(|s| {
@@ -1488,8 +1504,8 @@ impl Host {
         if !needs_raise {
             return;
         }
-        self.rex.update(|r| {
-            if let Some(list) = r.list.as_mut()
+        self.rex_list.update(|list| {
+            if let Some(list) = list.as_mut()
                 && let Some(h) = list.hosts.iter_mut().find(|h| h.id == host || h.label.eq_ignore_ascii_case(&host))
                 && let Some(s) = h.sessions.iter_mut().find(|s| s.session_id == session)
             {
@@ -1530,8 +1546,8 @@ impl Host {
         minimized: bool,
         focus: bool,
     ) {
-        self.rex.update(|r| {
-            if let Some(list) = r.list.as_mut()
+        self.rex_list.update(|list| {
+            if let Some(list) = list.as_mut()
                 && let Some(h) = list.hosts.iter_mut().find(|h| h.id == host || h.label.eq_ignore_ascii_case(&host))
                 && let Some(s) = h.sessions.iter_mut().find(|s| s.session_id == session)
             {
@@ -1565,8 +1581,8 @@ impl Host {
 
     /// Syncs focused pane/window state with the Rex server (`session.focus_block`).
     pub(crate) fn rex_focus_pane(&self, host: String, session: String, block: String) {
-        self.rex.update(|r| {
-            if let Some(list) = r.list.as_mut()
+        self.rex_list.update(|list| {
+            if let Some(list) = list.as_mut()
                 && let Some(h) = list.hosts.iter_mut().find(|h| h.id == host || h.label.eq_ignore_ascii_case(&host))
                 && let Some(s) = h.sessions.iter_mut().find(|s| s.session_id == session)
                 && let Some(win) = s.windows.iter_mut().find(|w| w.block_ids.iter().any(|b| b == &block))
@@ -1590,8 +1606,8 @@ impl Host {
 
     pub(crate) fn rex_close_pane(&self, host: String, session: String, block: String) {
         // Optimistically remove the block from cached list & window layout so the pane closes immediately.
-        self.rex.update(|r| {
-            if let Some(list) = r.list.as_mut()
+        self.rex_list.update(|list| {
+            if let Some(list) = list.as_mut()
                 && let Some(h) = list.hosts.iter_mut().find(|h| h.id == host || h.label.eq_ignore_ascii_case(&host))
             {
                 apply_close_pane_to_host(h, &session, &block);
@@ -1608,8 +1624,8 @@ impl Host {
     }
 
     pub(crate) fn rex_close_window(&self, host: String, session: String, window: String) {
-        self.rex.update(|r| {
-            if let Some(list) = r.list.as_mut()
+        self.rex_list.update(|list| {
+            if let Some(list) = list.as_mut()
                 && let Some(h) = list.hosts.iter_mut().find(|h| h.id == host || h.label.eq_ignore_ascii_case(&host))
             {
                 apply_close_window_to_host(h, &session, &window);
@@ -1633,13 +1649,15 @@ impl Host {
     pub(crate) fn rex_rename_session(&self, host: String, session: String, label: String) {
         let trimmed = label.trim().to_owned();
         if !trimmed.is_empty() {
-            self.rex.update(|r| {
-                if let Some(list) = r.list.as_mut()
+            self.rex_list.update(|list| {
+                if let Some(list) = list.as_mut()
                     && let Some(h) = list.hosts.iter_mut().find(|h| h.id == host || h.label.eq_ignore_ascii_case(&host))
                     && let Some(s) = h.sessions.iter_mut().find(|s| s.session_id == session)
                 {
                     s.label = trimmed.clone();
                 }
+            });
+            self.rex.update(|r| {
                 if let Some(pane) = r.pane.as_mut()
                     && (pane.host_id == host || pane.host.eq_ignore_ascii_case(&host))
                     && pane.session_id == session
@@ -1656,12 +1674,14 @@ impl Host {
 
     pub(crate) fn rex_delete_session(&self, host: String, session: String) {
         let mut was_watching = false;
-        self.rex.update(|r| {
-            if let Some(list) = r.list.as_mut()
+        self.rex_list.update(|list| {
+            if let Some(list) = list.as_mut()
                 && let Some(h) = list.hosts.iter_mut().find(|h| h.id == host || h.label.eq_ignore_ascii_case(&host))
             {
                 h.sessions.retain(|s| s.session_id != session);
             }
+        });
+        self.rex.update(|r| {
             let same_host = |h: &str| h == host || h.eq_ignore_ascii_case(&host);
             r.panes.retain(|(h, s, _), _| !(same_host(h) && s == &session));
             r.pane_errors.retain(|(h, s, _), _| !(same_host(h) && s == &session));

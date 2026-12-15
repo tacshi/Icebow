@@ -434,8 +434,8 @@ impl Open {
 
     pub(in crate::screens) fn acknowledge_active(self) -> bool {
         let Some((host, target)) = untracked(|| self.picked()) else { return false };
-        let session = host.rex_cache().with_untracked(|cache| {
-            let list = cache.list.as_ref()?;
+        let session = host.rex_list().with_untracked(|list| {
+            let list = list.as_ref()?;
             group_sessions(list).into_iter().find(|s| s.host_id == target.host_id && s.session_id == target.session_id)
         });
         let Some(session) = session else { return false };
@@ -521,8 +521,8 @@ impl Open {
         let cur = self.active.get()?;
         match cur {
             ActiveRex::Pane { host, target } => {
-                let multi_windows = host.rex_cache().with(|c| {
-                    c.list.as_ref().is_some_and(|list| {
+                let multi_windows = host.rex_list().with(|list| {
+                    list.as_ref().is_some_and(|list| {
                         session_windows(list, &target.host_id, &target.host_label, &target.session_id).len() > 1
                     })
                 });
@@ -537,8 +537,8 @@ impl Open {
         if !is_desktop() && !crate::ui::panes() {
             return vec![target.block_id.clone()];
         }
-        host.rex_cache().with_untracked(|c| {
-            let Some(list) = c.list.as_ref() else {
+        host.rex_list().with_untracked(|list| {
+            let Some(list) = list.as_ref() else {
                 return vec![target.block_id.clone()];
             };
             let windows = session_windows(list, &target.host_id, &target.host_label, &target.session_id);
@@ -601,21 +601,25 @@ impl Open {
         let Some((host, target)) = untracked(|| self.picked()) else {
             return false;
         };
-        let cwd = host.rex_cache().with_untracked(|c| {
-            let key = target.key();
-            c.panes
-                .get(&key)
-                .or(c.pane.as_ref())
-                .and_then(|s| s.pwd.as_deref().map(clean_rex_pwd).filter(|p| !p.is_empty()))
-                .or_else(|| {
-                    c.list.as_ref().and_then(|list| {
+        let cwd = host
+            .rex_cache()
+            .with_untracked(|c| {
+                let key = target.key();
+                c.panes
+                    .get(&key)
+                    .or(c.pane.as_ref())
+                    .and_then(|s| s.pwd.as_deref().map(clean_rex_pwd).filter(|p| !p.is_empty()))
+            })
+            .or_else(|| {
+                host.rex_list().with_untracked(|list| {
+                    list.as_ref().and_then(|list| {
                         session_panes(list, &target.host_id, &target.host_label, &target.session_id)
                             .into_iter()
                             .find(|p| p.target.block_id == target.block_id)
                             .and_then(|p| p.pwd)
                     })
                 })
-        });
+            });
         host.rex_add_pane(target.host_id, target.session_id, Some(target.block_id), cwd, mode);
         true
     }
@@ -625,8 +629,8 @@ impl Open {
         let Some((host, target)) = untracked(|| self.picked()) else {
             return false;
         };
-        let can_zoom = host.rex_cache().with_untracked(|c| {
-            let Some(list) = c.list.as_ref() else {
+        let can_zoom = host.rex_list().with_untracked(|list| {
+            let Some(list) = list.as_ref() else {
                 return false;
             };
             session_windows(list, &target.host_id, &target.host_label, &target.session_id)
@@ -646,8 +650,8 @@ impl Open {
         let Some((host, target)) = untracked(|| self.picked()) else {
             return false;
         };
-        let next = host.rex_cache().with_untracked(|c| {
-            let list = c.list.as_ref()?;
+        let next = host.rex_list().with_untracked(|list| {
+            let list = list.as_ref()?;
             let windows = session_windows(list, &target.host_id, &target.host_label, &target.session_id);
             if windows.len() < 2 {
                 return None;
@@ -669,8 +673,8 @@ impl Open {
         let Some((host, target)) = untracked(|| self.picked()) else {
             return false;
         };
-        let next = host.rex_cache().with_untracked(|c| {
-            let list = c.list.as_ref()?;
+        let next = host.rex_list().with_untracked(|list| {
+            let list = list.as_ref()?;
             let windows = session_windows(list, &target.host_id, &target.host_label, &target.session_id);
             let win = windows.into_iter().find(|w| w.contains_block(&target.block_id))?;
             if win.panes.len() < 2 || win.zoomed_block_id.is_some() {
@@ -719,7 +723,7 @@ impl Open {
             self.sidebar_tab.set(SidebarTab::Rex);
             self.active.set(Some(ActiveRex::Creating { host, initial_rex_host }));
         });
-        if host.rex_cache().with_untracked(|r| r.list.is_none() && !r.list_loading) {
+        if host.rex_list().with_untracked(Option::is_none) && !host.rex_cache().with_untracked(|r| r.list_loading) {
             self.sidebar_tab.set(SidebarTab::Rex);
             host.rex_refresh_list(None);
         }
@@ -749,8 +753,8 @@ impl Open {
 
     fn open_default(self, desk: Desk, host: Host, jump_to_blocked: bool) {
         let cached = untracked(|| {
-            host.rex_cache().with_untracked(|cache| {
-                let list = cache.list.as_ref()?;
+            host.rex_list().with_untracked(|list| {
+                let list = list.as_ref()?;
                 let rows = flatten_panes(list);
                 Some((choose_initial_target(&rows, jump_to_blocked, true), !list.hosts.is_empty()))
             })
@@ -805,9 +809,8 @@ impl Open {
                     if !is_desktop() && !crate::ui::panes() {
                         vec![target.block_id.clone()]
                     } else {
-                        host.rex_cache().with(|c| {
-                            c.list
-                                .as_ref()
+                        host.rex_list().with(|list| {
+                            list.as_ref()
                                 .and_then(|list| {
                                     session_windows(list, &target.host_id, &target.host_label, &target.session_id)
                                         .into_iter()
@@ -960,11 +963,14 @@ impl Open {
         // 4. Resolve deferred `open_default` once the Rex list arrives.
         effect(move || {
             let Some((host, jump_to_blocked)) = self.prefer_blocked.get() else { return };
-            let list = host.rex_cache().with(|r| r.list.clone());
-            let Some(list) = list else { return };
+            let target_choice = host.rex_list().with(|list| {
+                let list = list.as_ref()?;
+                let rows = flatten_panes(list);
+                Some(choose_initial_target(&rows, jump_to_blocked, true))
+            });
+            let Some(choice) = target_choice else { return };
             untracked(|| {
-                let rows = flatten_panes(&list);
-                if let Some(target) = choose_initial_target(&rows, jump_to_blocked, true) {
+                if let Some(target) = choice {
                     self.pick(desk, host, target);
                 } else {
                     self.start_creating(desk, host);
@@ -978,7 +984,8 @@ impl Open {
             for host in desk.hosts() {
                 if host.rex_shown() {
                     let should_load = host.connected()
-                        && host.rex_cache().with(|r| r.list.is_none() && !r.list_loading && r.list_error.is_none());
+                        && host.rex_list().with(Option::is_none)
+                        && host.rex_cache().with(|r| !r.list_loading && r.list_error.is_none());
                     if should_load {
                         untracked(|| host.rex_refresh_list(None));
                     }
@@ -988,37 +995,36 @@ impl Open {
 
         effect(move || {
             let Some((host, target)) = self.picked() else { return };
-            let exited = host.rex_cache().with(|r| {
-                if !r.pane_exited || r.pane_target.as_ref() != Some(&target.key()) {
-                    return None;
-                }
-                let next = r.list.as_ref().and_then(|list| {
+            let exited_match =
+                host.rex_cache().with(|r| r.pane_exited && r.pane_target.as_ref() == Some(&target.key()));
+            if !exited_match {
+                return;
+            }
+            let next = host.rex_list().with_untracked(|list| {
+                list.as_ref().and_then(|list| {
                     let windows = session_windows(list, &target.host_id, &target.host_label, &target.session_id);
                     fallback_after_pane_close(&windows, &target.block_id).or_else(|| {
                         let panes = session_panes(list, &target.host_id, &target.host_label, &target.session_id);
                         sibling_after_close(&panes, &target.block_id)
                     })
-                });
-                Some(next)
+                })
             });
-            if let Some(next) = exited {
-                untracked(|| {
-                    if let Some(next) = next {
-                        self.pick(desk, host, next);
-                    } else {
-                        self.close();
-                    }
-                    self.sidebar_tab.set(SidebarTab::Rex);
-                    host.rex_refresh_list(None);
-                });
-            }
+            untracked(|| {
+                if let Some(next) = next {
+                    self.pick(desk, host, next);
+                } else {
+                    self.close();
+                }
+                self.sidebar_tab.set(SidebarTab::Rex);
+                host.rex_refresh_list(None);
+            });
         });
 
         // 6. Keep the active Rex pane's session/block labels in sync when renamed from this or another client.
         effect(move || {
             let Some((host, cur_target)) = self.picked() else { return };
-            let updated = host.rex_cache().with(|r| {
-                let list = r.list.as_ref()?;
+            let updated = host.rex_list().with(|list| {
+                let list = list.as_ref()?;
                 let h = list
                     .hosts
                     .iter()
@@ -1046,21 +1052,24 @@ impl Open {
         // 7. Prune acknowledged `done`/`error` entries as soon as a Rex pane changes state, so a
         // subsequent run finishing with the same OSC 7501 status wakes cleanly back into `Done`.
         effect(move || {
-            let hosts = desk.hosts();
-            let snapshots: Vec<(SharedString, RexListSnapshot)> = hosts
-                .into_iter()
-                .filter_map(|host| host.rex_cache().with(|r| r.list.clone()).map(|list| (host.key(), list)))
-                .collect();
-            untracked(|| {
-                if self.acked.with_untracked(|a| a.entries.is_empty()) {
-                    return;
-                }
-                self.acked.update(|acked| {
-                    for (host_key, list) in &snapshots {
-                        acked.prune_for_host(host_key.as_ref(), list);
+            if self.acked.with(|a| a.entries.is_empty()) {
+                return;
+            }
+            let mut next = self.acked.get_untracked();
+            let mut changed = false;
+            for host in desk.hosts() {
+                let host_key = host.key();
+                host.rex_list().with(|list| {
+                    if let Some(list) = list
+                        && next.prune_for_host(host_key.as_ref(), list)
+                    {
+                        changed = true;
                     }
                 });
-            });
+            }
+            if changed {
+                untracked(|| self.acked.set(next));
+            }
         });
     }
 }

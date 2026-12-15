@@ -86,9 +86,8 @@ fn shows(desk: Desk, opened: &Opened) -> bool {
         }
         Opened::Rex(home, target) => desk.hosts().into_iter().any(|host| {
             host.place().home() == home
-                && host.rex_cache().with(|r| {
-                    r.list
-                        .as_ref()
+                && host.rex_list().with(|list| {
+                    list.as_ref()
                         .is_some_and(|l| rex::flatten_panes(l).iter().any(|row| row.target.key() == target.key()))
                 })
         }),

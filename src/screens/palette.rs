@@ -1141,7 +1141,7 @@ pub(crate) fn screen(open: Open, actions: Actions) -> impl IntoElement {
             } else {
                 let mut collected = Vec::new();
                 for host in actions.desk.hosts() {
-                    let panes = host.rex_cache().with(|r| r.list.as_ref().map(rex::flatten_panes).unwrap_or_default());
+                    let panes = host.rex_list().with(|list| list.as_ref().map(rex::flatten_panes).unwrap_or_default());
                     if panes.is_empty() {
                         continue;
                     }

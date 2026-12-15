@@ -28,7 +28,7 @@ use super::{
 };
 use crate::{
     desk::Desk,
-    host::{Host, RexCache},
+    host::Host,
     screens::terminal::keys,
     ui::{Corner, INSTANT, Icon, Ink, STRONG, Size, Type, Variant, button, corner, icon, ink, label},
 };
@@ -162,7 +162,6 @@ pub(super) fn rex_split_stage(
     desk: Desk,
     host: Host,
     open: Open,
-    cache: Memo<RexCache>,
     session_windows: Memo<Vec<RexWindowView>>,
     active_window: Memo<RexWindowView>,
     active_target: Memo<RexTarget>,
@@ -342,7 +341,6 @@ pub(super) fn rex_split_stage(
                     desk,
                     host,
                     open,
-                    cache,
                     slot,
                     draft_rects,
                     visible_tiled_slots,
@@ -375,7 +373,6 @@ pub(super) fn rex_split_stage(
                     desk,
                     host,
                     open,
-                    cache,
                     slot,
                     draft_rects,
                     visible_tiled_slots,
@@ -405,7 +402,6 @@ fn rex_split_pane(
     desk: Desk,
     host: Host,
     open: Open,
-    cache: Memo<RexCache>,
     stage_slot: ReadSignal<StageSlot>,
     draft_rects: Memo<HashMap<String, Rect>>,
     all_slots: Memo<Vec<PaneSlot>>,
@@ -446,7 +442,7 @@ fn rex_split_pane(
 
     let snap_key = pane_key.clone();
     let snapshot_memo = computed(move || {
-        cache.with(|c| {
+        host.rex_cache().with(|c| {
             c.panes.get(&snap_key).cloned().or_else(|| {
                 c.pane.clone().filter(|p| {
                     (p.host_id == snap_key.0 || p.host.eq_ignore_ascii_case(&initial_target.host_label))
@@ -610,7 +606,7 @@ fn rex_split_pane(
         if host.rex_stream_ready_for(&overlay_key) {
             return None;
         }
-        let pane_error = cache.with(|c| {
+        let pane_error = host.rex_cache().with(|c| {
             c.pane_errors
                 .get(&overlay_key)
                 .cloned()
@@ -652,7 +648,7 @@ fn rex_split_pane(
 
     let err_key = pane_key.clone();
     let pane_error_strip = dynamic(move || {
-        let err = cache.with(|c| c.pane_errors.get(&err_key).cloned()).filter(|e| !e.trim().is_empty())?;
+        let err = host.rex_cache().with(|c| c.pane_errors.get(&err_key).cloned()).filter(|e| !e.trim().is_empty())?;
         if !host.rex_stream_ready_for(&err_key) && snapshot_memo.with(Option::is_none) {
             return None;
         }
@@ -1025,9 +1021,9 @@ fn rex_split_pane(
             let header_actions = PaneHeaderActions {
                 block_id: block_for_drag.clone(),
                 show_continue: Rc::new(move || show_continue.get()),
-                adding: Rc::new(move || cache.with(|c| c.adding_pane)),
+                adding: Rc::new(move || host.rex_cache().with(|c| c.adding_pane)),
                 loading: Rc::new(move || {
-                    cache.with(|c| c.pane_loading && c.pane_target.as_ref() == Some(&loading_key))
+                    host.rex_cache().with(|c| c.pane_loading && c.pane_target.as_ref() == Some(&loading_key))
                 }),
                 is_floating: Rc::new(move || is_floating_memo.get()),
                 can_float: Rc::new(move || can_float_memo.get()),
