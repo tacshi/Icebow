@@ -35,7 +35,7 @@ use crate::{
     ui::{
         button::{NavFocusable, Size as ButtonSize, Variant, button, focus_ring, icon_text_button_of, message_act},
         icons::{Icon, icon, icon_of},
-        line::{Along, Fill, Naming, Shown, went_along},
+        line::{Along, ChipSurface, Fill, Naming, Shown, went_along},
         motion,
         status::muted_ring,
         text::{STRONG, Type, label, quoted},
@@ -902,6 +902,7 @@ pub fn history(
         }
     };
     let unfolded = use_context::<Unfolded>().unwrap_or_else(Unfolded::local);
+    let chip_layout = ChipSurface::provide();
     words::provide(sessions, Rc::new(on_look));
     provide_context(parts());
     const INITIAL_WINDOW: usize = 24;
@@ -1132,6 +1133,7 @@ pub fn history(
     };
     view()
         .gap_4()
+        .on_layout(chip_layout)
         .child(when(
             move || hidden_count.get() > 0,
             move || {

@@ -36,7 +36,7 @@ use serde_json::Value;
 
 use super::{
     Given, PASTED_MOST,
-    mention::{Fill, Naming, file_chip, role_chip, session_chip, source_chip},
+    mention::{ChipSurface, Fill, Naming, file_chip, role_chip, session_chip, source_chip},
     menu, pasted,
     spell::{self, IssueKind},
 };
@@ -917,6 +917,7 @@ impl Composer {
             has_prediction,
             accepted_prediction,
         } = self;
+        let chip_layout = ChipSurface::provide();
         let accept_on_double_click = is_desktop().then_some((has_prediction, accepted_prediction));
         let typed_space = Arc::new(AtomicBool::new(false));
         let session = session(returned, chose_files, accept_on_double_click, typed_space.clone());
@@ -1302,7 +1303,7 @@ impl Composer {
             },
         );
 
-        view().min_w(px(0.0)).on_context_menu(on_context_menu).child(editor).child(spell_popup)
+        view().min_w(px(0.0)).on_layout(chip_layout).on_context_menu(on_context_menu).child(editor).child(spell_popup)
     }
 }
 

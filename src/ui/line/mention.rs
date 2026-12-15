@@ -70,9 +70,37 @@ impl Fill {
     }
 }
 
+/// Tracks `display: none` (`0×0`) -> visible layout transitions of a surface holding inline chips
+/// (conversation history, composer). `nsh-core` 0.9 lays out inline attachments as their own roots
+/// but checks ancestor `display: none` when emitting their children's frames, zeroing child frames
+/// if an attachment updates or mounts while hidden; `place_attachments` later restores only the
+/// chip's own frame. Bumping this counter nudges each chip's layout dirty once visible again so
+/// `update_attachments` re-emits its children's frames and text layouts.
+#[derive(Clone, Copy)]
+pub(crate) struct ChipSurface(ReadSignal<u32>);
+
+impl ChipSurface {
+    pub(crate) fn provide() -> impl Fn(&Bounds<Points>) + 'static {
+        let rev = signal(0_u32);
+        provide_context(Self(rev.read_only()));
+        let was_hidden = std::cell::Cell::new(false);
+        move |bounds: &Bounds<Points>| {
+            let empty = bounds.size.width.0 <= 0.0 && bounds.size.height.0 <= 0.0;
+            if empty {
+                was_hidden.set(true);
+            } else if was_hidden.replace(false)
+                && let Some(n) = untracked(|| rev.try_get())
+            {
+                let _ = rev.try_set(n.wrapping_add(1));
+            }
+        }
+    }
+}
+
 /// A chip's box: one line high, it stands on the line's baseline by its first words, as the words
 /// around it do. Pressed, `open` opens what it names; `None` leaves it still, part of the words.
 fn chip(fill: Fill, spoken: impl Fn() -> SharedString + 'static, open: Option<Rc<dyn Fn()>>) -> View {
+    let surface = use_context::<ChipSurface>();
     let shaped = view()
         .flex_row()
         .items_center()
@@ -82,6 +110,10 @@ fn chip(fill: Fill, spoken: impl Fn() -> SharedString + 'static, open: Option<Rc
         .rounded(|| tokens::corner(Corner::Small))
         .bg(move || fill.color())
         .label(spoken);
+    let shaped = match surface {
+        Some(surface) => shaped.style_when(move || surface.0.get() & 1 == 1, |s| s.min_w(px(0.01))),
+        None => shaped,
+    };
     match open {
         Some(open) => {
             shaped.hover(|s| s.bg(|| theme().border)).role(AccessibilityRole::Button).on_press(move || open())
@@ -96,9 +128,18 @@ pub fn session_chip(id: &str, on: Option<&str>, titled: bool, fill: Fill, naming
     let written = SharedString::from(id.to_owned());
     let on_trimmed = on.map(str::trim).filter(|host| !host.is_empty()).map(|host| SharedString::from(host.to_owned()));
     let (id, on) = (SharedString::from(id.to_owned()), on.map(str::to_owned));
+    let pane_active = crate::keybindings::PaneActive::current();
+    let last_named: Stored<Option<Named>> = stored(untracked(|| naming.named(&id, on.as_deref())));
     let named = {
         let (naming, id, on) = (naming.clone(), id.clone(), on.clone());
-        computed(move || naming.named(&id, on.as_deref()))
+        computed(move || {
+            if pane_active.is_some_and(|gate| !gate.get()) {
+                return last_named.get();
+            }
+            let current = naming.named(&id, on.as_deref());
+            last_named.replace(current.clone());
+            current
+        })
     };
     let copy = match (&on_trimmed, pressed) {
         (Some(host), false) => SharedString::from(format!("{written} on {host}")),
@@ -302,5 +343,251 @@ mod tests {
         let mut app = Headless::start(config).unwrap();
         app.wait_for("id:feed").unwrap();
         app.wait_for("text:/^on ROCKYPC$/").unwrap();
+    }
+
+    #[test]
+    fn inline_session_chip_keeps_children_visible_after_hidden_update_round_trip() {
+        struct LiveMentions {
+            state: Signal<SessionState>,
+            title: Signal<SharedString>,
+        }
+
+        impl Mentions for LiveMentions {
+            fn computers(&self) -> Vec<SharedString> {
+                Vec::new()
+            }
+
+            fn named(&self, id: &str, _: Option<&str>) -> Option<Named> {
+                (id == "w1413").then(|| Named {
+                    title: self.title.get(),
+                    folders: vec!["Alton".into()],
+                    state: self.state.get(),
+                    on: None,
+                })
+            }
+
+            fn open(&self, _: &str, _: Option<&str>) {}
+            fn opens_files(&self) -> bool {
+                false
+            }
+            fn open_file(&self, _: &str) {}
+        }
+
+        #[component]
+        fn HiddenRoundTripHarness() -> impl IntoElement {
+            let hidden = signal(false);
+            let state = signal(SessionState::Running);
+            let title = signal(SharedString::from("Fix Altond Deadlock"));
+            let naming: Naming = Rc::new(LiveMentions { state, title });
+            nsh_core::element::desktop::window().id("main").open(true).content(move || {
+                let chip_layout = ChipSurface::provide();
+                view()
+                    .p_2()
+                    .gap_2()
+                    .child(
+                        view()
+                            .flex_row()
+                            .gap_2()
+                            .child(
+                                nsh_base::button()
+                                    .test_id("toggle-hidden")
+                                    .on_press(move || hidden.update(|h| *h = !*h))
+                                    .child(text("toggle")),
+                            )
+                            .child(
+                                nsh_base::button()
+                                    .test_id("settle-session")
+                                    .on_press(move || state.set(SessionState::Done))
+                                    .child(text("settle")),
+                            )
+                            .child(
+                                nsh_base::button()
+                                    .test_id("rename-session")
+                                    .on_press(move || title.set("Settled Deadlock Fix".into()))
+                                    .child(text("rename")),
+                            ),
+                    )
+                    .child(
+                        view().style_when(move || hidden.get(), |s| s.hidden()).child(
+                            view().on_layout(chip_layout).child(
+                                text("")
+                                    .child(
+                                        session_chip("w1413", None, true, Fill::Bubble, &naming, true).test_id("chip"),
+                                    )
+                                    .child(text(" found a deadlock, that maybe helpful")),
+                            ),
+                        ),
+                    )
+            })
+        }
+
+        let mut config = EngineConfig::new(Root::of::<HiddenRoundTripHarness>());
+        config.environment.os = Os::Windows;
+        config.viewport = Size::new(Points(480.0), Points(240.0));
+        let mut app = Headless::start(config).unwrap();
+        app.wait_for("id:chip").unwrap();
+        let initial_id = app.screen().layout("text:/^w1413$/").unwrap().unwrap().bounds.size;
+        let initial_title = app.screen().layout("text:/^Fix Altond Deadlock$/").unwrap().unwrap().bounds.size;
+        assert!(initial_id.width.0 > 0.0 && initial_id.height.0 > 0.0, "initial id visible: {initial_id:?}");
+        assert!(
+            initial_title.width.0 > 0.0 && initial_title.height.0 > 0.0,
+            "initial title visible: {initial_title:?}"
+        );
+
+        // First hide/show round-trip with a session state change while hidden.
+        app.press("id:toggle-hidden").unwrap();
+        app.press("id:settle-session").unwrap();
+        app.press("id:toggle-hidden").unwrap();
+        app.wait_for("text:/^w1413$/").unwrap();
+
+        let chip_size = app.screen().layout("id:chip").unwrap().unwrap().bounds.size;
+        let id_size = app.screen().layout("text:/^w1413$/").unwrap().unwrap().bounds.size;
+        let title_size = app.screen().layout("text:/^Fix Altond Deadlock$/").unwrap().unwrap().bounds.size;
+        assert!(chip_size.width.0 > 60.0 && chip_size.height.0 >= 18.0, "chip bounds: {chip_size:?}");
+        assert!(id_size.width.0 > 0.0 && id_size.height.0 > 0.0, "id bounds after 1st round-trip: {id_size:?}");
+        assert!(title_size.width.0 > 0.0 && title_size.height.0 > 0.0, "title bounds after 1st: {title_size:?}");
+
+        // Second hide/show round-trip with a title change while hidden (verifies parity flip).
+        app.press("id:toggle-hidden").unwrap();
+        app.press("id:rename-session").unwrap();
+        app.press("id:toggle-hidden").unwrap();
+        app.wait_for("text:/^Settled Deadlock Fix$/").unwrap();
+
+        let id_size2 = app.screen().layout("text:/^w1413$/").unwrap().unwrap().bounds.size;
+        let title_size2 = app.screen().layout("text:/^Settled Deadlock Fix$/").unwrap().unwrap().bounds.size;
+        assert!(id_size2.width.0 > 0.0 && id_size2.height.0 > 0.0, "id bounds after 2nd round-trip: {id_size2:?}");
+        assert!(title_size2.width.0 > 0.0 && title_size2.height.0 > 0.0, "title bounds after 2nd: {title_size2:?}");
+    }
+
+    #[test]
+    fn inline_session_chip_mounted_while_hidden_recovers_when_shown() {
+        #[component]
+        fn InitiallyHiddenHarness() -> impl IntoElement {
+            let hidden = signal(true);
+            let naming: Naming = Rc::new(StubMentions);
+            nsh_core::element::desktop::window().id("main").open(true).content(move || {
+                let chip_layout = ChipSurface::provide();
+                view()
+                    .p_2()
+                    .gap_2()
+                    .child(
+                        nsh_base::button().test_id("show-pane").on_press(move || hidden.set(false)).child(text("show")),
+                    )
+                    .child(
+                        view().style_when(move || hidden.get(), |s| s.hidden()).child(
+                            view().on_layout(chip_layout).child(
+                                text("")
+                                    .child(
+                                        session_chip("w173", None, true, Fill::Bubble, &naming, true).test_id("chip"),
+                                    )
+                                    .child(text(" found a deadlock")),
+                            ),
+                        ),
+                    )
+            })
+        }
+
+        let mut config = EngineConfig::new(Root::of::<InitiallyHiddenHarness>());
+        config.environment.os = Os::Windows;
+        config.viewport = Size::new(Points(480.0), Points(240.0));
+        let mut app = Headless::start(config).unwrap();
+        app.wait_for("id:show-pane").unwrap();
+
+        app.press("id:show-pane").unwrap();
+        app.wait_for("text:/^w173$/").unwrap();
+
+        let id_size = app.screen().layout("text:/^w173$/").unwrap().unwrap().bounds.size;
+        let title_size = app.screen().layout("text:/^Debug Screen Recording Issue$/").unwrap().unwrap().bounds.size;
+        assert!(id_size.width.0 > 0.0 && id_size.height.0 > 0.0, "id bounds: {id_size:?}");
+        assert!(title_size.width.0 > 0.0 && title_size.height.0 > 0.0, "title bounds: {title_size:?}");
+    }
+
+    #[test]
+    fn inline_session_chip_in_warm_pane_updates_when_pane_becomes_active() {
+        struct WarmMentions {
+            state: Signal<SessionState>,
+            title: Signal<SharedString>,
+        }
+
+        impl Mentions for WarmMentions {
+            fn computers(&self) -> Vec<SharedString> {
+                Vec::new()
+            }
+
+            fn named(&self, id: &str, _: Option<&str>) -> Option<Named> {
+                (id == "w1413").then(|| Named {
+                    title: self.title.get(),
+                    folders: vec!["Alton".into()],
+                    state: self.state.get(),
+                    on: None,
+                })
+            }
+
+            fn open(&self, _: &str, _: Option<&str>) {}
+            fn opens_files(&self) -> bool {
+                false
+            }
+            fn open_file(&self, _: &str) {}
+        }
+
+        #[component]
+        fn WarmPaneHarness() -> impl IntoElement {
+            let active = signal(true);
+            let state = signal(SessionState::Running);
+            let title = signal(SharedString::from("Fix Altond Deadlock"));
+            let naming: Naming = Rc::new(WarmMentions { state, title });
+            nsh_core::element::desktop::window().id("main").open(true).content(move || {
+                let active_memo = computed(move || active.get());
+                let controls = view()
+                    .flex_row()
+                    .gap_2()
+                    .child(
+                        nsh_base::button()
+                            .test_id("toggle-active")
+                            .on_press(move || active.update(|a| *a = !*a))
+                            .child(text("toggle")),
+                    )
+                    .child(
+                        nsh_base::button()
+                            .test_id("settle-and-rename")
+                            .on_press(move || {
+                                batch(|| {
+                                    state.set(SessionState::Done);
+                                    title.set("Deadlock Settled".into());
+                                });
+                            })
+                            .child(text("settle")),
+                    );
+                let pane = {
+                    crate::keybindings::PaneActive::provide(active_memo);
+                    let chip_layout = ChipSurface::provide();
+                    view().style_when(move || !active_memo.get(), |s| s.hidden()).child(
+                        view().on_layout(chip_layout).child(
+                            text("")
+                                .child(session_chip("w1413", None, true, Fill::Bubble, &naming, true).test_id("chip"))
+                                .child(text(" found a deadlock")),
+                        ),
+                    )
+                };
+                view().p_2().gap_2().child(controls).child(pane)
+            })
+        }
+
+        let mut config = EngineConfig::new(Root::of::<WarmPaneHarness>());
+        config.environment.os = Os::Windows;
+        config.viewport = Size::new(Points(480.0), Points(240.0));
+        let mut app = Headless::start(config).unwrap();
+        app.wait_for("text:/^Fix Altond Deadlock$/").unwrap();
+
+        // Switch away, settle & rename the mentioned session, then switch back.
+        app.press("id:toggle-active").unwrap();
+        app.press("id:settle-and-rename").unwrap();
+        app.press("id:toggle-active").unwrap();
+        app.wait_for("text:/^Deadlock Settled$/").unwrap();
+
+        let id_size = app.screen().layout("text:/^w1413$/").unwrap().unwrap().bounds.size;
+        let title_size = app.screen().layout("text:/^Deadlock Settled$/").unwrap().unwrap().bounds.size;
+        assert!(id_size.width.0 > 0.0 && id_size.height.0 > 0.0, "id bounds: {id_size:?}");
+        assert!(title_size.width.0 > 0.0 && title_size.height.0 > 0.0, "title bounds: {title_size:?}");
     }
 }

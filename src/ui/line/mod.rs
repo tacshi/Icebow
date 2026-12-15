@@ -15,6 +15,7 @@ pub use along::{Adding, Along, Choosing, Offer, Shown, add_menu, along_row, file
 pub use branch::{BranchChoice, BranchMenu};
 pub use composer::LineField;
 pub use context::{ContextMeter, ContextNudgeBar, ContextSnapshot, context_nudge_reason};
+pub(crate) use mention::ChipSurface;
 pub use mention::{Fill, Mentions, Named, Naming, file_chip, session_chip, source_chip};
 pub use phone_menu::PhoneComposerMenu;
 pub use picker::{ChatMachine, Computer, MachinePicker, Place, WherePicker, just_chat_row};
