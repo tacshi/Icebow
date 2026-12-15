@@ -1112,7 +1112,7 @@ fn nav_bar_tabs_fits_navigation_bar_and_switches_with_title_fallback() -> Result
                     nav_bar_tabs(move || on_rex.get(), move || badge.get(), move |next| on_rex.set(next)).into_element()
                 })
             } else {
-                untracked(|| nav_bar_title(|| "Connecting\u{2026}".into()).into_element())
+                untracked(|| nav_bar_title(|| BarTitle::loading("Connecting\u{2026}")).into_element())
             }
         }));
         let page = stacked(

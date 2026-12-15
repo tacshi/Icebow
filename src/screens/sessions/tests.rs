@@ -2,13 +2,13 @@ use alton_client::Link;
 use alton_proto::HostSettings;
 
 use super::{
-    chrome::{list_away_for, show_in_quota_strip, updates_of},
+    chrome::{OfflinePeersSummary, format_offline_peers, list_away_for, show_in_quota_strip, updates_of},
     composer::{self, ways_on},
     feed::{
         StoppedResumeKind, fallback_agents, gave_up_failover_note, paused_failover_note, projects_line, stopped_line,
         stopped_resume_kind,
     },
-    pages::keep_order,
+    pages::{connecting_headline, keep_order},
 };
 use crate::ui::{Adding, Updates, Updating};
 
@@ -143,11 +143,50 @@ fn fallback_agents_filters_unavailable_and_ranks_healthiest_first() {
 
 #[test]
 fn unified_sessions_list_title_clears_when_any_paired_computer_is_connected() {
-    assert_eq!(list_away_for(&[], false), "");
-    assert_eq!(list_away_for(&[Link::Unreachable], false), "Out of reach");
-    assert_eq!(list_away_for(&[Link::Unreachable, Link::Connected], false), "");
-    assert_eq!(list_away_for(&[Link::Unreachable, Link::Connecting], false), "Connecting\u{2026}");
-    assert_eq!(list_away_for(&[Link::Unreachable, Link::Lost("gone".into())], false), "Out of reach");
+    assert_eq!(list_away_for(&[], false), None);
+    assert_eq!(list_away_for(&[Link::Unreachable], false), Some(("Connecting\u{2026}", true)));
+    assert_eq!(list_away_for(&[Link::Unreachable, Link::Connected], false), None);
+    assert_eq!(list_away_for(&[Link::Unreachable, Link::Connecting], false), Some(("Connecting\u{2026}", true)));
+    assert_eq!(
+        list_away_for(&[Link::Unreachable, Link::Lost("gone".into())], false),
+        Some(("Connecting\u{2026}", true))
+    );
+    assert_eq!(list_away_for(&[Link::Lost("a".into()), Link::Lost("b".into())], false), Some(("Disconnected", false)));
+    assert_eq!(list_away_for(&[Link::NoHost], false), Some(("Starting\u{2026}", true)));
+    assert_eq!(list_away_for(&[Link::NoHost], true), Some(("Not running", false)));
+}
+
+#[test]
+fn offline_peers_strip_formats_single_pair_and_many_computers() {
+    assert_eq!(format_offline_peers(&[]), None);
+    assert_eq!(
+        format_offline_peers(&[("Studio PC", false)]),
+        Some(OfflinePeersSummary { text: "Connecting to Studio PC\u{2026}".into(), settled: false })
+    );
+    assert_eq!(
+        format_offline_peers(&[("Studio PC", true)]),
+        Some(OfflinePeersSummary { text: "Studio PC offline".into(), settled: true })
+    );
+    assert_eq!(
+        format_offline_peers(&[("RockyMac", true), ("Studio PC", false)]),
+        Some(OfflinePeersSummary { text: "Connecting to RockyMac, Studio PC\u{2026}".into(), settled: false })
+    );
+    assert_eq!(
+        format_offline_peers(&[("RockyMac", true), ("Studio PC", true)]),
+        Some(OfflinePeersSummary { text: "RockyMac, Studio PC offline".into(), settled: true })
+    );
+    assert_eq!(
+        format_offline_peers(&[("RockyMac", true), ("Studio PC", true), ("Mac Mini", true)]),
+        Some(OfflinePeersSummary { text: "RockyMac and 2 others offline".into(), settled: true })
+    );
+}
+
+#[test]
+fn cold_launch_connecting_headline_names_single_computer_or_pluralizes() {
+    assert_eq!(connecting_headline(&[]), "Connecting\u{2026}");
+    assert_eq!(connecting_headline(&[""]), "Connecting\u{2026}");
+    assert_eq!(connecting_headline(&["RockyMac"]), "Connecting to RockyMac\u{2026}");
+    assert_eq!(connecting_headline(&["RockyMac", "Studio PC"]), "Connecting to your computers\u{2026}");
 }
 
 #[test]
@@ -534,5 +573,144 @@ fn warm_session_tabs_isolate_cards_updates_and_cross_host_switching() -> Result<
     if let Some(err) = result.lock().unwrap().take() {
         return err;
     }
+    Ok(())
+}
+
+#[test]
+fn unreachable_host_shows_loading_state_and_quiet_offline_peer_strip() -> Result<(), String> {
+    use alton_client::{Link, Update};
+    use alton_proto::{SessionId, SessionState, SessionSummary};
+    use nsh_core::{
+        geometry::{Points, Size},
+        prelude::*,
+    };
+    use nsh_engine::{EngineConfig, Root};
+    use nsh_testing::Headless;
+
+    use super::inbox::gone;
+    use crate::desk::Desk;
+
+    #[component]
+    fn OfflineLoadingHarness() -> impl IntoElement {
+        nsh_core::element::desktop::window().id("main").open(true).content(|| {
+            let root = std::env::temp_dir().join(format!("alton-offline-loading-{}", std::process::id()));
+            let mac_home = root.join("mac");
+            let pc_home = root.join("pc");
+            let _ = std::fs::remove_dir_all(&root);
+            let _ = std::fs::create_dir_all(&mac_home);
+            let _ = std::fs::create_dir_all(&pc_home);
+
+            let desk = Desk::test_with_homes(&[mac_home.clone(), pc_home.clone()]);
+            let hosts = untracked(|| desk.hosts());
+            let (mac, pc) = (hosts[0], hosts[1]);
+
+            mac.hear_for_test(Update::Host("RockyMac".into()));
+            mac.hear_for_test(Update::Link(Link::Unreachable));
+            pc.hear_for_test(Update::Host("Studio PC".into()));
+            pc.hear_for_test(Update::Link(Link::Unreachable));
+
+            let settle_all = nsh_base::button()
+                .test_id("trigger-settle-all")
+                .on_press(move || {
+                    mac.set_offline_settled_for_test(true);
+                    pc.set_offline_settled_for_test(true);
+                })
+                .child(text("settle-all"));
+
+            let connect_mac = nsh_base::button()
+                .test_id("trigger-connect-mac")
+                .on_press(move || {
+                    mac.hear_for_test(Update::Link(Link::Connected));
+                    mac.hear_for_test(Update::Sessions(vec![SessionSummary {
+                        title: "Mac session".into(),
+                        projects: vec!["Alton".into()],
+                        state: SessionState::Done,
+                        settled: false,
+                        updated_ms: 5_000,
+                        created_ms: 1_000,
+                        since_ms: 4_000,
+                        turns: 1,
+                        agent: "Antigravity".into(),
+                        ..gone(&SessionId("w1".into()))
+                    }]));
+                    pc.set_offline_settled_for_test(false);
+                })
+                .child(text("connect-mac"));
+
+            let settle_pc = nsh_base::button()
+                .test_id("trigger-settle-pc")
+                .on_press(move || {
+                    pc.set_offline_settled_for_test(true);
+                })
+                .child(text("settle-pc"));
+
+            let connect_pc = nsh_base::button()
+                .test_id("trigger-connect-pc")
+                .on_press(move || {
+                    pc.hear_for_test(Update::Link(Link::Connected));
+                })
+                .child(text("connect-pc"));
+
+            let dir_to_clean = root.clone();
+            cleanup(move || {
+                mac.end();
+                pc.end();
+                let _ = std::fs::remove_dir_all(&dir_to_clean);
+            });
+
+            view().flex_1().relative().child(super::sessions(desk)).child(
+                view()
+                    .absolute()
+                    .top_0()
+                    .right_0()
+                    .flex_row()
+                    .child(settle_all)
+                    .child(connect_mac)
+                    .child(settle_pc)
+                    .child(connect_pc),
+            )
+        })
+    }
+
+    let mut cfg = EngineConfig::new(Root::of::<OfflineLoadingHarness>());
+    cfg.viewport = Size::new(Points(1280.0), Points(860.0));
+    cfg.environment.reduce_motion = true;
+    let mut app = Headless::start(cfg).map_err(|e| e.to_string())?;
+
+    // 1. Cold launch with unreachable paired computers shows the calm loading screen (never "Out of reach").
+    app.wait_for("id:connecting-notice")?;
+    app.wait_for("text:/Connecting to your computers/")?;
+    assert_eq!(
+        app.screen().count("text:/out of reach/i")?,
+        0,
+        "must not show 'out of reach' copy during unreachable retry"
+    );
+    assert_eq!(
+        app.screen().count("text:/Add another computer/")?,
+        0,
+        "recovery action must stay hidden until grace period settles"
+    );
+
+    // 2. Once settled past grace period, recovery hint + action gently appear.
+    app.press("id:trigger-settle-all")?;
+    app.wait_for("text:/Add another computer/")?;
+
+    // 3. When RockyMac connects while Studio PC stays unreachable, Sessions list shows quiet peer strip.
+    app.press("id:trigger-connect-mac")?;
+    app.wait_for("id:offline-peers-strip")?;
+    app.wait_for("text:/Connecting to Studio PC/")?;
+
+    // 4. After Studio PC settles, strip transitions to quiet "Studio PC offline".
+    app.press("id:trigger-settle-pc")?;
+    app.wait_for("text:/Studio PC offline/")?;
+
+    // 5. Once Studio PC connects, strip disappears completely.
+    app.press("id:trigger-connect-pc")?;
+    assert_eq!(
+        app.screen().count("id:offline-peers-strip")?,
+        0,
+        "offline peer strip must disappear once all paired computers connect"
+    );
+
     Ok(())
 }

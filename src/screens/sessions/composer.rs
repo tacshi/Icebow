@@ -65,7 +65,7 @@ fn where_to_work(desk: Desk) -> impl IntoElement {
                 key: host.key(),
                 name: host.computer_name(),
                 here: host.connected(),
-                says: link_note(desk, &host.link()).into(),
+                says: link_note(desk, &host.link(), host.offline_settled()).into(),
                 chosen,
                 browsed: desk.own() != Some(host),
                 places,
