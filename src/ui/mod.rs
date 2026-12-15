@@ -99,7 +99,7 @@ pub(crate) use widgets::quota::{
     quota_subtitle,
 };
 pub(crate) use widgets::terminal::{
-    MinimapPulse, TerminalDockTab, TerminalMiniPane, terminal_minimap_hud, terminal_stack_icon, terminal_tab_dock,
-    terminal_tab_switcher,
+    MinimapPulse, PAGER_EDGE_CLAMP, TerminalDockTab, TerminalMiniPane, pager_edge_translate_x, terminal_minimap_hud,
+    terminal_minimap_hud_at, terminal_stack_icon, terminal_tab_dock, terminal_tab_switcher,
 };
 pub(crate) use widgets::tunnels::{TunnelRow, tunnels_card};

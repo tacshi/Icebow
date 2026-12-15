@@ -17,10 +17,10 @@ use crate::{
     stage::{Stage, Surface, SurfaceBadge, SurfaceContext, SurfaceId, SurfaceScope, SurfaceSpec},
     terminal::{Across, Divider, Shells, Slot, Start, TabHead, Way},
     ui::{
-        BarButton, Corner, INSTANT, Icon, Ink, LineField, MinimapPulse, NavFocusable, SwipeRule, TerminalDockTab,
-        TerminalMiniPane, Type, corner, icon_of, ink, label, panes, sized_icon_button, small_icon_button,
-        swipe_committed, swipe_exit, swipe_spring, system_menu, terminal_minimap_hud, terminal_stack_icon,
-        terminal_tab_dock, terminal_tab_switcher, tool_button,
+        BarButton, Corner, INSTANT, Icon, Ink, LineField, MinimapPulse, NavFocusable, PAGER_EDGE_CLAMP, SwipeRule,
+        TerminalDockTab, TerminalMiniPane, Type, corner, icon_of, ink, label, pager_edge_translate_x, panes,
+        sized_icon_button, small_icon_button, swipe_committed, swipe_exit, swipe_spring, system_menu,
+        terminal_minimap_hud_at, terminal_stack_icon, terminal_tab_dock, terminal_tab_switcher, tool_button,
     },
 };
 
@@ -1392,14 +1392,24 @@ fn body(
     let shared_keys = keys::TerminalKeys::current();
     let modifiers = shared_keys.map_or_else(|| signal(keys::Modifiers::default()), keys::TerminalKeys::modifiers);
     let drag_x = animated_value(0.0);
+    let has_prev = animated_value(0.0);
+    let has_next = animated_value(0.0);
+    let translate_x = pager_edge_translate_x(&drag_x, &has_prev, &has_next);
     let dragging = signal(false);
     let settling = signal(false);
     let preview_tab = signal(Option::<usize>::None);
     let minimap = MinimapPulse::new();
+    let pan_started = Rc::new(Cell::new(false));
 
     let titles = computed(move || resolved_titles(shells));
     let dock_tabs = computed(move || dock_tabs_for(shells, titles));
     if !is_desktop() {
+        effect(move || {
+            let count = shells.heads().len();
+            let shown = shells.shown_tab();
+            has_prev.set(if shown > 0 { 1.0 } else { 0.0 });
+            has_next.set(if shown + 1 < count { 1.0 } else { 0.0 });
+        });
         let prev_tabs = Cell::new(Option::<(usize, usize)>::None);
         let pulse_map = minimap;
         effect(move || {
@@ -1440,7 +1450,7 @@ fn body(
     let panes_stage = view()
         .absolute()
         .inset(px(0.0))
-        .bind_translate_x(&drag_x)
+        .bind_translate_x(&translate_x)
         .child(each(
             slots,
             |slot: &Slot| slot.pane,
@@ -1451,10 +1461,15 @@ fn body(
     let hud_minimap = minimap;
     let minimap_overlay = (!is_desktop()).then(move || {
         let hud_vis = hud_minimap;
-        terminal_minimap_hud(
+        let top_offset = move || {
+            if dock_tabs.with(|tabs| tabs.iter().any(|t| t.split_rects.len() > 1)) { 40.0 } else { 10.0 }
+        };
+        terminal_minimap_hud_at(
             move || dock_tabs.get(),
             move || preview_tab.get().unwrap_or_else(|| shells.shown_tab()),
             move || hud_vis.is_visible(),
+            top_offset,
+            10.0,
         )
     });
 
@@ -1506,6 +1521,8 @@ fn body(
     let panes_area = if !is_desktop() {
         let start_map = minimap;
         let end_map = minimap;
+        let pan_started_on_start = pan_started.clone();
+        let pan_started_on_end = pan_started;
         panes_area
             .test_id("terminal-pager")
             .pan_values(Some(&drag_x), None)
@@ -1514,13 +1531,22 @@ fn body(
             .on_pan_start(move |event: &PanEvent| {
                 // Leave the leading edge to Stage's native back-swipe gesture.
                 if event.origin.x.0 <= 24.0 || settling.get_untracked() {
+                    pan_started_on_start.set(false);
                     return;
                 }
+                pan_started_on_start.set(true);
                 dragging.set(true);
                 start_map.set_dragging(true);
             })
             .on_pan_end(move |event: &PanEvent| {
+                let was_started = pan_started_on_end.replace(false);
                 if settling.get_untracked() {
+                    return;
+                }
+                if !was_started {
+                    drag_x.set(0.0);
+                    dragging.set(false);
+                    preview_tab.set(None);
                     return;
                 }
                 let dx = event.value_x.unwrap_or(event.translation.x.0);
@@ -1567,9 +1593,12 @@ fn body(
                         spawn(async move {
                             let _ = drag_x.timing(dest_x, ms, easing).await;
                             let keep_focus = panes_focused.get_untracked();
+                            let still_same = untracked(|| shells.shown_tab() == shown);
                             batch(|| {
-                                autofocus_allowed.set(keep_focus);
-                                shells.show_tab_with_focus(next_tab, keep_focus);
+                                if still_same {
+                                    autofocus_allowed.set(keep_focus);
+                                    shells.show_tab_with_focus(next_tab, keep_focus);
+                                }
                                 drag_x.set(0.0);
                                 dragging.set(false);
                                 settling.set(false);
@@ -1585,6 +1614,10 @@ fn body(
                     end_map.set_dragging(false);
                 } else {
                     settling.set(true);
+                    let overscrolled = (dx > 0.0 && shown == 0) || (dx < 0.0 && shown + 1 >= count);
+                    if overscrolled && dx.abs() > PAGER_EDGE_CLAMP {
+                        drag_x.set(dx.clamp(-PAGER_EDGE_CLAMP, PAGER_EDGE_CLAMP));
+                    }
                     let velocity = event.velocity_x;
                     spawn(async move {
                         let _ = drag_x.spring(0.0, swipe_spring(velocity)).await;

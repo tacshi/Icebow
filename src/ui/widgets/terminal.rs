@@ -20,6 +20,34 @@ use crate::ui::{
 
 const MINIMAP_IDLE_MS: u64 = 1200;
 const MINIMAP_SETTLE_MS: u64 = 900;
+const EDGE_PULL: [f32; 6] = [0.0, 30.0, 75.0, 150.0, 300.0, 600.0];
+const EDGE_STRETCH: [f32; 6] = [0.0, 12.3, 22.2, 30.3, 37.2, 41.9];
+const EDGE_PULL_NEG: [f32; 6] = [-600.0, -300.0, -150.0, -75.0, -30.0, 0.0];
+const EDGE_STRETCH_NEG: [f32; 6] = [-41.9, -37.2, -30.3, -22.2, -12.3, 0.0];
+pub const PAGER_EDGE_CLAMP: f32 = 600.0;
+
+/// GPU-bound horizontal translation for a swipe pager: tracks finger travel 1:1 when dragging
+/// toward an adjacent tab (`has_prev` / `has_next` == 1.0) and applies UIKit-like rubber-band
+/// resistance when dragging past the first or last tab (`0.0`).
+pub fn pager_edge_translate_x(
+    drag_x: &AnimatedValue,
+    has_prev: &AnimatedValue,
+    has_next: &AnimatedValue,
+) -> AnimatedNode {
+    let clamp = Interpolation {
+        extrapolate_left: Extrapolate::Clamp,
+        extrapolate_right: Extrapolate::Clamp,
+        easing: Easing::Linear,
+    };
+    let pos_raw = drag_x.interpolate_with(&[0.0, 10_000.0], AnimationOutput::Numbers(vec![0.0, 10_000.0]), clamp);
+    let pos_rubber = drag_x.interpolate_with(&EDGE_PULL, AnimationOutput::Numbers(EDGE_STRETCH.to_vec()), clamp);
+    let neg_raw = drag_x.interpolate_with(&[-10_000.0, 0.0], AnimationOutput::Numbers(vec![-10_000.0, 0.0]), clamp);
+    let neg_rubber =
+        drag_x.interpolate_with(&EDGE_PULL_NEG, AnimationOutput::Numbers(EDGE_STRETCH_NEG.to_vec()), clamp);
+    let no_prev = has_prev.interpolate(&[0.0, 1.0], &[1.0, 0.0]);
+    let no_next = has_next.interpolate(&[0.0, 1.0], &[1.0, 0.0]);
+    pos_raw.mul(has_prev).add(&pos_rubber.mul(&no_prev)).add(&neg_raw.mul(has_next)).add(&neg_rubber.mul(&no_next))
+}
 
 struct DockMetrics {
     height: f32,
@@ -431,6 +459,19 @@ pub fn terminal_minimap_hud(
     highlighted: impl Fn() -> usize + Copy + 'static,
     visible: impl Fn() -> bool + Copy + 'static,
 ) -> View {
+    terminal_minimap_hud_at(items, highlighted, visible, || 10.0, 10.0)
+}
+
+/// Variant of [`terminal_minimap_hud`] with configurable top/right offsets so callers with a pane
+/// header or top-right action cluster can anchor the HUD cleanly beneath those controls without
+/// overlap or vertical jumps across tabs.
+pub fn terminal_minimap_hud_at(
+    items: impl Fn() -> Vec<TerminalDockTab> + Copy + 'static,
+    highlighted: impl Fn() -> usize + Copy + 'static,
+    visible: impl Fn() -> bool + Copy + 'static,
+    top_offset: impl Fn() -> f32 + Copy + 'static,
+    right_offset: f32,
+) -> View {
     let want = computed(move || items().len() > 1 && visible());
     let hud_motion = motion();
     let mounted = signal(false);
@@ -546,8 +587,8 @@ pub fn terminal_minimap_hud(
 
     view()
         .absolute()
-        .top(px(10.0))
-        .right(px(10.0))
+        .top(move || px(top_offset()))
+        .right(px(right_offset))
         .pointer_events(PointerEvents::None)
         .accessibility_elements_hidden(true)
         .style_when(move || !mounted.get(), |s| s.hidden())

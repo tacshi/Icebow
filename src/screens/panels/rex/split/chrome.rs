@@ -3,7 +3,7 @@
 
 use std::rc::Rc;
 
-use nsh_base::theme;
+use nsh_base::{MenuButtonItem, theme};
 use nsh_core::prelude::*;
 
 use super::{
@@ -14,7 +14,7 @@ use crate::{
     keybindings::{ActionId, NavZone},
     ui::{
         Corner, INSTANT, Icon, NavFocusable, STRONG, Size, Type, Variant, action_tooltip, button, corner, icon,
-        icon_of, label, sized_icon_button, small_icon_button,
+        icon_of, label, sized_icon_button, small_icon_button, system_menu,
     },
 };
 
@@ -175,6 +175,8 @@ pub(in crate::screens::panels::rex) struct PaneHeaderActions {
     pub is_floating: Rc<dyn Fn() -> bool>,
     pub can_float: Rc<dyn Fn() -> bool>,
     pub can_zoom: Rc<dyn Fn() -> bool>,
+    pub on_copy: Rc<dyn Fn()>,
+    pub on_add_window: Rc<dyn Fn()>,
     pub on_continue: Rc<dyn Fn()>,
     pub on_reconnect: Rc<dyn Fn()>,
     pub on_split_right: Rc<dyn Fn()>,
@@ -185,14 +187,14 @@ pub(in crate::screens::panels::rex) struct PaneHeaderActions {
     pub on_close: Rc<dyn Fn()>,
 }
 
-/// Trailing action buttons inside each split, zoomed, or floating Rex pane header.
+/// Trailing action buttons inside every Rex pane header (single, split, zoomed, or floating).
 ///
-/// Follows the same order as the desktop single-pane context strip:
-/// `[Continue?] [Refresh] | [Split right] [Split down] [Float] [Zoom] [Close]`
+/// Desktop order: `[Continue?] [Refresh] | [Split right] [Split down] [Float] [Zoom] [Close]`
 /// (or `[Continue?] [Refresh] | [Minimize] [Dock] [Close]` on floating panes, and
 /// `[Continue?] [Refresh] | [Restore split] [Close]` when zoomed).
-/// On iPad, the top context strip hides once split/zoomed (moving `+` to the bottom dock) and
-/// the pane header stays focused on touch-sized layout controls (`36pt` visual / `44pt` hit slop).
+/// iPad order: `[••• (Copy, Continue, New tab, Reconnect)] [Split right] [Split down] [Float] [Zoom] [Close]`
+/// using touch-sized controls (`36pt` visual / `44pt` hit slop) so single and split tabs expose
+/// identical tools in the exact same positions.
 pub(in crate::screens::panels::rex) fn pane_actions_view(
     is_zoomed: impl Fn() -> bool + Copy + 'static,
     is_focused: impl Fn() -> bool + Copy + 'static,
@@ -256,6 +258,49 @@ pub(in crate::screens::panels::rex) fn pane_actions_view(
                 )
         });
 
+        let mobile_pane_more = (!is_desktop()).then(|| {
+            let loading = a.loading.clone();
+            let adding = a.adding.clone();
+            let on_copy = a.on_copy.clone();
+            let on_continue = a.on_continue.clone();
+            let on_add_window = a.on_add_window.clone();
+            let on_reconnect = a.on_reconnect.clone();
+            let block_id = a.block_id.clone();
+            let trigger = view()
+                .size(px(pane_action_btn_size()))
+                .hit_slop(EdgeInsets::all(px(pane_action_btn_slop())))
+                .items_center()
+                .justify_center()
+                .rounded(|| corner(Corner::Small))
+                .text_color(|| theme().muted_foreground)
+                .child(icon_of(|| Icon::More, pane_action_icon_size()));
+            system_menu(
+                || "Pane actions".into(),
+                move || {
+                    vec![MenuButtonItem::section(
+                        "Actions",
+                        vec![
+                            MenuButtonItem::new("act:copy", "Copy output").icon("doc.on.doc"),
+                            MenuButtonItem::new("act:continue", "Continue in Alton").icon("arrow.up.right.square"),
+                            MenuButtonItem::new("act:add", "New tab").icon("plus").disabled(adding()),
+                            MenuButtonItem::new("act:reconnect", "Reconnect terminal stream")
+                                .icon("arrow.clockwise")
+                                .disabled(loading()),
+                        ],
+                    )]
+                },
+                move |picked| match picked {
+                    "act:copy" => on_copy(),
+                    "act:continue" => on_continue(),
+                    "act:add" => on_add_window(),
+                    "act:reconnect" => on_reconnect(),
+                    _ => {}
+                },
+                trigger,
+            )
+            .test_id(&format!("rex-pane-more-{block_id}"))
+        });
+
         let on_float = a.on_float.clone();
         let on_minimize = a.on_minimize.clone();
         let on_zoom = a.on_zoom.clone();
@@ -280,6 +325,7 @@ pub(in crate::screens::panels::rex) fn pane_actions_view(
                 .ease_out()
                 .style_when(move || !is_focused(), |s| s.opacity(0.65).group_hover(|g| g.opacity(1.0)))
                 .child(desktop_pane_tools)
+                .child(mobile_pane_more)
                 .child(
                     pane_header_icon_button(Icon::Minus, || "Minimize floating pane".into())
                         .test_id(&format!("rex-pane-minimize-{block_id}"))
@@ -328,6 +374,7 @@ pub(in crate::screens::panels::rex) fn pane_actions_view(
                 .gap(px(btn_gap))
                 .flex_shrink_0()
                 .child(desktop_pane_tools)
+                .child(mobile_pane_more)
                 .child(
                     pane_header_icon_button(
                         Icon::Shrink,
@@ -385,6 +432,7 @@ pub(in crate::screens::panels::rex) fn pane_actions_view(
                     },
                 )
                 .child(desktop_pane_tools)
+                .child(mobile_pane_more)
                 .child(
                     pane_header_icon_button(
                         Icon::SideBySide,

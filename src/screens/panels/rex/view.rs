@@ -20,7 +20,10 @@ use super::{
     fallback_after_window_close,
     prompt::{BlockedBannerState, BlockedMode, BlockedPromptStabilizer, PromptAction, encode_prompt_action},
     session_panes, session_windows,
-    split::{StageDragLock, bind_terminal_autofocus as bind_autofocus, empty_state_with_action, rex_split_stage},
+    split::{
+        SPLIT_GUTTER, StageDragLock, bind_terminal_autofocus as bind_autofocus, empty_state_with_action,
+        pane_head_height, rex_split_stage,
+    },
 };
 #[cfg(test)]
 pub(super) use super::{
@@ -35,11 +38,11 @@ use crate::{
     keybindings::{ActionId, NavZone},
     screens::terminal::keys,
     ui::{
-        Corner, INSTANT, Icon, Ink, MinimapPulse, NavFocusable, STRONG, Size, SwipeRule, TerminalDockTab,
-        TerminalMiniPane, Type, Variant, action_tooltip, button, compact, corner, hint_on, icon, icon_of,
-        icon_text_button, ink, label, panes, path_line, small, small_icon_button, small_icon_button_of,
-        swipe_committed, swipe_exit, swipe_spring, system_menu, terminal_minimap_hud, terminal_tab_dock,
-        terminal_tab_switcher,
+        Corner, INSTANT, Icon, Ink, MinimapPulse, NavFocusable, PAGER_EDGE_CLAMP, STRONG, Size, SwipeRule,
+        TerminalDockTab, TerminalMiniPane, Type, Variant, action_tooltip, button, compact, corner, hint_on, icon,
+        icon_of, icon_text_button, ink, label, pager_edge_translate_x, panes, path_line, small, small_icon_button,
+        small_icon_button_of, swipe_committed, swipe_exit, swipe_spring, system_menu, terminal_minimap_hud,
+        terminal_minimap_hud_at, terminal_tab_dock,
     },
 };
 
@@ -576,6 +579,7 @@ fn detail_session(desk: Desk, host: Host, open: Open, initial_target: RexTarget)
 
     let terminal_workspace = if use_split_stage {
         let stage_drag = StageDragLock::new();
+        let pager_dragging = signal(false);
         let stage = rex_split_stage(
             desk,
             host,
@@ -587,7 +591,9 @@ fn detail_session(desk: Desk, host: Host, open: Open, initial_target: RexTarget)
             modifiers,
             term_refs,
             stage_drag,
+            pager_dragging,
             quiet_current_blocked,
+            do_add_window.clone(),
             do_split_pane,
             do_close_pane,
             do_zoom_pane,
@@ -608,6 +614,7 @@ fn detail_session(desk: Desk, host: Host, open: Open, initial_target: RexTarget)
                 surface_ref,
                 surface_focused,
                 stage_drag,
+                pager_dragging,
                 stage,
             )
         } else {
@@ -647,37 +654,24 @@ fn detail_session(desk: Desk, host: Host, open: Open, initial_target: RexTarget)
         let on_active = move |_| peek_map.with(|m| m.pulse());
         let on_add = move || add_fn.with(|f| f());
         dynamic(move || {
-            let multiple = windows_dock_tabs.with(Vec::len) > 1;
-            let strip_hidden = active_window_memo.with(|w| w.panes.len() > 1 || w.zoomed_block_id.is_some());
             let typing = keys::soft_keyboard_visible();
             if typing {
                 return None;
             }
-            if strip_hidden {
-                // Once split/zoomed on iPad, the top context strip hides like desktop so the
-                // bottom floating dock carries both the tab switcher pill and `+` new-tab button.
-                Some(terminal_tab_dock(
-                    move || windows_dock_tabs.get(),
-                    move || active_win_idx.get(),
-                    move || adding_pane.get(),
-                    "Session windows",
-                    "New tab",
-                    "rex-pane-add",
-                    on_select,
-                    on_active,
-                    on_add,
-                ))
-            } else if multiple {
-                Some(terminal_tab_switcher(
-                    move || windows_dock_tabs.get(),
-                    move || active_win_idx.get(),
-                    "Session windows",
-                    on_select,
-                    on_active,
-                ))
-            } else {
-                None
-            }
+            // Always keep the unified bottom dock (`[ >_  >_ ] (+)` for 2+ tabs, `(+)` for 1 tab)
+            // across single, split, and zoomed tabs so `+` never teleports and the tab pill never
+            // shifts horizontally when swiping between tabs.
+            Some(terminal_tab_dock(
+                move || windows_dock_tabs.get(),
+                move || active_win_idx.get(),
+                move || adding_pane.get(),
+                "Session windows",
+                "New tab",
+                "rex-pane-add",
+                on_select,
+                on_active,
+                on_add,
+            ))
         })
     });
 
@@ -722,7 +716,7 @@ pub(super) fn resolve_swipe_tab_step(
 }
 
 /// Wraps the iPad/tablet split-pane stage with horizontal swipe-to-switch-tabs and the transient
-/// spatial minimap HUD (matching phone Rex and Stage Terminal).
+/// spatial minimap HUD (anchored cleanly below the unified pane header with zero overlap).
 #[allow(clippy::too_many_arguments)]
 fn tablet_split_pager(
     desk: Desk,
@@ -735,21 +729,40 @@ fn tablet_split_pager(
     surface_ref: ElementRef,
     surface_focused: Signal<bool>,
     stage_drag: StageDragLock,
+    pager_dragging: Signal<bool>,
     stage: View,
 ) -> View {
     let drag_x = animated_value(0.0);
+    let has_prev = animated_value(0.0);
+    let has_next = animated_value(0.0);
+    effect(move || {
+        let count = session_windows_memo.with(Vec::len);
+        let idx = active_win_idx.get();
+        has_prev.set(if idx > 0 { 1.0 } else { 0.0 });
+        has_next.set(if idx + 1 < count { 1.0 } else { 0.0 });
+    });
+    let translate_x = pager_edge_translate_x(&drag_x, &has_prev, &has_next);
+
     let settling = signal(false);
     let preview_index = signal(Option::<usize>::None);
     let surface_width = signal(820.0_f32);
+    let pan_started = Rc::new(Cell::new(false));
+    let settle_gen = Rc::new(Cell::new(0_u64));
 
-    let minimap_overlay = terminal_minimap_hud(
+    let minimap_top = move || SPLIT_GUTTER / 2.0 + pane_head_height() + 10.0;
+    let minimap_right = SPLIT_GUTTER / 2.0 + 10.0;
+    let minimap_overlay = terminal_minimap_hud_at(
         move || windows_dock_tabs.get(),
         move || preview_index.get().unwrap_or_else(|| active_win_idx.get()),
         move || minimap.is_visible(),
+        minimap_top,
+        minimap_right,
     );
 
     let start_map = minimap;
     let end_map = minimap;
+    let pan_started_on_start = pan_started.clone();
+    let pan_started_on_end = pan_started;
     view()
         .element_ref(&surface_ref)
         .relative()
@@ -757,7 +770,7 @@ fn tablet_split_pager(
         .min_w(px(0.0))
         .min_h(px(0.0))
         .overflow_hidden()
-        .bg(|| theme().background)
+        .bg(|| theme().muted.opacity(0.45))
         .test_id("rex-terminal-pager")
         .on_layout(move |bounds: &Bounds<Points>| {
             if bounds.size.width.0 > 0.0 && (surface_width.get_untracked() - bounds.size.width.0).abs() > 0.5 {
@@ -769,18 +782,25 @@ fn tablet_split_pager(
         .pan_enabled(move || !settling.get() && !stage_drag.active() && session_windows_memo.with(Vec::len) > 1)
         .on_pan_start(move |event: &PanEvent| {
             if event.origin.x.0 <= 24.0 || settling.get_untracked() || stage_drag.active_untracked() {
+                pan_started_on_start.set(false);
                 return;
             }
+            pan_started_on_start.set(true);
+            pager_dragging.set(true);
             start_map.set_dragging(true);
         })
         .on_pan_end(move |event: &PanEvent| {
+            let was_started = pan_started_on_end.replace(false);
             if settling.get_untracked() {
                 return;
             }
-            if stage_drag.active_untracked() {
+            if !was_started || stage_drag.active_untracked() {
                 drag_x.set(0.0);
                 preview_index.set(None);
-                end_map.set_dragging(false);
+                pager_dragging.set(false);
+                if was_started {
+                    end_map.set_dragging(false);
+                }
                 return;
             }
             let dx = event.value_x.unwrap_or(event.translation.x.0);
@@ -806,43 +826,59 @@ fn tablet_split_pager(
                     let keep_focus = surface_focused.get_untracked();
                     batch(|| {
                         drag_x.set(0.0);
+                        pager_dragging.set(false);
                         preview_index.set(None);
                         end_map.set_dragging(false);
                         open.switch_pane(desk, host, next_target, keep_focus);
                     });
                 } else {
                     settling.set(true);
+                    let token = settle_gen.get().wrapping_add(1);
+                    settle_gen.set(token);
+                    let gen_check = settle_gen.clone();
                     let (ms, easing) =
                         swipe_exit(dx.abs(), event.velocity_x.abs(), width, SwipeRule::HORIZONTAL_TAB.flick_velocity);
                     let settle_map = end_map;
                     spawn(async move {
                         let _ = drag_x.timing(dest_x, ms, easing).await;
                         let keep_focus = surface_focused.get_untracked();
+                        let still_valid = gen_check.get() == token && active_win_idx.get_untracked() == current;
                         batch(|| {
                             drag_x.set(0.0);
+                            pager_dragging.set(false);
                             settling.set(false);
                             preview_index.set(None);
                             settle_map.set_dragging(false);
-                            open.switch_pane(desk, host, next_target, keep_focus);
+                            if still_valid {
+                                open.switch_pane(desk, host, next_target, keep_focus);
+                            }
                         });
                     });
                 }
             } else if reduce_motion() || dx.abs() <= 1.0 {
                 drag_x.set(0.0);
+                pager_dragging.set(false);
                 preview_index.set(None);
                 end_map.set_dragging(false);
             } else {
                 settling.set(true);
+                let overscrolled = (dx > 0.0 && current == 0) || (dx < 0.0 && current + 1 >= windows.len());
+                if overscrolled && dx.abs() > PAGER_EDGE_CLAMP {
+                    drag_x.set(dx.clamp(-PAGER_EDGE_CLAMP, PAGER_EDGE_CLAMP));
+                }
                 let velocity = event.velocity_x;
                 spawn(async move {
                     let _ = drag_x.spring(0.0, swipe_spring(velocity)).await;
-                    settling.set(false);
-                    preview_index.set(None);
-                    end_map.set_dragging(false);
+                    batch(|| {
+                        pager_dragging.set(false);
+                        settling.set(false);
+                        preview_index.set(None);
+                        end_map.set_dragging(false);
+                    });
                 });
             }
         })
-        .child(view().flex_1().min_w(px(0.0)).min_h(px(0.0)).bind_translate_x(&drag_x).child(stage))
+        .child(view().flex_1().min_w(px(0.0)).min_h(px(0.0)).bind_translate_x(&translate_x).child(stage))
         .child(minimap_overlay)
 }
 
@@ -898,9 +934,19 @@ fn mobile_single_pane_pager(
 
     let minimap = MinimapPulse::new();
     let drag_x = animated_value(0.0);
+    let has_prev = animated_value(0.0);
+    let has_next = animated_value(0.0);
+    effect(move || {
+        let count = session_tabs_memo.with(Vec::len);
+        let idx = active_index.get();
+        has_prev.set(if idx > 0 { 1.0 } else { 0.0 });
+        has_next.set(if idx + 1 < count { 1.0 } else { 0.0 });
+    });
+    let translate_x = pager_edge_translate_x(&drag_x, &has_prev, &has_next);
     let settling = signal(false);
     let preview_index = signal(Option::<usize>::None);
     let surface_width = signal(360.0_f32);
+    let pan_started = Rc::new(Cell::new(false));
 
     {
         let pulse_map = minimap;
@@ -1098,6 +1144,8 @@ fn mobile_single_pane_pager(
 
     let start_map = minimap;
     let end_map = minimap;
+    let pan_started_on_start = pan_started.clone();
+    let pan_started_on_end = pan_started;
     let terminal_surface = view()
         .element_ref(&surface_ref)
         .relative()
@@ -1118,12 +1166,20 @@ fn mobile_single_pane_pager(
         .pan_enabled(move || !settling.get() && session_tabs_memo.with(Vec::len) > 1)
         .on_pan_start(move |event: &PanEvent| {
             if event.origin.x.0 <= 24.0 || settling.get_untracked() {
+                pan_started_on_start.set(false);
                 return;
             }
+            pan_started_on_start.set(true);
             start_map.set_dragging(true);
         })
         .on_pan_end(move |event: &PanEvent| {
+            let was_started = pan_started_on_end.replace(false);
             if settling.get_untracked() {
+                return;
+            }
+            if !was_started {
+                drag_x.set(0.0);
+                preview_index.set(None);
                 return;
             }
             let dx = event.value_x.unwrap_or(event.translation.x.0);
@@ -1160,12 +1216,15 @@ fn mobile_single_pane_pager(
                     spawn(async move {
                         let _ = drag_x.timing(dest_x, ms, easing).await;
                         let keep_focus = surface_focused.get_untracked();
+                        let still_same = active_index.get_untracked() == current;
                         batch(|| {
                             drag_x.set(0.0);
                             settling.set(false);
                             preview_index.set(None);
                             settle_map.set_dragging(false);
-                            open.switch_pane(desk, host, next_pane.target, keep_focus);
+                            if still_same {
+                                open.switch_pane(desk, host, next_pane.target, keep_focus);
+                            }
                         });
                     });
                 }
@@ -1175,6 +1234,10 @@ fn mobile_single_pane_pager(
                 end_map.set_dragging(false);
             } else {
                 settling.set(true);
+                let overscrolled = (dx > 0.0 && current == 0) || (dx < 0.0 && current + 1 >= panes.len());
+                if overscrolled && dx.abs() > PAGER_EDGE_CLAMP {
+                    drag_x.set(dx.clamp(-PAGER_EDGE_CLAMP, PAGER_EDGE_CLAMP));
+                }
                 let velocity = event.velocity_x;
                 spawn(async move {
                     let _ = drag_x.spring(0.0, swipe_spring(velocity)).await;
@@ -1184,7 +1247,7 @@ fn mobile_single_pane_pager(
                 });
             }
         })
-        .child(view().flex_1().min_w(px(0.0)).min_h(px(0.0)).bind_translate_x(&drag_x).child(active_terminal))
+        .child(view().flex_1().min_w(px(0.0)).min_h(px(0.0)).bind_translate_x(&translate_x).child(active_terminal))
         .child(minimap_overlay);
 
     let peek_map = stored(minimap);
@@ -1586,12 +1649,12 @@ pub(super) fn pane_shows_continue_button(
     alton_proto::is_rex_agent_pane(None, Some(target.block_label.as_str()), None, None)
 }
 
-/// Desktop and multi-pane tablet (`split_stage`) hide the top context strip once the active
-/// window is split or zoomed because each pane header carries its own title/path and layout
-/// controls (Split, Float, Zoom, Close). Narrow phone layouts keep the strip because they always
-/// render a single-pane pager.
-pub(super) fn should_show_context_strip(split_stage: bool, is_split: bool, is_zoomed: bool) -> bool {
-    !split_stage || (!is_split && !is_zoomed)
+/// Desktop and multi-pane tablet (`split_stage`) always render each pane's unified header inside
+/// the split stage so single panes, split panes, and zoomed panes keep identical titlebar height,
+/// top gap, and tool placement. Narrow phone layouts keep the top context strip because they
+/// always render a single-pane pager without pane headers.
+pub(super) fn should_show_context_strip(split_stage: bool, _is_split: bool, _is_zoomed: bool) -> bool {
+    !split_stage
 }
 
 #[allow(clippy::too_many_arguments)]
