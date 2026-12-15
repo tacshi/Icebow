@@ -271,14 +271,7 @@ pub fn live_screen(ink: Ink, size: f32) -> View {
 
 const CRISP_RING_TRACK_SVG: &str = r#"<circle cx="12" cy="12" r="9"/>"#;
 
-fn ring_with(color: impl Fn() -> AdaptiveColor + Copy + 'static, size: f32) -> View {
-    let slot = view()
-        .relative()
-        .size(px(size))
-        .flex_shrink_0()
-        .items_center()
-        .justify_center()
-        .accessibility_elements_hidden(true);
+fn ring_slot(color: impl Fn() -> AdaptiveColor + Copy + 'static, size: f32) -> View {
     let track = view()
         .absolute()
         .inset_0()
@@ -286,12 +279,46 @@ fn ring_with(color: impl Fn() -> AdaptiveColor + Copy + 'static, size: f32) -> V
         .justify_center()
         .text_color(move || color().opacity(0.22))
         .child(svg_layer(CRISP_RING_TRACK_SVG, size));
+    view()
+        .relative()
+        .size(px(size))
+        .flex_shrink_0()
+        .items_center()
+        .justify_center()
+        .accessibility_elements_hidden(true)
+        .child(track)
+}
+
+pub(super) fn ring_with(color: impl Fn() -> AdaptiveColor + Copy + 'static, size: f32) -> View {
+    let slot = ring_slot(color, size);
     if reduce_motion() {
-        return slot.child(track).child(view().size(px(size)).text_color(color).child(icon(Icon::Arc, size)));
+        return slot.child(view().size(px(size)).text_color(color).child(icon(Icon::Arc, size)));
     }
     let spin = motion();
     let _ = spin.play(MotionPreset::Spin);
-    slot.child(track).child(view().bind_motion(&spin).size(px(size)).text_color(color).child(icon(Icon::Arc, size)))
+    slot.child(view().bind_motion(&spin).size(px(size)).text_color(color).child(icon(Icon::Arc, size)))
+}
+
+/// Like [`ring_with`], starting and stopping the spin with `active` so rings mounted inside a
+/// hidden tab neither tick offscreen nor miss starting when the tab is shown.
+pub(super) fn ring_when(
+    color: impl Fn() -> AdaptiveColor + Copy + 'static,
+    size: f32,
+    active: impl Fn() -> bool + Copy + 'static,
+) -> View {
+    let slot = ring_slot(color, size);
+    if reduce_motion() {
+        return slot.child(view().size(px(size)).text_color(color).child(icon(Icon::Arc, size)));
+    }
+    let spin = motion();
+    effect(move || {
+        if active() {
+            let _ = spin.play(MotionPreset::Spin);
+        } else {
+            spin.stop();
+        }
+    });
+    slot.child(view().bind_motion(&spin).size(px(size)).text_color(color).child(icon(Icon::Arc, size)))
 }
 
 /// Crisp `1.75px`-stroke rotating ring indicator (faint track + spinning `Icon::Arc`), used for

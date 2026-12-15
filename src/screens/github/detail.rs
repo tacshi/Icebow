@@ -22,7 +22,7 @@ use crate::{
         SwipeRule, Type, Variant, action_button, button, gh_badge, gh_check_log_row, gh_check_row, gh_comment_card,
         gh_comment_composer, gh_detail_foot, gh_detail_head, gh_detail_tabs, gh_detail_tabs_in_stage,
         gh_file_diff_card, gh_merge_summary, gh_meta_pill, gh_review_thread_card, gh_section_toggle, gh_session_link,
-        gh_state, gh_status, label, pick, swipe_committed, words_rise,
+        gh_state, gh_status, gh_status_when, label, pick, swipe_committed, words_rise,
     },
 };
 
@@ -296,7 +296,7 @@ fn review_thread_card(host: Host, now_ms: f64, thread: &ReviewThread) -> View {
     gh_review_thread_card(thread.path.clone(), thread.line, thread.resolved, entries)
 }
 
-fn checks_summary_status(checks: &[CheckItem]) -> View {
+fn checks_summary_status(checks: &[CheckItem], active: impl Fn() -> bool + Copy + 'static) -> View {
     let total = checks.len();
     let failed = checks.iter().filter(|c| check_sort_rank(c) == 0).count();
     let awaiting = checks.iter().filter(|c| check_sort_rank(c) == 1).count();
@@ -315,7 +315,7 @@ fn checks_summary_status(checks: &[CheckItem]) -> View {
         gh_status(Icon::Eye, GitHubTone::Warning, format!("{awaiting} {noun} awaiting approval"), None)
     } else if running > 0 {
         let noun = if running == 1 { "check" } else { "checks" };
-        gh_status(Icon::Arc, GitHubTone::Warning, format!("{running} of {total} {noun} running"), None)
+        gh_status_when(Icon::Arc, GitHubTone::Warning, format!("{running} of {total} {noun} running"), None, active)
     } else if passed > 0 {
         let noun = if total == 1 { "check" } else { "checks" };
         gh_status(Icon::Check, GitHubTone::Success, format!("All {total} {noun} passed"), None)
@@ -325,16 +325,20 @@ fn checks_summary_status(checks: &[CheckItem]) -> View {
     }
 }
 
-fn check_tone(item: &CheckItem) -> (GitHubTone, String) {
+pub(super) fn check_presentation(item: &CheckItem) -> (Icon, GitHubTone, String) {
     if item.awaiting_approval {
-        return (GitHubTone::Warning, "Awaiting approval".to_owned());
+        return (Icon::Eye, GitHubTone::Warning, "Awaiting approval".to_owned());
     }
     match item.conclusion.as_str() {
-        "failure" | "timed_out" | "startup_failure" | "error" => (GitHubTone::Danger, "Failed".to_owned()),
-        "success" => (GitHubTone::Success, "Passed".to_owned()),
-        "skipped" | "neutral" | "cancelled" => (GitHubTone::Neutral, item.conclusion.clone()),
-        _ if item.status != "completed" && !item.status.is_empty() => (GitHubTone::Warning, "Running".to_owned()),
-        _ => (GitHubTone::Neutral, item.status.clone()),
+        "failure" | "timed_out" | "startup_failure" | "error" => {
+            (Icon::Conflict, GitHubTone::Danger, "Failed".to_owned())
+        }
+        "success" => (Icon::Check, GitHubTone::Success, "Passed".to_owned()),
+        "skipped" | "neutral" | "cancelled" => (Icon::Minus, GitHubTone::Neutral, item.conclusion.clone()),
+        _ if item.status != "completed" && !item.status.is_empty() => {
+            (Icon::Arc, GitHubTone::Warning, "Running".to_owned())
+        }
+        _ => (Icon::Minus, GitHubTone::Neutral, item.status.clone()),
     }
 }
 
@@ -717,69 +721,64 @@ fn pull_detail_view(host: Host, mode: DetailMode, project: ProjectId, detail: Pu
         },
     );
 
-    let checks_body = focus_scope(
-        zone,
-        move || active_tab.get() == "checks",
-        false,
-        None,
-        move || {
-            if sorted_checks.is_empty() {
-                detail_column(mode, view().child(quiet("No checks reported for this pull request.")))
-            } else {
-                let summary = checks_summary_status(&sorted_checks);
-                let rows: Vec<AnyElement> = sorted_checks
-                    .iter()
-                    .map(|c| {
-                        let (tone, state) = check_tone(c);
-                        if tone == GitHubTone::Danger {
-                            let expanded = signal(false);
-                            let key = stored((head_sha.clone(), c.name.clone(), c.url.clone()));
-                            let proj = stored(checks_project.clone());
-                            let log_state = move || {
-                                key.with(|k| {
-                                    host.github().with(|g| {
-                                        if let Some(text) = g.check_logs.get(k) {
-                                            GhCheckLogState::Loaded(SharedString::from(text.clone()))
-                                        } else if g.check_log_loading.as_ref() == Some(k) {
-                                            GhCheckLogState::Loading
-                                        } else if let Some(err) = g.check_log_errors.get(k) {
-                                            GhCheckLogState::Error(SharedString::from(err.clone()))
-                                        } else {
-                                            GhCheckLogState::Idle
-                                        }
-                                    })
+    let checks_active = move || active_tab.get() == "checks";
+    let checks_body = focus_scope(zone, checks_active, false, None, move || {
+        if sorted_checks.is_empty() {
+            detail_column(mode, view().child(quiet("No checks reported for this pull request.")))
+        } else {
+            let summary = checks_summary_status(&sorted_checks, checks_active);
+            let rows: Vec<AnyElement> = sorted_checks
+                .iter()
+                .map(|c| {
+                    let (glyph, tone, state) = check_presentation(c);
+                    if tone == GitHubTone::Danger {
+                        let expanded = signal(false);
+                        let key = stored((head_sha.clone(), c.name.clone(), c.url.clone()));
+                        let proj = stored(checks_project.clone());
+                        let log_state = move || {
+                            key.with(|k| {
+                                host.github().with(|g| {
+                                    if let Some(text) = g.check_logs.get(k) {
+                                        GhCheckLogState::Loaded(SharedString::from(text.clone()))
+                                    } else if g.check_log_loading.as_ref() == Some(k) {
+                                        GhCheckLogState::Loading
+                                    } else if let Some(err) = g.check_log_errors.get(k) {
+                                        GhCheckLogState::Error(SharedString::from(err.clone()))
+                                    } else {
+                                        GhCheckLogState::Idle
+                                    }
                                 })
-                            };
-                            let fetch = move || {
-                                let (commit, check, url) = key.get();
-                                request_check_log(host, proj.get(), commit, check, url);
-                            };
-                            let on_toggle = move || {
-                                let opening = !expanded.get_untracked();
-                                expanded.set(opening);
-                                if opening && matches!(untracked(log_state), GhCheckLogState::Idle) {
-                                    fetch();
-                                }
-                            };
-                            gh_check_log_row(
-                                c.name.clone(),
-                                state,
-                                c.url.clone(),
-                                move || expanded.get(),
-                                log_state,
-                                on_toggle,
-                                fetch,
-                            )
-                            .into_element()
-                        } else {
-                            gh_check_row(c.name.clone(), state, tone, c.url.clone()).into_element()
-                        }
-                    })
-                    .collect();
-                detail_column(mode, view().gap_3().child(summary).child(view().gap_1().children(rows)))
-            }
-        },
-    );
+                            })
+                        };
+                        let fetch = move || {
+                            let (commit, check, url) = key.get();
+                            request_check_log(host, proj.get(), commit, check, url);
+                        };
+                        let on_toggle = move || {
+                            let opening = !expanded.get_untracked();
+                            expanded.set(opening);
+                            if opening && matches!(untracked(log_state), GhCheckLogState::Idle) {
+                                fetch();
+                            }
+                        };
+                        gh_check_log_row(
+                            c.name.clone(),
+                            state,
+                            c.url.clone(),
+                            move || expanded.get(),
+                            log_state,
+                            on_toggle,
+                            fetch,
+                        )
+                        .into_element()
+                    } else {
+                        gh_check_row(glyph, c.name.clone(), state, tone, c.url.clone(), checks_active).into_element()
+                    }
+                })
+                .collect();
+            detail_column(mode, view().gap_3().child(summary).child(view().gap_1().children(rows)))
+        }
+    });
 
     let files_body = focus_scope(
         zone,
