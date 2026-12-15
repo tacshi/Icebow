@@ -157,7 +157,8 @@ impl Host {
             self.reset_tunnel_watch_streaks();
             self.reset_transient_on_disconnect();
         }
-        self.link.set(link);
+        self.link.set(link.clone());
+        self.shells.link_changed(&link);
         if back || let_go || !retrying {
             self.clear_offline_grace();
         } else if prev_connected {

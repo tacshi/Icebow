@@ -995,8 +995,9 @@ impl Host {
                 let _ = heard.send(update);
             });
             let client = stored(client);
+            let link = signal(Link::Connecting);
             let host = Self {
-                shells: Shells::new(client),
+                shells: Shells::new(client, link, !elsewhere),
                 simulators: Simulators::new(client),
                 canvases: signal(Vec::new()),
                 pending_canvases: signal(Vec::new()),
@@ -1006,7 +1007,7 @@ impl Host {
                 source_items: signal(None),
                 source_query_seq: signal(0),
                 role_invoked: signal(None),
-                link: signal(Link::Connecting),
+                link,
                 offline_settled: signal(false),
                 offline_gen: stored(0),
                 offline_timer_enabled: listen,
@@ -1164,6 +1165,7 @@ impl Host {
     pub(crate) fn end(&self) {
         let Some(root) = self.root_owner.replace(None) else { return };
         self.ended.set(true);
+        self.shells.shutdown();
         self.client.with(|client| {
             client.forget();
             client.close();
@@ -1746,8 +1748,22 @@ impl Host {
     }
 
     pub(crate) fn shell_start(&self) -> Start {
-        let session = self.open.get_untracked().filter(|_| self.open_session().is_some());
-        Start { session, projects: self.chosen.get_untracked() }
+        let open = self.open_session();
+        let session = self.open.get_untracked().filter(|_| open.is_some());
+        let projects = self.chosen.get_untracked();
+        let folder = if self.elsewhere {
+            None
+        } else {
+            let session_paths = open.map(|summary| summary.project_paths).unwrap_or_default();
+            let chosen_paths: Vec<String> = self.projects.with_untracked(|known| {
+                projects
+                    .iter()
+                    .filter_map(|id| known.iter().find(|project| &project.id == id).map(|project| project.path.clone()))
+                    .collect()
+            });
+            crate::terminal::preferred_local_folder(&session_paths, &chosen_paths)
+        };
+        Start { session, projects, folder }
     }
 
     /// The open session, once the host lists it. Only a session the host knows: what acts on the
