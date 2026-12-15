@@ -1484,7 +1484,7 @@ const PART: char = '\u{1f}';
 
 /// The agent's menu as the system shows it (phones and tablets): which agent, if there are
 /// several, then a submenu of each of its settings, each one choice.
-fn agent_items(takers: &[Taker], title: &str, options: &[Choosable]) -> Vec<MenuButtonItem> {
+pub(super) fn agent_items(takers: &[Taker], title: &str, options: &[Choosable]) -> Vec<MenuButtonItem> {
     let mut items = Vec::new();
     if takers.len() > 1 {
         let agent = |taker: &Taker| {
@@ -1510,12 +1510,12 @@ fn agent_items(takers: &[Taker], title: &str, options: &[Choosable]) -> Vec<Menu
 }
 
 #[derive(Debug, PartialEq, Eq)]
-enum Picked {
+pub(super) enum Picked {
     Agent(SharedString),
     Choice(SharedString, SharedString),
 }
 
-fn picked(id: &str) -> Option<Picked> {
+pub(super) fn picked(id: &str) -> Option<Picked> {
     match id.split_once(PART)? {
         ("", agent) => Some(Picked::Agent(agent.to_owned().into())),
         (option, value) => Some(Picked::Choice(option.to_owned().into(), value.to_owned().into())),

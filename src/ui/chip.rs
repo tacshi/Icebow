@@ -115,9 +115,12 @@ pub fn where_chip(
 
 /// Clears the chosen folders inside `where_chip_group` in one tap so the next session runs as Just chat.
 fn clear_where_chip() -> ButtonElement {
+    let phone = !is_desktop() && !tokens::panes();
+    let height = if phone { tray_chip_height() } else { tokens::small() };
     nsh_base::button()
-        .h(px(tokens::small()))
-        .w(px(tokens::small() - 4.0))
+        .h(px(height))
+        .w(px(if phone { height } else { height - 4.0 }))
+        .when(phone, |b| b.hit_slop(tray_chip_hit_slop(height)))
         .flex_shrink_0()
         .items_center()
         .justify_center()
@@ -381,8 +384,11 @@ fn menu_chip<D>(
     body: impl IntoChild<D>,
     spoken: impl Fn() -> SharedString + 'static,
 ) -> ButtonElement {
+    let phone = !is_desktop() && !tokens::panes();
+    let height = if phone { tray_chip_height() } else { tokens::small() };
     nsh_base::button()
-        .h(px(tokens::small()))
+        .h(px(height))
+        .when(phone, |b| b.hit_slop(tray_chip_hit_slop(height)))
         .flex_row()
         .flex_shrink(1.0)
         .min_w(px(0.0))
@@ -407,10 +413,13 @@ pub fn worktree_check(
     checked: impl Fn() -> bool + Copy + 'static,
     on_change: impl Fn(bool) + 'static,
 ) -> impl IntoElement {
+    let phone = !is_desktop() && !tokens::panes();
+    let height = if phone { tray_chip_height() } else { tokens::small() };
     nsh_base::checkbox()
         .checked(checked)
         .on_change(move |apart: &bool| on_change(*apart))
-        .h(px(tokens::small()))
+        .h(px(height))
+        .when(phone, |c| c.hit_slop(tray_chip_hit_slop(height)))
         .flex_row()
         .flex_shrink_0()
         .items_center()
@@ -472,6 +481,53 @@ pub fn check_option(
         })
         .indicator(when(checked, || view().text_color(|| theme().primary_foreground).child(icon(Icon::Check, 11.0))))
         .child(label(title, Type::Step).number_of_lines(1))
+}
+
+/// Quiet single-line subtitle for the phone session navigation bar showing where the session
+/// runs (host, project, and branch, with the branch yielding first when space is tight).
+pub fn place_subtitle(
+    computer: impl Fn() -> Option<SharedString> + Copy + 'static,
+    names: impl Fn() -> Vec<SharedString> + Copy + 'static,
+    branch: impl Fn() -> Option<SharedString> + Copy + 'static,
+) -> View {
+    let says = move || place_mark_spoken(computer(), &names(), branch());
+    let checked_out = when(
+        move || branch().is_some(),
+        move || {
+            view()
+                .flex_row()
+                .flex_shrink(2.0)
+                .min_w(px(0.0))
+                .items_center()
+                .gap_0p5()
+                .child(icon(Icon::Branch, 10.0).flex_shrink_0())
+                .child(
+                    label(move || branch().unwrap_or_default(), Type::Micro)
+                        .number_of_lines(1)
+                        .flex_shrink(1.0)
+                        .min_w(px(0.0))
+                        .max_w(px(110.0)),
+                )
+        },
+    );
+    view()
+        .test_id("session-bar-subtitle")
+        .flex_row()
+        .flex_shrink(1.0)
+        .min_w(px(0.0))
+        .items_center()
+        .gap_1()
+        .text_color(|| theme().muted_foreground)
+        .accessible(true)
+        .label(says)
+        .child(
+            label(move || on(computer(), chosen(&names())), Type::Micro)
+                .number_of_lines(1)
+                .flex_shrink(1.0)
+                .min_w(px(0.0))
+                .max_w(px(150.0)),
+        )
+        .child(checked_out)
 }
 
 /// Where the open session runs: its computer (when viewing another paired computer), its folders,

@@ -1014,6 +1014,17 @@ fn commit_glyph() -> f32 {
     if tokens::fingers() { 22.0 } else { 16.0 }
 }
 
+pub const CAPSULE_ACTION: f32 = 32.0;
+pub const CAPSULE_PLUS: f32 = 38.0;
+
+fn capsule_action_hit_slop() -> EdgeInsets {
+    if is_desktop() {
+        return EdgeInsets::all(px(0.0));
+    }
+    let reach_y = ((tokens::touch_target() - CAPSULE_ACTION) / 2.0).max(0.0);
+    EdgeInsets { top: px(reach_y), right: px(3.0), bottom: px(reach_y), left: px(3.0) }
+}
+
 pub fn commit_icon_button(
     glyph: impl Fn() -> Icon + 'static,
     name: impl Fn() -> &'static str + 'static,
@@ -1028,6 +1039,33 @@ pub fn commit_icon_button(
         .hover(|s| s.bg(|| tokens::ink(Ink::PrimaryHover)))
         .disabled_style(|s| s.bg(|| theme().muted).text_color(|| theme().muted_foreground))
         .child(icon_of(glyph, commit_glyph()))
+}
+
+/// Compact circular primary action button (`32pt` visual, platform touch target via `hit_slop`)
+/// inside the phone capsule composer.
+pub fn capsule_commit_icon_button(
+    glyph: impl Fn() -> Icon + 'static,
+    name: impl Fn() -> &'static str + 'static,
+) -> ButtonElement {
+    let scale = motion::press_scale(true);
+    nsh_base::button()
+        .size(px(CAPSULE_ACTION))
+        .hit_slop(capsule_action_hit_slop())
+        .flex_shrink_0()
+        .items_center()
+        .justify_center()
+        .rounded_full()
+        .transition_all()
+        .duration(motion::INSTANT)
+        .ease_out()
+        .focus_visible(focus_ring)
+        .active(move |s| s.scale(scale))
+        .accessibility_label(move || Some(SharedString::from(name())))
+        .bg(|| theme().primary)
+        .text_color(|| theme().primary_foreground)
+        .hover(|s| s.bg(|| tokens::ink(Ink::PrimaryHover)))
+        .disabled_style(|s| s.bg(|| theme().muted).text_color(|| theme().muted_foreground))
+        .child(icon_of(glyph, 16.0))
 }
 
 /// A secondary round action button beside [`commit_icon_button`] in the Line (such as Talk while
@@ -1047,6 +1085,81 @@ pub fn secondary_commit_icon_button(glyph: Icon, name: impl Fn() -> SharedString
         .active(move |s| s.bg(|| theme().border).scale(scale))
         .disabled_style(|s| s.bg(|| theme().muted).text_color(|| theme().muted_foreground))
         .child(icon(glyph, commit_glyph()))
+}
+
+/// Compact circular secondary action button (`32pt` visual, platform touch target via `hit_slop`)
+/// beside [`capsule_commit_icon_button`] in the phone capsule composer.
+pub fn capsule_secondary_commit_icon_button(
+    glyph: Icon,
+    name: impl Fn() -> SharedString + Copy + 'static,
+) -> ButtonElement {
+    let scale = motion::press_scale(true);
+    nsh_base::button()
+        .size(px(CAPSULE_ACTION))
+        .hit_slop(capsule_action_hit_slop())
+        .flex_shrink_0()
+        .items_center()
+        .justify_center()
+        .rounded_full()
+        .transition_all()
+        .duration(motion::INSTANT)
+        .ease_out()
+        .focus_visible(focus_ring)
+        .accessibility_label(move || Some(name()))
+        .bg(|| theme().secondary)
+        .text_color(|| theme().secondary_foreground)
+        .hover(|s| s.bg(|| theme().border))
+        .active(move |s| s.bg(|| theme().border).scale(scale))
+        .disabled_style(|s| s.bg(|| theme().muted).text_color(|| theme().muted_foreground))
+        .child(icon(glyph, 16.0))
+}
+
+/// External circular `+` trigger (`38pt` visual, full 44pt/48dp touch target via `hit_slop`) beside
+/// the phone capsule composer, optionally showing a quiet top-right status dot when context usage
+/// crosses the warning threshold.
+pub fn capsule_plus_button(
+    name: impl Fn() -> SharedString + Copy + 'static,
+    alert_dot: impl Fn() -> Option<AdaptiveColor> + Copy + 'static,
+) -> ButtonElement {
+    let scale = motion::press_scale(true);
+    let dot = when(
+        move || alert_dot().is_some(),
+        move || {
+            view()
+                .test_id("capsule-plus-alert")
+                .absolute()
+                .top(px(0.0))
+                .right(px(0.0))
+                .size(px(9.0))
+                .rounded_full()
+                .border_1()
+                .border_color(|| theme().background)
+                .bg(move || alert_dot().unwrap_or_else(|| tokens::ink(Ink::Attention)))
+                .accessibility_elements_hidden(true)
+        },
+    );
+    nsh_base::button()
+        .test_id("capsule-plus")
+        .relative()
+        .size(px(CAPSULE_PLUS))
+        .hit_slop(square_hit_slop(CAPSULE_PLUS))
+        .flex_shrink_0()
+        .items_center()
+        .justify_center()
+        .rounded_full()
+        .border_1()
+        .border_color(|| theme().border)
+        .bg(|| theme().card)
+        .text_color(|| theme().foreground)
+        .transition_all()
+        .duration(motion::INSTANT)
+        .ease_out()
+        .hover(|s| s.bg(|| theme().muted))
+        .active(move |s| s.bg(|| theme().muted).scale(scale))
+        .focus_visible(focus_ring)
+        .accessibility_label(move || Some(name()))
+        .child(icon(Icon::Plus, 18.0))
+        .child(dot)
 }
 
 /// A tool that opens a panel and puts it away (the terminal, the simulator), drawn in the bar

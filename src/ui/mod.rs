@@ -23,8 +23,8 @@ pub(crate) use button::{
     waiting_icon_button, way_button,
 };
 pub(crate) use chip::{
-    PullRequestChipStatus, Running, check_option, place_mark, pull_request_chip, running_chip, suggestion, where_chip,
-    where_chip_group, worktree_check,
+    PullRequestChipStatus, Running, check_option, place_mark, place_subtitle, pull_request_chip, running_chip,
+    suggestion, where_chip, where_chip_group, worktree_check,
 };
 pub(crate) use devices::{
     Devices, Paired, RemoteKey, ScreenAction, ScreenInputMode, device_picture, live_text_field, pairing,
@@ -47,9 +47,9 @@ pub(crate) use layout::{
 };
 pub(crate) use line::{
     Adding, AgentMenu, Along, BranchChoice, BranchMenu, ChatMachine, Choosable, Choosing, Computer, ContextMeter,
-    ContextNudgeBar, ContextSnapshot, Given, Line, LineField, MachinePicker, Offer, Place, Shown, SidecarOptionChoice,
-    SidecarRouteBar, Stop, Taker, WherePicker, add_menu, along_row, context_nudge_reason, file_size, just_chat_row,
-    offer_list, quotes_going,
+    ContextNudgeBar, ContextSnapshot, Given, Line, LineField, MachinePicker, Offer, PhoneComposerMenu, Place, Shown,
+    SidecarOptionChoice, SidecarRouteBar, Stop, Taker, WherePicker, add_menu, along_row, context_nudge_reason,
+    file_size, just_chat_row, offer_list, quotes_going,
 };
 pub(crate) use line::{Mentions, Named};
 pub(crate) use motion::{

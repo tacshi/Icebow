@@ -590,7 +590,16 @@ impl Host {
     /// apart, or else whatever that folder has checked out now.
     pub(crate) fn open_branch(&self) -> Option<SharedString> {
         let session = self.open_session()?;
-        let branch = session.worktree_branch.or_else(|| self.project_branch_by_name(session.projects.first()?));
+        self.branch_of(&session)
+    }
+
+    pub(crate) fn session_branch(&self, id: &SessionId) -> Option<SharedString> {
+        let session = self.session(id)?;
+        self.branch_of(&session)
+    }
+
+    fn branch_of(&self, session: &SessionSummary) -> Option<SharedString> {
+        let branch = session.worktree_branch.clone().or_else(|| self.project_branch_by_name(session.projects.first()?));
         branch.map(Into::into)
     }
 

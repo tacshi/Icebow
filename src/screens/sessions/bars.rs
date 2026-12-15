@@ -13,7 +13,7 @@ use super::super::{
 };
 use super::chrome::{
     any_rex_shown, away_badge, away_badge_for, bar_title, beside, effective_sidebar_tab, list_away_badge,
-    nav_bar_tab_bar, new_session, new_session_label, quota_entries, start_new_rex,
+    nav_bar_tab_bar, new_session, new_session_label, other_computer, quota_entries, start_new_rex,
 };
 use crate::{
     desk::Desk,
@@ -21,7 +21,7 @@ use crate::{
     stage::SurfaceId,
     ui::{
         BarAction, BarButton, BarTitle, Icon, LineField, PageBar, capsule, capsule_button, nav_bar_title,
-        quota_button_spoken,
+        place_subtitle, quota_button_spoken,
     },
 };
 
@@ -395,8 +395,18 @@ impl Bars {
                 host.session(&id()).map(|session| SharedString::from(session.title)).unwrap_or_default(),
             ),
         };
+        let show_subtitle = move || away_badge_for(desk, host).is_none() && host.session(&id()).is_some();
+        let subtitle = when(show_subtitle, move || {
+            let names = move || {
+                host.session(&id())
+                    .map(|session| session.projects.into_iter().map(SharedString::from).collect::<Vec<_>>())
+                    .unwrap_or_default()
+            };
+            let branch = move || host.session_branch(&id());
+            place_subtitle(move || other_computer(desk, host), names, branch)
+        });
         let results = tray::bar_button(move || Some((host, id())));
-        PageBar::titled(title).trail([results, self.computer(), self.new_session()])
+        PageBar::titled_with_subtitle(title, subtitle).trail([results, self.computer(), self.new_session()])
     }
 
     pub(super) fn rex_page(self) -> PageBar {

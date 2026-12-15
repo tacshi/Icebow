@@ -1371,9 +1371,10 @@ fn frame_inner<B: IntoChild<T>, T, I, P, S, O, F, C>(
     let edge = move || {
         if foot_aside() { None } else { room.and_then(|room| room.scrolls.with(|scrolls| scrolls.last().copied())) }
     };
+    let phone_foot = !is_desktop() && !tokens::panes();
     let foot = overlay_column(foot)
-        .pt_2()
-        .pb(px(inset))
+        .pt(px(if phone_foot { 4.0 } else { 8.0 }))
+        .pb(px(if phone_foot { 6.0 } else { inset }))
         .pointer_events(move || if foot_aside() { PointerEvents::None } else { PointerEvents::BoxNone })
         .scroll_edge_element(edge, ScrollEdge::Bottom)
         .on_layout(move |bounds: &Bounds<Points>| {

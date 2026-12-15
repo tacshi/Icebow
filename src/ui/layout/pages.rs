@@ -14,6 +14,27 @@ impl PageBar {
         Self { title: Box::new(title), title_view: None, lead: None, trail: Vec::new() }
     }
 
+    /// A `BarTitle` (including loading/away badges) paired with a quiet single-line subtitle
+    /// underneath (e.g. host, project, and branch on phone sessions where the bottom composer is a
+    /// single capsule).
+    pub fn titled_with_subtitle<S>(title: impl Fn() -> BarTitle + 'static, subtitle: impl IntoChild<S>) -> Self {
+        let title = computed(title);
+        let view = view()
+            .test_id("session-bar-title")
+            .min_w_0()
+            .when(os() == nsh_core::platform::Os::Ios, |v| v.items_center())
+            .justify_center()
+            .child(bar_label(title, Type::Step, || false))
+            .child(subtitle)
+            .into_element();
+        Self {
+            title: Box::new(move || title.with(BarTitle::full)),
+            title_view: Some(view),
+            lead: None,
+            trail: Vec::new(),
+        }
+    }
+
     pub fn titled(title: impl Fn() -> BarTitle + 'static) -> Self {
         let title = computed(title);
         let view = bar_label(title, Type::Title, || false).into_element();
