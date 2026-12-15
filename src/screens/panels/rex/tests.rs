@@ -1939,9 +1939,10 @@ fn desktop_context_strip_exposes_split_right_split_down_and_disabled_float_on_si
 }
 
 #[test]
-fn split_stage_context_strip_hides_when_split_or_zoomed_while_phone_keeps_it() {
-    // Desktop and iPad (`use_split_stage == true`): show on single unsplit pane, hide once split or zoomed.
-    assert!(should_show_context_strip(true, false, false));
+fn split_stage_context_strip_hides_for_unified_pane_headers_while_phone_keeps_it() {
+    // Desktop and iPad (`use_split_stage == true`): always render each pane's unified header
+    // inside the split stage so single, split, and zoomed tabs share identical height and top gap.
+    assert!(!should_show_context_strip(true, false, false));
     assert!(!should_show_context_strip(true, true, false));
     assert!(!should_show_context_strip(true, true, true));
     assert!(!should_show_context_strip(true, false, true));
@@ -2035,6 +2036,8 @@ fn split_and_floating_pane_header_actions_keep_consistent_order_and_float_contro
             is_floating: Rc::new(move || floating),
             can_float: Rc::new(move || can_float),
             can_zoom: Rc::new(move || !floating && can_float),
+            on_copy: Rc::new(|| {}),
+            on_add_window: Rc::new(|| {}),
             on_continue: Rc::new(move || {
                 cont.fetch_add(1, Ordering::Relaxed);
             }),
@@ -2227,15 +2230,17 @@ fn split_and_floating_pane_header_actions_keep_consistent_order_and_float_contro
     assert_eq!(c.zoomed.load(Ordering::Relaxed), 1);
     assert_eq!(c.closed.load(Ordering::Relaxed), 1);
 
-    // iPad split: larger 36pt touch buttons inside a 44pt header without overlapping the title.
+    // iPad split: larger 36pt touch buttons (`•••` + layout tools) inside a 44pt header without overlapping the title.
     let mut icfg = EngineConfig::new(Root::of::<IpadSplitPaneHeaderBench>());
     icfg.environment.os = Os::Ios;
     icfg.viewport = nsh_core::Size::new(Points(920.0), Points(60.0));
     let mut ipad = Headless::start(icfg).map_err(|e| e.to_string())?;
+    ipad.wait_for("id:rex-pane-more-b1")?;
     ipad.wait_for("id:rex-pane-split-right-b1")?;
     assert!(ipad.screen().layout("id:rex-pane-continue-b1")?.is_none());
     assert!(ipad.screen().layout("id:rex-pane-refresh-b1")?.is_none());
     let i_pill = ipad.screen().layout("id:rex-test-drag-pill")?.ok_or("missing ipad pill")?.bounds;
+    let i_more = ipad.screen().layout("id:rex-pane-more-b1")?.ok_or("missing ipad more")?.bounds;
     let i_sr = ipad.screen().layout("id:rex-pane-split-right-b1")?.ok_or("missing ipad split-right")?.bounds;
     let i_sd = ipad.screen().layout("id:rex-pane-split-down-b1")?.ok_or("missing ipad split-down")?.bounds;
     let i_fl = ipad.screen().layout("id:rex-pane-float-b1")?.ok_or("missing ipad float")?.bounds;
@@ -2245,7 +2250,8 @@ fn split_and_floating_pane_header_actions_keep_consistent_order_and_float_contro
         i_sr.size.width.0 >= 35.5 && i_sr.size.height.0 >= 35.5,
         "iPad header buttons should be touch-sized: {i_sr:?}"
     );
-    assert!(i_pill.origin.x.0 + i_pill.size.width.0 <= i_sr.origin.x.0 + 0.5, "iPad pill overlaps split-right");
+    assert!(i_pill.origin.x.0 + i_pill.size.width.0 <= i_more.origin.x.0 + 0.5, "iPad pill overlaps more");
+    assert!(i_more.origin.x.0 + i_more.size.width.0 <= i_sr.origin.x.0 + 0.5, "iPad more overlaps split-right");
     assert!(i_sr.origin.x.0 + i_sr.size.width.0 <= i_sd.origin.x.0 + 0.5, "iPad split-right overlaps split-down");
     assert!(i_sd.origin.x.0 + i_sd.size.width.0 <= i_fl.origin.x.0 + 0.5, "iPad split-down overlaps float");
     assert!(i_fl.origin.x.0 + i_fl.size.width.0 <= i_zm.origin.x.0 + 0.5, "iPad float overlaps zoom");
@@ -3100,5 +3106,254 @@ fn ipad_tapping_split_pane_body_or_header_focuses_pane_and_moves_toolbar() -> Re
     // 3. Tapping back inside the left terminal body focuses the left pane again.
     app.press("id:rex-terminal-block:idle")?;
     app.wait_for("text:active:block:idle")?;
+    Ok(())
+}
+
+#[test]
+fn ipad_and_desktop_keep_consistent_pane_height_top_gap_tools_dock_and_minimap_across_split_and_single_tabs()
+-> Result<(), Box<dyn std::error::Error>> {
+    use alton_proto::{RexLayoutNode, RexSplitDirection, RexWindowInfo};
+    use nsh_core::{
+        geometry::{Point, Points},
+        platform::{Idiom, Os},
+    };
+    use nsh_engine::{EngineConfig, Root};
+    use nsh_testing::{DragOptions, Headless};
+
+    use crate::desk::Desk;
+
+    fn make_mixed_windows_session() -> View {
+        let root = std::env::temp_dir().join(format!(
+            "alton-rex-consistent-{}-{}",
+            std::process::id(),
+            nsh_core::time::unix_ms() as u64
+        ));
+        let home = root.join("mac");
+        let _ = std::fs::create_dir_all(&home);
+        let desk = Desk::test_with_homes(std::slice::from_ref(&home));
+        let host = untracked(|| desk.hosts())[0];
+        let rex_open = super::Open::new();
+
+        let mut snap = sample_snapshot();
+        snap.hosts[0].sessions[0].windows = vec![
+            RexWindowInfo {
+                window_id: "win:split".into(),
+                label: "split".into(),
+                focused_block_id: Some("block:working".into()),
+                zoomed_block_id: None,
+                layout: Some(RexLayoutNode::Split {
+                    split_id: "split:h".into(),
+                    direction: RexSplitDirection::Horizontal,
+                    ratio: 0.4,
+                    before: Box::new(RexLayoutNode::Block { block_id: "block:idle".into() }),
+                    after: Box::new(RexLayoutNode::Block { block_id: "block:working".into() }),
+                }),
+                block_ids: vec!["block:idle".into(), "block:working".into()],
+                floating_layers: Vec::new(),
+            },
+            RexWindowInfo {
+                window_id: "win:single".into(),
+                label: "single".into(),
+                focused_block_id: Some("block:blocked".into()),
+                zoomed_block_id: None,
+                layout: Some(RexLayoutNode::Block { block_id: "block:blocked".into() }),
+                block_ids: vec!["block:blocked".into()],
+                floating_layers: Vec::new(),
+            },
+        ];
+        host.rex_cache().update(|c| {
+            c.list = Some(snap);
+        });
+        rex_open.pick(
+            desk,
+            host,
+            RexTarget {
+                host_id: "studio".into(),
+                host_label: "Studio".into(),
+                session_id: "sess:1".into(),
+                session_label: "main".into(),
+                block_id: "block:working".into(),
+                block_label: "build".into(),
+            },
+        );
+
+        let dir_to_clean = root;
+        cleanup(move || {
+            host.end();
+            let _ = std::fs::remove_dir_all(&dir_to_clean);
+        });
+
+        view().flex_1().min_w(px(0.0)).min_h(px(0.0)).child(super::main_view(desk, rex_open)).child(
+            nsh_base::button().test_id("test-switch-single").h(px(1.0)).w(px(1.0)).on_press(move || {
+                rex_open.focus_pane(
+                    desk,
+                    host,
+                    RexTarget {
+                        host_id: "studio".into(),
+                        host_label: "Studio".into(),
+                        session_id: "sess:1".into(),
+                        session_label: "main".into(),
+                        block_id: "block:blocked".into(),
+                        block_label: "claude".into(),
+                    },
+                );
+            }),
+        )
+    }
+
+    #[component]
+    fn IpadMixedBench() -> impl IntoElement {
+        make_mixed_windows_session()
+    }
+
+    #[component]
+    fn DesktopMixedBench() -> impl IntoElement {
+        nsh_core::element::desktop::window().id("main").open(true).content(make_mixed_windows_session)
+    }
+
+    // 1. iPad: split tab vs single-pane tab after swiping.
+    let mut ipad_cfg = EngineConfig::new(Root::of::<IpadMixedBench>());
+    ipad_cfg.environment.os = Os::Ios;
+    ipad_cfg.environment.idiom = Idiom::Pad;
+    ipad_cfg.viewport = nsh_core::Size::new(Points(1024.0), Points(768.0));
+    let mut ipad = Headless::start(ipad_cfg).map_err(|e| e.to_string())?;
+    ipad.wait_for("id:rex-split-pane-block:working")?;
+    ipad.wait_for("id:rex-pane-header-block:working")?;
+    ipad.wait_for("id:terminal-tab-pill")?;
+    ipad.wait_for("id:rex-pane-add")?;
+
+    // Tap active tab pill to pulse the minimap on Tab 1 (split).
+    ipad.press("id:rex-pane-tab-win:split")?;
+    ipad.wait_for("id:terminal-minimap-hud")?;
+
+    let split_pane = ipad.screen().layout("id:rex-split-pane-block:working")?.ok_or("missing split pane")?.bounds;
+    let split_hdr = ipad.screen().layout("id:rex-pane-header-block:working")?.ok_or("missing split header")?.bounds;
+    let split_more = ipad.screen().layout("id:rex-pane-more-block:working")?.ok_or("missing split more")?.bounds;
+    let split_close = ipad.screen().layout("id:rex-split-close-block:working")?.ok_or("missing split close")?.bounds;
+    let split_pill = ipad.screen().layout("id:terminal-tab-pill")?.ok_or("missing split pill")?.bounds;
+    let split_add = ipad.screen().layout("id:rex-pane-add")?.ok_or("missing split add")?.bounds;
+    let split_hud = ipad.screen().layout("id:terminal-minimap-hud")?.ok_or("missing split hud")?.bounds;
+
+    assert!(
+        split_hud.origin.y.0 >= split_hdr.origin.y.0 + split_hdr.size.height.0 + 6.0,
+        "minimap HUD must sit cleanly below split pane header without overlapping tools: hud={split_hud:?}, hdr={split_hdr:?}"
+    );
+    assert!(
+        split_hud.origin.y.0 >= split_close.origin.y.0 + split_close.size.height.0,
+        "minimap HUD must never overlap Close button: hud={split_hud:?}, close={split_close:?}"
+    );
+
+    // Swipe horizontally from split tab -> single-pane tab.
+    ipad.drag("id:rex-split-pane-block:working", Point::new(Points(-360.0), Points(0.0)), DragOptions::default())?;
+    ipad.wait_for("id:rex-split-pane-block:blocked")?;
+    ipad.wait_for("id:rex-pane-header-block:blocked")?;
+    ipad.wait_for("id:terminal-minimap-hud")?;
+
+    let single_pane = ipad.screen().layout("id:rex-split-pane-block:blocked")?.ok_or("missing single pane")?.bounds;
+    let single_hdr = ipad.screen().layout("id:rex-pane-header-block:blocked")?.ok_or("missing single header")?.bounds;
+    let single_more = ipad.screen().layout("id:rex-pane-more-block:blocked")?.ok_or("missing single more")?.bounds;
+    let single_close = ipad.screen().layout("id:rex-split-close-block:blocked")?.ok_or("missing single close")?.bounds;
+    let single_pill = ipad.screen().layout("id:terminal-tab-pill")?.ok_or("missing single pill")?.bounds;
+    let single_add = ipad.screen().layout("id:rex-pane-add")?.ok_or("missing single add")?.bounds;
+    let single_hud = ipad.screen().layout("id:terminal-minimap-hud")?.ok_or("missing single hud")?.bounds;
+
+    // Exact same pane top gap, pane height, and header height across split and single tabs.
+    assert!(
+        (split_pane.origin.y.0 - single_pane.origin.y.0).abs() < 0.5,
+        "top gap jumped between split and single tab: split={split_pane:?}, single={single_pane:?}"
+    );
+    assert!(
+        (split_pane.size.height.0 - single_pane.size.height.0).abs() < 0.5,
+        "pane height jumped between split and single tab: split={split_pane:?}, single={single_pane:?}"
+    );
+    assert!(
+        (split_hdr.origin.y.0 - single_hdr.origin.y.0).abs() < 0.5
+            && (split_hdr.size.height.0 - single_hdr.size.height.0).abs() < 0.5,
+        "pane titlebar geometry jumped: split={split_hdr:?}, single={single_hdr:?}"
+    );
+    // Exact same trailing tools position (Y and right alignment).
+    assert!(
+        (split_close.origin.y.0 - single_close.origin.y.0).abs() < 0.5
+            && ((split_close.origin.x.0 + split_close.size.width.0)
+                - (single_close.origin.x.0 + single_close.size.width.0))
+                .abs()
+                < 0.5,
+        "trailing pane tools moved between split and single tab: split={split_close:?}, single={single_close:?}"
+    );
+    assert!(
+        (split_more.origin.x.0 - single_more.origin.x.0).abs() < 0.5
+            && (split_more.origin.y.0 - single_more.origin.y.0).abs() < 0.5,
+        "more menu tool moved between split and single tab: split={split_more:?}, single={single_more:?}"
+    );
+    // Exact same bottom dock pill & `+` position (zero horizontal shift, zero `+` teleport).
+    assert!(
+        (split_pill.origin.x.0 - single_pill.origin.x.0).abs() < 0.5
+            && (split_pill.origin.y.0 - single_pill.origin.y.0).abs() < 0.5,
+        "bottom tab pill jumped between split and single tab: split={split_pill:?}, single={single_pill:?}"
+    );
+    assert!(
+        (split_add.origin.x.0 - single_add.origin.x.0).abs() < 0.5
+            && (split_add.origin.y.0 - single_add.origin.y.0).abs() < 0.5,
+        "+ button moved between split and single tab: split={split_add:?}, single={single_add:?}"
+    );
+    // Exact same minimap HUD position without overlap.
+    assert!(
+        (split_hud.origin.x.0 - single_hud.origin.x.0).abs() < 0.5
+            && (split_hud.origin.y.0 - single_hud.origin.y.0).abs() < 0.5,
+        "minimap HUD jumped between split and single tab: split={split_hud:?}, single={single_hud:?}"
+    );
+    assert!(
+        single_hud.origin.y.0 >= single_hdr.origin.y.0 + single_hdr.size.height.0 + 6.0,
+        "minimap HUD overlaps single-pane header: hud={single_hud:?}, hdr={single_hdr:?}"
+    );
+    drop(ipad);
+
+    // 2. Desktop: split tab vs single-pane tab keep identical 30pt titlebar height and 3pt top gap.
+    let mut desk_cfg = EngineConfig::new(Root::of::<DesktopMixedBench>());
+    desk_cfg.environment.os = Os::MacOs;
+    desk_cfg.environment.idiom = Idiom::Desktop;
+    desk_cfg.viewport = nsh_core::Size::new(Points(1024.0), Points(720.0));
+    let mut desk_app = Headless::start(desk_cfg).map_err(|e| e.to_string())?;
+    desk_app.wait_for("id:rex-pane-header-block:working")?;
+
+    let d_split_pane =
+        desk_app.screen().layout("id:rex-split-pane-block:working")?.ok_or("missing desktop split pane")?.bounds;
+    let d_split_hdr =
+        desk_app.screen().layout("id:rex-pane-header-block:working")?.ok_or("missing desktop split hdr")?.bounds;
+    let d_split_close =
+        desk_app.screen().layout("id:rex-split-close-block:working")?.ok_or("missing desktop split close")?.bounds;
+
+    desk_app.press("id:test-switch-single")?;
+    desk_app.wait_for("id:rex-pane-header-block:blocked")?;
+
+    let d_single_pane =
+        desk_app.screen().layout("id:rex-split-pane-block:blocked")?.ok_or("missing desktop single pane")?.bounds;
+    let d_single_hdr =
+        desk_app.screen().layout("id:rex-pane-header-block:blocked")?.ok_or("missing desktop single hdr")?.bounds;
+    let d_single_close =
+        desk_app.screen().layout("id:rex-split-close-block:blocked")?.ok_or("missing desktop single close")?.bounds;
+
+    assert!(
+        (d_split_pane.origin.y.0 - d_single_pane.origin.y.0).abs() < 0.5,
+        "desktop top gap differed between split and single pane: split={d_split_pane:?}, single={d_single_pane:?}"
+    );
+    assert!(
+        (d_split_pane.size.height.0 - d_single_pane.size.height.0).abs() < 0.5,
+        "desktop pane height differed: split={d_split_pane:?}, single={d_single_pane:?}"
+    );
+    assert!(
+        (d_split_hdr.origin.y.0 - d_single_hdr.origin.y.0).abs() < 0.5
+            && (d_split_hdr.size.height.0 - d_single_hdr.size.height.0).abs() < 0.5
+            && (d_single_hdr.size.height.0 - 30.0).abs() < 0.5,
+        "desktop titlebar height/top differed: split={d_split_hdr:?}, single={d_single_hdr:?}"
+    );
+    assert!(
+        (d_split_close.origin.y.0 - d_single_close.origin.y.0).abs() < 0.5
+            && ((d_split_close.origin.x.0 + d_split_close.size.width.0)
+                - (d_single_close.origin.x.0 + d_single_close.size.width.0))
+                .abs()
+                < 0.5,
+        "desktop trailing tools shifted: split={d_split_close:?}, single={d_single_close:?}"
+    );
     Ok(())
 }

@@ -7,7 +7,7 @@
 use std::{cell::Cell, collections::HashMap, rc::Rc};
 
 use alton_proto::{RexAddMode, RexSplitDirection, clean_rex_pwd};
-use nsh_base::{TerminalApi, TerminalEvent, theme};
+use nsh_base::{MenuButtonItem, TerminalApi, TerminalEvent, theme};
 use nsh_core::{keymap::When, prelude::*, time::unix_ms};
 
 use super::{
@@ -21,11 +21,11 @@ use crate::{
     screens::terminal::keys,
     ui::{
         Corner, INSTANT, Icon, Ink, NavFocusable, STRONG, Size, Type, Variant, action_tooltip, button, corner, icon,
-        icon_of, ink, label, sized_icon_button, small_icon_button,
+        icon_of, ink, label, sized_icon_button, small_icon_button, system_menu,
     },
 };
 
-const SPLIT_GUTTER: f32 = 6.0;
+pub(super) const SPLIT_GUTTER: f32 = 6.0;
 const FLOAT_MIN_SHARE: f32 = 0.22;
 const DRAG_ACTIVATE_PX: f32 = 6.0;
 const DOUBLE_CLICK_MS: f64 = 360.0;
@@ -135,6 +135,18 @@ impl StageDragHandle {
     }
 }
 
+#[derive(Debug, Clone, PartialEq)]
+struct StageSlot {
+    slot: PaneSlot,
+    /// Horizontal page offset relative to the active window (`-1` prev, `0` active, `+1` next).
+    page_delta: isize,
+    /// Whether this pane is shown right now (active window, or adjacent window peeking during a swipe).
+    shown: bool,
+    /// True only for the active window's focused pane (gates keyboard autofocus so peeking neighbors
+    /// never steal first responder during a swipe).
+    active_focused: bool,
+}
+
 /// Interactive split-pane and floating-pane stage for the active Rex window (desktop & wide tablet layouts).
 #[allow(clippy::too_many_arguments)]
 pub(super) fn rex_split_stage(
@@ -148,7 +160,9 @@ pub(super) fn rex_split_stage(
     modifiers: Signal<keys::Modifiers>,
     term_refs: Stored<HashMap<String, ComponentRef<nsh_base::Terminal>>>,
     stage_drag: StageDragLock,
+    pager_dragging: Signal<bool>,
     on_user_input: Rc<dyn Fn()>,
+    on_add_window: Rc<dyn Fn()>,
     on_split_pane: Rc<dyn Fn(RexTarget, RexAddMode)>,
     on_close_pane: Rc<dyn Fn(RexTarget)>,
     on_zoom_pane: Rc<dyn Fn(RexTarget)>,
@@ -171,43 +185,57 @@ pub(super) fn rex_split_stage(
     let visible_tiled_slots = computed(move || {
         visible_slots.with(|slots| slots.iter().filter(|s| s.floating.is_none()).cloned().collect::<Vec<_>>())
     });
-    // Keep sibling windows' panes mounted (styled `display: none`) so swiping between Rex windows
-    // on iPad hands off first responder atomically in one batch instead of unmounting the focused
-    // terminal and causing the iOS software keyboard to drop and bounce back up.
+    // Keep sibling windows' panes mounted (styled `display: none` at rest, positioned at `±width`
+    // while `pager_dragging` is active) so swiping between Rex windows on iPad both glides the
+    // adjacent window smoothly onto screen with zero black void AND hands off first responder
+    // atomically without dropping/bouncing the iOS software keyboard.
     let mounted_slots = computed(move || {
         let active_win_id = active_window.with(|w| w.window_id.clone());
         let active_block = active_target.with(|t| t.block_id.clone());
         let windows = session_windows.get();
+        let dragging_pager = pager_dragging.get();
+        let active_win_idx = windows.iter().position(|w| w.window_id == active_win_id).unwrap_or(0);
         let mut out = Vec::new();
         let mut seen = std::collections::HashSet::new();
-        for win in &windows {
-            let is_active_win = win.window_id == active_win_id;
-            let focus_id = if is_active_win { active_block.as_str() } else { "" };
+        for (win_idx, win) in windows.iter().enumerate() {
+            let is_active_win = win_idx == active_win_idx;
+            let delta = if is_active_win {
+                Some(0_isize)
+            } else if dragging_pager && win_idx + 1 == active_win_idx {
+                Some(-1)
+            } else if dragging_pager && win_idx == active_win_idx + 1 {
+                Some(1)
+            } else {
+                None
+            };
+            let focus_id = if is_active_win {
+                active_block.as_str()
+            } else {
+                win.primary_pane().map(|p| p.target.block_id.as_str()).unwrap_or("")
+            };
             let (slots, _) = compute_window_slots(win, focus_id);
-            for mut slot in slots {
+            for slot in slots {
                 if !slot.visible || !seen.insert(slot.pane.target.block_id.clone()) {
                     continue;
                 }
-                if !is_active_win {
-                    slot.visible = false;
-                    slot.focused = false;
-                }
-                out.push(slot);
+                let active_focused = is_active_win && slot.focused;
+                out.push(StageSlot { slot, page_delta: delta.unwrap_or(0), shown: delta.is_some(), active_focused });
             }
         }
         if out.is_empty() {
-            out = visible_slots.get();
+            out = visible_slots
+                .get()
+                .into_iter()
+                .map(|slot| StageSlot { active_focused: slot.focused, shown: true, page_delta: 0, slot })
+                .collect();
         }
         out
     });
     let mounted_tiled_slots = computed(move || {
-        mounted_slots.with(|slots| slots.iter().filter(|s| s.floating.is_none()).cloned().collect::<Vec<_>>())
+        mounted_slots.with(|slots| slots.iter().filter(|s| s.slot.floating.is_none()).cloned().collect::<Vec<_>>())
     });
     let mounted_floating_slots = computed(move || {
-        mounted_slots.with(|slots| slots.iter().filter(|s| s.floating.is_some()).cloned().collect::<Vec<_>>())
-    });
-    let visible_floating_slots = computed(move || {
-        visible_slots.with(|slots| slots.iter().filter(|s| s.floating.is_some()).cloned().collect::<Vec<_>>())
+        mounted_slots.with(|slots| slots.iter().filter(|s| s.slot.floating.is_some()).cloned().collect::<Vec<_>>())
     });
     let minimized_floating_slots = computed(move || {
         layout_state.with(|(slots, _)| {
@@ -215,7 +243,6 @@ pub(super) fn rex_split_stage(
         })
     });
     let dividers = computed(move || layout_state.with(|(_, divs)| divs.clone()));
-    let has_splits = move || !dividers.with(Vec::is_empty) || !visible_floating_slots.with(Vec::is_empty);
 
     {
         let opts = KeyOptions { over_focused: true.into(), when: When::Always, ..KeyOptions::default() };
@@ -230,6 +257,7 @@ pub(super) fn rex_split_stage(
     let session_for_div = active_target;
 
     let tiled_input = on_user_input.clone();
+    let tiled_add = on_add_window.clone();
     let tiled_split = on_split_pane.clone();
     let tiled_close = on_close_pane.clone();
     let tiled_zoom = on_zoom_pane.clone();
@@ -238,6 +266,7 @@ pub(super) fn rex_split_stage(
     let tiled_raise = on_raise_layer.clone();
 
     let float_input = on_user_input;
+    let float_add = on_add_window;
     let float_split = on_split_pane;
     let float_close = on_close_pane.clone();
     let float_zoom = on_zoom_pane;
@@ -251,8 +280,7 @@ pub(super) fn rex_split_stage(
         .min_w(px(0.0))
         .min_h(px(0.0))
         .overflow_hidden()
-        .bg(|| theme().background)
-        .style_when(has_splits, |s| s.bg(|| theme().muted.opacity(0.45)))
+        .bg(|| theme().muted.opacity(0.45))
         .test_id("rex-split-stage")
         .on_layout(move |bounds: &Bounds<Points>| {
             if room.get_untracked() != bounds.size {
@@ -261,7 +289,7 @@ pub(super) fn rex_split_stage(
         })
         .child(each(
             move || mounted_tiled_slots.get(),
-            |slot: &PaneSlot| slot.pane.target.block_id.clone(),
+            |slot: &StageSlot| slot.slot.pane.target.block_id.clone(),
             move |slot, _| {
                 rex_split_pane(
                     desk,
@@ -276,6 +304,7 @@ pub(super) fn rex_split_stage(
                     modifiers,
                     term_refs,
                     tiled_input.clone(),
+                    tiled_add.clone(),
                     tiled_split.clone(),
                     tiled_close.clone(),
                     tiled_zoom.clone(),
@@ -292,7 +321,7 @@ pub(super) fn rex_split_stage(
         ))
         .child(each(
             move || mounted_floating_slots.get(),
-            |slot: &PaneSlot| slot.pane.target.block_id.clone(),
+            |slot: &StageSlot| slot.slot.pane.target.block_id.clone(),
             move |slot, _| {
                 rex_split_pane(
                     desk,
@@ -307,6 +336,7 @@ pub(super) fn rex_split_stage(
                     modifiers,
                     term_refs,
                     float_input.clone(),
+                    float_add.clone(),
                     float_split.clone(),
                     float_close.clone(),
                     float_zoom.clone(),
@@ -327,7 +357,7 @@ fn rex_split_pane(
     host: Host,
     open: Open,
     cache: Memo<RexCache>,
-    slot: ReadSignal<PaneSlot>,
+    stage_slot: ReadSignal<StageSlot>,
     all_slots: Memo<Vec<PaneSlot>>,
     room: Signal<nsh_core::prelude::Size<Points>>,
     drag: Signal<Option<DragPaneState>>,
@@ -335,6 +365,7 @@ fn rex_split_pane(
     modifiers: Signal<keys::Modifiers>,
     term_refs: Stored<HashMap<String, ComponentRef<nsh_base::Terminal>>>,
     on_user_input: Rc<dyn Fn()>,
+    on_add_window: Rc<dyn Fn()>,
     on_split_pane: Rc<dyn Fn(RexTarget, RexAddMode)>,
     on_close_pane: Rc<dyn Fn(RexTarget)>,
     on_zoom_pane: Rc<dyn Fn(RexTarget)>,
@@ -342,7 +373,7 @@ fn rex_split_pane(
     on_minimize_layer: Rc<dyn Fn(RexTarget, String)>,
     on_raise_layer: Rc<dyn Fn(RexTarget, String)>,
 ) -> impl IntoElement {
-    let initial_target = slot.with_untracked(|s| s.pane.target.clone());
+    let initial_target = stage_slot.with_untracked(|s| s.slot.pane.target.clone());
     let pane_key = initial_target.key();
     let block_id = initial_target.block_id.clone();
 
@@ -381,7 +412,7 @@ fn rex_split_pane(
         let alive = alive.clone();
         move || {
             alive.get()
-                && slot.with_untracked(|s| s.visible && s.focused)
+                && stage_slot.with_untracked(|s| s.shown && s.active_focused)
                 && untracked(|| {
                     open.autofocus_allowed_untracked()
                         && !desk.glancing()
@@ -395,7 +426,7 @@ fn rex_split_pane(
         term_ref,
         move || {
             let tick = open.focus_tick();
-            let active = slot.with(|s| s.visible && s.focused);
+            let active = stage_slot.with(|s| s.shown && s.active_focused);
             if active && open.autofocus_allowed() { tick } else { 0 }
         },
         wants_focus.clone(),
@@ -418,8 +449,8 @@ fn rex_split_pane(
     let raise_if_floating: Rc<dyn Fn()> = Rc::new({
         let on_raise = on_raise_layer;
         move || {
-            let (target, layer_id) =
-                slot.with_untracked(|s| (s.pane.target.clone(), s.floating.as_ref().map(|f| f.layer_id.clone())));
+            let (target, layer_id) = stage_slot
+                .with_untracked(|s| (s.slot.pane.target.clone(), s.slot.floating.as_ref().map(|f| f.layer_id.clone())));
             if let Some(layer_id) = layer_id {
                 on_raise(target, layer_id);
             }
@@ -431,7 +462,7 @@ fn rex_split_pane(
         move |refocus_desktop_terminal: bool| {
             raise();
             let Some((picked_host, picked_target)) = untracked(|| open.picked()) else { return };
-            let target = slot.with_untracked(|s| s.pane.target.clone());
+            let target = stage_slot.with_untracked(|s| s.slot.pane.target.clone());
             let already = picked_host == host && picked_target.block_id == target.block_id;
             open.mark_focused(true);
             if !already {
@@ -476,7 +507,7 @@ fn rex_split_pane(
         .px(px(pad_x))
         .py(px(pad_y))
         .on_data(move |data: &SharedString| {
-            if !slot.with_untracked(|s| s.focused) {
+            if !stage_slot.with_untracked(|s| s.active_focused) {
                 data_focus(false);
             }
             on_user_input();
@@ -591,12 +622,10 @@ fn rex_split_pane(
         )
     });
 
-    let is_split = move || slot.with(|s| s.split);
-    let is_zoomed = move || slot.with(|s| s.zoomed);
-    let is_focused = move || slot.with(|s| s.focused);
-    let is_floating = move || slot.with(|s| s.floating.is_some());
-    let show_header = move || is_split() || is_zoomed() || is_floating();
-    let framed = move || (is_split() && !is_zoomed()) || is_floating();
+    let is_split = move || stage_slot.with(|s| s.slot.split);
+    let is_zoomed = move || stage_slot.with(|s| s.slot.zoomed);
+    let is_focused = move || stage_slot.with(|s| s.slot.focused);
+    let is_floating = move || stage_slot.with(|s| s.slot.floating.is_some());
 
     let move_tx = animated_value(0.0_f32);
     let move_ty = animated_value(0.0_f32);
@@ -611,7 +640,7 @@ fn rex_split_pane(
         if !floating_move_start.with(Option::is_some) {
             return;
         }
-        let cur_rect = slot.with(|s| s.rect);
+        let cur_rect = stage_slot.with(|s| s.slot.rect);
         let sz = room.get();
         if let Some([nx, ny, _, _]) = sync_last_bounds.get() {
             move_tx.set((nx - cur_rect.x) * sz.width.0.max(1.0));
@@ -619,10 +648,11 @@ fn rex_split_pane(
         }
     });
 
-    let pane_header = when(show_header, {
+    let pane_header = {
         let block_for_drag = block_id.clone();
         let pane_key_for_actions = pane_key.clone();
         let host_for_drop = host;
+        let on_add_window = on_add_window;
         let on_split_right = on_split_pane.clone();
         let on_split_down = on_split_pane;
         let on_zoom = on_zoom_pane;
@@ -632,410 +662,410 @@ fn rex_split_pane(
         let focus_cb = focus_this_pane.clone();
         let raise_cb = raise_if_floating.clone();
         let floating_last_bounds = floating_last_bounds.clone();
-        move || {
-            let block_cmp = block_for_drag.clone();
-            let dragging_memo =
-                computed(move || drag.with(|d| d.as_ref().is_some_and(|st| st.engaged && st.block_id == block_cmp)));
-            let floating_moved = Rc::new(Cell::new(false));
-            let is_moving_floating = move || floating_move_start.with(Option::is_some);
-            let is_dragging_this = move || dragging_memo.get() || is_moving_floating();
-            let title_parts = computed(move || {
-                let s = slot.get();
-                let snap = snapshot_memo.get();
-                let raw_title = snap
-                    .as_ref()
-                    .and_then(|sn| sn.title.as_deref())
-                    .or(s.pane.title.as_deref())
-                    .map(str::trim)
-                    .filter(|t| !t.is_empty());
-                let raw_pwd = snap
-                    .as_ref()
-                    .and_then(|sn| sn.pwd.as_deref())
-                    .or(s.pane.pwd.as_deref())
-                    .map(clean_rex_pwd)
-                    .filter(|p| !p.is_empty());
-                let short_pwd = raw_pwd.as_deref().map(|p| host.written(p).to_string());
-                let prog = raw_title
-                    .or_else(|| {
-                        let lbl = s.pane.target.block_label.trim();
-                        (!lbl.is_empty()).then_some(lbl)
-                    })
-                    .unwrap_or("shell");
-                let display_pwd = short_pwd.filter(|p| !prog.contains(p.as_str()));
-                let combined = match display_pwd {
-                    Some(ref p) => format!("{prog} {p}"),
-                    None => prog.to_owned(),
-                };
-                let state = RexRowState::from_raw(
-                    snap.as_ref().and_then(|sn| sn.program_state.as_deref()).or(s.pane.program_state.as_deref()),
-                );
-                (
-                    SharedString::from(prog.to_owned()),
-                    SharedString::from(display_pwd.unwrap_or_default()),
-                    SharedString::from(combined),
-                    state,
-                )
-            });
-
-            // Left lead icon: `>_` (or status dot) at rest, smoothly swaps to `✥` on pill hover when draggable.
-            let can_drag_tiled = move || is_split() && !is_zoomed() && !is_floating();
-            let can_drag = move || can_drag_tiled() || is_floating();
-            let desktop = is_desktop();
-            let lead_box = if desktop { 13.0 } else { 15.0 };
-            let lead_glyph = if desktop { 12.0 } else { 14.0 };
-            let lead_dot = if desktop { 6.0 } else { 7.0 };
-            let pill_height = if desktop { 22.0 } else { 34.0 };
-            let title_type = if desktop { Type::Micro } else { Type::Meta };
-            let lead_icon = view()
-                .relative()
-                .size(px(lead_box))
-                .items_center()
-                .justify_center()
-                .flex_shrink_0()
-                .child(
-                    view()
-                        .absolute()
-                        .inset(px(0.0))
-                        .items_center()
-                        .justify_center()
-                        .transition_opacity()
-                        .duration(INSTANT)
-                        .ease_out()
-                        .style_when(is_dragging_this, |s| s.opacity(0.0))
-                        .style_when(can_drag, |s| s.group_hover(|g| g.opacity(0.0)))
-                        .child(dynamic(move || {
-                            let state = title_parts.with(|p| p.3);
-                            match state {
-                                RexRowState::Blocked | RexRowState::Working | RexRowState::Error => view()
-                                    .size(px(lead_dot))
-                                    .rounded_full()
-                                    .bg(move || state.dot_color())
-                                    .into_element(),
-                                RexRowState::Done | RexRowState::Idle => {
-                                    icon(Icon::Terminal, lead_glyph).into_element()
-                                }
-                            }
-                        })),
-                )
-                .child(
-                    view()
-                        .absolute()
-                        .inset(px(0.0))
-                        .items_center()
-                        .justify_center()
-                        .opacity(0.0)
-                        .transition_opacity()
-                        .duration(INSTANT)
-                        .ease_out()
-                        .style_when(is_dragging_this, |s| s.opacity(1.0))
-                        .style_when(can_drag, |s| s.group_hover(|g| g.opacity(1.0)))
-                        .child(icon(Icon::Move, lead_glyph)),
-                );
-
-            let drag_block_id = block_for_drag.clone();
-            let suppress_header_press = Rc::new(Cell::new(false));
-            let grant_suppress = suppress_header_press.clone();
-            let move_suppress = suppress_header_press.clone();
-            let pill_drag_lock = stage_drag.handle();
-            let pill_grant_lock = pill_drag_lock.clone();
-            let pill_release_lock = pill_drag_lock.clone();
-            let pill_terminate_lock = pill_drag_lock;
-            let drag_pill = view()
-                .group()
-                .flex_row()
-                .items_center()
-                .gap_1p5()
-                .h(px(pill_height))
-                .px(px(if desktop { 6.0 } else { 8.0 }))
-                .flex_shrink(1.0)
-                .min_w(px(0.0))
-                .overflow_hidden()
-                .rounded(|| corner(Corner::Small))
-                .transition_colors()
-                .duration(INSTANT)
-                .ease_out()
-                .text_color(move || if is_focused() { theme().foreground } else { theme().muted_foreground })
-                .style_when(can_drag, |s| s.cursor(Cursor::Grab))
-                .hover(move |h| if can_drag() { h.bg(|| theme().muted.opacity(0.75)) } else { h })
-                .style_when(is_dragging_this, |s| s.cursor(Cursor::Grabbing).bg(|| theme().muted))
-                .test_id(&format!("rex-pane-drag-{}", block_for_drag))
-                .child(lead_icon)
-                .child(
-                    label(move || title_parts.with(|p| p.0.clone()), title_type)
-                        .style_when(is_focused, |s| s.font_weight(STRONG))
-                        .number_of_lines(1_u32)
-                        .flex_shrink(1.0)
-                        .min_w(px(0.0)),
-                )
-                .child(when(
-                    move || !title_parts.with(|p| p.1.is_empty()),
-                    move || {
-                        label(move || title_parts.with(|p| p.1.clone()), title_type)
-                            .text_color(|| theme().muted_foreground)
-                            .number_of_lines(1_u32)
-                            .flex_shrink(2.0)
-                            .min_w(px(0.0))
-                    },
-                ))
-                .claim_touches(TouchClaim::on_start().ask(move |request: &ClaimRequest| {
-                    if can_drag_tiled() {
-                        request.claim();
-                    }
-                }))
-                .keep_touches(true)
-                .on_responder_grant({
-                    let drag_block_id = drag_block_id.clone();
-                    let pill_top_offset = (pane_head_height() - pill_height) / 2.0;
-                    move |event: &ResponderEvent| {
-                        grant_suppress.set(false);
-                        pill_grant_lock.acquire();
-                        let s = slot.get_untracked();
-                        let sz = room.get_untracked();
-                        let inset = if s.split && !s.zoomed { SPLIT_GUTTER / 2.0 } else { 0.0 };
-                        let pane_x = s.rect.x * sz.width.0 + inset;
-                        let pane_y = s.rect.y * sz.height.0 + inset;
-                        let start_x = pane_x + 8.0 + event.location.x.0;
-                        let start_y = pane_y + pill_top_offset + event.location.y.0;
-                        let lbl = title_parts.with_untracked(|p| p.2.clone());
-                        drag.set(Some(DragPaneState {
-                            block_id: drag_block_id.clone(),
-                            label: lbl,
-                            origin_stage_x: start_x,
-                            origin_stage_y: start_y,
-                            cursor_x: start_x,
-                            cursor_y: start_y,
-                            engaged: false,
-                            target: None,
-                        }));
-                    }
+        let block_cmp = block_for_drag.clone();
+        let dragging_memo =
+            computed(move || drag.with(|d| d.as_ref().is_some_and(|st| st.engaged && st.block_id == block_cmp)));
+        let floating_moved = Rc::new(Cell::new(false));
+        let is_moving_floating = move || floating_move_start.with(Option::is_some);
+        let is_dragging_this = move || dragging_memo.get() || is_moving_floating();
+        let title_parts = computed(move || {
+            let s = stage_slot.with(|st| st.slot.clone());
+            let snap = snapshot_memo.get();
+            let raw_title = snap
+                .as_ref()
+                .and_then(|sn| sn.title.as_deref())
+                .or(s.pane.title.as_deref())
+                .map(str::trim)
+                .filter(|t| !t.is_empty());
+            let raw_pwd = snap
+                .as_ref()
+                .and_then(|sn| sn.pwd.as_deref())
+                .or(s.pane.pwd.as_deref())
+                .map(clean_rex_pwd)
+                .filter(|p| !p.is_empty());
+            let short_pwd = raw_pwd.as_deref().map(|p| host.written(p).to_string());
+            let prog = raw_title
+                .or_else(|| {
+                    let lbl = s.pane.target.block_label.trim();
+                    (!lbl.is_empty()).then_some(lbl)
                 })
-                .on_responder_move(move |event: &ResponderEvent| {
-                    let Some(mut st) = drag.get_untracked() else { return };
-                    let dx = event.gesture.delta.x.0;
-                    let dy = event.gesture.delta.y.0;
-                    let cx = st.origin_stage_x + dx;
-                    let cy = st.origin_stage_y + dy;
-                    st.cursor_x = cx;
-                    st.cursor_y = cy;
-                    if !st.engaged && dx.hypot(dy) >= DRAG_ACTIVATE_PX {
-                        st.engaged = true;
-                        move_suppress.set(true);
-                    }
-                    if st.engaged {
-                        let sz = room.get_untracked();
-                        let nx = if sz.width.0 > 1.0 { cx / sz.width.0 } else { -1.0 };
-                        let ny = if sz.height.0 > 1.0 { cy / sz.height.0 } else { -1.0 };
-                        st.target = all_slots.with_untracked(|slots| hit_test_drop_target(slots, &st.block_id, nx, ny));
-                    }
-                    drag.set(Some(st));
-                })
-                .on_responder_release(move |_: &ResponderEvent| {
-                    pill_release_lock.release();
-                    let Some(st) = drag.get_untracked() else { return };
-                    drag.set(None);
-                    let target = slot.with_untracked(|s| s.pane.target.clone());
-                    if !st.engaged {
-                        open.focus_pane(desk, host_for_drop, target);
-                        return;
-                    }
-                    if let Some(drop_target) = st.target {
-                        match drop_target.zone.split_placement() {
-                            Some((dir, side)) => host_for_drop.rex_move_pane(
-                                target.host_id,
-                                target.session_id,
-                                st.block_id,
-                                drop_target.anchor_block_id,
-                                dir,
-                                side,
-                            ),
-                            None => host_for_drop.rex_swap_panes(
-                                target.host_id,
-                                target.session_id,
-                                st.block_id,
-                                drop_target.anchor_block_id,
-                            ),
-                        }
-                    }
-                })
-                .on_responder_terminate(move |_: &ResponderEvent| {
-                    pill_terminate_lock.release();
-                    drag.set(None);
-                });
-
-            let loading_key = pane_key_for_actions.clone();
-            let split_r = on_split_right.clone();
-            let split_d = on_split_down.clone();
-            let float_cb = on_float.clone();
-            let min_cb = on_minimize.clone();
-            let zoom_cb = on_zoom.clone();
-            let close_cb = on_close.clone();
-
-            let show_continue = computed(move || {
-                slot.with(|s| super::view::pane_shows_continue_button(&s.pane.target, Some(&s.pane), None))
-            });
-            let header_actions = PaneHeaderActions {
-                block_id: block_for_drag.clone(),
-                show_continue: Rc::new(move || show_continue.get()),
-                adding: Rc::new(move || cache.with(|c| c.adding_pane)),
-                loading: Rc::new(move || {
-                    cache.with(|c| c.pane_loading && c.pane_target.as_ref() == Some(&loading_key))
-                }),
-                is_floating: Rc::new(move || slot.with(|s| s.floating.is_some())),
-                can_float: Rc::new(move || slot.with(|s| s.can_float)),
-                can_zoom: Rc::new(move || slot.with(|s| s.can_zoom)),
-                on_continue: Rc::new(move || {
-                    let target = slot.with_untracked(|s| s.pane.target.clone());
-                    let snap = snapshot_memo.get_untracked();
-                    continue_in_alton(desk, host, open, &target, snap.as_ref());
-                }),
-                on_reconnect: Rc::new(move || {
-                    let target = slot.with_untracked(|s| s.pane.target.clone());
-                    host.rex_refresh_stream(
-                        target.host_id,
-                        target.session_id,
-                        target.block_id,
-                        Some(DEFAULT_READ_LINES),
-                    );
-                }),
-                on_split_right: Rc::new(move || {
-                    split_r(slot.with_untracked(|s| s.pane.target.clone()), RexAddMode::SplitRight);
-                }),
-                on_split_down: Rc::new(move || {
-                    split_d(slot.with_untracked(|s| s.pane.target.clone()), RexAddMode::SplitDown);
-                }),
-                on_float: Rc::new(move || {
-                    float_cb(slot.with_untracked(|s| s.pane.target.clone()));
-                }),
-                on_minimize: Rc::new(move || {
-                    let (target, layer_id) = slot
-                        .with_untracked(|s| (s.pane.target.clone(), s.floating.as_ref().map(|f| f.layer_id.clone())));
-                    if let Some(layer_id) = layer_id {
-                        min_cb(target, layer_id);
-                    }
-                }),
-                on_zoom: Rc::new(move || {
-                    zoom_cb(slot.with_untracked(|s| s.pane.target.clone()));
-                }),
-                on_close: Rc::new(move || {
-                    close_cb(slot.with_untracked(|s| s.pane.target.clone()));
-                }),
+                .unwrap_or("shell");
+            let display_pwd = short_pwd.filter(|p| !prog.contains(p.as_str()));
+            let combined = match display_pwd {
+                Some(ref p) => format!("{prog} {p}"),
+                None => prog.to_owned(),
             };
-            let pane_actions = pane_actions_view(is_zoomed, is_focused, header_actions);
+            let state = RexRowState::from_raw(
+                snap.as_ref().and_then(|sn| sn.program_state.as_deref()).or(s.pane.program_state.as_deref()),
+            );
+            (
+                SharedString::from(prog.to_owned()),
+                SharedString::from(display_pwd.unwrap_or_default()),
+                SharedString::from(combined),
+                state,
+            )
+        });
 
-            let header_spacer = view().flex_1().min_w(px(0.0)).h_full();
-
-            // On floating panes, the entire titlebar leading area (pill + empty spacer) acts as a
-            // direct 1:1 GPU-translated drag handle so moving a floating window requires zero
-            // per-frame layout passes or mid-drag RPC round-trips.
-            let float_drag_lock = stage_drag.handle();
-            let float_grant_lock = float_drag_lock.clone();
-            let float_release_lock = float_drag_lock.clone();
-            let float_terminate_lock = float_drag_lock;
-            let grant_moved = floating_moved.clone();
-            let grant_raise = raise_cb.clone();
-            let grant_last_bounds = floating_last_bounds.clone();
-            let move_moved = floating_moved.clone();
-            let move_last_bounds = floating_last_bounds.clone();
-            let release_moved = floating_moved;
-            let release_last_bounds = floating_last_bounds.clone();
-            let terminate_last_bounds = floating_last_bounds.clone();
-            let header_drag_area = view()
-                .flex_1()
-                .min_w(px(0.0))
-                .h_full()
-                .flex_row()
-                .items_center()
-                .gap_1()
-                .style_when(is_floating, |s| s.cursor(Cursor::Grab))
-                .style_when(move || is_floating() && is_moving_floating(), |s| s.cursor(Cursor::Grabbing))
-                .claim_touches(TouchClaim::on_start().ask(move |request: &ClaimRequest| {
-                    if is_floating() {
-                        request.claim();
-                    }
-                }))
-                .keep_touches(true)
-                .on_responder_grant(move |_: &ResponderEvent| {
-                    let s = slot.get_untracked();
-                    if let Some(fl) = s.floating {
-                        float_grant_lock.acquire();
-                        grant_raise();
-                        grant_moved.set(false);
-                        grant_last_bounds.set(None);
-                        move_tx.set(0.0);
-                        move_ty.set(0.0);
-                        floating_move_start.set(Some((fl.layer_id, [s.rect.x, s.rect.y, s.rect.w, s.rect.h])));
-                    }
-                })
-                .on_responder_move(move |event: &ResponderEvent| {
-                    let Some((_, [sx, sy, sw, sh])) = floating_move_start.get_untracked() else { return };
-                    let dx = event.gesture.delta.x.0;
-                    let dy = event.gesture.delta.y.0;
-                    if dx.hypot(dy) >= 3.0 {
-                        move_moved.set(true);
-                    }
-                    let sz = room.get_untracked();
-                    let w = sz.width.0.max(1.0);
-                    let h = sz.height.0.max(1.0);
-                    let nx = (sx + dx / w).clamp(0.0, (1.0 - sw).max(0.0));
-                    let ny = (sy + dy / h).clamp(0.0, (1.0 - sh).max(0.0));
-                    move_last_bounds.set(Some([nx, ny, sw, sh]));
-                    let cur_rect = slot.with_untracked(|s| s.rect);
-                    move_tx.set((nx - cur_rect.x) * w);
-                    move_ty.set((ny - cur_rect.y) * h);
-                })
-                .on_responder_release(move |_: &ResponderEvent| {
-                    float_release_lock.release();
-                    let Some((layer_id, _)) = floating_move_start.get_untracked() else { return };
-                    let final_bounds = release_last_bounds.take();
-                    let moved = release_moved.get();
-                    let target = slot.with_untracked(|s| s.pane.target.clone());
-                    batch(|| {
-                        floating_move_start.set(None);
-                        move_tx.set(0.0);
-                        move_ty.set(0.0);
-                        if !moved {
-                            open.focus_pane(desk, host_for_drop, target);
-                        } else if let Some(bounds) = final_bounds {
-                            host_for_drop.rex_resize_layer(target.host_id, target.session_id, layer_id, bounds, true);
+        // Left lead icon: `>_` (or status dot) at rest, smoothly swaps to `✥` on pill hover when draggable.
+        let can_drag_tiled = move || is_split() && !is_zoomed() && !is_floating();
+        let can_drag = move || can_drag_tiled() || is_floating();
+        let desktop = is_desktop();
+        let lead_box = if desktop { 13.0 } else { 15.0 };
+        let lead_glyph = if desktop { 12.0 } else { 14.0 };
+        let lead_dot = if desktop { 6.0 } else { 7.0 };
+        let pill_height = if desktop { 22.0 } else { 34.0 };
+        let title_type = if desktop { Type::Micro } else { Type::Meta };
+        let lead_icon = view()
+            .relative()
+            .size(px(lead_box))
+            .items_center()
+            .justify_center()
+            .flex_shrink_0()
+            .child(
+                view()
+                    .absolute()
+                    .inset(px(0.0))
+                    .items_center()
+                    .justify_center()
+                    .transition_opacity()
+                    .duration(INSTANT)
+                    .ease_out()
+                    .style_when(is_dragging_this, |s| s.opacity(0.0))
+                    .style_when(can_drag, |s| s.group_hover(|g| g.opacity(0.0)))
+                    .child(dynamic(move || {
+                        let state = title_parts.with(|p| p.3);
+                        match state {
+                            RexRowState::Blocked | RexRowState::Working | RexRowState::Error => {
+                                view().size(px(lead_dot)).rounded_full().bg(move || state.dot_color()).into_element()
+                            }
+                            RexRowState::Done | RexRowState::Idle => icon(Icon::Terminal, lead_glyph).into_element(),
                         }
-                    });
-                })
-                .on_responder_terminate(move |_: &ResponderEvent| {
-                    float_terminate_lock.release();
-                    floating_move_start.set(None);
-                    terminate_last_bounds.set(None);
+                    })),
+            )
+            .child(
+                view()
+                    .absolute()
+                    .inset(px(0.0))
+                    .items_center()
+                    .justify_center()
+                    .opacity(0.0)
+                    .transition_opacity()
+                    .duration(INSTANT)
+                    .ease_out()
+                    .style_when(is_dragging_this, |s| s.opacity(1.0))
+                    .style_when(can_drag, |s| s.group_hover(|g| g.opacity(1.0)))
+                    .child(icon(Icon::Move, lead_glyph)),
+            );
+
+        let drag_block_id = block_for_drag.clone();
+        let suppress_header_press = Rc::new(Cell::new(false));
+        let grant_suppress = suppress_header_press.clone();
+        let move_suppress = suppress_header_press.clone();
+        let pill_drag_lock = stage_drag.handle();
+        let pill_grant_lock = pill_drag_lock.clone();
+        let pill_release_lock = pill_drag_lock.clone();
+        let pill_terminate_lock = pill_drag_lock;
+        let drag_pill = view()
+            .group()
+            .flex_row()
+            .items_center()
+            .gap_1p5()
+            .h(px(pill_height))
+            .px(px(if desktop { 6.0 } else { 8.0 }))
+            .flex_shrink(1.0)
+            .min_w(px(0.0))
+            .overflow_hidden()
+            .rounded(|| corner(Corner::Small))
+            .transition_colors()
+            .duration(INSTANT)
+            .ease_out()
+            .text_color(move || if is_focused() { theme().foreground } else { theme().muted_foreground })
+            .style_when(can_drag, |s| s.cursor(Cursor::Grab))
+            .hover(move |h| if can_drag() { h.bg(|| theme().muted.opacity(0.75)) } else { h })
+            .style_when(is_dragging_this, |s| s.cursor(Cursor::Grabbing).bg(|| theme().muted))
+            .test_id(&format!("rex-pane-drag-{}", block_for_drag))
+            .child(lead_icon)
+            .child(
+                label(move || title_parts.with(|p| p.0.clone()), title_type)
+                    .style_when(is_focused, |s| s.font_weight(STRONG))
+                    .number_of_lines(1_u32)
+                    .flex_shrink(1.0)
+                    .min_w(px(0.0)),
+            )
+            .child(when(
+                move || !title_parts.with(|p| p.1.is_empty()),
+                move || {
+                    label(move || title_parts.with(|p| p.1.clone()), title_type)
+                        .text_color(|| theme().muted_foreground)
+                        .number_of_lines(1_u32)
+                        .flex_shrink(2.0)
+                        .min_w(px(0.0))
+                },
+            ))
+            .claim_touches(TouchClaim::on_start().ask(move |request: &ClaimRequest| {
+                if can_drag_tiled() {
+                    request.claim();
+                }
+            }))
+            .keep_touches(true)
+            .on_responder_grant({
+                let drag_block_id = drag_block_id.clone();
+                let pill_top_offset = (pane_head_height() - pill_height) / 2.0;
+                move |event: &ResponderEvent| {
+                    grant_suppress.set(false);
+                    pill_grant_lock.acquire();
+                    let s = stage_slot.with_untracked(|st| st.slot.clone());
+                    let sz = room.get_untracked();
+                    let inset = if s.floating.is_none() { SPLIT_GUTTER / 2.0 } else { 0.0 };
+                    let pane_x = s.rect.x * sz.width.0 + inset;
+                    let pane_y = s.rect.y * sz.height.0 + inset;
+                    let start_x = pane_x + 8.0 + event.location.x.0;
+                    let start_y = pane_y + pill_top_offset + event.location.y.0;
+                    let lbl = title_parts.with_untracked(|p| p.2.clone());
+                    drag.set(Some(DragPaneState {
+                        block_id: drag_block_id.clone(),
+                        label: lbl,
+                        origin_stage_x: start_x,
+                        origin_stage_y: start_y,
+                        cursor_x: start_x,
+                        cursor_y: start_y,
+                        engaged: false,
+                        target: None,
+                    }));
+                }
+            })
+            .on_responder_move(move |event: &ResponderEvent| {
+                let Some(mut st) = drag.get_untracked() else { return };
+                let dx = event.gesture.delta.x.0;
+                let dy = event.gesture.delta.y.0;
+                let cx = st.origin_stage_x + dx;
+                let cy = st.origin_stage_y + dy;
+                st.cursor_x = cx;
+                st.cursor_y = cy;
+                if !st.engaged && dx.hypot(dy) >= DRAG_ACTIVATE_PX {
+                    st.engaged = true;
+                    move_suppress.set(true);
+                }
+                if st.engaged {
+                    let sz = room.get_untracked();
+                    let nx = if sz.width.0 > 1.0 { cx / sz.width.0 } else { -1.0 };
+                    let ny = if sz.height.0 > 1.0 { cy / sz.height.0 } else { -1.0 };
+                    st.target = all_slots.with_untracked(|slots| hit_test_drop_target(slots, &st.block_id, nx, ny));
+                }
+                drag.set(Some(st));
+            })
+            .on_responder_release(move |_: &ResponderEvent| {
+                pill_release_lock.release();
+                let Some(st) = drag.get_untracked() else { return };
+                drag.set(None);
+                let target = stage_slot.with_untracked(|s| s.slot.pane.target.clone());
+                if !st.engaged {
+                    open.focus_pane(desk, host_for_drop, target);
+                    return;
+                }
+                if let Some(drop_target) = st.target {
+                    match drop_target.zone.split_placement() {
+                        Some((dir, side)) => host_for_drop.rex_move_pane(
+                            target.host_id,
+                            target.session_id,
+                            st.block_id,
+                            drop_target.anchor_block_id,
+                            dir,
+                            side,
+                        ),
+                        None => host_for_drop.rex_swap_panes(
+                            target.host_id,
+                            target.session_id,
+                            st.block_id,
+                            drop_target.anchor_block_id,
+                        ),
+                    }
+                }
+            })
+            .on_responder_terminate(move |_: &ResponderEvent| {
+                pill_terminate_lock.release();
+                drag.set(None);
+            });
+
+        let loading_key = pane_key_for_actions.clone();
+        let copy_key = pane_key_for_actions;
+        let split_r = on_split_right.clone();
+        let split_d = on_split_down.clone();
+        let float_cb = on_float.clone();
+        let min_cb = on_minimize.clone();
+        let zoom_cb = on_zoom.clone();
+        let close_cb = on_close.clone();
+
+        let show_continue = computed(move || {
+            stage_slot.with(|s| super::view::pane_shows_continue_button(&s.slot.pane.target, Some(&s.slot.pane), None))
+        });
+        let header_actions = PaneHeaderActions {
+            block_id: block_for_drag.clone(),
+            show_continue: Rc::new(move || show_continue.get()),
+            adding: Rc::new(move || cache.with(|c| c.adding_pane)),
+            loading: Rc::new(move || cache.with(|c| c.pane_loading && c.pane_target.as_ref() == Some(&loading_key))),
+            is_floating: Rc::new(move || stage_slot.with(|s| s.slot.floating.is_some())),
+            can_float: Rc::new(move || stage_slot.with(|s| s.slot.can_float)),
+            can_zoom: Rc::new(move || stage_slot.with(|s| s.slot.can_zoom)),
+            on_copy: Rc::new(move || {
+                let fallback = snapshot_memo
+                    .get_untracked()
+                    .map(|s| s.output.trim_end_matches('\n').to_owned())
+                    .unwrap_or_default();
+                let text = host.rex_terminal_text_for(&copy_key).unwrap_or(fallback);
+                if !text.is_empty() {
+                    drop(set_clipboard_text(text));
+                }
+            }),
+            on_add_window,
+            on_continue: Rc::new(move || {
+                let target = stage_slot.with_untracked(|s| s.slot.pane.target.clone());
+                let snap = snapshot_memo.get_untracked();
+                continue_in_alton(desk, host, open, &target, snap.as_ref());
+            }),
+            on_reconnect: Rc::new(move || {
+                let target = stage_slot.with_untracked(|s| s.slot.pane.target.clone());
+                host.rex_refresh_stream(target.host_id, target.session_id, target.block_id, Some(DEFAULT_READ_LINES));
+            }),
+            on_split_right: Rc::new(move || {
+                split_r(stage_slot.with_untracked(|s| s.slot.pane.target.clone()), RexAddMode::SplitRight);
+            }),
+            on_split_down: Rc::new(move || {
+                split_d(stage_slot.with_untracked(|s| s.slot.pane.target.clone()), RexAddMode::SplitDown);
+            }),
+            on_float: Rc::new(move || {
+                float_cb(stage_slot.with_untracked(|s| s.slot.pane.target.clone()));
+            }),
+            on_minimize: Rc::new(move || {
+                let (target, layer_id) = stage_slot.with_untracked(|s| {
+                    (s.slot.pane.target.clone(), s.slot.floating.as_ref().map(|f| f.layer_id.clone()))
+                });
+                if let Some(layer_id) = layer_id {
+                    min_cb(target, layer_id);
+                }
+            }),
+            on_zoom: Rc::new(move || {
+                zoom_cb(stage_slot.with_untracked(|s| s.slot.pane.target.clone()));
+            }),
+            on_close: Rc::new(move || {
+                close_cb(stage_slot.with_untracked(|s| s.slot.pane.target.clone()));
+            }),
+        };
+        let pane_actions = pane_actions_view(is_zoomed, is_focused, header_actions);
+
+        let header_spacer = view().flex_1().min_w(px(0.0)).h_full();
+
+        // On floating panes, the entire titlebar leading area (pill + empty spacer) acts as a
+        // direct 1:1 GPU-translated drag handle so moving a floating window requires zero
+        // per-frame layout passes or mid-drag RPC round-trips.
+        let float_drag_lock = stage_drag.handle();
+        let float_grant_lock = float_drag_lock.clone();
+        let float_release_lock = float_drag_lock.clone();
+        let float_terminate_lock = float_drag_lock;
+        let grant_moved = floating_moved.clone();
+        let grant_raise = raise_cb.clone();
+        let grant_last_bounds = floating_last_bounds.clone();
+        let move_moved = floating_moved.clone();
+        let move_last_bounds = floating_last_bounds.clone();
+        let release_moved = floating_moved;
+        let release_last_bounds = floating_last_bounds.clone();
+        let terminate_last_bounds = floating_last_bounds.clone();
+        let header_drag_area = view()
+            .flex_1()
+            .min_w(px(0.0))
+            .h_full()
+            .flex_row()
+            .items_center()
+            .gap_1()
+            .style_when(is_floating, |s| s.cursor(Cursor::Grab))
+            .style_when(move || is_floating() && is_moving_floating(), |s| s.cursor(Cursor::Grabbing))
+            .claim_touches(TouchClaim::on_start().ask(move |request: &ClaimRequest| {
+                if is_floating() {
+                    request.claim();
+                }
+            }))
+            .keep_touches(true)
+            .on_responder_grant(move |_: &ResponderEvent| {
+                let s = stage_slot.with_untracked(|st| st.slot.clone());
+                if let Some(fl) = s.floating {
+                    float_grant_lock.acquire();
+                    grant_raise();
+                    grant_moved.set(false);
+                    grant_last_bounds.set(None);
                     move_tx.set(0.0);
                     move_ty.set(0.0);
-                })
-                .child(drag_pill)
-                .child(header_spacer);
+                    floating_move_start.set(Some((fl.layer_id, [s.rect.x, s.rect.y, s.rect.w, s.rect.h])));
+                }
+            })
+            .on_responder_move(move |event: &ResponderEvent| {
+                let Some((_, [sx, sy, sw, sh])) = floating_move_start.get_untracked() else { return };
+                let dx = event.gesture.delta.x.0;
+                let dy = event.gesture.delta.y.0;
+                if dx.hypot(dy) >= 3.0 {
+                    move_moved.set(true);
+                }
+                let sz = room.get_untracked();
+                let w = sz.width.0.max(1.0);
+                let h = sz.height.0.max(1.0);
+                let nx = (sx + dx / w).clamp(0.0, (1.0 - sw).max(0.0));
+                let ny = (sy + dy / h).clamp(0.0, (1.0 - sh).max(0.0));
+                move_last_bounds.set(Some([nx, ny, sw, sh]));
+                let cur_rect = stage_slot.with_untracked(|s| s.slot.rect);
+                move_tx.set((nx - cur_rect.x) * w);
+                move_ty.set((ny - cur_rect.y) * h);
+            })
+            .on_responder_release(move |_: &ResponderEvent| {
+                float_release_lock.release();
+                let Some((layer_id, _)) = floating_move_start.get_untracked() else { return };
+                let final_bounds = release_last_bounds.take();
+                let moved = release_moved.get();
+                let target = stage_slot.with_untracked(|s| s.slot.pane.target.clone());
+                batch(|| {
+                    floating_move_start.set(None);
+                    move_tx.set(0.0);
+                    move_ty.set(0.0);
+                    if !moved {
+                        open.focus_pane(desk, host_for_drop, target);
+                    } else if let Some(bounds) = final_bounds {
+                        host_for_drop.rex_resize_layer(target.host_id, target.session_id, layer_id, bounds, true);
+                    }
+                });
+            })
+            .on_responder_terminate(move |_: &ResponderEvent| {
+                float_terminate_lock.release();
+                floating_move_start.set(None);
+                terminate_last_bounds.set(None);
+                move_tx.set(0.0);
+                move_ty.set(0.0);
+            })
+            .child(drag_pill)
+            .child(header_spacer);
 
-            let header_focus = focus_cb.clone();
-            let header_test_id = format!("rex-pane-header-{}", block_for_drag);
-            view()
-                .flex_shrink_0()
-                .flex_row()
-                .items_center()
-                .gap_1()
-                .h(px(pane_head_height()))
-                .px_2()
-                .bg(|| theme().background)
-                .border_b_1()
-                .border_color(|| theme().border.opacity(0.45))
-                .focusable(false)
-                .test_id(&header_test_id)
-                .on_press(move |_: &PressEvent| {
-                    if suppress_header_press.replace(false) {
-                        return;
-                    }
-                    if !untracked(is_floating) {
-                        header_focus(true);
-                    }
-                })
-                .child(header_drag_area)
-                .child(pane_actions)
-        }
-    });
+        let header_focus = focus_cb;
+        let header_test_id = format!("rex-pane-header-{}", block_for_drag);
+        view()
+            .flex_shrink_0()
+            .flex_row()
+            .items_center()
+            .gap_1()
+            .h(px(pane_head_height()))
+            .px_2()
+            .bg(|| theme().background)
+            .border_b_1()
+            .border_color(|| theme().border.opacity(0.45))
+            .focusable(false)
+            .test_id(&header_test_id)
+            .on_press(move |_: &PressEvent| {
+                if suppress_header_press.replace(false) {
+                    return;
+                }
+                if !untracked(is_floating) {
+                    header_focus(true);
+                }
+            })
+            .child(header_drag_area)
+            .child(pane_actions)
+    };
 
     let rect = move || {
         if is_floating()
@@ -1043,12 +1073,16 @@ fn rex_split_pane(
         {
             return Rect { x, y, w, h };
         }
-        slot.with(|s| s.rect)
+        stage_slot.with(|s| s.slot.rect)
     };
-    let is_blocked =
-        move || slot.with(|s| RexRowState::from_raw(s.pane.program_state.as_deref()) == RexRowState::Blocked);
+    let page_delta = move || stage_slot.with(|s| s.page_delta);
+    let is_shown = move || stage_slot.with(|s| s.shown);
+    let is_blocked = move || {
+        stage_slot.with(|s| RexRowState::from_raw(s.slot.pane.program_state.as_deref()) == RexRowState::Blocked)
+    };
     let (width, height) = (move || room.get().width.0, move || room.get().height.0);
-    let inset = move || if framed() && !is_floating() { SPLIT_GUTTER / 2.0 } else { 0.0 };
+    let inset = move || if is_floating() { 0.0 } else { SPLIT_GUTTER / 2.0 };
+    let is_full_single = move || !is_floating() && page_delta() == 0 && rect() == Rect::WHOLE;
     let block_for_drag_dim = block_id.clone();
     let being_dragged =
         move || drag.with(|d| d.as_ref().is_some_and(|st| st.engaged && st.block_id == block_for_drag_dim));
@@ -1056,7 +1090,7 @@ fn rex_split_pane(
     {
         let focus_on_body = focus_this_pane.clone();
         body_ref.on_focus_in(move || {
-            if slot.with_untracked(|s| s.visible) {
+            if stage_slot.with_untracked(|s| s.shown && s.page_delta == 0) {
                 focus_on_body(false);
             }
         });
@@ -1069,11 +1103,25 @@ fn rex_split_pane(
             .absolute()
             .inset(px(0.0))
             .pointer_events(PointerEvents::BoxNone)
-            .child(floating_resize_handle(host, slot, room, floating_resize_draft, stage_drag, FloatResizeEdge::Right))
-            .child(floating_resize_handle(host, slot, room, floating_resize_draft, stage_drag, FloatResizeEdge::Bottom))
             .child(floating_resize_handle(
                 host,
-                slot,
+                stage_slot,
+                room,
+                floating_resize_draft,
+                stage_drag,
+                FloatResizeEdge::Right,
+            ))
+            .child(floating_resize_handle(
+                host,
+                stage_slot,
+                room,
+                floating_resize_draft,
+                stage_drag,
+                FloatResizeEdge::Bottom,
+            ))
+            .child(floating_resize_handle(
+                host,
+                stage_slot,
                 room,
                 floating_resize_draft,
                 stage_drag,
@@ -1081,7 +1129,7 @@ fn rex_split_pane(
             ))
     });
 
-    let test_id = if slot.with_untracked(|s| s.floating.is_some()) {
+    let test_id = if stage_slot.with_untracked(|s| s.slot.floating.is_some()) {
         format!("rex-floating-pane-{}", block_id)
     } else {
         format!("rex-split-pane-{}", block_id)
@@ -1090,12 +1138,34 @@ fn rex_split_pane(
     view()
         .group()
         .absolute()
-        .left(move || if framed() { Length::from(px(rect().x * width() + inset())) } else { Length::from(px(0.0)) })
-        .top(move || if framed() { Length::from(px(rect().y * height() + inset())) } else { Length::from(px(0.0)) })
-        .right(move || if framed() { auto() } else { Length::from(px(0.0)) })
-        .bottom(move || if framed() { auto() } else { Length::from(px(0.0)) })
-        .w(move || if framed() { Length::from(px((rect().w * width() - inset() * 2.0).max(0.0))) } else { auto() })
-        .h(move || if framed() { Length::from(px((rect().h * height() - inset() * 2.0).max(0.0))) } else { auto() })
+        .left(move || {
+            if is_full_single() {
+                Length::from(px(inset()))
+            } else {
+                Length::from(px(page_delta() as f32 * width() + rect().x * width() + inset()))
+            }
+        })
+        .top(
+            move || {
+                if is_full_single() {
+                    Length::from(px(inset()))
+                } else {
+                    Length::from(px(rect().y * height() + inset()))
+                }
+            },
+        )
+        .right(move || if is_full_single() { Length::from(px(inset())) } else { auto() })
+        .bottom(move || if is_full_single() { Length::from(px(inset())) } else { auto() })
+        .w(
+            move || {
+                if is_full_single() { auto() } else { Length::from(px((rect().w * width() - inset() * 2.0).max(0.0))) }
+            },
+        )
+        .h(
+            move || {
+                if is_full_single() { auto() } else { Length::from(px((rect().h * height() - inset() * 2.0).max(0.0))) }
+            },
+        )
         .bind_translate_x(&move_tx)
         .bind_translate_y(&move_ty)
         .overflow_hidden()
@@ -1103,22 +1173,19 @@ fn rex_split_pane(
         .transition_colors()
         .duration(INSTANT)
         .ease_out()
-        .style_when(move || framed() && !is_floating(), |s| s.rounded(|| corner(Corner::Medium)).border_1())
+        .style_when(move || !is_floating(), |s| s.rounded(|| corner(Corner::Medium)).border_1())
         .style_when(is_floating, |s| s.rounded(|| corner(Corner::Large)).border_1().shadow_lg())
-        .style_when(move || framed() && is_blocked(), |s| s.border_color(|| ink(Ink::Attention).opacity(0.65)))
+        .style_when(is_blocked, |s| s.border_color(|| ink(Ink::Attention).opacity(0.65)))
         .style_when(
-            move || framed() && !is_floating() && !is_blocked() && is_focused(),
+            move || !is_floating() && !is_blocked() && is_focused(),
             |s| s.border_color(|| theme().foreground.opacity(0.24)),
         )
         .style_when(
             move || is_floating() && !is_blocked() && is_focused(),
             |s| s.border_color(|| theme().ring.opacity(0.65)),
         )
-        .style_when(
-            move || framed() && !is_blocked() && !is_focused(),
-            |s| s.border_color(|| theme().border.opacity(0.7)),
-        )
-        .style_when(move || !slot.with(|s| s.visible), |s| s.hidden())
+        .style_when(move || !is_blocked() && !is_focused(), |s| s.border_color(|| theme().border.opacity(0.7)))
+        .style_when(move || !is_shown(), |s| s.hidden())
         .style_when(being_dragged, |s| s.opacity(0.55))
         .test_id(&test_id)
         .child(pane_header)
@@ -1143,7 +1210,7 @@ fn rex_split_pane(
 
 fn floating_resize_handle(
     host: Host,
-    slot: ReadSignal<PaneSlot>,
+    stage_slot: ReadSignal<StageSlot>,
     room: Signal<nsh_core::prelude::Size<Points>>,
     draft: Signal<Option<[f32; 4]>>,
     stage_drag: StageDragLock,
@@ -1177,7 +1244,7 @@ fn floating_resize_handle(
     base.claim_touches(TouchClaim::on_start().ask(|request: &ClaimRequest| request.claim()))
         .keep_touches(true)
         .on_responder_grant(move |_: &ResponderEvent| {
-            let s = slot.get_untracked();
+            let s = stage_slot.with_untracked(|st| st.slot.clone());
             if let Some(fl) = s.floating {
                 grant_lock.acquire();
                 start_state.set(Some((fl.layer_id, [s.rect.x, s.rect.y, s.rect.w, s.rect.h])));
@@ -1206,7 +1273,7 @@ fn floating_resize_handle(
             release_lock.release();
             let Some((layer_id, _)) = start_state.get_untracked() else { return };
             let final_bounds = release_last.take();
-            let target = slot.with_untracked(|s| s.pane.target.clone());
+            let target = stage_slot.with_untracked(|s| s.slot.pane.target.clone());
             batch(|| {
                 start_state.set(None);
                 draft.set(None);
@@ -1364,6 +1431,8 @@ pub(super) struct PaneHeaderActions {
     pub is_floating: Rc<dyn Fn() -> bool>,
     pub can_float: Rc<dyn Fn() -> bool>,
     pub can_zoom: Rc<dyn Fn() -> bool>,
+    pub on_copy: Rc<dyn Fn()>,
+    pub on_add_window: Rc<dyn Fn()>,
     pub on_continue: Rc<dyn Fn()>,
     pub on_reconnect: Rc<dyn Fn()>,
     pub on_split_right: Rc<dyn Fn()>,
@@ -1374,14 +1443,14 @@ pub(super) struct PaneHeaderActions {
     pub on_close: Rc<dyn Fn()>,
 }
 
-/// Trailing action buttons inside each split, zoomed, or floating Rex pane header.
+/// Trailing action buttons inside every Rex pane header (single, split, zoomed, or floating).
 ///
-/// Follows the same order as the desktop single-pane context strip:
-/// `[Continue?] [Refresh] | [Split right] [Split down] [Float] [Zoom] [Close]`
+/// Desktop order: `[Continue?] [Refresh] | [Split right] [Split down] [Float] [Zoom] [Close]`
 /// (or `[Continue?] [Refresh] | [Minimize] [Dock] [Close]` on floating panes, and
 /// `[Continue?] [Refresh] | [Restore split] [Close]` when zoomed).
-/// On iPad, the top context strip hides once split/zoomed (moving `+` to the bottom dock) and
-/// the pane header stays focused on touch-sized layout controls (`36pt` visual / `44pt` hit slop).
+/// iPad order: `[••• (Copy, Continue, New tab, Reconnect)] [Split right] [Split down] [Float] [Zoom] [Close]`
+/// using touch-sized controls (`36pt` visual / `44pt` hit slop) so single and split tabs expose
+/// identical tools in the exact same positions.
 pub(super) fn pane_actions_view(
     is_zoomed: impl Fn() -> bool + Copy + 'static,
     is_focused: impl Fn() -> bool + Copy + 'static,
@@ -1445,6 +1514,49 @@ pub(super) fn pane_actions_view(
                 )
         });
 
+        let mobile_pane_more = (!is_desktop()).then(|| {
+            let loading = a.loading.clone();
+            let adding = a.adding.clone();
+            let on_copy = a.on_copy.clone();
+            let on_continue = a.on_continue.clone();
+            let on_add_window = a.on_add_window.clone();
+            let on_reconnect = a.on_reconnect.clone();
+            let block_id = a.block_id.clone();
+            let trigger = view()
+                .size(px(pane_action_btn_size()))
+                .hit_slop(EdgeInsets::all(px(pane_action_btn_slop())))
+                .items_center()
+                .justify_center()
+                .rounded(|| corner(Corner::Small))
+                .text_color(|| theme().muted_foreground)
+                .child(icon_of(|| Icon::More, pane_action_icon_size()));
+            system_menu(
+                || "Pane actions".into(),
+                move || {
+                    vec![MenuButtonItem::section(
+                        "Actions",
+                        vec![
+                            MenuButtonItem::new("act:copy", "Copy output").icon("doc.on.doc"),
+                            MenuButtonItem::new("act:continue", "Continue in Alton").icon("arrow.up.right.square"),
+                            MenuButtonItem::new("act:add", "New tab").icon("plus").disabled(adding()),
+                            MenuButtonItem::new("act:reconnect", "Reconnect terminal stream")
+                                .icon("arrow.clockwise")
+                                .disabled(loading()),
+                        ],
+                    )]
+                },
+                move |picked| match picked {
+                    "act:copy" => on_copy(),
+                    "act:continue" => on_continue(),
+                    "act:add" => on_add_window(),
+                    "act:reconnect" => on_reconnect(),
+                    _ => {}
+                },
+                trigger,
+            )
+            .test_id(&format!("rex-pane-more-{block_id}"))
+        });
+
         let on_float = a.on_float.clone();
         let on_minimize = a.on_minimize.clone();
         let on_zoom = a.on_zoom.clone();
@@ -1469,6 +1581,7 @@ pub(super) fn pane_actions_view(
                 .ease_out()
                 .style_when(move || !is_focused(), |s| s.opacity(0.65).group_hover(|g| g.opacity(1.0)))
                 .child(desktop_pane_tools)
+                .child(mobile_pane_more)
                 .child(
                     pane_header_icon_button(Icon::Minus, || "Minimize floating pane".into())
                         .test_id(&format!("rex-pane-minimize-{block_id}"))
@@ -1517,6 +1630,7 @@ pub(super) fn pane_actions_view(
                 .gap(px(btn_gap))
                 .flex_shrink_0()
                 .child(desktop_pane_tools)
+                .child(mobile_pane_more)
                 .child(
                     pane_header_icon_button(
                         Icon::Shrink,
@@ -1574,6 +1688,7 @@ pub(super) fn pane_actions_view(
                     },
                 )
                 .child(desktop_pane_tools)
+                .child(mobile_pane_more)
                 .child(
                     pane_header_icon_button(
                         Icon::SideBySide,
