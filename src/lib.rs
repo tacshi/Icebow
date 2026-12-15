@@ -41,6 +41,9 @@ fn native(registry: &mut Registry) {
 
 #[native_components(ios)]
 fn components(components: &nsh_platform_ios::Components) {
+    // Register nsh-system-controls' UIKit factories (e.g. UISegmentedControl) here so both
+    // `src/main.rs` debug builds and `nsh package` builds have them registered on iOS.
+    nsh_system_controls::__nsh_native_components_ios(components);
     scanner::register(components);
 }
 
@@ -100,4 +103,19 @@ pub fn App() -> impl IntoElement {
             });
             screens::sessions(desk)
         })
+}
+
+#[cfg(all(test, target_os = "ios"))]
+mod ios_component_tests {
+    #[test]
+    fn ios_components_register_system_controls() {
+        let components = nsh_platform_ios::Components::default();
+        crate::__nsh_native_components_ios(&components);
+        let registered = format!("{components:?}");
+        assert!(
+            registered.contains(nsh_system_controls::SEGMENTED_CONTROL_COMPONENT),
+            "expected {} to be registered on iOS, got {registered}",
+            nsh_system_controls::SEGMENTED_CONTROL_COMPONENT
+        );
+    }
 }

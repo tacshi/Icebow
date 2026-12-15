@@ -682,6 +682,103 @@ fn proxy_mode_controls_span_card_width_on_compact_ios_without_collapsing() -> Re
 }
 
 #[test]
+fn proxy_mode_controls_mount_ios_system_segmented_control_and_switch_modes() -> Result<(), String> {
+    use std::{
+        sync::mpsc::{Sender, channel},
+        time::Duration,
+    };
+
+    use nsh_core::{ApproxTextEngine, EventKind, EventPayload, MountBatch, MountItem};
+    use nsh_engine::{Engine, EngineConfig, Environment, MountSink, Root};
+
+    struct Sink(Sender<MountBatch>);
+    impl MountSink for Sink {
+        fn submit(&self, batch: MountBatch) {
+            let _ = self.0.send(batch);
+        }
+    }
+
+    #[component]
+    fn ProxyModeChangeBench() -> impl IntoElement {
+        grouped_here();
+        let mode = signal(ProxyMode::System);
+        let controls = proxy_mode_controls(
+            true,
+            move || mode.get(),
+            || false,
+            move |key| {
+                if let Some(next) = ProxyMode::parse(key) {
+                    mode.set(next);
+                }
+            },
+            || {},
+        );
+        view().w(px(340.0)).child(controls).child(text(move || format!("mode={}", mode.get().as_str())))
+    }
+
+    let (tx, rx) = channel();
+    let config = EngineConfig {
+        environment: Environment { os: Os::Ios, ..Environment::default() },
+        ..EngineConfig::new(Root::of::<ProxyModeChangeBench>())
+    };
+    let engine = Engine::start(config, || ApproxTextEngine, Sink(tx)).map_err(|e| e.to_string())?;
+    let mut batches = Vec::new();
+    while let Ok(batch) = rx.recv_timeout(Duration::from_millis(500)) {
+        let ready =
+            batch.items.iter().any(|item| matches!(item, MountItem::Text { text, .. } if text.text == "mode=system"));
+        batches.push(batch);
+        if ready {
+            break;
+        }
+    }
+
+    let control_id = batches
+        .iter()
+        .flat_map(|batch| &batch.items)
+        .find_map(|item| match item {
+            MountItem::Component { id, name } if &**name == nsh_system_controls::SEGMENTED_CONTROL_COMPONENT => {
+                Some(*id)
+            }
+            _ => None,
+        })
+        .ok_or("expected iOS proxy mode controls to mount nsh-system-controls/segmented-control")?;
+
+    let items = batches
+        .iter()
+        .flat_map(|batch| &batch.items)
+        .filter_map(|item| match item {
+            MountItem::ComponentProps { id, props } if *id == control_id => Some(props),
+            _ => None,
+        })
+        .flatten()
+        .rfind(|(key, _)| &**key == "items")
+        .and_then(|(_, value)| value.clone());
+    assert_eq!(
+        items,
+        Some(serde_json::json!([
+            { "title": "System" },
+            { "title": "No proxy" },
+            { "title": "Custom" },
+        ]))
+    );
+
+    engine.control().dispatch_event(
+        control_id,
+        EventKind::NativeEvent,
+        EventPayload::Native { name: "change".into(), data: serde_json::json!(2) },
+    );
+    let mut switched = false;
+    while let Ok(batch) = rx.recv_timeout(Duration::from_millis(500)) {
+        if batch.items.iter().any(|item| matches!(item, MountItem::Text { text, .. } if text.text == "mode=custom")) {
+            switched = true;
+            break;
+        }
+    }
+    assert!(switched, "native segmented control change event must switch proxy mode to custom");
+    Ok(())
+}
+
+#[test]
 fn rex_mcp_config_snippet_is_valid_json_with_client_label() {
     let raw = super::network::rex_mcp_config_snippet("alton-mac");
     let parsed: serde_json::Value = serde_json::from_str(&raw).expect("valid MCP JSON");
