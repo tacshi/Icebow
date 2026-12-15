@@ -14,7 +14,7 @@ use std::{
 
 use alton_proto::{
     CANVAS_PRODUCER_AGENT, Call, Canvas, CanvasScope, CanvasShareResult, build_standalone_canvas_html,
-    prepare_canvas_html,
+    canvas_mobile_fit_script, prepare_canvas_html,
 };
 use nsh_base::theme;
 use nsh_core::{
@@ -637,13 +637,30 @@ fn format_canvas_send_quote(canvas_id: &str, payload: &Value) -> Option<alton_pr
 }
 
 /// Builds the pre-content JS shim exposing `window.alton` and applying Alton's theme tokens.
+#[cfg(test)]
 pub(crate) fn bridge_script(initial_state: &Value, initial_theme: &Value) -> String {
-    bridge_script_with_print(initial_state, initial_theme, print::INTERCEPT_WINDOW_PRINT)
+    bridge_script_with_options(
+        initial_state,
+        initial_theme,
+        print::INTERCEPT_WINDOW_PRINT,
+        cfg!(any(target_os = "ios", target_os = "android")),
+    )
 }
 
+#[cfg(test)]
 pub(crate) fn bridge_script_with_print(initial_state: &Value, initial_theme: &Value, intercept_print: bool) -> String {
+    bridge_script_with_options(initial_state, initial_theme, intercept_print, false)
+}
+
+pub(crate) fn bridge_script_with_options(
+    initial_state: &Value,
+    initial_theme: &Value,
+    intercept_print: bool,
+    mobile_fit: bool,
+) -> String {
     let state_js = js_json(initial_state);
     let theme_js = js_json(initial_theme);
+    let fit_js = if mobile_fit { canvas_mobile_fit_script(true) } else { String::new() };
     let print_js = if intercept_print {
         r#"
   let nextPrintId = 0;
@@ -780,15 +797,17 @@ pub(crate) fn bridge_script_with_print(initial_state: &Value, initial_theme: &Va
   window.__altonApplyState = function(next) {{
     alton.state = next;
     stateListeners.forEach((fn) => {{ try {{ fn(next); }} catch (e) {{ console.error(e); }} }});
+    if (window.__altonRefit) window.__altonRefit();
   }};
   window.__altonApplyTheme = function(next) {{
     alton.theme = next;
     applyThemeVars(next);
     themeListeners.forEach((fn) => {{ try {{ fn(next); }} catch (e) {{ console.error(e); }} }});
+    if (window.__altonRefit) window.__altonRefit();
   }};{print_js}
   applyThemeVars(alton.theme);
   document.addEventListener('DOMContentLoaded', () => applyThemeVars(alton.theme), {{ once: true }});
-}})();"#
+}})();{fit_js}"#
     )
 }
 
@@ -876,317 +895,384 @@ impl Surface for CanvasSurface {
         let scope = self.scope.clone();
         let producer = self.producer.clone();
         let id = self.id.clone();
-        let web_ref = element_ref();
 
         let error_msg = signal(Option::<String>::None);
         let reload_nonce = self.reload_nonce;
 
-        let initial_state = host.canvas(&scope, &producer, &id).map(|c| c.state).unwrap_or_else(|| json!({}));
-        let initial_theme = current_theme_json();
-        let initial_shim = bridge_script(&initial_state, &initial_theme);
-        let bootstrapped = stored(RefCell::new((initial_state.clone(), initial_theme.clone())));
-
-        // Memoize prepared HTML so state-only and theme-only updates do NOT reload the WebView.
-        // When HTML does change (patch/replace/reload), read the latest state & theme untracked
-        // so the reloaded document initializes with current values rather than mount-time ones.
-        let html_scope = scope.clone();
-        let html_producer = producer.clone();
-        let html_id = id.clone();
-        let raw_html = computed(move || {
-            let nonce = reload_nonce.get();
-            let mut html = host.canvas(&html_scope, &html_producer, &html_id).map(|c| c.html).unwrap_or_default();
-            if nonce > 0 {
-                html.push_str(&format!("\n<!-- reload:{nonce} -->"));
+        // Defer creating and loading the OS WebView until this Canvas is opened for the first time,
+        // then keep it mounted (`keep_alive`) so switching tabs or closing Stage preserves JS state.
+        // Avoiding hidden `0x0` WebView loads prevents iOS WKWebView from initializing viewport layout
+        // before the Stage sheet has real dimensions and saves memory for unopened canvases.
+        let ever_active = signal(untracked(|| ctx.active.get()));
+        effect(move || {
+            if ctx.active.get() && !ever_active.get_untracked() {
+                ever_active.set(true);
             }
-            html
         });
-        let prep_scope = scope.clone();
-        let prep_producer = producer.clone();
-        let prep_id = id.clone();
-        let prepared_html = computed(move || {
-            let html = raw_html.get();
-            untracked(|| {
-                let state =
-                    host.canvas(&prep_scope, &prep_producer, &prep_id).map(|c| c.state).unwrap_or_else(|| json!({}));
-                let theme = current_theme_json();
-                bootstrapped.with(|cell| {
-                    *cell.borrow_mut() = (state.clone(), theme.clone());
+
+        let web_scope = scope.clone();
+        let web_producer = producer.clone();
+        let web_id = id.clone();
+        let mounted_web = when(
+            move || ever_active.get(),
+            move || {
+                let scope = web_scope.clone();
+                let producer = web_producer.clone();
+                let id = web_id.clone();
+                let web_ref = element_ref();
+
+                let initial_state = host.canvas(&scope, &producer, &id).map(|c| c.state).unwrap_or_else(|| json!({}));
+                let initial_theme = current_theme_json();
+                let initial_shim = bridge_script_with_options(
+                    &initial_state,
+                    &initial_theme,
+                    print::INTERCEPT_WINDOW_PRINT,
+                    !is_desktop(),
+                );
+                let bootstrapped = stored(RefCell::new((initial_state.clone(), initial_theme.clone())));
+
+                // Memoize prepared HTML so state-only and theme-only updates do NOT reload the WebView.
+                // When HTML does change (patch/replace/reload), read the latest state & theme untracked
+                // so the reloaded document initializes with current values rather than mount-time ones.
+                let html_scope = scope.clone();
+                let html_producer = producer.clone();
+                let html_id = id.clone();
+                let raw_html = computed(move || {
+                    let nonce = reload_nonce.get();
+                    let mut html =
+                        host.canvas(&html_scope, &html_producer, &html_id).map(|c| c.html).unwrap_or_default();
+                    if nonce > 0 {
+                        html.push_str(&format!("\n<!-- reload:{nonce} -->"));
+                    }
+                    html
                 });
-                prepare_html_with_context(&html, &state, &theme)
-            })
-        });
+                let prep_scope = scope.clone();
+                let prep_producer = producer.clone();
+                let prep_id = id.clone();
+                let prepared_html = computed(move || {
+                    let html = raw_html.get();
+                    untracked(|| {
+                        let state = host
+                            .canvas(&prep_scope, &prep_producer, &prep_id)
+                            .map(|c| c.state)
+                            .unwrap_or_else(|| json!({}));
+                        let theme = current_theme_json();
+                        bootstrapped.with(|cell| {
+                            *cell.borrow_mut() = (state.clone(), theme.clone());
+                        });
+                        prepare_html_with_context(&html, &state, &theme)
+                    })
+                });
 
-        // Push live state updates into the running WebView without reloading it.
-        let state_scope = scope.clone();
-        let state_producer = producer.clone();
-        let state_id = id.clone();
-        let last_state = stored(RefCell::new(initial_state));
-        effect(move || {
-            let Some(canvas) = host.canvas(&state_scope, &state_producer, &state_id) else {
-                return;
-            };
-            let changed = last_state.with(|cell| {
-                let mut prev = cell.borrow_mut();
-                if *prev == canvas.state {
-                    false
-                } else {
-                    *prev = canvas.state.clone();
-                    true
-                }
-            });
-            if changed {
-                let js = format!("window.__altonApplyState && window.__altonApplyState({});", js_json(&canvas.state));
-                web_ref.inject_java_script(js);
-            }
-        });
-
-        // Push live theme updates on light/dark switch without reloading the WebView.
-        let last_theme = stored(RefCell::new(initial_theme));
-        effect(move || {
-            let next = current_theme_json();
-            let changed = last_theme.with(|cell| {
-                let mut prev = cell.borrow_mut();
-                if *prev == next {
-                    false
-                } else {
-                    *prev = next.clone();
-                    true
-                }
-            });
-            if changed {
-                let js = format!("window.__altonApplyTheme && window.__altonApplyTheme({});", js_json(&next));
-                web_ref.inject_java_script(js);
-            }
-        });
-
-        // Route host plugin RPC responses back to pending `window.alton.call(...)` promises.
-        let reply_scope = scope.clone();
-        let reply_producer = producer.clone();
-        let reply_id = id.clone();
-        let last_answer_seq =
-            stored(RefCell::new(untracked(|| host.plugin_answers().last().map_or(0, |item| item.seq))));
-        effect(move || {
-            let answers = host.plugin_answers();
-            let seen = last_answer_seq.with(|cell| *cell.borrow());
-            let mut newest = seen;
-            for entry in answers.iter().filter(|e| e.seq > seen) {
-                newest = newest.max(entry.seq);
-                if entry.scope == reply_scope && entry.plugin == reply_producer && entry.canvas == reply_id {
-                    let call_id_js = js_json(&Value::String(entry.call_id.clone()));
-                    let js = match &entry.result {
-                        Ok(val) => format!(
-                            "window.__altonResolveCall && window.__altonResolveCall({call_id_js}, true, {});",
-                            js_json(val)
-                        ),
-                        Err(why) => format!(
-                            "window.__altonResolveCall && window.__altonResolveCall({call_id_js}, false, {});",
-                            js_json(&Value::String(why.clone()))
-                        ),
+                // Push live state updates into the running WebView without reloading it.
+                let state_scope = scope.clone();
+                let state_producer = producer.clone();
+                let state_id = id.clone();
+                let last_state = stored(RefCell::new(initial_state));
+                effect(move || {
+                    let Some(canvas) = host.canvas(&state_scope, &state_producer, &state_id) else {
+                        return;
                     };
-                    web_ref.inject_java_script(js);
-                }
-            }
-            if newest > seen {
-                last_answer_seq.with(|cell| *cell.borrow_mut() = newest);
-            }
-        });
-
-        let load_scope = scope.clone();
-        let load_producer = producer.clone();
-        let load_id = id.clone();
-        let msg_scope = scope.clone();
-        let msg_producer = producer.clone();
-        let msg_id = id.clone();
-
-        // Pass `None` as `base_url` so WebKit loads inline HTML at `about:blank` (which nsh's
-        // navigation policy permits) rather than an unregistered custom scheme, while
-        // `allow_navigation([])` still blocks every external `http:`/`https:` navigation.
-        let web = web_view("")
-            .element_ref(&web_ref)
-            .flex_1()
-            .w_full()
-            .h_full()
-            .incognito(true)
-            .allow_navigation::<&str>([])
-            .injected_java_script_before_content(initial_shim)
-            .html(move || prepared_html.get(), None)
-            .on_load(move |_: &WebNavigation| {
-                error_msg.set(None);
-                untracked(|| {
-                    let (boot_state, boot_theme) = bootstrapped.with(|cell| cell.borrow().clone());
-                    if let Some(canvas) = host.canvas(&load_scope, &load_producer, &load_id)
-                        && canvas.state != boot_state
-                    {
-                        last_state.with(|cell| *cell.borrow_mut() = canvas.state.clone());
+                    let changed = last_state.with(|cell| {
+                        let mut prev = cell.borrow_mut();
+                        if *prev == canvas.state {
+                            false
+                        } else {
+                            *prev = canvas.state.clone();
+                            true
+                        }
+                    });
+                    if changed {
                         let js = format!(
                             "window.__altonApplyState && window.__altonApplyState({});",
                             js_json(&canvas.state)
                         );
                         web_ref.inject_java_script(js);
                     }
-                    let cur_theme = current_theme_json();
-                    if cur_theme != boot_theme {
-                        last_theme.with(|cell| *cell.borrow_mut() = cur_theme.clone());
-                        let js =
-                            format!("window.__altonApplyTheme && window.__altonApplyTheme({});", js_json(&cur_theme));
+                });
+
+                // Push live theme updates on light/dark switch without reloading the WebView.
+                let last_theme = stored(RefCell::new(initial_theme));
+                effect(move || {
+                    let next = current_theme_json();
+                    let changed = last_theme.with(|cell| {
+                        let mut prev = cell.borrow_mut();
+                        if *prev == next {
+                            false
+                        } else {
+                            *prev = next.clone();
+                            true
+                        }
+                    });
+                    if changed {
+                        let js = format!("window.__altonApplyTheme && window.__altonApplyTheme({});", js_json(&next));
                         web_ref.inject_java_script(js);
                     }
                 });
-            })
-            .on_unavailable(move |msg: &str| {
-                error_msg.set(Some(format!("WebView unavailable: {msg}")));
-            })
-            .on_process_terminated(move |msg: &str| {
-                error_msg.set(Some(format!("Canvas process ended: {msg}")));
-            })
-            .on_message(move |raw: &str| {
-                let Ok(parsed) = serde_json::from_str::<Value>(raw) else { return };
-                let session = msg_scope.session_id().cloned();
-                match parsed["type"].as_str() {
-                    Some("event") => {
-                        let action = parsed["action"].as_str().unwrap_or_default().to_owned();
-                        if !action.is_empty() {
-                            let payload = parsed.get("payload").cloned().unwrap_or(Value::Null);
-                            let send_to_active = session.is_none() && action == "send";
-                            let send_payload = send_to_active.then(|| payload.clone());
-                            host.ask(Call::CanvasEvent {
-                                session,
-                                producer: msg_producer.clone(),
-                                id: msg_id.clone(),
-                                action,
-                                payload,
-                            });
-                            if let Some(send_payload) = send_payload
-                                && let Some(quote) = format_canvas_send_quote(&msg_id, &send_payload)
-                                && let Some(active) = untracked(|| host.open_session())
-                            {
-                                desk.ask_about(&host, &active.id, quote);
-                                if is_desktop() {
-                                    ctx.field.focus();
-                                }
-                            }
+
+                // Re-fit responsive mobile scaling whenever a keep-alive Canvas becomes active again
+                // (e.g. after switching Stage tabs or rotating the device while hidden).
+                if !is_desktop() {
+                    let was_active = stored(RefCell::new(untracked(|| ctx.active.get())));
+                    effect(move || {
+                        let active = ctx.active.get();
+                        let prev = was_active.with(|cell| {
+                            let mut slot = cell.borrow_mut();
+                            let prev = *slot;
+                            *slot = active;
+                            prev
+                        });
+                        if active && !prev {
+                            web_ref.inject_java_script("window.__altonRefit && window.__altonRefit();".to_owned());
+                        }
+                    });
+                }
+
+                // Route host plugin RPC responses back to pending `window.alton.call(...)` promises.
+                let reply_scope = scope.clone();
+                let reply_producer = producer.clone();
+                let reply_id = id.clone();
+                let last_answer_seq =
+                    stored(RefCell::new(untracked(|| host.plugin_answers().last().map_or(0, |item| item.seq))));
+                effect(move || {
+                    let answers = host.plugin_answers();
+                    let seen = last_answer_seq.with(|cell| *cell.borrow());
+                    let mut newest = seen;
+                    for entry in answers.iter().filter(|e| e.seq > seen) {
+                        newest = newest.max(entry.seq);
+                        if entry.scope == reply_scope && entry.plugin == reply_producer && entry.canvas == reply_id {
+                            let call_id_js = js_json(&Value::String(entry.call_id.clone()));
+                            let js = match &entry.result {
+                                Ok(val) => format!(
+                                    "window.__altonResolveCall && window.__altonResolveCall({call_id_js}, true, {});",
+                                    js_json(val)
+                                ),
+                                Err(why) => format!(
+                                    "window.__altonResolveCall && window.__altonResolveCall({call_id_js}, false, {});",
+                                    js_json(&Value::String(why.clone()))
+                                ),
+                            };
+                            web_ref.inject_java_script(js);
                         }
                     }
-                    Some("state") => {
-                        let patch = parsed.get("patch").cloned().unwrap_or(Value::Null);
-                        host.ask(Call::CanvasSetState {
-                            session,
-                            producer: msg_producer.clone(),
-                            id: msg_id.clone(),
-                            patch,
-                        });
+                    if newest > seen {
+                        last_answer_seq.with(|cell| *cell.borrow_mut() = newest);
                     }
-                    Some("call") => {
-                        let call_id = parsed["callId"].as_str().unwrap_or_default().to_owned();
-                        let method = parsed["method"].as_str().unwrap_or_default().to_owned();
-                        if !call_id.is_empty() && !method.is_empty() {
-                            let params = parsed.get("params").cloned().unwrap_or(Value::Null);
-                            let sent = host.ask(Call::PluginCall {
-                                plugin: msg_producer.clone(),
-                                session,
-                                canvas: Some(msg_id.clone()),
-                                call_id: call_id.clone(),
-                                method,
-                                params,
-                            });
-                            if !sent {
+                });
+
+                let load_scope = scope.clone();
+                let load_producer = producer.clone();
+                let load_id = id.clone();
+                let msg_scope = scope.clone();
+                let msg_producer = producer.clone();
+                let msg_id = id.clone();
+
+                // Pass `None` as `base_url` so WebKit loads inline HTML at `about:blank` (which nsh's
+                // navigation policy permits) rather than an unregistered custom scheme, while
+                // `allow_navigation([])` still blocks every external `http:`/`https:` navigation.
+                web_view("")
+                    .element_ref(&web_ref)
+                    .flex_1()
+                    .min_w(px(0.0))
+                    .min_h(px(0.0))
+                    .w_full()
+                    .incognito(true)
+                    .zoomable(!is_desktop())
+                    .allow_navigation::<&str>([])
+                    .injected_java_script_before_content(initial_shim)
+                    .html(move || prepared_html.get(), None)
+                    .on_load(move |_: &WebNavigation| {
+                        error_msg.set(None);
+                        untracked(|| {
+                            let (boot_state, boot_theme) = bootstrapped.with(|cell| cell.borrow().clone());
+                            if let Some(canvas) = host.canvas(&load_scope, &load_producer, &load_id)
+                                && canvas.state != boot_state
+                            {
+                                last_state.with(|cell| *cell.borrow_mut() = canvas.state.clone());
                                 let js = format!(
-                                    "window.__altonResolveCall && window.__altonResolveCall({}, false, {});",
-                                    js_json(&Value::String(call_id)),
-                                    js_json(&Value::String("Not connected to the Alton host.".to_owned())),
+                                    "window.__altonApplyState && window.__altonApplyState({});",
+                                    js_json(&canvas.state)
                                 );
                                 web_ref.inject_java_script(js);
                             }
-                        }
-                    }
-                    Some("print") => {
-                        let token = parsed["token"].as_str().unwrap_or_default();
-                        if !print::is_valid_print_token(token) {
-                            return;
-                        }
-                        let page_title = parsed["title"].as_str().unwrap_or_default();
-                        let canvas = untracked(|| host.canvas(&msg_scope, &msg_producer, &msg_id));
-                        let canvas_title = canvas.as_ref().map(|c| c.title.as_str()).unwrap_or_default();
-                        let job_title = print::sanitize_print_job_title(page_title, canvas_title, &msg_id);
-                        let token = token.to_owned();
-                        #[cfg(target_os = "android")]
-                        let on_unsupported = {
-                            let fallback_title = job_title.clone();
-                            let fallback_id = msg_id.clone();
-                            let fallback_standalone = canvas.map(|c| {
-                                let theme_json = untracked(current_theme_json);
-                                build_standalone_canvas_html(&c.html, &c.title, &c.state, Some(&theme_json))
-                            });
-                            move || {
-                                if let Some(standalone) = fallback_standalone {
-                                    export_canvas_html(host, fallback_title, fallback_id, standalone, false, |_| {});
+                            let cur_theme = current_theme_json();
+                            if cur_theme != boot_theme {
+                                last_theme.with(|cell| *cell.borrow_mut() = cur_theme.clone());
+                                let js = format!(
+                                    "window.__altonApplyTheme && window.__altonApplyTheme({});",
+                                    js_json(&cur_theme)
+                                );
+                                web_ref.inject_java_script(js);
+                            }
+                            if !is_desktop() {
+                                web_ref.inject_java_script("window.__altonRefit && window.__altonRefit();".to_owned());
+                            }
+                        });
+                    })
+                    .on_unavailable(move |msg: &str| {
+                        error_msg.set(Some(format!("WebView unavailable: {msg}")));
+                    })
+                    .on_process_terminated(move |msg: &str| {
+                        error_msg.set(Some(format!("Canvas process ended: {msg}")));
+                    })
+                    .on_message(move |raw: &str| {
+                        let Ok(parsed) = serde_json::from_str::<Value>(raw) else { return };
+                        let session = msg_scope.session_id().cloned();
+                        match parsed["type"].as_str() {
+                            Some("event") => {
+                                let action = parsed["action"].as_str().unwrap_or_default().to_owned();
+                                if !action.is_empty() {
+                                    let payload = parsed.get("payload").cloned().unwrap_or(Value::Null);
+                                    let send_to_active = session.is_none() && action == "send";
+                                    let send_payload = send_to_active.then(|| payload.clone());
+                                    host.ask(Call::CanvasEvent {
+                                        session,
+                                        producer: msg_producer.clone(),
+                                        id: msg_id.clone(),
+                                        action,
+                                        payload,
+                                    });
+                                    if let Some(send_payload) = send_payload
+                                        && let Some(quote) = format_canvas_send_quote(&msg_id, &send_payload)
+                                        && let Some(active) = untracked(|| host.open_session())
+                                    {
+                                        desk.ask_about(&host, &active.id, quote);
+                                        if is_desktop() {
+                                            ctx.field.focus();
+                                        }
+                                    }
                                 }
                             }
-                        };
-                        #[cfg(not(target_os = "android"))]
-                        let on_unsupported = || {};
-                        print::print_canvas_webview(token, job_title, on_unsupported);
-                    }
-                    _ => {}
-                }
-            })
-            .on_download_pending(move |pending: &WebDownloadPending| {
-                let pending = pending.clone();
-                if !is_offline_download_url(&pending.url) {
-                    spawn(async move {
-                        let _ = pending.cancel().await;
-                    });
-                    return;
-                }
-                let folder = downloads();
-                let file_name = sanitize_download_file_name(&pending.filename, pending.mime_type.as_deref());
-                spawn(async move {
-                    let prepared = off_thread(move || {
-                        std::fs::create_dir_all(&folder)
-                            .map_err(|why| format!("Could not prepare downloads folder: {why}"))?;
-                        let unique = unique_file_name(&folder, &file_name);
-                        Ok::<PathBuf, String>(folder.join(unique))
+                            Some("state") => {
+                                let patch = parsed.get("patch").cloned().unwrap_or(Value::Null);
+                                host.ask(Call::CanvasSetState {
+                                    session,
+                                    producer: msg_producer.clone(),
+                                    id: msg_id.clone(),
+                                    patch,
+                                });
+                            }
+                            Some("call") => {
+                                let call_id = parsed["callId"].as_str().unwrap_or_default().to_owned();
+                                let method = parsed["method"].as_str().unwrap_or_default().to_owned();
+                                if !call_id.is_empty() && !method.is_empty() {
+                                    let params = parsed.get("params").cloned().unwrap_or(Value::Null);
+                                    let sent = host.ask(Call::PluginCall {
+                                        plugin: msg_producer.clone(),
+                                        session,
+                                        canvas: Some(msg_id.clone()),
+                                        call_id: call_id.clone(),
+                                        method,
+                                        params,
+                                    });
+                                    if !sent {
+                                        let js = format!(
+                                            "window.__altonResolveCall && window.__altonResolveCall({}, false, {});",
+                                            js_json(&Value::String(call_id)),
+                                            js_json(&Value::String("Not connected to the Alton host.".to_owned())),
+                                        );
+                                        web_ref.inject_java_script(js);
+                                    }
+                                }
+                            }
+                            Some("print") => {
+                                let token = parsed["token"].as_str().unwrap_or_default();
+                                if !print::is_valid_print_token(token) {
+                                    return;
+                                }
+                                let page_title = parsed["title"].as_str().unwrap_or_default();
+                                let canvas = untracked(|| host.canvas(&msg_scope, &msg_producer, &msg_id));
+                                let canvas_title = canvas.as_ref().map(|c| c.title.as_str()).unwrap_or_default();
+                                let job_title = print::sanitize_print_job_title(page_title, canvas_title, &msg_id);
+                                let token = token.to_owned();
+                                #[cfg(target_os = "android")]
+                                let on_unsupported = {
+                                    let fallback_title = job_title.clone();
+                                    let fallback_id = msg_id.clone();
+                                    let fallback_standalone = canvas.map(|c| {
+                                        let theme_json = untracked(current_theme_json);
+                                        build_standalone_canvas_html(&c.html, &c.title, &c.state, Some(&theme_json))
+                                    });
+                                    move || {
+                                        if let Some(standalone) = fallback_standalone {
+                                            export_canvas_html(
+                                                host,
+                                                fallback_title,
+                                                fallback_id,
+                                                standalone,
+                                                false,
+                                                |_| {},
+                                            );
+                                        }
+                                    }
+                                };
+                                #[cfg(not(target_os = "android"))]
+                                let on_unsupported = || {};
+                                print::print_canvas_webview(token, job_title, on_unsupported);
+                            }
+                            _ => {}
+                        }
                     })
-                    .await;
-                    match prepared {
-                        Some(Ok(place)) => {
-                            if let Err(why) = pending.accept(DownloadDestination::new(place)).await {
-                                host.say(format!("Could not save file: {why}"));
+                    .on_download_pending(move |pending: &WebDownloadPending| {
+                        let pending = pending.clone();
+                        if !is_offline_download_url(&pending.url) {
+                            spawn(async move {
+                                let _ = pending.cancel().await;
+                            });
+                            return;
+                        }
+                        let folder = downloads();
+                        let file_name = sanitize_download_file_name(&pending.filename, pending.mime_type.as_deref());
+                        spawn(async move {
+                            let prepared = off_thread(move || {
+                                std::fs::create_dir_all(&folder)
+                                    .map_err(|why| format!("Could not prepare downloads folder: {why}"))?;
+                                let unique = unique_file_name(&folder, &file_name);
+                                Ok::<PathBuf, String>(folder.join(unique))
+                            })
+                            .await;
+                            match prepared {
+                                Some(Ok(place)) => {
+                                    if let Err(why) = pending.accept(DownloadDestination::new(place)).await {
+                                        host.say(format!("Could not save file: {why}"));
+                                    }
+                                }
+                                Some(Err(why)) => {
+                                    let _ = pending.cancel().await;
+                                    host.say(why);
+                                }
+                                None => {
+                                    let _ = pending.cancel().await;
+                                    host.say("Could not prepare downloads folder.");
+                                }
+                            }
+                        });
+                    })
+                    .on_download(move |download: &WebDownload| match download.state {
+                        WebDownloadState::Finished => {
+                            let place = download.path.clone();
+                            let name = place
+                                .file_name()
+                                .map(|n| n.to_string_lossy().into_owned())
+                                .filter(|n| !n.is_empty())
+                                .unwrap_or_else(|| download.filename.clone());
+                            if cfg!(any(target_os = "ios", target_os = "android")) {
+                                spawn(async move {
+                                    let _ = nsh_extra::share::show(nsh_extra::share::ShareRequest::new().file(&place))
+                                        .await;
+                                });
+                            } else {
+                                host.say(format!("Saved {name} to {}.", folder_name(&place)));
                             }
                         }
-                        Some(Err(why)) => {
-                            let _ = pending.cancel().await;
-                            host.say(why);
+                        WebDownloadState::Failed => {
+                            let why = download.message.as_deref().unwrap_or("Download failed.");
+                            host.say(format!("Could not save file: {why}"));
                         }
-                        None => {
-                            let _ = pending.cancel().await;
-                            host.say("Could not prepare downloads folder.");
-                        }
-                    }
-                });
-            })
-            .on_download(move |download: &WebDownload| match download.state {
-                WebDownloadState::Finished => {
-                    let place = download.path.clone();
-                    let name = place
-                        .file_name()
-                        .map(|n| n.to_string_lossy().into_owned())
-                        .filter(|n| !n.is_empty())
-                        .unwrap_or_else(|| download.filename.clone());
-                    if cfg!(any(target_os = "ios", target_os = "android")) {
-                        spawn(async move {
-                            let _ = nsh_extra::share::show(nsh_extra::share::ShareRequest::new().file(&place)).await;
-                        });
-                    } else {
-                        host.say(format!("Saved {name} to {}.", folder_name(&place)));
-                    }
-                }
-                WebDownloadState::Failed => {
-                    let why = download.message.as_deref().unwrap_or("Download failed.");
-                    host.say(format!("Could not save file: {why}"));
-                }
-                WebDownloadState::Started | WebDownloadState::Cancelled | _ => {}
-            });
+                        WebDownloadState::Started | WebDownloadState::Cancelled | _ => {}
+                    })
+            },
+        );
 
         let surface_owner = self.owner;
         let share_open = self.share_open;
@@ -1246,8 +1332,10 @@ impl Surface for CanvasSurface {
 
         view()
             .flex_1()
+            .min_w(px(0.0))
+            .min_h(px(0.0))
             .w_full()
-            .h_full()
+            .overflow_hidden()
             .bg(|| theme().background)
             .child(share_drawer)
             .child(when(
@@ -1275,7 +1363,7 @@ impl Surface for CanvasSurface {
                         }))
                 },
             ))
-            .child(web)
+            .child(mounted_web)
             .into_element()
     }
 
@@ -1543,6 +1631,17 @@ mod tests {
         let native = bridge_script_with_print(&json!({}), &json!({ "dark": true }), false);
         assert!(!native.contains("window.print = function()"));
         assert!(!native.contains("window.__altonTakePrintToken"));
+    }
+
+    #[test]
+    fn bridge_script_includes_mobile_fit_only_when_enabled() {
+        let mobile = bridge_script_with_options(&json!({}), &json!({ "dark": true }), false, true);
+        assert!(mobile.contains("window.__altonRefit = function()"));
+        assert!(mobile.contains("if (window.__altonRefit) window.__altonRefit();"));
+        assert!(mobile.contains("body.style.zoom"));
+
+        let desktop = bridge_script_with_options(&json!({}), &json!({ "dark": true }), false, false);
+        assert!(!desktop.contains("window.__altonRefit = function()"));
     }
 
     #[test]

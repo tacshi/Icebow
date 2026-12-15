@@ -66,8 +66,8 @@ fn search_head(desk: Desk, finder: ElementRef) -> impl IntoElement {
     )
 }
 
-/// Above the sessions on a phone or a tablet: the `Sessions | Rex` tabs (when configured) and the
-/// quiet search field, always at the top.
+/// Above the sessions on a phone or a tablet: the quiet search field, always at the top
+/// (the `Sessions | Rex` switcher lives in the system navigation bar).
 pub(super) fn quiet_head(desk: Desk, finder: ElementRef, rex_open: rex::Open) -> impl IntoElement {
     let typed = move || desk.searching().unwrap_or_default();
     let placeholder = move || {
@@ -92,7 +92,7 @@ pub(super) fn quiet_head(desk: Desk, finder: ElementRef, rex_open: rex::Open) ->
         move |typed| desk.set_search(Some(typed)),
         move || desk.set_search(None),
     );
-    view().gap_1p5().mt_1().mb_1p5().child(sidebar_tab_bar(desk, rex_open)).child(search)
+    view().mt_1().mb_1p5().child(search)
 }
 
 const TRY: [&str; 3] = [

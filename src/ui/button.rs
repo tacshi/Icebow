@@ -57,14 +57,14 @@ impl Size {
         }
     }
 
-    fn corner(self) -> Corner {
+    pub(super) fn corner(self) -> Corner {
         match self {
             Size::Xs => Corner::Small,
             Size::Sm | Size::Md => Corner::Medium,
         }
     }
 
-    fn text(self) -> Type {
+    pub(super) fn text(self) -> Type {
         match self {
             Size::Xs => Type::Meta,
             Size::Sm | Size::Md => Type::Step,
@@ -695,6 +695,28 @@ pub fn small_icon_button(glyph: Icon, name: impl Fn() -> SharedString + Copy + '
     small_button(name, Placement::Bottom).child(icon(glyph, 16.0))
 }
 
+/// Compact icon button sized to match a sidebar section header row (`section_header_height`)
+/// without inflating its vertical spacing, while preserving the platform touch target via
+/// `hit_slop`.
+pub fn section_icon_button(glyph: Icon, name: impl Fn() -> SharedString + Copy + 'static) -> ButtonElement {
+    small_button_sized(tokens::section_header_height(), name, Placement::Bottom).child(icon(glyph, 16.0))
+}
+
+/// Icon button with an explicit visual size, icon glyph size, and touch hit-slop (e.g. pane headers
+/// that stay 22pt compact on desktop and expand to 36pt + 4pt slop = 44pt touch targets on iPad).
+pub fn sized_icon_button(
+    glyph: Icon,
+    glyph_size: f32,
+    side: f32,
+    slop: f32,
+    name: impl Fn() -> SharedString + Copy + 'static,
+) -> ButtonElement {
+    small_button(name, Placement::Bottom)
+        .size(px(side))
+        .hit_slop(EdgeInsets::all(px(slop)))
+        .child(icon(glyph, glyph_size))
+}
+
 pub fn sidebar_icon_button(
     glyph: Icon,
     name: impl Fn() -> SharedString + Copy + 'static,
@@ -960,9 +982,8 @@ pub fn message_act(
         .child(icon_of(glyph, 15.0))
 }
 
-fn small_button(name: impl Fn() -> SharedString + Copy + 'static, hint: Placement) -> ButtonElement {
+fn small_button_sized(side: f32, name: impl Fn() -> SharedString + Copy + 'static, hint: Placement) -> ButtonElement {
     let scale = motion::press_scale(true);
-    let side = tokens::small();
     nsh_base::button()
         .size(px(side))
         .hit_slop(square_hit_slop(side))
@@ -979,6 +1000,10 @@ fn small_button(name: impl Fn() -> SharedString + Copy + 'static, hint: Placemen
         .focus_visible(focus_ring)
         .accessibility_label(move || Some(name()))
         .child(hint_on(name, hint))
+}
+
+fn small_button(name: impl Fn() -> SharedString + Copy + 'static, hint: Placement) -> ButtonElement {
+    small_button_sized(tokens::small(), name, hint)
 }
 
 fn commit_side() -> f32 {

@@ -1167,6 +1167,9 @@ pub enum Call {
     /// Renames a Rex session's label (`session.set_label`).
     #[serde(rename = "rex.rename_session")]
     RexRenameSession { host: String, session: String, label: String },
+    /// Destroys a Rex session and all of its windows and panes (`session.destroy`).
+    #[serde(rename = "rex.delete_session")]
+    RexDeleteSession { host: String, session: String },
     /// Lists peers currently visible on Alton's built-in Tailscale tailnet.
     #[serde(rename = "rex.tailnet_peers")]
     RexTailnetPeers {},

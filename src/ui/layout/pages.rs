@@ -25,6 +25,10 @@ impl PageBar {
         }
     }
 
+    pub fn with_title_view(self, view: impl IntoElement) -> Self {
+        Self { title_view: Some(view.into_element()), ..self }
+    }
+
     pub fn lead(self, button: BarButton) -> Self {
         Self { lead: Some(button), ..self }
     }

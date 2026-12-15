@@ -10,7 +10,7 @@ name = "Alton"
 path = "src/main.rs"
 
 [workspace]
-exclude = ["patches/ghostty-vt", "patches/ghostty-vt-sys", "patches/nsh-base", "patches/nsh-platform-apple", "patches/nsh-platform-ios", "patches/nsh-system-controls"]
+exclude = ["patches/ghostty-vt", "patches/ghostty-vt-sys", "patches/nsh-base", "patches/nsh-platform-apple", "patches/nsh-platform-ios"]
 members = [
     "crates/alton-proto",
     "crates/alton-link",
@@ -33,7 +33,7 @@ tokio = { version = "1", default-features = false, features = ["sync"] }
 nsh-core = { version = "0.9.0", features = ["svg", "shader"] }
 nsh-base = { version = "0.9.0" }
 nsh-extra = { version = "0.9.0", default-features = false, features = ["share"] }
-nsh-system-controls = { version = "0.2.0" }
+nsh-system-controls = { version = "0.3.0" }
 log = "0.4"
 png = "0.18"
 qrcodegen = "1.8.0"

@@ -12,7 +12,7 @@ Keep the docked hint strip in place behind modal overlays (`cover_layer`) so ope
 
 # Sidebar Sessions | Rex tabs
 
-When a Rex server is configured, a two-segment `Sessions | Rex` tab switcher sits at the top of the sidebar above Search, replacing the top-bar `New Rex session` button and separating task-scoped Alton sessions from persistent server-grouped Rex sessions.
+When a Rex server is configured, a two-segment `Sessions | Rex` tab switcher separates task-scoped Alton sessions from persistent server-grouped Rex sessions (replacing the top-bar `New Rex session` button). On desktop it sits at the top of the sidebar above Search; on phones and tablets it sits inside the system navigation bar's title slot (`nav_bar_tabs`, a compact 216×34pt pill centered inside a 44pt/48dp touch band) so the bar does not repeat `"Sessions"` / `"Rex"` above the switcher, falling back to a plain/status title (`nav_bar_title`) when no Rex server is configured or hosts are offline.
 
 ## Motion inventory
 
@@ -25,6 +25,19 @@ When a Rex server is configured, a two-segment `Sessions | Rex` tab switcher sit
 | Server header `+` button hover & press | Shared `small_icon_button` hover wash and press scale (`INSTANT`, ease-out) | No scale, instant wash |
 | Compact Rex session row hover, selection & press | Background wash & idle opacity transition (`INSTANT`, ease-out) matching `SessionRow` | Instant |
 | Mobile/tablet bottom-right FAB swap (`New session` ↔ `New Rex`) | Instant swap in place matching active tab | Instant |
+
+# iPad Rex split panes, swipe tabs, and touch targets
+
+On multi-pane tablet layouts (`!is_desktop() && panes()`), splitting or zooming hides the top context strip just like desktop, moving tab switching and `+` into the 52pt frosted bottom dock (`terminal_tab_dock`) while enlarging split pane header targets to 36pt visual / 44pt hit slop inside a 44pt header. Swiping horizontally across the Rex terminal workspace pages between session windows with the transient spatial minimap HUD, and hardware keyboards support `Cmd+T` and `Cmd+D`.
+
+## Motion inventory
+
+| Change | Tool & tokens | Reduced motion |
+| --- | --- | --- |
+| Horizontal tab swipe drag on iPad Rex | Direct 1:1 GPU translation via `AnimatedValue` (`bind_translate_x`) driven by `pan_values` | 1:1 follow, instant commit |
+| Swipe commit exit / snap-back | `AnimatedValue::timing` (`swipe_exit`) on commit; `AnimatedValue::spring` (`swipe_spring`) on cancel | Jumps immediately |
+| Transient top-right spatial minimap HUD | `Motion` (`minimap_enters` / `minimap_leaves`) + active tile color transition (`INSTANT`, ease-out) | Instant show/hide |
+| Touch pane header & dock button press | Color transition & `press_scale(true)` (`INSTANT`, ease-out) | No scale, instant wash |
 
 # Remote Screen Control
 

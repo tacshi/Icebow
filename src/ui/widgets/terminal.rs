@@ -39,24 +39,23 @@ struct DockMetrics {
 fn dock_metrics() -> DockMetrics {
     let target = tokens::touch_target();
     if tokens::panes() {
-        // On tablets (iPad), keep the floating capsule visually compact (~40pt on iOS, ~44dp on
-        // Android) while expanding hit slop to the full platform touch target.
-        let height = (target - 4.0).max(38.0);
-        let pill_inset = 3.0;
-        let slop = ((target - height) / 2.0).max(0.0);
+        // On tablets (iPad), match the 52pt sidebar glass capsule (`target + 8.0`: 52pt on iOS,
+        // 56dp on Android) with wide 60pt+ tab targets so every tab and `+` feels effortless to tap.
+        let height = target + 8.0;
+        let pill_inset = 4.0;
         DockMetrics {
             height,
-            item_width: height + 6.0,
+            item_width: height + 8.0,
             pill_inset,
-            icon_size: 16.0,
-            add_icon_size: 16.5,
-            dot_size: 6.0,
-            dot_top: pill_inset + 4.5,
-            dot_right: 8.0,
-            dock_gap: 8.0,
-            pad_top: 4.0,
-            add_slop: slop,
-            tab_v_slop: slop,
+            icon_size: 18.0,
+            add_icon_size: 19.0,
+            dot_size: 7.0,
+            dot_top: pill_inset + 6.0,
+            dot_right: 10.0,
+            dock_gap: 10.0,
+            pad_top: 6.0,
+            add_slop: 0.0,
+            tab_v_slop: 0.0,
         }
     } else {
         // On phones, stay visibly trimmer than the 44pt key bar below (~34pt on iOS, ~38dp on
@@ -699,14 +698,14 @@ mod tests {
         let dock = app.screen().layout("id:terminal-tab-dock")?.ok_or("missing dock")?.bounds;
 
         assert!(
-            (tab0.size.width.0 - 46.0).abs() < 0.5 && (tab0.size.height.0 - 40.0).abs() < 0.5,
-            "iPad tab target stays compact and tappable: {tab0:?}"
+            (tab0.size.width.0 - 60.0).abs() < 0.5 && (tab0.size.height.0 - 52.0).abs() < 0.5,
+            "iPad tab target matches 52pt glass capsule with generous touch width: {tab0:?}"
         );
         assert!(tab1.origin.x.0 - (tab0.origin.x.0 + tab0.size.width.0) >= 3.5, "iPad tabs too cramped");
-        assert!((pill.size.height.0 - 40.0).abs() < 0.5, "iPad pill stays compact: {pill:?}");
+        assert!((pill.size.height.0 - 52.0).abs() < 0.5, "iPad pill matches 52pt glass capsule: {pill:?}");
         assert!(
-            (add.size.width.0 - 40.0).abs() < 0.5 && (add.size.height.0 - 40.0).abs() < 0.5,
-            "iPad + stays compact with 44pt hit slop: {add:?}"
+            (add.size.width.0 - 52.0).abs() < 0.5 && (add.size.height.0 - 52.0).abs() < 0.5,
+            "iPad + matches 52pt glass capsule: {add:?}"
         );
         assert!(
             (dock.origin.y.0 + dock.size.height.0) - (pill.origin.y.0 + pill.size.height.0) >= 7.5,

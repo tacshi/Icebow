@@ -32,7 +32,6 @@ COPY patches/ghostty-vt-sys/Cargo.toml ./patches/ghostty-vt-sys/Cargo.toml
 COPY patches/nsh-base/Cargo.toml ./patches/nsh-base/Cargo.toml
 COPY patches/nsh-platform-apple/Cargo.toml ./patches/nsh-platform-apple/Cargo.toml
 COPY patches/nsh-platform-ios/Cargo.toml ./patches/nsh-platform-ios/Cargo.toml
-COPY patches/nsh-system-controls/Cargo.toml ./patches/nsh-system-controls/Cargo.toml
 
 RUN mkdir -p src \
         crates/alton-proto/src \
@@ -44,7 +43,6 @@ RUN mkdir -p src \
         patches/nsh-base/src \
         patches/nsh-platform-apple/src \
         patches/nsh-platform-ios/src \
-        patches/nsh-system-controls/src \
     && touch src/main.rs \
         crates/alton-proto/src/lib.rs \
         crates/alton-link/src/lib.rs \
@@ -55,8 +53,7 @@ RUN mkdir -p src \
         patches/ghostty-vt-sys/src/lib.rs \
         patches/nsh-base/src/lib.rs \
         patches/nsh-platform-apple/src/lib.rs \
-        patches/nsh-platform-ios/src/lib.rs \
-        patches/nsh-system-controls/src/lib.rs
+        patches/nsh-platform-ios/src/lib.rs
 
 COPY crates/alton-relay/src ./crates/alton-relay/src
 

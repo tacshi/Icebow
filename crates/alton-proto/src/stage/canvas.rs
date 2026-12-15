@@ -111,7 +111,227 @@ pub const CANVAS_OFFLINE_CSP: &str = "default-src 'none'; script-src 'unsafe-inl
 /// Base reset CSS shared by live Canvases and exported standalone HTML snapshots.
 pub const CANVAS_BASE_CSS: &str = "html,body{margin:0;padding:0;background:var(--alton-bg);color:var(--alton-fg);\
     font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',Roboto,sans-serif;\
-    -webkit-font-smoothing:antialiased;box-sizing:border-box;}*,*::before,*::after{box-sizing:inherit;}";
+    -webkit-font-smoothing:antialiased;-webkit-text-size-adjust:100%;text-size-adjust:100%;\
+    box-sizing:border-box;}*,*::before,*::after{box-sizing:inherit;}";
+
+/// Builds an inline JS snippet that auto-fits overflowing Canvas content to narrow/mobile viewports
+/// without clipping left edges or forcing horizontal scroll, while leaving responsive Canvases at
+/// their natural `1.0` scale.
+///
+/// When `always_active` is `true` (used by Alton on mobile targets), overflow fitting runs at any
+/// viewport width; when `false` (used by standalone exported snapshots), it activates on touch or
+/// phone-sized viewports (`<= 640px` or `pointer: coarse`).
+pub fn canvas_mobile_fit_script(always_active: bool) -> String {
+    let active_expr = if always_active {
+        "true"
+    } else {
+        "(window.innerWidth <= 640 || (window.matchMedia && window.matchMedia('(pointer: coarse)').matches))"
+    };
+    format!(
+        r#"(function() {{
+  const MIN_SCALE = 0.45;
+  const TOL = 2;
+  const MAX_NODES = 1200;
+  let saved = null;
+  let fitting = false;
+  let fitTimer = 0;
+
+  function isActive() {{
+    return {active_expr};
+  }}
+
+  function isClipped(style) {{
+    if (!style) return false;
+    const ox = style.overflowX || style.overflow || '';
+    return ox === 'hidden' || ox === 'clip' || ox === 'auto' || ox === 'scroll';
+  }}
+
+  function restore(docEl, body) {{
+    if (!saved) return;
+    body.style.width = saved.w;
+    body.style.minWidth = saved.mw;
+    body.style.maxWidth = saved.xw;
+    body.style.zoom = saved.z;
+    docEl.style.overflowX = saved.ox;
+  }}
+
+  function measure(vw) {{
+    const docEl = document.documentElement;
+    const body = document.body;
+    if (!docEl || !body) return vw;
+    let needed = Math.max(vw, docEl.scrollWidth, body.scrollWidth);
+    const bs = window.getComputedStyle(body);
+    const padL = parseFloat(bs.paddingLeft) || 0;
+    const padR = parseFloat(bs.paddingRight) || padL;
+    let maxR = vw;
+    let minL = 0;
+    let maxBurst = 0;
+    const stack = [body];
+    let seen = 0;
+
+    while (stack.length > 0 && seen < MAX_NODES) {{
+      const parent = stack.pop();
+      seen += 1;
+      const ps = window.getComputedStyle(parent);
+      if (ps.display === 'none' || ps.visibility === 'hidden') continue;
+      const pr = parent.getBoundingClientRect();
+      if (pr.width > 0 || pr.height > 0) {{
+        if (pr.left < minL) minL = pr.left;
+        if (pr.right > maxR) maxR = pr.right;
+      }}
+      if (parent !== body && isClipped(ps)) continue;
+      const pInR = pr.right - (parseFloat(ps.paddingRight) || 0) - (parseFloat(ps.borderRightWidth) || 0);
+      const pInL = pr.left + (parseFloat(ps.paddingLeft) || 0) + (parseFloat(ps.borderLeftWidth) || 0);
+      const children = parent.children;
+      for (let i = 0; i < children.length; i += 1) {{
+        const child = children[i];
+        const tag = child.tagName;
+        if (tag === 'SCRIPT' || tag === 'STYLE' || tag === 'TEMPLATE') continue;
+        const cs = window.getComputedStyle(child);
+        if (cs.display === 'none' || cs.visibility === 'hidden') continue;
+        const pos = cs.position;
+        if (pos === 'fixed') continue;
+        const cr = child.getBoundingClientRect();
+        if (cr.width === 0 && cr.height === 0) continue;
+        if (pos !== 'absolute') {{
+          if (cr.left < minL) minL = cr.left;
+          if (cr.right > maxR) maxR = cr.right;
+          if (pr.width > 0) {{
+            if (cr.right > pr.right + TOL) {{
+              const burst = cr.right - pInR;
+              if (burst > maxBurst) maxBurst = burst;
+            }}
+            if (cr.left < pr.left - TOL) {{
+              const burst = pInL - cr.left;
+              if (burst > maxBurst) maxBurst = burst;
+            }}
+          }}
+        }}
+        if (child.children && child.children.length > 0) stack.push(child);
+      }}
+    }}
+
+    if (minL < -TOL) {{
+      const span = Math.max(maxR - minL + padL + padR, vw + Math.abs(minL) * 2);
+      needed = Math.max(needed, Math.ceil(span));
+    }} else if (maxR > vw + TOL) {{
+      needed = Math.max(needed, Math.ceil(maxR + padR));
+    }}
+    if (maxBurst > TOL) {{
+      needed = Math.max(needed, Math.ceil(vw + maxBurst));
+    }}
+    return needed;
+  }}
+
+  function applyFit() {{
+    if (fitting) return;
+    const docEl = document.documentElement;
+    const body = document.body;
+    if (!docEl || !body) return;
+    fitting = true;
+    try {{
+      if (!saved) {{
+        saved = {{
+          w: body.style.width,
+          mw: body.style.minWidth,
+          xw: body.style.maxWidth,
+          z: body.style.zoom,
+          ox: docEl.style.overflowX,
+        }};
+      }} else {{
+        restore(docEl, body);
+      }}
+      if (!isActive()) return;
+      const vw = docEl.clientWidth;
+      if (vw <= 0) return;
+      let target = measure(vw);
+      if (target <= vw + TOL) return;
+      const maxTarget = Math.floor(vw / MIN_SCALE);
+      let clamped = target > maxTarget;
+      target = Math.min(target, maxTarget);
+      body.style.width = target + 'px';
+      body.style.minWidth = target + 'px';
+      body.style.maxWidth = 'none';
+      const pass2 = measure(target);
+      if (pass2 > target + TOL) {{
+        clamped = pass2 > maxTarget;
+        target = Math.min(pass2, maxTarget);
+        body.style.width = target + 'px';
+        body.style.minWidth = target + 'px';
+      }}
+      const scale = Math.max(MIN_SCALE, vw / target);
+      body.style.zoom = String(Math.floor(scale * 10000) / 10000);
+      if (!clamped) {{
+        docEl.style.overflowX = 'clip';
+        if (window.scrollX !== 0) window.scrollTo(0, window.scrollY);
+      }}
+    }} finally {{
+      fitting = false;
+    }}
+  }}
+
+  function scheduleFit(delay) {{
+    if (fitTimer) clearTimeout(fitTimer);
+    fitTimer = setTimeout(() => {{
+      fitTimer = 0;
+      if (typeof requestAnimationFrame === 'function') requestAnimationFrame(applyFit);
+      else applyFit();
+    }}, delay || 0);
+  }}
+
+  window.__altonRefit = function() {{ scheduleFit(0); }};
+
+  function bindObservers() {{
+    if (!document.body) return;
+    if (typeof ResizeObserver === 'function') {{
+      let lastVw = document.documentElement ? document.documentElement.clientWidth : 0;
+      const ro = new ResizeObserver(() => {{
+        const nextVw = document.documentElement ? document.documentElement.clientWidth : 0;
+        if (nextVw !== lastVw) {{
+          lastVw = nextVw;
+          scheduleFit(0);
+        }}
+      }});
+      ro.observe(document.documentElement);
+    }}
+    if (typeof MutationObserver === 'function') {{
+      const mo = new MutationObserver((records) => {{
+        if (fitting) return;
+        for (let i = 0; i < records.length; i += 1) {{
+          if (records[i].target !== document.body || records[i].type === 'childList') {{
+            scheduleFit(120);
+            return;
+          }}
+        }}
+      }});
+      mo.observe(document.body, {{
+        childList: true,
+        subtree: true,
+        attributes: true,
+        attributeFilter: ['class', 'hidden'],
+      }});
+    }}
+  }}
+
+  window.addEventListener('resize', () => scheduleFit(0));
+  window.addEventListener('orientationchange', () => scheduleFit(60));
+  window.addEventListener('beforeprint', () => {{
+    if (document.documentElement && document.body) restore(document.documentElement, document.body);
+  }});
+  window.addEventListener('afterprint', () => scheduleFit(0));
+  if (document.fonts && document.fonts.ready && typeof document.fonts.ready.then === 'function') {{
+    document.fonts.ready.then(() => scheduleFit(0));
+  }}
+  if (document.readyState === 'loading') {{
+    document.addEventListener('DOMContentLoaded', () => {{ bindObservers(); scheduleFit(0); }}, {{ once: true }});
+  }} else {{
+    bindObservers();
+    scheduleFit(0);
+  }}
+  window.addEventListener('load', () => scheduleFit(0), {{ once: true }});
+}})();"#
+    )
+}
 
 /// Default dark theme tokens used when a caller does not supply a theme object.
 fn default_canvas_theme() -> Value {
@@ -254,10 +474,19 @@ fn should_strip_link_tag(tag: &str) -> bool {
     })
 }
 
+fn should_strip_meta_tag(tag: &str) -> bool {
+    let inner = tag.get(5..tag.len().saturating_sub(1)).unwrap_or("");
+    any_tag_attr(inner, |name, val| {
+        name.eq_ignore_ascii_case("http-equiv")
+            || (name.eq_ignore_ascii_case("name") && val.is_some_and(|v| v.trim().eq_ignore_ascii_case("viewport")))
+    })
+}
+
 /// Strips author-supplied `<meta http-equiv=...>` tags (such as `content-security-policy` or
-/// `refresh`) and resource-hint / external `<link ...>` tags (such as `rel="dns-prefetch"` or
-/// `rel="preconnect"`), respecting quoted attribute values so embedded `>` characters cannot
-/// truncate the match.
+/// `refresh`), duplicate `<meta name="viewport">` tags (so Alton's responsive viewport policy
+/// stays authoritative), and resource-hint / external `<link ...>` tags (such as
+/// `rel="dns-prefetch"` or `rel="preconnect"`), respecting quoted attribute values so embedded `>`
+/// characters cannot truncate the match.
 fn strip_unsafe_head_tags(raw: &str) -> String {
     let bytes = raw.as_bytes();
     let mut out = String::with_capacity(raw.len());
@@ -272,7 +501,7 @@ fn strip_unsafe_head_tags(raw: &str) -> String {
         {
             let tag = &raw[i..end];
             let strip = if head4.eq_ignore_ascii_case(b"meta") {
-                tag.to_ascii_lowercase().contains("http-equiv")
+                should_strip_meta_tag(tag)
             } else {
                 should_strip_link_tag(tag)
             };
@@ -333,7 +562,7 @@ pub fn prepare_canvas_html(raw_html: &str, extra_head: &str) -> String {
     let cleaned = strip_unsafe_head_tags(raw_html);
     let head_inject = format!(
         "<meta charset=\"utf-8\">\
-         <meta name=\"viewport\" content=\"width=device-width, initial-scale=1\">\
+         <meta name=\"viewport\" content=\"width=device-width, initial-scale=1, viewport-fit=cover\">\
          <meta http-equiv=\"Content-Security-Policy\" content=\"{CANVAS_OFFLINE_CSP}\">\
          <style>{CANVAS_BASE_CSS}</style>{extra_head}"
     );
@@ -375,6 +604,7 @@ pub fn build_standalone_canvas_html(raw_html: &str, title: &str, state: &Value, 
     } else {
         String::new()
     };
+    let fit_js = canvas_mobile_fit_script(false);
     let shim = format!(
         r#"{title_tag}<script>(function(){{
   const stateListeners = new Set();
@@ -423,6 +653,7 @@ pub fn build_standalone_canvas_html(raw_html: &str, title: &str, state: &Value, 
     setState(patch) {{
       alton.state = merge(alton.state, patch);
       stateListeners.forEach((fn) => {{ try {{ fn(alton.state); }} catch (e) {{ console.error(e); }} }});
+      if (window.__altonRefit) window.__altonRefit();
     }},
     call(method) {{
       return Promise.reject(new Error('Host plugin call unavailable in shared snapshot: ' + String(method || '')));
@@ -431,7 +662,7 @@ pub fn build_standalone_canvas_html(raw_html: &str, title: &str, state: &Value, 
   window.alton = alton;
   applyThemeVars(alton.theme);
   document.addEventListener('DOMContentLoaded', () => applyThemeVars(alton.theme), {{ once: true }});
-}})();</script>"#
+}})();{fit_js}</script>"#
     );
     prepare_canvas_html(raw_html, &shim)
 }
@@ -638,6 +869,39 @@ mod tests {
         assert!(fragment.starts_with("<!doctype html><html><head>"));
         assert!(fragment.contains("<title>Card</title>"));
         assert!(fragment.ends_with("<body><div>Hello</div></body></html>"));
+    }
+
+    #[test]
+    fn prepare_canvas_html_strips_author_viewport_and_injects_canonical_mobile_viewport() {
+        let raw = r#"<!doctype html><html><head>
+            <meta name="viewport" content="width=960, user-scalable=no">
+            <meta name="VIEWPORT" content="initial-scale=1, maximum-scale=1">
+            <meta name="description" content="Keep me">
+            <title>Mobile</title>
+        </head><body><p>Hi</p></body></html>"#;
+        let out = prepare_canvas_html(raw, "");
+        assert_eq!(out.matches("name=\"viewport\"").count(), 1, "only canonical viewport meta must remain: {out}");
+        assert!(out.contains("width=device-width, initial-scale=1, viewport-fit=cover"));
+        assert!(!out.contains("width=960"));
+        assert!(!out.contains("user-scalable=no"));
+        assert!(!out.contains("maximum-scale=1"));
+        assert!(out.contains(r#"<meta name="description" content="Keep me">"#));
+        assert!(out.contains("-webkit-text-size-adjust:100%"));
+    }
+
+    #[test]
+    fn mobile_fit_script_supports_always_active_and_standalone_modes() {
+        let mobile = canvas_mobile_fit_script(true);
+        assert!(mobile.contains("window.__altonRefit"));
+        assert!(mobile.contains("return true;"));
+        assert!(!mobile.contains("pointer: coarse"));
+
+        let standalone = canvas_mobile_fit_script(false);
+        assert!(standalone.contains("window.__altonRefit"));
+        assert!(standalone.contains("pointer: coarse"));
+
+        let html = build_standalone_canvas_html("<div>Board</div>", "Board", &json!({}), None);
+        assert!(html.contains("window.__altonRefit"));
     }
 
     #[test]

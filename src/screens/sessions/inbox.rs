@@ -27,7 +27,7 @@ use crate::{
     ui::{
         Act, Corner, Face, Icon, Ink, NestedSessionRow, Origin, RowSwipes, STRONG, SessionFold, SessionFoldTone,
         SessionRow, Size, SwipeAct, SwipeTone, Tone, Type, Variant, button, corner, fold, group, icon, ink, label,
-        mono, nested_tree, offering, server_group, small_icon_button,
+        mono, nested_tree, offering, section_icon_button, server_group,
     },
 };
 
@@ -656,7 +656,7 @@ fn build_inbox(
                         let server_id = sv.group.host_id.clone();
                         let server_name = SharedString::from(sv.group.display_name().to_owned());
                         let add_tip = stored(SharedString::from(format!("New Rex session on {server_name}")));
-                        let add_btn = small_icon_button(Icon::Plus, move || add_tip.get())
+                        let add_btn = section_icon_button(Icon::Plus, move || add_tip.get())
                             .test_id(&format!("rex-server-add-{server_id}"))
                             .on_press(move || {
                                 rex_open.start_creating_for(desk, host, Some(server_id.clone()));
@@ -1446,7 +1446,7 @@ const MUTE: &str = "mute";
 const UNMUTE: &str = "unmute";
 
 fn acts(session: &SessionSummary, muted: bool, can_beside: bool) -> Vec<Act> {
-    let act = |key, name, symbol| Act { key, name, symbol };
+    let act = Act::new;
     let archive = act(ARCHIVE, "Archive", "archivebox");
     let mut items = Vec::new();
     if can_beside && !session.archived {

@@ -4146,7 +4146,9 @@ dependencies = [
 
 [[package]]
 name = "nsh-system-controls"
-version = "0.2.0"
+version = "0.3.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "8109a938d357c80418da4ce93f1f6a047fea59bd9061cf31eb82f15f0c91e044"
 dependencies = [
  "block2",
  "chrono",

@@ -69,13 +69,26 @@ fn mobile_fullscreen_viewer_overlays_bar_without_pushing_image_down_and_supports
     app.wait_for("id:picture-bar")?;
     app.wait_for("text:/^1 of 2$/")?;
 
-    // In landscape (844x390), the image strip fills the full height from y=0 — not pushed down by the bar.
+    // In landscape (844x390), the scroll strip still spans the full viewport for edge-to-edge zoom,
+    // while the resting picture stage is inset to clear the top bar, home indicator, and side safe areas.
     let strip_bounds = app.screen().layout("id:pictures")?.ok_or_else(|| "pictures not laid out".to_owned())?.bounds;
     let bar_bounds =
         app.screen().layout("id:picture-bar")?.ok_or_else(|| "picture-bar not laid out".to_owned())?.bounds;
+    let framed0_bounds =
+        app.screen().layout("label:Picture: Screenshot")?.ok_or_else(|| "framed picture missing".to_owned())?.bounds;
     assert!(strip_bounds.origin.y.0 <= 1.0, "strip starts at top edge, not pushed down: {:?}", strip_bounds);
     assert!((strip_bounds.size.height.0 - 390.0).abs() <= 1.0, "strip fills full landscape height: {:?}", strip_bounds);
     assert!(bar_bounds.origin.y.0 <= 1.0, "floating bar overlays top edge: {:?}", bar_bounds);
+    let expected_w = 844.0 - 62.0 * 2.0;
+    let expected_h = 390.0 - bar_bounds.size.height.0 - 21.0;
+    assert!(
+        (framed0_bounds.size.width.0 - expected_w).abs() <= 1.0,
+        "landscape stage width must clear left/right safe areas: framed={framed0_bounds:?} expected_w={expected_w}"
+    );
+    assert!(
+        (framed0_bounds.size.height.0 - expected_h).abs() <= 1.0,
+        "landscape stage height must clear top bar and home indicator: framed={framed0_bounds:?} bar={bar_bounds:?}"
+    );
 
     // Copy and Save buttons work and show confirmation labels.
     app.press("id:copy-picture")?;
@@ -89,6 +102,82 @@ fn mobile_fullscreen_viewer_overlays_bar_without_pushing_image_down_and_supports
     // Close button fires on_back.
     app.press("label:Close")?;
     assert_eq!(CLOSED.load(Ordering::SeqCst), 1);
+    Ok(())
+}
+
+#[test]
+fn mobile_stage_insets_clear_status_bar_top_bar_and_safe_areas() {
+    let portrait_safe =
+        nsh_core::EdgeInsets { top: Points(59.0), right: Points(0.0), bottom: Points(34.0), left: Points(0.0) };
+    let (portrait_size, portrait_insets) = mobile_stage((393.0, 852.0), portrait_safe);
+    assert_eq!(portrait_insets.top.0, 119.0);
+    assert_eq!(portrait_insets.bottom.0, 34.0);
+    assert_eq!(portrait_insets.left.0, 0.0);
+    assert_eq!(portrait_insets.right.0, 0.0);
+    assert_eq!(portrait_size, (393.0, 699.0));
+
+    let landscape_safe =
+        nsh_core::EdgeInsets { top: Points(0.0), right: Points(62.0), bottom: Points(21.0), left: Points(62.0) };
+    let (landscape_size, landscape_insets) = mobile_stage((844.0, 390.0), landscape_safe);
+    assert_eq!(landscape_insets.top.0, 60.0);
+    assert_eq!(landscape_insets.bottom.0, 21.0);
+    assert_eq!(landscape_size, (720.0, 309.0));
+
+    // Zero viewport before first layout stays non-negative.
+    let (empty_size, _) = mobile_stage((0.0, 0.0), portrait_safe);
+    assert_eq!(empty_size, (0.0, 0.0));
+}
+
+#[test]
+fn mobile_portrait_viewer_clears_status_bar_top_bar_and_home_indicator() -> Result<(), String> {
+    use nsh_engine::{EngineConfig, Root};
+    use nsh_testing::Headless;
+
+    #[component]
+    fn PortraitViewer() -> impl IntoElement {
+        let shots = stored(vec![
+            Shot { name: "Before".into(), src: "data:image/png;base64,iVBORw0KGgo=".into() },
+            Shot { name: "Middle".into(), src: "data:image/png;base64,iVBORw0KGgo=".into() },
+            Shot { name: "After mobile canvas fix".into(), src: "data:image/png;base64,iVBORw0KGgo=".into() },
+        ]);
+        pictures(move || shots.with(|all| all.clone()), 2, |_, _| {}, |_, _| {}, Some(|_| {}), || {})
+    }
+
+    let mut config = EngineConfig::new(Root::of::<PortraitViewer>());
+    config.environment.os = nsh_core::platform::Os::Ios;
+    config.viewport = Size::new(Points(393.0), Points(852.0));
+    config.environment.safe_area =
+        nsh_core::Edges { top: Points(59.0), right: Points(0.0), bottom: Points(34.0), left: Points(0.0) };
+    let mut app = Headless::start(config).map_err(|e| e.to_string())?;
+    app.wait_for("id:pictures")?;
+    app.wait_for("id:picture-bar")?;
+    app.wait_for("text:/^3 of 3$/")?;
+    app.wait_for("id:picture-page-2")?;
+
+    let strip_bounds = app.screen().layout("id:pictures")?.ok_or("pictures missing")?.bounds;
+    let bar_bounds = app.screen().layout("id:picture-bar")?.ok_or("picture-bar missing")?.bounds;
+    let page_bounds = app.screen().layout("id:picture-page-2")?.ok_or("picture-page-2 missing")?.bounds;
+    let framed_bounds =
+        app.screen().layout("label:Picture: After mobile canvas fix")?.ok_or("framed picture missing")?.bounds;
+
+    assert!(strip_bounds.origin.y.0 <= 1.0, "strip fills full viewport for zoom/swipe: {strip_bounds:?}");
+    assert!((strip_bounds.size.height.0 - 852.0).abs() <= 1.0, "strip height is full screen: {strip_bounds:?}");
+
+    let bar_bottom = bar_bounds.origin.y.0 + bar_bounds.size.height.0;
+    let expected_stage_h = 852.0 - bar_bottom - 34.0;
+    assert!(
+        (bar_bottom - (59.0 + 52.0 + 8.0)).abs() <= 1.0,
+        "bar includes status bar safe area, toolbar, and fade gap: {bar_bounds:?}"
+    );
+    assert!(
+        (page_bounds.size.width.0 - 393.0).abs() <= 1.0 && (page_bounds.size.height.0 - expected_stage_h).abs() <= 1.0,
+        "picture page must size to the inset stage below bar and above home indicator: page={page_bounds:?} bar={bar_bounds:?}"
+    );
+    assert!(
+        (framed_bounds.size.width.0 - 393.0).abs() <= 1.0
+            && (framed_bounds.size.height.0 - expected_stage_h).abs() <= 1.0,
+        "picture must size to the inset stage below bar and above home indicator: framed={framed_bounds:?} bar={bar_bounds:?}"
+    );
     Ok(())
 }
 
@@ -779,5 +868,327 @@ fn desktop_scope_blur_covers_scope_row_and_hides_when_stepped_aside() -> Result<
             && (narrow_blur.size.width.0 - (500.0 - 2.0 * tokens::inset())).abs() <= 1.0,
         "narrow-pane scope blur must stay inset from both edges to keep the scrollbar clear: {narrow_blur:?}"
     );
+    Ok(())
+}
+
+#[test]
+fn group_and_server_group_share_vertical_spacing_below_search_on_ios_and_desktop() -> Result<(), String> {
+    use nsh_core::platform::Os;
+    use nsh_engine::{EngineConfig, Root};
+    use nsh_testing::Headless;
+
+    use crate::ui::section_icon_button;
+
+    #[component]
+    fn SectionSpacingBench() -> impl IntoElement {
+        let body = move || {
+            leave_room_underneath();
+            let on_rex = signal(false);
+            let search_ref = element_ref();
+            let search = view().test_id("search-box").child(side_search_with(
+                search_ref,
+                move || if on_rex.get() { "Search Rex".into() } else { "Search".into() },
+                || "Search".into(),
+                String::new,
+                |_| {},
+                || {},
+            ));
+            let head = view()
+                .gap_1p5()
+                .mt_1()
+                .mb_1p5()
+                .child(sidebar_tabs(move || on_rex.get(), || None, move |next| on_rex.set(next)))
+                .child(search);
+            let session_list = group(
+                "Working",
+                Tone::Live,
+                || 1,
+                None,
+                view().test_id("first-session-row").h(px(40.0)).child(text("Fix Mobile Canvas Display")),
+            );
+            let rex_list = server_group(
+                "rockymac-rex",
+                true,
+                3,
+                section_icon_button(Icon::Plus, || "New Rex session on rockymac-rex".into()).test_id("rex-add"),
+                Some("No sessions"),
+                view().test_id("first-rex-row").h(px(40.0)).child(text("default-session")),
+            );
+            let groups = view()
+                .child(view().style_when(move || on_rex.get(), |s| s.hidden()).child(session_list))
+                .child(view().style_when(move || !on_rex.get(), |s| s.hidden()).child(rex_list));
+            let size = window();
+            view().w(px(size.width.0)).h(px(size.height.0)).child(column_list(head, groups, None::<View>))
+        };
+        if is_desktop() {
+            nsh_core::element::desktop::window().id("main").open(true).content(body).into_element()
+        } else {
+            body().into_element()
+        }
+    }
+
+    for (os, viewport, expected_head_h) in [
+        (Os::Ios, Size::new(Points(390.0), Points(844.0)), 26.0_f32),
+        (Os::MacOs, Size::new(Points(1200.0), Points(800.0)), 24.0_f32),
+    ] {
+        let mut cfg = EngineConfig::new(Root::of::<SectionSpacingBench>());
+        cfg.environment.os = os;
+        cfg.environment.reduce_motion = true;
+        cfg.viewport = viewport;
+        let mut app = Headless::start(cfg).map_err(|e| e.to_string())?;
+        app.wait_for("id:search-box")?;
+        app.wait_for("text:Working")?;
+        app.wait_for("id:first-session-row")?;
+
+        let search_sessions = app.screen().layout("id:search-box")?.ok_or("missing search-box")?.bounds;
+        let working_label = app.screen().layout("text:Working")?.ok_or("missing Working")?.bounds;
+        let first_session = app.screen().layout("id:first-session-row")?.ok_or("missing first-session-row")?.bounds;
+
+        app.press("id:sidebar-tab-rex")?;
+        app.wait_for("text:rockymac-rex")?;
+        app.wait_for("id:first-rex-row")?;
+        app.wait_for("id:rex-add")?;
+
+        let search_rex = app.screen().layout("id:search-box")?.ok_or("missing search-box on rex")?.bounds;
+        let rex_label = app.screen().layout("text:rockymac-rex")?.ok_or("missing rockymac-rex")?.bounds;
+        let first_rex = app.screen().layout("id:first-rex-row")?.ok_or("missing first-rex-row")?.bounds;
+        let add_btn = app.screen().layout("id:rex-add")?.ok_or("missing rex-add")?.bounds;
+
+        let search_bottom_sessions = search_sessions.origin.y.0 + search_sessions.size.height.0;
+        let search_bottom_rex = search_rex.origin.y.0 + search_rex.size.height.0;
+        assert!(
+            (search_bottom_sessions - search_bottom_rex).abs() <= 0.5,
+            "{os:?}: search box bottom must match across tabs ({search_bottom_sessions} vs {search_bottom_rex})"
+        );
+        assert!(
+            ((working_label.origin.y.0 - search_bottom_sessions) - (rex_label.origin.y.0 - search_bottom_rex)).abs()
+                <= 0.5,
+            "{os:?}: gap from search box to section header must match ({working_label:?} vs {rex_label:?})"
+        );
+        assert!(
+            (first_session.origin.y.0 - first_rex.origin.y.0).abs() <= 0.5,
+            "{os:?}: first row y must match across Sessions and Rex ({first_session:?} vs {first_rex:?})"
+        );
+        assert!(
+            (add_btn.size.height.0 - expected_head_h).abs() <= 0.5,
+            "{os:?}: section `+` button visual height must match header ({add_btn:?}, expected {expected_head_h})"
+        );
+    }
+    Ok(())
+}
+
+#[test]
+fn for_form_keeps_phone_tree_mounted_across_rotation() -> Result<(), String> {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    use nsh_core::platform::{Idiom, Os};
+    use nsh_engine::{EngineConfig, Root};
+    use nsh_testing::Headless;
+
+    static BUILDS: AtomicUsize = AtomicUsize::new(0);
+    BUILDS.store(0, Ordering::SeqCst);
+
+    #[component]
+    fn PhoneRotateBench() -> impl IntoElement {
+        for_form(|| {
+            BUILDS.fetch_add(1, Ordering::SeqCst);
+            view()
+                .flex_1()
+                .child(label(|| format!("compact:{} panes:{}", tokens::compact(), tokens::panes()), Type::Body))
+        })
+    }
+
+    let portrait_safe =
+        nsh_core::Edges { top: Points(59.0), right: Points(0.0), bottom: Points(34.0), left: Points(0.0) };
+    let landscape_safe =
+        nsh_core::Edges { top: Points(0.0), right: Points(59.0), bottom: Points(21.0), left: Points(59.0) };
+
+    let mut cfg = EngineConfig::new(Root::of::<PhoneRotateBench>());
+    cfg.environment.os = Os::Ios;
+    cfg.environment.idiom = Idiom::Phone;
+    cfg.environment.safe_area = portrait_safe;
+    cfg.viewport = Size::new(Points(393.0), Points(852.0));
+    let mut app = Headless::start(cfg).map_err(|e| e.to_string())?;
+    app.wait_for("text:compact:true panes:false")?;
+    assert_eq!(BUILDS.load(Ordering::SeqCst), 1);
+
+    // Mid-rotation before safe area updates: width is 852pt (>= 820) with 0 horizontal safe area,
+    // yet a phone must stay single-column (`panes:false`) and never tear down the tree.
+    app.set_environment("rotate to landscape before safe area", |env| {
+        env.window = Size::new(Points(852.0), Points(393.0));
+        env.safe_area = portrait_safe;
+    })?;
+    app.wait_for("text:compact:false panes:false")?;
+    assert_eq!(BUILDS.load(Ordering::SeqCst), 1, "phone rotation must not rebuild for_form");
+
+    // Landscape safe areas arrive.
+    app.set_environment("landscape safe area settles", |env| {
+        env.window = Size::new(Points(852.0), Points(393.0));
+        env.safe_area = landscape_safe;
+    })?;
+    app.wait_for("text:compact:false panes:false")?;
+    assert_eq!(BUILDS.load(Ordering::SeqCst), 1);
+
+    // Even a Pro Max phone in landscape (across = 838pt >= 820) remains single-column.
+    app.set_environment("pro max landscape", |env| {
+        env.window = Size::new(Points(956.0), Points(440.0));
+        env.safe_area = landscape_safe;
+    })?;
+    app.wait_for("text:compact:false panes:false")?;
+    assert_eq!(BUILDS.load(Ordering::SeqCst), 1);
+
+    // Rotating back to portrait flips `compact()` back to true without rebuilding the tree.
+    app.set_environment("rotate back to portrait", |env| {
+        env.window = Size::new(Points(393.0), Points(852.0));
+        env.safe_area = portrait_safe;
+    })?;
+    app.wait_for("text:compact:true panes:false")?;
+    assert_eq!(BUILDS.load(Ordering::SeqCst), 1);
+    Ok(())
+}
+
+#[test]
+fn for_form_rebuilds_only_when_tablet_crosses_panes_breakpoint() -> Result<(), String> {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    use nsh_core::platform::{Idiom, Os};
+    use nsh_engine::{EngineConfig, Root};
+    use nsh_testing::Headless;
+
+    static BUILDS: AtomicUsize = AtomicUsize::new(0);
+    BUILDS.store(0, Ordering::SeqCst);
+
+    #[component]
+    fn TabletRotateBench() -> impl IntoElement {
+        for_form(|| {
+            BUILDS.fetch_add(1, Ordering::SeqCst);
+            view().flex_1().child(label(|| format!("panes:{}", tokens::panes()), Type::Body))
+        })
+    }
+
+    let mut cfg = EngineConfig::new(Root::of::<TabletRotateBench>());
+    cfg.environment.os = Os::Ios;
+    cfg.environment.idiom = Idiom::Pad;
+    cfg.viewport = Size::new(Points(768.0), Points(1024.0));
+    let mut app = Headless::start(cfg).map_err(|e| e.to_string())?;
+    app.wait_for("text:panes:false")?;
+    assert_eq!(BUILDS.load(Ordering::SeqCst), 1);
+
+    app.set_environment("tablet rotates to landscape", |env| {
+        env.window = Size::new(Points(1024.0), Points(768.0));
+    })?;
+    app.wait_for("text:panes:true")?;
+    assert_eq!(BUILDS.load(Ordering::SeqCst), 2);
+
+    app.set_environment("tablet stays in multi-pane form", |env| {
+        env.window = Size::new(Points(1180.0), Points(820.0));
+    })?;
+    app.wait_for("text:panes:true")?;
+    assert_eq!(BUILDS.load(Ordering::SeqCst), 2);
+
+    app.set_environment("tablet rotates back to portrait", |env| {
+        env.window = Size::new(Points(768.0), Points(1024.0));
+    })?;
+    app.wait_for("text:panes:false")?;
+    assert_eq!(BUILDS.load(Ordering::SeqCst), 3);
+    Ok(())
+}
+
+#[test]
+fn nav_bar_tabs_fits_navigation_bar_and_switches_with_title_fallback() -> Result<(), String> {
+    use nsh_core::platform::Os;
+    use nsh_engine::{EngineConfig, Root};
+    use nsh_testing::Headless;
+
+    #[component]
+    fn NavBarTabsBench() -> impl IntoElement {
+        leave_room_underneath();
+        let show_tabs = signal(true);
+        let on_rex = signal(false);
+        let badge = signal(Some(SidebarTabBadge { count: 3, tone: Tone::Neutral }));
+        let title_view = view().test_id("nav-title-slot").items_center().justify_center().child(dynamic(move || {
+            if show_tabs.get() {
+                untracked(|| {
+                    nav_bar_tabs(move || on_rex.get(), move || badge.get(), move |next| on_rex.set(next)).into_element()
+                })
+            } else {
+                untracked(|| nav_bar_title(|| "Connecting\u{2026}".into()).into_element())
+            }
+        }));
+        let page = stacked(
+            "list",
+            Some(
+                PageBar::new(move || if on_rex.get() { "Rex".into() } else { "Sessions".into() })
+                    .with_title_view(title_view),
+            ),
+            || {},
+            view()
+                .flex_1()
+                .gap_2()
+                .child(
+                    view()
+                        .test_id("active-tab")
+                        .child(text(move || if on_rex.get() { "tab:rex" } else { "tab:sessions" })),
+                )
+                .child(
+                    nsh_base::button()
+                        .test_id("toggle-mode")
+                        .on_press(move || show_tabs.update(|v| *v = !*v))
+                        .child(text("Toggle")),
+                ),
+        );
+        let size = window();
+        view().w(px(size.width.0)).h(px(size.height.0)).child(stack(page, None::<View>))
+    }
+
+    for (os, viewport, min_touch) in [
+        (Os::Ios, Size::new(Points(390.0), Points(844.0)), 44.0_f32),
+        (Os::Android, Size::new(Points(400.0), Points(800.0)), 48.0_f32),
+    ] {
+        let mut cfg = EngineConfig::new(Root::of::<NavBarTabsBench>());
+        cfg.environment.os = os;
+        cfg.environment.reduce_motion = true;
+        cfg.viewport = viewport;
+        let mut app = Headless::start(cfg).map_err(|e| e.to_string())?;
+        app.wait_for("id:sidebar-tabs")?;
+        app.wait_for("id:sidebar-tab-rex-badge")?;
+        app.wait_for("text:tab:sessions")?;
+
+        let slot = app.screen().layout("id:nav-title-slot")?.ok_or("missing nav-title-slot")?.bounds.size;
+        let track = app.screen().layout("id:sidebar-tabs")?.ok_or("missing sidebar-tabs")?.bounds.size;
+        let sessions = app.screen().layout("id:sidebar-tab-sessions")?.ok_or("missing sessions tab")?.bounds.size;
+        let rex = app.screen().layout("id:sidebar-tab-rex")?.ok_or("missing rex tab")?.bounds.size;
+
+        assert!(
+            (slot.height.0 - min_touch).abs() <= 0.5,
+            "{os:?}: nav-bar title slot height must cover touch target ({slot:?}, expected {min_touch})"
+        );
+        assert!(
+            (track.width.0 - NAV_BAR_TABS_WIDTH).abs() <= 0.5,
+            "{os:?}: nav_bar_tabs width must be {NAV_BAR_TABS_WIDTH}, got {}",
+            track.width.0
+        );
+        assert!(
+            (track.height.0 - (NAV_BAR_TABS_SEGMENT_HEIGHT + 6.0)).abs() <= 0.5,
+            "{os:?}: nav_bar_tabs visual height must be 34pt, got {}",
+            track.height.0
+        );
+        assert!(
+            (sessions.width.0 - rex.width.0).abs() <= 0.5 && sessions.width.0 >= min_touch,
+            "{os:?}: equal balanced halves meeting touch width ({sessions:?} vs {rex:?})"
+        );
+
+        app.press("id:sidebar-tab-rex")?;
+        app.wait_for("text:tab:rex")?;
+
+        app.press("id:sidebar-tab-sessions")?;
+        app.wait_for("text:tab:sessions")?;
+
+        app.press("id:toggle-mode")?;
+        app.wait_for("text:Connecting\u{2026}")?;
+
+        app.press("id:toggle-mode")?;
+        app.wait_for("id:sidebar-tabs")?;
+    }
     Ok(())
 }

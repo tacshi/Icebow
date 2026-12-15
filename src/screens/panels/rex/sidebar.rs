@@ -192,15 +192,31 @@ pub(in crate::screens) fn sidebar_session_row(
     let ctx_row = stored(row);
     let act = move |act_key: &'static str| {
         let session = ctx_row.get();
+        match act_key {
+            "acknowledge" => {
+                open.acknowledge_session(host, &session, true);
+                return;
+            }
+            "rename" => {
+                draft.set(sidebar_session_title(&session));
+                editing.set(true);
+                return;
+            }
+            "delete" => {
+                if untracked(|| open.is_session_picked(host, &session.host_id, &session.session_id)) {
+                    open.close();
+                }
+                host.rex_delete_session(session.host_id, session.session_id);
+                return;
+            }
+            _ => {}
+        }
         let active_target = untracked(|| open.picked())
             .filter(|(h, t)| *h == host && t.host_id == session.host_id && t.session_id == session.session_id)
             .map(|(_, t)| t)
             .or_else(|| session.primary_pane().map(|p| p.target.clone()));
         let Some(target) = active_target else { return };
         match act_key {
-            "acknowledge" => {
-                open.acknowledge_session(host, &session, true);
-            }
             "continue" => {
                 let snap = host.rex_cache().with_untracked(|c| {
                     c.pane.clone().filter(|p| {
@@ -210,10 +226,6 @@ pub(in crate::screens) fn sidebar_session_row(
                     })
                 });
                 continue_in_alton(desk, host, open, &target, snap.as_ref());
-            }
-            "rename" => {
-                draft.set(sidebar_session_title(&session));
-                editing.set(true);
             }
             "refresh" => {
                 host.rex_refresh_list(None);
@@ -287,20 +299,23 @@ pub(in crate::screens) fn sidebar_session_row(
 
     let normal_row = view().style_when(move || editing.get(), |s| s.hidden()).child(offering(
         row_shell,
-        move || {
-            let mut acts = Vec::with_capacity(4);
-            if can_ack {
-                acts.push(Act { key: "acknowledge", name: "Acknowledge", symbol: "checkmark.circle" });
-            }
-            acts.push(Act { key: "continue", name: "Continue in Alton", symbol: "arrow.up.right.square" });
-            acts.push(Act { key: "rename", name: "Rename session", symbol: "pencil" });
-            acts.push(Act { key: "refresh", name: "Refresh", symbol: "arrow.clockwise" });
-            acts
-        },
+        move || session_context_acts(can_ack),
         act,
     ));
 
     view().w_full().child(edit_card).child(normal_row)
+}
+
+pub(super) fn session_context_acts(can_ack: bool) -> Vec<Act> {
+    let mut acts = Vec::with_capacity(5);
+    if can_ack {
+        acts.push(Act::new("acknowledge", "Acknowledge", "checkmark.circle"));
+    }
+    acts.push(Act::new("continue", "Continue in Alton", "arrow.up.right.square"));
+    acts.push(Act::new("rename", "Rename session", "pencil"));
+    acts.push(Act::new("refresh", "Refresh", "arrow.clockwise"));
+    acts.push(Act::destructive("delete", "Delete session", "trash"));
+    acts
 }
 
 /// Primary title for a session-grouped sidebar Rex row: uses the Rex session name (`drifting-savanna`),

@@ -133,6 +133,7 @@ enum Asking {
     RexAddPane,
     RexClosePane,
     RexRenameSession,
+    RexDeleteSession,
     PluginCall {
         scope: CanvasScope,
         plugin: String,
@@ -213,6 +214,7 @@ impl Shared {
             Call::RexAddPane { .. } => Asking::RexAddPane,
             Call::RexClosePane { .. } => Asking::RexClosePane,
             Call::RexRenameSession { .. } => Asking::RexRenameSession,
+            Call::RexDeleteSession { .. } => Asking::RexDeleteSession,
             Call::PluginCall { plugin, session, canvas: Some(canvas), call_id, .. } if !call_id.is_empty() => {
                 Asking::PluginCall {
                     scope: match session {
@@ -1253,6 +1255,13 @@ impl Keeper {
                     let label = value["label"].as_str().unwrap_or_default().to_owned();
                     if !session_id.is_empty() {
                         emit(&self.hear, Update::RexSessionRenamed { host_id, session_id, label });
+                    }
+                }
+                if matches!(asked.asking, Asking::RexDeleteSession) {
+                    let host_id = value["host_id"].as_str().unwrap_or_default().to_owned();
+                    let session_id = value["session_id"].as_str().unwrap_or_default().to_owned();
+                    if !session_id.is_empty() {
+                        emit(&self.hear, Update::RexSessionDeleted { host_id, session_id });
                     }
                 }
                 if let Some(peers) = value.get("peers")
