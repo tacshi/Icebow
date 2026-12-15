@@ -669,11 +669,24 @@ async fn run(
             Ok(all) => all,
             Err(why) => return failed(why),
         };
-        let route =
-            match routing::rank_computers(&computers, aim.capability.as_deref(), aim.agent.as_deref(), &aim.folders) {
-                Ok(route) => route,
-                Err(why) => return failed(why),
-            };
+        let in_flight_counts: HashMap<String, usize> = {
+            let guard = in_flight.lock().unwrap_or_else(|p| p.into_inner());
+            let mut counts = HashMap::new();
+            for (comp, _) in guard.values() {
+                *counts.entry(comp.clone()).or_insert(0) += 1;
+            }
+            counts
+        };
+        let route = match routing::rank_computers_with_in_flight(
+            &computers,
+            aim.capability.as_deref(),
+            aim.agent.as_deref(),
+            &aim.folders,
+            &in_flight_counts,
+        ) {
+            Ok(route) => route,
+            Err(why) => return failed(why),
+        };
         let own = host.name();
         let resolved_place = if route.here {
             Place::Here

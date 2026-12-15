@@ -106,6 +106,78 @@ pub struct DescribedConfig {
     pub plugins: Vec<String>,
 }
 
+/// Coarse OS-reported memory pressure tier, when the OS exposes one directly (e.g. macOS).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum MemoryPressure {
+    Normal,
+    Warn,
+    Critical,
+    #[serde(other)]
+    Unknown,
+}
+
+/// Live utilization snapshot for one discrete GPU.
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub struct GpuUtilization {
+    /// Core compute utilization percentage (0..=100).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub util_pct: Option<u8>,
+    /// Free device memory in MiB.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub vram_free_mb: Option<u64>,
+    /// Total device memory in MiB.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub vram_total_mb: Option<u64>,
+}
+
+/// Point-in-time aggregate host resource utilization reported on [`Described`] (never persisted in
+/// `HostSettings` or cached for offline peers). Intentionally excludes process lists, PIDs, paths,
+/// and network identifiers.
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub struct MachineResources {
+    /// Unix timestamp (ms) when this snapshot was sampled.
+    #[serde(default, skip_serializing_if = "is_zero_u64")]
+    pub sampled_ms: u64,
+    /// Aggregate host CPU utilization percentage (0..=100).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cpu_used_pct: Option<u8>,
+    /// 1-minute OS load average scaled by 100 (e.g. `240` = `2.40`), on Unix hosts.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub load_avg_1m_x100: Option<u32>,
+    /// Available (free + reclaimable) physical RAM in MiB.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub memory_avail_mb: Option<u64>,
+    /// Coarse OS memory pressure level, when natively reported.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub memory_pressure: Option<MemoryPressure>,
+    /// Free disk space in MiB on the host's primary volume.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub disk_avail_mb: Option<u64>,
+    /// Live utilization for detected discrete GPUs (when available, e.g. CUDA).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub gpus: Vec<GpuUtilization>,
+    /// Whether the machine is currently running on battery power.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub on_battery: Option<bool>,
+    /// Current battery charge percentage (0..=100), when equipped with a battery.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub battery_pct: Option<u8>,
+}
+
+impl MachineResources {
+    pub fn is_empty(&self) -> bool {
+        self.cpu_used_pct.is_none()
+            && self.load_avg_1m_x100.is_none()
+            && self.memory_avail_mb.is_none()
+            && self.memory_pressure.is_none()
+            && self.disk_avail_mb.is_none()
+            && self.gpus.is_empty()
+            && self.on_battery.is_none()
+            && self.battery_pct.is_none()
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
 pub struct Described {
     pub name: String,
@@ -120,6 +192,9 @@ pub struct Described {
     pub system: String,
     #[serde(default, skip_serializing_if = "MachineInfo::is_empty")]
     pub machine: MachineInfo,
+    /// Point-in-time live host resource snapshot (omitted for offline or older peers).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub resources: Option<MachineResources>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub config: Option<DescribedConfig>,
     #[serde(default)]
@@ -181,5 +256,40 @@ mod tests {
         };
         let wire = serde_json::to_value(&job).unwrap();
         assert_eq!(serde_json::from_value::<RemoteJob>(wire).unwrap(), job);
+    }
+
+    #[test]
+    fn machine_resources_round_trip_and_backwards_compat() {
+        let described = Described {
+            name: "Studio".into(),
+            here: true,
+            resources: Some(MachineResources {
+                sampled_ms: 1_700_000_000_000,
+                cpu_used_pct: Some(37),
+                load_avg_1m_x100: Some(245),
+                memory_avail_mb: Some(48_000),
+                memory_pressure: Some(MemoryPressure::Normal),
+                disk_avail_mb: Some(250_000),
+                gpus: vec![GpuUtilization {
+                    util_pct: Some(64),
+                    vram_free_mb: Some(14_000),
+                    vram_total_mb: Some(24_576),
+                }],
+                on_battery: Some(false),
+                battery_pct: Some(100),
+            }),
+            ..Described::default()
+        };
+        let wire = serde_json::to_value(&described).unwrap();
+        assert_eq!(serde_json::from_value::<Described>(wire).unwrap(), described);
+
+        // Older peers omitting `resources` deserialize cleanly as `None`.
+        let legacy = serde_json::json!({ "name": "OldMac", "system": "macOS" });
+        let parsed: Described = serde_json::from_value(legacy).unwrap();
+        assert_eq!(parsed.resources, None);
+
+        // Unknown future pressure level falls back gracefully.
+        let future: MemoryPressure = serde_json::from_str("\"extreme\"").unwrap();
+        assert_eq!(future, MemoryPressure::Unknown);
     }
 }
