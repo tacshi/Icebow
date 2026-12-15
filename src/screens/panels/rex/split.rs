@@ -29,7 +29,6 @@ const SPLIT_GUTTER: f32 = 6.0;
 const FLOAT_MIN_SHARE: f32 = 0.22;
 const DRAG_ACTIVATE_PX: f32 = 6.0;
 const DOUBLE_CLICK_MS: f64 = 360.0;
-const RESIZE_COMMIT_THROTTLE_MS: f64 = 90.0;
 
 pub(super) fn pane_head_height() -> f32 {
     if is_desktop() { 30.0 } else { 44.0 }
@@ -76,6 +75,14 @@ struct DragPaneState {
     cursor_y: f32,
     engaged: bool,
     target: Option<DropTarget>,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+struct SplitResizeDraft {
+    before_block_id: String,
+    after_block_id: String,
+    direction: RexSplitDirection,
+    ratio: f32,
 }
 
 #[derive(Clone, Copy)]
@@ -159,9 +166,25 @@ pub(super) fn rex_split_stage(
 ) -> View {
     let room = signal(nsh_core::prelude::Size { width: Points(0.0), height: Points(0.0) });
     let drag = signal(Option::<DragPaneState>::None);
+    let split_draft = signal(Option::<SplitResizeDraft>::None);
 
+    let active_window_with_draft = computed(move || {
+        let mut win = active_window.get();
+        if let Some(draft) = split_draft.get()
+            && let Some(ref mut layout) = win.layout
+        {
+            crate::host::layout_resize_split(
+                layout,
+                &draft.before_block_id,
+                &draft.after_block_id,
+                draft.direction,
+                draft.ratio,
+            );
+        }
+        win
+    });
     let layout_state = computed(move || {
-        let win = active_window.get();
+        let win = active_window_with_draft.get();
         let active_block = active_target.with(|t| t.block_id.clone());
         compute_window_slots(&win, &active_block)
     });
@@ -175,7 +198,8 @@ pub(super) fn rex_split_stage(
     // on iPad hands off first responder atomically in one batch instead of unmounting the focused
     // terminal and causing the iOS software keyboard to drop and bounce back up.
     let mounted_slots = computed(move || {
-        let active_win_id = active_window.with(|w| w.window_id.clone());
+        let active_win = active_window_with_draft.get();
+        let active_win_id = active_win.window_id.clone();
         let active_block = active_target.with(|t| t.block_id.clone());
         let windows = session_windows.get();
         let mut out = Vec::new();
@@ -183,7 +207,11 @@ pub(super) fn rex_split_stage(
         for win in &windows {
             let is_active_win = win.window_id == active_win_id;
             let focus_id = if is_active_win { active_block.as_str() } else { "" };
-            let (slots, _) = compute_window_slots(win, focus_id);
+            let (slots, _) = if is_active_win {
+                compute_window_slots(&active_win, focus_id)
+            } else {
+                compute_window_slots(win, focus_id)
+            };
             for mut slot in slots {
                 if !slot.visible || !seen.insert(slot.pane.target.block_id.clone()) {
                     continue;
@@ -288,7 +316,7 @@ pub(super) fn rex_split_stage(
         .child(each(
             move || dividers.get(),
             |div: &SplitDivider| div.key.clone(),
-            move |div, _| rex_split_divider(host_for_div, session_for_div, div, room, stage_drag),
+            move |div, _| rex_split_divider(host_for_div, session_for_div, div, room, split_draft, stage_drag),
         ))
         .child(each(
             move || mounted_floating_slots.get(),
@@ -1670,6 +1698,7 @@ fn rex_split_divider(
     active_target: Memo<RexTarget>,
     divider: ReadSignal<SplitDivider>,
     room: Signal<nsh_core::prelude::Size<Points>>,
+    split_draft: Signal<Option<SplitResizeDraft>>,
     stage_drag: StageDragLock,
 ) -> impl IntoElement {
     let drag_lock = stage_drag.handle();
@@ -1697,11 +1726,15 @@ fn rex_split_divider(
     };
     let began = signal(Option::<SplitDivider>::None);
     let last_ratio = signal(Option::<f32>::None);
-    let last_commit_ms = Rc::new(Cell::new(0.0_f64));
     let last_click_ms = Rc::new(Cell::new(0.0_f64));
     let moved_far = Rc::new(Cell::new(false));
     let dragging = move || began.with(Option::is_some);
     let is_horizontal = move || divider.with(|d| d.direction == RexSplitDirection::Horizontal);
+    cleanup(move || {
+        if untracked(|| began.try_get()).flatten().is_some() {
+            let _ = split_draft.try_set(None);
+        }
+    });
 
     let indicator = view()
         .rounded_full()
@@ -1717,7 +1750,6 @@ fn rex_split_divider(
 
     let grant_moved_far = moved_far.clone();
     let move_moved_far = moved_far.clone();
-    let move_commit_ms = last_commit_ms;
     let release_moved_far = moved_far;
     let release_click_ms = last_click_ms;
 
@@ -1756,61 +1788,58 @@ fn rex_split_divider(
             };
             let next = (start.ratio + share).clamp(0.10, 0.90);
             last_ratio.set(Some(next));
-            let now = unix_ms();
-            let should_commit = now - move_commit_ms.get() >= RESIZE_COMMIT_THROTTLE_MS;
-            if should_commit {
-                move_commit_ms.set(now);
-            }
-            let target = active_target.get_untracked();
-            host.rex_resize_split(
-                target.host_id,
-                target.session_id,
-                start.before_block_id,
-                start.after_block_id,
-                start.direction,
-                next,
-                should_commit,
-            );
+            split_draft.set(Some(SplitResizeDraft {
+                before_block_id: start.before_block_id,
+                after_block_id: start.after_block_id,
+                direction: start.direction,
+                ratio: next,
+            }));
         })
         .on_responder_release(move |_: &ResponderEvent| {
             release_lock.release();
             let Some(start) = began.get_untracked() else { return };
-            began.set(None);
             let final_ratio = last_ratio.get_untracked();
-            last_ratio.set(None);
             let target = active_target.get_untracked();
-            if !release_moved_far.get() {
-                let now = unix_ms();
-                if now - release_click_ms.get() <= DOUBLE_CLICK_MS {
-                    release_click_ms.set(0.0);
+            batch(|| {
+                began.set(None);
+                last_ratio.set(None);
+                split_draft.set(None);
+                if !release_moved_far.get() {
+                    let now = unix_ms();
+                    if now - release_click_ms.get() <= DOUBLE_CLICK_MS {
+                        release_click_ms.set(0.0);
+                        host.rex_resize_split(
+                            target.host_id,
+                            target.session_id,
+                            start.before_block_id,
+                            start.after_block_id,
+                            start.direction,
+                            0.5,
+                            true,
+                        );
+                    } else {
+                        release_click_ms.set(now);
+                    }
+                } else if let Some(ratio) = final_ratio {
                     host.rex_resize_split(
                         target.host_id,
                         target.session_id,
                         start.before_block_id,
                         start.after_block_id,
                         start.direction,
-                        0.5,
+                        ratio,
                         true,
                     );
-                } else {
-                    release_click_ms.set(now);
                 }
-            } else if let Some(ratio) = final_ratio {
-                host.rex_resize_split(
-                    target.host_id,
-                    target.session_id,
-                    start.before_block_id,
-                    start.after_block_id,
-                    start.direction,
-                    ratio,
-                    true,
-                );
-            }
+            });
         })
         .on_responder_terminate(move |_: &ResponderEvent| {
             terminate_lock.release();
-            began.set(None);
-            last_ratio.set(None);
+            batch(|| {
+                began.set(None);
+                last_ratio.set(None);
+                split_draft.set(None);
+            });
         })
         .child(indicator)
 }

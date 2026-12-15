@@ -3102,3 +3102,166 @@ fn ipad_tapping_split_pane_body_or_header_focuses_pane_and_moves_toolbar() -> Re
     app.wait_for("text:active:block:idle")?;
     Ok(())
 }
+
+#[test]
+fn ipad_dragging_split_divider_stays_smooth_across_stale_list_refreshes() -> Result<(), Box<dyn std::error::Error>> {
+    use alton_proto::{RexLayoutNode, RexSplitDirection, RexWindowInfo};
+    use nsh_core::{
+        geometry::{Point, Points},
+        keymap::When,
+        platform::{Idiom, Os},
+    };
+    use nsh_engine::{EngineConfig, Root};
+    use nsh_testing::{DragOptions, Headless};
+
+    use crate::desk::Desk;
+
+    #[component]
+    fn IpadSplitDragBench() -> impl IntoElement {
+        let root = std::env::temp_dir().join(format!("alton-rex-split-drag-{}", std::process::id()));
+        let home = root.join("mac");
+        let _ = std::fs::create_dir_all(&home);
+        let desk = Desk::test_with_homes(std::slice::from_ref(&home));
+        let host = untracked(|| desk.hosts())[0];
+        let rex_open = super::Open::new();
+
+        let make_snap = |ratio: f32, title: &str| {
+            let mut snap = sample_snapshot();
+            snap.hosts[0].sessions[0].blocks[0].title = Some(title.to_owned());
+            snap.hosts[0].sessions[0].windows = vec![RexWindowInfo {
+                window_id: "win:1".into(),
+                label: "split".into(),
+                focused_block_id: Some("block:working".into()),
+                zoomed_block_id: None,
+                layout: Some(RexLayoutNode::Split {
+                    split_id: "split:1".into(),
+                    direction: RexSplitDirection::Horizontal,
+                    ratio,
+                    before: Box::new(RexLayoutNode::Block { block_id: "block:idle".into() }),
+                    after: Box::new(RexLayoutNode::Block { block_id: "block:working".into() }),
+                }),
+                block_ids: vec!["block:idle".into(), "block:working".into()],
+                floating_layers: Vec::new(),
+            }];
+            snap
+        };
+
+        host.rex_cache().update(|c| {
+            c.list = Some(make_snap(0.50, "shell-initial"));
+        });
+        rex_open.pick(
+            desk,
+            host,
+            RexTarget {
+                host_id: "studio".into(),
+                host_label: "Studio".into(),
+                session_id: "sess:1".into(),
+                session_label: "main".into(),
+                block_id: "block:working".into(),
+                block_label: "build".into(),
+            },
+        );
+
+        let cached_ratio_label = move || {
+            let r = host.rex_cache().with(|c| {
+                c.list
+                    .as_ref()
+                    .and_then(|l| l.hosts.first())
+                    .and_then(|h| h.sessions.first())
+                    .and_then(|s| s.windows.first())
+                    .and_then(|w| match w.layout.as_ref() {
+                        Some(RexLayoutNode::Split { ratio, .. }) => Some(*ratio),
+                        _ => None,
+                    })
+                    .unwrap_or(-1.0)
+            });
+            SharedString::from(format!("cached-ratio:{r:.2}"))
+        };
+
+        let opts = KeyOptions { over_focused: true.into(), when: When::Always, ..KeyOptions::default() };
+        on_key_with("f9", opts, move |_| {
+            host.rex_cache().update(|c| {
+                c.list = Some(make_snap(0.50, "shell-stale-refresh"));
+            });
+        });
+
+        let dir_to_clean = root;
+        cleanup(move || {
+            host.end();
+            let _ = std::fs::remove_dir_all(&dir_to_clean);
+        });
+
+        view()
+            .flex_1()
+            .min_w(px(0.0))
+            .min_h(px(0.0))
+            .child(text(cached_ratio_label).test_id("split-cached-ratio"))
+            .child(super::main_view(desk, rex_open))
+    }
+
+    let mut cfg = EngineConfig::new(Root::of::<IpadSplitDragBench>());
+    cfg.environment.os = Os::Ios;
+    cfg.environment.idiom = Idiom::Pad;
+    cfg.viewport = nsh_core::Size::new(Points(1024.0), Points(768.0));
+    let mut app = Headless::start(cfg).map_err(|e| e.to_string())?;
+    app.wait_for("id:rex-split-divider")?;
+    app.wait_for("id:rex-split-pane-block:idle")?;
+    app.wait_for("id:rex-split-pane-block:working")?;
+    app.wait_for("text:cached-ratio:0.50")?;
+
+    let div_before = app.screen().layout("id:rex-split-divider")?.ok_or("missing divider")?.bounds;
+    let left_before = app.screen().layout("id:rex-split-pane-block:idle")?.ok_or("missing left pane")?.bounds;
+    let right_before = app.screen().layout("id:rex-split-pane-block:working")?.ok_or("missing right pane")?.bounds;
+
+    // 1. Drag divider right and hold: divider & panes follow immediately via local draft,
+    //    without mutating Host's cached RexList mid-drag.
+    app.drag_and_hold("id:rex-split-divider", Point::new(Points(160.0), Points(0.0)), DragOptions::default())?;
+    let div_mid = app.screen().layout("id:rex-split-divider")?.ok_or("missing divider mid-drag")?.bounds;
+    let left_mid = app.screen().layout("id:rex-split-pane-block:idle")?.ok_or("missing left pane mid-drag")?.bounds;
+    let right_mid =
+        app.screen().layout("id:rex-split-pane-block:working")?.ok_or("missing right pane mid-drag")?.bounds;
+    assert!(
+        div_mid.origin.x.0 > div_before.origin.x.0 + 130.0,
+        "expected divider to move right during drag: before={div_before:?}, mid={div_mid:?}"
+    );
+    assert!(
+        left_mid.size.width.0 > left_before.size.width.0 + 130.0
+            && right_mid.size.width.0 < right_before.size.width.0 - 130.0,
+        "expected split panes to resize with divider: left=({left_before:?} -> {left_mid:?}), right=({right_before:?} -> {right_mid:?})"
+    );
+    app.wait_for("text:cached-ratio:0.50")?;
+
+    // 2. A background stale RexList refresh (still at 0.50) arriving mid-drag must NOT snap back.
+    app.press_keys(&["f9"])?;
+    let div_after_stale =
+        app.screen().layout("id:rex-split-divider")?.ok_or("missing divider after stale refresh")?.bounds;
+    let left_after_stale =
+        app.screen().layout("id:rex-split-pane-block:idle")?.ok_or("missing left pane after stale refresh")?.bounds;
+    assert!(
+        (div_after_stale.origin.x.0 - div_mid.origin.x.0).abs() < 1.0
+            && (left_after_stale.size.width.0 - left_mid.size.width.0).abs() < 1.0,
+        "stale RexList refresh snapped divider back mid-drag: mid={div_mid:?}, after_stale={div_after_stale:?}"
+    );
+
+    // 3. Releasing commits the final ratio once and keeps the divider & panes in place without flashing.
+    app.drop_held()?;
+    let div_released = app.screen().layout("id:rex-split-divider")?.ok_or("missing divider after drop")?.bounds;
+    let left_released = app.screen().layout("id:rex-split-pane-block:idle")?.ok_or("missing left after drop")?.bounds;
+    assert!(
+        (div_released.origin.x.0 - div_mid.origin.x.0).abs() < 1.0
+            && (left_released.size.width.0 - left_mid.size.width.0).abs() < 1.0,
+        "divider jumped on release: mid={div_mid:?}, released={div_released:?}"
+    );
+    let committed_ratio: f32 = app
+        .screen()
+        .texts()
+        .into_iter()
+        .find_map(|s| s.strip_prefix("cached-ratio:"))
+        .ok_or("missing cached ratio label")?
+        .parse()?;
+    assert!(
+        committed_ratio > 0.62,
+        "expected release to commit updated ratio into Host RexCache, got {committed_ratio}"
+    );
+    Ok(())
+}

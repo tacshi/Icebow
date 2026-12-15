@@ -825,6 +825,7 @@ pub(crate) struct Host {
     rex: Signal<RexCache>,
     rex_feed: Stored<rex_feed::RexTerminalFeed>,
     rex_pending_layer_bounds: Stored<rex::PendingLayerBoundsMap>,
+    rex_pending_split_ratios: Stored<rex::PendingSplitRatiosMap>,
     rex_stream_ready: Signal<bool>,
     rex_stream_unsupported: Signal<bool>,
     rex_text_rev: Signal<u64>,
@@ -1013,6 +1014,7 @@ impl Host {
                 rex: signal(RexCache::default()),
                 rex_feed: stored(rex_feed::RexTerminalFeed::default()),
                 rex_pending_layer_bounds: stored(HashMap::new()),
+                rex_pending_split_ratios: stored(HashMap::new()),
                 rex_stream_ready: signal(false),
                 rex_stream_unsupported: signal(false),
                 rex_text_rev: signal(0),
@@ -2107,6 +2109,7 @@ mod cache;
 mod hear;
 mod pictures;
 mod rex;
+pub(crate) use rex::layout_resize_split;
 mod rex_feed;
 mod send;
 mod sessions;

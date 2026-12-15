@@ -684,6 +684,105 @@ fn reconcile_pending_layer_bounds_prevents_stale_snapback_and_clears_on_confirm_
 }
 
 #[test]
+fn reconcile_pending_split_ratios_prevents_stale_snapback_and_clears_on_confirm_or_expiry() {
+    use alton_proto::{
+        RexHostDetail, RexHostState, RexLayoutNode, RexListSnapshot, RexSessionInfo, RexSplitDirection, RexWindowInfo,
+    };
+
+    let make_list = |outer_ratio: Option<f32>, inner_ratio: f32| RexListSnapshot {
+        hosts: vec![RexHostDetail {
+            id: "studio".into(),
+            label: "Studio".into(),
+            state: RexHostState::Connected,
+            sessions: vec![RexSessionInfo {
+                session_id: "sess:1".into(),
+                label: "dev".into(),
+                active_window_id: Some("win:1".into()),
+                windows: vec![RexWindowInfo {
+                    window_id: "win:1".into(),
+                    label: String::new(),
+                    focused_block_id: Some("b1".into()),
+                    zoomed_block_id: None,
+                    layout: Some(match outer_ratio {
+                        Some(ratio) => RexLayoutNode::Split {
+                            split_id: "sp:outer".into(),
+                            direction: RexSplitDirection::Horizontal,
+                            ratio,
+                            before: Box::new(RexLayoutNode::Block { block_id: "b1".into() }),
+                            after: Box::new(RexLayoutNode::Split {
+                                split_id: "sp:inner".into(),
+                                direction: RexSplitDirection::Vertical,
+                                ratio: inner_ratio,
+                                before: Box::new(RexLayoutNode::Block { block_id: "b2".into() }),
+                                after: Box::new(RexLayoutNode::Block { block_id: "b3".into() }),
+                            }),
+                        },
+                        None => RexLayoutNode::Block { block_id: "b1".into() },
+                    }),
+                    block_ids: if outer_ratio.is_some() {
+                        vec!["b1".into(), "b2".into(), "b3".into()]
+                    } else {
+                        vec!["b1".into()]
+                    },
+                    floating_layers: Vec::new(),
+                }],
+                blocks: Vec::new(),
+            }],
+            ..RexHostDetail::default()
+        }],
+        rex_reply_hint: String::new(),
+    };
+
+    let outer_ratio_of = |list: &RexListSnapshot| match list.hosts[0].sessions[0].windows[0].layout.as_ref() {
+        Some(RexLayoutNode::Split { ratio, .. }) => Some(*ratio),
+        _ => None,
+    };
+    let inner_ratio_of = |list: &RexListSnapshot| match list.hosts[0].sessions[0].windows[0].layout.as_ref() {
+        Some(RexLayoutNode::Split { after, .. }) => match after.as_ref() {
+            RexLayoutNode::Split { ratio, .. } => Some(*ratio),
+            _ => None,
+        },
+        _ => None,
+    };
+
+    let key = rex::PendingSplitKey {
+        host: "studio".into(),
+        session: "sess:1".into(),
+        before_block: "b1".into(),
+        after_block: "b2".into(),
+        direction: RexSplitDirection::Horizontal,
+    };
+    let committed = 0.68_f32;
+    let mut pending = HashMap::from([(key.clone(), (committed, 1000.0))]);
+
+    // Stale refresh with older ratio is overridden to keep the committed divider position
+    // without touching unrelated nested splits.
+    let mut stale = make_list(Some(0.45), 0.35);
+    rex::reconcile_pending_split_ratios(&mut pending, &mut stale, 1200.0);
+    assert_eq!(outer_ratio_of(&stale), Some(committed));
+    assert_eq!(inner_ratio_of(&stale), Some(0.35));
+    assert!(pending.contains_key(&key));
+
+    // Confirmed refresh with matching ratio clears the pending hold.
+    let mut confirmed = make_list(Some(0.6804), 0.35);
+    rex::reconcile_pending_split_ratios(&mut pending, &mut confirmed, 1300.0);
+    assert!(!pending.contains_key(&key));
+
+    // Expired hold yields to authoritative server ratio.
+    pending.insert(key.clone(), (committed, 1000.0));
+    let mut after_ttl = make_list(Some(0.30), 0.35);
+    rex::reconcile_pending_split_ratios(&mut pending, &mut after_ttl, 3000.0);
+    assert_eq!(outer_ratio_of(&after_ttl), Some(0.30));
+    assert!(pending.is_empty());
+
+    // Disappearing split (unsplit/closed pane) drops the pending entry cleanly.
+    pending.insert(key, (committed, 1000.0));
+    let mut unsplit = make_list(None, 0.35);
+    rex::reconcile_pending_split_ratios(&mut pending, &mut unsplit, 1100.0);
+    assert!(pending.is_empty());
+}
+
+#[test]
 fn remote_host_hydrates_local_cache_on_cold_start_and_clears_on_unpair() -> Result<(), String> {
     use alton_client::{By, Link, Step, Update};
     use nsh_core::prelude::*;

@@ -9,13 +9,30 @@ use nsh_core::{prelude::*, time::unix_ms};
 use super::{Host, RexCache, rex_feed};
 
 const PENDING_LAYER_BOUNDS_TTL_MS: f64 = 1500.0;
+const PENDING_SPLIT_RATIO_TTL_MS: f64 = 1500.0;
 
 pub(super) type PendingLayerKey = (String, String, String);
 pub(super) type PendingLayerBounds = ([f32; 4], f64);
 pub(super) type PendingLayerBoundsMap = HashMap<PendingLayerKey, PendingLayerBounds>;
 
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub(super) struct PendingSplitKey {
+    pub(super) host: String,
+    pub(super) session: String,
+    pub(super) before_block: String,
+    pub(super) after_block: String,
+    pub(super) direction: RexSplitDirection,
+}
+
+pub(super) type PendingSplitRatio = (f32, f64);
+pub(super) type PendingSplitRatiosMap = HashMap<PendingSplitKey, PendingSplitRatio>;
+
 fn bounds_close(a: [f32; 4], b: [f32; 4]) -> bool {
     (0..4).all(|i| (a[i] - b[i]).abs() <= 1e-3)
+}
+
+fn ratio_close(a: f32, b: f32) -> bool {
+    (a - b).abs() <= 1e-3
 }
 
 pub(super) fn reconcile_pending_layer_bounds(
@@ -60,6 +77,64 @@ fn layout_contains(node: &RexLayoutNode, block_id: &str) -> bool {
         RexLayoutNode::Split { before, after, .. } => {
             layout_contains(before, block_id) || layout_contains(after, block_id)
         }
+    }
+}
+
+fn layout_split_ratio(
+    node: &RexLayoutNode,
+    before_block: &str,
+    after_block: &str,
+    direction: RexSplitDirection,
+) -> Option<f32> {
+    let RexLayoutNode::Split { direction: dir, ratio, before, after, .. } = node else {
+        return None;
+    };
+    if let Some(found) = layout_split_ratio(before, before_block, after_block, direction)
+        .or_else(|| layout_split_ratio(after, before_block, after_block, direction))
+    {
+        return Some(found);
+    }
+    if *dir == direction && layout_contains(before, before_block) && layout_contains(after, after_block) {
+        return Some(*ratio);
+    }
+    None
+}
+
+pub(super) fn reconcile_pending_split_ratios(
+    pending: &mut PendingSplitRatiosMap,
+    list: &mut RexListSnapshot,
+    now_ms: f64,
+) {
+    pending.retain(|_, (_, at_ms)| now_ms - *at_ms <= PENDING_SPLIT_RATIO_TTL_MS);
+    if pending.is_empty() {
+        return;
+    }
+    let mut resolved = Vec::new();
+    for (key, &(expected, _)) in pending.iter() {
+        let mut found = false;
+        if let Some(h) = list.hosts.iter_mut().find(|h| h.id == key.host || h.label.eq_ignore_ascii_case(&key.host))
+            && let Some(s) = h.sessions.iter_mut().find(|s| s.session_id == key.session)
+        {
+            for win in &mut s.windows {
+                if let Some(ref mut layout) = win.layout
+                    && let Some(actual) = layout_split_ratio(layout, &key.before_block, &key.after_block, key.direction)
+                {
+                    found = true;
+                    if ratio_close(actual, expected) {
+                        resolved.push(key.clone());
+                    } else {
+                        layout_resize_split(layout, &key.before_block, &key.after_block, key.direction, expected);
+                    }
+                    break;
+                }
+            }
+        }
+        if !found {
+            resolved.push(key.clone());
+        }
+    }
+    for key in resolved {
+        pending.remove(&key);
     }
 }
 
@@ -557,6 +632,14 @@ impl Host {
         }
     }
 
+    /// Keeps recently committed split ratios from snapping back when an older `RexList` refresh
+    /// arrives from `altond` before the committed `RexResizeSplit` round-trip completes.
+    pub(super) fn apply_pending_split_ratios(&self, list: &mut RexListSnapshot) {
+        self.rex_pending_split_ratios.with(|pending| {
+            reconcile_pending_split_ratios(pending, list, unix_ms());
+        });
+    }
+
     /// Optimistically resizes a split divider locally and optionally commits `Call::RexResizeSplit`
     /// to the Rex server.
     #[allow(clippy::too_many_arguments)]
@@ -585,9 +668,24 @@ impl Host {
                 }
             }
         });
-        if commit && !self.ask(Call::RexResizeSplit { host, session, before_block, after_block, direction, ratio }) {
-            self.say("The host did not hear that.");
-            self.rex_refresh_list(None);
+        if commit {
+            let key = PendingSplitKey {
+                host: host.clone(),
+                session: session.clone(),
+                before_block: before_block.clone(),
+                after_block: after_block.clone(),
+                direction,
+            };
+            self.rex_pending_split_ratios.with(|pending| {
+                pending.insert(key.clone(), (ratio, unix_ms()));
+            });
+            if !self.ask(Call::RexResizeSplit { host, session, before_block, after_block, direction, ratio }) {
+                self.rex_pending_split_ratios.with(|pending| {
+                    pending.remove(&key);
+                });
+                self.say("The host did not hear that.");
+                self.rex_refresh_list(None);
+            }
         }
     }
 
