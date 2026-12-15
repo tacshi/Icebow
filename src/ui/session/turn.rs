@@ -391,6 +391,7 @@ fn lines<Ask, LookFn, Go, Run, Read>(
     work_at: usize,
     all: impl Fn() -> Vec<(usize, Entry)> + Copy + 'static,
     live: impl Fn() -> bool + Copy + 'static,
+    subagents_live: impl Fn() -> bool + Copy + 'static,
     unfolded: Unfolded,
     acts: TurnActions<Ask, LookFn, Go, Run, Read>,
 ) -> View
@@ -402,7 +403,10 @@ where
     Read: Fn(SharedString) + Copy + 'static,
 {
     let keyed = move || {
-        gathered(work_at, all(), live()).into_iter().map(|(at, line)| ((at, line.look()), line)).collect::<Vec<_>>()
+        gathered(work_at, all(), subagents_live())
+            .into_iter()
+            .map(|(at, line)| ((at, line.look()), line))
+            .collect::<Vec<_>>()
     };
     let line = move |line: ReadSignal<((usize, Look), Line)>, _| {
         let arrives = motion().entering(motion::line_arrives());
@@ -442,7 +446,12 @@ where
                 return view()
                     .bind_motion(&arrives)
                     .py_1()
-                    .child(subagents_card(runs, live, move |k| unfolded.step_open(k), move |k| unfolded.fold_step(k)))
+                    .child(subagents_card(
+                        runs,
+                        subagents_live,
+                        move |k| unfolded.step_open(k),
+                        move |k| unfolded.fold_step(k),
+                    ))
                     .into_element();
             }
             Look::Todos => {
@@ -784,12 +793,14 @@ where
 {
     let live = computed(move || stretch().stands == Stands::Live);
     let live = move || live.get();
+    let subagents_live = computed(move || stretch().subagents_live);
+    let subagents_live = move || subagents_live.get();
     let shown = move || stretch().shown(open());
     let any = computed(move || !shown().is_empty());
     view()
         .gap_1p5()
         .child(head(stretch, open, on_fold))
-        .child(when(move || any.get(), move || lines(work_at, shown, live, unfolded, acts)))
+        .child(when(move || any.get(), move || lines(work_at, shown, live, subagents_live, unfolded, acts)))
         .child(when(live, move || going(work_at, stretch, unfolded)))
         .child(when(move || !live(), || view().mt_1p5().h(px(1.0)).bg(|| theme().border)))
 }
@@ -1119,12 +1130,21 @@ pub fn history(
                 let shown = move || {
                     block.with(|(_, block)| match block {
                         Block::Work(work) => work.clone(),
-                        _ => Work { entries: Vec::new(), from_ms: 0, to_ms: 0, stands: Stands::Done, busy: None },
+                        _ => Work {
+                            entries: Vec::new(),
+                            from_ms: 0,
+                            to_ms: 0,
+                            stands: Stands::Done,
+                            busy: None,
+                            keep_open: false,
+                            subagents_live: false,
+                        },
                     })
                 };
                 let at = block.with_untracked(|((at, _), _)| *at);
-                let live = move || shown().stands == Stands::Live;
-                let (open, fold) = (move || unfolded.open(at, live()), move || unfolded.fold(at, live()));
+                let default_open = move || shown().default_open();
+                let (open, fold) =
+                    (move || unfolded.open(at, default_open()), move || unfolded.fold(at, default_open()));
                 let acts = TurnActions { ask: on_ask, look: on_look, go: on_go, run: on_run, read: on_read };
                 work(at, shown, unfolded, open, fold, acts).into_element()
             }
@@ -1710,7 +1730,15 @@ mod tests {
     fn work(stands: Stands, from_ms: u64, to_ms: u64, steps: u32) -> Work {
         let entries =
             (0..steps).map(|at| Entry::Step { text: format!("Step {at}").into(), times: 1, detail: None }).collect();
-        Work { entries, from_ms, to_ms, stands, busy: None }
+        Work {
+            entries,
+            from_ms,
+            to_ms,
+            stands,
+            busy: None,
+            keep_open: stands == Stands::Live,
+            subagents_live: stands == Stands::Live,
+        }
     }
 
     #[test]
@@ -1744,7 +1772,15 @@ mod tests {
             Entry::Note("And the Mac.".into()),
             Entry::Picture(picture("mac.png")),
         ];
-        let work = Work { entries, from_ms: 0, to_ms: 0, stands: Stands::Done, busy: None };
+        let work = Work {
+            entries,
+            from_ms: 0,
+            to_ms: 0,
+            stands: Stands::Done,
+            busy: None,
+            keep_open: false,
+            subagents_live: false,
+        };
         let folded = gathered(0, work.shown(false), false);
         assert_eq!(
             folded,
@@ -1795,5 +1831,92 @@ mod tests {
             sent_picture_label("Pasted image.png", &PictureLoad::Ready("http://h/a.png".into())),
             "Look at Pasted image.png"
         );
+    }
+
+    #[test]
+    fn mid_turn_message_keeps_previous_steps_expanded_and_subagents_running_in_ui() -> Result<(), String> {
+        use alton_proto::StepDetail;
+        use nsh_engine::{EngineConfig, Root};
+        use nsh_testing::Headless;
+
+        fn make_blocks(status: StepStatus, subagents_live: bool, keep_open: bool) -> Rc<Vec<Block>> {
+            let sub_entry = |id: &str, role: &str| Entry::Step {
+                text: SharedString::from(format!("Subagent \u{00b7} {role}")),
+                times: 1,
+                detail: Some(StepDetail {
+                    id: id.into(),
+                    status,
+                    subagent: Some(Box::new(alton_proto::StepSubagent {
+                        role: role.into(),
+                        kind: Some("research".into()),
+                        ..alton_proto::StepSubagent::default()
+                    })),
+                    ..StepDetail::default()
+                }),
+            };
+            Rc::new(vec![
+                Block::Said(Said { text: "Fix altond crash".into(), ..Said::default() }),
+                Block::Work(Work {
+                    entries: vec![
+                        sub_entry("sub_1", "Altond Deadlock Auditor"),
+                        sub_entry("sub_2", "Startup Recovery Auditor"),
+                        Entry::Step { text: "Read store/mod.rs".into(), times: 1, detail: None },
+                        Entry::Note("I'll report the root cause once the audit completes.".into()),
+                    ],
+                    from_ms: 1_000,
+                    to_ms: 5_000,
+                    stands: Stands::Done,
+                    busy: None,
+                    keep_open,
+                    subagents_live,
+                }),
+                Block::Said(Said { text: "w1413 found a deadlock".into(), ..Said::default() }),
+                Block::Work(Work {
+                    entries: Vec::new(),
+                    from_ms: 5_000,
+                    to_ms: 0,
+                    stands: Stands::Live,
+                    busy: Some("Working\u{2026}".into()),
+                    keep_open: true,
+                    subagents_live: true,
+                }),
+            ])
+        }
+
+        #[component]
+        fn SteeredTurnBench() -> impl IntoElement {
+            let blocks = signal(make_blocks(StepStatus::Running, true, true));
+            let finish = move || blocks.set(make_blocks(StepStatus::Done, true, true));
+            nsh_core::element::desktop::window().id("main").open(true).content(move || {
+                view()
+                    .w(px(720.0))
+                    .p_4()
+                    .gap_2()
+                    .child(
+                        nsh_base::button()
+                            .test_id("finish-subagents")
+                            .on_press(finish)
+                            .child(label(|| SharedString::from("Finish"), Type::Meta)),
+                    )
+                    .child(history(move || blocks.get(), None, |_| {}, |_, _| {}, |_| {}, |_| {}, |_| {}))
+            })
+        }
+
+        let mut config = EngineConfig::new(Root::of::<SteeredTurnBench>());
+        config.viewport = nsh_core::Size::new(Points(900.0), Points(900.0));
+        let mut app = Headless::start(config).map_err(|e| e.to_string())?;
+
+        // Previous steps stay visible (not collapsed) and both subagents remain Running.
+        app.wait_for("text:store/mod.rs")?;
+        app.wait_for("text:2 running")?;
+        app.wait_for("text:Altond Deadlock Auditor")?;
+        app.wait_for("text:Startup Recovery Auditor")?;
+        assert_eq!(app.screen().count("text:Running")?, 2);
+
+        // Once the subagents finish, the cluster flips cleanly to 2 done.
+        app.press("id:finish-subagents")?;
+        app.wait_for("text:2 done")?;
+        assert_eq!(app.screen().count("text:Running")?, 0);
+        Ok(())
     }
 }

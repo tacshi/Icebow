@@ -2713,3 +2713,61 @@ fn latest_codex_claude_and_antigravity_tool_shapes_parse_cleanly() {
     assert_eq!(text, "Set a timer");
     assert_eq!(detail.kind, Some(StepKind::Automation));
 }
+
+#[test]
+fn running_async_subagents_carry_across_turns_update_while_idle_and_settle_on_stop() {
+    let mut turn1 = Turn::default();
+    for (call_id, role, conv_id) in
+        [("sub_1", "Altond Deadlock Auditor", "conv-1"), ("sub_2", "Startup Recovery Auditor", "conv-2")]
+    {
+        turn1.shown(&json!({
+            "sessionUpdate": "tool_call", "toolCallId": call_id, "name": "invoke_subagent",
+            "kind": "other", "status": "in_progress", "title": "invoke_subagent",
+            "rawInput": { "TypeName": "research", "Role": role, "Prompt": "Audit altond." }
+        }));
+        turn1.shown(&json!({
+            "sessionUpdate": "tool_call_update", "toolCallId": call_id, "status": "completed",
+            "rawOutput": { "conversationId": conv_id }
+        }));
+    }
+
+    // Turn 1 ends while both subagents are still running.
+    let mut carried = turn1.take_running_subagents();
+    assert!(!carried.is_empty());
+
+    // While idle between turns, async_task_progress updates live activity and
+    // async_task_state_update finishes sub_1 in place while leaving sub_2 running.
+    let progress = carried.update(&json!({
+        "sessionUpdate": "async_task_progress",
+        "asyncTaskId": "conv-1",
+        "name": "Altond Deadlock Auditor",
+        "summary": "Inspecting lock ordering"
+    }));
+    assert!(progress.iter().any(|s| matches!(
+        s,
+        Shown::Step { detail: Some(d), update: true, .. }
+            if d.id == "sub_1"
+                && d.status == StepStatus::Running
+                && d.subagent.as_ref().and_then(|sub| sub.activity.as_deref()) == Some("Inspecting lock ordering")
+    )));
+    let done_one = carried.update(&json!({
+        "sessionUpdate": "async_task_state_update",
+        "asyncTaskId": "conv-1",
+        "name": "Altond Deadlock Auditor",
+        "state": "completed"
+    }));
+    assert!(done_one.iter().any(|s| matches!(
+        s,
+        Shown::Step { detail: Some(d), update: true, .. } if d.id == "sub_1" && d.status == StepStatus::Done
+    )));
+    assert!(!carried.is_empty(), "sub_2 is still running");
+
+    // Turn 2 inherits sub_2 so manage_subagents(list) or stop settles sub_2 using its original id.
+    let mut turn2 = Turn::with_words_and_subagents(crate::agent::Words::default(), carried);
+    let stopped = turn2.finish_running_subagents();
+    assert!(stopped.iter().any(|s| matches!(
+        s,
+        Shown::Step { detail: Some(d), update: true, .. } if d.id == "sub_2" && d.status == StepStatus::Done
+    )));
+    assert!(turn2.take_running_subagents().is_empty());
+}

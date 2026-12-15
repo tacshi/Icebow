@@ -88,6 +88,10 @@ impl Call {
         self.subagent_meta.is_some()
     }
 
+    pub(super) fn is_running_async_subagent(&self) -> bool {
+        self.async_spawned && self.status == StepStatus::Running
+    }
+
     pub(super) fn is_swarm_worker(&self) -> bool {
         self.subagent_meta.as_ref().is_some_and(|meta| meta.kind.as_deref() == Some("swarm"))
     }

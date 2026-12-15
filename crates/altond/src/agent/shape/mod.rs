@@ -54,6 +54,85 @@ pub(super) enum Shown {
     Busy(Option<String>),
 }
 
+/// Async subagent and swarm calls still running across turn boundaries so later polls, kills, or
+/// `async_task_*` notifications update the original timeline step in place.
+#[derive(Default)]
+pub(super) struct RunningSubagents {
+    calls: HashMap<String, Call>,
+}
+
+impl RunningSubagents {
+    pub(super) fn is_empty(&self) -> bool {
+        self.calls.is_empty()
+    }
+
+    pub(super) fn clear(&mut self) {
+        self.calls.clear();
+    }
+
+    pub(super) fn update(&mut self, update: &Value) -> Vec<Shown> {
+        if self.calls.is_empty() {
+            return Vec::new();
+        }
+        let Some(parsed) = parse_async_task_subagent_update(update) else {
+            return Vec::new();
+        };
+        let updates: Vec<Shown> = self
+            .calls
+            .values_mut()
+            .filter_map(|call| {
+                call.update_subagent_live(parsed.id, parsed.name, parsed.status, parsed.activity.clone())
+            })
+            .map(|step| Shown::Step { text: step.text, detail: step.detail, update: step.update })
+            .collect();
+        self.calls.retain(|_, call| call.is_running_async_subagent());
+        updates
+    }
+
+    pub(super) fn finish_all(&mut self) -> Vec<Shown> {
+        let updates: Vec<Shown> = self
+            .calls
+            .values_mut()
+            .filter_map(Call::finish_async_subagent)
+            .map(|step| Shown::Step { text: step.text, detail: step.detail, update: step.update })
+            .collect();
+        self.calls.clear();
+        updates
+    }
+}
+
+struct AsyncSubagentUpdate<'a> {
+    id: Option<&'a str>,
+    name: Option<&'a str>,
+    status: StepStatus,
+    activity: Option<String>,
+}
+
+fn parse_async_task_subagent_update(update: &Value) -> Option<AsyncSubagentUpdate<'_>> {
+    let kind = update["sessionUpdate"].as_str()?;
+    if !matches!(kind, "async_task_progress" | "async_task_state_update") {
+        return None;
+    }
+    let id = update["asyncTaskId"].as_str().map(str::trim).filter(|s| !s.is_empty());
+    let name = update["name"].as_str().map(str::trim).filter(|s| !s.is_empty());
+    let activity = update["summary"]
+        .as_str()
+        .or_else(|| update["description"].as_str())
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_owned);
+    let status = if kind == "async_task_state_update" {
+        match update["state"].as_str().unwrap_or_default() {
+            "running" | "paused" | "in_progress" => StepStatus::Running,
+            "failed" | "error" => StepStatus::Failed,
+            _ => StepStatus::Done,
+        }
+    } else {
+        StepStatus::Running
+    };
+    Some(AsyncSubagentUpdate { id, name, status, activity })
+}
+
 #[derive(Default)]
 pub(super) struct Turn {
     calls: HashMap<String, Call>,
@@ -290,8 +369,27 @@ fn proposed(update: &Value) -> Option<String> {
 }
 
 impl Turn {
+    #[cfg(test)]
     pub(super) fn with_words(words: super::Words) -> Self {
         Self { message: words, ..Self::default() }
+    }
+
+    pub(super) fn with_words_and_subagents(words: super::Words, carried: RunningSubagents) -> Self {
+        Self { message: words, calls: carried.calls, ..Self::default() }
+    }
+
+    pub(super) fn take_running_subagents(&mut self) -> RunningSubagents {
+        let calls =
+            std::mem::take(&mut self.calls).into_iter().filter(|(_, call)| call.is_running_async_subagent()).collect();
+        RunningSubagents { calls }
+    }
+
+    pub(super) fn finish_running_subagents(&mut self) -> Vec<Shown> {
+        self.calls
+            .values_mut()
+            .filter_map(Call::finish_async_subagent)
+            .map(|step| Shown::Step { text: step.text, detail: step.detail, update: step.update })
+            .collect()
     }
 
     /// The agent's words since its last step, kept as a note of their own: once it goes on to a
@@ -623,27 +721,15 @@ impl Turn {
     fn steps_for(&mut self, update: &Value) -> (Option<EmittedStep>, Vec<EmittedStep>) {
         match update["sessionUpdate"].as_str().unwrap_or_default() {
             "async_task_progress" | "async_task_state_update" => {
-                let id = update["asyncTaskId"].as_str().map(str::trim).filter(|s| !s.is_empty());
-                let name = update["name"].as_str().map(str::trim).filter(|s| !s.is_empty());
-                let activity = update["summary"]
-                    .as_str()
-                    .or_else(|| update["description"].as_str())
-                    .map(str::trim)
-                    .filter(|s| !s.is_empty())
-                    .map(str::to_owned);
-                let status = if update["sessionUpdate"] == "async_task_state_update" {
-                    match update["state"].as_str().unwrap_or_default() {
-                        "running" | "paused" | "in_progress" => StepStatus::Running,
-                        "failed" | "error" => StepStatus::Failed,
-                        _ => StepStatus::Done,
-                    }
-                } else {
-                    StepStatus::Running
+                let Some(parsed) = parse_async_task_subagent_update(update) else {
+                    return (None, Vec::new());
                 };
                 let updates: Vec<EmittedStep> = self
                     .calls
                     .values_mut()
-                    .filter_map(|call| call.update_subagent_live(id, name, status, activity.clone()))
+                    .filter_map(|call| {
+                        call.update_subagent_live(parsed.id, parsed.name, parsed.status, parsed.activity.clone())
+                    })
                     .collect();
                 (None, updates)
             }

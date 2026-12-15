@@ -364,6 +364,11 @@ pub(crate) struct Work {
     pub to_ms: u64,
     pub stands: Stands,
     pub busy: Option<SharedString>,
+    /// Whether this stretch stays open by default (e.g. split mid-turn by a new message or
+    /// holding still-running async subagents).
+    pub keep_open: bool,
+    /// Whether `StepStatus::Running` async subagent steps in this stretch are still live.
+    pub subagents_live: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -502,7 +507,9 @@ pub(crate) enum Block {
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub(crate) struct Now {
     pub live: bool,
+    pub waiting: bool,
     pub stopped: bool,
+    pub has_live_tasks: bool,
     pub begun_ms: u64,
     pub since_ms: u64,
     pub saying: Option<String>,
@@ -515,6 +522,20 @@ pub(crate) struct Now {
 }
 
 impl Work {
+    pub(crate) fn default_open(&self) -> bool {
+        self.stands == Stands::Live || self.keep_open
+    }
+
+    pub(crate) fn has_running_subagent(&self) -> bool {
+        self.entries.iter().any(|entry| {
+            matches!(
+                entry,
+                Entry::Step { detail: Some(detail), .. }
+                    if detail.subagent.is_some() && detail.status == alton_proto::StepStatus::Running
+            )
+        })
+    }
+
     pub(crate) fn steps(&self) -> u32 {
         self.entries
             .iter()
@@ -792,7 +813,15 @@ impl Building {
             return;
         }
         let entries = std::mem::take(&mut self.work);
-        self.blocks.push(Block::Work(Work { entries, from_ms: self.from_ms, to_ms: at, stands, busy: None }));
+        self.blocks.push(Block::Work(Work {
+            entries,
+            from_ms: self.from_ms,
+            to_ms: at,
+            stands,
+            busy: None,
+            keep_open: false,
+            subagents_live: false,
+        }));
     }
 
     fn mark(&mut self, at: u64) {
@@ -1054,7 +1083,8 @@ fn record_step(built: &mut Building, step: &Step, attached: Option<&Attached>, i
 
 fn finish_building(built: &mut Building, now: Now) {
     let forks_latest = now.forks && now.idle;
-    if now.live {
+    let (live, waiting, stopped, has_live_tasks) = (now.live, now.waiting, now.stopped, now.has_live_tasks);
+    if live {
         if let Some(saying) = now.saying.filter(|saying| !saying.trim().is_empty()) {
             built.work.push(Entry::Note(saying.into()));
         }
@@ -1066,13 +1096,39 @@ fn finish_building(built: &mut Building, now: Now) {
             to_ms: 0,
             stands: Stands::Live,
             busy: now.busy.map(Into::into),
+            keep_open: true,
+            subagents_live: true,
         }));
     } else {
-        let stands = if now.stopped { Stands::Stopped } else { Stands::Done };
+        let stands = if stopped { Stands::Stopped } else { Stands::Done };
         let at = built.last_ms;
         built.close(at, stands);
     }
+    aim_work(&mut built.blocks, live, waiting, stopped, has_live_tasks);
     aim_forks(&mut built.blocks, forks_latest);
+}
+
+fn aim_work(blocks: &mut [Block], live: bool, waiting: bool, stopped: bool, has_live_tasks: bool) {
+    let mut seen_answer = false;
+    for block in blocks.iter_mut().rev() {
+        match block {
+            Block::Answer(_) => seen_answer = true,
+            Block::Work(work) => {
+                let in_active_turn = !seen_answer && (live || waiting);
+                work.subagents_live = in_active_turn || (!stopped && has_live_tasks);
+                work.keep_open = work.stands == Stands::Live
+                    || in_active_turn
+                    || (work.subagents_live && work.has_running_subagent());
+            }
+            Block::Said(_)
+            | Block::Visual(_)
+            | Block::Canvas(_)
+            | Block::PluginCard(_)
+            | Block::Role(_)
+            | Block::Spawned(_)
+            | Block::Compacted(_) => {}
+        }
+    }
 }
 
 fn aim_forks(blocks: &mut [Block], latest: bool) {
@@ -1488,7 +1544,15 @@ mod tests {
 
     #[test]
     fn the_step_under_way_is_not_also_in_the_open_list() {
-        let work = |entries: Vec<Entry>| Work { entries, from_ms: 0, to_ms: 0, stands: Stands::Live, busy: None };
+        let work = |entries: Vec<Entry>| Work {
+            entries,
+            from_ms: 0,
+            to_ms: 0,
+            stands: Stands::Live,
+            busy: None,
+            keep_open: true,
+            subagents_live: true,
+        };
         let running = work(vec![entry("Read"), note("Now the tests."), entry("Run the tests")]);
         assert_eq!(running.shown(true), [(0, entry("Read")), (1, note("Now the tests."))]);
         let thinking = work(vec![entry("Read"), note("Now the tests.")]);
@@ -1502,7 +1566,15 @@ mod tests {
     fn what_the_agent_said_stays_in_sight_where_it_was_said_and_only_steps_fold() {
         let entries = vec![note("Resolved."), entry("Read"), note("Passes."), entry("Run")];
         for stands in [Stands::Live, Stands::Done, Stands::Stopped] {
-            let work = Work { entries: entries.clone(), from_ms: 0, to_ms: 0, stands, busy: None };
+            let work = Work {
+                entries: entries.clone(),
+                from_ms: 0,
+                to_ms: 0,
+                stands,
+                busy: None,
+                keep_open: stands == Stands::Live,
+                subagents_live: stands == Stands::Live,
+            };
             assert_eq!(work.shown(false), [(0, note("Resolved.")), (2, note("Passes."))], "{stands:?}");
         }
     }
@@ -1534,6 +1606,8 @@ mod tests {
             to_ms: 0,
             stands: Stands::Live,
             busy: None,
+            keep_open: true,
+            subagents_live: true,
         };
         assert_eq!(work.doing().as_deref(), Some("2 in progress \u{00b7} Split src/desk/mod.rs"));
         assert_eq!(work.shown(true).len(), 1, "active todos fallback does not hide the trailing note");
@@ -1846,5 +1920,69 @@ mod tests {
         assert!(folds.step_open(&key));
         folds.turn_step(key.clone());
         assert!(!folds.step_open(&key));
+    }
+
+    #[test]
+    fn mid_turn_message_keeps_previous_steps_open_and_subagents_live_until_turn_answers() {
+        let subagent = |id: &str, role: &str, status: alton_proto::StepStatus| Step {
+            detail: Some(StepDetail {
+                id: id.into(),
+                status,
+                subagent: Some(Box::new(alton_proto::StepSubagent {
+                    role: role.into(),
+                    kind: Some("research".into()),
+                    ..alton_proto::StepSubagent::default()
+                })),
+                ..StepDetail::default()
+            }),
+            ..step(By::Agent, &format!("Subagent \u{00b7} {role}"), 1_500)
+        };
+        let steps = [
+            subagent("sub_1", "Altond Deadlock Auditor", alton_proto::StepStatus::Running),
+            subagent("sub_2", "Startup Recovery Auditor", alton_proto::StepStatus::Running),
+            step(By::Agent, "Read store/mod.rs", 2_000),
+            step(By::AgentSaid, "I'll report the root cause once the audit completes.", 2_500),
+            step(By::Person, "w1413 found a deadlock, that maybe helpful", 3_000),
+        ];
+
+        // While the steered turn is still running, the earlier Work block stays open and its
+        // subagents stay live rather than collapsing or flipping to Done.
+        let blocks = build(&steps, Now { live: true, since_ms: 1_000, begun_ms: 1_000, ..Now::default() }, first());
+        let Block::Work(before_steer) = &blocks[1] else { panic!("work before steer") };
+        assert_eq!(before_steer.stands, Stands::Done);
+        assert!(before_steer.default_open(), "previous steps must not collapse on mid-turn message");
+        assert!(before_steer.subagents_live, "subagents must stay live across mid-turn message");
+        assert!(Folds::default().open(1, before_steer.default_open()));
+
+        // Waiting on a permission/question card also keeps active-turn steps open and subagents live.
+        let waiting = build(&steps, Now { waiting: true, begun_ms: 1_000, ..Now::default() }, first());
+        let Block::Work(before_waiting) = &waiting[1] else { panic!("work while waiting") };
+        assert!(before_waiting.default_open());
+        assert!(before_waiting.subagents_live);
+
+        // Once the turn finishes with an Answer and no live background tasks, earlier subagents
+        // settle and do not resurrect when an unrelated later turn starts.
+        let mut finished = steps.to_vec();
+        finished.push(step(By::Answer, "Root cause fixed.", 4_000));
+        finished.push(step(By::Person, "Now check another thing", 5_000));
+        let later_turn =
+            build(&finished, Now { live: true, since_ms: 5_000, begun_ms: 1_000, ..Now::default() }, first());
+        let Block::Work(old_work) = &later_turn[1] else { panic!("old work") };
+        assert!(!old_work.default_open(), "completed turn folds after its answer");
+        assert!(!old_work.subagents_live, "completed turn subagents do not resurrect on later turns");
+
+        // If background tasks are still running after a foreground Answer, running subagents stay
+        // live and their Work stretch stays open until they finish.
+        let bg_running =
+            build(&finished[..6], Now { idle: true, has_live_tasks: true, begun_ms: 1_000, ..Now::default() }, first());
+        let Block::Work(bg_work) = &bg_running[1] else { panic!("background work") };
+        assert!(bg_work.subagents_live);
+        assert!(bg_work.default_open());
+
+        // Stopping the session settles running subagents and folds the stretch.
+        let stopped = build(&steps, Now { stopped: true, begun_ms: 1_000, ..Now::default() }, first());
+        let Block::Work(cut_work) = &stopped[1] else { panic!("stopped work") };
+        assert!(!cut_work.subagents_live);
+        assert!(!cut_work.default_open());
     }
 }

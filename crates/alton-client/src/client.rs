@@ -1685,19 +1685,31 @@ fn apply_step(
     at: u64,
     seq: u64,
 ) {
-    if !moment
-        && let Some(incoming) = detail.as_ref().filter(|d| !d.id.is_empty())
-        && let Some(existing) = steps
-            .iter_mut()
-            .rev()
-            .take_while(|s| !matches!(s.by, By::Person | By::Answer))
-            .find(|s| s.by == By::Agent && s.detail.as_ref().is_some_and(|d| d.id == incoming.id))
-    {
-        if !text.is_empty() {
-            existing.text = text;
+    if !moment && let Some(incoming) = detail.as_ref().filter(|d| !d.id.is_empty()) {
+        let existing = if incoming.subagent.is_some() {
+            steps.iter_mut().rev().find(|s| {
+                s.by == By::Agent && s.detail.as_ref().is_some_and(|d| d.subagent.is_some() && d.id == incoming.id)
+            })
+        } else {
+            let mut crossed_person = false;
+            steps.iter_mut().rev().take_while(|s| s.by != By::Answer).find(|s| {
+                if s.by == By::Person {
+                    crossed_person = true;
+                    return false;
+                }
+                s.by == By::Agent
+                    && s.detail.as_ref().is_some_and(|d| {
+                        d.id == incoming.id && (!crossed_person || d.status == alton_proto::StepStatus::Running)
+                    })
+            })
+        };
+        if let Some(existing) = existing {
+            if !text.is_empty() {
+                existing.text = text;
+            }
+            existing.detail = detail;
+            return;
         }
-        existing.detail = detail;
-        return;
     }
     steps.push(Step {
         text,
@@ -1764,6 +1776,90 @@ mod step_tests {
         assert_eq!(first.output.as_deref(), Some("store/mod.rs:1"));
         assert_eq!(first.exit_code, Some(0));
         assert_eq!(steps[1].text, "Read tests.rs");
+    }
+
+    #[test]
+    fn subagent_updates_fold_in_place_across_steers_and_answers() {
+        let mut steps = Vec::new();
+        let sub_meta = |activity: Option<&str>| {
+            Some(Box::new(alton_proto::StepSubagent {
+                role: "Altond Deadlock Auditor".into(),
+                kind: Some("research".into()),
+                agent_id: Some("conv-1".into()),
+                activity: activity.map(str::to_owned),
+                ..alton_proto::StepSubagent::default()
+            }))
+        };
+        apply_step(
+            &mut steps,
+            "Subagent \u{00b7} Altond Deadlock Auditor".into(),
+            false,
+            Some(StepDetail {
+                id: "sub_1".into(),
+                status: StepStatus::Running,
+                subagent: sub_meta(None),
+                ..StepDetail::default()
+            }),
+            1_000,
+            1,
+        );
+        // Mid-turn steer lands after the subagent launch.
+        steps.push(Step {
+            text: "w1413 found a deadlock".into(),
+            by: By::Person,
+            about: Vec::new(),
+            from: None,
+            drawn: None,
+            canvas: None,
+            plugin_card: None,
+            role: None,
+            spawned: None,
+            compacted: None,
+            detail: None,
+            files: Vec::new(),
+            mentions: Vec::new(),
+            todos: Vec::new(),
+            at: 1_500,
+            seq: 2,
+            point: None,
+        });
+        // Live activity update folds onto the original subagent step instead of duplicating.
+        apply_step(
+            &mut steps,
+            "Subagent \u{00b7} Altond Deadlock Auditor".into(),
+            false,
+            Some(StepDetail {
+                id: "sub_1".into(),
+                status: StepStatus::Running,
+                subagent: sub_meta(Some("Checking store/mod.rs")),
+                ..StepDetail::default()
+            }),
+            1_600,
+            3,
+        );
+        assert_eq!(steps.len(), 2, "live activity update must fold onto original step across steer");
+        assert_eq!(
+            steps[0].detail.as_ref().and_then(|d| d.subagent.as_ref()).and_then(|s| s.activity.as_deref()),
+            Some("Checking store/mod.rs")
+        );
+
+        // Even after a foreground answer, completion still folds onto the original subagent step.
+        steps.push(Step { text: "Interim update.".into(), by: By::Answer, ..steps[1].clone() });
+        apply_step(
+            &mut steps,
+            "Subagent \u{00b7} Altond Deadlock Auditor".into(),
+            false,
+            Some(StepDetail {
+                id: "sub_1".into(),
+                status: StepStatus::Done,
+                subagent: sub_meta(None),
+                ..StepDetail::default()
+            }),
+            2_000,
+            5,
+        );
+        assert_eq!(steps.len(), 3, "completion must fold onto original subagent step across answer");
+        assert_eq!(steps[0].detail.as_ref().map(|d| d.status), Some(StepStatus::Done));
     }
 }
 
