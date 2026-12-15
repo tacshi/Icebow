@@ -325,6 +325,10 @@ fn screen_status(host: Host, looking: impl Fn() -> Looking + Copy + 'static) -> 
                     button(Variant::Default, Size::Sm, "Try again")
                         .test_id("screen-try-again")
                         .on_press(move || host.look_at_screen())
+                        .nav_focus_in_trap(1, 10, true, move || {
+                            host.look_at_screen();
+                            true
+                        })
                 }))
         },
     )
@@ -459,17 +463,11 @@ fn plain_press(key: Key) -> Call {
 }
 
 fn primary_hotkey(key: &str, shift: bool) -> Call {
-    Call::Hotkey {
-        key: key.to_owned(),
-        modifiers: KeyModifiers { primary: true, shift, ..Default::default() },
-    }
+    Call::Hotkey { key: key.to_owned(), modifiers: KeyModifiers { primary: true, shift, ..Default::default() } }
 }
 
 fn is_legacy_key(key: Key) -> bool {
-    matches!(
-        key,
-        Key::Return | Key::Escape | Key::Delete | Key::Tab | Key::Left | Key::Right | Key::Up | Key::Down
-    )
+    matches!(key, Key::Return | Key::Escape | Key::Delete | Key::Tab | Key::Left | Key::Right | Key::Up | Key::Down)
 }
 
 fn merge_modifiers(a: KeyModifiers, b: KeyModifiers) -> KeyModifiers {
@@ -512,10 +510,9 @@ fn send_named_shortcut(host: Host, looking: impl Fn() -> Looking, id: &str) {
                 plain_press(Key::Meta)
             }
         }
-        "interrupt" => Call::Hotkey {
-            key: "c".to_owned(),
-            modifiers: KeyModifiers { ctrl: true, ..Default::default() },
-        },
+        "interrupt" => {
+            Call::Hotkey { key: "c".to_owned(), modifiers: KeyModifiers { ctrl: true, ..Default::default() } }
+        }
         "refresh" => {
             if is_mac {
                 primary_hotkey("r", false)
@@ -545,11 +542,7 @@ fn handle_screen_action(
                 button = MouseButton::Right;
                 clicks = 1;
             }
-            let call = if rich {
-                current.click_display(x, y, button, clicks)
-            } else {
-                current.landing_display(x, y)
-            };
+            let call = if rich { current.click_display(x, y, button, clicks) } else { current.landing_display(x, y) };
             if let Some(call) = call {
                 host.send_screen_input([call]);
             }
@@ -571,9 +564,7 @@ fn handle_screen_action(
         }
         ScreenAction::Scroll { x, y, dx, dy } => {
             controls.record_point(x, y);
-            if rich
-                && let Some(call) = current.scroll_display(x, y, dx, dy)
-            {
+            if rich && let Some(call) = current.scroll_display(x, y, dx, dy) {
                 host.send_screen_input([call]);
             }
         }
@@ -643,6 +634,10 @@ fn zoom_reset_pill(host: Host, controls: RemoteControls) -> impl IntoElement {
             .test_id("screen-zoom-reset")
             .accessibility_label(move || Some(SharedString::from(format!("Reset zoom ({})", caption()))))
             .on_press(move || controls.reset_zoom(host))
+            .nav_focus_in_trap(1, 5, false, move || {
+                controls.reset_zoom(host);
+                true
+            })
             .child(label(caption, Type::Micro).font_weight(FontWeight::MEDIUM).text_color(|| theme().foreground));
         let pill = if is_desktop() {
             pill
@@ -687,7 +682,8 @@ fn controls_guide_content(mobile: bool, is_mac_remote: bool) -> View {
     };
 
     if mobile {
-        let launcher = if is_mac_remote { "Switch app, Spotlight, Paste & Copy" } else { "Switch app, Start, Paste & Copy" };
+        let launcher =
+            if is_mac_remote { "Switch app, Spotlight, Paste & Copy" } else { "Switch app, Start, Paste & Copy" };
         view()
             .gap_2p5()
             .child(section(
@@ -713,13 +709,14 @@ fn controls_guide_content(mobile: bool, is_mac_remote: bool) -> View {
             .child(view().h(px(1.0)).bg(|| theme().border))
             .child(section(
                 "Typing & shortcuts",
-                &[
-                    ("Keys", "Live typing, modifiers & arrows"),
-                    ("\u{2318} & Clipboard", launcher),
-                ],
+                &[("Keys", "Live typing, modifiers & arrows"), ("\u{2318} & Clipboard", launcher)],
             ))
     } else {
-        let clip = if cfg!(target_os = "macos") { "\u{2318}C \u{00b7} \u{2318}X \u{00b7} \u{2318}V" } else { "Ctrl+C \u{00b7} X \u{00b7} V" };
+        let clip = if cfg!(target_os = "macos") {
+            "\u{2318}C \u{00b7} \u{2318}X \u{00b7} \u{2318}V"
+        } else {
+            "Ctrl+C \u{00b7} X \u{00b7} V"
+        };
         let sys = if is_mac_remote { "Switch app, Spotlight, Close tab" } else { "Switch app, Start menu, Close tab" };
         view()
             .gap_2p5()
@@ -747,13 +744,14 @@ fn controls_guide_content(mobile: bool, is_mac_remote: bool) -> View {
 
 /// Header "(i)" button that opens the quick-reference controls guide (popover on desktop,
 /// centered overlay card on mobile).
-fn controls_guide_button(
-    looking: impl Fn() -> Looking + Copy + 'static,
-    controls: RemoteControls,
-) -> impl IntoElement {
+fn controls_guide_button(looking: impl Fn() -> Looking + Copy + 'static, controls: RemoteControls) -> impl IntoElement {
     let trigger = small_icon_button(Icon::About, || "How to control".into())
         .test_id("screen-controls-guide")
-        .selected(move || controls.guide_open.get());
+        .selected(move || controls.guide_open.get())
+        .nav_focus_in_trap(0, 50, false, move || {
+            controls.guide_open.update(|open| *open = !*open);
+            true
+        });
     if !is_desktop() {
         return trigger
             .on_press(move || {
@@ -784,9 +782,23 @@ fn controls_guide_button(
                     .shadow_lg()
                     .test_id("screen-controls-guide-panel")
                     .child(
-                        label("How to control", Type::Step)
-                            .font_weight(FontWeight::SEMIBOLD)
-                            .text_color(|| theme().foreground),
+                        view()
+                            .flex_row()
+                            .items_center()
+                            .justify_between()
+                            .child(
+                                label("How to control", Type::Step)
+                                    .font_weight(FontWeight::SEMIBOLD)
+                                    .text_color(|| theme().foreground),
+                            )
+                            .child(
+                                small_icon_button(Icon::Close, || "Close guide".into())
+                                    .on_press(move || controls.guide_open.set(false))
+                                    .nav_focus_in_trap(0, 10, true, move || {
+                                        controls.guide_open.set(false);
+                                        true
+                                    }),
+                            ),
                     )
                     .child(controls_guide_content(false, is_mac_remote))
             },
@@ -813,10 +825,7 @@ fn controls_guide_button(
 }
 
 /// Centered mobile quick-reference card shown when the user taps the "(i)" button or gesture hint.
-fn mobile_guide_overlay(
-    looking: impl Fn() -> Looking + Copy + 'static,
-    controls: RemoteControls,
-) -> impl IntoElement {
+fn mobile_guide_overlay(looking: impl Fn() -> Looking + Copy + 'static, controls: RemoteControls) -> impl IntoElement {
     when(
         move || !is_desktop() && controls.guide_open.get(),
         move || {
@@ -832,13 +841,7 @@ fn mobile_guide_overlay(
                 .justify_center()
                 .p_4()
                 .test_id("screen-mobile-guide-overlay")
-                .child(
-                    view()
-                        .absolute()
-                        .inset(px(0.0))
-                        .bg(|| ink(Ink::Scrim).opacity(0.42))
-                        .on_press(dismiss),
-                )
+                .child(view().absolute().inset(px(0.0)).bg(|| ink(Ink::Scrim).opacity(0.42)).on_press(dismiss))
                 .child(
                     view()
                         .w_full()
@@ -861,10 +864,7 @@ fn mobile_guide_overlay(
                                         .font_weight(FontWeight::SEMIBOLD)
                                         .text_color(|| theme().foreground),
                                 )
-                                .child(
-                                    small_icon_button(Icon::Close, || "Close guide".into())
-                                        .on_press(dismiss),
-                                ),
+                                .child(small_icon_button(Icon::Close, || "Close guide".into()).on_press(dismiss)),
                         )
                         .child(controls_guide_content(true, is_mac_remote))
                         .child(
@@ -938,9 +938,8 @@ fn mobile_thumb_hud(
             move || controls.hud_shown.get(),
             move || {
                 let mode_glyph = move || if is_trackpad() { Icon::Move } else { Icon::Crosshair };
-                let mode_caption = move || -> SharedString {
-                    if is_trackpad() { "Trackpad".into() } else { "Touch".into() }
-                };
+                let mode_caption =
+                    move || -> SharedString { if is_trackpad() { "Trackpad".into() } else { "Touch".into() } };
                 let mode_name = move || -> SharedString {
                     if is_trackpad() {
                         "Trackpad mode (tap to switch to direct touch)".into()
@@ -961,12 +960,12 @@ fn mobile_thumb_hud(
                     let name = move || -> SharedString {
                         if locked() { "Release drag lock".into() } else { "Hold mouse button to drag".into() }
                     };
-                    hud_pill(|| Icon::Pin, caption, name, locked, true)
-                        .test_id("screen-drag-lock")
-                        .on_press(move || {
+                    hud_pill(|| Icon::Pin, caption, name, locked, true).test_id("screen-drag-lock").on_press(
+                        move || {
                             let current = untracked(looking);
                             controls.toggle_drag_lock(host, &current);
-                        })
+                        },
+                    )
                 });
 
                 let right_click_btn = {
@@ -997,22 +996,17 @@ fn mobile_thumb_hud(
                         })
                 };
 
-                let keyboard_btn = hud_pill(
-                    || Icon::Keyboard,
-                    || "Keys".into(),
-                    || "Open live keyboard".into(),
-                    || false,
-                    false,
-                )
-                .test_id("screen-mobile-keyboard")
-                .on_press(move || {
-                    controls.mobile_typing.set(true);
-                    haptic(Haptic::Selection);
-                    spawn(async move {
-                        timer(std::time::Duration::from_millis(30)).await;
-                        live_field.focus();
-                    });
-                });
+                let keyboard_btn =
+                    hud_pill(|| Icon::Keyboard, || "Keys".into(), || "Open live keyboard".into(), || false, false)
+                        .test_id("screen-mobile-keyboard")
+                        .on_press(move || {
+                            controls.mobile_typing.set(true);
+                            haptic(Haptic::Selection);
+                            spawn(async move {
+                                timer(std::time::Duration::from_millis(30)).await;
+                                live_field.focus();
+                            });
+                        });
 
                 let collapse_btn = small_icon_button(Icon::ChevronDown, || "Hide controls".into())
                     .test_id("screen-hud-collapse")
@@ -1054,35 +1048,35 @@ fn mobile_thumb_hud(
                                 controls.guide_open.set(true);
                                 haptic(Haptic::Selection);
                             })
-                            .child(label(status_hint, Type::Micro).text_color(|| theme().muted_foreground).number_of_lines(1))
+                            .child(
+                                label(status_hint, Type::Micro)
+                                    .text_color(|| theme().muted_foreground)
+                                    .number_of_lines(1),
+                            )
                             .child(view().text_color(|| theme().muted_foreground).child(icon_of(|| Icon::About, 12.0))),
                     )
                     .child(
-                        scroll()
-                            .horizontal()
-                            .scrollbar(false)
-                            .max_w(relative(1.0))
-                            .child(
-                                view()
-                                    .flex_row()
-                                    .items_center()
-                                    .gap_1()
-                                    .px_1p5()
-                                    .py_1()
-                                    .rounded_full()
-                                    .border_1()
-                                    .border_color(|| theme().border)
-                                    .bg(|| theme().card)
-                                    .shadow_lg()
-                                    .test_id("screen-mobile-hud")
-                                    .child(mode_btn)
-                                    .child(drag_lock_btn)
-                                    .child(right_click_btn)
-                                    .child(keyboard_btn)
-                                    .child(shortcuts_control(host, looking))
-                                    .child(clipboard_control(host))
-                                    .child(collapse_btn),
-                            ),
+                        scroll().horizontal().scrollbar(false).max_w(relative(1.0)).child(
+                            view()
+                                .flex_row()
+                                .items_center()
+                                .gap_1()
+                                .px_1p5()
+                                .py_1()
+                                .rounded_full()
+                                .border_1()
+                                .border_color(|| theme().border)
+                                .bg(|| theme().card)
+                                .shadow_lg()
+                                .test_id("screen-mobile-hud")
+                                .child(mode_btn)
+                                .child(drag_lock_btn)
+                                .child(right_click_btn)
+                                .child(keyboard_btn)
+                                .child(shortcuts_control(host, looking))
+                                .child(clipboard_control(host))
+                                .child(collapse_btn),
+                        ),
                     )
             },
         );
@@ -1165,9 +1159,8 @@ fn mobile_keyboard_bar(
         )
         .test_id("screen-live-text");
 
-        let done_btn = button(Variant::Soft, Size::Sm, "Done")
-            .test_id("screen-mobile-keyboard-done")
-            .on_press(move || {
+        let done_btn =
+            button(Variant::Soft, Size::Sm, "Done").test_id("screen-mobile-keyboard-done").on_press(move || {
                 controls.mobile_typing.set(false);
                 input_focused.set(false);
                 dismiss_keyboard();
@@ -1227,13 +1220,15 @@ fn clipboard_control(host: Host) -> impl IntoElement {
     let listed = signal(false);
     let synced = move || host.screen_clipboard_sync();
     let computer = move || host.computer_name();
-    let spoken = move || -> SharedString {
-        if synced() { "Clipboard (sync on)".into() } else { "Clipboard".into() }
-    };
+    let spoken = move || -> SharedString { if synced() { "Clipboard (sync on)".into() } else { "Clipboard".into() } };
     let trigger = small_icon_button(Icon::Clipboard, spoken)
         .test_id("screen-clipboard-menu")
         .selected(move || listed.get())
-        .style_when(synced, |s| s.text_color(|| theme().foreground));
+        .style_when(synced, |s| s.text_color(|| theme().foreground))
+        .nav_focus_in_trap(0, 30, false, move || {
+            listed.update(|open| *open = !*open);
+            true
+        });
     if !is_desktop() {
         let items = move || {
             let name = computer();
@@ -1262,42 +1257,7 @@ fn clipboard_control(host: Host) -> impl IntoElement {
         return system_menu(spoken, items, pick, trigger).into_element();
     }
     let menu = move || {
-        let row = move |glyph: Icon, title: SharedString, test_id: &'static str, on_pick: Rc<dyn Fn()>| {
-            let spoken = title.clone();
-            crate::ui::pressable()
-                .flex_row()
-                .items_center()
-                .gap_2()
-                .px_2()
-                .h(px(ROW_HEIGHT))
-                .rounded(|| corner(Corner::Small))
-                .hover(|s| s.bg(|| theme().muted))
-                .test_id(test_id)
-                .accessibility_label(move || Some(spoken.clone()))
-                .on_press(move || {
-                    listed.set(false);
-                    on_pick();
-                })
-                .child(view().text_color(|| theme().muted_foreground).child(icon_of(move || glyph, 13.0)))
-                .child(label(title, Type::Step).flex_1().min_w(px(0.0)).number_of_lines(1))
-        };
         let name = untracked(computer);
-        let sync_row = crate::ui::pressable()
-            .flex_row()
-            .items_center()
-            .gap_2()
-            .px_2()
-            .h(px(ROW_HEIGHT))
-            .rounded(|| corner(Corner::Small))
-            .hover(|s| s.bg(|| theme().muted))
-            .test_id("screen-clipboard-sync")
-            .accessibility_label(|| Some("Auto-sync remote copies".into()))
-            .on_press(move || {
-                host.set_screen_clipboard_sync(!untracked(|| host.screen_clipboard_sync()));
-            })
-            .child(view().text_color(|| theme().muted_foreground).child(icon_of(|| Icon::Refresh, 13.0)))
-            .child(label("Auto-sync remote copies", Type::Step).flex_1().min_w(px(0.0)).number_of_lines(1))
-            .child(when(synced, || view().text_color(|| theme().foreground).child(icon_of(|| Icon::Check, 13.0))));
         focus_scope(
             NavZone::Session,
             move || listed.get(),
@@ -1307,6 +1267,57 @@ fn clipboard_control(host: Host) -> impl IntoElement {
                 true
             })),
             move || {
+                let row = move |row_idx: u8,
+                                glyph: Icon,
+                                title: SharedString,
+                                test_id: &'static str,
+                                on_pick: Rc<dyn Fn()>| {
+                    let spoken = title.clone();
+                    let on_pick_nav = Rc::clone(&on_pick);
+                    crate::ui::pressable()
+                        .flex_row()
+                        .items_center()
+                        .gap_2()
+                        .px_2()
+                        .h(px(ROW_HEIGHT))
+                        .rounded(|| corner(Corner::Small))
+                        .hover(|s| s.bg(|| theme().muted))
+                        .test_id(test_id)
+                        .accessibility_label(move || Some(spoken.clone()))
+                        .on_press(move || {
+                            listed.set(false);
+                            on_pick();
+                        })
+                        .nav_focus_in_trap(row_idx, 10, row_idx == 0, move || {
+                            listed.set(false);
+                            on_pick_nav();
+                            true
+                        })
+                        .child(view().text_color(|| theme().muted_foreground).child(icon_of(move || glyph, 13.0)))
+                        .child(label(title, Type::Step).flex_1().min_w(px(0.0)).number_of_lines(1))
+                };
+                let sync_row = crate::ui::pressable()
+                    .flex_row()
+                    .items_center()
+                    .gap_2()
+                    .px_2()
+                    .h(px(ROW_HEIGHT))
+                    .rounded(|| corner(Corner::Small))
+                    .hover(|s| s.bg(|| theme().muted))
+                    .test_id("screen-clipboard-sync")
+                    .accessibility_label(|| Some("Auto-sync remote copies".into()))
+                    .on_press(move || {
+                        host.set_screen_clipboard_sync(!untracked(|| host.screen_clipboard_sync()));
+                    })
+                    .nav_focus_in_trap(3, 10, false, move || {
+                        host.set_screen_clipboard_sync(!untracked(|| host.screen_clipboard_sync()));
+                        true
+                    })
+                    .child(view().text_color(|| theme().muted_foreground).child(icon_of(|| Icon::Refresh, 13.0)))
+                    .child(label("Auto-sync remote copies", Type::Step).flex_1().min_w(px(0.0)).number_of_lines(1))
+                    .child(when(synced, || {
+                        view().text_color(|| theme().foreground).child(icon_of(|| Icon::Check, 13.0))
+                    }));
                 view()
                     .w(px(236.0))
                     .p_1p5()
@@ -1318,18 +1329,21 @@ fn clipboard_control(host: Host) -> impl IntoElement {
                     .shadow_lg()
                     .child(label("Clipboard", Type::Meta).px_2().py_1().text_color(|| theme().muted_foreground))
                     .child(row(
+                        0,
                         Icon::ClipboardPaste,
                         format!("Paste to {name}").into(),
                         "screen-clipboard-paste",
                         Rc::new(move || host.paste_local_clipboard_to_screen(true)),
                     ))
                     .child(row(
+                        1,
                         Icon::Onward,
                         format!("Send to {name}").into(),
                         "screen-clipboard-push",
                         Rc::new(move || host.paste_local_clipboard_to_screen(false)),
                     ))
                     .child(row(
+                        2,
                         Icon::Copy,
                         format!("Copy from {name}").into(),
                         "screen-clipboard-pull",
@@ -1366,7 +1380,11 @@ fn shortcuts_control(host: Host, looking: impl Fn() -> Looking + Copy + 'static)
     let listed = signal(false);
     let trigger = small_icon_button(Icon::Command, || "Keyboard shortcuts".into())
         .test_id("screen-shortcuts-menu")
-        .selected(move || listed.get());
+        .selected(move || listed.get())
+        .nav_focus_in_trap(0, 20, false, move || {
+            listed.update(|open| *open = !*open);
+            true
+        });
     let entries = move || {
         let is_mac = looking().is_macos();
         let edit = [
@@ -1378,11 +1396,7 @@ fn shortcuts_control(host: Host, looking: impl Fn() -> Looking + Copy + 'static)
         ];
         let system = [
             ("switch_app", "Switch app", if is_mac { "\u{2318}Tab" } else { "Alt+Tab" }),
-            (
-                "launcher",
-                if is_mac { "Spotlight" } else { "Start menu" },
-                if is_mac { "\u{2318}Space" } else { "Win" },
-            ),
+            ("launcher", if is_mac { "Spotlight" } else { "Start menu" }, if is_mac { "\u{2318}Space" } else { "Win" }),
             ("close_tab", "Close remote tab", if is_mac { "\u{2318}W" } else { "Ctrl+W" }),
             ("refresh", "Refresh", if is_mac { "\u{2318}R" } else { "F5" }),
             ("interrupt", "Interrupt", "Ctrl+C"),
@@ -1408,25 +1422,6 @@ fn shortcuts_control(host: Host, looking: impl Fn() -> Looking + Copy + 'static)
     }
     let menu = move || {
         let (edit, system) = untracked(entries);
-        let row = move |id: &'static str, title: &'static str, keys: &'static str| {
-            crate::ui::pressable()
-                .flex_row()
-                .items_center()
-                .justify_between()
-                .gap_3()
-                .px_2()
-                .h(px(ROW_HEIGHT))
-                .rounded(|| corner(Corner::Small))
-                .hover(|s| s.bg(|| theme().muted))
-                .test_id(&format!("screen-shortcut-{id}"))
-                .accessibility_label(move || Some(SharedString::from(format!("{title} ({keys})"))))
-                .on_press(move || {
-                    listed.set(false);
-                    send_named_shortcut(host, looking, id);
-                })
-                .child(label(title, Type::Step).number_of_lines(1))
-                .child(label(keys, Type::Micro).text_color(|| theme().muted_foreground).number_of_lines(1))
-        };
         focus_scope(
             NavZone::Session,
             move || listed.get(),
@@ -1436,6 +1431,30 @@ fn shortcuts_control(host: Host, looking: impl Fn() -> Looking + Copy + 'static)
                 true
             })),
             move || {
+                let row = move |row_idx: u8, id: &'static str, title: &'static str, keys: &'static str| {
+                    crate::ui::pressable()
+                        .flex_row()
+                        .items_center()
+                        .justify_between()
+                        .gap_3()
+                        .px_2()
+                        .h(px(ROW_HEIGHT))
+                        .rounded(|| corner(Corner::Small))
+                        .hover(|s| s.bg(|| theme().muted))
+                        .test_id(&format!("screen-shortcut-{id}"))
+                        .accessibility_label(move || Some(SharedString::from(format!("{title} ({keys})"))))
+                        .on_press(move || {
+                            listed.set(false);
+                            send_named_shortcut(host, looking, id);
+                        })
+                        .nav_focus_in_trap(row_idx, 10, row_idx == 0, move || {
+                            listed.set(false);
+                            send_named_shortcut(host, looking, id);
+                            true
+                        })
+                        .child(label(title, Type::Step).number_of_lines(1))
+                        .child(label(keys, Type::Micro).text_color(|| theme().muted_foreground).number_of_lines(1))
+                };
                 let mut list = view()
                     .w(px(236.0))
                     .p_1p5()
@@ -1446,12 +1465,15 @@ fn shortcuts_control(host: Host, looking: impl Fn() -> Looking + Copy + 'static)
                     .bg(|| theme().card)
                     .shadow_lg()
                     .child(label("Shortcuts", Type::Meta).px_2().py_1().text_color(|| theme().muted_foreground));
+                let mut row_idx = 0_u8;
                 for (id, title, keys) in edit {
-                    list = list.child(row(id, title, keys));
+                    list = list.child(row(row_idx, id, title, keys));
+                    row_idx = row_idx.saturating_add(1);
                 }
                 list = list.child(view().h(px(1.0)).mx_1p5().my_1().bg(|| theme().border));
                 for (id, title, keys) in system {
-                    list = list.child(row(id, title, keys));
+                    list = list.child(row(row_idx, id, title, keys));
+                    row_idx = row_idx.saturating_add(1);
                 }
                 list
             },
@@ -1479,7 +1501,6 @@ fn shortcuts_control(host: Host, looking: impl Fn() -> Looking + Copy + 'static)
 
 fn viewer(desk: Desk, host: Host) -> impl IntoElement {
     let looking = move || host.looking().unwrap_or_default();
-    let middle = host_control(desk, host);
     let face = face_id(host);
     let remote_controls = RemoteControls::new();
     // Desktop keeps the compact text, key, and clipboard strip open by default; mobile uses the
@@ -1505,77 +1526,117 @@ fn viewer(desk: Desk, host: Host) -> impl IntoElement {
         remote_controls.release_drag_lock(host, &current);
     });
 
-    let tools = view()
-        .flex_row()
-        .flex_shrink_0()
-        .items_center()
-        .gap_1()
-        .child(when(
-            move || looking().asked() && !looking().locked() && sees(),
-            move || {
-                let words = move || SharedString::from(if looking().whole() { "The question" } else { "Whole screen" });
-                button(Variant::Default, Size::Sm, words).on_press(move || {
-                    remote_controls.reset_zoom(host);
-                    host.see_whole_screen(!looking().whole());
-                })
-            },
-        ))
-        .child(when(move || is_desktop() && sees() && !looking().locked(), move || shortcuts_control(host, looking)))
-        .child(when(move || is_desktop() && sees() && !looking().locked(), move || clipboard_control(host)))
-        .child(when(
-            move || is_desktop() && sees() && !looking().locked(),
-            move || {
-                small_icon_button(Icon::Keyboard, || "Text & keys".into())
-                    .test_id("screen-toggle-controls")
-                    .selected(move || controls_open.get())
-                    .style_when(
-                        move || controls_open.get(),
-                        |s| s.bg(|| nsh_base::theme().muted).text_color(|| nsh_base::theme().foreground),
-                    )
-                    .on_press(move || controls_open.update(|open| *open = !*open))
-            },
-        ))
-        .child(when(
-            move || sees() && !looking().locked(),
-            move || controls_guide_button(looking, remote_controls),
-        ))
-        .child(when(sees, move || {
-            small_icon_button(Icon::Expand, || "Full screen".into()).on_press(move || full.set(true))
-        }));
-    let picture = when(sees, move || {
-        screen_picture(
-            move || looking().source(),
-            move || looking().frame_geometry(),
-            remote_controls.zoom,
-            move || remote_controls.mode.get(),
-            remote_controls.cursor,
-            remote_controls.drag_locked,
-            move |action| {
-                if matches!(action, ScreenAction::Focus | ScreenAction::Click { .. }) {
-                    input_focused.set(false);
-                }
-                handle_screen_action(host, looking, remote_controls, action, password_field);
-            },
-            move || !full.get() && looking().size().is_some() && !looking().locked() && !input_focused.get(),
-        )
+    let was_locked = stored(false);
+    effect(move || {
+        let locked = looking().locked();
+        let prev = was_locked.replace(locked);
+        if prev && !locked {
+            face.unlocked();
+        } else if !prev && locked {
+            remote_controls.reset_zoom(host);
+            remote_controls.mobile_typing.set(false);
+            remote_controls.guide_open.set(false);
+        }
     });
-    let stage = view()
-        .flex_1()
-        .min_h(px(0.0))
-        .relative()
-        .bg(|| theme().muted)
-        .child(picture)
-        .child(zoom_reset_pill(host, remote_controls))
-        .child(clipboard_status_pill(host))
-        .child(mobile_thumb_hud(host, looking, remote_controls, input_focused, live_field))
-        .child(mobile_guide_overlay(looking, remote_controls))
-        .child(screen_status(host, looking));
-    let face_bar =
-        when(
-            move || unlock::keeps() && sees() && !looking().locked() && !controls_open.get() && !full.get(),
-            move || {
-                let setup =
-                    when(
+
+    focus_scope(
+        NavZone::Session,
+        move || !full.get(),
+        true,
+        Some(Rc::new(move || {
+            host.stop_looking();
+            true
+        })),
+        move || {
+            let middle = host_control(desk, host);
+            let tools = view()
+                .flex_row()
+                .flex_shrink_0()
+                .items_center()
+                .gap_1()
+                .child(when(
+                    move || looking().asked() && !looking().locked() && sees(),
+                    move || {
+                        let words =
+                            move || SharedString::from(if looking().whole() { "The question" } else { "Whole screen" });
+                        button(Variant::Default, Size::Sm, words)
+                            .on_press(move || {
+                                remote_controls.reset_zoom(host);
+                                host.see_whole_screen(!looking().whole());
+                            })
+                            .nav_focus_in_trap(0, 10, false, move || {
+                                remote_controls.reset_zoom(host);
+                                host.see_whole_screen(!looking().whole());
+                                true
+                            })
+                    },
+                ))
+                .child(when(
+                    move || is_desktop() && sees() && !looking().locked(),
+                    move || shortcuts_control(host, looking),
+                ))
+                .child(when(move || is_desktop() && sees() && !looking().locked(), move || clipboard_control(host)))
+                .child(when(
+                    move || is_desktop() && sees() && !looking().locked(),
+                    move || {
+                        small_icon_button(Icon::Keyboard, || "Text & keys".into())
+                            .test_id("screen-toggle-controls")
+                            .selected(move || controls_open.get())
+                            .style_when(
+                                move || controls_open.get(),
+                                |s| s.bg(|| nsh_base::theme().muted).text_color(|| nsh_base::theme().foreground),
+                            )
+                            .on_press(move || controls_open.update(|open| *open = !*open))
+                            .nav_focus_in_trap(0, 40, false, move || {
+                                controls_open.update(|open| *open = !*open);
+                                true
+                            })
+                    },
+                ))
+                .child(when(
+                    move || sees() && !looking().locked(),
+                    move || controls_guide_button(looking, remote_controls),
+                ))
+                .child(when(sees, move || {
+                    small_icon_button(Icon::Expand, || "Full screen".into())
+                        .on_press(move || full.set(true))
+                        .nav_focus_in_trap(0, 60, false, move || {
+                            full.set(true);
+                            true
+                        })
+                }));
+            let picture = when(sees, move || {
+                screen_picture(
+                    move || looking().source(),
+                    move || looking().frame_geometry(),
+                    remote_controls.zoom,
+                    move || remote_controls.mode.get(),
+                    remote_controls.cursor,
+                    remote_controls.drag_locked,
+                    move |action| {
+                        if matches!(action, ScreenAction::Focus | ScreenAction::Click { .. }) {
+                            input_focused.set(false);
+                        }
+                        handle_screen_action(host, looking, remote_controls, action, password_field);
+                    },
+                    move || !full.get() && looking().size().is_some() && !looking().locked() && !input_focused.get(),
+                )
+            });
+            let stage = view()
+                .flex_1()
+                .min_h(px(0.0))
+                .relative()
+                .bg(|| theme().muted)
+                .child(picture)
+                .child(zoom_reset_pill(host, remote_controls))
+                .child(clipboard_status_pill(host))
+                .child(mobile_thumb_hud(host, looking, remote_controls, input_focused, live_field))
+                .child(mobile_guide_overlay(looking, remote_controls))
+                .child(screen_status(host, looking));
+            let face_bar = when(
+                move || unlock::keeps() && sees() && !looking().locked() && !controls_open.get() && !full.get(),
+                move || {
+                    let setup = when(
                         move || face.setup.get(),
                         move || {
                             let field = secret_field(
@@ -1589,67 +1650,92 @@ fn viewer(desk: Desk, host: Host) -> impl IntoElement {
                                 None::<fn()>,
                             );
                             view().flex_row().items_center().justify_center().gap_2().w_full().child(field).child(
-                                button(Variant::Default, Size::Sm, "Cancel").on_press(move || face.setup.set(false)),
+                                button(Variant::Default, Size::Sm, "Cancel")
+                                    .on_press(move || face.setup.set(false))
+                                    .nav_focus_in_trap(2, 40, false, move || {
+                                        face.setup.set(false);
+                                        true
+                                    }),
                             )
                         },
                     );
-                let action = when(
-                    move || !face.setup.get(),
+                    let action = when(
+                        move || !face.setup.get(),
+                        move || {
+                            view()
+                                .flex_row()
+                                .justify_center()
+                                .child(when(
+                                    move || face.kept.get(),
+                                    move || {
+                                        button(Variant::Default, Size::Sm, "Forget password")
+                                            .on_press(move || face.forget())
+                                            .nav_focus_in_trap(2, 40, false, move || {
+                                                face.forget();
+                                                true
+                                            })
+                                    },
+                                ))
+                                .child(when(
+                                    move || !face.kept.get(),
+                                    move || {
+                                        button(Variant::Default, Size::Sm, "Save password for Face ID")
+                                            .on_press(move || face.setup.set(true))
+                                            .nav_focus_in_trap(2, 40, false, move || {
+                                                face.setup.set(true);
+                                                true
+                                            })
+                                    },
+                                ))
+                        },
+                    );
+                    view().items_center().gap_2().child(setup).child(action)
+                },
+            );
+            let body = view()
+                .flex_1()
+                .gap_2()
+                .px_2p5()
+                .py_2()
+                .child(stage)
+                .child(face_bar)
+                .child(when(
+                    move || !full.get(),
+                    move || mobile_keyboard_bar(host, looking, remote_controls, input_focused, live_field),
+                ))
+                .child(when(
+                    move || !full.get(),
                     move || {
-                        view()
-                            .flex_row()
-                            .justify_center()
-                            .child(when(
-                                move || face.kept.get(),
-                                move || {
-                                    button(Variant::Default, Size::Sm, "Forget password")
-                                        .on_press(move || face.forget())
-                                },
-                            ))
-                            .child(when(
-                                move || !face.kept.get(),
-                                move || {
-                                    button(Variant::Default, Size::Sm, "Save password for Face ID")
-                                        .on_press(move || face.setup.set(true))
-                                },
-                            ))
+                        typed_in(host, face, looking, remote_controls, controls_open, input_focused, password_field)
                     },
-                );
-                view().items_center().gap_2().child(setup).child(action)
-            },
-        );
-    let was_locked = stored(false);
-    effect(move || {
-        let locked = looking().locked();
-        let prev = was_locked.replace(locked);
-        if prev && !locked {
-            face.unlocked();
-        } else if !prev && locked {
-            remote_controls.reset_zoom(host);
-            remote_controls.mobile_typing.set(false);
-            remote_controls.guide_open.set(false);
-        }
-    });
-    let body = view()
-        .flex_1()
-        .gap_2()
-        .px_2p5()
-        .py_2()
-        .child(stage)
-        .child(face_bar)
-        .child(when(
-            move || !full.get(),
-            move || mobile_keyboard_bar(host, looking, remote_controls, input_focused, live_field),
-        ))
-        .child(when(
-            move || !full.get(),
-            move || typed_in(host, face, looking, remote_controls, controls_open, input_focused, password_field),
-        ))
-        .child(when(
-            move || full.get(),
-            move || full_screen(host, face, looking, remote_controls, input_focused, full, password_field, live_field),
-        ));
-    result_frame_with(Icon::Screen, "Screen", "", Some(middle), move || host.stop_looking(), tools, Vec::new(), body)
+                ))
+                .child(when(
+                    move || full.get(),
+                    move || {
+                        full_screen(
+                            host,
+                            face,
+                            looking,
+                            remote_controls,
+                            input_focused,
+                            full,
+                            password_field,
+                            live_field,
+                        )
+                    },
+                ));
+            result_frame_with(
+                Icon::Screen,
+                "Screen",
+                "",
+                Some(middle),
+                move || host.stop_looking(),
+                tools,
+                Vec::new(),
+                body,
+            )
+        },
+    )
 }
 
 /// Compact quick-key, sticky-modifier, right-click, and scroll strip for touch and desktop convenience.
@@ -1673,8 +1759,11 @@ fn quick_keys_strip(
             host.send_screen_input([call]);
         }
     };
-    let cap = |caption: &'static str, name: &'static str, key: Key, mono: bool| {
-        key_button(caption, name, mono).on_press(move || send_key(key))
+    let cap = |order: u16, caption: &'static str, name: &'static str, key: Key, mono: bool| {
+        key_button(caption, name, mono).on_press(move || send_key(key)).nav_focus_in_trap(3, order, false, move || {
+            send_key(key);
+            true
+        })
     };
     let is_mac = move || looking().is_macos();
     let right_click_btn = when(
@@ -1683,6 +1772,10 @@ fn quick_keys_strip(
             key_toggle_button("Right-click", "Right-click next tap", move || controls.right_click.get())
                 .test_id("screen-right-click-toggle")
                 .on_press(move || controls.right_click.update(|armed| *armed = !*armed))
+                .nav_focus_in_trap(3, 10, false, move || {
+                    controls.right_click.update(|armed| *armed = !*armed);
+                    true
+                })
         },
     );
     let mobile_clipboard = when(
@@ -1709,6 +1802,10 @@ fn quick_keys_strip(
         key_toggle_button("\u{2318}", "Command modifier", move || controls.modifiers.get().primary)
             .test_id("screen-mod-primary")
             .on_press(move || controls.modifiers.update(|m| m.primary = !m.primary))
+            .nav_focus_in_trap(3, 30, false, move || {
+                controls.modifiers.update(|m| m.primary = !m.primary);
+                true
+            })
     });
     let win_ctrl_btn = when(
         move || !is_mac(),
@@ -1716,70 +1813,106 @@ fn quick_keys_strip(
             key_toggle_button("Ctrl", "Control modifier", move || controls.modifiers.get().primary)
                 .test_id("screen-mod-primary")
                 .on_press(move || controls.modifiers.update(|m| m.primary = !m.primary))
+                .nav_focus_in_trap(3, 30, false, move || {
+                    controls.modifiers.update(|m| m.primary = !m.primary);
+                    true
+                })
         },
     );
     let mac_ctrl_btn = when(is_mac, move || {
         key_toggle_button("Ctrl", "Control modifier", move || controls.modifiers.get().ctrl)
             .test_id("screen-mod-ctrl")
             .on_press(move || controls.modifiers.update(|m| m.ctrl = !m.ctrl))
+            .nav_focus_in_trap(3, 31, false, move || {
+                controls.modifiers.update(|m| m.ctrl = !m.ctrl);
+                true
+            })
     });
     let alt_btn = key_toggle_button("Alt", "Alt or Option modifier", move || controls.modifiers.get().alt)
         .test_id("screen-mod-alt")
-        .on_press(move || controls.modifiers.update(|m| m.alt = !m.alt));
+        .on_press(move || controls.modifiers.update(|m| m.alt = !m.alt))
+        .nav_focus_in_trap(3, 32, false, move || {
+            controls.modifiers.update(|m| m.alt = !m.alt);
+            true
+        });
     let shift_btn = key_toggle_button("Shift", "Shift modifier", move || controls.modifiers.get().shift)
         .test_id("screen-mod-shift")
-        .on_press(move || controls.modifiers.update(|m| m.shift = !m.shift));
-    scroll()
-        .horizontal()
-        .scrollbar(false)
-        .max_w(relative(1.0))
-        .child(
-            view()
-                .flex_row()
-                .items_center()
-                .gap_1()
-                .px_1()
-                .child(mobile_clipboard)
-                .child(right_click_btn)
-                .child(
-                    small_icon_button(Icon::ChevronHigh, || "Scroll up".into())
-                        .test_id("screen-scroll-up")
-                        .on_press(move || send_scroll(-BUTTON_SCROLL_DELTA)),
-                )
-                .child(
-                    small_icon_button(Icon::ChevronLow, || "Scroll down".into())
-                        .test_id("screen-scroll-down")
-                        .on_press(move || send_scroll(BUTTON_SCROLL_DELTA)),
-                )
-                .child(key_bar_divider())
-                .child(primary_btn)
-                .child(win_ctrl_btn)
-                .child(mac_ctrl_btn)
-                .child(alt_btn)
-                .child(shift_btn)
-                .child(key_bar_divider())
-                .child(cap("Esc", "Escape", Key::Escape, false))
-                .child(cap("Tab", "Tab", Key::Tab, false))
-                .child(cap("Del", "Backspace", Key::Delete, false))
-                .child(cap("Return", "Return", Key::Return, false))
-                .child(key_bar_divider())
-                .child(
-                    small_icon_button(Icon::ChevronLeft, || "Left arrow".into())
-                        .on_press(move || send_key(Key::Left)),
-                )
-                .child(
-                    small_icon_button(Icon::ChevronUp, || "Up arrow".into())
-                        .on_press(move || send_key(Key::Up)),
-                )
-                .child(
-                    small_icon_button(Icon::ChevronDown, || "Down arrow".into())
-                        .on_press(move || send_key(Key::Down)),
-                )
-                .child(
-                    small_icon_button(Icon::ChevronRight, || "Right arrow".into())
-                        .on_press(move || send_key(Key::Right)),
-                ),
-        )
+        .on_press(move || controls.modifiers.update(|m| m.shift = !m.shift))
+        .nav_focus_in_trap(3, 33, false, move || {
+            controls.modifiers.update(|m| m.shift = !m.shift);
+            true
+        });
+    scroll().horizontal().scrollbar(false).max_w(relative(1.0)).child(
+        view()
+            .flex_row()
+            .items_center()
+            .gap_1()
+            .px_1()
+            .child(mobile_clipboard)
+            .child(right_click_btn)
+            .child(
+                small_icon_button(Icon::ChevronHigh, || "Scroll up".into())
+                    .test_id("screen-scroll-up")
+                    .on_press(move || send_scroll(-BUTTON_SCROLL_DELTA))
+                    .nav_focus_in_trap(3, 20, false, move || {
+                        send_scroll(-BUTTON_SCROLL_DELTA);
+                        true
+                    }),
+            )
+            .child(
+                small_icon_button(Icon::ChevronLow, || "Scroll down".into())
+                    .test_id("screen-scroll-down")
+                    .on_press(move || send_scroll(BUTTON_SCROLL_DELTA))
+                    .nav_focus_in_trap(3, 21, false, move || {
+                        send_scroll(BUTTON_SCROLL_DELTA);
+                        true
+                    }),
+            )
+            .child(key_bar_divider())
+            .child(primary_btn)
+            .child(win_ctrl_btn)
+            .child(mac_ctrl_btn)
+            .child(alt_btn)
+            .child(shift_btn)
+            .child(key_bar_divider())
+            .child(cap(40, "Esc", "Escape", Key::Escape, false))
+            .child(cap(41, "Tab", "Tab", Key::Tab, false))
+            .child(cap(42, "Del", "Backspace", Key::Delete, false))
+            .child(cap(43, "Return", "Return", Key::Return, false))
+            .child(key_bar_divider())
+            .child(
+                small_icon_button(Icon::ChevronLeft, || "Left arrow".into())
+                    .on_press(move || send_key(Key::Left))
+                    .nav_focus_in_trap(3, 50, false, move || {
+                        send_key(Key::Left);
+                        true
+                    }),
+            )
+            .child(
+                small_icon_button(Icon::ChevronUp, || "Up arrow".into())
+                    .on_press(move || send_key(Key::Up))
+                    .nav_focus_in_trap(3, 51, false, move || {
+                        send_key(Key::Up);
+                        true
+                    }),
+            )
+            .child(
+                small_icon_button(Icon::ChevronDown, || "Down arrow".into())
+                    .on_press(move || send_key(Key::Down))
+                    .nav_focus_in_trap(3, 52, false, move || {
+                        send_key(Key::Down);
+                        true
+                    }),
+            )
+            .child(
+                small_icon_button(Icon::ChevronRight, || "Right arrow".into())
+                    .on_press(move || send_key(Key::Right))
+                    .nav_focus_in_trap(3, 53, false, move || {
+                        send_key(Key::Right);
+                        true
+                    }),
+            ),
+    )
 }
 
 /// What is typed on the computer, under the picture of its screen: its password while it is
@@ -1846,6 +1979,10 @@ fn typed_in(
                 icon_button(Icon::ClipboardPaste, "Paste clipboard to remote computer")
                     .test_id("screen-quick-paste")
                     .on_press(move || host.paste_local_clipboard_to_screen(true))
+                    .nav_focus_in_trap(2, 30, false, move || {
+                        host.paste_local_clipboard_to_screen(true);
+                        true
+                    })
             },
         );
         let copy_btn = when(
@@ -1854,6 +1991,10 @@ fn typed_in(
                 icon_button(Icon::Copy, "Copy from remote computer clipboard")
                     .test_id("screen-quick-copy")
                     .on_press(move || host.pull_remote_clipboard(true))
+                    .nav_focus_in_trap(2, 31, false, move || {
+                        host.pull_remote_clipboard(true);
+                        true
+                    })
             },
         );
         let controls = view()
@@ -1878,19 +2019,29 @@ fn typed_in(
         });
         let unlocked_keys =
             when(move || !locked.get(), move || quick_keys_strip(host, looking, remote_controls, false));
-        let gesture_hint = when(move || !locked.get(), move || {
-            let text = move || -> SharedString {
-                if remote_controls.right_click.get() {
-                    "Next click will right-click".into()
-                } else {
-                    "Click, drag, right-click, scroll, pinch to zoom, or press shortcuts directly".into()
-                }
-            };
-            label(text, Type::Micro).text_center().text_color(|| theme().muted_foreground)
-        });
+        let gesture_hint = when(
+            move || !locked.get(),
+            move || {
+                let text = move || -> SharedString {
+                    if remote_controls.right_click.get() {
+                        "Next click will right-click".into()
+                    } else {
+                        "Click, drag, right-click, scroll, pinch to zoom, or press shortcuts directly".into()
+                    }
+                };
+                label(text, Type::Micro).text_center().text_color(|| theme().muted_foreground)
+            },
+        );
         let face_id = when(
             move || face.kept.get() && locked.get(),
-            move || button(Variant::Primary, Size::Sm, "Unlock with Face ID").on_press(move || face.unlock()),
+            move || {
+                button(Variant::Primary, Size::Sm, "Unlock with Face ID")
+                    .on_press(move || face.unlock())
+                    .nav_focus_in_trap(4, 10, true, move || {
+                        face.unlock();
+                        true
+                    })
+            },
         );
         let remember_face = when(
             move || unlock::keeps() && !face.kept.get() && locked.get(),
@@ -1978,101 +2129,142 @@ fn full_screen(
         move || looking().size().is_some() && !looking().locked() && !input_focused.get(),
     )
     .bg(|| nsh_base::theme().background.opacity(0.0));
-    let under = view()
-        .absolute()
-        .left_0()
-        .right_0()
-        .bottom(move || px(16.0 + keyboard_height().0))
-        .items_center()
-        .px_3()
-        .pointer_events(PointerEvents::BoxNone)
-        .child(when(
-            move || looking().locked() || (is_desktop() && full_controls.get()),
-            move || {
-                view()
-                    .max_w(px(560.0))
-                    .w_full()
-                    .px_3()
-                    .pt_2p5()
-                    .pb_1p5()
-                    .rounded(|| corner(Corner::Large))
-                    .border_1()
-                    .border_color(|| theme().border)
-                    .bg(|| theme().card)
-                    .shadow_lg()
-                    .child(typed_in(host, face, looking, remote_controls, full_controls, input_focused, password_field))
-            },
-        ))
-        .child(when(
-            move || !is_desktop() && !looking().locked() && (remote_controls.mobile_typing.get() || input_focused.get()),
-            move || {
-                view()
-                    .w_full()
-                    .px_2p5()
-                    .py_1p5()
-                    .rounded(|| corner(Corner::Large))
-                    .border_1()
-                    .border_color(|| theme().border)
-                    .bg(|| theme().card)
-                    .shadow_lg()
-                    .child(mobile_keyboard_bar(host, looking, remote_controls, input_focused, live_field))
-            },
-        ));
-    let body = view()
-        .flex_1()
-        .relative()
-        .child(picture)
-        .child(zoom_reset_pill(host, remote_controls))
-        .child(clipboard_status_pill(host))
-        .child(mobile_thumb_hud(host, looking, remote_controls, input_focused, live_field))
-        .child(mobile_guide_overlay(looking, remote_controls))
-        .child(under);
-    let corner_tools = view()
-        .flex_row()
-        .gap_2()
-        .child(when(
-            move || is_desktop() && !looking().locked(),
-            move || {
-                icon_button(Icon::ClipboardPaste, "Paste clipboard")
-                    .bg(|| nsh_base::theme().card)
-                    .shadow_lg()
-                    .on_press(move || host.paste_local_clipboard_to_screen(true))
-            },
-        ))
-        .child(when(
-            move || is_desktop() && !looking().locked(),
-            move || {
-                icon_button(Icon::Copy, "Copy remote clipboard")
-                    .bg(|| nsh_base::theme().card)
-                    .shadow_lg()
-                    .on_press(move || host.pull_remote_clipboard(true))
-            },
-        ))
-        .child(when(
-            move || is_desktop() && !looking().locked(),
-            move || {
-                icon_button(Icon::Keyboard, "Text & keys")
-                    .bg(|| nsh_base::theme().card)
-                    .shadow_lg()
-                    .on_press(move || full_controls.update(|open| *open = !*open))
-            },
-        ))
-        .child(when(
-            move || !is_desktop() && !looking().locked(),
-            move || {
-                icon_button(Icon::About, "How to control")
-                    .bg(|| nsh_base::theme().card)
-                    .shadow_lg()
-                    .on_press(move || {
-                        remote_controls.guide_open.update(|open| *open = !*open);
-                        haptic(Haptic::Selection);
-                    })
-            },
-        ))
-        .child(
-            icon_button(Icon::Shrink, "Leave full screen").bg(|| nsh_base::theme().card).shadow_lg().on_press(leave),
-        );
-    filling("The computer\u{2019}s screen", corner_tools, body, leave)
+    focus_scope(
+        NavZone::Session,
+        || true,
+        true,
+        Some(Rc::new(move || {
+            leave();
+            true
+        })),
+        move || {
+            let under = view()
+                .absolute()
+                .left_0()
+                .right_0()
+                .bottom(move || px(16.0 + keyboard_height().0))
+                .items_center()
+                .px_3()
+                .pointer_events(PointerEvents::BoxNone)
+                .child(when(
+                    move || looking().locked() || (is_desktop() && full_controls.get()),
+                    move || {
+                        view()
+                            .max_w(px(560.0))
+                            .w_full()
+                            .px_3()
+                            .pt_2p5()
+                            .pb_1p5()
+                            .rounded(|| corner(Corner::Large))
+                            .border_1()
+                            .border_color(|| theme().border)
+                            .bg(|| theme().card)
+                            .shadow_lg()
+                            .child(typed_in(
+                                host,
+                                face,
+                                looking,
+                                remote_controls,
+                                full_controls,
+                                input_focused,
+                                password_field,
+                            ))
+                    },
+                ))
+                .child(when(
+                    move || {
+                        !is_desktop()
+                            && !looking().locked()
+                            && (remote_controls.mobile_typing.get() || input_focused.get())
+                    },
+                    move || {
+                        view()
+                            .w_full()
+                            .px_2p5()
+                            .py_1p5()
+                            .rounded(|| corner(Corner::Large))
+                            .border_1()
+                            .border_color(|| theme().border)
+                            .bg(|| theme().card)
+                            .shadow_lg()
+                            .child(mobile_keyboard_bar(host, looking, remote_controls, input_focused, live_field))
+                    },
+                ));
+            let body = view()
+                .flex_1()
+                .relative()
+                .child(picture)
+                .child(zoom_reset_pill(host, remote_controls))
+                .child(clipboard_status_pill(host))
+                .child(mobile_thumb_hud(host, looking, remote_controls, input_focused, live_field))
+                .child(mobile_guide_overlay(looking, remote_controls))
+                .child(under);
+            let corner_tools = view()
+                .flex_row()
+                .gap_2()
+                .child(when(
+                    move || is_desktop() && !looking().locked(),
+                    move || {
+                        icon_button(Icon::ClipboardPaste, "Paste clipboard")
+                            .bg(|| nsh_base::theme().card)
+                            .shadow_lg()
+                            .on_press(move || host.paste_local_clipboard_to_screen(true))
+                            .nav_focus_in_trap(0, 10, false, move || {
+                                host.paste_local_clipboard_to_screen(true);
+                                true
+                            })
+                    },
+                ))
+                .child(when(
+                    move || is_desktop() && !looking().locked(),
+                    move || {
+                        icon_button(Icon::Copy, "Copy remote clipboard")
+                            .bg(|| nsh_base::theme().card)
+                            .shadow_lg()
+                            .on_press(move || host.pull_remote_clipboard(true))
+                            .nav_focus_in_trap(0, 20, false, move || {
+                                host.pull_remote_clipboard(true);
+                                true
+                            })
+                    },
+                ))
+                .child(when(
+                    move || is_desktop() && !looking().locked(),
+                    move || {
+                        icon_button(Icon::Keyboard, "Text & keys")
+                            .bg(|| nsh_base::theme().card)
+                            .shadow_lg()
+                            .on_press(move || full_controls.update(|open| *open = !*open))
+                            .nav_focus_in_trap(0, 30, false, move || {
+                                full_controls.update(|open| *open = !*open);
+                                true
+                            })
+                    },
+                ))
+                .child(when(
+                    move || !is_desktop() && !looking().locked(),
+                    move || {
+                        icon_button(Icon::About, "How to control").bg(|| nsh_base::theme().card).shadow_lg().on_press(
+                            move || {
+                                remote_controls.guide_open.update(|open| *open = !*open);
+                                haptic(Haptic::Selection);
+                            },
+                        )
+                    },
+                ))
+                .child(
+                    icon_button(Icon::Shrink, "Leave full screen")
+                        .bg(|| nsh_base::theme().card)
+                        .shadow_lg()
+                        .on_press(leave)
+                        .nav_focus_in_trap(0, 40, true, move || {
+                            leave();
+                            true
+                        }),
+                );
+            filling("The computer\u{2019}s screen", corner_tools, body, leave)
+        },
+    )
 }
 
 #[derive(Clone, Copy)]

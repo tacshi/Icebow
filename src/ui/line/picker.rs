@@ -296,6 +296,7 @@ fn selected_pill(
     on_toggle: impl Fn(&SharedString, &SharedString) + Copy + 'static,
 ) -> ButtonElement {
     let (computer_key, place_key) = item.with_untracked(|(c, p)| (c.clone(), p.key.clone()));
+    let (computer_key_nav, place_key_nav) = (computer_key.clone(), place_key.clone());
     let name = move || item.with(|(_, p)| p.name.clone());
     let unselect = move || SharedString::from(format!("Unselect {}", name()));
     let desktop = is_desktop();
@@ -315,6 +316,10 @@ fn selected_pill(
         .focus_visible(focus_ring)
         .accessibility_label(move || Some(unselect()))
         .on_press(move || on_toggle(&computer_key, &place_key))
+        .nav_focus_in_trap(1, 5, false, move || {
+            on_toggle(&computer_key_nav, &place_key_nav);
+            true
+        })
         .child(view().size(px(6.0)).flex_shrink_0().rounded_full().bg(|| tokens::ink(Ink::Live)))
         .child(label(name, Type::Micro).font_weight(STRONG).number_of_lines(1).max_w(px(140.0)))
         .child(view().flex_shrink_0().text_color(|| theme().muted_foreground).child(icon(Icon::Close, 11.0)));
@@ -719,6 +724,11 @@ where
                     .on_press(move || {
                         on_chat();
                         close();
+                    })
+                    .nav_focus_in_trap(1, 10, untracked(chat_chosen), move || {
+                        on_chat();
+                        close();
+                        true
                     });
                     view().gap_0p5().child(row).child(when(move || active_len() > 0, rule))
                 },
@@ -733,9 +743,15 @@ where
             );
 
             let on = when(several, move || muted(active_name, Type::Meta));
-            let adding = view()
-                .child(rule())
-                .child(tile_row(glyph_tile(Icon::Plus), "Add a folder\u{2026}", on, view()).on_press(add));
+            let adding =
+                view().child(rule()).child(
+                    tile_row(glyph_tile(Icon::Plus), "Add a folder\u{2026}", on, view())
+                        .on_press(add)
+                        .nav_focus_in_trap(200, 10, false, move || {
+                            add();
+                            true
+                        }),
+                );
 
             view()
                 .gap_0p5()
@@ -1090,6 +1106,7 @@ fn chat_machine_pill(
     on_pick: impl Fn(&SharedString) + Copy + 'static,
 ) -> ButtonElement {
     let key = machine.with_untracked(|m| m.key.clone());
+    let key_nav = key.clone();
     let name = move || machine.with(|m| m.name.clone());
     let here = move || machine.with(|m| m.here);
     let says = move || machine.with(|m| m.says.clone());
@@ -1123,6 +1140,10 @@ fn chat_machine_pill(
         .selected(active)
         .accessibility_label(move || Some(spoken_chat_machine(&name(), here(), &says(), active())))
         .on_press(move || on_pick(&key))
+        .nav_focus_scoped(NavZone::Session, 1, 12, false, move || {
+            on_pick(&key_nav);
+            true
+        })
         .child(reach_dot(here))
         .child(label_node)
         .child(check);
@@ -1138,10 +1159,12 @@ fn chat_overflow_row(
     on_pick: impl Fn(&SharedString) + Copy + 'static,
 ) -> ButtonElement {
     let key = machine.with_untracked(|m| m.key.clone());
+    let key_nav = key.clone();
     let name = move || machine.with(|m| m.name.clone());
     let here = move || machine.with(|m| m.here);
     let says = move || machine.with(|m| m.says.clone());
     let active = move || picked() && machine.with(|m| m.chosen);
+    let initial_active = untracked(active);
     let reach = move || if here() { Reach::Here } else { Reach::Away };
     let glyph =
         view().size(px(TILE)).flex_shrink_0().items_center().justify_center().child(computer_glyph(reach, 18.0));
@@ -1157,6 +1180,10 @@ fn chat_overflow_row(
         .style_when(active, |s| s.bg(|| theme().muted.opacity(0.6)))
         .accessibility_label(move || Some(spoken_chat_machine(&name(), here(), &says(), active())))
         .on_press(move || on_pick(&key))
+        .nav_focus_in_trap(1, 10, initial_active, move || {
+            on_pick(&key_nav);
+            true
+        })
 }
 
 fn chat_machine_overflow(
@@ -1249,8 +1276,20 @@ fn chat_machine_overflow(
             .align(Align::End)
             .offset(px(6.0))
             .margin(px(tokens::MARGIN))
-            .trigger(trigger)
-            .child(dynamic(panel)),
+            .trigger(trigger.nav_focus_scoped(NavZone::Session, 1, 15, false, move || {
+                open.update(|is_open| *is_open = !*is_open);
+                true
+            }))
+            .child(focus_scope(
+                NavZone::Session,
+                move || open.get(),
+                true,
+                Some(Rc::new(move || {
+                    close();
+                    true
+                })),
+                move || dynamic(panel),
+            )),
         Placement::Bottom,
         Align::End,
     )
@@ -1282,6 +1321,10 @@ pub fn just_chat_row(
                     .test_id("just-chat-row")
                     .accessibility_label("No project, full agent")
                     .on_press(on_chat)
+                    .nav_focus_scoped(NavZone::Session, 1, 10, false, move || {
+                        on_chat();
+                        true
+                    })
                     .into_element();
             }
 
@@ -1307,6 +1350,10 @@ pub fn just_chat_row(
                 .selected(picked)
                 .accessibility_label("No project, full agent")
                 .on_press(on_chat)
+                .nav_focus_scoped(NavZone::Session, 1, 10, false, move || {
+                    on_chat();
+                    true
+                })
                 .child(glyph_tile(Icon::Agent))
                 .child(
                     view()

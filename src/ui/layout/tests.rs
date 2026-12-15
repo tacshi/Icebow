@@ -809,11 +809,8 @@ fn desktop_scope_blur_covers_scope_row_and_hides_when_stepped_aside() -> Result<
     app.wait_for("id:desktop-scope-blur")?;
 
     let blur = app.screen().layout("id:desktop-scope-blur")?.ok_or("missing desktop-scope-blur")?.bounds;
-    let right_fade = app
-        .screen()
-        .layout("id:desktop-scope-blur-right-fade")?
-        .ok_or("missing desktop-scope-blur-right-fade")?
-        .bounds;
+    let right_fade =
+        app.screen().layout("id:desktop-scope-blur-right-fade")?.ok_or("missing desktop-scope-blur-right-fade")?.bounds;
     let place = app.screen().layout("id:scope-place")?.ok_or("missing scope-place")?.bounds;
     let meter = app.screen().layout("id:scope-meter")?.ok_or("missing scope-meter")?.bounds;
 

@@ -8,7 +8,7 @@ use nsh_base::theme;
 use nsh_core::prelude::*;
 
 use crate::ui::{
-    button::{TILE, focus_ring, glyph_tile, hint_on},
+    button::{NavFocusable, TILE, focus_ring, glyph_tile, hint_on},
     icons::{Icon, icon, icon_of},
     motion,
     settings::rows::{pill, row_button, toggle},
@@ -137,6 +137,10 @@ pub fn agent_list<B: IntoElement + 'static>(
             .focus_visible(focus_ring)
             .accessibility_label(spoken)
             .on_press(move || open.update(|open| *open = if opened.get_untracked() { None } else { Some(key.get()) }))
+            .nav_focus_in_scope(2, 10, false, move || {
+                open.update(|open| *open = if opened.get_untracked() { None } else { Some(key.get()) });
+                true
+            })
             .child(
                 glyph_tile(agent.with_untracked(|agent| agent.glyph))
                     .style_when(move || row().disabled, |s| s.opacity(0.5)),
@@ -151,7 +155,11 @@ pub fn agent_list<B: IntoElement + 'static>(
                 view().flex_shrink_0().pr_3().child(
                     row_button(move || row().act, false)
                         .accessibility_label(move || Some(spoken()))
-                        .on_press(move || on_act(&key.get())),
+                        .on_press(move || on_act(&key.get()))
+                        .nav_focus_in_scope(2, 11, false, move || {
+                            on_act(&key.get());
+                            true
+                        }),
                 )
             },
         );
@@ -248,6 +256,10 @@ pub fn agent_split<B: IntoElement + 'static>(
             .style_when(move || is_chosen.get(), |s| s.bg(|| tokens::ink(Ink::Selection)))
             .accessibility_label(spoken)
             .on_press(move || picked.set(key.get()))
+            .nav_focus_in_trap(2, 50, false, move || {
+                picked.set(key.get());
+                true
+            })
     };
     let off = move |agent: ReadSignal<AgentRow>| move || agent.with(|agent| agent.disabled);
     let chip = move |agent: ReadSignal<AgentRow>, _| {
@@ -333,6 +345,10 @@ pub fn agent_split<B: IntoElement + 'static>(
             .accessibility_label("Add another agent")
             .child(hint_on("Add another agent", Placement::Bottom))
             .on_press(move || picked.set(add().key))
+            .nav_focus_in_trap(2, 49, false, move || {
+                picked.set(add().key);
+                true
+            })
             .child(icon(Icon::Plus, 15.0))
     };
     let strip = move || {
@@ -416,6 +432,10 @@ pub fn agent_split<B: IntoElement + 'static>(
                 row_button(move || row().act, false)
                     .accessibility_label(move || Some(SharedString::from(spoken())))
                     .on_press(move || on_act(&chosen_key.get()))
+                    .nav_focus_in_trap(2, 60, false, move || {
+                        on_act(&chosen_key.get());
+                        true
+                    })
             },
         )
     };

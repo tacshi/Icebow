@@ -206,21 +206,31 @@ pub fn along_row(
         let face = dynamic(move || match thing.with(|thing| thing.shown.clone()) {
             Shown::Picture(src) if !failed.get() => {
                 let looked = looked.clone();
+                let looked_nav = looked.clone();
                 nsh_base::button()
                     .rounded(|| tokens::corner(Corner::Medium))
                     .focus_visible(focus_ring)
                     .accessibility_label(move || Some(SharedString::from(format!("Look at {}", name()))))
                     .on_press(move || on_look(&looked))
+                    .nav_focus_scoped(NavZone::Session, 1, 55, false, move || {
+                        on_look(&looked_nav);
+                        true
+                    })
                     .child(thumbnail(src, failed))
                     .into_element()
             }
             _ => card(thing).pr_7().into_element(),
         });
+        let key_nav = key.clone();
         let off = corner_icon_button(Icon::Close, move || format!("Take off {}", name()).into())
             .absolute()
             .top_1()
             .right_1()
-            .on_press(move || take_off(&key));
+            .on_press(move || take_off(&key))
+            .nav_focus_scoped(NavZone::Session, 1, 56, false, move || {
+                take_off(&key_nav);
+                true
+            });
         let arrives = motion().entering(motion::along_arrives());
         view()
             .relative()
@@ -451,6 +461,7 @@ where
     let Choosing { at: chosen, by, field } = choosing;
     let row = move |offer: ReadSignal<Offer>, at: ReadSignal<usize>| {
         let key = offer.with_untracked(|offer| offer.key.clone());
+        let key_nav = key.clone();
         nsh_base::button()
             .flex_row()
             .items_center()
@@ -468,6 +479,10 @@ where
                 Some(SharedString::from(format!("{does} {}", offer.with(|offer| offer.title.clone()))))
             })
             .on_press(move || on_pick(&key))
+            .nav_focus_scoped(NavZone::Session, 1, 75, false, move || {
+                on_pick(&key_nav);
+                true
+            })
             .child(
                 view()
                     .flex_shrink_0()

@@ -1,6 +1,8 @@
 //! Foldable agent instruction lists: editable habit templates (with restore menu) and
 //! read-only workings reference items.
 
+use std::rc::Rc;
+
 use alton_proto::Instruction;
 use nsh_base::{MenuButtonItem, PopoverEvent, popover, theme};
 use nsh_core::prelude::*;
@@ -10,12 +12,15 @@ use super::{
     fields::kept_words_with,
     rows::{note, pill, row_button, rule, toggle},
 };
-use crate::ui::{
-    button::{Size, focus_ring, system_menu},
-    icons::{Icon, icon, icon_of},
-    motion,
-    text::{Type, label},
-    tokens::{self, Corner, Ink},
+use crate::{
+    keybindings::{NavZone, current_focus_scope, focus_scope},
+    ui::{
+        button::{NavFocusable, Size, focus_ring, system_menu},
+        icons::{Icon, icon, icon_of},
+        motion,
+        text::{Type, label},
+        tokens::{self, Corner, Ink},
+    },
 };
 
 /// Scope and word count shown on the compact second line of an instruction row.
@@ -112,6 +117,10 @@ fn habit(
         .focus_visible(focus_ring)
         .accessibility_label(spoken)
         .on_press(move || open.update(|open| *open = if opened.get_untracked() { None } else { Some(id.get()) }))
+        .nav_focus_in_scope(2, 80, false, move || {
+            open.update(|open| *open = if opened.get_untracked() { None } else { Some(id.get()) });
+            true
+        })
         .child(view().flex_shrink_0().text_color(|| theme().muted_foreground).child(icon_of(chevron, 14.0)))
         .child(view().flex_1().min_w(px(0.0)).gap_0p5().child(title).child(meta));
     let switch = view().flex_shrink_0().pl_2().child(toggle(
@@ -157,15 +166,28 @@ fn habit(
                                 .text_color(|| theme().muted_foreground),
                         )
                         .child(
-                            view().flex_row().child(row_button("Keep mine", false).on_press(move || on_keep(&id.get(), mine()))),
+                            view().flex_row().child(
+                                row_button("Keep mine", false)
+                                    .on_press(move || on_keep(&id.get(), mine()))
+                                    .nav_focus_in_scope(2, 120, false, move || {
+                                        on_keep(&id.get(), mine());
+                                        true
+                                    }),
+                            ),
                         )
                 },
             );
             let altons = text(|piece| piece.altons.clone());
-            let delete = row_button("Delete", true).on_press(move || {
-                open.set(None);
-                on_delete(&id.get());
-            });
+            let delete = row_button("Delete", true)
+                .on_press(move || {
+                    open.set(None);
+                    on_delete(&id.get());
+                })
+                .nav_focus_in_scope(2, 130, false, move || {
+                    open.set(None);
+                    on_delete(&id.get());
+                    true
+                });
             let words = kept_words_with(
                 name.clone(),
                 kept,
@@ -255,6 +277,11 @@ fn restore_templates(
                     listed.set(false);
                     on_restore(&id.get());
                 })
+                .nav_focus_in_trap(1, 10, false, move || {
+                    listed.set(false);
+                    on_restore(&id.get());
+                    true
+                })
                 .child(label(name, Type::Step).font_weight(FontWeight::MEDIUM).number_of_lines(1))
         };
         let restore_all = when(
@@ -277,6 +304,11 @@ fn restore_templates(
                             listed.set(false);
                             on_restore("*");
                         })
+                        .nav_focus_in_trap(2, 10, false, move || {
+                            listed.set(false);
+                            on_restore("*");
+                            true
+                        })
                         .child(label("Restore all", Type::Step).font_weight(FontWeight::MEDIUM)),
                 )
             },
@@ -296,6 +328,11 @@ fn restore_templates(
             .overflow_hidden()
             .child(scroll().max_h(px(PICK_LIST)).child(choices))
     };
+    let zone = current_focus_scope().map_or(NavZone::Session, |s| s.zone);
+    let trigger = trigger.nav_focus_in_scope(2, 90, false, move || {
+        listed.update(|open| *open = !*open);
+        true
+    });
     motion::animate_popover(
         popover()
             .open(move || Some(listed.get()))
@@ -309,7 +346,16 @@ fn restore_templates(
             .offset(px(6.0))
             .margin(px(tokens::MARGIN))
             .trigger(trigger)
-            .child(dynamic(list)),
+            .child(focus_scope(
+                zone,
+                move || listed.get(),
+                true,
+                Some(Rc::new(move || {
+                    listed.set(false);
+                    true
+                })),
+                move || dynamic(list),
+            )),
         Placement::Bottom,
         Align::Start,
     )
@@ -349,6 +395,10 @@ pub fn workings(all: impl Fn() -> Vec<Instruction> + Copy + 'static) -> View {
             .focus_visible(focus_ring)
             .accessibility_label(spoken)
             .on_press(move || open.update(|open| *open = if opened.get_untracked() { None } else { Some(id.get()) }))
+            .nav_focus_in_scope(2, 80, false, move || {
+                open.update(|open| *open = if opened.get_untracked() { None } else { Some(id.get()) });
+                true
+            })
             .child(view().flex_shrink_0().text_color(|| theme().muted_foreground).child(icon_of(chevron, 14.0)))
             .child(
                 view()

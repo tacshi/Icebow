@@ -5,6 +5,7 @@ use nsh_base::theme;
 use nsh_core::prelude::*;
 
 use super::{
+    button::NavFocusable,
     icons::{Icon, icon, svg_layer},
     motion,
     text::{Type, label},
@@ -401,6 +402,10 @@ pub fn offline_peers_strip(
         .test_id("offline-peers-strip")
         .accessibility_label(move || Some(SharedString::from(format!("{}, open Computers settings", says()))))
         .on_press(on_press)
+        .nav_focus_in_scope(2, 10, false, move || {
+            on_press();
+            true
+        })
         .child(
             view()
                 .flex_row()

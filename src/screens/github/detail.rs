@@ -14,15 +14,15 @@ use nsh_core::{keymap::When, prelude::*};
 
 use crate::{
     host::{GitHubAct, Host},
-    keybindings::{ActionId, CardHandlers, CardPriority, NavZone, current_keybindings},
+    keybindings::{ActionId, CardHandlers, CardPriority, NavZone, current_keybindings, focus_scope},
     stage::Presentation,
     timeline,
     ui::{
-        GH_READING, GhCheckLogState, GhDetailTab, GitHubTone, Icon, Pick, PickStyle, STRONG, Size, SwipeRule, Type,
-        Variant, action_button, button, gh_badge, gh_check_log_row, gh_check_row, gh_comment_card, gh_comment_composer,
-        gh_detail_foot, gh_detail_head, gh_detail_tabs, gh_detail_tabs_in_stage, gh_file_diff_card, gh_merge_summary,
-        gh_meta_pill, gh_review_thread_card, gh_section_toggle, gh_session_link, gh_state, gh_status, label,
-        nav_focus_ring, nav_focus_surface, pick, swipe_committed, words_rise,
+        GH_READING, GhCheckLogState, GhDetailTab, GitHubTone, Icon, NavFocusable, Pick, PickStyle, STRONG, Size,
+        SwipeRule, Type, Variant, action_button, button, gh_badge, gh_check_log_row, gh_check_row, gh_comment_card,
+        gh_comment_composer, gh_detail_foot, gh_detail_head, gh_detail_tabs, gh_detail_tabs_in_stage,
+        gh_file_diff_card, gh_merge_summary, gh_meta_pill, gh_review_thread_card, gh_section_toggle, gh_session_link,
+        gh_state, gh_status, label, pick, swipe_committed, words_rise,
     },
 };
 
@@ -364,10 +364,17 @@ fn linked_sessions_bar(host: Host, mode: DetailMode, sessions: &[SessionId]) -> 
         if i > 0 {
             row = row.child(label("\u{b7}", Type::Meta).text_color(|| theme().muted_foreground));
         }
-        let link = gh_session_link(sid.0.clone()).on_press(move || {
-            mode.after_session_open(host);
-            mode.desk().open_on(&host, &sid);
-        });
+        let sid_nav = sid.clone();
+        let link = gh_session_link(sid.0.clone())
+            .on_press(move || {
+                mode.after_session_open(host);
+                mode.desk().open_on(&host, &sid);
+            })
+            .nav_focus_in_scope(2, 10 + (i.min(99) as u16), false, move || {
+                mode.after_session_open(host);
+                mode.desk().open_on(&host, &sid_nav);
+                true
+            });
         row = row.child(link);
     }
     Some(row)
@@ -393,19 +400,50 @@ fn issue_detail_view(host: Host, mode: DetailMode, project: ProjectId, detail: I
     let project_of = project.clone();
     let proj_plan = project;
 
-    let work_btn = button(Variant::Primary, Size::Sm, "Work on issue").on_press(move || {
-        start_session(
-            host,
-            mode,
-            proj_work.clone(),
-            link_work.clone(),
-            Branching::New { from: Base::Trunk },
-            work_prompt.clone(),
-        );
-    });
-    let plan_btn = button(Variant::Default, Size::Sm, "Brainstorm / Plan").on_press(move || {
-        start_session(host, mode, proj_plan.clone(), link_plan.clone(), Branching::Here, plan_prompt.clone());
-    });
+    let proj_work_nav = proj_work.clone();
+    let link_work_nav = link_work.clone();
+    let work_prompt_nav = work_prompt.clone();
+    let proj_plan_nav = proj_plan.clone();
+    let link_plan_nav = link_plan.clone();
+    let plan_prompt_nav = plan_prompt.clone();
+
+    let work_btn = button(Variant::Primary, Size::Sm, "Work on issue")
+        .on_press(move || {
+            start_session(
+                host,
+                mode,
+                proj_work.clone(),
+                link_work.clone(),
+                Branching::New { from: Base::Trunk },
+                work_prompt.clone(),
+            );
+        })
+        .nav_focus_ring_in_scope(3, 10, true, move || {
+            start_session(
+                host,
+                mode,
+                proj_work_nav.clone(),
+                link_work_nav.clone(),
+                Branching::New { from: Base::Trunk },
+                work_prompt_nav.clone(),
+            );
+            true
+        });
+    let plan_btn = button(Variant::Default, Size::Sm, "Brainstorm / Plan")
+        .on_press(move || {
+            start_session(host, mode, proj_plan.clone(), link_plan.clone(), Branching::Here, plan_prompt.clone());
+        })
+        .nav_focus_in_scope(3, 20, false, move || {
+            start_session(
+                host,
+                mode,
+                proj_plan_nav.clone(),
+                link_plan_nav.clone(),
+                Branching::Here,
+                plan_prompt_nav.clone(),
+            );
+            true
+        });
 
     let foot = gh_detail_foot(view().flex_row().flex_wrap().items_center().gap_2().child(work_btn).child(plan_btn));
 
@@ -494,8 +532,13 @@ fn awaited(host: Host, project: ProjectId, kind: GitHubKind, number: u64, loadin
         move || !loading.get(),
         move || {
             let proj = project.clone();
+            let proj_nav = project.clone();
             button(Variant::Default, Size::Sm, "Try again")
                 .on_press(move || fetch_detail(host, proj.clone(), kind, number))
+                .nav_focus_in_scope(2, 10, true, move || {
+                    fetch_detail(host, proj_nav.clone(), kind, number);
+                    true
+                })
         },
     );
     view()
@@ -543,47 +586,6 @@ fn pull_detail_view(host: Host, mode: DetailMode, project: ProjectId, detail: Pu
         "{} \u{2192} {} \u{b7} +{} -{} ({} files)",
         s.head_branch, s.base_branch, detail.additions, detail.deletions, detail.changed_files
     ));
-    let meta_block = view()
-        .gap_1p5()
-        .child(label(move || branch_line.clone(), Type::Meta).text_color(|| theme().muted_foreground))
-        .child(linked_sessions_bar(host, mode, &s.linked_sessions));
-
-    let prose = gh_markdown(host, display_body(&detail.body));
-    let comments = comments_section(host, now_ms, &detail.comments);
-
-    let unresolved: Vec<_> = detail.threads.iter().filter(|t| !t.resolved).collect();
-    let threads_section = (!unresolved.is_empty()).then(|| {
-        let heading = SharedString::from(format!("Review comments ({})", unresolved.len()));
-        let rows: Vec<View> = unresolved.into_iter().map(|t| review_thread_card(host, now_ms, t)).collect();
-        view()
-            .gap_2()
-            .child(
-                label(move || heading.clone(), Type::Meta).font_weight(STRONG).text_color(|| theme().muted_foreground),
-            )
-            .children(rows)
-    });
-
-    let resolved: Vec<_> = detail.threads.iter().filter(|t| t.resolved).cloned().collect();
-    let resolved_count = resolved.len();
-    let resolved_stored = stored(resolved);
-    let resolved_section = (resolved_count > 0).then(|| {
-        let noun = if resolved_count == 1 { "resolved thread" } else { "resolved threads" };
-        let toggle = gh_section_toggle(
-            move || show_resolved.get(),
-            SharedString::from(format!("Hide {resolved_count} {noun}")),
-            SharedString::from(format!("Show {resolved_count} {noun}")),
-            move || show_resolved.update(|open| *open = !*open),
-        );
-        let list = when(
-            move || show_resolved.get(),
-            move || {
-                let rows: Vec<View> = resolved_stored
-                    .with(|threads| threads.iter().map(|t| review_thread_card(host, now_ms, t)).collect());
-                view().gap_2().children(rows)
-            },
-        );
-        view().gap_2().child(toggle).child(list)
-    });
 
     let mut sorted_checks = detail.checks.clone();
     sorted_checks.sort_by_key(check_sort_rank);
@@ -626,9 +628,12 @@ fn pull_detail_view(host: Host, mode: DetailMode, project: ProjectId, detail: Pu
         gh_detail_tabs(tab_items, move || active_tab.get(), on_choose_tab)
     };
 
-    let comment_composer = comment_box(host, project.clone(), GitHubKind::PullRequest, s.number);
+    let conv_project = project.clone();
     let checks_project = project.clone();
     let head_sha = s.head_sha.clone();
+    let all_threads = stored(detail.threads.clone());
+    let total_add = detail.additions;
+    let total_del = detail.deletions;
 
     let title: SharedString = format!("#{} {}", s.number, s.title).into();
     let of = item_of(host, &project, &s.author);
@@ -644,188 +649,276 @@ fn pull_detail_view(host: Host, mode: DetailMode, project: ProjectId, detail: Pu
     };
     let foot = gh_detail_foot(offers);
 
-    let conversation_body = detail_column(
-        mode,
-        view()
-            .gap_4()
-            .child(stage_title)
-            .child(view().flex_row().flex_wrap().items_center().gap_1p5().children(badges))
-            .child(meta_block)
-            .child(prose)
-            .child(comments)
-            .child(threads_section)
-            .child(resolved_section)
-            .child(comment_composer),
-    );
+    let zone = if mode.is_stage() { NavZone::Stage } else { NavZone::Session };
+    let conversation_body = focus_scope(
+        zone,
+        move || active_tab.get() == "conversation",
+        false,
+        None,
+        move || {
+            let meta_block = view()
+                .gap_1p5()
+                .child(label(move || branch_line.clone(), Type::Meta).text_color(|| theme().muted_foreground))
+                .child(linked_sessions_bar(host, mode, &s.linked_sessions));
 
-    let checks_body = if sorted_checks.is_empty() {
-        detail_column(mode, view().child(quiet("No checks reported for this pull request.")))
-    } else {
-        let summary = checks_summary_status(&sorted_checks);
-        let rows: Vec<AnyElement> = sorted_checks
-            .iter()
-            .map(|c| {
-                let (tone, state) = check_tone(c);
-                if tone == GitHubTone::Danger {
-                    let expanded = signal(false);
-                    let key = stored((head_sha.clone(), c.name.clone(), c.url.clone()));
-                    let proj = stored(checks_project.clone());
-                    let log_state = move || {
-                        key.with(|k| {
-                            host.github().with(|g| {
-                                if let Some(text) = g.check_logs.get(k) {
-                                    GhCheckLogState::Loaded(SharedString::from(text.clone()))
-                                } else if g.check_log_loading.as_ref() == Some(k) {
-                                    GhCheckLogState::Loading
-                                } else if let Some(err) = g.check_log_errors.get(k) {
-                                    GhCheckLogState::Error(SharedString::from(err.clone()))
-                                } else {
-                                    GhCheckLogState::Idle
-                                }
-                            })
-                        })
-                    };
-                    let fetch = move || {
-                        let (commit, check, url) = key.get();
-                        request_check_log(host, proj.get(), commit, check, url);
-                    };
-                    let on_toggle = move || {
-                        let opening = !expanded.get_untracked();
-                        expanded.set(opening);
-                        if opening && matches!(untracked(log_state), GhCheckLogState::Idle) {
-                            fetch();
-                        }
-                    };
-                    gh_check_log_row(
-                        c.name.clone(),
-                        state,
-                        c.url.clone(),
-                        move || expanded.get(),
-                        log_state,
-                        on_toggle,
-                        fetch,
-                    )
-                    .into_element()
-                } else {
-                    gh_check_row(c.name.clone(), state, tone, c.url.clone()).into_element()
-                }
-            })
-            .collect();
-        detail_column(mode, view().gap_3().child(summary).child(view().gap_1().children(rows)))
-    };
+            let prose = gh_markdown(host, display_body(&detail.body));
+            let comments = comments_section(host, now_ms, &detail.comments);
 
-    let all_threads = stored(detail.threads.clone());
-    let total_add = detail.additions;
-    let total_del = detail.deletions;
-    let files_body = dynamic(move || {
-        let state = files_key.with(|k| {
-            host.github().with(|g| {
-                if let Some(files) = g.pull_files.get(k) {
-                    Ok(Some(files.clone()))
-                } else if g.pull_files_loading.as_ref() == Some(k) {
-                    Ok(None)
-                } else if let Some(err) = g.pull_files_errors.get(k) {
-                    Err(err.clone())
-                } else {
-                    Ok(None)
-                }
-            })
-        });
-        match state {
-            Ok(None) => detail_column(mode, view().child(quiet("Loading changed files\u{2026}"))).into_element(),
-            Err(why) => detail_column(
-                mode,
+            let unresolved: Vec<_> = detail.threads.iter().filter(|t| !t.resolved).collect();
+            let threads_section = (!unresolved.is_empty()).then(|| {
+                let heading = SharedString::from(format!("Review comments ({})", unresolved.len()));
+                let rows: Vec<View> = unresolved.into_iter().map(|t| review_thread_card(host, now_ms, t)).collect();
                 view()
-                    .gap_3()
-                    .child(
-                        label(move || SharedString::from(why.clone()), Type::Meta)
-                            .text_pretty()
-                            .text_color(|| theme().muted_foreground),
-                    )
-                    .child(button(Variant::Default, Size::Sm, "Retry").self_start().on_press(fetch_files)),
-            )
-            .into_element(),
-            Ok(Some(files)) if files.is_empty() => {
-                detail_column(mode, view().child(quiet("No changed files."))).into_element()
-            }
-            Ok(Some(files)) => {
-                let count = files.len();
-                let auto_expand_all = count <= 5;
-                let expanded_map: Signal<std::collections::HashSet<String>> = signal(
-                    files
-                        .iter()
-                        .filter(|f| {
-                            auto_expand_all || all_threads.with(|ts| ts.iter().any(|t| !t.resolved && t.path == f.path))
-                        })
-                        .map(|f| f.path.clone())
-                        .collect(),
-                );
-                let all_paths = stored(files.iter().map(|f| f.path.clone()).collect::<Vec<_>>());
-                let all_open = move || expanded_map.with(|set| set.len() == count);
-                let toggle_all = (count > 1).then(|| {
-                    let says = move || if all_open() { "Collapse all" } else { "Expand all" };
-                    button(Variant::Default, Size::Sm, says).on_press(move || {
-                        if all_open() {
-                            expanded_map.set(std::collections::HashSet::new());
-                        } else {
-                            expanded_map.set(all_paths.get().into_iter().collect());
-                        }
-                    })
-                });
-                let noun = if count == 1 { "file" } else { "files" };
-                let summary_text =
-                    SharedString::from(format!("{count} {noun} changed \u{b7} +{total_add} -{total_del}"));
-                let summary_bar = view()
-                    .flex_row()
-                    .items_center()
-                    .justify_between()
                     .gap_2()
                     .child(
-                        label(move || summary_text.clone(), Type::Meta)
-                            .flex_1()
-                            .min_w(px(0.0))
-                            .tabular_nums()
+                        label(move || heading.clone(), Type::Meta)
                             .font_weight(STRONG)
                             .text_color(|| theme().muted_foreground),
                     )
-                    .child(toggle_all);
-                let cards: Vec<View> = files
-                    .into_iter()
-                    .map(|f| {
-                        let path_key = stored(f.path.clone());
-                        let file_threads: Vec<ReviewThread> =
-                            all_threads.with(|ts| ts.iter().filter(|t| t.path == f.path).cloned().collect());
-                        let thread_count = file_threads.len();
-                        let threads_stored = stored(file_threads);
-                        let is_open = move || path_key.with(|p| expanded_map.with(|set| set.contains(p)));
-                        let on_toggle = move || {
-                            let p = path_key.get();
-                            expanded_map.update(|set| {
-                                if !set.remove(&p) {
-                                    set.insert(p);
+                    .children(rows)
+            });
+
+            let resolved: Vec<_> = detail.threads.iter().filter(|t| t.resolved).cloned().collect();
+            let resolved_count = resolved.len();
+            let resolved_stored = stored(resolved);
+            let resolved_section = (resolved_count > 0).then(|| {
+                let noun = if resolved_count == 1 { "resolved thread" } else { "resolved threads" };
+                let toggle = gh_section_toggle(
+                    move || show_resolved.get(),
+                    SharedString::from(format!("Hide {resolved_count} {noun}")),
+                    SharedString::from(format!("Show {resolved_count} {noun}")),
+                    move || show_resolved.update(|open| *open = !*open),
+                );
+                let list = when(
+                    move || show_resolved.get(),
+                    move || {
+                        let rows: Vec<View> = resolved_stored
+                            .with(|threads| threads.iter().map(|t| review_thread_card(host, now_ms, t)).collect());
+                        view().gap_2().children(rows)
+                    },
+                );
+                view().gap_2().child(toggle).child(list)
+            });
+            let comment_composer = comment_box(host, conv_project.clone(), GitHubKind::PullRequest, s.number);
+
+            detail_column(
+                mode,
+                view()
+                    .gap_4()
+                    .child(stage_title)
+                    .child(view().flex_row().flex_wrap().items_center().gap_1p5().children(badges))
+                    .child(meta_block)
+                    .child(prose)
+                    .child(comments)
+                    .child(threads_section)
+                    .child(resolved_section)
+                    .child(comment_composer),
+            )
+        },
+    );
+
+    let checks_body = focus_scope(
+        zone,
+        move || active_tab.get() == "checks",
+        false,
+        None,
+        move || {
+            if sorted_checks.is_empty() {
+                detail_column(mode, view().child(quiet("No checks reported for this pull request.")))
+            } else {
+                let summary = checks_summary_status(&sorted_checks);
+                let rows: Vec<AnyElement> = sorted_checks
+                    .iter()
+                    .map(|c| {
+                        let (tone, state) = check_tone(c);
+                        if tone == GitHubTone::Danger {
+                            let expanded = signal(false);
+                            let key = stored((head_sha.clone(), c.name.clone(), c.url.clone()));
+                            let proj = stored(checks_project.clone());
+                            let log_state = move || {
+                                key.with(|k| {
+                                    host.github().with(|g| {
+                                        if let Some(text) = g.check_logs.get(k) {
+                                            GhCheckLogState::Loaded(SharedString::from(text.clone()))
+                                        } else if g.check_log_loading.as_ref() == Some(k) {
+                                            GhCheckLogState::Loading
+                                        } else if let Some(err) = g.check_log_errors.get(k) {
+                                            GhCheckLogState::Error(SharedString::from(err.clone()))
+                                        } else {
+                                            GhCheckLogState::Idle
+                                        }
+                                    })
+                                })
+                            };
+                            let fetch = move || {
+                                let (commit, check, url) = key.get();
+                                request_check_log(host, proj.get(), commit, check, url);
+                            };
+                            let on_toggle = move || {
+                                let opening = !expanded.get_untracked();
+                                expanded.set(opening);
+                                if opening && matches!(untracked(log_state), GhCheckLogState::Idle) {
+                                    fetch();
                                 }
-                            });
-                        };
-                        let build_threads = move || {
-                            threads_stored.with(|ts| ts.iter().map(|t| review_thread_card(host, now_ms, t)).collect())
-                        };
-                        gh_file_diff_card(
-                            f.path,
-                            f.status,
-                            f.additions,
-                            f.deletions,
-                            f.patch,
-                            thread_count,
-                            is_open,
-                            on_toggle,
-                            build_threads,
-                        )
+                            };
+                            gh_check_log_row(
+                                c.name.clone(),
+                                state,
+                                c.url.clone(),
+                                move || expanded.get(),
+                                log_state,
+                                on_toggle,
+                                fetch,
+                            )
+                            .into_element()
+                        } else {
+                            gh_check_row(c.name.clone(), state, tone, c.url.clone()).into_element()
+                        }
                     })
                     .collect();
-                detail_column(mode, view().gap_3().child(summary_bar).children(cards)).into_element()
+                detail_column(mode, view().gap_3().child(summary).child(view().gap_1().children(rows)))
             }
-        }
-    });
+        },
+    );
+
+    let files_body = focus_scope(
+        zone,
+        move || active_tab.get() == "files",
+        false,
+        None,
+        move || {
+            dynamic(move || {
+                let state = files_key.with(|k| {
+                    host.github().with(|g| {
+                        if let Some(files) = g.pull_files.get(k) {
+                            Ok(Some(files.clone()))
+                        } else if g.pull_files_loading.as_ref() == Some(k) {
+                            Ok(None)
+                        } else if let Some(err) = g.pull_files_errors.get(k) {
+                            Err(err.clone())
+                        } else {
+                            Ok(None)
+                        }
+                    })
+                });
+                match state {
+                    Ok(None) => {
+                        detail_column(mode, view().child(quiet("Loading changed files\u{2026}"))).into_element()
+                    }
+                    Err(why) => detail_column(
+                        mode,
+                        view()
+                            .gap_3()
+                            .child(
+                                label(move || SharedString::from(why.clone()), Type::Meta)
+                                    .text_pretty()
+                                    .text_color(|| theme().muted_foreground),
+                            )
+                            .child(
+                                button(Variant::Default, Size::Sm, "Retry")
+                                    .self_start()
+                                    .on_press(fetch_files)
+                                    .nav_focus_in_scope(2, 10, false, move || {
+                                        fetch_files();
+                                        true
+                                    }),
+                            ),
+                    )
+                    .into_element(),
+                    Ok(Some(files)) if files.is_empty() => {
+                        detail_column(mode, view().child(quiet("No changed files."))).into_element()
+                    }
+                    Ok(Some(files)) => {
+                        let count = files.len();
+                        let auto_expand_all = count <= 5;
+                        let expanded_map: Signal<std::collections::HashSet<String>> = signal(
+                            files
+                                .iter()
+                                .filter(|f| {
+                                    auto_expand_all
+                                        || all_threads.with(|ts| ts.iter().any(|t| !t.resolved && t.path == f.path))
+                                })
+                                .map(|f| f.path.clone())
+                                .collect(),
+                        );
+                        let all_paths = stored(files.iter().map(|f| f.path.clone()).collect::<Vec<_>>());
+                        let all_open = move || expanded_map.with(|set| set.len() == count);
+                        let toggle_all = (count > 1).then(|| {
+                            let says = move || if all_open() { "Collapse all" } else { "Expand all" };
+                            let flip_all = move || {
+                                if all_open() {
+                                    expanded_map.set(std::collections::HashSet::new());
+                                } else {
+                                    expanded_map.set(all_paths.get().into_iter().collect());
+                                }
+                            };
+                            button(Variant::Default, Size::Sm, says).on_press(flip_all).nav_focus_in_scope(
+                                2,
+                                10,
+                                false,
+                                move || {
+                                    flip_all();
+                                    true
+                                },
+                            )
+                        });
+                        let noun = if count == 1 { "file" } else { "files" };
+                        let summary_text =
+                            SharedString::from(format!("{count} {noun} changed \u{b7} +{total_add} -{total_del}"));
+                        let summary_bar = view()
+                            .flex_row()
+                            .items_center()
+                            .justify_between()
+                            .gap_2()
+                            .child(
+                                label(move || summary_text.clone(), Type::Meta)
+                                    .flex_1()
+                                    .min_w(px(0.0))
+                                    .tabular_nums()
+                                    .font_weight(STRONG)
+                                    .text_color(|| theme().muted_foreground),
+                            )
+                            .child(toggle_all);
+                        let cards: Vec<View> = files
+                            .into_iter()
+                            .map(|f| {
+                                let path_key = stored(f.path.clone());
+                                let file_threads: Vec<ReviewThread> =
+                                    all_threads.with(|ts| ts.iter().filter(|t| t.path == f.path).cloned().collect());
+                                let thread_count = file_threads.len();
+                                let threads_stored = stored(file_threads);
+                                let is_open = move || path_key.with(|p| expanded_map.with(|set| set.contains(p)));
+                                let on_toggle = move || {
+                                    let p = path_key.get();
+                                    expanded_map.update(|set| {
+                                        if !set.remove(&p) {
+                                            set.insert(p);
+                                        }
+                                    });
+                                };
+                                let build_threads = move || {
+                                    threads_stored
+                                        .with(|ts| ts.iter().map(|t| review_thread_card(host, now_ms, t)).collect())
+                                };
+                                gh_file_diff_card(
+                                    f.path,
+                                    f.status,
+                                    f.additions,
+                                    f.deletions,
+                                    f.patch,
+                                    thread_count,
+                                    is_open,
+                                    on_toggle,
+                                    build_threads,
+                                )
+                            })
+                            .collect();
+                        detail_column(mode, view().gap_3().child(summary_bar).children(cards)).into_element()
+                    }
+                }
+            })
+        },
+    );
 
     let page_width = signal(360.0_f32);
     let page = view()
@@ -971,38 +1064,15 @@ fn pull_offers(host: Host, mode: DetailMode, project: ProjectId, detail: &PullDe
                     _ => MergeMethod::Squash,
                 });
             };
-            let in_stage = mode.is_stage();
-            let method_focus = (in_stage && allowed_methods.with(|m| m.len() > 1))
-                .then(|| {
-                    current_keybindings().map(|kb| {
-                        kb.nav().register_focus(NavZone::Stage, 2, 1, false, move || {
-                            if untracked(asked).is_some() {
-                                return false;
-                            }
-                            let methods = allowed_methods.get();
-                            if methods.len() < 2 {
-                                return false;
-                            }
-                            let cur = chosen_method.get_untracked();
-                            let pos = methods.iter().position(|m| *m == cur).unwrap_or(0);
-                            chosen_method.set(methods[(pos + 1) % methods.len()]);
-                            true
-                        })
-                    })
-                })
-                .flatten();
             let method_control = allowed_methods.with(|m| m.len() > 1).then(|| {
-                view()
-                    .rounded_md()
-                    .style_when(move || method_focus.is_some_and(|f| f.is_focused()), nav_focus_surface)
-                    .child(pick(
-                        PickStyle::Compact,
-                        || "Merge method".into(),
-                        method_picks,
-                        chosen_key,
-                        move || asked().is_some(),
-                        pick_method,
-                    ))
+                pick(
+                    PickStyle::Compact,
+                    || "Merge method".into(),
+                    method_picks,
+                    chosen_key,
+                    move || asked().is_some(),
+                    pick_method,
+                )
             });
             let do_confirm = move || {
                 if untracked(asked).is_some() {
@@ -1053,29 +1123,19 @@ fn pull_offers(host: Host, mode: DetailMode, project: ProjectId, detail: &PullDe
             });
             let active =
                 move || card_id.is_some_and(|id| current_keybindings().is_some_and(|kb| kb.is_active_card(id)));
-            let confirm_focus = in_stage
-                .then(|| {
-                    current_keybindings().map(|kb| kb.nav().register_focus(NavZone::Stage, 2, 0, true, do_confirm))
-                })
-                .flatten();
-            let cancel_focus = in_stage
-                .then(|| {
-                    current_keybindings().map(|kb| kb.nav().register_focus(NavZone::Stage, 2, 2, false, do_cancel))
-                })
-                .flatten();
             let says = move || if asked() == Some(GitHubAct::Merge) { "Merging\u{2026}" } else { "Confirm merge" };
             let confirm = action_button(Variant::Primary, Size::Sm, says, ActionId::CardPrimary, active)
-                .style_when(move || confirm_focus.is_some_and(|f| f.is_focused()), nav_focus_ring)
                 .disabled(move || asked().is_some())
                 .on_press(move || {
                     let _ = do_confirm();
-                });
+                })
+                .nav_focus_ring_in_scope_when(3, 10, true, move || asked().is_none(), do_confirm);
             let cancel = action_button(Variant::Default, Size::Sm, "Cancel", ActionId::CardReject, active)
-                .style_when(move || cancel_focus.is_some_and(|f| f.is_focused()), nav_focus_surface)
                 .disabled(move || asked().is_some())
                 .on_press(move || {
                     let _ = do_cancel();
-                });
+                })
+                .nav_focus_in_scope_when(3, 30, false, move || asked().is_none(), do_cancel);
             let block = view().gap_2p5().child(gh_merge_summary(summary_says, short)).child(
                 view().flex_row().flex_wrap().items_center().gap_2().child(confirm).child(method_control).child(cancel),
             );
@@ -1112,7 +1172,6 @@ fn pull_offers(host: Host, mode: DetailMode, project: ProjectId, detail: &PullDe
     let resting = when(
         move || !merging.get(),
         move || {
-            let in_stage = mode.is_stage();
             let do_review = move || {
                 start_session(host, mode, proj_rev.get(), link_for_review.get(), b_rev.get(), review_prompt.get());
                 true
@@ -1121,30 +1180,21 @@ fn pull_offers(host: Host, mode: DetailMode, project: ProjectId, detail: &PullDe
                 start_session(host, mode, proj_carry.get(), link_for_carry.get(), b_carry.get(), carry_prompt.get());
                 true
             };
-            let review_focus = in_stage
-                .then(|| {
-                    current_keybindings().map(|kb| kb.nav().register_focus(NavZone::Stage, 2, 3, false, do_review))
-                })
-                .flatten();
-            let carry_focus = in_stage
-                .then(|| {
-                    current_keybindings()
-                        .map(|kb| kb.nav().register_focus(NavZone::Stage, 2, 2, !can_merge && !has_conflicts, do_carry))
-                })
-                .flatten();
-            let review_btn = button(review_variant, Size::Sm, "Review PR")
-                .style_when(
-                    move || review_focus.is_some_and(|f| f.is_focused()),
-                    if review_variant == Variant::Primary { nav_focus_ring } else { nav_focus_surface },
-                )
-                .on_press(move || {
+            let review_btn = {
+                let btn = button(review_variant, Size::Sm, "Review PR").on_press(move || {
                     let _ = do_review();
                 });
+                if review_variant == Variant::Primary {
+                    btn.nav_focus_ring_in_scope(3, 30, false, do_review)
+                } else {
+                    btn.nav_focus_in_scope(3, 30, false, do_review)
+                }
+            };
             let carry_btn = button(Variant::Default, Size::Sm, "Carry on / Fix")
-                .style_when(move || carry_focus.is_some_and(|f| f.is_focused()), nav_focus_surface)
                 .on_press(move || {
                     let _ = do_carry();
-                });
+                })
+                .nav_focus_in_scope(3, 20, !can_merge && !has_conflicts, do_carry);
             let open_merge = move || {
                 toggled.set(true);
                 merging.set(true);
@@ -1175,30 +1225,19 @@ fn pull_offers(host: Host, mode: DetailMode, project: ProjectId, detail: &PullDe
                 .flatten();
             let active =
                 move || card_id.is_some_and(|id| current_keybindings().is_some_and(|kb| kb.is_active_card(id)));
-            let conflict_focus = (in_stage && has_conflicts)
-                .then(|| {
-                    current_keybindings()
-                        .map(|kb| kb.nav().register_focus(NavZone::Stage, 2, 1, true, resolve_conflicts))
-                })
-                .flatten();
-            let merge_focus = (in_stage && can_merge)
-                .then(|| {
-                    current_keybindings().map(|kb| kb.nav().register_focus(NavZone::Stage, 2, 0, true, open_merge))
-                })
-                .flatten();
             let conflict_btn = has_conflicts.then(|| {
                 action_button(Variant::Primary, Size::Sm, "Resolve conflicts", ActionId::CardPrimary, active)
-                    .style_when(move || conflict_focus.is_some_and(|f| f.is_focused()), nav_focus_ring)
                     .on_press(move || {
                         let _ = resolve_conflicts();
                     })
+                    .nav_focus_ring_in_scope(3, 15, true, resolve_conflicts)
             });
             let merge_btn = can_merge.then(|| {
                 action_button(Variant::Primary, Size::Sm, "Merge PR", ActionId::CardPrimary, active)
-                    .style_when(move || merge_focus.is_some_and(|f| f.is_focused()), nav_focus_ring)
                     .on_press(move || {
                         let _ = open_merge();
                     })
+                    .nav_focus_ring_in_scope(3, 10, true, open_merge)
             });
             let status = is_open.then(|| summary_for_rest.with(|s| conflicts(s)));
             let actions = view()
@@ -1265,15 +1304,43 @@ fn merged_offers(host: Host, project: ProjectId, detail: &PullDetail) -> View {
     let asked = asked(host);
     let deleting = project.clone();
     let delete = (detail.branch == BranchLeft::Deletable).then(|| {
+        let deleting_nav = deleting.clone();
         let says =
             move || if asked() == Some(GitHubAct::DeleteBranch) { "Deleting branch\u{2026}" } else { "Delete branch" };
-        button(Variant::Default, Size::Sm, says).disabled(move || asked().is_some()).on_press(move || {
-            act(host, GitHubAct::DeleteBranch, Call::GitHubDeleteBranch { project: deleting.clone(), number })
-        })
+        button(Variant::Default, Size::Sm, says)
+            .disabled(move || asked().is_some())
+            .on_press(move || {
+                act(host, GitHubAct::DeleteBranch, Call::GitHubDeleteBranch { project: deleting.clone(), number })
+            })
+            .nav_focus_in_scope_when(
+                3,
+                10,
+                false,
+                move || asked().is_none(),
+                move || {
+                    act(
+                        host,
+                        GitHubAct::DeleteBranch,
+                        Call::GitHubDeleteBranch { project: deleting_nav.clone(), number },
+                    );
+                    true
+                },
+            )
     });
+    let revert_proj = project.clone();
     let says = move || if asked() == Some(GitHubAct::Revert) { "Reverting\u{2026}" } else { "Revert" };
     let revert = button(Variant::Default, Size::Sm, says)
         .disabled(move || asked().is_some())
-        .on_press(move || act(host, GitHubAct::Revert, Call::GitHubRevert { project: project.clone(), number }));
+        .on_press(move || act(host, GitHubAct::Revert, Call::GitHubRevert { project: project.clone(), number }))
+        .nav_focus_in_scope_when(
+            3,
+            20,
+            false,
+            move || asked().is_none(),
+            move || {
+                act(host, GitHubAct::Revert, Call::GitHubRevert { project: revert_proj.clone(), number });
+                true
+            },
+        );
     view().gap_2p5().child(merged).child(view().flex_row().flex_wrap().gap_2().child(delete).child(revert))
 }

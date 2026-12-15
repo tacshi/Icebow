@@ -2,12 +2,14 @@
 //! inline override picker (so the person can swap model or provider right on the card before
 //! tapping Start), readable prompt preview, and expandable full prompt details.
 
+use std::rc::Rc;
+
 use alton_proto::{AgentOffer, Chosen, ErrandOffer, OptionKind, RequestDetail, active_option_name};
 use nsh_base::theme;
 use nsh_core::prelude::*;
 
 use crate::ui::{
-    button::focus_ring,
+    button::{NavFocusable, focus_ring},
     icons::{Icon, icon, icon_of},
     motion,
     text::{STRONG, Type, label},
@@ -209,6 +211,8 @@ fn choice_chip(
     on_press: impl Fn() + 'static,
 ) -> impl IntoElement {
     let min_h = if tokens::fingers() { tokens::small() } else { 28.0 };
+    let on_press = Rc::new(on_press);
+    let on_press_nav = Rc::clone(&on_press);
     nsh_base::button()
         .flex_row()
         .items_center()
@@ -228,7 +232,11 @@ fn choice_chip(
         .selected(selected)
         .focus_visible(focus_ring)
         .accessibility_label(move || Some(spoken.clone()))
-        .on_press(on_press)
+        .on_press(move || on_press())
+        .nav_focus_in_scope(10, 15, false, move || {
+            on_press_nav();
+            true
+        })
         .child(lead.map(|ic| icon(ic, 13.0)))
         .child(label(move || text.clone(), Type::Micro).font_weight(STRONG))
         .child(when(selected, || icon(Icon::Check, 12.0)))
@@ -399,6 +407,18 @@ pub fn errand_request_body(selection: ErrandSelection, prompt: SharedString, det
                 open.update(|v| *v = !*v);
             }
         })
+        .nav_focus_in_scope_when(
+            10,
+            10,
+            false,
+            move || can_swap,
+            move || {
+                if can_swap {
+                    open.update(|v| *v = !*v);
+                }
+                true
+            },
+        )
         .child(
             view()
                 .flex_row()

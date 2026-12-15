@@ -234,11 +234,21 @@ fn picture_step_button(
     let edge = if glyph == Icon::ChevronLeft { edge.left_0() } else { edge.right_0() };
     let goes = move || to(at.get()).is_some_and(|to| to < count());
     edge.child(when(goes, move || {
-        icon_button(glyph, name).bg(|| theme().card).shadow_lg().on_press(move || {
-            if let Some(to) = to(at.get_untracked()) {
-                go(to);
-            }
-        })
+        let order = if glyph == Icon::ChevronLeft { 10 } else { 20 };
+        icon_button(glyph, name)
+            .bg(|| theme().card)
+            .shadow_lg()
+            .on_press(move || {
+                if let Some(to) = to(at.get_untracked()) {
+                    go(to);
+                }
+            })
+            .nav_focus_in_trap(1, order, false, move || {
+                if let Some(to) = to(at.get_untracked()) {
+                    go(to);
+                }
+                true
+            })
     }))
 }
 
@@ -565,7 +575,6 @@ pub fn pictures(
             |(index, _): &(usize, Shot)| *index,
             page,
         )));
-    let chevrons = picture_chevrons(over, chrome, at, count, go);
     let options = || KeyOptions { when: nsh_core::keymap::When::Always, ..KeyOptions::default() };
     let copied = signal(false);
     let copy_gen = stored(0_u64);
@@ -608,6 +617,7 @@ pub fn pictures(
     let name = move || all().get(at.get()).map(|shot| shot.name.clone()).unwrap_or_default();
     let of = move || SharedString::from(format!("{} of {}", at.get() + 1, count()));
     if !over {
+        let chevrons = picture_chevrons(over, chrome, at, count, go);
         let close = scrim_icon_button(|| Icon::Close, || "Close".into()).test_id("close-picture").on_press(on_back);
         let quote = quote_current
             .map(|quote| scrim_icon_button(|| Icon::Quote, quote_label).test_id("quote-picture").on_press(quote));
@@ -617,34 +627,67 @@ pub fn pictures(
         let bar = mobile_picture_bar(chrome, name, count, of, close, quote, copy, save);
         return mobile_pictures_dialog(strip, chevrons, bar, room, chrome, zoomed, dismissing, tap_gen, on_back);
     }
-    let copy = icon_button_of(copy_glyph, copy_label)
-        .bg(|| theme().card)
-        .shadow_lg()
-        .test_id("copy-picture")
-        .on_press(copy_current);
-    let save = icon_button_of(save_glyph, save_label)
-        .bg(|| theme().card)
-        .shadow_lg()
-        .test_id("save-picture")
-        .on_press(save_current);
-    let quote = quote_current.map(|quote| {
-        icon_button(Icon::Quote, "Quote picture")
-            .bg(|| theme().card)
-            .shadow_lg()
-            .test_id("quote-picture")
-            .on_press(quote)
-    });
-    let close = icon_button(Icon::Close, "Close").bg(|| theme().card).shadow_lg().on_press(on_back);
-    let corner = view()
-        .absolute()
-        .top_2()
-        .right_2()
-        .flex_row()
-        .items_center()
-        .gap_2()
-        .child(quote)
-        .child(copy)
-        .child(save)
-        .child(close);
-    desktop_pictures_dialog(strip, chevrons, name, count, of, corner, on_back)
+    crate::keybindings::focus_scope(
+        crate::keybindings::NavZone::Session,
+        || true,
+        true,
+        Some(std::rc::Rc::new(move || {
+            on_back();
+            true
+        })),
+        move || {
+            let chevrons = picture_chevrons(over, chrome, at, count, go);
+            let copy = icon_button_of(copy_glyph, copy_label)
+                .bg(|| theme().card)
+                .shadow_lg()
+                .test_id("copy-picture")
+                .on_press(copy_current)
+                .nav_focus_in_trap(0, 20, false, move || {
+                    copy_current();
+                    true
+                });
+            let save = icon_button_of(save_glyph, save_label)
+                .bg(|| theme().card)
+                .shadow_lg()
+                .test_id("save-picture")
+                .on_press(save_current)
+                .nav_focus_in_trap(0, 30, false, move || {
+                    save_current();
+                    true
+                });
+            let quote = quote_current.map(|quote| {
+                let quote = std::rc::Rc::new(quote);
+                let quote_nav = std::rc::Rc::clone(&quote);
+                icon_button(Icon::Quote, "Quote picture")
+                    .bg(|| theme().card)
+                    .shadow_lg()
+                    .test_id("quote-picture")
+                    .on_press(move || quote())
+                    .nav_focus_in_trap(0, 10, false, move || {
+                        quote_nav();
+                        true
+                    })
+            });
+            let close = icon_button(Icon::Close, "Close")
+                .bg(|| theme().card)
+                .shadow_lg()
+                .on_press(on_back)
+                .nav_focus_in_trap(0, 40, true, move || {
+                    on_back();
+                    true
+                });
+            let corner = view()
+                .absolute()
+                .top_2()
+                .right_2()
+                .flex_row()
+                .items_center()
+                .gap_2()
+                .child(quote)
+                .child(copy)
+                .child(save)
+                .child(close);
+            desktop_pictures_dialog(strip, chevrons, name, count, of, corner, on_back)
+        },
+    )
 }

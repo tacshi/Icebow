@@ -1898,8 +1898,16 @@ fn escape_ends(on_end: impl Fn() + 'static) -> impl Fn(&str) {
     }
 }
 
-fn stop_searching(on_end: impl Fn() + 'static) -> ButtonElement {
-    small_icon_button(Icon::Close, || "Stop searching".into()).on_press(on_end)
+fn stop_searching(on_end: impl Fn() + Copy + 'static) -> ButtonElement {
+    small_icon_button(Icon::Close, || "Stop searching".into()).on_press(on_end).nav_focus_in_scope(
+        1,
+        50,
+        false,
+        move || {
+            on_end();
+            true
+        },
+    )
 }
 
 /// The field that searches a list, brought by a button: it takes the keyboard as it comes, and its
@@ -2154,6 +2162,11 @@ fn following_with<M>(
                 .on_press(move || {
                     pinned.set(true);
                     list.scroll_to_end(!reduce_motion());
+                })
+                .nav_focus_in_scope(15, 50, false, move || {
+                    pinned.set(true);
+                    list.scroll_to_end(!reduce_motion());
+                    true
                 })
                 .child(hint_on("Scroll to the latest", Placement::Top))
                 .child(when(live, || to_the_end(true)))

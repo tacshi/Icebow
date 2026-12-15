@@ -12,8 +12,8 @@ use crate::{
     host::Host,
     screens::settings,
     ui::{
-        Corner, FolderBrowser, Icon, Ink, Listing, STRONG, Size, Type, Variant, button, corner, gh_meta_pill, hint_on,
-        icon, ink, label, note, pressable,
+        Corner, FolderBrowser, Icon, Ink, Listing, NavFocusable, STRONG, Size, Type, Variant, button, corner,
+        gh_meta_pill, hint_on, icon, ink, label, note, pressable,
     },
 };
 
@@ -176,6 +176,7 @@ where
         let pills = hosts.into_iter().map(move |(id, host_label, host_icon_name)| {
             let id_cmp = id.clone();
             let id_set = id.clone();
+            let id_nav = id;
             let text = SharedString::from(host_label);
             let glyph = host_icon(host_icon_name.as_deref());
             let active = computed(move || chosen_host.with(|cur| cur == &id_cmp));
@@ -191,6 +192,10 @@ where
                 .bg(move || if active.get() { theme().muted } else { theme().card })
                 .hover(|s| s.bg(|| theme().muted.opacity(0.7)))
                 .on_press(move || chosen_host.set(id_set.clone()))
+                .nav_focus_in_scope(1, 10, false, move || {
+                    chosen_host.set(id_nav.clone());
+                    true
+                })
                 .child(view().text_color(|| theme().muted_foreground).child(icon(glyph, 13.0)))
                 .child(label(move || text.clone(), Type::Meta).font_weight(STRONG).text_color(|| theme().foreground))
                 .child(view().size(px(6.0)).rounded_full().bg(|| ink(Ink::Live)))
@@ -219,21 +224,27 @@ where
         let browse_btn = has_browse.then(|| {
             let pick_local = pick_local_folder.clone();
             let remote_open = remote_browser.map(|(_, open_fn)| open_fn);
+            let do_browse = Rc::new(move || {
+                if let Some(ref pick) = pick_local {
+                    pick(cwd_draft);
+                } else if let Some(open_fn) = remote_open {
+                    let opening = !browsing_folders.get_untracked();
+                    browsing_folders.set(opening);
+                    if opening {
+                        let current = cwd_draft.get_untracked();
+                        let trimmed = current.trim();
+                        open_fn((!trimmed.is_empty()).then(|| SharedString::from(trimmed.to_owned())));
+                    }
+                }
+            });
+            let do_browse_nav = Rc::clone(&do_browse);
             button(Variant::Default, btn_size, "Browse\u{2026}")
                 .test_id("rex-new-cwd-browse")
                 .accessibility_label("Choose working folder")
-                .on_press(move || {
-                    if let Some(ref pick) = pick_local {
-                        pick(cwd_draft);
-                    } else if let Some(open_fn) = remote_open {
-                        let opening = !browsing_folders.get_untracked();
-                        browsing_folders.set(opening);
-                        if opening {
-                            let current = cwd_draft.get_untracked();
-                            let trimmed = current.trim();
-                            open_fn((!trimmed.is_empty()).then(|| SharedString::from(trimmed.to_owned())));
-                        }
-                    }
+                .on_press(move || do_browse())
+                .nav_focus_in_scope(2, 10, false, move || {
+                    do_browse_nav();
+                    true
                 })
         });
         view()
@@ -269,6 +280,7 @@ where
         let pills = folders.into_iter().enumerate().map(move |(idx, folder)| {
             let path_cmp = folder.path.clone();
             let path_set = folder.path.clone();
+            let path_nav = folder.path;
             let chip_name = SharedString::from(folder.name);
             let tip_path = SharedString::from(folder.display);
             let active = computed(move || cwd_draft.with(|cur| cur.trim() == path_cmp));
@@ -288,6 +300,12 @@ where
                     let already = cwd_draft.with_untracked(|cur| cur.trim() == path_set);
                     cwd_draft.set(if already { String::new() } else { path_set.clone() });
                     browsing_folders.set(false);
+                })
+                .nav_focus_in_scope(3, 10 + (idx.min(99) as u16), false, move || {
+                    let already = cwd_draft.with_untracked(|cur| cur.trim() == path_nav);
+                    cwd_draft.set(if already { String::new() } else { path_nav.clone() });
+                    browsing_folders.set(false);
+                    true
                 })
                 .child(view().text_color(|| theme().muted_foreground).child(icon(Icon::Folder, 13.0)))
                 .child(
@@ -372,22 +390,40 @@ where
                         .justify_end()
                         .gap_2()
                         .pt_2()
-                        .child(
+                        .child({
+                            let on_cancel_nav = on_cancel.clone();
                             button(Variant::Default, btn_size, "Cancel")
                                 .test_id("rex-new-cancel")
                                 .disabled(move || starting)
-                                .on_press(on_cancel),
-                        )
-                        .child(
-                            button(
-                                Variant::Primary,
-                                btn_size,
-                                if starting { "Starting\u{2026}" } else { "Start pane" },
-                            )
-                            .test_id("rex-new-submit")
-                            .disabled(move || starting || chosen_host.with(|h| h.is_empty()))
-                            .on_press(submit_action),
-                        ),
+                                .on_press(on_cancel)
+                                .nav_focus_in_scope_when(
+                                    5,
+                                    10,
+                                    false,
+                                    move || !starting,
+                                    move || {
+                                        on_cancel_nav();
+                                        true
+                                    },
+                                )
+                        })
+                        .child({
+                            let submit_nav = submit_action.clone();
+                            button(Variant::Primary, btn_size, if starting { "Starting\u{2026}" } else { "Start pane" })
+                                .test_id("rex-new-submit")
+                                .disabled(move || starting || chosen_host.with(|h| h.is_empty()))
+                                .on_press(submit_action)
+                                .nav_focus_in_scope_when(
+                                    5,
+                                    20,
+                                    true,
+                                    move || !starting && !chosen_host.with(|h| h.is_empty()),
+                                    move || {
+                                        submit_nav();
+                                        true
+                                    },
+                                )
+                        }),
                 ),
         ),
     )

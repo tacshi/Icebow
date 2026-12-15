@@ -31,7 +31,8 @@ use crate::{
     host::Host,
     screens::terminal::keys,
     ui::{
-        Corner, INSTANT, Icon, Ink, STRONG, Size, Type, Variant, button, corner, icon, ink, label, pager_page_stride,
+        Corner, INSTANT, Icon, Ink, NavFocusable, STRONG, Size, Type, Variant, button, corner, icon, ink, label,
+        pager_page_stride,
     },
 };
 
@@ -680,16 +681,27 @@ fn rex_split_pane(
                         .number_of_lines(1_u32)
                         .text_color(|| theme().destructive),
                 )
-                .child(button(Variant::Default, if is_desktop() { Size::Xs } else { Size::Sm }, "Reconnect").on_press(
-                    move || {
-                        host.rex_refresh_stream(
-                            retry_key.0.clone(),
-                            retry_key.1.clone(),
-                            retry_key.2.clone(),
-                            Some(DEFAULT_READ_LINES),
-                        );
-                    },
-                )),
+                .child({
+                    let retry_key_nav = retry_key.clone();
+                    button(Variant::Default, if is_desktop() { Size::Xs } else { Size::Sm }, "Reconnect")
+                        .on_press(move || {
+                            host.rex_refresh_stream(
+                                retry_key.0.clone(),
+                                retry_key.1.clone(),
+                                retry_key.2.clone(),
+                                Some(DEFAULT_READ_LINES),
+                            );
+                        })
+                        .nav_focus_in_scope(1, 20, false, move || {
+                            host.rex_refresh_stream(
+                                retry_key_nav.0.clone(),
+                                retry_key_nav.1.clone(),
+                                retry_key_nav.2.clone(),
+                                Some(DEFAULT_READ_LINES),
+                            );
+                            true
+                        })
+                }),
         )
     });
 

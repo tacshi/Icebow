@@ -202,79 +202,90 @@ pub(crate) trait NavFocusable: Sized {
             self
         }
     }
+
+    /// Same as [`Self::nav_focus_in_scope`], drawing an outer `Ink::Live` focus ring suited to
+    /// toggle switches and filled primary buttons.
+    fn nav_focus_ring_in_scope(
+        self,
+        row: u8,
+        order: u16,
+        preferred: bool,
+        on_activate: impl Fn() -> bool + 'static,
+    ) -> Self {
+        self.nav_focus_ring_in_scope_when(row, order, preferred, || true, on_activate)
+    }
+
+    /// Same as [`Self::nav_focus_in_scope_when`], drawing an outer `Ink::Live` focus ring
+    /// suited to toggle switches and filled primary buttons.
+    fn nav_focus_ring_in_scope_when(
+        self,
+        row: u8,
+        order: u16,
+        preferred: bool,
+        enabled: impl Fn() -> bool + 'static,
+        on_activate: impl Fn() -> bool + 'static,
+    ) -> Self {
+        if let Some(scope) = crate::keybindings::current_focus_scope() {
+            self.nav_focus_ring_scoped_when(scope.zone, row, order, preferred, enabled, on_activate)
+        } else {
+            self
+        }
+    }
+}
+
+macro_rules! impl_nav_focus_method {
+    ($name:ident, $style:ident) => {
+        fn $name(
+            self,
+            fallback_zone: crate::keybindings::NavZone,
+            row: u8,
+            order: u16,
+            preferred: bool,
+            enabled: impl Fn() -> bool + 'static,
+            on_activate: impl Fn() -> bool + 'static,
+        ) -> Self {
+            if !is_desktop() {
+                return self;
+            }
+            let Some(kb) = current_keybindings() else {
+                return self;
+            };
+            let el = element_ref();
+            let handle = kb.nav().register_focus_scoped_when(
+                fallback_zone,
+                row,
+                order,
+                preferred,
+                Some(el),
+                enabled,
+                on_activate,
+            );
+            handle.measure_now();
+            self.element_ref(&el)
+                .on_layout(move |_: &Bounds<Points>| handle.measure_now())
+                .style_when(move || handle.is_focused(), $style)
+        }
+    };
 }
 
 macro_rules! impl_nav_focusable {
     ($($elem:ty),+ $(,)?) => {
         $(
             impl NavFocusable for $elem {
-                fn nav_focus_scoped_when(
-                    self,
-                    fallback_zone: crate::keybindings::NavZone,
-                    row: u8,
-                    order: u16,
-                    preferred: bool,
-                    enabled: impl Fn() -> bool + 'static,
-                    on_activate: impl Fn() -> bool + 'static,
-                ) -> Self {
-                    if !is_desktop() {
-                        return self;
-                    }
-                    let Some(kb) = current_keybindings() else {
-                        return self;
-                    };
-                    let el = element_ref();
-                    let handle = kb.nav().register_focus_scoped_when(
-                        fallback_zone,
-                        row,
-                        order,
-                        preferred,
-                        Some(el),
-                        enabled,
-                        on_activate,
-                    );
-                    handle.measure_now();
-                    self.element_ref(&el)
-                        .on_layout(move |_: &Bounds<Points>| handle.measure_now())
-                        .style_when(move || handle.is_focused(), nav_focus_surface)
-                }
-
-                fn nav_focus_ring_scoped_when(
-                    self,
-                    fallback_zone: crate::keybindings::NavZone,
-                    row: u8,
-                    order: u16,
-                    preferred: bool,
-                    enabled: impl Fn() -> bool + 'static,
-                    on_activate: impl Fn() -> bool + 'static,
-                ) -> Self {
-                    if !is_desktop() {
-                        return self;
-                    }
-                    let Some(kb) = current_keybindings() else {
-                        return self;
-                    };
-                    let el = element_ref();
-                    let handle = kb.nav().register_focus_scoped_when(
-                        fallback_zone,
-                        row,
-                        order,
-                        preferred,
-                        Some(el),
-                        enabled,
-                        on_activate,
-                    );
-                    handle.measure_now();
-                    self.element_ref(&el)
-                        .on_layout(move |_: &Bounds<Points>| handle.measure_now())
-                        .style_when(move || handle.is_focused(), nav_focus_ring)
-                }
+                impl_nav_focus_method!(nav_focus_scoped_when, nav_focus_surface);
+                impl_nav_focus_method!(nav_focus_ring_scoped_when, nav_focus_ring);
             }
         )+
     };
 }
 
-impl_nav_focusable!(ButtonElement, nsh_base::TabElement, nsh_base::SwitchElement);
+impl_nav_focusable!(
+    ButtonElement,
+    nsh_base::TabElement,
+    nsh_base::SwitchElement,
+    nsh_base::CheckboxElement,
+    nsh_base::LinkElement,
+);
 
 pub(super) fn mobile_hit_slop(height: f32, target: f32) -> EdgeInsets {
     let reach = ((target - height) / 2.0).max(0.0);
@@ -845,7 +856,7 @@ pub fn update_button(stands: impl Fn() -> Updates + 'static, on_press: impl Fn()
                         .text_color(|| theme().foreground)
                     })
                     .on_press(on_press)
-                    .nav_focus_scoped(crate::keybindings::NavZone::Sidebar, 3, 30, false, move || {
+                    .nav_focus_scoped(crate::keybindings::NavZone::Sidebar, 30, 30, false, move || {
                         on_press();
                         true
                     })
@@ -871,7 +882,7 @@ pub fn update_button(stands: impl Fn() -> Updates + 'static, on_press: impl Fn()
                 .focus_visible(focus_ring)
                 .accessibility_label(|| Some(SharedString::from("Install updates")))
                 .on_press(on_press)
-                .nav_focus_scoped(crate::keybindings::NavZone::Sidebar, 3, 30, false, move || {
+                .nav_focus_scoped(crate::keybindings::NavZone::Sidebar, 30, 30, false, move || {
                     on_press();
                     true
                 })

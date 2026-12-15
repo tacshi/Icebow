@@ -1,7 +1,7 @@
 //! Settings → Network: reachability (public relays, Tailscale, local network, own relay),
 //! incoming and outgoing localhost previews, and outbound proxy (with collapsible custom editor).
 
-use std::time::Duration;
+use std::{rc::Rc, time::Duration};
 
 use alton_proto::{
     DEFAULT_REX_PORT, EmbeddedTailscaleState, EmbeddedTailscaleStatus, HostSettings, ProxyMode, ProxySettings,
@@ -13,11 +13,12 @@ use nsh_core::prelude::*;
 use crate::{
     desk::Desk,
     host::Host,
+    keybindings::{NavZone, focus_scope},
     screens::settings::own_relay::own_relay_panel,
     ui::{
-        Corner, Icon, Ink, STRONG, SegmentedStyle, Size, Type, Variant, Way, animate_popover, button, corner, group_of,
-        icon, ink, is_safe_http_url, label, note, pressable, row_button, rule, segmented, setting, setting_with_status,
-        small_icon_button, spaced, system_menu, toggle, ways,
+        Corner, Icon, Ink, NavFocusable, STRONG, SegmentedStyle, Size, Type, Variant, Way, animate_popover, button,
+        corner, group_of, icon, ink, is_safe_http_url, label, note, pressable, row_button, rule, segmented, setting,
+        setting_with_status, small_icon_button, spaced, system_menu, toggle, ways,
     },
 };
 
@@ -437,11 +438,31 @@ fn embedded_tailscale_panel(
                         .disabled(is_busy)
                         .accessibility_label(|| Some("Use built-in Tailscale".into()))
                         .on_press(start_login)
+                        .nav_focus_in_trap_when(
+                            2,
+                            11,
+                            false,
+                            move || !is_busy(),
+                            move || {
+                                start_login();
+                                true
+                            },
+                        )
                 } else {
                     button(Variant::Primary, Size::Sm, primary_label)
                         .disabled(is_busy)
                         .accessibility_label(|| Some("Sign in to built-in Tailscale".into()))
                         .on_press(start_login)
+                        .nav_focus_in_trap_when(
+                            2,
+                            11,
+                            false,
+                            move || !is_busy(),
+                            move || {
+                                start_login();
+                                true
+                            },
+                        )
                 };
                 let adv = row_button(
                     move || SharedString::from(if show_advanced.get() { "Hide options" } else { "Advanced" }),
@@ -449,7 +470,17 @@ fn embedded_tailscale_panel(
                 )
                 .disabled(is_busy)
                 .accessibility_label(|| Some("Advanced built-in Tailscale options".into()))
-                .on_press(toggle_advanced);
+                .on_press(toggle_advanced)
+                .nav_focus_in_trap_when(
+                    2,
+                    10,
+                    false,
+                    move || !is_busy(),
+                    move || {
+                        toggle_advanced();
+                        true
+                    },
+                );
                 return row.child(adv).child(primary);
             }
             match emb.state {
@@ -457,17 +488,39 @@ fn embedded_tailscale_panel(
                     row_button("Cancel", false)
                         .disabled(is_busy)
                         .accessibility_label(|| Some("Cancel built-in Tailscale startup".into()))
-                        .on_press(move || do_toggle(false)),
+                        .on_press(move || do_toggle(false))
+                        .nav_focus_in_trap_when(
+                            2,
+                            10,
+                            false,
+                            move || !is_busy(),
+                            move || {
+                                do_toggle(false);
+                                true
+                            },
+                        ),
                 ),
                 EmbeddedTailscaleState::NeedsLogin => {
                     let safe_url = emb.auth_url.clone().filter(|u| is_safe_http_url(u));
                     let open_btn = safe_url.clone().map(|url| {
+                        let url_nav = url.clone();
                         button(Variant::Primary, Size::Sm, "Open sign-in")
                             .disabled(is_busy)
                             .accessibility_label(|| Some("Open Tailscale sign-in page".into()))
                             .on_press(move || drop(open_url(url.clone())))
+                            .nav_focus_in_trap_when(
+                                2,
+                                12,
+                                false,
+                                move || !is_busy(),
+                                move || {
+                                    drop(open_url(url_nav.clone()));
+                                    true
+                                },
+                            )
                     });
                     let copy_btn = safe_url.map(|url| {
+                        let url_nav = url.clone();
                         row_button(
                             move || SharedString::from(if copied_link.get() { "Copied" } else { "Copy link" }),
                             false,
@@ -479,11 +532,33 @@ fn embedded_tailscale_panel(
                             copied_link.set(true);
                             set_timeout(Duration::from_secs(2), move || copied_link.set(false));
                         })
+                        .nav_focus_in_trap_when(
+                            2,
+                            11,
+                            false,
+                            move || !is_busy(),
+                            move || {
+                                drop(set_clipboard_text(url_nav.clone()));
+                                copied_link.set(true);
+                                set_timeout(Duration::from_secs(2), move || copied_link.set(false));
+                                true
+                            },
+                        )
                     });
                     let cancel_btn = row_button("Cancel", false)
                         .disabled(is_busy)
                         .accessibility_label(|| Some("Cancel built-in Tailscale sign-in".into()))
-                        .on_press(move || do_toggle(false));
+                        .on_press(move || do_toggle(false))
+                        .nav_focus_in_trap_when(
+                            2,
+                            10,
+                            false,
+                            move || !is_busy(),
+                            move || {
+                                do_toggle(false);
+                                true
+                            },
+                        );
                     row.child(cancel_btn).child(copy_btn).child(open_btn)
                 }
                 EmbeddedTailscaleState::Running => {
@@ -492,11 +567,31 @@ fn embedded_tailscale_panel(
                             .disabled(is_busy)
                             .accessibility_label(|| Some("Switch back to system Tailscale app".into()))
                             .on_press(move || do_toggle(false))
+                            .nav_focus_in_trap_when(
+                                2,
+                                10,
+                                false,
+                                move || !is_busy(),
+                                move || {
+                                    do_toggle(false);
+                                    true
+                                },
+                            )
                     });
                     let sign_out = row_button("Sign out", true)
                         .disabled(is_busy)
                         .accessibility_label(|| Some("Sign out of built-in Tailscale".into()))
-                        .on_press(do_logout);
+                        .on_press(do_logout)
+                        .nav_focus_in_trap_when(
+                            2,
+                            11,
+                            false,
+                            move || !is_busy(),
+                            move || {
+                                do_logout();
+                                true
+                            },
+                        );
                     row.child(use_sys).child(sign_out)
                 }
                 EmbeddedTailscaleState::NeedsMachineAuth | EmbeddedTailscaleState::Error => {
@@ -508,15 +603,45 @@ fn embedded_tailscale_panel(
                         .disabled(is_busy)
                         .accessibility_label(|| Some("Advanced built-in Tailscale options".into()))
                         .on_press(toggle_advanced)
+                        .nav_focus_in_trap_when(
+                            2,
+                            10,
+                            false,
+                            move || !is_busy(),
+                            move || {
+                                toggle_advanced();
+                                true
+                            },
+                        )
                     });
                     let retry = row_button("Retry", false)
                         .disabled(is_busy)
                         .accessibility_label(|| Some("Retry built-in Tailscale sign-in".into()))
-                        .on_press(start_login);
+                        .on_press(start_login)
+                        .nav_focus_in_trap_when(
+                            2,
+                            11,
+                            false,
+                            move || !is_busy(),
+                            move || {
+                                start_login();
+                                true
+                            },
+                        );
                     let sign_out = row_button("Sign out", true)
                         .disabled(is_busy)
                         .accessibility_label(|| Some("Sign out of built-in Tailscale".into()))
-                        .on_press(do_logout);
+                        .on_press(do_logout)
+                        .nav_focus_in_trap_when(
+                            2,
+                            12,
+                            false,
+                            move || !is_busy(),
+                            move || {
+                                do_logout();
+                                true
+                            },
+                        );
                     row.child(adv).child(retry).child(sign_out)
                 }
                 EmbeddedTailscaleState::Off | EmbeddedTailscaleState::Stopped => row,
@@ -598,15 +723,40 @@ fn embedded_tailscale_panel(
                             .items_center()
                             .justify_end()
                             .gap_2()
-                            .child(row_button("Cancel", false).disabled(is_busy).on_press(move || {
-                                show_advanced.set(false);
-                                reset_drafts();
-                            }))
+                            .child(
+                                row_button("Cancel", false)
+                                    .disabled(is_busy)
+                                    .on_press(move || {
+                                        show_advanced.set(false);
+                                        reset_drafts();
+                                    })
+                                    .nav_focus_in_trap_when(
+                                        2,
+                                        20,
+                                        false,
+                                        move || !is_busy(),
+                                        move || {
+                                            show_advanced.set(false);
+                                            reset_drafts();
+                                            true
+                                        },
+                                    ),
+                            )
                             .child(
                                 button(Variant::Primary, Size::Sm, "Connect")
                                     .disabled(is_busy)
                                     .accessibility_label(|| Some("Connect built-in Tailscale with options".into()))
-                                    .on_press(start_login),
+                                    .on_press(start_login)
+                                    .nav_focus_in_trap_when(
+                                        2,
+                                        21,
+                                        false,
+                                        move || !is_busy(),
+                                        move || {
+                                            start_login();
+                                            true
+                                        },
+                                    ),
                             ),
                     ),
             )
@@ -806,13 +956,23 @@ pub(super) fn proxy_mode_controls(
             view().self_start().child(
                 row_button("Edit", false)
                     .accessibility_label(|| Some("Edit proxy settings".into()))
-                    .on_press(open_editor),
+                    .on_press(open_editor)
+                    .nav_focus_in_trap(2, 35, false, move || {
+                        open_editor();
+                        true
+                    }),
             )
         });
         view().w_full().gap_2().child(mode_control).child(edit_row)
     } else {
         let edit_btn = when(can_edit, move || {
-            row_button("Edit", false).accessibility_label(|| Some("Edit proxy settings".into())).on_press(open_editor)
+            row_button("Edit", false)
+                .accessibility_label(|| Some("Edit proxy settings".into()))
+                .on_press(open_editor)
+                .nav_focus_in_trap(2, 35, false, move || {
+                    open_editor();
+                    true
+                })
         });
         view().flex_row().items_center().gap_2().child(mode_control).child(edit_btn)
     }
@@ -993,13 +1153,22 @@ pub(super) fn proxy_group(desk: Desk) -> impl IntoElement {
         let cancel_btn = when(
             move || editing_custom.get(),
             move || {
-                row_button("Cancel", false).on_press(move || {
-                    let current = proxy_settings(desk);
-                    draft_url.set(current.url);
-                    draft_no_proxy.set(current.no_proxy);
-                    save_error.set(None);
-                    editing_custom.set(false);
-                })
+                row_button("Cancel", false)
+                    .on_press(move || {
+                        let current = proxy_settings(desk);
+                        draft_url.set(current.url);
+                        draft_no_proxy.set(current.no_proxy);
+                        save_error.set(None);
+                        editing_custom.set(false);
+                    })
+                    .nav_focus_in_trap(2, 40, false, move || {
+                        let current = proxy_settings(desk);
+                        draft_url.set(current.url);
+                        draft_no_proxy.set(current.no_proxy);
+                        save_error.set(None);
+                        editing_custom.set(false);
+                        true
+                    })
             },
         );
 
@@ -1040,7 +1209,11 @@ pub(super) fn proxy_group(desk: Desk) -> impl IntoElement {
                             .child(
                                 button(Variant::Primary, Size::Sm, "Save")
                                     .disabled(move || !can_save())
-                                    .on_press(save_custom),
+                                    .on_press(save_custom)
+                                    .nav_focus_in_trap_when(2, 41, false, can_save, move || {
+                                        save_custom();
+                                        true
+                                    }),
                             ),
                     ),
             )
@@ -1200,101 +1373,139 @@ fn rex_server_menu(
 
     let open = signal(false);
     let menu_a11y = stored(SharedString::from(menu_a11y));
-    let trigger =
-        small_icon_button(Icon::More, move || menu_a11y.get()).test_id("rex-host-menu").selected(move || open.get());
+    let trigger = small_icon_button(Icon::More, move || menu_a11y.get())
+        .test_id("rex-host-menu")
+        .selected(move || open.get())
+        .nav_focus_in_trap(2, 60, false, move || {
+            open.update(|o| *o = !*o);
+            true
+        });
 
-    let toggle_item = pressable()
-        .w_full()
-        .flex_row()
-        .items_center()
-        .gap_2()
-        .px_2p5()
-        .py_1p5()
-        .rounded(|| corner(Corner::Small))
-        .text_color(|| theme().foreground)
-        .hover(|s| s.bg(|| theme().muted))
-        .test_id("rex-host-toggle")
-        .on_press(move || {
+    let menu_body = focus_scope(
+        NavZone::Session,
+        move || open.get(),
+        true,
+        Some(Rc::new(move || {
             open.set(false);
-            on_toggle_enabled(!enabled);
-        })
-        .child(icon(Icon::Plug, 14.0))
-        .child(label(toggle_caption, Type::Step));
+            true
+        })),
+        move || {
+            let toggle_item = pressable()
+                .w_full()
+                .flex_row()
+                .items_center()
+                .gap_2()
+                .px_2p5()
+                .py_1p5()
+                .rounded(|| corner(Corner::Small))
+                .text_color(|| theme().foreground)
+                .hover(|s| s.bg(|| theme().muted))
+                .test_id("rex-host-toggle")
+                .on_press(move || {
+                    open.set(false);
+                    on_toggle_enabled(!enabled);
+                })
+                .nav_focus_in_trap(0, 10, true, move || {
+                    open.set(false);
+                    on_toggle_enabled(!enabled);
+                    true
+                })
+                .child(icon(Icon::Plug, 14.0))
+                .child(label(toggle_caption, Type::Step));
 
-    let copy_cli_item = cli_command.map(|cmd| {
-        pressable()
-            .w_full()
-            .flex_row()
-            .items_center()
-            .gap_2()
-            .px_2p5()
-            .py_1p5()
-            .rounded(|| corner(Corner::Small))
-            .text_color(|| theme().foreground)
-            .hover(|s| s.bg(|| theme().muted))
-            .test_id("rex-host-copy-cli")
-            .on_press(move || {
-                open.set(false);
-                drop(set_clipboard_text(cmd.clone()));
-            })
-            .child(icon(Icon::Copy, 14.0))
-            .child(label("Copy agent CLI command", Type::Step))
-    });
+            let copy_cli_item = cli_command.map(|cmd| {
+                let cmd_nav = cmd.clone();
+                pressable()
+                    .w_full()
+                    .flex_row()
+                    .items_center()
+                    .gap_2()
+                    .px_2p5()
+                    .py_1p5()
+                    .rounded(|| corner(Corner::Small))
+                    .text_color(|| theme().foreground)
+                    .hover(|s| s.bg(|| theme().muted))
+                    .test_id("rex-host-copy-cli")
+                    .on_press(move || {
+                        open.set(false);
+                        drop(set_clipboard_text(cmd.clone()));
+                    })
+                    .nav_focus_in_trap(1, 10, false, move || {
+                        open.set(false);
+                        drop(set_clipboard_text(cmd_nav.clone()));
+                        true
+                    })
+                    .child(icon(Icon::Copy, 14.0))
+                    .child(label("Copy agent CLI command", Type::Step))
+            });
 
-    let copy_mcp_item = mcp_config.map(|cfg| {
-        pressable()
-            .w_full()
-            .flex_row()
-            .items_center()
-            .gap_2()
-            .px_2p5()
-            .py_1p5()
-            .rounded(|| corner(Corner::Small))
-            .text_color(|| theme().foreground)
-            .hover(|s| s.bg(|| theme().muted))
-            .test_id("rex-host-copy-mcp")
-            .on_press(move || {
-                open.set(false);
-                drop(set_clipboard_text(cfg.clone()));
-            })
-            .child(icon(Icon::Copy, 14.0))
-            .child(label("Copy MCP server config", Type::Step))
-    });
+            let copy_mcp_item = mcp_config.map(|cfg| {
+                let cfg_nav = cfg.clone();
+                pressable()
+                    .w_full()
+                    .flex_row()
+                    .items_center()
+                    .gap_2()
+                    .px_2p5()
+                    .py_1p5()
+                    .rounded(|| corner(Corner::Small))
+                    .text_color(|| theme().foreground)
+                    .hover(|s| s.bg(|| theme().muted))
+                    .test_id("rex-host-copy-mcp")
+                    .on_press(move || {
+                        open.set(false);
+                        drop(set_clipboard_text(cfg.clone()));
+                    })
+                    .nav_focus_in_trap(2, 10, false, move || {
+                        open.set(false);
+                        drop(set_clipboard_text(cfg_nav.clone()));
+                        true
+                    })
+                    .child(icon(Icon::Copy, 14.0))
+                    .child(label("Copy MCP server config", Type::Step))
+            });
 
-    let remove_section = can_remove.then(|| {
-        let remove_item = pressable()
-            .w_full()
-            .flex_row()
-            .items_center()
-            .gap_2()
-            .px_2p5()
-            .py_1p5()
-            .rounded(|| corner(Corner::Small))
-            .text_color(|| theme().destructive)
-            .hover(|s| s.bg(|| theme().muted))
-            .test_id("rex-host-remove")
-            .on_press(move || {
-                open.set(false);
-                on_remove();
-            })
-            .child(icon(Icon::Close, 14.0))
-            .child(label("Remove server", Type::Step).font_weight(STRONG));
-        view().child(view().my_0p5().child(rule())).child(remove_item)
-    });
+            let remove_section = can_remove.then(|| {
+                let remove_item = pressable()
+                    .w_full()
+                    .flex_row()
+                    .items_center()
+                    .gap_2()
+                    .px_2p5()
+                    .py_1p5()
+                    .rounded(|| corner(Corner::Small))
+                    .text_color(|| theme().destructive)
+                    .hover(|s| s.bg(|| theme().muted))
+                    .test_id("rex-host-remove")
+                    .on_press(move || {
+                        open.set(false);
+                        on_remove();
+                    })
+                    .nav_focus_in_trap(3, 10, false, move || {
+                        open.set(false);
+                        on_remove();
+                        true
+                    })
+                    .child(icon(Icon::Close, 14.0))
+                    .child(label("Remove server", Type::Step).font_weight(STRONG));
+                view().child(view().my_0p5().child(rule())).child(remove_item)
+            });
 
-    let menu_body = view()
-        .w(px(210.0))
-        .p_1()
-        .gap_0p5()
-        .rounded(|| corner(Corner::Medium))
-        .border_1()
-        .border_color(|| theme().border)
-        .bg(|| theme().card)
-        .shadow_lg()
-        .child(toggle_item)
-        .child(copy_cli_item)
-        .child(copy_mcp_item)
-        .child(remove_section);
+            view()
+                .w(px(210.0))
+                .p_1()
+                .gap_0p5()
+                .rounded(|| corner(Corner::Medium))
+                .border_1()
+                .border_color(|| theme().border)
+                .bg(|| theme().card)
+                .shadow_lg()
+                .child(toggle_item)
+                .child(copy_cli_item)
+                .child(copy_mcp_item)
+                .child(remove_section)
+        },
+    );
 
     animate_popover(
         popover()
@@ -1409,22 +1620,33 @@ fn rex_group(desk: Desk, own: Host) -> impl IntoElement {
 
     let header_row = dynamic(move || {
         let stacked = crate::ui::compact();
+        let toggle_add = move || {
+            if show_add.get_untracked() {
+                show_add.set(false);
+                reset_form();
+            } else {
+                form_error.set(None);
+                show_add.set(true);
+                if untracked(tsnet_running) {
+                    own.refresh_rex_tailnet_peers();
+                }
+            }
+        };
         let add_btn = row_button(move || SharedString::from(if show_add.get() { "Close" } else { "+ Add" }), false)
             .test_id("rex-add-server")
             .disabled(move || remote_host && !own.connected())
             .accessibility_label(|| Some("Add a Rex server over built-in Tailscale".into()))
-            .on_press(move || {
-                if show_add.get_untracked() {
-                    show_add.set(false);
-                    reset_form();
-                } else {
-                    form_error.set(None);
-                    show_add.set(true);
-                    if untracked(tsnet_running) {
-                        own.refresh_rex_tailnet_peers();
-                    }
-                }
-            });
+            .on_press(toggle_add)
+            .nav_focus_in_trap_when(
+                2,
+                51,
+                false,
+                move || !remote_host || own.connected(),
+                move || {
+                    toggle_add();
+                    true
+                },
+            );
         let open_rex_btn = when(
             move || !rex_hosts().is_empty(),
             move || {
@@ -1435,6 +1657,16 @@ fn rex_group(desk: Desk, own: Host) -> impl IntoElement {
                     .on_press(move || {
                         desk.request_rex(Some(own));
                     })
+                    .nav_focus_in_trap_when(
+                        2,
+                        50,
+                        false,
+                        move || !remote_host || own.connected(),
+                        move || {
+                            desk.request_rex(Some(own));
+                            true
+                        },
+                    )
             },
         );
         let controls = view().flex_row().flex_wrap().items_center().gap_2().child(open_rex_btn).child(add_btn);
@@ -1523,6 +1755,8 @@ fn rex_group(desk: Desk, own: Host) -> impl IntoElement {
                             format!("{} (offline)", peer.hostname)
                         });
                         let a11y = format!("Connect Rex server {peer_label}");
+                        let peer_label_nav = peer_label.clone();
+                        let target_host_nav = target_host.clone();
                         chips =
                             chips.child(
                                 pressable()
@@ -1542,6 +1776,13 @@ fn rex_group(desk: Desk, own: Host) -> impl IntoElement {
                                         show_add.set(false);
                                         reset_form();
                                         own.rex_add_host(Some(peer_label.clone()), target_host.clone(), None);
+                                    })
+                                    .nav_focus_in_trap(2, 55, false, move || {
+                                        form_error.set(None);
+                                        show_add.set(false);
+                                        reset_form();
+                                        own.rex_add_host(Some(peer_label_nav.clone()), target_host_nav.clone(), None);
+                                        true
                                     })
                                     .child(view().size(px(6.0)).rounded_full().bg(move || {
                                         if online { ink(Ink::Live) } else { theme().muted_foreground.opacity(0.45) }
@@ -1579,7 +1820,17 @@ fn rex_group(desk: Desk, own: Host) -> impl IntoElement {
                                 )
                                 .disabled(move || own.rex_peers_loading())
                                 .accessibility_label(|| Some("Refresh Tailscale peers".into()))
-                                .on_press(move || own.refresh_rex_tailnet_peers()),
+                                .on_press(move || own.refresh_rex_tailnet_peers())
+                                .nav_focus_in_trap_when(
+                                    2,
+                                    54,
+                                    false,
+                                    move || !own.rex_peers_loading(),
+                                    move || {
+                                        own.refresh_rex_tailnet_peers();
+                                        true
+                                    },
+                                ),
                             ),
                     )
                     .child(peers_view)
@@ -1588,7 +1839,11 @@ fn rex_group(desk: Desk, own: Host) -> impl IntoElement {
             let connect_btn = button(Variant::Primary, Size::Sm, "Connect")
                 .test_id("rex-connect-submit")
                 .accessibility_label(|| Some("Add and connect Rex server".into()))
-                .on_press(submit_add);
+                .on_press(submit_add)
+                .nav_focus_in_trap(2, 56, false, move || {
+                    submit_add();
+                    true
+                });
 
             let host_row = if crate::ui::compact() {
                 view().gap_2().child(host_input).child(view().flex_row().justify_end().child(connect_btn))
@@ -1611,6 +1866,10 @@ fn rex_group(desk: Desk, own: Host) -> impl IntoElement {
                 .test_id("rex-advanced-toggle")
                 .accessibility_label(|| Some("Toggle optional label and port fields".into()))
                 .on_press(move || show_advanced.set(!show_advanced.get_untracked()))
+                .nav_focus_in_trap(2, 57, false, move || {
+                    show_advanced.set(!show_advanced.get_untracked());
+                    true
+                })
                 .child(dynamic(move || {
                     icon(if show_advanced.get() { Icon::ChevronDown } else { Icon::ChevronRight }, 13.0)
                 }))

@@ -2,17 +2,22 @@
 //! `@provider`: `[Model ▾]` (with Effort tucked inside its popover) and `[Read-only ▾]` (with
 //! Context mode tucked inside its popover).
 
+use std::rc::Rc;
+
 use alton_proto::{SidecarAccess, SidecarContextMode};
 use nsh_base::{MenuButtonItem, PopoverEvent, popover, theme};
 use nsh_core::prelude::*;
 
 use super::menu::{card, heading, row, tick};
-use crate::ui::{
-    button::system_menu,
-    chip::sidecar_option_chip,
-    icons::{Icon, icon, icon_of},
-    text::{STRONG, Type, label},
-    tokens::{self, Ink},
+use crate::{
+    keybindings::{NavZone, focus_scope},
+    ui::{
+        button::{NavFocusable, system_menu},
+        chip::sidecar_option_chip,
+        icons::{Icon, icon, icon_of},
+        text::{STRONG, Type, label},
+        tokens::{self, Ink},
+    },
 };
 
 const CARD_W: f32 = 248.0;
@@ -220,10 +225,17 @@ fn build_model_picker(
     }
 
     let listed = signal(false);
-    let chip = sidecar_option_chip(model_label, spoken, move || listed.get()).test_id("sidecar-model-chip");
+    let chip = sidecar_option_chip(model_label, spoken, move || listed.get())
+        .test_id("sidecar-model-chip")
+        .nav_focus_scoped(NavZone::Session, 1, 60, false, move || {
+            listed.update(|open| *open = !*open);
+            true
+        });
     let option_row = move |choice: ReadSignal<SidecarOptionChoice>, is_effort: bool| {
         let key = choice.with_untracked(|c| c.key.clone());
+        let key_nav = key.clone();
         let chosen = move || choice.with(|c| c.chosen);
+        let initial_chosen = untracked(chosen);
         let name = move || choice.with(|c| c.name.clone());
         let about = move || choice.with(|c| c.about.clone());
         let spoken_row = move || {
@@ -244,6 +256,22 @@ fn build_model_picker(
                     on_pick_model(picked);
                 }
             })
+            .nav_focus_scoped(
+                NavZone::Session,
+                if is_effort { 1 } else { 0 },
+                0,
+                !is_effort && initial_chosen,
+                move || {
+                    listed.set(false);
+                    let picked = (!key_nav.is_empty()).then_some(key_nav.as_str());
+                    if is_effort {
+                        on_pick_effort(picked);
+                    } else {
+                        on_pick_model(picked);
+                    }
+                    true
+                },
+            )
             .child(
                 view()
                     .flex_1()
@@ -308,7 +336,16 @@ fn build_model_picker(
             .offset(px(8.0))
             .margin(px(tokens::MARGIN))
             .trigger(chip)
-            .child(dynamic(list)),
+            .child(focus_scope(
+                NavZone::Session,
+                move || listed.get(),
+                true,
+                Some(Rc::new(move || {
+                    listed.set(false);
+                    true
+                })),
+                move || dynamic(list),
+            )),
         Placement::Top,
         Align::Start,
     )
@@ -353,10 +390,20 @@ fn build_access_picker(
     }
 
     let listed = signal(false);
-    let chip = sidecar_option_chip(text, spoken, move || listed.get()).test_id("sidecar-access-chip");
+    let chip = sidecar_option_chip(text, spoken, move || listed.get()).test_id("sidecar-access-chip").nav_focus_scoped(
+        NavZone::Session,
+        1,
+        65,
+        false,
+        move || {
+            listed.update(|open| *open = !*open);
+            true
+        },
+    );
     let list = move || {
-        let access_rows = ACCESS_ITEMS.into_iter().map(move |(mode, title, about)| {
+        let access_rows = ACCESS_ITEMS.into_iter().enumerate().map(move |(idx, (mode, title, about))| {
             let chosen = move || access() == mode;
+            let initial_chosen = untracked(chosen);
             let glyph = if mode == SidecarAccess::ReadOnly { Icon::Eye } else { Icon::Edit };
             row()
                 .selected(chosen)
@@ -368,6 +415,11 @@ fn build_access_picker(
                 .on_press(move || {
                     listed.set(false);
                     on_pick_access(mode);
+                })
+                .nav_focus_scoped(NavZone::Session, idx as u8, 0, initial_chosen, move || {
+                    listed.set(false);
+                    on_pick_access(mode);
+                    true
                 })
                 .child(
                     view()
@@ -394,7 +446,7 @@ fn build_access_picker(
                 .child(tick(15.0, chosen))
         });
 
-        let context_rows = CONTEXT_ITEMS.into_iter().map(move |(mode, title, about)| {
+        let context_rows = CONTEXT_ITEMS.into_iter().enumerate().map(move |(idx, (mode, title, about))| {
             let chosen = move || context_mode() == mode;
             row()
                 .selected(chosen)
@@ -406,6 +458,11 @@ fn build_access_picker(
                 .on_press(move || {
                     listed.set(false);
                     on_pick_context(mode);
+                })
+                .nav_focus_scoped(NavZone::Session, (idx + 10) as u8, 0, false, move || {
+                    listed.set(false);
+                    on_pick_context(mode);
+                    true
                 })
                 .child(
                     view()
@@ -449,7 +506,16 @@ fn build_access_picker(
             .offset(px(8.0))
             .margin(px(tokens::MARGIN))
             .trigger(chip)
-            .child(dynamic(list)),
+            .child(focus_scope(
+                NavZone::Session,
+                move || listed.get(),
+                true,
+                Some(Rc::new(move || {
+                    listed.set(false);
+                    true
+                })),
+                move || dynamic(list),
+            )),
         Placement::Top,
         Align::Start,
     )

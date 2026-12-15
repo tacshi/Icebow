@@ -15,13 +15,13 @@ use super::inbox::{gone, shown_state};
 use crate::{
     desk::Desk,
     host::{Host, ShownPage},
-    keybindings::{ActionId, CardHandlers, CardPriority, current_keybindings},
+    keybindings::{ActionId, CardHandlers, CardPriority, NavZone, current_keybindings},
     stage::SurfaceId,
     timeline::{self, Block, Going},
     ui::{
-        Icon, LineField, Mentions, Named, OpenLink, QuotaTone, Quoting, RoleCardStatus, RoleCards, Size, Unfolded,
-        Variant, Waiting, action_button, bindable, button, following, following_in_stage, history, icon_action_button,
-        note, offer_card, panes, row, stopped_strip, unfolded, waiting, waiting_list,
+        Icon, LineField, Mentions, Named, NavFocusable, OpenLink, QuotaTone, Quoting, RoleCardStatus, RoleCards, Size,
+        Unfolded, Variant, Waiting, action_button, bindable, button, following, following_in_stage, history,
+        icon_action_button, note, offer_card, panes, row, stopped_strip, unfolded, waiting, waiting_list,
     },
 };
 
@@ -421,13 +421,14 @@ fn opened_feed_live(
                 );
                 effect(move || active_sig.set(kb.is_active_card(card_id)));
             }
+            let do_watch_nav = do_watch.clone();
             let watch = bindable(
                 ActionId::CardPrimary,
-                action_button(Variant::Primary, Size::Sm, "Watch CI", ActionId::CardPrimary, active).on_press(
-                    move || {
+                action_button(Variant::Primary, Size::Sm, "Watch CI", ActionId::CardPrimary, active)
+                    .on_press(move || {
                         let _ = do_watch();
-                    },
-                ),
+                    })
+                    .nav_focus_ring_scoped_when(NavZone::Session, 10, 20, false, || true, move || do_watch_nav()),
             );
             let what = "Alton asks GitHub how its checks went, says if they fail, and offers to fix them.";
             offer_card("Watch the CI of this push?", pushed, what, watch, move || {
@@ -461,13 +462,14 @@ fn opened_feed_live(
                 );
                 effect(move || active_sig.set(kb.is_active_card(card_id)));
             }
+            let do_open_nav = do_open.clone();
             let open = bindable(
                 ActionId::CardPrimary,
-                action_button(Variant::Primary, Size::Sm, "Open PR", ActionId::CardPrimary, active).on_press(
-                    move || {
+                action_button(Variant::Primary, Size::Sm, "Open PR", ActionId::CardPrimary, active)
+                    .on_press(move || {
                         let _ = do_open();
-                    },
-                ),
+                    })
+                    .nav_focus_ring_scoped_when(NavZone::Session, 10, 20, false, || true, move || do_open_nav()),
             );
             let what = "The agent writes it. Alton follows its checks, and settles this session once it is merged.";
             offer_card("Open a pull request for this branch?", pushed, what, open, move || {
@@ -550,34 +552,61 @@ fn opened_feed_live(
                         };
                         let button_text =
                             move || SharedString::from(if resuming.get() { busy_text } else { idle_text });
-                        let resume = bindable(
+                        let do_resume_nav = do_resume.clone();
+                        let resume_btn = icon_action_button(
+                            variant,
+                            Size::Sm,
+                            Icon::Run,
+                            button_text,
                             ActionId::CardPrimary,
-                            icon_action_button(
-                                variant,
-                                Size::Sm,
-                                Icon::Run,
-                                button_text,
-                                ActionId::CardPrimary,
-                                active,
+                            active,
+                        )
+                        .test_id(if retrying { "retry-now" } else { "resume-session" })
+                        .accessibility_label(move || {
+                            Some(SharedString::from(if resuming.get() { busy_name } else { idle_name }))
+                        })
+                        .disabled(move || resuming.get())
+                        .on_press(move || {
+                            let _ = do_resume();
+                        });
+                        let resume_btn = if variant == Variant::Primary {
+                            resume_btn.nav_focus_ring_scoped_when(
+                                NavZone::Session,
+                                10,
+                                20,
+                                false,
+                                move || !resuming.get(),
+                                move || do_resume_nav(),
                             )
-                            .test_id(if retrying { "retry-now" } else { "resume-session" })
-                            .accessibility_label(move || {
-                                Some(SharedString::from(if resuming.get() { busy_name } else { idle_name }))
-                            })
-                            .disabled(move || resuming.get())
-                            .on_press(move || {
-                                let _ = do_resume();
-                            }),
-                        );
+                        } else {
+                            resume_btn.nav_focus_scoped_when(
+                                NavZone::Session,
+                                10,
+                                20,
+                                false,
+                                move || !resuming.get(),
+                                move || do_resume_nav(),
+                            )
+                        };
+                        let resume = bindable(ActionId::CardPrimary, resume_btn);
                         if !retrying {
                             return resume.into_element();
                         }
+                        let do_call_off_nav = do_call_off.clone();
                         let call_off = button(Variant::Default, Size::Sm, "Don't retry")
                             .test_id("call-off-retry")
                             .disabled(move || resuming.get())
                             .on_press(move || {
                                 let _ = do_call_off();
-                            });
+                            })
+                            .nav_focus_scoped_when(
+                                NavZone::Session,
+                                10,
+                                10,
+                                false,
+                                move || !resuming.get(),
+                                move || do_call_off_nav(),
+                            );
                         view().flex_row().items_center().gap_2().child(call_off).child(resume).into_element()
                     })
                 },
@@ -669,13 +698,25 @@ fn opened_feed_live(
                         } else if index == 1 {
                             handlers.secondary = Some(invoke.clone());
                         }
-                        bindable(
-                            slot,
-                            action_button(variant, Size::Sm, format!("Continue with {agent_name}"), slot, active)
-                                .on_press(move || {
-                                    let _ = invoke();
-                                }),
-                        )
+                        let invoke_nav = invoke.clone();
+                        let btn = action_button(variant, Size::Sm, format!("Continue with {agent_name}"), slot, active)
+                            .on_press(move || {
+                                let _ = invoke();
+                            });
+                        let order = (20 + index * 10).min(u16::MAX as usize) as u16;
+                        let btn = if variant == Variant::Primary {
+                            btn.nav_focus_ring_scoped_when(
+                                NavZone::Session,
+                                10,
+                                order,
+                                false,
+                                || true,
+                                move || invoke_nav(),
+                            )
+                        } else {
+                            btn.nav_focus_scoped(NavZone::Session, 10, order, false, move || invoke_nav())
+                        };
+                        bindable(slot, btn)
                     })
                     .collect();
                 let dismiss_sid = sid.clone();
@@ -841,7 +882,11 @@ fn queued(
                 move || !live(),
                 move || {
                     row(button(Variant::Default, Size::Sm, "Send now")
-                        .on_press(move || host.command(Call::Release { session: id() })))
+                        .on_press(move || host.command(Call::Release { session: id() }))
+                        .nav_focus_scoped(NavZone::Session, 10, 20, false, move || {
+                            host.command(Call::Release { session: id() });
+                            true
+                        }))
                 },
             );
             waiting_list(

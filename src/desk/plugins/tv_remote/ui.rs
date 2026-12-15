@@ -1,17 +1,17 @@
 //! TV Remote UI overlays and status chrome (connected banner, top-bar mode pill, docked hint
 //! strip, translucent button cheat sheet, and Settings -> Shortcuts status row).
 
-use std::{cell::Cell, time::Duration};
+use std::{cell::Cell, rc::Rc, time::Duration};
 
 use nsh_base::theme;
 use nsh_core::prelude::*;
 
 use crate::{
-    keybindings::{NavMode, NavZone, Preset},
+    keybindings::{NavMode, NavZone, Preset, focus_scope},
     ui::{
-        Corner, INSTANT, Icon, Ink, STRONG, Size, Type, Variant, button, corner, icon, label, mono, overlay_presence,
-        palette_closes, palette_opens, pressable, remote_strip_arrives, remote_strip_moves, rule, small_icon_button,
-        status_note,
+        Corner, INSTANT, Icon, Ink, NavFocusable, STRONG, Size, Type, Variant, button, corner, icon, label, mono,
+        overlay_presence, palette_closes, palette_opens, pressable, remote_strip_arrives, remote_strip_moves, rule,
+        small_icon_button, status_note,
     },
 };
 
@@ -56,12 +56,20 @@ pub(crate) fn remote_connected_banner(plugin: TvRemotePlugin) -> impl IntoElemen
                     .child(
                         button(Variant::Primary, Size::Xs, "Use TV Remote")
                             .test_id("remote-prompt-accept")
-                            .on_press(move || plugin.accept_prompt()),
+                            .on_press(move || plugin.accept_prompt())
+                            .nav_focus_scoped(NavZone::Session, 90, 20, false, move || {
+                                plugin.accept_prompt();
+                                true
+                            }),
                     )
                     .child(
                         small_icon_button(Icon::Close, || SharedString::from("Dismiss"))
                             .test_id("remote-prompt-dismiss")
-                            .on_press(move || plugin.dismiss_prompt()),
+                            .on_press(move || plugin.dismiss_prompt())
+                            .nav_focus_scoped(NavZone::Session, 90, 21, false, move || {
+                                plugin.dismiss_prompt();
+                                true
+                            }),
                     ),
             )
         },
@@ -195,6 +203,10 @@ pub(crate) fn remote_mode_pill(
                     .test_id("remote-mode-indicator")
                     .accessibility_label(move || Some(SharedString::from(format!("TV remote mode: {}", mode_name()))))
                     .on_press(on_cycle_mode)
+                    .nav_focus_scoped(NavZone::Session, 0, 80, false, move || {
+                        on_cycle_mode();
+                        true
+                    })
                     .child(
                         view()
                             .flex_shrink_0()
@@ -477,82 +489,106 @@ pub(crate) fn remote_hud_overlay(plugin: TvRemotePlugin) -> impl IntoElement {
                 _ => SharedString::from("Hold to talk / 2\u{00d7} Mic hands-free toggle"),
             }
         };
-        view()
-            .absolute()
-            .inset_0()
-            .items_center()
-            .justify_center()
-            .p_4()
-            .child(
+        focus_scope(
+            NavZone::Session,
+            is_open,
+            true,
+            Some(Rc::new(move || {
+                close();
+                true
+            })),
+            move || {
                 view()
-                    .bind_motion(&backdrop_motion)
                     .absolute()
                     .inset_0()
-                    .bg(|| crate::ui::ink(Ink::Scrim).opacity(0.35))
-                    .style_when(move || !is_open(), |s| s.pointer_events(PointerEvents::None))
-                    .on_press(close),
-            )
-            .child(
-                view()
-                    .bind_motion(&card_motion)
-                    .w_full()
-                    .max_w(px(440.0))
+                    .items_center()
+                    .justify_center()
                     .p_4()
-                    .gap_2()
-                    .rounded(|| corner(Corner::Large))
-                    .border_1()
-                    .border_color(|| theme().border)
-                    .bg(|| theme().card)
-                    .shadow_lg()
-                    .test_id("remote-hud-overlay")
                     .child(
                         view()
-                            .flex_row()
-                            .items_center()
-                            .justify_between()
+                            .bind_motion(&backdrop_motion)
+                            .absolute()
+                            .inset_0()
+                            .bg(|| crate::ui::ink(Ink::Scrim).opacity(0.35))
+                            .style_when(move || !is_open(), |s| s.pointer_events(PointerEvents::None))
+                            .on_press(close),
+                    )
+                    .child(
+                        view()
+                            .bind_motion(&card_motion)
+                            .w_full()
+                            .max_w(px(440.0))
+                            .p_4()
                             .gap_2()
+                            .rounded(|| corner(Corner::Large))
+                            .border_1()
+                            .border_color(|| theme().border)
+                            .bg(|| theme().card)
+                            .shadow_lg()
+                            .test_id("remote-hud-overlay")
                             .child(
                                 view()
                                     .flex_row()
                                     .items_center()
+                                    .justify_between()
                                     .gap_2()
                                     .child(
-                                        view().text_color(|| crate::ui::ink(Ink::Live)).child(icon(Icon::Remote, 15.0)),
+                                        view()
+                                            .flex_row()
+                                            .items_center()
+                                            .gap_2()
+                                            .child(
+                                                view()
+                                                    .text_color(|| crate::ui::ink(Ink::Live))
+                                                    .child(icon(Icon::Remote, 15.0)),
+                                            )
+                                            .child(label("TV Remote Guide", Type::Body).font_weight(STRONG))
+                                            .child(
+                                                view().px_2().py_0p5().rounded_full().bg(mode_chip_bg).child(
+                                                    label(mode_label, Type::Micro)
+                                                        .font_weight(STRONG)
+                                                        .text_color(mode_chip_fg),
+                                                ),
+                                            ),
                                     )
-                                    .child(label("TV Remote Guide", Type::Body).font_weight(STRONG))
-                                    .child(view().px_2().py_0p5().rounded_full().bg(mode_chip_bg).child(
-                                        label(mode_label, Type::Micro).font_weight(STRONG).text_color(mode_chip_fg),
-                                    )),
+                                    .child(
+                                        small_icon_button(Icon::Close, || SharedString::from("Close"))
+                                            .on_press(close)
+                                            .nav_focus_in_trap(0, 100, true, move || {
+                                                close();
+                                                true
+                                            }),
+                                    ),
                             )
-                            .child(small_icon_button(Icon::Close, || SharedString::from("Close")).on_press(close)),
+                            .child(label(status_text, Type::Meta).text_color(|| theme().muted_foreground))
+                            .child(
+                                view()
+                                    .mt_1()
+                                    .child(hud_legend_row("\u{2302} / 2\u{00d7}\u{2302} / Hold \u{2302}", || {
+                                        SharedString::from("Glance / New session / Navigate mode")
+                                    }))
+                                    .child(hud_legend_row("TV / 2\u{00d7}TV / Hold TV", || {
+                                        SharedString::from("Toggle PR (or Stage) / Zoom Stage / Stage scroll")
+                                    }))
+                                    .child(hud_legend_row("\u{25b2}\u{25bc}\u{25c0}\u{25b6}", dpad_desc))
+                                    .child(hud_legend_row("OK / Hold OK", ok_desc))
+                                    .child(hud_legend_row("Hold / 2\u{00d7} Mic", mic_desc))
+                                    .child(hud_legend_row("< / Hold <", || {
+                                        SharedString::from("Exit mode, reject, or dismiss / Never allow")
+                                    }))
+                                    .child(hud_legend_row("\u{2261} / 2\u{00d7}\u{2261} / Hold \u{2261}", || {
+                                        SharedString::from("Quick Switcher / Commands / Guide")
+                                    }))
+                                    .child(hud_legend_row("+ / \u{2212}", || {
+                                        SharedString::from("Previous session / Next waiting (or active)")
+                                    }))
+                                    .child(hud_legend_row("\u{23fb} / Hold \u{23fb}", || {
+                                        SharedString::from("Stop agent / Pause remote (pocket lock)")
+                                    })),
+                            ),
                     )
-                    .child(label(status_text, Type::Meta).text_color(|| theme().muted_foreground))
-                    .child(
-                        view()
-                            .mt_1()
-                            .child(hud_legend_row("\u{2302} / 2\u{00d7}\u{2302} / Hold \u{2302}", || {
-                                SharedString::from("Glance / New session / Navigate mode")
-                            }))
-                            .child(hud_legend_row("TV / 2\u{00d7}TV / Hold TV", || {
-                                SharedString::from("Toggle PR (or Stage) / Zoom Stage / Stage scroll")
-                            }))
-                            .child(hud_legend_row("\u{25b2}\u{25bc}\u{25c0}\u{25b6}", dpad_desc))
-                            .child(hud_legend_row("OK / Hold OK", ok_desc))
-                            .child(hud_legend_row("Hold / 2\u{00d7} Mic", mic_desc))
-                            .child(hud_legend_row("< / Hold <", || {
-                                SharedString::from("Exit mode, reject, or dismiss / Never allow")
-                            }))
-                            .child(hud_legend_row("\u{2261} / 2\u{00d7}\u{2261} / Hold \u{2261}", || {
-                                SharedString::from("Quick Switcher / Commands / Guide")
-                            }))
-                            .child(hud_legend_row("+ / \u{2212}", || {
-                                SharedString::from("Previous session / Next waiting (or active)")
-                            }))
-                            .child(hud_legend_row("\u{23fb} / Hold \u{23fb}", || {
-                                SharedString::from("Stop agent / Pause remote (pocket lock)")
-                            })),
-                    ),
-            )
+            },
+        )
     })
 }
 
@@ -584,12 +620,17 @@ pub(crate) fn shortcuts_status_row(
             let switch_to_remote = when(
                 move || plugin.connected().is_some() && kb.preset() != Preset::plugin(TV_REMOTE_PRESET_KEY),
                 move || {
-                    button(Variant::Soft, Size::Xs, "Use TV Remote").test_id("shortcuts-use-remote").on_press(
-                        move || {
+                    button(Variant::Soft, Size::Xs, "Use TV Remote")
+                        .test_id("shortcuts-use-remote")
+                        .on_press(move || {
                             on_clear_recording();
                             plugin.accept_prompt();
-                        },
-                    )
+                        })
+                        .nav_focus_in_trap(2, 17, false, move || {
+                            on_clear_recording();
+                            plugin.accept_prompt();
+                            true
+                        })
                 },
             );
             let pause_toggle = when(
@@ -600,6 +641,10 @@ pub(crate) fn shortcuts_status_row(
                     })
                     .test_id("shortcuts-remote-pause")
                     .on_press(move || plugin.set_paused(!plugin.paused()))
+                    .nav_focus_in_trap(2, 16, false, move || {
+                        plugin.set_paused(!plugin.paused());
+                        true
+                    })
                 },
             );
             view().child(rule()).child(

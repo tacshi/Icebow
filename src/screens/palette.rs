@@ -7,13 +7,14 @@ use nsh_core::{keymap::When, prelude::*};
 use crate::{
     desk::Desk,
     host::Host,
-    keybindings::{ActionId, NavHandlers, NavMode, NavPriority},
+    keybindings::{ActionId, NavHandlers, NavMode, NavPriority, NavZone},
     screens::{github, panels::rex, settings},
     stage::SurfaceId,
     terminal::{Across, Start},
     ui::{
-        Corner, Icon, Ink, LineField, STRONG, SegmentedStyle, Type, action_tooltip, bindable, corner, icon, ink, label,
-        mono, overlay_presence, palette_closes, palette_opens, path_line, project_mark, segmented, small_icon_button,
+        Corner, Icon, Ink, LineField, NavFocusable, STRONG, SegmentedStyle, Type, action_tooltip, bindable, corner,
+        icon, ink, label, mono, overlay_presence, palette_closes, palette_opens, path_line, project_mark, segmented,
+        small_icon_button,
     },
     voice,
 };
@@ -901,7 +902,11 @@ pub(crate) fn button(open: Open) -> impl IntoElement {
         ActionId::NavPaletteCommands,
         small_icon_button(Icon::Command, action_tooltip(|| "Command palette".into(), ActionId::NavPaletteCommands))
             .test_id("open-palette")
-            .on_press(move || open.set(Some(Mode::Commands))),
+            .on_press(move || open.set(Some(Mode::Commands)))
+            .nav_focus_scoped(NavZone::Session, 0, 350, false, move || {
+                open.set(Some(Mode::Commands));
+                true
+            }),
     )
 }
 
@@ -1321,8 +1326,10 @@ pub(crate) fn screen(open: Open, actions: Actions) -> impl IntoElement {
                         true
                     })),
                     ok: Some(Rc::new(move || {
-                        execute(selected.get_untracked());
-                        kb.nav().set_mode(NavMode::Session);
+                        if !snapshot.with_untracked(|(v, _)| v.entries.is_empty()) {
+                            execute(selected.get_untracked());
+                            kb.nav().set_mode(NavMode::Session);
+                        }
                         true
                     })),
                     back: Some(Rc::new(move || {

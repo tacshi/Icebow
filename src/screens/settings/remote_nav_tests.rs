@@ -1089,3 +1089,458 @@ fn tv_remote_navigate_drives_stage_surface_controls_pickers_open_in_and_surface_
     send(&mut app, RemoteCmd::Trigger(RemoteTrigger::tap(RemoteButton::Ok)));
     app.wait_for("text:tab:preview scope:turn file:src/b.rs open:zed reloads:1 zone:Stage trap:false").unwrap();
 }
+
+#[test]
+fn tv_remote_navigate_focuses_and_toggles_docked_todos_card() {
+    use alton_proto::{Todo, TodoState};
+
+    use crate::{
+        keybindings::{NavZone, focus_scope},
+        ui::{NavFocusable, todos_card},
+    };
+
+    #[component]
+    fn TodosNavHarness() -> impl IntoElement {
+        nsh_core::element::desktop::window().id("main").open(true).content(move || {
+            let (kb, remote) = setup_tv_remote_test();
+            provide_context(kb);
+
+            let todos = || {
+                vec![
+                    Todo { text: "Verify baseline tests".into(), state: TodoState::Going },
+                    Todo { text: "Ship release notes".into(), state: TodoState::Waiting },
+                ]
+            };
+
+            let pane = focus_scope(
+                NavZone::Session,
+                || true,
+                false,
+                None,
+                move || {
+                    view().w(px(460.0)).gap_2().child(todos_card(todos, true, true)).child(
+                        nsh_base::button()
+                            .test_id("cmp-send")
+                            .h(px(30.0))
+                            .w(px(90.0))
+                            .nav_focus_scoped(NavZone::Session, 1, 900, true, || true)
+                            .child(text("Send")),
+                    )
+                },
+            );
+
+            let send_trig = |id: &'static str, trig: RemoteTrigger| {
+                nsh_base::button()
+                    .test_id(id)
+                    .on_press(move || {
+                        remote.handle_trigger(trig, false);
+                    })
+                    .child(text(id))
+            };
+
+            view().w_full().h_full().p_4().gap_2().child(pane).child(
+                view()
+                    .flex_row()
+                    .gap_1()
+                    .child(
+                        nsh_base::button()
+                            .test_id("focus-pane")
+                            .on_press(move || kb.nav().focus_zone(NavZone::Session))
+                            .child(text("FocusPane")),
+                    )
+                    .child(send_trig("r-up", RemoteTrigger::tap(RemoteButton::Up)))
+                    .child(send_trig("r-ok", RemoteTrigger::tap(RemoteButton::Ok))),
+            )
+        })
+    }
+
+    let mut config = EngineConfig::new(Root::of::<TodosNavHarness>());
+    config.environment.os = Os::MacOs;
+    config.viewport = Size::new(Points(560.0), Points(420.0));
+    let mut app = Headless::start(config).unwrap();
+    app.wait_for("text:Verify baseline tests").unwrap();
+
+    // Enter Navigate in Session pane (lands on preferred Send button), step Up onto docked
+    // todos_card, press OK to expand and reveal the waiting todo row.
+    app.press("id:focus-pane").unwrap();
+    app.press("id:r-up").unwrap();
+    app.press("id:r-ok").unwrap();
+    app.wait_for("text:Ship release notes").unwrap();
+
+    // Pressing OK again collapses the docked To-dos card back down.
+    app.press("id:r-ok").unwrap();
+    app.wait_for("text:0 of 2").unwrap();
+}
+
+#[test]
+fn tv_remote_navigate_reaches_sidebar_row_1_tabs_between_header_and_list() {
+    use crate::{
+        keybindings::{NavHandlers, NavPriority, NavZone, focus_scope},
+        ui::NavFocusable,
+    };
+
+    #[component]
+    fn SidebarRow1Harness() -> impl IntoElement {
+        nsh_core::element::desktop::window().id("main").open(true).content(move || {
+            let (kb, remote) = setup_tv_remote_test();
+            provide_context(kb);
+
+            let tab = signal("sessions");
+            let list_index = signal(0_usize);
+            let last_act = signal(SharedString::from("none"));
+
+            kb.nav().set_sidebar_list_enter_handler(move |at_bottom| {
+                list_index.set(if at_bottom { 1 } else { 0 });
+            });
+
+            kb.nav().register_nav(
+                NavPriority::Surface,
+                move || {
+                    kb.nav().mode() == NavMode::Navigate
+                        && kb.nav().zone() == NavZone::Sidebar
+                        && !kb.nav().has_focused_item()
+                },
+                NavHandlers {
+                    up: Some(Rc::new(move || {
+                        if list_index.get_untracked() == 0 {
+                            kb.nav().focus_sidebar_chrome(false)
+                        } else {
+                            list_index.update(|i| *i -= 1);
+                            true
+                        }
+                    })),
+                    down: Some(Rc::new(move || {
+                        if list_index.get_untracked() >= 1 {
+                            kb.nav().focus_sidebar_chrome(true)
+                        } else {
+                            list_index.update(|i| *i += 1);
+                            true
+                        }
+                    })),
+                    ..NavHandlers::default()
+                },
+            );
+
+            let sidebar = focus_scope(
+                NavZone::Sidebar,
+                || true,
+                false,
+                None,
+                move || {
+                    view()
+                        .w(px(200.0))
+                        .gap_2()
+                        .child(
+                            nsh_base::button()
+                                .h(px(28.0))
+                                .w(px(80.0))
+                                .nav_focus_scoped(NavZone::Sidebar, 0, 10, false, move || {
+                                    last_act.set("header".into());
+                                    true
+                                })
+                                .child(text("Header")),
+                        )
+                        .child(
+                            view()
+                                .flex_row()
+                                .gap_1()
+                                .child(
+                                    nsh_base::button()
+                                        .h(px(28.0))
+                                        .w(px(80.0))
+                                        .nav_focus_scoped(NavZone::Sidebar, 1, 10, true, move || {
+                                            tab.set("sessions");
+                                            last_act.set("sessions-tab".into());
+                                            true
+                                        })
+                                        .child(text("Sessions")),
+                                )
+                                .child(
+                                    nsh_base::button()
+                                        .h(px(28.0))
+                                        .w(px(80.0))
+                                        .nav_focus_scoped(NavZone::Sidebar, 1, 20, false, move || {
+                                            tab.set("rex");
+                                            last_act.set("rex-tab".into());
+                                            true
+                                        })
+                                        .child(text("Rex")),
+                                ),
+                        )
+                        .child(
+                            nsh_base::button()
+                                .h(px(28.0))
+                                .w(px(80.0))
+                                .nav_focus_scoped(NavZone::Sidebar, 30, 10, false, move || {
+                                    last_act.set("settings".into());
+                                    true
+                                })
+                                .child(text("Settings")),
+                        )
+                },
+            );
+
+            let send_trig = |id: &'static str, trig: RemoteTrigger| {
+                nsh_base::button()
+                    .test_id(id)
+                    .on_press(move || {
+                        remote.handle_trigger(trig, false);
+                    })
+                    .child(text(id))
+            };
+
+            view()
+                .w_full()
+                .h_full()
+                .p_3()
+                .gap_2()
+                .child(sidebar)
+                .child(
+                    view()
+                        .flex_row()
+                        .gap_1()
+                        .child(
+                            nsh_base::button()
+                                .test_id("toggle-nav")
+                                .on_press(move || {
+                                    kb.nav().toggle_navigate();
+                                })
+                                .child(text("ToggleNav")),
+                        )
+                        .child(send_trig("r-up", RemoteTrigger::tap(RemoteButton::Up)))
+                        .child(send_trig("r-down", RemoteTrigger::tap(RemoteButton::Down)))
+                        .child(send_trig("r-right", RemoteTrigger::tap(RemoteButton::Right)))
+                        .child(send_trig("r-ok", RemoteTrigger::tap(RemoteButton::Ok))),
+                )
+                .child(text(move || {
+                    format!(
+                        "tab:{} item:{} list:{} act:{}",
+                        tab.get(),
+                        kb.nav().has_focused_item(),
+                        list_index.get(),
+                        last_act.get()
+                    )
+                }))
+        })
+    }
+
+    let mut config = EngineConfig::new(Root::of::<SidebarRow1Harness>());
+    config.environment.os = Os::MacOs;
+    config.viewport = Size::new(Points(480.0), Points(400.0));
+    let mut app = Headless::start(config).unwrap();
+    app.wait_for("id:toggle-nav").unwrap();
+
+    // Enter Navigate -> starts in Sidebar list (item:false, list:0).
+    app.press("id:toggle-nav").unwrap();
+    app.wait_for("text:tab:sessions item:false list:0 act:none").unwrap();
+
+    // Up from top of list lands on row 1 (`Sessions` tab); Right -> OK activates `Rex` tab.
+    app.press("id:r-up").unwrap();
+    app.wait_for("text:tab:sessions item:true list:0 act:none").unwrap();
+    app.press("id:r-right").unwrap();
+    app.press("id:r-ok").unwrap();
+    app.wait_for("text:tab:rex item:true list:0 act:rex-tab").unwrap();
+
+    // Up from row 1 reaches row 0 (`Header`); Down returns to row 1, and Down again enters the list!
+    app.press("id:r-up").unwrap();
+    app.press("id:r-ok").unwrap();
+    app.wait_for("text:tab:rex item:true list:0 act:header").unwrap();
+
+    app.press("id:r-down").unwrap();
+    app.press("id:r-ok").unwrap();
+    app.wait_for("text:tab:sessions item:true list:0 act:sessions-tab").unwrap();
+
+    app.press("id:r-down").unwrap();
+    app.wait_for("text:tab:sessions item:false list:0 act:sessions-tab").unwrap();
+}
+
+#[test]
+fn tv_remote_navigate_drives_settings_plugins_right_pane_and_nested_scopes() {
+    use crate::{
+        keybindings::{NavZone, focus_scope},
+        ui::{NavFocusable, SegmentedStyle, Size as BtnSize, Variant, button, plugin_install_bar, segmented, toggle},
+    };
+
+    #[component]
+    fn SettingsPluginsHarness() -> impl IntoElement {
+        nsh_core::element::desktop::window().id("main").open(true).content(move || {
+            let (kb, remote) = setup_tv_remote_test();
+            provide_context(kb);
+            kb.nav().toggle_navigate();
+
+            let open = signal(true);
+            let scope = signal("local");
+            let install_path = signal(String::from("github:example/plugin"));
+            let plugin_enabled = signal(true);
+            let last_action = signal(SharedString::from("none"));
+
+            let sheet = focus_scope(
+                NavZone::Session,
+                move || open.get(),
+                true,
+                Some(Rc::new(move || {
+                    open.set(false);
+                    true
+                })),
+                move || {
+                    view()
+                        .w(px(640.0))
+                        .flex_row()
+                        .gap_4()
+                        .child(
+                            // Left tab rail
+                            view().w(px(140.0)).gap_1().child(
+                                nsh_base::button()
+                                    .h(px(30.0))
+                                    .w_full()
+                                    .nav_focus_in_trap(0, 10, true, move || {
+                                        last_action.set("tab-plugins".into());
+                                        true
+                                    })
+                                    .child(text("Plugins")),
+                            ),
+                        )
+                        .child(
+                            // Right pane: mirrors Settings -> Plugins controls + nested non-trapping scope
+                            view()
+                                .flex_1()
+                                .gap_2()
+                                .child(segmented(
+                                    "Plugin scope",
+                                    SegmentedStyle::Standard,
+                                    vec![("local", None, "This Mac"), ("remote", None, "Remote")],
+                                    move || scope.get(),
+                                    move |v| {
+                                        scope.set(v);
+                                        last_action.set(format!("scope:{v}").into());
+                                    },
+                                ))
+                                .child(button(Variant::Primary, BtnSize::Md, "+ New plugin chat").nav_focus_in_scope(
+                                    1,
+                                    100,
+                                    false,
+                                    move || {
+                                        last_action.set("new-chat".into());
+                                        true
+                                    },
+                                ))
+                                .child(focus_scope(
+                                    NavZone::Session,
+                                    move || scope.get() == "remote",
+                                    false,
+                                    None,
+                                    move || {
+                                        plugin_install_bar(
+                                            install_path,
+                                            "Path",
+                                            move || last_action.set("install".into()),
+                                            Some(Box::new(move || last_action.set("browse".into()))),
+                                        )
+                                    },
+                                ))
+                                .child(
+                                    view()
+                                        .flex_row()
+                                        .gap_2()
+                                        .child(button(Variant::Default, BtnSize::Sm, "Open Stage").nav_focus_in_scope(
+                                            3,
+                                            100,
+                                            false,
+                                            move || {
+                                                last_action.set("open-stage".into());
+                                                true
+                                            },
+                                        ))
+                                        .child(toggle(
+                                            "Plugin enabled",
+                                            move || plugin_enabled.get(),
+                                            move |v| {
+                                                plugin_enabled.set(v);
+                                                last_action.set(format!("enabled:{v}").into());
+                                            },
+                                        )),
+                                ),
+                        )
+                },
+            );
+
+            let send_trig = |id: &'static str, trig: RemoteTrigger| {
+                nsh_base::button()
+                    .test_id(id)
+                    .on_press(move || {
+                        remote.handle_trigger(trig, false);
+                    })
+                    .child(text(id))
+            };
+
+            view()
+                .w_full()
+                .h_full()
+                .p_3()
+                .gap_2()
+                .child(sheet)
+                .child(
+                    view()
+                        .flex_row()
+                        .gap_1()
+                        .child(send_trig("r-left", RemoteTrigger::tap(RemoteButton::Left)))
+                        .child(send_trig("r-right", RemoteTrigger::tap(RemoteButton::Right)))
+                        .child(send_trig("r-down", RemoteTrigger::tap(RemoteButton::Down)))
+                        .child(send_trig("r-ok", RemoteTrigger::tap(RemoteButton::Ok)))
+                        .child(send_trig("r-back", RemoteTrigger::tap(RemoteButton::Back))),
+                )
+                .child(text(move || {
+                    format!(
+                        "open:{} scope:{} enabled:{} act:{} trap:{}",
+                        open.get(),
+                        scope.get(),
+                        plugin_enabled.get(),
+                        last_action.get(),
+                        kb.nav().has_active_trap_scope(),
+                    )
+                }))
+        })
+    }
+
+    let mut config = EngineConfig::new(Root::of::<SettingsPluginsHarness>());
+    config.environment.os = Os::MacOs;
+    config.viewport = Size::new(Points(720.0), Points(460.0));
+    let mut app = Headless::start(config).unwrap();
+    app.wait_for("text:open:true scope:local enabled:true act:none trap:true").unwrap();
+
+    // Start focused on left `Plugins` tab; Right moves into `This Mac`, Right -> OK selects `Remote`.
+    app.press("id:r-right").unwrap();
+    app.press("id:r-right").unwrap();
+    app.press("id:r-ok").unwrap();
+    app.wait_for("text:open:true scope:remote enabled:true act:scope:remote trap:true").unwrap();
+
+    // Down -> OK hits `+ New plugin chat`.
+    app.press("id:r-down").unwrap();
+    app.press("id:r-ok").unwrap();
+    app.wait_for("text:open:true scope:remote enabled:true act:new-chat trap:true").unwrap();
+
+    // Down -> OK hits `Browse…` inside the nested non-trapping `focus_scope`, proving nested scopes
+    // stay inside Settings' enclosing trap!
+    app.press("id:r-down").unwrap();
+    app.press("id:r-ok").unwrap();
+    app.wait_for("text:open:true scope:remote enabled:true act:browse trap:true").unwrap();
+
+    // Right -> OK hits `Install`.
+    app.press("id:r-right").unwrap();
+    app.press("id:r-ok").unwrap();
+    app.wait_for("text:open:true scope:remote enabled:true act:install trap:true").unwrap();
+
+    // Down from `Install` (right side) lands on the horizontally-nearest control (`toggle`);
+    // OK toggles the plugin switch off, then Left -> OK hits `Open Stage`.
+    app.press("id:r-down").unwrap();
+    app.press("id:r-ok").unwrap();
+    app.wait_for("text:open:true scope:remote enabled:false act:enabled:false trap:true").unwrap();
+
+    app.press("id:r-left").unwrap();
+    app.press("id:r-ok").unwrap();
+    app.wait_for("text:open:true scope:remote enabled:false act:open-stage trap:true").unwrap();
+
+    // Back dismisses Settings cleanly.
+    app.press("id:r-back").unwrap();
+    app.wait_for("text:open:false scope:remote enabled:false act:open-stage trap:false").unwrap();
+}

@@ -320,7 +320,12 @@ fn says(simulators: Simulators) -> impl IntoElement {
                 .bg(|| theme().muted)
                 .child(label(words, Type::Meta).text_color(|| theme().muted_foreground))
                 .child(when(refused, move || {
-                    text_button(Variant::Default, Size::Sm, "Try again").on_press(move || simulators.try_again())
+                    text_button(Variant::Default, Size::Sm, "Try again")
+                        .on_press(move || simulators.try_again())
+                        .nav_focus_scoped(NavZone::Stage, 1, 10, true, move || {
+                            simulators.try_again();
+                            true
+                        })
                 }))
         },
     )

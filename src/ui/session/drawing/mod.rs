@@ -18,7 +18,7 @@ use self::flowchart::{Chart, Ink, Mark, Picture, Step, Text, Type as Words, Type
 use crate::{
     timeline::Visual,
     ui::{
-        button::focus_ring,
+        button::{NavFocusable, focus_ring},
         icons::data_url,
         text::{Type, label},
         tokens::{self, Corner},
@@ -65,6 +65,10 @@ pub(super) fn drawn(
         .focus_visible(focus_ring)
         .accessibility_label(move || Some(spoken()))
         .on_press(move || on_look(vec![shot(&untracked(shown))], 0))
+        .nav_focus_in_scope(10, 35, false, move || {
+            on_look(vec![shot(&untracked(shown))], 0);
+            true
+        })
         .child(picture);
     view()
         .gap_1p5()

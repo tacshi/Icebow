@@ -1,14 +1,16 @@
 //! Inline Quick-Bind modal opened by right-clicking any bindable button ("Bind key…"), plus
 //! the reusable live key + gamepad + plugin trigger recorder control shared with Settings → Shortcuts.
 
+use std::rc::Rc;
+
 use nsh_base::theme;
 use nsh_core::{KeyCapture, KeyEvent, platform::Os, prelude::*};
 
 use crate::{
-    keybindings::{ActionId, Binding, Keybindings, Preset, key_event_to_binding},
+    keybindings::{ActionId, Binding, Keybindings, NavZone, Preset, focus_scope, key_event_to_binding},
     ui::{
-        Corner, INSTANT, Icon, Ink, STRONG, Size, Type, Variant, button, corner, icon, label, mono, overlay_presence,
-        palette_closes, palette_opens, small_icon_button,
+        Corner, INSTANT, Icon, Ink, NavFocusable, STRONG, Size, Type, Variant, button, corner, icon, label, mono,
+        overlay_presence, palette_closes, palette_opens, small_icon_button,
     },
 };
 
@@ -129,10 +131,19 @@ pub(crate) fn key_recorder(kb: Keybindings, action: ActionId, on_done: impl Fn()
                         .text_color(|| theme().foreground),
                 ),
         )
-        .child(button(Variant::Ghost, Size::Xs, "Cancel").test_id("key-recorder-cancel").on_press(move || {
-            pending.set(PendingCapture::None);
-            on_done();
-        }));
+        .child(
+            button(Variant::Ghost, Size::Xs, "Cancel")
+                .test_id("key-recorder-cancel")
+                .on_press(move || {
+                    pending.set(PendingCapture::None);
+                    on_done();
+                })
+                .nav_focus_in_trap(2, 70, false, move || {
+                    pending.set(PendingCapture::None);
+                    on_done();
+                    true
+                }),
+        );
 
     let feedback = dynamic(move || match pending.get() {
         PendingCapture::None => None::<View>,
@@ -146,7 +157,9 @@ pub(crate) fn key_recorder(kb: Keybindings, action: ActionId, on_done: impl Fn()
             let names: Vec<&str> = conflicts.iter().map(|a| a.label()).collect();
             let msg = format!("{shown} is already bound to {}.", names.join(", "));
             let b_replace = binding.clone();
-            let b_keep = binding;
+            let b_replace_nav = binding.clone();
+            let b_keep = binding.clone();
+            let b_keep_nav = binding;
             Some(
                 view()
                     .mt_2()
@@ -163,16 +176,34 @@ pub(crate) fn key_recorder(kb: Keybindings, action: ActionId, on_done: impl Fn()
                             .items_center()
                             .justify_end()
                             .gap_1p5()
-                            .child(button(Variant::Default, Size::Xs, "Keep both").on_press(move || {
-                                let _ = pending.try_set(PendingCapture::None);
-                                kb.add_binding(action, b_keep.clone(), false);
-                                on_done();
-                            }))
-                            .child(button(Variant::Primary, Size::Xs, "Replace").on_press(move || {
-                                let _ = pending.try_set(PendingCapture::None);
-                                kb.add_binding(action, b_replace.clone(), true);
-                                on_done();
-                            })),
+                            .child(
+                                button(Variant::Default, Size::Xs, "Keep both")
+                                    .on_press(move || {
+                                        let _ = pending.try_set(PendingCapture::None);
+                                        kb.add_binding(action, b_keep.clone(), false);
+                                        on_done();
+                                    })
+                                    .nav_focus_in_trap(2, 71, false, move || {
+                                        let _ = pending.try_set(PendingCapture::None);
+                                        kb.add_binding(action, b_keep_nav.clone(), false);
+                                        on_done();
+                                        true
+                                    }),
+                            )
+                            .child(
+                                button(Variant::Primary, Size::Xs, "Replace")
+                                    .on_press(move || {
+                                        let _ = pending.try_set(PendingCapture::None);
+                                        kb.add_binding(action, b_replace.clone(), true);
+                                        on_done();
+                                    })
+                                    .nav_focus_in_trap(2, 72, false, move || {
+                                        let _ = pending.try_set(PendingCapture::None);
+                                        kb.add_binding(action, b_replace_nav.clone(), true);
+                                        on_done();
+                                        true
+                                    }),
+                            ),
                     ),
             )
         }
@@ -200,6 +231,7 @@ pub(crate) fn binding_chips(kb: Keybindings, action: ActionId) -> impl IntoEleme
                     let is_hw = is_pad || is_plugin;
                     let display = kb.format_binding(&binding, current_os, style);
                     let remove_target = binding.clone();
+                    let remove_target_nav = binding;
                     let spoken = SharedString::from(if is_pad {
                         format!("Remove controller button {display}")
                     } else if is_plugin {
@@ -222,6 +254,10 @@ pub(crate) fn binding_chips(kb: Keybindings, action: ActionId) -> impl IntoEleme
                         })
                         .accessibility_label(move || Some(spoken.clone()))
                         .on_press(move || kb.remove_binding(action, &remove_target))
+                        .nav_focus_in_trap(2, 55, false, move || {
+                            kb.remove_binding(action, &remove_target_nav);
+                            true
+                        })
                         .child(icon(Icon::Close, 10.0));
                     if is_hw {
                         let hw_glyph = if is_pad { Some(Icon::Gamepad) } else { plugin_icon };
@@ -281,103 +317,137 @@ pub(crate) fn quick_bind_overlay(kb: Keybindings) -> impl IntoElement {
 
     when(on_screen, move || {
         let close = move || kb.close_quick_bind();
-        let backdrop = view()
-            .absolute()
-            .inset_0()
-            .bg(|| crate::ui::ink(Ink::Scrim).opacity(0.3))
-            .bind_motion(&backdrop_motion)
-            .style_when(move || !is_open(), |s| s.pointer_events(PointerEvents::None))
-            .on_press(close);
+        focus_scope(
+            NavZone::Session,
+            is_open,
+            true,
+            Some(Rc::new(move || {
+                close();
+                true
+            })),
+            move || {
+                let backdrop = view()
+                    .absolute()
+                    .inset_0()
+                    .bg(|| crate::ui::ink(Ink::Scrim).opacity(0.3))
+                    .bind_motion(&backdrop_motion)
+                    .style_when(move || !is_open(), |s| s.pointer_events(PointerEvents::None))
+                    .on_press(close);
 
-        let content = dynamic(move || {
-            let action = last_action.get();
-            untracked(|| {
-                let head = view()
-                    .flex_row()
+                let content =
+                    dynamic(move || {
+                        let action = last_action.get();
+                        untracked(|| {
+                            let head = view()
+                                .flex_row()
+                                .items_center()
+                                .justify_between()
+                                .gap_2()
+                                .child(
+                                    view()
+                                        .flex_1()
+                                        .min_w(px(0.0))
+                                        .gap_0p5()
+                                        .child(label(action.label(), Type::Body).font_weight(STRONG))
+                                        .child(
+                                            label(action.description(), Type::Micro)
+                                                .text_pretty()
+                                                .text_color(|| theme().muted_foreground),
+                                        ),
+                                )
+                                .child(
+                                    small_icon_button(Icon::Close, || "Close".into())
+                                        .on_press(close)
+                                        .nav_focus_in_trap(0, 100, false, move || {
+                                            close();
+                                            true
+                                        }),
+                                );
+
+                            let current_row = view()
+                                .gap_1()
+                                .child(
+                                    label("Current bindings", Type::Micro)
+                                        .font_weight(STRONG)
+                                        .text_color(|| theme().muted_foreground),
+                                )
+                                .child(binding_chips(kb, action));
+
+                            let footer = view()
+                                .flex_row()
+                                .items_center()
+                                .justify_between()
+                                .gap_2()
+                                .pt_1()
+                                .child(
+                                    button(Variant::Ghost, Size::Xs, "All shortcuts\u{2026}")
+                                        .on_press(move || kb.open_shortcuts_settings())
+                                        .nav_focus_in_trap(3, 10, false, move || {
+                                            kb.open_shortcuts_settings();
+                                            true
+                                        }),
+                                )
+                                .child(
+                                    view()
+                                        .flex_row()
+                                        .items_center()
+                                        .gap_1p5()
+                                        .child(when(
+                                            move || kb.is_customized(action),
+                                            move || {
+                                                button(Variant::Default, Size::Xs, "Reset")
+                                                    .on_press(move || kb.reset_action(action))
+                                                    .nav_focus_in_trap(3, 20, false, move || {
+                                                        kb.reset_action(action);
+                                                        true
+                                                    })
+                                            },
+                                        ))
+                                        .child(
+                                            button(Variant::Default, Size::Xs, "Done")
+                                                .on_press(close)
+                                                .nav_focus_in_trap(3, 30, true, move || {
+                                                    close();
+                                                    true
+                                                }),
+                                        ),
+                                );
+
+                            view()
+                                .w_full()
+                                .max_w(px(420.0))
+                                .p_4()
+                                .gap_3()
+                                .rounded(|| corner(Corner::Largest))
+                                .border_1()
+                                .border_color(|| theme().border)
+                                .bg(|| theme().card)
+                                .shadow_2xl()
+                                .test_id("quick-bind-dialog")
+                                .child(head)
+                                .child(when(is_open, move || key_recorder(kb, action, close)))
+                                .child(current_row)
+                                .child(footer)
+                        })
+                    });
+
+                let center = view()
+                    .absolute()
+                    .inset_0()
                     .items_center()
-                    .justify_between()
-                    .gap_2()
-                    .child(
-                        view()
-                            .flex_1()
-                            .min_w(px(0.0))
-                            .gap_0p5()
-                            .child(label(action.label(), Type::Body).font_weight(STRONG))
-                            .child(
-                                label(action.description(), Type::Micro)
-                                    .text_pretty()
-                                    .text_color(|| theme().muted_foreground),
-                            ),
-                    )
-                    .child(small_icon_button(Icon::Close, || "Close".into()).on_press(close));
-
-                let current_row = view()
-                    .gap_1()
-                    .child(
-                        label("Current bindings", Type::Micro)
-                            .font_weight(STRONG)
-                            .text_color(|| theme().muted_foreground),
-                    )
-                    .child(binding_chips(kb, action));
-
-                let footer = view()
-                    .flex_row()
-                    .items_center()
-                    .justify_between()
-                    .gap_2()
-                    .pt_1()
-                    .child(
-                        button(Variant::Ghost, Size::Xs, "All shortcuts\u{2026}")
-                            .on_press(move || kb.open_shortcuts_settings()),
-                    )
-                    .child(
-                        view()
-                            .flex_row()
-                            .items_center()
-                            .gap_1p5()
-                            .child(when(
-                                move || kb.is_customized(action),
-                                move || {
-                                    button(Variant::Default, Size::Xs, "Reset")
-                                        .on_press(move || kb.reset_action(action))
-                                },
-                            ))
-                            .child(button(Variant::Default, Size::Xs, "Done").on_press(close)),
-                    );
+                    .justify_center()
+                    .p_4()
+                    .pointer_events(PointerEvents::BoxNone)
+                    .child(view().w_full().max_w(px(420.0)).bind_motion(&card_motion).child(content));
 
                 view()
-                    .w_full()
-                    .max_w(px(420.0))
-                    .p_4()
-                    .gap_3()
-                    .rounded(|| corner(Corner::Largest))
-                    .border_1()
-                    .border_color(|| theme().border)
-                    .bg(|| theme().card)
-                    .shadow_2xl()
-                    .test_id("quick-bind-dialog")
-                    .child(head)
-                    .child(when(is_open, move || key_recorder(kb, action, close)))
-                    .child(current_row)
-                    .child(footer)
-            })
-        });
-
-        let center = view()
-            .absolute()
-            .inset_0()
-            .items_center()
-            .justify_center()
-            .p_4()
-            .pointer_events(PointerEvents::BoxNone)
-            .child(view().w_full().max_w(px(420.0)).bind_motion(&card_motion).child(content));
-
-        view()
-            .absolute()
-            .inset_0()
-            .style_when(move || !is_open(), |s| s.pointer_events(PointerEvents::None))
-            .child(backdrop)
-            .child(center)
+                    .absolute()
+                    .inset_0()
+                    .style_when(move || !is_open(), |s| s.pointer_events(PointerEvents::None))
+                    .child(backdrop)
+                    .child(center)
+            },
+        )
     })
 }
 
@@ -418,12 +488,20 @@ pub(crate) fn controller_connected_banner(kb: Keybindings) -> impl IntoElement {
                     .child(
                         button(Variant::Primary, Size::Xs, "Use Gamepad")
                             .test_id("pad-prompt-accept")
-                            .on_press(move || kb.accept_pad_prompt()),
+                            .on_press(move || kb.accept_pad_prompt())
+                            .nav_focus_scoped(NavZone::Session, 90, 10, false, move || {
+                                kb.accept_pad_prompt();
+                                true
+                            }),
                     )
                     .child(
                         small_icon_button(Icon::Close, || SharedString::from("Dismiss"))
                             .test_id("pad-prompt-dismiss")
-                            .on_press(move || kb.dismiss_pad_prompt()),
+                            .on_press(move || kb.dismiss_pad_prompt())
+                            .nav_focus_scoped(NavZone::Session, 90, 11, false, move || {
+                                kb.dismiss_pad_prompt();
+                                true
+                            }),
                     ),
             )
         },

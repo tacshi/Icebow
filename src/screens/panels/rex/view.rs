@@ -2358,7 +2358,8 @@ pub(super) fn blocked_attention_banner(caption: String, mode: BlockedMode, callb
             send_submit(text);
         });
         let submit_enter = submit_reply.clone();
-        let submit_btn = submit_reply;
+        let submit_btn = submit_reply.clone();
+        let submit_nav = submit_reply;
 
         let composer = view()
             .flex_row()
@@ -2392,16 +2393,32 @@ pub(super) fn blocked_attention_banner(caption: String, mode: BlockedMode, callb
                 button(Variant::Primary, btn_size, "Send")
                     .test_id("rex-reply-send")
                     .disabled(move || reply_draft.with(|s| s.trim().is_empty()))
-                    .on_press(move || submit_btn()),
+                    .on_press(move || submit_btn())
+                    .nav_focus_in_scope_when(
+                        2,
+                        10,
+                        false,
+                        move || reply_draft.with(|s| !s.trim().is_empty()),
+                        move || {
+                            submit_nav();
+                            true
+                        },
+                    ),
             );
 
         let back_to_choices = matches!(mode_for_body, BlockedMode::VerifiedChoices { .. }).then(|| {
             button(Variant::Ghost, Size::Xs, "Choices")
                 .test_id("rex-choices-toggle")
                 .on_press(move || force_reply.set(false))
+                .nav_focus_in_scope(2, 20, false, move || {
+                    force_reply.set(false);
+                    true
+                })
         });
         let esc_cb = callbacks.on_write_raw.clone();
+        let esc_nav = callbacks.on_write_raw.clone();
         let ctrl_c_cb = callbacks.on_write_raw.clone();
+        let ctrl_c_nav = callbacks.on_write_raw.clone();
         let keys_row = view()
             .flex_row()
             .flex_wrap()
@@ -2412,13 +2429,21 @@ pub(super) fn blocked_attention_banner(caption: String, mode: BlockedMode, callb
                 button(Variant::Ghost, Size::Xs, "Esc")
                     .test_id("rex-quick-esc")
                     .accessibility_label(|| Some("Send Escape".into()))
-                    .on_press(move || esc_cb("\x1b")),
+                    .on_press(move || esc_cb("\x1b"))
+                    .nav_focus_in_scope(2, 30, false, move || {
+                        esc_nav("\x1b");
+                        true
+                    }),
             )
             .child(
                 button(Variant::Danger, Size::Xs, "Ctrl+C")
                     .test_id("rex-quick-ctrl-c")
                     .accessibility_label(|| Some("Send Control C".into()))
-                    .on_press(move || ctrl_c_cb("\u{0003}")),
+                    .on_press(move || ctrl_c_cb("\u{0003}"))
+                    .nav_focus_in_scope(2, 40, false, move || {
+                        ctrl_c_nav("\u{0003}");
+                        true
+                    }),
             );
 
         view().gap_2().w_full().child(composer).child(keys_row)

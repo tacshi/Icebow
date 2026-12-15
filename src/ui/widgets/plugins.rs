@@ -1,12 +1,14 @@
 //! Styled `ui`-layer controls for `Settings → Plugins` (write-only secrets, scorecard pills,
 //! and local plugin folder installation).
 
+use std::rc::Rc;
+
 use alton_proto::PluginScorecard;
 use nsh_base::{input, theme};
 use nsh_core::prelude::*;
 
 use crate::ui::{
-    button::{Size, Variant, button},
+    button::{NavFocusable, Size, Variant, button},
     settings::fields::{MaskedFieldCopy, masked_secret_field},
     text::{STRONG, Type, label},
     tokens::{self, Corner},
@@ -121,12 +123,29 @@ pub(crate) fn plugin_install_bar(
 
     let mut row = view().flex_row().flex_wrap().items_center().gap_2().child(field);
     if let Some(browse) = on_browse {
-        row = row.child(button(Variant::Default, Size::Md, "Browse\u{2026}").on_press(browse));
+        let browse: Rc<dyn Fn()> = Rc::from(browse);
+        let browse_nav = Rc::clone(&browse);
+        row = row.child(
+            button(Variant::Default, Size::Md, "Browse\u{2026}").on_press(move || browse()).nav_focus_in_scope(
+                2,
+                140,
+                false,
+                move || {
+                    browse_nav();
+                    true
+                },
+            ),
+        );
     }
+    let can_submit = move || !path.with(|s| s.trim().is_empty());
     row.child(
         button(Variant::Primary, Size::Md, "Install")
-            .disabled(move || path.with(|s| s.trim().is_empty()))
-            .on_press(on_submit),
+            .disabled(move || !can_submit())
+            .on_press(on_submit)
+            .nav_focus_ring_in_scope_when(2, 150, false, can_submit, move || {
+                on_submit();
+                true
+            }),
     )
 }
 

@@ -658,6 +658,11 @@ where
                                         query.set(String::new());
                                         search_ref.focus();
                                     })
+                                    .nav_focus_scoped(NavZone::Session, 0, 50, false, move || {
+                                        query.set(String::new());
+                                        search_ref.focus();
+                                        true
+                                    })
                                     .child(icon(Icon::Close, 12.0))
                             },
                         );

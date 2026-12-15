@@ -7,7 +7,7 @@ use super::{DEFAULT_READ_LINES, Open, RexPaneRow, RexRowState, RexSessionRow, co
 use crate::{
     desk::Desk,
     host::Host,
-    ui::{Act, Corner, INSTANT, Icon, Ink, STRONG, Type, corner, fingers, ink, label, offering, panes},
+    ui::{Act, Corner, INSTANT, Icon, Ink, NavFocusable, STRONG, Type, corner, fingers, ink, label, offering, panes},
 };
 
 /// One compact session-grouped Rex sidebar row nested under its server header (or showing its
@@ -273,6 +273,7 @@ pub(in crate::screens) fn sidebar_session_row(
         move || {
             let commit_submit = commit_rename.clone();
             let commit_btn = commit_rename.clone();
+            let commit_nav = commit_rename.clone();
             view()
                 .w_full()
                 .px_2p5()
@@ -319,12 +320,20 @@ pub(in crate::screens) fn sidebar_session_row(
                         .child(
                             crate::ui::small_icon_button(Icon::Check, || SharedString::from("Save session name"))
                                 .test_id("rex-session-rename-save")
-                                .on_press(commit_btn),
+                                .on_press(commit_btn)
+                                .nav_focus_in_scope(1, 30, false, move || {
+                                    commit_nav();
+                                    true
+                                }),
                         )
                         .child(
                             crate::ui::small_icon_button(Icon::Close, || SharedString::from("Cancel rename"))
                                 .test_id("rex-session-rename-cancel")
-                                .on_press(move || editing.set(false)),
+                                .on_press(move || editing.set(false))
+                                .nav_focus_in_scope(1, 31, false, move || {
+                                    editing.set(false);
+                                    true
+                                }),
                         ),
                 )
         },

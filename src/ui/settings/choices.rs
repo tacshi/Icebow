@@ -60,10 +60,6 @@ fn segmented_icon_bar(
             .selected(on)
             .accessibility_label(says)
             .on_press(move || on_choose(key))
-            .nav_focus_in_scope(2, 100, false, move || {
-                on_choose(key);
-                true
-            })
             .flex_row()
             .items_center()
             .justify_center()
@@ -78,6 +74,10 @@ fn segmented_icon_bar(
             .active(|s| s.bg(|| tokens::ink(Ink::SegmentActive).opacity(0.6)))
             .focus_visible(focus_ring)
             .style_when(on, |s| s.bg(|| tokens::ink(Ink::SegmentActive)).text_color(|| theme().foreground).shadow_sm())
+            .nav_focus_in_scope(2, 100, false, move || {
+                on_choose(key);
+                true
+            })
             .child(glyph.map(|glyph| icon(glyph, 13.5)))
     };
     tabs()
@@ -121,10 +121,6 @@ fn segmented_text_bar(
         tab()
             .selected(on)
             .on_press(move || on_choose(key))
-            .nav_focus_in_scope(2, 100, false, move || {
-                on_choose(key);
-                true
-            })
             .flex_row()
             .min_w(px(0.0))
             .flex_shrink(1.0)
@@ -144,6 +140,10 @@ fn segmented_text_bar(
             .active(|s| s.bg(|| tokens::ink(Ink::SegmentActive).opacity(0.6)))
             .focus_visible(focus_ring)
             .style_when(on, |s| s.bg(|| tokens::ink(Ink::SegmentActive)).text_color(|| theme().foreground).shadow_sm())
+            .nav_focus_in_scope(2, 100, false, move || {
+                on_choose(key);
+                true
+            })
             .child(glyph.map(|glyph| view().flex_shrink_0().child(icon(glyph, if compact { 12.5 } else { 14.0 }))))
             .child(
                 label(says, text_step)
@@ -225,6 +225,10 @@ pub fn scope_pick(
                 .active(move |s| s.scale(scale))
                 .focus_visible(focus_ring)
                 .style_when(on, |s| s.bg(|| theme().card).text_color(|| theme().foreground).shadow_sm())
+                .nav_focus_in_scope(2, 50, false, move || {
+                    on_choose(&key.get());
+                    true
+                })
                 .child(view().flex_shrink_0().child(icon(glyph, 14.0)))
                 .child(
                     label(move || one.with(|one| one.name.clone()), Type::Step)
@@ -297,6 +301,10 @@ pub fn swatches(
             .focus_visible(focus_ring)
             .accessibility_label(spoken)
             .on_press(move || on_choose(key))
+            .nav_focus_in_scope(2, 100, false, move || {
+                on_choose(key);
+                true
+            })
             .child(ring)
             .child(
                 label(says, Type::Step)

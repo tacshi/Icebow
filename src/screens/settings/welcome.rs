@@ -23,8 +23,8 @@ use crate::{
     desk::Desk,
     host::Host,
     ui::{
-        Corner, Devices, Icon, Paired, Pick, PickStyle, Size, Type, Variant, agent_list, button, compact, corner,
-        group_of, icon, label, note, pick, row_button, rule, setting, spaced, toggle,
+        Corner, Devices, Icon, NavFocusable, Paired, Pick, PickStyle, Size, Type, Variant, agent_list, button, compact,
+        corner, group_of, icon, label, note, pick, row_button, rule, setting, spaced, toggle,
     },
 };
 
@@ -209,13 +209,34 @@ fn import_body(host: Host) -> impl IntoElement {
                 .on_press(move || {
                     imported.set(None);
                     host.look_kept(since(&days.get_untracked()));
-                }),
+                })
+                .nav_focus_in_scope_when(
+                    2,
+                    20,
+                    false,
+                    move || kept().is_some() && !busy(),
+                    move || {
+                        imported.set(None);
+                        host.look_kept(since(&days.get_untracked()));
+                        true
+                    },
+                ),
         )
         .child(
             button(Variant::Primary, Size::Sm, import_label)
                 .test_id("settings-import-go")
                 .disabled(move || count() == 0 || busy())
-                .on_press(do_import),
+                .on_press(do_import)
+                .nav_focus_in_scope_when(
+                    2,
+                    21,
+                    false,
+                    move || count() > 0 && !busy(),
+                    move || {
+                        do_import();
+                        true
+                    },
+                ),
         );
     let action_row = setting("Selected sessions", status, controls, true);
     view()
@@ -275,6 +296,10 @@ fn role_card(
         .accessibility_label(move || Some(SharedString::from(format!("{name}. {about}"))))
         .test_id(name)
         .on_press(chosen)
+        .nav_focus_in_scope(2, 10, false, move || {
+            chosen();
+            true
+        })
         .child(view().h(px(56.0)).justify_center().child(art))
         .child(label(name, Type::Title).font_weight(FontWeight::SEMIBOLD))
         .child(note(about).text_center())
@@ -386,12 +411,30 @@ type SkipAction = Option<(&'static str, Box<dyn Fn()>)>;
 /// The buttons under a step: going on, and passing it by, when it may be.
 fn foot(go: impl IntoReactive<SharedString>, on_go: impl Fn() + Copy + 'static, skip: SkipAction) -> impl IntoElement {
     let skip =
-        skip.map(|(says, on_skip)| button(Variant::Default, Size::Md, says).test_id("welcome-skip").on_press(on_skip));
+        skip.map(|(says, on_skip)| {
+            let on_skip = std::rc::Rc::new(on_skip);
+            let on_skip_nav = std::rc::Rc::clone(&on_skip);
+            button(Variant::Default, Size::Md, says)
+                .test_id("welcome-skip")
+                .on_press(move || on_skip())
+                .nav_focus_in_scope(4, 20, false, move || {
+                    on_skip_nav();
+                    true
+                })
+        });
     view()
         .flex_row()
         .items_center()
         .gap_3()
-        .child(button(Variant::Primary, Size::Md, go).test_id("welcome-go").on_press(on_go))
+        .child(button(Variant::Primary, Size::Md, go).test_id("welcome-go").on_press(on_go).nav_focus_in_scope(
+            4,
+            10,
+            true,
+            move || {
+                on_go();
+                true
+            },
+        ))
         .child(skip)
 }
 
@@ -426,7 +469,12 @@ fn agents(host: Host, open: Open, counted: Option<SharedString>, done: impl Fn()
             move || !usual(),
             move || {
                 view().items_start().child(
-                    row_button("Start new sessions with it", false).on_press(move || host.set("agent", &key.get())),
+                    row_button("Start new sessions with it", false)
+                        .on_press(move || host.set("agent", &key.get()))
+                        .nav_focus_in_scope(2, 15, false, move || {
+                            host.set("agent", &key.get());
+                            true
+                        }),
                 )
             },
         );

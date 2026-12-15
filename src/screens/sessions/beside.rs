@@ -444,6 +444,10 @@ fn compact_reply_bar(host: Host, id: SessionId, placeholder: String) -> impl Int
                     .test_id("stage-session-stop")
                     .accessibility_label(|| Some(SharedString::from("Stop side session")))
                     .on_press(move || host.stop(&id_get()))
+                    .nav_focus_scoped(NavZone::Stage, 3, 20, false, move || {
+                        host.stop(&id_get());
+                        true
+                    })
                     .child(icon_of(|| Icon::Stop, 13.0))
                     .into_element()
             } else {
@@ -466,6 +470,17 @@ fn compact_reply_bar(host: Host, id: SessionId, placeholder: String) -> impl Int
                     .test_id("stage-session-send")
                     .accessibility_label(|| Some(SharedString::from("Send to side session")))
                     .on_press(submit)
+                    .nav_focus_scoped_when(
+                        NavZone::Stage,
+                        3,
+                        20,
+                        false,
+                        move || has_text,
+                        move || {
+                            submit();
+                            true
+                        },
+                    )
                     .child(icon_of(|| Icon::Send, 13.0))
                     .into_element()
             }

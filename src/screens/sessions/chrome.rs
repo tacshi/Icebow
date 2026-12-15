@@ -378,7 +378,7 @@ fn settings_button(desk: Desk, open: Open) -> impl IntoElement {
             .accessibility_label(|| Some("Settings".into()))
             .test_id("open-settings")
             .on_press(open_settings)
-            .nav_focus_scoped(NavZone::Sidebar, 3, 10, true, move || {
+            .nav_focus_scoped(NavZone::Sidebar, 30, 10, true, move || {
                 open_settings();
                 true
             }),
@@ -395,7 +395,7 @@ fn github_button(desk: Desk, gh: github::Open) -> impl IntoElement {
                 foot_icon_button(Icon::PullRequest, action_tooltip(|| "GitHub".into(), ActionId::NavGitHub))
                     .test_id("open-github")
                     .on_press(open_gh)
-                    .nav_focus_scoped(NavZone::Sidebar, 3, 20, false, move || {
+                    .nav_focus_scoped(NavZone::Sidebar, 30, 20, false, move || {
                         open_gh();
                         true
                     }),

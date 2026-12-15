@@ -15,9 +15,9 @@ use crate::{
     prefs::{AppIcon, RemoteEditor, custom_ssh_uri, detected_remote_editors, inspect_editor_app, quota_strip_hideable},
     presence, timeline,
     ui::{
-        Brand, Corner, Icon, Pick, PickStyle, STRONG, SegmentedStyle, Size, Type, Variant, button, corner, group_of,
-        label, mono, pick, quiet_kept_field, row_button, rule, segmented, setting, setting_with_status, swatches,
-        toggle,
+        Brand, Corner, Icon, NavFocusable, Pick, PickStyle, STRONG, SegmentedStyle, Size, Type, Variant, button,
+        corner, group_of, label, mono, pick, quiet_kept_field, row_button, rule, segmented, setting,
+        setting_with_status, swatches, toggle,
     },
 };
 
@@ -58,7 +58,11 @@ fn this_computer_group(desk: Desk, own: Option<Host>) -> Option<impl IntoElement
                 view().pb_2().child(
                     row_button("Try again", false)
                         .accessibility_label(|| Some("Try starting local host again".into()))
-                        .on_press(move || desk.start_host()),
+                        .on_press(move || desk.start_host())
+                        .nav_focus_in_trap(2, 10, false, move || {
+                            desk.start_host();
+                            true
+                        }),
                 )
             },
         );
@@ -347,16 +351,19 @@ fn local_editor_row(desk: Desk, own: Option<Host>) -> impl IntoElement {
                             .text_color(|| theme().muted_foreground),
                     ),
                 )
-                .child(
-                    view().gap_1().child(label("Application", Type::Micro).font_weight(STRONG)).child(
-                        view()
-                            .flex_row()
-                            .items_center()
-                            .gap_2()
-                            .child(name_input)
-                            .child(row_button("Browse\u{2026}", false).on_press(browse_app)),
+                .child(view().gap_1().child(label("Application", Type::Micro).font_weight(STRONG)).child(
+                    view().flex_row().items_center().gap_2().child(name_input).child(
+                        row_button("Browse\u{2026}", false).on_press(browse_app).nav_focus_in_trap(
+                            2,
+                            20,
+                            false,
+                            move || {
+                                browse_app();
+                                true
+                            },
+                        ),
                     ),
-                )
+                ))
                 .child(
                     view()
                         .gap_1()
@@ -378,11 +385,23 @@ fn local_editor_row(desk: Desk, own: Option<Host>) -> impl IntoElement {
                         .items_center()
                         .justify_end()
                         .gap_2()
-                        .child(row_button("Cancel", false).on_press(move || manual_open.set(false)))
+                        .child(row_button("Cancel", false).on_press(move || manual_open.set(false)).nav_focus_in_trap(
+                            2,
+                            25,
+                            false,
+                            move || {
+                                manual_open.set(false);
+                                true
+                            },
+                        ))
                         .child(
                             button(Variant::Primary, Size::Sm, "Save")
                                 .disabled(move || !save_valid())
-                                .on_press(save_custom),
+                                .on_press(save_custom)
+                                .nav_focus_in_trap_when(2, 26, false, save_valid, move || {
+                                    save_custom();
+                                    true
+                                }),
                         ),
                 )
         },
@@ -407,7 +426,15 @@ fn local_editor_row(desk: Desk, own: Option<Host>) -> impl IntoElement {
                         .number_of_lines(1)
                         .text_color(|| theme().muted_foreground),
                 )
-                .child(row_button("Edit\u{2026}", false).on_press(open_manual))
+                .child(row_button("Edit\u{2026}", false).on_press(open_manual).nav_focus_in_trap(
+                    2,
+                    20,
+                    false,
+                    move || {
+                        open_manual();
+                        true
+                    },
+                ))
         },
     );
 
@@ -477,7 +504,12 @@ pub(super) fn general(desk: Desk, own: Option<Host>) -> impl IntoElement {
         push_row(local_editor_row(desk, own).into_element());
     }
 
-    let downloads = row_button("Show folder", false).on_press(|| drop(open_path(crate::host::downloads())));
+    let downloads = row_button("Show folder", false)
+        .on_press(|| drop(open_path(crate::host::downloads())))
+        .nav_focus_in_trap(2, 40, false, || {
+            drop(open_path(crate::host::downloads()));
+            true
+        });
     push_row(setting("Downloads", "Saved to Downloads", downloads, false).into_element());
 
     view().child(this_computer_group(desk, own)).child(group_of("App", view().children(app_rows)))

@@ -263,10 +263,6 @@ fn part_tab(
     tab()
         .selected(chosen)
         .on_press(move || on_show(part.key))
-        .nav_focus_in_trap(1, 0, initial_chosen, move || {
-            on_show(part.key);
-            true
-        })
         .flex_row()
         .flex_shrink_0()
         .items_center()
@@ -282,6 +278,10 @@ fn part_tab(
         .focus_visible(focus_ring)
         .active(|s| s.bg(|| theme().border))
         .style_when(chosen, |s| s.bg(|| tokens::ink(Ink::Selection)).text_color(|| theme().foreground))
+        .nav_focus_in_trap(1, 0, initial_chosen, move || {
+            on_show(part.key);
+            true
+        })
         .child(marked.then(|| icon(part.glyph, 16.0)))
         .child(label(part.name, Type::Body).font_weight(FontWeight::MEDIUM).number_of_lines(1))
 }

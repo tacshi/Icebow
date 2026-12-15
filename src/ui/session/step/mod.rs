@@ -16,7 +16,7 @@ pub(super) use self::icon::{
 use crate::{
     timeline::{Going, StepKey},
     ui::{
-        button::{focus_ring, hint_on},
+        button::{NavFocusable, focus_ring, hint_on},
         icons::{Icon, icon_of},
         motion,
         text::{STRONG, Type, label, mono},
@@ -363,6 +363,12 @@ fn file_chip_button(
                 on_go(Going::File(p.target));
             }
         })
+        .nav_focus_in_scope(10, 20, false, move || {
+            if let Some(p) = untracked(parts) {
+                on_go(Going::File(p.target));
+            }
+            true
+        })
         .child(
             view()
                 .flex_shrink_0()
@@ -415,6 +421,18 @@ fn drawer_copy_button(text_to_copy: impl Fn() -> SharedString + Copy + 'static) 
                 timer(COPIED).await;
                 let _ = copied.try_set(false);
             });
+        })
+        .nav_focus_in_scope(10, 25, false, move || {
+            let value = untracked(text_to_copy);
+            if !value.is_empty() {
+                drop(set_clipboard_text(value.to_string()));
+                copied.set(true);
+                spawn(async move {
+                    timer(COPIED).await;
+                    let _ = copied.try_set(false);
+                });
+            }
+            true
         })
         .child(icon_of(move || if copied.get() { Icon::Check } else { Icon::Copy }, 12.5))
 }
@@ -604,6 +622,10 @@ pub(super) fn step_row(
                 .focus_visible(focus_ring)
                 .accessibility_label(spoken)
                 .on_press(on_toggle)
+                .nav_focus_in_scope(10, 22, false, move || {
+                    on_toggle();
+                    true
+                })
                 .child(icon_of(move || if expanded() { Icon::ChevronDown } else { Icon::ChevronRight }, 13.0))
         });
         let row_h = step_row_height();
@@ -678,6 +700,10 @@ pub(super) fn step_row(
                 .focus_visible(focus_ring)
                 .accessibility_label(spoken)
                 .on_press(on_toggle)
+                .nav_focus_in_scope(10, 20, false, move || {
+                    on_toggle();
+                    true
+                })
                 .child(step_glyph(kind, status, row_h))
                 .child(computer_chip(detail))
                 .child(label(base, Type::Step).number_of_lines(1_u32).flex_shrink(1.0).min_w(px(0.0)).style_with(

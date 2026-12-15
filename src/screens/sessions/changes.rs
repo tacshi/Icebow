@@ -919,27 +919,55 @@ fn changed(desk: Desk, host: Host, ctx: SurfaceContext, state: ChangesState) -> 
             .border_color(|| theme().border)
             .bg(|| theme().background)
             .text_size(px(13.0));
-        let actions = view()
-            .flex_row()
-            .items_center()
-            .gap_2()
-            .child(button(Variant::Primary, Size::Sm, "Add to reply").on_press(submit))
-            .child(button(Variant::Default, Size::Sm, "Cancel").on_press(move || {
+        crate::keybindings::focus_scope(
+            NavZone::Stage,
+            || true,
+            true,
+            Some(std::rc::Rc::new(move || {
                 commenting.set(None);
                 comment_text.set(String::new());
-            }));
-        view()
-            .mx_3()
-            .my_2()
-            .p_3()
-            .gap_2()
-            .rounded(px(8.0))
-            .border_1()
-            .border_color(|| theme().border)
-            .bg(|| theme().card)
-            .child(text(heading).text_size(px(12.0)).text_color(|| theme().muted_foreground))
-            .child(field)
-            .child(actions)
+                true
+            })),
+            move || {
+                let actions = view()
+                    .flex_row()
+                    .items_center()
+                    .gap_2()
+                    .child(button(Variant::Primary, Size::Sm, "Add to reply").on_press(submit).nav_focus_in_trap(
+                        0,
+                        10,
+                        true,
+                        move || {
+                            submit();
+                            true
+                        },
+                    ))
+                    .child(
+                        button(Variant::Default, Size::Sm, "Cancel")
+                            .on_press(move || {
+                                commenting.set(None);
+                                comment_text.set(String::new());
+                            })
+                            .nav_focus_in_trap(0, 20, false, move || {
+                                commenting.set(None);
+                                comment_text.set(String::new());
+                                true
+                            }),
+                    );
+                view()
+                    .mx_3()
+                    .my_2()
+                    .p_3()
+                    .gap_2()
+                    .rounded(px(8.0))
+                    .border_1()
+                    .border_color(|| theme().border)
+                    .bg(|| theme().card)
+                    .child(text(heading).text_size(px(12.0)).text_color(|| theme().muted_foreground))
+                    .child(field)
+                    .child(actions)
+            },
+        )
     };
 
     let empty_net = when(
