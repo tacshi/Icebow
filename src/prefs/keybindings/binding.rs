@@ -48,6 +48,7 @@ impl GlyphStyle {
     }
 
     /// Infers controller legend family from a connected device's vendor/product name.
+    #[cfg(any(target_os = "windows", target_os = "macos", target_os = "linux"))]
     pub(crate) fn detect(device_name: &str) -> Self {
         let lower = device_name.to_ascii_lowercase();
         if lower.contains("dualsense")
@@ -105,6 +106,7 @@ pub(crate) enum PadButton {
 }
 
 impl PadButton {
+    #[cfg(any(target_os = "windows", target_os = "macos", target_os = "linux", test))]
     pub(crate) const ALL: [Self; 16] = [
         Self::South,
         Self::East,

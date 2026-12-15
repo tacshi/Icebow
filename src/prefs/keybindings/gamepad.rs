@@ -2,11 +2,16 @@
 //! GameController.framework on macOS, Linux joystick API on Linux) with chord detection,
 //! D-pad auto-repeat, and analog stick scrolling — zero external crate dependencies.
 
+#[cfg(any(target_os = "windows", target_os = "macos", target_os = "linux", test))]
 use std::time::{Duration, Instant};
 
-use tokio::sync::mpsc::{UnboundedReceiver, unbounded_channel};
+use tokio::sync::mpsc::UnboundedReceiver;
+#[cfg(any(target_os = "windows", target_os = "macos", target_os = "linux"))]
+use tokio::sync::mpsc::unbounded_channel;
 
-use super::binding::{GlyphStyle, PadButton, PadChord};
+#[cfg(any(target_os = "windows", target_os = "macos", target_os = "linux", test))]
+use super::binding::PadButton;
+use super::binding::{GlyphStyle, PadChord};
 
 /// Metadata about the currently active connected game controller.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -17,6 +22,7 @@ pub(crate) struct GamepadInfo {
 
 /// High-level events emitted by the native gamepad poller into the UI loop.
 #[derive(Debug, Clone, PartialEq)]
+#[cfg_attr(not(any(target_os = "windows", target_os = "macos", target_os = "linux", test)), allow(dead_code))]
 pub(crate) enum GamepadEvent {
     Connected(GamepadInfo),
     Disconnected,
@@ -29,137 +35,151 @@ pub(crate) enum GamepadEvent {
     AnalogScroll(f32),
 }
 
+#[cfg(any(target_os = "windows", target_os = "macos", target_os = "linux"))]
 const POLL_CONNECTED: Duration = Duration::from_millis(16);
+#[cfg(any(target_os = "windows", target_os = "macos", target_os = "linux"))]
 const POLL_IDLE: Duration = Duration::from_millis(350);
-const REPEAT_INITIAL: Duration = Duration::from_millis(380);
-const REPEAT_INTERVAL: Duration = Duration::from_millis(110);
-const STICK_DEADZONE: f32 = 0.30;
-const STICK_MAX_SCROLL_PX: f32 = 22.0;
 
-#[derive(Debug, Clone, Default)]
-struct PadSnapshot {
-    info: Option<GamepadInfo>,
-    /// Bitmask indexed by `PadButton` position in `PadButton::ALL`.
-    buttons: u16,
-    /// Vertical scroll stick deflection in `-1.0..=1.0` (positive = scroll down, negative = up).
-    scroll_y: f32,
-}
+#[cfg(any(target_os = "windows", target_os = "macos", target_os = "linux", test))]
+use tracker::{PadSnapshot, PadTracker, bit};
 
-fn bit(button: PadButton) -> u16 {
-    let idx = match button {
-        PadButton::South => 0,
-        PadButton::East => 1,
-        PadButton::West => 2,
-        PadButton::North => 3,
-        PadButton::Lb => 4,
-        PadButton::Rb => 5,
-        PadButton::Lt => 6,
-        PadButton::Rt => 7,
-        PadButton::Select => 8,
-        PadButton::Start => 9,
-        PadButton::L3 => 10,
-        PadButton::R3 => 11,
-        PadButton::DpadUp => 12,
-        PadButton::DpadDown => 13,
-        PadButton::DpadLeft => 14,
-        PadButton::DpadRight => 15,
-    };
-    1_u16 << idx
-}
+#[cfg(any(target_os = "windows", target_os = "macos", target_os = "linux", test))]
+mod tracker {
+    use std::time::{Duration, Instant};
 
-fn is_repeatable(button: PadButton) -> bool {
-    matches!(button, PadButton::DpadUp | PadButton::DpadDown | PadButton::DpadLeft | PadButton::DpadRight)
-}
+    use super::{GamepadEvent, GamepadInfo, PadButton, PadChord};
 
-/// Stateful edge, chord, repeat, and analog-stick tracker over raw [`PadSnapshot`] frames.
-#[derive(Debug, Default)]
-struct PadTracker {
-    connected: Option<GamepadInfo>,
-    held: u16,
-    /// Modifier buttons (`LB`/`RB`/`LT`/`RT`) that already participated in a chord during their
-    /// current hold and therefore must not fire a standalone tap on release.
-    chord_used: u16,
-    /// Active repeating chord (if a D-pad button is held) and next fire timestamp.
-    repeating: Option<(PadChord, Instant)>,
-}
+    const REPEAT_INITIAL: Duration = Duration::from_millis(380);
+    const REPEAT_INTERVAL: Duration = Duration::from_millis(110);
+    const STICK_DEADZONE: f32 = 0.30;
+    const STICK_MAX_SCROLL_PX: f32 = 22.0;
 
-impl PadTracker {
-    fn step(&mut self, snap: PadSnapshot, now: Instant, out: &mut Vec<GamepadEvent>) {
-        if self.connected != snap.info {
-            self.connected = snap.info.clone();
-            self.held = 0;
-            self.chord_used = 0;
-            self.repeating = None;
-            match snap.info {
-                Some(info) => out.push(GamepadEvent::Connected(info)),
-                None => out.push(GamepadEvent::Disconnected),
-            }
-        }
-        if self.connected.is_none() {
-            return;
-        }
+    #[derive(Debug, Clone, Default)]
+    pub(super) struct PadSnapshot {
+        pub(super) info: Option<GamepadInfo>,
+        /// Bitmask indexed by `PadButton` position in `PadButton::ALL`.
+        pub(super) buttons: u16,
+        /// Vertical scroll stick deflection in `-1.0..=1.0` (positive = scroll down, negative = up).
+        pub(super) scroll_y: f32,
+    }
 
-        let prev = self.held;
-        let curr = snap.buttons;
-        let pressed = curr & !prev;
-        let released = prev & !curr;
-        self.held = curr;
+    pub(super) fn bit(button: PadButton) -> u16 {
+        let idx = match button {
+            PadButton::South => 0,
+            PadButton::East => 1,
+            PadButton::West => 2,
+            PadButton::North => 3,
+            PadButton::Lb => 4,
+            PadButton::Rb => 5,
+            PadButton::Lt => 6,
+            PadButton::Rt => 7,
+            PadButton::Select => 8,
+            PadButton::Start => 9,
+            PadButton::L3 => 10,
+            PadButton::R3 => 11,
+            PadButton::DpadUp => 12,
+            PadButton::DpadDown => 13,
+            PadButton::DpadLeft => 14,
+            PadButton::DpadRight => 15,
+        };
+        1_u16 << idx
+    }
 
-        // First, check any currently held chord modifier (prefer LB, LT, RB, RT in deterministic order).
-        let active_modifier =
-            [PadButton::Lb, PadButton::Lt, PadButton::Rb, PadButton::Rt].into_iter().find(|&m| (curr & bit(m)) != 0);
+    fn is_repeatable(button: PadButton) -> bool {
+        matches!(button, PadButton::DpadUp | PadButton::DpadDown | PadButton::DpadLeft | PadButton::DpadRight)
+    }
 
-        // Process non-modifier presses first so chords claim the held modifier before release.
-        for button in PadButton::ALL {
-            if button.is_chord_modifier() {
-                continue;
-            }
-            if (pressed & bit(button)) != 0 {
-                let chord = match active_modifier {
-                    Some(modifier) => {
-                        self.chord_used |= bit(modifier);
-                        PadChord::chord(modifier, button)
-                    }
-                    None => PadChord::single(button),
-                };
-                out.push(GamepadEvent::Trigger { chord, repeat: false });
-                if is_repeatable(button) {
-                    self.repeating = Some((chord, now + REPEAT_INITIAL));
-                }
-            }
-        }
+    /// Stateful edge, chord, repeat, and analog-stick tracker over raw [`PadSnapshot`] frames.
+    #[derive(Debug, Default)]
+    pub(super) struct PadTracker {
+        connected: Option<GamepadInfo>,
+        held: u16,
+        /// Modifier buttons (`LB`/`RB`/`LT`/`RT`) that already participated in a chord during their
+        /// current hold and therefore must not fire a standalone tap on release.
+        chord_used: u16,
+        /// Active repeating chord (if a D-pad button is held) and next fire timestamp.
+        repeating: Option<(PadChord, Instant)>,
+    }
 
-        // Process modifier button releases: if a modifier was tapped without chording another key,
-        // emit it as a standalone button trigger.
-        for modifier in [PadButton::Lb, PadButton::Rb, PadButton::Lt, PadButton::Rt] {
-            let mask = bit(modifier);
-            if (released & mask) != 0 {
-                let used_for_chord = (self.chord_used & mask) != 0;
-                self.chord_used &= !mask;
-                if !used_for_chord {
-                    out.push(GamepadEvent::Trigger { chord: PadChord::single(modifier), repeat: false });
-                }
-            }
-        }
-
-        // Clear or fire held D-pad auto-repeat.
-        if let Some((chord, next_at)) = self.repeating {
-            let still_held = (curr & bit(chord.button)) != 0 && chord.modifier.is_none_or(|m| (curr & bit(m)) != 0);
-            if !still_held {
+    impl PadTracker {
+        pub(super) fn step(&mut self, snap: PadSnapshot, now: Instant, out: &mut Vec<GamepadEvent>) {
+            if self.connected != snap.info {
+                self.connected = snap.info.clone();
+                self.held = 0;
+                self.chord_used = 0;
                 self.repeating = None;
-            } else if now >= next_at {
-                out.push(GamepadEvent::Trigger { chord, repeat: true });
-                self.repeating = Some((chord, now + REPEAT_INTERVAL));
+                match snap.info {
+                    Some(info) => out.push(GamepadEvent::Connected(info)),
+                    None => out.push(GamepadEvent::Disconnected),
+                }
             }
-        }
+            if self.connected.is_none() {
+                return;
+            }
 
-        // Smooth analog stick scroll curve outside deadzone.
-        let mag = snap.scroll_y.abs();
-        if mag > STICK_DEADZONE {
-            let norm = ((mag - STICK_DEADZONE) / (1.0 - STICK_DEADZONE)).clamp(0.0, 1.0);
-            let delta = snap.scroll_y.signum() * norm * norm * STICK_MAX_SCROLL_PX;
-            if delta.abs() >= 0.5 {
-                out.push(GamepadEvent::AnalogScroll(delta));
+            let prev = self.held;
+            let curr = snap.buttons;
+            let pressed = curr & !prev;
+            let released = prev & !curr;
+            self.held = curr;
+
+            // First, check any currently held chord modifier (prefer LB, LT, RB, RT in deterministic order).
+            let active_modifier = [PadButton::Lb, PadButton::Lt, PadButton::Rb, PadButton::Rt]
+                .into_iter()
+                .find(|&m| (curr & bit(m)) != 0);
+
+            // Process non-modifier presses first so chords claim the held modifier before release.
+            for button in PadButton::ALL {
+                if button.is_chord_modifier() {
+                    continue;
+                }
+                if (pressed & bit(button)) != 0 {
+                    let chord = match active_modifier {
+                        Some(modifier) => {
+                            self.chord_used |= bit(modifier);
+                            PadChord::chord(modifier, button)
+                        }
+                        None => PadChord::single(button),
+                    };
+                    out.push(GamepadEvent::Trigger { chord, repeat: false });
+                    if is_repeatable(button) {
+                        self.repeating = Some((chord, now + REPEAT_INITIAL));
+                    }
+                }
+            }
+
+            // Process modifier button releases: if a modifier was tapped without chording another key,
+            // emit it as a standalone button trigger.
+            for modifier in [PadButton::Lb, PadButton::Rb, PadButton::Lt, PadButton::Rt] {
+                let mask = bit(modifier);
+                if (released & mask) != 0 {
+                    let used_for_chord = (self.chord_used & mask) != 0;
+                    self.chord_used &= !mask;
+                    if !used_for_chord {
+                        out.push(GamepadEvent::Trigger { chord: PadChord::single(modifier), repeat: false });
+                    }
+                }
+            }
+
+            // Clear or fire held D-pad auto-repeat.
+            if let Some((chord, next_at)) = self.repeating {
+                let still_held = (curr & bit(chord.button)) != 0 && chord.modifier.is_none_or(|m| (curr & bit(m)) != 0);
+                if !still_held {
+                    self.repeating = None;
+                } else if now >= next_at {
+                    out.push(GamepadEvent::Trigger { chord, repeat: true });
+                    self.repeating = Some((chord, now + REPEAT_INTERVAL));
+                }
+            }
+
+            // Smooth analog stick scroll curve outside deadzone.
+            let mag = snap.scroll_y.abs();
+            if mag > STICK_DEADZONE {
+                let norm = ((mag - STICK_DEADZONE) / (1.0 - STICK_DEADZONE)).clamp(0.0, 1.0);
+                let delta = snap.scroll_y.signum() * norm * norm * STICK_MAX_SCROLL_PX;
+                if delta.abs() >= 0.5 {
+                    out.push(GamepadEvent::AnalogScroll(delta));
+                }
             }
         }
     }
