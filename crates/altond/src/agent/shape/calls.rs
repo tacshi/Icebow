@@ -27,6 +27,7 @@ pub(super) struct Call {
     id: String,
     name: String,
     title: String,
+    child_prefix: Option<String>,
     own: Option<String>,
     kind: String,
     purpose: Option<String>,
@@ -37,9 +38,13 @@ pub(super) struct Call {
     shown: bool,
     read: Option<String>,
     file: Option<StepFile>,
+    file_count: usize,
     command: Option<String>,
     cwd: Option<String>,
     brief: Option<String>,
+    is_skill: bool,
+    skill: Option<String>,
+    suppressed: bool,
     subagent: bool,
     subagent_meta: Option<StepSubagent>,
     subagent_poll: bool,
@@ -193,21 +198,36 @@ impl Call {
         !std::mem::replace(&mut self.proposed, true)
     }
 
+    fn bare_title(&self) -> &str {
+        strip_child_prefix(self.title.trim(), self.child_prefix.as_deref()).trim()
+    }
+
+    fn effective_tool(&self) -> &str {
+        effective_tool_name(&self.name, &self.title, self.child_prefix.as_deref())
+    }
+
     /// If this call is an in-flight call not owned by Alton, returns `(order, solo_label, short_label)`.
     /// `solo_label` is shown when this is the only running call; `short_label` is used when several
     /// calls run in parallel (e.g. `2 running · cargo test`).
     pub(super) fn waiting_label(&self) -> Option<(usize, String, String)> {
-        if self.ended || self.own.is_some() {
+        if self.ended || self.own.is_some() || self.suppressed {
             return None;
         }
         if self.kind == "execute" {
-            let (solo, short) = match (&self.purpose, self.title.trim()) {
+            let bare = self.bare_title();
+            let (solo, short) = match (&self.purpose, bare) {
                 (Some(purpose), _) => {
-                    let text = line(purpose, STEP);
+                    let text = line(&with_child_prefix(purpose, self.child_prefix.as_deref()), STEP);
                     (text.clone(), text)
                 }
                 (None, "") => return Some((self.order, String::new(), String::new())),
-                (None, command) => (line(&format!("Waiting for {command} to finish"), STEP), line(command, STEP)),
+                (None, command) if is_generic_shell_title(command) && self.command.is_none() => {
+                    return Some((self.order, String::new(), String::new()));
+                }
+                (None, command) => (
+                    line(&format!("Waiting for {command} to finish"), STEP),
+                    line(&with_child_prefix(command, self.child_prefix.as_deref()), STEP),
+                ),
             };
             return Some((self.order, solo, short));
         }
@@ -224,7 +244,8 @@ impl Call {
         if self.is_proposal {
             return Some("Writing a plan\u{2026}");
         }
-        if self.name == "ask_question" {
+        let tool = self.effective_tool();
+        if matches!(tool, "ask_question" | "question") {
             return None;
         }
         if is_guardian_call(self) {
@@ -233,13 +254,24 @@ impl Call {
         if self.title.trim() == "ToolSearch" || self.name == "ToolSearch" {
             return Some("Searching tools\u{2026}");
         }
-        match self.name.as_str() {
-            "invoke_subagent" | "Agent" | "Task" | "spawn_agent" => return Some("Starting a subagent\u{2026}"),
+        if self.is_skill || tool.eq_ignore_ascii_case("skill") {
+            return Some("Loading skill\u{2026}");
+        }
+        match tool {
+            "invoke_subagent" | "Agent" | "Task" | "task" | "subagent" | "spawn_agent" => {
+                return Some("Starting a subagent\u{2026}");
+            }
             "run_workflow" => return Some("Starting a workflow\u{2026}"),
             "manage_subagents" => return Some("Checking on subagents\u{2026}"),
+            "webfetch" | "web_fetch" | "WebFetch" | "fetch_url" | "read_url_content" => {
+                return Some("Fetching\u{2026}");
+            }
+            "websearch" | "web_search" | "WebSearch" | "search_web" | "codesearch" => {
+                return Some("Searching web\u{2026}");
+            }
             _ => {}
         }
-        match file_verb(&self.name, &self.kind, self.append, self.writes, self.patches) {
+        match file_verb(tool, &self.kind, self.append, self.writes, self.patches) {
             Some("Read") => Some("Reading\u{2026}"),
             Some("Edit") => Some("Editing\u{2026}"),
             Some("Write" | "Append") => Some("Writing a file\u{2026}"),
@@ -283,6 +315,11 @@ impl Call {
         if let Some(title) = update["title"].as_str() {
             title.clone_into(&mut self.title);
         }
+        if let Some(child_title) =
+            update["_meta"]["opencode/child-session"]["title"].as_str().map(str::trim).filter(|t| !t.is_empty())
+        {
+            self.child_prefix = Some(child_title.to_owned());
+        }
         if is_mcp_call(update, &self.name, &self.title) {
             self.is_mcp = true;
         }
@@ -295,7 +332,8 @@ impl Call {
         if writes_whole_file(update) {
             self.writes = true;
         }
-        if let Some(changes) = diff_changes(update, &self.name, &self.kind) {
+        let tool_name = self.effective_tool().to_owned();
+        if let Some(changes) = diff_changes(update, &tool_name, &self.kind) {
             self.changes = Some(changes);
         }
         let described =
@@ -305,10 +343,17 @@ impl Call {
         }
         match antigravity_purpose(update) {
             Some(Some(purpose)) => self.purpose = Some(purpose),
-            Some(None) => self.shown = true,
+            Some(None) => {
+                self.suppressed = true;
+                self.shown = true;
+            }
             None => {}
         }
-        if let Some(sub) = super::subagent::describe(update, &self.name, &self.title) {
+        if is_opencode_question_call(update, &tool_name, &self.kind) {
+            self.suppressed = true;
+            self.shown = true;
+        }
+        if let Some(sub) = super::subagent::describe(update, &self.name, self.bare_title()) {
             self.subagent = true;
             self.subagent_poll = sub.is_poll;
             self.async_spawned |= sub.async_launch;
@@ -350,16 +395,22 @@ impl Call {
             }
         }
         if let Some(read) = call_path(update) {
-            self.read = Some(read.to_owned());
+            self.read = Some(read);
         }
-        let verb = file_verb(&self.name, &self.kind, self.append, self.writes, self.patches);
-        if let Some(cmd) = call_command(update, verb, &self.kind) {
+        let paths_count = call_file_count(update);
+        if paths_count > self.file_count {
+            self.file_count = paths_count;
+        }
+        let verb = file_verb(&tool_name, &self.kind, self.append, self.writes, self.patches);
+        if let Some(cmd) = call_command(update, &tool_name, verb, &self.kind) {
             self.command = Some(cmd);
         }
         if let Some(cwd) = call_cwd(update) {
             self.cwd = Some(cwd);
         }
-        if let Some(file) = call_file(update, &self.name, &self.kind, self.append, self.writes, self.patches) {
+        if self.file_count > 1 {
+            self.file = None;
+        } else if let Some(file) = call_file(update, &tool_name, &self.kind, self.append, self.writes, self.patches) {
             match &mut self.file {
                 Some(existing) => {
                     existing.path = file.path;
@@ -375,9 +426,28 @@ impl Call {
         if let Some(code) = code {
             self.exit_code = Some(code);
         }
+        let chunk_is_skill = match &chunk {
+            Some(OutputChunk::Append(text) | OutputChunk::Replace(text)) => looks_like_skill_output(text),
+            None => false,
+        };
+        if tool_name.eq_ignore_ascii_case("skill") || chunk_is_skill || looks_like_skill_output(&self.output) {
+            self.is_skill = true;
+        }
+        if self.is_skill {
+            let sample = match &chunk {
+                Some(OutputChunk::Append(text) | OutputChunk::Replace(text)) => text.as_str(),
+                None => self.output.as_str(),
+            };
+            if let Some(skill) = extract_skill_name(update, &self.title, self.child_prefix.as_deref(), sample) {
+                self.skill = Some(skill);
+            }
+        }
         match chunk {
             Some(OutputChunk::Append(delta)) => {
                 self.output.push_str(&delta);
+                if self.is_skill && looks_like_skill_output(&self.output) {
+                    self.output = strip_skill_content_tags(&self.output);
+                }
                 if self.output.len() > MAX_STEP_OUTPUT * 2 {
                     let (capped, _) = cap_output(&self.output);
                     self.output = capped;
@@ -385,7 +455,12 @@ impl Call {
                 }
             }
             Some(OutputChunk::Replace(full)) => {
-                let (capped, cut) = cap_output(&full);
+                let cleaned = if self.is_skill && looks_like_skill_output(&full) {
+                    strip_skill_content_tags(&full)
+                } else {
+                    full
+                };
+                let (capped, cut) = cap_output(&cleaned);
                 self.output = capped;
                 self.output_cut = cut;
             }
@@ -427,7 +502,13 @@ impl Call {
             _ => {}
         }
 
-        let named = update["title"].is_string()
+        let pending_shell_placeholder = status_str == Some("pending")
+            && self.kind == "execute"
+            && self.command.is_none()
+            && self.purpose.is_none()
+            && is_generic_shell_title(self.bare_title());
+        let named = !pending_shell_placeholder
+            && update["title"].is_string()
             && (kind == "tool_call_update" || update["rawInput"].as_object().is_some_and(|input| !input.is_empty()));
         let waits = kind == "tool_call_update" && self.kind == "execute" && self.purpose.is_none();
         let going = matches!(status_str, Some("in_progress" | "completed" | "failed"));
@@ -507,7 +588,266 @@ fn antigravity_purpose(update: &Value) -> Option<Option<String>> {
     }
 }
 
-/// The verb for a file operation whose ACP title says only `File …`, as Antigravity's does.
+/// Strips OpenCode's projected child-session prefix (`"<child>: "`) when present.
+fn strip_child_prefix<'a>(title: &'a str, prefix: Option<&str>) -> &'a str {
+    prefix
+        .map(str::trim)
+        .filter(|p| !p.is_empty())
+        .and_then(|p| title.strip_prefix(p)?.strip_prefix(": "))
+        .unwrap_or(title)
+}
+
+fn with_child_prefix(text: &str, prefix: Option<&str>) -> String {
+    match prefix.map(str::trim).filter(|p| !p.is_empty()) {
+        Some(prefix) if !text.starts_with(&format!("{prefix}: ")) => format!("{prefix}: {text}"),
+        _ => text.to_owned(),
+    }
+}
+
+fn effective_tool_name<'a>(name: &'a str, title: &'a str, child_prefix: Option<&str>) -> &'a str {
+    let trimmed = name.trim();
+    if !trimmed.is_empty() {
+        return trimmed;
+    }
+    strip_child_prefix(title.trim(), child_prefix).trim()
+}
+
+fn is_generic_shell_title(title: &str) -> bool {
+    let title = title.trim();
+    title.is_empty()
+        || title.eq_ignore_ascii_case("terminal")
+        || title.eq_ignore_ascii_case("bash")
+        || title.eq_ignore_ascii_case("shell")
+        || title.eq_ignore_ascii_case("run_command")
+        || title.eq_ignore_ascii_case("manage_task")
+}
+
+fn is_opencode_question_call(update: &Value, tool_name: &str, kind: &str) -> bool {
+    if !tool_name.eq_ignore_ascii_case("question") {
+        return false;
+    }
+    if update["rawInput"]["questions"].is_array() || update["args"]["questions"].is_array() {
+        return true;
+    }
+    matches!(kind, "" | "other") && update["rawInput"].as_object().is_none_or(serde_json::Map::is_empty)
+}
+
+fn looks_like_skill_output(text: &str) -> bool {
+    text.trim_start().starts_with("<skill_content")
+}
+
+fn parse_skill_content_name(text: &str) -> Option<String> {
+    let trimmed = text.trim_start();
+    let rest = trimmed.strip_prefix("<skill_content")?;
+    let end = rest.find('>')?;
+    let header = &rest[..end];
+    let after_name = header.split_once("name=")?.1.trim_start();
+    let (quote, after_quote) = if let Some(rest) = after_name.strip_prefix('"') {
+        ('"', rest)
+    } else {
+        ('\'', after_name.strip_prefix('\'')?)
+    };
+    let value = after_quote.split_once(quote)?.0.trim();
+    (!value.is_empty()).then(|| value.to_owned())
+}
+
+fn strip_skill_content_tags(text: &str) -> String {
+    let mut body = text.trim();
+    if let Some(rest) = body.strip_prefix("<skill_content")
+        && let Some(close) = rest.find('>')
+    {
+        body = rest[close + 1..].trim_start_matches(['\r', '\n']);
+    }
+    if let Some(before) = body.strip_suffix("</skill_content>") {
+        body = before.trim_end_matches(['\r', '\n']);
+    }
+    body.trim().to_owned()
+}
+
+fn extract_skill_name(update: &Value, title: &str, child_prefix: Option<&str>, output: &str) -> Option<String> {
+    if let Some(name) = input_str(update, &["id", "name", "skill"]) {
+        return Some(name.to_owned());
+    }
+    if let Some(name) = update["rawOutput"]["metadata"]["name"].as_str().map(str::trim).filter(|s| !s.is_empty()) {
+        return Some(name.to_owned());
+    }
+    let bare = strip_child_prefix(title.trim(), child_prefix).trim();
+    if let Some(rest) = bare
+        .strip_prefix("Loaded skill:")
+        .or_else(|| bare.strip_prefix("Load skill "))
+        .or_else(|| bare.strip_prefix("loaded skill:"))
+    {
+        let clean = rest.trim();
+        if !clean.is_empty() {
+            return Some(clean.to_owned());
+        }
+    }
+    parse_skill_content_name(output)
+}
+
+fn patch_text_files(patch: &str) -> Vec<String> {
+    let mut files = Vec::new();
+    for line in patch.lines() {
+        let trimmed = line.trim();
+        let path = trimmed
+            .strip_prefix("*** Update File:")
+            .or_else(|| trimmed.strip_prefix("*** Add File:"))
+            .or_else(|| trimmed.strip_prefix("*** Delete File:"))
+            .or_else(|| trimmed.strip_prefix("*** Move to:"))
+            .map(str::trim)
+            .filter(|p| !p.is_empty());
+        if let Some(path) = path
+            && !files.iter().any(|existing| existing == path)
+        {
+            files.push(path.to_owned());
+        }
+    }
+    files
+}
+
+fn patch_text_changes(patch: &str) -> Option<(usize, usize)> {
+    let mut added = 0usize;
+    let mut removed = 0usize;
+    let mut in_file = false;
+    for line in patch.lines() {
+        if line.starts_with("*** Update File:")
+            || line.starts_with("*** Add File:")
+            || line.starts_with("*** Delete File:")
+        {
+            in_file = true;
+            continue;
+        }
+        if line.starts_with("*** ") || line.starts_with("@@") {
+            continue;
+        }
+        if !in_file {
+            continue;
+        }
+        if line.starts_with('+') {
+            added += 1;
+        } else if line.starts_with('-') {
+            removed += 1;
+        }
+    }
+    (added > 0 || removed > 0).then_some((added, removed))
+}
+
+fn is_bare_file_tool_title(title: &str, name: &str) -> bool {
+    let lower = title.trim().to_ascii_lowercase();
+    if lower == "file" || (!name.is_empty() && title.trim().eq_ignore_ascii_case(name.trim())) {
+        return true;
+    }
+    matches!(
+        lower.as_str(),
+        "read"
+            | "read_file"
+            | "read_many_files"
+            | "view_file"
+            | "edit"
+            | "edit_file"
+            | "multiedit"
+            | "multi_edit"
+            | "write"
+            | "write_file"
+            | "write_to_file"
+            | "create_file"
+            | "append_file"
+            | "patch"
+            | "apply_patch"
+            | "delete"
+            | "delete_file"
+            | "remove_file"
+            | "move"
+            | "move_file"
+            | "rename_file"
+            | "grep"
+            | "glob"
+            | "search"
+            | "find"
+            | "list"
+            | "ls"
+            | "list_dir"
+            | "list_directory"
+            | "search_file_content"
+            | "grep_search"
+            | "find_by_name"
+            | "find_files"
+            | "context"
+    )
+}
+
+fn has_leading_file_verb(title: &str) -> bool {
+    let Some((first, rest)) = title.trim().split_once(' ') else {
+        return false;
+    };
+    !rest.trim().is_empty()
+        && matches!(
+            first,
+            "Read"
+                | "View"
+                | "Viewed"
+                | "Analyze"
+                | "Analyzed"
+                | "Edit"
+                | "Edited"
+                | "Write"
+                | "Wrote"
+                | "Append"
+                | "Create"
+                | "Created"
+                | "Update"
+                | "Updated"
+                | "Delete"
+                | "Deleted"
+                | "Move"
+                | "Moved"
+                | "Patch"
+                | "File"
+                | "Search"
+                | "Find"
+                | "Grep"
+                | "Glob"
+                | "List"
+        )
+}
+
+fn path_matches_bare_title(path: &str, title: &str) -> bool {
+    let norm_path = path.trim().replace('\\', "/");
+    let norm_title = title.trim().replace('\\', "/");
+    let norm_title = norm_title.strip_prefix("./").unwrap_or(&norm_title);
+    if norm_title.is_empty() || norm_title.chars().any(char::is_whitespace) {
+        return false;
+    }
+    norm_path == norm_title || norm_path.ends_with(&format!("/{norm_title}"))
+}
+
+fn search_verb(tool_name: &str) -> &'static str {
+    match tool_name.to_ascii_lowercase().as_str() {
+        "glob" | "find" | "find_by_name" | "find_files" => "Find",
+        "list" | "ls" | "list_dir" | "list_directory" => "List",
+        _ => "Search",
+    }
+}
+
+fn is_web_tool(tool_name: &str) -> bool {
+    matches!(
+        tool_name,
+        "search_web"
+            | "web_search"
+            | "WebSearch"
+            | "websearch"
+            | "codesearch"
+            | "web_fetch"
+            | "WebFetch"
+            | "webfetch"
+            | "read_url_content"
+            | "fetch_url"
+            | "open_browser_url"
+            | "browser_subagent"
+    )
+}
+
+/// The verb for a file operation whose ACP title says only `File …` or a bare tool name.
 fn file_verb(name: &str, kind: &str, append: bool, writes: bool, patches: bool) -> Option<&'static str> {
     match name {
         "read_file" | "read_many_files" | "view_file" | "view_file_outline" | "view_code_item" | "read" | "Read" => {
@@ -517,6 +857,7 @@ fn file_verb(name: &str, kind: &str, append: bool, writes: bool, patches: bool) 
         | "replace_file_content"
         | "multi_replace_file_content"
         | "multi_edit"
+        | "multiedit"
         | "apply_patch"
         | "replace"
         | "patch"
@@ -532,6 +873,8 @@ fn file_verb(name: &str, kind: &str, append: bool, writes: bool, patches: bool) 
         "move_file" | "rename_file" | "move" => Some("Move"),
         "list_dir"
         | "list_directory"
+        | "list"
+        | "ls"
         | "find_by_name"
         | "find_files"
         | "grep_search"
@@ -543,7 +886,10 @@ fn file_verb(name: &str, kind: &str, append: bool, writes: bool, patches: bool) 
         | "grep"
         | "Glob"
         | "Grep"
-        | "LS" => Some("Search"),
+        | "LS"
+        | "context"
+        | "context7_resolve_library_id"
+        | "context7_get_library_docs" => Some("Search"),
         _ => match kind {
             "read" => Some("Read"),
             "edit" if append => Some("Append"),
@@ -561,24 +907,63 @@ fn file_verb(name: &str, kind: &str, append: bool, writes: bool, patches: bool) 
     }
 }
 
-/// First file or directory path carried by a tool call's `rawInput` or `locations`.
-fn call_path(call: &Value) -> Option<&str> {
-    const KEYS: &[&str] =
-        &["file_path", "Path", "path", "filePath", "TargetFile", "AbsolutePath", "DirectoryPath", "SearchPath"];
-    KEYS.iter().find_map(|key| call["rawInput"][key].as_str().map(str::trim).filter(|path| !path.is_empty())).or_else(
-        || {
-            call["locations"]
-                .as_array()?
-                .iter()
-                .find_map(|loc| loc["path"].as_str().map(str::trim).filter(|path| !path.is_empty()))
-        },
-    )
+/// First file or directory path carried by a tool call's `rawInput`, `locations`, or `patchText`.
+fn call_path(call: &Value) -> Option<String> {
+    const KEYS: &[&str] = &[
+        "file_path",
+        "Path",
+        "path",
+        "filePath",
+        "filepath",
+        "TargetFile",
+        "AbsolutePath",
+        "DirectoryPath",
+        "SearchPath",
+    ];
+    if let Some(path) =
+        KEYS.iter().find_map(|key| call["rawInput"][key].as_str().map(str::trim).filter(|path| !path.is_empty()))
+    {
+        return Some(path.to_owned());
+    }
+    if let Some(path) = call["locations"].as_array().and_then(|locs| {
+        locs.iter().find_map(|loc| loc["path"].as_str().map(str::trim).filter(|path| !path.is_empty()))
+    }) {
+        return Some(path.to_owned());
+    }
+    if let Some(patch) = call["rawInput"]["patchText"].as_str() {
+        return patch_text_files(patch).into_iter().next();
+    }
+    None
 }
 
-/// Whether `call`'s `rawInput` carries diff/patch targets (`Target`, `Edits`, `old_string`, `edits`).
+fn call_file_count(call: &Value) -> usize {
+    if let Some(locs) = call["locations"].as_array() {
+        let mut unique = Vec::new();
+        for loc in locs {
+            if let Some(path) = loc["path"].as_str().map(str::trim).filter(|p| !p.is_empty())
+                && !unique.contains(&path)
+            {
+                unique.push(path);
+            }
+        }
+        if !unique.is_empty() {
+            return unique.len();
+        }
+    }
+    if let Some(patch) = call["rawInput"]["patchText"].as_str() {
+        return patch_text_files(patch).len();
+    }
+    if let Some(files) = call["rawOutput"]["metadata"]["files"].as_array() {
+        return files.len();
+    }
+    0
+}
+
+/// Whether `call`'s `rawInput` carries diff/patch targets (`Target`, `Edits`, `old_string`,
+/// `oldString`, `edits`, or `patchText`).
 fn patches_file(call: &Value) -> bool {
     let input = &call["rawInput"];
-    ["Target", "Edits", "old_string", "edits"].iter().any(|k| !input[k].is_null())
+    ["Target", "Edits", "old_string", "oldString", "edits", "patchText"].iter().any(|k| !input[k].is_null())
 }
 
 /// Whether `call`'s `rawInput` carries whole-file content without diff targets.
@@ -588,9 +973,11 @@ fn writes_whole_file(call: &Value) -> bool {
     has_content && !patches_file(call)
 }
 
-/// Formats a tool call title, replacing generic `File …` or bare `File` titles with a specific
-/// verb (`Read`, `Edit`, `Write`, `Append`, `Delete`, `Move`, `Search`) and resolving climbing
+/// Formats a tool call title, replacing generic `File …`, bare tool names (`read`, `edit`,
+/// `write`, `patch`, `grep`, `glob`, …), or bare relative paths with a specific verb (`Read`,
+/// `Edit`, `Write`, `Append`, `Delete`, `Move`, `Search`, `Find`, `List`) and resolving climbing
 /// `../` paths against `path`, home as `~`.
+#[allow(clippy::too_many_arguments)]
 fn format_file_title(
     raw_title: Option<&str>,
     name: &str,
@@ -599,24 +986,47 @@ fn format_file_title(
     writes: bool,
     patches: bool,
     path: Option<&str>,
+    query: Option<&str>,
+    file_count: usize,
 ) -> Option<String> {
     let title = raw_title.map(str::trim).filter(|t| !t.is_empty());
-    let verb = file_verb(name, kind, append, writes, patches);
+    let tool = effective_tool_name(name, title.unwrap_or_default(), None);
+    let verb = file_verb(tool, kind, append, writes, patches);
     match title {
-        Some(title) if !title.eq_ignore_ascii_case("file") => {
-            let Some(named) = title.strip_prefix("File ").map(str::trim).filter(|rest| !rest.is_empty()) else {
-                return Some(title.to_owned());
-            };
-            let verb = verb.unwrap_or("File");
-            let climbs = named.starts_with("../") || named.starts_with("..\\");
-            let file = match path.filter(|_| climbs) {
-                Some(path) => homely(path, crate::projects::home_dir().as_deref()),
-                None => named.to_owned(),
-            };
-            Some(format!("{verb} {file}"))
+        Some(title) if verb.is_none() || !is_bare_file_tool_title(title, name) => {
+            if let Some(named) = title.strip_prefix("File ").map(str::trim).filter(|rest| !rest.is_empty()) {
+                let verb = verb.unwrap_or("File");
+                let climbs = named.starts_with("../") || named.starts_with("..\\");
+                let file = match path.filter(|_| climbs) {
+                    Some(path) => homely(path, crate::projects::home_dir().as_deref()),
+                    None => named.to_owned(),
+                };
+                return Some(format!("{verb} {file}"));
+            }
+            if let Some(verb) = verb
+                && verb != "Search"
+                && !has_leading_file_verb(title)
+                && path.is_some_and(|p| path_matches_bare_title(p, title))
+            {
+                return Some(format!("{verb} {title}"));
+            }
+            Some(title.to_owned())
         }
         _ => {
             let verb = verb?;
+            if verb == "Search" {
+                let label = search_verb(tool);
+                return Some(match query.map(str::trim).filter(|q| !q.is_empty()) {
+                    Some(q) => format!("{label} {q}"),
+                    None => match path {
+                        Some(path) => format!("{label} {}", homely(path, crate::projects::home_dir().as_deref())),
+                        None => label.to_owned(),
+                    },
+                });
+            }
+            if file_count > 1 {
+                return Some(format!("{verb} {file_count} files"));
+            }
             Some(match path {
                 Some(path) => format!("{verb} {}", homely(path, crate::projects::home_dir().as_deref())),
                 None => verb.to_owned(),
@@ -625,21 +1035,41 @@ fn format_file_title(
     }
 }
 
-/// Human-readable title for a tool call, turning generic `File …` titles into a specific verb
-/// (`Read`, `Edit`, `Write`, `Append`, `Delete`, `Move`, `Search`) and replacing climbing `../`
-/// paths with the call's path (or `fallback_path`), home as `~`.
+/// Human-readable title for a tool call, turning generic `File …` or bare tool-name titles into a
+/// specific verb (`Read`, `Edit`, `Write`, `Append`, `Delete`, `Move`, `Search`, …) and replacing
+/// climbing `../` paths with the call's path (or `fallback_path`), home as `~`.
 pub(in crate::agent) fn call_title(call: &Value, fallback_path: Option<&str>) -> Option<String> {
     if let Some(sub) = super::subagent::title(call) {
         return Some(sub);
     }
+    let child_prefix =
+        call["_meta"]["opencode/child-session"]["title"].as_str().map(str::trim).filter(|t| !t.is_empty());
     let name = call["name"].as_str().unwrap_or_default();
     let kind = call["kind"].as_str().unwrap_or_default();
+    let raw_title = call["title"].as_str().map(|t| strip_child_prefix(t.trim(), child_prefix));
+    let tool = effective_tool_name(name, raw_title.unwrap_or_default(), None);
+    if tool.eq_ignore_ascii_case("skill") {
+        let label = match extract_skill_name(call, call["title"].as_str().unwrap_or_default(), child_prefix, "") {
+            Some(skill) => format!("Load skill {skill}"),
+            None => "Load skill".to_owned(),
+        };
+        return Some(with_child_prefix(&label, child_prefix));
+    }
     let append = call["rawInput"]["Append"] == true || call["rawInput"]["append"] == true;
     let writes = writes_whole_file(call);
     let patches = patches_file(call);
     let direct = call_path(call);
-    let path = direct.filter(|p| !p.starts_with("../") && !p.starts_with("..\\")).or(fallback_path).or(direct);
-    format_file_title(call["title"].as_str(), name, kind, append, writes, patches, path)
+    let path = direct
+        .as_deref()
+        .filter(|p| !p.starts_with("../") && !p.starts_with("..\\"))
+        .or(fallback_path)
+        .or(direct.as_deref());
+    let verb = file_verb(tool, kind, append, writes, patches);
+    let query = call_command(call, tool, verb, kind);
+    let file_count = call_file_count(call);
+    let formatted =
+        format_file_title(raw_title, name, kind, append, writes, patches, path, query.as_deref(), file_count)?;
+    Some(with_child_prefix(&formatted, child_prefix))
 }
 
 /// `path`, with the home folder it is in as `~`.
@@ -730,7 +1160,9 @@ fn diff_changes(update: &Value, name: &str, kind: &str) -> Option<(usize, usize)
         }
     }
     let input = &update["rawInput"];
-    for (list, old_key, new_key) in [("Edits", "Target", "Replacement"), ("edits", "old_string", "new_string")] {
+    for (list, old_key, new_key) in
+        [("Edits", "Target", "Replacement"), ("edits", "old_string", "new_string"), ("edits", "oldString", "newString")]
+    {
         if let Some(edits) = input[list].as_array().filter(|edits| !edits.is_empty()) {
             let (mut added, mut removed, mut any) = (0, 0, false);
             for edit in edits {
@@ -746,12 +1178,35 @@ fn diff_changes(update: &Value, name: &str, kind: &str) -> Option<(usize, usize)
             }
         }
     }
-    for (old_key, new_key) in [("Target", "Replacement"), ("old_string", "new_string")] {
+    for (old_key, new_key) in [("Target", "Replacement"), ("old_string", "new_string"), ("oldString", "newString")] {
         if let (Some(old), Some(new)) = (input[old_key].as_str(), input[new_key].as_str()) {
             return Some(line_changes(old, new));
         }
     }
-    let writes = matches!(name, "write_file" | "write_to_file" | "Write") || kind == "edit";
+    if let Some(files) = update["rawOutput"]["metadata"]["files"].as_array().filter(|f| !f.is_empty()) {
+        let mut added = 0usize;
+        let mut removed = 0usize;
+        let mut any = false;
+        for file in files {
+            if let Some(a) = file["additions"].as_u64() {
+                added += usize::try_from(a).unwrap_or(0);
+                any = true;
+            }
+            if let Some(r) = file["deletions"].as_u64() {
+                removed += usize::try_from(r).unwrap_or(0);
+                any = true;
+            }
+        }
+        if any && (added > 0 || removed > 0) {
+            return Some((added, removed));
+        }
+    }
+    if let Some(patch) = input["patchText"].as_str()
+        && let Some(counts) = patch_text_changes(patch)
+    {
+        return Some(counts);
+    }
+    let writes = matches!(name, "write_file" | "write_to_file" | "write" | "Write") || kind == "edit";
     if writes && let Some(content) = input["Content"].as_str().or_else(|| input["content"].as_str()) {
         return Some((lines_of(content).len(), 0));
     }
@@ -874,7 +1329,7 @@ fn input_u32(update: &Value, keys: &[&str]) -> Option<u32> {
     None
 }
 
-fn call_command(update: &Value, verb: Option<&str>, kind: &str) -> Option<String> {
+fn call_command(update: &Value, tool_name: &str, verb: Option<&str>, kind: &str) -> Option<String> {
     if let Some(cmd) = input_str(update, &["command", "CommandLine", "cmd", "script"]) {
         return Some(cmd.to_owned());
     }
@@ -888,7 +1343,7 @@ fn call_command(update: &Value, verb: Option<&str>, kind: &str) -> Option<String
             (None, None) => None,
         };
     }
-    if kind == "fetch"
+    if (kind == "fetch" || is_web_tool(tool_name))
         && let Some(url) = input_str(update, &["url", "Url", "URI", "uri", "query", "Query"])
     {
         return Some(url.to_owned());
@@ -929,30 +1384,36 @@ fn call_lines(update: &Value) -> Option<(u32, u32)> {
 }
 
 fn call_file(update: &Value, name: &str, kind: &str, append: bool, writes: bool, patches: bool) -> Option<StepFile> {
-    if kind == "execute" {
+    if kind == "execute" || name.eq_ignore_ascii_case("cd") {
         return None;
     }
     let verb = file_verb(name, kind, append, writes, patches);
     if matches!(verb, Some("Delete" | "Search")) {
         return None;
     }
-    let raw_path = input_str(update, &["file_path", "Path", "path", "filePath", "TargetFile", "AbsolutePath"])
-        .or_else(|| {
-            update["content"].as_array()?.iter().find_map(|part| {
-                (part["type"] == "diff")
-                    .then(|| part["path"].as_str().map(str::trim).filter(|p| !p.is_empty()))
-                    .flatten()
+    let raw_path =
+        input_str(update, &["file_path", "Path", "path", "filePath", "filepath", "TargetFile", "AbsolutePath"])
+            .map(str::to_owned)
+            .or_else(|| {
+                update["content"].as_array()?.iter().find_map(|part| {
+                    (part["type"] == "diff")
+                        .then(|| part["path"].as_str().map(str::trim).filter(|p| !p.is_empty()).map(str::to_owned))
+                        .flatten()
+                })
             })
-        })
-        .or_else(|| {
-            verb.is_some().then(|| {
-                update["locations"]
-                    .as_array()?
-                    .iter()
-                    .find_map(|loc| loc["path"].as_str().map(str::trim).filter(|p| !p.is_empty()))
-            })?
-        })?;
-    let clean = raw_path.strip_prefix(r"\\?\").unwrap_or(raw_path).to_owned();
+            .or_else(|| {
+                verb.is_some().then(|| {
+                    update["locations"].as_array()?.iter().find_map(|loc| {
+                        loc["path"].as_str().map(str::trim).filter(|p| !p.is_empty()).map(str::to_owned)
+                    })
+                })?
+            })
+            .or_else(|| {
+                let patch = update["rawInput"]["patchText"].as_str()?;
+                let files = patch_text_files(patch);
+                (files.len() == 1).then(|| files.into_iter().next()).flatten()
+            })?;
+    let clean = raw_path.strip_prefix(r"\\?\").unwrap_or(&raw_path).to_owned();
     Some(StepFile { path: clean, lines: call_lines(update) })
 }
 
@@ -1018,7 +1479,9 @@ fn format_diff_preview(old: &str, new: &str) -> String {
 
 fn diff_preview_from_input(update: &Value) -> Option<String> {
     let input = &update["rawInput"];
-    for (list, old_key, new_key) in [("Edits", "Target", "Replacement"), ("edits", "old_string", "new_string")] {
+    for (list, old_key, new_key) in
+        [("Edits", "Target", "Replacement"), ("edits", "old_string", "new_string"), ("edits", "oldString", "newString")]
+    {
         if let Some(edits) = input[list].as_array().filter(|edits| !edits.is_empty()) {
             let mut blocks = Vec::new();
             for edit in edits {
@@ -1034,7 +1497,7 @@ fn diff_preview_from_input(update: &Value) -> Option<String> {
             }
         }
     }
-    for (old_key, new_key) in [("Target", "Replacement"), ("old_string", "new_string")] {
+    for (old_key, new_key) in [("Target", "Replacement"), ("old_string", "new_string"), ("oldString", "newString")] {
         if let (Some(old), Some(new)) = (input[old_key].as_str(), input[new_key].as_str()) {
             let preview = format_diff_preview(old, new);
             if !preview.is_empty() {
@@ -1071,6 +1534,10 @@ fn extract_output(update: &Value, is_read: bool) -> (Option<OutputChunk>, Option
         .as_i64()
         .or_else(|| update["rawOutput"]["exitCode"].as_i64())
         .or_else(|| update["rawOutput"]["exit_code"].as_i64())
+        .or_else(|| update["rawOutput"]["exit"].as_i64())
+        .or_else(|| update["rawOutput"]["metadata"]["exit"].as_i64())
+        .or_else(|| update["rawOutput"]["metadata"]["exitCode"].as_i64())
+        .or_else(|| update["rawOutput"]["metadata"]["exit_code"].as_i64())
         .and_then(|code| i32::try_from(code).ok());
 
     if let Some(delta) = meta["terminal_output_delta"]["data"].as_str()
@@ -1175,13 +1642,8 @@ fn call_detail(call: &Call) -> Option<StepDetail> {
             if call.kind != "execute" {
                 return None;
             }
-            let title = call.title.trim();
-            let generic = title.is_empty()
-                || title.eq_ignore_ascii_case("terminal")
-                || title.eq_ignore_ascii_case("bash")
-                || title.eq_ignore_ascii_case("run_command")
-                || title.eq_ignore_ascii_case("manage_task");
-            (!generic).then(|| title.to_owned())
+            let title = call.bare_title();
+            (!is_generic_shell_title(title)).then(|| title.to_owned())
         })
     };
     let (output, cut) = if call.output.trim().is_empty() {
@@ -1234,7 +1696,9 @@ fn is_mcp_call(update: &Value, name: &str, title: &str) -> bool {
     if update["_meta"]["is_mcp_tool_call"] == true || update["_meta"]["jetbrains"]["air"]["mcp"].is_object() {
         return true;
     }
-    if matches!(name, "call_mcp_tool" | "read_resource" | "list_resources")
+    if matches!(name, "call_mcp_tool" | "read_resource" | "list_resources" | "list_mcp_resources" | "read_mcp_resource")
+        || name.ends_with("_mcp_resource")
+        || name.ends_with("_mcp_resources")
         || ["mcp__", "mcp.", "mcp/", "mcp_"].iter().any(|prefix| name.starts_with(prefix))
     {
         return true;
@@ -1264,23 +1728,14 @@ fn call_kind(call: &Call) -> Option<StepKind> {
     if call.subagent || call.subagent_meta.is_some() {
         return Some(StepKind::Subagent);
     }
-    if call.kind == "fetch"
-        || matches!(
-            call.name.as_str(),
-            "search_web"
-                | "web_search"
-                | "WebSearch"
-                | "web_fetch"
-                | "WebFetch"
-                | "read_url_content"
-                | "fetch_url"
-                | "open_browser_url"
-                | "browser_subagent"
-        )
-    {
+    let tool = call.effective_tool();
+    if call.is_skill || tool.eq_ignore_ascii_case("skill") {
+        return Some(StepKind::Read);
+    }
+    if call.kind == "fetch" || is_web_tool(tool) {
         return Some(StepKind::Web);
     }
-    if let Some(verb) = file_verb(&call.name, &call.kind, call.append, call.writes, call.patches) {
+    if let Some(verb) = file_verb(tool, &call.kind, call.append, call.writes, call.patches) {
         return Some(match verb {
             "Search" => StepKind::Search,
             "Read" => StepKind::Read,
@@ -1292,12 +1747,12 @@ fn call_kind(call: &Call) -> Option<StepKind> {
         "think" => return Some(StepKind::Think),
         _ => {}
     }
-    match call.name.as_str() {
+    match tool {
         "run_command" | "Bash" | "bash" | "shell" | "terminal" | "execute_command" | "command_status"
-        | "send_command_input" | "manage_task" => return Some(StepKind::Command),
+        | "send_command_input" | "manage_task" | "cd" => return Some(StepKind::Command),
         "ToolSearch" => return Some(StepKind::Search),
-        "write_plan" | "update_plan" | "update_steps" | "TodoWrite" | "TaskCreate" | "TaskUpdate" | "ExitPlanMode"
-        | "EnterPlanMode" => return Some(StepKind::Plan),
+        "write_plan" | "update_plan" | "update_steps" | "TodoWrite" | "todowrite" | "todoread" | "TaskCreate"
+        | "TaskUpdate" | "ExitPlanMode" | "EnterPlanMode" => return Some(StepKind::Plan),
         _ => {}
     }
     if call.is_mcp {
@@ -1309,25 +1764,67 @@ fn call_kind(call: &Call) -> Option<StepKind> {
     None
 }
 
+fn format_opencode_tool_title(call: &Call, bare_title: &str) -> Option<String> {
+    let tool = call.effective_tool();
+    if call.is_skill || tool.eq_ignore_ascii_case("skill") {
+        return Some(match call.skill.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+            Some(name) => format!("Load skill {name}"),
+            None => "Load skill".to_owned(),
+        });
+    }
+    let bare_is_tool = bare_title.is_empty() || bare_title.eq_ignore_ascii_case(tool);
+    if !bare_is_tool {
+        return None;
+    }
+    match tool.to_ascii_lowercase().as_str() {
+        "webfetch" | "web_fetch" | "fetch_url" | "read_url_content" => Some(match call.command.as_deref() {
+            Some(url) => format!("Fetch {url}"),
+            None => "Fetch".to_owned(),
+        }),
+        "websearch" | "web_search" | "search_web" | "codesearch" => Some(match call.command.as_deref() {
+            Some(query) => format!("Web search {query}"),
+            None => "Web search".to_owned(),
+        }),
+        "cd" => Some(match call.read.as_deref() {
+            Some(path) => format!("cd {}", homely(path, crate::projects::home_dir().as_deref())),
+            None => "cd".to_owned(),
+        }),
+        "todoread" => Some("Read todos".to_owned()),
+        "wait" => Some("Wait for background work".to_owned()),
+        "cancel" => Some("Cancel background work".to_owned()),
+        _ => None,
+    }
+}
+
 fn step(call: &Call) -> Option<String> {
-    let title = call.title.trim();
-    if title.is_empty() || title == "ToolSearch" || call.own.is_some() {
+    let raw_title = call.title.trim();
+    if raw_title.is_empty() || raw_title == "ToolSearch" || call.own.is_some() || call.suppressed {
+        return None;
+    }
+    let title = call.bare_title();
+    if title.is_empty() || title == "ToolSearch" {
         return None;
     }
     let words = match (&call.purpose, call.kind.as_str()) {
         (Some(purpose), _) => purpose.clone(),
         (None, "execute") => format!("Run {title}"),
-        (None, _) => format_file_title(
-            Some(title),
-            &call.name,
-            &call.kind,
-            call.append,
-            call.writes,
-            call.patches,
-            call.read.as_deref(),
-        )
-        .unwrap_or_else(|| title.to_owned()),
+        (None, _) => format_opencode_tool_title(call, title)
+            .or_else(|| {
+                format_file_title(
+                    Some(title),
+                    &call.name,
+                    &call.kind,
+                    call.append,
+                    call.writes,
+                    call.patches,
+                    call.read.as_deref(),
+                    call.command.as_deref(),
+                    call.file_count,
+                )
+            })
+            .unwrap_or_else(|| title.to_owned()),
     };
+    let words = with_child_prefix(&words, call.child_prefix.as_deref());
     let suffix = changes_suffix(call.changes);
     if suffix.is_empty() || words.ends_with(&suffix) {
         Some(line(&words, STEP))

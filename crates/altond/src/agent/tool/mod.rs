@@ -216,13 +216,13 @@ fn read_only_busy(tool: &str) -> Option<&'static str> {
 fn named_with(name: &str, require_mcp: bool, lookup: fn(&str) -> Option<&'static str>) -> Option<&'static str> {
     let name = name.trim();
     let mcp = ["mcp__", "mcp.", "mcp/", "mcp_"].into_iter().find_map(|prefix| name.strip_prefix(prefix));
-    let (served, has_mcp) = match mcp {
-        Some(served) => (served, true),
+    let served = match mcp {
+        Some(served) => served,
         None if require_mcp => return None,
-        None => (name, false),
+        None => name,
     };
     let rest = served.strip_prefix(SERVER)?;
-    let gaps: &[&str] = if has_mcp { &["__", ".", "/", ": ", "_"] } else { &["__", ".", "/", ": "] };
+    let gaps: &[&str] = &["__", ".", "/", ": ", "_"];
     lookup(gaps.iter().find_map(|gap| rest.strip_prefix(gap))?)
 }
 

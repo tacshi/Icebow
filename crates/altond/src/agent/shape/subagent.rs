@@ -1,5 +1,5 @@
 //! Shaping subagent and multi-agent tool calls across ACP providers (Antigravity, Claude Code,
-//! Codex) into readable timeline labels and expandable prompt/brief details.
+//! Codex, OpenCode) into readable timeline labels and expandable prompt/brief details.
 
 use alton_proto::{StepStatus, StepSubagent};
 use serde_json::Value;
@@ -78,7 +78,7 @@ fn prefixed_subagent(label: &str) -> String {
 fn spawn_role(update: &Value) -> Option<String> {
     input_str(update, &["Role", "role", "description", "Description", "name", "Name"])
         .or_else(|| {
-            input_str(update, &["subagent_type", "TypeName", "type_name", "agent_type"])
+            input_str(update, &["subagent_type", "TypeName", "type_name", "agent_type", "agent"])
                 .filter(|kind| !kind.eq_ignore_ascii_case("self"))
         })
         .or_else(|| input_str(update, &["Prompt", "prompt", "message", "Message", "task", "Task"]).and_then(first_line))
@@ -91,7 +91,7 @@ fn spawn_label(update: &Value) -> Option<String> {
 
 fn spawn_detail(update: &Value, role_like: Option<&str>) -> StepSubagent {
     let role = spawn_role(update).unwrap_or_default();
-    let kind = input_str(update, &["TypeName", "subagent_type", "type_name", "agent_type"])
+    let kind = input_str(update, &["TypeName", "subagent_type", "type_name", "agent_type", "agent"])
         .filter(|k| !k.eq_ignore_ascii_case("self"))
         .filter(|k| role_like.is_none_or(|r| !r.eq_ignore_ascii_case(k)))
         .filter(|k| !role.eq_ignore_ascii_case(k))
@@ -116,7 +116,7 @@ fn spawn_brief(update: &Value, role_like: Option<&str>) -> Option<String> {
     {
         meta.push(format!("Workspace: {workspace}"));
     }
-    if let Some(kind) = input_str(update, &["TypeName", "subagent_type", "type_name", "agent_type"])
+    if let Some(kind) = input_str(update, &["TypeName", "subagent_type", "type_name", "agent_type", "agent"])
         .filter(|k| !k.eq_ignore_ascii_case("self"))
         .filter(|k| role_like.is_none_or(|r| !r.eq_ignore_ascii_case(k)))
     {
@@ -216,7 +216,7 @@ fn has_agent_wait_ids(update: &Value) -> bool {
 pub(super) fn describe(update: &Value, name: &str, title: &str) -> Option<Subagent> {
     let tool = canonical_tool(name, title);
     match tool {
-        "invoke_subagent" | "Agent" | "Task" | "dispatch_agent" | "spawn_agent" => {
+        "invoke_subagent" | "Agent" | "Task" | "task" | "subagent" | "dispatch_agent" | "spawn_agent" => {
             let role_like = input_str(update, &["Role", "role", "description", "Description", "name", "Name"]);
             let async_launch = matches!(tool, "invoke_subagent" | "spawn_agent") || is_background_launch(update);
             Some(Subagent {

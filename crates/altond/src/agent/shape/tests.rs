@@ -2035,3 +2035,383 @@ fn acp_v2_plan_updates_messages_tool_calls_and_permissions_shape_cleanly() {
     assert_eq!(perm.what.as_deref(), Some("Run cargo test"));
     assert_eq!(perm.choices.len(), 1);
 }
+
+#[test]
+fn opencode_skill_read_edit_write_patch_search_and_web_steps_parse_cleanly() {
+    let mut turn = Turn::default();
+
+    // OpenCode v2 `skill`: pending -> in_progress (id) -> completed (<skill_content> stripped).
+    assert_eq!(
+        turn.shown(&json!({
+            "sessionUpdate": "tool_call",
+            "toolCallId": "oc_skill_1",
+            "name": "skill",
+            "title": "skill",
+            "kind": "other",
+            "status": "pending",
+            "rawInput": {}
+        })),
+        [Shown::Busy(Some("Loading skill\u{2026}".into()))]
+    );
+    let skill_running = turn.shown(&json!({
+        "sessionUpdate": "tool_call_update",
+        "toolCallId": "oc_skill_1",
+        "status": "in_progress",
+        "kind": "other",
+        "title": "skill",
+        "rawInput": { "id": "android-reverse-engineering" }
+    }));
+    let Shown::Step { text, detail: Some(detail), update } = &skill_running[0] else {
+        panic!("expected skill step: {skill_running:?}");
+    };
+    assert_eq!(text, "Load skill android-reverse-engineering");
+    assert!(!update);
+    assert_eq!(detail.kind, Some(StepKind::Read));
+    assert_eq!(detail.status, StepStatus::Running);
+
+    let skill_done = turn.shown(&json!({
+        "sessionUpdate": "tool_call_update",
+        "toolCallId": "oc_skill_1",
+        "status": "completed",
+        "content": [{
+            "type": "content",
+            "content": {
+                "type": "text",
+                "text": "<skill_content name=\"android-reverse-engineering\">\n# Skill: android-reverse-engineering\n\nDecompile APKs.\n</skill_content>"
+            }
+        }],
+        "rawOutput": { "metadata": { "name": "android-reverse-engineering", "directory": "/skills/android-reverse-engineering" } }
+    }));
+    let Shown::Step { text, detail: Some(detail), update } = &skill_done[0] else {
+        panic!("expected completed skill step: {skill_done:?}");
+    };
+    assert_eq!(text, "Load skill android-reverse-engineering");
+    assert!(update);
+    assert_eq!(detail.status, StepStatus::Done);
+    assert_eq!(detail.kind, Some(StepKind::Read));
+    assert_eq!(detail.output.as_deref(), Some("# Skill: android-reverse-engineering\n\nDecompile APKs."));
+
+    // OpenCode v1 `skill` without `name` field, carrying skill name in `rawInput.name` or `<skill_content>`.
+    let v1_skill = turn.shown(&json!({
+        "sessionUpdate": "tool_call",
+        "toolCallId": "oc_skill_v1",
+        "title": "skill",
+        "kind": "other",
+        "status": "completed",
+        "rawInput": { "name": "tdd" },
+        "content": [{ "type": "content", "content": { "type": "text", "text": "<skill_content name=\"tdd\">\n# TDD\n</skill_content>" } }]
+    }));
+    let Shown::Step { text, detail: Some(detail), .. } = &v1_skill[0] else { panic!("v1 skill step") };
+    assert_eq!(text, "Load skill tdd");
+    assert_eq!(detail.kind, Some(StepKind::Read));
+    assert_eq!(detail.output.as_deref(), Some("# TDD"));
+
+    // OpenCode v2 `read` with bare title `"read"` and v1 `read` with bare relative title `"API.md"`.
+    let v2_read = turn.shown(&json!({
+        "sessionUpdate": "tool_call_update",
+        "toolCallId": "oc_read_v2",
+        "name": "read",
+        "kind": "read",
+        "status": "in_progress",
+        "title": "read",
+        "locations": [{ "path": "/repo/API.md" }],
+        "rawInput": { "path": "API.md", "offset": 1, "limit": 50 }
+    }));
+    let Shown::Step { text, detail: Some(detail), .. } = &v2_read[0] else { panic!("v2 read step") };
+    assert_eq!(text, "Read API.md");
+    assert_eq!(detail.kind, Some(StepKind::Read));
+    assert_eq!(detail.file, Some(StepFile { path: "API.md".into(), lines: Some((1, 50)) }));
+    assert_eq!(detail.output, None);
+
+    let v1_read = turn.shown(&json!({
+        "sessionUpdate": "tool_call",
+        "toolCallId": "oc_read_v1",
+        "kind": "read",
+        "status": "completed",
+        "title": "API.md",
+        "rawInput": { "filePath": "/repo/API.md" }
+    }));
+    let Shown::Step { text, detail: Some(detail), .. } = &v1_read[0] else { panic!("v1 read step") };
+    assert_eq!(text, "Read API.md");
+    assert_eq!(detail.kind, Some(StepKind::Read));
+    assert_eq!(detail.file, Some(StepFile { path: "/repo/API.md".into(), lines: None }));
+
+    // OpenCode `edit` uses camelCase `oldString`/`newString` and bare title `"edit"`.
+    let edit = turn.shown(&json!({
+        "sessionUpdate": "tool_call",
+        "toolCallId": "oc_edit",
+        "name": "edit",
+        "kind": "edit",
+        "status": "in_progress",
+        "title": "edit",
+        "rawInput": { "path": "src/main.rs", "oldString": "let a = 1;\n", "newString": "let a = 2;\nlet b = 3;\n" }
+    }));
+    let Shown::Step { text, detail: Some(detail), .. } = &edit[0] else { panic!("edit step") };
+    assert_eq!(text, "Edit src/main.rs +2 -1");
+    assert_eq!(detail.kind, Some(StepKind::Edit));
+    assert!(detail.output.as_deref().unwrap_or_default().contains("- let a = 1;"));
+    assert!(detail.output.as_deref().unwrap_or_default().contains("+ let b = 3;"));
+
+    // OpenCode `write` with bare title `"write"`.
+    let write = turn.shown(&json!({
+        "sessionUpdate": "tool_call",
+        "toolCallId": "oc_write",
+        "name": "write",
+        "kind": "edit",
+        "status": "completed",
+        "title": "write",
+        "rawInput": { "path": "src/new.rs", "content": "pub fn hi() {}\n" }
+    }));
+    let Shown::Step { text, detail: Some(detail), .. } = &write[0] else { panic!("write step") };
+    assert_eq!(text, "Write src/new.rs +1");
+    assert_eq!(detail.kind, Some(StepKind::Edit));
+    assert_eq!(detail.file, Some(StepFile { path: "src/new.rs".into(), lines: None }));
+
+    // OpenCode multi-file `patch` / `apply_patch`.
+    let patch = turn.shown(&json!({
+        "sessionUpdate": "tool_call",
+        "toolCallId": "oc_patch",
+        "name": "patch",
+        "kind": "edit",
+        "status": "completed",
+        "title": "patch",
+        "locations": [{ "path": "/repo/a.rs" }, { "path": "/repo/b.rs" }],
+        "rawInput": {
+            "patchText": "*** Begin Patch\n*** Update File: /repo/a.rs\n@@\n-old\n+new\n*** Add File: /repo/b.rs\n+added\n*** End Patch"
+        }
+    }));
+    let Shown::Step { text, detail: Some(detail), .. } = &patch[0] else { panic!("patch step") };
+    assert_eq!(text, "Edit 2 files +2 -1");
+    assert_eq!(detail.kind, Some(StepKind::Edit));
+    assert_eq!(detail.file, None, "multi-file patch does not pick a single file chip");
+
+    // OpenCode `grep` and `glob` with bare tool names.
+    let grep = turn.shown(&json!({
+        "sessionUpdate": "tool_call",
+        "toolCallId": "oc_grep",
+        "name": "grep",
+        "kind": "search",
+        "status": "completed",
+        "title": "grep",
+        "rawInput": { "pattern": "StepKind", "path": "src" }
+    }));
+    let Shown::Step { text, detail: Some(detail), .. } = &grep[0] else { panic!("grep step") };
+    assert_eq!(text, "Search StepKind in src");
+    assert_eq!(detail.kind, Some(StepKind::Search));
+
+    let glob = turn.shown(&json!({
+        "sessionUpdate": "tool_call",
+        "toolCallId": "oc_glob",
+        "name": "glob",
+        "kind": "search",
+        "status": "completed",
+        "title": "glob",
+        "rawInput": { "pattern": "**/*.rs", "path": "crates" }
+    }));
+    let Shown::Step { text, detail: Some(detail), .. } = &glob[0] else { panic!("glob step") };
+    assert_eq!(text, "Find **/*.rs in crates");
+    assert_eq!(detail.kind, Some(StepKind::Search));
+
+    // OpenCode `webfetch` and `websearch` (note: OpenCode sends `kind: "other"` for `websearch`).
+    let fetch = turn.shown(&json!({
+        "sessionUpdate": "tool_call",
+        "toolCallId": "oc_fetch",
+        "name": "webfetch",
+        "kind": "fetch",
+        "status": "completed",
+        "title": "webfetch",
+        "rawInput": { "url": "https://example.com/docs" }
+    }));
+    let Shown::Step { text, detail: Some(detail), .. } = &fetch[0] else { panic!("webfetch step") };
+    assert_eq!(text, "Fetch https://example.com/docs");
+    assert_eq!(detail.kind, Some(StepKind::Web));
+    assert_eq!(detail.command.as_deref(), Some("https://example.com/docs"));
+
+    let search = turn.shown(&json!({
+        "sessionUpdate": "tool_call",
+        "toolCallId": "oc_websearch",
+        "name": "websearch",
+        "kind": "other",
+        "status": "completed",
+        "title": "websearch",
+        "rawInput": { "query": "acp tool_call_update" }
+    }));
+    let Shown::Step { text, detail: Some(detail), .. } = &search[0] else { panic!("websearch step") };
+    assert_eq!(text, "Web search acp tool_call_update");
+    assert_eq!(detail.kind, Some(StepKind::Web));
+    assert_eq!(detail.command.as_deref(), Some("acp tool_call_update"));
+}
+
+#[test]
+fn opencode_shell_subagent_todowrite_question_and_child_session_steps_parse_cleanly() {
+    let mut turn = Turn::default();
+
+    // OpenCode v2 `shell` pending call injects `{ "cwd": "/workspace" }` in `rawInput` before command arrives.
+    assert_eq!(
+        turn.shown(&json!({
+            "sessionUpdate": "tool_call",
+            "toolCallId": "oc_sh_1",
+            "name": "shell",
+            "title": "shell",
+            "kind": "execute",
+            "status": "pending",
+            "rawInput": { "cwd": "/workspace" }
+        })),
+        [Shown::Busy(Some("Running a command\u{2026}".into()))],
+        "pending shell call with only cwd must not flash 'Run shell'"
+    );
+    let sh_running = turn.shown(&json!({
+        "sessionUpdate": "tool_call_update",
+        "toolCallId": "oc_sh_1",
+        "status": "in_progress",
+        "kind": "execute",
+        "title": "cargo test",
+        "rawInput": { "command": "cargo test", "cwd": "/workspace" }
+    }));
+    let Shown::Step { text, detail: Some(detail), .. } = &sh_running[0] else { panic!("shell running") };
+    assert_eq!(text, "Run cargo test");
+    assert_eq!(detail.status, StepStatus::Running);
+    assert_eq!(detail.command.as_deref(), Some("cargo test"));
+    assert_eq!(detail.cwd.as_deref(), Some("/workspace"));
+
+    // Non-zero exit code in `rawOutput.metadata.exit` marks the shell step Failed.
+    let sh_done = turn.shown(&json!({
+        "sessionUpdate": "tool_call_update",
+        "toolCallId": "oc_sh_1",
+        "status": "completed",
+        "content": [{ "type": "content", "content": { "type": "text", "text": "test failed" } }],
+        "rawOutput": { "metadata": { "exit": 1 } }
+    }));
+    let Shown::Step { detail: Some(detail), update, .. } = &sh_done[0] else { panic!("shell done") };
+    assert!(update);
+    assert_eq!(detail.exit_code, Some(1));
+    assert_eq!(detail.status, StepStatus::Failed);
+
+    // OpenCode v2 `subagent` and v1 `task` map to StepKind::Subagent with structured metadata.
+    let sub = turn.shown(&json!({
+        "sessionUpdate": "tool_call",
+        "toolCallId": "oc_sub_1",
+        "name": "subagent",
+        "title": "subagent",
+        "kind": "think",
+        "status": "completed",
+        "rawInput": { "agent": "explore", "description": "Inspect ACP adapter", "prompt": "Check tool mapping" }
+    }));
+    let Shown::Step { text, detail: Some(detail), .. } = &sub[0] else { panic!("opencode subagent") };
+    assert_eq!(text, "Subagent \u{00b7} Inspect ACP adapter");
+    assert_eq!(detail.kind, Some(StepKind::Subagent));
+    assert_eq!(detail.status, StepStatus::Done);
+    let meta = detail.subagent.as_ref().expect("subagent metadata");
+    assert_eq!(meta.role, "Inspect ACP adapter");
+    assert_eq!(meta.kind.as_deref(), Some("explore"));
+    assert_eq!(meta.brief.as_deref(), Some("Check tool mapping"));
+
+    let v1_task = turn.shown(&json!({
+        "sessionUpdate": "tool_call",
+        "toolCallId": "oc_task_1",
+        "title": "task",
+        "kind": "think",
+        "status": "completed",
+        "rawInput": { "subagent_type": "general", "description": "Audit tests", "prompt": "Review tests" }
+    }));
+    let Shown::Step { text, detail: Some(detail), .. } = &v1_task[0] else { panic!("opencode v1 task") };
+    assert_eq!(text, "Subagent \u{00b7} Audit tests");
+    assert_eq!(detail.kind, Some(StepKind::Subagent));
+
+    // OpenCode `todowrite` populates `Shown::Todos` across pending -> in_progress -> completed without junk steps.
+    assert_eq!(
+        turn.shown(&json!({
+            "sessionUpdate": "tool_call",
+            "toolCallId": "oc_todo_1",
+            "name": "todowrite",
+            "title": "todowrite",
+            "kind": "other",
+            "status": "pending",
+            "rawInput": {}
+        })),
+        []
+    );
+    let todos_shown = turn.shown(&json!({
+        "sessionUpdate": "tool_call_update",
+        "toolCallId": "oc_todo_1",
+        "status": "in_progress",
+        "title": "todowrite",
+        "rawInput": {
+            "todos": [
+                { "content": "Inspect OpenCode ACP", "status": "completed" },
+                { "content": "Update step parser", "status": "in_progress" },
+                { "content": "Run cargo test", "status": "pending" }
+            ]
+        }
+    }));
+    assert_eq!(
+        todos_shown,
+        vec![
+            Shown::Todos(vec![
+                Todo { text: "Inspect OpenCode ACP".into(), state: TodoState::Done },
+                Todo { text: "Update step parser".into(), state: TodoState::Going },
+                Todo { text: "Run cargo test".into(), state: TodoState::Waiting },
+            ]),
+            kind_step("Update step parser", StepKind::Plan),
+        ]
+    );
+    // Completed update omits `name`/`title`/`rawInput` in v2 and must not emit a stray step.
+    assert_eq!(
+        turn.shown(&json!({
+            "sessionUpdate": "tool_call_update",
+            "toolCallId": "oc_todo_1",
+            "status": "completed",
+            "rawOutput": {
+                "metadata": {
+                    "todos": [
+                        { "content": "Inspect OpenCode ACP", "status": "completed" },
+                        { "content": "Update step parser", "status": "in_progress" },
+                        { "content": "Run cargo test", "status": "pending" }
+                    ]
+                }
+            }
+        })),
+        []
+    );
+
+    // OpenCode `question` tool is answered via elicitation and emits no step or raw "question" busy label.
+    let q_shown = turn.shown(&json!({
+        "sessionUpdate": "tool_call",
+        "toolCallId": "oc_q_1",
+        "name": "question",
+        "title": "question",
+        "kind": "other",
+        "status": "in_progress",
+        "rawInput": { "questions": [{ "question": "Proceed?" }] }
+    }));
+    assert!(!q_shown.iter().any(|item| matches!(item, Shown::Step { .. })), "{q_shown:?}");
+    assert!(!q_shown.contains(&Shown::Busy(Some("question".into()))), "{q_shown:?}");
+
+    // Projected child-session tool calls preserve the child prefix cleanly.
+    let child_read = turn.shown(&json!({
+        "sessionUpdate": "tool_call",
+        "toolCallId": "ses_child:c1",
+        "name": "read",
+        "kind": "read",
+        "status": "completed",
+        "title": "Explore: read",
+        "rawInput": { "path": "src/lib.rs" },
+        "_meta": { "opencode/child-session": { "id": "ses_child", "parentID": "ses_root", "depth": 1, "title": "Explore" } }
+    }));
+    let Shown::Step { text, detail: Some(detail), .. } = &child_read[0] else { panic!("child read") };
+    assert_eq!(text, "Explore: Read src/lib.rs");
+    assert_eq!(detail.kind, Some(StepKind::Read));
+
+    let child_shell = turn.shown(&json!({
+        "sessionUpdate": "tool_call",
+        "toolCallId": "ses_child:c2",
+        "name": "shell",
+        "kind": "execute",
+        "status": "completed",
+        "title": "Explore: ls -la",
+        "rawInput": { "command": "ls -la" },
+        "_meta": { "opencode/child-session": { "id": "ses_child", "parentID": "ses_root", "depth": 1, "title": "Explore" } }
+    }));
+    let Shown::Step { text, .. } = &child_shell[0] else { panic!("child shell") };
+    assert_eq!(text, "Explore: Run ls -la");
+}
