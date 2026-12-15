@@ -1839,7 +1839,7 @@ impl PluginManager {
         }
     }
 
-    /// Gracefully stops background loops and terminates every plugin subprocess group.
+    /// Gracefully stops background loops and terminates every plugin subprocess group concurrently.
     pub(crate) async fn shutdown(&self) {
         self.update_stop.store(true, Ordering::SeqCst);
         self.outbox.stop();
@@ -1847,9 +1847,16 @@ impl PluginManager {
         self.staged_updates.lock().unwrap_or_else(|p| p.into_inner()).clear();
         let slots: Vec<Arc<PluginSlot>> =
             self.slots.read().unwrap_or_else(|p| p.into_inner()).values().cloned().collect();
+        let mut stopping = tokio::task::JoinSet::new();
         for slot in slots {
-            slot.stop_process().await;
+            stopping.spawn(async move {
+                slot.stop_process().await;
+            });
         }
+        let _ = tokio::time::timeout(Duration::from_secs(2), async move {
+            while stopping.join_next().await.is_some() {}
+        })
+        .await;
     }
 }
 

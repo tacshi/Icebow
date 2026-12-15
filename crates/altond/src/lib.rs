@@ -109,6 +109,11 @@ const RELAY_PROBE_FAILURES: u32 = 2;
 /// Brief grace window after pushing an upcoming `Frame::Reach` on a reachability mode switch so
 /// connected remote devices receive and persist the new address before the old listener closes.
 const REACH_HANDOFF_WAIT: Duration = Duration::from_millis(750);
+/// Hard cap on tearing down remote link listeners during `SIGTERM`/`SIGINT` shutdown so `altond`
+/// exits well before launchd's 5s `exit timeout` and build scripts' `SIGKILL` fallback.
+const SHUTDOWN_LINK_TIMEOUT: Duration = Duration::from_secs(2);
+/// Hard cap on stopping built-in Tailscale and plugin subprocesses during daemon shutdown.
+const SHUTDOWN_HOST_TIMEOUT: Duration = Duration::from_secs(2);
 
 /// Counts consecutive failed self-probes; says whether the link should re-listen.
 fn relay_probe_says_relisten(reached: Option<bool>, failures: &mut u32) -> bool {
@@ -209,7 +214,10 @@ impl LinkSupervisor {
         if let Some(stop) = self.stop.take() {
             let _ = stop.send(());
         }
-        let _ = self.task.await;
+        let abort = self.task.abort_handle();
+        if tokio::time::timeout(SHUTDOWN_LINK_TIMEOUT, &mut self.task).await.is_err() {
+            abort.abort();
+        }
     }
 }
 
@@ -416,8 +424,10 @@ fn supervise_link(
 pub async fn serve(config: Config) -> Result<()> {
     let _ = rustls::crypto::ring::default_provider().install_default();
     machine::service::raise_open_file_limit();
-    let door = alton_link::open_locally(&config.home, alton_link::Local::of_this_machine())?;
-    machine::service::write_pid(&config.home);
+    // Hold `altond.lock` for the entire daemon lifetime — from before `Host::open` until after
+    // `link.close()`, `host.shutdown()`, and PID cleanup — so a restarting daemon cannot race
+    // with teardown or steal `altond.pid`, `altond.peer.sock`, `tsnet/owner.lock`, or SQLite.
+    let local_lock = alton_link::LocalLock::acquire(&config.home)?;
     let terminals = Arc::new(Terminals::default());
     let host = host::Host::open(
         &config.home,
@@ -428,6 +438,10 @@ pub async fn serve(config: Config) -> Result<()> {
         config.tool,
         terminals.clone(),
     )?;
+    // Bind `altond.sock` / `altond.local` only after `Host::open` succeeds so readiness probes
+    // never observe a listening socket before the host is ready to serve.
+    let door = alton_link::open_locally_locked(&config.home, alton_link::Local::of_this_machine(), &local_lock)?;
+    let pid_guard = machine::service::PidGuard::write(&config.home);
     host.begin(config.relays.clone());
     let link =
         config.link.then(|| supervise_link(host.clone(), terminals.clone(), config.relays, InitialLink::Pending));
@@ -435,11 +449,13 @@ pub async fn serve(config: Config) -> Result<()> {
         served = serve::accept(door, host.clone(), terminals) => served,
         stopped = asked_to_stop() => stopped,
     };
+    host.unlinked();
     if let Some(link) = link {
-        link.close().await;
+        let _ = tokio::time::timeout(SHUTDOWN_LINK_TIMEOUT, link.close()).await;
     }
-    host.shutdown().await;
-    machine::service::remove_pid(&config.home);
+    let _ = tokio::time::timeout(SHUTDOWN_HOST_TIMEOUT, host.shutdown()).await;
+    drop(pid_guard);
+    drop(local_lock);
     served
 }
 
@@ -450,7 +466,7 @@ pub struct Running {
 
 pub fn start(config: Config) -> Result<Running> {
     let _ = rustls::crypto::ring::default_provider().install_default();
-    let door = alton_link::open_locally(&config.home, alton_link::Local::of_this_machine())?;
+    let local_lock = alton_link::LocalLock::acquire(&config.home)?;
     let (stop, stopped) = tokio::sync::oneshot::channel();
     let (ready, is_ready) = std::sync::mpsc::channel();
     let thread = std::thread::spawn(move || {
@@ -469,6 +485,13 @@ pub fn start(config: Config) -> Result<Running> {
             let opened = host::Host::open(home, config.pace, config.agent, agents, editors, tool, terminals.clone());
             let host = match opened {
                 Ok(host) => host,
+                Err(why) => {
+                    let _ = ready.send(Err(why));
+                    return;
+                }
+            };
+            let door = match alton_link::open_locally_locked(home, alton_link::Local::of_this_machine(), &local_lock) {
+                Ok(door) => door,
                 Err(why) => {
                     let _ = ready.send(Err(why));
                     return;
@@ -503,10 +526,12 @@ pub fn start(config: Config) -> Result<Running> {
                 _ = serve::accept(door, host.clone(), terminals) => {}
                 _ = stopped => {}
             }
+            host.unlinked();
             if let Some(link) = link {
-                link.close().await;
+                let _ = tokio::time::timeout(SHUTDOWN_LINK_TIMEOUT, link.close()).await;
             }
-            host.shutdown().await;
+            let _ = tokio::time::timeout(SHUTDOWN_HOST_TIMEOUT, host.shutdown()).await;
+            drop(local_lock);
         });
     });
     match is_ready.recv() {

@@ -1595,9 +1595,15 @@ impl Sessions {
                 .keep_forks(session, forks)
                 .map(|kept| kept.into_iter().for_each(|event| self.tell(Change::Shell(event)))),
             Did::Rewound { operation, outcome } => {
-                let mut pending = self.rewinds();
-                if pending.get(session).is_some_and(|p| p.operation == operation) {
-                    let waiting = pending.remove(session).expect("the pending rewind holds this operation");
+                let waiting = {
+                    let mut pending = self.rewinds();
+                    if pending.get(session).is_some_and(|p| p.operation == operation) {
+                        pending.remove(session)
+                    } else {
+                        None
+                    }
+                };
+                if let Some(waiting) = waiting {
                     let recorded = outcome.and_then(|()| {
                         let (timed, event) = self.store().rewind(session, waiting.to).map_err(|e| e.to_string())?;
                         self.tell(Change::Item { session: session.clone(), timed });
@@ -1829,11 +1835,8 @@ impl Sessions {
     }
 
     fn steered(&self, session: &SessionId, said: Item, hops: u32, queued: Option<&str>) -> Result<bool> {
-        let before = self
-            .live()
-            .get(session)
-            .and_then(|live| live.words.take())
-            .map(|text| Item::Note { text: self.pictures_kept(session, &text) });
+        let taken = self.live().get(session).and_then(|live| live.words.take());
+        let before = taken.map(|text| Item::Note { text: self.pictures_kept(session, &text) });
         let recorded = match queued {
             Some(queued) => self.store().steer_held(session, before.as_ref(), said, hops, queued)?,
             None => self.store().steer(session, before.as_ref(), &said, hops)?,

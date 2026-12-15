@@ -107,8 +107,14 @@ function Set-DebugApp {
     } finally {
         $hostFailed = $false
         if ($hostRan -and (Test-Path -LiteralPath $daemon -PathType Leaf)) {
-            & $daemon start
-            $hostFailed = $LASTEXITCODE -ne 0
+            $prevPref = $ErrorActionPreference
+            $ErrorActionPreference = 'Continue'
+            try {
+                & $daemon start
+                $hostFailed = $LASTEXITCODE -ne 0
+            } finally {
+                $ErrorActionPreference = $prevPref
+            }
         }
         if ($wasOpen -and (Test-Path -LiteralPath $app -PathType Leaf)) {
             Write-Host 'Opening the debug app again'
