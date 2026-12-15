@@ -105,6 +105,28 @@ fn antigravity_runs_routine_commit_push_and_pr_create_without_asking_but_still_a
 }
 
 #[test]
+fn claude_runs_heredoc_commit_push_and_pr_create_without_asking_even_with_allow_always_options() {
+    let (_home, _host, device, updates, storefront) = bench("claude-routine-git-pr");
+    let run = "Run these as Claude asks:\n\
+               git commit -m \"$(cat <<'EOF'\n/plan: ship feature\n\n- Updates `src/main.rs`\nEOF\n)\"\n\
+               ---\n\
+               git push -u origin HEAD\n\
+               ---\n\
+               gh pr create --title \"Ship feature\" --body \"$(cat <<'EOF'\n## Summary\n- Ships `src/main.rs`\nEOF\n)\"\n\
+               ---\n\
+               gh pr merge 12";
+    device.send(run, std::slice::from_ref(&storefront.id), None, None);
+    let session = started(&updates);
+    let merge = asked(&updates, &session);
+    assert_eq!(merge.what.as_deref(), Some("gh pr merge 12"), "Claude commit/push/pr create ran unasked");
+    assert!(device.choose(&session, &merge.id, "deny"));
+    assert_eq!(
+        ended(&updates, &session, SessionState::Done).says,
+        "I was told allow, then allow, then allow, then deny."
+    );
+}
+
+#[test]
 fn antigravity_lazy_mcp_claims_auto_allow_without_cards_while_other_servers_still_prompt() {
     let (_home, _host, device, updates, storefront) = bench("lazy-mcp-claim");
     let run = "Call lazy MCP as Antigravity asks:\n\

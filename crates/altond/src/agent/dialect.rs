@@ -39,9 +39,8 @@ pub(crate) struct Dialect {
     pub(super) images: bool,
     pub(super) steering: Steering,
     pub(super) guessing: Guessing,
-    /// Whether routine non-destructive git/gh commands auto-allow even if the agent does not
-    /// advertise `allow_once`-only options.
-    pub(super) auto_routine_git: bool,
+    /// Whether the agent runs commands in PowerShell (`pwsh`) on Windows (as Antigravity does).
+    pub(super) powershell_on_windows: bool,
     /// Whether the agent expects appended system prompt words under `_meta.antigravity` in
     /// addition to standard ACP `systemPrompt`.
     pub(super) append_meta_antigravity_prompt: bool,
@@ -77,6 +76,15 @@ impl Dialect {
         self.protocol_version >= 2
     }
 
+    /// Shell syntax flavor the agent executes commands under on this host.
+    pub(super) fn shell(&self) -> super::always::Shell {
+        if cfg!(windows) && self.powershell_on_windows {
+            super::always::Shell::PowerShell
+        } else {
+            super::always::Shell::Posix
+        }
+    }
+
     /// Derives the negotiated dialect solely from the agent's `initialize` response.
     pub(super) fn from_initialize(agent: &Value) -> Self {
         let protocol_version = agent["protocolVersion"].as_u64().unwrap_or(1);
@@ -110,7 +118,7 @@ impl Dialect {
             images,
             steering,
             guessing,
-            auto_routine_git: is_antigravity,
+            powershell_on_windows: is_antigravity,
             append_meta_antigravity_prompt: agy_meta["systemPrompt"]["append"] == true,
             native_compact_rpc,
             confirm_model_on_open: is_antigravity,
@@ -242,7 +250,7 @@ mod tests {
         assert!(d.images);
         assert_eq!(d.steering, Steering::Request);
         assert_eq!(d.guessing, Guessing::InSession);
-        assert!(!d.auto_routine_git);
+        assert!(!d.powershell_on_windows);
         assert!(!d.append_meta_antigravity_prompt);
         assert!(!d.native_compact_rpc);
         assert!(!d.confirm_model_on_open);
@@ -273,7 +281,7 @@ mod tests {
         let d_agy = Dialect::from_initialize(&agy);
         assert_eq!(d_agy.steering, Steering::Prompt);
         assert_eq!(d_agy.guessing, Guessing::Aside);
-        assert!(d_agy.auto_routine_git);
+        assert!(d_agy.powershell_on_windows);
         assert!(d_agy.append_meta_antigravity_prompt);
         assert!(d_agy.confirm_model_on_open);
 

@@ -136,14 +136,19 @@ const SENSITIVE_HOME_DIRS: &[&str] = &[".ssh", ".aws", ".gnupg", ".kube", ".dock
 /// Evaluates an ACP permission request under deterministic read-only policy for `@role` sidecars.
 /// Allows workspace-scoped reads, search, read-only shell inspection, and read-only `git`/`gh`
 /// commands; denies edits, file writes, redirects, and mutating commands.
+pub(super) fn review_read_only_for(params: &Value, allowed_roots: &[PathBuf], shell: always::Shell) -> Verdict {
+    review_read_only_inner(params, allowed_roots, false, shell)
+}
+
+#[cfg(test)]
 pub(super) fn review_read_only(params: &Value, allowed_roots: &[PathBuf]) -> Verdict {
-    review_read_only_inner(params, allowed_roots, false)
+    review_read_only_for(params, allowed_roots, always::Shell::Posix)
 }
 
 /// Evaluates whether a permission request while the agent is in Plan Mode may be covered by
 /// `"Allow all while it plans"` (`ALLOW_WHILE_PLANNING`). Plan exit / mode-switch cards and
 /// mutating commands or file writes are never auto-approved while planning.
-pub(super) fn review_while_planning(params: &Value, allowed_roots: &[PathBuf]) -> bool {
+pub(super) fn review_while_planning_for(params: &Value, allowed_roots: &[PathBuf], shell: always::Shell) -> bool {
     let call = &params["toolCall"];
     if call["rawInput"]["plan"].as_str().is_some_and(|p| !p.trim().is_empty())
         || call["kind"].as_str() == Some("switch_mode")
@@ -151,10 +156,15 @@ pub(super) fn review_while_planning(params: &Value, allowed_roots: &[PathBuf]) -
     {
         return false;
     }
-    matches!(review_read_only_inner(params, allowed_roots, true), Verdict::Allow(_))
+    matches!(review_read_only_inner(params, allowed_roots, true, shell), Verdict::Allow(_))
 }
 
-fn review_read_only_inner(params: &Value, allowed_roots: &[PathBuf], allow_title_fallback: bool) -> Verdict {
+fn review_read_only_inner(
+    params: &Value,
+    allowed_roots: &[PathBuf],
+    allow_title_fallback: bool,
+    shell: always::Shell,
+) -> Verdict {
     let call = &params["toolCall"];
     let kind = call["kind"].as_str().unwrap_or("");
     if let Some(summary) = super::tool::auto_allow_read_only(call) {
@@ -163,7 +173,8 @@ fn review_read_only_inner(params: &Value, allowed_roots: &[PathBuf], allow_title
     if super::tool::auto_allow(call).is_some() {
         return Verdict::Deny("This role runs read-only; mutating Alton tools are blocked.".into());
     }
-    match kind {
+    let effective_kind = if kind.is_empty() && always::command_line(params).is_some() { "execute" } else { kind };
+    match effective_kind {
         "read" | "search" => match classify_file_tool(call, kind, allowed_roots) {
             Classification::Safe(summary) => Verdict::Allow(summary),
             _ => {
@@ -179,7 +190,7 @@ fn review_read_only_inner(params: &Value, allowed_roots: &[PathBuf], allow_title
             let Some(line) = line else {
                 return Verdict::Deny("Unrecognized shell command blocked in read-only role.".into());
             };
-            let Some(parsed) = always::parse_line(line) else {
+            let Some(parsed) = always::parse_line_for(line, shell) else {
                 return Verdict::Deny("Shell redirections or subshells are blocked in read-only role.".into());
             };
             if parsed.is_empty() {
@@ -369,25 +380,27 @@ pub(super) fn review_auto_file_tool(params: &Value, allowed_roots: &[PathBuf]) -
 }
 
 /// Returns whether reviewing `params` will invoke an async plugin or external classifier.
-pub(super) fn will_run_async_classifier(
+pub(super) fn will_run_async_classifier_for(
     params: &Value,
     allowed_roots: &[PathBuf],
     plugin_classifier: Option<&PluginClassifier>,
+    shell: always::Shell,
 ) -> bool {
-    if classify(params, allowed_roots) != Classification::Ambiguous {
+    if classify_for(params, allowed_roots, shell) != Classification::Ambiguous {
         return false;
     }
     plugin_classifier.is_some() || std::env::var(CLASSIFIER_ENV).ok().is_some_and(|cmd| !cmd.trim().is_empty())
 }
 
 /// Evaluates an ACP permission request using the layered Guardian policy.
-pub(super) async fn review(
+pub(super) async fn review_for(
     params: &Value,
     allowed_roots: &[PathBuf],
     plugin_classifier: Option<&PluginClassifier>,
+    shell: always::Shell,
 ) -> Verdict {
     let reviewer = std::env::var(CLASSIFIER_ENV).ok().filter(|cmd| !cmd.trim().is_empty());
-    review_with_plugins(params, allowed_roots, reviewer.as_deref(), plugin_classifier).await
+    review_with_plugins_for(params, allowed_roots, reviewer.as_deref(), plugin_classifier, shell).await
 }
 
 #[cfg(all(test, unix))]
@@ -396,16 +409,27 @@ pub(super) async fn review_with_classifier(
     allowed_roots: &[PathBuf],
     reviewer_cmd: Option<&str>,
 ) -> Verdict {
-    review_with_plugins(params, allowed_roots, reviewer_cmd, None).await
+    review_with_plugins_for(params, allowed_roots, reviewer_cmd, None, always::Shell::Posix).await
 }
 
+#[cfg(test)]
 pub(super) async fn review_with_plugins(
     params: &Value,
     allowed_roots: &[PathBuf],
     reviewer_cmd: Option<&str>,
     plugin_classifier: Option<&PluginClassifier>,
 ) -> Verdict {
-    match classify(params, allowed_roots) {
+    review_with_plugins_for(params, allowed_roots, reviewer_cmd, plugin_classifier, always::Shell::Posix).await
+}
+
+async fn review_with_plugins_for(
+    params: &Value,
+    allowed_roots: &[PathBuf],
+    reviewer_cmd: Option<&str>,
+    plugin_classifier: Option<&PluginClassifier>,
+    shell: always::Shell,
+) -> Verdict {
+    match classify_for(params, allowed_roots, shell) {
         Classification::Safe(summary) => Verdict::Allow(summary),
         // Layer 1 HardGate is immutable: plugins and external classifiers never override it.
         Classification::HardGate => Verdict::Ask,
@@ -431,14 +455,14 @@ pub(super) async fn review_with_plugins(
 }
 
 /// Deterministic classification into `Safe`, `HardGate`, or `Ambiguous`.
-pub(super) fn classify(params: &Value, allowed_roots: &[PathBuf]) -> Classification {
+pub(super) fn classify_for(params: &Value, allowed_roots: &[PathBuf], shell: always::Shell) -> Classification {
     let call = &params["toolCall"];
     if super::tool::is_gated_preview_act_call(call) {
         return Classification::HardGate;
     }
     let kind = call["kind"].as_str().unwrap_or("");
-    if kind == "execute" {
-        return classify_execute(params, allowed_roots);
+    if kind == "execute" || (kind.is_empty() && always::command_line(params).is_some()) {
+        return classify_execute(params, allowed_roots, shell);
     }
     if matches!(kind, "read" | "search" | "edit" | "write") {
         return classify_file_tool(call, kind, allowed_roots);
@@ -446,19 +470,26 @@ pub(super) fn classify(params: &Value, allowed_roots: &[PathBuf]) -> Classificat
     Classification::Ambiguous
 }
 
+#[cfg(test)]
+pub(super) fn classify(params: &Value, allowed_roots: &[PathBuf]) -> Classification {
+    classify_for(params, allowed_roots, always::Shell::Posix)
+}
+
 /// Whether an execute permission request hits any Layer 1 HardGate or escapes `allowed_roots`
 /// (including via compound `cd` or `< file` input redirections). Session-stored `Allowed` prefixes
 /// and routine git auto-allow must never bypass this check.
-pub(super) fn is_hard_gated_or_disallowed(params: &Value, allowed_roots: &[PathBuf]) -> bool {
+pub(super) fn is_hard_gated_or_disallowed_for(params: &Value, allowed_roots: &[PathBuf], shell: always::Shell) -> bool {
     let call = &params["toolCall"];
     if super::tool::is_gated_preview_act_call(call) {
         return true;
     }
-    if call["kind"].as_str() != Some("execute") {
+    let kind = call["kind"].as_str().unwrap_or_default();
+    let is_exec = kind == "execute" || (kind.is_empty() && always::command_line(params).is_some());
+    if !is_exec {
         return false;
     }
     let Some(line) = always::command_line(params) else { return true };
-    let Some(parsed) = always::parse_line(line) else { return true };
+    let Some(parsed) = always::parse_line_for(line, shell) else { return true };
     if parsed.is_empty() {
         return true;
     }
@@ -552,9 +583,9 @@ fn line_escapes_or_hard_gates(parsed: &[always::ParsedCommand], roots: &[PathBuf
     false
 }
 
-fn classify_execute(params: &Value, allowed_roots: &[PathBuf]) -> Classification {
+fn classify_execute(params: &Value, allowed_roots: &[PathBuf], shell: always::Shell) -> Classification {
     let Some(line) = always::command_line(params) else { return Classification::HardGate };
-    let Some(parsed) = always::parse_line(line) else {
+    let Some(parsed) = always::parse_line_for(line, shell) else {
         // Contains subshells, unsafe redirects, `sudo`/`sh`/`xargs`/`eval`, or unparsed syntax.
         return Classification::HardGate;
     };
@@ -682,10 +713,71 @@ fn gh_touches_disallowed_path_at(command: &[String], effective_cwd: Option<&Path
     false
 }
 
+fn is_git_non_path_value_flag(sub: &str, arg: &str) -> bool {
+    match sub {
+        "commit" => {
+            matches!(
+                arg,
+                "-m" | "--message"
+                    | "--author"
+                    | "--date"
+                    | "--cleanup"
+                    | "--trailer"
+                    | "-c"
+                    | "-C"
+                    | "--reedit-message"
+                    | "--reuse-message"
+                    | "--fixup"
+                    | "--squash"
+            ) || (arg.starts_with('-')
+                && !arg.starts_with("--")
+                && arg.ends_with('m')
+                && arg[1..].chars().all(|c| matches!(c, 'a' | 's' | 'n' | 'q' | 'v' | 'e' | 'm')))
+        }
+        "merge" | "tag" | "stash" | "notes" => {
+            matches!(arg, "-m" | "--message" | "-s" | "--strategy" | "-X" | "--strategy-option")
+        }
+        "log" | "rev-list" | "shortlog" | "show" => matches!(
+            arg,
+            "-n" | "--max-count"
+                | "--grep"
+                | "--author"
+                | "--committer"
+                | "--format"
+                | "--pretty"
+                | "--since"
+                | "--until"
+                | "--after"
+                | "--before"
+                | "-S"
+                | "-G"
+        ),
+        "switch" | "checkout" => matches!(arg, "-c" | "-C" | "-b" | "-B"),
+        "push" | "fetch" | "pull" => matches!(
+            arg,
+            "-o" | "--push-option"
+                | "--server-option"
+                | "-j"
+                | "--jobs"
+                | "--depth"
+                | "--deepen"
+                | "--shallow-since"
+                | "--shallow-exclude"
+                | "--negotiation-tip"
+                | "--refmap"
+                | "-s"
+                | "--strategy"
+                | "-X"
+                | "--strategy-option"
+        ),
+        _ => false,
+    }
+}
+
 fn git_touches_disallowed_path_at(command: &[String], effective_cwd: Option<&Path>, roots: &[PathBuf]) -> bool {
     let no_index = command.iter().any(|arg| arg == "--no-index");
     let mut cwd = effective_cwd.map(Path::to_path_buf);
-    let mut seen_sub = false;
+    let mut sub: Option<&str> = None;
     let mut i = 1;
     let mut after_double_dash = false;
     while i < command.len() {
@@ -702,7 +794,7 @@ fn git_touches_disallowed_path_at(command: &[String], effective_cwd: Option<&Pat
             i += 1;
             continue;
         }
-        if matches!(arg, "-C" | "--git-dir" | "--work-tree" | "-F" | "--file" | "--output") {
+        if sub.is_none() && matches!(arg, "-C" | "--git-dir" | "--work-tree") {
             let Some(target) = command.get(i + 1).map(String::as_str) else { return true };
             if target != "-" && is_disallowed_candidate_at(target, cwd.as_deref(), roots, true) {
                 return true;
@@ -715,14 +807,12 @@ fn git_touches_disallowed_path_at(command: &[String], effective_cwd: Option<&Pat
             i += 2;
             continue;
         }
-        if let Some(target) = arg
-            .strip_prefix("--git-dir=")
-            .or_else(|| arg.strip_prefix("--work-tree="))
-            .or_else(|| arg.strip_prefix("--file="))
-            .or_else(|| arg.strip_prefix("--output="))
-            .or_else(|| (!arg.starts_with("--")).then(|| arg.strip_prefix("-C")).flatten())
-            .or_else(|| (!arg.starts_with("--")).then(|| arg.strip_prefix("-F")).flatten())
-            .filter(|rest| !rest.is_empty() && *rest != "-")
+        if sub.is_none()
+            && let Some(target) = arg
+                .strip_prefix("--git-dir=")
+                .or_else(|| arg.strip_prefix("--work-tree="))
+                .or_else(|| (!arg.starts_with("--")).then(|| arg.strip_prefix("-C")).flatten())
+                .filter(|rest| !rest.is_empty() && *rest != "-")
         {
             if is_disallowed_candidate_at(target, cwd.as_deref(), roots, true) {
                 return true;
@@ -735,9 +825,36 @@ fn git_touches_disallowed_path_at(command: &[String], effective_cwd: Option<&Pat
             i += 1;
             continue;
         }
+        if sub.is_some() && matches!(arg, "-F" | "--file" | "--output") {
+            let Some(target) = command.get(i + 1).map(String::as_str) else { return true };
+            if target != "-" && is_disallowed_candidate_at(target, cwd.as_deref(), roots, true) {
+                return true;
+            }
+            i += 2;
+            continue;
+        }
+        if sub.is_some()
+            && let Some(target) = arg
+                .strip_prefix("--file=")
+                .or_else(|| arg.strip_prefix("--output="))
+                .or_else(|| (!arg.starts_with("--")).then(|| arg.strip_prefix("-F")).flatten())
+                .filter(|rest| !rest.is_empty() && *rest != "-")
+        {
+            if is_disallowed_candidate_at(target, cwd.as_deref(), roots, true) {
+                return true;
+            }
+            i += 1;
+            continue;
+        }
+        if let Some(sub_name) = sub
+            && is_git_non_path_value_flag(sub_name, arg)
+        {
+            i += 2;
+            continue;
+        }
         if !arg.starts_with('-') {
-            if !seen_sub {
-                seen_sub = true;
+            if sub.is_none() {
+                sub = Some(arg);
                 i += 1;
                 continue;
             }
@@ -748,6 +865,42 @@ fn git_touches_disallowed_path_at(command: &[String], effective_cwd: Option<&Pat
         i += 1;
     }
     false
+}
+
+fn has_git_component(path: &Path) -> bool {
+    path.components().any(|c| c.as_os_str().to_str().is_some_and(|s| s.eq_ignore_ascii_case(".git")))
+}
+
+/// Returns whether `candidate` resolves inside `expanded_roots` without touching sensitive paths
+/// (and, when `reject_git_dir` is true, without referencing any `.git` path component).
+pub(super) fn is_safe_workspace_path(
+    candidate: &str,
+    effective_cwd: Option<&Path>,
+    expanded_roots: &[PathBuf],
+    reject_git_dir: bool,
+) -> bool {
+    let trimmed = candidate.trim();
+    if trimmed.is_empty() || trimmed == "/dev/null" {
+        return !reject_git_dir;
+    }
+    if trimmed.starts_with('~') {
+        return false;
+    }
+    let path = Path::new(trimmed);
+    if is_sensitive_path(path) || (reject_git_dir && has_git_component(path)) {
+        return false;
+    }
+    if expanded_roots.is_empty() {
+        return false;
+    }
+    let base = effective_cwd.unwrap_or(&expanded_roots[0]);
+    let rooted = path.is_absolute() || path.has_root();
+    let resolved = resolve_target_path(trimmed, base)
+        .unwrap_or_else(|| if rooted { normalize_lexical(path) } else { normalize_lexical(&base.join(path)) });
+    if is_sensitive_path(&resolved) || (reject_git_dir && has_git_component(&resolved)) {
+        return false;
+    }
+    expanded_roots.iter().any(|root| resolved.starts_with(root))
 }
 
 fn is_disallowed_candidate_at(
@@ -842,7 +995,7 @@ fn extract_paths(call: &Value) -> Vec<String> {
 
 /// Expands `allowed_roots` with canonicalized paths and any linked git worktrees registered under
 /// `<root>/.git/worktrees/*/gitdir`.
-fn expanded_roots(allowed_roots: &[PathBuf]) -> Vec<PathBuf> {
+pub(super) fn expanded_roots(allowed_roots: &[PathBuf]) -> Vec<PathBuf> {
     let mut roots = Vec::with_capacity(allowed_roots.len());
     let mut push_root = |path: &Path| {
         let canon = canonicalize_with_existing_ancestor(path);
@@ -901,7 +1054,7 @@ fn canonicalize_with_existing_ancestor(path: &Path) -> PathBuf {
     normalize_lexical(&base)
 }
 
-fn resolve_target_path(raw: &str, base_root: &Path) -> Option<PathBuf> {
+pub(super) fn resolve_target_path(raw: &str, base_root: &Path) -> Option<PathBuf> {
     resolve_target_path_with_home(raw, base_root, crate::projects::home_dir().as_deref())
 }
 
@@ -1198,7 +1351,7 @@ fn is_safe_command(command: &[String], effective_cwd: Option<&Path>, roots: &[Pa
     if !is_trusted_program_token(raw_prog, effective_cwd, roots, true) {
         return false;
     }
-    if always::is_routine_git_or_gh(command) {
+    if always::is_routine_git_or_gh_at(command, effective_cwd, roots) {
         return true;
     }
     let prog = base_program(raw_prog);
@@ -1978,5 +2131,80 @@ mod tests {
     fn touches_disallowed_path_handles_multibyte_utf8_short_flags_without_panicking() {
         let cmd = vec!["rg".into(), "-—pattern".into(), "-中".into()];
         assert!(!touches_disallowed_path_at(&cmd, None, &[]));
+    }
+
+    #[test]
+    fn git_commit_messages_heredocs_powershell_and_workspace_body_files_classify_accurately() {
+        let tmp = std::env::temp_dir().join(format!("alton-guardian-commit-pr-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&tmp);
+        let repo = tmp.join("repo");
+        std::fs::create_dir_all(repo.join("src")).unwrap();
+        std::fs::create_dir_all(repo.join(".git/hooks")).unwrap();
+        std::fs::write(repo.join("pr_body.md"), "## Summary\n").unwrap();
+        std::fs::write(repo.join("commit_msg.txt"), "Fix\n").unwrap();
+        let outside = tmp.join("outside.txt");
+        std::fs::write(&outside, "secret\n").unwrap();
+
+        let roots = vec![repo.clone()];
+        let abs_repo = repo.to_string_lossy().replace('\\', "/");
+
+        // Commit messages that look like paths (leading `/`, `~`, `../`, `.git/hooks`) must not
+        // falsely trip `git_touches_disallowed_path_at`.
+        for safe_posix in [
+            "git commit -m \"/plan: fix .git/hooks and ../traversal\"",
+            "git commit -am \"~ expansion fix\"",
+            "git commit -m \"$(cat <<'EOF'\n/plan fix\n\n- Updates `src/lib.rs` and $HOME\nEOF\n)\"",
+            "gh pr create --title \"Fix\" --body \"$(cat <<'EOF'\n## Summary\n- Fixes `foo.rs`\nEOF\n)\"",
+            "git commit -F commit_msg.txt",
+            "gh pr create --title \"Fix\" --body-file pr_body.md",
+            &format!("git -C \"{abs_repo}\" status"),
+        ] {
+            assert!(
+                matches!(classify_for(&exec_req(safe_posix), &roots, always::Shell::Posix), Classification::Safe(_)),
+                "expected Safe (Posix) for `{safe_posix}`"
+            );
+        }
+
+        // Positional or file-flag paths outside workspace still HardGate even after `-m`.
+        for blocked_posix in [
+            "git commit -m \"ok\" /etc/passwd",
+            &format!("git commit -F \"{}\"", outside.to_string_lossy().replace('\\', "/")),
+            "git commit -F .git/hooks/pre-commit",
+            &format!("gh pr create --title \"x\" --body-file \"{}\"", outside.to_string_lossy().replace('\\', "/")),
+            "gh pr create --title \"x\" --body-file .git/hooks/pre-commit",
+        ] {
+            assert_eq!(
+                classify_for(&exec_req(blocked_posix), &roots, always::Shell::Posix),
+                Classification::HardGate,
+                "expected HardGate (Posix) for `{blocked_posix}`"
+            );
+        }
+
+        // PowerShell commit/PR idioms classify as Safe while exfil/injection still HardGate.
+        for safe_ps in [
+            "git add src\\lib.rs && git commit -m \"Fix `\"blur`\"`nDetails\"",
+            "$body = @'\n## Summary\n- Fixes `src\\lib.rs`\n'@\ngh pr create --title \"Fix\" --body $body",
+            "gh pr create --title \"Fix\" --body \"Line 1`n- Fixes ``src/lib.rs``\"",
+            "gh pr create --title \"Fix\" --body \"Line 1`n- Fixes `src/lib.rs` edge\"",
+        ] {
+            assert!(
+                matches!(classify_for(&exec_req(safe_ps), &roots, always::Shell::PowerShell), Classification::Safe(_)),
+                "expected Safe (PowerShell) for `{safe_ps}`"
+            );
+        }
+        for blocked_ps in [
+            "$f = '/etc/passwd'; cat $f",
+            "$f = '/etc/passwd'; gh pr create --title x --body-file $f",
+            "$env:GIT_SSH_COMMAND = 'sh'; git push",
+            "gh pr create --title x --body \"$(whoami)\"",
+        ] {
+            assert_eq!(
+                classify_for(&exec_req(blocked_ps), &roots, always::Shell::PowerShell),
+                Classification::HardGate,
+                "expected HardGate (PowerShell) for `{blocked_ps}`"
+            );
+        }
+
+        let _ = std::fs::remove_dir_all(&tmp);
     }
 }
