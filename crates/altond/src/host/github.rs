@@ -49,7 +49,33 @@ impl GitHub {
 
     pub(super) fn session_folder(&self, session: &SessionId) -> Result<PathBuf> {
         let folders = self.shared.store().folders(session)?;
-        folders.into_iter().find(|folder| files::is_repository(folder)).context("This session has no git repository.")
+        files::repositories_in(&folders).into_iter().next().context("This session has no git repository.")
+    }
+
+    /// Resolves the local repository folder for `repo` (when non-empty) across `session`'s
+    /// repositories (including nested repos inside non-git session folders) and registered host
+    /// projects. Falls back to the session's first repository only when `repo` is empty.
+    pub(super) fn session_folder_for(&self, session: &SessionId, repo: &str) -> Result<PathBuf> {
+        let repo = repo.trim();
+        let folders = self.shared.store().folders(session)?;
+        let repos = files::repositories_in(&folders);
+        if repo.is_empty() {
+            return repos.into_iter().next().context("This session has no git repository.");
+        }
+        if let Some(found) =
+            repos.into_iter().find(|f| files::repo_slug(f).as_deref().is_some_and(|s| s.eq_ignore_ascii_case(repo)))
+        {
+            return Ok(found);
+        }
+        let projects = self.shared.store().projects()?;
+        if let Some(found) = projects.into_iter().find(|p| {
+            p.repository
+                && (p.github_repo.as_deref().is_some_and(|s| s.eq_ignore_ascii_case(repo))
+                    || files::repo_slug(Path::new(&p.path)).as_deref().is_some_and(|s| s.eq_ignore_ascii_case(repo)))
+        }) {
+            return Ok(PathBuf::from(found.path));
+        }
+        bail!("No local repository matches {repo}.")
     }
 
     /// Lists open/all PRs or issues for `project`, or across every project of the host on GitHub
@@ -162,8 +188,13 @@ impl GitHub {
 
     /// Links a PR or issue to `session`, hydrating title/url/repo from GitHub when omitted.
     pub(super) async fn link(&self, session: &SessionId, mut link: GitHubLink) -> Result<GitHubLink> {
+        if link.repo.is_empty()
+            && let Some((parsed_repo, _, _)) = files::parse_github_item_url(&link.url)
+        {
+            link.repo = parsed_repo;
+        }
         if (link.repo.is_empty() || link.title.is_empty() || link.url.is_empty())
-            && let Ok(folder) = self.session_folder(session)
+            && let Ok(folder) = self.session_folder_for(session, &link.repo)
         {
             if link.repo.is_empty() {
                 link.repo = files::repo_slug(&folder).unwrap_or_default();

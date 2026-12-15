@@ -27,7 +27,9 @@ mod state;
 mod surface;
 
 pub(super) use offer::offer_banner;
-pub(super) use state::{DetailMode, Open, cached_detail, close, open_default, open_link, toggle_auto_wake};
+pub(super) use state::{
+    DetailMode, Open, cached_detail, close, open_default, open_link, parse_github_repo_slug, toggle_auto_wake,
+};
 pub(in crate::screens) use surface::GitHubSurface;
 
 use detail::{issue_tone, item_detail_view, pr_glyph_tone, quiet};

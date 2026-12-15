@@ -161,6 +161,38 @@ fn resolves_link_project_across_renamed_repos_missing_slugs_and_session_fallback
         resolve_link_project(&updated, &link("https://github.com/other/foreign/pull/99", "other/foreign"), &[]),
         None
     );
+
+    // Multi-folder session where one folder is non-git (e.g. `115` containing nested `115Lab`) and
+    // another is a git repo (`Portkey`): a PR for `115Lab` must NOT falsely resolve to `Portkey`.
+    let non_git = Project {
+        id: ProjectId("p_ws".into()),
+        name: "115".into(),
+        path: "/work/115".into(),
+        repository: false,
+        github: false,
+        github_repo: None,
+        branch: None,
+        added_ms: 0,
+    };
+    let portkey = project("p_pk", "Portkey", Some("tacshi/Portkey"));
+    assert_eq!(
+        resolve_link_project(
+            &[non_git.clone(), portkey.clone()],
+            &link("https://github.com/tacshi/115Lab/pull/150", "tacshi/115Lab"),
+            &["115".into(), "Portkey".into()],
+        ),
+        None
+    );
+    // If `115Lab` is registered elsewhere on the host, it still resolves directly by slug.
+    let lab = project("p_lab", "115Lab", Some("tacshi/115Lab"));
+    assert_eq!(
+        resolve_link_project(
+            &[non_git, portkey, lab],
+            &link("https://github.com/tacshi/115Lab/pull/150", "tacshi/115Lab"),
+            &["115".into(), "Portkey".into()],
+        ),
+        Some(ProjectId("p_lab".into()))
+    );
 }
 
 #[test]

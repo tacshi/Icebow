@@ -157,13 +157,17 @@ fn ci_status_word(state: CiState) -> Option<&'static str> {
     }
 }
 
-fn link_says(link: &GitHubLink, ci_state: Option<CiState>) -> String {
+fn link_says(link: &GitHubLink, ci_state: Option<CiState>, repo_prefix: Option<&str>) -> String {
     let status = ci_state.and_then(ci_status_word);
+    let num = match repo_prefix {
+        Some(repo) => format!("{repo} #{}", link.number),
+        None => format!("#{}", link.number),
+    };
     match (status, link.title.is_empty()) {
-        (Some(status), true) => format!("#{} \u{b7} {status}", link.number),
-        (Some(status), false) => format!("#{} \u{b7} {status} \u{b7} {}", link.number, link.title),
-        (None, true) => format!("#{} \u{b7} {}", link.number, link.state),
-        (None, false) => format!("#{} {}", link.number, link.title),
+        (Some(status), true) => format!("{num} \u{b7} {status}"),
+        (Some(status), false) => format!("{num} \u{b7} {status} \u{b7} {}", link.title),
+        (None, true) => format!("{num} \u{b7} {}", link.state),
+        (None, false) => format!("{num} {}", link.title),
     }
 }
 
@@ -180,9 +184,12 @@ fn rows(session: &SessionSummary) -> Vec<Row> {
         session.changes.as_ref().map(|changes| row(Kind::Changes, files_of(changes, session.projects.len()), false));
     let handed =
         session.handed.as_ref().map(|handed| row(Kind::Files, format!("{} to save", file_count(handed.files)), false));
-    let ci_pr_number = session.ci.as_ref().and_then(|ci| ci.pr.as_ref()).map(|pr| pr.number);
-    let pr_linked = ci_pr_number.is_some_and(|number| {
-        session.links.iter().any(|link| link.kind == GitHubKind::PullRequest && link.number == number)
+    let ci_pr = session.ci.as_ref().and_then(|ci| ci.pr.as_ref());
+    let pr_linked = ci_pr.is_some_and(|pr| {
+        session
+            .links
+            .iter()
+            .any(|link| link.kind == GitHubKind::PullRequest && pr_matches_link(link, pr.number, &pr.url))
     });
     let checks = (!pr_linked)
         .then(|| {
@@ -192,16 +199,19 @@ fn rows(session: &SessionSummary) -> Vec<Row> {
             })
         })
         .flatten();
+    let link_repos = distinct_repo_slugs(&session.links);
     let links: Vec<Row> = session
         .links
         .iter()
         .map(|link| {
-            let matching_ci = (link.kind == GitHubKind::PullRequest && Some(link.number) == ci_pr_number)
-                .then(|| session.ci.as_ref().map(|ci| ci.state))
-                .flatten();
+            let matching_ci = (link.kind == GitHubKind::PullRequest
+                && ci_pr.is_some_and(|pr| pr_matches_link(link, pr.number, &pr.url)))
+            .then(|| session.ci.as_ref().map(|ci| ci.state))
+            .flatten();
+            let repo_prefix = disambiguated_repo_name(&link_repos, link);
             Row {
                 kind: Kind::GitHubLink(link.kind, link.number, link.repo.clone()),
-                says: link_says(link, matching_ci),
+                says: link_says(link, matching_ci, repo_prefix.as_deref()),
                 live: matching_ci == Some(CiState::Running),
                 merged: link.state.eq_ignore_ascii_case("merged") || matching_ci == Some(CiState::Merged),
             }
@@ -752,6 +762,59 @@ pub(super) fn sheet(host: Host, gh: github::Open) -> impl IntoElement {
     )
 }
 
+fn link_repo_slug(link: &GitHubLink) -> Option<String> {
+    if !link.repo.is_empty() { Some(link.repo.clone()) } else { github::parse_github_repo_slug(&link.url) }
+}
+
+fn pr_matches_link(link: &GitHubLink, number: u64, url: &str) -> bool {
+    if link.number != number {
+        return false;
+    }
+    match (link_repo_slug(link).as_deref(), github::parse_github_repo_slug(url).as_deref()) {
+        (Some(a), Some(b)) => a.eq_ignore_ascii_case(b),
+        _ => true,
+    }
+}
+
+fn pr_dedup_key(link: &GitHubLink) -> (String, u64) {
+    (link_repo_slug(link).unwrap_or_default().to_ascii_lowercase(), link.number)
+}
+
+fn distinct_repo_slugs(links: &[GitHubLink]) -> Vec<String> {
+    let mut slugs: Vec<String> = Vec::new();
+    for link in links {
+        if let Some(slug) = link_repo_slug(link)
+            && !slugs.iter().any(|seen| seen.eq_ignore_ascii_case(&slug))
+        {
+            slugs.push(slug);
+        }
+    }
+    slugs
+}
+
+/// Returns the shortest unambiguous repository label for `link` when `distinct_repos` spans more
+/// than one repository (`115Lab`, or `owner/repo` when two repos share the same short name).
+fn disambiguated_repo_name(distinct_repos: &[String], link: &GitHubLink) -> Option<String> {
+    if distinct_repos.len() <= 1 {
+        return None;
+    }
+    let slug = link_repo_slug(link)?;
+    let short = slug.rsplit_once('/').map_or(slug.as_str(), |(_, name)| name);
+    let collides = distinct_repos.iter().any(|other| {
+        !other.eq_ignore_ascii_case(&slug)
+            && other.rsplit_once('/').map_or(other.as_str(), |(_, name)| name).eq_ignore_ascii_case(short)
+    });
+    Some(if collides { slug } else { short.to_owned() })
+}
+
+fn pr_label_prefix(prs: &[GitHubLink], pr: &GitHubLink) -> String {
+    let repos = distinct_repo_slugs(prs);
+    match disambiguated_repo_name(&repos, pr) {
+        Some(repo) => format!("{repo} #{}", pr.number),
+        None => format!("PR #{}", pr.number),
+    }
+}
+
 /// What runs now, beside where the session runs: the tasks its agent left running in the
 /// background, which open in Background Tasks, and the checks of a push, which open where they run.
 /// All pull requests linked to the session, in order, plus any active checked or watched pull
@@ -759,12 +822,13 @@ pub(super) fn sheet(host: Host, gh: github::Open) -> impl IntoElement {
 fn pull_requests(session: &SessionSummary) -> Vec<GitHubLink> {
     let mut all: Vec<GitHubLink> = Vec::new();
     for link in session.links.iter().filter(|link| link.kind == GitHubKind::PullRequest) {
-        if !all.iter().any(|seen| seen.repo == link.repo && seen.number == link.number) {
+        let key = pr_dedup_key(link);
+        if !all.iter().any(|seen| pr_dedup_key(seen) == key) {
             all.push(link.clone());
         }
     }
     if let Some(pr) = session.ci.as_ref().and_then(|ci| ci.pr.as_ref())
-        && !all.iter().any(|seen| seen.number == pr.number)
+        && !all.iter().any(|seen| pr_matches_link(seen, pr.number, &pr.url))
     {
         all.push(GitHubLink {
             kind: GitHubKind::PullRequest,
@@ -772,13 +836,13 @@ fn pull_requests(session: &SessionSummary) -> Vec<GitHubLink> {
             title: String::new(),
             url: pr.url.clone(),
             state: String::new(),
-            repo: String::new(),
+            repo: github::parse_github_repo_slug(&pr.url).unwrap_or_default(),
             head_sha: None,
             draft: false,
         });
     }
     if let Some(watch) = session.pr_watch.as_ref()
-        && !all.iter().any(|seen| seen.number == watch.number)
+        && !all.iter().any(|seen| pr_matches_link(seen, watch.number, &watch.url))
     {
         all.push(GitHubLink {
             kind: GitHubKind::PullRequest,
@@ -786,7 +850,7 @@ fn pull_requests(session: &SessionSummary) -> Vec<GitHubLink> {
             title: String::new(),
             url: watch.url.clone(),
             state: "open".to_owned(),
-            repo: String::new(),
+            repo: github::parse_github_repo_slug(&watch.url).unwrap_or_default(),
             head_sha: (!watch.head_sha.is_empty()).then(|| watch.head_sha.clone()),
             draft: false,
         });
@@ -805,50 +869,55 @@ pub(super) fn primary_pull_request(session: &SessionSummary) -> Option<GitHubLin
             || session
                 .ci
                 .as_ref()
-                .filter(|ci| ci.pr.as_ref().is_some_and(|p| p.number == pr.number))
+                .filter(|ci| ci.pr.as_ref().is_some_and(|p| pr_matches_link(pr, p.number, &p.url)))
                 .is_some_and(|ci| ci.state == CiState::Merged)
     };
     prs.iter().rev().find(|pr| !is_inactive(pr)).or_else(|| prs.last()).cloned()
 }
 
 fn pull_request_chip_state(session: &SessionSummary, pr: &GitHubLink) -> (PullRequestChipStatus, String) {
-    let watch = session.pr_watch.as_ref().filter(|w| w.number == pr.number);
+    let prs = pull_requests(session);
+    let prefix = pr_label_prefix(&prs, pr);
+    let watch = session.pr_watch.as_ref().filter(|w| pr_matches_link(pr, w.number, &w.url));
     let watch_offer = watch.and_then(|w| w.pending_offer.as_ref());
-    let ci_state =
-        session.ci.as_ref().filter(|ci| ci.pr.as_ref().is_some_and(|p| p.number == pr.number)).map(|ci| ci.state);
+    let ci_state = session
+        .ci
+        .as_ref()
+        .filter(|ci| ci.pr.as_ref().is_some_and(|p| pr_matches_link(pr, p.number, &p.url)))
+        .map(|ci| ci.state);
     if pr.state.eq_ignore_ascii_case("merged") || ci_state == Some(CiState::Merged) {
-        (PullRequestChipStatus::Merged, format!("PR #{} \u{b7} Merged", pr.number))
+        (PullRequestChipStatus::Merged, format!("{prefix} \u{b7} Merged"))
     } else if pr.state.eq_ignore_ascii_case("closed") {
-        (PullRequestChipStatus::Closed, format!("PR #{} \u{b7} Closed", pr.number))
+        (PullRequestChipStatus::Closed, format!("{prefix} \u{b7} Closed"))
     } else if watch.is_some_and(|w| w.conflicts || w.mergeable == Mergeability::Conflicting) {
-        (PullRequestChipStatus::Conflicts, format!("PR #{} \u{b7} Conflicts", pr.number))
+        (PullRequestChipStatus::Conflicts, format!("{prefix} \u{b7} Conflicts"))
     } else if ci_state == Some(CiState::Failed) || matches!(watch_offer, Some(alton_proto::PrOffer::FixCi { .. })) {
-        (PullRequestChipStatus::Failed, format!("PR #{} \u{b7} Failed", pr.number))
+        (PullRequestChipStatus::Failed, format!("{prefix} \u{b7} Failed"))
     } else if watch.is_some_and(|w| !w.awaiting_approval.is_empty())
         || matches!(watch_offer, Some(alton_proto::PrOffer::ChecksAwaitingApproval { .. }))
     {
-        (PullRequestChipStatus::AwaitingApproval, format!("PR #{} \u{b7} Awaiting approval", pr.number))
+        (PullRequestChipStatus::AwaitingApproval, format!("{prefix} \u{b7} Awaiting approval"))
     } else if watch.is_some_and(|w| w.ready_to_merge)
         || matches!(watch_offer, Some(alton_proto::PrOffer::ReadyToMerge { .. }))
     {
-        (PullRequestChipStatus::Clear, format!("PR #{} \u{b7} Ready", pr.number))
+        (PullRequestChipStatus::Clear, format!("{prefix} \u{b7} Ready"))
     } else if ci_state == Some(CiState::Passed) {
-        (PullRequestChipStatus::Clear, format!("PR #{} \u{b7} Passed", pr.number))
+        (PullRequestChipStatus::Clear, format!("{prefix} \u{b7} Passed"))
     } else if watch.is_some_and(|w| w.mergeable == Mergeability::Mergeable) {
-        (PullRequestChipStatus::Clear, format!("PR #{}", pr.number))
+        (PullRequestChipStatus::Clear, prefix)
     } else if pr.draft {
-        (PullRequestChipStatus::Draft, format!("PR #{} \u{b7} Draft", pr.number))
+        (PullRequestChipStatus::Draft, format!("{prefix} \u{b7} Draft"))
     } else {
-        (PullRequestChipStatus::Open, format!("PR #{}", pr.number))
+        (PullRequestChipStatus::Open, prefix)
     }
 }
 
 fn running_checks(session: &SessionSummary) -> Option<Ci> {
     let ci = session.ci.as_ref().filter(|ci| ci.state == CiState::Running)?;
     if let Some(ci_pr) = &ci.pr
-        && let Some(pr) = pull_requests(session).into_iter().find(|pr| pr.number == ci_pr.number)
+        && let Some(pr) = pull_requests(session).into_iter().find(|pr| pr_matches_link(pr, ci_pr.number, &ci_pr.url))
     {
-        let watch = session.pr_watch.as_ref().filter(|w| w.number == pr.number);
+        let watch = session.pr_watch.as_ref().filter(|w| pr_matches_link(&pr, w.number, &w.url));
         let settled_offer = watch.and_then(|w| w.pending_offer.as_ref()).is_some_and(|offer| {
             matches!(
                 offer,
@@ -873,7 +942,7 @@ fn running_checks(session: &SessionSummary) -> Option<Ci> {
     Some(ci.clone())
 }
 
-pub(super) fn running(host: Host, gh: github::Open, id: SessionId) -> impl IntoElement {
+pub(super) fn running(host: Host, gh: github::Open, id: SessionId, wrap: bool) -> impl IntoElement {
     let desk = use_context::<Desk>();
     let foot_aside = crate::ui::foot_aside_signal();
     let pane_focusable =
@@ -942,7 +1011,7 @@ pub(super) fn running(host: Host, gh: github::Open, id: SessionId) -> impl IntoE
         );
     let primary_pr = computed(move || {
         if host.github_enabled() {
-            of().as_ref().and_then(primary_pull_request).map(|pr| (pr.repo, pr.number))
+            of().as_ref().and_then(primary_pull_request).map(|pr| pr_dedup_key(&pr))
         } else {
             None
         }
@@ -973,14 +1042,16 @@ pub(super) fn running(host: Host, gh: github::Open, id: SessionId) -> impl IntoE
     );
     let pr_chips = each(
         move || prs.get(),
-        |pr: &GitHubLink| (pr.repo.clone(), pr.number),
+        pr_dedup_key,
         move |entry, idx| {
-            let pr_number = entry.with_untracked(|pr| pr.number);
-            let pr_key = stored(entry.with_untracked(|pr| (pr.repo.clone(), pr.number)));
+            let pr_key = stored(entry.with_untracked(pr_dedup_key));
             let is_primary =
                 move || is_desktop() && pane_focusable() && primary_pr.with(|p| pr_key.with(|k| p.as_ref() == Some(k)));
             let is_running = computed(move || {
-                ci.with(|ci| ci.as_ref().and_then(|c| c.pr.as_ref()).is_some_and(|p| p.number == pr_number))
+                let link = entry.get();
+                ci.with(|ci| {
+                    ci.as_ref().and_then(|c| c.pr.as_ref()).is_some_and(|p| pr_matches_link(&link, p.number, &p.url))
+                })
             });
             let open_this = move || {
                 if let Some(session) = untracked(of) {
@@ -999,14 +1070,9 @@ pub(super) fn running(host: Host, gh: github::Open, id: SessionId) -> impl IntoE
                 };
                 if is_running.get() {
                     let says = move || {
-                        SharedString::from(
-                            ci.with(|ci| {
-                                ci.as_ref()
-                                    .filter(|c| c.pr.as_ref().is_some_and(|p| p.number == pr_number))
-                                    .map(checks_running)
-                            })
-                            .unwrap_or_else(|| format!("PR #{pr_number} \u{b7} Running")),
-                        )
+                        let link = entry.get();
+                        let prefix = prs.with(|all| pr_label_prefix(all, &link));
+                        SharedString::from(format!("{prefix} \u{b7} Running"))
                     };
                     bindable(
                         ActionId::SessionPr,
@@ -1038,7 +1104,8 @@ pub(super) fn running(host: Host, gh: github::Open, id: SessionId) -> impl IntoE
     );
     view()
         .flex_row()
-        .when(!fingers(), |row| row.flex_wrap().justify_end().gap_y_1())
+        .when(wrap, |row| row.flex_wrap().gap_y_1())
+        .when(!fingers(), |row| row.justify_end())
         .flex_shrink(1.0)
         .min_w(px(0.0))
         .items_center()
@@ -1419,6 +1486,81 @@ mod tests {
             pull_request_chip_state(&session, &pr1),
             (PullRequestChipStatus::Merged, "PR #388 \u{b7} Merged".into())
         );
+    }
+
+    #[test]
+    fn multi_repo_pull_requests_disambiguate_labels_and_match_ci_per_repo() {
+        let mut session = session();
+        let lab = GitHubLink {
+            kind: GitHubKind::PullRequest,
+            number: 150,
+            title: "Lab feature".into(),
+            url: "https://github.com/tacshi/115Lab/pull/150".into(),
+            state: "open".into(),
+            repo: "tacshi/115Lab".into(),
+            head_sha: None,
+            draft: false,
+        };
+        let portkey = GitHubLink {
+            kind: GitHubKind::PullRequest,
+            number: 3,
+            title: "Portkey fix".into(),
+            url: "https://github.com/tacshi/Portkey/pull/3".into(),
+            state: "open".into(),
+            repo: "tacshi/Portkey".into(),
+            head_sha: None,
+            draft: false,
+        };
+        session.links = vec![lab.clone(), portkey.clone()];
+        session.pr_watch = Some(PrWatchState {
+            number: 3,
+            url: portkey.url.clone(),
+            mergeable: Mergeability::Mergeable,
+            ..Default::default()
+        });
+
+        assert_eq!(pull_requests(&session).len(), 2);
+        assert_eq!(pull_request_chip_state(&session, &lab), (PullRequestChipStatus::Open, "115Lab #150".into()));
+        assert_eq!(pull_request_chip_state(&session, &portkey), (PullRequestChipStatus::Clear, "Portkey #3".into()));
+
+        // Same PR number across two different repos must stay distinct and never leak CI/watch state.
+        let lab_same_num =
+            GitHubLink { number: 3, url: "https://github.com/tacshi/115Lab/pull/3".into(), ..lab.clone() };
+        session.links = vec![lab_same_num.clone(), portkey.clone()];
+        session.ci = Some(Ci {
+            state: CiState::Passed,
+            branch: "w1412".into(),
+            commit: "abc1234".into(),
+            failed: Vec::new(),
+            url: "https://github.com/tacshi/Portkey/actions/runs/1".into(),
+            since_ms: 1,
+            pr: Some(PullRequest { number: 3, url: portkey.url.clone() }),
+        });
+        assert_eq!(pull_requests(&session).len(), 2);
+        assert_eq!(pull_request_chip_state(&session, &lab_same_num), (PullRequestChipStatus::Open, "115Lab #3".into()));
+        assert_eq!(
+            pull_request_chip_state(&session, &portkey),
+            (PullRequestChipStatus::Clear, "Portkey #3 \u{b7} Passed".into())
+        );
+
+        // Colliding short repo names across owners fall back to full owner/repo slugs.
+        let alice = GitHubLink {
+            repo: "alice/app".into(),
+            url: "https://github.com/alice/app/pull/1".into(),
+            number: 1,
+            ..lab.clone()
+        };
+        let bob = GitHubLink {
+            repo: "bob/app".into(),
+            url: "https://github.com/bob/app/pull/2".into(),
+            number: 2,
+            ..portkey.clone()
+        };
+        session.links = vec![alice.clone(), bob.clone()];
+        session.ci = None;
+        session.pr_watch = None;
+        assert_eq!(pull_request_chip_state(&session, &alice), (PullRequestChipStatus::Open, "alice/app #1".into()));
+        assert_eq!(pull_request_chip_state(&session, &bob), (PullRequestChipStatus::Open, "bob/app #2".into()));
     }
 
     #[test]

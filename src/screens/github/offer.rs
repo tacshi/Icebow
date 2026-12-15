@@ -63,17 +63,30 @@ pub(in crate::screens) fn act_on_offer(host: Host, open: Open, session: &Session
             }
         }
         PrOffer::ReadyToMerge { pr, .. } => {
-            if let Some(link) = session.links.iter().find(|l| l.kind == GitHubKind::PullRequest && l.number == *pr) {
+            let watch_url = session.pr_watch.as_ref().map(|w| w.url.as_str()).unwrap_or_default();
+            let watch_repo = super::state::parse_github_repo_slug(watch_url);
+            if let Some(link) = session.links.iter().find(|l| {
+                if l.kind != GitHubKind::PullRequest || l.number != *pr {
+                    return false;
+                }
+                let link_repo = (!l.repo.is_empty())
+                    .then(|| l.repo.clone())
+                    .or_else(|| super::state::parse_github_repo_slug(&l.url));
+                match (link_repo.as_deref(), watch_repo.as_deref()) {
+                    (Some(a), Some(b)) => a.eq_ignore_ascii_case(b),
+                    _ => true,
+                }
+            }) {
                 open_link(host, open, link, session);
             } else {
-                let url = session.pr_watch.as_ref().map(|w| w.url.clone()).unwrap_or_default();
+                let url = watch_url.to_owned();
                 let link = GitHubLink {
                     kind: GitHubKind::PullRequest,
                     number: *pr,
                     title: String::new(),
                     url,
                     state: String::new(),
-                    repo: String::new(),
+                    repo: watch_repo.unwrap_or_default(),
                     head_sha: None,
                     draft: false,
                 };

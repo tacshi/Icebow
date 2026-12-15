@@ -631,22 +631,21 @@ impl Sessions {
                     if let Some(ev) = linked_ev {
                         self.tell(Change::Shell(ev));
                     }
-                    if link.kind == alton_proto::GitHubKind::PullRequest {
-                        let repo_folder = self
+                    if link.kind == alton_proto::GitHubKind::PullRequest
+                        && let Some(folder) = self
                             .store()
                             .folders(&session)
                             .ok()
-                            .and_then(|folders| folders.into_iter().find(|f| files::is_repository(f)));
-                        if let Some(folder) = repo_folder {
-                            self.ci.attach_pr_for_session(
-                                &session,
-                                link.number,
-                                &link.url,
-                                link.head_sha.as_deref().unwrap_or_default(),
-                                &folder,
-                                None,
-                            );
-                        }
+                            .and_then(|folders| files::find_repository_for(&folders, &link.repo, &link.url))
+                    {
+                        self.ci.attach_pr_for_session(
+                            &session,
+                            link.number,
+                            &link.url,
+                            link.head_sha.as_deref().unwrap_or_default(),
+                            &folder,
+                            None,
+                        );
                     }
                 }
                 if let Some(note) = &route_note {
@@ -1393,6 +1392,10 @@ impl Sessions {
                         watch.heard(&did);
                         let ended = matches!(did, Did::Finished(_) | Did::Stopped | Did::Out { .. } | Did::Failed { .. });
                         let finished = matches!(did, Did::Finished(_));
+                        let mentioned_prs = match &did {
+                            Did::Finished(text) => files::extract_github_pull_urls(text),
+                            _ => Vec::new(),
+                        };
                         let pushes = if ended {
                             stepped = None;
                             self.keep_after(session, turn, true).await
@@ -1420,7 +1423,7 @@ impl Sessions {
                                 browser.close().await;
                                 self.activity.refresh_now();
                             }
-                            self.ci.turn_ended(session, pushes);
+                            self.ci.turn_ended(session, pushes, mentioned_prs);
                             self.landings.turn_ended();
                             self.plugin_turn_ended(session, turn, finished, active_origin.as_deref());
                         }
