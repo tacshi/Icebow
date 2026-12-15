@@ -365,10 +365,12 @@ impl Host {
                         .collect()
                 })
                 .unwrap_or_default();
+            let resources = setup.resources();
             json!({
                 "computer": if settings.name.is_empty() { alton_link::machine_name() } else { Some(settings.name) },
                 "system": settings.system,
                 "capabilities": settings.machine.capabilities,
+                "resources": resources,
                 "auto_allow_here": settings.unasked,
                 "agents": agents,
                 "paired_computers": paired_computers,
@@ -1596,6 +1598,10 @@ impl Host {
 
     pub(crate) fn running_jobs(&self) -> Vec<alton_proto::JobSummary> {
         self.jobs.running_summaries()
+    }
+
+    pub(crate) fn resources(&self) -> Option<alton_proto::MachineResources> {
+        self.setup.resources()
     }
 
     pub(crate) fn remember_peer_info(

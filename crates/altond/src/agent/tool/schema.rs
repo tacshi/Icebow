@@ -23,7 +23,8 @@ pub(super) fn tools() -> Value {
         {
             "name": LIST,
             "description": "Lists this computer and paired computers: status/load, OS/arch/hardware specs, capabilities, \
-                            notes, operational config (auto-allow, keep-awake, tunnels, roles, plugins), enabled agents \
+                            live resources (CPU/load, free RAM, free disk, CUDA GPU util/VRAM, battery), notes, \
+                            operational config (auto-allow, keep-awake, tunnels, roles, plugins), enabled agents \
                             (default model, quota), running tasks (active sessions, remote jobs, claims), projects, and \
                             recent sessions. Pass `computer` for a fast single-computer check or `running_only: true` \
                             to inspect active work only. Call list_agents for full models/options.",
@@ -78,7 +79,7 @@ pub(super) fn tools() -> Value {
                     "request": { "type": "string", "description": "Full task instructions." },
                     "computer": {
                         "type": "string",
-                        "description": "Computer name from list_computers, \"auto\" to pick the best online computer by capability/load/quota, or omit for this computer."
+                        "description": "Computer name from list_computers, \"auto\" to pick the best online computer by capability/resources/load/quota, or omit for this computer."
                     },
                     "capability": {
                         "type": "string",

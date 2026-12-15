@@ -4,8 +4,8 @@
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use alton_proto::{
-    Described, DescribedAgent, DescribedConfig, Errand, ErrandState, JobSummary, RemoteJob, RexHostState,
-    RexHostStatus, SessionState, SessionSummary, Shell,
+    Described, DescribedAgent, DescribedConfig, Errand, ErrandState, JobSummary, MachineInfo, MachineResources,
+    MemoryPressure, RemoteJob, RexHostState, RexHostStatus, SessionState, SessionSummary, Shell,
 };
 use serde_json::Value;
 
@@ -264,6 +264,113 @@ fn is_active_session(session: &SessionSummary) -> bool {
     matches!(session.state, SessionState::Running | SessionState::Waiting)
 }
 
+fn format_mb(mb: u64) -> String {
+    if mb >= 10_240 {
+        format!("{} GB", (mb + 512) / 1024)
+    } else if mb >= 1024 {
+        format!("{:.1} GB", mb as f64 / 1024.0)
+    } else {
+        format!("{mb} MB")
+    }
+}
+
+fn format_pair_mb(free_mb: u64, total_mb: u64) -> String {
+    if total_mb >= 10_240 {
+        let total_gb = (total_mb + 512) / 1024;
+        if free_mb >= 10_240 {
+            format!("{}/{total_gb} GB", (free_mb + 512) / 1024)
+        } else if free_mb >= 1024 {
+            format!("{:.1}/{total_gb} GB", free_mb as f64 / 1024.0)
+        } else {
+            format!("{free_mb} MB/{total_gb} GB")
+        }
+    } else if total_mb >= 1024 {
+        format!("{}/{:.1} GB", format_mb(free_mb), total_mb as f64 / 1024.0)
+    } else if total_mb > 0 {
+        format!("{free_mb}/{total_mb} MB")
+    } else {
+        format_mb(free_mb)
+    }
+}
+
+fn resources_line(machine: &MachineInfo, res: &MachineResources) -> Option<String> {
+    let mut parts = Vec::new();
+
+    match (res.cpu_used_pct, res.load_avg_1m_x100) {
+        (Some(pct), Some(load_x100)) => {
+            let load = load_x100 as f64 / 100.0;
+            if machine.cores > 0 {
+                parts.push(format!("CPU {pct}% (load {load:.1}/{})", machine.cores));
+            } else {
+                parts.push(format!("CPU {pct}% (load {load:.1})"));
+            }
+        }
+        (Some(pct), None) => parts.push(format!("CPU {pct}%")),
+        (None, Some(load_x100)) => {
+            let load = load_x100 as f64 / 100.0;
+            if machine.cores > 0 {
+                parts.push(format!("Load {load:.1}/{}", machine.cores));
+            } else {
+                parts.push(format!("Load {load:.1}"));
+            }
+        }
+        (None, None) => {}
+    }
+
+    let pressure_tag = match res.memory_pressure {
+        Some(MemoryPressure::Warn) => Some("warn"),
+        Some(MemoryPressure::Critical) => Some("critical"),
+        _ => None,
+    };
+    if let Some(avail_mb) = res.memory_avail_mb {
+        let mem = format_pair_mb(avail_mb, machine.memory_mb);
+        match pressure_tag {
+            Some(tag) => parts.push(format!("RAM {mem} free ({tag})")),
+            None => parts.push(format!("RAM {mem} free")),
+        }
+    } else if let Some(tag) = pressure_tag {
+        parts.push(format!("RAM pressure: {tag}"));
+    }
+
+    if let Some(disk_mb) = res.disk_avail_mb {
+        parts.push(format!("Disk {} free", format_mb(disk_mb)));
+    }
+
+    let multi_gpu = res.gpus.len() > 1;
+    for (idx, gpu) in res.gpus.iter().enumerate() {
+        let mut gparts = Vec::new();
+        if let Some(util) = gpu.util_pct {
+            gparts.push(format!("{util}% util"));
+        }
+        if let Some(free_mb) = gpu.vram_free_mb {
+            let total_mb = gpu.vram_total_mb.unwrap_or(0);
+            gparts.push(format!("{} VRAM free", format_pair_mb(free_mb, total_mb)));
+        }
+        if !gparts.is_empty() {
+            let label = if multi_gpu { format!("GPU {idx}") } else { "GPU".to_owned() };
+            parts.push(format!("{label}: {}", gparts.join(", ")));
+        }
+    }
+
+    match (res.on_battery, res.battery_pct) {
+        (Some(true), Some(pct)) => parts.push(format!("Battery {pct}%")),
+        (Some(true), None) => parts.push("Battery".to_owned()),
+        (Some(false), Some(pct)) => parts.push(format!("AC ({pct}%)")),
+        _ => {}
+    }
+
+    if parts.is_empty() {
+        return None;
+    }
+
+    let assessment = routing::assess_resource_pressure(machine, Some(res), !res.gpus.is_empty());
+    let mut line = parts.join(" \u{b7} ");
+    if assessment.pressure >= routing::ResourcePressure::Constrained {
+        line.push_str(&format!(" [{}]", assessment.pressure.label()));
+    }
+    Some(line)
+}
+
 fn load_badge(active_sessions: usize, active_jobs: usize) -> String {
     let mut parts = Vec::new();
     if active_sessions > 0 {
@@ -397,6 +504,11 @@ pub(super) fn listed_with_options(
             let mut told = vec![format!("{who} {badge}, {spec}")];
             if !computer.machine.capabilities.is_empty() {
                 told.push(format!("  Capabilities: {}", computer.machine.capabilities.join(", ")));
+            }
+            if let Some(resources) = computer.resources.as_ref()
+                && let Some(line) = resources_line(&computer.machine, resources)
+            {
+                told.push(format!("  Resources: {line}"));
             }
             if !computer.machine.note.trim().is_empty() {
                 told.push(format!("  Note: {}", computer.machine.note.trim()));

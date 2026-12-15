@@ -3,6 +3,7 @@ pub(crate) mod history;
 pub(crate) mod info;
 pub(crate) mod permissions;
 pub(crate) mod program;
+pub(crate) mod resources;
 pub(crate) mod screen;
 pub(crate) mod service;
 pub(crate) mod simulators;
