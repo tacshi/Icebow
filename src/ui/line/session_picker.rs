@@ -582,7 +582,7 @@ mod tests {
             out
         };
         let content = move || {
-            let chip = crate::ui::chip::session_place_chip(|| None, names, || None, move || listed.get());
+            let chip = crate::ui::chip::session_place_chip(|| None, names, move || listed.get());
             let picker = SessionContextPicker {
                 places,
                 working: move || working.get(),
@@ -597,8 +597,10 @@ mod tests {
                 listed,
             }
             .build(chip);
+            let branch = crate::ui::chip::branch_mark(|| Some(SharedString::from("w1447")));
+            let scope = view().flex_row().items_center().gap_1().child(picker).child(branch);
             let status = text(move || if extra_attached.get() { "Attached: 115, blutter" } else { "Attached: 115" });
-            view().size_full().p_6().gap_4().child(status).child(picker)
+            view().size_full().p_6().gap_4().child(status).child(scope)
         };
         nsh_core::element::desktop::window().id("main").open(true).content(content)
     }
@@ -614,6 +616,21 @@ mod tests {
         let mut app = nsh_testing::Headless::start(config).unwrap();
 
         app.wait_for("id:session-place-chip").unwrap();
+        app.wait_for("id:session-branch-mark").unwrap();
+        let chip_bounds = app.screen().layout("id:session-place-chip").unwrap().unwrap().bounds;
+        let branch_bounds = app.screen().layout("id:session-branch-mark").unwrap().unwrap().bounds;
+        assert!(
+            chip_bounds.origin.x.0 + chip_bounds.size.width.0 <= branch_bounds.origin.x.0 + 0.5,
+            "folder chip (with chevron) must sit strictly before the branch mark: chip={chip_bounds:?}, branch={branch_bounds:?}"
+        );
+        // Pressing the separate branch label must not open the folder picker.
+        let _ = app.press("id:session-branch-mark");
+        assert_eq!(
+            app.screen().count("label:115, primary folder, locked").unwrap(),
+            0,
+            "clicking the branch mark must not open the session folder picker"
+        );
+
         app.press("id:session-place-chip").unwrap();
         app.wait_for("label:115, primary folder, locked").unwrap();
         app.wait_for("label:Add blutter to session").unwrap();

@@ -19,12 +19,11 @@ fn repo_plugin_dir(name: &str) -> PathBuf {
 }
 
 #[test]
-fn host_installs_and_runs_sqlite_viewer_and_preview_tunnel_plugins_end_to_end() {
+fn host_installs_and_runs_bundled_and_fixture_plugins_end_to_end() {
     #[cfg(not(any(target_os = "macos", target_os = "linux", target_os = "windows")))]
     unsafe {
         std::env::set_var("ALTON_PLUGIN_SANDBOX", "off");
     }
-    // Suppress Node v26 experimental sqlite stderr banner so trouble stays empty on clean runs.
     let home = std::env::temp_dir().join(format!("altond-plugins-it-{}", std::process::id()));
     let ext_dir = std::env::temp_dir().join(format!("altond-plugins-ext-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&home);
@@ -32,16 +31,6 @@ fn host_installs_and_runs_sqlite_viewer_and_preview_tunnel_plugins_end_to_end() 
     std::fs::create_dir_all(&home).unwrap();
     let ws_dir = ext_dir.join("workspace");
     std::fs::create_dir_all(&ws_dir).unwrap();
-
-    let db_path = ws_dir.join("sample.sqlite");
-    {
-        let conn = Connection::open(&db_path).unwrap();
-        conn.execute_batch(
-            "CREATE TABLE widgets (id INTEGER PRIMARY KEY, name TEXT NOT NULL);
-             INSERT INTO widgets (name) VALUES ('compass'), ('lantern');",
-        )
-        .unwrap();
-    }
 
     let running = altond::start(Config {
         home: home.clone(),
@@ -56,83 +45,24 @@ fn host_installs_and_runs_sqlite_viewer_and_preview_tunnel_plugins_end_to_end() 
     .unwrap();
     alton_client::ask_once(&home, Call::AddProject { path: ws_dir.to_string_lossy().into_owned() }).unwrap();
 
-    // 1. Install both flagship plugins into the live host over alton/2.
-    let sqlite_dir = repo_plugin_dir("sqlite-viewer");
+    // 1. Install preview-tunnel into the live host over alton/2.
     let tunnel_dir = repo_plugin_dir("preview-tunnel");
-
-    let added_sql =
-        alton_client::ask_once(&home, Call::AddPlugin { path: sqlite_dir.to_string_lossy().into_owned() }).unwrap();
-    let sql_summary: PluginSummary = serde_json::from_value(added_sql["plugin"].clone()).unwrap();
-    assert_eq!(sql_summary.id, "sqlite-viewer");
-    assert!(sql_summary.enabled);
-    assert_eq!(sql_summary.canvases, vec!["inspector"]);
-
     let added_tunnel =
         alton_client::ask_once(&home, Call::AddPlugin { path: tunnel_dir.to_string_lossy().into_owned() }).unwrap();
     let tunnel_summary: PluginSummary = serde_json::from_value(added_tunnel["plugin"].clone()).unwrap();
     assert_eq!(tunnel_summary.id, "preview-tunnel");
+    assert!(tunnel_summary.enabled);
+    assert_eq!(tunnel_summary.canvases, vec!["panel"]);
     assert!(tunnel_summary.tools.contains(&"plugin_preview-tunnel__open".to_owned()));
 
-    // 2. Verify merged MCP tool catalog exposes both plugins' tools.
+    // 2. Verify merged MCP tool catalog exposes preview-tunnel's tools.
     let tools_ans = alton_client::ask_once(&home, Call::ListPluginTools {}).unwrap();
     let specs: Vec<PluginToolSpec> = serde_json::from_value(tools_ans["tools"].clone()).unwrap();
     let mcp_names: Vec<&str> = specs.iter().map(|t| t.mcp_name.as_str()).collect();
-    assert!(mcp_names.contains(&"plugin_sqlite-viewer__query"));
     assert!(mcp_names.contains(&"plugin_preview-tunnel__open"));
 
-    // 3. Exercise Canvas -> Plugin RPC (`Call::PluginCall`) on sqlite-viewer and verify read-only guard.
-    let query_res = alton_client::ask_once(
-        &home,
-        Call::PluginCall {
-            plugin: "sqlite-viewer".into(),
-            session: None,
-            canvas: Some("inspector".into()),
-            call_id: "c1".into(),
-            method: "query".into(),
-            params: json!({
-                "db": db_path.to_string_lossy(),
-                "sql": "SELECT id, name FROM widgets ORDER BY id ASC"
-            }),
-        },
-    )
-    .unwrap();
-    assert_eq!(query_res["result"]["count"], 2);
-    assert_eq!(query_res["result"]["rows"][0]["name"], "compass");
-    assert_eq!(query_res["result"]["rows"][1]["name"], "lantern");
-
-    let write_attempt = alton_client::ask_once(
-        &home,
-        Call::PluginCall {
-            plugin: "sqlite-viewer".into(),
-            session: None,
-            canvas: Some("inspector".into()),
-            call_id: "c2".into(),
-            method: "query".into(),
-            params: json!({
-                "db": db_path.to_string_lossy(),
-                "sql": "DROP TABLE widgets"
-            }),
-        },
-    );
-    assert!(write_attempt.is_err(), "sqlite-viewer must reject mutating SQL");
-
-    let outside_ws_attempt = alton_client::ask_once(
-        &home,
-        Call::PluginCall {
-            plugin: "sqlite-viewer".into(),
-            session: None,
-            canvas: Some("inspector".into()),
-            call_id: "c2b".into(),
-            method: "query".into(),
-            params: json!({
-                "db": home.join("state.sqlite").to_string_lossy(),
-                "sql": "SELECT 1"
-            }),
-        },
-    );
-    assert!(outside_ws_attempt.is_err(), "sqlite-viewer must reject DB paths outside workspace roots");
-
-    // 4. Exercise MCP tool call (`Call::PluginToolCall`) on preview-tunnel (deterministic loopback mode).
+    // 3. Exercise MCP tool call (`Call::PluginToolCall`) and Canvas RPC (`Call::PluginCall`) on
+    //    preview-tunnel (deterministic loopback mode).
     let opened = alton_client::ask_once(
         &home,
         Call::PluginToolCall {
@@ -160,6 +90,36 @@ fn host_installs_and_runs_sqlite_viewer_and_preview_tunnel_plugins_end_to_end() 
     .unwrap();
     assert_eq!(listed["result"]["tunnels"][0]["port"], 4321);
 
+    // 4. Verify host canvas state persisted in state.sqlite, `plugin_cursors` seeded cleanly, and
+    //    plugin summary reports live process + scorecard metrics.
+    {
+        let state_conn = Connection::open(home.join("state.sqlite")).unwrap();
+        let state_raw: String = state_conn
+            .query_row(
+                "SELECT state FROM canvases WHERE scope = 'host' AND producer = 'preview-tunnel' AND id = 'panel'",
+                [],
+                |row| row.get(0),
+            )
+            .unwrap();
+        let canvas_state: serde_json::Value = serde_json::from_str(&state_raw).unwrap();
+        assert_eq!(canvas_state["tunnels"][0]["port"], 4321);
+
+        let cursor_exists: i64 = state_conn
+            .query_row("SELECT COUNT(*) FROM plugin_cursors WHERE plugin = 'preview-tunnel'", [], |row| row.get(0))
+            .unwrap();
+        assert_eq!(cursor_exists, 1);
+    }
+
+    let listed_plugins = alton_client::ask_once(&home, Call::ListPlugins {}).unwrap();
+    let summaries: Vec<PluginSummary> = serde_json::from_value(listed_plugins["plugins"].clone()).unwrap();
+    let live_tunnel = summaries.iter().find(|p| p.id == "preview-tunnel").unwrap();
+    assert!(live_tunnel.running);
+    #[cfg(target_os = "windows")]
+    assert!(live_tunnel.sandboxed, "Windows plugins must run inside the native OS sandbox");
+    assert!(live_tunnel.trouble.is_empty(), "unexpected plugin trouble: {}", live_tunnel.trouble);
+    assert!(!live_tunnel.scorecard.breaker_open);
+    assert!(live_tunnel.scorecard.calls_ok >= 2);
+
     // 5. Disable preview-tunnel and verify EffectScope unwinds its tools cleanly, then remove it.
     let disabled =
         alton_client::ask_once(&home, Call::SetPluginEnabled { plugin: "preview-tunnel".into(), enabled: false })
@@ -175,94 +135,6 @@ fn host_installs_and_runs_sqlite_viewer_and_preview_tunnel_plugins_end_to_end() 
 
     let removed = alton_client::ask_once(&home, Call::RemovePlugin { plugin: "preview-tunnel".into() }).unwrap();
     assert_eq!(removed["removed"], true);
-
-    // 6. Phase 2: Install `repo-memory`, record pitfalls via MCP + Stage RPC, and verify Stage Canvas sync + sandbox.
-    let repo_mem_dir = repo_plugin_dir("repo-memory");
-    let added_mem =
-        alton_client::ask_once(&home, Call::AddPlugin { path: repo_mem_dir.to_string_lossy().into_owned() }).unwrap();
-    let mem_summary: PluginSummary = serde_json::from_value(added_mem["plugin"].clone()).unwrap();
-    assert_eq!(mem_summary.id, "repo-memory");
-    assert_eq!(mem_summary.canvases, vec!["notes"]);
-    assert_eq!(mem_summary.interceptors, vec!["session.compact.before", "session.turn.before"]);
-    assert!(mem_summary.hooks.contains(&"ci.failed".to_owned()));
-    assert!(mem_summary.hooks.contains(&"ci.passed".to_owned()));
-    assert!(mem_summary.hooks.contains(&"pr.merged".to_owned()));
-
-    let remembered = alton_client::ask_once(
-        &home,
-        Call::PluginToolCall {
-            session: SessionId("w1".into()),
-            plugin: "repo-memory".into(),
-            tool: "remember".into(),
-            arguments: json!({
-                "kind": "convention",
-                "text": "Format only touched files with rustfmt instead of cargo fmt --all.",
-                "tags": ["rustfmt", "lint"]
-            }),
-        },
-    )
-    .unwrap();
-    let entry_id = remembered["result"]["entry"]["id"].as_str().unwrap().to_owned();
-    assert_eq!(remembered["result"]["count"], 1);
-
-    let recalled = alton_client::ask_once(
-        &home,
-        Call::PluginToolCall {
-            session: SessionId("w1".into()),
-            plugin: "repo-memory".into(),
-            tool: "recall".into(),
-            arguments: json!({ "query": "rustfmt" }),
-        },
-    )
-    .unwrap();
-    assert_eq!(recalled["result"]["count"], 1);
-    assert!(recalled["result"]["entries"][0]["text"].as_str().unwrap().contains("Format only touched files"));
-
-    // Verify host canvas state persisted in state.sqlite and `plugin_cursors` seeded cleanly.
-    {
-        let state_conn = Connection::open(home.join("state.sqlite")).unwrap();
-        let state_raw: String = state_conn
-            .query_row(
-                "SELECT state FROM canvases WHERE scope = 'host' AND producer = 'repo-memory' AND id = 'notes'",
-                [],
-                |row| row.get(0),
-            )
-            .unwrap();
-        let canvas_state: serde_json::Value = serde_json::from_str(&state_raw).unwrap();
-        assert_eq!(canvas_state["count"], 1);
-        assert_eq!(canvas_state["entries"][0]["id"], entry_id);
-
-        let cursor_exists: i64 = state_conn
-            .query_row("SELECT COUNT(*) FROM plugin_cursors WHERE plugin = 'repo-memory'", [], |row| row.get(0))
-            .unwrap();
-        assert_eq!(cursor_exists, 1);
-    }
-
-    // Verify plugin summary reports live process + scorecard metrics cleanly.
-    let listed_plugins = alton_client::ask_once(&home, Call::ListPlugins {}).unwrap();
-    let summaries: Vec<PluginSummary> = serde_json::from_value(listed_plugins["plugins"].clone()).unwrap();
-    let live_mem = summaries.iter().find(|p| p.id == "repo-memory").unwrap();
-    assert!(live_mem.running);
-    #[cfg(target_os = "windows")]
-    assert!(live_mem.sandboxed, "Windows plugins must run inside the native OS sandbox");
-    assert!(live_mem.trouble.is_empty(), "unexpected plugin trouble: {}", live_mem.trouble);
-    assert!(!live_mem.scorecard.breaker_open);
-    assert!(live_mem.scorecard.calls_ok >= 2);
-
-    let forgotten = alton_client::ask_once(
-        &home,
-        Call::PluginCall {
-            plugin: "repo-memory".into(),
-            session: None,
-            canvas: Some("notes".into()),
-            call_id: "c4".into(),
-            method: "forget".into(),
-            params: json!({ "id": entry_id }),
-        },
-    )
-    .unwrap();
-    assert_eq!(forgotten["result"]["removed"], true);
-    assert_eq!(forgotten["result"]["count"], 0);
 
     // 7. Phase 3: Install Tier 0 `release-checklist` fixture and Tier 1 `linear` (backed by a local
     //    mock Linear GraphQL API), exercise `@linear:` source query, schema config updates,
@@ -758,26 +630,32 @@ fn host_lists_and_installs_built_in_plugins_over_rpc() {
     let listed = alton_client::ask_once(&home, Call::ListPlugins {}).unwrap();
     let installed: Vec<PluginSummary> = serde_json::from_value(listed["plugins"].clone()).unwrap();
     let built_ins: Vec<BuiltInPlugin> = serde_json::from_value(listed["built_in_plugins"].clone()).unwrap();
-    assert_eq!(built_ins.len(), 6);
-    assert!(!built_ins.iter().any(|p| p.id == "ops-pulse" || p.id == "release-checklist"));
-    assert_eq!(installed.len(), 2);
+    assert_eq!(built_ins.len(), 4);
+    assert!(
+        !built_ins
+            .iter()
+            .any(|p| { matches!(p.id.as_str(), "ops-pulse" | "release-checklist" | "repo-memory" | "sqlite-viewer") })
+    );
+    assert_eq!(installed.len(), 1);
     assert!(installed.iter().all(|p| p.built_in && !p.enabled));
-    assert!(built_ins.iter().any(|p| p.id == "repo-memory"));
+    assert!(built_ins.iter().any(|p| p.id == "preview-tunnel"));
     assert!(built_ins.iter().any(|p| p.id == "ios-ota"));
+    assert!(built_ins.iter().any(|p| p.id == "tv-remote" && p.name == "Xiaomi / Android TV Remote"));
     assert!(!installed.iter().any(|p| p.id == "linear"), "optional built-ins stay uninstalled until requested");
 
     let tools = alton_client::ask_once(&home, Call::ListPluginTools {}).unwrap();
     assert!(tools["tools"].as_array().unwrap().is_empty(), "seeded disabled plugins expose no MCP tools");
 
     let enabled =
-        alton_client::ask_once(&home, Call::SetPluginEnabled { plugin: "repo-memory".into(), enabled: true }).unwrap();
+        alton_client::ask_once(&home, Call::SetPluginEnabled { plugin: "preview-tunnel".into(), enabled: true })
+            .unwrap();
     let summary: PluginSummary = serde_json::from_value(enabled["plugin"].clone()).unwrap();
-    assert_eq!(summary.id, "repo-memory");
+    assert_eq!(summary.id, "preview-tunnel");
     assert!(summary.built_in);
     assert!(summary.enabled);
-    assert_eq!(summary.canvases, vec!["notes"]);
+    assert_eq!(summary.canvases, vec!["panel"]);
 
-    let removed = alton_client::ask_once(&home, Call::RemovePlugin { plugin: "repo-memory".into() }).unwrap();
+    let removed = alton_client::ask_once(&home, Call::RemovePlugin { plugin: "preview-tunnel".into() }).unwrap();
     assert_eq!(removed["removed"], true);
 
     // Restarting the daemon must not re-seed the deleted built-in plugin.
@@ -785,20 +663,20 @@ fn host_lists_and_installs_built_in_plugins_over_rpc() {
     let running2 = start_host();
     let after_restart = alton_client::ask_once(&home, Call::ListPlugins {}).unwrap();
     let installed_after: Vec<PluginSummary> = serde_json::from_value(after_restart["plugins"].clone()).unwrap();
-    assert_eq!(installed_after.len(), 1);
-    assert!(!installed_after.iter().any(|p| p.id == "repo-memory"));
+    assert!(installed_after.is_empty());
+    assert!(!installed_after.iter().any(|p| p.id == "preview-tunnel"));
 
     // Reinstalling a deleted seeded built-in or installing an optional built-in brings it in enabled.
-    let restored = alton_client::ask_once(&home, Call::InstallBuiltInPlugin { plugin: "repo-memory".into() }).unwrap();
+    let restored =
+        alton_client::ask_once(&home, Call::InstallBuiltInPlugin { plugin: "preview-tunnel".into() }).unwrap();
     let restored_summary: PluginSummary = serde_json::from_value(restored["plugin"].clone()).unwrap();
-    assert_eq!(restored_summary.id, "repo-memory");
+    assert_eq!(restored_summary.id, "preview-tunnel");
     assert!(restored_summary.built_in);
     assert!(restored_summary.enabled);
 
-    let installed_opt =
-        alton_client::ask_once(&home, Call::InstallBuiltInPlugin { plugin: "sqlite-viewer".into() }).unwrap();
+    let installed_opt = alton_client::ask_once(&home, Call::InstallBuiltInPlugin { plugin: "ios-ota".into() }).unwrap();
     let opt_summary: PluginSummary = serde_json::from_value(installed_opt["plugin"].clone()).unwrap();
-    assert_eq!(opt_summary.id, "sqlite-viewer");
+    assert_eq!(opt_summary.id, "ios-ota");
     assert!(opt_summary.built_in);
     assert!(opt_summary.enabled);
 
