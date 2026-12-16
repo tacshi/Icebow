@@ -7,15 +7,15 @@ use nsh_base::theme;
 use nsh_core::prelude::*;
 
 use super::super::{
-    github,
+    github, palette,
     panels::rex,
     settings::{self, Open},
 };
 use super::{
     bars::Bars,
     chrome::{
-        Showing, WhereListed, agents_quota, any_rex_shown, effective_sidebar_tab, link_note, offline_peers_banner,
-        on_computer, showing, sidebar_tab_bar,
+        Showing, WhereListed, agents_quota, any_rex_shown, link_note, offline_peers_banner, on_computer, showing,
+        sidebar_tab_bar,
     },
     feed::{opened, page_session_id},
     inbox::inbox,
@@ -29,9 +29,9 @@ use crate::{
     timeline,
     ui::{
         ChatMachine, LineField, NavFocusable, STRONG, Size, TILE, Type, Variant, button, column_list,
-        connecting_notice, home, home_around_line, just_chat_row, label, listing_with, note, notice, pairing, panes,
-        path_line, picked_tile_row, project_mark, row_button, rule, search_field, side_search_with, stack, stacked,
-        suggestion, waiting,
+        column_list_with_pull, connecting_notice, home, home_around_line, just_chat_row, label, listing_with, note,
+        notice, pairing, panes, path_line, picked_tile_row, project_mark, row_button, rule, search_field, stack,
+        stacked, suggestion, waiting,
     },
 };
 
@@ -67,35 +67,11 @@ fn search_head(desk: Desk, finder: ElementRef) -> impl IntoElement {
     )
 }
 
-/// Above the sessions on a phone or a tablet: the quiet search field, always at the top
-/// (the `Sessions | Rex` switcher lives in the system navigation bar), and (when not searching)
-/// the quiet offline-computer strip if any paired peer is offline while another is connected.
-pub(super) fn quiet_head(desk: Desk, finder: ElementRef, rex_open: rex::Open, settings_open: Open) -> impl IntoElement {
-    let typed = move || desk.searching().unwrap_or_default();
-    let placeholder = move || {
-        if effective_sidebar_tab(desk, rex_open) == rex::SidebarTab::Rex {
-            SharedString::from("Search Rex")
-        } else {
-            SharedString::from("Search")
-        }
-    };
-    let named = move || {
-        if effective_sidebar_tab(desk, rex_open) == rex::SidebarTab::Rex {
-            SharedString::from("Search Rex sessions")
-        } else {
-            SharedString::from("Search sessions")
-        }
-    };
-    let search = side_search_with(
-        finder,
-        placeholder,
-        named,
-        typed,
-        move |typed| desk.set_search(Some(typed)),
-        move || desk.set_search(None),
-    );
-    let peers = when(move || desk.searching().is_none(), move || offline_peers_banner(desk, settings_open));
-    view().gap_1p5().mt_1().mb_1p5().child(search).child(peers)
+/// Above the sessions on a phone or a tablet: only the quiet offline-computer strip when any
+/// paired peer is offline while another is connected (search and quick commands are opened by
+/// pulling down on the list).
+pub(super) fn quiet_head(desk: Desk, settings_open: Open) -> impl IntoElement {
+    offline_peers_banner(desk, settings_open)
 }
 
 const TRY: [&str; 3] = [
@@ -286,6 +262,7 @@ pub(super) fn column(
     bars: Option<Bars>,
     gh: github::Open,
     rex_open: rex::Open,
+    palette_open: palette::Open,
     composing: Signal<bool>,
     settings_open: Open,
 ) -> impl IntoElement {
@@ -302,8 +279,10 @@ pub(super) fn column(
         if now == Showing::Sessions {
             return untracked(|| {
                 let (groups, folds) = inbox(desk, rex_open);
-                let head = if bars.is_some() {
-                    quiet_head(desk, finder, rex_open, settings_open).into_element()
+                if bars.is_some() {
+                    let head = quiet_head(desk, settings_open);
+                    column_list_with_pull(head, groups, folds, move || palette_open.set(Some(palette::Mode::All)))
+                        .into_element()
                 } else {
                     let tabs =
                         when(move || any_rex_shown(desk), move || view().mt_1().child(sidebar_tab_bar(desk, rex_open)));
@@ -314,9 +293,9 @@ pub(super) fn column(
                         move || desk.searching().is_none() && desk.prefs().quota_strip(),
                         move || view().pb_1().child(agents_quota(desk, false)),
                     );
-                    view().gap_1p5().child(tabs).child(search).child(peers).child(quota).into_element()
-                };
-                column_list(head, groups, folds).into_element()
+                    let head = view().gap_1p5().child(tabs).child(search).child(peers).child(quota);
+                    column_list(head, groups, folds).into_element()
+                }
             });
         }
         let host = host.get();

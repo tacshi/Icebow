@@ -1428,3 +1428,79 @@ fn page_bar_plain_titled_clamps_long_title() -> Result<(), String> {
     );
     Ok(())
 }
+
+#[test]
+fn pull_command_gesture_triggers_past_threshold_and_rearms_after_release() -> Result<(), String> {
+    use nsh_core::platform::{Idiom, Os};
+    use nsh_engine::{EngineConfig, Root};
+    use nsh_testing::{DragOptions, Headless};
+
+    #[component]
+    fn PullColumnBench() -> impl IntoElement {
+        let pulls = signal(0_u32);
+        let rows = view().gap_2().child(
+            (0..6)
+                .map(|i| view().test_id(&format!("row-{i}")).h(px(56.0)).child(text(format!("Session {i}"))))
+                .collect::<Vec<_>>(),
+        );
+        let size = window();
+        view().w(px(size.width.0)).h(px(size.height.0)).child(text(move || format!("Pulls: {}", pulls.get()))).child(
+            column_list_with_pull(None::<View>, rows, None::<View>, move || {
+                pulls.update(|count| *count += 1);
+            }),
+        )
+    }
+
+    #[component]
+    fn PullSideBench() -> impl IntoElement {
+        let pulls = signal(0_u32);
+        let rows = view().gap_2().child(
+            (0..6)
+                .map(|i| view().test_id(&format!("side-row-{i}")).h(px(56.0)).child(text(format!("Session {i}"))))
+                .collect::<Vec<_>>(),
+        );
+        let size = window();
+        view()
+            .w(px(size.width.0))
+            .h(px(size.height.0))
+            .child(text(move || format!("SidePulls: {}", pulls.get())))
+            .child(side_list_with_pull(None::<View>, rows, None::<View>, None::<View>, move || {
+                pulls.update(|count| *count += 1);
+            }))
+    }
+
+    let mut cfg = EngineConfig::new(Root::of::<PullColumnBench>());
+    cfg.environment.os = Os::Ios;
+    cfg.environment.idiom = Idiom::Phone;
+    cfg.environment.reduce_motion = true;
+    cfg.viewport = Size::new(Points(390.0), Points(844.0));
+    let mut app = Headless::start(cfg).map_err(|e| e.to_string())?;
+    app.wait_for("text:Pulls: 0")?;
+    app.wait_for("id:pull-command-pill")?;
+
+    // Short pull below threshold does not open the palette.
+    app.drag("id:feed", Point::new(Points(0.0), Points(32.0)), DragOptions::default())?;
+    assert!(app.shows("Pulls: 0"), "short pull should not trigger pull-to-command");
+
+    // Full pull past threshold triggers on release.
+    app.drag("id:feed", Point::new(Points(0.0), Points(180.0)), DragOptions::default())?;
+    app.wait_for("text:Pulls: 1")?;
+
+    // Wait for refreshing handoff reset so a subsequent pull triggers cleanly too.
+    app.wait(Duration::from_millis(80))?;
+    app.drag("id:feed", Point::new(Points(0.0), Points(180.0)), DragOptions::default())?;
+    app.wait_for("text:Pulls: 2")?;
+
+    // Tablet sidebar (`side_list_with_pull`) supports the same pull-to-command gesture.
+    let mut side_cfg = EngineConfig::new(Root::of::<PullSideBench>());
+    side_cfg.environment.os = Os::Ios;
+    side_cfg.environment.idiom = Idiom::Pad;
+    side_cfg.environment.reduce_motion = true;
+    side_cfg.viewport = Size::new(Points(320.0), Points(844.0));
+    let mut side = Headless::start(side_cfg).map_err(|e| e.to_string())?;
+    side.wait_for("text:SidePulls: 0")?;
+    side.wait_for("id:pull-command-pill")?;
+    side.drag("id:inbox", Point::new(Points(0.0), Points(180.0)), DragOptions::default())?;
+    side.wait_for("text:SidePulls: 1")?;
+    Ok(())
+}

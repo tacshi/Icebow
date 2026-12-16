@@ -588,3 +588,112 @@ fn command_palette_surfaces_repos_switches_scopes_with_tab_and_runs_cmd_1_to_4()
 
     Ok(())
 }
+
+#[test]
+fn mobile_pull_down_opens_touch_command_palette_and_avoids_keyboard_and_safe_area() -> Result<(), String> {
+    let bench = Bench::new("mobile-pull-palette");
+    let _host = bench.host(5);
+    bench.project("Alton");
+    bench.project("Leaflet");
+
+    let mut config = EngineConfig::new(Root::of::<alton::App>().links_json(include_str!("../../nsh.json")));
+    config.viewport = Size::new(Points(390.0), Points(844.0));
+    config.environment.os = nsh_core::platform::Os::Ios;
+    config.environment.idiom = nsh_core::platform::Idiom::Phone;
+    config.environment.safe_area =
+        nsh_core::EdgeInsets { top: Points(59.0), right: Points(0.0), bottom: Points(34.0), left: Points(0.0) };
+    config.environment.keyboard_height = Points(0.0);
+    let mut phone = Headless::start(config).map_err(|e| e.to_string())?;
+    phone.wait_for("Nothing here yet")?;
+    say(&mut phone, "Check mobile pull palette")?;
+    phone.wait_for(FOLDED)?;
+    phone.back()?;
+    phone.wait_for_gone(FOLDED, GONE)?;
+    phone.wait_for("id:feed")?;
+
+    // Pinned inline search bar is replaced by pull-to-command.
+    assert_eq!(phone.screen().count(SEARCHED)?, 0, "phone list should not render the pinned search bar");
+    assert_eq!(phone.screen().count("id:pull-command-pill")?, 1, "pull-command pill should be mounted");
+
+    // Pull down past threshold to open the Command Palette.
+    phone.drag(
+        "id:feed",
+        nsh_core::geometry::Point::new(Points(0.0), Points(180.0)),
+        nsh_testing::DragOptions::default(),
+    )?;
+    phone.wait_for("id:command-palette")?;
+    phone.wait_for("id:palette-close")?;
+    phone.wait_for("id:palette-mode")?;
+    phone.wait_for("id:palette-row-0")?;
+
+    // Simulate iOS software keyboard rising and verify the palette clears both safe area top and keyboard bottom.
+    phone.set_environment("keyboard rises", |env| {
+        env.keyboard_height = Points(336.0);
+    })?;
+    phone.settle();
+    let card = phone.screen().layout("id:command-palette")?.ok_or("command-palette missing")?.bounds;
+    assert!(
+        (59.0..=80.0).contains(&card.origin.y.0),
+        "palette top {} should sit right below iOS top safe area (59pt) without double inset",
+        card.origin.y.0
+    );
+    assert!(
+        card.size.height.0 >= 160.0,
+        "palette card height {} should not collapse above keyboard",
+        card.size.height.0
+    );
+    assert!(
+        card.origin.y.0 + card.size.height.0 <= 844.0 - 336.0 + 1.0,
+        "palette bottom {} should stay above keyboard top {}",
+        card.origin.y.0 + card.size.height.0,
+        844.0 - 336.0
+    );
+
+    // Desktop keyboard footer is omitted on touch devices; rows meet 44pt touch target height.
+    assert_eq!(phone.screen().count("id:command-palette >> text:/Navigate/")?, 0, "touch palette hides desktop footer");
+    let first_row = phone.screen().layout("id:palette-row-0")?.ok_or("palette-row-0 missing")?.bounds;
+    assert!(first_row.size.height.0 >= 44.0, "mobile palette row height {} should be >= 44pt", first_row.size.height.0);
+
+    // Switching to Commands shows touch-relevant commands and hides desktop/split-pane-only ones.
+    phone.press("id:palette-mode >> Commands")?;
+    phone.wait_for("id:palette-list >> text:/^Open Settings$/")?;
+    assert_eq!(phone.screen().count("id:palette-list >> text:/^Customize Shortcuts/")?, 0);
+    assert_eq!(phone.screen().count("id:palette-list >> text:/^Split Terminal Right$/")?, 0);
+    assert_eq!(phone.screen().count("id:palette-list >> text:/^Toggle Glance$/")?, 0);
+
+    // Explicit close button dismisses the palette cleanly, and a second pull re-opens it.
+    phone.press("id:palette-close")?;
+    phone.wait_for_gone("id:command-palette", GONE)?;
+    phone.set_environment("keyboard hides", |env| {
+        env.keyboard_height = Points(0.0);
+    })?;
+    phone.wait(Duration::from_millis(80))?;
+    phone.drag(
+        "id:feed",
+        nsh_core::geometry::Point::new(Points(0.0), Points(180.0)),
+        nsh_testing::DragOptions::default(),
+    )?;
+    phone.wait_for("id:command-palette")?;
+
+    // Searching and tapping the session opens it and closes the palette.
+    phone.type_text("id:palette-input", "mobile pull")?;
+    phone.wait_for("id:palette-list >> Check mobile pull palette")?;
+    phone.press("id:palette-row-0")?;
+    phone.wait_for_gone("id:command-palette", GONE)?;
+    phone.wait_for(FOLDED)?;
+
+    // Tablet sidebar (`side_list_with_pull`) also replaces the pinned search bar with pull-to-palette.
+    let mut tablet = bench.touch(PANES);
+    tablet.wait_for("id:inbox")?;
+    assert_eq!(tablet.screen().count(SEARCHED)?, 0, "tablet sidebar should not render the pinned search bar");
+    tablet.drag(
+        "id:inbox",
+        nsh_core::geometry::Point::new(Points(0.0), Points(180.0)),
+        nsh_testing::DragOptions::default(),
+    )?;
+    tablet.wait_for("id:command-palette")?;
+    tablet.press("id:palette-close")?;
+    tablet.wait_for_gone("id:command-palette", GONE)?;
+
+    Ok(())
+}
