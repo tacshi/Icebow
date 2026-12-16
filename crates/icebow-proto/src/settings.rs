@@ -967,6 +967,10 @@ pub struct RexHostStatus {
     /// Label of the parent Rex server that reported this host via `hosts.list`, if auto-discovered.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub discovered_from: Option<String>,
+    /// Stable host identity reported by the Rex server in `welcome` / `server.status`, used to
+    /// deduplicate the same Rex server reached through multiple paired Icebow computers.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub server_host_id: Option<String>,
 }
 
 fn is_zero_usize(n: &usize) -> bool {
@@ -1161,6 +1165,10 @@ pub struct RexHostDetail {
     /// Label of the parent Rex server that reported this host via `hosts.list`, if auto-discovered.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub discovered_from: Option<String>,
+    /// Stable host identity reported by the Rex server in `welcome` / `server.status`, used to
+    /// deduplicate the same Rex server reached through multiple paired Icebow computers.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub server_host_id: Option<String>,
 }
 
 /// Snapshot returned by `Call::RexList`.

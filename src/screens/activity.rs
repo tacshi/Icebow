@@ -115,9 +115,11 @@ fn collect_activity(desk: Desk, rex_open: rex::Open) -> Vec<ActivityItem> {
             })
         })
         .collect();
-    for host in desk.hosts() {
-        let rows = host.rex_list().with(|list| list.as_ref().map(rex::group_sessions).unwrap_or_default());
-        for row in rows {
+    for (host, group) in rex::collect_rex_servers(desk) {
+        for row in group.sessions {
+            if row.is_empty() {
+                continue;
+            }
             let state = rex_open.effective_session_state(host, &row);
             let Some(kind) = classify_rex(state) else { continue };
             let title = rex::sidebar_session_title(&row);

@@ -16,9 +16,9 @@ use crate::{
     keybindings::{NavZone, focus_scope},
     screens::settings::own_relay::own_relay_panel,
     ui::{
-        Corner, Icon, Ink, NavFocusable, STRONG, SegmentedStyle, Size, Type, Variant, Way, animate_popover, button,
-        corner, group_of, icon, ink, is_safe_http_url, label, note, pressable, row_button, rule, segmented, setting,
-        setting_with_status, small_icon_button, spaced, system_menu, toggle, ways,
+        Corner, Icon, Ink, NavFocusable, Pick, STRONG, SegmentedStyle, Size, Type, Variant, Way, animate_popover,
+        button, corner, group_of, icon, ink, is_safe_http_url, label, note, pressable, row_button, rule, scope_pick,
+        segmented, setting, setting_with_status, small_icon_button, spaced, system_menu, toggle, ways,
     },
 };
 
@@ -796,19 +796,26 @@ fn embedded_tailscale_panel(
     view().child(header_row).child(err_banner).child(advanced_editor)
 }
 
-fn reachability_group(own: Host) -> impl IntoElement {
+pub(super) fn reach_way_chosen(relays: &str, owning: bool) -> &'static str {
+    if owning {
+        return "own";
+    }
+    match relays {
+        "public" | "" => "public",
+        "tailscale" => "tailscale",
+        "off" => "off",
+        _ => "own",
+    }
+}
+
+pub(super) fn rex_section_visible(settings: Option<&HostSettings>, owning: bool) -> bool {
+    settings.is_some_and(|s| reach_way_chosen(&s.relays, owning) == "tailscale")
+}
+
+fn reachability_group(own: Host, owning: Signal<bool>) -> impl IntoElement {
     let relays = move || own.settings().map(|settings| settings.relays).unwrap_or_default();
     let tailscale = move || own.settings().map(|settings| effective_tailscale(&settings)).unwrap_or_default();
-    let owning = signal(false);
-    let chosen = move || {
-        SharedString::from(match relays().as_str() {
-            _ if owning.get() => "own",
-            "public" | "" => "public",
-            "tailscale" => "tailscale",
-            "off" => "off",
-            _ => "own",
-        })
-    };
+    let chosen = move || SharedString::from(reach_way_chosen(&relays(), owning.get()));
     let choose = move |key: &SharedString| {
         owning.set(key == "own");
         if key != "own" {
@@ -1997,20 +2004,64 @@ fn rex_group(desk: Desk, own: Host) -> impl IntoElement {
     group_of(group_title, view().child(header_row).child(add_editor).child(host_list))
 }
 
-pub(super) fn network(desk: Desk, own: Option<Host>, open: super::Open) -> impl IntoElement {
+fn mobile_rex_section(desk: Desk) -> impl IntoElement {
+    effect(move || {
+        for host in desk.hosts() {
+            if host.has_host() && host.elsewhere() && host.connected() && untracked(|| host.settings().is_none()) {
+                host.look_settings();
+            }
+        }
+    });
+    let ts_hosts = move || {
+        desk.hosts()
+            .into_iter()
+            .filter(|host| host.has_host() && rex_section_visible(host.settings().as_ref(), false))
+            .collect::<Vec<_>>()
+    };
+    let shown = signal(untracked(|| desk.current()));
+    when(
+        move || !ts_hosts().is_empty(),
+        move || {
+            let effective = move || {
+                let hosts = ts_hosts();
+                let cur = shown.get();
+                if hosts.contains(&cur) { cur } else { hosts.into_iter().next().unwrap_or(cur) }
+            };
+            let all = move || {
+                ts_hosts()
+                    .into_iter()
+                    .map(|host| Pick { key: host.key(), name: host.computer_name(), about: SharedString::default() })
+                    .collect::<Vec<_>>()
+            };
+            let choose = move |key: &SharedString| {
+                if let Some(host) = ts_hosts().into_iter().find(|host| host.key() == *key) {
+                    shown.set(host);
+                }
+            };
+            let which = when(
+                move || ts_hosts().len() > 1,
+                move || scope_pick("Computer", Icon::Computer, all, move || effective().key(), choose),
+            );
+            view().child(which).child(dynamic(move || {
+                let host = effective();
+                untracked(|| rex_group(desk, host).into_element())
+            }))
+        },
+    )
+}
+
+pub(super) fn network(desk: Desk, own: Option<Host>, _open: super::Open) -> impl IntoElement {
+    let owning = signal(false);
     let client_ts = own.is_none().then(|| client_tailscale_group(desk));
     let rex_section = match own {
-        Some(own) => rex_group(desk, own).into_element(),
-        None => {
-            let has_paired = move || desk.hosts().iter().any(Host::has_host);
-            when(has_paired, move || {
-                super::workspace::per_computer(desk, open, move |host, _| rex_group(desk, host).into_element())
-            })
-            .into_element()
+        Some(own) => {
+            when(move || rex_section_visible(own.settings().as_ref(), owning.get()), move || rex_group(desk, own))
+                .into_element()
         }
+        None => mobile_rex_section(desk).into_element(),
     };
     view()
-        .child(own.map(reachability_group))
+        .child(own.map(|own| reachability_group(own, owning)))
         .child(client_ts)
         .child(rex_section)
         .child(previews_group(desk, own))

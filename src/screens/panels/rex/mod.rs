@@ -6,6 +6,7 @@
 //! bottom scroll, one-tap quick replies, and **Continue in Icebow** handoff.
 
 mod create;
+mod dedup;
 mod layout;
 mod prompt;
 mod sidebar;
@@ -18,7 +19,7 @@ mod tests;
 use std::collections::{HashMap, HashSet};
 
 use icebow_proto::{
-    ProjectId, RexAddMode, RexBlockInfo, RexHostState, RexListSnapshot, RexPaneSnapshot, clean_rex_pwd,
+    ProjectId, RexAddMode, RexBlockInfo, RexHostDetail, RexHostState, RexListSnapshot, RexPaneSnapshot, clean_rex_pwd,
 };
 use nsh_base::theme;
 use nsh_core::{keymap::When, platform::Lifecycle, prelude::*};
@@ -29,6 +30,10 @@ pub use self::layout::{
     neighbor_in_direction, session_windows,
 };
 pub(in crate::screens) use self::{
+    dedup::{
+        collect_rex_blocked_count, collect_rex_servers, collect_rex_servers_untracked,
+        collect_rex_servers_with_fallback,
+    },
     sidebar::{
         WrapTabNav, filter_server_group, rex_filter_counts, sidebar_search_row, sidebar_server_block,
         sidebar_session_title,
@@ -1603,79 +1608,83 @@ pub(in crate::screens) fn group_sessions(list: &RexListSnapshot) -> Vec<RexSessi
     sessions
 }
 
-/// Groups connected Rex servers together with their terminal sessions (including empty `"No tabs"`
-/// sessions so users can see them and add tabs directly with `+`) for the `Rex` sidebar tab,
-/// preserving connected servers even when they have 0 sessions yet.
-pub(in crate::screens) fn group_by_server(list: &RexListSnapshot) -> Vec<RexServerGroup> {
-    let mut groups = Vec::new();
-    for host in &list.hosts {
-        if host.state != RexHostState::Connected {
-            continue;
-        }
-        let mut sessions = Vec::new();
-        for sess in &host.sessions {
-            let panes: Vec<RexPaneRow> = sess
-                .blocks
-                .iter()
-                .filter(|blk| is_terminal_block(blk))
-                .map(|blk| RexPaneRow {
-                    target: RexTarget {
-                        host_id: host.id.clone(),
-                        host_label: host.label.clone(),
-                        session_id: sess.session_id.clone(),
-                        session_label: sess.label.clone(),
-                        block_id: blk.block_id.clone(),
-                        block_label: blk.label.clone(),
-                    },
-                    title: blk.title.clone(),
-                    pwd: blk.pwd.as_deref().map(clean_rex_pwd).filter(|s| !s.is_empty()),
-                    program_state: blk.program_state.clone(),
-                    program_kind: blk.program_kind.clone(),
-                    program_detail: blk.program_detail.clone(),
-                })
-                .collect();
-            let tabs = layout::windows_for_session(host, sess).into_iter().map(RexTabRow::from_window).collect();
-            sessions.push(RexSessionRow {
-                host_id: host.id.clone(),
-                host_label: host.label.clone(),
-                host_icon: host.icon.clone(),
-                session_id: sess.session_id.clone(),
-                session_label: sess.label.clone(),
-                panes,
-                tabs,
-            });
-        }
-        sessions.sort_by(|a, b| {
-            let rank_a = a.panes.iter().map(|p| state_sort_rank(p.program_state.as_deref())).min().unwrap_or(5);
-            let rank_b = b.panes.iter().map(|p| state_sort_rank(p.program_state.as_deref())).min().unwrap_or(5);
-            rank_a
-                .cmp(&rank_b)
-                .then_with(|| a.session_display().to_lowercase().cmp(&b.session_display().to_lowercase()))
-        });
-        groups.push(RexServerGroup {
+pub(super) fn server_group_from_detail(host: &RexHostDetail) -> RexServerGroup {
+    let mut sessions = Vec::new();
+    for sess in &host.sessions {
+        let panes: Vec<RexPaneRow> = sess
+            .blocks
+            .iter()
+            .filter(|blk| is_terminal_block(blk))
+            .map(|blk| RexPaneRow {
+                target: RexTarget {
+                    host_id: host.id.clone(),
+                    host_label: host.label.clone(),
+                    session_id: sess.session_id.clone(),
+                    session_label: sess.label.clone(),
+                    block_id: blk.block_id.clone(),
+                    block_label: blk.label.clone(),
+                },
+                title: blk.title.clone(),
+                pwd: blk.pwd.as_deref().map(clean_rex_pwd).filter(|s| !s.is_empty()),
+                program_state: blk.program_state.clone(),
+                program_kind: blk.program_kind.clone(),
+                program_detail: blk.program_detail.clone(),
+            })
+            .collect();
+        let tabs = layout::windows_for_session(host, sess).into_iter().map(RexTabRow::from_window).collect();
+        sessions.push(RexSessionRow {
             host_id: host.id.clone(),
             host_label: host.label.clone(),
             host_icon: host.icon.clone(),
-            connected: true,
-            sessions,
+            session_id: sess.session_id.clone(),
+            session_label: sess.label.clone(),
+            panes,
+            tabs,
         });
     }
+    sessions.sort_by(|a, b| {
+        let rank_a = a.panes.iter().map(|p| state_sort_rank(p.program_state.as_deref())).min().unwrap_or(5);
+        let rank_b = b.panes.iter().map(|p| state_sort_rank(p.program_state.as_deref())).min().unwrap_or(5);
+        rank_a.cmp(&rank_b).then_with(|| a.session_display().to_lowercase().cmp(&b.session_display().to_lowercase()))
+    });
+    RexServerGroup {
+        host_id: host.id.clone(),
+        host_label: host.label.clone(),
+        host_icon: host.icon.clone(),
+        connected: true,
+        sessions,
+    }
+}
+
+fn server_group_rank(group: &RexServerGroup) -> u8 {
+    group
+        .sessions
+        .iter()
+        .flat_map(|s| s.panes.iter())
+        .map(|p| state_sort_rank(p.program_state.as_deref()))
+        .min()
+        .unwrap_or(5)
+}
+
+pub(super) fn sort_server_groups(groups: &mut [(Host, RexServerGroup)]) {
+    groups.sort_by(|(_, a), (_, b)| {
+        server_group_rank(a)
+            .cmp(&server_group_rank(b))
+            .then_with(|| a.display_name().to_lowercase().cmp(&b.display_name().to_lowercase()))
+    });
+}
+
+/// Groups connected Rex servers together with their terminal sessions (including empty `"No tabs"`
+/// sessions so users can see them and add tabs directly with `+`) for the `Rex` sidebar tab,
+/// preserving connected servers even when they have 0 sessions yet.
+#[cfg(test)]
+pub(in crate::screens) fn group_by_server(list: &RexListSnapshot) -> Vec<RexServerGroup> {
+    let mut groups: Vec<RexServerGroup> =
+        list.hosts.iter().filter(|host| host.state == RexHostState::Connected).map(server_group_from_detail).collect();
     groups.sort_by(|a, b| {
-        let rank_a = a
-            .sessions
-            .iter()
-            .flat_map(|s| s.panes.iter())
-            .map(|p| state_sort_rank(p.program_state.as_deref()))
-            .min()
-            .unwrap_or(5);
-        let rank_b = b
-            .sessions
-            .iter()
-            .flat_map(|s| s.panes.iter())
-            .map(|p| state_sort_rank(p.program_state.as_deref()))
-            .min()
-            .unwrap_or(5);
-        rank_a.cmp(&rank_b).then_with(|| a.display_name().to_lowercase().cmp(&b.display_name().to_lowercase()))
+        server_group_rank(a)
+            .cmp(&server_group_rank(b))
+            .then_with(|| a.display_name().to_lowercase().cmp(&b.display_name().to_lowercase()))
     });
     groups
 }

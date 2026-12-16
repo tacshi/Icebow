@@ -243,18 +243,12 @@ impl RemoteSidebarNav {
 pub(super) fn step_rex_session(desk: Desk, rex_open: rex::Open, dir: isize) -> bool {
     let all: Vec<ListedRex> = untracked(|| {
         let mut out = Vec::new();
-        for host in desk.hosts() {
-            host.rex_list().with_untracked(|list| {
-                if let Some(l) = list.as_ref() {
-                    for group in rex::group_by_server(l) {
-                        for row in group.sessions {
-                            if !row.is_empty() {
-                                out.push(ListedRex { host, row });
-                            }
-                        }
-                    }
+        for (host, group) in rex::collect_rex_servers_untracked(desk) {
+            for row in group.sessions {
+                if !row.is_empty() {
+                    out.push(ListedRex { host, row });
                 }
-            });
+            }
         }
         out
     });
@@ -326,20 +320,9 @@ fn build_inbox(
     });
     let on_rex_tab = computed(move || effective_sidebar_tab(desk, rex_open) == rex::SidebarTab::Rex);
     let rex_servers = computed(move || {
-        desk.hosts()
+        rex::collect_rex_servers(desk)
             .into_iter()
-            .flat_map(|host| {
-                host.rex_list().with(|list| {
-                    list.as_ref()
-                        .map(|l| {
-                            rex::group_by_server(l)
-                                .into_iter()
-                                .map(|group| ListedRexServer { host, group })
-                                .collect::<Vec<_>>()
-                        })
-                        .unwrap_or_default()
-                })
-            })
+            .map(|(host, group)| ListedRexServer { host, group })
             .collect::<Vec<_>>()
     });
     let filtered_rex_servers = computed(move || {

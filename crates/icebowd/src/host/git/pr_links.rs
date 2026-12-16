@@ -123,22 +123,33 @@ pub(super) fn link_from_meta(meta: &files::PrLinkMeta) -> GitHubLink {
 }
 
 /// Decides whether a PR URL mentioned in a turn's text or step output belongs to this session:
-/// either it was created during this turn (in a local repo or by the authenticated GitHub viewer),
-/// or it is currently open and matches the non-trunk branch checked out in a local repo.
+/// either it matches the non-trunk branch checked out in this worktree, or it was created during
+/// this turn (in a local repo or by the authenticated GitHub viewer) and does not belong to
+/// another worktree, another non-trunk branch, or another session.
 pub(super) fn should_link_mentioned_pr(
     meta: &files::PrLinkMeta,
     has_local_folder: bool,
     checked_out_branch: Option<&str>,
     turn_started_ms: u64,
+    owned_by_other_worktree: bool,
+    linked_to_other_session: bool,
 ) -> bool {
+    if owned_by_other_worktree {
+        return false;
+    }
     let created_during_turn =
         turn_started_ms > 0 && meta.created_ms.is_some_and(|created| created.saturating_add(15_000) >= turn_started_ms);
-    if created_during_turn && (has_local_folder || meta.authored_by_viewer) {
-        return true;
+    let branch_matches = !meta.head_ref.is_empty() && checked_out_branch.is_some_and(|branch| branch == meta.head_ref);
+    if branch_matches {
+        return meta.state == "open" || created_during_turn;
     }
-    meta.state == "open"
-        && !meta.head_ref.is_empty()
-        && checked_out_branch.is_some_and(|branch| branch == meta.head_ref)
+    if linked_to_other_session {
+        return false;
+    }
+    if has_local_folder && checked_out_branch.is_some() && !meta.head_ref.is_empty() {
+        return false;
+    }
+    created_during_turn && (has_local_folder || meta.authored_by_viewer)
 }
 
 pub(super) fn project_repo_hints(store: &Store) -> Vec<ProjectRepoHint> {
@@ -222,43 +233,92 @@ mod tests {
             &meta(Some(turn_start + 5_000), "open", "feat/x", true),
             false,
             None,
-            turn_start
+            turn_start,
+            false,
+            false,
         ));
         assert!(should_link_mentioned_pr(
             &meta(Some(turn_start + 5_000), "merged", "feat/x", true),
             false,
             None,
-            turn_start
+            turn_start,
+            false,
+            false,
         ));
         assert!(should_link_mentioned_pr(
             &meta(Some(turn_start + 5_000), "open", "feat/x", false),
             true,
             None,
-            turn_start
+            turn_start,
+            false,
+            false,
         ));
         assert!(!should_link_mentioned_pr(
             &meta(Some(turn_start + 5_000), "open", "feat/x", false),
             false,
             None,
-            turn_start
+            turn_start,
+            false,
+            false,
         ));
         assert!(!should_link_mentioned_pr(
             &meta(Some(turn_start - 120_000), "open", "feat/old", true),
             true,
             None,
-            turn_start
+            turn_start,
+            false,
+            false,
         ));
         assert!(!should_link_mentioned_pr(
             &meta(Some(turn_start - 120_000), "merged", "feat/old", true),
             true,
             Some("feat/other"),
-            turn_start
+            turn_start,
+            false,
+            false,
         ));
         assert!(should_link_mentioned_pr(
             &meta(Some(turn_start - 120_000), "open", "feat/x", true),
             true,
             Some("feat/x"),
-            turn_start
+            turn_start,
+            false,
+            false,
+        ));
+        // Sibling session PR created during this turn must NOT link when owned by another worktree,
+        // already linked to another session, or targeting a different branch than the one checked out here.
+        assert!(!should_link_mentioned_pr(
+            &meta(Some(turn_start + 5_000), "open", "w4", true),
+            true,
+            None,
+            turn_start,
+            true,
+            false,
+        ));
+        assert!(!should_link_mentioned_pr(
+            &meta(Some(turn_start + 5_000), "open", "w4", true),
+            true,
+            None,
+            turn_start,
+            false,
+            true,
+        ));
+        assert!(!should_link_mentioned_pr(
+            &meta(Some(turn_start + 5_000), "open", "w4", true),
+            true,
+            Some("fix/rex-dedup"),
+            turn_start,
+            false,
+            false,
+        ));
+        // Own branch PR created and immediately merged during this turn still links.
+        assert!(should_link_mentioned_pr(
+            &meta(Some(turn_start + 5_000), "merged", "fix/rex-dedup", true),
+            true,
+            Some("fix/rex-dedup"),
+            turn_start,
+            false,
+            false,
         ));
     }
 

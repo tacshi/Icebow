@@ -29,6 +29,29 @@ fn same_host_key(a: &str, b: &str) -> bool {
     a == b || a.eq_ignore_ascii_case(b)
 }
 
+fn magic_dns_suffix_from_settings(settings: &icebow_proto::HostSettings) -> Option<String> {
+    let from_dns = |dns: Option<&str>| {
+        dns.and_then(|d| {
+            let trimmed = d.trim().trim_end_matches('.');
+            trimmed.split_once('.').map(|(_, suffix)| suffix.to_ascii_lowercase()).filter(|s| !s.is_empty())
+        })
+    };
+    if let Some(emb) = settings.tailscale.embedded.as_ref() {
+        if let Some(suffix) = from_dns(emb.dns_name.as_deref()) {
+            return Some(suffix);
+        }
+        if let Some(tailnet) = emb
+            .tailnet_name
+            .as_deref()
+            .map(|s| s.trim().trim_matches('.').to_ascii_lowercase())
+            .filter(|s| s.contains('.'))
+        {
+            return Some(tailnet);
+        }
+    }
+    from_dns(settings.tailscale.dns_name.as_deref())
+}
+
 #[derive(Debug, Clone, PartialEq)]
 pub(super) enum PendingRexOp {
     ResizeSplit {
@@ -870,6 +893,18 @@ impl Host {
         self.settings.with(|s| {
             s.as_ref().map_or(0, |st| st.rex_hosts.iter().filter(|h| h.enabled).map(|h| h.blocked_count).sum())
         })
+    }
+
+    pub(crate) fn rex_statuses(&self) -> Vec<icebow_proto::RexHostStatus> {
+        self.settings.with(|s| s.as_ref().map(|st| st.rex_hosts.clone()).unwrap_or_default())
+    }
+
+    pub(crate) fn rex_magic_dns_suffix(&self) -> Option<String> {
+        self.settings.with(|s| s.as_ref().and_then(magic_dns_suffix_from_settings))
+    }
+
+    pub(crate) fn rex_magic_dns_suffix_untracked(&self) -> Option<String> {
+        self.settings.with_untracked(|s| s.as_ref().and_then(magic_dns_suffix_from_settings))
     }
 
     pub(crate) fn rex_cache(&self) -> Signal<RexCache> {

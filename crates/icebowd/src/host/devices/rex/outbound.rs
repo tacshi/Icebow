@@ -64,6 +64,7 @@ impl RexBridge {
                 sessions,
                 icon: status.icon,
                 discovered_from: status.discovered_from,
+                server_host_id: status.server_host_id,
             });
         }
 

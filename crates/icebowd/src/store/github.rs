@@ -103,6 +103,28 @@ impl Store {
         self.read(|db| read_linked_map(db, repo, kind))
     }
 
+    /// Whether `repo`/`number` is already linked to a different non-archived session.
+    pub(crate) fn pr_linked_to_other_session(&self, session: &SessionId, repo: &str, number: u64) -> bool {
+        let Ok(id) = row(session) else { return false };
+        self.read(|db| {
+            let found: i64 = db.query_row(
+                "SELECT EXISTS(
+                    SELECT 1 FROM session_github_links AS l
+                    JOIN sessions AS s ON s.id = l.session_id
+                    WHERE l.session_id != ?1
+                      AND lower(l.repo) = lower(?2)
+                      AND l.kind = 'pull_request'
+                      AND l.number = ?3
+                      AND s.archived = 0
+                )",
+                params![id, repo, number as i64],
+                |r| r.get(0),
+            )?;
+            Ok(found != 0)
+        })
+        .unwrap_or(false)
+    }
+
     pub(crate) fn pr_watch(&self, session: &SessionId) -> Result<Option<PrWatchRecord>> {
         let id = row(session)?;
         self.read(|db| {
