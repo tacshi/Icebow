@@ -526,18 +526,17 @@ pub(crate) enum AttachKind {
     Photos,
 }
 
-/// A file attached to go along with what is sent next.
+/// A file or folder attached to go along with what is sent next (local or on the target host).
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub(crate) struct Along(pub PathBuf);
+pub(crate) struct Along(pub crate::drafts::DraftAttachment);
 
 impl Along {
     pub(crate) fn key(&self) -> String {
-        format!("file {}", self.0.display())
+        self.0.key()
     }
 
     pub(crate) fn name(&self) -> SharedString {
-        let file = &self.0;
-        file.file_name().map_or_else(|| file.to_string_lossy(), |name| name.to_string_lossy()).into_owned().into()
+        self.0.name()
     }
 }
 
@@ -743,10 +742,16 @@ impl Desk {
         self.drafts.attached().into_iter().map(Along).collect()
     }
 
+    pub(crate) fn attach_remote(&self, items: Vec<crate::drafts::RemoteAttachment>) {
+        self.drafts.attach_remote(items);
+    }
+
     pub(crate) fn take_off(&self, key: &str) {
-        for Along(file) in self.along().into_iter().filter(|thing| thing.key() == key) {
-            self.drafts.detach(&file);
-            self.forget_pasted(&file);
+        for Along(item) in self.along().into_iter().filter(|thing| thing.key() == key) {
+            self.drafts.detach(&item);
+            if let crate::drafts::DraftAttachment::Local(file) = item {
+                self.forget_pasted(&file);
+            }
         }
     }
 
@@ -758,8 +763,7 @@ impl Desk {
     }
 
     fn names_taken(&self) -> Vec<String> {
-        let named = |file: &PathBuf| file.file_name().map(|name| name.to_string_lossy().into_owned());
-        self.drafts.attached().iter().filter_map(named).collect()
+        self.drafts.attached().iter().map(|item| item.name().to_string()).collect()
     }
 
     pub(crate) fn paste(&self, made: Vec<PastedFile>, too_large: Vec<PastedFile>) {

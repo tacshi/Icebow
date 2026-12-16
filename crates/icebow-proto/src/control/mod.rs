@@ -402,6 +402,17 @@ pub enum Call {
         #[serde(default)]
         path: Option<String>,
     },
+    #[serde(rename = "files.browse")]
+    BrowseFiles {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        path: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        session: Option<SessionId>,
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        show_hidden: bool,
+        #[serde(default)]
+        sort: crate::BrowseSort,
+    },
     #[serde(rename = "projects.branches")]
     Branches { project: ProjectId },
     #[serde(rename = "devices.invite")]
@@ -1317,6 +1328,9 @@ pub struct Saying {
     pub about: Vec<Quote>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub files: Vec<String>,
+    /// Host-local file or folder paths chosen directly on the host computer.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub host_files: Vec<String>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub mentions: Vec<SessionId>,
     /// `@provider` agent IDs/handles referenced mid-sentence in this message (injects latest
@@ -1368,6 +1382,9 @@ pub struct ConsultSidecar {
     pub text: String,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub files: Vec<String>,
+    /// Host-local file or folder paths chosen directly on the host computer.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub host_files: Vec<String>,
     /// When true, resets any existing sidecar thread for `(session, agent)` before asking.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub reset: bool,

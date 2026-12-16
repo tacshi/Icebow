@@ -557,7 +557,10 @@ impl Sessions {
             bail!("Provider `{}` is not available on this computer.", offer.name);
         };
 
-        let files = attached::taken(self.shared.home(), &req.files, screen == Screen::Own)?;
+        let mut files = attached::taken(self.shared.home(), &req.files, screen == Screen::Own)?;
+        if !req.host_files.is_empty() {
+            files.extend(attached::taken_host(self.shared.home(), &req.host_files)?);
+        }
         let user_text = req.text.trim();
         if user_text.is_empty() && files.is_empty() {
             bail!("Say what you want to ask @{}.", handle.handle);

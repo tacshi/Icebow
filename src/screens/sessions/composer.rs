@@ -5,8 +5,8 @@
 use std::rc::Rc;
 
 use icebow_proto::{
-    AgentCommand, ArtifactFile, Base, Branching, Call, HandedFile, OptionKind, ProjectId, SessionId, SessionState,
-    SidecarAccess, SidecarContextMode, active_option_name,
+    AgentCommand, ArtifactFile, Base, Branching, BrowseSort, Call, HandedFile, OptionKind, ProjectId, SessionId,
+    SessionState, SidecarAccess, SidecarContextMode, active_option_name,
 };
 use nsh_base::theme;
 use nsh_core::prelude::*;
@@ -25,11 +25,11 @@ use crate::{
     ui::{
         Adding, AgentMenu, Along, BranchChoice, BranchMenu, Choosable, Choosing, Computer, ContextMeter,
         ContextNudgeBar, ContextSnapshot, FolderBrowser, Given, Icon, Ink, Line, LineField, Listing, MachinePicker,
-        NavFocusable, Offer, PhoneComposerMenu, Pick, Place, SessionContextPicker, SessionPlace, Shown,
-        SidecarOptionChoice, SidecarRouteBar, Size as ButtonSize, Stop, Taker, Type, Variant, WherePicker, add_menu,
-        along_row, branch_mark, button, compact, context_nudge_reason, file_size, fingers, icon_of, ink, label,
-        offer_list, place_mark, quota_subtitle, quoted, session_place_chip, small_icon_button, todos_card, where_chip,
-        where_chip_group, worktree_check,
+        NavFocusable, Offer, PhoneComposerMenu, Pick, PickedRemoteFile, Place, RemoteFilePicker, SessionContextPicker,
+        SessionPlace, Shown, SidecarOptionChoice, SidecarRouteBar, Size as ButtonSize, Stop, Taker, Type, Variant,
+        WherePicker, add_menu, along_row, branch_mark, button, compact, context_nudge_reason, file_size, fingers,
+        icon_of, ink, label, offer_list, place_mark, quota_subtitle, quoted, session_place_chip, small_icon_button,
+        this_device_label, todos_card, where_chip, where_chip_group, worktree_check,
     },
     voice,
 };
@@ -514,40 +514,64 @@ fn context_meter(desk: Desk) -> impl IntoElement {
 }
 
 fn ways_to_add(host: Host) -> Vec<Adding> {
-    ways_on(is_desktop(), host.elsewhere())
+    let computer = host.elsewhere().then(|| host.computer_name());
+    let local = this_device_label();
+    ways_on(is_desktop(), host.elsewhere(), computer, local)
 }
 
-pub(super) fn ways_on(desktop: bool, elsewhere: bool) -> Vec<Adding> {
+pub(super) fn ways_on(
+    desktop: bool,
+    elsewhere: bool,
+    computer: Option<SharedString>,
+    local_label: &'static str,
+) -> Vec<Adding> {
     match (desktop, elsewhere) {
-        (false, _) => vec![Adding::Photos, Adding::Files],
+        (false, true) => {
+            vec![Adding::Photos, Adding::DeviceFiles(local_label), Adding::Computer(computer.unwrap_or_default())]
+        }
+        (false, false) => vec![Adding::Photos, Adding::Files],
         (true, false) => vec![Adding::Files, Adding::Folder],
-        (true, true) => vec![Adding::Files],
+        (true, true) => vec![Adding::Computer(computer.unwrap_or_default()), Adding::DeviceFiles(local_label)],
     }
 }
 
-fn add(desk: Desk, way: Adding) {
+fn add(desk: Desk, way: Adding, remote_files_open: Signal<bool>) {
     match way {
         Adding::Photos => desk.choose_attachment(AttachKind::Photos),
-        Adding::Files => desk.choose_attachment(AttachKind::Files),
+        Adding::Computer(_) => {
+            desk.current().browse_files(None, false, BrowseSort::Recent);
+            remote_files_open.set(true);
+        }
+        Adding::DeviceFiles(_) | Adding::Files => desk.choose_attachment(AttachKind::Files),
         Adding::Folder => desk.choose_attachment(AttachKind::Folder),
     }
 }
 
 fn along(thing: desk::Along) -> Along {
     let (key, name) = (thing.key().into(), thing.name());
-    let file = thing.0;
-    if file.is_dir() {
-        return Along::folder(key, name);
+    match thing.0 {
+        crate::drafts::DraftAttachment::Local(file) => {
+            if file.is_dir() {
+                return Along::folder(key, name);
+            }
+            let bytes = std::fs::metadata(&file).ok().map(|about| about.len());
+            let shown = if is_picture(&name) {
+                Shown::Picture(file.to_string_lossy().into_owned().into())
+            } else if is_video(&name) {
+                Shown::Video
+            } else {
+                Shown::File
+            };
+            Along::file(key, name, bytes, shown)
+        }
+        crate::drafts::DraftAttachment::Remote(remote) => {
+            if remote.is_dir {
+                return Along::remote_folder(key, name, &remote.host_name);
+            }
+            let shown = if is_video(&name) { Shown::Video } else { Shown::File };
+            Along::remote_file(key, name, remote.bytes, &remote.host_name, shown)
+        }
     }
-    let bytes = std::fs::metadata(&file).ok().map(|about| about.len());
-    let shown = if is_picture(&name) {
-        Shown::Picture(file.to_string_lossy().into_owned().into())
-    } else if is_video(&name) {
-        Shown::Video
-    } else {
-        Shown::File
-    };
-    Along::file(key, name, bytes, shown)
 }
 
 fn editing(desk: Desk) -> impl IntoElement {
@@ -879,12 +903,12 @@ fn phone_folders_subtitle(desk: Desk) -> Option<SharedString> {
     Some(summary.into())
 }
 
-fn phone_menu(desk: Desk) -> impl IntoElement {
+fn phone_menu(desk: Desk, remote_files_open: Signal<bool>) -> impl IntoElement {
     let host = move || desk.current();
     let folders_open = signal(false);
     let menu = PhoneComposerMenu {
         ways: move || ways_to_add(host()),
-        on_add: move |way| add(desk, way),
+        on_add: move |way| add(desk, way, remote_files_open),
         takers: move || agent_takers(desk),
         on_take: move |key: &SharedString| take_agent(desk, key),
         title: move || agent_menu_title(desk),
@@ -1867,15 +1891,42 @@ pub(super) fn bar(
                 }
             })),
         };
-        if phone {
-            built.build_capsule(Some(phone_menu(desk)), Some(phone_new_session_scope(desk)))
+        let remote_files_open = signal(false);
+        let remote_file_picker = RemoteFilePicker {
+            host_name: move || host().computer_name(),
+            connected: move || host().connected(),
+            listing: move || host().file_listing(),
+            on_browse: move |path, show_hidden, sort| host().browse_files(path, show_hidden, sort),
+            on_attach: move |picked: Vec<PickedRemoteFile>| {
+                let target = host();
+                let host_home = target.place().home().clone();
+                let host_name = target.computer_name();
+                let items = picked
+                    .into_iter()
+                    .map(|item| crate::drafts::RemoteAttachment {
+                        host: host_home.clone(),
+                        host_name: host_name.clone(),
+                        path: item.path,
+                        name: item.name,
+                        is_dir: item.is_dir,
+                        bytes: item.bytes,
+                    })
+                    .collect();
+                desk.attach_remote(items);
+            },
+            open: remote_files_open,
+        }
+        .build();
+        let composer_el = if phone {
+            built.build_capsule(Some(phone_menu(desk, remote_files_open)), Some(phone_new_session_scope(desk)))
         } else {
             built.build(
-                Some(add_menu(move || ways_to_add(host()), move |way| add(desk, way))),
+                Some(add_menu(move || ways_to_add(host()), move |way| add(desk, way, remote_files_open))),
                 Some(agent(desk)),
                 Some(scope(desk, gh)),
             )
-        }
+        };
+        view().child(composer_el).child(remote_file_picker).into_element()
     });
     view()
         .gap(px(if phone { 6.0 } else { 8.0 }))

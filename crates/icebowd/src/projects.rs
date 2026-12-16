@@ -1,7 +1,10 @@
-use std::path::{Path, PathBuf};
+use std::{
+    path::{Path, PathBuf},
+    time::UNIX_EPOCH,
+};
 
 use anyhow::{Result, bail};
-use icebow_proto::{FolderEntry, FolderListing};
+use icebow_proto::{BrowseSort, FileEntry, FileListing, FolderEntry, FolderListing};
 
 use crate::files;
 
@@ -154,6 +157,142 @@ pub(crate) fn places(projects: &[String]) -> FolderListing {
     FolderListing { at: None, up: None, folders: places, unreadable: None }
 }
 
+fn modified_ms(meta: &std::fs::Metadata) -> u64 {
+    meta.modified()
+        .ok()
+        .and_then(|at| at.duration_since(UNIX_EPOCH).ok())
+        .map_or(0, |dur| dur.as_millis().min(u64::MAX as u128) as u64)
+}
+
+fn file_entry(name: String, path: &Path, projects: &[String], group: &str) -> FileEntry {
+    let meta = std::fs::metadata(path).ok();
+    let is_dir = meta.as_ref().map_or_else(|| path.is_dir(), std::fs::Metadata::is_dir);
+    let bytes = if is_dir { 0 } else { meta.as_ref().map_or(0, std::fs::Metadata::len) };
+    let mtime = meta.as_ref().map_or(0, modified_ms);
+    let at = path.to_string_lossy().into_owned();
+    let repository = is_dir && path.join(".git").exists();
+    let project = is_dir && projects.contains(&at);
+    let hidden = name.starts_with('.') || name.starts_with('$');
+    FileEntry {
+        name,
+        path: at,
+        is_dir,
+        bytes,
+        modified_ms: mtime,
+        repository,
+        project,
+        hidden,
+        group: group.to_owned(),
+    }
+}
+
+pub(crate) fn browse_files(
+    path: &str,
+    projects: &[String],
+    show_hidden: bool,
+    sort: BrowseSort,
+) -> Result<FileListing> {
+    let folder = look(path)?;
+    let at = Some(folder.path.to_string_lossy().into_owned());
+    let up = folder.path.parent().map(|up| up.to_string_lossy().into_owned());
+    let read = match std::fs::read_dir(&folder.path) {
+        Ok(read) => read,
+        Err(why) if why.kind() == std::io::ErrorKind::PermissionDenied => {
+            let unreadable = if cfg!(target_os = "macos") {
+                "This Mac does not let Icebow look in this folder. Its owner can allow it on the Mac, in System \
+                 Settings, under Privacy & Security, Files & Folders."
+            } else {
+                "This computer does not let Icebow look in this folder."
+            };
+            return Ok(FileListing { at, up, entries: Vec::new(), unreadable: Some(unreadable.to_owned()) });
+        }
+        Err(why) => bail!("Icebow could not look in {}: {why}", folder.path.display()),
+    };
+    let mut entries: Vec<FileEntry> = read
+        .filter_map(|found| {
+            let found = found.ok()?;
+            let name = found.file_name().to_string_lossy().into_owned();
+            if name == "System Volume Information" || (!show_hidden && !kept(&name)) {
+                return None;
+            }
+            let path = found.path();
+            let meta = std::fs::metadata(&path).ok()?;
+            if !meta.is_dir() && !meta.is_file() {
+                return None;
+            }
+            let is_dir = meta.is_dir();
+            let bytes = if is_dir { 0 } else { meta.len() };
+            let mtime = modified_ms(&meta);
+            let at = path.to_string_lossy().into_owned();
+            let repository = is_dir && path.join(".git").exists();
+            let project = is_dir && projects.contains(&at);
+            let hidden = name.starts_with('.') || name.starts_with('$');
+            Some(FileEntry {
+                name,
+                path: at,
+                is_dir,
+                bytes,
+                modified_ms: mtime,
+                repository,
+                project,
+                hidden,
+                group: String::new(),
+            })
+        })
+        .collect();
+    match sort {
+        BrowseSort::Recent => {
+            entries.sort_by(|a, b| {
+                b.modified_ms.cmp(&a.modified_ms).then_with(|| a.name.to_lowercase().cmp(&b.name.to_lowercase()))
+            });
+        }
+        BrowseSort::Name => {
+            entries.sort_by(|a, b| {
+                (!a.is_dir).cmp(&(!b.is_dir)).then_with(|| a.name.to_lowercase().cmp(&b.name.to_lowercase()))
+            });
+        }
+    }
+    entries.truncate(MOST_LISTED);
+    Ok(FileListing { at, up, entries, unreadable: None })
+}
+
+pub(crate) fn file_places(session_folders: &[PathBuf], projects: &[String]) -> FileListing {
+    const QUICK_PLACES: [&str; 3] = ["Desktop", "Downloads", "Documents"];
+    let mut entries: Vec<FileEntry> = Vec::new();
+    let mut add = |name: String, path: &Path, group: &str| {
+        let canonical = path.canonicalize().map(plain).unwrap_or_else(|_| path.to_path_buf());
+        let at = canonical.to_string_lossy();
+        if canonical.is_dir() && !entries.iter().any(|entry| entry.path == at) {
+            entries.push(file_entry(name, &canonical, projects, group));
+        }
+    };
+    for folder in session_folders {
+        let name =
+            folder.file_name().map_or_else(|| folder.display().to_string(), |name| name.to_string_lossy().into_owned());
+        add(name, folder, "session");
+    }
+    if let Some(home) = canonical_home() {
+        for name in QUICK_PLACES {
+            let candidate = home.join(name);
+            if candidate.is_dir() {
+                add(name.to_owned(), &candidate, "place");
+            }
+        }
+        add("Home".to_owned(), &home, "place");
+    }
+    for project in projects {
+        let path = Path::new(project);
+        let name = path.file_name().map_or_else(|| project.clone(), |name| name.to_string_lossy().into_owned());
+        add(name, path, "project");
+    }
+    if cfg!(windows) {
+        for letter in 'A'..='Z' {
+            add(format!("{letter}:"), Path::new(&format!("{letter}:\\")), "drive");
+        }
+    }
+    FileListing { at: None, up: None, entries, unreadable: None }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -209,6 +348,42 @@ mod tests {
         assert!(look(here.join("note.txt").to_str().unwrap()).unwrap_err().to_string().contains("is a file"));
         assert!(look(here.join("gone").to_str().unwrap()).unwrap_err().to_string().starts_with("There is no folder"));
         assert!(look("relative/path").is_err());
+        std::fs::remove_dir_all(&here).unwrap();
+    }
+
+    #[test]
+    fn browse_files_lists_folders_and_files_with_hidden_toggle_and_sort() {
+        let here = std::env::temp_dir().join(format!("icebow-browse-files-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&here);
+        std::fs::create_dir_all(here.join("repo/.git")).unwrap();
+        std::fs::create_dir_all(here.join("docs")).unwrap();
+        std::fs::write(here.join("zeta.txt"), b"hello world").unwrap();
+        std::fs::write(here.join("alpha.png"), b"png").unwrap();
+        std::fs::write(here.join(".env"), b"SECRET=1").unwrap();
+
+        let root = plain(here.canonicalize().unwrap());
+        let repo_path = root.join("repo").to_string_lossy().into_owned();
+
+        // Name sort without hidden: folders first (alpha), then files (alpha), dotfiles omitted.
+        let by_name =
+            browse_files(root.to_str().unwrap(), std::slice::from_ref(&repo_path), false, BrowseSort::Name).unwrap();
+        let names: Vec<(&str, bool, u64)> =
+            by_name.entries.iter().map(|e| (e.name.as_str(), e.is_dir, e.bytes)).collect();
+        assert_eq!(names, [("docs", true, 0), ("repo", true, 0), ("alpha.png", false, 3), ("zeta.txt", false, 11)]);
+        assert!(by_name.entries[1].repository && by_name.entries[1].project);
+
+        // Hidden toggle reveals `.env`.
+        let with_hidden = browse_files(root.to_str().unwrap(), &[], true, BrowseSort::Name).unwrap();
+        assert!(with_hidden.entries.iter().any(|e| e.name == ".env" && e.hidden && !e.is_dir));
+
+        // Quick places puts session folders first, then places, then non-duplicate projects.
+        let quick = file_places(&[root.join("repo")], &[repo_path.clone(), root.join("docs").to_string_lossy().into()]);
+        assert!(quick.at.is_none());
+        assert_eq!(quick.entries[0].group, "session");
+        assert_eq!(quick.entries[0].path, repo_path);
+        assert!(quick.entries.iter().any(|e| e.group == "project" && e.name == "docs"));
+        assert_eq!(quick.entries.iter().filter(|e| e.path == repo_path).count(), 1);
+
         std::fs::remove_dir_all(&here).unwrap();
     }
 }

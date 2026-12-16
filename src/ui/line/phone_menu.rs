@@ -230,4 +230,20 @@ mod tests {
         assert_eq!(items[3].items[1].id, CONTEXT_MENU_ID);
         assert!(items[3].items[1].subtitle.as_deref().is_some_and(|s| s.starts_with("24%")));
     }
+
+    #[test]
+    fn phone_menu_attach_includes_remote_computer_row_with_style_a_labels() {
+        let ways = vec![Adding::Photos, Adding::DeviceFiles("On this iPhone"), Adding::Computer("RockyMac".into())];
+        let items = phone_menu_items(&ways, &[], "For this session", &[], None, None);
+        assert_eq!(items.len(), 1);
+        assert_eq!(items[0].label, "Attach");
+        let attach = &items[0].items;
+        assert_eq!(attach.len(), 3);
+        assert_eq!(attach[0].label, "Photos and videos");
+        assert_eq!(attach[1].label, "On this iPhone");
+        assert_eq!(attach[2].label, "From RockyMac\u{2026}");
+        assert_eq!(attach[2].icon.as_deref(), Some("desktopcomputer"));
+        assert_eq!(added(&ways, &attach[1].id), Some(Adding::DeviceFiles("On this iPhone")));
+        assert_eq!(added(&ways, &attach[2].id), Some(Adding::Computer("RockyMac".into())));
+    }
 }
