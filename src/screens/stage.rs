@@ -475,7 +475,8 @@ fn fill_button(stage: Stage, focusable: impl Fn() -> bool + Copy + 'static) -> i
     let is_full = computed(move || stage.is_full());
     dynamic(move || {
         let full = is_full.get();
-        let (glyph, name) = if full { (Icon::Shrink, "Back to a window") } else { (Icon::Expand, "Fill the window") };
+        let (glyph, name) =
+            if full { (Icon::StageDock, "Back to a window") } else { (Icon::StageExpand, "Fill the window") };
         untracked(|| {
             tool(glyph, name).on_press(move || stage.toggle_full()).nav_focus_scoped_when(
                 NavZone::Stage,

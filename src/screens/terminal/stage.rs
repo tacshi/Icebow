@@ -588,7 +588,7 @@ fn pane(
                     },
                     extra_tools: None,
                     can_split: Rc::new(move || shells.can_open_shell()),
-                    can_close: Rc::new(move || !is_agent()),
+                    can_close: Rc::new(move || !is_agent() && is_split_memo.get()),
                     is_floating: Rc::new(move || is_floating_memo.get()),
                     can_float: Rc::new(move || can_float_memo.get() && !is_agent()),
                     can_zoom: Rc::new(move || can_zoom_memo.get()),
