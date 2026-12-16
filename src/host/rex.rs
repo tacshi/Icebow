@@ -1153,6 +1153,11 @@ impl Host {
     }
 
     #[cfg(test)]
+    pub(crate) fn rex_test_write(&self, key: &(String, String, String), bytes: &[u8]) -> bool {
+        self.rex_feed.with(|feed| feed.test_write(key, bytes))
+    }
+
+    #[cfg(test)]
     pub(crate) fn rex_viewport_size_for(&self, key: &(String, String, String)) -> Option<(u16, u16)> {
         self.rex_feed.with(|feed| feed.viewport_size_for(key))
     }

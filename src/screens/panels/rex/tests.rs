@@ -3218,6 +3218,133 @@ fn desktop_dragging_split_divider_reflows_both_terminals() -> Result<(), Box<dyn
 }
 
 #[test]
+fn desktop_dragging_split_divider_does_not_reframe_terminal_rows() -> Result<(), Box<dyn std::error::Error>> {
+    use std::sync::{
+        Arc,
+        atomic::{AtomicUsize, Ordering},
+    };
+
+    use alton_proto::{RexLayoutNode, RexSplitDirection, RexWindowInfo};
+    use nsh_core::{
+        geometry::{Point, Points},
+        keymap::When,
+        platform::{Idiom, Os},
+    };
+    use nsh_engine::{EngineConfig, Root};
+    use nsh_testing::{DragOptions, Headless};
+
+    use crate::desk::Desk;
+
+    #[component]
+    fn DesktopSplitDragBench() -> impl IntoElement {
+        nsh_core::element::desktop::window().id("main").open(true).content(bench_content)
+    }
+
+    fn bench_content() -> impl IntoElement {
+        let root = std::env::temp_dir().join(format!("alton-rex-split-bench-{}", std::process::id()));
+        let home = root.join("mac");
+        let _ = std::fs::create_dir_all(&home);
+        let desk = Desk::test_with_homes(std::slice::from_ref(&home));
+        let host = untracked(|| desk.hosts())[0];
+        let rex_open = super::Open::new();
+
+        let mut snap = sample_snapshot();
+        snap.hosts[0].sessions[0].windows = vec![RexWindowInfo {
+            window_id: "win:1".into(),
+            label: "split".into(),
+            focused_block_id: Some("block:idle".into()),
+            zoomed_block_id: None,
+            layout: Some(RexLayoutNode::Split {
+                split_id: "split:1".into(),
+                direction: RexSplitDirection::Horizontal,
+                ratio: 0.5,
+                before: Box::new(RexLayoutNode::Block { block_id: "block:idle".into() }),
+                after: Box::new(RexLayoutNode::Block { block_id: "block:working".into() }),
+            }),
+            block_ids: vec!["block:idle".into(), "block:working".into()],
+            floating_layers: Vec::new(),
+        }];
+        host.rex_list().set(Some(snap));
+        rex_open.pick(
+            desk,
+            host,
+            RexTarget {
+                host_id: "studio".into(),
+                host_label: "Studio".into(),
+                session_id: "sess:1".into(),
+                session_label: "main".into(),
+                block_id: "block:idle".into(),
+                block_label: "shell".into(),
+            },
+        );
+
+        let filled = signal(SharedString::from("filled:no"));
+        let opts = KeyOptions { over_focused: true.into(), when: When::Always, ..KeyOptions::default() };
+        on_key_with("f7", opts, move |_| {
+            let mut bytes = Vec::new();
+            for i in 0..400 {
+                bytes.extend_from_slice(
+                    format!(
+                        "\x1b[3{}m{i:04}\x1b[0m drwxr-xr-x  12 rocky staff  384 Dec 16 09:{:02} \x1b[1;34msrc/screens/panels/rex/split\x1b[0m some more text to fill the row out\r\n",
+                        i % 7 + 1,
+                        i % 60
+                    )
+                    .as_bytes(),
+                );
+            }
+            let a = host.rex_test_write(&("studio".into(), "sess:1".into(), "block:idle".into()), &bytes);
+            let b = host.rex_test_write(&("studio".into(), "sess:1".into(), "block:working".into()), &bytes);
+            filled.set(format!("filled:{a}{b}").into());
+        });
+
+        let dir_to_clean = root;
+        cleanup(move || {
+            host.end();
+            let _ = std::fs::remove_dir_all(&dir_to_clean);
+        });
+
+        view()
+            .flex_1()
+            .min_w(px(0.0))
+            .min_h(px(0.0))
+            .child(text(move || filled.get()).test_id("bench-filled"))
+            .child(super::main_view(desk, rex_open))
+    }
+
+    let mut cfg = EngineConfig::new(Root::of::<DesktopSplitDragBench>());
+    cfg.environment.os = Os::MacOs;
+    cfg.environment.idiom = Idiom::Desktop;
+    cfg.viewport = nsh_core::Size::new(Points(1600.0), Points(1000.0));
+    cfg.content_culling = true;
+    let mut app = Headless::start(cfg).map_err(|e| e.to_string())?;
+    app.wait_for("id:rex-split-divider")?;
+    app.wait_for("id:rex-terminal-block:idle")?;
+    app.wait_for("id:rex-terminal-block:working")?;
+    app.wait(std::time::Duration::from_millis(300))?;
+    app.press_keys(&["f7"])?;
+    app.wait_for("text:filled:truetrue")?;
+    app.wait(std::time::Duration::from_millis(300))?;
+
+    let frames = Arc::new(AtomicUsize::new(0));
+    let sink = frames.clone();
+    app.observe(move |_step, batch| {
+        let n = batch.items.iter().filter(|item| matches!(item, nsh_core::MountItem::Frame { .. })).count();
+        sink.fetch_add(n, Ordering::Relaxed);
+    });
+
+    // 400pt is 40 pointer moves. The pane boxes, headers and divider move each time, but the
+    // terminals (hundreds of row views each) must hold still until the drag ends.
+    app.drag_and_hold("id:rex-split-divider", Point::new(Points(-400.0), Points(0.0)), DragOptions::default())?;
+    let during = frames.swap(0, Ordering::Relaxed);
+    app.drop_held()?;
+    app.wait(std::time::Duration::from_millis(300))?;
+    let after = frames.swap(0, Ordering::Relaxed);
+    assert!(during < 40 * 30, "dragging the divider re-framed {during} views (terminal rows re-laid out every move)");
+    assert!(after > 200, "releasing the divider must re-fit the terminals' rows once, re-framed only {after}");
+    Ok(())
+}
+
+#[test]
 fn ipad_dragging_split_divider_stays_smooth_across_stale_list_refreshes() -> Result<(), Box<dyn std::error::Error>> {
     use alton_proto::{RexLayoutNode, RexSplitDirection, RexWindowInfo};
     use nsh_core::{
