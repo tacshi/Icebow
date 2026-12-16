@@ -37,11 +37,12 @@ pub struct PageBar {
     title_view: Option<PageTitle>,
     lead: Option<BarButton>,
     trail: Vec<BarButton>,
+    animation: Option<ScreenAnimation>,
 }
 
 impl PageBar {
     pub fn new(title: impl Fn() -> SharedString + 'static) -> Self {
-        Self { title: Box::new(title), title_view: None, lead: None, trail: Vec::new() }
+        Self { title: Box::new(title), title_view: None, lead: None, trail: Vec::new(), animation: None }
     }
 
     /// A `BarTitle` (including loading/away badges) paired with a quiet single-line subtitle
@@ -55,6 +56,7 @@ impl PageBar {
             title_view: Some(PageTitle::WithSubtitle(title, subtitle)),
             lead: None,
             trail: Vec::new(),
+            animation: None,
         }
     }
 
@@ -65,6 +67,7 @@ impl PageBar {
             title_view: Some(PageTitle::Plain(title)),
             lead: None,
             trail: Vec::new(),
+            animation: None,
         }
     }
 
@@ -81,8 +84,13 @@ impl PageBar {
         Self { trail: buttons.into_iter().collect(), ..self }
     }
 
+    /// Transition animation used when this page enters and leaves its navigation stack.
+    pub fn animation(self, animation: ScreenAnimation) -> Self {
+        Self { animation: Some(animation), ..self }
+    }
+
     fn over(self, page: NavPage, page_width: Signal<f32>) -> NavPage {
-        let Self { title, title_view, lead, trail } = self;
+        let Self { title, title_view, lead, trail, animation } = self;
         let (squeezed, ground) = (squeezed(), tokens::page());
         let trail_for_budget = trail.clone();
         let budget = computed(move || {
@@ -110,6 +118,10 @@ impl PageBar {
                 s.bg(ground).text_color(|| theme().foreground).tint_color(|| theme().foreground)
             })
             .header_shadow_visible(false);
+        let page = match animation {
+            Some(animation) => page.animation(animation),
+            None => page,
+        };
         let page = match title_view {
             Some(PageTitle::Plain(title)) => page.header_title(
                 bar_label(title, Type::Title, || false)
@@ -293,6 +305,7 @@ where
         .max_w(px(NOTICE))
         .items_center()
         .gap_2p5()
+        .role(AccessibilityRole::Status)
         .test_id("connecting-notice")
         .child(status::muted_ring(22.0))
         .child(
@@ -325,7 +338,7 @@ fn middle(content: View) -> View {
         .pt_8()
         .style_with(move |s| s.pb(px(32.0 + room())))
         .child(content.bind_motion(&arrives));
-    view().flex_1().child(scrolling().child(middle))
+    view().flex_1().child(scrolling().fading_edge_length(touch_bottom_fade).child(middle))
 }
 
 pub fn home<M>(title: impl IntoReactive<SharedString>, recent: impl IntoChild<M>) -> View {
@@ -444,6 +457,8 @@ pub fn toast(content: impl IntoReactive<SharedString>) -> View {
             .border_color(|| theme().border)
             .bg(|| theme().card)
             .shadow_sm()
+            .accessible(true)
+            .role(AccessibilityRole::Status)
             .child(label(content, Type::Meta).number_of_lines(2).text_color(|| theme().muted_foreground)),
     )
 }

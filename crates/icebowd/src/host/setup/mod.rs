@@ -1146,8 +1146,9 @@ impl Setup {
         routing::choose_failover(&offers, &order, failed_choice, failed_name, tried, &load)
     }
 
+    /// Whether Guardian auto-review is enabled on this host (on by default).
     pub(super) fn guardian(&self) -> bool {
-        self.setting(GUARDIAN).is_some_and(|v| v == "true" || v == "1" || v == "on")
+        self.setting(GUARDIAN).is_none_or(|v| v != "false" && v != "0" && v != "off")
     }
 
     pub(super) fn keep_awake(&self) -> KeepAwake {
@@ -1599,11 +1600,13 @@ impl Setup {
             bail!("A host's settings are changed on the host's own screen.")
         }
         if key == GUARDIAN {
-            return match value {
-                "true" | "1" | "on" => self.set_setting(GUARDIAN, "true"),
-                "false" | "0" | "off" | "" => self.unset_setting(GUARDIAN),
+            match value {
+                "true" | "1" | "on" => self.unset_setting(GUARDIAN)?,
+                "false" | "0" | "off" | "" => self.set_setting(GUARDIAN, "false")?,
                 other => bail!("Guardian must be on or off, not {other}."),
-            };
+            }
+            self.tell(Change::Settings);
+            return Ok(());
         }
         if let Some(id) = key.strip_prefix(AGENT_SOURCE) {
             if !self.agents.knows(id) {

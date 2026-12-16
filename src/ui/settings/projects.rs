@@ -26,6 +26,7 @@ pub struct Listing {
     pub up: Option<SharedString>,
     pub folders: Vec<Folder>,
     pub unreadable: Option<SharedString>,
+    pub not_project: bool,
 }
 
 #[derive(Clone, Copy)]
@@ -48,6 +49,7 @@ impl From<icebow_proto::FolderListing> for Listing {
             up: said.up.map(Into::into),
             folders: said.folders.into_iter().map(folder).collect(),
             unreadable: said.unreadable.map(Into::into),
+            not_project: said.not_project,
         }
     }
 }
@@ -64,8 +66,18 @@ where
     Take: Fn(SharedString) + Copy + 'static,
 {
     pub fn build(self, on_leave: impl Fn() + Copy + 'static) -> View {
+        self.build_with(on_leave, true)
+    }
+
+    pub fn build_any(self, on_leave: impl Fn() + Copy + 'static) -> View {
+        self.build_with(on_leave, false)
+    }
+
+    fn build_with(self, on_leave: impl Fn() + Copy + 'static, projects_only: bool) -> View {
         let Self { listing, on_open, on_take } = self;
         let at = move || listing().and_then(|listing| listing.at);
+        let can_take =
+            move || listing().is_some_and(|listing| listing.at.is_some() && (!projects_only || !listing.not_project));
         let back = move || match listing() {
             Some(Listing { at: Some(_), up, .. }) => on_open(up),
             Some(Listing { at: None, .. }) | None => on_leave(),
@@ -126,46 +138,37 @@ where
                     .into_element()
             }
         });
-        let take = when(
-            move || at().is_some(),
-            move || {
-                let says = move || {
-                    let already = listing().is_some_and(|listing| {
-                        let at = listing.at.clone();
-                        listing.up.is_some()
-                            && at.is_some_and(|at| listing.folders.iter().any(|f| f.path == at && f.project))
-                    });
-                    SharedString::from(if already {
-                        "Add it again".to_owned()
-                    } else {
-                        format!("Add {}", at().map(|at| named(&at)).unwrap_or_default())
+        let take = when(can_take, move || {
+            let says = move || {
+                let already = listing().is_some_and(|listing| {
+                    let at = listing.at.clone();
+                    listing.up.is_some()
+                        && at.is_some_and(|at| listing.folders.iter().any(|f| f.path == at && f.project))
+                });
+                SharedString::from(if already {
+                    "Add it again".to_owned()
+                } else {
+                    format!("Add {}", at().map(|at| named(&at)).unwrap_or_default())
+                })
+            };
+            view().pt_1().child(
+                button(Variant::Primary, Size::Md, says)
+                    .max_w(relative(1.0))
+                    .on_press(move || {
+                        if let Some(at) = at() {
+                            on_take(at);
+                            on_leave();
+                        }
                     })
-                };
-                view().pt_1().child(
-                    button(Variant::Primary, Size::Md, says)
-                        .max_w(relative(1.0))
-                        .on_press(move || {
-                            if let Some(at) = at() {
-                                on_take(at);
-                                on_leave();
-                            }
-                        })
-                        .nav_focus_ring_in_scope_when(
-                            3,
-                            10,
-                            false,
-                            move || at().is_some(),
-                            move || {
-                                if let Some(at) = at() {
-                                    on_take(at);
-                                    on_leave();
-                                }
-                                true
-                            },
-                        ),
-                )
-            },
-        );
+                    .nav_focus_ring_in_scope_when(3, 10, false, can_take, move || {
+                        if let Some(at) = at() {
+                            on_take(at);
+                            on_leave();
+                        }
+                        true
+                    }),
+            )
+        });
         view().gap_1().child(top).child(body).child(take)
     }
 }

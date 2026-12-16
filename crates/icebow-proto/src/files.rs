@@ -66,6 +66,9 @@ pub struct FolderListing {
     pub folders: Vec<FolderEntry>,
     #[serde(default)]
     pub unreadable: Option<String>,
+    /// Whether `at` cannot be added as a project (for example a drive root, home folder, or `.git`).
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub not_project: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]

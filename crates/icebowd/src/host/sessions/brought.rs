@@ -233,7 +233,7 @@ impl Sessions {
     /// user's own non-hidden folders under home (e.g. `/tmp/...` or `~/.xxx/...`).
     fn make_project(&self, folder: &Path) {
         let Some(home) = apps_home() else { return };
-        let Ok(found) = projects::look(&folder.to_string_lossy()) else { return };
+        let Ok(found) = projects::look_project(&folder.to_string_lossy()) else { return };
         if !should_make_project(folder, &found.path, &home) {
             return;
         }

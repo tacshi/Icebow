@@ -529,17 +529,24 @@ fn made_places_does_not_touch_disk_and_resolve_skips_git_slug_when_unneeded() {
         ..raw[0].clone()
     };
     let resolved = with_links
+        .clone()
         .resolve(
             |_| true,
             |_| {
                 slug_calls += 1;
-                Some("acme/demo".into())
+                Some("Acme/Demo".into())
             },
         )
         .unwrap();
     assert_eq!(slug_calls, 1);
     assert_eq!(resolved.merged_prs, vec![(10, "aaa".into()), (14, "ddd".into())]);
     assert_eq!(resolved.open_prs, vec![(12, "ccc".into())]);
+
+    // When the local remote has no GitHub slug (e.g. local bare remote or custom SSH host alias),
+    // repo-qualified links are kept so downstream commit-SHA matching can still detect landed work.
+    let resolved_no_slug = with_links.resolve(|_| true, |_| None).unwrap();
+    assert_eq!(resolved_no_slug.merged_prs, vec![(10, "aaa".into()), (11, "bbb".into()), (14, "ddd".into())]);
+    assert_eq!(resolved_no_slug.open_prs, vec![(12, "ccc".into())]);
 
     let _ = std::fs::remove_dir_all(&folder);
 }

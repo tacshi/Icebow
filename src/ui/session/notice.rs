@@ -498,6 +498,7 @@ pub(super) fn automated_card(
                 .py_0p5()
                 .rounded_full()
                 .bg(move || badge_bg(tone()))
+                .role(AccessibilityRole::Status)
                 .child(view().size(px(5.0)).rounded_full().bg(move || accent_color(tone())))
                 .child(
                     label(move || badge().unwrap_or_default(), Type::Micro)

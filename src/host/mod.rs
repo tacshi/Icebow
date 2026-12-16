@@ -1481,6 +1481,10 @@ impl Host {
         self.sessions.get()
     }
 
+    pub(crate) fn with_sessions<R>(&self, f: impl FnOnce(&[SessionSummary]) -> R) -> R {
+        self.sessions.with(|sessions| f(sessions))
+    }
+
     pub(crate) fn has_sessions(&self) -> bool {
         self.sessions.with(|sessions| !sessions.is_empty())
     }

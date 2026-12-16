@@ -889,17 +889,19 @@ pub(super) fn body(
         ghost_x: animated_value(0.0_f32),
         ghost_y: animated_value(0.0_f32),
     };
-    {
-        let opts = KeyOptions { over_focused: true.into(), when: When::Always, ..KeyOptions::default() };
-        on_key_with("escape", opts, move |_| {
-            if pane_drag.session.with_untracked(Option::is_some) || pane_drag.target.with_untracked(Option::is_some) {
-                batch(|| {
-                    pane_drag.session.set(None);
-                    pane_drag.target.set(None);
+    effect(move || {
+        if pane_drag.session.with(Option::is_some) || pane_drag.target.with(Option::is_some) {
+            untracked(|| {
+                let opts = KeyOptions { over_focused: true.into(), when: When::Always, ..KeyOptions::default() };
+                on_key_with("escape", opts, move |_| {
+                    batch(|| {
+                        pane_drag.session.set(None);
+                        pane_drag.target.set(None);
+                    });
                 });
-            }
-        });
-    }
+            });
+        }
+    });
 
     let shared_keys = keys::TerminalKeys::current();
     let modifiers = shared_keys.map_or_else(|| signal(keys::Modifiers::default()), keys::TerminalKeys::modifiers);

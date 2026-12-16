@@ -13,7 +13,7 @@ use crate::{
 
 use super::{
     detail::{format_state, issue_tone, item_detail_view, pr_glyph_tone, quiet},
-    state::{DetailMode, Open, fetch_detail, lookup_detail, project_name, project_repo_slug},
+    state::{DetailMode, Open, fetch_detail, lookup_detail, project_name, project_repo_slug, refresh_detail_quietly},
 };
 
 pub(super) fn stage_surface_title(kind: GitHubKind, number: u64) -> SharedString {
@@ -221,9 +221,14 @@ impl Surface for GitHubSurface {
         });
         let loading = computed(move || item.get().is_some_and(|item| item.host.github().with(|g| g.detail_loading)));
         let mode = DetailMode::Stage(self.desk, ctx);
+        // When the surface re-mounts after being hidden (e.g. switching back from another Stage
+        // tab), quietly freshen the cached PR/issue from GitHub if no load is already in flight.
+        if let Some(current) = untracked(|| stage.opened_github_item()) {
+            refresh_detail_quietly(current.host, current.project, current.kind, current.number);
+        }
         let content = dynamic(move || {
             let Some(item) = item.get() else { return quiet("") };
-            item_detail_view(item.host, mode, item.project, item.kind, item.number, detail.get(), loading)
+            item_detail_view(item.host, mode, item.project, item.kind, item.number, detail, loading)
         });
         view().flex_1().min_h(px(0.0)).test_id("gh-detail").child(content).into_element()
     }

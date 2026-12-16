@@ -3,7 +3,11 @@
 //! cleanly into the session's reply quotes.
 
 use icebow_proto::Quote;
-use nsh_base::{DiffLineRange, DiffSide};
+use nsh_base::{DiffDecoration, DiffFile, DiffLine, DiffLineRange, DiffSide, DiffViewApi, EditorPosition, EditorRange};
+use nsh_core::{
+    element::{Style, StyleRefinement},
+    prelude::{AdaptiveColor, Styled},
+};
 
 const MAX_EXCERPT_LINES: usize = 12;
 
@@ -26,6 +30,16 @@ pub(super) struct PatchIndex {
 pub(super) struct Selection {
     pub label: String,
     pub excerpt: String,
+}
+
+/// Resolved 1-based file and line span for a [`DiffLineRange`], clamped to the first file.
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct ResolvedRange {
+    file: String,
+    side: DiffSide,
+    start_line: u64,
+    end_line: u64,
+    clamped_end: u32,
 }
 
 impl PatchIndex {
@@ -92,11 +106,15 @@ impl PatchIndex {
         index
     }
 
-    pub(super) fn describe(&self, range: DiffLineRange) -> Option<Selection> {
-        let side = match range.side {
+    fn side(&self, side: DiffSide) -> &[MappedLine] {
+        match side {
             DiffSide::Old => &self.old,
             DiffSide::New => &self.new,
-        };
+        }
+    }
+
+    fn resolve(&self, range: DiffLineRange) -> Option<ResolvedRange> {
+        let side = self.side(range.side);
         if side.is_empty() {
             return None;
         }
@@ -105,28 +123,58 @@ impl PatchIndex {
         let (lo, hi) = (start.min(end), start.max(end));
         let first = &side[lo];
         // Clamp to lines belonging to the first selected file so cross-file drags stay clean.
-        let matching: Vec<&MappedLine> = side[lo..=hi].iter().take_while(|line| line.file == first.file).collect();
-        let last = matching.last()?;
-        let side_tag = if range.side == DiffSide::Old { " (before)" } else { "" };
-        let line_ref = if first.number == last.number {
-            format!("L{}", first.number)
-        } else {
-            format!("L{}-L{}", first.number, last.number)
-        };
-        let label = if first.file.is_empty() {
-            format!("{line_ref}{side_tag}")
-        } else {
-            format!("{}:{line_ref}{side_tag}", first.file)
-        };
-        let mut excerpt_lines: Vec<&str> = matching.iter().take(MAX_EXCERPT_LINES).map(|l| l.text.as_str()).collect();
-        if matching.len() > MAX_EXCERPT_LINES {
-            excerpt_lines.push("...");
+        let mut last_idx = lo;
+        for (offset, line) in side[lo..=hi].iter().enumerate() {
+            if line.file != first.file {
+                break;
+            }
+            last_idx = lo + offset;
         }
-        Some(Selection { label, excerpt: excerpt_lines.join("\n") })
+        let last = &side[last_idx];
+        Some(ResolvedRange {
+            file: first.file.clone(),
+            side: range.side,
+            start_line: first.number.min(last.number) as u64,
+            end_line: first.number.max(last.number) as u64,
+            clamped_end: last_idx as u32,
+        })
     }
 
-    pub(super) fn quote(&self, range: DiffLineRange, comment: &str) -> Quote {
-        match self.describe(range) {
+    fn excerpt(&self, side: DiffSide, start: u32, end: u32) -> String {
+        let lines = self.side(side);
+        if lines.is_empty() {
+            return String::new();
+        }
+        let lo = (start as usize).min(lines.len() - 1);
+        let hi = (end as usize).min(lines.len() - 1);
+        let (lo, hi) = (lo.min(hi), lo.max(hi));
+        let slice = &lines[lo..=hi];
+        let mut excerpt_lines: Vec<&str> = slice.iter().take(MAX_EXCERPT_LINES).map(|l| l.text.as_str()).collect();
+        if slice.len() > MAX_EXCERPT_LINES {
+            excerpt_lines.push("...");
+        }
+        excerpt_lines.join("\n")
+    }
+
+    pub(super) fn describe(&self, range: DiffLineRange, api: Option<&DiffViewApi>) -> Option<Selection> {
+        let resolved = api.and_then(|a| resolve_with_api(a, range)).or_else(|| self.resolve(range))?;
+        let side_tag = if resolved.side == DiffSide::Old { " (before)" } else { "" };
+        let line_ref = if resolved.start_line == resolved.end_line {
+            format!("L{}", resolved.start_line)
+        } else {
+            format!("L{}-L{}", resolved.start_line, resolved.end_line)
+        };
+        let label = if resolved.file.is_empty() {
+            format!("{line_ref}{side_tag}")
+        } else {
+            format!("{}:{line_ref}{side_tag}", resolved.file)
+        };
+        let excerpt = self.excerpt(range.side, range.start.min(range.end), resolved.clamped_end);
+        Some(Selection { label, excerpt })
+    }
+
+    pub(super) fn quote(&self, range: DiffLineRange, comment: &str, api: Option<&DiffViewApi>) -> Quote {
+        match self.describe(range, api) {
             Some(sel) => {
                 let words =
                     if sel.excerpt.trim().is_empty() { sel.label } else { format!("{}\n{}", sel.label, sel.excerpt) };
@@ -140,6 +188,74 @@ impl PatchIndex {
             }
         }
     }
+}
+
+/// Builds native [`DiffDecoration`] highlights for the active inline comment range, clamped to the
+/// first selected file when a drag crosses a file boundary.
+pub(super) fn comment_decorations(
+    range: Option<DiffLineRange>,
+    index: &PatchIndex,
+    api: Option<&DiffViewApi>,
+    bg: AdaptiveColor,
+) -> Vec<DiffDecoration> {
+    let Some(range) = range else {
+        return Vec::new();
+    };
+    let Some(resolved) = api.and_then(|a| resolve_with_api(a, range)).or_else(|| index.resolve(range)) else {
+        return Vec::new();
+    };
+    decorations_for_resolved(&resolved, bg)
+}
+
+fn resolve_with_api(api: &DiffViewApi, range: DiffLineRange) -> Option<ResolvedRange> {
+    let files = api.files();
+    resolve_from_lines(range, |side, line| api.line_info(side, line), &files)
+}
+
+fn resolve_from_lines(
+    range: DiffLineRange,
+    mut line_info: impl FnMut(DiffSide, u32) -> Option<DiffLine>,
+    files: &[DiffFile],
+) -> Option<ResolvedRange> {
+    let lo = range.start.min(range.end);
+    let hi = range.start.max(range.end);
+    let first = line_info(range.side, lo)?;
+    let mut last = first;
+    if lo < hi {
+        for idx in (lo + 1)..=hi {
+            let Some(info) = line_info(range.side, idx) else {
+                break;
+            };
+            if info.file != first.file {
+                break;
+            }
+            last = info;
+        }
+    }
+    let file = first
+        .file
+        .and_then(|idx| files.get(idx as usize).or_else(|| files.iter().find(|f| f.index == idx)))
+        .map(|f| f.path.to_string())
+        .unwrap_or_default();
+    Some(ResolvedRange {
+        file,
+        side: range.side,
+        start_line: first.number.min(last.number),
+        end_line: first.number.max(last.number),
+        clamped_end: last.line,
+    })
+}
+
+fn decorations_for_resolved(resolved: &ResolvedRange, bg: AdaptiveColor) -> Vec<DiffDecoration> {
+    let start_line = u32::try_from(resolved.start_line.saturating_sub(1)).unwrap_or(u32::MAX);
+    let end_line = u32::try_from(resolved.end_line.saturating_sub(1)).unwrap_or(u32::MAX);
+    let editor_range = EditorRange::new(EditorPosition::new(start_line, 0), EditorPosition::new(end_line, u32::MAX));
+    let mut dec =
+        DiffDecoration::new(resolved.side, editor_range).line_style(Style::from(StyleRefinement::default().bg(bg)));
+    if !resolved.file.is_empty() {
+        dec = dec.path(resolved.file.clone());
+    }
+    vec![dec]
 }
 
 fn strip_diff_prefix<'a>(raw: &'a str, prefix: &str) -> &'a str {
@@ -165,6 +281,8 @@ fn parse_hunk_header(line: &str) -> Option<(usize, usize)> {
 
 #[cfg(test)]
 mod tests {
+    use nsh_core::{color::rgb, element::SharedString};
+
     use super::*;
 
     const SAMPLE: &str = "\
@@ -185,40 +303,106 @@ diff --git a/src/b.rs b/src/b.rs
 +pub fn gamma() {}
 ";
 
+    fn line_range(side: DiffSide, start: u32, end: u32) -> DiffLineRange {
+        let mut range = DiffLineRange::default();
+        range.side = side;
+        range.start = start;
+        range.end = end;
+        range
+    }
+
     #[test]
     fn maps_single_lines_ranges_old_side_and_second_file() {
         let index = PatchIndex::parse(SAMPLE);
 
-        let mut single = DiffLineRange::default();
-        single.side = DiffSide::New;
-        single.start = 1;
-        single.end = 1;
-        let sel = index.describe(single).unwrap();
+        let sel = index.describe(line_range(DiffSide::New, 1, 1), None).unwrap();
         assert_eq!(sel.label, "src/a.rs:L11");
         assert_eq!(sel.excerpt, "let y = 3;");
 
-        let mut multi = DiffLineRange::default();
-        multi.side = DiffSide::New;
-        multi.start = 1;
-        multi.end = 2;
-        let quote = index.quote(multi, "Rename z to total");
+        let quote = index.quote(line_range(DiffSide::New, 1, 2), "Rename z to total", None);
         assert_eq!(quote.words, "src/a.rs:L11-L12\nlet y = 3;\nlet z = 4;");
         assert_eq!(quote.reply, "Rename z to total");
 
-        let mut old = DiffLineRange::default();
-        old.side = DiffSide::Old;
-        old.start = 1;
-        old.end = 1;
-        let sel_old = index.describe(old).unwrap();
+        let sel_old = index.describe(line_range(DiffSide::Old, 1, 1), None).unwrap();
         assert_eq!(sel_old.label, "src/a.rs:L11 (before)");
         assert_eq!(sel_old.excerpt, "let y = 2;");
 
-        let mut second_file = DiffLineRange::default();
-        second_file.side = DiffSide::New;
-        second_file.start = 4;
-        second_file.end = 5;
-        let sel_b = index.describe(second_file).unwrap();
+        let sel_b = index.describe(line_range(DiffSide::New, 4, 5), None).unwrap();
         assert_eq!(sel_b.label, "src/b.rs:L1-L2");
         assert_eq!(sel_b.excerpt, "pub fn beta() {}\npub fn gamma() {}");
+    }
+
+    #[test]
+    fn comment_decorations_maps_single_multi_old_and_cross_file_ranges() {
+        let index = PatchIndex::parse(SAMPLE);
+        let bg = AdaptiveColor::new(rgb(0xEEEEF0), rgb(0x2C2C2E));
+        let expected_style = Style::from(StyleRefinement::default().bg(bg));
+
+        assert!(comment_decorations(None, &index, None, bg).is_empty());
+
+        let single = comment_decorations(Some(line_range(DiffSide::New, 1, 1)), &index, None, bg);
+        assert_eq!(single.len(), 1);
+        assert_eq!(single[0].side, DiffSide::New);
+        assert_eq!(single[0].path, Some(SharedString::from("src/a.rs")));
+        assert_eq!(single[0].range, EditorRange::new(EditorPosition::new(10, 0), EditorPosition::new(10, u32::MAX)));
+        assert_eq!(single[0].line_style.as_ref(), Some(&expected_style));
+
+        let multi = comment_decorations(Some(line_range(DiffSide::New, 1, 2)), &index, None, bg);
+        assert_eq!(multi.len(), 1);
+        assert_eq!(multi[0].side, DiffSide::New);
+        assert_eq!(multi[0].path, Some(SharedString::from("src/a.rs")));
+        assert_eq!(multi[0].range, EditorRange::new(EditorPosition::new(10, 0), EditorPosition::new(11, u32::MAX)));
+
+        let old = comment_decorations(Some(line_range(DiffSide::Old, 1, 1)), &index, None, bg);
+        assert_eq!(old.len(), 1);
+        assert_eq!(old[0].side, DiffSide::Old);
+        assert_eq!(old[0].path, Some(SharedString::from("src/a.rs")));
+        assert_eq!(old[0].range, EditorRange::new(EditorPosition::new(10, 0), EditorPosition::new(10, u32::MAX)));
+
+        // Cross-file selection (src/a.rs lines 12-13 into src/b.rs lines 1-2) clamps to src/a.rs.
+        let cross = comment_decorations(Some(line_range(DiffSide::New, 2, 5)), &index, None, bg);
+        assert_eq!(cross.len(), 1);
+        assert_eq!(cross[0].side, DiffSide::New);
+        assert_eq!(cross[0].path, Some(SharedString::from("src/a.rs")));
+        assert_eq!(cross[0].range, EditorRange::new(EditorPosition::new(11, 0), EditorPosition::new(12, u32::MAX)));
+    }
+
+    #[test]
+    fn resolve_from_lines_uses_native_diff_line_and_file_metadata_and_clamps_cross_file() {
+        let mut file_a = DiffFile::default();
+        file_a.index = 0;
+        file_a.path = SharedString::from("src/a.rs");
+        let mut file_b = DiffFile::default();
+        file_b.index = 1;
+        file_b.path = SharedString::from("src/b.rs");
+        let files = [file_a, file_b];
+
+        let make_line = |side: DiffSide, line: u32, number: u64, file: u32| {
+            let mut info = DiffLine::default();
+            info.side = side;
+            info.line = line;
+            info.number = number;
+            info.file = Some(file);
+            info
+        };
+        let lookup = |side: DiffSide, line: u32| match (side, line) {
+            (DiffSide::New, 2) => Some(make_line(DiffSide::New, 2, 12, 0)),
+            (DiffSide::New, 3) => Some(make_line(DiffSide::New, 3, 13, 0)),
+            (DiffSide::New, 4) => Some(make_line(DiffSide::New, 4, 1, 1)),
+            _ => None,
+        };
+
+        let resolved = resolve_from_lines(line_range(DiffSide::New, 2, 4), lookup, &files).unwrap();
+        assert_eq!(resolved.file, "src/a.rs");
+        assert_eq!(resolved.side, DiffSide::New);
+        assert_eq!(resolved.start_line, 12);
+        assert_eq!(resolved.end_line, 13);
+        assert_eq!(resolved.clamped_end, 3);
+
+        let bg = AdaptiveColor::new(rgb(0xEEEEF0), rgb(0x2C2C2E));
+        let decs = decorations_for_resolved(&resolved, bg);
+        assert_eq!(decs.len(), 1);
+        assert_eq!(decs[0].path, Some(SharedString::from("src/a.rs")));
+        assert_eq!(decs[0].range, EditorRange::new(EditorPosition::new(11, 0), EditorPosition::new(12, u32::MAX)));
     }
 }

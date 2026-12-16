@@ -2,15 +2,24 @@
 //! review threads, checks/files tabs, and detail-level GitHub actions (comment, merge, revert,
 //! branch deletion, and action-intent sessions).
 
-use std::rc::Rc;
+use std::{
+    cell::RefCell,
+    collections::{BTreeMap, HashSet},
+    rc::Rc,
+    time::Duration,
+};
 
 use icebow_proto::{
     Base, BranchLeft, Branching, Call, CheckItem, GitHubComment, GitHubDetail, GitHubKind, GitHubLink, IssueDetail,
     IssueSummary, MergeMethod, Mergeability, ProjectId, PullDetail, PullSummary, ReviewDecision, ReviewThread, Saying,
     SessionId,
 };
-use nsh_base::theme;
-use nsh_core::{keymap::When, prelude::*};
+use nsh_base::{DiffDecoration, DiffSide, EditorPosition, EditorRange, theme};
+use nsh_core::{
+    element::{Style, StyleRefinement},
+    keymap::When,
+    prelude::*,
+};
 
 use crate::{
     host::{GitHubAct, Host},
@@ -18,11 +27,11 @@ use crate::{
     stage::Presentation,
     timeline,
     ui::{
-        GH_READING, GhCheckLogState, GhDetailTab, GitHubTone, Icon, NavFocusable, Pick, PickStyle, STRONG, Size,
+        GH_READING, GhCheckLogState, GhDetailTab, GitHubTone, Icon, Ink, NavFocusable, Pick, PickStyle, STRONG, Size,
         SwipeRule, Type, Variant, action_button, button, gh_badge, gh_check_log_row, gh_check_row, gh_comment_card,
         gh_comment_composer, gh_detail_foot, gh_detail_head, gh_detail_tabs, gh_detail_tabs_in_stage,
         gh_file_diff_card, gh_merge_summary, gh_meta_pill, gh_review_thread_card, gh_section_toggle, gh_session_link,
-        gh_state, gh_status, gh_status_when, label, pick, swipe_committed, words_rise,
+        gh_state, gh_status, gh_status_when, ink, label, pick, swipe_committed, words_rise,
     },
 };
 
@@ -31,10 +40,21 @@ use super::{
         display_body, gh_markdown, issue_brainstorm_prompt, issue_work_prompt, pr_carry_on_prompt, pr_conflict_prompt,
         pr_review_prompt,
     },
-    state::{DetailMode, fetch_detail, project_name},
+    state::{
+        DetailMode, PrLiveSignal, fetch_detail, pr_live_signal, project_name, project_repo_slug, pull_needs_auto_poll,
+        refresh_detail_quietly,
+    },
 };
 
 const READING: f32 = GH_READING;
+const PR_DETAIL_POLL_INTERVAL: Duration = Duration::from_secs(15);
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum DetailKind {
+    None,
+    Pull,
+    Issue,
+}
 
 pub(in crate::screens) fn detail_column(mode: DetailMode, inner: View) -> View {
     match mode {
@@ -110,15 +130,35 @@ pub(super) fn item_detail_view(
     project: ProjectId,
     kind: GitHubKind,
     number: u64,
-    detail: Option<GitHubDetail>,
+    detail: Memo<Option<GitHubDetail>>,
     loading: Memo<bool>,
 ) -> AnyElement {
     let show_head = !mode.is_stage();
-    match detail {
-        Some(GitHubDetail::Pull(p)) => untracked(|| pull_detail_view(host, mode, project, *p)).into_element(),
-        Some(GitHubDetail::Issue(i)) => untracked(|| issue_detail_view(host, mode, project, *i)).into_element(),
-        None => untracked(|| awaited_item(host, &project, kind, number, loading, show_head)).into_element(),
-    }
+    let detail_kind = computed(move || {
+        detail.with(|d| match d {
+            Some(GitHubDetail::Pull(_)) => DetailKind::Pull,
+            Some(GitHubDetail::Issue(_)) => DetailKind::Issue,
+            None => DetailKind::None,
+        })
+    });
+    dynamic(move || match detail_kind.get() {
+        DetailKind::Pull => {
+            let pull = computed(move || match detail.get() {
+                Some(GitHubDetail::Pull(p)) => Some(*p),
+                _ => None,
+            });
+            untracked(|| pull_detail_view(host, mode, project.clone(), number, pull)).into_element()
+        }
+        DetailKind::Issue => {
+            let issue = computed(move || match detail.get() {
+                Some(GitHubDetail::Issue(i)) => Some(*i),
+                _ => None,
+            });
+            untracked(|| issue_detail_view(host, mode, project.clone(), number, issue)).into_element()
+        }
+        DetailKind::None => untracked(|| awaited_item(host, &project, kind, number, loading, show_head)).into_element(),
+    })
+    .into_element()
 }
 
 pub(super) fn check_sort_rank(item: &CheckItem) -> u8 {
@@ -296,6 +336,42 @@ fn review_thread_card(host: Host, now_ms: f64, thread: &ReviewThread) -> View {
     gh_review_thread_card(thread.path.clone(), thread.line, thread.resolved, entries)
 }
 
+/// Builds native [`DiffDecoration`] line highlights for GitHub review threads anchored to lines in
+/// a changed file. Multiple threads on the same line collapse to a single decoration, preferring
+/// `unresolved_bg` if any thread on that line is unresolved.
+fn review_thread_decorations(
+    file_path: &str,
+    file_status: &str,
+    threads: &[ReviewThread],
+    unresolved_bg: AdaptiveColor,
+    resolved_bg: AdaptiveColor,
+) -> Vec<DiffDecoration> {
+    let side = if file_status == "removed" { DiffSide::Old } else { DiffSide::New };
+    let mut by_line: BTreeMap<u32, bool> = BTreeMap::new();
+    for thread in threads {
+        let Some(line) = thread.line.filter(|&l| l > 0) else {
+            continue;
+        };
+        let has_unresolved = by_line.entry(line).or_insert(false);
+        if !thread.resolved {
+            *has_unresolved = true;
+        }
+    }
+    by_line
+        .into_iter()
+        .map(|(line, has_unresolved)| {
+            let zero = line - 1;
+            let range = EditorRange::new(EditorPosition::new(zero, 0), EditorPosition::new(zero, u32::MAX));
+            let bg = if has_unresolved { unresolved_bg } else { resolved_bg };
+            let mut dec = DiffDecoration::new(side, range).line_style(Style::from(StyleRefinement::default().bg(bg)));
+            if !file_path.is_empty() {
+                dec = dec.path(file_path.to_owned());
+            }
+            dec
+        })
+        .collect()
+}
+
 fn checks_summary_status(checks: &[CheckItem], active: impl Fn() -> bool + Copy + 'static) -> View {
     let total = checks.len();
     let failed = checks.iter().filter(|c| check_sort_rank(c) == 0).count();
@@ -384,80 +460,54 @@ fn linked_sessions_bar(host: Host, mode: DetailMode, sessions: &[SessionId]) -> 
     Some(row)
 }
 
-fn issue_detail_view(host: Host, mode: DetailMode, project: ProjectId, detail: IssueDetail) -> View {
-    let s = detail.summary.clone();
-    let mut badges = vec![gh_state(Icon::Issue, format_state(&s.state, false), issue_tone(&s.state))];
-    badges.extend(s.labels.iter().cloned().map(gh_meta_pill));
+fn issue_detail_view(
+    host: Host,
+    mode: DetailMode,
+    project: ProjectId,
+    number: u64,
+    issue: Memo<Option<IssueDetail>>,
+) -> View {
+    let proj_stored = stored(project.clone());
+    let comment_composer = comment_box(host, project, GitHubKind::Issue, number);
 
-    let linked_bar = linked_sessions_bar(host, mode, &s.linked_sessions);
-
-    let now_ms = host.now_ms();
-    let prose = gh_markdown(host, display_body(&detail.body));
-    let comments = comments_section(host, now_ms, &detail.comments);
-    let comment_composer = comment_box(host, project.clone(), GitHubKind::Issue, s.number);
-
-    let link_work = issue_link(&s);
-    let link_plan = issue_link(&s);
-    let work_prompt = issue_work_prompt(&detail);
-    let plan_prompt = issue_brainstorm_prompt(&detail);
-    let proj_work = project.clone();
-    let project_of = project.clone();
-    let proj_plan = project;
-
-    let proj_work_nav = proj_work.clone();
-    let link_work_nav = link_work.clone();
-    let work_prompt_nav = work_prompt.clone();
-    let proj_plan_nav = proj_plan.clone();
-    let link_plan_nav = link_plan.clone();
-    let plan_prompt_nav = plan_prompt.clone();
-
-    let work_btn = button(Variant::Primary, Size::Sm, "Work on issue")
-        .on_press(move || {
-            start_session(
-                host,
-                mode,
-                proj_work.clone(),
-                link_work.clone(),
-                Branching::New { from: Base::Trunk },
-                work_prompt.clone(),
-            );
-        })
-        .nav_focus_ring_in_scope(3, 10, true, move || {
-            start_session(
-                host,
-                mode,
-                proj_work_nav.clone(),
-                link_work_nav.clone(),
-                Branching::New { from: Base::Trunk },
-                work_prompt_nav.clone(),
-            );
-            true
+    let head = (!mode.is_stage()).then(|| {
+        let head_key = computed(move || {
+            issue.with(|d| {
+                d.as_ref().map(|i| {
+                    (
+                        i.summary.state.clone(),
+                        i.summary.number,
+                        i.summary.title.clone(),
+                        i.summary.author.clone(),
+                        i.summary.url.clone(),
+                    )
+                })
+            })
         });
-    let plan_btn = button(Variant::Default, Size::Sm, "Brainstorm / Plan")
-        .on_press(move || {
-            start_session(host, mode, proj_plan.clone(), link_plan.clone(), Branching::Here, plan_prompt.clone());
+        dynamic(move || {
+            let Some((state, num, title_text, author, url)) = head_key.get() else {
+                return view().into_element();
+            };
+            let title: SharedString = format!("#{num} {title_text}").into();
+            let of = proj_stored.with(|p| item_of(host, p, &author));
+            gh_detail_head(Icon::Issue, issue_tone(&state), title, of, url).into_element()
         })
-        .nav_focus_in_scope(3, 20, false, move || {
-            start_session(
-                host,
-                mode,
-                proj_plan_nav.clone(),
-                link_plan_nav.clone(),
-                Branching::Here,
-                plan_prompt_nav.clone(),
-            );
-            true
-        });
+    });
 
-    let foot = gh_detail_foot(view().flex_row().flex_wrap().items_center().gap_2().child(work_btn).child(plan_btn));
-
-    let title: SharedString = format!("#{} {}", s.number, s.title).into();
-    let of = item_of(host, &project_of, &s.author);
-    let head = (!mode.is_stage())
-        .then(|| gh_detail_head(Icon::Issue, issue_tone(&s.state), title.clone(), of.clone(), s.url.clone()));
-    let stage_title = mode.is_stage().then(|| stage_detail_title(title, of));
-    let body = detail_column(
-        mode,
+    let content = dynamic(move || {
+        let Some(detail) = issue.get() else {
+            return view().into_element();
+        };
+        let s = detail.summary;
+        let mut badges = vec![gh_state(Icon::Issue, format_state(&s.state, false), issue_tone(&s.state))];
+        badges.extend(s.labels.iter().cloned().map(gh_meta_pill));
+        let linked_bar = linked_sessions_bar(host, mode, &s.linked_sessions);
+        let now_ms = host.now_ms();
+        let prose = gh_markdown(host, display_body(&detail.body));
+        let comments = comments_section(host, now_ms, &detail.comments);
+        let title: SharedString = format!("#{} {}", s.number, s.title).into();
+        let of = proj_stored.with(|p| item_of(host, p, &s.author));
+        let stage_title = mode.is_stage().then(|| stage_detail_title(title, of));
         view()
             .gap_4()
             .child(stage_title)
@@ -465,8 +515,71 @@ fn issue_detail_view(host: Host, mode: DetailMode, project: ProjectId, detail: I
             .child(linked_bar)
             .child(prose)
             .child(comments)
-            .child(comment_composer),
-    );
+            .into_element()
+    });
+
+    let foot = dynamic(move || {
+        let Some(detail) = issue.get() else {
+            return view().into_element();
+        };
+        let s = &detail.summary;
+        let proj = proj_stored.get();
+        let link_work = issue_link(s);
+        let link_plan = issue_link(s);
+        let work_prompt = issue_work_prompt(&detail);
+        let plan_prompt = issue_brainstorm_prompt(&detail);
+        let proj_work = proj.clone();
+        let proj_plan = proj;
+
+        let proj_work_nav = proj_work.clone();
+        let link_work_nav = link_work.clone();
+        let work_prompt_nav = work_prompt.clone();
+        let proj_plan_nav = proj_plan.clone();
+        let link_plan_nav = link_plan.clone();
+        let plan_prompt_nav = plan_prompt.clone();
+
+        let work_btn = button(Variant::Primary, Size::Sm, "Work on issue")
+            .on_press(move || {
+                start_session(
+                    host,
+                    mode,
+                    proj_work.clone(),
+                    link_work.clone(),
+                    Branching::New { from: Base::Trunk },
+                    work_prompt.clone(),
+                );
+            })
+            .nav_focus_ring_in_scope(3, 10, true, move || {
+                start_session(
+                    host,
+                    mode,
+                    proj_work_nav.clone(),
+                    link_work_nav.clone(),
+                    Branching::New { from: Base::Trunk },
+                    work_prompt_nav.clone(),
+                );
+                true
+            });
+        let plan_btn = button(Variant::Default, Size::Sm, "Brainstorm / Plan")
+            .on_press(move || {
+                start_session(host, mode, proj_plan.clone(), link_plan.clone(), Branching::Here, plan_prompt.clone());
+            })
+            .nav_focus_in_scope(3, 20, false, move || {
+                start_session(
+                    host,
+                    mode,
+                    proj_plan_nav.clone(),
+                    link_plan_nav.clone(),
+                    Branching::Here,
+                    plan_prompt_nav.clone(),
+                );
+                true
+            });
+        gh_detail_foot(view().flex_row().flex_wrap().items_center().gap_2().child(work_btn).child(plan_btn))
+            .into_element()
+    });
+
+    let body = detail_column(mode, view().gap_4().child(content).child(comment_composer));
     let page = scroll().flex_1().min_h(px(0.0)).keyboard_dismiss_mode(KeyboardDismissMode::Interactive).child(body);
     view().flex_1().min_h(px(0.0)).child(head).child(page).child(foot)
 }
@@ -555,158 +668,276 @@ fn awaited(host: Host, project: ProjectId, kind: GitHubKind, number: u64, loadin
         .child(retry)
 }
 
-fn pull_detail_view(host: Host, mode: DetailMode, project: ProjectId, detail: PullDetail) -> View {
-    let s = detail.summary.clone();
-
-    let (glyph, tone) = pr_glyph_tone(&s.state, s.draft);
-    let mut badges = vec![gh_state(glyph, format_state(&s.state, s.draft), tone)];
-    if s.fork {
-        badges.push(gh_meta_pill("Fork PR"));
-    }
-    if s.mergeable == Mergeability::Conflicting && s.state.eq_ignore_ascii_case("open") {
-        badges.push(gh_badge(Icon::Conflict, "Merge conflicts", GitHubTone::Danger));
-    }
-    match s.review_decision {
-        ReviewDecision::Approved => badges.push(gh_badge(Icon::Check, "Approved", GitHubTone::Success)),
-        ReviewDecision::ChangesRequested => {
-            badges.push(gh_badge(Icon::Comment, "Changes requested", GitHubTone::Danger))
-        }
-        _ => {}
-    }
-    if let Some(ref rev_sha) = s.reviewed_head_sha {
-        let short = rev_sha.get(..7).unwrap_or(rev_sha);
-        if rev_sha == &s.head_sha {
-            badges.push(gh_meta_pill(format!("Reviewed at {short}")));
-        } else {
-            badges.push(gh_badge(Icon::Refresh, "Updated since review", GitHubTone::Accent));
-        }
-    }
-
-    let now_ms = host.now_ms();
+fn pull_detail_view(
+    host: Host,
+    mode: DetailMode,
+    project: ProjectId,
+    number: u64,
+    pull: Memo<Option<PullDetail>>,
+) -> View {
+    let proj_stored = stored(project.clone());
     let active_tab = signal("conversation");
     let show_resolved = signal(false);
+    let expanded_checks: Signal<HashSet<(String, String)>> = signal(HashSet::new());
 
-    let branch_line = SharedString::from(format!(
-        "{} \u{2192} {} \u{b7} +{} -{} ({} files)",
-        s.head_branch, s.base_branch, detail.additions, detail.deletions, detail.changed_files
-    ));
+    // Auto-refresh open PRs when a linked session's CI / PR Watch state changes, and poll
+    // periodically while checks or mergeability are still in flight.
+    let repo_slug = computed(move || {
+        let from_proj = proj_stored.with(|p| project_repo_slug(host, p));
+        if !from_proj.is_empty() {
+            return from_proj;
+        }
+        pull.with(|p| p.as_ref().map(|d| d.summary.repo.to_lowercase()).unwrap_or_default())
+    });
+    let live = computed(move || {
+        let repo = repo_slug.get();
+        host.with_sessions(|all| pr_live_signal(all, &repo, number))
+    });
+    let prev_live = stored(RefCell::new(None::<PrLiveSignal>));
+    effect(move || {
+        let current = live.get();
+        let changed = prev_live.with(|slot| {
+            let mut prev = slot.borrow_mut();
+            let changed = prev.as_ref().is_some_and(|p| *p != current);
+            *prev = Some(current);
+            changed
+        });
+        if changed {
+            refresh_detail_quietly(host, proj_stored.get(), GitHubKind::PullRequest, number);
+        }
+    });
+    set_interval(PR_DETAIL_POLL_INTERVAL, move || {
+        let needs = pull.with_untracked(|p| {
+            p.as_ref().is_some_and(|d| {
+                let live_now = live.get_untracked();
+                pull_needs_auto_poll(d, &live_now)
+            })
+        });
+        if needs {
+            refresh_detail_quietly(host, proj_stored.get(), GitHubKind::PullRequest, number);
+        }
+    });
 
-    let mut sorted_checks = detail.checks.clone();
-    sorted_checks.sort_by_key(check_sort_rank);
-    let checks_badge = checks_tab_badge(&sorted_checks);
-    let conversation_total = detail.comments.len() + detail.threads.len();
-    let conversation_badge =
-        (conversation_total > 0).then(|| (SharedString::from(conversation_total.to_string()), GitHubTone::Neutral));
-    let files_badge =
-        (detail.changed_files > 0).then(|| (SharedString::from(detail.changed_files.to_string()), GitHubTone::Neutral));
-
-    let files_key = stored((s.repo.clone(), s.number, s.head_sha.clone()));
-    let files_proj = stored(project.clone());
+    let files_key = computed(move || {
+        pull.with(|p| p.as_ref().map(|d| (d.summary.repo.clone(), d.summary.number, d.summary.head_sha.clone())))
+    });
     let fetch_files = move || {
-        let (repo, number, head) = files_key.get();
-        request_pull_files(host, files_proj.get(), repo, number, head);
+        if let Some((repo, num, head)) = files_key.get_untracked() {
+            request_pull_files(host, proj_stored.get(), repo, num, head);
+        }
     };
     let ensure_files = move || {
-        let needs = files_key.with(|k| {
-            host.github().with_untracked(|g| !g.pull_files.contains_key(k) && g.pull_files_loading.as_ref() != Some(k))
-        });
+        let Some(key) = files_key.get_untracked() else { return };
+        let needs = host
+            .github()
+            .with_untracked(|g| !g.pull_files.contains_key(&key) && g.pull_files_loading.as_ref() != Some(&key));
         if needs {
             fetch_files();
         }
     };
+    effect(move || {
+        if active_tab.get() == "files" && files_key.get().is_some() {
+            ensure_files();
+        }
+    });
 
-    let tab_items = vec![
-        GhDetailTab { key: "conversation", glyph: Icon::Comment, label: "Conversation", badge: conversation_badge },
-        GhDetailTab { key: "checks", glyph: Icon::Check, label: "Checks", badge: checks_badge },
-        GhDetailTab { key: "files", glyph: Icon::Changes, label: "Files", badge: files_badge },
-    ];
+    let tab_badges = computed(move || {
+        pull.with(|p| {
+            let d = p.as_ref()?;
+            let mut sorted = d.checks.clone();
+            sorted.sort_by_key(check_sort_rank);
+            let checks_badge = checks_tab_badge(&sorted);
+            let conv_total = d.comments.len() + d.threads.len();
+            let conv_badge =
+                (conv_total > 0).then(|| (SharedString::from(conv_total.to_string()), GitHubTone::Neutral));
+            let files_badge =
+                (d.changed_files > 0).then(|| (SharedString::from(d.changed_files.to_string()), GitHubTone::Neutral));
+            Some((conv_badge, checks_badge, files_badge))
+        })
+    });
     let on_choose_tab = move |key| {
         active_tab.set(key);
         if key == "files" {
             ensure_files();
         }
     };
-    let tab_bar = if mode.is_stage() {
-        gh_detail_tabs_in_stage(tab_items, move || active_tab.get(), on_choose_tab)
-    } else {
-        gh_detail_tabs(tab_items, move || active_tab.get(), on_choose_tab)
-    };
-
-    let conv_project = project.clone();
-    let checks_project = project.clone();
-    let head_sha = s.head_sha.clone();
-    let all_threads = stored(detail.threads.clone());
-    let total_add = detail.additions;
-    let total_del = detail.deletions;
-
-    let title: SharedString = format!("#{} {}", s.number, s.title).into();
-    let of = item_of(host, &project, &s.author);
-    let head = (!mode.is_stage()).then(|| {
-        let (glyph, tone) = pr_glyph_tone(&s.state, s.draft);
-        gh_detail_head(glyph, tone, title.clone(), of.clone(), s.url.clone())
+    let tab_bar = dynamic(move || {
+        let (conv_badge, checks_badge, files_badge) = tab_badges.get().unwrap_or((None, None, None));
+        let tab_items = vec![
+            GhDetailTab { key: "conversation", glyph: Icon::Comment, label: "Conversation", badge: conv_badge },
+            GhDetailTab { key: "checks", glyph: Icon::Check, label: "Checks", badge: checks_badge },
+            GhDetailTab { key: "files", glyph: Icon::Changes, label: "Files", badge: files_badge },
+        ];
+        if mode.is_stage() {
+            gh_detail_tabs_in_stage(tab_items, move || active_tab.get(), on_choose_tab).into_element()
+        } else {
+            gh_detail_tabs(tab_items, move || active_tab.get(), on_choose_tab).into_element()
+        }
     });
-    let stage_title = mode.is_stage().then(|| stage_detail_title(title, of));
-    let offers = if s.state.eq_ignore_ascii_case("merged") {
-        merged_offers(host, project, &detail)
-    } else {
-        pull_offers(host, mode, project, &detail)
-    };
-    let foot = gh_detail_foot(offers);
+
+    let head = (!mode.is_stage()).then(|| {
+        let head_key = computed(move || {
+            pull.with(|p| {
+                p.as_ref().map(|d| {
+                    (
+                        d.summary.state.clone(),
+                        d.summary.draft,
+                        d.summary.number,
+                        d.summary.title.clone(),
+                        d.summary.author.clone(),
+                        d.summary.url.clone(),
+                    )
+                })
+            })
+        });
+        dynamic(move || {
+            let Some((state, draft, num, title_text, author, url)) = head_key.get() else {
+                return view().into_element();
+            };
+            let (glyph, tone) = pr_glyph_tone(&state, draft);
+            let title: SharedString = format!("#{num} {title_text}").into();
+            let of = proj_stored.with(|p| item_of(host, p, &author));
+            gh_detail_head(glyph, tone, title, of, url).into_element()
+        })
+    });
+
+    let offers_key = computed(move || {
+        pull.with(|p| {
+            p.as_ref().map(|d| {
+                (
+                    d.summary.state.clone(),
+                    d.summary.mergeable,
+                    d.summary.head_sha.clone(),
+                    d.summary.base_branch.clone(),
+                    d.summary.head_branch.clone(),
+                    d.summary.fork,
+                    d.summary.linked_sessions.clone(),
+                    d.branch,
+                    d.allowed_merge_methods.clone(),
+                )
+            })
+        })
+    });
+    let foot = dynamic(move || {
+        if offers_key.get().is_none() {
+            return view().into_element();
+        }
+        let Some(detail) = pull.get_untracked() else {
+            return view().into_element();
+        };
+        let proj = proj_stored.get();
+        let offers = if detail.summary.state.eq_ignore_ascii_case("merged") {
+            merged_offers(host, proj, &detail)
+        } else {
+            pull_offers(host, mode, proj, &detail)
+        };
+        gh_detail_foot(offers).into_element()
+    });
 
     let zone = if mode.is_stage() { NavZone::Stage } else { NavZone::Session };
+    let comment_composer = comment_box(host, project, GitHubKind::PullRequest, number);
+    let conversation_state = computed(move || {
+        pull.with(|p| {
+            p.as_ref().map(|d| {
+                (
+                    d.summary.clone(),
+                    d.additions,
+                    d.deletions,
+                    d.changed_files,
+                    d.body.clone(),
+                    d.comments.clone(),
+                    d.threads.clone(),
+                )
+            })
+        })
+    });
     let conversation_body = focus_scope(
         zone,
         move || active_tab.get() == "conversation",
         false,
         None,
         move || {
-            let meta_block = view()
-                .gap_1p5()
-                .child(label(move || branch_line.clone(), Type::Meta).text_color(|| theme().muted_foreground))
-                .child(linked_sessions_bar(host, mode, &s.linked_sessions));
+            let content = dynamic(move || {
+                let Some((s, additions, deletions, changed_files, body_text, comments_list, threads)) =
+                    conversation_state.get()
+                else {
+                    return view().into_element();
+                };
+                let (glyph, tone) = pr_glyph_tone(&s.state, s.draft);
+                let mut badges = vec![gh_state(glyph, format_state(&s.state, s.draft), tone)];
+                if s.fork {
+                    badges.push(gh_meta_pill("Fork PR"));
+                }
+                if s.mergeable == Mergeability::Conflicting && s.state.eq_ignore_ascii_case("open") {
+                    badges.push(gh_badge(Icon::Conflict, "Merge conflicts", GitHubTone::Danger));
+                }
+                match s.review_decision {
+                    ReviewDecision::Approved => badges.push(gh_badge(Icon::Check, "Approved", GitHubTone::Success)),
+                    ReviewDecision::ChangesRequested => {
+                        badges.push(gh_badge(Icon::Comment, "Changes requested", GitHubTone::Danger))
+                    }
+                    _ => {}
+                }
+                if let Some(ref rev_sha) = s.reviewed_head_sha {
+                    let short = rev_sha.get(..7).unwrap_or(rev_sha);
+                    if rev_sha == &s.head_sha {
+                        badges.push(gh_meta_pill(format!("Reviewed at {short}")));
+                    } else {
+                        badges.push(gh_badge(Icon::Refresh, "Updated since review", GitHubTone::Accent));
+                    }
+                }
+                let branch_line = SharedString::from(format!(
+                    "{} \u{2192} {} \u{b7} +{} -{} ({} files)",
+                    s.head_branch, s.base_branch, additions, deletions, changed_files
+                ));
+                let title: SharedString = format!("#{} {}", s.number, s.title).into();
+                let of = proj_stored.with(|p| item_of(host, p, &s.author));
+                let stage_title = mode.is_stage().then(|| stage_detail_title(title, of));
+                let meta_block = view()
+                    .gap_1p5()
+                    .child(label(move || branch_line.clone(), Type::Meta).text_color(|| theme().muted_foreground))
+                    .child(linked_sessions_bar(host, mode, &s.linked_sessions));
 
-            let prose = gh_markdown(host, display_body(&detail.body));
-            let comments = comments_section(host, now_ms, &detail.comments);
+                let now_ms = host.now_ms();
+                let prose = gh_markdown(host, display_body(&body_text));
+                let comments = comments_section(host, now_ms, &comments_list);
 
-            let unresolved: Vec<_> = detail.threads.iter().filter(|t| !t.resolved).collect();
-            let threads_section = (!unresolved.is_empty()).then(|| {
-                let heading = SharedString::from(format!("Review comments ({})", unresolved.len()));
-                let rows: Vec<View> = unresolved.into_iter().map(|t| review_thread_card(host, now_ms, t)).collect();
-                view()
-                    .gap_2()
-                    .child(
-                        label(move || heading.clone(), Type::Meta)
-                            .font_weight(STRONG)
-                            .text_color(|| theme().muted_foreground),
-                    )
-                    .children(rows)
-            });
+                let unresolved: Vec<_> = threads.iter().filter(|t| !t.resolved).collect();
+                let threads_section = (!unresolved.is_empty()).then(|| {
+                    let heading = SharedString::from(format!("Review comments ({})", unresolved.len()));
+                    let rows: Vec<View> = unresolved.into_iter().map(|t| review_thread_card(host, now_ms, t)).collect();
+                    view()
+                        .gap_2()
+                        .child(
+                            label(move || heading.clone(), Type::Meta)
+                                .font_weight(STRONG)
+                                .text_color(|| theme().muted_foreground),
+                        )
+                        .children(rows)
+                });
 
-            let resolved: Vec<_> = detail.threads.iter().filter(|t| t.resolved).cloned().collect();
-            let resolved_count = resolved.len();
-            let resolved_stored = stored(resolved);
-            let resolved_section = (resolved_count > 0).then(|| {
-                let noun = if resolved_count == 1 { "resolved thread" } else { "resolved threads" };
-                let toggle = gh_section_toggle(
-                    move || show_resolved.get(),
-                    SharedString::from(format!("Hide {resolved_count} {noun}")),
-                    SharedString::from(format!("Show {resolved_count} {noun}")),
-                    move || show_resolved.update(|open| *open = !*open),
-                );
-                let list = when(
-                    move || show_resolved.get(),
-                    move || {
-                        let rows: Vec<View> = resolved_stored
-                            .with(|threads| threads.iter().map(|t| review_thread_card(host, now_ms, t)).collect());
-                        view().gap_2().children(rows)
-                    },
-                );
-                view().gap_2().child(toggle).child(list)
-            });
-            let comment_composer = comment_box(host, conv_project.clone(), GitHubKind::PullRequest, s.number);
+                let resolved: Vec<_> = threads.iter().filter(|t| t.resolved).cloned().collect();
+                let resolved_count = resolved.len();
+                let resolved_stored = stored(resolved);
+                let resolved_section = (resolved_count > 0).then(|| {
+                    let noun = if resolved_count == 1 { "resolved thread" } else { "resolved threads" };
+                    let toggle = gh_section_toggle(
+                        move || show_resolved.get(),
+                        SharedString::from(format!("Hide {resolved_count} {noun}")),
+                        SharedString::from(format!("Show {resolved_count} {noun}")),
+                        move || show_resolved.update(|open| *open = !*open),
+                    );
+                    let list = when(
+                        move || show_resolved.get(),
+                        move || {
+                            let rows: Vec<View> = resolved_stored
+                                .with(|ts| ts.iter().map(|t| review_thread_card(host, now_ms, t)).collect());
+                            view().gap_2().children(rows)
+                        },
+                    );
+                    view().gap_2().child(toggle).child(list)
+                });
 
-            detail_column(
-                mode,
                 view()
                     .gap_4()
                     .child(stage_title)
@@ -716,70 +947,93 @@ fn pull_detail_view(host: Host, mode: DetailMode, project: ProjectId, detail: Pu
                     .child(comments)
                     .child(threads_section)
                     .child(resolved_section)
-                    .child(comment_composer),
-            )
+                    .into_element()
+            });
+            detail_column(mode, view().gap_4().child(content).child(comment_composer))
         },
     );
 
     let checks_active = move || active_tab.get() == "checks";
+    let checks_state = computed(move || {
+        pull.with(|p| {
+            let d = p.as_ref()?;
+            let mut sorted = d.checks.clone();
+            sorted.sort_by_key(check_sort_rank);
+            Some((d.summary.head_sha.clone(), sorted))
+        })
+    });
     let checks_body = focus_scope(zone, checks_active, false, None, move || {
-        if sorted_checks.is_empty() {
-            detail_column(mode, view().child(quiet("No checks reported for this pull request.")))
-        } else {
-            let summary = checks_summary_status(&sorted_checks, checks_active);
-            let rows: Vec<AnyElement> = sorted_checks
-                .iter()
-                .map(|c| {
-                    let (glyph, tone, state) = check_presentation(c);
-                    if tone == GitHubTone::Danger {
-                        let expanded = signal(false);
-                        let key = stored((head_sha.clone(), c.name.clone(), c.url.clone()));
-                        let proj = stored(checks_project.clone());
-                        let log_state = move || {
-                            key.with(|k| {
-                                host.github().with(|g| {
-                                    if let Some(text) = g.check_logs.get(k) {
-                                        GhCheckLogState::Loaded(SharedString::from(text.clone()))
-                                    } else if g.check_log_loading.as_ref() == Some(k) {
-                                        GhCheckLogState::Loading
-                                    } else if let Some(err) = g.check_log_errors.get(k) {
-                                        GhCheckLogState::Error(SharedString::from(err.clone()))
-                                    } else {
-                                        GhCheckLogState::Idle
-                                    }
+        dynamic(move || {
+            let Some((head_sha, sorted_checks)) = checks_state.get() else {
+                return view().into_element();
+            };
+            if sorted_checks.is_empty() {
+                detail_column(mode, view().child(quiet("No checks reported for this pull request."))).into_element()
+            } else {
+                let summary = checks_summary_status(&sorted_checks, checks_active);
+                let rows: Vec<AnyElement> = sorted_checks
+                    .iter()
+                    .map(|c| {
+                        let (glyph, tone, state) = check_presentation(c);
+                        if tone == GitHubTone::Danger {
+                            let expand_key = stored((head_sha.clone(), c.name.clone()));
+                            let key = stored((head_sha.clone(), c.name.clone(), c.url.clone()));
+                            let is_expanded =
+                                move || expand_key.with(|ek| expanded_checks.with(|set| set.contains(ek)));
+                            let log_state = move || {
+                                key.with(|k| {
+                                    host.github().with(|g| {
+                                        if let Some(text) = g.check_logs.get(k) {
+                                            GhCheckLogState::Loaded(SharedString::from(text.clone()))
+                                        } else if g.check_log_loading.as_ref() == Some(k) {
+                                            GhCheckLogState::Loading
+                                        } else if let Some(err) = g.check_log_errors.get(k) {
+                                            GhCheckLogState::Error(SharedString::from(err.clone()))
+                                        } else {
+                                            GhCheckLogState::Idle
+                                        }
+                                    })
                                 })
-                            })
-                        };
-                        let fetch = move || {
-                            let (commit, check, url) = key.get();
-                            request_check_log(host, proj.get(), commit, check, url);
-                        };
-                        let on_toggle = move || {
-                            let opening = !expanded.get_untracked();
-                            expanded.set(opening);
-                            if opening && matches!(untracked(log_state), GhCheckLogState::Idle) {
-                                fetch();
-                            }
-                        };
-                        gh_check_log_row(
-                            c.name.clone(),
-                            state,
-                            c.url.clone(),
-                            move || expanded.get(),
-                            log_state,
-                            on_toggle,
-                            fetch,
-                        )
-                        .into_element()
-                    } else {
-                        gh_check_row(glyph, c.name.clone(), state, tone, c.url.clone(), checks_active).into_element()
-                    }
-                })
-                .collect();
-            detail_column(mode, view().gap_3().child(summary).child(view().gap_1().children(rows)))
-        }
+                            };
+                            let fetch = move || {
+                                let (commit, check, url) = key.get();
+                                request_check_log(host, proj_stored.get(), commit, check, url);
+                            };
+                            let on_toggle = move || {
+                                let ek = expand_key.get();
+                                let mut opening = false;
+                                expanded_checks.update(|set| {
+                                    if !set.remove(&ek) {
+                                        set.insert(ek);
+                                        opening = true;
+                                    }
+                                });
+                                if opening && matches!(untracked(log_state), GhCheckLogState::Idle) {
+                                    fetch();
+                                }
+                            };
+                            gh_check_log_row(
+                                c.name.clone(),
+                                state,
+                                c.url.clone(),
+                                is_expanded,
+                                log_state,
+                                on_toggle,
+                                fetch,
+                            )
+                            .into_element()
+                        } else {
+                            gh_check_row(glyph, c.name.clone(), state, tone, c.url.clone(), checks_active)
+                                .into_element()
+                        }
+                    })
+                    .collect();
+                detail_column(mode, view().gap_3().child(summary).child(view().gap_1().children(rows))).into_element()
+            }
+        })
     });
 
+    let files_meta = computed(move || pull.with(|p| p.as_ref().map(|d| (d.additions, d.deletions, d.threads.clone()))));
     let files_body = focus_scope(
         zone,
         move || active_tab.get() == "files",
@@ -787,18 +1041,22 @@ fn pull_detail_view(host: Host, mode: DetailMode, project: ProjectId, detail: Pu
         None,
         move || {
             dynamic(move || {
-                let state = files_key.with(|k| {
-                    host.github().with(|g| {
-                        if let Some(files) = g.pull_files.get(k) {
-                            Ok(Some(files.clone()))
-                        } else if g.pull_files_loading.as_ref() == Some(k) {
-                            Ok(None)
-                        } else if let Some(err) = g.pull_files_errors.get(k) {
-                            Err(err.clone())
-                        } else {
-                            Ok(None)
-                        }
-                    })
+                let Some(key) = files_key.get() else {
+                    return view().into_element();
+                };
+                let (total_add, total_del, threads_snapshot) = files_meta.get().unwrap_or((0, 0, Vec::new()));
+                let all_threads = stored(threads_snapshot);
+                let now_ms = host.now_ms();
+                let state = host.github().with(|g| {
+                    if let Some(files) = g.pull_files.get(&key) {
+                        Ok(Some(files.clone()))
+                    } else if g.pull_files_loading.as_ref() == Some(&key) {
+                        Ok(None)
+                    } else if let Some(err) = g.pull_files_errors.get(&key) {
+                        Err(err.clone())
+                    } else {
+                        Ok(None)
+                    }
                 });
                 match state {
                     Ok(None) => {
@@ -885,6 +1143,13 @@ fn pull_detail_view(host: Host, mode: DetailMode, project: ProjectId, detail: Pu
                                 let file_threads: Vec<ReviewThread> =
                                     all_threads.with(|ts| ts.iter().filter(|t| t.path == f.path).cloned().collect());
                                 let thread_count = file_threads.len();
+                                let decorations = review_thread_decorations(
+                                    &f.path,
+                                    &f.status,
+                                    &file_threads,
+                                    ink(Ink::AttentionWash),
+                                    ink(Ink::LiveWash),
+                                );
                                 let threads_stored = stored(file_threads);
                                 let is_open = move || path_key.with(|p| expanded_map.with(|set| set.contains(p)));
                                 let on_toggle = move || {
@@ -906,6 +1171,7 @@ fn pull_detail_view(host: Host, mode: DetailMode, project: ProjectId, detail: Pu
                                     f.deletions,
                                     f.patch,
                                     thread_count,
+                                    decorations,
                                     is_open,
                                     on_toggle,
                                     build_threads,
@@ -1342,4 +1608,67 @@ fn merged_offers(host: Host, project: ProjectId, detail: &PullDetail) -> View {
             },
         );
     view().gap_2p5().child(merged).child(view().flex_row().flex_wrap().gap_2().child(delete).child(revert))
+}
+
+#[cfg(test)]
+mod tests {
+    use nsh_core::color::rgb;
+
+    use super::*;
+
+    fn thread(path: &str, line: Option<u32>, resolved: bool) -> ReviewThread {
+        ReviewThread {
+            id: String::new(),
+            path: path.to_owned(),
+            line,
+            author: String::new(),
+            body: String::new(),
+            resolved,
+            updated_ms: 0,
+            comments: Vec::new(),
+        }
+    }
+
+    #[test]
+    fn review_thread_decorations_maps_dedupes_and_handles_removed_files() {
+        let unresolved_bg = AdaptiveColor::new(rgb(0xFFF3E0), rgb(0x3A2A12));
+        let resolved_bg = AdaptiveColor::new(rgb(0xEEEEF0), rgb(0x2C2C2E));
+        let unresolved_style = Style::from(StyleRefinement::default().bg(unresolved_bg));
+        let resolved_style = Style::from(StyleRefinement::default().bg(resolved_bg));
+
+        let threads = vec![
+            thread("src/lib.rs", None, false),
+            thread("src/lib.rs", Some(0), false),
+            thread("src/lib.rs", Some(25), true),
+            thread("src/lib.rs", Some(10), true),
+            thread("src/lib.rs", Some(10), false),
+        ];
+        let decs = review_thread_decorations("src/lib.rs", "modified", &threads, unresolved_bg, resolved_bg);
+        assert_eq!(decs.len(), 2);
+
+        // Line 10 has both a resolved and unresolved thread -> collapsed, unresolved wins.
+        assert_eq!(decs[0].side, DiffSide::New);
+        assert_eq!(decs[0].path, Some(SharedString::from("src/lib.rs")));
+        assert_eq!(decs[0].range, EditorRange::new(EditorPosition::new(9, 0), EditorPosition::new(9, u32::MAX)));
+        assert_eq!(decs[0].line_style.as_ref(), Some(&unresolved_style));
+
+        // Line 25 has only a resolved thread -> resolved highlight.
+        assert_eq!(decs[1].side, DiffSide::New);
+        assert_eq!(decs[1].path, Some(SharedString::from("src/lib.rs")));
+        assert_eq!(decs[1].range, EditorRange::new(EditorPosition::new(24, 0), EditorPosition::new(24, u32::MAX)));
+        assert_eq!(decs[1].line_style.as_ref(), Some(&resolved_style));
+
+        // Removed files anchor decorations to DiffSide::Old.
+        let removed = review_thread_decorations(
+            "src/old.rs",
+            "removed",
+            &[thread("src/old.rs", Some(3), false)],
+            unresolved_bg,
+            resolved_bg,
+        );
+        assert_eq!(removed.len(), 1);
+        assert_eq!(removed[0].side, DiffSide::Old);
+        assert_eq!(removed[0].path, Some(SharedString::from("src/old.rs")));
+        assert_eq!(removed[0].range, EditorRange::new(EditorPosition::new(2, 0), EditorPosition::new(2, u32::MAX)));
+    }
 }

@@ -295,6 +295,13 @@ fn fold_toggle_button(key: &str, fold: SessionFold, fingers: bool) -> impl IntoE
     })
 }
 
+fn session_row_hero_key(key: &str) -> impl Fn() -> Option<std::sync::Arc<str>> + 'static {
+    let hero_key = (!key.is_empty()).then(|| std::sync::Arc::<str>::from(format!("session-hero:{key}")));
+    move || {
+        if !tokens::panes() && os() != nsh_core::platform::Os::Ios { hero_key.clone() } else { None }
+    }
+}
+
 pub struct SessionRow<Of>(pub Of);
 
 impl<Of: Fn() -> Face + Copy + 'static> SessionRow<Of> {
@@ -407,7 +414,13 @@ impl<Of: Fn() -> Face + Copy + 'static> SessionRow<Of> {
                     .focus_visible(|s| s.opacity(1.0))
                     .on_press(on_settle)
             });
-            return view().relative().group().child(row).child(settle).child(fold_toggle);
+            return view()
+                .relative()
+                .group()
+                .shared_bounds(session_row_hero_key(key))
+                .child(row)
+                .child(settle)
+                .child(fold_toggle);
         };
 
         let row_id = stored(key.to_owned());
@@ -658,6 +671,7 @@ impl<Of: Fn() -> Face + Copy + 'static> SessionRow<Of> {
             .relative()
             .overflow_hidden()
             .rounded(|| tokens::corner(Corner::Medium))
+            .shared_bounds(session_row_hero_key(key))
             .child(leading_tray)
             .child(trailing_tray_behind)
             .child(foreground)
@@ -809,7 +823,7 @@ impl<Of: Fn() -> Face + Copy + 'static> NestedSessionRow<Of> {
             btn = btn.min_h(px(tokens::touch_target()));
         }
 
-        view().child(btn)
+        view().shared_bounds(session_row_hero_key(key)).child(btn)
     }
 }
 

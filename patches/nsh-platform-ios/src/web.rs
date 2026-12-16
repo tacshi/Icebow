@@ -291,9 +291,9 @@ impl WebHandler {
 
     /// The events the app listens to changed.
     pub(crate) fn set_events(&self, events: EventMask) {
-        self.ivars()
-            .events_downloads
-            .set(events.contains(EventKind::Download) || events.contains(EventKind::DownloadPending));
+        self.ivars().events_downloads.set(
+            events.contains(EventKind::Download) || events.contains(EventKind::DownloadPending),
+        );
     }
 
     /// The core asked (or stopped asking) this view to hold downloads.
@@ -350,25 +350,39 @@ impl WebHandler {
             }
             // A newer core's operation: answer it rather than leave it
             // pending.
-            _ => self.reply(request.id, Err("this iOS backend does not know the web view operation".into())),
+            _ => self.reply(
+                request.id,
+                Err("this iOS backend does not know the web view operation".into()),
+            ),
         }
     }
 
     fn reply(&self, request: u64, result: Result<JsonValue, String>) {
-        self.send(EventKind::WebViewReply, nsh_core::webview::reply(request, result));
+        self.send(
+            EventKind::WebViewReply,
+            nsh_core::webview::reply(request, result),
+        );
     }
 
     fn failed(&self, navigation: Option<&AnyObject>, error: &AnyObject) {
-        let downloading = navigation
-            .is_some_and(|navigation| self.ivars().downloading.borrow_mut().remove(&navigation_key(navigation)));
+        let downloading = navigation.is_some_and(|navigation| {
+            self.ivars()
+                .downloading
+                .borrow_mut()
+                .remove(&navigation_key(navigation))
+        });
         // SAFETY: NSError's documented domain and code, as on macOS.
-        let (domain, code): (Retained<NSString>, isize) = unsafe { (msg_send![error, domain], msg_send![error, code]) };
+        let (domain, code): (Retained<NSString>, isize) =
+            unsafe { (msg_send![error, domain], msg_send![error, code]) };
         if downloading && domain.to_string() == "WebKitErrorDomain" && code == 102 {
             return;
         }
         // SAFETY: `localizedDescription` of an NSError.
         let message: Retained<NSString> = unsafe { msg_send![error, localizedDescription] };
-        self.send(EventKind::Error, EventPayload::Map(vec![("message", PayloadValue::Str(message.to_string()))]));
+        self.send(
+            EventKind::Error,
+            EventPayload::Map(vec![("message", PayloadValue::Str(message.to_string()))]),
+        );
     }
 }
 
@@ -386,10 +400,16 @@ fn navigation_state(web: &AnyObject, loading: bool) -> EventPayload {
         let forward: Bool = msg_send![web, canGoForward];
         (url, title, back.as_bool(), forward.as_bool())
     };
-    let url = url.and_then(|u| u.absoluteString()).map(|s| s.to_string()).unwrap_or_default();
+    let url = url
+        .and_then(|u| u.absoluteString())
+        .map(|s| s.to_string())
+        .unwrap_or_default();
     EventPayload::Map(vec![
         ("url", PayloadValue::Str(url)),
-        ("title", PayloadValue::Str(title.map(|t| t.to_string()).unwrap_or_default())),
+        (
+            "title",
+            PayloadValue::Str(title.map(|t| t.to_string()).unwrap_or_default()),
+        ),
         ("loading", PayloadValue::Bool(loading)),
         ("canGoBack", PayloadValue::Bool(back)),
         ("canGoForward", PayloadValue::Bool(forward)),
@@ -463,7 +483,8 @@ impl WebHost {
         });
         // A download's redirects take the grant its navigations do.
         let grant = access.clone();
-        let allows: web_download::Allows = Rc::new(move |url: &str| url.is_empty() || grant.allows_webview(url));
+        let allows: web_download::Allows =
+            Rc::new(move |url: &str| url.is_empty() || grant.allows_webview(url));
         let download = web_download::Transport::new(mtm, emit, allows);
         let handler = WebHandler::new(mtm, id, control, access, download, evaluations.clone());
         Self {
@@ -490,8 +511,14 @@ impl WebHost {
             self.handler.send(
                 EventKind::Error,
                 EventPayload::Map(vec![
-                    ("message", PayloadValue::Str("WebKit cannot be loaded".into())),
-                    ("code", PayloadValue::Str(nsh_core::element::codes::UNAVAILABLE.into())),
+                    (
+                        "message",
+                        PayloadValue::Str("WebKit cannot be loaded".into()),
+                    ),
+                    (
+                        "code",
+                        PayloadValue::Str(nsh_core::element::codes::UNAVAILABLE.into()),
+                    ),
                 ]),
             );
             return;
@@ -513,13 +540,13 @@ impl WebHost {
             // for the screen does nothing when its button is tapped. The
             // runtime runs on iOS 15.0, where the property is not there yet.
             let preferences: Retained<AnyObject> = msg_send![&config, preferences];
-            let has_fullscreen: Bool =
-                msg_send![&preferences, respondsToSelector: objc2::sel!(setElementFullscreenEnabled:)];
+            let has_fullscreen: Bool = msg_send![&preferences, respondsToSelector: objc2::sel!(setElementFullscreenEnabled:)];
             if has_fullscreen.as_bool() {
                 let _: () = msg_send![&preferences, setElementFullscreenEnabled: true];
             }
             if p.incognito {
-                let store: Retained<AnyObject> = msg_send![class(c"WKWebsiteDataStore"), nonPersistentDataStore];
+                let store: Retained<AnyObject> =
+                    msg_send![class(c"WKWebsiteDataStore"), nonPersistentDataStore];
                 let _: () = msg_send![&config, setWebsiteDataStore: &*store];
             }
             // `zoomable`: pinch zoom past the page's viewport limits
@@ -529,17 +556,19 @@ impl WebHost {
             if p.zoomable {
                 let _: () = msg_send![&config, setIgnoresViewportScaleLimits: Bool::YES];
             }
-            self.schemes = nsh_platform_apple::web_scheme::serve(handler.mtm(), &config, &p.url_schemes);
+            self.schemes =
+                nsh_platform_apple::web_scheme::serve(handler.mtm(), &config, &p.url_schemes);
             let content: Retained<AnyObject> = msg_send![&config, userContentController];
             let _: () = msg_send![&content, addScriptMessageHandler: &**handler, name: &*NSString::from_str("nsh")];
             let alloc: Allocated<AnyObject> = msg_send![class(c"WKWebView"), alloc];
-            let web: Option<Retained<AnyObject>> =
-                msg_send![alloc, initWithFrame: CGRect::new(CGPoint::ZERO, CGSize::ZERO), configuration: &*config];
+            let web: Option<Retained<AnyObject>> = msg_send![alloc, initWithFrame: CGRect::new(CGPoint::ZERO, CGSize::ZERO), configuration: &*config];
             let Some(web) = web else { return };
             let _: () = msg_send![&web, setNavigationDelegate: &**handler];
             let _: () = msg_send![&web, setUIDelegate: &**handler];
             let ui: &UIView = &*(Retained::as_ptr(&web) as *const UIView);
-            ui.setAutoresizingMask(UIViewAutoresizing::FlexibleWidth | UIViewAutoresizing::FlexibleHeight);
+            ui.setAutoresizingMask(
+                UIViewAutoresizing::FlexibleWidth | UIViewAutoresizing::FlexibleHeight,
+            );
             ui.setFrame(self.view.bounds());
             self.view.addSubview(ui);
             web
@@ -552,7 +581,8 @@ impl WebHost {
         self.handler.set_defer_downloads(p.defer_downloads);
         // Before the source loads: it applies to that navigation.
         self.handler.set_allow_origin(p.allow_origin.clone());
-        self.handler.set_allow_navigation(p.allow_navigation.clone());
+        self.handler
+            .set_allow_navigation(p.allow_navigation.clone());
         if !self.made {
             // The core keeps `incognito` and the URL schemes from changing
             // once it is made.
@@ -599,7 +629,8 @@ impl WebHost {
             let _: () = msg_send![web, setAllowsBackForwardNavigationGestures: Bool::new(p.back_forward_gestures)];
             let config: Retained<AnyObject> = msg_send![web, configuration];
             let prefs: Retained<AnyObject> = msg_send![&config, defaultWebpagePreferences];
-            let _: () = msg_send![&prefs, setAllowsContentJavaScript: Bool::new(p.javascript_enabled)];
+            let _: () =
+                msg_send![&prefs, setAllowsContentJavaScript: Bool::new(p.javascript_enabled)];
             if p.source != self.props.source || scripts_changed {
                 if p.source != WebSource::None {
                     self.evaluations.navigated();
@@ -607,14 +638,17 @@ impl WebHost {
                 match &p.source {
                     WebSource::Uri(uri) => {
                         if let Some(url) = NSURL::URLWithString(&NSString::from_str(uri)) {
-                            let request: Retained<AnyObject> = msg_send![class(c"NSURLRequest"), requestWithURL: &*url];
-                            let _: Option<Retained<AnyObject>> = msg_send![web, loadRequest: &*request];
+                            let request: Retained<AnyObject> =
+                                msg_send![class(c"NSURLRequest"), requestWithURL: &*url];
+                            let _: Option<Retained<AnyObject>> =
+                                msg_send![web, loadRequest: &*request];
                         }
                     }
                     WebSource::Html { html, base_url } => {
-                        let base = base_url.as_deref().and_then(|b| NSURL::URLWithString(&NSString::from_str(b)));
-                        let _: Option<Retained<AnyObject>> =
-                            msg_send![web, loadHTMLString: &*NSString::from_str(html), baseURL: base.as_deref()];
+                        let base = base_url
+                            .as_deref()
+                            .and_then(|b| NSURL::URLWithString(&NSString::from_str(b)));
+                        let _: Option<Retained<AnyObject>> = msg_send![web, loadHTMLString: &*NSString::from_str(html), baseURL: base.as_deref()];
                     }
                     WebSource::None => {}
                 }
@@ -632,7 +666,8 @@ impl WebHost {
         }
         match command {
             nsh_core::Command::Evaluate { request, script } => {
-                self.evaluations.start(*request, script, self.props.javascript_enabled);
+                self.evaluations
+                    .start(*request, script, self.props.javascript_enabled);
                 return;
             }
             nsh_core::Command::CancelEvaluate { request } => {
@@ -650,9 +685,10 @@ impl WebHost {
         let Some(web) = &self.web else { return };
         let script = match command {
             nsh_core::Command::InjectJavaScript(js) => Some(js.clone()),
-            nsh_core::Command::PostMessage(data) => {
-                Some(format!("window.dispatchEvent(new MessageEvent('message', {{ data: {} }}));", js_string(data)))
-            }
+            nsh_core::Command::PostMessage(data) => Some(format!(
+                "window.dispatchEvent(new MessageEvent('message', {{ data: {} }}));",
+                js_string(data)
+            )),
             _ => None,
         };
         // SAFETY: WebKit's documented API.
@@ -679,7 +715,8 @@ impl WebHost {
                     let Some(url) = NSURL::URLWithString(&NSString::from_str(&load.src)) else {
                         return;
                     };
-                    let request: Retained<AnyObject> = msg_send![class(c"NSMutableURLRequest"), requestWithURL: &*url];
+                    let request: Retained<AnyObject> =
+                        msg_send![class(c"NSMutableURLRequest"), requestWithURL: &*url];
                     for (name, value) in &load.headers {
                         let _: () = msg_send![
                             &request,
@@ -719,7 +756,8 @@ impl Drop for WebHost {
             let _: () = msg_send![web, setUIDelegate: std::ptr::null::<AnyObject>()];
             let config: Retained<AnyObject> = msg_send![web, configuration];
             let content: Retained<AnyObject> = msg_send![&config, userContentController];
-            let _: () = msg_send![&content, removeScriptMessageHandlerForName: &*NSString::from_str("nsh")];
+            let _: () =
+                msg_send![&content, removeScriptMessageHandlerForName: &*NSString::from_str("nsh")];
         }
         let _ = &self.handler;
     }

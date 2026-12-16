@@ -54,17 +54,51 @@ const IOS: [(&str, u32, u32); 40] = [
     ("scrim-foreground", 0xFFFFFF, 0xFFFFFF),
 ];
 
+fn base_theme_for(is_ios: bool) -> Theme {
+    let mut theme = Theme::from_json(include_str!("../../theme.json")).expect("theme.json is a valid theme");
+    if is_ios {
+        for (name, light, dark) in IOS {
+            theme.set_color(name, AdaptiveColor::new(rgb(light), rgb(dark)));
+        }
+        theme.set_font("font-sans", "system-ui");
+        theme.set_font("font-display", "system-ui");
+    }
+    theme
+}
+
+fn themed_with_accent(mut theme: Theme, accent: Option<AdaptiveColor>) -> Theme {
+    if let Some(accent) = accent {
+        theme.set_color("ring", accent);
+        theme.set_color("live", accent);
+        theme.set_color("link", accent);
+        theme.set_color("live-wash", accent.opacity(0.14));
+        theme.set_color("selection", accent.opacity(0.20));
+    }
+    theme
+}
+
 pub fn take_the_systems_colours() {
-    if os() != Os::Ios {
-        return;
+    if os() == Os::Ios {
+        set_tokens(base_theme_for(true));
     }
-    let mut ios = Theme::from_json(include_str!("../../theme.json")).expect("theme.json is a valid theme");
-    for (name, light, dark) in IOS {
-        ios.set_color(name, AdaptiveColor::new(rgb(light), rgb(dark)));
-    }
-    ios.set_font("font-sans", "system-ui");
-    ios.set_font("font-display", "system-ui");
-    set_tokens(ios);
+    watch_system_accent(crate::prefs::system_accent_enabled);
+}
+
+/// Reactively overlays the OS accent color onto Icebow's interactive accent tokens while `enabled()`
+/// is true and the platform exposes an accent color, restoring base theme tokens when disabled.
+pub fn watch_system_accent(enabled: impl Fn() -> bool + 'static) {
+    let applied = std::cell::Cell::new(None::<Option<AdaptiveColor>>);
+    effect(move || {
+        let next = if enabled() { accent_color() } else { None };
+        let previous = applied.replace(Some(next));
+        if previous == Some(next) {
+            return;
+        }
+        if previous.is_none() && next.is_none() {
+            return;
+        }
+        set_tokens(themed_with_accent(base_theme_for(os() == Os::Ios), next));
+    });
 }
 
 /// A page that is one of the system's grouped lists (Settings on a phone or
@@ -237,4 +271,28 @@ pub fn floating(width: f32) -> f32 {
 
 pub fn inset() -> f32 {
     16.0
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn themed_with_accent_overrides_interactive_tokens_and_restores_base() {
+        let base = base_theme_for(false);
+        let accent = AdaptiveColor::new(rgb(0x0066CC), rgb(0x4DA3FF));
+
+        let accented = themed_with_accent(base.clone(), Some(accent));
+        assert_eq!(accented.ring, accent);
+        assert_eq!(accented.color("live"), Some(accent));
+        assert_eq!(accented.color("link"), Some(accent));
+        assert_eq!(accented.color("live-wash"), Some(accent.opacity(0.14)));
+        assert_eq!(accented.color("selection"), Some(accent.opacity(0.20)));
+        assert_eq!(accented.background, base.background);
+        assert_eq!(accented.foreground, base.foreground);
+        assert_eq!(accented.destructive, base.destructive);
+
+        let restored = themed_with_accent(base.clone(), None);
+        assert_eq!(restored, base);
+    }
 }

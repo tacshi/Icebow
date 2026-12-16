@@ -233,14 +233,14 @@ fn agent_on(host: Host, open: Open) -> impl IntoElement {
     let guardian_choices = move || {
         vec![
             Pick {
-                key: "false".into(),
-                name: "Ask".into(),
-                about: "Ask on your devices for commands the agent has not allowed.".into(),
-            },
-            Pick {
                 key: "true".into(),
                 name: "Auto-review".into(),
                 about: "Auto-approve safe local builds, tests, reads and workspace edits; always ask on destructive or outward actions.".into(),
+            },
+            Pick {
+                key: "false".into(),
+                name: "Ask".into(),
+                about: "Ask on your devices for commands the agent has not allowed.".into(),
             },
         ]
     };
@@ -251,7 +251,7 @@ fn agent_on(host: Host, open: Open) -> impl IntoElement {
             PickStyle::Standard,
             || "Guardian".into(),
             guardian_choices,
-            move || SharedString::from(if settings().guardian { "true" } else { "false" }),
+            move || SharedString::from(if host.settings().is_none_or(|s| s.guardian) { "true" } else { "false" }),
             || false,
             move |value: &SharedString| host.set("guardian", value),
         ),

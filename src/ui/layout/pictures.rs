@@ -385,9 +385,15 @@ fn mobile_pictures_dialog(
         .bind_opacity(&chrome_opacity)
         .child(chevrons)
         .child(bar);
-    let ground = overlay().inset_0().focusable(false).bg(|| tokens::ink(Ink::Scrim)).bind_opacity(&scrim_opacity);
+    let ground = overlay()
+        .inset_0()
+        .closing(move || dismissing.get())
+        .focusable(false)
+        .bg(|| tokens::ink(Ink::Scrim))
+        .bind_opacity(&scrim_opacity);
     let front = overlay()
         .inset_0()
+        .closing(move || dismissing.get())
         .pan_values(None, Some(&drag_y))
         .pan_enabled(can_slide)
         .pan_scroll_handoff(can_slide)

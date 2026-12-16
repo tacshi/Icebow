@@ -383,6 +383,7 @@ pub fn away_mark(
         .gap_1p5()
         .px_1()
         .accessible(true)
+        .role(AccessibilityRole::Status)
         .label(says)
         .child(view().flex_shrink_0().child(glyph))
         .child(
