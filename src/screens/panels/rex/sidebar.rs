@@ -1,151 +1,318 @@
-//! Compact, server-grouped Rex sidebar rows for the `Rex` sidebar tab.
+//! Rex-inspired pill-card server, session, and tab rows for the `Rex` sidebar and mobile list.
 
-use nsh_base::{input, theme};
+use std::rc::Rc;
+
+use alton_proto::RexAddMode;
+use nsh_base::{MenuButtonItem, input, theme};
 use nsh_core::prelude::*;
 
-use super::{DEFAULT_READ_LINES, Open, RexPaneRow, RexRowState, RexSessionRow, continue_in_alton, pane_title};
+use super::{
+    DEFAULT_READ_LINES, Open, RexFilter, RexPaneRow, RexRowState, RexServerGroup, RexSessionRow, RexTabRow,
+    continue_in_alton, host_icon, pane_title,
+};
 use crate::{
     desk::Desk,
     host::Host,
-    ui::{Act, Corner, INSTANT, Icon, Ink, NavFocusable, STRONG, Type, corner, fingers, ink, label, offering, panes},
+    screens::settings,
+    ui::{
+        Act, Corner, Icon, Ink, NavFocusable, RexTabFace, RexTabTone, RowSwipes, STRONG, SwipeAct, SwipeTone, Type,
+        corner, fingers, icon, ink, label, offering, panes, rex_empty_pill, rex_pill_card, rex_pill_divider,
+        rex_server_header, rex_session_add_button, rex_session_header, rex_tab_row, small_icon_button, system_menu,
+    },
 };
 
-/// One compact session-grouped Rex sidebar row nested under its server header (or showing its
-/// host label inline when `show_host` is true, such as in cross-server search results).
-///
-/// Line 1: session title + optional `· N panes` + non-idle state label (`Blocked` / `Working` /
-/// `Error` / `Done`), with hover-revealed acknowledge action when applicable.
-/// Line 2: active OSC 7501 detail, working directory (`~/Code/...`), or pane title.
-pub(in crate::screens) fn sidebar_session_row(
+/// Callback allowing `inbox.rs` to attach keyboard/remote navigation focus wrappers to each
+/// rendered Rex tab row without exposing `NavKey` outside `inbox`.
+pub(in crate::screens) type WrapTabNav = Rc<dyn Fn(String, String, String, AnyElement) -> AnyElement>;
+
+impl From<RexRowState> for RexTabTone {
+    fn from(state: RexRowState) -> Self {
+        match state {
+            RexRowState::Blocked => Self::Blocked,
+            RexRowState::Error => Self::Error,
+            RexRowState::Working => Self::Working,
+            RexRowState::Done => Self::Done,
+            RexRowState::Idle => Self::Idle,
+        }
+    }
+}
+
+/// Counts `(active_tabs, empty_sessions)` across all connected Rex servers using effective
+/// (acknowledgement-aware) tab states.
+pub(in crate::screens) fn rex_filter_counts(servers: &[(Host, RexServerGroup)], open: Open) -> (usize, usize) {
+    let mut active_tabs = 0_usize;
+    let mut empty_sessions = 0_usize;
+    for (host, group) in servers {
+        for session in &group.sessions {
+            if session.is_empty() {
+                empty_sessions += 1;
+            } else {
+                for tab in &session.tabs {
+                    if open.effective_tab_state(*host, tab) != RexRowState::Idle {
+                        active_tabs += 1;
+                    }
+                }
+            }
+        }
+    }
+    (active_tabs, empty_sessions)
+}
+
+/// Filters a server group's sessions and tabs according to the active [`RexFilter`] and
+/// `hide_empty` toggle.
+pub(in crate::screens) fn filter_server_group(
+    group: &RexServerGroup,
+    filter: RexFilter,
+    hide_empty: bool,
+    mut tab_state: impl FnMut(&RexTabRow) -> RexRowState,
+) -> RexServerGroup {
+    let sessions = group
+        .sessions
+        .iter()
+        .filter_map(|session| {
+            if session.is_empty() {
+                return (filter == RexFilter::All && !hide_empty).then(|| session.clone());
+            }
+            let tabs: Vec<RexTabRow> = match filter {
+                RexFilter::All => session.tabs.clone(),
+                RexFilter::Active => {
+                    session.tabs.iter().filter(|tab| tab_state(tab) != RexRowState::Idle).cloned().collect()
+                }
+            };
+            if tabs.is_empty() {
+                return None;
+            }
+            let panes: Vec<RexPaneRow> = tabs.iter().flat_map(|t| t.panes.iter().cloned()).collect();
+            Some(RexSessionRow { panes, tabs, ..session.clone() })
+        })
+        .collect();
+    RexServerGroup { sessions, ..group.clone() }
+}
+
+/// Resolves the leading icon for a Rex tab row: uses the specific coding agent's glyph when the
+/// pane is running a recognized agent, and falls back to the dark `>_` terminal badge otherwise.
+pub(super) fn tab_icon_for_pane(pane: &RexPaneRow) -> (Icon, bool) {
+    for candidate in [pane.program_kind.as_deref(), pane.title.as_deref(), Some(pane.target.block_label.as_str())]
+        .into_iter()
+        .flatten()
+    {
+        let trimmed = candidate.trim();
+        if trimmed.is_empty() {
+            continue;
+        }
+        let glyph = Icon::of_agent(trimmed);
+        if glyph != Icon::Agent {
+            return (glyph, true);
+        }
+    }
+    (Icon::Terminal, false)
+}
+
+/// Splits a Rex tab into its crisp single-line `(primary, detail)` pair matching Rex's
+/// **`zsh`** `~/Code/personal/rust/Alton` presentation without duplicating the path.
+pub(super) fn tab_primary_and_detail(tab: &RexTabRow, written_pwd: impl Fn(&str) -> String) -> (String, String, bool) {
+    let Some(primary) = tab.primary_pane() else {
+        let label = tab.window_label.trim();
+        return (if label.is_empty() { "shell".to_owned() } else { label.to_owned() }, String::new(), false);
+    };
+
+    let state = tab.aggregate_state();
+    let detail_line = primary.program_detail.as_deref().map(str::trim).filter(|s| !s.is_empty()).map(ToOwned::to_owned);
+    let is_prompt_detail = state == RexRowState::Blocked && detail_line.is_some();
+
+    let pwd_text = primary.pwd.as_deref().map(&written_pwd).filter(|s| !s.is_empty());
+
+    let raw_primary = {
+        let win_lbl = tab.window_label.trim();
+        if !win_lbl.is_empty() {
+            win_lbl.to_owned()
+        } else {
+            let blk = primary.target.block_label.trim();
+            if !blk.is_empty() && blk != primary.target.session_label.trim() {
+                blk.to_owned()
+            } else if let Some(title) = primary.title.as_deref().map(str::trim).filter(|t| !t.is_empty()) {
+                title.to_owned()
+            } else {
+                "shell".to_owned()
+            }
+        }
+    };
+
+    // Strip a trailing copy of the working directory from OSC titles like `zsh ~/Code/Alton`
+    // so the bold command and muted path stay distinct without repeating the path twice.
+    let primary_text = if let Some(ref pwd) = pwd_text {
+        if let Some(stripped) = raw_primary.strip_suffix(pwd.as_str()).map(str::trim)
+            && !stripped.is_empty()
+        {
+            stripped.trim_end_matches(&[':', '-', '\u{2014}', '\u{00b7}'][..]).trim().to_owned()
+        } else {
+            raw_primary
+        }
+    } else {
+        raw_primary
+    };
+
+    let mut detail_text = detail_line
+        .or(pwd_text)
+        .or_else(|| {
+            primary
+                .title
+                .as_deref()
+                .map(str::trim)
+                .filter(|t| !t.is_empty() && *t != primary_text)
+                .map(ToOwned::to_owned)
+        })
+        .unwrap_or_default();
+
+    if detail_text == primary_text {
+        detail_text.clear();
+    }
+
+    (primary_text, detail_text, is_prompt_detail)
+}
+
+/// Renders one connected Rex server section: host icon + server title + `•••` server menu,
+/// followed by its collapsible session blocks (each wrapping a pill card of tab rows).
+pub(in crate::screens) fn sidebar_server_block(
+    desk: Desk,
+    host: Host,
+    open: Open,
+    group: Memo<RexServerGroup>,
+    open_row: Signal<Option<String>>,
+    wrap_nav: WrapTabNav,
+) -> impl IntoElement {
+    let initial = group.get_untracked();
+    let server_id = initial.host_id;
+    let glyph = host_icon(initial.host_icon.as_deref());
+    let name = computed(move || group.with(|g| SharedString::from(g.display_name().to_owned())));
+    let connected = move || group.with(|g| g.connected);
+
+    let menu_server_id = server_id.clone();
+    let menu_btn_size = if is_desktop() { 24.0 } else { 32.0 };
+    let menu_trigger = view()
+        .size(px(menu_btn_size))
+        .when(!is_desktop(), |v| v.hit_slop(EdgeInsets::all(px(6.0))))
+        .items_center()
+        .justify_center()
+        .rounded_full()
+        .text_color(|| theme().muted_foreground)
+        .hover(|s| s.bg(|| theme().muted).text_color(|| theme().foreground))
+        .child(icon(Icon::More, 16.0));
+
+    let server_menu = system_menu(
+        move || SharedString::from(format!("{} actions", name.get())),
+        || {
+            vec![MenuButtonItem::section(
+                "Server",
+                vec![
+                    MenuButtonItem::new("new", "New session").icon("plus"),
+                    MenuButtonItem::new("refresh", "Refresh").icon("arrow.clockwise"),
+                    MenuButtonItem::new("settings", "Network settings\u{2026}").icon("gearshape"),
+                ],
+            )]
+        },
+        move |picked| match picked {
+            "new" => open.start_creating_for(desk, host, Some(menu_server_id.clone())),
+            "refresh" => host.rex_refresh_list(None),
+            "settings" => desk.request_settings(Some(settings::NETWORK)),
+            _ => {}
+        },
+        menu_trigger,
+    )
+    .test_id(&format!("rex-server-menu-{server_id}"));
+
+    let header = rex_server_header(glyph, move || name.get(), connected, server_menu);
+
+    let add_first_server_id = server_id;
+    let empty_server = when(
+        move || group.with(|g| g.sessions.is_empty()),
+        move || {
+            let sid = add_first_server_id.clone();
+            let touch = !is_desktop();
+            rex_pill_card(
+                nsh_base::button()
+                    .w_full()
+                    .min_h(px(if touch { 50.0 } else { 36.0 }))
+                    .flex_row()
+                    .items_center()
+                    .justify_between()
+                    .when(touch, |b| b.px_4())
+                    .when(!touch, |b| b.px_3())
+                    .text_color(|| theme().muted_foreground)
+                    .hover(|s| s.bg(|| theme().muted.opacity(0.55)).text_color(|| theme().foreground))
+                    .active(|s| s.bg(|| theme().border.opacity(0.75)))
+                    .focus_visible(|s| s.outline(px(2.0)).outline_color(|| theme().ring).outline_offset(px(-2.0)))
+                    .test_id(&format!("rex-server-add-{sid}"))
+                    .accessibility_label(move || SharedString::from(format!("New Rex session on {}", name.get())))
+                    .on_press(move || open.start_creating_for(desk, host, Some(sid.clone())))
+                    .child(label("No sessions", if touch { Type::Body } else { Type::Meta }))
+                    .child(
+                        view()
+                            .flex_row()
+                            .items_center()
+                            .gap_1()
+                            .text_color(|| theme().foreground)
+                            .child(icon(Icon::Plus, 14.0))
+                            .child(label("New", Type::Meta).font_weight(FontWeight::MEDIUM)),
+                    ),
+            )
+        },
+    );
+
+    let sessions_list = each(
+        move || group.with(|g| g.sessions.clone()),
+        |s: &RexSessionRow| (s.host_id.clone(), s.session_id.clone()),
+        move |row: ReadSignal<RexSessionRow>, _| {
+            let row_memo = computed(move || row.get());
+            sidebar_session_block(desk, host, open, row_memo, open_row, Rc::clone(&wrap_nav))
+        },
+    );
+
+    view().w_full().gap_2p5().child(header).child(view().w_full().gap_3().child(sessions_list)).child(empty_server)
+}
+
+/// Renders one collapsible Rex session section: header (`name`, inline `(+)` add-tab button,
+/// collapse chevron), optional inline rename editor, and the inset-grouped pill card of tabs.
+fn sidebar_session_block(
     desk: Desk,
     host: Host,
     open: Open,
     row: Memo<RexSessionRow>,
-    show_host: bool,
+    open_row: Signal<Option<String>>,
+    wrap_nav: WrapTabNav,
 ) -> impl IntoElement {
     let initial = row.get_untracked();
     let host_id = initial.host_id;
     let session_id = initial.session_id;
-    let sel_host_id = host_id.clone();
-    let sel_session_id = session_id.clone();
-    let is_selected = computed(move || open.is_session_picked(host, &sel_host_id, &sel_session_id));
     let key = format!("rex-session-{host_id}-{session_id}");
-
-    let touch = fingers();
-    let (step, line) = if touch { (Type::Title, 22.0) } else { (Type::Body, 20.0) };
-    let (small, head_h) = if touch { (Type::Step, 22.0) } else { (Type::Meta, 20.0) };
-
-    let state_kind = computed(move || row.with(|r| open.effective_session_state(host, r)));
-    let can_ack = computed(move || matches!(state_kind.get(), RexRowState::Done | RexRowState::Error));
-    let recedes = computed(move || state_kind.get() == RexRowState::Idle);
     let title_text = computed(move || row.with(|r| SharedString::from(sidebar_session_title(r))));
-    let meta_suffix = computed(move || {
-        row.with(|r| {
-            let pane_count = r.panes.len();
-            let host_text = if !r.host_display().is_empty() { r.host_display() } else { "Rex" };
-            match (show_host, pane_count > 1) {
-                (true, true) => Some(SharedString::from(format!("\u{00b7} {host_text} \u{00b7} {pane_count} panes"))),
-                (true, false) => Some(SharedString::from(format!("\u{00b7} {host_text}"))),
-                (false, true) => Some(SharedString::from(format!("\u{00b7} {pane_count} panes"))),
-                (false, false) => None,
-            }
-        })
-    });
-    let state_word = computed(move || {
-        let kind = state_kind.get();
-        (kind != RexRowState::Idle).then(|| SharedString::from(kind.label()))
-    });
-    let sub_meta = computed(move || {
-        let kind = state_kind.get();
-        row.with(|r| {
-            let primary = r.primary_pane();
-            let detail_line = primary
-                .and_then(|p| p.program_detail.as_deref())
-                .map(str::trim)
-                .filter(|s| !s.is_empty())
-                .map(ToOwned::to_owned);
-            let is_prompt_detail = kind == RexRowState::Blocked && detail_line.is_some();
-            let sub_text = SharedString::from(
-                detail_line
-                    .or_else(|| primary.and_then(|p| p.pwd.as_deref()).map(|p| host.written(p).to_string()))
-                    .or_else(|| {
-                        primary
-                            .and_then(|p| p.title.as_deref())
-                            .map(str::trim)
-                            .filter(|s| !s.is_empty())
-                            .map(ToOwned::to_owned)
-                    })
-                    .unwrap_or_default(),
-            );
-            (sub_text, is_prompt_detail)
-        })
-    });
-    let spoken = computed(move || {
-        let title = title_text.get();
-        let kind = state_kind.get();
-        row.with(|r| {
-            let pane_count = r.panes.len();
-            let host_text = if !r.host_display().is_empty() { r.host_display() } else { "Rex" };
-            SharedString::from(if pane_count > 1 {
-                format!("{title}, {host_text}, {pane_count} panes, {}", kind.label())
-            } else {
-                format!("{title}, {host_text}, {}", kind.label())
-            })
-        })
-    });
+    let tab_count = move || row.with(|r| r.tabs.len());
 
-    let suffix_el = when(
-        move || meta_suffix.with(Option::is_some),
+    let col_host = host_id.clone();
+    let col_sess = session_id.clone();
+    let expanded = computed(move || !open.is_session_collapsed(host, &col_host, &col_sess));
+
+    let toggle_key = stored((host_id.clone(), session_id.clone()));
+    let on_toggle = move || {
+        let (h, s) = toggle_key.get();
+        open.toggle_session_collapsed(host, h, s);
+    };
+
+    let add_host = host_id.clone();
+    let add_sess = session_id.clone();
+    let add_id = format!("rex-session-add-{host_id}-{session_id}");
+    let add_btn = rex_session_add_button(
+        &add_id,
+        move || SharedString::from(format!("New tab in {}", title_text.get())),
         move || {
-            label(move || meta_suffix.get().unwrap_or_default(), small)
-                .flex_shrink_0()
-                .number_of_lines(1_u32)
-                .text_color(|| theme().muted_foreground.opacity(0.8))
+            let latest = row.get_untracked();
+            let primary = latest.primary_pane();
+            let anchor = primary.map(|p| p.target.block_id.clone());
+            let cwd = primary.and_then(|p| p.pwd.clone());
+            open.set_session_collapsed(host, add_host.clone(), add_sess.clone(), false);
+            host.rex_add_pane(add_host.clone(), add_sess.clone(), anchor, cwd, RexAddMode::Window);
         },
     );
-
-    let state_el = when(
-        move || state_word.with(Option::is_some),
-        move || {
-            label(move || state_word.get().unwrap_or_default(), small)
-                .flex_shrink_0()
-                .number_of_lines(1_u32)
-                .style_with(move |s| {
-                    let s = match state_kind.get() {
-                        RexRowState::Blocked => s.font_weight(STRONG).text_color(|| ink(Ink::AttentionText)),
-                        RexRowState::Working => s.font_weight(STRONG).text_color(|| ink(Ink::Live)),
-                        RexRowState::Error => s.font_weight(STRONG).text_color(|| theme().destructive),
-                        RexRowState::Done | RexRowState::Idle => s.text_color(|| theme().muted_foreground),
-                    };
-                    if can_ack.get() { s.group_hover(|s| s.opacity(0.0)) } else { s }
-                })
-        },
-    );
-
-    let top = view()
-        .flex_row()
-        .min_h(px(head_h))
-        .items_center()
-        .gap_2()
-        .child(
-            view()
-                .flex_row()
-                .flex_1()
-                .min_w(px(0.0))
-                .items_center()
-                .gap_1p5()
-                .child(
-                    label(move || title_text.get(), step)
-                        .font_weight(STRONG)
-                        .line_height(px(line))
-                        .number_of_lines(1_u32)
-                        .flex_shrink(1.0)
-                        .min_w(px(0.0))
-                        .text_color(|| theme().foreground),
-                )
-                .child(suffix_el),
-        )
-        .child(state_el);
 
     let editing = signal(false);
     let draft = signal(String::new());
@@ -160,114 +327,62 @@ pub(in crate::screens) fn sidebar_session_row(
         host.rex_rename_session(rename_host_id.clone(), rename_session_id.clone(), next);
     };
 
-    let bottom = when(
-        move || sub_meta.with(|(txt, _)| !txt.is_empty()),
-        move || {
-            label(move || sub_meta.with(|(txt, _)| txt.clone()), small).mt_0p5().number_of_lines(1_u32).style_with(
-                move |s| {
-                    if sub_meta.with(|(_, is_prompt)| *is_prompt) {
-                        s.font_weight(FontWeight::MEDIUM).text_color(|| ink(Ink::AttentionText))
-                    } else {
-                        s.text_color(|| theme().muted_foreground)
-                    }
-                },
-            )
-        },
-    );
-
-    let wash = || if is_desktop() && panes() { ink(Ink::SidebarAccent) } else { theme().muted };
-    let row_btn = nsh_base::button()
-        .w_full()
-        .items_stretch()
-        .px_2p5()
-        .py_2()
-        .rounded(|| corner(Corner::Medium))
-        .transition_all()
-        .duration(INSTANT)
-        .ease_out()
-        .hover(move |s| s.bg(move || wash().opacity(0.6)))
-        .style_when(move || is_selected.get(), |s| s.bg(|| ink(Ink::Selection)))
-        .style_when(move || recedes.get() && !is_selected.get(), |s| s.opacity(0.78).group_hover(|s| s.opacity(1.0)))
-        .active(|s| s.bg(|| theme().border))
-        .focus_visible(|s| s.outline(px(2.0)).outline_color(|| theme().ring).outline_offset(px(1.0)).opacity(1.0))
-        .test_id(&key)
-        .accessibility_label(move || Some(spoken.get()))
-        .selected(move || is_selected.get())
-        .on_press(move || {
-            if !editing.get_untracked() {
-                let latest = row.get_untracked();
-                open.pick_session(desk, host, &latest);
-            }
-        })
-        .child(top)
-        .child(bottom);
-
-    let ack_test_id = format!("{key}-ack");
-    let ack_btn = when(
-        move || can_ack.get(),
-        move || {
-            crate::ui::small_icon_button(Icon::Settle, || "Acknowledge".into())
-                .absolute()
-                .top(px(head_h / 2.0 - 4.0))
-                .right(px(4.0))
-                .opacity(0.0)
-                .pointer_events(PointerEvents::None)
-                .group_hover(|s| s.opacity(1.0).pointer_events(PointerEvents::Auto))
-                .focus_visible(|s| s.opacity(1.0))
-                .test_id(&ack_test_id)
-                .on_press(move || {
-                    let latest = row.get_untracked();
-                    open.acknowledge_session(host, &latest, true);
-                })
-        },
-    );
-    let row_shell = view().relative().group().child(row_btn).child(ack_btn);
-
-    let act = move |act_key: &'static str| {
+    let state_kind = computed(move || row.with(|r| open.effective_session_state(host, r)));
+    let can_ack = computed(move || matches!(state_kind.get(), RexRowState::Done | RexRowState::Error));
+    let session_act = move |act_key: &'static str| {
         let session = row.get_untracked();
         match act_key {
             "acknowledge" => {
                 open.acknowledge_session(host, &session, true);
-                return;
             }
             "rename" => {
                 draft.set(sidebar_session_title(&session));
                 editing.set(true);
-                return;
             }
             "delete" => {
                 if untracked(|| open.is_session_picked(host, &session.host_id, &session.session_id)) {
                     open.close();
                 }
                 host.rex_delete_session(session.host_id, session.session_id);
-                return;
             }
-            _ => {}
-        }
-        let active_target = untracked(|| open.picked())
-            .filter(|(h, t)| *h == host && t.host_id == session.host_id && t.session_id == session.session_id)
-            .map(|(_, t)| t)
-            .or_else(|| session.primary_pane().map(|p| p.target.clone()));
-        let Some(target) = active_target else { return };
-        match act_key {
             "continue" => {
-                let snap = host.rex_cache().with_untracked(|c| {
-                    c.pane.clone().filter(|p| {
-                        (p.host_id == target.host_id || p.host.eq_ignore_ascii_case(&target.host_label))
-                            && p.session_id == target.session_id
-                            && p.block_id == target.block_id
-                    })
-                });
-                continue_in_alton(desk, host, open, &target, snap.as_ref());
+                if let Some(primary) = session.primary_pane() {
+                    let target = &primary.target;
+                    let snap = host.rex_cache().with_untracked(|c| {
+                        c.panes.get(&target.key()).cloned().or_else(|| {
+                            c.pane.clone().filter(|p| {
+                                (p.host_id == target.host_id || p.host.eq_ignore_ascii_case(&target.host_label))
+                                    && p.session_id == target.session_id
+                                    && p.block_id == target.block_id
+                            })
+                        })
+                    });
+                    continue_in_alton(desk, host, open, target, snap.as_ref());
+                }
             }
             "refresh" => {
                 host.rex_refresh_list(None);
-                host.rex_refresh_stream(target.host_id, target.session_id, target.block_id, Some(DEFAULT_READ_LINES));
+                if let Some(primary) = session.primary_pane() {
+                    host.rex_refresh_stream(
+                        primary.target.host_id.clone(),
+                        primary.target.session_id.clone(),
+                        primary.target.block_id.clone(),
+                        Some(DEFAULT_READ_LINES),
+                    );
+                }
             }
             _ => {}
         }
     };
 
+    let head = offering(
+        rex_session_header(&key, move || title_text.get(), tab_count, move || expanded.get(), add_btn, on_toggle),
+        move || session_context_acts(can_ack.get()),
+        session_act,
+    );
+
+    let small = if fingers() { Type::Step } else { Type::Meta };
+    let wash = || if is_desktop() && panes() { ink(Ink::SidebarAccent) } else { theme().muted };
     let edit_card = when(
         move || editing.get(),
         move || {
@@ -318,7 +433,7 @@ pub(in crate::screens) fn sidebar_session_row(
                                 ),
                         )
                         .child(
-                            crate::ui::small_icon_button(Icon::Check, || SharedString::from("Save session name"))
+                            small_icon_button(Icon::Check, || SharedString::from("Save session name"))
                                 .test_id("rex-session-rename-save")
                                 .on_press(commit_btn)
                                 .nav_focus_in_scope(1, 30, false, move || {
@@ -327,7 +442,7 @@ pub(in crate::screens) fn sidebar_session_row(
                                 }),
                         )
                         .child(
-                            crate::ui::small_icon_button(Icon::Close, || SharedString::from("Cancel rename"))
+                            small_icon_button(Icon::Close, || SharedString::from("Cancel rename"))
                                 .test_id("rex-session-rename-cancel")
                                 .on_press(move || editing.set(false))
                                 .nav_focus_in_scope(1, 31, false, move || {
@@ -339,13 +454,228 @@ pub(in crate::screens) fn sidebar_session_row(
         },
     );
 
-    let normal_row = view().style_when(move || editing.get(), |s| s.hidden()).child(offering(
-        row_shell,
-        move || session_context_acts(can_ack.get()),
-        act,
-    ));
+    let tabs_body = when(
+        move || expanded.get(),
+        move || {
+            let wrap_nav = Rc::clone(&wrap_nav);
+            let empty = when(move || row.with(|r| r.tabs.is_empty()), || rex_empty_pill("No tabs"));
+            let populated = when(
+                move || row.with(|r| !r.tabs.is_empty()),
+                move || {
+                    let wrap_nav = Rc::clone(&wrap_nav);
+                    let items = each(
+                        move || row.with(|r| r.tabs.clone()),
+                        |t: &RexTabRow| t.window_id.clone(),
+                        move |tab_sig: ReadSignal<RexTabRow>, idx: ReadSignal<usize>| {
+                            let tab_memo = computed(move || tab_sig.get());
+                            let tab_el =
+                                sidebar_tab_row(desk, host, open, tab_memo, false, open_row, Rc::clone(&wrap_nav));
+                            view().w_full().child(when(move || idx.get() > 0, rex_pill_divider)).child(tab_el)
+                        },
+                    );
+                    rex_pill_card(items)
+                },
+            );
+            view().w_full().child(empty).child(populated)
+        },
+    );
 
-    view().w_full().child(edit_card).child(normal_row)
+    view().w_full().gap_1p5().child(head).child(edit_card).child(tabs_body)
+}
+
+/// Renders a single Rex tab row inside a pill card, with touch swipe actions (`Acknowledge`,
+/// `Continue`, `Close`) and context menu actions.
+fn sidebar_tab_row(
+    desk: Desk,
+    host: Host,
+    open: Open,
+    tab: Memo<RexTabRow>,
+    show_host: bool,
+    open_row: Signal<Option<String>>,
+    wrap_nav: WrapTabNav,
+) -> AnyElement {
+    let initial = tab.get_untracked();
+    let (rex_host_id, session_id, block_id, key) = match initial.primary_pane() {
+        Some(p) => (
+            p.target.host_id.clone(),
+            p.target.session_id.clone(),
+            p.target.block_id.clone(),
+            format!("rex-tab-{}-{}-{}", p.target.host_id, p.target.session_id, initial.window_id),
+        ),
+        None => (String::new(), String::new(), initial.window_id.clone(), format!("rex-tab-{}", initial.window_id)),
+    };
+
+    let selected = move || tab.with(|t| open.is_tab_picked(host, t));
+    let state_kind = computed(move || tab.with(|t| open.effective_tab_state(host, t)));
+    let can_ack = computed(move || matches!(state_kind.get(), RexRowState::Done | RexRowState::Error));
+
+    let face = move || {
+        let kind = state_kind.get();
+        tab.with(|t| {
+            let (primary, detail, detail_attention) = tab_primary_and_detail(t, |p| host.written(p).to_string());
+            let (glyph, is_agent) = t.primary_pane().map_or((Icon::Terminal, false), tab_icon_for_pane);
+            let status_word = (kind != RexRowState::Idle).then(|| SharedString::from(kind.label()));
+            let host_badge = show_host.then(|| {
+                let h = t.primary_pane().map_or("Rex", |p| p.target.host_display());
+                SharedString::from(if h.is_empty() { "Rex" } else { h }.to_owned())
+            });
+            let pane_count = t.panes.len();
+            let spoken = SharedString::from(if detail.is_empty() {
+                format!("{primary}, {}", kind.label())
+            } else {
+                format!("{primary}, {detail}, {}", kind.label())
+            });
+            RexTabFace {
+                primary: SharedString::from(primary),
+                detail: SharedString::from(detail),
+                detail_attention,
+                glyph,
+                is_agent,
+                tone: kind.into(),
+                status_word,
+                pane_count,
+                host_badge,
+                recedes: kind == RexRowState::Idle,
+                can_ack: matches!(kind, RexRowState::Done | RexRowState::Error),
+                spoken,
+            }
+        })
+    };
+
+    let do_continue = move || {
+        let current = tab.get_untracked();
+        let Some(primary) = current.primary_pane() else { return };
+        let target = &primary.target;
+        let snap = host.rex_cache().with_untracked(|c| {
+            c.panes.get(&target.key()).cloned().or_else(|| {
+                c.pane.clone().filter(|p| {
+                    (p.host_id == target.host_id || p.host.eq_ignore_ascii_case(&target.host_label))
+                        && p.session_id == target.session_id
+                        && p.block_id == target.block_id
+                })
+            })
+        });
+        continue_in_alton(desk, host, open, target, snap.as_ref());
+    };
+
+    let do_ack = move || {
+        let current = tab.get_untracked();
+        open.acknowledge_tab(host, &current, true);
+    };
+
+    let do_close = move || {
+        let current = tab.get_untracked();
+        open.close_tab(desk, host, &current);
+    };
+
+    let swipes = (!is_desktop()).then(|| RowSwipes {
+        open_row,
+        leading: Rc::new(move || {
+            can_ack.get_untracked().then(|| SwipeAct {
+                key: "ack",
+                label: "Ack",
+                glyph: Icon::Settle,
+                tone: SwipeTone::Success,
+                on_press: Rc::new(do_ack),
+            })
+        }),
+        trailing: Rc::new(move || {
+            vec![
+                SwipeAct {
+                    key: "continue",
+                    label: "Alton",
+                    glyph: Icon::MessageForward,
+                    tone: SwipeTone::Neutral,
+                    on_press: Rc::new(do_continue),
+                },
+                SwipeAct {
+                    key: "close",
+                    label: "Close",
+                    glyph: Icon::Close,
+                    tone: SwipeTone::Danger,
+                    on_press: Rc::new(do_close),
+                },
+            ]
+        }),
+    });
+
+    let row_el = rex_tab_row(
+        &key,
+        face,
+        selected,
+        move || {
+            let latest = tab.get_untracked();
+            open.pick_tab(desk, host, &latest);
+        },
+        do_ack,
+        swipes,
+    );
+
+    let act = move |act_key: &'static str| {
+        let current = tab.get_untracked();
+        match act_key {
+            "acknowledge" => do_ack(),
+            "continue" => do_continue(),
+            "refresh" => {
+                host.rex_refresh_list(None);
+                if let Some(primary) = current.primary_pane() {
+                    host.rex_refresh_stream(
+                        primary.target.host_id.clone(),
+                        primary.target.session_id.clone(),
+                        primary.target.block_id.clone(),
+                        Some(DEFAULT_READ_LINES),
+                    );
+                }
+            }
+            "close" => do_close(),
+            _ => {}
+        }
+    };
+
+    let offered = offering(row_el, move || tab_context_acts(can_ack.get()), act).into_element();
+    wrap_nav(rex_host_id, session_id, block_id, offered)
+}
+
+/// Renders a matching Rex session in cross-server search results (`Found`) using the pill-card
+/// presentation.
+pub(in crate::screens) fn sidebar_search_row(
+    desk: Desk,
+    host: Host,
+    open: Open,
+    row: Memo<RexSessionRow>,
+    show_host: bool,
+    open_row: Signal<Option<String>>,
+    wrap_nav: WrapTabNav,
+) -> impl IntoElement {
+    let title_text = computed(move || row.with(|r| SharedString::from(sidebar_session_title(r))));
+    let tabs_card = when(
+        move || row.with(|r| !r.tabs.is_empty()),
+        move || {
+            let wrap_nav = Rc::clone(&wrap_nav);
+            let items = each(
+                move || row.with(|r| r.tabs.clone()),
+                |t: &RexTabRow| t.window_id.clone(),
+                move |tab_sig: ReadSignal<RexTabRow>, idx: ReadSignal<usize>| {
+                    let tab_memo = computed(move || tab_sig.get());
+                    let tab_el = sidebar_tab_row(desk, host, open, tab_memo, show_host, open_row, Rc::clone(&wrap_nav));
+                    view().w_full().child(when(move || idx.get() > 0, rex_pill_divider)).child(tab_el)
+                },
+            );
+            rex_pill_card(items)
+        },
+    );
+    let empty = when(move || row.with(|r| r.tabs.is_empty()), || rex_empty_pill("No tabs"));
+    view()
+        .w_full()
+        .gap_1()
+        .child(
+            label(move || title_text.get(), if fingers() { Type::Step } else { Type::Meta })
+                .font_weight(FontWeight::MEDIUM)
+                .px_1p5()
+                .text_color(|| theme().muted_foreground),
+        )
+        .child(tabs_card)
+        .child(empty)
 }
 
 pub(super) fn session_context_acts(can_ack: bool) -> Vec<Act> {
@@ -357,6 +687,17 @@ pub(super) fn session_context_acts(can_ack: bool) -> Vec<Act> {
     acts.push(Act::new("rename", "Rename session", "pencil"));
     acts.push(Act::new("refresh", "Refresh", "arrow.clockwise"));
     acts.push(Act::destructive("delete", "Delete session", "trash"));
+    acts
+}
+
+pub(super) fn tab_context_acts(can_ack: bool) -> Vec<Act> {
+    let mut acts = Vec::with_capacity(4);
+    if can_ack {
+        acts.push(Act::new("acknowledge", "Acknowledge", "checkmark.circle"));
+    }
+    acts.push(Act::new("continue", "Continue in Alton", "arrow.up.right.square"));
+    acts.push(Act::new("refresh", "Refresh", "arrow.clockwise"));
+    acts.push(Act::destructive("close", "Close tab", "xmark.circle"));
     acts
 }
 

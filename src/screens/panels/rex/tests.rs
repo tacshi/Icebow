@@ -2567,6 +2567,7 @@ fn picking_rex_session_keeps_current_and_stage_terminal_host_unchanged() -> Resu
                         program_kind: None,
                         program_detail: None,
                     }],
+                    tabs: Vec::new(),
                 };
                 rex_open.pick_session(desk, mac, &row);
 
@@ -4389,4 +4390,123 @@ fn context_strip_fit_chip_shows_server_cols_without_fit_text_and_triggers_claim(
     assert_eq!(fitted.load(Ordering::Relaxed), 1);
     app.wait_for_gone("id:rex-fit-size", Duration::from_secs(2))?;
     Ok(())
+}
+
+#[test]
+fn group_by_server_preserves_empty_sessions_and_populates_tabs() {
+    let mut snap = sample_snapshot();
+    snap.hosts[0].sessions.push(RexSessionInfo {
+        session_id: "sess:empty".into(),
+        label: "default-session".into(),
+        blocks: Vec::new(),
+        ..RexSessionInfo::default()
+    });
+
+    let groups = super::group_by_server(&snap);
+    let studio = groups.iter().find(|g| g.host_id == "studio").expect("studio server present");
+    let ids: Vec<&str> = studio.sessions.iter().map(|s| s.session_id.as_str()).collect();
+    assert_eq!(ids, vec!["sess:1", "sess:empty"]);
+    assert_eq!(studio.sessions[0].tabs.len(), 3, "non-terminal blocks filtered out of tabs");
+    assert!(studio.sessions[1].is_empty(), "empty session preserved for No tabs pill");
+    assert!(studio.sessions[1].tabs.is_empty());
+}
+
+#[test]
+fn filter_server_group_filters_active_tabs_and_hides_empty_sessions() {
+    let mut snap = sample_snapshot();
+    snap.hosts[0].sessions.push(RexSessionInfo {
+        session_id: "sess:empty".into(),
+        label: "default-session".into(),
+        blocks: Vec::new(),
+        ..RexSessionInfo::default()
+    });
+    let studio = super::group_by_server(&snap).into_iter().find(|g| g.host_id == "studio").unwrap();
+
+    // All + show empty -> both sessions, all 3 tabs in sess:1.
+    let all = super::filter_server_group(&studio, super::RexFilter::All, false, |t| t.aggregate_state());
+    assert_eq!(all.sessions.len(), 2);
+    assert_eq!(all.sessions[0].tabs.len(), 3);
+
+    // All + hide empty -> drops default-session, keeps all 3 tabs in sess:1.
+    let no_empty = super::filter_server_group(&studio, super::RexFilter::All, true, |t| t.aggregate_state());
+    assert_eq!(no_empty.sessions.len(), 1);
+    assert_eq!(no_empty.sessions[0].tabs.len(), 3);
+
+    // Active -> drops empty session AND idle tab, keeping only blocked + working tabs.
+    let active = super::filter_server_group(&studio, super::RexFilter::Active, false, |t| t.aggregate_state());
+    assert_eq!(active.sessions.len(), 1);
+    let active_ids: Vec<&str> = active.sessions[0].tabs.iter().map(|t| t.window_id.as_str()).collect();
+    assert_eq!(active_ids, vec!["block:blocked", "block:working"]);
+}
+
+#[test]
+fn tab_primary_detail_and_icon_resolve_shell_vs_agent_without_duplicating_pwd() {
+    use crate::ui::Icon;
+
+    let shell_tab = super::RexTabRow {
+        window_id: "w1".into(),
+        window_label: String::new(),
+        focused_block_id: Some("b1".into()),
+        server_window: true,
+        panes: vec![RexPaneRow {
+            target: RexTarget {
+                host_id: "rockymac".into(),
+                host_label: "Rockymac".into(),
+                session_id: "default".into(),
+                session_label: "default".into(),
+                block_id: "b1".into(),
+                block_label: String::new(),
+            },
+            title: Some("zsh ~/Code/personal/rust/Alton".into()),
+            pwd: Some("/Users/shibang/Code/personal/rust/Alton".into()),
+            program_state: Some("idle".into()),
+            program_kind: None,
+            program_detail: None,
+        }],
+    };
+    let (primary, detail, attention) =
+        super::sidebar::tab_primary_and_detail(&shell_tab, |p| p.replace("/Users/shibang", "~"));
+    assert_eq!(primary, "zsh");
+    assert_eq!(detail, "~/Code/personal/rust/Alton");
+    assert!(!attention);
+    assert_eq!(super::sidebar::tab_icon_for_pane(&shell_tab.panes[0]), (Icon::Terminal, false));
+
+    let claude_tab = super::RexTabRow {
+        window_id: "w2".into(),
+        window_label: String::new(),
+        focused_block_id: Some("b2".into()),
+        server_window: true,
+        panes: vec![RexPaneRow {
+            target: RexTarget {
+                host_id: "rockymac".into(),
+                host_label: "Rockymac".into(),
+                session_id: "default".into(),
+                session_label: "default".into(),
+                block_id: "b2".into(),
+                block_label: "claude".into(),
+            },
+            title: Some("claude".into()),
+            pwd: Some("~/Code/Alton".into()),
+            program_state: Some("blocked".into()),
+            program_kind: Some("permission".into()),
+            program_detail: Some("Allow cargo test?".into()),
+        }],
+    };
+    let (primary, detail, attention) = super::sidebar::tab_primary_and_detail(&claude_tab, |p| p.to_owned());
+    assert_eq!(primary, "claude");
+    assert_eq!(detail, "Allow cargo test?");
+    assert!(attention);
+    assert_eq!(super::sidebar::tab_icon_for_pane(&claude_tab.panes[0]), (Icon::Claude, true));
+}
+
+#[test]
+fn tab_context_menu_exposes_acknowledge_continue_refresh_and_close_tab() {
+    let idle = super::sidebar::tab_context_acts(false);
+    let keys: Vec<&str> = idle.iter().map(|a| a.key).collect();
+    assert_eq!(keys, vec!["continue", "refresh", "close"]);
+    assert!(idle.last().unwrap().destructive);
+
+    let done = super::sidebar::tab_context_acts(true);
+    let keys: Vec<&str> = done.iter().map(|a| a.key).collect();
+    assert_eq!(keys, vec!["acknowledge", "continue", "refresh", "close"]);
 }

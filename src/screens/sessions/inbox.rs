@@ -33,7 +33,7 @@ use crate::{
     ui::{
         Act, Corner, Face, Icon, Ink, NestedSessionRow, Origin, RowSwipes, STRONG, SessionFold, SessionFoldTone,
         SessionRow, Size, SwipeAct, SwipeTone, Tone, Type, Variant, button, corner, fold, group, icon, ink, label,
-        mono, nested_tree, offering, section_icon_button, server_group,
+        mono, nested_tree, offering, rex_filter_bar,
     },
 };
 
@@ -151,7 +151,7 @@ enum NavKey {
     NewSession,
     NewInRepo,
     Session(PathBuf, SessionId),
-    Rex(String, String, String),
+    Rex(String, String, String, String),
 }
 
 #[derive(Clone, Copy)]
@@ -248,7 +248,9 @@ pub(super) fn step_rex_session(desk: Desk, rex_open: rex::Open, dir: isize) -> b
                 if let Some(l) = list.as_ref() {
                     for group in rex::group_by_server(l) {
                         for row in group.sessions {
-                            out.push(ListedRex { host, row });
+                            if !row.is_empty() {
+                                out.push(ListedRex { host, row });
+                            }
                         }
                     }
                 }
@@ -340,6 +342,33 @@ fn build_inbox(
             })
             .collect::<Vec<_>>()
     });
+    let filtered_rex_servers = computed(move || {
+        let filter = rex_open.filter();
+        let hide_empty = rex_open.hide_empty();
+        rex_servers.with(|servers| {
+            servers
+                .iter()
+                .filter_map(|sv| {
+                    let host = sv.host;
+                    let filtered = rex::filter_server_group(&sv.group, filter, hide_empty, |tab| {
+                        rex_open.effective_tab_state(host, tab)
+                    });
+                    if (filter == rex::RexFilter::Active || hide_empty) && filtered.sessions.is_empty() {
+                        None
+                    } else {
+                        Some(ListedRexServer { host, group: filtered })
+                    }
+                })
+                .collect::<Vec<_>>()
+        })
+    });
+    let rex_counts = computed(move || {
+        rex_servers.with(|servers| {
+            let pairs: Vec<(Host, rex::RexServerGroup)> =
+                servers.iter().map(|sv| (sv.host, sv.group.clone())).collect();
+            rex::rex_filter_counts(&pairs, rex_open)
+        })
+    });
     let rex_loading = computed(move || {
         desk.hosts().into_iter().any(|host| host.rex_shown() && host.rex_cache().with(|r| r.list_loading))
     });
@@ -358,10 +387,11 @@ fn build_inbox(
     let rex_row = move |show_host: bool| {
         move |item: ReadSignal<ListedRex>, _: ReadSignal<usize>| {
             let known = item.get_untracked();
-            let (h, rid, sid) = known.key();
+            let host_key = known.host.key().to_string();
             let row_memo = computed(move || item.with(|i| i.row.clone()));
-            let row = rex::sidebar_session_row(desk, known.host, rex_open, row_memo, show_host);
-            nav.wrap(NavKey::Rex(h, rid, sid), row)
+            let wrap: rex::WrapTabNav =
+                Rc::new(move |rid, sid, bid, el| nav.wrap(NavKey::Rex(host_key.clone(), rid, sid, bid), el));
+            rex::sidebar_search_row(desk, known.host, rex_open, row_memo, show_host, open_row, wrap)
         }
     };
     let threads_in = move |bucket: InboxBucket| {
@@ -538,33 +568,77 @@ fn build_inbox(
             move || !all_sessions.with(Vec::is_empty) && active_alton_total() == 0,
             move || label("All caught up", Type::Meta).px_3p5().py_2().text_color(|| theme().muted_foreground),
         ));
+    let rex_filter = when(
+        move || !rex_servers.with(Vec::is_empty),
+        move || {
+            rex_filter_bar(
+                move || rex_open.filter() == rex::RexFilter::Active,
+                move || rex_counts.get().0,
+                move || rex_open.hide_empty(),
+                move || rex_counts.get().1,
+                move |active| {
+                    rex_open.set_filter(if active { rex::RexFilter::Active } else { rex::RexFilter::All });
+                },
+                move || rex_open.toggle_hide_empty(),
+            )
+        },
+    );
     let rex_groups = view()
         .gap_3()
+        .child(rex_filter)
         .child(each(
-            move || rex_servers.get(),
+            move || filtered_rex_servers.get(),
             ListedRexServer::key,
             move |item: ReadSignal<ListedRexServer>, _: ReadSignal<usize>| {
                 let sv0 = item.get_untracked();
-                let (host, server_id) = (sv0.host, sv0.group.host_id);
-                let name = computed(move || item.with(|s| SharedString::from(s.group.display_name().to_owned())));
-                let add_btn = section_icon_button(Icon::Plus, move || {
-                    SharedString::from(format!("New Rex session on {}", name.get()))
-                })
-                .test_id(&format!("rex-server-add-{server_id}"))
-                .on_press(move || rex_open.start_creating_for(desk, host, Some(server_id.clone())));
-                let rows = each(
-                    move || item.with(|s| s.group.sessions.clone()),
-                    |r: &rex::RexSessionRow| (r.host_id.clone(), r.session_id.clone()),
-                    move |row: ReadSignal<rex::RexSessionRow>, _| {
-                        let r0 = row.get_untracked();
-                        let row_memo = computed(move || row.get());
-                        let el = rex::sidebar_session_row(desk, host, rex_open, row_memo, false);
-                        nav.wrap(NavKey::Rex(host.key().to_string(), r0.host_id, r0.session_id), el)
-                    },
-                );
-                let connected = move || item.with(|s| s.group.connected);
-                let count = move || item.with(|s| s.group.sessions.len());
-                server_group(move || name.get(), connected, count, add_btn, Some("No sessions"), rows)
+                let host = sv0.host;
+                let host_key = host.key().to_string();
+                let group_memo = computed(move || item.with(|s| s.group.clone()));
+                let wrap: rex::WrapTabNav =
+                    Rc::new(move |rid, sid, bid, el| nav.wrap(NavKey::Rex(host_key.clone(), rid, sid, bid), el));
+                rex::sidebar_server_block(desk, host, rex_open, group_memo, open_row, wrap)
+            },
+        ))
+        .child(when(
+            move || !rex_servers.with(Vec::is_empty) && filtered_rex_servers.with(Vec::is_empty),
+            move || {
+                let active_filter = move || rex_open.filter() == rex::RexFilter::Active;
+                view()
+                    .w_full()
+                    .py_4()
+                    .px_3()
+                    .items_center()
+                    .gap_2()
+                    .child(
+                        label(
+                            move || {
+                                if active_filter() {
+                                    SharedString::from("No active Rex tabs")
+                                } else {
+                                    SharedString::from("All sessions are empty")
+                                }
+                            },
+                            Type::Meta,
+                        )
+                        .text_color(|| theme().muted_foreground),
+                    )
+                    .child(
+                        button(Variant::Default, Size::Sm, move || {
+                            if active_filter() {
+                                SharedString::from("Show all")
+                            } else {
+                                SharedString::from("Show empty")
+                            }
+                        })
+                        .test_id("rex-filter-reset")
+                        .on_press(move || {
+                            if rex_open.filter() == rex::RexFilter::Active {
+                                rex_open.set_filter(rex::RexFilter::All);
+                            } else {
+                                rex_open.toggle_hide_empty();
+                            }
+                        }),
+                    )
             },
         ))
         .child(when(
@@ -700,17 +774,39 @@ fn build_inbox(
     {
         let nav_items = computed(move || {
             let mut out: Vec<NavKey> = Vec::new();
-            let push_rex = |list: Vec<ListedRex>, dst: &mut Vec<NavKey>| {
+            let push_rex_sessions = |list: Vec<ListedRex>, dst: &mut Vec<NavKey>, respect_collapse: bool| {
                 for item in list {
-                    let (h, rid, sid) = item.key();
-                    dst.push(NavKey::Rex(h, rid, sid));
+                    if respect_collapse
+                        && rex_open.is_session_collapsed(item.host, &item.row.host_id, &item.row.session_id)
+                    {
+                        continue;
+                    }
+                    let host_key = item.host.key().to_string();
+                    for tab in &item.row.tabs {
+                        if let Some(primary) = tab.primary_pane() {
+                            dst.push(NavKey::Rex(
+                                host_key.clone(),
+                                primary.target.host_id.clone(),
+                                primary.target.session_id.clone(),
+                                primary.target.block_id.clone(),
+                            ));
+                        }
+                    }
                 }
             };
             if on_rex_tab.get() {
                 if looking() {
-                    push_rex(found_rex.get().unwrap_or_default(), &mut out);
+                    push_rex_sessions(found_rex.get().unwrap_or_default(), &mut out, false);
                 } else {
-                    push_rex(all_rex.get(), &mut out);
+                    let visible: Vec<ListedRex> = filtered_rex_servers.with(|servers| {
+                        servers
+                            .iter()
+                            .flat_map(|sv| {
+                                sv.group.sessions.iter().map(|row| ListedRex { host: sv.host, row: row.clone() })
+                            })
+                            .collect()
+                    });
+                    push_rex_sessions(visible, &mut out, true);
                 }
                 return out;
             }
@@ -758,7 +854,7 @@ fn build_inbox(
                 untracked(|| {
                     let items = nav_items.get_untracked();
                     let current = if let Some((host, target)) = rex_open.picked() {
-                        Some(NavKey::Rex(host.key().to_string(), target.host_id, target.session_id))
+                        Some(NavKey::Rex(host.key().to_string(), target.host_id, target.session_id, target.block_id))
                     } else {
                         let host = desk.current();
                         host.open_session().map(|s| NavKey::Session(host.place().home().clone(), s.id))
@@ -815,13 +911,17 @@ fn build_inbox(
                         false
                     }
                 }
-                NavKey::Rex(host_key, rex_host_id, rex_session_id) => {
+                NavKey::Rex(host_key, rex_host_id, rex_session_id, block_id) => {
                     let found_item = all_rex
                         .get_untracked()
                         .into_iter()
                         .find(|item| item.key() == (host_key.clone(), rex_host_id.clone(), rex_session_id.clone()));
                     if let Some(item) = found_item {
-                        rex_open.pick_session(desk, item.host, &item.row);
+                        if let Some(tab) = item.row.tabs.iter().find(|t| t.contains_block(&block_id)) {
+                            rex_open.pick_tab(desk, item.host, tab);
+                        } else {
+                            rex_open.pick_session(desk, item.host, &item.row);
+                        }
                         kb.nav().set_mode(NavMode::Session);
                         true
                     } else {

@@ -419,6 +419,7 @@ impl Bars {
     }
 
     pub(super) fn rex_page(self) -> PageBar {
+        let desk = self.desk;
         let rex_open = self.rex;
         let refresh = BarButton::new(
             "refresh-rex",
@@ -427,7 +428,54 @@ impl Bars {
             || "Refresh Rex".into(),
             move || rex_open.refresh_active(),
         );
-        PageBar::new(move || rex_open.active().map(|active| active.page_title()).unwrap_or_default())
-            .trail([refresh, self.new_session()])
+        let actions = move || {
+            let is_pane = rex_open.picked().is_some();
+            let mut items = Vec::with_capacity(4);
+            if is_pane {
+                items.push(BarAction {
+                    key: "rex-new-tab".into(),
+                    icon: Icon::Plus,
+                    symbol: "plus",
+                    name: "New tab".into(),
+                    checked: false,
+                    press: Rc::new(move || {
+                        rex_open.add_pane(alton_proto::RexAddMode::Window);
+                    }),
+                });
+                items.push(BarAction {
+                    key: "rex-continue".into(),
+                    icon: Icon::MessageForward,
+                    symbol: "arrow.up.right.square",
+                    name: "Continue in Alton".into(),
+                    checked: false,
+                    press: Rc::new(move || {
+                        rex_open.continue_active_in_alton(desk);
+                    }),
+                });
+            }
+            items.push(BarAction {
+                key: "rex-new-session".into(),
+                icon: Icon::RexNew,
+                symbol: &REX_NEW,
+                name: "New Rex session".into(),
+                checked: false,
+                press: Rc::new(move || start_new_rex(desk, rex_open)),
+            });
+            if is_pane {
+                items.push(BarAction {
+                    key: "rex-close-tab".into(),
+                    icon: Icon::Close,
+                    symbol: "xmark",
+                    name: "Close tab".into(),
+                    checked: false,
+                    press: Rc::new(move || {
+                        rex_open.close_active_pane(desk);
+                    }),
+                });
+            }
+            items
+        };
+        let more = BarButton::menu("rex-page-actions", Icon::More, "ellipsis", || "Rex actions".into(), actions);
+        PageBar::titled(move || rex_open.bar_title().unwrap_or_else(|| BarTitle::plain("Rex"))).trail([refresh, more])
     }
 }

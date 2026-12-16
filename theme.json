@@ -6,6 +6,7 @@
       "radius-sm": "0.4375rem",
       "radius-lg": "0.875rem",
       "radius-xl": "1.25rem",
+      "radius-2xl": "1.5rem",
       "font-sans": "Geist, system-ui, sans-serif",
       "font-mono": "'JetBrains Mono', ui-monospace, monospace",
       "font-display": "Archivo, Geist, sans-serif"

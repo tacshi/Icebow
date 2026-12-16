@@ -494,6 +494,7 @@ mod tests {
             session_id: session_id.into(),
             session_label: label.into(),
             panes,
+            tabs: Vec::new(),
         }
     }
 
