@@ -2,6 +2,9 @@ use std::collections::HashMap;
 
 use alton_proto::{SessionId, Shell, TerminalId};
 
+pub(crate) use crate::ui::pane_stage::PaneDropZone as DropZone;
+use crate::ui::pane_stage::{FLOAT_MIN_SHARE, PaneDropPreview, hit_test_rect_drop_zone};
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub(crate) struct PaneId(pub u64);
 
@@ -48,6 +51,73 @@ impl Rect {
     fn middle(self) -> (f32, f32) {
         (self.x + self.w / 2.0, self.y + self.h / 2.0)
     }
+
+    pub(crate) fn contains(self, nx: f32, ny: f32) -> bool {
+        nx >= self.x && nx <= self.x + self.w && ny >= self.y && ny <= self.y + self.h
+    }
+}
+
+/// Floating metadata attached to a [`Slot`] when the pane lives in a floating overlay.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct FloatingSlot {
+    pub minimized: bool,
+    pub z_index: usize,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+struct FloatingPane {
+    id: PaneId,
+    shell: Option<TerminalId>,
+    bounds: Rect,
+    minimized: bool,
+}
+
+/// Default normalized `[x, y, w, h]` bounds for newly floated panes, gently staggered by index
+/// (shared with Rex via [`crate::ui::pane_stage::default_float_bounds`]).
+pub(crate) fn default_float_bounds(existing_floating: usize) -> Rect {
+    let [x, y, w, h] = crate::ui::pane_stage::default_float_bounds(existing_floating);
+    Rect { x, y, w, h }
+}
+
+/// Active drop target preview computed during drag-to-rearrange.
+#[derive(Debug, Clone, PartialEq)]
+pub(crate) struct DropTarget {
+    pub anchor_pane: PaneId,
+    pub zone: DropZone,
+    pub preview_rect: Rect,
+}
+
+impl DropTarget {
+    pub(crate) fn preview(&self) -> PaneDropPreview {
+        let r = self.preview_rect;
+        PaneDropPreview { zone: self.zone, preview_rect: [r.x, r.y, r.w, r.h] }
+    }
+
+    /// Returns `(across, before)` for directional splits, or `None` for swap.
+    pub(crate) fn split_placement(&self) -> Option<(Across, bool)> {
+        match self.zone {
+            DropZone::Left => Some((Across::Right, true)),
+            DropZone::Right => Some((Across::Right, false)),
+            DropZone::Top => Some((Across::Down, true)),
+            DropZone::Bottom => Some((Across::Down, false)),
+            DropZone::Swap => None,
+        }
+    }
+}
+
+/// Computes the 5-zone drag-to-rearrange drop target (`Left`, `Right`, `Top`, `Bottom`, or `Swap`)
+/// for normalized cursor coordinates `(nx, ny)` in `0.0..=1.0`, delegating to the shared
+/// [`hit_test_rect_drop_zone`].
+pub(crate) fn hit_test_drop_target(slots: &[Slot], dragged_pane: PaneId, nx: f32, ny: f32) -> Option<DropTarget> {
+    if !(0.0..=1.0).contains(&nx) || !(0.0..=1.0).contains(&ny) {
+        return None;
+    }
+    let target =
+        slots.iter().find(|s| s.shown && s.floating.is_none() && s.pane != dragged_pane && s.rect.contains(nx, ny))?;
+    let r = target.rect;
+    let preview = hit_test_rect_drop_zone([r.x, r.y, r.w, r.h], nx, ny)?;
+    let [px, py, pw, ph] = preview.preview_rect;
+    Some(DropTarget { anchor_pane: target.pane, zone: preview.zone, preview_rect: Rect { x: px, y: py, w: pw, h: ph } })
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -129,6 +199,47 @@ impl Node {
             Node::Split { first, .. } => first.first_pane(),
         }
     }
+
+    fn pane_count(&self) -> usize {
+        match self {
+            Node::Pane { .. } => 1,
+            Node::Split { first, second, .. } => first.pane_count() + second.pane_count(),
+        }
+    }
+
+    fn shell_of(&self, pane: PaneId) -> Option<Option<TerminalId>> {
+        match self {
+            Node::Pane { id, shell } if *id == pane => Some(shell.clone()),
+            Node::Pane { .. } => None,
+            Node::Split { first, second, .. } => first.shell_of(pane).or_else(|| second.shell_of(pane)),
+        }
+    }
+
+    fn split_at(&mut self, anchor: PaneId, inserted: Node, across: Across, before: bool) -> bool {
+        let Some(node) = self.find(anchor) else { return false };
+        let existing = std::mem::replace(node, Node::Pane { id: anchor, shell: None });
+        let (first, second) = if before { (inserted, existing) } else { (existing, inserted) };
+        *node = Node::Split { across, at: 0.5, first: Box::new(first), second: Box::new(second) };
+        true
+    }
+
+    fn swap_leaves(&mut self, a: PaneId, a_shell: &Option<TerminalId>, b: PaneId, b_shell: &Option<TerminalId>) {
+        match self {
+            Node::Pane { id, shell } if *id == a => {
+                *id = b;
+                *shell = b_shell.clone();
+            }
+            Node::Pane { id, shell } if *id == b => {
+                *id = a;
+                *shell = a_shell.clone();
+            }
+            Node::Pane { .. } => {}
+            Node::Split { first, second, .. } => {
+                first.swap_leaves(a, a_shell, b, b_shell);
+                second.swap_leaves(a, a_shell, b, b_shell);
+            }
+        }
+    }
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -151,10 +262,30 @@ pub(crate) fn clamp_split_share(at: f32) -> f32 {
 
 #[derive(Debug, Clone, PartialEq)]
 struct Tab {
+    id: PaneId,
     root: Node,
+    floating: Vec<FloatingPane>,
     focus: PaneId,
     pinned: bool,
     zoomed: Option<PaneId>,
+}
+
+impl Tab {
+    fn single(id: PaneId, shell: Option<TerminalId>, pinned: bool) -> Self {
+        Self { id, root: Node::Pane { id, shell }, floating: Vec::new(), focus: id, pinned, zoomed: None }
+    }
+
+    fn contains(&self, pane: PaneId) -> bool {
+        self.root.contains(pane) || self.floating.iter().any(|f| f.id == pane)
+    }
+
+    fn shell_of(&self, pane: PaneId) -> Option<Option<TerminalId>> {
+        self.root.shell_of(pane).or_else(|| self.floating.iter().find(|f| f.id == pane).map(|f| f.shell.clone()))
+    }
+
+    fn pane_count(&self) -> usize {
+        self.root.pane_count() + self.floating.len()
+    }
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -168,6 +299,9 @@ pub(crate) struct Slot {
     pub focused: bool,
     pub split: bool,
     pub zoomed: bool,
+    pub floating: Option<FloatingSlot>,
+    pub can_float: bool,
+    pub can_zoom: bool,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -223,27 +357,34 @@ impl Tabs {
 
     pub(crate) fn focused_shell(&self) -> Option<TerminalId> {
         let tab = self.tabs.get(self.shown)?;
-        let mut all = Vec::new();
-        tab.root.panes(Rect::WHOLE, &mut all);
-        all.into_iter().find(|(id, ..)| *id == tab.focus).and_then(|(_, shell, _)| shell)
+        tab.shell_of(tab.focus).flatten()
     }
 
     pub(crate) fn new_tab(&mut self) -> PaneId {
         let id = self.fresh();
-        self.tabs.push(Tab { root: Node::Pane { id, shell: None }, focus: id, pinned: false, zoomed: None });
+        self.tabs.push(Tab::single(id, None, false));
         self.shown = self.tabs.len() - 1;
         id
     }
 
     pub(crate) fn split(&mut self, across: Across) -> Option<PaneId> {
+        let target = {
+            let tab = self.tabs.get(self.shown)?;
+            if tab.root.contains(tab.focus) { tab.focus } else { tab.root.first_pane() }
+        };
+        self.split_pane(target, across)
+    }
+
+    pub(crate) fn split_pane(&mut self, pane: PaneId, across: Across) -> Option<PaneId> {
+        let tab_idx = self.tabs.iter().position(|tab| tab.root.contains(pane))?;
         let id = self.fresh();
-        let tab = self.tabs.get_mut(self.shown)?;
-        let node = tab.root.find(tab.focus)?;
-        let before = std::mem::replace(node, Node::Pane { id, shell: None });
-        *node =
-            Node::Split { across, at: 0.5, first: Box::new(before), second: Box::new(Node::Pane { id, shell: None }) };
+        let tab = &mut self.tabs[tab_idx];
+        if !tab.root.split_at(pane, Node::Pane { id, shell: None }, across, false) {
+            return None;
+        }
         tab.focus = id;
         tab.zoomed = None;
+        self.shown = tab_idx;
         Some(id)
     }
 
@@ -261,6 +402,152 @@ impl Tabs {
         }
     }
 
+    pub(crate) fn float_pane(&mut self, pane: PaneId) -> bool {
+        let Some(tab_idx) = self.tabs.iter().position(|tab| tab.root.contains(pane)) else {
+            return false;
+        };
+        if self.tabs[tab_idx].root.pane_count() <= 1 {
+            return false;
+        }
+        let shell = self.tabs[tab_idx].root.shell_of(pane).flatten();
+        let tab = self.tabs.remove(tab_idx);
+        let root = tab.root.without(pane).expect("checked pane_count > 1");
+        let mut floating = tab.floating;
+        let bounds = default_float_bounds(floating.len());
+        floating.push(FloatingPane { id: pane, shell, bounds, minimized: false });
+        let zoomed = tab.zoomed.filter(|&z| z != pane && matches!(root, Node::Split { .. }));
+        self.tabs.insert(tab_idx, Tab { id: tab.id, root, floating, focus: pane, pinned: tab.pinned, zoomed });
+        self.shown = tab_idx;
+        true
+    }
+
+    pub(crate) fn dock_pane(&mut self, pane: PaneId) -> bool {
+        let Some(tab_idx) = self.tabs.iter().position(|tab| tab.floating.iter().any(|f| f.id == pane)) else {
+            return false;
+        };
+        let tab = &mut self.tabs[tab_idx];
+        let Some(pos) = tab.floating.iter().position(|f| f.id == pane) else {
+            return false;
+        };
+        let fp = tab.floating.remove(pos);
+        let anchor = tab.root.first_pane();
+        tab.root.split_at(anchor, Node::Pane { id: fp.id, shell: fp.shell }, Across::Right, false);
+        tab.focus = fp.id;
+        tab.zoomed = None;
+        self.shown = tab_idx;
+        true
+    }
+
+    pub(crate) fn toggle_float(&mut self, pane: PaneId) -> bool {
+        if self.tabs.iter().any(|tab| tab.floating.iter().any(|f| f.id == pane)) {
+            self.dock_pane(pane)
+        } else {
+            self.float_pane(pane)
+        }
+    }
+
+    pub(crate) fn minimize_floating(&mut self, pane: PaneId) -> bool {
+        let Some(tab) = self.tabs.iter_mut().find(|tab| tab.floating.iter().any(|f| f.id == pane)) else {
+            return false;
+        };
+        if let Some(fp) = tab.floating.iter_mut().find(|f| f.id == pane) {
+            fp.minimized = true;
+            if tab.focus == pane {
+                tab.focus = tab.root.first_pane();
+            }
+            return true;
+        }
+        false
+    }
+
+    pub(crate) fn restore_floating(&mut self, pane: PaneId) -> bool {
+        let Some(tab_idx) = self.tabs.iter().position(|tab| tab.floating.iter().any(|f| f.id == pane)) else {
+            return false;
+        };
+        let tab = &mut self.tabs[tab_idx];
+        let Some(pos) = tab.floating.iter().position(|f| f.id == pane) else {
+            return false;
+        };
+        let mut fp = tab.floating.remove(pos);
+        fp.minimized = false;
+        tab.floating.push(fp);
+        tab.focus = pane;
+        self.shown = tab_idx;
+        true
+    }
+
+    pub(crate) fn raise_floating(&mut self, pane: PaneId) -> bool {
+        let Some(tab) = self.tabs.iter_mut().find(|tab| tab.floating.iter().any(|f| f.id == pane)) else {
+            return false;
+        };
+        let Some(pos) = tab.floating.iter().position(|f| f.id == pane) else {
+            return false;
+        };
+        if pos + 1 < tab.floating.len() {
+            let fp = tab.floating.remove(pos);
+            tab.floating.push(fp);
+            return true;
+        }
+        false
+    }
+
+    pub(crate) fn set_floating_bounds(&mut self, pane: PaneId, bounds: Rect) -> bool {
+        let Some(tab) = self.tabs.iter_mut().find(|tab| tab.floating.iter().any(|f| f.id == pane)) else {
+            return false;
+        };
+        let Some(fp) = tab.floating.iter_mut().find(|f| f.id == pane) else {
+            return false;
+        };
+        let w = bounds.w.clamp(FLOAT_MIN_SHARE, 1.0);
+        let h = bounds.h.clamp(FLOAT_MIN_SHARE, 1.0);
+        let x = bounds.x.clamp(0.0, (1.0 - w).max(0.0));
+        let y = bounds.y.clamp(0.0, (1.0 - h).max(0.0));
+        let clamped = Rect { x, y, w, h };
+        if fp.bounds == clamped {
+            return false;
+        }
+        fp.bounds = clamped;
+        true
+    }
+
+    pub(crate) fn swap_panes(&mut self, a: PaneId, b: PaneId) -> bool {
+        if a == b {
+            return false;
+        }
+        let Some(tab) = self.tabs.iter_mut().find(|tab| tab.root.contains(a) && tab.root.contains(b)) else {
+            return false;
+        };
+        let (Some(a_shell), Some(b_shell)) = (tab.root.shell_of(a), tab.root.shell_of(b)) else {
+            return false;
+        };
+        tab.root.swap_leaves(a, &a_shell, b, &b_shell);
+        tab.focus = a;
+        true
+    }
+
+    pub(crate) fn move_pane(&mut self, pane: PaneId, anchor: PaneId, across: Across, before: bool) -> bool {
+        if pane == anchor {
+            return false;
+        }
+        let Some(tab_idx) = self.tabs.iter().position(|tab| tab.contains(pane) && tab.root.contains(anchor)) else {
+            return false;
+        };
+        let tab = self.tabs.remove(tab_idx);
+        let (mut root, floating, moved_shell) = if let Some(pos) = tab.floating.iter().position(|f| f.id == pane) {
+            let mut floating = tab.floating;
+            let fp = floating.remove(pos);
+            (tab.root, floating, fp.shell)
+        } else {
+            let moved_shell = tab.root.shell_of(pane).flatten();
+            let next_root = tab.root.without(pane).expect("anchor != pane remains in root");
+            (next_root, tab.floating, moved_shell)
+        };
+        root.split_at(anchor, Node::Pane { id: pane, shell: moved_shell }, across, before);
+        self.tabs.insert(tab_idx, Tab { id: tab.id, root, floating, focus: pane, pinned: tab.pinned, zoomed: None });
+        self.shown = tab_idx;
+        true
+    }
+
     pub(crate) fn opened(&mut self, pane: PaneId, shell: TerminalId) -> bool {
         if self.holds(&shell) {
             return false;
@@ -268,6 +555,10 @@ impl Tabs {
         for tab in &mut self.tabs {
             if let Some(Node::Pane { shell: kept, .. }) = tab.root.find(pane) {
                 *kept = Some(shell);
+                return true;
+            }
+            if let Some(fp) = tab.floating.iter_mut().find(|f| f.id == pane) {
+                fp.shell = Some(shell);
                 return true;
             }
         }
@@ -302,15 +593,14 @@ impl Tabs {
             here.into_iter().filter(|shell| !self.holds(&shell.id) && (shell.agent || !waiting)).collect();
         for shell in new {
             let id = self.fresh();
-            let root = Node::Pane { id, shell: Some(shell.id.clone()) };
             if shell.agent {
                 let at = self.tabs.iter().take_while(|tab| tab.pinned).count();
-                self.tabs.insert(at, Tab { root, focus: id, pinned: true, zoomed: None });
+                self.tabs.insert(at, Tab::single(id, Some(shell.id.clone()), true));
                 if self.tabs.len() > 1 && self.shown >= at {
                     self.shown += 1;
                 }
             } else {
-                self.tabs.push(Tab { root, focus: id, pinned: false, zoomed: None });
+                self.tabs.push(Tab::single(id, Some(shell.id.clone()), false));
             }
         }
         if on_agent {
@@ -327,21 +617,36 @@ impl Tabs {
     }
 
     pub(crate) fn close(&mut self, pane: PaneId) -> Option<TerminalId> {
-        let at = self.tabs.iter().position(|tab| {
-            let mut all = Vec::new();
-            tab.root.panes(Rect::WHOLE, &mut all);
-            all.iter().any(|(id, ..)| *id == pane)
-        })?;
-        let mut all = Vec::new();
-        self.tabs[at].root.panes(Rect::WHOLE, &mut all);
-        let shell = all.into_iter().find(|(id, ..)| *id == pane).and_then(|(_, shell, _)| shell);
+        let at = self.tabs.iter().position(|tab| tab.contains(pane))?;
+        if let Some(pos) = self.tabs[at].floating.iter().position(|f| f.id == pane) {
+            let fp = self.tabs[at].floating.remove(pos);
+            if self.tabs[at].focus == pane {
+                self.tabs[at].focus = self.tabs[at]
+                    .floating
+                    .iter()
+                    .rev()
+                    .find(|f| !f.minimized)
+                    .map(|f| f.id)
+                    .unwrap_or_else(|| self.tabs[at].root.first_pane());
+            }
+            return fp.shell;
+        }
+        let shell = self.tabs[at].root.shell_of(pane).flatten();
         let tab = self.tabs.remove(at);
-        let (focus, pinned, zoomed) = (tab.focus, tab.pinned, tab.zoomed);
+        let (id, focus, pinned, zoomed, mut floating) = (tab.id, tab.focus, tab.pinned, tab.zoomed, tab.floating);
         match tab.root.without(pane) {
             Some(root) => {
                 let focus = if focus == pane { root.first_pane() } else { focus };
                 let zoomed = zoomed.filter(|&z| z != pane && matches!(root, Node::Split { .. }));
-                self.tabs.insert(at, Tab { root, focus, pinned, zoomed });
+                self.tabs.insert(at, Tab { id, root, floating, focus, pinned, zoomed });
+            }
+            None if !floating.is_empty() => {
+                // Closing the last tiled pane while floating panes remain promotes the topmost
+                // floating pane back to the tiled root so the tab stays valid.
+                let promoted = floating.pop().unwrap();
+                let root = Node::Pane { id: promoted.id, shell: promoted.shell };
+                let focus = if focus == pane { promoted.id } else { focus };
+                self.tabs.insert(at, Tab { id, root, floating, focus, pinned, zoomed: None });
             }
             None if self.shown > at || self.shown >= self.tabs.len() => {
                 self.shown = self.shown.saturating_sub(1);
@@ -352,18 +657,20 @@ impl Tabs {
     }
 
     pub(crate) fn has_pane(&self, pane: PaneId) -> bool {
-        self.tabs.iter().any(|tab| {
-            let mut all = Vec::new();
-            tab.root.panes(Rect::WHOLE, &mut all);
-            all.iter().any(|(id, ..)| *id == pane)
-        })
+        self.tabs.iter().any(|tab| tab.contains(pane))
+    }
+
+    pub(crate) fn has_tab_id(&self, id: PaneId) -> bool {
+        self.tabs.iter().any(|tab| tab.id == id)
     }
 
     pub(crate) fn close_tab(&mut self, at: usize) -> Vec<TerminalId> {
         let Some(tab) = self.tabs.get(at).filter(|tab| !tab.pinned) else { return Vec::new() };
         let mut all = Vec::new();
         tab.root.panes(Rect::WHOLE, &mut all);
-        all.into_iter().filter_map(|(pane, ..)| self.close(pane)).collect()
+        let mut pane_ids: Vec<PaneId> = all.into_iter().map(|(pane, ..)| pane).collect();
+        pane_ids.extend(tab.floating.iter().map(|f| f.id));
+        pane_ids.into_iter().filter_map(|pane| self.close(pane)).collect()
     }
 
     pub(crate) fn show(&mut self, at: usize) {
@@ -374,9 +681,18 @@ impl Tabs {
 
     pub(crate) fn focus(&mut self, pane: PaneId) {
         for (at, tab) in self.tabs.iter_mut().enumerate() {
-            if tab.root.find(pane).is_some() {
+            if tab.root.contains(pane) {
                 tab.focus = pane;
                 self.shown = at;
+                return;
+            }
+            if let Some(pos) = tab.floating.iter().position(|f| f.id == pane) {
+                let mut fp = tab.floating.remove(pos);
+                fp.minimized = false;
+                tab.floating.push(fp);
+                tab.focus = pane;
+                self.shown = at;
+                return;
             }
         }
     }
@@ -386,6 +702,15 @@ impl Tabs {
             let mut all = Vec::new();
             tab.root.panes(Rect::WHOLE, &mut all);
             if let Some((pane, ..)) = all.into_iter().find(|(_, shell, _)| shell.as_ref() == Some(terminal)) {
+                tab.focus = pane;
+                self.shown = at;
+                return true;
+            }
+            if let Some(pos) = tab.floating.iter().position(|f| f.shell.as_ref() == Some(terminal)) {
+                let mut fp = tab.floating.remove(pos);
+                let pane = fp.id;
+                fp.minimized = false;
+                tab.floating.push(fp);
                 tab.focus = pane;
                 self.shown = at;
                 return true;
@@ -455,12 +780,16 @@ impl Tabs {
     }
 
     pub(crate) fn slots(&self) -> Vec<Slot> {
-        let mut slots = Vec::new();
+        let mut tiled = Vec::new();
+        let mut floating = Vec::new();
         for (at, tab) in self.tabs.iter().enumerate() {
             let mut all = Vec::new();
             tab.root.panes(Rect::WHOLE, &mut all);
-            let split = matches!(tab.root, Node::Split { .. });
-            slots.extend(all.into_iter().map(|(pane, shell, rect)| {
+            let tiled_count = all.len();
+            let multi_pane = tiled_count + tab.floating.len() > 1;
+            let can_float_tiled = tiled_count > 1;
+            let can_zoom_tiled = tiled_count > 1;
+            tiled.extend(all.into_iter().map(|(pane, shell, rect)| {
                 let is_zoomed = tab.zoomed == Some(pane);
                 let rect = if is_zoomed { Rect::WHOLE } else { rect };
                 let visible_in_tab = tab.zoomed.is_none_or(|z| z == pane);
@@ -473,13 +802,35 @@ impl Tabs {
                     shown,
                     visible_in_tab,
                     focused: shown && pane == tab.focus,
-                    split,
+                    split: multi_pane,
                     zoomed: is_zoomed,
+                    floating: None,
+                    can_float: can_float_tiled,
+                    can_zoom: can_zoom_tiled,
                 }
             }));
+            for (z_index, fp) in tab.floating.iter().enumerate() {
+                let visible_in_tab = !fp.minimized;
+                let shown = at == self.shown && visible_in_tab;
+                floating.push(Slot {
+                    tab: at,
+                    pane: fp.id,
+                    shell: fp.shell.clone(),
+                    rect: fp.bounds,
+                    shown,
+                    visible_in_tab,
+                    focused: shown && fp.id == tab.focus,
+                    split: true,
+                    zoomed: false,
+                    floating: Some(FloatingSlot { minimized: fp.minimized, z_index }),
+                    can_float: true,
+                    can_zoom: false,
+                });
+            }
         }
-        slots.sort_by_key(|slot| slot.pane);
-        slots
+        tiled.sort_by_key(|slot| slot.pane);
+        tiled.extend(floating);
+        tiled
     }
 
     pub(crate) fn dividers(&self) -> Vec<Divider> {
@@ -499,20 +850,27 @@ impl Tabs {
             .map(|(at, tab)| {
                 let mut all = Vec::new();
                 tab.root.panes(Rect::WHOLE, &mut all);
-                let shell = all.iter().find(|(id, ..)| *id == tab.focus).and_then(|(_, shell, _)| shell.clone());
+                let shell = tab.shell_of(tab.focus).flatten();
                 let split_rects = if let Some(zoomed) = tab.zoomed {
                     vec![(Rect::WHOLE, zoomed == tab.focus)]
                 } else {
                     all.iter().map(|(id, _, rect)| (*rect, *id == tab.focus)).collect()
                 };
-                TabHead { at, pinned: tab.pinned, first: tab.root.first_pane(), panes: all.len(), shell, split_rects }
+                TabHead { at, pinned: tab.pinned, first: tab.id, panes: tab.pane_count(), shell, split_rects }
             })
             .collect()
     }
 
     pub(crate) fn active_split_state(&self) -> (bool, bool) {
         let Some(tab) = self.tabs.get(self.shown) else { return (false, false) };
-        (matches!(tab.root, Node::Split { .. }), tab.zoomed.is_some())
+        (tab.root.pane_count() > 1, tab.zoomed.is_some())
+    }
+
+    pub(crate) fn active_float_state(&self) -> (bool, bool) {
+        let Some(tab) = self.tabs.get(self.shown) else { return (false, false) };
+        let is_floating = tab.floating.iter().any(|f| f.id == tab.focus);
+        let can_float = if is_floating { true } else { tab.root.pane_count() > 1 };
+        (is_floating, can_float)
     }
 }
 
@@ -722,5 +1080,139 @@ mod tests {
 
         let clamped = tabs.preview_geometry(&path, 0.99);
         assert_eq!(clamped.dividers[&path].at, 1.0 - LEAST_SHARE);
+    }
+
+    #[test]
+    fn floating_a_split_pane_detaches_minimizes_restores_raises_resizes_and_docks() {
+        let mut tabs = Tabs::default();
+        let first = tabs.new_tab();
+        tabs.opened(first, TerminalId("t1".into()));
+        assert!(!tabs.float_pane(first), "a lone tiled pane cannot float");
+        assert_eq!(tabs.active_float_state(), (false, false));
+
+        let second = tabs.split(Across::Right).unwrap();
+        tabs.opened(second, TerminalId("t2".into()));
+        assert_eq!(tabs.active_float_state(), (false, true));
+
+        assert!(tabs.float_pane(second));
+        assert_eq!(tabs.focused(), Some(second));
+        assert_eq!(tabs.active_float_state(), (true, true));
+        assert_eq!(tabs.heads()[0].panes, 2);
+        assert_eq!(tabs.dividers().len(), 0);
+        let floated = tabs.slots().into_iter().find(|s| s.pane == second).unwrap();
+        assert_eq!(floated.floating, Some(FloatingSlot { minimized: false, z_index: 0 }));
+        assert_eq!(floated.rect, default_float_bounds(0));
+
+        // Clamps oversized / undersized floating bounds cleanly into stage bounds.
+        assert!(tabs.set_floating_bounds(second, Rect { x: 0.9, y: 0.9, w: 0.05, h: 0.5 }));
+        let resized = tabs.slots().into_iter().find(|s| s.pane == second).unwrap();
+        assert!((resized.rect.w - FLOAT_MIN_SHARE).abs() < 1e-4);
+        assert!((resized.rect.x + resized.rect.w - 1.0).abs() < 1e-4);
+        assert!((resized.rect.y + resized.rect.h - 1.0).abs() < 1e-4);
+
+        // Minimizing hides the floating pane and hands focus back to the tiled pane.
+        assert!(tabs.minimize_floating(second));
+        assert_eq!(tabs.focused(), Some(first));
+        let minimized = tabs.slots().into_iter().find(|s| s.pane == second).unwrap();
+        assert!(!minimized.shown);
+        assert_eq!(minimized.floating, Some(FloatingSlot { minimized: true, z_index: 0 }));
+
+        // Restoring shows, raises, and focuses the floating pane again.
+        assert!(tabs.restore_floating(second));
+        assert_eq!(tabs.focused(), Some(second));
+        let restored = tabs.slots().into_iter().find(|s| s.pane == second).unwrap();
+        assert!(restored.shown);
+        assert_eq!(restored.floating, Some(FloatingSlot { minimized: false, z_index: 0 }));
+
+        // A second floating pane stacks on top; raising the first swaps their z-order.
+        let third = tabs.split_pane(first, Across::Down).unwrap();
+        tabs.opened(third, TerminalId("t3".into()));
+        assert!(tabs.float_pane(third));
+        assert!(tabs.raise_floating(second));
+        let float_order: Vec<PaneId> =
+            tabs.slots().into_iter().filter(|s| s.floating.is_some()).map(|s| s.pane).collect();
+        assert_eq!(float_order, vec![third, second]);
+
+        // Closing the last tiled pane promotes the topmost floating pane back to the tiled root.
+        assert_eq!(tabs.close(first), Some(TerminalId("t1".into())));
+        let promoted = tabs.slots().into_iter().find(|s| s.pane == second).unwrap();
+        assert_eq!(promoted.floating, None);
+        assert_eq!(promoted.rect, Rect::WHOLE);
+
+        // Docking the remaining floating pane splits it beside the tiled pane.
+        assert!(tabs.dock_pane(third));
+        assert_eq!(tabs.focused(), Some(third));
+        assert_eq!(tabs.dividers().len(), 1);
+        assert_eq!(tabs.slots().iter().filter(|s| s.floating.is_some()).count(), 0);
+
+        // Closing the tab closes every remaining shell in it.
+        assert!(tabs.float_pane(third));
+        let closed = tabs.close_tab(0);
+        assert_eq!(closed.len(), 2);
+        assert!(tabs.is_empty());
+    }
+
+    #[test]
+    fn swapping_and_moving_panes_rearranges_split_tree_and_hit_tests_five_zones() {
+        let mut tabs = Tabs::default();
+        let left = tabs.new_tab();
+        tabs.opened(left, TerminalId("t1".into()));
+        let right = tabs.split(Across::Right).unwrap();
+        tabs.opened(right, TerminalId("t2".into()));
+        let path = tabs.dividers()[0].path.clone();
+        tabs.resize(&path, 0.35);
+
+        let slots = tabs.slots();
+        // Center of right pane -> Swap; left edge of right pane -> Left; bottom edge -> Bottom.
+        assert_eq!(
+            hit_test_drop_target(&slots, left, 0.675, 0.5).map(|t| (t.anchor_pane, t.zone)),
+            Some((right, DropZone::Swap))
+        );
+        assert_eq!(
+            hit_test_drop_target(&slots, left, 0.38, 0.5).map(|t| (t.anchor_pane, t.zone)),
+            Some((right, DropZone::Left))
+        );
+        assert_eq!(
+            hit_test_drop_target(&slots, left, 0.675, 0.95).map(|t| (t.anchor_pane, t.zone)),
+            Some((right, DropZone::Bottom))
+        );
+        // Dragging over self yields None.
+        assert_eq!(hit_test_drop_target(&slots, left, 0.15, 0.5), None);
+
+        // Swapping keeps the 0.35 split ratio while trading pane rects.
+        assert!(tabs.swap_panes(left, right));
+        assert_eq!(tabs.dividers()[0].at, 0.35);
+        let after_swap = rects(&tabs);
+        assert!((after_swap.iter().find(|(id, _)| *id == right.0).unwrap().1.x - 0.0).abs() < 1e-4);
+        assert!((after_swap.iter().find(|(id, _)| *id == left.0).unwrap().1.x - 0.35).abs() < 1e-4);
+
+        // Moving `left` above `right` turns the horizontal split into a vertical split with `left` on top.
+        assert!(tabs.move_pane(left, right, Across::Down, true));
+        let after_move = rects(&tabs);
+        assert_eq!(after_move.iter().find(|(id, _)| *id == left.0).unwrap().1, Rect { x: 0.0, y: 0.0, w: 1.0, h: 0.5 });
+        assert_eq!(
+            after_move.iter().find(|(id, _)| *id == right.0).unwrap().1,
+            Rect { x: 0.0, y: 0.5, w: 1.0, h: 0.5 }
+        );
+    }
+
+    #[test]
+    fn split_pane_targets_specific_pane_even_when_unfocused() {
+        let mut tabs = Tabs::default();
+        let p1 = tabs.new_tab();
+        let p2 = tabs.split(Across::Right).unwrap();
+        assert_eq!(tabs.focused(), Some(p2));
+
+        // Explicitly splitting p1 while p2 is focused splits p1 (left half), leaving p2 untouched.
+        let p3 = tabs.split_pane(p1, Across::Down).unwrap();
+        assert_eq!(tabs.focused(), Some(p3));
+        assert_eq!(
+            rects(&tabs),
+            [
+                (p1.0, Rect { x: 0.0, y: 0.0, w: 0.5, h: 0.5 }),
+                (p2.0, Rect { x: 0.5, y: 0.0, w: 0.5, h: 1.0 }),
+                (p3.0, Rect { x: 0.0, y: 0.5, w: 0.5, h: 0.5 }),
+            ]
+        );
     }
 }

@@ -92,6 +92,7 @@ pub(crate) use widgets::agents::{AgentRow, agent_list, agent_split};
 pub(crate) use widgets::glow::{HostGlowInput, border_glow, resolve_glow};
 pub(crate) use widgets::key_recorder::{binding_chips, controller_connected_banner, key_recorder, quick_bind_overlay};
 pub(crate) use widgets::open::open_in;
+pub(crate) use widgets::pane_stage;
 pub(crate) use widgets::plugins::{
     plugin_install_bar, plugin_scorecard_strip, plugin_secret_field, plugin_source_card, plugin_update_box,
 };
