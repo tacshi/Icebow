@@ -1,17 +1,21 @@
 use icebow_proto::{
-    CheckItem, GitHubKind, GitHubLink, IssueDetail, IssueSummary, PrOffer, Project, ProjectId, PullDetail, PullSummary,
+    CheckItem, Ci, CiState, GitHubDetail, GitHubKind, GitHubLink, IssueDetail, IssueSummary, Mergeability, PrOffer,
+    PrWatchState, Project, ProjectId, PullDetail, PullRequest, PullSummary, SessionId, SessionState, SessionSummary,
 };
 use nsh_core::prelude::*;
 
 use crate::ui::{GitHubTone, Icon, Size, Variant, button};
 
 use super::{
-    detail::{check_presentation, check_sort_rank, checks_tab_badge},
+    detail::{check_presentation, check_sort_rank, checks_tab_badge, item_detail_view},
     markdown::{
         display_body, is_safe_markdown_link_url, issue_brainstorm_prompt, issue_work_prompt, pr_conflict_prompt,
         pr_review_prompt, sanitize_github_markdown,
     },
-    state::{parse_github_repo_slug, resolve_link_project, resolve_project},
+    state::{
+        DetailMode, Open, parse_github_repo_slug, pr_live_signal, pull_needs_auto_poll, resolve_link_project,
+        resolve_project,
+    },
 };
 
 #[test]
@@ -379,4 +383,236 @@ fn check_presentation_assigns_spinner_only_to_running_checks() {
         check_presentation(&check("completed", "cancelled", false)),
         (Icon::Minus, GitHubTone::Neutral, "cancelled".into())
     );
+}
+
+#[test]
+fn pr_live_signal_and_auto_poll_track_running_checks_and_session_updates() {
+    let base_session = |id: &str| SessionSummary {
+        id: SessionId(id.into()),
+        title: "Work".into(),
+        asked: None,
+        projects: vec!["hostknot".into()],
+        project_paths: Vec::new(),
+        locked_project_paths: Vec::new(),
+        state: SessionState::Done,
+        says: String::new(),
+        updated_ms: 1,
+        settled: false,
+        next: None,
+        request: None,
+        changes: None,
+        handed: None,
+        attached: None,
+        chosen: Vec::new(),
+        held: Vec::new(),
+        agent: "Antigravity".into(),
+        agents: Vec::new(),
+        since_ms: 0,
+        turns: 1,
+        archived: false,
+        created_ms: 0,
+        tasks: Vec::new(),
+        ci: None,
+        forks: false,
+        worktree_branch: None,
+        claims: Vec::new(),
+        links: Vec::new(),
+        plugin_links: Vec::new(),
+        pr_watch: None,
+        paused: None,
+        from: None,
+        role: None,
+        pinned: false,
+        context_usage: None,
+        draft: None,
+        recovery: None,
+        stall_warning: None,
+    };
+
+    let open_pr = PullDetail {
+        summary: PullSummary {
+            number: 5,
+            state: "open".into(),
+            repo: "tacshi/hostknot".into(),
+            head_sha: "sha1".into(),
+            mergeable: Mergeability::Mergeable,
+            ..PullSummary::default()
+        },
+        checks: vec![
+            CheckItem {
+                name: "browser".into(),
+                status: "completed".into(),
+                conclusion: "failure".into(),
+                ..Default::default()
+            },
+            CheckItem { name: "rust".into(), status: "in_progress".into(), ..Default::default() },
+        ],
+        ..PullDetail::default()
+    };
+
+    let empty_live = pr_live_signal(&[], "tacshi/hostknot", 5);
+    assert!(pull_needs_auto_poll(&open_pr, &empty_live), "open PR with running checks must auto-poll");
+
+    let mut settled_pr = open_pr.clone();
+    settled_pr.checks[1].status = "completed".into();
+    settled_pr.checks[1].conclusion = "success".into();
+    assert!(!pull_needs_auto_poll(&settled_pr, &empty_live), "settled PR with known mergeable stops polling");
+
+    let mut unknown_mergeable = settled_pr.clone();
+    unknown_mergeable.summary.mergeable = Mergeability::Unknown;
+    assert!(pull_needs_auto_poll(&unknown_mergeable, &empty_live), "unknown mergeable keeps polling");
+
+    let mut merged_pr = open_pr.clone();
+    merged_pr.summary.state = "merged".into();
+    assert!(!pull_needs_auto_poll(&merged_pr, &empty_live), "merged PR never auto-polls");
+
+    // Linked session CI transitioning Running -> Passed changes `pr_live_signal` (triggering immediate refresh)
+    // and moving head SHA also requests polling until detail catches up.
+    let mut s_running = base_session("w1");
+    s_running.ci = Some(Ci {
+        state: CiState::Running,
+        branch: "feat".into(),
+        commit: "sha1".into(),
+        failed: Vec::new(),
+        url: "https://gh/runs/1".into(),
+        since_ms: 1,
+        pr: Some(PullRequest { number: 5, url: "https://github.com/tacshi/hostknot/pull/5".into() }),
+    });
+    let live_running = pr_live_signal(std::slice::from_ref(&s_running), "tacshi/hostknot", 5);
+    assert!(pull_needs_auto_poll(&settled_pr, &live_running), "running session CI keeps polling");
+
+    let mut s_passed = s_running.clone();
+    s_passed.ci.as_mut().unwrap().state = CiState::Passed;
+    let live_passed = pr_live_signal(std::slice::from_ref(&s_passed), "tacshi/hostknot", 5);
+    assert_ne!(live_running, live_passed, "CI Running -> Passed must change live signal to trigger refresh");
+
+    let mut s_new_head = base_session("w1");
+    s_new_head.pr_watch = Some(PrWatchState {
+        number: 5,
+        url: "https://github.com/tacshi/hostknot/pull/5".into(),
+        head_sha: "sha2".into(),
+        ..PrWatchState::default()
+    });
+    let live_new_head = pr_live_signal(std::slice::from_ref(&s_new_head), "tacshi/hostknot", 5);
+    assert!(pull_needs_auto_poll(&settled_pr, &live_new_head), "newer PR Watch head_sha triggers poll");
+
+    // Different repo with the same PR number must be ignored.
+    let other_repo = pr_live_signal(std::slice::from_ref(&s_running), "tacshi/other-repo", 5);
+    assert_eq!(other_repo, empty_live);
+}
+
+#[test]
+fn pull_detail_updates_checks_in_place_without_leaving_checks_tab() {
+    use nsh_core::platform::Os;
+    use nsh_engine::{EngineConfig, Points, Root, Size as ViewportSize};
+    use nsh_testing::Headless;
+
+    #[component]
+    fn PullDetailRefreshHarness() -> impl IntoElement {
+        let home = std::env::temp_dir().join(format!("icebow-gh-detail-refresh-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&home);
+        let desk = crate::desk::Desk::test_with_homes(std::slice::from_ref(&home));
+        let host = desk.hosts().into_iter().next().expect("test host");
+        let open = Open::new(desk);
+
+        let initial = PullDetail {
+            summary: PullSummary {
+                number: 5,
+                title: "Fix hostknot CI".into(),
+                state: "open".into(),
+                repo: "tacshi/hostknot".into(),
+                head_branch: "fix-ci".into(),
+                base_branch: "main".into(),
+                head_sha: "sha1".into(),
+                mergeable: Mergeability::Mergeable,
+                ..PullSummary::default()
+            },
+            checks: vec![
+                CheckItem {
+                    name: "browser".into(),
+                    status: "completed".into(),
+                    conclusion: "failure".into(),
+                    ..Default::default()
+                },
+                CheckItem {
+                    name: "Security audit".into(),
+                    status: "completed".into(),
+                    conclusion: "failure".into(),
+                    ..Default::default()
+                },
+                CheckItem { name: "rust".into(), status: "in_progress".into(), ..Default::default() },
+            ],
+            ..PullDetail::default()
+        };
+        let detail_sig = signal(Some(GitHubDetail::Pull(Box::new(initial))));
+        let detail_memo = computed(move || detail_sig.get());
+        let loading = computed(|| false);
+
+        nsh_core::element::desktop::window().id("main").open(true).content(move || {
+            view()
+                .flex_1()
+                .child(button(Variant::Default, Size::Sm, "Simulate CI pass").test_id("sim-ci-pass").on_press(
+                    move || {
+                        detail_sig.set(Some(GitHubDetail::Pull(Box::new(PullDetail {
+                            summary: PullSummary {
+                                number: 5,
+                                title: "Fix hostknot CI".into(),
+                                state: "open".into(),
+                                repo: "tacshi/hostknot".into(),
+                                head_branch: "fix-ci".into(),
+                                base_branch: "main".into(),
+                                head_sha: "sha2".into(),
+                                mergeable: Mergeability::Mergeable,
+                                ..PullSummary::default()
+                            },
+                            checks: vec![
+                                CheckItem {
+                                    name: "browser".into(),
+                                    status: "completed".into(),
+                                    conclusion: "success".into(),
+                                    ..Default::default()
+                                },
+                                CheckItem {
+                                    name: "Security audit".into(),
+                                    status: "completed".into(),
+                                    conclusion: "success".into(),
+                                    ..Default::default()
+                                },
+                                CheckItem {
+                                    name: "rust".into(),
+                                    status: "completed".into(),
+                                    conclusion: "success".into(),
+                                    ..Default::default()
+                                },
+                            ],
+                            ..PullDetail::default()
+                        }))));
+                    },
+                ))
+                .child(item_detail_view(
+                    host,
+                    DetailMode::Browser(open),
+                    ProjectId("p1".into()),
+                    GitHubKind::PullRequest,
+                    5,
+                    detail_memo,
+                    loading,
+                ))
+        })
+    }
+
+    let mut config = EngineConfig::new(Root::of::<PullDetailRefreshHarness>());
+    config.environment.os = Os::MacOs;
+    config.viewport = ViewportSize::new(Points(720.0), Points(640.0));
+    let mut app = Headless::start(config).unwrap();
+
+    // Switch to the Checks tab and verify initial failing/running state.
+    app.wait_for("text:Checks").unwrap();
+    app.press("text:Checks").unwrap();
+    app.wait_for("text:2 of 3 checks failed").unwrap();
+    app.wait_for("text:1 still running").unwrap();
+
+    // Simulate refreshed PR detail arriving with all checks passed.
+    app.press("id:sim-ci-pass").unwrap();
+    app.wait_for("text:All 3 checks passed").unwrap();
 }

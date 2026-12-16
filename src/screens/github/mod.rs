@@ -571,7 +571,7 @@ fn detail_pane(host: Host, open: Open) -> impl IntoElement {
             return quiet(says);
         };
         let (project, picked_kind, number) = picked.into_parts();
-        item_detail_view(host, DetailMode::Browser(open), project, picked_kind, number, detail.get(), loading)
+        item_detail_view(host, DetailMode::Browser(open), project, picked_kind, number, detail, loading)
     })
 }
 

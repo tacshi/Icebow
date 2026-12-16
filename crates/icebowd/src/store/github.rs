@@ -32,6 +32,8 @@ pub(crate) struct PrWatchRecord {
     #[serde(default)]
     pub conflict_woken: bool,
     #[serde(default)]
+    pub fix_ci_dismissed: bool,
+    #[serde(default)]
     pub since_ms: u64,
 }
 
