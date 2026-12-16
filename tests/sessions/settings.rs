@@ -151,10 +151,10 @@ fn settings_say_what_this_computers_system_allows_its_agents() -> Result<(), Str
     app.press("text:/^Permissions$/")?;
     app.wait_for("text:/^What agents may do$/")?;
     if cfg!(windows) {
-        app.wait_for("text:/^Mouse and keyboard$/")?;
+        app.wait_for("text:/^Admin & UAC prompts$/")?;
         app.wait_for("Every agent Icebow starts on this computer can do these.")?;
-        assert_eq!(app.screen().count("text:/^Allowed$/")?, 2);
-        assert_eq!(app.screen().count("label:/^Allow /")?, 0);
+        let (allowed, asked) = (app.screen().count("text:/^Allowed$/")?, app.screen().count("label:/^Allow /")?);
+        assert_eq!(allowed + asked, 3, "{allowed} allowed, {asked} to ask for");
     } else if cfg!(target_os = "macos") {
         app.wait_for("text:/^Full Disk Access$/")?;
         app.wait_for("text:/^The system asks about every agent Icebow starts on this computer/")?;

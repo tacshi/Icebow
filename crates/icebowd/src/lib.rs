@@ -42,6 +42,11 @@ pub use machine::{
     editors::Editor,
     permissions::here as permissions,
     program::{Program, keep_own_bundle},
+    screen::{
+        helper_status as screen_service_status, install_helper as screen_service_install,
+        run_helper as run_screen_helper, run_service as run_screen_service,
+        uninstall_helper as screen_service_uninstall,
+    },
     service::{start as keep_running, stop as stop_running},
 };
 
