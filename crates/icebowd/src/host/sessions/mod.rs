@@ -380,7 +380,7 @@ impl Sessions {
     }
 
     pub(super) fn add_project(&self, path: &str) -> Result<()> {
-        let folder = projects::look(path)?;
+        let folder = projects::look_project(path)?;
         let mut store = self.store();
         let taken: Vec<String> = store.projects()?.into_iter().map(|project| project.name).collect();
         let name = projects::name(&folder.path, &taken);
@@ -867,7 +867,7 @@ impl Sessions {
     }
 
     fn project_at(&self, path: &str) -> Result<ProjectId> {
-        let folder = projects::look(path)?;
+        let folder = projects::look_project(path)?;
         let at = folder.path.to_string_lossy().into_owned();
         let found = || -> Result<Option<ProjectId>> {
             Ok(self.store().projects()?.into_iter().find(|project| project.path == at).map(|project| project.id))
