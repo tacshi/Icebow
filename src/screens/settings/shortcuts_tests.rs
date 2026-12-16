@@ -152,13 +152,14 @@ fn tv_remote_and_gamepad_presets_enable_couch_mode_and_expected_bindings() {
         );
         assert!(kb.has_any_plugin_bindings(TV_REMOTE_NAMESPACE));
         assert!(!kb.has_any_gamepad_bindings());
-        assert_eq!(
-            kb.bindings_for(ActionId::SessionNextWaiting),
-            vec![Binding::plugin(RemoteTrigger::tap(RemoteButton::VolDown).canonical()), Binding::key("pagedown")]
-        );
+        assert_eq!(kb.bindings_for(ActionId::SessionNextWaiting), vec![Binding::key("mod+shift+w")]);
         assert_eq!(
             kb.bindings_for(ActionId::SessionPrev),
             vec![Binding::plugin(RemoteTrigger::tap(RemoteButton::VolUp).canonical()), Binding::key("pageup")]
+        );
+        assert_eq!(
+            kb.bindings_for(ActionId::SessionNext),
+            vec![Binding::plugin(RemoteTrigger::tap(RemoteButton::VolDown).canonical()), Binding::key("pagedown")]
         );
         assert_eq!(
             kb.bindings_for(ActionId::NavCycleMode),

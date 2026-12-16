@@ -739,17 +739,24 @@ fn meet_tracker_retries_failed_introductions_with_backoff_resets_on_reconnect_an
 }
 
 #[test]
-fn step_session_cycles_active_sessions_and_never_traps_in_settled() {
-    let make = |id: &str, settled: bool, archived: bool| alton_proto::SessionSummary {
+fn step_session_follows_visual_sidebar_order_and_respects_settled_fold() {
+    let make = |id: &str,
+                state: alton_proto::SessionState,
+                settled: bool,
+                pinned: bool,
+                archived: bool,
+                since_ms: u64,
+                updated_ms: u64,
+                from: Option<&str>| alton_proto::SessionSummary {
         id: alton_proto::SessionId(id.into()),
         title: String::new(),
         asked: None,
         projects: Vec::new(),
-        state: alton_proto::SessionState::Done,
+        state,
         says: String::new(),
-        updated_ms: 0,
+        updated_ms,
         settled,
-        pinned: false,
+        pinned,
         context_usage: None,
         draft: None,
         recovery: None,
@@ -763,10 +770,10 @@ fn step_session_cycles_active_sessions_and_never_traps_in_settled() {
         held: Vec::new(),
         agent: String::new(),
         agents: Vec::new(),
-        since_ms: 0,
+        since_ms,
         turns: 0,
         archived,
-        created_ms: 0,
+        created_ms: since_ms,
         tasks: Vec::new(),
         ci: None,
         forks: false,
@@ -776,34 +783,91 @@ fn step_session_cycles_active_sessions_and_never_traps_in_settled() {
         plugin_links: Vec::new(),
         pr_watch: None,
         paused: None,
-        from: None,
+        from: from.map(|parent| alton_proto::Asker {
+            session: alton_proto::SessionId(parent.into()),
+            title: String::new(),
+            on: String::new(),
+            hops: 1,
+        }),
         role: None,
     };
-    let sessions = vec![
-        make("w1", false, false),
-        make("w2", false, false),
-        make("s1", true, false),
-        make("s2", true, false),
-        make("a1", false, true),
+
+    // Intentionally ordered by Reverse(updated_ms) (like `Desk::sessions()`), which is opposite to
+    // visual sidebar order across NeedsYou, Pinned, Working (by begun), and Done.
+    let mut sessions = vec![
+        make("done_new", alton_proto::SessionState::Done, false, false, false, 0, 900, None),
+        make("work_old_begun", alton_proto::SessionState::Running, false, false, false, 100, 800, None),
+        make("done_old", alton_proto::SessionState::Done, false, false, false, 0, 700, None),
+        make("work_new_begun", alton_proto::SessionState::Running, false, false, false, 300, 200, None),
+        make("work_child", alton_proto::SessionState::Running, false, false, false, 250, 250, Some("work_new_begun")),
+        make("pinned", alton_proto::SessionState::Done, false, true, false, 0, 100, None),
+        make("waiting", alton_proto::SessionState::Waiting, false, false, false, 0, 50, None),
+        make("s1", alton_proto::SessionState::Done, true, false, false, 0, 40, None),
+        make("s2", alton_proto::SessionState::Done, true, false, false, 0, 30, None),
+        make("archived", alton_proto::SessionState::Done, false, false, true, 0, 950, None),
     ];
-    let step = |cur: Option<&str>, dir: isize| -> Option<&str> {
+    sessions.sort_by_key(|s| std::cmp::Reverse(s.updated_ms));
+
+    let step = |cur: Option<&str>, dir: isize, include_settled: bool, expand_threads: bool| -> Option<&str> {
         let cur_owned = cur.map(str::to_owned);
-        super::pick_step_session(&sessions, cur_owned.as_ref(), dir, |s| s.id.0.clone(), |s| s).map(|s| s.id.0.as_str())
+        super::order::pick_step_session(
+            &sessions,
+            cur_owned.as_ref(),
+            dir,
+            include_settled,
+            |s| s.id.0.clone(),
+            |s| s,
+            |_, asker| Some(asker.session.0.clone()),
+            |_, children| expand_threads && !children.is_empty(),
+        )
+        .map(|s| s.id.0.as_str())
     };
 
-    // Repeatedly tapping − (or stepping down) cycles strictly through active sessions (w1 -> w2 -> w1), skipping Settled.
-    assert_eq!(step(Some("w1"), 1), Some("w2"));
-    assert_eq!(step(Some("w2"), 1), Some("w1"));
-    assert_eq!(step(Some("w1"), -1), Some("w2"));
+    // Visual sidebar top-to-bottom order (Settled collapsed, thread expanded):
+    // waiting -> pinned -> work_new_begun -> work_child -> work_old_begun -> done_new -> done_old
+    let expected = ["waiting", "pinned", "work_new_begun", "work_child", "work_old_begun", "done_new", "done_old"];
 
-    // Starting inside a Settled session immediately jumps back to the first active session.
-    assert_eq!(step(Some("s1"), 1), Some("w1"));
-    assert_eq!(step(Some("s2"), -1), Some("w1"));
+    // Tapping `-` (dir = +1) moves strictly DOWN one row at a time, wrapping from bottom to top.
+    for i in 0..expected.len() {
+        let next = expected[(i + 1) % expected.len()];
+        assert_eq!(step(Some(expected[i]), 1, false, true), Some(next), "down from {}", expected[i]);
+    }
 
-    // Only when zero active sessions exist does stepping fall back to Settled sessions.
-    let only_settled = vec![make("s1", true, false), make("s2", true, false)];
-    let picked = super::pick_step_session(&only_settled, Some(&"s1".to_owned()), 1, |s| s.id.0.clone(), |s| s)
-        .map(|s| s.id.0.as_str());
+    // Tapping `+` (dir = -1) moves strictly UP one row at a time, wrapping from top to bottom.
+    for i in 0..expected.len() {
+        let prev = expected[(i + expected.len() - 1) % expected.len()];
+        assert_eq!(step(Some(expected[i]), -1, false, true), Some(prev), "up from {}", expected[i]);
+    }
+
+    // Collapsed thread skips hidden child row.
+    assert_eq!(step(Some("work_new_begun"), 1, false, false), Some("work_old_begun"));
+    assert_eq!(step(Some("work_old_begun"), -1, false, false), Some("work_new_begun"));
+
+    // Starting inside a collapsed Settled session (below active): `-` wraps to top, `+` moves up to bottom active.
+    assert_eq!(step(Some("s1"), 1, false, true), Some("waiting"));
+    assert_eq!(step(Some("s2"), -1, false, true), Some("done_old"));
+
+    // When Settled fold is expanded, stepping down from bottom Done enters Settled, and `+` steps back up.
+    assert_eq!(step(Some("done_old"), 1, true, true), Some("s1"));
+    assert_eq!(step(Some("s1"), 1, true, true), Some("s2"));
+    assert_eq!(step(Some("s1"), -1, true, true), Some("done_old"));
+
+    // When zero active sessions exist, stepping falls back to Settled sessions even when collapsed.
+    let only_settled = vec![
+        make("s1", alton_proto::SessionState::Done, true, false, false, 0, 20, None),
+        make("s2", alton_proto::SessionState::Done, true, false, false, 0, 10, None),
+    ];
+    let picked = super::order::pick_step_session(
+        &only_settled,
+        Some(&"s1".to_owned()),
+        1,
+        false,
+        |s| s.id.0.clone(),
+        |s| s,
+        |_, _| None,
+        |_, _| false,
+    )
+    .map(|s| s.id.0.as_str());
     assert_eq!(picked, Some("s2"));
 }
 
