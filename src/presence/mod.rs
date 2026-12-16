@@ -26,6 +26,11 @@ pub(crate) fn can_change_icon() -> bool {
     app_icon::can_change()
 }
 
+/// Full-bleed Polar icon SVG markup for rendering a swatch in Settings.
+pub(crate) fn icon_svg(icon: crate::prefs::AppIcon) -> String {
+    app_icon::swatch_svg(icon)
+}
+
 fn watch_icon(desk: crate::desk::Desk) {
     let shown = std::cell::Cell::new(None);
     effect(move || {

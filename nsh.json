@@ -3,7 +3,7 @@
   "id": "app.capyvibe.alton",
   "version": "0.1.0",
   "build": 1,
-  "icon": "src/presence/app_icon/ink-square.png",
+  "icon": "src/presence/app_icon/midnight-square.png",
   "appearance": "system",
   "theme": "theme.json",
   "rust": ".",

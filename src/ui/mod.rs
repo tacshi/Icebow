@@ -88,7 +88,7 @@ pub(crate) use settings::{
 pub(crate) use status::{Tone, away_mark, offline_peers_strip, project_mark, tell_projects_apart};
 pub(crate) use text::{STRONG, Type, label, mono, path_line, printout, quoted};
 pub(crate) use tokens::{
-    Brand, Corner, Ink, MARGIN, WIDE_STAGE_BREAKPOINT, across_width, compact, corner, fingers, floating, grouped,
+    Corner, Ink, MARGIN, WIDE_STAGE_BREAKPOINT, across_width, compact, corner, fingers, floating, grouped,
     grouped_here, ink, small, take_the_systems_colours, wide_stage,
 };
 pub(crate) use widgets::agents::{AgentRow, agent_list, agent_split};

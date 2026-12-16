@@ -145,25 +145,6 @@ pub fn ink(which: Ink) -> AdaptiveColor {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Brand {
-    Ink,
-    Paper,
-    Live,
-    Sea,
-    Sun,
-}
-
-pub fn brand(which: Brand) -> AdaptiveColor {
-    match which {
-        Brand::Ink => role("icon-ink", theme().foreground),
-        Brand::Paper => role("icon-paper", theme().background),
-        Brand::Live => role("icon-live", theme().ring),
-        Brand::Sea => role("icon-sea", theme().ring),
-        Brand::Sun => role("icon-sun", theme().primary),
-    }
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Corner {
     Small,
     Medium,

@@ -59,12 +59,7 @@
       "term-agent": "#6FD3C8",
       "term-you": "#F2D45C",
       "term-ok": "#7CCB9A",
-      "term-bad": "#FF9A91",
-      "icon-ink": "#1B1B18",
-      "icon-paper": "#FAF9F6",
-      "icon-live": "#5FD0C5",
-      "icon-sea": "#0E7C6B",
-      "icon-sun": "#EFC52E"
+      "term-bad": "#FF9A91"
     },
     "dark": {
       "background": "#151615",
@@ -114,12 +109,7 @@
       "term-agent": "#6FD3C8",
       "term-you": "#F2D45C",
       "term-ok": "#7CCB9A",
-      "term-bad": "#FF9A91",
-      "icon-ink": "#1B1B18",
-      "icon-paper": "#FAF9F6",
-      "icon-live": "#5FD0C5",
-      "icon-sea": "#0E7C6B",
-      "icon-sun": "#EFC52E"
+      "term-bad": "#FF9A91"
     }
   }
 }

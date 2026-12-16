@@ -673,21 +673,21 @@ impl Chosen {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub(crate) enum AppIcon {
     #[default]
-    Ink,
-    Sea,
-    Sun,
-    Night,
+    Midnight,
+    Frost,
+    Glacier,
+    Obsidian,
 }
 
 impl AppIcon {
-    pub(crate) const ALL: [AppIcon; 4] = [AppIcon::Ink, AppIcon::Sea, AppIcon::Sun, AppIcon::Night];
+    pub(crate) const ALL: [AppIcon; 4] = [AppIcon::Midnight, AppIcon::Frost, AppIcon::Glacier, AppIcon::Obsidian];
 
     pub(crate) fn key(self) -> &'static str {
         match self {
-            AppIcon::Ink => "ink",
-            AppIcon::Sea => "sea",
-            AppIcon::Sun => "sun",
-            AppIcon::Night => "night",
+            AppIcon::Midnight => "midnight",
+            AppIcon::Frost => "frost",
+            AppIcon::Glacier => "glacier",
+            AppIcon::Obsidian => "obsidian",
         }
     }
 
@@ -697,10 +697,10 @@ impl AppIcon {
 
     pub(crate) fn name(self) -> &'static str {
         match self {
-            AppIcon::Ink => "Ink",
-            AppIcon::Sea => "Sea",
-            AppIcon::Sun => "Sun",
-            AppIcon::Night => "Night",
+            AppIcon::Midnight => "Midnight",
+            AppIcon::Frost => "Frost",
+            AppIcon::Glacier => "Glacier",
+            AppIcon::Obsidian => "Obsidian",
         }
     }
 }
@@ -1034,7 +1034,7 @@ mod tests {
             Chosen::read(&folder),
             Chosen {
                 look: Appearance::Dark,
-                icon: AppIcon::Ink,
+                icon: AppIcon::Midnight,
                 pinned: Vec::new(),
                 stage_width: None,
                 stage_split: None,

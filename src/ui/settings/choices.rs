@@ -12,10 +12,10 @@ use crate::{
     keybindings::{NavZone, current_focus_scope, focus_scope},
     ui::{
         button::{NavFocusable, Size, focus_ring, system_menu},
-        icons::{Icon, icon},
+        icons::{Icon, data_url, icon},
         motion,
         text::{Type, label},
-        tokens::{self, Brand, Corner, Ink, brand, grouped},
+        tokens::{self, Corner, Ink, grouped},
     },
 };
 
@@ -268,11 +268,11 @@ const RING: f32 = 2.0;
 
 pub fn swatches(
     name: &'static str,
-    icons: Vec<(&'static str, &'static str, (Brand, Brand, Brand))>,
+    icons: Vec<(&'static str, &'static str, String)>,
     chosen: impl Fn() -> &'static str + Copy + 'static,
     on_choose: impl Fn(&'static str) + Copy + 'static,
 ) -> impl IntoElement {
-    let swatch = move |(key, says, colors): (&'static str, &'static str, (Brand, Brand, Brand))| {
+    let swatch = move |(key, says, markup): (&'static str, &'static str, String)| {
         let on = computed(move || chosen() == key);
         let ring = view()
             .p(px(RING_GAP))
@@ -289,7 +289,7 @@ pub fn swatches(
                 }
             })
             .child(
-                view().relative().child(mark(colors, SWATCH)).child(
+                view().relative().child(mark(&markup, SWATCH)).child(
                     view()
                         .absolute()
                         .left_0()
@@ -329,28 +329,13 @@ pub fn swatches(
         .child(icons.into_iter().map(swatch).collect::<Vec<_>>())
 }
 
-fn mark((tile, line, dot): (Brand, Brand, Brand), side: f32) -> View {
-    let unit = side / 64.0 * 0.9;
-    let at = move |units: f32| px(side * 0.05 + units * unit);
+fn mark(markup: &str, side: f32) -> View {
     view()
-        .relative()
         .size(px(side))
         .flex_shrink_0()
         .rounded(px(side * ICON_CORNER))
-        .bg(move || brand(tile))
-        .child(
-            view()
-                .absolute()
-                .left(at(9.0))
-                .top(at(39.0))
-                .w(px(46.0 * unit))
-                .h(px(9.0 * unit))
-                .rounded_full()
-                .bg(move || brand(line)),
-        )
-        .child(
-            view().absolute().left(at(34.0)).top(at(15.5)).size(px(16.0 * unit)).rounded_full().bg(move || brand(dot)),
-        )
+        .overflow_hidden()
+        .child(svg(data_url(markup)).size(px(side)))
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Default)]

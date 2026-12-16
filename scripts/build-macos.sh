@@ -4,7 +4,7 @@ source "$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/common.sh"
 
 show_help() {
   cat <<'HELP'
-Builds Alton for this Mac, with a Mac's icon (src/presence/app_icon/ink.png, on Apple's grid like the
+Builds Alton for this Mac, with a Mac's icon (src/presence/app_icon/midnight.png, on Apple's grid like the
 Dock's other icons: nsh.json's is square, for a phone's system to round).
 
   scripts/build-macos.sh debug     build/Alton-<arch>-debug.app, fast unoptimized dev build
@@ -224,14 +224,14 @@ if [[ "$MODE" == debug ]]; then
     mkdir -p "$APP/Contents/Resources/nsh/assets/@alton"
     cp -R "$ROOT/assets/." "$APP/Contents/Resources/nsh/assets/@alton/"
   fi
-  ICON_PNG="$ROOT/src/presence/app_icon/ink.png"
+  ICON_PNG="$ROOT/src/presence/app_icon/midnight.png"
   if [[ -f "$ICON_PNG" ]]; then
     ICON_CACHE="$OUT/macos-icon.icns"
     write_macos_icon "$ICON_PNG" "$ICON_CACHE"
     cp "$ICON_CACHE" "$APP/Contents/Resources/AppIcon.icns"
   fi
 else
-  nsh_package macos "$PACKAGE" --icon "$ROOT/src/presence/app_icon/ink.png"
+  nsh_package macos "$PACKAGE" --icon "$ROOT/src/presence/app_icon/midnight.png"
   [[ -d "$APP" ]] || die "nsh package made no $APP"
   echo "Building its host, altond"
   quiet cargo build --release -p altond --manifest-path "$ROOT/Cargo.toml"
