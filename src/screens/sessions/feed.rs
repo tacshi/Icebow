@@ -399,9 +399,11 @@ fn opened_feed_live(
     let sent_along = computed(move || of().attached.map_or(0, |attached| attached.files));
     let pictured = computed(move || host.shows_pictures(&id()));
     effect(move || {
-        if is_active() && (sent_along.get() > 0 || pictured.get()) {
+        let sid = id();
+        let needs_attached = sent_along.get() > 0 || pictured.get();
+        if is_active() && host.connected() && needs_attached && !sid.0.is_empty() {
             untracked(|| {
-                host.ask(Call::Attached { session: id() });
+                host.ask(Call::Attached { session: sid });
             });
         }
     });
