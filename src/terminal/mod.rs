@@ -9,7 +9,7 @@ use nsh_base::{Terminal, TerminalApi};
 use nsh_core::prelude::*;
 
 pub(crate) use self::{
-    layout::{Across, Divider, DraftGeometry, PaneId, Slot, TabHead, Way, clamp_split_share},
+    layout::{Across, Divider, DraftGeometry, DropTarget, PaneId, Rect, Slot, TabHead, Way, hit_test_drop_target},
     local::{is_local_terminal_id, local_fallback_supported, preferred_local_folder},
 };
 use self::{
@@ -86,6 +86,7 @@ impl ModeTracker {
 #[derive(Default)]
 struct Feed {
     view: Option<ComponentRef<Terminal>>,
+    mount_id: u64,
     sized: bool,
     last_sent: Option<Cells>,
     deferred: Option<Cells>,
@@ -178,6 +179,7 @@ pub(crate) struct Shells {
     labels: Signal<HashMap<PaneId, SharedString>>,
     pending_errors: Signal<HashMap<PaneId, SharedString>>,
     feeds: Stored<HashMap<TerminalId, Feed>>,
+    next_mount_id: Stored<u64>,
     pending: Stored<HashMap<PaneId, Waiting>>,
     local: Stored<Option<Arc<LocalTerminals>>>,
     ended: Signal<bool>,
@@ -234,6 +236,7 @@ impl Shells {
             labels: signal(HashMap::new()),
             pending_errors: signal(HashMap::new()),
             feeds: stored(HashMap::new()),
+            next_mount_id: stored(0_u64),
             pending: stored(HashMap::new()),
             local: stored(local),
             ended: signal(false),
@@ -563,10 +566,17 @@ impl Shells {
         }
     }
 
+    pub(crate) fn split_pane(&self, pane: PaneId, across: Across, start: Start) {
+        if let Some(new_pane) = self.change(|tabs| tabs.split_pane(pane, across)) {
+            self.wait(new_pane, Opening::Shell(start), false);
+        }
+    }
+
     fn wait(&self, pane: PaneId, opening: Opening, force_local: bool) {
         self.clear_pending_error(pane);
-        self.pending
-            .with(|pending| pending.insert(pane, Waiting { opening, asked_at: None, local_spawning: false, force_local }));
+        self.pending.with(|pending| {
+            pending.insert(pane, Waiting { opening, asked_at: None, local_spawning: false, force_local })
+        });
     }
 
     fn clear_pending_error(&self, pane: PaneId) {
@@ -628,12 +638,8 @@ impl Shells {
         let (size, tag) = (if size.usable() { size } else { SIZE }, Some(pane.tag()));
         let (call, runs, shell_start) = match opening {
             Opening::Shell(start) => {
-                let call = Call::OpenTerminal {
-                    session: start.session.clone(),
-                    projects: start.projects.clone(),
-                    size,
-                    tag,
-                };
+                let call =
+                    Call::OpenTerminal { session: start.session.clone(), projects: start.projects.clone(), size, tag };
                 (call, false, Some(start))
             }
             Opening::Run { session, command } => (Call::Run { session, command, size, tag }, true, None),
@@ -801,6 +807,7 @@ impl Shells {
         if let Some(shell) = self.change(|tabs| tabs.close(pane)) {
             self.close_shell_id(shell);
         }
+        self.labels.update(|labels| labels.retain(|pane, _| self.tabs.with_untracked(|tabs| tabs.has_tab_id(*pane))));
         if self.tabs.with_untracked(Tabs::is_empty) {
             self.notify_emptied();
         }
@@ -813,7 +820,7 @@ impl Shells {
         self.pending.with(|pending| pending.retain(|pane, _| self.tabs.with_untracked(|tabs| tabs.has_pane(*pane))));
         self.pending_errors
             .update(|errors| errors.retain(|pane, _| self.tabs.with_untracked(|tabs| tabs.has_pane(*pane))));
-        self.labels.update(|labels| labels.retain(|pane, _| self.tabs.with_untracked(|tabs| tabs.has_pane(*pane))));
+        self.labels.update(|labels| labels.retain(|pane, _| self.tabs.with_untracked(|tabs| tabs.has_tab_id(*pane))));
         if self.tabs.with_untracked(Tabs::is_empty) {
             self.notify_emptied();
         }
@@ -888,14 +895,77 @@ impl Shells {
         self.tabs.with(Tabs::active_split_state)
     }
 
+    pub(crate) fn active_float_state(&self) -> (bool, bool) {
+        self.tabs.with(Tabs::active_float_state)
+    }
+
+    pub(crate) fn toggle_float(&self, pane: PaneId) {
+        if self.change(|tabs| tabs.toggle_float(pane)) {
+            self.refocus();
+        }
+    }
+
+    pub(crate) fn toggle_float_focused(&self) {
+        if let Some(pane) = self.tabs.with_untracked(Tabs::focused) {
+            self.toggle_float(pane);
+        }
+    }
+
+    pub(crate) fn minimize_floating(&self, pane: PaneId) {
+        if self.change(|tabs| tabs.minimize_floating(pane)) {
+            self.refocus();
+        }
+    }
+
+    pub(crate) fn restore_floating(&self, pane: PaneId) {
+        if self.change(|tabs| tabs.restore_floating(pane)) {
+            self.refocus();
+        }
+    }
+
+    pub(crate) fn raise_floating(&self, pane: PaneId) {
+        let needs_raise = self.tabs.with_untracked(|tabs| {
+            let mut copy = tabs.clone();
+            copy.raise_floating(pane)
+        });
+        if needs_raise {
+            self.tabs.update(|tabs| {
+                tabs.raise_floating(pane);
+            });
+        }
+    }
+
+    pub(crate) fn set_floating_bounds(&self, pane: PaneId, bounds: Rect) {
+        self.tabs.update(|tabs| {
+            tabs.set_floating_bounds(pane, bounds);
+        });
+    }
+
+    pub(crate) fn swap_panes(&self, a: PaneId, b: PaneId) {
+        if self.change(|tabs| tabs.swap_panes(a, b)) {
+            self.refocus();
+        }
+    }
+
+    pub(crate) fn move_pane(&self, pane: PaneId, anchor: PaneId, across: Across, before: bool) {
+        if self.change(|tabs| tabs.move_pane(pane, anchor, across, before)) {
+            self.refocus();
+        }
+    }
+
     pub(crate) fn shell(&self, id: &TerminalId) -> Option<Shell> {
         self.listed.with(|all| all.iter().find(|shell| &shell.id == id).cloned())
     }
 
-    pub(crate) fn mounted(&self, id: &TerminalId, view: ComponentRef<Terminal>) {
+    pub(crate) fn mounted(&self, id: &TerminalId, view: ComponentRef<Terminal>) -> u64 {
+        let mount_id = self.next_mount_id.with(|next| {
+            *next = next.wrapping_add(1).max(1);
+            *next
+        });
         self.feeds.with(|feeds| {
             let feed = feeds.entry(id.clone()).or_default();
-            (feed.view, feed.sized, feed.last_sent, feed.deferred) = (Some(view), false, None, None);
+            (feed.view, feed.mount_id, feed.sized, feed.last_sent, feed.deferred) =
+                (Some(view), mount_id, false, None, None);
         });
         if is_local_terminal_id(id) {
             if let Some(replay) = self.local.with(|local| local.as_ref().and_then(|local| local.replay(id)))
@@ -906,6 +976,7 @@ impl Shells {
         } else {
             self.ask(Call::AttachTerminal { terminal: id.clone() });
         }
+        mount_id
     }
 
     /// Records the viewport's cell dimensions, flushing buffered output immediately while
@@ -938,14 +1009,19 @@ impl Shells {
         }
     }
 
-    pub(crate) fn unmounted(&self, id: &TerminalId) {
-        self.feeds.with(|feeds| {
-            if let Some(feed) = feeds.get_mut(id) {
+    pub(crate) fn unmounted(&self, id: &TerminalId, mount_id: u64) {
+        let detached = self.feeds.with(|feeds| {
+            if let Some(feed) = feeds.get_mut(id)
+                && feed.mount_id == mount_id
+            {
                 (feed.view, feed.sized, feed.last_sent, feed.deferred) = (None, false, None, None);
                 feed.waiting.clear();
+                return true;
             }
+            false
         });
-        if !is_local_terminal_id(id)
+        if detached
+            && !is_local_terminal_id(id)
             && self.listed.with_untracked(|all| all.iter().any(|shell| &shell.id == id))
         {
             self.ask(Call::DetachTerminal { terminal: id.clone() });

@@ -392,3 +392,51 @@ fn leaked_home_and_f1_are_suppressed_while_native_remote_is_connected_and_seizin
     config.viewport = Size::new(Points(400.0), Points(300.0));
     let _app = Headless::start(config).unwrap();
 }
+
+#[test]
+fn tv_remote_plus_moves_up_and_minus_moves_down_without_jumping_to_waiting() {
+    static PREV_HITS: AtomicUsize = AtomicUsize::new(0);
+    static NEXT_HITS: AtomicUsize = AtomicUsize::new(0);
+    static WAITING_HITS: AtomicUsize = AtomicUsize::new(0);
+    PREV_HITS.store(0, Ordering::SeqCst);
+    NEXT_HITS.store(0, Ordering::SeqCst);
+    WAITING_HITS.store(0, Ordering::SeqCst);
+
+    #[component]
+    fn ChannelStepHarness() -> impl IntoElement {
+        let kb = Keybindings::in_memory(KeybindingsConfig { arrival_guard_ms: 0, ..KeybindingsConfig::default() });
+        let plugin = TvRemotePlugin::new(kb);
+        plugin.set_active(true, TvRemoteConfig::default());
+        kb.set_preset(Preset::plugin(TV_REMOTE_PRESET_KEY));
+
+        kb.register_action(ActionId::SessionPrev, || {
+            PREV_HITS.fetch_add(1, Ordering::SeqCst);
+            true
+        });
+        kb.register_action(ActionId::SessionNext, || {
+            NEXT_HITS.fetch_add(1, Ordering::SeqCst);
+            true
+        });
+        kb.register_action(ActionId::SessionNextWaiting, || {
+            WAITING_HITS.fetch_add(1, Ordering::SeqCst);
+            true
+        });
+
+        assert!(plugin.handle_trigger(RemoteTrigger::tap(RemoteButton::VolUp), false));
+        assert_eq!(PREV_HITS.load(Ordering::SeqCst), 1);
+        assert_eq!(NEXT_HITS.load(Ordering::SeqCst), 0);
+        assert_eq!(WAITING_HITS.load(Ordering::SeqCst), 0);
+
+        assert!(plugin.handle_trigger(RemoteTrigger::tap(RemoteButton::VolDown), false));
+        assert_eq!(PREV_HITS.load(Ordering::SeqCst), 1);
+        assert_eq!(NEXT_HITS.load(Ordering::SeqCst), 1);
+        assert_eq!(WAITING_HITS.load(Ordering::SeqCst), 0);
+
+        nsh_core::element::desktop::window().id("main").open(true).content(view)
+    }
+
+    let mut config = EngineConfig::new(Root::of::<ChannelStepHarness>());
+    config.environment.os = Os::MacOs;
+    config.viewport = Size::new(Points(400.0), Points(300.0));
+    let _app = Headless::start(config).unwrap();
+}

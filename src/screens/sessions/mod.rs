@@ -24,7 +24,7 @@ use chrome::{
 };
 use feed::open_session_link;
 use files::looked_at;
-use inbox::{desktop_inbox, inbox};
+use inbox::{desktop_inbox, inbox, step_rex_session};
 use pages::{column, pane, quiet_head};
 
 use super::{
@@ -47,8 +47,8 @@ use crate::{
         BarTitle, HostGlowInput, Icon, Ink, LineField, NavFocusable, OpenLink, PaneSwipes, QuoteCover, STRONG, Top,
         Type, action_tooltip, away_mark, bar, bar_row, bindable, border_glow, controller_connected_banner, for_form,
         frame, frame_with_sub, frame_with_swipes, hint_on, ink, label, leave_room_underneath, panes, pressable,
-        provide_keyboard_accessory, quick_bind_overlay, resolve_glow, side_list, side_search_with, sidebar_icon_button,
-        small_icon_button, stack, stacked, steps_aside, toast, way_button,
+        provide_keyboard_accessory, quick_bind_overlay, resolve_glow, side_list, side_list_with_pull, side_search_with,
+        sidebar_icon_button, small_icon_button, stack, stacked, steps_aside, toast, way_button,
     },
 };
 
@@ -960,9 +960,27 @@ fn screen(desk: Desk, open: Open, ways: Ways) -> impl IntoElement {
             rex::open_default(desk, target_host, ways.rex, false);
             true
         });
-        kb.register_action(ActionId::SessionNextWaiting, move || desk.open_next_waiting() || desk.step_session(1));
-        kb.register_action(ActionId::SessionNext, move || desk.step_session(1));
-        kb.register_action(ActionId::SessionPrev, move || desk.step_session(-1));
+        let step_visible_session = move |dir: isize| -> bool {
+            if untracked(|| effective_sidebar_tab(desk, ways.rex)) == rex::SidebarTab::Rex {
+                return step_rex_session(desk, ways.rex, dir);
+            }
+            if desk.step_session(dir) {
+                ways.rex.close();
+                true
+            } else {
+                false
+            }
+        };
+        kb.register_action(ActionId::SessionNextWaiting, move || {
+            if desk.open_next_waiting() || desk.step_session(1) {
+                ways.rex.close();
+                true
+            } else {
+                false
+            }
+        });
+        kb.register_action(ActionId::SessionNext, move || step_visible_session(1));
+        kb.register_action(ActionId::SessionPrev, move || step_visible_session(-1));
         kb.register_action(ActionId::SessionSettle, move || {
             if ways.rex.acknowledge_active() {
                 return true;
@@ -1081,8 +1099,13 @@ fn screen(desk: Desk, open: Open, ways: Ways) -> impl IntoElement {
     let stage_full = move || right_stage.is_full() && !desk.glancing();
     if panes() && !is_desktop() {
         let (groups, folds) = inbox(desk, ways.rex);
-        let list =
-            side_list(quiet_head(desk, finder, ways.rex, open), groups, folds, tablet_foot(desk, bars.side_dock()));
+        let list = side_list_with_pull(
+            quiet_head(desk, open),
+            groups,
+            folds,
+            tablet_foot(desk, bars.side_dock()),
+            move || ways.palette.set(Some(palette::Mode::All)),
+        );
         let side = stacked("side", Some(bars.side()), || {}, list);
         let pane = stacked("pane", Some(bars.pane()), || {}, pane(desk, field, ways.gh, ways.rex, composing, open));
         let (side, pane) = (stack(side, None::<View>), stack(pane, None::<View>));
@@ -1177,7 +1200,7 @@ fn screen(desk: Desk, open: Open, ways: Ways) -> impl IntoElement {
         frame_with_sub(
             Top::Own(bar),
             plugin_strip,
-            column(desk, field, finder, None, ways.gh, ways.rex, composing, open),
+            column(desk, field, finder, None, ways.gh, ways.rex, ways.palette, composing, open),
             None::<View>,
             || true,
             None::<View>,
@@ -1191,7 +1214,7 @@ fn screen(desk: Desk, open: Open, ways: Ways) -> impl IntoElement {
         let line = steps_aside(move || ways.rex.is_active(), line);
         frame(
             top,
-            column(desk, field, finder, Some(bars), ways.gh, ways.rex, composing, open),
+            column(desk, field, finder, Some(bars), ways.gh, ways.rex, ways.palette, composing, open),
             None::<View>,
             || true,
             None::<View>,
@@ -1259,6 +1282,9 @@ pub(crate) fn sessions(desk: Desk) -> impl IntoElement {
         });
     } else {
         on_back_press(move || ways.takes_back());
+        let hw_keys = KeyOptions { over_focused: true.into(), ..KeyOptions::default() };
+        on_key_with("mod+k", hw_keys, move |_| ways.palette.set(Some(palette::Mode::All)));
+        on_key_with("mod+shift+p", hw_keys, move |_| ways.palette.set(Some(palette::Mode::Commands)));
         let prev_overlays = std::cell::Cell::new(0_u16);
         effect(move || {
             let now = ways.non_palette_overlays();

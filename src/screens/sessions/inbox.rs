@@ -20,7 +20,13 @@ use super::{
     chrome::{any_rex_shown, effective_sidebar_tab},
 };
 use crate::{
-    desk::{Desk, Listed, begun as session_begun},
+    desk::{
+        Desk, Listed, begun as session_begun,
+        order::{
+            InboxBucket, SessionKey, ended, group_session_threads, in_done, in_pinned, in_settled, in_working,
+            pick_from_ordered, resolve_asker_parent, resting, thread_begun,
+        },
+    },
     host::Host,
     keybindings::{ActionId, Keybindings, NavHandlers, NavMode, NavPriority, NavZone},
     timeline::brief,
@@ -31,6 +37,8 @@ use crate::{
     },
 };
 
+pub(super) use crate::desk::order::{at_work, needs_you};
+
 const INBOX_PAGE_CAP: usize = 60;
 /// Maximum number of visible sessions proactively synced per host. Kept well below `alton-client`'s
 /// `MAX_WATCHED` (96) so explicitly opened sessions, Glance tiles, and Beside sessions never cause
@@ -39,132 +47,6 @@ const VISIBLE_SYNC_CAP: usize = 48;
 /// Maximum number of search matches proactively synced per host after the user pauses typing.
 const SEARCH_SYNC_CAP: usize = 16;
 const SEARCH_SYNC_DEBOUNCE: Duration = Duration::from_millis(200);
-
-type SessionKey = (PathBuf, SessionId);
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
-enum InboxBucket {
-    NeedsYou,
-    Pinned,
-    Working,
-    Done,
-    Settled,
-}
-
-fn own_bucket(session: &SessionSummary) -> Option<InboxBucket> {
-    if session.archived || session.role.is_some() {
-        return None;
-    }
-    if needs_you(session) {
-        Some(InboxBucket::NeedsYou)
-    } else if in_pinned(session) {
-        Some(InboxBucket::Pinned)
-    } else if in_working(session) {
-        Some(InboxBucket::Working)
-    } else if in_done(session) {
-        Some(InboxBucket::Done)
-    } else if in_settled(session) {
-        Some(InboxBucket::Settled)
-    } else {
-        None
-    }
-}
-
-fn child_urgency_rank(session: &SessionSummary) -> u8 {
-    match shown_state(session) {
-        SessionState::Waiting => 0,
-        SessionState::Running => 1,
-        SessionState::Done | SessionState::Stopped if !session.settled => 2,
-        SessionState::Done | SessionState::Stopped => 3,
-    }
-}
-
-#[derive(Debug, Clone, PartialEq, Eq)]
-struct ThreadSpec<K> {
-    root: K,
-    bucket: InboxBucket,
-    /// `(child_key, via_parent_id_when_flattened_from_depth_ge_2)`
-    children: Vec<(K, Option<String>)>,
-}
-
-/// Groups flat inbox sessions into 1-level collapsible parent-child threads based on
-/// `SessionSummary.from`.
-///
-/// - Each visible child attaches to its highest visible root ancestor (flattening chains of depth
-///   >= 2 to one visual level while preserving `via_parent` for grandchildren).
-/// - Cycles are broken deterministically so no session is ever dropped.
-/// - Threads promote to the highest-priority bucket among parent and descendants
-///   (`NeedsYou > Pinned > Working > Done > Settled`).
-/// - Children with archived or offline parents remain top-level roots.
-fn group_session_threads<K, F>(items: &[(K, &SessionSummary)], resolve_parent: F) -> Vec<ThreadSpec<K>>
-where
-    K: Clone + Eq + Hash,
-    F: Fn(&K, &alton_proto::Asker) -> Option<K>,
-{
-    let visible: Vec<(K, &SessionSummary, InboxBucket)> = items
-        .iter()
-        .filter_map(|(key, session)| own_bucket(session).map(|bucket| (key.clone(), *session, bucket)))
-        .collect();
-
-    let mut index_by_key: HashMap<K, usize> = HashMap::with_capacity(visible.len());
-    for (idx, (key, _, _)) in visible.iter().enumerate() {
-        index_by_key.entry(key.clone()).or_insert(idx);
-    }
-
-    let imm_parent: Vec<Option<usize>> = visible
-        .iter()
-        .enumerate()
-        .map(|(idx, (key, session, _))| {
-            let asker = session.from.as_ref()?;
-            let parent_key = resolve_parent(key, asker)?;
-            let parent_idx = *index_by_key.get(&parent_key)?;
-            (parent_idx != idx).then_some(parent_idx)
-        })
-        .collect();
-
-    let mut root_of: Vec<Option<usize>> = vec![None; visible.len()];
-    for i in 0..visible.len() {
-        if imm_parent[i].is_none() {
-            continue;
-        }
-        let mut cur = i;
-        let mut seen = HashSet::from([i]);
-        while let Some(p) = imm_parent[cur] {
-            if !seen.insert(p) {
-                cur = *seen.iter().min().unwrap_or(&i);
-                break;
-            }
-            cur = p;
-        }
-        if cur != i {
-            root_of[i] = Some(cur);
-        }
-    }
-
-    let mut children_by_root: HashMap<usize, Vec<(usize, Option<String>)>> = HashMap::new();
-    for (i, root_idx) in root_of.iter().enumerate() {
-        if let Some(root_idx) = root_idx {
-            let via = imm_parent[i].filter(|&p| p != *root_idx).map(|p| visible[p].1.id.0.clone());
-            children_by_root.entry(*root_idx).or_default().push((i, via));
-        }
-    }
-
-    let mut out = Vec::new();
-    for (i, (key, _, own)) in visible.iter().enumerate() {
-        if root_of[i].is_some() {
-            continue;
-        }
-        let mut kids = children_by_root.remove(&i).unwrap_or_default();
-        kids.sort_by_key(|(child_idx, _)| child_urgency_rank(visible[*child_idx].1));
-        let mut bucket = *own;
-        for (child_idx, _) in &kids {
-            bucket = bucket.min(visible[*child_idx].2);
-        }
-        let children = kids.into_iter().map(|(child_idx, via)| (visible[child_idx].0.clone(), via)).collect();
-        out.push(ThreadSpec { root: key.clone(), bucket, children });
-    }
-    out
-}
 
 #[derive(Clone, PartialEq)]
 struct NestedChild {
@@ -228,13 +110,7 @@ impl SessionThread {
     }
 
     fn begun(&self) -> u64 {
-        let mut best = if at_work(&self.root.session) { session_begun(&self.root.session) } else { 0 };
-        for c in &self.children {
-            if at_work(&c.listed.session) {
-                best = best.max(session_begun(&c.listed.session));
-            }
-        }
-        if best == 0 { session_begun(&self.root.session) } else { best }
+        thread_begun(&self.root.session, self.children.iter().map(|c| &c.listed.session))
     }
 }
 
@@ -244,25 +120,6 @@ fn is_thread_expanded(desk: Desk, thread: &SessionThread, fold_overrides: Signal
     }
     let key = thread.key();
     fold_overrides.with(|map| map.get(&key).copied()).unwrap_or_else(|| thread.default_expanded(desk))
-}
-
-fn resolve_asker_parent(child_key: &SessionKey, asker: &alton_proto::Asker, hosts: &[Host]) -> Option<SessionKey> {
-    let on = asker.on.trim();
-    if on.is_empty() {
-        return Some((child_key.0.clone(), asker.session.clone()));
-    }
-    let host = hosts.iter().find(|host| host.answers_to(on))?;
-    Some((host.place().home().clone(), asker.session.clone()))
-}
-
-fn ended(session: &SessionSummary) -> bool {
-    matches!(session.state, SessionState::Done | SessionState::Stopped) && !session.retrying()
-}
-
-/// Whether a session rests in the list: its turn ended, nothing its agent started runs on, and it
-/// offers the person nothing to answer.
-fn resting(session: &SessionSummary) -> bool {
-    matches!(shown_state(session), SessionState::Done | SessionState::Stopped)
 }
 
 #[derive(Clone, PartialEq)]
@@ -381,6 +238,40 @@ impl RemoteSidebarNav {
     }
 }
 
+/// Steps to the next (`dir = 1`, moving down) or previous (`dir = -1`, moving up) Rex session in
+/// the exact top-to-bottom order shown on the Rex sidebar tab (respecting active search).
+pub(super) fn step_rex_session(desk: Desk, rex_open: rex::Open, dir: isize) -> bool {
+    let all: Vec<ListedRex> = untracked(|| {
+        let mut out = Vec::new();
+        for host in desk.hosts() {
+            host.rex_list().with_untracked(|list| {
+                if let Some(l) = list.as_ref() {
+                    for group in rex::group_by_server(l) {
+                        for row in group.sessions {
+                            out.push(ListedRex { host, row });
+                        }
+                    }
+                }
+            });
+        }
+        out
+    });
+    let query = untracked(|| desk.searching());
+    let trimmed = query.as_deref().map(str::trim).filter(|q| !q.is_empty());
+    let visible: Vec<&ListedRex> = match trimmed {
+        Some(q) => all.iter().filter(|item| rex::matches_session_query(&item.row, q)).collect(),
+        None => all.iter().collect(),
+    };
+    let current = untracked(|| {
+        rex_open.picked().map(|(host, target)| (host.key().to_string(), target.host_id, target.session_id))
+    });
+    let Some(target) = pick_from_ordered(&visible, current.as_ref(), dir, ListedRex::key) else {
+        return false;
+    };
+    rex_open.pick_session(desk, target.host, &target.row);
+    true
+}
+
 pub(super) fn inbox(desk: Desk, rex_open: rex::Open) -> (impl IntoElement, impl IntoElement) {
     build_inbox(desk, rex_open, None)
 }
@@ -401,7 +292,7 @@ fn build_inbox(
     let kb = desk.keybindings();
     let nav = RemoteSidebarNav::new(kb);
     let open_row: Signal<Option<String>> = signal(None);
-    let fold_overrides: Signal<HashMap<SessionKey, bool>> = signal(HashMap::new());
+    let fold_overrides = desk.thread_folds();
     let all_sessions = computed(move || {
         desk.sessions().into_iter().filter(|listed| listed.session.role.is_none()).collect::<Vec<_>>()
     });
@@ -1146,36 +1037,6 @@ fn visible_sessions_to_sync<K: Clone + Eq + Hash>(
     }
 
     out
-}
-
-/// Whether a session is listed under Needs you.
-pub(super) fn needs_you(session: &SessionSummary) -> bool {
-    shown_state(session) == SessionState::Waiting
-}
-
-/// Whether a session is working (used by Glance and the inbox).
-pub(super) fn at_work(session: &SessionSummary) -> bool {
-    shown_state(session) == SessionState::Running && !session.archived
-}
-
-/// Whether a session is listed under Pinned (above Working; Needs you still promotes it).
-fn in_pinned(session: &SessionSummary) -> bool {
-    session.pinned && !session.archived && !needs_you(session)
-}
-
-/// Whether a session is listed under Working in the inbox.
-fn in_working(session: &SessionSummary) -> bool {
-    at_work(session) && !session.pinned
-}
-
-/// Whether a session is listed under Done in the inbox.
-fn in_done(session: &SessionSummary) -> bool {
-    resting(session) && !session.settled && !session.archived && !session.pinned
-}
-
-/// Whether a session is listed under Settled in the inbox.
-fn in_settled(session: &SessionSummary) -> bool {
-    resting(session) && session.settled && !session.archived && !session.pinned
 }
 
 fn is_row_selected(desk: Desk, rex_open: rex::Open, host: Host, id: &SessionId) -> bool {

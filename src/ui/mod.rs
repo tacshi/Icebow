@@ -40,11 +40,12 @@ pub(crate) use github::{
 pub(crate) use icons::{Icon, icon, icon_of};
 pub(crate) use layout::{
     BAR, BarTitle, PageBar, PaneSwipes, Shot, SidebarTabBadge, Top, arriving, bar, bar_row, column_list,
-    connecting_notice, dialog_frame, filling, fold, following, following_in_stage, foot_aside_signal, for_form, frame,
-    frame_with_sub, frame_with_swipes, group, home, home_around_line, leave_room_underneath, listing_with,
-    nav_bar_tabs, nav_bar_title, notice, overlay_presence, panes, pictures, provide_keyboard_accessory, quiet_search,
-    result_frame_with, result_sheet_stack, room_above, room_below, row, search_field, server_group, sheet_page_body,
-    side_list, side_search_with, sidebar_tabs, stack, stacked, toast, waiting,
+    column_list_with_pull, connecting_notice, dialog_frame, filling, fold, following, following_in_stage,
+    foot_aside_signal, for_form, frame, frame_with_sub, frame_with_swipes, group, home, home_around_line,
+    leave_room_underneath, listing_with, nav_bar_tabs, nav_bar_title, notice, overlay_presence, panes, pictures,
+    provide_keyboard_accessory, quiet_search, result_frame_with, result_sheet_stack, room_above, room_below, row,
+    search_field, server_group, sheet_page_body, side_list, side_list_with_pull, side_search_with, sidebar_tabs, stack,
+    stacked, toast, waiting,
 };
 pub(crate) use line::{
     Adding, AgentMenu, Along, BranchChoice, BranchMenu, ChatMachine, Choosable, Choosing, Computer, ContextMeter,
@@ -92,6 +93,7 @@ pub(crate) use widgets::agents::{AgentRow, agent_list, agent_split};
 pub(crate) use widgets::glow::{HostGlowInput, border_glow, resolve_glow};
 pub(crate) use widgets::key_recorder::{binding_chips, controller_connected_banner, key_recorder, quick_bind_overlay};
 pub(crate) use widgets::open::open_in;
+pub(crate) use widgets::pane_stage;
 pub(crate) use widgets::plugins::{
     plugin_install_bar, plugin_scorecard_strip, plugin_secret_field, plugin_source_card, plugin_update_box,
 };

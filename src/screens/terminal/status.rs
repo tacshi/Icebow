@@ -1,20 +1,194 @@
+use std::collections::HashMap;
+
 use alton_client::Link;
-use alton_proto::Cells;
+use alton_proto::{Cells, ProgramStatus, Shell};
 use nsh_base::{TerminalEvent, theme};
 use nsh_core::prelude::*;
 
 use crate::{
     desk::Desk,
     host::Host,
+    stage::SurfaceBadge,
     terminal::{Shells, Slot, Start},
-    ui::{NavFocusable, Size as ButtonSize, Type, Variant, button as ui_button, label, notice, waiting},
+    ui::{Ink, NavFocusable, Size as ButtonSize, Type, Variant, button as ui_button, ink, label, notice, waiting},
 };
+
+pub(super) fn folder_name(folder: &str) -> String {
+    let trimmed = folder.trim_end_matches(['/', '\\']);
+    trimmed.rsplit(['/', '\\']).next().filter(|name| !name.is_empty()).unwrap_or(trimmed).to_owned()
+}
+
+const COMMAND_SHOWN: usize = 28;
+
+pub(super) fn clipped(command: &str) -> String {
+    let mut lines = command.trim().lines();
+    let first = lines.next().unwrap_or_default().trim();
+    match first.chars().count() > COMMAND_SHOWN || lines.next().is_some() {
+        true => format!("{}\u{2026}", first.chars().take(COMMAND_SHOWN - 1).collect::<String>().trim_end()),
+        false => first.to_owned(),
+    }
+}
+
+pub(super) fn tab_base_name_with(shell: Option<&Shell>, waiting: &str) -> String {
+    match shell {
+        None => waiting.to_owned(),
+        Some(shell) if shell.agent => format!("{} \u{b7} {}", shell.title, folder_name(&shell.folder)),
+        Some(Shell { dev_server: Some(server), command, .. }) => {
+            let name = clipped(server.display_name(command.as_deref()));
+            match server.port {
+                Some(port) => format!("{name} \u{b7} :{port}"),
+                None => name,
+            }
+        }
+        Some(Shell { command: Some(command), .. }) => clipped(command),
+        Some(shell) => {
+            let name = folder_name(&shell.folder);
+            if name.is_empty() { "Shell".to_owned() } else { name }
+        }
+    }
+}
+
+fn tab_base_name(shell: Option<&Shell>) -> String {
+    tab_base_name_with(shell, "Starting\u{2026}")
+}
+
+fn format_tab_title(base: &str, panes: usize, ended: bool) -> SharedString {
+    match (panes, ended) {
+        (1, false) => base.to_owned().into(),
+        (1, true) => format!("{base} (ended)").into(),
+        (n, _) => format!("{base} +{}", n - 1).into(),
+    }
+}
+
+/// Computes distinct titles for all tabs: custom labels stay as given, while multiple tabs
+/// sharing the same automatic base name are numbered (`Alton 1`, `Alton 2`, ...).
+pub(super) fn disambiguate_titles(entries: &[(Option<SharedString>, String, usize, bool)]) -> Vec<SharedString> {
+    let mut counts: HashMap<&str, usize> = HashMap::new();
+    for (custom, base, ..) in entries {
+        if custom.is_none() {
+            *counts.entry(base.as_str()).or_default() += 1;
+        }
+    }
+    let mut seen: HashMap<&str, usize> = HashMap::new();
+    entries
+        .iter()
+        .map(|(custom, base, panes, ended)| {
+            if let Some(custom) = custom {
+                return format_tab_title(custom, *panes, *ended);
+            }
+            let total = counts.get(base.as_str()).copied().unwrap_or(0);
+            if total > 1 {
+                let index = seen.entry(base.as_str()).or_default();
+                *index += 1;
+                format_tab_title(&format!("{base} {index}"), *panes, *ended)
+            } else {
+                format_tab_title(base, *panes, *ended)
+            }
+        })
+        .collect()
+}
+
+pub(super) fn tab_title(shell: Option<&Shell>, panes: usize) -> SharedString {
+    let named = tab_base_name(shell);
+    let ended = shell.is_some_and(|shell| shell.ended.is_some());
+    format_tab_title(&named, panes, ended)
+}
+
+fn program_status_rank(status: Option<&ProgramStatus>) -> Option<u8> {
+    match status.map(|s| s.state.as_str()) {
+        Some("blocked") => Some(0),
+        Some("error") => Some(1),
+        Some("working") => Some(2),
+        Some("done") => Some(3),
+        _ => None,
+    }
+}
+
+pub(super) fn program_status_dot(status: Option<&ProgramStatus>) -> Option<AdaptiveColor> {
+    match status.map(|s| s.state.as_str()) {
+        Some("blocked") => Some(ink(Ink::Attention)),
+        Some("error") => Some(theme().destructive),
+        Some("working") => Some(ink(Ink::Live)),
+        Some("done") => Some(ink(Ink::Success)),
+        _ => None,
+    }
+}
+
+/// Active dot for pane headers, tabs, and minimized floating chips — matches Rex's convention
+/// where only `blocked` / `working` / `error` replace the `>_` / float icon with a live dot.
+pub(super) fn active_status_dot(status: Option<&ProgramStatus>) -> Option<AdaptiveColor> {
+    match status.map(|s| s.state.as_str()) {
+        Some("blocked") => Some(ink(Ink::Attention)),
+        Some("error") => Some(theme().destructive),
+        Some("working") => Some(ink(Ink::Live)),
+        _ => None,
+    }
+}
+
+pub(super) fn surface_badge_for(shells: &[Shell]) -> Option<SurfaceBadge> {
+    let best = shells.iter().filter_map(|s| program_status_rank(s.program_status.as_ref())).min();
+    match best {
+        Some(0 | 1) => Some(SurfaceBadge::Attention),
+        Some(2) => Some(SurfaceBadge::Live),
+        _ => (!shells.is_empty()).then_some(SurfaceBadge::Count(shells.len())),
+    }
+}
+
+pub(super) fn resolved_titles(host: Host, shells: Shells) -> Vec<SharedString> {
+    let heads = shells.heads();
+    let link = host.link();
+    let offline_settled = host.offline_settled();
+    let can_fallback_local = shells.can_fallback_local();
+    let entries: Vec<(Option<SharedString>, String, usize, bool)> = heads
+        .iter()
+        .map(|head| {
+            let shell = head.shell.as_ref().and_then(|id| shells.shell(id));
+            let custom = shells.label(head.first);
+            let has_error = shell.is_none() && shells.pending_error(head.first).is_some();
+            let waiting_label = waiting_tab_name(&link, offline_settled, can_fallback_local, has_error);
+            let base = tab_base_name_with(shell.as_ref(), waiting_label);
+            let ended = shell.is_some_and(|s| s.ended.is_some());
+            (custom, base, head.panes, ended)
+        })
+        .collect();
+    disambiguate_titles(&entries)
+}
+
+/// Returns the safe `http://` or `https://` URL covering byte `offset` in a terminal row,
+/// stripping trailing sentence punctuation and unbalanced closing brackets.
+pub(crate) fn terminal_url_at(line: &str, offset: usize) -> Option<&str> {
+    let range = nsh_base::terminal_url_range(line, offset)?;
+    let url = &line[range];
+    crate::ui::is_safe_http_url(url).then_some(url)
+}
+
+/// Opens the URL under a terminal Command-click (or Ctrl-click on Windows/Linux) in the OS browser.
+pub(crate) fn open_command_click(event: &TerminalEvent) {
+    if let TerminalEvent::CommandClick(line, offset) = event
+        && let Some(url) = terminal_url_at(line, *offset as usize)
+    {
+        drop(open_url(url.to_owned()));
+    }
+}
+
+/// Normalizes selected terminal lines into quoted text: trims trailing cell padding per line,
+/// drops leading and trailing blank lines, and trims a single-line selection while keeping
+/// multi-line indentation intact.
+pub(super) fn terminal_quote_text(raw: &str) -> String {
+    let lines: Vec<&str> = raw.lines().map(str::trim_end).collect();
+    let Some(first) = lines.iter().position(|line| !line.is_empty()) else {
+        return String::new();
+    };
+    let last = lines.iter().rposition(|line| !line.is_empty()).unwrap_or(first);
+    if first == last { lines[first].trim().to_owned() } else { lines[first..=last].join("\n") }
+}
 
 /// A pane's terminal as it is drawn: the same while its shell starts, to be measured, and once it
 /// shows the shell, so that the shell starts at the size it is shown at. It answers nothing the
 /// shell asks of its terminal by default: the host does, once, whichever devices show the shell
 /// (local fallback shells override this with `.answers(true)`).
 pub(super) fn screen() -> nsh_base::TerminalElement {
+    let (pad_x, pad_y) = crate::ui::pane_stage::terminal_viewport_padding();
     nsh_base::terminal()
         .answers(false)
         .scrollback(5000)
@@ -23,8 +197,8 @@ pub(super) fn screen() -> nsh_base::TerminalElement {
         .cursor_class("bg-foreground/60")
         .accessibility_label("Terminal")
         .flex_1()
-        .px_2()
-        .py_1()
+        .px(px(pad_x))
+        .py(px(pad_y))
 }
 
 /// The size a terminal took, in the cells a shell is told of.

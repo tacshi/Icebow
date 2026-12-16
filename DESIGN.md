@@ -87,5 +87,21 @@ Attachments sent above a user bubble reserve their exact `64×64` thumbnail (`TH
 | Placeholder / local preview → loaded remote thumbnail | Image `fade_duration(180.0)` over stable `(index, name)` frame | Instant (`0ms`) |
 | Uploading / pending file card → confirmed file card | In-place icon & subtitle swap without layout shift | Instant |
 
+# Mobile pull-down Command Palette
+
+On phones and touch tablets (`!is_desktop()`), the pinned top `Search` bar above the sessions list is replaced by a Spotlight-style pull-down gesture on the sessions scroll view (`column_list_with_pull` on phones, `side_list_with_pull` on tablets). Pulling past the top of the list reveals a centered `64×32pt` rounded-full `⌘` pill inside the exposed gap; crossing the `56pt` threshold shifts the pill into the `primary` accent fill (`primary_foreground` glyph) and releasing triggers a light haptic impact (`HapticImpact::Light`) and opens the Command Palette (`palette::Mode::All`). The palette adapts to touch viewports: it sits cleanly below the top safe area and shrinks dynamically above `keyboard_height()`, places an explicit `×` close button on the `50pt` search row, moves the `All | Repos | Commands` segmented control onto its own row beneath the search input, omits the desktop keyboard-shortcut footer and shortcut keycaps, uses `44pt` touch-friendly rows (two-line repo rows so narrow phones never squish paths), and hides desktop-only commands (`OpenShortcuts`, and split/zoom/glance on single-pane phones).
+
+## Motion inventory
+
+| Change | Tool & tokens | Reduced motion |
+| --- | --- | --- |
+| Pull-down `⌘` pill reveal & vertical tracking (`pull` `0..120pt`) | Direct 1:1 GPU `AnimatedValue` bound to `Scroll::pull_value` (`bind_opacity`, `bind_translate_y`, `bind_scale`) | 1:1 opacity & translate tracking, no scale (`1.0`) |
+| Pull-down pill arming past `56pt` threshold (`muted` → `primary`) | Direct 1:1 GPU `AnimatedValue` crossfade (`bind_opacity` over `[46..56pt]`) | Same 1:1 threshold fill swap |
+| Scroll release settle after opening palette | Native `Scroll::refreshing` reset (`32ms` handoff → UIKit/Android spring return to `0`) | Instant / platform reduced-motion return |
+| Command Palette card & scrim enter / exit | Existing `overlay_presence` (`palette_opens` `SINK` ease-out, `palette_closes` `INSTANT` ease-in; scrim `BASE`/`SINK`) | Instant show/hide |
+| Palette `All | Repos | Commands` scope switch | Shared `segmented` sliding indicator (`SINK`, ease-in-out) | Jumps immediately |
+| Palette close (`×`) & result row press | Shared `small_icon_button` / `pressable` wash & `press_scale` (`INSTANT`, ease-out) | No scale, instant wash |
+
+
 
 

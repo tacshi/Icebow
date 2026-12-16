@@ -419,6 +419,24 @@ fn command_action(cmd: CommandId) -> Option<ActionId> {
     }
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct PalettePlatform {
+    desktop: bool,
+    panes: bool,
+    macos: bool,
+}
+
+impl PalettePlatform {
+    fn current() -> Self {
+        Self { desktop: is_desktop(), panes: crate::ui::panes(), macos: os() == nsh_core::platform::Os::MacOs }
+    }
+
+    #[cfg(test)]
+    const fn desktop_default() -> Self {
+        Self { desktop: true, panes: true, macos: true }
+    }
+}
+
 fn build_commands(
     has_open: bool,
     open_pinned: Option<bool>,
@@ -426,6 +444,7 @@ fn build_commands(
     github_shown: bool,
     rex_shown: bool,
     results: &SessionResults,
+    platform: PalettePlatform,
 ) -> Vec<Entry> {
     let cmd = |key: &str, title: &str, subtitle: &str, shortcut: &'static str, glyph: Icon, id: CommandId| Entry {
         key: format!("cmd:{key}"),
@@ -453,39 +472,45 @@ fn build_commands(
             Icon::Plus,
             CommandId::NewTerminalTab,
         ),
-        cmd(
-            "split",
-            "Split Terminal Right",
-            "Split the focused terminal or Rex pane side by side",
-            "⌘D",
-            Icon::SideBySide,
-            CommandId::SplitTerminalRight,
-        ),
-        cmd(
-            "split-down",
-            "Split Terminal Down",
-            "Split the focused terminal or Rex pane top to bottom",
-            "⌘⇧D",
-            Icon::Stacked,
-            CommandId::SplitTerminalDown,
-        ),
-        cmd(
-            "zoom",
-            "Zoom / Restore Terminal Pane",
-            "Toggle full-tab zoom on the focused split pane",
-            "⌘⇧↩",
-            Icon::Expand,
-            CommandId::ZoomTerminalPane,
-        ),
-        cmd(
+    ];
+    if platform.desktop || platform.panes {
+        items.extend([
+            cmd(
+                "split",
+                "Split Terminal Right",
+                "Split the focused terminal or Rex pane side by side",
+                "⌘D",
+                Icon::SideBySide,
+                CommandId::SplitTerminalRight,
+            ),
+            cmd(
+                "split-down",
+                "Split Terminal Down",
+                "Split the focused terminal or Rex pane top to bottom",
+                "⌘⇧D",
+                Icon::Stacked,
+                CommandId::SplitTerminalDown,
+            ),
+            cmd(
+                "zoom",
+                "Zoom / Restore Terminal Pane",
+                "Toggle full-tab zoom on the focused split pane",
+                "⌘⇧↩",
+                Icon::Expand,
+                CommandId::ZoomTerminalPane,
+            ),
+        ]);
+    }
+    if platform.panes {
+        items.push(cmd(
             "glance",
             "Toggle Glance",
             "Overview of active and waiting sessions",
             "⌘⇧\\",
             Icon::Glance,
             CommandId::ToggleGlance,
-        ),
-    ];
+        ));
+    }
     if github_shown {
         items.push(cmd(
             "github",
@@ -506,23 +531,25 @@ fn build_commands(
             CommandId::OpenRex,
         ));
     }
-    items.extend([
-        cmd(
-            "settings",
-            "Open Settings",
-            "Configure hosts, agents, and appearance",
-            "⌘,",
-            Icon::Settings,
-            CommandId::OpenSettings,
-        ),
-        cmd(
+    items.push(cmd(
+        "settings",
+        "Open Settings",
+        "Configure hosts, agents, and appearance",
+        "⌘,",
+        Icon::Settings,
+        CommandId::OpenSettings,
+    ));
+    if platform.desktop {
+        items.push(cmd(
             "shortcuts",
             "Customize Shortcuts & Controller",
             "Define custom keys for buttons, cards, gamepads, and TV remotes",
             "",
             Icon::Keyboard,
             CommandId::OpenShortcuts,
-        ),
+        ));
+    }
+    items.extend([
         cmd(
             "preview",
             "Open Dev Preview",
@@ -583,7 +610,7 @@ fn build_commands(
     items.push(cmd(
         "theme-sys",
         "Appearance: System",
-        "Match macOS light or dark appearance",
+        if platform.macos { "Match macOS light or dark appearance" } else { "Match system light or dark appearance" },
         "",
         Icon::Contrast,
         CommandId::ThemeSystem,
@@ -620,13 +647,14 @@ fn build_entries(
     github_shown: bool,
     rex_shown: bool,
     results: &SessionResults,
+    platform: PalettePlatform,
 ) -> PaletteView {
     let trimmed = query.trim();
 
     // Commands mode (⇧⌘P): all matching commands, with title matches before subtitle-only matches.
     if mode == Mode::Commands {
         let mut commands: Vec<Entry> =
-            build_commands(has_open, open_pinned, open_muted, github_shown, rex_shown, results)
+            build_commands(has_open, open_pinned, open_muted, github_shown, rex_shown, results, platform)
                 .into_iter()
                 .filter(|command| matches_query(trimmed, &[&command.title, &command.subtitle]))
                 .collect();
@@ -926,6 +954,7 @@ fn shortcut_cap(shortcut: SharedString) -> View {
         .child(mono(shortcut, Type::Micro).text_color(|| theme().muted_foreground))
 }
 
+#[allow(clippy::too_many_arguments)]
 fn render_row(
     index: usize,
     entry: Entry,
@@ -933,6 +962,7 @@ fn render_row(
     row_ref: &ElementRef,
     active: impl Fn() -> bool + Copy + 'static,
     reserve_repo_shortcut: bool,
+    mobile: bool,
     on_press: impl Fn() + 'static,
 ) -> AnyElement {
     let base = crate::ui::pressable()
@@ -941,8 +971,8 @@ fn render_row(
         .flex_row()
         .items_center()
         .gap_2p5()
-        .px_2p5()
-        .py_1p5()
+        .when(mobile, |v| v.px_3().py_2().min_h(px(44.0)))
+        .when(!mobile, |v| v.px_2p5().py_1p5())
         .rounded(|| corner(Corner::Medium))
         .hover(|s| s.bg(|| theme().muted))
         .style_when(active, |s| s.bg(|| ink(Ink::Selection)))
@@ -951,8 +981,26 @@ fn render_row(
         .on_press(on_press);
 
     if let EntryKind::Project { name, path, computer, .. } = entry.kind {
-        let mark = project_mark(&SharedString::from(name.clone()), 20.0);
+        let mark = project_mark(&SharedString::from(name.clone()), if mobile { 22.0 } else { 20.0 });
         let spoken = SharedString::from(format!("New session in {name}, {computer}"));
+        if mobile {
+            return base
+                .accessibility_label(spoken)
+                .child(mark)
+                .child(
+                    view()
+                        .flex_1()
+                        .min_w(px(0.0))
+                        .gap_0p5()
+                        .child(label(name, Type::Step).font_weight(STRONG).number_of_lines(1))
+                        .child(
+                            label(entry.subtitle, Type::Meta)
+                                .number_of_lines(1)
+                                .text_color(|| theme().muted_foreground),
+                        ),
+                )
+                .into_element();
+        }
         let repo_name = label(name, Type::Step)
             .font_weight(STRONG)
             .number_of_lines(1)
@@ -1010,7 +1058,7 @@ fn render_row(
             .items_center()
             .justify_center()
             .text_color(|| theme().muted_foreground)
-            .child(icon(entry.glyph, 14.0))
+            .child(icon(entry.glyph, if mobile { 15.0 } else { 14.0 }))
             .into_element(),
     };
     let pinned_flag = matches!(entry.kind, EntryKind::Session { pinned: true, .. });
@@ -1026,7 +1074,7 @@ fn render_row(
         )
         .child(pinned_flag.then(|| view().text_color(|| theme().muted_foreground).child(icon(Icon::Pin, 12.0))))
         .child(muted_flag.then(|| view().text_color(|| theme().muted_foreground).child(icon(Icon::BellOff, 12.0))))
-        .child((!shortcut.is_empty()).then(|| shortcut_cap(shortcut)))
+        .child((!mobile && !shortcut.is_empty()).then(|| shortcut_cap(shortcut)))
         .into_element()
 }
 
@@ -1059,7 +1107,14 @@ pub(crate) fn screen(open: Open, actions: Actions) -> impl IntoElement {
         let selected = signal(0_usize);
         let list_scroll = element_ref();
         let row_refs: Stored<Vec<(Option<ElementRef>, ElementRef)>> = stored(Vec::new());
+        let mobile = !is_desktop();
         let close = move || open.set(None);
+        let dismiss = move || {
+            if mobile {
+                dismiss_keyboard();
+            }
+            open.set(None);
+        };
 
         let mode = move || open.get().unwrap_or_else(|| last_mode.get());
         let switch_mode = move |next: Mode| {
@@ -1096,6 +1151,7 @@ pub(crate) fn screen(open: Open, actions: Actions) -> impl IntoElement {
                     github_shown,
                     rex_shown,
                     &results,
+                    PalettePlatform::current(),
                 );
                 return (view, Vec::new());
             }
@@ -1171,6 +1227,7 @@ pub(crate) fn screen(open: Open, actions: Actions) -> impl IntoElement {
                 false,
                 false,
                 &SessionResults::default(),
+                PalettePlatform::current(),
             );
             (view, hosts)
         });
@@ -1233,6 +1290,11 @@ pub(crate) fn screen(open: Open, actions: Actions) -> impl IntoElement {
         let execute = move |index: usize| {
             let (view, hosts) = snapshot.get_untracked();
             if let Some(entry) = view.entries.get(index) {
+                let keeps_keyboard =
+                    matches!(entry.kind, EntryKind::Project { .. } | EntryKind::Command(CommandId::NewSession));
+                if mobile && !keeps_keyboard {
+                    dismiss_keyboard();
+                }
                 close();
                 run_entry(entry, actions, &hosts);
             }
@@ -1299,7 +1361,7 @@ pub(crate) fn screen(open: Open, actions: Actions) -> impl IntoElement {
                 true
             };
             cleanup(move || {
-                if palette_mic_holding.get_untracked() {
+                if untracked(|| palette_mic_holding.try_get()).unwrap_or(false) {
                     let _ = palette_mic_holding.try_set(false);
                     kb.stop_external_mic_pcm();
                     voice::stop();
@@ -1389,6 +1451,53 @@ pub(crate) fn screen(open: Open, actions: Actions) -> impl IntoElement {
                 }
             },
         ));
+        let (inline_scope, stacked_scope) = if mobile {
+            (
+                None,
+                Some(
+                    view()
+                        .flex_shrink_0()
+                        .px_3()
+                        .py_2()
+                        .border_b(px(1.0))
+                        .border_color(|| theme().border)
+                        .items_center()
+                        .child(scope_bar),
+                ),
+            )
+        } else {
+            (Some(scope_bar), None)
+        };
+        let mobile_close = mobile.then(|| {
+            small_icon_button(Icon::Close, || "Close command palette".into()).test_id("palette-close").on_press(dismiss)
+        });
+
+        let search_input = input()
+            .flex_1()
+            .min_w(px(0.0))
+            .h(px(if mobile { 36.0 } else { 30.0 }))
+            .when(mobile, |i| {
+                i.text_size(px(16.0))
+                    .placeholder_color(|| color(theme().muted_foreground))
+                    .caret_color(|| color(theme().ring))
+                    .return_key_type(ReturnKeyType::Go)
+                    .auto_correct(false)
+            })
+            .value(move || query.get())
+            .placeholder(placeholder)
+            .auto_focus(true)
+            .test_id("palette-input")
+            .on_change(move |next: &str| {
+                query.set(next.to_owned());
+                selected.set(0);
+                list_scroll.scroll_to(Point::new(px(0.0), px(0.0)), false);
+            })
+            .on_submit(move |_: &str| execute(selected.get_untracked()))
+            .on_key_press(move |key: &str| {
+                if key == "Escape" {
+                    dismiss();
+                }
+            });
 
         let search_bar = view()
             .flex_shrink_0()
@@ -1396,37 +1505,31 @@ pub(crate) fn screen(open: Open, actions: Actions) -> impl IntoElement {
             .items_center()
             .gap_2p5()
             .px_3p5()
-            .h(px(48.0))
+            .h(px(if mobile { 50.0 } else { 48.0 }))
             .border_b(px(1.0))
             .border_color(|| theme().border)
-            .child(view().text_color(|| theme().muted_foreground).child(icon(Icon::Search, 15.0)))
             .child(
-                input()
-                    .flex_1()
-                    .min_w(px(0.0))
-                    .h(px(30.0))
-                    .value(move || query.get())
-                    .placeholder(placeholder)
-                    .auto_focus(true)
-                    .test_id("palette-input")
-                    .on_change(move |next: &str| {
-                        query.set(next.to_owned());
-                        selected.set(0);
-                        list_scroll.scroll_to(Point::new(px(0.0), px(0.0)), false);
-                    })
-                    .on_submit(move |_: &str| execute(selected.get_untracked()))
-                    .on_key_press(move |key: &str| {
-                        if key == "Escape" {
-                            close();
-                        }
-                    }),
+                view()
+                    .text_color(|| theme().muted_foreground)
+                    .child(icon(Icon::Search, if mobile { 16.0 } else { 15.0 })),
             )
-            .child(scope_bar);
+            .child(search_input)
+            .child(inline_scope)
+            .child(mobile_close);
 
         let list = scroll()
             .flex_shrink(1.0)
             .min_h(px(0.0))
-            .max_h(px(420.0))
+            .when(mobile, |s| {
+                s.keyboard_taps(KeyboardTaps::Handled).keyboard_dismiss_mode(KeyboardDismissMode::OnDrag).style_with(
+                    move |st| {
+                        let safe = safe_area();
+                        let bottom = keyboard_height().0.max(safe.bottom.0);
+                        st.max_h(px((window().height.0 - safe.top.0 - bottom - 120.0).max(120.0)))
+                    },
+                )
+            })
+            .when(!mobile, |s| s.max_h(px(420.0)))
             .element_ref(&list_scroll)
             .test_id("palette-list")
             .child(dynamic(move || {
@@ -1482,7 +1585,13 @@ pub(crate) fn screen(open: Open, actions: Actions) -> impl IntoElement {
                                 )
                             }
                             Section::Repos if current_mode == Mode::All && query_empty => {
-                                let hint = if palette_view.total_repos > EMPTY_REPOS_CAP {
+                                let hint = if mobile {
+                                    if palette_view.total_repos > EMPTY_REPOS_CAP {
+                                        format!("All {}", palette_view.total_repos)
+                                    } else {
+                                        "All".to_owned()
+                                    }
+                                } else if palette_view.total_repos > EMPTY_REPOS_CAP {
                                     format!("All {} \u{00b7} Tab", palette_view.total_repos)
                                 } else {
                                     "Tab".to_owned()
@@ -1546,7 +1655,8 @@ pub(crate) fn screen(open: Open, actions: Actions) -> impl IntoElement {
                         live_shortcut,
                         &row_ref,
                         active,
-                        reserve_repo_shortcut,
+                        !mobile && reserve_repo_shortcut,
+                        mobile,
                         move || execute(index),
                     ));
                 }
@@ -1554,29 +1664,31 @@ pub(crate) fn screen(open: Open, actions: Actions) -> impl IntoElement {
                 view().p_2().gap_0p5().child(rows).into_element()
             }));
 
-        let footer = view()
-            .flex_shrink_0()
-            .flex_row()
-            .flex_wrap()
-            .items_center()
-            .justify_between()
-            .gap_2()
-            .px_3p5()
-            .py_2()
-            .border_t(px(1.0))
-            .border_color(|| theme().border)
-            .bg(|| theme().muted.opacity(0.35))
-            .child(
-                label(
-                    "\u{2191}\u{2193} Navigate \u{00b7} \u{21a9} Open \u{00b7} Tab Scope \u{00b7} Esc Close",
-                    Type::Micro,
-                )
-                .text_color(|| theme().muted_foreground),
-            )
-            .child(
-                label("\u{2318}K Switch \u{00b7} \u{21e7}\u{2318}P Commands", Type::Micro)
+        let footer = (!mobile).then(|| {
+            view()
+                .flex_shrink_0()
+                .flex_row()
+                .flex_wrap()
+                .items_center()
+                .justify_between()
+                .gap_2()
+                .px_3p5()
+                .py_2()
+                .border_t(px(1.0))
+                .border_color(|| theme().border)
+                .bg(|| theme().muted.opacity(0.35))
+                .child(
+                    label(
+                        "\u{2191}\u{2193} Navigate \u{00b7} \u{21a9} Open \u{00b7} Tab Scope \u{00b7} Esc Close",
+                        Type::Micro,
+                    )
                     .text_color(|| theme().muted_foreground),
-            );
+                )
+                .child(
+                    label("\u{2318}K Switch \u{00b7} \u{21e7}\u{2318}P Commands", Type::Micro)
+                        .text_color(|| theme().muted_foreground),
+                )
+        });
 
         let card = view()
             .w_full()
@@ -1592,6 +1704,7 @@ pub(crate) fn screen(open: Open, actions: Actions) -> impl IntoElement {
             .bind_motion(&card_motion)
             .test_id("command-palette")
             .child(search_bar)
+            .child(stacked_scope)
             .child(list)
             .child(footer);
 
@@ -1602,16 +1715,17 @@ pub(crate) fn screen(open: Open, actions: Actions) -> impl IntoElement {
             .bg(|| ink(Ink::Scrim).opacity(0.24))
             .bind_motion(&backdrop_motion)
             .style_when(move || !is_open(), |s| s.pointer_events(PointerEvents::None))
-            .on_press(close);
+            .on_press(dismiss);
 
+        // On mobile, `frame` already applies `pt_safe_area`, `px_safe_area`, `pb_safe_area`, and
+        // `pb_keyboard` around `cover`, so `room` only adds the outer gutter.
         let room = view()
             .absolute()
             .inset_0()
             .items_center()
             .justify_start()
-            .pt(px(72.0))
-            .pb_4()
-            .px_4()
+            .when(mobile, |v| v.pt(px(10.0)).pb(px(12.0)).px(px(12.0)))
+            .when(!mobile, |v| v.pt(px(72.0)).pb_4().px_4())
             .pointer_events(PointerEvents::BoxNone)
             .child(card);
 
@@ -1638,16 +1752,59 @@ mod tests {
     #[test]
     fn palette_filters_commands_and_offers_session_creation_in_all_mode() {
         let none = SessionResults::default();
-        let view = build_entries(Mode::Commands, "diagnostics", &[], &[], &[], false, None, false, true, false, &none);
+        let desktop = PalettePlatform::desktop_default();
+        let view = build_entries(
+            Mode::Commands,
+            "diagnostics",
+            &[],
+            &[],
+            &[],
+            false,
+            None,
+            false,
+            true,
+            false,
+            &none,
+            desktop,
+        );
         assert!(view.entries.iter().any(|e| matches!(e.kind, EntryKind::Command(CommandId::OpenDiagnostics))));
         assert!(!view.entries.iter().any(|e| matches!(e.kind, EntryKind::CreateSession(_))));
 
-        let no_match = build_entries(Mode::Commands, "settngs", &[], &[], &[], false, None, false, true, false, &none);
+        let no_match =
+            build_entries(Mode::Commands, "settngs", &[], &[], &[], false, None, false, true, false, &none, desktop);
         assert!(no_match.entries.is_empty());
 
-        let session_only = build_entries(Mode::All, "fix build", &[], &[], &[], false, None, false, true, false, &none);
+        let session_only =
+            build_entries(Mode::All, "fix build", &[], &[], &[], false, None, false, true, false, &none, desktop);
         assert_eq!(session_only.entries.len(), 1);
         assert!(matches!(&session_only.entries[0].kind, EntryKind::CreateSession(q) if q == "fix build"));
+    }
+
+    #[test]
+    fn mobile_phone_commands_hide_desktop_and_split_pane_actions() {
+        let none = SessionResults::default();
+        let phone = PalettePlatform { desktop: false, panes: false, macos: false };
+        let cmds = build_commands(false, None, false, true, true, &none, phone);
+        assert!(!cmds.iter().any(|e| matches!(e.kind, EntryKind::Command(CommandId::OpenShortcuts))));
+        assert!(!cmds.iter().any(|e| matches!(e.kind, EntryKind::Command(CommandId::ToggleGlance))));
+        assert!(!cmds.iter().any(|e| matches!(e.kind, EntryKind::Command(CommandId::SplitTerminalRight))));
+        assert!(!cmds.iter().any(|e| matches!(e.kind, EntryKind::Command(CommandId::SplitTerminalDown))));
+        assert!(!cmds.iter().any(|e| matches!(e.kind, EntryKind::Command(CommandId::ZoomTerminalPane))));
+        assert!(cmds.iter().any(|e| matches!(e.kind, EntryKind::Command(CommandId::NewSession))));
+        assert!(cmds.iter().any(|e| matches!(e.kind, EntryKind::Command(CommandId::OpenSettings))));
+        assert!(cmds.iter().any(|e| matches!(e.kind, EntryKind::Command(CommandId::OpenRex))));
+        let sys_theme = cmds
+            .iter()
+            .find(|e| matches!(e.kind, EntryKind::Command(CommandId::ThemeSystem)))
+            .expect("system theme command");
+        assert!(sys_theme.subtitle.contains("system"), "non-macOS should say system: {}", sys_theme.subtitle);
+
+        // Multi-pane tablet keeps split-pane and Glance commands, still omits desktop-only shortcuts.
+        let tablet = PalettePlatform { desktop: false, panes: true, macos: false };
+        let tablet_cmds = build_commands(false, None, false, true, true, &none, tablet);
+        assert!(!tablet_cmds.iter().any(|e| matches!(e.kind, EntryKind::Command(CommandId::OpenShortcuts))));
+        assert!(tablet_cmds.iter().any(|e| matches!(e.kind, EntryKind::Command(CommandId::SplitTerminalRight))));
+        assert!(tablet_cmds.iter().any(|e| matches!(e.kind, EntryKind::Command(CommandId::ToggleGlance))));
     }
 
     #[test]
@@ -1678,7 +1835,9 @@ mod tests {
             .collect();
 
         // Empty All view caps to top 4 sessions + top 4 repos so both sit above the fold.
-        let view = build_entries(Mode::All, "", &projects, &sessions, &[], false, None, false, true, false, &none);
+        let desktop = PalettePlatform::desktop_default();
+        let view =
+            build_entries(Mode::All, "", &projects, &sessions, &[], false, None, false, true, false, &none, desktop);
         assert_eq!(view.total_sessions, 8);
         assert_eq!(view.total_repos, 7);
         assert_eq!(view.entries.len(), EMPTY_SESSIONS_CAP + EMPTY_REPOS_CAP);
@@ -1690,7 +1849,8 @@ mod tests {
         assert!(view.entries[QUICK_KEYS..].iter().all(|e| e.shortcut.is_empty()));
 
         // Repos mode shows every repo uncapped, with ⌘1–⌘4 on the top 4.
-        let repos = build_entries(Mode::Repos, "", &projects, &sessions, &[], false, None, false, true, false, &none);
+        let repos =
+            build_entries(Mode::Repos, "", &projects, &sessions, &[], false, None, false, true, false, &none, desktop);
         assert_eq!(repos.entries.len(), 7);
         assert_eq!(repos.total_repos, 7);
         for (i, entry) in repos.entries.iter().enumerate().take(QUICK_KEYS) {
@@ -1746,7 +1906,9 @@ mod tests {
         }];
 
         // With 1 session, quick shortcuts continue seamlessly into the first repos.
-        let empty = build_entries(Mode::All, "", &projects, &sessions, &[], false, None, false, true, false, &none);
+        let desktop = PalettePlatform::desktop_default();
+        let empty =
+            build_entries(Mode::All, "", &projects, &sessions, &[], false, None, false, true, false, &none, desktop);
         assert!(matches!(&empty.entries[0].kind, EntryKind::Session { id, .. } if id.0 == "w1"));
         assert_eq!(empty.entries[0].shortcut, quick_shortcut(0));
         assert!(matches!(&empty.entries[1].kind, EntryKind::Project { id, .. } if id.0 == "p1"));
@@ -1755,24 +1917,39 @@ mod tests {
         assert_eq!(empty.entries[1].shortcut, quick_shortcut(1));
 
         // Matches repo name and appears first with computer + path subtitle.
-        let by_name = build_entries(Mode::All, "alton", &projects, &[], &[], false, None, false, true, false, &none);
+        let by_name =
+            build_entries(Mode::All, "alton", &projects, &[], &[], false, None, false, true, false, &none, desktop);
         assert_eq!(by_name.entries[0].title, "Alton");
         assert_eq!(by_name.entries[0].subtitle, "This Mac · ~/code/Alton");
         assert_eq!(by_name.entries[1].title, "Alton");
         assert_eq!(by_name.entries[1].subtitle, r"ROCKYPC · C:\dev\Alton");
 
         // Path tokens work as a fallback match in Repos and All modes.
-        let by_path = build_entries(Mode::Repos, "otter", &projects, &[], &[], false, None, false, true, false, &none);
+        let by_path =
+            build_entries(Mode::Repos, "otter", &projects, &[], &[], false, None, false, true, false, &none, desktop);
         assert_eq!(by_path.entries.len(), 1);
         assert!(matches!(&by_path.entries[0].kind, EntryKind::Project { id, .. } if id.0 == "p4"));
 
         // Matches repo + computer in All mode too.
-        let by_host =
-            build_entries(Mode::All, "alton rockypc", &projects, &[], &[], false, None, false, true, false, &none);
+        let by_host = build_entries(
+            Mode::All,
+            "alton rockypc",
+            &projects,
+            &[],
+            &[],
+            false,
+            None,
+            false,
+            true,
+            false,
+            &none,
+            desktop,
+        );
         assert!(matches!(&by_host.entries[0].kind, EntryKind::Project { host_idx: 1, id, .. } if id.0 == "p2"));
 
         // Empty path falls back to computer name only.
-        let no_path = build_entries(Mode::All, "scratch", &projects, &[], &[], false, None, false, true, false, &none);
+        let no_path =
+            build_entries(Mode::All, "scratch", &projects, &[], &[], false, None, false, true, false, &none, desktop);
         assert_eq!(no_path.entries[0].subtitle, "This Mac");
     }
 
@@ -1802,19 +1979,56 @@ mod tests {
         let is_repo = |e: &Entry| matches!(e.kind, EntryKind::Project { .. });
 
         // Typing a repo name keeps the matching repo first even if an existing session title contains it.
-        let by_repo_name =
-            build_entries(Mode::All, "alton", &projects, &sessions, &[], false, None, false, true, false, &none);
+        let desktop = PalettePlatform::desktop_default();
+        let by_repo_name = build_entries(
+            Mode::All,
+            "alton",
+            &projects,
+            &sessions,
+            &[],
+            false,
+            None,
+            false,
+            true,
+            false,
+            &none,
+            desktop,
+        );
         assert!(is_repo(&by_repo_name.entries[0]));
         assert!(matches!(&by_repo_name.entries[1].kind, EntryKind::Session { .. }));
 
         // Narrowing to a session title token puts the session first.
-        let by_session_title =
-            build_entries(Mode::All, "alton icon", &projects, &sessions, &[], false, None, false, true, false, &none);
+        let by_session_title = build_entries(
+            Mode::All,
+            "alton icon",
+            &projects,
+            &sessions,
+            &[],
+            false,
+            None,
+            false,
+            true,
+            false,
+            &none,
+            desktop,
+        );
         assert!(matches!(&by_session_title.entries[0].kind, EntryKind::Session { id, .. } if id.0 == "w2"));
 
         // Searching only by computer name puts sessions first and repos after.
-        let by_computer =
-            build_entries(Mode::All, "this mac", &projects, &sessions, &[], false, None, false, true, false, &none);
+        let by_computer = build_entries(
+            Mode::All,
+            "this mac",
+            &projects,
+            &sessions,
+            &[],
+            false,
+            None,
+            false,
+            true,
+            false,
+            &none,
+            desktop,
+        );
         assert!(matches!(&by_computer.entries[0].kind, EntryKind::Session { .. }));
         assert!(by_computer.entries.iter().any(is_repo));
     }
@@ -1822,7 +2036,8 @@ mod tests {
     #[test]
     fn open_session_commands_reflect_pin_mute_and_results() {
         let none = SessionResults::default();
-        let cmds = build_commands(true, Some(false), false, false, false, &none);
+        let desktop = PalettePlatform::desktop_default();
+        let cmds = build_commands(true, Some(false), false, false, false, &none, desktop);
         assert!(cmds.iter().any(|e| e.title == "Pin session"));
         assert!(cmds.iter().any(|e| e.title == "Mute session"));
         assert!(!cmds.iter().any(|e| e.title == "Open Changes"));
@@ -1835,7 +2050,7 @@ mod tests {
             files: Some("2 files to save".into()),
             background: Some("1 background task".into()),
         };
-        let toggled = build_commands(true, Some(true), true, true, true, &with_results);
+        let toggled = build_commands(true, Some(true), true, true, true, &with_results, desktop);
         assert!(toggled.iter().any(|e| matches!(e.kind, EntryKind::Command(CommandId::OpenGitHub))));
         assert!(toggled.iter().any(|e| matches!(e.kind, EntryKind::Command(CommandId::OpenRex))));
         assert!(toggled.iter().any(|e| e.title == "Unpin session"));
@@ -1867,7 +2082,20 @@ mod tests {
             row("w3", SessionState::Done, true, 80),
             row("w4", SessionState::Waiting, false, 10),
         ];
-        let view = build_entries(Mode::All, "", &[], &sessions, &[], false, None, false, true, false, &none);
+        let view = build_entries(
+            Mode::All,
+            "",
+            &[],
+            &sessions,
+            &[],
+            false,
+            None,
+            false,
+            true,
+            false,
+            &none,
+            PalettePlatform::desktop_default(),
+        );
         let ids: Vec<&str> = view
             .entries
             .iter()
@@ -1917,9 +2145,22 @@ mod tests {
         ];
 
         // Empty query in Commands mode lists every command uncapped, and omits sessions and repos
-        let empty =
-            build_entries(Mode::Commands, "", &projects, &sessions, &[], false, None, false, true, false, &none);
-        let expected_commands = build_commands(false, None, false, true, false, &none).len();
+        let desktop = PalettePlatform::desktop_default();
+        let empty = build_entries(
+            Mode::Commands,
+            "",
+            &projects,
+            &sessions,
+            &[],
+            false,
+            None,
+            false,
+            true,
+            false,
+            &none,
+            desktop,
+        );
+        let expected_commands = build_commands(false, None, false, true, false, &none, desktop).len();
         assert_eq!(empty.entries.len(), expected_commands);
         assert!(empty.entries.iter().all(|e| matches!(e.kind, EntryKind::Command(_))));
         assert!(empty.entries.iter().any(|e| matches!(e.kind, EntryKind::Command(CommandId::ThemeDark))));
@@ -1937,19 +2178,44 @@ mod tests {
             true,
             false,
             &none,
+            desktop,
         );
         assert_eq!(queried.entries.len(), 1);
         assert!(matches!(queried.entries[0].kind, EntryKind::Command(CommandId::NewSession)));
 
         // Title matches rank ahead of subtitle-only command matches
-        let dark =
-            build_entries(Mode::Commands, "dark", &projects, &sessions, &[], false, None, false, true, false, &none);
+        let dark = build_entries(
+            Mode::Commands,
+            "dark",
+            &projects,
+            &sessions,
+            &[],
+            false,
+            None,
+            false,
+            true,
+            false,
+            &none,
+            desktop,
+        );
         assert!(matches!(dark.entries[0].kind, EntryKind::Command(CommandId::ThemeDark)));
         assert!(matches!(dark.entries[1].kind, EntryKind::Command(CommandId::ThemeSystem)));
 
         // All mode still omits commands
-        let all_only =
-            build_entries(Mode::All, "New session", &projects, &sessions, &[], false, None, false, true, false, &none);
+        let all_only = build_entries(
+            Mode::All,
+            "New session",
+            &projects,
+            &sessions,
+            &[],
+            false,
+            None,
+            false,
+            true,
+            false,
+            &none,
+            desktop,
+        );
         assert!(!all_only.entries.iter().any(|e| matches!(e.kind, EntryKind::Command(_))));
         assert!(matches!(&all_only.entries[0].kind, EntryKind::Session { id, .. } if id.0 == "w73"));
     }
@@ -1969,7 +2235,20 @@ mod tests {
             updated_ms: 1,
             muted: false,
         }];
-        let found = build_entries(Mode::All, "chat", &[], &sessions, &[], false, None, false, true, false, &none);
+        let found = build_entries(
+            Mode::All,
+            "chat",
+            &[],
+            &sessions,
+            &[],
+            false,
+            None,
+            false,
+            true,
+            false,
+            &none,
+            PalettePlatform::desktop_default(),
+        );
         assert_eq!(found.entries[0].subtitle, "Chat · w12 · This Mac");
     }
 
@@ -2013,7 +2292,9 @@ mod tests {
         }];
 
         // Empty query surfaces blocked Rex panes right at the top without cluttering with idle panes.
-        let empty = build_entries(Mode::All, "", &[], &sessions, &rex_panes, false, None, false, true, false, &none);
+        let desktop = PalettePlatform::desktop_default();
+        let empty =
+            build_entries(Mode::All, "", &[], &sessions, &rex_panes, false, None, false, true, false, &none, desktop);
         assert!(
             matches!(&empty.entries[0].kind, EntryKind::RexPane { target, blocked: true, .. } if target.block_id == "block:blocked")
         );
@@ -2025,8 +2306,20 @@ mod tests {
         );
 
         // Searching by keyword finds idle Rex panes too (e.g. "rex shell" or "studio").
-        let searched =
-            build_entries(Mode::All, "rex shell", &[], &sessions, &rex_panes, false, None, false, true, false, &none);
+        let searched = build_entries(
+            Mode::All,
+            "rex shell",
+            &[],
+            &sessions,
+            &rex_panes,
+            false,
+            None,
+            false,
+            true,
+            false,
+            &none,
+            desktop,
+        );
         assert!(
             matches!(&searched.entries[0].kind, EntryKind::RexPane { target, blocked: false, .. } if target.block_id == "block:idle")
         );
