@@ -130,6 +130,7 @@ unsafe extern "C" fn status_trampoline(status_json: *const std::ffi::c_char, _ct
         let Ok(raw) = serde_json::from_str::<RawStatus>(text) else {
             return;
         };
+        note_embedded_state(EmbeddedTailscaleState::parse(&raw.state));
         let sinks: Vec<Arc<GlobalStatusSink>> = {
             let mut list =
                 GLOBAL_SINKS.get_or_init(|| Mutex::new(Vec::new())).lock().unwrap_or_else(|e| e.into_inner());
@@ -299,6 +300,7 @@ impl TsnetSupervisor {
             });
             let c_json = std::ffi::CString::new(payload.to_string())?;
             self.sink.enabled.store(cfg.enabled, std::sync::atomic::Ordering::Relaxed);
+            note_embedded_state(EmbeddedTailscaleState::Starting);
             let _ = self.status_tx.send(EmbeddedTailscaleStatus {
                 available: true,
                 enabled: cfg.enabled,
@@ -314,6 +316,7 @@ impl TsnetSupervisor {
             })
             .await?;
             if let Err(err) = result {
+                note_embedded_state(EmbeddedTailscaleState::Error);
                 let _ = self.status_tx.send(EmbeddedTailscaleStatus {
                     available: true,
                     enabled: cfg.enabled,
@@ -335,6 +338,7 @@ impl TsnetSupervisor {
         #[cfg(alton_tsnet_ffi)]
         {
             self.sink.enabled.store(false, std::sync::atomic::Ordering::Relaxed);
+            note_embedded_state(EmbeddedTailscaleState::Off);
             let _ = tokio::task::spawn_blocking(|| unsafe { sys::alton_tsnet_stop() }).await;
         }
         let cfg = {
@@ -357,6 +361,7 @@ impl TsnetSupervisor {
         #[cfg(alton_tsnet_ffi)]
         {
             self.sink.enabled.store(false, std::sync::atomic::Ordering::Relaxed);
+            note_embedded_state(EmbeddedTailscaleState::Off);
             let _ = tokio::task::spawn_blocking(|| {
                 let mut err_ptr: *mut std::ffi::c_char = std::ptr::null_mut();
                 let rc = unsafe { sys::alton_tsnet_logout(&mut err_ptr) };
@@ -384,7 +389,9 @@ impl TsnetSupervisor {
         let _guard = self.op_lock.lock().await;
         #[cfg(alton_tsnet_ffi)]
         {
+            note_explicit_network_change();
             let _ = tokio::task::spawn_blocking(|| unsafe { sys::alton_tsnet_network_change() }).await;
+            note_explicit_network_change();
             self.refresh_status_snapshot();
         }
     }
@@ -403,6 +410,7 @@ impl TsnetSupervisor {
         let text = unsafe { std::ffi::CStr::from_ptr(ptr) }.to_string_lossy().into_owned();
         unsafe { sys::alton_tsnet_free_string(ptr) };
         if let Ok(raw) = serde_json::from_str::<RawStatus>(&text) {
+            note_embedded_state(EmbeddedTailscaleState::parse(&raw.state));
             let enabled = self.sink.enabled.load(std::sync::atomic::Ordering::Relaxed);
             let _ = self.status_tx.send(raw.into_proto(enabled));
         }
@@ -410,25 +418,88 @@ impl TsnetSupervisor {
 }
 
 #[cfg(alton_tsnet_ffi)]
-static LAST_DIAL_FAILURE_NUDGE: Mutex<Option<std::time::Instant>> = Mutex::new(None);
+fn nudge_policy() -> &'static Mutex<crate::tailscale::nudge::DialFailureNudgePolicy> {
+    static POLICY: std::sync::OnceLock<Mutex<crate::tailscale::nudge::DialFailureNudgePolicy>> =
+        std::sync::OnceLock::new();
+    POLICY.get_or_init(|| Mutex::new(crate::tailscale::nudge::DialFailureNudgePolicy::new()))
+}
 
 #[cfg(alton_tsnet_ffi)]
-const DIAL_FAILURE_NUDGE_COOLDOWN: std::time::Duration = std::time::Duration::from_secs(10);
+fn note_embedded_state(state: EmbeddedTailscaleState) {
+    nudge_policy().lock().unwrap_or_else(|e| e.into_inner()).set_state(state, std::time::Instant::now());
+}
 
-/// Rate-limited self-heal for mobile in-process `tsnet` when a `tsnet:` dial fails without an
-/// intervening OS route-change callback.
+#[cfg(alton_tsnet_ffi)]
+fn note_explicit_network_change() {
+    nudge_policy().lock().unwrap_or_else(|e| e.into_inner()).on_explicit_network_change(std::time::Instant::now());
+}
+
+#[cfg(alton_tsnet_ffi)]
+struct TrackedTsnetStream {
+    inner: tokio::net::UnixStream,
+}
+
+#[cfg(alton_tsnet_ffi)]
+impl TrackedTsnetStream {
+    fn new(inner: tokio::net::UnixStream) -> Self {
+        nudge_policy().lock().unwrap_or_else(|e| e.into_inner()).on_stream_open();
+        Self { inner }
+    }
+}
+
+#[cfg(alton_tsnet_ffi)]
+impl Drop for TrackedTsnetStream {
+    fn drop(&mut self) {
+        nudge_policy().lock().unwrap_or_else(|e| e.into_inner()).on_stream_close(std::time::Instant::now());
+    }
+}
+
+#[cfg(alton_tsnet_ffi)]
+impl AsyncRead for TrackedTsnetStream {
+    fn poll_read(
+        mut self: std::pin::Pin<&mut Self>,
+        cx: &mut std::task::Context<'_>,
+        buf: &mut tokio::io::ReadBuf<'_>,
+    ) -> std::task::Poll<std::io::Result<()>> {
+        std::pin::Pin::new(&mut self.inner).poll_read(cx, buf)
+    }
+}
+
+#[cfg(alton_tsnet_ffi)]
+impl AsyncWrite for TrackedTsnetStream {
+    fn poll_write(
+        mut self: std::pin::Pin<&mut Self>,
+        cx: &mut std::task::Context<'_>,
+        buf: &[u8],
+    ) -> std::task::Poll<std::io::Result<usize>> {
+        std::pin::Pin::new(&mut self.inner).poll_write(cx, buf)
+    }
+
+    fn poll_flush(
+        mut self: std::pin::Pin<&mut Self>,
+        cx: &mut std::task::Context<'_>,
+    ) -> std::task::Poll<std::io::Result<()>> {
+        std::pin::Pin::new(&mut self.inner).poll_flush(cx)
+    }
+
+    fn poll_shutdown(
+        mut self: std::pin::Pin<&mut Self>,
+        cx: &mut std::task::Context<'_>,
+    ) -> std::task::Poll<std::io::Result<()>> {
+        std::pin::Pin::new(&mut self.inner).poll_shutdown(cx)
+    }
+}
+
+/// Rate-limited, connection-aware self-heal for mobile in-process `tsnet` when a `tsnet:` dial
+/// fails without an intervening OS route-change callback.
+///
+/// Never rebinds the shared `tsnet` node while any other paired computer has a live embedded
+/// `tsnet` stream, while the node is not `Running`, or before the exponential cooldown expires.
 pub(crate) async fn nudge_on_dial_failure() {
     #[cfg(alton_tsnet_ffi)]
     {
-        let should_nudge = {
-            let mut last = LAST_DIAL_FAILURE_NUDGE.lock().unwrap_or_else(|e| e.into_inner());
-            if last.is_some_and(|at| at.elapsed() < DIAL_FAILURE_NUDGE_COOLDOWN) {
-                false
-            } else {
-                *last = Some(std::time::Instant::now());
-                true
-            }
-        };
+        let should_nudge =
+            nudge_policy().lock().unwrap_or_else(|e| e.into_inner()).should_nudge(std::time::Instant::now());
         if should_nudge {
             let _ = tokio::task::spawn_blocking(|| unsafe { sys::alton_tsnet_network_change() }).await;
         }
@@ -508,7 +579,7 @@ pub(crate) async fn dial_via_sidecar(_root_home: &Path, host: &str, port: u16) -
             Ok(Ok(())) => {
                 std_stream.set_nonblocking(true)?;
                 let stream = tokio::net::UnixStream::from_std(std_stream)?;
-                Ok(Box::new(stream))
+                Ok(Box::new(TrackedTsnetStream::new(stream)))
             }
             Ok(Err(err)) => Err(err),
             Err(join_err) => Err(join_err.into()),

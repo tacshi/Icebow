@@ -110,10 +110,27 @@ async fn connect_tsnet_candidate(
     entry: String,
     host: String,
     port: u16,
+    non_nudgeable_failures: std::sync::Arc<std::sync::atomic::AtomicUsize>,
 ) -> anyhow::Result<Dialed> {
-    let conn = tailscale::dial_tsnet_target(&home, &key, target_id, &host, port).await?;
+    let conn = match tailscale::dial_tsnet_target(&home, &key, target_id, &host, port).await {
+        Ok(conn) => conn,
+        Err(err) => {
+            if !err.embedded_nudgeable {
+                non_nudgeable_failures.fetch_add(1, std::sync::atomic::Ordering::AcqRel);
+            }
+            return Err(err.error);
+        }
+    };
     let connection = LinkConn::Tsnet(conn);
-    let (send, recv, taken) = open_control_stream(&connection).await?;
+    let (send, recv, taken) = match open_control_stream(&connection).await {
+        Ok(streams) => streams,
+        Err(err) => {
+            // `dial_tsnet_target` already completed TCP + mTLS + yamux; a subsequent control
+            // stream failure (e.g. shutting-down daemon) is not a stale local socket/route.
+            non_nudgeable_failures.fetch_add(1, std::sync::atomic::Ordering::AcqRel);
+            return Err(err);
+        }
+    };
     Ok(Dialed { ep_index: None, connection, send, recv, taken, discovered_reach: vec![entry] })
 }
 
@@ -172,6 +189,8 @@ struct DialOptions {
     test_lookup: Option<iroh::address_lookup::memory::MemoryLookup>,
     #[cfg(test)]
     relay_only: bool,
+    #[cfg(test)]
+    test_nudge_calls: Option<std::sync::Arc<std::sync::atomic::AtomicUsize>>,
 }
 
 impl DialOptions {
@@ -188,6 +207,8 @@ impl DialOptions {
             test_lookup: None,
             #[cfg(test)]
             relay_only: false,
+            #[cfg(test)]
+            test_nudge_calls: None,
         }
     }
     fn uses_custom_test_endpoint(&self) -> bool {
@@ -349,6 +370,7 @@ where
             Vec::new()
         };
         // Start `tsnet:` dials immediately without waiting on OS MagicDNS resolution.
+        let tsnet_non_nudgeable = Arc::new(AtomicUsize::new(0));
         for (entry, target_host, port) in &tsnet_targets {
             race.spawn(connect_tsnet_candidate(
                 home_owned.clone(),
@@ -357,6 +379,7 @@ where
                 entry.clone(),
                 target_host.clone(),
                 *port,
+                Arc::clone(&tsnet_non_nudgeable),
             ));
         }
         let has_tsnet = !tsnet_targets.is_empty();
@@ -538,7 +561,11 @@ where
                 {
                     recover_client_endpoint(&key, &Relays::Public, pub_ep).await;
                 }
-                if has_tsnet {
+                if has_tsnet && tsnet_non_nudgeable.load(Ordering::Acquire) < tsnet_targets.len() {
+                    #[cfg(test)]
+                    if let Some(counter) = &options.test_nudge_calls {
+                        counter.fetch_add(1, Ordering::AcqRel);
+                    }
                     tailscale::nudge_on_dial_failure().await;
                 }
             }
@@ -868,6 +895,7 @@ mod tests {
                 test_relay_map: Some(relay_map.clone()),
                 test_lookup: Some(lookup),
                 relay_only: true,
+                test_nudge_calls: None,
             },
             |_| None,
             None,
@@ -899,6 +927,7 @@ mod tests {
                 test_relay_map: Some(relay_map),
                 test_lookup: Some(MemoryLookup::new()),
                 relay_only: true,
+                test_nudge_calls: None,
             },
             |_| None,
             None,
@@ -1000,6 +1029,7 @@ mod tests {
                 test_relay_map: Some(relay_map),
                 test_lookup: Some(MemoryLookup::new()),
                 relay_only: true,
+                test_nudge_calls: None,
             },
             |_| None,
             None,
@@ -1097,6 +1127,7 @@ mod tests {
                 test_relay_map: Some(relay_map),
                 test_lookup: Some(MemoryLookup::new()),
                 relay_only: true,
+                test_nudge_calls: None,
             },
             |_| None,
             None,
@@ -1149,6 +1180,7 @@ mod tests {
                 test_relay_map: None,
                 test_lookup: None,
                 relay_only: false,
+                test_nudge_calls: None,
             },
             |_| None,
             Some(cancel),
@@ -1161,5 +1193,101 @@ mod tests {
             elapsed < Duration::from_secs(2),
             "cancelled dial must abort promptly instead of waiting 15s (took {elapsed:?})"
         );
+    }
+
+    #[test]
+    fn tsnet_dial_failure_gates_nudge_by_failure_kind_on_uncancelled_dials() {
+        use std::{
+            net::Ipv4Addr,
+            sync::{
+                Arc,
+                atomic::{AtomicUsize, Ordering},
+            },
+        };
+
+        let host_key = iroh::SecretKey::generate();
+        let host_id = HostId(host_key.public().to_string());
+
+        // Case 1: built-in tsnet not running + unreachable MagicDNS -> non-nudgeable; must NOT nudge.
+        let dir_not_running = folder("tsnet-nudge-not-running");
+        let _ = device_of(&dir_not_running).unwrap();
+        keep(&dir_not_running, &host_id, &["tsnet:offline-peer.ts.net:44330".to_owned()]).unwrap();
+        let nudges_1 = Arc::new(AtomicUsize::new(0));
+        let mut opts_1 = DialOptions::production();
+        opts_1.head_start = Duration::from_secs(2);
+        opts_1.discovery_head_start = Duration::from_millis(200);
+        opts_1.fallback_patience = Duration::from_secs(2);
+        opts_1.test_nudge_calls = Some(Arc::clone(&nudges_1));
+        assert_eq!(dial_with_options(&dir_not_running, opts_1, |_| None, None).err(), Some(DialError::Unreachable));
+        assert_eq!(
+            nudges_1.load(Ordering::Acquire),
+            0,
+            "non-nudgeable tsnet failure (node not started) must not trigger nudge_on_dial_failure"
+        );
+        let _ = std::fs::remove_dir_all(&dir_not_running);
+
+        // Case 2: TCP + mTLS + yamux succeed, then peer closes before answering Open::Control -> must NOT nudge.
+        let dir_post_hs = folder("tsnet-nudge-post-handshake");
+        let _ = device_of(&dir_post_hs).unwrap();
+        let server_key = host_key.clone();
+        let (drop_addr, drop_task) = runtime().block_on(async {
+            let listener = tokio::net::TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).await.unwrap();
+            let addr = listener.local_addr().unwrap();
+            let task = tokio::spawn(async move {
+                if let Ok((stream, _)) = listener.accept().await
+                    && let Ok(conn) = crate::tailscale::wire::accept_mtls_yamux(stream, &server_key, None).await
+                {
+                    conn.close(b"shutting down");
+                }
+            });
+            (addr, task)
+        });
+        let _drop_route = crate::tailscale::test_mock::register("100.99.42.91", 44330, drop_addr);
+        keep(&dir_post_hs, &host_id, &["tsnet:100.99.42.91:44330".to_owned()]).unwrap();
+        let nudges_2 = Arc::new(AtomicUsize::new(0));
+        let mut opts_2 = DialOptions::production();
+        opts_2.head_start = Duration::from_millis(400);
+        opts_2.discovery_head_start = Duration::from_millis(100);
+        opts_2.fallback_patience = Duration::from_millis(200);
+        opts_2.test_nudge_calls = Some(Arc::clone(&nudges_2));
+        assert_eq!(dial_with_options(&dir_post_hs, opts_2, |_| None, None).err(), Some(DialError::Unreachable));
+        assert_eq!(
+            nudges_2.load(Ordering::Acquire),
+            0,
+            "post-handshake control-stream failure must not trigger nudge_on_dial_failure"
+        );
+        drop_task.abort();
+        let _ = std::fs::remove_dir_all(&dir_post_hs);
+
+        // Case 3: tsnet dial stalls past budget (timeout) -> nudgeable; MUST reach nudge_on_dial_failure.
+        let dir_timeout = folder("tsnet-nudge-timeout");
+        let _ = device_of(&dir_timeout).unwrap();
+        let (stall_addr, stall_task) = runtime().block_on(async {
+            let listener = tokio::net::TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).await.unwrap();
+            let addr = listener.local_addr().unwrap();
+            let task = tokio::spawn(async move {
+                let mut held = Vec::new();
+                while let Ok((stream, _)) = listener.accept().await {
+                    held.push(stream);
+                }
+            });
+            (addr, task)
+        });
+        let _stall_route = crate::tailscale::test_mock::register("100.99.42.92", 44330, stall_addr);
+        keep(&dir_timeout, &host_id, &["tsnet:100.99.42.92:44330".to_owned()]).unwrap();
+        let nudges_3 = Arc::new(AtomicUsize::new(0));
+        let mut opts_3 = DialOptions::production();
+        opts_3.head_start = Duration::from_millis(80);
+        opts_3.discovery_head_start = Duration::from_millis(40);
+        opts_3.fallback_patience = Duration::from_millis(80);
+        opts_3.test_nudge_calls = Some(Arc::clone(&nudges_3));
+        assert_eq!(dial_with_options(&dir_timeout, opts_3, |_| None, None).err(), Some(DialError::Unreachable));
+        assert_eq!(
+            nudges_3.load(Ordering::Acquire),
+            1,
+            "stalled/timed-out uncancelled tsnet dial must reach nudge_on_dial_failure"
+        );
+        stall_task.abort();
+        let _ = std::fs::remove_dir_all(&dir_timeout);
     }
 }
