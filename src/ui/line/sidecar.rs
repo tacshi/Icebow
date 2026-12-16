@@ -12,7 +12,7 @@ use super::menu::{card, heading, row, tick};
 use crate::{
     keybindings::{NavZone, focus_scope},
     ui::{
-        button::{NavFocusable, system_menu},
+        button::{NavFocusable, hint_with_detail, system_menu},
         chip::sidecar_option_chip,
         icons::{Icon, icon, icon_of},
         text::{STRONG, Type, label},
@@ -227,6 +227,10 @@ fn build_model_picker(
     let listed = signal(false);
     let chip = sidecar_option_chip(model_label, spoken, move || listed.get())
         .test_id("sidecar-model-chip")
+        .child(
+            hint_with_detail(model_label, SharedString::default, Placement::Top, Some("sidecar-model-chip-tooltip"))
+                .disabled(move || listed.get() || model_label().is_empty()),
+        )
         .nav_focus_scoped(NavZone::Session, 1, 60, false, move || {
             listed.update(|open| *open = !*open);
             true
@@ -242,7 +246,7 @@ fn build_model_picker(
             let (n, is_chosen) = choice.with(|c| (c.name.clone(), c.chosen));
             Some(if is_chosen { SharedString::from(format!("{n}, chosen")) } else { n })
         };
-        row()
+        let mut item = row()
             .selected(chosen)
             .style_when(chosen, |s| s.bg(|| tokens::ink(Ink::Selection)))
             .active(|s| s.bg(|| theme().border.opacity(0.45)))
@@ -288,7 +292,11 @@ fn build_model_picker(
                         move || label(about, Type::Micro).number_of_lines(1).text_color(|| theme().muted_foreground),
                     )),
             )
-            .child(tick(15.0, chosen))
+            .child(tick(15.0, chosen));
+        if !is_effort {
+            item = item.child(hint_with_detail(name, about, Placement::Top, Some("sidecar-model-row-tooltip")));
+        }
+        item
     };
 
     let list = move || {
@@ -655,8 +663,16 @@ mod tests {
         config.viewport = Size::new(Points(800.0), Points(600.0));
         let mut app = Headless::start(config).unwrap();
         app.wait_for("id:sidecar-model-chip").unwrap();
+        app.hover("id:sidecar-model-chip").unwrap();
+        app.wait_for("id:sidecar-model-chip-tooltip >> text:/^Model 1 \u{00b7} High$/").unwrap();
+
         app.press("id:sidecar-model-chip").unwrap();
         app.wait_for("id:sidecar-model-picker").unwrap();
+        app.wait_for_gone("id:sidecar-model-chip-tooltip", std::time::Duration::from_secs(2)).unwrap();
+
+        app.hover("id:sidecar-model-picker >> label:Model 1").unwrap();
+        app.wait_for("id:sidecar-model-row-tooltip >> text:/^Model 1$/").unwrap();
+
         app.press("id:sidecar-model-picker >> label:Low").unwrap();
         app.wait_for("id:sidecar-model-chip >> text:/low/").unwrap();
     }

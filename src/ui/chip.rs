@@ -4,7 +4,7 @@ use nsh_base::{ButtonElement, theme};
 use nsh_core::{element::IntoChild, prelude::*};
 
 use super::{
-    button::{NavFocusable, Size, focus_ring, hint_on},
+    button::{NavFocusable, Size, focus_ring, hint_on, hint_with_detail},
     github::GitHubTone,
     icons::{Icon, icon, icon_of},
     motion,
@@ -308,6 +308,20 @@ pub(crate) fn unpraised(model: &str) -> &str {
     }
 }
 
+fn agent_chip_tip(agent: &str, model: &str, effort: &str) -> (SharedString, SharedString) {
+    if model.is_empty() {
+        return (SharedString::from(agent.to_owned()), SharedString::default());
+    }
+    let title = SharedString::from(unpraised(model).to_owned());
+    let detail = match (!agent.is_empty(), !effort.is_empty()) {
+        (true, true) => SharedString::from(format!("{agent} \u{00b7} {effort}")),
+        (true, false) => SharedString::from(agent.to_owned()),
+        (false, true) => SharedString::from(effort.to_owned()),
+        (false, false) => SharedString::default(),
+    };
+    (title, detail)
+}
+
 /// The agent, its model, and its reasoning/effort level (when offered), flat in the Line beside
 /// its `+`, staying visibly active while its picker is open.
 pub fn agent_chip(
@@ -333,11 +347,20 @@ pub fn agent_chip(
     });
     let body =
         view().flex_row().flex_shrink(1.0).min_w(px(0.0)).items_center().gap_1().child(one_line(says)).child(detail);
-    menu_chip(Some(icon_of(move || Icon::of_agent(&agent()), 14.0)), body, spoken)
+    let mut chip = menu_chip(Some(icon_of(move || Icon::of_agent(&agent()), 14.0)), body, spoken)
         .min_w(px(LEAST_AGENT))
         .max_w(px(AGENT_MOST))
         .selected(open)
-        .style_when(open, |s| s.bg(|| theme().muted).text_color(|| theme().foreground))
+        .style_when(open, |s| s.bg(|| theme().muted).text_color(|| theme().foreground));
+    if is_desktop() {
+        let tip_title = move || agent_chip_tip(&agent(), &model(), &effort()).0;
+        let tip_detail = move || agent_chip_tip(&agent(), &model(), &effort()).1;
+        chip = chip.child(
+            hint_with_detail(tip_title, tip_detail, Placement::Top, Some("agent-chip-tooltip"))
+                .disabled(move || open() || tip_title().is_empty()),
+        );
+    }
+    chip
 }
 
 pub fn agent_spoken(
@@ -679,6 +702,22 @@ mod tests {
         assert_eq!(unpraised("Opus 4.5 (1M context)"), "Opus 4.5 (1M context)");
         assert_eq!(unpraised("(recommended)"), "(recommended)");
         assert_eq!(unpraised("Haiku"), "Haiku");
+    }
+
+    #[test]
+    fn agent_chip_tooltip_formats_full_model_with_agent_and_effort_details() {
+        assert_eq!(
+            agent_chip_tip("OpenCode", "OpenCode Go / DeepSeek V4.1 Flash 1214", "High"),
+            (
+                SharedString::from("OpenCode Go / DeepSeek V4.1 Flash 1214"),
+                SharedString::from("OpenCode \u{00b7} High"),
+            )
+        );
+        assert_eq!(
+            agent_chip_tip("Claude Code", "Claude Opus 4.6 (recommended)", ""),
+            (SharedString::from("Claude Opus 4.6"), SharedString::from("Claude Code"))
+        );
+        assert_eq!(agent_chip_tip("OpenCode", "", "High"), (SharedString::from("OpenCode"), SharedString::default()));
     }
 
     #[component]

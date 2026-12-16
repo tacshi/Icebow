@@ -8,7 +8,7 @@ use super::menu::tick;
 use crate::{
     keybindings::{NavZone, focus_scope},
     ui::{
-        button::{NavFocusable, focus_ring, system_menu},
+        button::{NavFocusable, focus_ring, hint_on, hint_with_detail, system_menu},
         chip::{agent_chip, agent_spoken, unpraised},
         icons::{Icon, icon, icon_of},
         motion,
@@ -317,15 +317,13 @@ fn total_searchable_models(takers: &[Taker], options: &[Choosable]) -> usize {
         .sum()
 }
 
-fn tip(says: impl IntoReactive<SharedString>, placement: Placement) -> impl IntoElement {
-    let box_view = view()
-        .px_2()
-        .py_1()
-        .rounded(|| tokens::corner(Corner::Small))
-        .bg(|| theme().foreground)
-        .shadow_lg()
-        .child(label(says, Type::Meta).number_of_lines(1).text_color(|| theme().background));
-    nsh_base::tooltip().placement(placement).offset(px(6.0)).child(box_view)
+fn model_row_tip_detail(entry: &ModelEntry) -> SharedString {
+    match (entry.show_provider && !entry.agent_name.is_empty(), !entry.about.is_empty()) {
+        (true, true) => format!("{} \u{00b7} {}", entry.agent_name, entry.about).into(),
+        (true, false) => entry.agent_name.clone(),
+        (false, true) => entry.about.clone(),
+        (false, false) => SharedString::default(),
+    }
 }
 
 fn rail_tile(
@@ -358,7 +356,7 @@ fn rail_tile(
             s.bg(|| theme().card).border_color(|| theme().border).text_color(|| theme().foreground).shadow_xs()
         })
         .accessibility_label(move || Some(spoken()))
-        .child(tip(tip_text, Placement::Left))
+        .child(hint_on(tip_text, Placement::Left))
         .on_press(move || on_press())
         .nav_focus_scoped(NavZone::Session, 1, 0, false, move || {
             on_press_remote();
@@ -860,6 +858,9 @@ where
                     })
                 };
 
+                let tip_title = move || entry.with(|e| e.name.clone());
+                let tip_detail = move || entry.with(model_row_tip_detail);
+
                 let select_btn = nsh_base::button()
                     .flex_1()
                     .min_w(px(0.0))
@@ -877,6 +878,7 @@ where
                     .focus_visible(focus_ring)
                     .selected(active)
                     .accessibility_label(select_spoken)
+                    .child(hint_with_detail(tip_title, tip_detail, Placement::Top, Some("model-row-tooltip")))
                     .on_press(move || {
                         let current = entry.get_untracked();
                         activate_entry(&current);
@@ -926,6 +928,10 @@ where
                                 Some(SharedString::from(format!("{verb} {}", e.name)))
                             })
                         })
+                        .child(hint_on(
+                            move || SharedString::from(if is_pinned() { "Unpin model" } else { "Pin model" }),
+                            Placement::Top,
+                        ))
                         .on_press(do_pin)
                         .nav_focus_scoped(NavZone::Session, 2, 500, false, move || {
                             do_pin();
@@ -1096,11 +1102,25 @@ where
                         .child(when(
                             move || !model_short().is_empty(),
                             move || {
-                                label(model_short, Type::Micro)
-                                    .number_of_lines(1)
+                                view()
+                                    .flex_row()
+                                    .items_center()
                                     .flex_shrink(1.0)
                                     .min_w(px(0.0))
-                                    .text_color(|| theme().muted_foreground)
+                                    .test_id("reasoning-model-label")
+                                    .child(
+                                        label(model_short, Type::Micro)
+                                            .number_of_lines(1)
+                                            .flex_shrink(1.0)
+                                            .min_w(px(0.0))
+                                            .text_color(|| theme().muted_foreground),
+                                    )
+                                    .child(hint_with_detail(
+                                        model_short,
+                                        SharedString::default,
+                                        Placement::Top,
+                                        Some("reasoning-model-tooltip"),
+                                    ))
                             },
                         ));
 
@@ -1916,5 +1936,140 @@ mod tests {
         app.wait_for("label:Extra High, chosen").unwrap();
         let picker = app.screen().layout("id:agent-picker").unwrap().unwrap().bounds;
         assert!(picker.size.width.0 <= 390.0, "compact picker stays inside 390pt viewport: {picker:?}");
+    }
+
+    #[test]
+    fn model_row_tip_detail_combines_provider_and_about_cleanly() {
+        let base = ModelEntry {
+            id: "a".into(),
+            agent_key: "opencode".into(),
+            agent_name: "OpenCode".into(),
+            option_key: "model".into(),
+            model_key: "deep-research".into(),
+            name: "Google / Deep Research Max Preview (Apr-2026)".into(),
+            about: SharedString::default(),
+            active: false,
+            is_default: false,
+            pinned: false,
+            show_provider: false,
+        };
+        assert_eq!(model_row_tip_detail(&base), "");
+
+        let with_about = ModelEntry { about: "Deep research mode".into(), ..base.clone() };
+        assert_eq!(model_row_tip_detail(&with_about), "Deep research mode");
+
+        let with_provider = ModelEntry { show_provider: true, ..base.clone() };
+        assert_eq!(model_row_tip_detail(&with_provider), "OpenCode");
+
+        let with_both = ModelEntry { show_provider: true, about: "Deep research mode".into(), ..base };
+        assert_eq!(model_row_tip_detail(&with_both), "OpenCode \u{00b7} Deep research mode");
+    }
+
+    #[component]
+    fn LongModelPickerBench() -> impl IntoElement {
+        let chosen_model = signal(SharedString::from("deepseek-v41"));
+        let chosen_effort = signal(SharedString::from("high"));
+        let models = vec![
+            Pick {
+                key: "deepseek-v41".into(),
+                name: "OpenCode Go / DeepSeek V4.1 Flash 1214".into(),
+                about: SharedString::default(),
+            },
+            Pick {
+                key: "deep-research-max".into(),
+                name: "Google / Deep Research Max Preview (Apr-2026)".into(),
+                about: "Long-horizon web and code research".into(),
+            },
+        ];
+        let options = {
+            let models = models.clone();
+            move || {
+                let m = chosen_model.get();
+                let e = chosen_effort.get();
+                let efforts = vec![pick("low", "Low"), pick("high", "High"), pick("max", "Max")];
+                let model_name = models.iter().find(|p| p.key == m).map(|p| p.name.clone()).unwrap_or_default();
+                let effort_name = efforts.iter().find(|p| p.key == e).map(|p| p.name.clone()).unwrap_or_default();
+                vec![
+                    Choosable {
+                        key: "model".into(),
+                        name: "Model".into(),
+                        category: "model".into(),
+                        says: model_name,
+                        own: true,
+                        default_value: "deepseek-v41".into(),
+                        choices: models.clone(),
+                        chosen: m,
+                    },
+                    Choosable {
+                        key: "effort".into(),
+                        name: "Effort".into(),
+                        category: "effort".into(),
+                        says: effort_name,
+                        own: true,
+                        default_value: "high".into(),
+                        choices: efforts,
+                        chosen: e,
+                    },
+                ]
+            }
+        };
+        let options_stored = stored(options);
+        let content = move || {
+            view().flex_1().items_start().justify_end().p_6().bg(|| theme().background).child(
+                AgentMenu {
+                    takers: Vec::new,
+                    on_take: |_: &SharedString| {},
+                    title: || SharedString::from("For this session"),
+                    options: move || options_stored.with(|f| f()),
+                    on_open: || {},
+                    on_choose: move |opt: &SharedString, val: &SharedString| match opt.as_str() {
+                        "model" => chosen_model.set(val.clone()),
+                        "effort" => chosen_effort.set(val.clone()),
+                        _ => {}
+                    },
+                    on_pick_model: |_: &SharedString, _: &SharedString, _: &SharedString| {},
+                    pinned: Vec::new,
+                    on_pin: |_: &SharedString, _: &SharedString| {},
+                }
+                .build(|| SharedString::from("OpenCode")),
+            )
+        };
+        nsh_core::element::desktop::window().id("main").open(true).content(content)
+    }
+
+    #[test]
+    fn hover_tooltips_reveal_full_model_names_on_chip_rows_and_effort_header() {
+        use nsh_core::platform::Os;
+        use nsh_engine::{EngineConfig, Root};
+        use nsh_testing::Headless;
+
+        let mut config = EngineConfig::new(Root::of::<LongModelPickerBench>());
+        config.environment.os = Os::MacOs;
+        config.viewport = Size { width: px(900.0), height: px(640.0) };
+        let mut app = Headless::start(config).unwrap();
+
+        let trigger_sel = "label:/^Agent: OpenCode/";
+        app.wait_for(trigger_sel).unwrap();
+
+        // 1. Hovering the composer trigger chip while closed shows the full model + agent/effort tooltip.
+        app.hover(trigger_sel).unwrap();
+        app.wait_for("id:agent-chip-tooltip >> text:/^OpenCode Go \\/ DeepSeek V4\\.1 Flash 1214$/").unwrap();
+        app.wait_for("id:agent-chip-tooltip >> text:/^OpenCode \u{00b7} High$/").unwrap();
+
+        // 2. Opening the model picker suppresses the trigger chip tooltip so it never overlaps the popover.
+        app.press(trigger_sel).unwrap();
+        app.wait_for("id:agent-picker").unwrap();
+        app.wait_for_gone("id:agent-chip-tooltip", std::time::Duration::from_secs(2)).unwrap();
+
+        // 3. Hovering a model row shows a tooltip with the full model name and optional description.
+        let row_sel = "id:agent-picker >> label:Google / Deep Research Max Preview (Apr-2026)";
+        app.wait_for(row_sel).unwrap();
+        app.hover(row_sel).unwrap();
+        app.wait_for("id:model-row-tooltip >> text:/^Google \\/ Deep Research Max Preview \\(Apr-2026\\)$/").unwrap();
+        app.wait_for("id:model-row-tooltip >> text:/^Long-horizon web and code research$/").unwrap();
+
+        // 4. Hovering the truncated model label in the Effort column header shows the full model name.
+        app.hover("id:reasoning-model-label").unwrap();
+        app.wait_for("id:reasoning-model-tooltip >> text:/^OpenCode Go \\/ DeepSeek V4\\.1 Flash 1214$/").unwrap();
     }
 }

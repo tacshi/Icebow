@@ -681,6 +681,39 @@ pub fn hint_on(name: impl IntoReactive<SharedString>, on: Placement) -> impl Int
     nsh_base::tooltip().placement(on).offset(px(6.0)).child(says)
 }
 
+/// Hover tooltip styled like [`hint_on`] that wraps long labels instead of truncating them, with
+/// an optional muted detail line underneath. Returns [`nsh_base::TooltipElement`] so callers can
+/// configure `disabled(...)` or `align(...)`.
+pub fn hint_with_detail(
+    name: impl Fn() -> SharedString + Copy + 'static,
+    detail: impl Fn() -> SharedString + Copy + 'static,
+    on: Placement,
+    test_id: Option<&'static str>,
+) -> nsh_base::TooltipElement {
+    let has_detail = move || !detail().is_empty();
+    let says = view()
+        .max_w(px(340.0))
+        .px_2()
+        .py_1()
+        .style_when(has_detail, |s| s.gap_0p5())
+        .rounded(|| tokens::corner(Corner::Small))
+        .bg(|| theme().foreground)
+        .shadow_lg()
+        .when_some(test_id, |v, id| v.test_id(id))
+        .child(
+            label(name, Type::Meta)
+                .text_pretty()
+                .style_with(move |s| {
+                    if has_detail() { s.font_weight(FontWeight::MEDIUM) } else { s.font_weight(FontWeight::NORMAL) }
+                })
+                .text_color(|| theme().background),
+        )
+        .child(when(has_detail, move || {
+            label(detail, Type::Meta).text_pretty().text_color(|| theme().background.opacity(0.68))
+        }));
+    nsh_base::tooltip().placement(on).offset(px(6.0)).disabled(move || name().is_empty()).child(says)
+}
+
 pub fn icon_button(glyph: Icon, name: &'static str) -> ButtonElement {
     square(nsh_base::button())
         .accessibility_label(name)
