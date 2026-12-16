@@ -2,6 +2,8 @@
 
 package tsbridge
 
-func startDefaultRouteMonitor(func()) func() {
+func primeDefaultRouteMonitor() {}
+
+func startDefaultRouteMonitor(func(), func()) func() {
 	return func() {}
 }

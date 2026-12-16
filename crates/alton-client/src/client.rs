@@ -48,7 +48,7 @@ fn compaction_label(
 }
 
 const RETRY: Duration = Duration::from_millis(1000);
-const ANSWERS: Duration = Duration::from_secs(3);
+const ANSWERS: Duration = Duration::from_secs(8);
 const HELLO_TIMEOUT: Duration = Duration::from_secs(15);
 const LOCAL_HELLO_TIMEOUT: Duration = Duration::from_secs(5);
 const SUBSCRIBE_IDLE_TIMEOUT: Duration = Duration::from_secs(12);
@@ -91,6 +91,7 @@ struct TrackingRead {
     inner: Box<dyn Read + Send>,
     epoch: Instant,
     last_read_ms: Arc<AtomicU64>,
+    read_activity: Arc<AtomicU64>,
 }
 
 impl Read for TrackingRead {
@@ -99,6 +100,7 @@ impl Read for TrackingRead {
         if n > 0 {
             let ms = self.epoch.elapsed().as_millis().min(u64::MAX as u128) as u64;
             self.last_read_ms.store(ms.max(1), Ordering::Release);
+            self.read_activity.fetch_add(1, Ordering::Release);
         }
         Ok(n)
     }
@@ -163,6 +165,7 @@ struct Shared {
     closed: AtomicBool,
     doors: Doors,
     heard: AtomicU64,
+    read_activity: Arc<AtomicU64>,
     again: AtomicBool,
     compress: AtomicBool,
     light_errand: AtomicBool,
@@ -404,7 +407,12 @@ impl Shared {
     }
 
     fn look_again(&self) {
+        self.look_again_within(ANSWERS);
+    }
+
+    fn look_again_within(&self, budget: Duration) {
         let heard = self.heard.load(Ordering::Relaxed);
+        let read_activity = self.read_activity.load(Ordering::Acquire);
         let sent_probe = self.ask(Call::Devices {});
         let handshake_pending = !sent_probe
             && self
@@ -418,8 +426,10 @@ impl Shared {
             return;
         }
         let asked = Instant::now();
-        while asked.elapsed() < ANSWERS {
-            if self.heard.load(Ordering::Relaxed) != heard {
+        while asked.elapsed() < budget {
+            if self.heard.load(Ordering::Relaxed) != heard
+                || self.read_activity.load(Ordering::Acquire) != read_activity
+            {
                 return;
             }
             std::thread::sleep(Duration::from_millis(50));
@@ -455,6 +465,7 @@ impl Client {
             closed: AtomicBool::new(false),
             doors: Doors::default(),
             heard: AtomicU64::new(0),
+            read_activity: Arc::new(AtomicU64::new(0)),
             again: AtomicBool::new(false),
             compress: AtomicBool::new(false),
             light_errand: AtomicBool::new(false),
@@ -791,7 +802,12 @@ impl Keeper {
         let Line { read: raw_stream, write, hang_up, way } = line;
         let epoch = Instant::now();
         let last_read_ms = Arc::new(AtomicU64::new(0));
-        let mut stream = TrackingRead { inner: raw_stream, epoch, last_read_ms: Arc::clone(&last_read_ms) };
+        let mut stream = TrackingRead {
+            inner: raw_stream,
+            epoch,
+            last_read_ms: Arc::clone(&last_read_ms),
+            read_activity: Arc::clone(&self.shared.read_activity),
+        };
         let hang_up: Arc<dyn Fn() + Send + Sync> = hang_up.into();
         let mut write = write;
         let (send, queued) = std::sync::mpsc::sync_channel::<Vec<u8>>(256);

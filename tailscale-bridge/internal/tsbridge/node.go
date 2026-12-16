@@ -124,6 +124,10 @@ func (n *Node) Start(cfg Config) error {
 	// Stop any previous server cleanly and wait for its background goroutines to exit.
 	_ = n.stopLocked(false)
 
+	// Prime the OS default-route monitor before srv.Start() so netmon can see the active
+	// iOS route interface as early as possible during cold startup.
+	primeDefaultRouteMonitor()
+
 	srv := &tsnet.Server{
 		Dir:        cfg.StateDir,
 		Hostname:   cfg.Hostname,
@@ -158,10 +162,6 @@ func (n *Node) Start(cfg Config) error {
 
 	ctx, cancel := context.WithCancel(context.Background())
 
-	routeUnreg := startDefaultRouteMonitor(func() {
-		n.NetworkChange(context.Background())
-	})
-
 	n.mu.Lock()
 	n.gen++
 	gen := n.gen
@@ -170,9 +170,22 @@ func (n *Node) Start(cfg Config) error {
 	n.cfg = cfg
 	n.ctx = ctx
 	n.cancel = cancel
-	n.routeUnreg = routeUnreg
 	n.magicSuffix = ""
 	n.mu.Unlock()
+
+	routeUnreg := startDefaultRouteMonitor(
+		func() { n.NetworkChange(context.Background()) },
+		func() { n.PollNetwork() },
+	)
+	n.mu.Lock()
+	if n.gen == gen {
+		n.routeUnreg = routeUnreg
+		routeUnreg = nil
+	}
+	n.mu.Unlock()
+	if routeUnreg != nil {
+		routeUnreg()
+	}
 
 	n.setStatusForGen(gen, StatusSnapshot{
 		State:      "starting",
@@ -361,6 +374,16 @@ func resolveTailnetPeerIP(ctx context.Context, lc *local.Client, host string) (n
 		}
 		return netip.Addr{}, fmt.Errorf("query tailnet peers: %w", err)
 	}
+	return resolveTailnetPeerIPFromStatus(st, host)
+}
+
+func resolveTailnetPeerIPFromStatus(st *ipnstate.Status, host string) (netip.Addr, error) {
+	if st == nil {
+		return netip.Addr{}, errors.New("empty tailnet status")
+	}
+	if st.BackendState != "Running" {
+		return netip.Addr{}, fmt.Errorf("built-in Tailscale is not running (state: %s)", st.BackendState)
+	}
 
 	// If host is an IP, require that it belongs to a known peer (or self) in this tailnet so
 	// tsnet never falls back to the host OS network for non-peer CGNAT/ULA addresses.
@@ -430,6 +453,22 @@ func resolveTailnetPeerIP(ctx context.Context, lc *local.Client, host string) (n
 		}
 	}
 	return netip.Addr{}, fmt.Errorf("target host %q is not a peer in this tailnet", host)
+}
+
+// PollNetwork asks netmon to re-inspect local interfaces and default route without tearing down
+// healthy sockets if nothing changed (e.g. initial iOS path discovery or 4G <-> 5G handoff).
+func (n *Node) PollNetwork() {
+	n.mu.Lock()
+	srv := n.srv
+	n.mu.Unlock()
+	if srv == nil {
+		return
+	}
+	if sys := srv.Sys(); sys != nil {
+		if nm := sys.NetMon.Get(); nm != nil {
+			nm.Poll()
+		}
+	}
 }
 
 const (

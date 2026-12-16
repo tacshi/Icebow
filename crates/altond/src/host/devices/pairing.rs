@@ -496,9 +496,14 @@ impl Pairing {
         }
         *last = Some(Instant::now());
         drop(last);
-        let tsnet = self.tsnet.clone();
+        // Only nudge iroh here: desktop `alton-tsnet` watches OS network changes natively via
+        // Tailscale's `netmon`. Calling `tsnet.network_change()` from `Host::in_front()` (which
+        // runs on every `Call::Subscribe` / `Call::InFront`) invokes `magicsock.Rebind()`, closing
+        // UDP sockets and dropping active DERP tunnels — especially behind a local HTTP/SOCKS
+        // proxy where `LocalAddr()` is `127.0.0.1` — which immediately severs newly connected
+        // remote Tailscale clients.
         handle.spawn(async move {
-            tokio::join!(linked.network_change(), tsnet.network_change());
+            linked.network_change().await;
         });
     }
 

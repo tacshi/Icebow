@@ -244,6 +244,7 @@ fn test_shared() -> Arc<Shared> {
         closed: AtomicBool::new(false),
         doors: Doors::default(),
         heard: AtomicU64::new(0),
+        read_activity: Arc::new(AtomicU64::new(0)),
         again: AtomicBool::new(false),
         compress: AtomicBool::new(false),
         light_errand: AtomicBool::new(false),
@@ -434,6 +435,32 @@ fn awake_cancels_in_flight_dial_and_wakes_disconnected_keeper() {
     assert!(cancel.is_cancelled(), "look_again while disconnected must cancel any in-flight dial");
     assert!(shared.again.load(Ordering::Relaxed), "look_again while disconnected must request immediate retry");
     assert_eq!(*shared.wake_lock.lock().unwrap(), 1, "look_again must bump wake_epoch to interrupt RETRY sleep");
+}
+
+#[test]
+fn look_again_treats_incoming_read_activity_as_alive_without_waiting_for_full_frame() {
+    let shared = test_shared();
+    let (send, rx) = std::sync::mpsc::sync_channel::<Vec<u8>>(4);
+    let hung_up = Arc::new(AtomicBool::new(false));
+    let hung_up_flag = Arc::clone(&hung_up);
+    *shared.out.lock().unwrap() =
+        Some(Out { send: Some(send), hang_up: Arc::new(move || hung_up_flag.store(true, Ordering::Release)) });
+
+    let activity = Arc::clone(&shared.read_activity);
+    let ticker = std::thread::spawn(move || {
+        let _probe = rx.recv_timeout(Duration::from_secs(1)).expect("expected Devices probe");
+        std::thread::sleep(Duration::from_millis(40));
+        // Simulate raw wire bytes arriving mid-frame before `heard` increments.
+        activity.fetch_add(1, Ordering::Release);
+    });
+
+    shared.look_again_within(Duration::from_millis(300));
+    ticker.join().unwrap();
+
+    assert!(
+        !hung_up.load(Ordering::Acquire),
+        "look_again must not hang up when raw read bytes are arriving on the stream"
+    );
 }
 
 #[test]

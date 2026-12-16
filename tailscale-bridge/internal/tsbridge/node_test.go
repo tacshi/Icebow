@@ -4,6 +4,7 @@ import (
 	"context"
 	"io"
 	"net/netip"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -11,6 +12,7 @@ import (
 
 	"tailscale.com/ipn"
 	"tailscale.com/ipn/ipnstate"
+	"tailscale.com/types/key"
 )
 
 type fakeIPNWatcher struct {
@@ -319,5 +321,80 @@ func TestControllerHandlesNetworkChangeOp(t *testing.T) {
 	resp := ctrl.handle(ControlRequest{ID: 42, Op: "network_change"})
 	if !resp.OK || resp.ID != 42 {
 		t.Fatalf("unexpected network_change response: %+v", resp)
+	}
+}
+
+func TestPathMonitorStateClassifiesInitialSameInterfaceAndRouteSwitches(t *testing.T) {
+	var state pathMonitorState
+
+	// Cold-start satisfied route must poll netmon so DefaultRouteInterface is populated immediately.
+	if got := state.update("en0", true); got != pathActionPoll {
+		t.Fatalf("initial satisfied en0: got %v, want pathActionPoll", got)
+	}
+
+	// Same-interface path updates (e.g. 4G <-> 5G handoff or IP renewal on pdp_ip0) poll netmon.
+	if got := state.update("en0", true); got != pathActionPoll {
+		t.Fatalf("same-interface update: got %v, want pathActionPoll", got)
+	}
+
+	// Switching interfaces (Wi-Fi -> Cellular or VPN utun toggle) triggers full NetworkChange.
+	if got := state.update("pdp_ip0", true); got != pathActionNetworkChange {
+		t.Fatalf("en0 -> pdp_ip0: got %v, want pathActionNetworkChange", got)
+	}
+	if got := state.update("pdp_ip0", true); got != pathActionPoll {
+		t.Fatalf("4G <-> 5G on pdp_ip0: got %v, want pathActionPoll", got)
+	}
+	if got := state.update("utun4", true); got != pathActionNetworkChange {
+		t.Fatalf("pdp_ip0 -> utun4: got %v, want pathActionNetworkChange", got)
+	}
+	if got := state.update("pdp_ip0", true); got != pathActionNetworkChange {
+		t.Fatalf("utun4 -> pdp_ip0: got %v, want pathActionNetworkChange", got)
+	}
+
+	// Dropping offline does not nudge; coming back online triggers NetworkChange even on same interface.
+	if got := state.update("", false); got != pathActionNone {
+		t.Fatalf("offline transition: got %v, want pathActionNone", got)
+	}
+	if got := state.update("pdp_ip0", true); got != pathActionNetworkChange {
+		t.Fatalf("offline -> online pdp_ip0: got %v, want pathActionNetworkChange", got)
+	}
+
+	// Cold start while offline -> later first online interface triggers NetworkChange.
+	var offlineFirst pathMonitorState
+	if got := offlineFirst.update("", false); got != pathActionNone {
+		t.Fatalf("cold offline: got %v, want pathActionNone", got)
+	}
+	if got := offlineFirst.update("pdp_ip0", true); got != pathActionNetworkChange {
+		t.Fatalf("cold offline -> online: got %v, want pathActionNetworkChange", got)
+	}
+}
+
+func TestResolveTailnetPeerIPFromStatusRequiresRunningBackend(t *testing.T) {
+	peerIP := netip.MustParseAddr("100.88.12.34")
+	peerKey := key.NewNode().Public()
+
+	for _, state := range []string{"Starting", "NeedsLogin", "Stopped", "NoState"} {
+		_, err := resolveTailnetPeerIPFromStatus(&ipnstate.Status{BackendState: state}, peerIP.String())
+		if err == nil || !strings.Contains(strings.ToLower(err.Error()), "built-in tailscale is not running") {
+			t.Fatalf("state %s: expected not-running error, got %v", state, err)
+		}
+	}
+
+	running := &ipnstate.Status{
+		BackendState: "Running",
+		Peer: map[key.NodePublic]*ipnstate.PeerStatus{
+			peerKey: {
+				DNSName:      "alton-rockymac.tail1234.ts.net.",
+				TailscaleIPs: []netip.Addr{peerIP},
+			},
+		},
+	}
+	gotIP, err := resolveTailnetPeerIPFromStatus(running, peerIP.String())
+	if err != nil || gotIP != peerIP {
+		t.Fatalf("resolve by IP: got (%v, %v), want (%v, nil)", gotIP, err, peerIP)
+	}
+	gotDNS, err := resolveTailnetPeerIPFromStatus(running, "alton-rockymac.tail1234.ts.net")
+	if err != nil || gotDNS != peerIP {
+		t.Fatalf("resolve by DNS: got (%v, %v), want (%v, nil)", gotDNS, err, peerIP)
 	}
 }

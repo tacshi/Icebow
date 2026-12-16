@@ -16,14 +16,17 @@ import (
 	"tailscale.com/net/netmon"
 )
 
+type iosPathListener struct {
+	onMajorChange func()
+	onPoll        func()
+}
+
 var (
+	iosPathStartOnce sync.Once
 	iosPathMu        sync.Mutex
-	iosPathStarted   bool
-	iosPathSeen      bool
-	iosPathIfName    string
-	iosPathSatisfied bool
+	iosPathState     pathMonitorState
 	iosPathNextID    uint64
-	iosPathListeners = make(map[uint64]func())
+	iosPathListeners = make(map[uint64]iosPathListener)
 )
 
 //export altonTsnetOnPathUpdate
@@ -38,43 +41,51 @@ func altonTsnetOnPathUpdate(cIfName *C.char, cSatisfied C.int) {
 	}
 
 	iosPathMu.Lock()
-	prevSeen := iosPathSeen
-	prevIf := iosPathIfName
-	prevSatisfied := iosPathSatisfied
-	iosPathSeen = true
-	if ifName != "" {
-		iosPathIfName = ifName
-	}
-	iosPathSatisfied = satisfied
-
-	shouldNotify := prevSeen && satisfied && (!prevSatisfied || (ifName != "" && ifName != prevIf))
-	var listeners []func()
-	if shouldNotify {
-		listeners = make([]func(), 0, len(iosPathListeners))
-		for _, fn := range iosPathListeners {
-			listeners = append(listeners, fn)
+	action := iosPathState.update(ifName, satisfied)
+	var callbacks []func()
+	if action != pathActionNone {
+		callbacks = make([]func(), 0, len(iosPathListeners))
+		for _, listener := range iosPathListeners {
+			switch action {
+			case pathActionNetworkChange:
+				if listener.onMajorChange != nil {
+					callbacks = append(callbacks, listener.onMajorChange)
+				}
+			case pathActionPoll:
+				if listener.onPoll != nil {
+					callbacks = append(callbacks, listener.onPoll)
+				}
+			}
 		}
 	}
 	iosPathMu.Unlock()
 
-	for _, fn := range listeners {
+	for _, fn := range callbacks {
 		go fn()
 	}
 }
 
-func startDefaultRouteMonitor(onChange func()) func() {
+func primeDefaultRouteMonitor() {
+	iosPathStartOnce.Do(func() {
+		C.alton_tsnet_start_path_monitor()
+	})
+}
+
+func startDefaultRouteMonitor(onMajorChange func(), onPoll func()) func() {
+	primeDefaultRouteMonitor()
+
 	iosPathMu.Lock()
 	iosPathNextID++
 	id := iosPathNextID
-	if onChange != nil {
-		iosPathListeners[id] = onChange
+	iosPathListeners[id] = iosPathListener{
+		onMajorChange: onMajorChange,
+		onPoll:        onPoll,
 	}
-	needStart := !iosPathStarted
-	iosPathStarted = true
+	alreadyHaveRoute := iosPathState.seen && iosPathState.satisfied && iosPathState.ifName != ""
 	iosPathMu.Unlock()
 
-	if needStart {
-		C.alton_tsnet_start_path_monitor()
+	if alreadyHaveRoute && onPoll != nil {
+		go onPoll()
 	}
 
 	return func() {
