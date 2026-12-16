@@ -387,7 +387,7 @@ fn id_from_json(value: &Value) -> Option<String> {
 /// Detects an asynchronous subagent creation receipt (e.g. Antigravity's
 /// `"Created At: ...\nCreated the following subagent:\n{ \"conversationId\": ... }"` or Codex's
 /// `{"agent_id": "..."}`) and returns its agent/conversation ID.
-pub(super) fn parse_spawn_receipt(output: &str) -> Option<String> {
+pub(in crate::agent) fn parse_spawn_receipt(output: &str) -> Option<String> {
     let trimmed = output.trim();
     if trimmed.is_empty() {
         return None;

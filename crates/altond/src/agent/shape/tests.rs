@@ -2771,3 +2771,108 @@ fn running_async_subagents_carry_across_turns_update_while_idle_and_settle_on_st
     )));
     assert!(turn2.take_running_subagents().is_empty());
 }
+
+#[test]
+fn async_task_spawned_binds_background_subagent_id_for_nameless_updates_and_results() {
+    let mut turn = Turn::default();
+
+    turn.shown(&json!({
+        "sessionUpdate": "tool_call",
+        "toolCallId": "cc_bg_1",
+        "name": "Agent",
+        "kind": "other",
+        "status": "in_progress",
+        "title": "Agent",
+        "rawInput": {
+            "description": "Background audit",
+            "prompt": "Audit crate boundaries.",
+            "run_in_background": true
+        }
+    }));
+    turn.shown(&json!({
+        "sessionUpdate": "tool_call_update",
+        "toolCallId": "cc_bg_1",
+        "status": "completed"
+    }));
+
+    // Claude Code emits async_task_spawned with the task id and name, then subsequent
+    // progress/state updates only carry asyncTaskId without repeating name.
+    let bound = turn.shown(&json!({
+        "sessionUpdate": "async_task_spawned",
+        "asyncTaskId": "task-bg-9",
+        "name": "Background audit",
+        "taskType": "subagent"
+    }));
+    assert!(bound.iter().any(|s| matches!(
+        s,
+        Shown::Step { detail: Some(d), update: true, .. }
+            if d.id == "cc_bg_1"
+                && d.status == StepStatus::Running
+                && d.subagent.as_ref().and_then(|sub| sub.agent_id.as_deref()) == Some("task-bg-9")
+    )));
+
+    let progress = turn.shown(&json!({
+        "sessionUpdate": "async_task_progress",
+        "asyncTaskId": "task-bg-9",
+        "description": "Inspecting alton-proto"
+    }));
+    assert!(progress.iter().any(|s| matches!(
+        s,
+        Shown::Step { detail: Some(d), update: true, .. }
+            if d.id == "cc_bg_1"
+                && d.status == StepStatus::Running
+                && d.subagent.as_ref().and_then(|sub| sub.activity.as_deref()) == Some("Inspecting alton-proto")
+    )));
+
+    let done = turn.shown(&json!({
+        "sessionUpdate": "async_task_state_update",
+        "asyncTaskId": "task-bg-9",
+        "state": "completed",
+        "summary": "All crate boundaries clean."
+    }));
+    assert!(done.iter().any(|s| matches!(
+        s,
+        Shown::Step { detail: Some(d), update: true, .. }
+            if d.id == "cc_bg_1"
+                && d.status == StepStatus::Done
+                && d.output.as_deref() == Some("All crate boundaries clean.")
+                && d.subagent.as_ref().and_then(|sub| sub.activity.as_deref()).is_none()
+    )));
+}
+
+#[test]
+fn duplicate_role_subagents_with_distinct_ids_do_not_cross_complete() {
+    let mut turn = Turn::default();
+    for (call_id, conv_id) in [("dup_1", "conv-dup-1"), ("dup_2", "conv-dup-2")] {
+        turn.shown(&json!({
+            "sessionUpdate": "tool_call",
+            "toolCallId": call_id,
+            "name": "invoke_subagent",
+            "kind": "other",
+            "status": "in_progress",
+            "title": "invoke_subagent",
+            "rawInput": { "Role": "Test Pruner", "Prompt": format!("Prune {call_id}") }
+        }));
+        turn.shown(&json!({
+            "sessionUpdate": "tool_call_update",
+            "toolCallId": call_id,
+            "status": "completed",
+            "rawOutput": { "conversationId": conv_id }
+        }));
+    }
+
+    let finished =
+        turn.complete_subagent("conv-dup-1", Some("Test Pruner"), StepStatus::Done, Some("Pruned bucket 1.".into()));
+    assert!(finished.iter().any(|s| matches!(
+        s,
+        Shown::Step { detail: Some(d), update: true, .. }
+            if d.id == "dup_1"
+                && d.status == StepStatus::Done
+                && d.output.as_deref() == Some("Pruned bucket 1.")
+    )));
+    assert!(
+        !finished.iter().any(|s| matches!(s, Shown::Step { detail: Some(d), .. } if d.id == "dup_2")),
+        "completing conv-dup-1 must not mark sibling conv-dup-2 with the same role as Done"
+    );
+    assert!(turn.has_running_non_swarm_subagent());
+}

@@ -5,6 +5,7 @@ mod compact;
 mod guess;
 mod permissions;
 mod session;
+mod transcript;
 mod wire;
 
 use std::{
@@ -45,6 +46,7 @@ const THOUGHT: Duration = Duration::from_secs(5);
 const IDLE: Duration = Duration::from_secs(15 * 60);
 const CONFIG_TIMEOUT: Duration = Duration::from_secs(15);
 const CANCEL_GRACE: Duration = Duration::from_secs(10);
+const AGY_TRANSCRIPT_POLL: Duration = Duration::from_millis(500);
 
 const PICTURE: u64 = 4 * 1024 * 1024;
 const STEER: &str = "_session/steering";
@@ -308,6 +310,10 @@ impl Speaking {
         Self { seen, ..Self::default() }
     }
 
+    fn has_running_non_swarm_subagent(&self) -> bool {
+        self.seen.has_running_non_swarm_subagent()
+    }
+
     fn take_running_subagents(&mut self) -> shape::RunningSubagents {
         self.seen.take_running_subagents()
     }
@@ -315,6 +321,29 @@ impl Speaking {
     fn finish_running_subagents(&mut self, turn: u64, did: &impl Fn(u64, Did)) {
         for shown in self.seen.finish_running_subagents() {
             did(turn, did_of(shown));
+        }
+    }
+
+    fn finish_non_swarm_subagents(&mut self, turn: u64, did: &impl Fn(u64, Did)) {
+        for shown in self.seen.finish_non_swarm_subagents() {
+            did(turn, did_of(shown));
+        }
+    }
+
+    fn apply_transcript_event(&mut self, turn: u64, event: transcript::TranscriptEvent, did: &impl Fn(u64, Did)) {
+        match event {
+            transcript::TranscriptEvent::Spawned { agent_id, role } => {
+                if let Some(shown) = self.seen.bind_subagent_id(&agent_id, role.as_deref()) {
+                    did(turn, did_of(shown));
+                }
+            }
+            transcript::TranscriptEvent::Completed { agent_id, role, result } => {
+                for shown in
+                    self.seen.complete_subagent(&agent_id, role.as_deref(), alton_proto::StepStatus::Done, result)
+                {
+                    did(turn, did_of(shown));
+                }
+            }
         }
     }
 
@@ -599,6 +628,10 @@ struct Runner<F> {
     /// Running async subagents carried across turn boundaries so later polls, kills, or
     /// `async_task_*` updates resolve their original timeline steps in place.
     running_subagents: shape::RunningSubagents,
+    /// Incremental watcher for Antigravity's `transcript.jsonl`, active only while Antigravity has
+    /// running non-swarm async subagents whose completions are not emitted over ACP.
+    agy_transcript: Option<transcript::AgyTranscript>,
+    subagent_poll_at: Option<tokio::time::Instant>,
     ran: Ran,
     tool_calls: ToolCalls,
     waiting: VecDeque<Said>,
@@ -686,6 +719,15 @@ impl<F: Fn(u64, Did)> Runner<F> {
             };
             let choosing_at = self.choosing.as_ref().map(|choosing| choosing.deadline);
             let cancel_at = self.stopping;
+            let watching_agy_subagents = self.agy_transcript.is_some() && self.has_running_non_swarm_subagent();
+            if watching_agy_subagents {
+                if self.subagent_poll_at.is_none() {
+                    self.subagent_poll_at = Some(tokio::time::Instant::now() + AGY_TRANSCRIPT_POLL);
+                }
+            } else {
+                self.subagent_poll_at = None;
+            }
+            let subagent_poll_at = self.subagent_poll_at;
             tokio::select! {
                 heard = heard(&mut self.session) => match heard {
                     Ok(heard) => self.heard(heard).await?,
@@ -727,6 +769,60 @@ impl<F: Fn(u64, Did)> Runner<F> {
                 }
                 () = tokio::time::sleep_until(cancel_at.unwrap_or_else(tokio::time::Instant::now)), if cancel_at.is_some() => {
                     self.finish_stop(true);
+                }
+                () = tokio::time::sleep_until(subagent_poll_at.unwrap_or_else(tokio::time::Instant::now)), if subagent_poll_at.is_some() => {
+                    self.subagent_poll_at = None;
+                    self.poll_agy_transcript();
+                }
+            }
+        }
+    }
+
+    fn has_running_non_swarm_subagent(&self) -> bool {
+        match &self.doing {
+            Doing::Prompted { speaking, .. } | Doing::OnItsOwn { speaking, .. } => {
+                speaking.has_running_non_swarm_subagent()
+            }
+            Doing::Idle | Doing::Compacting { .. } | Doing::Guessing { .. } => {
+                self.running_subagents.has_running_non_swarm()
+            }
+        }
+    }
+
+    fn poll_agy_transcript(&mut self) {
+        let Some(watch) = self.agy_transcript.as_mut() else {
+            return;
+        };
+        let events = watch.poll();
+        if events.is_empty() {
+            return;
+        }
+        match &mut self.doing {
+            Doing::Prompted { turn, speaking, .. } | Doing::OnItsOwn { turn, speaking } => {
+                let turn = *turn;
+                for event in events {
+                    speaking.apply_transcript_event(turn, event, &self.did);
+                }
+            }
+            Doing::Idle | Doing::Compacting { .. } | Doing::Guessing { .. } => {
+                for event in events {
+                    match event {
+                        transcript::TranscriptEvent::Spawned { agent_id, role } => {
+                            if let Some(shown) = self.running_subagents.bind_subagent_id(&agent_id, role.as_deref()) {
+                                (self.did)(self.last, did_of(shown));
+                            }
+                        }
+                        transcript::TranscriptEvent::Completed { agent_id, role, result } => {
+                            for shown in self.running_subagents.complete_subagent(
+                                &agent_id,
+                                role.as_deref(),
+                                alton_proto::StepStatus::Done,
+                                result,
+                            ) {
+                                (self.did)(self.last, did_of(shown));
+                            }
+                        }
+                    }
                 }
             }
         }
@@ -822,6 +918,8 @@ impl<F: Fn(u64, Did)> Runner<F> {
         self.last_model_error = None;
         self.tool_calls.clear();
         self.running_subagents.clear();
+        self.agy_transcript = None;
+        self.subagent_poll_at = None;
         for option in &mut self.options {
             option.current.clear();
         }
@@ -875,6 +973,13 @@ impl<F: Fn(u64, Did)> Runner<F> {
         }
         (self.did)(turn, Did::Steers(opened.wire.dialect.steering != Steering::Waits));
         self.confirm_model |= afresh && opened.wire.dialect.confirm_model_on_open;
+        self.agy_transcript = opened
+            .wire
+            .dialect
+            .is_antigravity
+            .then(|| transcript::AgyTranscript::for_session(&self.command, &opened.id))
+            .flatten();
+        self.subagent_poll_at = None;
         self.session = Some(Session { wire: opened.wire, id: opened.id, guesser: None });
         Ok(kept)
     }
@@ -1055,6 +1160,11 @@ impl<F: Fn(u64, Did)> Runner<F> {
         self.plan_answered = false;
         self.tool_calls.clear();
         self.start.words.clear();
+        if self.running_subagents.is_empty()
+            && let Some(watch) = self.agy_transcript.as_mut()
+        {
+            watch.seek_to_eof();
+        }
         let speaking = Speaking::with_subagents(
             self.start.words.clone(),
             self.tasks.waiting_label(),
@@ -1078,9 +1188,18 @@ impl<F: Fn(u64, Did)> Runner<F> {
         }
         if self.steering.is_empty() {
             let turn = *turn;
+            if let Some(watch) = self.agy_transcript.as_mut() {
+                for event in watch.poll() {
+                    speaking.apply_transcript_event(turn, event, &self.did);
+                }
+            }
+            if !self.tasks.has_live_subagent() {
+                speaking.finish_non_swarm_subagents(turn, &self.did);
+            }
             let (message, plan) = speaking.end();
             let carried = speaking.take_running_subagents();
             self.running_subagents = carried;
+            self.subagent_poll_at = None;
             self.active_said = None;
             self.last_replied = message.clone();
             (self.did)(turn, Did::Finished(message));
@@ -1175,8 +1294,17 @@ impl<F: Fn(u64, Did)> Runner<F> {
             }
             Noticed::Rested => {
                 if let Doing::OnItsOwn { turn, mut speaking } = std::mem::replace(&mut self.doing, Doing::Idle) {
+                    if let Some(watch) = self.agy_transcript.as_mut() {
+                        for event in watch.poll() {
+                            speaking.apply_transcript_event(turn, event, &self.did);
+                        }
+                    }
+                    if !self.tasks.has_live_subagent() {
+                        speaking.finish_non_swarm_subagents(turn, &self.did);
+                    }
                     let (message, plan) = speaking.end();
                     self.running_subagents = speaking.take_running_subagents();
+                    self.subagent_poll_at = None;
                     if let Some(exec_err) = alton_proto::session_error::parse_executor_error(&message) {
                         let why = self.executor_runtime_error_message(&exec_err);
                         (self.did)(turn, Did::Saying(String::new()));
@@ -1775,6 +1903,8 @@ pub(super) async fn run(
         choosing: None,
         tasks: Tasks::default(),
         running_subagents: shape::RunningSubagents::default(),
+        agy_transcript: None,
+        subagent_poll_at: None,
         ran: Ran::default(),
         tool_calls: ToolCalls::default(),
         waiting: VecDeque::new(),
@@ -2167,6 +2297,8 @@ mod tests {
             choosing: None,
             tasks: Tasks::default(),
             running_subagents: shape::RunningSubagents::default(),
+            agy_transcript: None,
+            subagent_poll_at: None,
             ran: Ran::default(),
             tool_calls: ToolCalls::default(),
             waiting: VecDeque::new(),
@@ -2248,6 +2380,8 @@ mod tests {
             choosing: None,
             tasks: Tasks::default(),
             running_subagents: shape::RunningSubagents::default(),
+            agy_transcript: None,
+            subagent_poll_at: None,
             ran: Ran::default(),
             tool_calls: ToolCalls::default(),
             waiting: VecDeque::new(),
@@ -2375,6 +2509,8 @@ mod tests {
             choosing: None,
             tasks: Tasks::default(),
             running_subagents: shape::RunningSubagents::default(),
+            agy_transcript: None,
+            subagent_poll_at: None,
             ran: Ran::default(),
             tool_calls: ToolCalls::default(),
             waiting: VecDeque::new(),
@@ -2460,5 +2596,219 @@ mod tests {
         let merged = runner.waiting.front().unwrap();
         assert_eq!(merged.text, "Initial ask\n\nExtra context");
         assert_eq!(merged.files, vec![std::path::PathBuf::from("a.png"), std::path::PathBuf::from("b.png")]);
+    }
+
+    #[tokio::test]
+    async fn antigravity_transcript_completes_subagents_mid_turn_and_turn_end_settles_remaining() {
+        use std::{
+            io::Write,
+            sync::atomic::{AtomicU64, Ordering},
+        };
+
+        static SEQ: AtomicU64 = AtomicU64::new(1);
+        let dir = std::env::temp_dir().join(format!(
+            "alton-acp-subagent-test-{}-{}",
+            std::process::id(),
+            SEQ.fetch_add(1, Ordering::Relaxed)
+        ));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("transcript.jsonl");
+
+        let emitted = std::sync::Arc::new(std::sync::Mutex::new(Vec::<Did>::new()));
+        let record = {
+            let emitted = emitted.clone();
+            move |_turn: u64, did: Did| emitted.lock().unwrap().push(did)
+        };
+        let words = crate::agent::Words::default();
+        let speaking = Speaking::new(words.clone(), None);
+        let mut runner = Runner {
+            command: vec!["agy".into(), "acp".into()],
+            start: Start {
+                folders: Vec::new(),
+                agent_session: None,
+                outbox: std::path::PathBuf::new(),
+                inbox: std::path::PathBuf::new(),
+                attached: std::path::PathBuf::new(),
+                tool: None,
+                allowed: Vec::new(),
+                browser: None,
+                desktop: None,
+                told: String::new(),
+                before: None,
+                guardian: false,
+                read_only: false,
+                env: std::collections::BTreeMap::new(),
+                disabled_tools: Vec::new(),
+                classifier: None,
+                words,
+            },
+            did: record,
+            session: None,
+            options: Vec::new(),
+            commands: Vec::new(),
+            legacy_modes: false,
+            legacy_models: false,
+            chosen: VecDeque::new(),
+            choosing: None,
+            tasks: Tasks::default(),
+            running_subagents: shape::RunningSubagents::default(),
+            agy_transcript: Some(transcript::AgyTranscript::at_path(path.clone(), false)),
+            subagent_poll_at: None,
+            ran: Ran::default(),
+            tool_calls: ToolCalls::default(),
+            waiting: VecDeque::new(),
+            pending_compact: None,
+            steering: HashMap::new(),
+            follow: VecDeque::new(),
+            doing: Doing::Prompted { turn: 1, wait: PromptWait::Response(1), speaking },
+            last: 1,
+            answering: None,
+            open: true,
+            pending: Vec::new(),
+            asked_for: 0,
+            allowed: Allowed::new(Vec::new()),
+            stopping: None,
+            allowed_while_planning: false,
+            before: None,
+            last_said: String::new(),
+            last_replied: String::new(),
+            opening_guesser: None,
+            cancelling_guesser: None,
+            read_only_denied: None,
+            read_only_continuations: 0,
+            plan_answered: false,
+            confirm_model: false,
+            last_chosen: Vec::new(),
+            desired_model: None,
+            active_said: None,
+            retried_model_turn: None,
+            last_model_error: None,
+        };
+
+        // Launch two Antigravity subagents whose ACP completion omits rawOutput (no conversationId).
+        for (id, role) in [("sub_1", "Integration Test Pruner"), ("sub_2", "Protocol & Relay Test Pruner")] {
+            runner
+                .updated(
+                    None,
+                    &json!({
+                        "sessionUpdate": "tool_call",
+                        "toolCallId": id,
+                        "name": "invoke_subagent",
+                        "kind": "other",
+                        "status": "in_progress",
+                        "title": "invoke_subagent",
+                        "rawInput": { "Role": role, "Prompt": format!("Prune for {role}") }
+                    }),
+                )
+                .await
+                .unwrap();
+            runner
+                .updated(None, &json!({ "sessionUpdate": "tool_call_update", "toolCallId": id, "status": "completed" }))
+                .await
+                .unwrap();
+        }
+        // Also launch a swarm worker that should survive across turns until explicitly killed.
+        runner
+            .updated(
+                None,
+                &json!({
+                    "sessionUpdate": "tool_call",
+                    "toolCallId": "sw_1",
+                    "name": "swarm",
+                    "kind": "other",
+                    "status": "in_progress",
+                    "title": "swarm",
+                    "rawInput": { "action": "add", "name": "worker-1", "brief": "Help." }
+                }),
+            )
+            .await
+            .unwrap();
+        runner
+            .updated(None, &json!({ "sessionUpdate": "tool_call_update", "toolCallId": "sw_1", "status": "completed" }))
+            .await
+            .unwrap();
+
+        assert!(runner.has_running_non_swarm_subagent());
+
+        // Antigravity writes spawn receipts + completion of sub_1 to transcript.jsonl mid-turn.
+        let mut file = std::fs::File::create(&path).unwrap();
+        writeln!(
+            file,
+            r#"{{"step_index":20,"type":"PLANNER_RESPONSE","tool_calls":[{{"name":"invoke_subagent","args":{{"Role":"\"Integration Test Pruner\""}}}},{{"name":"invoke_subagent","args":{{"Role":"\"Protocol & Relay Test Pruner\""}}}}]}}"#
+        )
+        .unwrap();
+        writeln!(
+            file,
+            r#"{{"step_index":21,"type":"GENERIC","content":"Created the following subagent:\n{{\"conversationId\":\"11111111-1111-1111-1111-111111111111\"}}"}}"#
+        )
+        .unwrap();
+        writeln!(
+            file,
+            r#"{{"step_index":22,"type":"GENERIC","content":"Created the following subagent:\n{{\"conversationId\":\"22222222-2222-2222-2222-222222222222\"}}"}}"#
+        )
+        .unwrap();
+        writeln!(
+            file,
+            r#"{{"step_index":23,"type":"SYSTEM_MESSAGE","content":"<SYSTEM_MESSAGE>\n[Message] timestamp=2026-12-16T05:06:21Z sender=system priority=MESSAGE_PRIORITY_HIGH content=Subagent 11111111-1111-1111-1111-111111111111 has gone idle. This was the subagent's most recent response: Removed 9 low-value tests.\n</SYSTEM_MESSAGE>"}}"#
+        )
+        .unwrap();
+        file.flush().unwrap();
+
+        runner.poll_agy_transcript();
+        {
+            let events = emitted.lock().unwrap();
+            assert!(
+                events.iter().any(|d| matches!(
+                    d,
+                    Did::Step { detail: Some(detail), update: true, .. }
+                        if detail.id == "sub_1"
+                            && detail.status == alton_proto::StepStatus::Done
+                            && detail.output.as_deref() == Some("Removed 9 low-value tests.")
+                )),
+                "sub_1 should complete mid-turn with its result: {events:?}"
+            );
+            assert!(
+                !events.iter().any(|d| matches!(
+                    d,
+                    Did::Step { detail: Some(detail), .. }
+                        if detail.id == "sub_2" && detail.status == alton_proto::StepStatus::Done
+                )),
+                "sub_2 must stay Running until it completes: {events:?}"
+            );
+        }
+
+        // Finishing the turn settles sub_2 (no live subagent tasks) while carrying swarm worker sw_1.
+        runner
+            .updated(
+                None,
+                &json!({
+                    "sessionUpdate": "agent_message_chunk",
+                    "content": { "type": "text", "text": "All done." }
+                }),
+            )
+            .await
+            .unwrap();
+        runner.answered(1, Ok(json!({ "stopReason": "end_turn" }))).await.unwrap();
+
+        let events = emitted.lock().unwrap();
+        let sub2_done_idx = events.iter().position(|d| {
+            matches!(
+                d,
+                Did::Step { detail: Some(detail), update: true, .. }
+                    if detail.id == "sub_2" && detail.status == alton_proto::StepStatus::Done
+            )
+        });
+        let finished_idx = events.iter().position(|d| matches!(d, Did::Finished(t) if t == "All done."));
+        assert!(
+            matches!((sub2_done_idx, finished_idx), (Some(a), Some(b)) if a < b),
+            "remaining non-swarm subagent must settle before Did::Finished: {events:?}"
+        );
+        assert!(!runner.running_subagents.is_empty(), "swarm worker sw_1 should remain carried across turns");
+        assert!(
+            !runner.running_subagents.has_running_non_swarm(),
+            "no non-swarm subagents should leak into carried running_subagents"
+        );
+
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }
