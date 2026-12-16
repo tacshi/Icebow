@@ -1,4 +1,8 @@
+use alton_proto::{ProgramStatus, TerminalId};
+use nsh_base::TerminalEvent;
+
 use super::*;
+use crate::stage::SurfaceBadge;
 
 fn shell(folder: &str, ended: Option<u32>) -> Shell {
     Shell {
@@ -210,10 +214,7 @@ fn waiting_tab_name_and_state_reflect_connectivity_and_fallback() {
     assert_eq!(waiting_tab_name(&Link::Lost("Connection timed out.".into()), false, false, false), "Offline");
     assert_eq!(
         waiting_state(&Link::Lost("Connection timed out.".into()), false, &pc, false, None, None),
-        PaneWaitingState::Offline {
-            title: "Cannot reach Studio PC".into(),
-            detail: "Connection timed out.".into(),
-        }
+        PaneWaitingState::Offline { title: "Cannot reach Studio PC".into(), detail: "Connection timed out.".into() }
     );
     assert_eq!(
         waiting_state(&Link::Lost("  ".into()), false, &pc, false, None, None),
@@ -227,10 +228,7 @@ fn waiting_tab_name_and_state_reflect_connectivity_and_fallback() {
     assert_eq!(waiting_tab_name(&Link::NoHost, false, false, false), "Not running");
     assert_eq!(
         waiting_state(&Link::NoHost, false, &pc, false, Some("Port busy.".into()), None),
-        PaneWaitingState::HostDown {
-            title: "Alton\u{2019}s host is not running".into(),
-            detail: "Port busy.".into(),
-        }
+        PaneWaitingState::HostDown { title: "Alton\u{2019}s host is not running".into(), detail: "Port busy.".into() }
     );
     assert_eq!(waiting_tab_name(&Link::Lost("gone".into()), true, true, true), "Unavailable");
     assert_eq!(
@@ -389,5 +387,181 @@ fn terminal_shows_remote_offline_state_and_local_fallback_pty_when_altond_fails(
     app.wait_for("text:alton-remote")?;
     assert_eq!(app.screen().count("id:terminal-local-fallback-bar")?, 0);
     assert!(app.screen().count("text:Local")? >= 1, "local fallback tab pill should remain visible");
+    Ok(())
+}
+
+#[test]
+fn desktop_terminal_aligns_with_rex_border_gap_pane_header_and_floating_panes() -> Result<(), Box<dyn std::error::Error>>
+{
+    use alton_client::{Link, Update};
+    use nsh_core::platform::Os;
+    use nsh_engine::{EngineConfig, Root};
+    use nsh_testing::Headless;
+
+    #[component]
+    fn TerminalRexParityBench() -> impl IntoElement {
+        emulators();
+        nsh_core::element::desktop::window().id("main").open(true).content(|| {
+            let root = std::env::temp_dir().join(format!("alton-term-rex-parity-{}", std::process::id()));
+            let mac_home = root.join("mac");
+            let _ = std::fs::remove_dir_all(&root);
+            let _ = std::fs::create_dir_all(&mac_home);
+
+            let desk = Desk::test_with_homes(&[mac_home]);
+            let mac = untracked(|| desk.hosts()[0]);
+            mac.hear_for_test(Update::Host("This Mac".into()));
+            mac.hear_for_test(Update::Link(Link::Connected));
+            mac.hear_for_test(Update::Terminals(vec![Shell {
+                id: TerminalId("t1".into()),
+                title: "zsh".into(),
+                folder: "/tmp/alton-work".into(),
+                session: None,
+                ended: None,
+                cols: 80,
+                rows: 24,
+                agent: false,
+                command: None,
+                dev_server: None,
+                program_status: None,
+            }]));
+
+            let active_memo = computed(move || mac);
+            let stage = Stage::new(crate::prefs::Prefs::start(root.clone()), signal(false));
+            stage.register(TerminalSurface::new(desk, active_memo, |_| {}, |_| {}, |_| {}));
+            stage.open(SurfaceId::terminal());
+
+            let dir_to_clean = root.clone();
+            cleanup(move || {
+                mac.end();
+                let _ = std::fs::remove_dir_all(&dir_to_clean);
+            });
+
+            let surface = TerminalSurface::new(desk, active_memo, |_| {}, |_| {}, |_| {});
+            let ctx = SurfaceContext {
+                stage,
+                presentation: computed(|| crate::stage::Presentation::Docked),
+                active: computed(|| true),
+                field: LineField::default(),
+            };
+            view()
+                .w(px(800.0))
+                .h(px(500.0))
+                .child(
+                    view()
+                        .flex_row()
+                        .items_center()
+                        .h(px(34.0))
+                        .test_id("bench-stage-header")
+                        .child(surface.header_leading(ctx))
+                        .child(surface.header_tools(ctx)),
+                )
+                .child(view().flex_1().min_h(px(0.0)).child(surface.body(ctx)))
+        })
+    }
+
+    let mut cfg = EngineConfig::new(Root::of::<TerminalRexParityBench>());
+    cfg.environment.os = Os::MacOs;
+    cfg.viewport = Size::new(Points(800.0), Points(500.0));
+    let mut app = Headless::start(cfg).map_err(|e| e.to_string())?;
+
+    // 1. Single pane keeps Rex's 3pt outer border gap and unified 30pt pane header with all
+    //    controls in exact Rex order (`Split right`, `Split down`, `Float`, `Zoom`, `Close`),
+    //    while the Stage top bar omits duplicate Split buttons.
+    app.wait_for("id:terminal-split-stage")?;
+    app.wait_for("id:terminal-split-pane-1")?;
+    app.wait_for("id:terminal-pane-header-1")?;
+    app.wait_for("id:terminal-tab-add")?;
+
+    assert_eq!(
+        app.screen().count("id:bench-stage-header >> label:/Split right/")?,
+        0,
+        "desktop Stage top bar must not duplicate per-pane Split right"
+    );
+    assert_eq!(
+        app.screen().count("id:bench-stage-header >> label:/Split down/")?,
+        0,
+        "desktop Stage top bar must not duplicate per-pane Split down"
+    );
+
+    let stage_b = app.screen().layout("id:terminal-split-stage")?.ok_or("missing stage")?.bounds;
+    let pane1_b = app.screen().layout("id:terminal-split-pane-1")?.ok_or("missing pane 1")?.bounds;
+    let head1_b = app.screen().layout("id:terminal-pane-header-1")?.ok_or("missing header 1")?.bounds;
+    let expected_inset = SPLIT_GUTTER / 2.0;
+    assert!(
+        (pane1_b.origin.x.0 - (stage_b.origin.x.0 + expected_inset)).abs() < 0.75
+            && (pane1_b.origin.y.0 - (stage_b.origin.y.0 + expected_inset)).abs() < 0.75
+            && ((stage_b.origin.x.0 + stage_b.size.width.0)
+                - (pane1_b.origin.x.0 + pane1_b.size.width.0)
+                - expected_inset)
+                .abs()
+                < 0.75
+            && ((stage_b.origin.y.0 + stage_b.size.height.0)
+                - (pane1_b.origin.y.0 + pane1_b.size.height.0)
+                - expected_inset)
+                .abs()
+                < 0.75,
+        "single pane must keep Rex's 3pt outer border gap on all 4 sides: stage={stage_b:?} pane={pane1_b:?}"
+    );
+    assert!(
+        (head1_b.size.height.0 - 30.0).abs() < 0.75,
+        "desktop pane header must match Rex's 30pt height: {head1_b:?}"
+    );
+
+    let sr_b = app.screen().layout("id:terminal-pane-split-right-1")?.ok_or("missing split-right")?.bounds;
+    let sd_b = app.screen().layout("id:terminal-pane-split-down-1")?.ok_or("missing split-down")?.bounds;
+    let fl_b = app.screen().layout("id:terminal-pane-float-1")?.ok_or("missing float")?.bounds;
+    let zm_b = app.screen().layout("id:terminal-pane-zoom-1")?.ok_or("missing zoom")?.bounds;
+    let cl_b = app.screen().layout("id:terminal-pane-close-1")?.ok_or("missing close")?.bounds;
+    assert!(sr_b.origin.x.0 + sr_b.size.width.0 <= sd_b.origin.x.0 + 0.5, "Split right precedes Split down");
+    assert!(sd_b.origin.x.0 + sd_b.size.width.0 <= fl_b.origin.x.0 + 0.5, "Split down precedes Float");
+    assert!(fl_b.origin.x.0 + fl_b.size.width.0 <= zm_b.origin.x.0 + 0.5, "Float precedes Zoom");
+    assert!(zm_b.origin.x.0 + zm_b.size.width.0 <= cl_b.origin.x.0 + 0.5, "Zoom precedes Close");
+
+    // 2. Clicking Split right splits into 2 tiled cards separated by a 6pt gutter + draggable divider.
+    app.press("id:terminal-pane-split-right-1")?;
+    app.wait_for("id:terminal-split-pane-2")?;
+    app.wait_for("id:terminal-split-divider")?;
+    let p1 = app.screen().layout("id:terminal-split-pane-1")?.ok_or("missing split pane 1")?.bounds;
+    let p2 = app.screen().layout("id:terminal-split-pane-2")?.ok_or("missing split pane 2")?.bounds;
+    let gap = p2.origin.x.0 - (p1.origin.x.0 + p1.size.width.0);
+    assert!((gap - SPLIT_GUTTER).abs() < 1.0, "split panes must keep Rex's 6pt gutter: gap={gap}");
+
+    // 3. Zooming pane 2 fills the stage while preserving the 3pt outer gap, then restores.
+    app.press("id:terminal-pane-zoom-2")?;
+    app.wait_for("id:terminal-pane-zoom-restore")?;
+    assert_eq!(app.screen().count("id:terminal-split-divider")?, 0, "zoomed view hides split dividers");
+    let zoomed_b = app.screen().layout("id:terminal-split-pane-2")?.ok_or("missing zoomed pane 2")?.bounds;
+    assert!(
+        (zoomed_b.origin.x.0 - (stage_b.origin.x.0 + expected_inset)).abs() < 0.75
+            && (zoomed_b.size.width.0 - (stage_b.size.width.0 - SPLIT_GUTTER)).abs() < 1.0,
+        "zoomed pane keeps Rex's 3pt outer border gap: stage={stage_b:?} zoomed={zoomed_b:?}"
+    );
+    app.press("id:terminal-pane-zoom-restore")?;
+    app.wait_for("id:terminal-split-divider")?;
+
+    // 4. Floating pane 2 detaches it into a floating overlay card with Minimize + Dock controls.
+    app.press("id:terminal-pane-float-2")?;
+    app.wait_for("id:terminal-floating-pane-2")?;
+    app.wait_for("id:terminal-pane-minimize-2")?;
+    assert_eq!(app.screen().count("id:terminal-split-divider")?, 0, "1 remaining tiled pane has no dividers");
+    let float_b = app.screen().layout("id:terminal-floating-pane-2")?.ok_or("missing floating pane 2")?.bounds;
+    assert!(
+        float_b.origin.x.0 > stage_b.origin.x.0 + 40.0 && float_b.origin.y.0 > stage_b.origin.y.0 + 20.0,
+        "floating pane overlays inset inside stage: stage={stage_b:?} float={float_b:?}"
+    );
+
+    // 5. Minimizing parks it in the bottom centered pill bar, and clicking restores it.
+    app.press("id:terminal-pane-minimize-2")?;
+    app.wait_for("id:terminal-minimized-floating-bar")?;
+    app.wait_for("id:terminal-restore-float-2")?;
+    app.press("id:terminal-restore-float-2")?;
+    app.wait_for("id:terminal-floating-pane-2")?;
+    assert_eq!(app.screen().count("id:terminal-minimized-floating-bar")?, 0);
+
+    // 6. Docking returns pane 2 to a tiled split with the divider restored.
+    app.press("id:terminal-pane-float-2")?;
+    app.wait_for("id:terminal-split-pane-2")?;
+    app.wait_for("id:terminal-split-divider")?;
+    assert_eq!(app.screen().count("id:terminal-floating-pane-2")?, 0);
     Ok(())
 }

@@ -6,6 +6,8 @@ use std::collections::{HashMap, HashSet};
 use alton_proto::{RexLayoutNode, RexListSnapshot, RexSplitDirection, RexSplitSide, RexWindowInfo, clean_rex_pwd};
 
 use super::{RexPaneRow, RexRowState, RexTarget, disambiguate_pane_titles, is_terminal_block, pane_tab_base_title};
+pub use crate::ui::pane_stage::PaneDropZone as DropZone;
+use crate::ui::pane_stage::{PaneDropPreview, hit_test_rect_drop_zone};
 
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Rect {
@@ -67,14 +69,10 @@ pub struct FloatingSlot {
     pub z_index: usize,
 }
 
-/// Default normalized `[x, y, w, h]` bounds for newly floated panes, gently staggered by index.
+/// Default normalized `[x, y, w, h]` bounds for newly floated panes, gently staggered by index
+/// (shared with the built-in Terminal via [`crate::ui::pane_stage::default_float_bounds`]).
 pub fn default_float_bounds(existing_floating: usize) -> [f32; 4] {
-    let step = (existing_floating % 5) as f32 * 0.03;
-    let w = 0.68_f32;
-    let h = 0.70_f32;
-    let x = (0.16 + step).min(1.0 - w - 0.04);
-    let y = (0.14 + step).min(1.0 - h - 0.04);
-    [x, y, w, h]
+    crate::ui::pane_stage::default_float_bounds(existing_floating)
 }
 
 /// One Rex window (tab) inside a session, with its tiled split tree, floating layers, and resolved terminal panes.
@@ -160,44 +158,29 @@ pub struct SplitDivider {
     pub after_block_id: String,
 }
 
-/// Where dropping a dragged pane onto an anchor pane places it.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum DropZone {
-    Left,
-    Right,
-    Top,
-    Bottom,
-    Swap,
-}
-
-impl DropZone {
-    pub(super) fn label(self) -> &'static str {
-        match self {
-            Self::Left => "Split left",
-            Self::Right => "Split right",
-            Self::Top => "Split top",
-            Self::Bottom => "Split bottom",
-            Self::Swap => "Swap panes",
-        }
-    }
-
-    pub(super) fn split_placement(self) -> Option<(RexSplitDirection, RexSplitSide)> {
-        match self {
-            Self::Left => Some((RexSplitDirection::Horizontal, RexSplitSide::Before)),
-            Self::Right => Some((RexSplitDirection::Horizontal, RexSplitSide::After)),
-            Self::Top => Some((RexSplitDirection::Vertical, RexSplitSide::Before)),
-            Self::Bottom => Some((RexSplitDirection::Vertical, RexSplitSide::After)),
-            Self::Swap => None,
-        }
-    }
-}
-
 /// Active drop target preview computed during drag-to-rearrange.
 #[derive(Debug, Clone, PartialEq)]
 pub struct DropTarget {
     pub anchor_block_id: String,
     pub zone: DropZone,
     pub preview_rect: Rect,
+}
+
+impl DropTarget {
+    pub(super) fn preview(&self) -> PaneDropPreview {
+        let r = self.preview_rect;
+        PaneDropPreview { zone: self.zone, preview_rect: [r.x, r.y, r.w, r.h] }
+    }
+
+    pub(super) fn split_placement(&self) -> Option<(RexSplitDirection, RexSplitSide)> {
+        match self.zone {
+            DropZone::Left => Some((RexSplitDirection::Horizontal, RexSplitSide::Before)),
+            DropZone::Right => Some((RexSplitDirection::Horizontal, RexSplitSide::After)),
+            DropZone::Top => Some((RexSplitDirection::Vertical, RexSplitSide::Before)),
+            DropZone::Bottom => Some((RexSplitDirection::Vertical, RexSplitSide::After)),
+            DropZone::Swap => None,
+        }
+    }
 }
 
 /// Builds the ordered list of windows (tabs) for one Rex session.
@@ -576,10 +559,9 @@ pub fn neighbor_in_direction(slots: &[PaneSlot], from_block_id: &str, dir: Focus
     best.map(|(_, slot)| slot.pane.target.clone())
 }
 
-const DROP_EDGE_SHARE: f32 = 0.28;
-
 /// Computes the 5-zone drag-to-rearrange drop target (`Left`, `Right`, `Top`, `Bottom`, or `Swap`)
-/// for normalized cursor coordinates `(nx, ny)` in `0.0..=1.0`.
+/// for normalized cursor coordinates `(nx, ny)` in `0.0..=1.0`, delegating to the shared
+/// [`hit_test_rect_drop_zone`].
 pub fn hit_test_drop_target(slots: &[PaneSlot], dragged_block_id: &str, nx: f32, ny: f32) -> Option<DropTarget> {
     if !(0.0..=1.0).contains(&nx) || !(0.0..=1.0).contains(&ny) {
         return None;
@@ -588,26 +570,13 @@ pub fn hit_test_drop_target(slots: &[PaneSlot], dragged_block_id: &str, nx: f32,
         s.visible && s.floating.is_none() && s.pane.target.block_id != dragged_block_id && s.rect.contains(nx, ny)
     })?;
     let r = target.rect;
-    if r.w <= f32::EPSILON || r.h <= f32::EPSILON {
-        return None;
-    }
-    let lx = ((nx - r.x) / r.w).clamp(0.0, 1.0);
-    let ly = ((ny - r.y) / r.h).clamp(0.0, 1.0);
-
-    let edges = [(lx, DropZone::Left), (1.0 - lx, DropZone::Right), (ly, DropZone::Top), (1.0 - ly, DropZone::Bottom)];
-    let (min_dist, nearest_edge) =
-        edges.into_iter().min_by(|a, b| a.0.total_cmp(&b.0)).unwrap_or((1.0, DropZone::Swap));
-
-    let zone = if min_dist < DROP_EDGE_SHARE { nearest_edge } else { DropZone::Swap };
-    let preview_rect = match zone {
-        DropZone::Left => Rect { w: r.w * 0.5, ..r },
-        DropZone::Right => Rect { x: r.x + r.w * 0.5, w: r.w * 0.5, ..r },
-        DropZone::Top => Rect { h: r.h * 0.5, ..r },
-        DropZone::Bottom => Rect { y: r.y + r.h * 0.5, h: r.h * 0.5, ..r },
-        DropZone::Swap => r,
-    };
-
-    Some(DropTarget { anchor_block_id: target.pane.target.block_id.clone(), zone, preview_rect })
+    let preview = hit_test_rect_drop_zone([r.x, r.y, r.w, r.h], nx, ny)?;
+    let [px, py, pw, ph] = preview.preview_rect;
+    Some(DropTarget {
+        anchor_block_id: target.pane.target.block_id.clone(),
+        zone: preview.zone,
+        preview_rect: Rect { x: px, y: py, w: pw, h: ph },
+    })
 }
 
 /// True when `label` looks like Rex's auto-generated default window name (e.g. `"Window 89abcdef"`).
