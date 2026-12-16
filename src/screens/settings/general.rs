@@ -42,7 +42,7 @@ fn this_computer_group(desk: Desk, own: Option<Host>) -> Option<impl IntoElement
 
     let local_host_row = is_desktop().then(|| {
         let about = move || -> SharedString {
-            if desk.own().is_some() {
+            if desk.local_host_on() {
                 if let Some(why) = desk.start_failed() {
                     format!("Not running: {why}").into()
                 } else {
@@ -70,7 +70,7 @@ fn this_computer_group(desk: Desk, own: Option<Host>) -> Option<impl IntoElement
             .child(setting(
                 "Run local host",
                 about,
-                toggle("Run local host", move || desk.own().is_some(), move |on| desk.set_local_host(on)),
+                toggle("Run local host", move || desk.local_host_on(), move |on| desk.set_local_host(on)),
                 false,
             ))
             .child(retry)

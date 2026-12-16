@@ -253,7 +253,13 @@ fn nothing(
 }
 
 fn filling(desk: Desk) -> Showing {
-    if desk.has_sessions() || any_rex_shown(desk) { Showing::Sessions } else { showing(desk.current()) }
+    if desk.has_sessions() || any_rex_shown(desk) {
+        Showing::Sessions
+    } else if desk.starting_local_host() {
+        Showing::NoHost
+    } else {
+        showing(desk.current())
+    }
 }
 
 #[allow(clippy::too_many_arguments)]

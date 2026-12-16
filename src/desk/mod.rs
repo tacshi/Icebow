@@ -152,6 +152,7 @@ pub(crate) struct Desk {
     searched: Signal<Option<String>>,
     home: Stored<PathBuf>,
     own: Signal<bool>,
+    own_host: Signal<Option<Host>>,
     pairing: Signal<bool>,
     pairing_error: Signal<Option<String>>,
     met: Stored<MeetTracker>,
@@ -192,6 +193,7 @@ impl Desk {
                 Host::start_test(place, shared)
             })
             .collect();
+        let own_host = hosts.iter().copied().find(|host| !host.elsewhere());
         let glancing = signal(false);
         let stage = Stage::new(prefs, glancing);
         let client_tsnet = tsnet::ClientTsnet::start(homes[0].clone(), true);
@@ -208,6 +210,7 @@ impl Desk {
             searched: signal(None),
             home: stored(homes[0].clone()),
             own: signal(true),
+            own_host: signal(own_host),
             pairing: signal(false),
             pairing_error: signal(None),
             met: stored(MeetTracker::default()),
@@ -235,6 +238,51 @@ impl Desk {
         desk
     }
 
+    #[cfg(test)]
+    pub(crate) fn test_first_run(home: PathBuf) -> Self {
+        let shown = signal(home.clone());
+        let shared = Shared::new(shown);
+        let prefs = Prefs::start(home.clone());
+        let keybindings = Keybindings::start(home.clone());
+        let plugins = DesktopPlugins::new(keybindings);
+        let hosts = vec![Host::start_test(Place::Elsewhere { home: home.clone(), code: None }, shared)];
+        let glancing = signal(false);
+        let stage = Stage::new(prefs, glancing);
+        let client_tsnet = tsnet::ClientTsnet::start(home.clone(), false);
+        Self {
+            hosts: signal(hosts),
+            shown,
+            pinned_offline: stored(None),
+            shared,
+            drafts: shared.drafts(),
+            settled_open: signal(false),
+            thread_folds: signal(HashMap::new()),
+            side: signal(true),
+            glancing,
+            searched: signal(None),
+            home: stored(home),
+            own: signal(false),
+            own_host: signal(None),
+            pairing: signal(false),
+            pairing_error: signal(None),
+            met: stored(MeetTracker::default()),
+            synced_peer_reach: stored(HashMap::new()),
+            starting: signal(Starting::Idle),
+            prefs,
+            keybindings,
+            plugins,
+            stage,
+            sidecar_draft: signal(None),
+            asked: signal(None),
+            offered: signal(0),
+            pending_request: signal(None),
+            shared_config: signal(SharedConfig::default()),
+            last_pushed_config: stored(HashMap::new()),
+            client_tsnet,
+            owner: Owner::current(),
+        }
+    }
+
     pub(crate) fn start() -> Self {
         let phone = cfg!(any(target_os = "ios", target_os = "android"));
         let home = keeps(phone);
@@ -246,6 +294,7 @@ impl Desk {
         let plugins = DesktopPlugins::new(keybindings);
         let own_now = prefs.local_host() == LocalHost::On;
         let hosts = initial_hosts(&home, own_now, shared);
+        let own_host = hosts.iter().copied().find(|host| !host.elsewhere());
         shown.set(hosts[0].place().home().clone());
         let glancing = signal(false);
         let stage = Stage::new(prefs, glancing);
@@ -264,6 +313,7 @@ impl Desk {
             searched: signal(None),
             home: stored(home.clone()),
             own: signal(own_now),
+            own_host: signal(own_host),
             pairing: signal(false),
             pairing_error: signal(None),
             met: stored(MeetTracker::default()),
@@ -348,7 +398,7 @@ impl Desk {
     }
 
     pub(crate) fn client_tsnet_on_proxy_changed(self) {
-        if self.own().is_none() {
+        if !self.own.get_untracked() {
             self.client_tsnet.on_proxy_changed();
         }
     }
@@ -470,15 +520,19 @@ impl Desk {
         });
     }
 
-    fn watch_hosts(self) {
+    pub(super) fn watch_local_host_link(self, on_no_host: impl Fn() + Copy + 'static) {
         effect(move || {
             let Some(own) = self.own() else { return };
             match own.link() {
-                Link::NoHost if self.starting.get_untracked() == Starting::Idle => self.start_host(),
+                Link::NoHost if self.starting.get_untracked() == Starting::Idle => on_no_host(),
                 Link::Connected if self.starting.get_untracked() != Starting::Idle => self.starting.set(Starting::Idle),
                 _ => {}
             }
         });
+    }
+
+    fn watch_hosts(self) {
+        self.watch_local_host_link(move || self.start_host());
         effect(move || {
             let Some(own) = self.own() else { return };
             let Some(settings) = own.settings() else { return };
@@ -583,10 +637,19 @@ impl Desk {
     }
 
     pub(crate) fn own(&self) -> Option<Host> {
-        self.own
-            .get()
-            .then(|| self.hosts.with_untracked(|all| all.iter().copied().find(|host| !host.elsewhere())))
-            .flatten()
+        self.own_host.get()
+    }
+
+    /// Whether local host mode is enabled (including during the brief async handoff while
+    /// client-owned `icebow-tsnet` is stopping before the local `Host` is mounted).
+    pub(crate) fn local_host_on(&self) -> bool {
+        self.own.get()
+    }
+
+    /// True while local host mode has been turned on and the local `Host` is waiting on the
+    /// off-thread `icebow-tsnet` release before mounting.
+    pub(crate) fn starting_local_host(&self) -> bool {
+        self.own.get() && self.own_host.get().is_none()
     }
 
     pub(crate) fn devices(&self) -> Vec<icebow_proto::Device> {
