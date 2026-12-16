@@ -157,7 +157,7 @@ impl RawMadePlace {
         let mut merged_prs = Vec::new();
         let mut open_prs = Vec::new();
         for (repo, num, state, sha) in self.links {
-            if !repo.is_empty() && slug.as_deref() != Some(repo.as_str()) {
+            if !repo.is_empty() && slug.as_deref().is_some_and(|s| !s.eq_ignore_ascii_case(&repo)) {
                 continue;
             }
             if state == "merged" {

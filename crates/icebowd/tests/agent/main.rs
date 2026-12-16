@@ -301,6 +301,8 @@ fn a_folder_becomes_a_project_and_can_be_forgotten() {
     assert_eq!((one[0].name.as_str(), one[0].path.as_str(), one[0].repository), ("web", web.to_str().unwrap(), true));
     device.add_project(web.to_str().unwrap());
     assert_eq!(refused(&updates), "That folder is already a project.");
+    device.add_project(web.join(".git").to_str().unwrap());
+    assert!(refused(&updates).contains("version-control metadata (.git)"));
     std::fs::write(home.join("note.txt"), "x").unwrap();
     device.add_project(home.join("note.txt").to_str().unwrap());
     assert!(refused(&updates).ends_with("is a file. A project is a folder."));
