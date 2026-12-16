@@ -43,6 +43,7 @@ use super::{
 const SAYING: Duration = Duration::from_millis(100);
 const WROTE: Duration = Duration::from_secs(2);
 const THOUGHT: Duration = Duration::from_secs(5);
+const HEARTBEAT: Duration = Duration::from_secs(15);
 
 const IDLE: Duration = Duration::from_secs(15 * 60);
 const CONFIG_TIMEOUT: Duration = Duration::from_secs(15);
@@ -282,10 +283,40 @@ struct Speaking {
     /// When throttled streamed words should be flushed if no later chunk emits them first.
     flush_saying: Option<tokio::time::Instant>,
     quiet: Option<tokio::time::Instant>,
+    /// Last time a timeline `Did` or throttled `Did::Heartbeat` was emitted during this turn.
+    last_heartbeat: Option<tokio::time::Instant>,
     /// A plan the agent wrote for the person to review, held until its turn ends.
     proposed: Option<String>,
     /// Whether this turn produced any tool step, plan, or picture before ending.
     had_steps: bool,
+}
+
+fn has_non_empty_value(value: &Value) -> bool {
+    match value {
+        Value::Null => false,
+        Value::String(s) => !s.is_empty(),
+        Value::Array(items) => !items.is_empty(),
+        Value::Object(map) => !map.is_empty(),
+        Value::Bool(_) | Value::Number(_) => true,
+    }
+}
+
+/// Whether an ACP `session/update` carries real forward progress (streaming command output,
+/// thought/message chunks, or plan updates) even when `shape::Turn` folds or suppresses it from
+/// emitting a duplicate timeline `Did`.
+fn is_substantive_progress(update: &Value) -> bool {
+    match update["sessionUpdate"].as_str() {
+        Some("tool_call_update") => {
+            ["content", "rawOutput", "output", "stdout", "stderr", "delta", "locations", "diff"]
+                .iter()
+                .any(|key| update.get(*key).is_some_and(has_non_empty_value))
+        }
+        Some("agent_message_chunk" | "agent_message" | "agent_thought_chunk" | "agent_thought") => {
+            update.get("content").and_then(|c| c.get("text").or(Some(c))).is_some_and(has_non_empty_value)
+        }
+        Some("plan") => true,
+        _ => false,
+    }
 }
 
 /// What a turn that ended on a plan the agent wrote for the person to review comes to: while the
@@ -327,6 +358,12 @@ impl Speaking {
 
     fn finish_non_swarm_subagents(&mut self, turn: u64, did: &impl Fn(u64, Did)) {
         for shown in self.seen.finish_non_swarm_subagents() {
+            did(turn, did_of(shown));
+        }
+    }
+
+    fn finish_non_subagent_steps(&mut self, turn: u64, did: &impl Fn(u64, Did)) {
+        for shown in self.seen.finish_non_subagent_steps() {
             did(turn, did_of(shown));
         }
     }
@@ -390,11 +427,14 @@ impl Speaking {
     }
 
     fn heard(&mut self, turn: u64, update: &Value, did: &impl Fn(u64, Did)) {
+        let now = tokio::time::Instant::now();
+        let mut emitted_activity = false;
         for shown in self.seen.shown(update) {
             match shown {
                 shape::Shown::Proposal(plan) => {
                     self.had_steps = true;
                     self.proposed = Some(plan);
+                    emitted_activity = true;
                 }
                 shown => {
                     if matches!(shown, shape::Shown::Said(_) | shape::Shown::Step { update: false, .. }) {
@@ -405,6 +445,7 @@ impl Speaking {
                         self.had_steps = true;
                     }
                     did(turn, did_of(shown));
+                    emitted_activity = true;
                 }
             }
         }
@@ -415,7 +456,6 @@ impl Speaking {
             Some("agent_thought_chunk" | "agent_thought") => Some(THOUGHT),
             _ => None,
         };
-        let now = tokio::time::Instant::now();
         if let Some(quiet) = quiet {
             self.quiet = Some(now + quiet);
         }
@@ -425,9 +465,18 @@ impl Speaking {
                 did(turn, Did::Saying(words));
                 self.passed = Some(now);
                 self.flush_saying = None;
+                emitted_activity = true;
             } else if self.flush_saying.is_none() {
                 self.flush_saying = Some(self.passed.map_or(now, |passed| passed + SAYING));
             }
+        }
+        if emitted_activity {
+            self.last_heartbeat = Some(now);
+        } else if is_substantive_progress(update)
+            && self.last_heartbeat.is_none_or(|at| now.saturating_duration_since(at) >= HEARTBEAT)
+        {
+            self.last_heartbeat = Some(now);
+            did(turn, Did::Heartbeat);
         }
     }
 
@@ -1318,6 +1367,9 @@ impl<F: Fn(u64, Did)> Runner<F> {
             }
             if !self.tasks.has_live_subagent() {
                 speaking.finish_non_swarm_subagents(turn, &self.did);
+            }
+            if !self.tasks.has_live_non_subagent() {
+                speaking.finish_non_subagent_steps(turn, &self.did);
             }
             let (message, plan) = speaking.end();
             let carried = speaking.take_running_subagents();
@@ -3089,5 +3141,61 @@ mod tests {
         runner.prepend_folder_notice(&mut next);
         assert!(next.text.starts_with("[Session context updated \u{2014} added repository: blutter (/code/blutter).]"));
         assert!(next.text.ends_with("Check blutter.py"));
+    }
+
+    #[test]
+    fn substantive_progress_distinguishes_streaming_tool_output_from_empty_pings() {
+        assert!(is_substantive_progress(&json!({
+            "sessionUpdate": "tool_call_update",
+            "toolCallId": "c1",
+            "status": "in_progress",
+            "content": [{"type": "content", "content": {"type": "text", "text": "running 12/40 tests"}}]
+        })));
+        assert!(is_substantive_progress(&json!({
+            "sessionUpdate": "agent_thought_chunk",
+            "content": {"type": "text", "text": "Analyzing stack trace"}
+        })));
+        assert!(!is_substantive_progress(&json!({
+            "sessionUpdate": "tool_call_update",
+            "toolCallId": "c1",
+            "status": "in_progress"
+        })));
+        assert!(!is_substantive_progress(&json!({
+            "sessionUpdate": "state_update",
+            "state": "running"
+        })));
+
+        let mut speaking = Speaking::default();
+        let emitted = std::cell::RefCell::new(Vec::new());
+        let record = |_turn: u64, did: Did| emitted.borrow_mut().push(did);
+        // First tool_call emits Did::Step (which updates last_heartbeat).
+        speaking.heard(
+            1,
+            &json!({
+                "sessionUpdate": "tool_call",
+                "toolCallId": "c1",
+                "title": "Run tests",
+                "kind": "execute",
+                "status": "in_progress"
+            }),
+            &record,
+        );
+        assert!(emitted.borrow().iter().any(|d| matches!(d, Did::Step { .. })));
+        emitted.borrow_mut().clear();
+
+        // Force heartbeat window elapsed so streaming tool_call_update (suppressed by calls.rs)
+        // emits Did::Heartbeat instead of looking silent.
+        speaking.last_heartbeat = Some(tokio::time::Instant::now() - HEARTBEAT - Duration::from_secs(1));
+        speaking.heard(
+            1,
+            &json!({
+                "sessionUpdate": "tool_call_update",
+                "toolCallId": "c1",
+                "status": "in_progress",
+                "rawOutput": "test ok\n"
+            }),
+            &record,
+        );
+        assert_eq!(emitted.borrow().as_slice(), &[Did::Heartbeat]);
     }
 }

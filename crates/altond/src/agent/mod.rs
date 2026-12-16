@@ -329,6 +329,9 @@ pub(crate) enum Did {
     Next(Option<String>),
     Saying(String),
     Busy(Option<String>),
+    /// Throttled liveness signal emitted while an active turn receives substantive ACP updates
+    /// (such as streaming tool output or thought chunks) that do not otherwise emit a `Did`.
+    Heartbeat,
     Steers(bool),
     Tasks(Vec<Listed>),
     Woke(String),

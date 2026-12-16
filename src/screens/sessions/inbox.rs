@@ -1381,6 +1381,7 @@ pub(super) fn face(
             muted,
             pinned: session.pinned,
             beside: desk.stage().is_beside(&host, &session.id),
+            quiet: session.active_stall_warning().is_some(),
         }
     }
 }
@@ -1392,6 +1393,11 @@ pub(super) fn when_line(session: &SessionSummary, now_ms: f64) -> SharedString {
         SessionState::Waiting => "Needs you".into(),
         SessionState::Running if session.retrying() => "Retrying".into(),
         SessionState::Running if ended(session) => "In the background".into(),
+        SessionState::Running if session.active_stall_warning().is_some() => {
+            let warn = session.active_stall_warning().unwrap();
+            let elapsed = brief(now_ms, warn.since_ms);
+            if elapsed.is_empty() || elapsed == "now" { "Quiet".into() } else { format!("Quiet {elapsed}").into() }
+        }
         SessionState::Running if session.since_ms == 0 => SharedString::default(),
         SessionState::Running => brief(now_ms, session.since_ms).into(),
         SessionState::Stopped if session.paused.is_some() => {
@@ -1411,6 +1417,7 @@ pub(super) fn gone(id: &SessionId) -> SessionSummary {
         context_usage: None,
         draft: None,
         recovery: None,
+        stall_warning: None,
         project_paths: Vec::new(),
         locked_project_paths: Vec::new(),
         id: id.clone(),
@@ -1501,6 +1508,18 @@ mod tests {
             !keys.contains(&SETTLE) && !keys.contains(&ARCHIVE),
             "retrying row must not offer Settle/Archive: {keys:?}"
         );
+
+        let quiet = SessionSummary {
+            settled: false,
+            stall_warning: Some(alton_proto::StallWarning {
+                since_ms: since(5.0),
+                retry_at_ms: (now + 5.0 * 60_000.0) as u64,
+                step: "Run single hung CI test".into(),
+                steered: false,
+            }),
+            ..of(SessionState::Running, since(8.0), since(5.0))
+        };
+        assert_eq!(when_line(&quiet, now), "Quiet 5m");
     }
 
     #[test]

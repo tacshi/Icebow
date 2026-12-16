@@ -270,6 +270,10 @@ pub struct SessionSummary {
     /// ends well or the person takes over.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub recovery: Option<Recovery>,
+    /// Quiet-turn warning while a running turn has made no progress for a while, before automatic
+    /// stall recovery fires.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub stall_warning: Option<StallWarning>,
 }
 
 impl SessionSummary {
@@ -293,6 +297,30 @@ impl SessionSummary {
         matches!(self.state, SessionState::Running | SessionState::Stopped)
             && self.recovery.as_ref().is_some_and(|recovery| !recovery.given_up)
     }
+
+    /// Active quiet-turn stall warning, if the session is currently running and unarchived/unsettled.
+    pub fn active_stall_warning(&self) -> Option<&StallWarning> {
+        (self.state == SessionState::Running && !self.settled && !self.archived)
+            .then_some(self.stall_warning.as_ref())
+            .flatten()
+    }
+}
+
+/// Quiet-turn warning shown while a running turn has made no progress for a while, before Alton
+/// automatically stops and retries it.
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub struct StallWarning {
+    /// Epoch milliseconds when the quiet stretch began (last heard activity or user steer).
+    pub since_ms: u64,
+    /// Epoch milliseconds when Alton will automatically stop and retry the turn if still quiet.
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub retry_at_ms: u64,
+    /// Label of the active step that went quiet, if any (e.g. `"Run single hung CI test"`).
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub step: String,
+    /// True when the person sent a mid-turn message that the agent has not responded to.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub steered: bool,
 }
 
 /// Alton's retries of a turn that stopped by itself: its agent went, failed, or made no progress,

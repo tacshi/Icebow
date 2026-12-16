@@ -2865,3 +2865,74 @@ fn duplicate_role_subagents_with_distinct_ids_do_not_cross_complete() {
     );
     assert!(turn.has_running_non_swarm_subagent());
 }
+
+#[test]
+fn backgrounded_command_step_settles_on_async_task_completion_and_across_turn_boundaries() {
+    let mut turn = Turn::default();
+    let started = turn.shown(&json!({
+        "sessionUpdate": "tool_call",
+        "toolCallId": "cmd_clippy",
+        "name": "run_command",
+        "kind": "execute",
+        "status": "in_progress",
+        "title": "Run clippy on alton-proto and alton",
+        "rawInput": {
+            "CommandLine": "cargo clippy --no-deps -p alton-proto -p alton --lib --tests -- -D warnings",
+            "toolSummary": "Run clippy on alton-proto and alton"
+        }
+    }));
+    assert!(started.iter().any(|s| matches!(
+        s,
+        Shown::Step { detail: Some(d), update: false, .. }
+            if d.id == "cmd_clippy" && d.status == StepStatus::Running
+    )));
+
+    // Background task spawns for the running command, and prompt turn finishes while it runs.
+    turn.shown(&json!({
+        "sessionUpdate": "async_task_spawned",
+        "asyncTaskId": "conv-1/task-253",
+        "taskType": "command",
+        "name": "Run clippy on alton-proto and alton"
+    }));
+    let mut carried = turn.take_running_subagents();
+    assert!(!carried.is_empty(), "backgrounded command must carry across turn end");
+
+    // When the background command completes while idle, the original step updates in place to Done.
+    let done = carried.update(&json!({
+        "sessionUpdate": "async_task_state_update",
+        "asyncTaskId": "task-253",
+        "state": "completed",
+        "summary": "Finished dev profile in 33.85s"
+    }));
+    assert!(done.iter().any(|s| matches!(
+        s,
+        Shown::Step { detail: Some(d), update: true, .. }
+            if d.id == "cmd_clippy"
+                && d.status == StepStatus::Done
+                && d.output.as_deref() == Some("Finished dev profile in 33.85s")
+    )));
+    assert!(carried.is_empty());
+}
+
+#[test]
+fn orphaned_running_command_step_settles_when_turn_ends_without_live_background_tasks() {
+    let mut turn = Turn::default();
+    turn.shown(&json!({
+        "sessionUpdate": "tool_call",
+        "toolCallId": "cmd_orphan",
+        "name": "run_command",
+        "kind": "execute",
+        "status": "in_progress",
+        "title": "Run clippy on alton-proto and alton",
+        "rawInput": {
+            "CommandLine": "cargo clippy",
+            "toolSummary": "Run clippy on alton-proto and alton"
+        }
+    }));
+    let settled = turn.finish_non_subagent_steps();
+    assert!(settled.iter().any(|s| matches!(
+        s,
+        Shown::Step { detail: Some(d), update: true, .. }
+            if d.id == "cmd_orphan" && d.status == StepStatus::Done
+    )));
+}

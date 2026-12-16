@@ -379,6 +379,64 @@ pub(super) fn stopped_error_strip<A>(
         )
 }
 
+/// Inline attention card shown under the live feed when a running turn has gone unusually quiet
+/// (silent command/tool or unacknowledged user steer) before Alton automatically stops and retries it.
+pub(super) fn stall_warning_strip<A>(
+    title: impl IntoReactive<SharedString>,
+    badge: impl IntoReactive<SharedString>,
+    body: impl IntoReactive<SharedString>,
+    action: impl IntoChild<A>,
+) -> View {
+    let title = title.into_reactive();
+    let badge = badge.into_reactive();
+    let badge = computed(move || badge.get());
+    let body = body.into_reactive();
+    let tone = || ErrorTone::Attention;
+
+    let badge_opt = move || {
+        let b = badge.get();
+        (!b.is_empty()).then_some(b)
+    };
+
+    let header = view()
+        .flex_row()
+        .flex_wrap()
+        .items_center()
+        .gap_1p5()
+        .child(view().flex_shrink_0().text_color(move || tone().icon_fg()).child(icon_of(|| Icon::Conflict, 14.0)))
+        .child(label(move || title.get(), Type::Step).font_weight(STRONG).text_color(|| theme().foreground))
+        .child(status_badge(badge_opt, tone));
+
+    let copy_col = view()
+        .gap_1()
+        .style_with(|s| if tokens::compact() { s.w_full() } else { s.flex_1().min_w(px(0.0)) })
+        .child(header)
+        .child(label(move || body.get(), Type::Step).text_pretty().text_color(|| theme().muted_foreground));
+
+    let main_row = view()
+        .style_with(|s| {
+            if tokens::compact() {
+                s.flex_col().items_start().gap_2p5()
+            } else {
+                s.flex_row().items_center().justify_between().gap_3()
+            }
+        })
+        .child(copy_col)
+        .child(action);
+
+    view()
+        .test_id("stall-warning")
+        .w_full()
+        .flex_row()
+        .rounded(|| tokens::corner(Corner::Large))
+        .overflow_hidden()
+        .bg(|| theme().card)
+        .border_1()
+        .border_color(|| theme().border)
+        .child(view().w(px(3.5)).flex_shrink_0().bg(move || tone().accent()))
+        .child(view().flex_1().min_w_0().px_3p5().py_2p5().child(main_row))
+}
+
 #[cfg(test)]
 mod tests {
     use alton_proto::session_error::parse_executor_error;
@@ -510,5 +568,63 @@ mod tests {
         app.press("id:error-details-toggle").unwrap();
         app.wait_for("id:error-details-drawer").unwrap();
         assert!(app.screen().matches("daily-cloudcode-pa.googleapis.com").unwrap());
+    }
+
+    #[component]
+    fn StallWarningHarness() -> impl IntoElement {
+        let body = || {
+            let retried = signal(false);
+            let actions = view()
+                .flex_row()
+                .items_center()
+                .gap_2()
+                .child(button(Variant::Default, ButtonSize::Sm, "Stop").test_id("stall-stop"))
+                .child(
+                    button(Variant::Primary, ButtonSize::Sm, "Retry now")
+                        .test_id("stall-retry-now")
+                        .on_press(move || retried.set(true)),
+                );
+            view()
+                .w_full()
+                .max_w(px(520.0))
+                .p_4()
+                .gap_2()
+                .child(stall_warning_strip(
+                    "Turn has gone quiet",
+                    "Quiet 5m",
+                    "No progress on \u{201c}Run single hung CI test\u{201d}. Alton retries in 5m.",
+                    actions,
+                ))
+                .child(when(move || retried.get(), || label("Retried", Type::Step).test_id("retried-flag")))
+        };
+        if is_desktop() {
+            nsh_core::element::desktop::window().id("main").open(true).content(body).into_element()
+        } else {
+            body().into_element()
+        }
+    }
+
+    #[test]
+    fn stall_warning_strip_renders_cleanly_across_desktop_and_mobile_and_triggers_retry() {
+        for (os, width) in [(Os::MacOs, 900.0), (Os::Ios, 390.0), (Os::Android, 400.0)] {
+            let mut config = EngineConfig::new(Root::of::<StallWarningHarness>());
+            config.environment.os = os;
+            config.viewport = nsh_core::Size::new(Points(width), Points(640.0));
+            let mut app = Headless::start(config).unwrap();
+
+            app.wait_for("id:stall-warning").unwrap();
+            assert!(app.screen().matches("Turn has gone quiet").unwrap());
+            assert!(app.screen().matches("Quiet 5m").unwrap());
+            assert!(app.screen().matches("text:/Run single hung CI test/").unwrap());
+            let bounds = app.screen().layout("id:stall-warning").unwrap().unwrap().bounds;
+            assert!(
+                bounds.size.width.0 <= width,
+                "{os:?} stall warning width {} exceeded viewport {width}",
+                bounds.size.width.0
+            );
+
+            app.press("id:stall-retry-now").unwrap();
+            app.wait_for("id:retried-flag").unwrap();
+        }
     }
 }

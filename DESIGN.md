@@ -6,6 +6,18 @@ Keep review details inline under the answer. Use shared press feedback and the e
 
 Show a waiting retry in the existing stopped strip under the conversation, with Retry now as the primary action and Don't retry beside it, both with shared press feedback. The retry starting replaces the strip with the live working row, and giving up turns the strip back into Resume with the failover card below it. State changes happen in place, without extra movement, also in reduced motion.
 
+# Quiet-turn stall monitor
+
+When a running turn goes quiet past its warning threshold (5 min for silent tools/idle turns, 45 s after an unacknowledged user steer), show a left-accented attention card (`stall_warning_strip`) under the live feed naming the quiet step, elapsed quiet duration, and auto-retry countdown, with `Retry now` (primary) and `Stop` beside it. Tint the session row's live indicator and `Quiet Xm` status label to `Ink::Attention` / `Ink::AttentionText` so quiet turns stand out in the Working list on desktop and mobile.
+
+## Motion inventory
+
+| Change | Tool & tokens | Reduced motion |
+| --- | --- | --- |
+| Quiet-turn warning banner appear / clear | Appears and clears in place without shifting conversation history | Instant |
+| `Retry now` & `Stop` button hover & press | Shared `icon_action_button` / `button` wash & `press_scale` (`INSTANT`, ease-out) | No scale, instant wash |
+| Sidebar row dot & `Quiet Xm` status tint (`Live` ↔ `Attention`) | Updates in place (`Ink::Live` ↔ `Ink::Attention` / `Ink::AttentionText`) | Instant |
+
 # TV Remote hint strip
 
 Keep the docked hint strip in place behind modal overlays (`cover_layer`) so opening or closing palettes, sheets, or the TV Remote Guide never shifts the workspace beneath the scrim. When the strip itself expands or collapses across remote modes, glide its clipped slot height with a scoped `LayoutAnimation` (`SINK` ease-out opening, `INSTANT` ease-in closing) while fading its content over `INSTANT`; update zone and shortcut copy in place while open. In reduced motion, height and visibility update at once without fade or layout motion.

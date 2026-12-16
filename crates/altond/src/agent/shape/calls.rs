@@ -51,6 +51,8 @@ pub(super) struct Call {
     subagent_poll: bool,
     subagent_close: Option<SubagentClose>,
     async_spawned: bool,
+    /// Async background task id (e.g. a backgrounded `run_command`) linked to this non-subagent step.
+    async_task_id: Option<String>,
     output: String,
     output_cut: bool,
     exit_code: Option<i32>,
@@ -94,6 +96,109 @@ impl Call {
 
     pub(super) fn is_running_async_subagent(&self) -> bool {
         self.async_spawned && self.status == StepStatus::Running
+    }
+
+    pub(super) fn is_running_non_subagent(&self) -> bool {
+        !self.subagent
+            && self.subagent_meta.is_none()
+            && self.status == StepStatus::Running
+            && self.shown
+            && !self.suppressed
+    }
+
+    pub(super) fn is_running_async_command(&self) -> bool {
+        self.is_running_non_subagent() && self.async_task_id.is_some()
+    }
+
+    pub(super) fn is_running_carried(&self) -> bool {
+        self.is_running_async_subagent() || self.is_running_async_command()
+    }
+
+    pub(super) fn is_unbound_running_command(&self) -> bool {
+        self.is_running_non_subagent()
+            && self.async_task_id.is_none()
+            && (self.kind == "execute" || self.command.is_some())
+    }
+
+    pub(super) fn bind_async_task_id(&mut self, task_id: &str) {
+        let task_id = task_id.trim();
+        if !task_id.is_empty() && self.async_task_id.is_none() {
+            self.async_task_id = Some(task_id.to_owned());
+        }
+    }
+
+    pub(super) fn matches_async_command_task(&self, task_id: Option<&str>, name: Option<&str>) -> bool {
+        if !self.is_running_non_subagent() {
+            return false;
+        }
+        let incoming_id = task_id.map(str::trim).filter(|id| !id.is_empty());
+        if let Some(known) = self.async_task_id.as_deref().map(str::trim).filter(|id| !id.is_empty()) {
+            return incoming_id.is_some_and(|inc| {
+                known == inc || known.rsplit('/').next() == Some(inc) || inc.rsplit('/').next() == Some(known)
+            });
+        }
+        if !self.is_unbound_running_command() {
+            return false;
+        }
+        let Some(name) = name.map(str::trim).filter(|n| !n.is_empty()) else {
+            return false;
+        };
+        let eq =
+            |cand: Option<&str>| cand.map(str::trim).is_some_and(|c| !c.is_empty() && c.eq_ignore_ascii_case(name));
+        eq(self.purpose.as_deref())
+            || eq(Some(self.bare_title()))
+            || eq(self.command.as_deref())
+            || self.command.as_deref().is_some_and(|cmd| cmd.contains(name) || name.contains(cmd))
+    }
+
+    pub(super) fn update_command_from_async_task(
+        &mut self,
+        task_id: Option<&str>,
+        name: Option<&str>,
+        status: StepStatus,
+        summary: Option<String>,
+    ) -> Option<EmittedStep> {
+        if !self.matches_async_command_task(task_id, name) {
+            return None;
+        }
+        if let Some(id) = task_id {
+            self.bind_async_task_id(id);
+        }
+        if status == StepStatus::Running {
+            return None;
+        }
+        self.finish_command_with(status, summary)
+    }
+
+    pub(super) fn finish_command_with(&mut self, status: StepStatus, summary: Option<String>) -> Option<EmittedStep> {
+        if !self.is_running_non_subagent() {
+            return None;
+        }
+        self.status = status;
+        self.ended = true;
+        if self.output.trim().is_empty()
+            && let Some(text) = summary.as_deref().map(str::trim).filter(|s| !s.is_empty())
+        {
+            let (capped, cut) = cap_output(text);
+            self.output = capped;
+            self.output_cut = cut;
+        }
+        let text = step(self)?;
+        let detail = call_detail(self);
+        let next = (text.clone(), detail.clone());
+        if self.last_emitted.as_ref() == Some(&next) {
+            return None;
+        }
+        self.last_emitted = Some(next);
+        Some(EmittedStep { text, detail, update: true })
+    }
+
+    pub(super) fn finish_running_step(&mut self) -> Option<EmittedStep> {
+        if self.is_running_async_subagent() {
+            self.finish_async_subagent()
+        } else {
+            self.finish_command_with(StepStatus::Done, None)
+        }
     }
 
     pub(super) fn is_running_non_swarm_subagent(&self) -> bool {
@@ -563,6 +668,11 @@ impl Call {
             }
             self.output.clear();
             self.output_cut = false;
+        } else if self.subagent_meta.is_none()
+            && self.async_task_id.is_none()
+            && let Some(task_id) = parse_background_task_id(&self.output)
+        {
+            self.async_task_id = Some(task_id);
         }
         match status_str {
             Some("in_progress" | "pending") => self.status = StepStatus::Running,
@@ -626,6 +736,17 @@ impl Call {
         self.last_emitted = Some((text.clone(), detail.clone()));
         Some(EmittedStep { text, detail, update: false })
     }
+}
+
+/// Extracts a background task id from an agent receipt such as
+/// `"Tool is running as a background task with task id: <id>"`.
+fn parse_background_task_id(text: &str) -> Option<String> {
+    let lower = text.to_ascii_lowercase();
+    let needle = "background task with task id:";
+    let pos = lower.find(needle)?;
+    let rest = &text[pos + needle.len()..];
+    let token = rest.split_whitespace().next()?.trim_matches(|c: char| matches!(c, '.' | ',' | ';' | '"' | '\'' | '`'));
+    (!token.is_empty()).then(|| token.to_owned())
 }
 
 /// What Antigravity's tools for its own work come to as steps: background task checks, subagent

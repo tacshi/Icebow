@@ -633,6 +633,28 @@ impl Store {
         let kept = recovery.map(serde_json::to_string).transpose()?;
         update_session_column_if_changed(&mut self.db, row(session)?, "recovery", kept.as_deref())
     }
+
+    /// Keeps or clears a quiet-turn stall warning for `session`, emitting a shell event only when
+    /// the stored warning actually changes.
+    pub(crate) fn set_stall_warning(
+        &mut self,
+        session: &SessionId,
+        warning: Option<&alton_proto::StallWarning>,
+    ) -> Result<Option<Event>> {
+        let kept = warning.map(serde_json::to_string).transpose()?;
+        update_session_column_if_changed(&mut self.db, row(session)?, "stall_warning", kept.as_deref())
+    }
+
+    /// Running, unarchived, unsettled sessions with their last `updated_ms`, for host-wide health sweeps.
+    pub(crate) fn running_sessions_for_monitor(&self) -> Result<Vec<(SessionId, u64)>> {
+        let mut stmt = self.db.prepare(
+            "SELECT id, updated_ms FROM sessions
+             WHERE state = 'running' AND archived = 0 AND settled = 0",
+        )?;
+        let rows =
+            stmt.query_map([], |r| Ok((SessionId(format!("w{}", r.get::<_, i64>(0)?)), r.get::<_, i64>(1)? as u64)))?;
+        Ok(rows.collect::<rusqlite::Result<_>>()?)
+    }
 }
 
 fn query_active_folders(db: &Connection) -> Result<Vec<PathBuf>> {
@@ -1257,6 +1279,7 @@ fn enter_waiting_state(tx: &Transaction<'_>, id: i64, request: &Request, says: &
     let Some((state, said)) = before else { return Ok(None) };
     tx.execute(
         "UPDATE sessions SET state = 'waiting', request = ?2, says = ?3, updated_ms = ?4,
+         stall_warning = NULL,
          settled = 0, settled_turns = CASE WHEN settled != 0 THEN turns ELSE settled_turns END, archived = 0
          WHERE id = ?1",
         params![id, serde_json::to_string(request)?, says, now_ms()],
@@ -1332,7 +1355,8 @@ fn apply_archive_transition(tx: &Transaction<'_>, id: i64, key: &str, archived: 
              settled = CASE WHEN ?2 THEN settled ELSE 0 END,
              settled_turns = CASE WHEN ?2 THEN settled_turns ELSE turns END,
              pinned = CASE WHEN ?2 THEN 0 ELSE pinned END,
-             recovery = CASE WHEN ?2 THEN NULL ELSE recovery END
+             recovery = CASE WHEN ?2 THEN NULL ELSE recovery END,
+             stall_warning = CASE WHEN ?2 THEN NULL ELSE stall_warning END
          WHERE id = ?1 AND archived != ?2",
         params![id, archived],
     )?;
@@ -1360,6 +1384,7 @@ fn mark_session_settled(tx: &Transaction<'_>, id: i64) -> Result<bool> {
          SET settled = 1,
              settled_turns = turns,
              recovery = NULL,
+             stall_warning = NULL,
              state = CASE WHEN state = 'done' THEN 'done' ELSE 'stopped' END
          WHERE id = ?1 AND settled = 0 AND state NOT IN ('running', 'waiting')",
         [id],
@@ -1407,6 +1432,7 @@ fn query_has_human_said(db: &Connection, id: i64) -> Result<bool> {
 fn finish_running_turn(tx: &Transaction<'_>, id: i64, state: SessionState, says: &str) -> Result<bool> {
     let ended = tx.execute(
         "UPDATE sessions SET state = ?2, says = ?3, updated_ms = ?4, next = NULL, request = NULL,
+         stall_warning = NULL,
          recovery = CASE WHEN ?2 = 'done' THEN NULL ELSE recovery END
          WHERE id = ?1 AND state IN ('running', 'waiting')",
         params![id, state_name(state), says, now_ms()],
@@ -1453,12 +1479,14 @@ fn interrupt_running_sessions(tx: &Transaction<'_>, says: &str) -> Result<(Vec<I
     })?;
     let interrupted = rows.collect::<rusqlite::Result<Vec<_>>>()?;
     let changed_rows = tx.execute(
-        "UPDATE sessions SET state = 'stopped', says = ?1, updated_ms = ?2, request = NULL
+        "UPDATE sessions SET state = 'stopped', says = ?1, updated_ms = ?2, request = NULL, stall_warning = NULL
          WHERE state IN ('running', 'waiting')",
         params![says, now_ms()],
     )?;
     let forgotten = tx.execute("UPDATE sessions SET tasks = NULL WHERE tasks IS NOT NULL", [])?;
-    Ok((interrupted, changed_rows + forgotten > 0))
+    let cleared_warnings =
+        tx.execute("UPDATE sessions SET stall_warning = NULL WHERE stall_warning IS NOT NULL", [])?;
+    Ok((interrupted, changed_rows + forgotten + cleared_warnings > 0))
 }
 
 const MAX_DRAFT_ORIGIN_BYTES: usize = 128;

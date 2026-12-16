@@ -75,6 +75,8 @@ pub struct Face {
     pub pinned: bool,
     /// Currently open as the companion session in the Right Stage.
     pub beside: bool,
+    /// Running turn has gone unusually quiet and is approaching automatic stall recovery.
+    pub quiet: bool,
 }
 
 /// How much of a receding row shows.
@@ -110,6 +112,7 @@ fn row_name(face: &Face) -> SharedString {
     let pinned = if face.pinned { "pinned" } else { "" };
     let muted = if face.muted { "muted" } else { "" };
     let beside = if face.beside { "open beside" } else { "" };
+    let quiet = if face.quiet { "quiet" } else { "" };
     let parts = [
         face.title.as_str(),
         project.trim(),
@@ -117,6 +120,7 @@ fn row_name(face: &Face) -> SharedString {
         from,
         holds.as_str(),
         spoken(face.state),
+        quiet,
         pinned,
         beside,
         muted,
@@ -739,6 +743,7 @@ impl<Of: Fn() -> Face + Copy + 'static> NestedSessionRow<Of> {
 
         let dot = view().size(px(6.0)).flex_shrink_0().rounded_full().bg(move || match state() {
             SessionState::Waiting => tokens::ink(Ink::Attention),
+            SessionState::Running if face.with(|f| f.quiet) => tokens::ink(Ink::Attention),
             SessionState::Running => tokens::ink(Ink::Live),
             SessionState::Done | SessionState::Stopped => theme().muted_foreground.opacity(0.48),
         });
@@ -792,8 +797,8 @@ impl<Of: Fn() -> Face + Copy + 'static> NestedSessionRow<Of> {
         let active_state = move || match state() {
             SessionState::Waiting => Some((SharedString::from("Needs"), true)),
             SessionState::Running => {
-                let when = face.with(|f| f.when.clone());
-                (!when.is_empty()).then_some((when, false))
+                let (when, quiet) = face.with(|f| (f.when.clone(), f.quiet));
+                (!when.is_empty()).then_some((when, quiet))
             }
             SessionState::Done | SessionState::Stopped => None,
         };
@@ -920,6 +925,9 @@ fn top_line(
                         };
                     }
                     match state() {
+                        SessionState::Running if face.with(|f| f.quiet) => {
+                            s.font_weight(STRONG).text_color(|| tokens::ink(Ink::AttentionText))
+                        }
                         SessionState::Running => s.font_weight(STRONG).text_color(|| tokens::ink(Ink::Live)),
                         SessionState::Waiting => s.font_weight(STRONG).text_color(|| tokens::ink(Ink::AttentionText)),
                         SessionState::Done | SessionState::Stopped => s.text_color(|| theme().muted_foreground),
@@ -1495,6 +1503,17 @@ pub fn stopped_strip<A>(
     error_card::stopped_error_strip(why, retrying, action)
 }
 
+/// Inline attention banner shown below the live feed when a running turn has gone unusually quiet
+/// before Alton automatically stops and retries it.
+pub fn stall_warning_strip<A>(
+    title: impl IntoReactive<SharedString>,
+    badge: impl IntoReactive<SharedString>,
+    body: impl IntoReactive<SharedString>,
+    action: impl IntoChild<A>,
+) -> View {
+    error_card::stall_warning_strip(title, badge, body, action)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1540,6 +1559,7 @@ mod tests {
             muted: false,
             pinned: false,
             beside: false,
+            quiet: false,
         };
 
         let spawned = face(
@@ -1582,6 +1602,7 @@ mod tests {
                 muted: false,
                 pinned: false,
                 beside: false,
+                quiet: false,
             };
             let direct_face = move || Face {
                 state: SessionState::Running,
@@ -1600,6 +1621,7 @@ mod tests {
                 muted: false,
                 pinned: false,
                 beside: false,
+                quiet: false,
             };
             nsh_core::element::desktop::window().id("main").open(true).content(move || {
                 view()
@@ -1648,6 +1670,7 @@ mod tests {
             muted: false,
             pinned: false,
             beside: false,
+            quiet: false,
         };
 
         let own = mk("w1187", Some("w1187"));
@@ -1686,6 +1709,7 @@ mod tests {
                     muted: false,
                     pinned: false,
                     beside: false,
+                    quiet: false,
                 }
             };
             nsh_core::element::desktop::window().id("main").open(true).content(move || {
@@ -1779,6 +1803,7 @@ mod tests {
                 muted: false,
                 pinned: false,
                 beside: false,
+                quiet: false,
             };
             nsh_core::element::desktop::window().id("main").open(true).content(move || {
                 let swipes =
@@ -1857,6 +1882,7 @@ mod tests {
                 muted: false,
                 pinned: false,
                 beside: false,
+                quiet: false,
             };
             let remote_row = move || Face {
                 state: SessionState::Running,
@@ -1875,6 +1901,7 @@ mod tests {
                 muted: false,
                 pinned: false,
                 beside: false,
+                quiet: false,
             };
             let local_with_claim = move || Face {
                 state: SessionState::Done,
@@ -1893,6 +1920,7 @@ mod tests {
                 muted: false,
                 pinned: false,
                 beside: false,
+                quiet: false,
             };
             let remote_with_claim = move || Face {
                 state: SessionState::Running,
@@ -1911,6 +1939,7 @@ mod tests {
                 muted: false,
                 pinned: false,
                 beside: false,
+                quiet: false,
             };
             nsh_core::element::desktop::window().id("main").open(true).content(move || {
                 view()
@@ -2005,6 +2034,7 @@ mod tests {
             muted: false,
             pinned: false,
             beside: false,
+            quiet: false,
         };
         assert_eq!(row_name(&claimed_face), "Hold screen verification, Alton w1319, holds screen, Running");
     }
@@ -2035,6 +2065,7 @@ mod tests {
                 muted: false,
                 pinned: false,
                 beside: false,
+                quiet: false,
             };
             let child_face = move || Face {
                 state: SessionState::Running,
@@ -2053,6 +2084,7 @@ mod tests {
                 muted: false,
                 pinned: false,
                 beside: false,
+                quiet: false,
             };
             let fold = SessionFold {
                 count: Rc::new(|| 2),
