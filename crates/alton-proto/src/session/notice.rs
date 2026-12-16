@@ -70,7 +70,13 @@ impl<K: Clone + Eq + Hash> Seen<K> {
         }
         let now = Stands::of(session);
         let before = self.stood.insert(key.clone(), now.clone())?;
-        let has_running_child = has_external_running_child || self.has_running_children(&key);
+        // Running children only hold back a `Done` notice, so scan for them (a walk over every
+        // seen session) only when this session just finished. Desktop's notice watcher hears
+        // every session on each host update, and scanning for all of them saturated the UI
+        // thread with `PathBuf` comparisons once a host had many sessions.
+        let finishing =
+            matches!(before.state, SessionState::Running | SessionState::Waiting) && now.state == SessionState::Done;
+        let has_running_child = finishing && (has_external_running_child || self.has_running_children(&key));
         let news = before.news(&now, has_running_child)?;
         Some((news, notice(news, session)))
     }

@@ -3111,6 +3111,113 @@ fn ipad_tapping_split_pane_body_or_header_focuses_pane_and_moves_toolbar() -> Re
 }
 
 #[test]
+fn desktop_dragging_split_divider_reflows_both_terminals() -> Result<(), Box<dyn std::error::Error>> {
+    use alton_proto::{RexLayoutNode, RexSplitDirection, RexWindowInfo};
+    use nsh_core::{
+        geometry::{Point, Points},
+        keymap::When,
+        platform::{Idiom, Os},
+    };
+    use nsh_engine::{EngineConfig, Root};
+    use nsh_testing::{DragOptions, Headless};
+
+    use crate::desk::Desk;
+
+    #[component]
+    fn DesktopSplitReflowBench() -> impl IntoElement {
+        nsh_core::element::desktop::window().id("main").open(true).content(desktop_split_reflow_content)
+    }
+
+    fn desktop_split_reflow_content() -> impl IntoElement {
+        let root = std::env::temp_dir().join(format!("alton-rex-split-reflow-{}", std::process::id()));
+        let home = root.join("mac");
+        let _ = std::fs::create_dir_all(&home);
+        let desk = Desk::test_with_homes(std::slice::from_ref(&home));
+        let host = untracked(|| desk.hosts())[0];
+        let rex_open = super::Open::new();
+
+        let mut snap = sample_snapshot();
+        snap.hosts[0].sessions[0].windows = vec![RexWindowInfo {
+            window_id: "win:1".into(),
+            label: "split".into(),
+            focused_block_id: Some("block:idle".into()),
+            zoomed_block_id: None,
+            layout: Some(RexLayoutNode::Split {
+                split_id: "split:1".into(),
+                direction: RexSplitDirection::Horizontal,
+                ratio: 0.5,
+                before: Box::new(RexLayoutNode::Block { block_id: "block:idle".into() }),
+                after: Box::new(RexLayoutNode::Block { block_id: "block:working".into() }),
+            }),
+            block_ids: vec!["block:idle".into(), "block:working".into()],
+            floating_layers: Vec::new(),
+        }];
+        host.rex_list().set(Some(snap));
+        rex_open.pick(
+            desk,
+            host,
+            RexTarget {
+                host_id: "studio".into(),
+                host_label: "Studio".into(),
+                session_id: "sess:1".into(),
+                session_label: "main".into(),
+                block_id: "block:idle".into(),
+                block_label: "shell".into(),
+            },
+        );
+
+        let sizes = signal(SharedString::from("sizes:none"));
+        let opts = KeyOptions { over_focused: true.into(), when: When::Always, ..KeyOptions::default() };
+        on_key_with("f8", opts, move |_| {
+            let fmt = |block: &str| {
+                host.rex_viewport_size_for(&("studio".into(), "sess:1".into(), block.into()))
+                    .map_or("none".to_owned(), |(c, r)| format!("{c}x{r}"))
+            };
+            sizes.set(format!("sizes:{}|{}", fmt("block:idle"), fmt("block:working")).into());
+        });
+
+        let dir_to_clean = root;
+        cleanup(move || {
+            host.end();
+            let _ = std::fs::remove_dir_all(&dir_to_clean);
+        });
+
+        view()
+            .flex_1()
+            .min_w(px(0.0))
+            .min_h(px(0.0))
+            .child(text(move || sizes.get()).test_id("split-sizes"))
+            .child(super::main_view(desk, rex_open))
+    }
+
+    fn read_sizes(app: &mut Headless) -> Result<String, Box<dyn std::error::Error>> {
+        app.press_keys(&["f8"])?;
+        Ok(app.screen().texts().into_iter().find(|s| s.starts_with("sizes:")).ok_or("missing sizes label")?.to_owned())
+    }
+
+    let mut cfg = EngineConfig::new(Root::of::<DesktopSplitReflowBench>());
+    cfg.environment.os = Os::MacOs;
+    cfg.environment.idiom = Idiom::Desktop;
+    cfg.viewport = nsh_core::Size::new(Points(1400.0), Points(900.0));
+    let mut app = Headless::start(cfg).map_err(|e| e.to_string())?;
+    app.wait_for("id:rex-split-divider")?;
+    app.wait_for("id:rex-terminal-block:idle")?;
+    app.wait_for("id:rex-terminal-block:working")?;
+    app.wait(std::time::Duration::from_millis(300))?;
+    let before = read_sizes(&mut app)?;
+
+    app.drag_and_hold("id:rex-split-divider", Point::new(Points(-250.0), Points(0.0)), DragOptions::default())?;
+    app.wait(std::time::Duration::from_millis(300))?;
+    let mid = read_sizes(&mut app)?;
+    app.drop_held()?;
+    app.wait(std::time::Duration::from_millis(400))?;
+    let after = read_sizes(&mut app)?;
+    eprintln!("before={before} mid={mid} after={after}");
+    assert_ne!(before, after, "terminal viewports must reflow after dragging the divider");
+    Ok(())
+}
+
+#[test]
 fn ipad_dragging_split_divider_stays_smooth_across_stale_list_refreshes() -> Result<(), Box<dyn std::error::Error>> {
     use alton_proto::{RexLayoutNode, RexSplitDirection, RexWindowInfo};
     use nsh_core::{
