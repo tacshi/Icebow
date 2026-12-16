@@ -2992,6 +2992,156 @@ fn ipad_dragging_floating_pane_does_not_pan_or_switch_pane_beneath() -> Result<(
 }
 
 #[test]
+fn ipad_floating_and_docking_rex_pane_keeps_terminal_mounted_in_place() -> Result<(), Box<dyn std::error::Error>> {
+    use alton_proto::{RexFloatingLayerInfo, RexLayoutNode, RexSplitDirection, RexWindowInfo};
+    use nsh_core::platform::{Idiom, Os};
+    use nsh_engine::{EngineConfig, Root};
+    use nsh_testing::Headless;
+
+    use crate::desk::Desk;
+
+    #[component]
+    fn IpadRexFloatMountBench() -> impl IntoElement {
+        let root = std::env::temp_dir().join(format!("alton-rex-float-mount-{}", std::process::id()));
+        let home = root.join("mac");
+        let _ = std::fs::create_dir_all(&home);
+        let desk = Desk::test_with_homes(std::slice::from_ref(&home));
+        let host = untracked(|| desk.hosts())[0];
+        let rex_open = super::Open::new();
+
+        let tiled_snap = || {
+            let mut snap = sample_snapshot();
+            snap.hosts[0].sessions[0].windows = vec![RexWindowInfo {
+                window_id: "win:1".into(),
+                label: "first".into(),
+                focused_block_id: Some("block:working".into()),
+                zoomed_block_id: None,
+                layout: Some(RexLayoutNode::Split {
+                    split_id: "split:1".into(),
+                    direction: RexSplitDirection::Horizontal,
+                    ratio: 0.5,
+                    before: Box::new(RexLayoutNode::Block { block_id: "block:idle".into() }),
+                    after: Box::new(RexLayoutNode::Block { block_id: "block:working".into() }),
+                }),
+                block_ids: vec!["block:idle".into(), "block:working".into()],
+                floating_layers: Vec::new(),
+            }];
+            snap
+        };
+        let floating_snap = || {
+            let mut snap = sample_snapshot();
+            snap.hosts[0].sessions[0].windows = vec![RexWindowInfo {
+                window_id: "win:1".into(),
+                label: "first".into(),
+                focused_block_id: Some("block:working".into()),
+                zoomed_block_id: None,
+                layout: Some(RexLayoutNode::Block { block_id: "block:idle".into() }),
+                block_ids: vec!["block:idle".into(), "block:working".into()],
+                floating_layers: vec![RexFloatingLayerInfo {
+                    layer_id: "layer:f1".into(),
+                    bounds: [0.18, 0.14, 0.64, 0.70],
+                    minimized: false,
+                    layout: Some(RexLayoutNode::Block { block_id: "block:working".into() }),
+                    block_ids: vec!["block:working".into()],
+                }],
+            }];
+            snap
+        };
+
+        host.rex_list().set(Some(tiled_snap()));
+        rex_open.pick(
+            desk,
+            host,
+            RexTarget {
+                host_id: "studio".into(),
+                host_label: "Studio".into(),
+                session_id: "sess:1".into(),
+                session_label: "main".into(),
+                block_id: "block:working".into(),
+                block_label: "build".into(),
+            },
+        );
+
+        let dir_to_clean = root;
+        cleanup(move || {
+            host.end();
+            let _ = std::fs::remove_dir_all(&dir_to_clean);
+        });
+
+        let floated = signal(false);
+        view()
+            .flex_1()
+            .min_w(px(0.0))
+            .min_h(px(0.0))
+            .child(
+                nsh_base::button()
+                    .test_id("toggle-rex-float")
+                    .on_press(move || {
+                        let next = !floated.get_untracked();
+                        floated.set(next);
+                        host.rex_list().set(Some(if next { floating_snap() } else { tiled_snap() }));
+                    })
+                    .child(text("toggle")),
+            )
+            .child(super::main_view(desk, rex_open))
+    }
+
+    let mut cfg = EngineConfig::new(Root::of::<IpadRexFloatMountBench>());
+    cfg.environment.os = Os::Ios;
+    cfg.environment.idiom = Idiom::Pad;
+    cfg.viewport = nsh_core::Size::new(Points(1024.0), Points(768.0));
+    let mut app = Headless::start(cfg).map_err(|e| e.to_string())?;
+    app.wait_for("id:rex-split-pane-block:working")?;
+
+    let term_before = app
+        .screen()
+        .layout_nodes()
+        .into_iter()
+        .find(|n| n.test_id.as_deref() == Some("rex-terminal-block:working"))
+        .ok_or("missing rex terminal before float")?
+        .id;
+
+    // Float block:working — must keep the exact same mounted Terminal node and stack above block:idle.
+    app.press("id:toggle-rex-float")?;
+    app.wait_for("id:rex-floating-pane-block:working")?;
+    let nodes_floating = app.screen().layout_nodes();
+    let term_floating = nodes_floating
+        .iter()
+        .find(|n| n.test_id.as_deref() == Some("rex-terminal-block:working"))
+        .ok_or("missing rex terminal while floating")?
+        .id;
+    assert_eq!(
+        term_floating, term_before,
+        "floating a Rex pane must keep its Terminal node mounted in place without remounting"
+    );
+    let pos_idle = nodes_floating
+        .iter()
+        .position(|n| n.test_id.as_deref() == Some("rex-terminal-block:idle"))
+        .ok_or("missing idle terminal while floating")?;
+    let pos_working = nodes_floating
+        .iter()
+        .position(|n| n.test_id.as_deref() == Some("rex-terminal-block:working"))
+        .ok_or("missing working terminal while floating")?;
+    assert!(pos_working > pos_idle, "floating Rex pane must stack above tiled pane in paint order");
+
+    // Dock block:working — must still keep the exact same mounted Terminal node.
+    app.press("id:toggle-rex-float")?;
+    app.wait_for("id:rex-split-pane-block:working")?;
+    let term_docked = app
+        .screen()
+        .layout_nodes()
+        .into_iter()
+        .find(|n| n.test_id.as_deref() == Some("rex-terminal-block:working"))
+        .ok_or("missing rex terminal after dock")?
+        .id;
+    assert_eq!(
+        term_docked, term_before,
+        "docking a Rex pane must keep its Terminal node mounted in place without remounting"
+    );
+    Ok(())
+}
+
+#[test]
 fn ipad_tapping_split_pane_body_or_header_focuses_pane_and_moves_toolbar() -> Result<(), Box<dyn std::error::Error>> {
     use alton_proto::{RexLayoutNode, RexSplitDirection, RexWindowInfo};
     use nsh_core::{

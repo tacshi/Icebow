@@ -35,8 +35,8 @@ use crate::{
         Icon, Ink, NavFocusable, Size, Type, Variant, button, icon, ink, label,
         pane_stage::{
             DRAG_ACTIVATE_PX, MinimizedPaneChip, PaneDividerGeometry, bind_frozen_terminal_size, pane_card_shell,
-            pane_drag_ghost_pill, pane_drag_pill_shell, pane_drop_preview_overlay, pane_floating_resizers,
-            pane_header_shell, pane_lead_icon, pane_minimized_floating_bar, pane_split_divider,
+            pane_card_z_index, pane_drag_ghost_pill, pane_drag_pill_shell, pane_drop_preview_overlay,
+            pane_floating_resizers, pane_header_shell, pane_lead_icon, pane_minimized_floating_bar, pane_split_divider,
             terminal_viewport_padding,
         },
     },
@@ -197,13 +197,10 @@ pub(super) fn rex_split_stage(
                 .map(|slot| StageSlot { active_focused: slot.focused, shown: true, page_delta: 0, slot })
                 .collect();
         }
+        // Keep a stable key order across float, dock, and raise transitions so the single `each`
+        // below updates `z_index` in place without unmounting or reordering native terminal views.
+        out.sort_by(|a, b| a.slot.pane.target.block_id.cmp(&b.slot.pane.target.block_id));
         out
-    });
-    let mounted_tiled_slots = computed(move || {
-        mounted_slots.with(|slots| slots.iter().filter(|s| s.slot.floating.is_none()).cloned().collect::<Vec<_>>())
-    });
-    let mounted_floating_slots = computed(move || {
-        mounted_slots.with(|slots| slots.iter().filter(|s| s.slot.floating.is_some()).cloned().collect::<Vec<_>>())
     });
     let minimized_floating_slots = computed(move || {
         layout_state.with(|(slots, _)| {
@@ -230,24 +227,7 @@ pub(super) fn rex_split_stage(
 
     let host_for_div = host;
     let session_for_div = active_target;
-
-    let tiled_input = on_user_input.clone();
-    let tiled_add = on_add_window.clone();
-    let tiled_split = on_split_pane.clone();
-    let tiled_close = on_close_pane.clone();
-    let tiled_zoom = on_zoom_pane.clone();
-    let tiled_float = on_float_pane.clone();
-    let tiled_min = on_minimize_layer.clone();
-    let tiled_raise = on_raise_layer.clone();
-
-    let float_input = on_user_input;
-    let float_add = on_add_window;
-    let float_split = on_split_pane;
-    let float_close = on_close_pane.clone();
-    let float_zoom = on_zoom_pane;
-    let float_toggle = on_float_pane;
-    let float_min = on_minimize_layer;
-    let float_raise = on_raise_layer;
+    let pane_close = on_close_pane.clone();
 
     let minimized_chips = computed(move || {
         minimized_floating_slots.with(|items| {
@@ -317,7 +297,7 @@ pub(super) fn rex_split_stage(
             }
         })
         .child(each(
-            move || mounted_tiled_slots.get(),
+            move || mounted_slots.get(),
             |slot: &StageSlot| slot.slot.pane.target.block_id.clone(),
             move |slot, _| {
                 rex_split_pane(
@@ -332,14 +312,14 @@ pub(super) fn rex_split_stage(
                     stage_drag,
                     modifiers,
                     term_refs,
-                    tiled_input.clone(),
-                    tiled_add.clone(),
-                    tiled_split.clone(),
-                    tiled_close.clone(),
-                    tiled_zoom.clone(),
-                    tiled_float.clone(),
-                    tiled_min.clone(),
-                    tiled_raise.clone(),
+                    on_user_input.clone(),
+                    on_add_window.clone(),
+                    on_split_pane.clone(),
+                    pane_close.clone(),
+                    on_zoom_pane.clone(),
+                    on_float_pane.clone(),
+                    on_minimize_layer.clone(),
+                    on_raise_layer.clone(),
                 )
             },
         ))
@@ -347,33 +327,6 @@ pub(super) fn rex_split_stage(
             move || dividers.get(),
             |div: &SplitDivider| div.key.clone(),
             move |div, _| rex_split_divider(host_for_div, session_for_div, div, room, split_draft, stage_drag),
-        ))
-        .child(each(
-            move || mounted_floating_slots.get(),
-            |slot: &StageSlot| slot.slot.pane.target.block_id.clone(),
-            move |slot, _| {
-                rex_split_pane(
-                    desk,
-                    host,
-                    open,
-                    slot,
-                    draft_rects,
-                    visible_tiled_slots,
-                    room,
-                    pane_drag,
-                    stage_drag,
-                    modifiers,
-                    term_refs,
-                    float_input.clone(),
-                    float_add.clone(),
-                    float_split.clone(),
-                    float_close.clone(),
-                    float_zoom.clone(),
-                    float_toggle.clone(),
-                    float_min.clone(),
-                    float_raise.clone(),
-                )
-            },
         ))
         .child(pane_minimized_floating_bar(
             NavZone::Session,
@@ -1215,17 +1168,17 @@ fn rex_split_pane(
         )
     });
 
-    let test_id = if stage_slot.with_untracked(|s| s.slot.floating.is_some()) {
-        format!("rex-floating-pane-{}", block_id)
-    } else {
-        format!("rex-split-pane-{}", block_id)
-    };
+    let z_index_memo =
+        computed(move || pane_card_z_index(stage_slot.with(|s| s.slot.floating.as_ref().map(|f| f.z_index))));
+    let z_index = move || z_index_memo.get();
 
     pane_card_shell(
-        &test_id,
+        format!("rex-split-pane-{block_id}"),
+        format!("rex-floating-pane-{block_id}"),
         room,
         rect,
         move || is_shown().then(page_delta),
+        z_index,
         || true,
         is_floating,
         is_focused,

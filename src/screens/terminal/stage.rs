@@ -29,9 +29,9 @@ use crate::{
         label, pager_edge_translate_x, pager_page_stride, pager_spring,
         pane_stage::{
             DRAG_ACTIVATE_PX, MinimizedPaneChip, PaneActionIds, PaneDividerGeometry, SPLIT_GUTTER, SharedPaneActions,
-            StageDragLock, bind_frozen_terminal_size, pane_actions_view, pane_card_shell, pane_drag_ghost_pill,
-            pane_drag_pill_shell, pane_drop_preview_overlay, pane_floating_resizers, pane_head_height,
-            pane_header_shell, pane_lead_icon, pane_minimized_floating_bar, pane_split_divider,
+            StageDragLock, bind_frozen_terminal_size, pane_actions_view, pane_card_shell, pane_card_z_index,
+            pane_drag_ghost_pill, pane_drag_pill_shell, pane_drop_preview_overlay, pane_floating_resizers,
+            pane_head_height, pane_header_shell, pane_lead_icon, pane_minimized_floating_bar, pane_split_divider,
         },
         panes, swipe_committed, swipe_spring, terminal_minimap_hud_at, terminal_tab_dock, terminal_tab_switcher,
     },
@@ -743,17 +743,16 @@ fn pane(
         )
     });
 
-    let test_id = if slot.with_untracked(|s| s.floating.is_some()) {
-        format!("terminal-floating-pane-{}", pane_id.0)
-    } else {
-        format!("terminal-split-pane-{}", pane_id.0)
-    };
+    let z_index_memo = computed(move || pane_card_z_index(slot.with(|s| s.floating.map(|f| f.z_index))));
+    let z_index = move || z_index_memo.get();
 
     pane_card_shell(
-        &test_id,
+        format!("terminal-split-pane-{}", pane_id.0),
+        format!("terminal-floating-pane-{}", pane_id.0),
         room,
         rect,
         tab_delta,
+        z_index,
         framed,
         is_floating,
         focused,
@@ -962,11 +961,13 @@ pub(super) fn body(
         Some(shells.draft_geometry(&path, at))
     });
     let all_slots = computed(move || shells.slots());
-    let tiled_slots = computed(move || {
-        all_slots.with(|slots| slots.iter().filter(|s| s.floating.is_none()).cloned().collect::<Vec<_>>())
-    });
-    let floating_slots = computed(move || {
-        all_slots.with(|slots| slots.iter().filter(|s| s.floating.is_some()).cloned().collect::<Vec<_>>())
+    // Keep tiled and floating panes mounted inside one stably ordered `each(...)` and stack them
+    // via `z_index` so floating, docking, or raising never unmounts the native terminal view (which
+    // would resign first responder and bounce the iPadOS keyboard/shortcut bar).
+    let mounted_slots = computed(move || {
+        let mut slots = all_slots.get();
+        slots.sort_by_key(|s| s.pane);
+        slots
     });
     let minimized_chips = computed(move || {
         let active_tab = shells.shown_tab();
@@ -991,12 +992,10 @@ pub(super) fn body(
     let has_gutter = move || {
         use_split_stage
             || !dividers().is_empty()
-            || floating_slots.with(|f| !f.is_empty())
+            || all_slots.with(|slots| slots.iter().any(|s| s.floating.is_some()))
             || (!is_desktop() && shells.heads().len() > 1)
     };
 
-    let quote_tiled = on_quote.clone();
-    let quote_float = on_quote;
     let on_restore_float: Rc<dyn Fn(SharedString)> = Rc::new(move |tag| {
         if let Some(pane) = PaneId::of_tag(tag.as_ref()) {
             shells.restore_floating(pane);
@@ -1014,7 +1013,7 @@ pub(super) fn body(
         .bind_translate_x(&translate_x)
         .test_id("terminal-split-stage")
         .child(each(
-            move || tiled_slots.get(),
+            move || mounted_slots.get(),
             |slot: &Slot| slot.pane,
             move |slot, _| {
                 pane(
@@ -1031,7 +1030,7 @@ pub(super) fn body(
                     autofocus_allowed,
                     modifiers,
                     start,
-                    quote_tiled.clone(),
+                    on_quote.clone(),
                 )
             },
         ))
@@ -1039,28 +1038,6 @@ pub(super) fn body(
             dividers,
             |divider: &Divider| divider.path.clone(),
             move |divider, _| grip(shells, divider, split_draft, draft_geometry, room, stage_drag),
-        ))
-        .child(each(
-            move || floating_slots.get(),
-            |slot: &Slot| slot.pane,
-            move |slot, _| {
-                pane(
-                    desk,
-                    host,
-                    stage,
-                    shells,
-                    slot,
-                    all_slots,
-                    draft_geometry,
-                    room,
-                    pane_drag,
-                    stage_drag,
-                    autofocus_allowed,
-                    modifiers,
-                    start,
-                    quote_float.clone(),
-                )
-            },
         ))
         .child(pane_minimized_floating_bar(
             NavZone::Stage,

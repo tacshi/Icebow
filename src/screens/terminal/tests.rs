@@ -557,7 +557,15 @@ fn desktop_terminal_aligns_with_rex_border_gap_pane_header_and_floating_panes() 
     app.wait_for("id:terminal-split-divider")?;
 
     // 4. Floating pane 2 detaches it into a floating overlay card with Minimize + Dock controls,
-    //    while the sole remaining tiled pane (pane 1) hides Float & Zoom.
+    //    while the sole remaining tiled pane (pane 1) hides Float & Zoom, and restacks the
+    //    existing mounted card in place (no unmount/remount that would drop first responder and
+    //    bounce the iPadOS keyboard/shortcut bar).
+    let header2_before = app
+        .screen()
+        .layout_nodes()
+        .into_iter()
+        .find(|n| n.test_id.as_deref() == Some("terminal-pane-header-2"))
+        .ok_or("missing header 2 before float")?;
     app.press("id:terminal-pane-float-2")?;
     app.wait_for("id:terminal-floating-pane-2")?;
     app.wait_for("id:terminal-pane-minimize-2")?;
@@ -569,23 +577,97 @@ fn desktop_terminal_aligns_with_rex_border_gap_pane_header_and_floating_panes() 
         float_b.origin.x.0 > stage_b.origin.x.0 + 40.0 && float_b.origin.y.0 > stage_b.origin.y.0 + 20.0,
         "floating pane overlays inset inside stage: stage={stage_b:?} float={float_b:?}"
     );
+    let nodes_floating = app.screen().layout_nodes();
+    let header2_floating = nodes_floating
+        .iter()
+        .find(|n| n.test_id.as_deref() == Some("terminal-pane-header-2"))
+        .ok_or("missing header 2 while floating")?;
+    assert_eq!(
+        (header2_floating.id, header2_floating.parent),
+        (header2_before.id, header2_before.parent),
+        "floating a pane must keep its card and terminal mounted in place without remounting"
+    );
+    let pos_pane1 = nodes_floating
+        .iter()
+        .position(|n| n.test_id.as_deref() == Some("terminal-pane-header-1"))
+        .ok_or("missing header 1 while pane 2 floats")?;
+    let pos_pane2 = nodes_floating
+        .iter()
+        .position(|n| n.test_id.as_deref() == Some("terminal-pane-header-2"))
+        .ok_or("missing header 2 while pane 2 floats")?;
+    assert!(pos_pane2 > pos_pane1, "floating pane must stack above tiled panes in paint order");
 
-    // 5. Minimizing parks it in the bottom centered pill bar, and clicking restores it.
+    // 5. Minimizing parks it in the bottom centered pill bar, and clicking restores it without remounting.
     app.press("id:terminal-pane-minimize-2")?;
     app.wait_for("id:terminal-minimized-floating-bar")?;
     app.wait_for("id:terminal-restore-float-2")?;
     app.press("id:terminal-restore-float-2")?;
     app.wait_for("id:terminal-floating-pane-2")?;
     assert_eq!(app.screen().count("id:terminal-minimized-floating-bar")?, 0);
+    let header2_restored = app
+        .screen()
+        .layout_nodes()
+        .into_iter()
+        .find(|n| n.test_id.as_deref() == Some("terminal-pane-header-2"))
+        .ok_or("missing header 2 after restore")?;
+    assert_eq!(
+        (header2_restored.id, header2_restored.parent),
+        (header2_before.id, header2_before.parent),
+        "minimizing and restoring must preserve the mounted pane card"
+    );
 
-    // 6. Docking returns pane 2 to a tiled split with the divider restored.
+    // 6. Docking returns pane 2 to a tiled split with the divider restored, still without remounting.
     app.press("id:terminal-pane-float-2")?;
     app.wait_for("id:terminal-split-pane-2")?;
     app.wait_for("id:terminal-split-divider")?;
     assert_eq!(app.screen().count("id:terminal-floating-pane-2")?, 0);
+    let header2_docked = app
+        .screen()
+        .layout_nodes()
+        .into_iter()
+        .find(|n| n.test_id.as_deref() == Some("terminal-pane-header-2"))
+        .ok_or("missing header 2 after dock")?;
+    assert_eq!(
+        (header2_docked.id, header2_docked.parent),
+        (header2_before.id, header2_before.parent),
+        "docking a floating pane must keep its card and terminal mounted in place"
+    );
+
+    // 7. Focusing and floating pane 1 (first in PaneId order) also stacks above pane 2 without remounting.
+    let header1_before = app
+        .screen()
+        .layout_nodes()
+        .into_iter()
+        .find(|n| n.test_id.as_deref() == Some("terminal-pane-header-1"))
+        .ok_or("missing header 1 before float")?;
+    app.press("id:terminal-pane-header-1")?;
+    app.press("id:terminal-pane-float-1")?;
+    app.wait_for("id:terminal-floating-pane-1")?;
+    let nodes_p1_float = app.screen().layout_nodes();
+    let header1_floating = nodes_p1_float
+        .iter()
+        .find(|n| n.test_id.as_deref() == Some("terminal-pane-header-1"))
+        .ok_or("missing header 1 while floating")?;
+    assert_eq!(
+        (header1_floating.id, header1_floating.parent),
+        (header1_before.id, header1_before.parent),
+        "floating pane 1 must keep its card mounted in place"
+    );
+    let pos_p1_float = nodes_p1_float
+        .iter()
+        .position(|n| n.test_id.as_deref() == Some("terminal-pane-header-1"))
+        .ok_or("missing header 1 position")?;
+    let pos_p2_tiled = nodes_p1_float
+        .iter()
+        .position(|n| n.test_id.as_deref() == Some("terminal-pane-header-2"))
+        .ok_or("missing header 2 position")?;
+    assert!(
+        pos_p1_float > pos_p2_tiled,
+        "floating pane 1 must stack above tiled pane 2 even though its PaneId is smaller"
+    );
     drop(app);
 
-    // 7. Tablet/iPad omits the duplicate top-bar `•••` menu and hides inapplicable single-pane
+    // 8. Tablet/iPad omits the duplicate top-bar `•••` menu and hides inapplicable single-pane
     //    Float / Zoom / Close icons while keeping `+` and 1-tap pane split buttons.
     let mut tcfg = EngineConfig::new(Root::of::<TerminalRexParityBench>());
     tcfg.environment.os = Os::Ios;
