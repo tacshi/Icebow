@@ -1083,3 +1083,104 @@ fn switching_hosts_and_background_updates_never_leave_two_sessions_open() -> Res
     drop(app);
     result.lock().unwrap().take().ok_or_else(|| "bench did not record a result".to_owned())?
 }
+
+#[test]
+fn enabling_local_host_from_first_run_triggers_host_start() -> Result<(), String> {
+    use std::sync::{Mutex, OnceLock};
+
+    use nsh_core::prelude::*;
+    use nsh_engine::{EngineConfig, Points, Root};
+    use nsh_testing::Headless;
+
+    type BenchOutcome = Mutex<Option<Result<(), String>>>;
+    static RESULT: OnceLock<BenchOutcome> = OnceLock::new();
+    let result = RESULT.get_or_init(|| Mutex::new(None));
+    *result.lock().unwrap() = None;
+
+    #[component]
+    fn FirstRunLocalHostBench() -> impl IntoElement {
+        nsh_core::element::desktop::window().id("main").open(true).content(|| {
+            let root = std::env::temp_dir().join(format!("icebow-first-run-{}", std::process::id()));
+            let _ = std::fs::remove_dir_all(&root);
+            let _ = std::fs::create_dir_all(&root);
+
+            let desk = super::Desk::test_first_run(root.clone());
+            let start_calls = signal(0_usize);
+            let own_changes = signal(0_usize);
+
+            // Mirror `Desk::watch_hosts`'s host-start watcher without launching a real `icebowd`.
+            desk.watch_local_host_link(move || start_calls.update(|n| *n += 1));
+            effect(move || {
+                let _ = desk.own();
+                own_changes.update(|n| *n += 1);
+            });
+
+            let precheck = (|| -> Result<(), String> {
+                if untracked(|| desk.local_host_on() || desk.starting_local_host() || desk.own().is_some()) {
+                    return Err("fresh first-run desk must start without a local host".into());
+                }
+                desk.set_local_host(true);
+                if !untracked(|| desk.local_host_on() && desk.starting_local_host() && desk.own().is_none()) {
+                    return Err("set_local_host(true) must enter starting_local_host handoff immediately".into());
+                }
+                Ok(())
+            })();
+
+            let dir_to_clean = root.clone();
+            cleanup(move || {
+                for host in untracked(|| desk.hosts()) {
+                    host.end();
+                }
+                let _ = std::fs::remove_dir_all(&dir_to_clean);
+            });
+
+            let precheck_ok = precheck.is_ok();
+            let ready = computed(move || {
+                precheck_ok
+                    && start_calls.get() > 0
+                    && desk.own().is_some()
+                    && !desk.starting_local_host()
+                    && desk.local_host_on()
+            });
+
+            effect(move || {
+                if let Err(why) = &precheck {
+                    *RESULT.get().unwrap().lock().unwrap() = Some(Err(why.clone()));
+                } else if ready.get() {
+                    // Adding an unrelated remote host must not re-fire `desk.own()` subscribers.
+                    let before_remote = own_changes.get_untracked();
+                    let remote_dir = root.join("remote");
+                    let _ = std::fs::create_dir_all(&remote_dir);
+                    let remote = desk.owner.run(|| {
+                        crate::host::Host::start_test(
+                            crate::host::Place::Elsewhere { home: remote_dir, code: None },
+                            desk.shared,
+                        )
+                    });
+                    desk.hosts.update(|all| all.push(remote));
+                    let after_remote = own_changes.get_untracked();
+                    let outcome = if after_remote == before_remote {
+                        Ok(())
+                    } else {
+                        Err(format!(
+                            "adding an unrelated remote host must not notify desk.own() ({before_remote} -> {after_remote})"
+                        ))
+                    };
+                    *RESULT.get().unwrap().lock().unwrap() = Some(outcome);
+                }
+            });
+
+            view().w(px(40.0)).h(px(20.0)).child(when(
+                move || ready.get(),
+                move || view().test_id("first-run-host-started").child(text("started")),
+            ))
+        })
+    }
+
+    let mut cfg = EngineConfig::new(Root::of::<FirstRunLocalHostBench>());
+    cfg.viewport = nsh_core::Size::new(Points(400.0), Points(200.0));
+    let mut app = Headless::start(cfg).map_err(|e| e.to_string())?;
+    app.wait_for("id:first-run-host-started")?;
+    drop(app);
+    result.lock().unwrap().take().ok_or_else(|| "bench did not record a result".to_owned())?
+}

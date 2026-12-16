@@ -183,12 +183,18 @@ impl Desk {
         let asked = Starting::Asked { attempt_id, attempts };
         let starting = self.starting;
         let own_sig = self.own;
+        let own_host_sig = self.own_host;
         starting.set(asked.clone());
         let asks = async move {
             let cut_short = || Err("Starting it was cut short.".to_owned());
             let started = off_thread(keep_host_running).await.unwrap_or_else(cut_short);
+            let still_current = || {
+                own_sig.get_untracked()
+                    && own_host_sig.get_untracked() == Some(own)
+                    && starting.get_untracked() == asked
+            };
             if let Err(why) = started {
-                if own_sig.get_untracked() && !own.connected() && starting.get_untracked() == asked {
+                if still_current() && !own.connected() {
                     starting.set(Starting::Failed {
                         why,
                         retry_at: Instant::now() + host_retry_delay(attempts),
@@ -198,8 +204,11 @@ impl Desk {
                 }
                 return;
             }
+            if still_current() && !own.connected() {
+                own.reconnect();
+            }
             timer(HOST_ANSWERS).await;
-            if own_sig.get_untracked() && !own.connected() && starting.get_untracked() == asked {
+            if still_current() && !own.connected() {
                 starting.set(Starting::Failed {
                     why: "It was started, and has not answered.".to_owned(),
                     retry_at: Instant::now() + host_retry_delay(attempts),
@@ -228,6 +237,7 @@ impl Desk {
         let home = self.home.get();
         if on {
             self.own.set(true);
+            self.starting.set(Starting::Idle);
             let tsnet = self.client_tsnet;
             let desk = *self;
             self.owner.run(|| {
@@ -235,58 +245,64 @@ impl Desk {
                     // Release client-owned `icebow-tsnet` off the UI thread before local `icebowd`
                     // claims `<ICEBOW_HOME>/tsnet/owner.lock`.
                     tsnet.release_for_local_host().await;
-                    if !desk.own.get_untracked() {
+                    if !desk.own.get_untracked() || desk.own_host.get_untracked().is_some() {
                         return;
                     }
                     let current_empty = untracked(|| !desk.current().has_host());
                     let local = desk.owner.run(|| Host::start(Place::Here(home.clone()), desk.shared));
                     let mut dropped = Vec::new();
-                    desk.hosts.update(|all| {
-                        all.retain(|host| {
-                            let placeholder = host.elsewhere() && !host.has_host();
-                            if placeholder {
-                                dropped.push(*host);
+                    batch(|| {
+                        desk.hosts.update(|all| {
+                            all.retain(|host| {
+                                let placeholder = host.elsewhere() && !host.has_host();
+                                if placeholder {
+                                    dropped.push(*host);
+                                }
+                                !placeholder
+                            });
+                            if !all.iter().any(|host| !host.elsewhere()) {
+                                all.insert(0, local);
                             }
-                            !placeholder
                         });
-                        if !all.iter().any(|host| !host.elsewhere()) {
-                            all.insert(0, local);
+                        desk.own_host.set(Some(local));
+                        if current_empty {
+                            desk.shown.set(home);
                         }
                     });
                     for host in dropped {
                         host.end();
                     }
-                    if current_empty {
-                        desk.shown.set(home);
-                    }
                 }))
             });
         } else {
             let mut removed = Vec::new();
-            self.hosts.update(|all| {
-                all.retain(|host| {
-                    if !host.elsewhere() {
-                        removed.push(*host);
-                        false
-                    } else {
-                        true
+            batch(|| {
+                self.hosts.update(|all| {
+                    all.retain(|host| {
+                        if !host.elsewhere() {
+                            removed.push(*host);
+                            false
+                        } else {
+                            true
+                        }
+                    });
+                    if all.is_empty() {
+                        all.push(
+                            self.owner
+                                .run(|| Host::start(Place::Elsewhere { home: home.clone(), code: None }, self.shared)),
+                        );
                     }
                 });
-                if all.is_empty() {
-                    all.push(
-                        self.owner
-                            .run(|| Host::start(Place::Elsewhere { home: home.clone(), code: None }, self.shared)),
-                    );
+                self.own_host.set(None);
+                self.own.set(false);
+                self.starting.set(Starting::Idle);
+                let next = self.hosts.with_untracked(|all| all[0].place().home().clone());
+                if self.shown.get_untracked() == home {
+                    self.shown.set(next);
                 }
             });
             for host in removed {
                 host.end();
-            }
-            self.own.set(false);
-            self.starting.set(Starting::Idle);
-            let next = self.hosts.with_untracked(|all| all[0].place().home().clone());
-            if self.shown.get_untracked() == home {
-                self.shown.set(next);
             }
             let tsnet = self.client_tsnet;
             let own_sig = self.own;
