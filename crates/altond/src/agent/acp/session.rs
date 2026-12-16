@@ -199,6 +199,7 @@ pub(super) struct Opened {
     pub(super) legacy_models: bool,
     pub(super) over: Option<String>,
     pub(super) forks: bool,
+    pub(super) can_reconnect_for_folders: bool,
     pub(super) replayed: Vec<(String, Point)>,
 }
 
@@ -344,6 +345,17 @@ fn resume_methods(is_v2: bool, forks: bool, can: &Value) -> [&'static str; 2] {
 }
 
 pub(super) async fn open(command: &[String], start: &Start) -> Result<Opened> {
+    open_inner(command, start, false).await
+}
+
+/// Reconnects to an existing `start.agent_session` with updated workspace directories, never
+/// falling through to `session/new` so a background folder refresh can never reset conversation
+/// history.
+pub(super) async fn reconnect(command: &[String], start: &Start) -> Result<Opened> {
+    open_inner(command, start, true).await
+}
+
+async fn open_inner(command: &[String], start: &Start, resume_only: bool) -> Result<Opened> {
     let mut env: Vec<(&str, OsString)> = start.browser.as_ref().map(Browser::env).unwrap_or_default().to_vec();
     if let Some(desktop) = &start.desktop {
         env.extend(desktop.env().iter().cloned());
@@ -367,10 +379,12 @@ pub(super) async fn open(command: &[String], start: &Start) -> Result<Opened> {
         .collect();
     let mut place = json!({ "cwd": first, "mcpServers": tools });
     let more: Vec<&std::path::PathBuf> = more.iter().chain([&start.outbox, &start.inbox, &start.attached]).collect();
-    if !can["additionalDirectories"].is_null() {
+    let additional_directories = !can["additionalDirectories"].is_null();
+    if additional_directories {
         place["additionalDirectories"] = json!(more);
     }
     let forks = !can["fork"].is_null();
+    let can_reconnect_for_folders = additional_directories && (!can["load"].is_null() || !can["resume"].is_null());
     let mut over = None;
     if let Some(session) = &start.agent_session {
         let mut again = place.clone();
@@ -424,10 +438,16 @@ pub(super) async fn open(command: &[String], start: &Start) -> Result<Opened> {
                 legacy_models,
                 over: None,
                 forks,
+                can_reconnect_for_folders,
                 replayed,
             });
         }
+        if resume_only {
+            anyhow::bail!("The agent could not resume its session with updated folders.");
+        }
         over = Some("The agent could not pick up its earlier session, so it is starting over".to_owned());
+    } else if resume_only {
+        anyhow::bail!("Cannot reconnect an agent session before it has been opened.");
     }
     wire.apply_system_prompt(&mut place, &start.told);
     let mut early = EarlyUpdates::default();
@@ -469,6 +489,7 @@ pub(super) async fn open(command: &[String], start: &Start) -> Result<Opened> {
         legacy_models,
         over,
         forks,
+        can_reconnect_for_folders,
         replayed: Vec::new(),
     })
 }

@@ -735,17 +735,17 @@ fn rex_start_watch_and_live_pane_frames_round_trip() {
 #[test]
 fn screen_control_calls_stay_backward_compatible_and_round_trip() {
     // Plain left single-click omits button/clicks so older hosts still parse it unchanged.
-    let plain_click =
-        Frame::Req { id: 1, call: Call::Click { display: 0, x: 100.0, y: 200.0, button: MouseButton::Left, clicks: 1 } };
+    let plain_click = Frame::Req {
+        id: 1,
+        call: Call::Click { display: 0, x: 100.0, y: 200.0, button: MouseButton::Left, clicks: 1 },
+    };
     let encoded = wire(&plain_click);
     assert_eq!(encoded["params"], json!({ "display": 0, "x": 100.0, "y": 200.0 }));
     assert_eq!(serde_json::from_value::<Frame>(encoded).unwrap(), plain_click);
 
     // Double right-click carries button and click count.
-    let right_dbl = Frame::Req {
-        id: 2,
-        call: Call::Click { display: 1, x: 50.0, y: 75.0, button: MouseButton::Right, clicks: 2 },
-    };
+    let right_dbl =
+        Frame::Req { id: 2, call: Call::Click { display: 1, x: 50.0, y: 75.0, button: MouseButton::Right, clicks: 2 } };
     let encoded = wire(&right_dbl);
     assert_eq!(encoded["params"]["button"], "right");
     assert_eq!(encoded["params"]["clicks"], 2);
@@ -784,4 +784,28 @@ fn screen_control_calls_stay_backward_compatible_and_round_trip() {
         serde_json::from_value::<Frame>(legacy_look).unwrap(),
         Frame::Req { id: 8, call: Call::Look { display: 0, view: None, width: 1600, since: None, quality: None } }
     );
+}
+
+#[test]
+fn session_project_call_round_trips() {
+    let add = Frame::Req {
+        id: 1,
+        call: Call::SessionProject { session: SessionId("w12".into()), project: ProjectId("p4".into()), include: true },
+    };
+    let encoded = wire(&add);
+    assert_eq!(encoded["method"], "sessions.project");
+    assert_eq!(encoded["params"]["include"], true);
+    assert_eq!(serde_json::from_value::<Frame>(encoded).unwrap(), add);
+
+    let remove = Frame::Req {
+        id: 2,
+        call: Call::SessionProject {
+            session: SessionId("w12".into()),
+            project: ProjectId("p4".into()),
+            include: false,
+        },
+    };
+    let encoded = wire(&remove);
+    assert_eq!(encoded["params"]["include"], false);
+    assert_eq!(serde_json::from_value::<Frame>(encoded).unwrap(), remove);
 }

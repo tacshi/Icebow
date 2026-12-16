@@ -652,6 +652,9 @@ impl Host {
             Call::SettleHelper { session } => sessions.settle_helper(&session).map(done),
             Call::Archive { session, archived } => sessions.archive(&session, archived).map(done),
             Call::Pin { session, pinned } => sessions.pin(&session, pinned).map(done),
+            Call::SessionProject { session, project, include } => {
+                sessions.set_session_project(&session, &project, include).map(done)
+            }
             Call::Draft { session, text, origin } => {
                 let tag = if !origin.trim().is_empty() {
                     origin.as_str()

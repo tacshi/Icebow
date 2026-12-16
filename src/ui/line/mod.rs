@@ -7,6 +7,7 @@ mod mention;
 mod menu;
 mod phone_menu;
 mod picker;
+mod session_picker;
 mod sidecar;
 mod spell;
 
@@ -19,6 +20,7 @@ pub(crate) use mention::ChipSurface;
 pub use mention::{Fill, Mentions, Named, Naming, file_chip, session_chip, source_chip};
 pub use phone_menu::PhoneComposerMenu;
 pub use picker::{ChatMachine, Computer, MachinePicker, Place, WherePicker, just_chat_row};
+pub use session_picker::{SessionContextPicker, SessionPlace};
 pub use sidecar::{SidecarOptionChoice, SidecarRouteBar};
 
 use std::{path::PathBuf, rc::Rc};
@@ -1837,6 +1839,8 @@ mod tests {
                 options: Vec::new,
                 on_open: || {},
                 on_choose: |_: &SharedString, _: &SharedString| {},
+                folders: || None,
+                on_open_folders: || {},
                 context: move || {
                     Some(ContextSnapshot {
                         used: if high_ctx.get() { 164_000 } else { 40_000 },

@@ -653,6 +653,11 @@ impl Host {
         });
     }
 
+    /// Adds or removes an extra in-place context repository on an open session.
+    pub(crate) fn set_session_project(&self, session: &SessionId, project: &ProjectId, include: bool) {
+        self.command(Call::SessionProject { session: session.clone(), project: project.clone(), include });
+    }
+
     async fn pick_and_add_folders(self) {
         let dialog = OpenDialog::folders().title("Add a folder to Alton").button_label("Add");
         match pick_paths(dialog).await {
@@ -848,6 +853,7 @@ impl Host {
             draft: None,
             recovery: None,
             project_paths: Vec::new(),
+            locked_project_paths: Vec::new(),
             id: SessionId(STARTING_ID.to_owned()),
             title: title.clone(),
             asked: Some(title),
@@ -1425,6 +1431,7 @@ mod tests {
             draft: None,
             recovery: None,
             project_paths: Vec::new(),
+            locked_project_paths: Vec::new(),
         }
     }
 

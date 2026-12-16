@@ -735,6 +735,7 @@ mod tests {
             draft,
             recovery: None,
             project_paths: Vec::new(),
+            locked_project_paths: Vec::new(),
         }
     }
 

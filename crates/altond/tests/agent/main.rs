@@ -1445,3 +1445,73 @@ fn antigravity_steers_messages_sent_while_session_is_still_opening() {
         "steered follow-up must appear in Turn 1 timeline: {steps:?}"
     );
 }
+
+#[test]
+fn mid_turn_context_repo_add_and_remove_updates_immediately_and_auto_reconnects_after_turn() {
+    let home = home("mid-turn-context-repo");
+    let _host = host_with(&home, [scripted_agent(), vec!["--antigravity".to_owned()]].concat());
+    let (device, updates) = device(&home);
+    connected(&updates);
+
+    let storefront_path = folder(&home, "storefront", true);
+    let blutter_path = folder(&home, "blutter", true);
+    assert!(device.add_project(storefront_path.to_str().unwrap()));
+    assert!(device.add_project(blutter_path.to_str().unwrap()));
+    let projects = projects_when(&updates, |projects| projects.len() == 2);
+    let storefront = projects.iter().find(|p| p.name == "storefront").unwrap().clone();
+    let blutter = projects.iter().find(|p| p.name == "blutter").unwrap().clone();
+
+    // Start a session in `storefront` with a mid-turn running prompt.
+    device.send("Work steadily", std::slice::from_ref(&storefront.id), None, None);
+    let session = started(&updates);
+    until(&updates, |update| match update {
+        Update::Saying { session: of, text } if *of == session && text.contains("Waiting") => Some(()),
+        _ => None,
+    });
+
+    // Add `blutter` mid-turn: summary updates immediately while turn 1 keeps running, primary stays locked.
+    assert!(device.does(Call::SessionProject { session: session.clone(), project: blutter.id.clone(), include: true }));
+    sessions_when(&updates, |sessions| {
+        sessions.iter().any(|known| {
+            known.id == session
+                && known.state == SessionState::Running
+                && known.projects == vec!["storefront", "blutter"]
+                && known.locked_project_paths == vec![storefront.path.clone()]
+        })
+    });
+
+    // Finish turn 1 via steering — turn 1 completes cleanly without being interrupted by the folder add.
+    assert!(device.send("wrap up", &[], Some(&session), None));
+    let heard = answer_of(&updates, &session, "Heard while working");
+    assert!(heard.contains("Heard while working: wrap up"), "{heard}");
+    ended(&updates, &session, SessionState::Done);
+
+    // After turn 1 finishes, ACP auto-reconnects via `session/load` or `session/resume` with
+    // `blutter` in `additionalDirectories`, so turn 2 sees `with 1 more` on a resumed session.
+    assert!(device.send("Check workspace", &[], Some(&session), None));
+    let turn2 = answer_of(&updates, &session, "Check workspace");
+    assert!(
+        turn2.contains("a session picked up again, in `storefront` with 1 more."),
+        "expected auto-reconnected session with 1 additional repo: {turn2}"
+    );
+    ended(&updates, &session, SessionState::Done);
+
+    // Remove `blutter` while idle: summary updates and ACP auto-reconnects immediately.
+    assert!(device.does(Call::SessionProject {
+        session: session.clone(),
+        project: blutter.id.clone(),
+        include: false,
+    }));
+    sessions_when(&updates, |sessions| {
+        sessions.iter().any(|known| known.id == session && known.projects == vec!["storefront"])
+    });
+
+    assert!(device.send("Check removed", &[], Some(&session), None));
+    let turn3 = answer_of(&updates, &session, "Check removed");
+    assert!(
+        turn3.contains("a session picked up again, in `storefront` with 0 more.")
+            && turn3.contains("removed repository: blutter"),
+        "expected reconnected session with 0 additional repos and removal notice: {turn3}"
+    );
+    ended(&updates, &session, SessionState::Done);
+}

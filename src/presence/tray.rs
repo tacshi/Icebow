@@ -290,6 +290,7 @@ mod tests {
                 draft: None,
                 recovery: None,
                 project_paths: Vec::new(),
+                locked_project_paths: Vec::new(),
                 id: SessionId(id.into()),
                 title: title.into(),
                 asked: None,
