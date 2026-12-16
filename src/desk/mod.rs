@@ -2,6 +2,7 @@ mod composer;
 mod hosts;
 #[cfg(target_os = "ios")]
 mod ios;
+pub(crate) mod order;
 pub(crate) mod plugins;
 mod tsnet;
 
@@ -145,6 +146,7 @@ pub(crate) struct Desk {
     shared: Shared,
     drafts: Drafts,
     settled_open: Signal<bool>,
+    thread_folds: Signal<HashMap<order::SessionKey, bool>>,
     side: Signal<bool>,
     glancing: Signal<bool>,
     searched: Signal<Option<String>>,
@@ -200,6 +202,7 @@ impl Desk {
             shared,
             drafts: shared.drafts(),
             settled_open: signal(false),
+            thread_folds: signal(HashMap::new()),
             side: signal(true),
             glancing,
             searched: signal(None),
@@ -255,6 +258,7 @@ impl Desk {
             shared,
             drafts: shared.drafts(),
             settled_open: signal(false),
+            thread_folds: signal(HashMap::new()),
             side: signal(true),
             glancing,
             searched: signal(None),
@@ -793,6 +797,10 @@ impl Desk {
         self.settled_open
     }
 
+    pub(crate) fn thread_folds(&self) -> Signal<HashMap<order::SessionKey, bool>> {
+        self.thread_folds
+    }
+
     pub(crate) fn keybindings(&self) -> Keybindings {
         self.keybindings
     }
@@ -828,15 +836,51 @@ impl Desk {
         true
     }
 
-    /// Steps to the next (`dir = 1`) or previous (`dir = -1`) active (non-settled, non-archived)
-    /// session in the inbox, falling back to settled sessions only when no active sessions exist.
+    /// Steps to the next (`dir = 1`, moving down) or previous (`dir = -1`, moving up) session in
+    /// the exact top-to-bottom order shown in the sidebar (matching active search results when
+    /// searching, or `Needs you -> Pinned -> Working (by begun) -> Done`, plus `Settled` when
+    /// expanded or when no active sessions exist, with expanded thread children inline).
     pub(crate) fn step_session(&self, dir: isize) -> bool {
         let current = untracked(|| {
             let host = self.current();
             host.open_session().map(|s| (host.place().home().clone(), s.id))
         });
+        if let Some(found) = untracked(|| self.found()) {
+            let refs: Vec<&Listed> = found.iter().collect();
+            let Some(target) = order::pick_from_ordered(&refs, current.as_ref(), dir, Listed::key) else {
+                return false;
+            };
+            self.open_on(&target.host, &target.session.id);
+            return true;
+        }
         let list = untracked(|| self.sessions());
-        let Some(target) = pick_step_session(&list, current.as_ref(), dir, |l| l.key(), |l| &l.session) else {
+        let hosts = untracked(|| self.hosts());
+        let include_settled = self.settled_open.get_untracked();
+        let folds = self.thread_folds.get_untracked();
+        let beside = untracked(|| self.stage.beside().map(|(h, id)| (h.place().home().clone(), id)));
+        let Some(target) = order::pick_step_session(
+            &list,
+            current.as_ref(),
+            dir,
+            include_settled,
+            Listed::key,
+            |l| &l.session,
+            |child_key, asker| order::resolve_asker_parent(child_key, asker, &hosts),
+            |root_key, children| {
+                if children.is_empty() {
+                    return false;
+                }
+                folds.get(root_key).copied().unwrap_or_else(|| {
+                    children.iter().any(|c| {
+                        let ck = c.key();
+                        order::needs_you(&c.session)
+                            || order::at_work(&c.session)
+                            || current.as_ref() == Some(&ck)
+                            || beside.as_ref() == Some(&ck)
+                    })
+                })
+            },
+        ) else {
             return false;
         };
         self.open_on(&target.host, &target.session.id);
@@ -944,32 +988,6 @@ fn is_quota_link(link: &str) -> bool {
     let Some(head) = link.get(..QUOTA_LINK.len()) else { return false };
     head.eq_ignore_ascii_case(QUOTA_LINK)
         && link.as_bytes().get(QUOTA_LINK.len()).is_none_or(|b| matches!(b, b'?' | b'/' | b'#'))
-}
-
-fn pick_step_session<'a, T, K: PartialEq>(
-    sessions: &'a [T],
-    current: Option<&K>,
-    dir: isize,
-    key: impl Fn(&T) -> K,
-    summary: impl Fn(&T) -> &SessionSummary,
-) -> Option<&'a T> {
-    let eligible: Vec<&T> = sessions
-        .iter()
-        .filter(|item| {
-            let s = summary(item);
-            s.role.is_none() && !s.archived
-        })
-        .collect();
-    let active: Vec<&T> = eligible.iter().copied().filter(|item| !summary(item).settled).collect();
-    let list = if active.is_empty() { eligible } else { active };
-    if list.is_empty() {
-        return None;
-    }
-    let next_idx = match current.and_then(|cur| list.iter().position(|item| key(item) == *cur)) {
-        Some(pos) => (pos as isize + dir).rem_euclid(list.len() as isize) as usize,
-        None => 0,
-    };
-    Some(list[next_idx])
 }
 
 fn non_empty_repo(project: &Project) -> Option<&str> {

@@ -580,7 +580,7 @@ pub(crate) fn remote_hud_overlay(plugin: TvRemotePlugin) -> impl IntoElement {
                                         SharedString::from("Quick Switcher / Commands / Guide")
                                     }))
                                     .child(hud_legend_row("+ / \u{2212}", || {
-                                        SharedString::from("Previous session / Next waiting (or active)")
+                                        SharedString::from("Previous / Next session")
                                     }))
                                     .child(hud_legend_row("\u{23fb} / Hold \u{23fb}", || {
                                         SharedString::from("Stop agent / Pause remote (pocket lock)")

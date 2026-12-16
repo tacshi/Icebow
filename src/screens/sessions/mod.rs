@@ -24,7 +24,7 @@ use chrome::{
 };
 use feed::open_session_link;
 use files::looked_at;
-use inbox::{desktop_inbox, inbox};
+use inbox::{desktop_inbox, inbox, step_rex_session};
 use pages::{column, pane, quiet_head};
 
 use super::{
@@ -960,9 +960,27 @@ fn screen(desk: Desk, open: Open, ways: Ways) -> impl IntoElement {
             rex::open_default(desk, target_host, ways.rex, false);
             true
         });
-        kb.register_action(ActionId::SessionNextWaiting, move || desk.open_next_waiting() || desk.step_session(1));
-        kb.register_action(ActionId::SessionNext, move || desk.step_session(1));
-        kb.register_action(ActionId::SessionPrev, move || desk.step_session(-1));
+        let step_visible_session = move |dir: isize| -> bool {
+            if untracked(|| effective_sidebar_tab(desk, ways.rex)) == rex::SidebarTab::Rex {
+                return step_rex_session(desk, ways.rex, dir);
+            }
+            if desk.step_session(dir) {
+                ways.rex.close();
+                true
+            } else {
+                false
+            }
+        };
+        kb.register_action(ActionId::SessionNextWaiting, move || {
+            if desk.open_next_waiting() || desk.step_session(1) {
+                ways.rex.close();
+                true
+            } else {
+                false
+            }
+        });
+        kb.register_action(ActionId::SessionNext, move || step_visible_session(1));
+        kb.register_action(ActionId::SessionPrev, move || step_visible_session(-1));
         kb.register_action(ActionId::SessionSettle, move || {
             if ways.rex.acknowledge_active() {
                 return true;
