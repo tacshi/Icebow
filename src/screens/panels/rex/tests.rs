@@ -2158,7 +2158,7 @@ fn split_and_floating_pane_header_actions_keep_consistent_order_and_float_contro
     assert_eq!(c.zoomed.load(Ordering::Relaxed), 1);
     assert_eq!(c.closed.load(Ordering::Relaxed), 1);
 
-    // Desktop split shell pane with can_float=false (last remaining tiled pane): omits Continue, Float disabled.
+    // Desktop split shell pane with can_float=false (last remaining tiled pane): omits Continue & Float.
     reset();
     let mut scfg = EngineConfig::new(Root::of::<DesktopSplitShellPaneHeaderBench>());
     scfg.environment.os = Os::MacOs;
@@ -2166,9 +2166,10 @@ fn split_and_floating_pane_header_actions_keep_consistent_order_and_float_contro
     let mut shell_split = Headless::start(scfg).map_err(|e| e.to_string())?;
     shell_split.wait_for("id:rex-pane-refresh-b1")?;
     assert!(shell_split.screen().layout("id:rex-pane-continue-b1")?.is_none());
-    assert!(shell_split.screen().layout("id:rex-pane-float-b1")?.is_some());
-    let _ = shell_split.press("id:rex-pane-float-b1");
-    assert_eq!(c.floated.load(Ordering::Relaxed), 0, "float disabled when only one tiled pane remains");
+    assert!(
+        shell_split.screen().layout("id:rex-pane-float-b1")?.is_none(),
+        "float button should be hidden when only one tiled pane remains"
+    );
 
     // Desktop floating pane: Continue, Refresh | Minimize, Dock (Float), Close.
     reset();
@@ -3737,7 +3738,7 @@ fn ipad_and_desktop_keep_consistent_pane_height_top_gap_tools_dock_and_minimap_a
             && (split_hdr.size.height.0 - single_hdr.size.height.0).abs() < 0.5,
         "pane titlebar geometry jumped: split={split_hdr:?}, single={single_hdr:?}"
     );
-    // Exact same trailing tools position (Y and right alignment).
+    // Exact same trailing tools vertical alignment and right edge; single-pane hides Float & Zoom.
     assert!(
         (split_close.origin.y.0 - single_close.origin.y.0).abs() < 0.5
             && ((split_close.origin.x.0 + split_close.size.width.0)
@@ -3747,10 +3748,11 @@ fn ipad_and_desktop_keep_consistent_pane_height_top_gap_tools_dock_and_minimap_a
         "trailing pane tools moved between split and single tab: split={split_close:?}, single={single_close:?}"
     );
     assert!(
-        (split_more.origin.x.0 - single_more.origin.x.0).abs() < 0.5
-            && (split_more.origin.y.0 - single_more.origin.y.0).abs() < 0.5,
-        "more menu tool moved between split and single tab: split={split_more:?}, single={single_more:?}"
+        (split_more.origin.y.0 - single_more.origin.y.0).abs() < 0.5 && single_more.origin.x.0 > split_more.origin.x.0,
+        "single-pane more menu stays aligned vertically and shifts right when Float/Zoom hide: split={split_more:?}, single={single_more:?}"
     );
+    assert!(ipad.screen().layout("id:rex-pane-float-block:blocked")?.is_none(), "single pane hides Float");
+    assert!(ipad.screen().layout("id:rex-pane-zoom-block:blocked")?.is_none(), "single pane hides Zoom");
     // Exact same bottom dock pill & `+` position (zero horizontal shift, zero `+` teleport).
     assert!(
         (split_pill.origin.x.0 - single_pill.origin.x.0).abs() < 0.5

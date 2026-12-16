@@ -262,9 +262,12 @@ pub struct SharedPaneActions {
 }
 
 /// Unified trailing pane header action controls shared by Rex and the built-in Terminal:
-/// - Tiled: `[extra?] [Split right] [Split down] [Float] [Zoom] [Close]`
-/// - Zoomed: `[extra?] [Restore split] [Close]`
-/// - Floating: `[extra?] [Minimize] [Dock] [Close]`
+/// - Tiled: `[extra?] [Split right] [Split down] [Float?] [Zoom?] [Close?]`
+/// - Zoomed: `[extra?] [Restore split] [Close?]`
+/// - Floating: `[extra?] [Minimize] [Dock] [Close?]`
+///
+/// `Float`, `Zoom`, and `Close` are omitted when inapplicable (`!can_float` / `!can_zoom` /
+/// `!can_close`) so single-pane and agent headers never show dead disabled icons.
 pub fn pane_actions_view(
     is_zoomed: impl Fn() -> bool + Copy + 'static,
     is_focused: impl Fn() -> bool + Copy + 'static,
@@ -330,23 +333,37 @@ pub fn pane_actions_view(
                             },
                         ),
                 )
-                .child(
-                    pane_header_icon_button(Icon::Close, || "Close this pane".into())
-                        .disabled(move || !can_close())
-                        .test_id(ids.close.as_ref())
-                        .on_press(move || on_close())
-                        .nav_focus_scoped_when(
-                            nav_zone,
-                            1,
-                            160,
-                            false,
-                            move || can_close_remote(),
-                            move || {
-                                on_close_remote();
-                                true
-                            },
-                        ),
-                )
+                .child(when(
+                    {
+                        let can_close = can_close.clone();
+                        move || can_close()
+                    },
+                    {
+                        let close_id = ids.close.clone();
+                        let on_close = on_close.clone();
+                        let on_close_remote = on_close_remote.clone();
+                        let can_close_remote = can_close_remote.clone();
+                        move || {
+                            let on_close = on_close.clone();
+                            let on_close_remote = on_close_remote.clone();
+                            let can_close_remote = can_close_remote.clone();
+                            pane_header_icon_button(Icon::Close, || "Close this pane".into())
+                                .test_id(close_id.as_ref())
+                                .on_press(move || on_close())
+                                .nav_focus_scoped_when(
+                                    nav_zone,
+                                    1,
+                                    160,
+                                    false,
+                                    move || can_close_remote(),
+                                    move || {
+                                        on_close_remote();
+                                        true
+                                    },
+                                )
+                        }
+                    },
+                ))
                 .into_element()
         } else if is_zoomed() {
             let on_zoom_remote = on_zoom.clone();
@@ -373,23 +390,37 @@ pub fn pane_actions_view(
                         true
                     }),
                 )
-                .child(
-                    pane_header_icon_button(Icon::Close, || "Close this pane".into())
-                        .disabled(move || !can_close())
-                        .test_id(ids.close.as_ref())
-                        .on_press(move || on_close())
-                        .nav_focus_scoped_when(
-                            nav_zone,
-                            1,
-                            160,
-                            false,
-                            move || can_close_remote(),
-                            move || {
-                                on_close_remote();
-                                true
-                            },
-                        ),
-                )
+                .child(when(
+                    {
+                        let can_close = can_close.clone();
+                        move || can_close()
+                    },
+                    {
+                        let close_id = ids.close.clone();
+                        let on_close = on_close.clone();
+                        let on_close_remote = on_close_remote.clone();
+                        let can_close_remote = can_close_remote.clone();
+                        move || {
+                            let on_close = on_close.clone();
+                            let on_close_remote = on_close_remote.clone();
+                            let can_close_remote = can_close_remote.clone();
+                            pane_header_icon_button(Icon::Close, || "Close this pane".into())
+                                .test_id(close_id.as_ref())
+                                .on_press(move || on_close())
+                                .nav_focus_scoped_when(
+                                    nav_zone,
+                                    1,
+                                    160,
+                                    false,
+                                    move || can_close_remote(),
+                                    move || {
+                                        on_close_remote();
+                                        true
+                                    },
+                                )
+                        }
+                    },
+                ))
                 .into_element()
         } else {
             let can_split_r = a.can_split.clone();
@@ -464,60 +495,102 @@ pub fn pane_actions_view(
                         },
                     ),
                 )
-                .child(
-                    pane_header_icon_button(Icon::FloatPane, || "Float pane".into())
-                        .disabled(move || !can_float())
-                        .test_id(ids.float.as_ref())
-                        .on_press(move || on_float())
-                        .nav_focus_scoped_when(
-                            nav_zone,
-                            1,
-                            140,
-                            false,
-                            move || is_focused() && can_float_remote(),
-                            move || {
-                                on_float_remote();
-                                true
-                            },
-                        ),
-                )
-                .child(
-                    pane_header_icon_button(
-                        Icon::Expand,
-                        action_tooltip(|| "Zoom this pane".into(), ActionId::StageZoomTerminal),
-                    )
-                    .disabled(move || !can_zoom())
-                    .test_id(ids.zoom.as_ref())
-                    .on_press(move || on_zoom())
-                    .nav_focus_scoped_when(
-                        nav_zone,
-                        1,
-                        150,
-                        false,
-                        move || is_focused() && can_zoom_remote(),
+                .child(when(
+                    {
+                        let can_float = can_float.clone();
+                        move || can_float()
+                    },
+                    {
+                        let float_id = ids.float.clone();
+                        let on_float = on_float.clone();
+                        let on_float_remote = on_float_remote.clone();
+                        let can_float_remote = can_float_remote.clone();
                         move || {
-                            on_zoom_remote();
-                            true
-                        },
-                    ),
-                )
-                .child(
-                    pane_header_icon_button(Icon::Close, || "Close this pane".into())
-                        .disabled(move || !can_close())
-                        .test_id(ids.close.as_ref())
-                        .on_press(move || on_close())
-                        .nav_focus_scoped_when(
-                            nav_zone,
-                            1,
-                            160,
-                            false,
-                            move || is_focused() && can_close_remote(),
-                            move || {
-                                on_close_remote();
-                                true
-                            },
-                        ),
-                )
+                            let on_float = on_float.clone();
+                            let on_float_remote = on_float_remote.clone();
+                            let can_float_remote = can_float_remote.clone();
+                            pane_header_icon_button(Icon::FloatPane, || "Float pane".into())
+                                .test_id(float_id.as_ref())
+                                .on_press(move || on_float())
+                                .nav_focus_scoped_when(
+                                    nav_zone,
+                                    1,
+                                    140,
+                                    false,
+                                    move || is_focused() && can_float_remote(),
+                                    move || {
+                                        on_float_remote();
+                                        true
+                                    },
+                                )
+                        }
+                    },
+                ))
+                .child(when(
+                    {
+                        let can_zoom = can_zoom.clone();
+                        move || can_zoom()
+                    },
+                    {
+                        let zoom_id = ids.zoom.clone();
+                        let on_zoom = on_zoom.clone();
+                        let on_zoom_remote = on_zoom_remote.clone();
+                        let can_zoom_remote = can_zoom_remote.clone();
+                        move || {
+                            let on_zoom = on_zoom.clone();
+                            let on_zoom_remote = on_zoom_remote.clone();
+                            let can_zoom_remote = can_zoom_remote.clone();
+                            pane_header_icon_button(
+                                Icon::Expand,
+                                action_tooltip(|| "Zoom this pane".into(), ActionId::StageZoomTerminal),
+                            )
+                            .test_id(zoom_id.as_ref())
+                            .on_press(move || on_zoom())
+                            .nav_focus_scoped_when(
+                                nav_zone,
+                                1,
+                                150,
+                                false,
+                                move || is_focused() && can_zoom_remote(),
+                                move || {
+                                    on_zoom_remote();
+                                    true
+                                },
+                            )
+                        }
+                    },
+                ))
+                .child(when(
+                    {
+                        let can_close = can_close.clone();
+                        move || can_close()
+                    },
+                    {
+                        let close_id = ids.close.clone();
+                        let on_close = on_close.clone();
+                        let on_close_remote = on_close_remote.clone();
+                        let can_close_remote = can_close_remote.clone();
+                        move || {
+                            let on_close = on_close.clone();
+                            let on_close_remote = on_close_remote.clone();
+                            let can_close_remote = can_close_remote.clone();
+                            pane_header_icon_button(Icon::Close, || "Close this pane".into())
+                                .test_id(close_id.as_ref())
+                                .on_press(move || on_close())
+                                .nav_focus_scoped_when(
+                                    nav_zone,
+                                    1,
+                                    160,
+                                    false,
+                                    move || is_focused() && can_close_remote(),
+                                    move || {
+                                        on_close_remote();
+                                        true
+                                    },
+                                )
+                        }
+                    },
+                ))
                 .into_element()
         }
     })

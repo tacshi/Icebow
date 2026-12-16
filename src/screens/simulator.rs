@@ -427,7 +427,7 @@ fn stage_bar(stage: Stage, simulators: Simulators) -> impl IntoElement {
                 true
             },
         ))
-        .child(tool(Icon::Shrink, "Back to a window").on_press(move || stage.toggle_full()).nav_focus_scoped(
+        .child(tool(Icon::StageDock, "Back to a window").on_press(move || stage.toggle_full()).nav_focus_scoped(
             NavZone::Stage,
             0,
             440,

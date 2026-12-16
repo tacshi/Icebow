@@ -72,6 +72,8 @@ pub enum Icon {
     Quote,
     Expand,
     Shrink,
+    StageExpand,
+    StageDock,
     FitScreen,
     Fork,
     Rewind,
@@ -296,6 +298,12 @@ impl Icon {
             Icon::Expand => r#"<path d="M15 3h6v6"/><path d="M9 21H3v-6"/><path d="m21 3-7 7"/><path d="m3 21 7-7"/>"#,
             Icon::Shrink => {
                 r#"<path d="M4 14h6v6"/><path d="M20 10h-6V4"/><path d="m14 10 7-7"/><path d="m3 21 7-7"/>"#
+            }
+            Icon::StageExpand => {
+                r#"<rect width="18" height="16" x="3" y="4" rx="2"/><path d="M9 4v16"/><path d="m16 9-3 3 3 3"/>"#
+            }
+            Icon::StageDock => {
+                r#"<rect width="18" height="16" x="3" y="4" rx="2"/><path d="M9 4v16"/><path d="m13 9 3 3-3 3"/>"#
             }
             Icon::FitScreen => {
                 r#"<path d="M8 3H5a2 2 0 0 0-2 2v3"/><path d="M21 8V5a2 2 0 0 0-2-2h-3"/><path d="M3 16v3a2 2 0 0 0 2 2h3"/><path d="M16 21h3a2 2 0 0 0 2-2v-3"/>"#
@@ -575,5 +583,14 @@ mod tests {
         assert!(alpha_at(18, 18) > 200, "corner plus center must be opaque");
         assert!(alpha_at(16, 18) > 150, "corner plus horizontal arm must be opaque");
         assert!(alpha_at(18, 16) > 150, "corner plus vertical arm must be opaque");
+    }
+
+    #[test]
+    fn stage_dock_icons_parse_as_valid_vector_drawings() {
+        for glyph in [Icon::StageExpand, Icon::StageDock] {
+            let markup = glyph.bar_symbol();
+            let drawing = nsh_core::svg::drawing(&markup).expect("valid Stage dock vector drawing");
+            assert!(!drawing.ops.is_empty(), "{glyph:?} should draw vector ops");
+        }
     }
 }

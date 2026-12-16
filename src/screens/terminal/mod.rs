@@ -816,27 +816,32 @@ fn tools_bar(desk: Desk, active_host: Memo<Host>, visit: Rc<dyn Fn(&SessionId)>)
         if host == desk.current() { host.shell_start() } else { Start::default() }
     };
     if !is_desktop() {
-        let more_menu = dynamic(move || {
-            let host = active_host.get();
-            untracked(|| {
-                let shells = host.shells();
-                let trigger = view()
-                    .size(px(36.0))
-                    .items_center()
-                    .justify_center()
-                    .rounded(|| corner(Corner::Small))
-                    .text_color(|| theme().muted_foreground)
-                    .child(icon_of(|| Icon::More, 18.0));
-                system_menu(
-                    || "Terminal actions".into(),
-                    move || vec![MenuButtonItem::section("Terminal", mobile_terminal_action_items(shells))],
-                    move |picked| handle_mobile_terminal_action(shells, start(), picked),
-                    trigger,
-                )
-                .test_id("terminal-more-actions")
-                .into_element()
-            })
-        });
+        let more_menu = when(
+            move || !panes(),
+            move || {
+                dynamic(move || {
+                    let host = active_host.get();
+                    untracked(|| {
+                        let shells = host.shells();
+                        let trigger = view()
+                            .size(px(36.0))
+                            .items_center()
+                            .justify_center()
+                            .rounded(|| corner(Corner::Small))
+                            .text_color(|| theme().muted_foreground)
+                            .child(icon_of(|| Icon::More, 18.0));
+                        system_menu(
+                            || "Terminal actions".into(),
+                            move || vec![MenuButtonItem::section("Terminal", mobile_terminal_action_items(shells))],
+                            move |picked| handle_mobile_terminal_action(shells, start(), picked),
+                            trigger,
+                        )
+                        .test_id("terminal-more-actions")
+                        .into_element()
+                    })
+                })
+            },
+        );
         let tablet_add = when(panes, move || {
             sized_icon_button(Icon::Plus, 18.0, 36.0, 4.0, || "New shell".into())
                 .test_id("terminal-tab-add")

@@ -464,9 +464,9 @@ fn desktop_terminal_aligns_with_rex_border_gap_pane_header_and_floating_panes() 
     cfg.viewport = Size::new(Points(800.0), Points(500.0));
     let mut app = Headless::start(cfg).map_err(|e| e.to_string())?;
 
-    // 1. Single pane keeps Rex's 3pt outer border gap and unified 30pt pane header with all
-    //    controls in exact Rex order (`Split right`, `Split down`, `Float`, `Zoom`, `Close`),
-    //    while the Stage top bar omits duplicate Split buttons.
+    // 1. Single pane keeps Rex's 3pt outer border gap and unified 30pt pane header, showing only
+    //    applicable actions (`Split right`, `Split down`) and omitting Float, Zoom, and redundant
+    //    Close until the tab has multiple panes, while the Stage top bar omits duplicate splits.
     app.wait_for("id:terminal-split-stage")?;
     app.wait_for("id:terminal-split-pane-1")?;
     app.wait_for("id:terminal-pane-header-1")?;
@@ -509,15 +509,22 @@ fn desktop_terminal_aligns_with_rex_border_gap_pane_header_and_floating_panes() 
 
     let sr_b = app.screen().layout("id:terminal-pane-split-right-1")?.ok_or("missing split-right")?.bounds;
     let sd_b = app.screen().layout("id:terminal-pane-split-down-1")?.ok_or("missing split-down")?.bounds;
-    let fl_b = app.screen().layout("id:terminal-pane-float-1")?.ok_or("missing float")?.bounds;
-    let zm_b = app.screen().layout("id:terminal-pane-zoom-1")?.ok_or("missing zoom")?.bounds;
-    let cl_b = app.screen().layout("id:terminal-pane-close-1")?.ok_or("missing close")?.bounds;
     assert!(sr_b.origin.x.0 + sr_b.size.width.0 <= sd_b.origin.x.0 + 0.5, "Split right precedes Split down");
-    assert!(sd_b.origin.x.0 + sd_b.size.width.0 <= fl_b.origin.x.0 + 0.5, "Split down precedes Float");
-    assert!(fl_b.origin.x.0 + fl_b.size.width.0 <= zm_b.origin.x.0 + 0.5, "Float precedes Zoom");
-    assert!(zm_b.origin.x.0 + zm_b.size.width.0 <= cl_b.origin.x.0 + 0.5, "Zoom precedes Close");
+    assert!(
+        app.screen().layout("id:terminal-pane-float-1")?.is_none(),
+        "single pane must hide Float instead of showing a disabled icon"
+    );
+    assert!(
+        app.screen().layout("id:terminal-pane-zoom-1")?.is_none(),
+        "single pane must hide Zoom instead of showing a disabled icon"
+    );
+    assert!(
+        app.screen().layout("id:terminal-pane-close-1")?.is_none(),
+        "single pane must hide redundant pane Close beneath the Stage close button"
+    );
 
-    // 2. Clicking Split right splits into 2 tiled cards separated by a 6pt gutter + draggable divider.
+    // 2. Clicking Split right splits into 2 tiled cards separated by a 6pt gutter + draggable
+    //    divider and reveals Float, Zoom, and Close in exact Rex order.
     app.press("id:terminal-pane-split-right-1")?;
     app.wait_for("id:terminal-split-pane-2")?;
     app.wait_for("id:terminal-split-divider")?;
@@ -525,6 +532,16 @@ fn desktop_terminal_aligns_with_rex_border_gap_pane_header_and_floating_panes() 
     let p2 = app.screen().layout("id:terminal-split-pane-2")?.ok_or("missing split pane 2")?.bounds;
     let gap = p2.origin.x.0 - (p1.origin.x.0 + p1.size.width.0);
     assert!((gap - SPLIT_GUTTER).abs() < 1.0, "split panes must keep Rex's 6pt gutter: gap={gap}");
+
+    let sr2_b = app.screen().layout("id:terminal-pane-split-right-2")?.ok_or("missing split-right 2")?.bounds;
+    let sd2_b = app.screen().layout("id:terminal-pane-split-down-2")?.ok_or("missing split-down 2")?.bounds;
+    let fl2_b = app.screen().layout("id:terminal-pane-float-2")?.ok_or("missing float 2")?.bounds;
+    let zm2_b = app.screen().layout("id:terminal-pane-zoom-2")?.ok_or("missing zoom 2")?.bounds;
+    let cl2_b = app.screen().layout("id:terminal-pane-close-2")?.ok_or("missing close 2")?.bounds;
+    assert!(sr2_b.origin.x.0 + sr2_b.size.width.0 <= sd2_b.origin.x.0 + 0.5, "Split right precedes Split down");
+    assert!(sd2_b.origin.x.0 + sd2_b.size.width.0 <= fl2_b.origin.x.0 + 0.5, "Split down precedes Float");
+    assert!(fl2_b.origin.x.0 + fl2_b.size.width.0 <= zm2_b.origin.x.0 + 0.5, "Float precedes Zoom");
+    assert!(zm2_b.origin.x.0 + zm2_b.size.width.0 <= cl2_b.origin.x.0 + 0.5, "Zoom precedes Close");
 
     // 3. Zooming pane 2 fills the stage while preserving the 3pt outer gap, then restores.
     app.press("id:terminal-pane-zoom-2")?;
@@ -539,11 +556,14 @@ fn desktop_terminal_aligns_with_rex_border_gap_pane_header_and_floating_panes() 
     app.press("id:terminal-pane-zoom-restore")?;
     app.wait_for("id:terminal-split-divider")?;
 
-    // 4. Floating pane 2 detaches it into a floating overlay card with Minimize + Dock controls.
+    // 4. Floating pane 2 detaches it into a floating overlay card with Minimize + Dock controls,
+    //    while the sole remaining tiled pane (pane 1) hides Float & Zoom.
     app.press("id:terminal-pane-float-2")?;
     app.wait_for("id:terminal-floating-pane-2")?;
     app.wait_for("id:terminal-pane-minimize-2")?;
     assert_eq!(app.screen().count("id:terminal-split-divider")?, 0, "1 remaining tiled pane has no dividers");
+    assert!(app.screen().layout("id:terminal-pane-float-1")?.is_none(), "sole remaining tiled pane hides Float");
+    assert!(app.screen().layout("id:terminal-pane-zoom-1")?.is_none(), "sole remaining tiled pane hides Zoom");
     let float_b = app.screen().layout("id:terminal-floating-pane-2")?.ok_or("missing floating pane 2")?.bounds;
     assert!(
         float_b.origin.x.0 > stage_b.origin.x.0 + 40.0 && float_b.origin.y.0 > stage_b.origin.y.0 + 20.0,
@@ -563,5 +583,25 @@ fn desktop_terminal_aligns_with_rex_border_gap_pane_header_and_floating_panes() 
     app.wait_for("id:terminal-split-pane-2")?;
     app.wait_for("id:terminal-split-divider")?;
     assert_eq!(app.screen().count("id:terminal-floating-pane-2")?, 0);
+    drop(app);
+
+    // 7. Tablet/iPad omits the duplicate top-bar `•••` menu and hides inapplicable single-pane
+    //    Float / Zoom / Close icons while keeping `+` and 1-tap pane split buttons.
+    let mut tcfg = EngineConfig::new(Root::of::<TerminalRexParityBench>());
+    tcfg.environment.os = Os::Ios;
+    tcfg.environment.idiom = nsh_core::platform::Idiom::Pad;
+    tcfg.viewport = Size::new(Points(1024.0), Points(720.0));
+    let mut tablet = Headless::start(tcfg).map_err(|e| e.to_string())?;
+    tablet.wait_for("id:terminal-split-pane-1")?;
+    tablet.wait_for("id:terminal-tab-add")?;
+    tablet.wait_for("id:terminal-pane-split-right-1")?;
+    tablet.wait_for("id:terminal-pane-split-down-1")?;
+    assert!(
+        tablet.screen().layout("id:terminal-more-actions")?.is_none(),
+        "tablet Stage header must not duplicate the shell picker & pane split controls with •••"
+    );
+    assert!(tablet.screen().layout("id:terminal-pane-float-1")?.is_none(), "tablet 1-pane hides Float");
+    assert!(tablet.screen().layout("id:terminal-pane-zoom-1")?.is_none(), "tablet 1-pane hides Zoom");
+    assert!(tablet.screen().layout("id:terminal-pane-close-1")?.is_none(), "tablet 1-pane hides redundant Close");
     Ok(())
 }
