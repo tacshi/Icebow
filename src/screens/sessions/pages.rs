@@ -355,6 +355,7 @@ pub(super) fn column(
                         rex::main_view(desk, rex_open),
                     )
                     .pop_on_back(move || !is_desktop() && !stage.is_open())
+                    .pop_on_swipe(move || !is_desktop() && !stage.is_open() && !rex_open.has_prev_pane())
                     .on_back_press(collapse_sheet),
                 )
             }

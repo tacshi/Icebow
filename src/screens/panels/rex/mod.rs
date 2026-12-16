@@ -622,6 +622,22 @@ impl Open {
         })
     }
 
+    /// Whether the currently open Rex pane has a preceding (left) pane in its session.
+    /// Used on phone `nav_stack` pages to disable swipe-back while a left pane exists so
+    /// swiping rightward switches to that pane instead of popping back to the list.
+    pub(in crate::screens) fn has_prev_pane(self) -> bool {
+        let Some((host, target)) = self.picked() else {
+            return false;
+        };
+        host.rex_list().with(|list| {
+            let Some(list) = list.as_ref() else {
+                return false;
+            };
+            let panes = session_panes(list, &target.host_id, &target.host_label, &target.session_id);
+            panes.iter().position(|p| p.target.block_id == target.block_id).is_some_and(|idx| idx > 0)
+        })
+    }
+
     #[cfg(test)]
     pub(in crate::screens) fn is_creating(self) -> bool {
         self.active.with(|cur| matches!(cur, Some(ActiveRex::Creating { .. })))
