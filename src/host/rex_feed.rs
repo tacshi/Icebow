@@ -658,6 +658,17 @@ impl RexTerminalFeed {
         self.pane_for(key).filter(|p| p.watched).and_then(PaneFeed::viewport_size)
     }
 
+    /// Writes `bytes` straight into the mounted terminal of `key` (test fixtures).
+    #[cfg(test)]
+    pub(crate) fn test_write(&self, key: &RexKey, bytes: &[u8]) -> bool {
+        let Some(api) = self.pane_for(key).and_then(|p| p.mounted.as_ref()).and_then(|m| m.view.api::<TerminalApi>())
+        else {
+            return false;
+        };
+        api.write_bytes(bytes);
+        true
+    }
+
     /// Returns the measured viewport size of the active focused pane.
     #[cfg(test)]
     pub(crate) fn viewport_size_for_target(&self) -> Option<(u16, u16)> {

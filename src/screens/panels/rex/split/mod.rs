@@ -553,6 +553,22 @@ fn rex_split_pane(
             host.rex_terminal_sized_with_claim(mount_id, &flush_key, cols, rows, can_claim_pane());
         }
     });
+    // While a divider, floating edge or the Stage is being dragged, the terminal keeps the size
+    // it had when the drag began and the pane clips it: its grid only re-fits on release anyway,
+    // and otherwise every frame of the drag re-lays out and re-frames each of its rows (thousands
+    // of native views with a long scrollback), which is what made resizing Rex panes lag.
+    let body_size: Rc<Cell<Option<(f32, f32)>>> = Rc::new(Cell::new(None));
+    let frozen_size = signal(Option::<(f32, f32)>::None);
+    {
+        let body_size = body_size.clone();
+        effect(move || {
+            let resizing = stage_drag.active() || stage.is_resizing();
+            let next = if resizing { frozen_size.get_untracked().or_else(|| body_size.get()) } else { None };
+            if frozen_size.get_untracked() != next {
+                frozen_size.set(next);
+            }
+        });
+    }
     let pad_x = if is_desktop() { 14.0 } else { 8.0 };
     let pad_y = if is_desktop() { 8.0 } else { 6.0 };
     let focused_test_id = format!("rex-terminal-{}", block_id);
@@ -567,9 +583,11 @@ fn rex_split_pane(
         .cursor_class("bg-foreground/60")
         .accessibility_label("Rex terminal")
         .test_id(&focused_test_id)
-        .flex_1()
-        .min_w(px(0.0))
-        .min_h(px(0.0))
+        .absolute()
+        .top_0()
+        .left_0()
+        .w(move || frozen_size.get().map_or(Length::from(relative(1.0)), |(w, _)| Length::from(px(w))))
+        .h(move || frozen_size.get().map_or(Length::from(relative(1.0)), |(_, h)| Length::from(px(h))))
         .px(px(pad_x))
         .py(px(pad_y))
         .on_data(move |data: &SharedString| {
@@ -1376,6 +1394,7 @@ fn rex_split_pane(
                 .min_w(px(0.0))
                 .min_h(px(0.0))
                 .overflow_hidden()
+                .on_layout(move |b: &Bounds<Points>| body_size.set(Some((b.size.width.0, b.size.height.0))))
                 .selectable(true)
                 .focusable(false)
                 .on_press(move |_: &PressEvent| pane_focus_press(true))
