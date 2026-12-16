@@ -113,25 +113,32 @@ fn segmented_text_bar(
             .on_change(move |index: &u32| keys.get(*index as usize).copied().into_iter().for_each(on_choose));
         return if fill { control.w_full().into_element() } else { control.into_element() };
     }
-    let seg_h = if compact && is_desktop() { 24.0 } else { tokens::control() - 6.0 };
-    let text_step = if compact { Type::Micro } else { Type::Step };
+    let seg_h = if compact { if is_desktop() { 24.0 } else { 28.0 } } else { tokens::control() - 6.0 };
+    let text_step = if compact { if is_desktop() { Type::Micro } else { Type::Meta } } else { Type::Step };
     let pad = if compact { 2.0 } else { 3.0 };
+    let tab_hit_slop = (!is_desktop()).then(|| {
+        let reach_y = ((tokens::touch_target() - seg_h) / 2.0).max(0.0);
+        EdgeInsets { top: px(reach_y), right: px(0.0), bottom: px(reach_y), left: px(0.0) }
+    });
+    let tab_min_w = if !is_desktop() && !fill { tokens::touch_target() } else { 0.0 };
     let way = move |(key, glyph, says): (&'static str, Option<Icon>, &'static str)| {
         let on = move || chosen() == key;
         tab()
             .selected(on)
             .on_press(move || on_choose(key))
             .flex_row()
-            .min_w(px(0.0))
+            .min_w(px(tab_min_w))
             .flex_shrink(1.0)
             .when(fill, |t| t.flex_grow(1.0))
             .items_center()
             .justify_center()
             .gap_1p5()
             .h(px(seg_h))
-            .when(compact, |t| t.px_2())
+            .when(compact && is_desktop(), |t| t.px_2())
+            .when(compact && !is_desktop(), |t| t.px_3())
             .when(!compact, |t| t.px_2p5())
             .rounded(|| tokens::corner(Corner::Small))
+            .when(tab_hit_slop.is_some(), |t| t.hit_slop(tab_hit_slop.unwrap()))
             .text_color(|| theme().muted_foreground)
             .transition_all()
             .duration(motion::INSTANT)
@@ -158,7 +165,7 @@ fn segmented_text_bar(
         .accessibility_label(name)
         .flex_row()
         .max_w(relative(1.0))
-        .overflow_hidden()
+        .when(tab_hit_slop.is_none(), |t| t.overflow_hidden())
         .when(!fill, |t| t.self_start())
         .when(fill, |t| t.self_stretch())
         .gap_0p5()
