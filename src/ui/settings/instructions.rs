@@ -3,7 +3,7 @@
 
 use std::rc::Rc;
 
-use alton_proto::Instruction;
+use icebow_proto::Instruction;
 use nsh_base::{MenuButtonItem, PopoverEvent, popover, theme};
 use nsh_core::prelude::*;
 
@@ -25,7 +25,7 @@ use crate::{
 
 /// Scope and word count shown on the compact second line of an instruction row.
 fn piece_meta(piece: &Instruction) -> SharedString {
-    let words = piece.yours.as_deref().unwrap_or(&piece.altons).split_whitespace().count();
+    let words = piece.yours.as_deref().unwrap_or(&piece.icebows).split_whitespace().count();
     let count = if words == 1 { "1 word".to_owned() } else { format!("{words} words") };
     if piece.goes_to.is_empty() {
         SharedString::from(count)
@@ -34,7 +34,7 @@ fn piece_meta(piece: &Instruction) -> SharedString {
     }
 }
 
-/// The pieces of what Alton tells agents that the person may change, as a compact foldable list:
+/// The pieces of what Icebow tells agents that the person may change, as a compact foldable list:
 /// each row toggles with a switch (matching Agents) and unfolds to edit or remove the template.
 /// Removed templates can be restored from a menu below the list.
 pub fn habits(
@@ -143,7 +143,7 @@ fn habit(
         .hover(|s| s.bg(|| theme().muted.opacity(0.45)))
         .child(fold)
         .child(switch);
-    let kept = text(|piece| piece.yours.clone().unwrap_or_else(|| piece.altons.clone()));
+    let kept = text(|piece| piece.yours.clone().unwrap_or_else(|| piece.icebows.clone()));
     let details = when(
         move || opened.get(),
         move || {
@@ -157,11 +157,11 @@ fn habit(
                         .rounded(|| tokens::corner(Corner::Medium))
                         .bg(|| tokens::ink(Ink::AttentionWash))
                         .child(label(
-                            "Alton\u{2019}s own words for this changed since you put yours in their place. They now say:",
+                            "Icebow\u{2019}s own words for this changed since you put yours in their place. They now say:",
                             Type::Step,
                         ))
                         .child(
-                            label(text(|piece| piece.altons.clone()), Type::Step)
+                            label(text(|piece| piece.icebows.clone()), Type::Step)
                                 .text_pretty()
                                 .text_color(|| theme().muted_foreground),
                         )
@@ -177,7 +177,7 @@ fn habit(
                         )
                 },
             );
-            let altons = text(|piece| piece.altons.clone());
+            let icebows = text(|piece| piece.icebows.clone());
             let delete = row_button("Delete", true)
                 .on_press(move || {
                     open.set(None);
@@ -191,7 +191,7 @@ fn habit(
             let words = kept_words_with(
                 name.clone(),
                 kept,
-                altons,
+                icebows,
                 "Empty turns it off.",
                 move |words| on_keep(&id.get(), words),
                 delete,
@@ -362,7 +362,7 @@ fn restore_templates(
     .into_element()
 }
 
-/// The pieces of what Alton tells agents that say how Alton works, in Alton's words, folded
+/// The pieces of what Icebow tells agents that say how Icebow works, in Icebow's words, folded
 /// until opened.
 pub fn workings(all: impl Fn() -> Vec<Instruction> + Copy + 'static) -> View {
     let open: Signal<Option<String>> = signal(None);
@@ -412,7 +412,7 @@ pub fn workings(all: impl Fn() -> Vec<Instruction> + Copy + 'static) -> View {
             move || opened.get(),
             move || {
                 view().pl(px(34.0)).pr_2p5().pb_3().pt_0p5().child(
-                    label(move || SharedString::from(piece.with(|piece| piece.altons.clone())), Type::Step)
+                    label(move || SharedString::from(piece.with(|piece| piece.icebows.clone())), Type::Step)
                         .text_pretty()
                         .text_color(|| theme().muted_foreground),
                 )

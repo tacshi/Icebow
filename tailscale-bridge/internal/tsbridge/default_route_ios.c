@@ -5,20 +5,20 @@
 #include <stdbool.h>
 #include <string.h>
 
-extern void altonTsnetOnPathUpdate(const char *ifName, int satisfied);
+extern void icebowTsnetOnPathUpdate(const char *ifName, int satisfied);
 
-static nw_path_monitor_t alton_path_monitor = NULL;
+static nw_path_monitor_t icebow_path_monitor = NULL;
 
-void alton_tsnet_start_path_monitor(void) {
-	if (alton_path_monitor != NULL) {
+void icebow_tsnet_start_path_monitor(void) {
+	if (icebow_path_monitor != NULL) {
 		return;
 	}
-	dispatch_queue_t q = dispatch_queue_create("alton.tsnet.netmon", DISPATCH_QUEUE_SERIAL);
+	dispatch_queue_t q = dispatch_queue_create("icebow.tsnet.netmon", DISPATCH_QUEUE_SERIAL);
 	nw_path_monitor_t mon = nw_path_monitor_create();
 	if (mon == NULL || q == NULL) {
 		return;
 	}
-	alton_path_monitor = mon;
+	icebow_path_monitor = mon;
 	nw_path_monitor_set_queue(mon, q);
 	nw_path_monitor_set_update_handler(mon, ^(nw_path_t path) {
 		nw_path_status_t st = nw_path_get_status(path);
@@ -40,7 +40,7 @@ void alton_tsnet_start_path_monitor(void) {
 				return true;
 			});
 		}
-		altonTsnetOnPathUpdate(chosen, satisfied);
+		icebowTsnetOnPathUpdate(chosen, satisfied);
 	});
 	nw_path_monitor_start(mon);
 }

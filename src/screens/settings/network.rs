@@ -3,7 +3,7 @@
 
 use std::{rc::Rc, time::Duration};
 
-use alton_proto::{
+use icebow_proto::{
     DEFAULT_REX_PORT, EmbeddedTailscaleState, EmbeddedTailscaleStatus, HostSettings, ProxyMode, ProxySettings,
     RexHostState, RexHostStatus, TailscaleLoginRequest, TailscalePeer, TailscaleStatus,
 };
@@ -59,12 +59,12 @@ pub(super) fn reach_ways(owning: bool, tailscale: &TailscaleStatus) -> Vec<Way> 
         act: SharedString::default(),
     };
     let own =
-        if owning { "Its address, as alton-relay prints it:" } else { "A relay you run yourself, with alton-relay." };
+        if owning { "Its address, as icebow-relay prints it:" } else { "A relay you run yourself, with icebow-relay." };
     let emb = tailscale.embedded.as_ref();
     let (ts_about, ts_says) = if let Some(emb) = emb.filter(|e| e.enabled) {
         match emb.state {
             EmbeddedTailscaleState::Running => (
-                "No public relays. Devices on your tailnet reach this computer through Alton\u{2019}s built-in \
+                "No public relays. Devices on your tailnet reach this computer through Icebow\u{2019}s built-in \
                  Tailscale node without the Tailscale app.",
                 format_tailscale_endpoints(&["Built-in", "Connected"], &emb.ips, emb.dns_name.as_deref()),
             ),
@@ -78,7 +78,7 @@ pub(super) fn reach_ways(owning: bool, tailscale: &TailscaleStatus) -> Vec<Way> 
                 "Built-in \u{00b7} Approval needed".to_owned(),
             ),
             EmbeddedTailscaleState::Starting => (
-                "No public relays. Starting Alton\u{2019}s built-in Tailscale node.",
+                "No public relays. Starting Icebow\u{2019}s built-in Tailscale node.",
                 "Built-in \u{00b7} Starting\u{2026}".to_owned(),
             ),
             EmbeddedTailscaleState::Error => {
@@ -224,7 +224,7 @@ pub(super) fn proxy_about(mode: ProxyMode, has_local_host: bool) -> &'static str
 pub(super) fn proxy_status(
     mode: ProxyMode,
     saved: &ProxySettings,
-    system_proxy: &alton_link::SystemProxy,
+    system_proxy: &icebow_link::SystemProxy,
 ) -> (bool, String) {
     match mode {
         ProxyMode::System => match system_proxy.primary_display() {
@@ -365,11 +365,11 @@ fn embedded_tailscale_panel(
         let control_url = draft_control_url.get_untracked();
         let hostname = draft_hostname.get_untracked();
         if edited_adv {
-            if let Err(err) = alton_link::validate_tsnet_control_url(&control_url) {
+            if let Err(err) = icebow_link::validate_tsnet_control_url(&control_url) {
                 validation_error.set(Some(format!("{err:#}")));
                 return;
             }
-            if let Err(err) = alton_link::validate_tsnet_hostname(&hostname) {
+            if let Err(err) = icebow_link::validate_tsnet_hostname(&hostname) {
                 validation_error.set(Some(format!("{err:#}")));
                 return;
             }
@@ -691,7 +691,7 @@ fn embedded_tailscale_panel(
                 "Control server URL",
                 false,
             );
-            let host_input = make_input(draft_hostname, "alton-my-mac (optional)", "Node hostname", false);
+            let host_input = make_input(draft_hostname, "icebow-my-mac (optional)", "Node hostname", false);
 
             view().child(rule()).child(
                 view()
@@ -841,7 +841,7 @@ fn reachability_group(own: Host) -> impl IntoElement {
     };
     let built_in_ts = when(show_built_in, move || {
         view().child(rule()).child(embedded_tailscale_panel(
-            "Join your tailnet inside Alton without installing the Tailscale app or conflicting with other VPNs.",
+            "Join your tailnet inside Icebow without installing the Tailscale app or conflicting with other VPNs.",
             move || tailscale().embedded.unwrap_or_default(),
             move || tailscale().running,
             move |req| {
@@ -879,7 +879,7 @@ fn client_tailscale_group(desk: Desk) -> impl IntoElement {
     let system_running = signal(false);
     if is_desktop() {
         drop(spawn(async move {
-            if let Some(st) = crate::host::off_thread(|| alton_link::detect_tailscale(&[])).await {
+            if let Some(st) = crate::host::off_thread(|| icebow_link::detect_tailscale(&[])).await {
                 system_running.set(st.running);
             }
         }));
@@ -888,7 +888,7 @@ fn client_tailscale_group(desk: Desk) -> impl IntoElement {
     let about = if is_desktop() {
         "Connect this computer to your tailnet without installing the Tailscale app."
     } else {
-        "Connect this device to your tailnet inside Alton without installing the Tailscale app or conflicting with other VPNs."
+        "Connect this device to your tailnet inside Icebow without installing the Tailscale app or conflicting with other VPNs."
     };
     group_of(
         heading,
@@ -914,7 +914,7 @@ fn previews_group(desk: Desk, own: Option<Host>) -> Option<impl IntoElement> {
         let allow_tunnels = move || own.settings().is_some_and(|settings| settings.allow_tunnels);
         setting(
             "Allow paired computers to preview here",
-            "Share local dev servers running here (like localhost:3000) over Alton\u{2019}s encrypted link. Ports 1024+ only.",
+            "Share local dev servers running here (like localhost:3000) over Icebow\u{2019}s encrypted link. Ports 1024+ only.",
             toggle(
                 "Allow localhost previews",
                 allow_tunnels,
@@ -926,7 +926,7 @@ fn previews_group(desk: Desk, own: Option<Host>) -> Option<impl IntoElement> {
     let outgoing = has_outgoing.then(|| {
         setting(
             "Preview remote servers locally",
-            "Tunnel localhost URLs from paired computers over Alton\u{2019}s link into this browser.",
+            "Tunnel localhost URLs from paired computers over Icebow\u{2019}s link into this browser.",
             toggle(
                 "Preview remote servers locally",
                 move || prefs.preview_tunnels(),
@@ -984,7 +984,7 @@ pub(super) fn proxy_group(desk: Desk) -> impl IntoElement {
     let draft_url = signal(initial.url.clone());
     let draft_no_proxy = signal(initial.no_proxy.clone());
     let save_error = signal(Option::<String>::None);
-    let system_proxy = signal(alton_link::detect_system_proxy());
+    let system_proxy = signal(icebow_link::detect_system_proxy());
 
     let last_saved = stored(initial);
     effect(move || {
@@ -1023,8 +1023,8 @@ pub(super) fn proxy_group(desk: Desk) -> impl IntoElement {
             ProxyMode::System | ProxyMode::None => {
                 editing_custom.set(false);
                 if mode == ProxyMode::System {
-                    alton_link::invalidate_system_proxy_cache();
-                    system_proxy.set(alton_link::detect_system_proxy());
+                    icebow_link::invalidate_system_proxy_cache();
+                    system_proxy.set(icebow_link::detect_system_proxy());
                 }
                 let next = ProxySettings { mode, ..current };
                 if let Err(err) = save_proxy_settings(desk, next) {
@@ -1238,7 +1238,7 @@ pub(super) fn rex_host_status_line(rex: &RexHostStatus, tsnet_running: bool) -> 
     if !rex.enabled {
         return (false, "Paused".to_owned());
     }
-    if !tsnet_running && alton_proto::rex_host_requires_tailscale(&rex.host) {
+    if !tsnet_running && icebow_proto::rex_host_requires_tailscale(&rex.host) {
         return (false, "Waiting for built-in Tailscale".to_owned());
     }
     match rex.state {
@@ -1248,7 +1248,7 @@ pub(super) fn rex_host_status_line(rex: &RexHostStatus, tsnet_running: bool) -> 
                 1 => "1 session".to_owned(),
                 n => format!("{n} sessions"),
             };
-            let client = rex.client_label.as_deref().unwrap_or("alton");
+            let client = rex.client_label.as_deref().unwrap_or("icebow");
             (true, format!("Connected \u{00b7} {sessions} \u{00b7} rex -C {client}"))
         }
         RexHostState::Connecting => (false, "Connecting\u{2026}".to_owned()),
@@ -1301,8 +1301,8 @@ pub(super) fn rex_peer_suggestions(
 pub(super) fn rex_mcp_config_snippet(client_label: &str) -> String {
     serde_json::json!({
         "mcpServers": {
-            "alton": {
-                "command": "altond",
+            "icebow": {
+                "command": "icebowd",
                 "args": ["rex", "mcp", "--client", client_label]
             }
         }
@@ -1595,7 +1595,7 @@ fn rex_group(desk: Desk, own: Host) -> impl IntoElement {
         }
         let ts_on = tsnet_running();
         let connected = hosts.iter().filter(|h| h.enabled && h.state == RexHostState::Connected).count();
-        let all_need_ts = !hosts.is_empty() && hosts.iter().all(|h| alton_proto::rex_host_requires_tailscale(&h.host));
+        let all_need_ts = !hosts.is_empty() && hosts.iter().all(|h| icebow_proto::rex_host_requires_tailscale(&h.host));
         if connected > 0 {
             (true, format!("{connected} of {} connected", hosts.len()))
         } else if !ts_on && (hosts.is_empty() || all_need_ts) {
@@ -1673,9 +1673,9 @@ fn rex_group(desk: Desk, own: Host) -> impl IntoElement {
         setting_with_status(
             "Rex servers",
             if remote_host {
-                "Connect through this computer\u{2019}s built-in Tailscale for two-way Alton \u{2194} Rex messaging."
+                "Connect through this computer\u{2019}s built-in Tailscale for two-way Icebow \u{2194} Rex messaging."
             } else {
-                "Connect over built-in Tailscale for two-way Alton \u{2194} Rex messaging."
+                "Connect over built-in Tailscale for two-way Icebow \u{2194} Rex messaging."
             },
             move || header_status().0,
             move || SharedString::from(header_status().1),
@@ -1948,7 +1948,7 @@ fn rex_group(desk: Desk, own: Host) -> impl IntoElement {
             let title = host_item.label.clone();
             let notify_toggle_label = format!("Phone alerts for {title}");
             let connected_label = (enabled && host_item.state == RexHostState::Connected)
-                .then(|| host_item.client_label.clone().unwrap_or_else(|| "alton".to_owned()));
+                .then(|| host_item.client_label.clone().unwrap_or_else(|| "icebow".to_owned()));
             let cli_command = connected_label.as_ref().map(|label| format!("rex -C {label} actions"));
             let mcp_config = connected_label.as_deref().map(rex_mcp_config_snippet);
             let controls = rex_server_menu(

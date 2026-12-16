@@ -1,6 +1,6 @@
 use std::{rc::Rc, time::Duration};
 
-use alton_proto::{Simulator, SimulatorButton, SimulatorId, System};
+use icebow_proto::{Simulator, SimulatorButton, SimulatorId, System};
 use nsh_base::{MenuButtonItem, PopoverEvent, popover, theme};
 use nsh_core::prelude::*;
 

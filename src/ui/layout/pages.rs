@@ -100,8 +100,8 @@ impl PageBar {
             let visible_trail = trail_for_budget.iter().filter(|button| button.visible()).count();
             bar_title_max_width(bar_width, visible_trail)
         });
-        // The bar is Alton's own background: under it, the system's would
-        // show its own white, not the page's. Its title takes Alton's ink:
+        // The bar is Icebow's own background: under it, the system's would
+        // show its own white, not the page's. Its title takes Icebow's ink:
         // Android's own follows the system theme, black on a dark page.
         let page = page
             .header_visible(move || !squeezed())

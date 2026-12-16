@@ -1,12 +1,11 @@
 //! Desktop client plugin host: synchronizes first-party desktop plugins (starting with
-//! `tv-remote`) against the host daemon's enabled plugin list & config, handles one-time legacy
-//! config migration, and mounts plugin UI slots cleanly into core screens.
+//! `tv-remote`) against the host daemon's enabled plugin list & config, and mounts plugin UI
+//! slots cleanly into core screens.
 
 pub(crate) mod tv_remote;
 
-use alton_proto::{Call, PluginSummary};
+use icebow_proto::PluginSummary;
 use nsh_core::prelude::*;
-use serde_json::Value;
 
 use crate::{
     host::Host,
@@ -20,12 +19,11 @@ use self::tv_remote::{TV_REMOTE_PLUGIN_ID, TvRemoteConfig, TvRemotePlugin};
 pub(crate) struct DesktopPlugins {
     kb: Keybindings,
     tv_remote: TvRemotePlugin,
-    migration_in_flight: Stored<bool>,
 }
 
 impl DesktopPlugins {
     pub(crate) fn new(kb: Keybindings) -> Self {
-        Self { kb, tv_remote: TvRemotePlugin::new(kb), migration_in_flight: stored(false) }
+        Self { kb, tv_remote: TvRemotePlugin::new(kb) }
     }
 
     #[cfg(test)]
@@ -33,8 +31,7 @@ impl DesktopPlugins {
         self.tv_remote
     }
 
-    /// Watches host plugin state via `active_host`, syncing `tv-remote` lifecycle/config and
-    /// performing one-time auto-migration for existing pre-plugin TV Remote users.
+    /// Watches host plugin state via `active_host`, syncing `tv-remote` lifecycle and config.
     pub(crate) fn watch(self, active_host: impl Fn() -> Option<Host> + 'static) {
         effect(move || {
             let Some(host) = active_host() else {
@@ -44,59 +41,12 @@ impl DesktopPlugins {
             let Some(settings) = host.settings() else {
                 return;
             };
-            self.sync_plugins(host, &settings.plugins);
+            self.sync_plugins(&settings.plugins);
         });
     }
 
-    fn sync_plugins(self, host: Host, plugins: &[PluginSummary]) {
+    fn sync_plugins(self, plugins: &[PluginSummary]) {
         let installed = plugins.iter().find(|p| p.id == TV_REMOTE_PLUGIN_ID);
-
-        if let Some(legacy) = self.kb.pending_tv_remote_migration() {
-            match installed {
-                None => {
-                    let already_sent = self.migration_in_flight.with(|flag| {
-                        let prev = *flag;
-                        *flag = true;
-                        prev
-                    });
-                    if !already_sent {
-                        host.command(Call::InstallBuiltInPlugin { plugin: TV_REMOTE_PLUGIN_ID.to_owned() });
-                    }
-                    // Keep waiting until the host reports the installed plugin so we can apply
-                    // legacy config overrides before marking migration complete.
-                    return;
-                }
-                Some(summary) => {
-                    if !summary.enabled {
-                        host.command(Call::SetPluginEnabled { plugin: TV_REMOTE_PLUGIN_ID.to_owned(), enabled: true });
-                    }
-                    if let Some(exclusive) = legacy.exclusive_capture {
-                        host.command(Call::SetPluginConfig {
-                            plugin: TV_REMOTE_PLUGIN_ID.to_owned(),
-                            key: "exclusive_capture".to_owned(),
-                            value: Value::Bool(exclusive),
-                        });
-                    }
-                    if let Some(voice) = legacy.voice_release {
-                        host.command(Call::SetPluginConfig {
-                            plugin: TV_REMOTE_PLUGIN_ID.to_owned(),
-                            key: "voice_release".to_owned(),
-                            value: Value::String(voice),
-                        });
-                    }
-                    if let Some(bg) = legacy.background_mode {
-                        host.command(Call::SetPluginConfig {
-                            plugin: TV_REMOTE_PLUGIN_ID.to_owned(),
-                            key: "background_mode".to_owned(),
-                            value: Value::String(bg),
-                        });
-                    }
-                    self.kb.mark_tv_remote_migrated();
-                    self.migration_in_flight.replace(false);
-                }
-            }
-        }
-
         match installed {
             Some(summary) if summary.enabled => {
                 let cfg = TvRemoteConfig::from_plugin_values(&summary.config_values);

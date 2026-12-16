@@ -799,7 +799,7 @@ mod tests {
             hub.bind(
                 left_ref,
                 TerminalKeyTarget::new(
-                    || "Alton \u{00b7} shell".into(),
+                    || "Icebow \u{00b7} shell".into(),
                     move |bytes| left_log.lock().unwrap().push(bytes.to_owned()),
                     || false,
                     || true,
@@ -809,7 +809,7 @@ mod tests {
             hub.bind(
                 right_ref,
                 TerminalKeyTarget::new(
-                    || "ROCKYPC \u{00b7} Alton".into(),
+                    || "ROCKYPC \u{00b7} Icebow".into(),
                     move |bytes| right_log.lock().unwrap().push(bytes.to_owned()),
                     || false,
                     || true,
@@ -831,7 +831,7 @@ mod tests {
             let sidebar = view().flex_1().child(nsh_base::input().test_id("sidebar-search").placeholder("Search"));
 
             let side = stacked("side", Some(PageBar::new(|| "Sessions".into())), || {}, sidebar);
-            let pane = stacked("pane", Some(PageBar::new(|| "Alton \u{00b7} shell".into())), || {}, left_pane);
+            let pane = stacked("pane", Some(PageBar::new(|| "Icebow \u{00b7} shell".into())), || {}, left_pane);
             let foot = steps_aside(|| true, view().h(px(56.0)));
             frame(
                 Top::<View>::System,
@@ -872,7 +872,7 @@ mod tests {
         let screen = app.screen();
         let target_texts = screen.texts();
         assert!(
-            target_texts.iter().any(|t| t.contains("Alton \u{00b7} shell")),
+            target_texts.iter().any(|t| t.contains("Icebow \u{00b7} shell")),
             "shared key bar should identify focused left terminal: {target_texts:?}"
         );
 
@@ -886,7 +886,7 @@ mod tests {
         let screen = app.screen();
         let target_texts = screen.texts();
         assert!(
-            target_texts.iter().any(|t| t.contains("ROCKYPC \u{00b7} Alton")),
+            target_texts.iter().any(|t| t.contains("ROCKYPC \u{00b7} Icebow")),
             "shared key bar should switch target label to focused right terminal: {target_texts:?}"
         );
         app.press("Tab")?;
@@ -894,7 +894,7 @@ mod tests {
         assert_eq!(*right_sent.lock().unwrap(), vec!["\t"]);
 
         // Focusing a non-terminal input (sidebar search) hides the shared key bar even with keyboard up.
-        app.type_text("id:sidebar-search", "alton")?;
+        app.type_text("id:sidebar-search", "icebow")?;
         app.wait_for_gone("id:terminal-key-bar", std::time::Duration::from_secs(1))?;
         Ok(())
     }

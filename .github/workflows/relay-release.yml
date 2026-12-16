@@ -1,4 +1,4 @@
-name: Release alton-relay
+name: Release icebow-relay
 
 on:
   push:
@@ -60,26 +60,26 @@ jobs:
       - name: Cache Cargo dependencies
         uses: Swatinem/rust-cache@v2
         with:
-          key: alton-relay-${{ matrix.target }}
+          key: icebow-relay-${{ matrix.target }}
 
-      - name: Test alton-relay
-        run: cargo test --locked -p alton-relay
+      - name: Test icebow-relay
+        run: cargo test --locked -p icebow-relay
 
-      - name: Build static alton-relay (${{ matrix.arch }})
+      - name: Build static icebow-relay (${{ matrix.arch }})
         env:
           TARGET: ${{ matrix.target }}
           ARCH: ${{ matrix.arch }}
         run: |
-          cargo build --release -p alton-relay --target "$TARGET" --locked
-          strip "target/${TARGET}/release/alton-relay"
+          cargo build --release -p icebow-relay --target "$TARGET" --locked
+          strip "target/${TARGET}/release/icebow-relay"
           mkdir -p dist
-          cp "target/${TARGET}/release/alton-relay" "dist/alton-relay-linux-${ARCH}"
+          cp "target/${TARGET}/release/icebow-relay" "dist/icebow-relay-linux-${ARCH}"
 
       - name: Upload binary artifact
         uses: actions/upload-artifact@v4
         with:
-          name: alton-relay-linux-${{ matrix.arch }}
-          path: dist/alton-relay-linux-${{ matrix.arch }}
+          name: icebow-relay-linux-${{ matrix.arch }}
+          path: dist/icebow-relay-linux-${{ matrix.arch }}
 
   publish-release:
     needs: build-binaries
@@ -124,8 +124,8 @@ jobs:
       - name: Generate SHA256SUMS
         working-directory: dist
         run: |
-          chmod +x alton-relay-linux-amd64 alton-relay-linux-arm64
-          sha256sum alton-relay-linux-amd64 alton-relay-linux-arm64 > SHA256SUMS
+          chmod +x icebow-relay-linux-amd64 icebow-relay-linux-arm64
+          sha256sum icebow-relay-linux-amd64 icebow-relay-linux-arm64 > SHA256SUMS
           cat SHA256SUMS
 
       - name: Publish versioned GitHub Release
@@ -136,12 +136,12 @@ jobs:
           TAG: ${{ steps.tag.outputs.tag }}
           IS_PRERELEASE: ${{ steps.tag.outputs.prerelease }}
         run: |
-          gh release create "$TAG" dist/alton-relay-linux-amd64 dist/alton-relay-linux-arm64 dist/SHA256SUMS \
-            --title "alton-relay $TAG" \
-            --notes "Static Linux binaries for \`alton-relay\` (amd64 and arm64)." \
+          gh release create "$TAG" dist/icebow-relay-linux-amd64 dist/icebow-relay-linux-arm64 dist/SHA256SUMS \
+            --title "icebow-relay $TAG" \
+            --notes "Static Linux binaries for \`icebow-relay\` (amd64 and arm64)." \
             --prerelease="$IS_PRERELEASE" \
             --latest=false \
-          || gh release upload "$TAG" dist/alton-relay-linux-amd64 dist/alton-relay-linux-arm64 dist/SHA256SUMS --clobber
+          || gh release upload "$TAG" dist/icebow-relay-linux-amd64 dist/icebow-relay-linux-arm64 dist/SHA256SUMS --clobber
 
       - name: Update rolling relay-latest release
         if: steps.tag.outputs.update_latest == 'true'
@@ -150,11 +150,11 @@ jobs:
           GH_REPO: ${{ github.repository }}
         run: |
           if gh release view relay-latest >/dev/null 2>&1; then
-            gh release upload relay-latest dist/alton-relay-linux-amd64 dist/alton-relay-linux-arm64 dist/SHA256SUMS --clobber
+            gh release upload relay-latest dist/icebow-relay-linux-amd64 dist/icebow-relay-linux-arm64 dist/SHA256SUMS --clobber
           else
-            gh release create relay-latest dist/alton-relay-linux-amd64 dist/alton-relay-linux-arm64 dist/SHA256SUMS \
-              --title "alton-relay (latest)" \
-              --notes "Latest static Linux binaries for \`alton-relay\`, used by \`scripts/install-relay.sh\`." \
+            gh release create relay-latest dist/icebow-relay-linux-amd64 dist/icebow-relay-linux-arm64 dist/SHA256SUMS \
+              --title "icebow-relay (latest)" \
+              --notes "Latest static Linux binaries for \`icebow-relay\`, used by \`scripts/install-relay.sh\`." \
               --prerelease=false \
               --latest=false
           fi
@@ -188,7 +188,7 @@ jobs:
           REPO_OWNER: ${{ github.repository_owner }}
         run: |
           OWNER_LOWER="$(printf '%s' "$REPO_OWNER" | tr '[:upper:]' '[:lower:]')"
-          IMAGE="ghcr.io/${OWNER_LOWER}/alton-relay"
+          IMAGE="ghcr.io/${OWNER_LOWER}/icebow-relay"
           VERSION_TAG="$INPUT_TAG"
           if [ -z "$VERSION_TAG" ] && [[ "$GITHUB_REF_FULL" == refs/tags/relay-v* ]]; then
             VERSION_TAG="$REF_NAME"

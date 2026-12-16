@@ -5,9 +5,9 @@ package main
 /*
 #include <stdlib.h>
 
-typedef void (*alton_tsnet_status_cb)(const char *status_json, void *ctx);
+typedef void (*icebow_tsnet_status_cb)(const char *status_json, void *ctx);
 
-static void invoke_status_cb(alton_tsnet_status_cb cb, const char *json, void *ctx) {
+static void invoke_status_cb(icebow_tsnet_status_cb cb, const char *json, void *ctx) {
 	if (cb != NULL) {
 		cb(json, ctx);
 	}
@@ -22,14 +22,14 @@ import (
 	"time"
 	"unsafe"
 
-	"github.com/alton/tailscale-bridge/internal/tsbridge"
+	"github.com/icebow/tailscale-bridge/internal/tsbridge"
 )
 
 var (
 	mu       sync.Mutex
 	cbMu     sync.Mutex // Serializes status callback registration and delivery (never nested inside mu).
 	node     *tsbridge.Node
-	statusCB C.alton_tsnet_status_cb
+	statusCB C.icebow_tsnet_status_cb
 	statusCx unsafe.Pointer
 )
 
@@ -62,8 +62,8 @@ func setErr(errOut **C.char, err error) C.int {
 	return -1
 }
 
-//export alton_tsnet_set_status_callback
-func alton_tsnet_set_status_callback(cb C.alton_tsnet_status_cb, ctx unsafe.Pointer) C.int {
+//export icebow_tsnet_set_status_callback
+func icebow_tsnet_set_status_callback(cb C.icebow_tsnet_status_cb, ctx unsafe.Pointer) C.int {
 	mu.Lock()
 	n := ensureNodeLocked()
 	snap := n.Status()
@@ -83,8 +83,8 @@ func alton_tsnet_set_status_callback(cb C.alton_tsnet_status_cb, ctx unsafe.Poin
 	return 0
 }
 
-//export alton_tsnet_start
-func alton_tsnet_start(configJSON *C.char, errOut **C.char) C.int {
+//export icebow_tsnet_start
+func icebow_tsnet_start(configJSON *C.char, errOut **C.char) C.int {
 	if configJSON == nil {
 		return setErr(errOut, errMissingConfig)
 	}
@@ -101,8 +101,8 @@ func alton_tsnet_start(configJSON *C.char, errOut **C.char) C.int {
 	return 0
 }
 
-//export alton_tsnet_stop
-func alton_tsnet_stop() C.int {
+//export icebow_tsnet_stop
+func icebow_tsnet_stop() C.int {
 	mu.Lock()
 	n := node
 	mu.Unlock()
@@ -112,8 +112,8 @@ func alton_tsnet_stop() C.int {
 	return 0
 }
 
-//export alton_tsnet_logout
-func alton_tsnet_logout(errOut **C.char) C.int {
+//export icebow_tsnet_logout
+func icebow_tsnet_logout(errOut **C.char) C.int {
 	mu.Lock()
 	n := node
 	mu.Unlock()
@@ -126,8 +126,8 @@ func alton_tsnet_logout(errOut **C.char) C.int {
 	return 0
 }
 
-//export alton_tsnet_status_json
-func alton_tsnet_status_json() *C.char {
+//export icebow_tsnet_status_json
+func icebow_tsnet_status_json() *C.char {
 	mu.Lock()
 	n := ensureNodeLocked()
 	mu.Unlock()
@@ -138,8 +138,8 @@ func alton_tsnet_status_json() *C.char {
 	return C.CString(string(raw))
 }
 
-//export alton_tsnet_dial_fd
-func alton_tsnet_dial_fd(addr *C.char, clientFD C.int, timeoutMs C.int, errOut **C.char) C.int {
+//export icebow_tsnet_dial_fd
+func icebow_tsnet_dial_fd(addr *C.char, clientFD C.int, timeoutMs C.int, errOut **C.char) C.int {
 	mu.Lock()
 	n := node
 	mu.Unlock()
@@ -158,8 +158,8 @@ func alton_tsnet_dial_fd(addr *C.char, clientFD C.int, timeoutMs C.int, errOut *
 	return 0
 }
 
-//export alton_tsnet_network_change
-func alton_tsnet_network_change() C.int {
+//export icebow_tsnet_network_change
+func icebow_tsnet_network_change() C.int {
 	mu.Lock()
 	n := node
 	mu.Unlock()
@@ -169,8 +169,8 @@ func alton_tsnet_network_change() C.int {
 	return 0
 }
 
-//export alton_tsnet_free_string
-func alton_tsnet_free_string(s *C.char) {
+//export icebow_tsnet_free_string
+func icebow_tsnet_free_string(s *C.char) {
 	if s != nil {
 		C.free(unsafe.Pointer(s))
 	}

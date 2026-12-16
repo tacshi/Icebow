@@ -5,15 +5,15 @@
 	<key>CFBundleDevelopmentRegion</key>
 	<string>en</string>
 	<key>CFBundleDisplayName</key>
-	<string>Alton Notices</string>
+	<string>Icebow Notices</string>
 	<key>CFBundleExecutable</key>
-	<string>AltonNotices</string>
+	<string>IcebowNotices</string>
 	<key>CFBundleIdentifier</key>
-	<string>app.capyvibe.alton.notices</string>
+	<string>dev.icebow.app.notices</string>
 	<key>CFBundleInfoDictionaryVersion</key>
 	<string>6.0</string>
 	<key>CFBundleName</key>
-	<string>AltonNotices</string>
+	<string>IcebowNotices</string>
 	<key>CFBundlePackageType</key>
 	<string>XPC!</string>
 	<key>CFBundleShortVersionString</key>
@@ -38,7 +38,7 @@
 		<key>NSExtensionPointIdentifier</key>
 		<string>com.apple.usernotifications.service</string>
 		<key>NSExtensionPrincipalClass</key>
-		<string>AltonNotices.NotificationService</string>
+		<string>IcebowNotices.NotificationService</string>
 	</dict>
 </dict>
 </plist>

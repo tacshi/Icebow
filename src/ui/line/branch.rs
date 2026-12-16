@@ -244,7 +244,7 @@ mod tests {
         let ways = [way("here", "Here, on main", true)];
         let others = [
             way("branch:tide-fix", "tide-fix", false),
-            BranchChoice { enabled: false, ..way("branch:w4", "alton/w4", false) },
+            BranchChoice { enabled: false, ..way("branch:w4", "icebow/w4", false) },
         ];
         let [section] = way_items(&ways, &others).try_into().expect("one section");
         let [_, carried] = section.items.as_slice() else { panic!("the ways, then the branches: {:?}", section.items) };

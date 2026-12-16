@@ -1,4 +1,4 @@
-use alton_proto::{HandedFile, Quote, SessionId};
+use icebow_proto::{HandedFile, Quote, SessionId};
 use nsh_base::theme;
 use nsh_core::prelude::*;
 
@@ -117,7 +117,7 @@ impl Surface for HandedFilesSurface {
                     let save_all = move || {
                         let Some((host, _)) = untracked(|| stage.opened_handed_files()) else { return };
                         for file in untracked(to_save) {
-                            let key = alton_client::asked_by(&file);
+                            let key = icebow_client::asked_by(&file);
                             if !matches!(host.saved(&key), Some(Saved::At(_) | Saved::Saving)) {
                                 host.save(&key);
                             }
@@ -161,7 +161,7 @@ impl Surface for HandedFilesSurface {
                         return named_row(Icon::Folder, named, SharedString::from(place), || false, None::<View>)
                             .into_element();
                     }
-                    let key = stored(file.with_untracked(alton_client::asked_by));
+                    let key = stored(file.with_untracked(icebow_client::asked_by));
                     let state = computed(move || host.saved(&key.get()));
                     let end = dynamic(move || {
                         let state = state.get();
@@ -248,14 +248,14 @@ impl Surface for HandedFilesSurface {
                         move || {
                             let address = move || {
                                 let from = open().and_then(|open| open.from).unwrap_or_default();
-                                SharedString::from(file.with(|file| alton_client::address(&from, file)))
+                                SharedString::from(file.with(|file| icebow_client::address(&from, file)))
                             };
                             let look = move || {
                                 let from = open().and_then(|open| open.from).unwrap_or_default();
                                 let pictures: Vec<(SharedString, SharedString)> = files()
                                     .iter()
                                     .filter(|file| file.place.is_empty() && is_picture(&file.name))
-                                    .map(|file| (file.name.clone().into(), alton_client::address(&from, file).into()))
+                                    .map(|file| (file.name.clone().into(), icebow_client::address(&from, file).into()))
                                     .collect();
                                 let first =
                                     pictures.iter().position(|(known, _)| known.as_ref() == name.get()).unwrap_or(0);
@@ -278,7 +278,7 @@ impl Surface for HandedFilesSurface {
                     view().child(named).child(shown).into_element()
                 };
                 let known = |file: &HandedFile| {
-                    if file.place.is_empty() { alton_client::asked_by(file) } else { file.place.clone() }
+                    if file.place.is_empty() { icebow_client::asked_by(file) } else { file.place.clone() }
                 };
                 let waits = when(move || open().is_some_and(|open| open.from.is_none()), || waiting("Opening\u{2026}"));
                 let called = if attached { "Attached" } else { "Files" };

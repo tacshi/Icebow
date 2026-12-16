@@ -1,6 +1,6 @@
 use std::path::PathBuf;
 
-use alton_proto::SessionId;
+use icebow_proto::SessionId;
 use nsh_core::prelude::*;
 
 use super::rex::{self, ActiveRex, RexTarget};

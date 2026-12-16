@@ -4,7 +4,7 @@
 
 use std::rc::Rc;
 
-use alton_proto::{
+use icebow_proto::{
     AgentCommand, ArtifactFile, Base, Branching, Call, HandedFile, OptionKind, ProjectId, SessionId, SessionState,
     SidecarAccess, SidecarContextMode, active_option_name,
 };
@@ -50,8 +50,8 @@ fn same_checkout_path(a: &str, b: &str) -> bool {
 
 fn session_places_for(
     host: Host,
-    session: &alton_proto::SessionSummary,
-    recent: Vec<(alton_proto::Project, bool, u64)>,
+    session: &icebow_proto::SessionSummary,
+    recent: Vec<(icebow_proto::Project, bool, u64)>,
 ) -> Vec<SessionPlace> {
     let has_paths = !session.project_paths.is_empty();
     let has_locked = !session.locked_project_paths.is_empty();
@@ -163,7 +163,7 @@ fn where_to_work(desk: Desk) -> impl IntoElement {
         let current = desk.current();
         let computer = |host: Host| {
             let chosen = host == current;
-            let place = |(project, ticked): (alton_proto::Project, bool)| Place {
+            let place = |(project, ticked): (icebow_proto::Project, bool)| Place {
                 key: project.id.0.into(),
                 name: project.name.into(),
                 path: host.written(&project.path),
@@ -755,7 +755,7 @@ fn goes_along(desk: Desk, field: LineField) -> impl IntoElement {
         .child(along_row(all, move |key: &SharedString| desk.take_off(key), look))
 }
 
-fn model_picks(options: &[alton_proto::AgentOption]) -> (SharedString, Vec<Pick>) {
+fn model_picks(options: &[icebow_proto::AgentOption]) -> (SharedString, Vec<Pick>) {
     let found = options.iter().find(|o| {
         o.category.eq_ignore_ascii_case("model")
             || o.id.eq_ignore_ascii_case("model")
@@ -785,7 +785,7 @@ fn agent_takers(desk: Desk) -> Vec<Taker> {
         if matches!(open.state, SessionState::Running | SessionState::Waiting) {
             return Vec::new();
         }
-        let taker = |agent: alton_proto::AgentOffer| {
+        let taker = |agent: icebow_proto::AgentOffer| {
             let chosen = agent.name == open.agent;
             let quota_note = agent.quota.as_ref().map(|q| quota_subtitle(q, now)).unwrap_or_default().into();
             let (model_option, models) = model_picks(&agent.options);
@@ -803,7 +803,7 @@ fn agent_takers(desk: Desk) -> Vec<Taker> {
     }
     let usual = host.settings().and_then(|settings| settings.taking);
     let next = host.next_agent();
-    let taker = |agent: alton_proto::AgentOffer| {
+    let taker = |agent: icebow_proto::AgentOffer| {
         let is_usual = usual.as_deref() == Some(agent.name.as_str());
         let chosen = next.as_ref().map_or(is_usual, |next| *next == agent.id);
         let quota_note = agent.quota.as_ref().map(|q| quota_subtitle(q, now)).unwrap_or_default().into();
@@ -834,7 +834,7 @@ fn take_agent(desk: Desk, key: &SharedString) {
 fn agent_options(desk: Desk) -> Vec<Choosable> {
     let host = desk.current();
     let preferred = host.preferred();
-    let option = |option: alton_proto::AgentOption| {
+    let option = |option: icebow_proto::AgentOption| {
         let named = |value: &str| option.choices.iter().find(|choice| choice.value == value).map(|c| c.name.clone());
         let own = preferred.iter().find(|chosen| chosen.id == option.id).map(|chosen| chosen.value.clone());
         let usual = Some(option.chosen.clone()).filter(|usual| !usual.is_empty());
@@ -1027,7 +1027,7 @@ fn leading_provider_in_draft(desk: Desk) -> Option<ProviderOffer> {
 }
 
 fn sidecar_option_choices(
-    options: &[alton_proto::AgentOption],
+    options: &[icebow_proto::AgentOption],
     kind: OptionKind,
     selected: Option<&str>,
 ) -> Vec<SidecarOptionChoice> {
@@ -1197,7 +1197,7 @@ fn context_nudge_pill(desk: Desk) -> impl IntoElement {
                         desk.current().command(Call::Compact {
                             session,
                             instructions: None,
-                            mode: alton_proto::CompactMode::Auto,
+                            mode: icebow_proto::CompactMode::Auto,
                         });
                     }
                 },

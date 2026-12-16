@@ -1,0 +1,34 @@
+[package]
+name = "icebow-tv-remote"
+version = "0.1.0"
+edition = "2024"
+publish = false
+description = "Native HID TV remote & BLE ATVV voice microphone driver for Icebow's tv-remote plugin."
+
+[dependencies]
+log = "0.4"
+tokio = { version = "1", default-features = false, features = ["sync"] }
+
+[target.'cfg(target_os = "macos")'.dependencies]
+dispatch2 = "0.3"
+objc2 = "0.6"
+objc2-foundation = { version = "0.3.2", default-features = false, features = [
+    "std",
+    "NSArray",
+    "NSData",
+    "NSDictionary",
+    "NSEnumerator",
+    "NSError",
+    "NSObject",
+    "NSString",
+    "NSValue",
+] }
+
+[target.'cfg(target_os = "macos")'.dev-dependencies]
+objc2-app-kit = { version = "0.3.2", default-features = false, features = [
+    "std",
+    "objc2-core-foundation",
+    "NSEvent",
+    "NSGraphicsContext",
+] }
+objc2-core-foundation = { version = "0.3.2", default-features = false, features = ["std", "CFCGTypes"] }

@@ -46,16 +46,16 @@ fn preview_surface_opens_as_sheet_and_receives_host_open_commands() -> Result<()
     let mut narrow = bench.mac(COLUMN);
     narrow.wait_for("Nothing here yet")?;
 
-    // Dispatch a real host PreviewCommand::Open over altond -> Frame::PreviewCommand -> client UI.
+    // Dispatch a real host PreviewCommand::Open over icebowd -> Frame::PreviewCommand -> client UI.
     let home = bench.home.clone();
     let _caller = std::thread::spawn(move || {
-        let _ = alton_client::ask_once(
+        let _ = icebow_client::ask_once(
             &home,
-            alton_proto::Call::PreviewCommand {
-                session: alton_proto::SessionId("w1".into()),
-                command: alton_proto::PreviewCommand::Open {
+            icebow_proto::Call::PreviewCommand {
+                session: icebow_proto::SessionId("w1".into()),
+                command: icebow_proto::PreviewCommand::Open {
                     url: "http://127.0.0.1:4321/demo".into(),
-                    focus: alton_proto::PreviewFocus::Auto,
+                    focus: icebow_proto::PreviewFocus::Auto,
                 },
             },
         );

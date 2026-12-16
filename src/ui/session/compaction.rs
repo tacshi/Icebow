@@ -1,7 +1,7 @@
 //! Timeline hairline divider for `Item::Compacted` with live progress state, token delta,
 //! tap-to-expand summary drawer, and 1-tap fresh-handoff recovery when native compaction fails.
 
-use alton_proto::{CompactMode, CompactionStatus, CompactionTrigger};
+use icebow_proto::{CompactMode, CompactionStatus, CompactionTrigger};
 use nsh_base::{text_view, theme};
 use nsh_core::prelude::*;
 

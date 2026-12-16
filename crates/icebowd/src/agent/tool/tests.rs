@@ -1,0 +1,936 @@
+use icebow_proto::{
+    Described, DescribedAgent, DescribedConfig, Errand, ErrandState, JobSummary, Project, ProjectId, RemoteJob,
+    SessionState, SessionSummary,
+};
+use serde_json::{Value, json};
+
+use super::{
+    format::{listed, listed_with_options, told, told_job},
+    schema::tools,
+    *,
+};
+
+fn errand(state: ErrandState, says: &str) -> Errand {
+    Errand {
+        id: "e3".into(),
+        computer: "The studio PC".into(),
+        session: None,
+        state,
+        says: says.into(),
+        answer: None,
+        files: Vec::new(),
+    }
+}
+
+fn none(_: &Value) -> Result<(String, Option<Errand>), String> {
+    Err("no host in this test".into())
+}
+
+#[test]
+fn an_agent_is_greeted_in_the_version_it_names_and_told_the_tools() {
+    let hello =
+        json!({ "jsonrpc": "2.0", "id": 1, "method": "initialize", "params": { "protocolVersion": "2024-11-05" } });
+    let greeted = answer(&hello, none).unwrap();
+    assert_eq!(greeted["result"]["protocolVersion"], "2024-11-05");
+    assert_eq!(greeted["result"]["serverInfo"]["name"], "icebow");
+    assert!(answer(&json!({ "jsonrpc": "2.0", "method": "notifications/initialized" }), none).is_none());
+    let listed = answer(&json!({ "jsonrpc": "2.0", "id": 2, "method": "tools/list" }), none).unwrap();
+    let names: Vec<&str> =
+        listed["result"]["tools"].as_array().unwrap().iter().filter_map(|tool| tool["name"].as_str()).collect();
+    assert_eq!(
+        names,
+        [
+            LIST,
+            LIST_AGENTS,
+            START,
+            MESSAGE,
+            CLAIM,
+            RELEASE,
+            ALLOW,
+            DRAW,
+            CANVAS_OPEN,
+            CANVAS_UPDATE,
+            CANVAS_READ,
+            PREVIEW_OPEN,
+            PREVIEW_INSPECT,
+            PREVIEW_CONSOLE,
+            PREVIEW_ACT,
+            WAIT,
+            LINK_GITHUB,
+            WATCH_PR,
+            CI_LOGS,
+            GH_APPROVAL,
+            RUN_ON_COMPUTER,
+            REMOTE_JOB,
+            LIST_TERMINALS,
+            READ_TERMINAL,
+            START_DEV_SERVER,
+            STOP_DEV_SERVER,
+            CONSULT,
+            LIST_SIDECARS,
+            READ_SIDECAR,
+            READ_MAIN,
+            LIST_REX,
+            MESSAGE_REX,
+            READ_REX,
+            START_REX,
+            PROPOSE_PLUGIN,
+        ]
+    );
+    let unknown = answer(&json!({ "jsonrpc": "2.0", "id": 3, "method": "resources/list" }), none).unwrap();
+    assert_eq!(unknown["error"]["code"], -32601);
+}
+
+#[test]
+fn a_call_answers_with_words_and_says_when_it_failed() {
+    let asked =
+        json!({ "jsonrpc": "2.0", "id": 4, "method": "tools/call", "params": { "name": START, "arguments": {} } });
+    let failed = answer(&asked, none).unwrap();
+    assert_eq!(failed["result"]["isError"], true);
+    assert_eq!(failed["result"]["content"][0]["text"], "no host in this test");
+    let went = |_: &Value| {
+        let done = errand(ErrandState::Done, "Built.");
+        Ok((told(&done), Some(done)))
+    };
+    let done = answer(&asked, went).unwrap();
+    assert_eq!(done["result"]["isError"], false);
+    assert_eq!(done["result"]["_meta"]["icebow"]["state"], "done");
+    assert_eq!(done["result"]["content"][0]["text"], "It is done, on The studio PC. Its agent said:\n\nBuilt.");
+}
+
+#[test]
+fn disabled_tools_are_hidden_from_list_and_rejected_on_call() {
+    let disabled = std::collections::HashSet::from([START.to_owned(), MESSAGE.to_owned()]);
+    let listed =
+        answer_with_disabled(&json!({ "jsonrpc": "2.0", "id": 1, "method": "tools/list" }), &disabled, none).unwrap();
+    let names: Vec<&str> =
+        listed["result"]["tools"].as_array().unwrap().iter().filter_map(|t| t["name"].as_str()).collect();
+    assert!(!names.contains(&START) && !names.contains(&MESSAGE));
+    assert!(names.contains(&DRAW));
+
+    let blocked = answer_with_disabled(
+        &json!({ "jsonrpc": "2.0", "id": 2, "method": "tools/call", "params": { "name": START, "arguments": {} } }),
+        &disabled,
+        none,
+    )
+    .unwrap();
+    assert_eq!(blocked["result"]["isError"], true);
+    assert!(blocked["result"]["content"][0]["text"].as_str().unwrap().contains("disabled"));
+}
+
+#[test]
+fn an_errand_not_over_says_how_to_go_on_waiting_and_one_that_is_says_what_came_of_it() {
+    let again = "Call wait_for_session with errand \"e3\" to go on waiting for it.";
+    assert!(told(&errand(ErrandState::Asking, "")).ends_with(again));
+    let mut working = errand(ErrandState::Working, "Compiling.");
+    working.session = Some(SessionId("w7".into()));
+    assert_eq!(
+        told(&working),
+        format!(
+            "It is being worked on, on The studio PC. It says: Compiling. The session is w7 on The studio PC. {again}"
+        )
+    );
+    assert_eq!(told(&errand(ErrandState::Refused, "The person said no.")), "The person said no.");
+    let mut done = errand(ErrandState::Done, "Built.");
+    done.answer = Some("Built it, in full.".into());
+    done.files = vec!["/home/received/w1/setup.exe".into()];
+    assert_eq!(
+        told(&done),
+        "It is done, on The studio PC. Its agent said:\n\nBuilt it, in full.\n\nThe files it handed over are now \
+         on this computer:\n- /home/received/w1/setup.exe"
+    );
+}
+
+#[test]
+fn the_tools_are_known_by_the_names_each_agent_gives_them() {
+    let titled = |title: &str| own(&json!({ "title": title }));
+    assert_eq!(titled("mcp__icebow__start_session"), Some("Working in another session\u{2026}"));
+    assert_eq!(titled(" mcp__icebow__list_computers "), Some("Looking at your computers\u{2026}"));
+    assert_eq!(titled("mcp.icebow.draw"), Some("Drawing\u{2026}"));
+    assert_eq!(titled("icebow/wait_for_session"), Some("Waiting for another session\u{2026}"));
+    assert_eq!(titled("mcp__icebow__claim"), Some("Claiming it\u{2026}"));
+    assert_eq!(titled("mcp__icebow__release_claim"), Some("Letting it go\u{2026}"));
+    assert_eq!(titled("mcp_icebow_ask_to_allow"), Some("Asking you to allow it\u{2026}"));
+    assert_eq!(titled("mcp__icebow__list_terminals"), Some("Looking at your terminals\u{2026}"));
+    assert_eq!(titled("mcp__icebow__read_terminal"), Some("Reading terminal output\u{2026}"));
+    for not_ours in [
+        "echo mcp__icebow__start_session",
+        "start_session",
+        "mcp__icebows__draw",
+        "mcp__icebow__drawing",
+        "mcp_icebows_draw",
+        "Run mcp_icebow_draw",
+    ] {
+        assert_eq!(titled(not_ours), None, "{not_ours}");
+    }
+    let claude = json!({ "title": "Draw", "name": "mcp__icebow__draw" });
+    assert_eq!(own(&claude), Some("Drawing\u{2026}"));
+    let meta = json!({ "title": "Draw", "_meta": { "claudeCode": { "toolName": "mcp__icebow__message_session" } } });
+    assert_eq!(own(&meta), Some("Talking to another session\u{2026}"));
+    let codex = json!({ "title": "", "rawInput": { "server": "icebow", "tool": "ask_to_allow", "arguments": {} } });
+    assert_eq!(own(&codex), Some("Asking you to allow it\u{2026}"));
+    let elsewhere = json!({ "title": "", "rawInput": { "server": "github", "tool": "draw", "arguments": {} } });
+    assert_eq!(own(&elsewhere), None);
+}
+
+#[test]
+fn the_draw_call_is_known_as_each_installed_adapter_told_it() {
+    let air = json!({ "version": 1, "mcp": { "server": "icebow", "tool": "draw" } });
+    let claude_0_113 = json!({
+        "sessionUpdate": "tool_call", "toolCallId": "toolu_01", "name": "mcp__icebow__draw", "status": "pending",
+        "title": "icebow: draw", "kind": "other", "content": [],
+        "_meta": { "claudeCode": { "toolName": "mcp__icebow__draw" }, "jetbrains": { "air": air } }
+    });
+    let codex_2_12 = json!({
+        "sessionUpdate": "tool_call", "toolCallId": "exec-d71a", "kind": "execute", "title": "mcp.icebow.draw",
+        "status": "in_progress", "rawInput": { "server": "icebow", "tool": "draw", "arguments": { "title": "A circle" } },
+        "_meta": { "is_mcp_tool_call": true }
+    });
+    let codex_review = json!({
+        "sessionUpdate": "tool_call", "toolCallId": "guardian_assessment:7f93", "kind": "think",
+        "title": "Guardian Review", "rawInput": { "action": { "type": "mcpToolCall", "server": "icebow", "toolName": "draw" } }
+    });
+    let drawn = json!({ "svg": "<svg viewBox=\"0 0 640 160\"/>", "title": "A circle", "toolSummary": "Draw a circle" });
+    let antigravity_1_5_20 = json!({
+        "sessionUpdate": "tool_call", "toolCallId": "call_816651959658431795", "name": "mcp_icebow_draw",
+        "args": drawn, "status": "pending", "kind": "other", "title": "Run mcp_icebow_draw", "rawInput": drawn
+    });
+    let opencode_2_5 = json!({
+        "sessionUpdate": "tool_call", "toolCallId": "call_oc_1", "name": "icebow_draw",
+        "status": "pending", "kind": "other", "title": "icebow_draw", "rawInput": drawn
+    });
+    let gemini_cli = json!({
+        "sessionUpdate": "tool_call", "toolCallId": "call_gem_1",
+        "status": "pending", "kind": "other", "title": "Draw a circle",
+        "_meta": { "gemini-cli": { "mcp": { "server_name": "icebow", "tool_name": "draw" } } }
+    });
+    for told in [&claude_0_113, &codex_2_12, &antigravity_1_5_20, &opencode_2_5, &gemini_cli] {
+        assert_eq!(own(told), Some("Drawing\u{2026}"), "{told}");
+    }
+    assert_eq!(own(&json!({ "title": "icebow: draw" })), Some("Drawing\u{2026}"));
+    assert_eq!(own(&json!({ "title": "icebow_draw", "kind": "other" })), Some("Drawing\u{2026}"));
+    assert_eq!(own(&codex_review), None);
+    // Shell/execute calls or spoofed rawInput must never be mistaken for Icebow's own MCP tools.
+    assert_eq!(own(&json!({ "name": "Bash", "kind": "execute", "title": "icebow/draw" })), None);
+    assert_eq!(own(&json!({ "name": "Bash", "kind": "execute", "title": "icebow: draw" })), None);
+    assert_eq!(own(&json!({ "kind": "execute", "title": "icebow/draw" })), None);
+    assert_eq!(own(&json!({ "kind": "execute", "title": "icebow_draw" })), None);
+    assert_eq!(own(&json!({ "name": "other_tool", "rawInput": { "server": "icebow", "tool": "draw" } })), None);
+    assert_eq!(auto_allow(&json!({ "title": "icebow/draw" })), None);
+    assert_eq!(auto_allow(&json!({ "title": "icebow: draw" })), None);
+    assert_eq!(auto_allow(&json!({ "title": "icebow_draw" })), None);
+    for told in [&claude_0_113, &codex_2_12, &antigravity_1_5_20, &opencode_2_5, &gemini_cli] {
+        assert_eq!(auto_allow(told), Some("Drawing\u{2026}"), "{told}");
+    }
+}
+
+#[test]
+fn lazy_call_mcp_tool_for_icebow_is_recognized_and_auto_allowed_without_allowing_spoofs() {
+    let claim_input = json!({
+        "ServerName": "icebow",
+        "ToolName": "claim",
+        "Arguments": { "what": "the screen", "why": "taking a screenshot" }
+    });
+    let antigravity_lazy = json!({
+        "sessionUpdate": "tool_call",
+        "toolCallId": "call_lazy_1",
+        "name": "call_mcp_tool",
+        "kind": "other",
+        "title": "MCP Tool claim",
+        "rawInput": claim_input
+    });
+    assert_eq!(own(&antigravity_lazy), Some("Claiming it\u{2026}"));
+    assert_eq!(auto_allow(&antigravity_lazy), Some("Claiming it\u{2026}"));
+    assert_eq!(auto_allow_read_only(&antigravity_lazy), None, "mutating Icebow tools stay blocked in read-only");
+
+    let antigravity_lazy_args = json!({
+        "toolCallId": "call_lazy_2",
+        "name": "call_mcp_tool",
+        "title": "MCP Tool list_computers",
+        "args": { "ServerName": "icebow", "ToolName": "list_computers", "Arguments": {} }
+    });
+    assert_eq!(own(&antigravity_lazy_args), Some("Looking at your computers\u{2026}"));
+    assert_eq!(auto_allow(&antigravity_lazy_args), Some("Looking at your computers\u{2026}"));
+    assert_eq!(auto_allow_read_only(&antigravity_lazy_args), Some("Looking at your computers\u{2026}"));
+
+    // Permission payload without `name`, but with matching `MCP Tool <tool>` title and Icebow rawInput.
+    let perm_without_name = json!({
+        "toolCallId": "call_lazy_3",
+        "kind": "other",
+        "title": "MCP Tool claim",
+        "rawInput": claim_input
+    });
+    assert_eq!(own(&perm_without_name), Some("Claiming it\u{2026}"));
+    assert_eq!(auto_allow(&perm_without_name), Some("Claiming it\u{2026}"));
+
+    // Non-Icebow MCP servers, bare titles, and spoofed shell/other tools must never match.
+    let other_server = json!({
+        "name": "call_mcp_tool",
+        "kind": "other",
+        "title": "MCP Tool claim",
+        "rawInput": { "ServerName": "github", "ToolName": "claim", "Arguments": {} }
+    });
+    assert_eq!(own(&other_server), None);
+    assert_eq!(auto_allow(&other_server), None);
+
+    let bare_title = json!({ "kind": "other", "title": "MCP Tool claim" });
+    assert_eq!(own(&bare_title), None);
+    assert_eq!(auto_allow(&bare_title), None);
+
+    let spoofed_shell = json!({
+        "name": "run_command",
+        "kind": "execute",
+        "title": "MCP Tool claim",
+        "rawInput": claim_input
+    });
+    assert_eq!(own(&spoofed_shell), None);
+    assert_eq!(auto_allow(&spoofed_shell), None);
+
+    let spoofed_exec_no_name = json!({
+        "kind": "execute",
+        "title": "MCP Tool claim",
+        "rawInput": claim_input
+    });
+    assert_eq!(auto_allow(&spoofed_exec_no_name), None);
+
+    let spoofed_other_tool = json!({
+        "name": "other_tool",
+        "kind": "other",
+        "title": "MCP Tool claim",
+        "rawInput": claim_input
+    });
+    assert_eq!(own(&spoofed_other_tool), None);
+    assert_eq!(auto_allow(&spoofed_other_tool), None);
+}
+
+#[test]
+fn each_computer_is_told_with_its_agents_projects_and_sessions_and_one_not_reached_says_why() {
+    let session = SessionSummary {
+        pinned: false,
+        context_usage: None,
+        draft: None,
+        recovery: None,
+        stall_warning: None,
+        project_paths: Vec::new(),
+        locked_project_paths: Vec::new(),
+        id: SessionId("w2".into()),
+        title: "Fix the\ntax totals".into(),
+        asked: None,
+        projects: Vec::new(),
+        state: SessionState::Done,
+        says: "Fixed them.".into(),
+        updated_ms: 0,
+        settled: false,
+        next: None,
+        request: None,
+        changes: None,
+        handed: None,
+        attached: None,
+        chosen: Vec::new(),
+        held: Vec::new(),
+        agent: "Codex".into(),
+        agents: Vec::new(),
+        since_ms: 0,
+        turns: 1,
+        archived: false,
+        created_ms: 0,
+        tasks: Vec::new(),
+        ci: None,
+        forks: false,
+        worktree_branch: None,
+        claims: Vec::new(),
+        links: Vec::new(),
+        plugin_links: Vec::new(),
+        pr_watch: None,
+        paused: None,
+        from: None,
+        role: None,
+    };
+    let mac = Described {
+        name: "The Mac".into(),
+        here: true,
+        system: "macOS".into(),
+        agents: vec!["Claude Code".into(), "Codex".into()],
+        usual: Some("Claude Code".into()),
+        projects: vec![Project {
+            id: ProjectId("p1".into()),
+            name: "web".into(),
+            path: "/Users/me/web".into(),
+            repository: true,
+            branch: None,
+            github: false,
+            github_repo: None,
+            added_ms: 0,
+        }],
+        sessions: vec![session],
+        ..Described::default()
+    };
+    let pc = Described {
+        name: "The studio PC".into(),
+        unreached: Some("It did not answer.".into()),
+        ..Described::default()
+    };
+    assert_eq!(
+        listed(&[mac.clone(), pc]),
+        "The Mac (this computer) [idle], macOS\n  Agents: Claude Code (its usual), Codex\n  Projects:\n  - web: \
+         /Users/me/web\n  Recent sessions:\n  - w2 \u{201c}Fix the tax totals\u{201d} (done, Codex): Fixed them.\n\n\
+         The studio PC: not reached. It did not answer.\n\nInspect full model lists and options with list_agents, \
+         start work with start_session, run a command with run_on_computer, or say something to a session with \
+         message_session."
+    );
+    assert!(listed(std::slice::from_ref(&mac)).contains("No other computer is paired with this one."));
+    assert!(
+        !listed_with_options(&[mac], 0, true, false).contains("No other computer is paired with this one."),
+        "filtered single-computer check should not claim no peers are paired"
+    );
+}
+
+#[test]
+fn list_agents_tool_and_compact_agent_details_are_exposed() {
+    let listed_tools = tools();
+    let names: Vec<&str> = listed_tools.as_array().unwrap().iter().filter_map(|t| t["name"].as_str()).collect();
+    assert!(names.contains(&LIST_AGENTS));
+    assert_eq!(auto_allow(&json!({ "name": "mcp__icebow__list_agents" })), Some("Checking available models\u{2026}"));
+    let detailed = Described {
+        name: "The Mac".into(),
+        here: true,
+        system: "macOS".into(),
+        agents: vec!["Claude Code".into()],
+        agent_details: vec![DescribedAgent {
+            id: "claude-agent-acp".into(),
+            name: "Claude Code".into(),
+            usual: true,
+            signed_in: Some(true),
+            default_model: "Sonnet 4.6".into(),
+            quota: Some(icebow_proto::AgentQuota {
+                windows: vec![icebow_proto::QuotaWindow {
+                    id: "5h".into(),
+                    label: "5h".into(),
+                    remaining_pct: 72,
+                    window_mins: 300,
+                    ..icebow_proto::QuotaWindow::default()
+                }],
+                ..icebow_proto::AgentQuota::default()
+            }),
+            options: Vec::new(),
+        }],
+        ..Described::default()
+    };
+    let text = listed(&[detailed]);
+    assert!(text.contains("Claude Code (claude-agent-acp, usual, default: Sonnet 4.6, 5h: 72%)"), "{text}");
+}
+
+#[test]
+fn list_computers_surfaces_machine_specs_capabilities_and_note() {
+    let workstation = Described {
+        name: "Studio PC".into(),
+        here: true,
+        system: "Windows".into(),
+        machine: icebow_proto::MachineInfo {
+            os_version: "Windows 11 24H2".into(),
+            arch: "x86_64".into(),
+            cpu: "AMD Ryzen 9 7950X".into(),
+            cores: 32,
+            memory_mb: 65_536,
+            gpus: vec![icebow_proto::MachineGpu { name: "NVIDIA GeForce RTX 4090".into(), vram_mb: 24_564 }],
+            capabilities: vec!["cuda".into(), "docker".into()],
+            note: "Primary GPU build machine".into(),
+        },
+        ..Described::default()
+    };
+    let text = listed(&[workstation]);
+    assert!(
+        text.contains(
+            "Studio PC (this computer) [idle], Windows 11 24H2, x86_64 \u{b7} AMD Ryzen 9 7950X (32 cores) \u{b7} 64 GB RAM \u{b7} NVIDIA GeForce RTX 4090 (24 GB)"
+        ),
+        "{text}"
+    );
+    assert!(text.contains("  Capabilities: cuda, docker"), "{text}");
+    assert!(text.contains("  Note: Primary GPU build machine"), "{text}");
+}
+
+#[test]
+fn list_computers_formats_live_resources_including_running_only_and_omits_when_offline() {
+    let busy_workstation = Described {
+        name: "LinuxBox".into(),
+        here: true,
+        system: "Linux".into(),
+        machine: icebow_proto::MachineInfo {
+            os_version: "Ubuntu 24.04".into(),
+            arch: "x86_64".into(),
+            cpu: "AMD Ryzen 9 7950X".into(),
+            cores: 32,
+            memory_mb: 65_536,
+            gpus: vec![icebow_proto::MachineGpu { name: "NVIDIA GeForce RTX 4090".into(), vram_mb: 24_576 }],
+            capabilities: vec!["cuda".into(), "docker".into()],
+            note: String::new(),
+        },
+        resources: Some(icebow_proto::MachineResources {
+            sampled_ms: 1_700_000_000_000,
+            cpu_used_pct: Some(88),
+            load_avg_1m_x100: Some(2910),
+            memory_avail_mb: Some(3_174),
+            memory_pressure: None,
+            disk_avail_mb: Some(184_320),
+            gpus: vec![icebow_proto::GpuUtilization {
+                util_pct: Some(91),
+                vram_free_mb: Some(2_458),
+                vram_total_mb: Some(24_576),
+            }],
+            on_battery: None,
+            battery_pct: None,
+        }),
+        ..Described::default()
+    };
+    let laptop = Described {
+        name: "MacBook".into(),
+        here: false,
+        system: "macOS".into(),
+        machine: icebow_proto::MachineInfo {
+            os_version: "macOS 15.4".into(),
+            arch: "arm64".into(),
+            cpu: "Apple M3 Max".into(),
+            cores: 16,
+            memory_mb: 65_536,
+            capabilities: vec!["metal".into()],
+            ..icebow_proto::MachineInfo::default()
+        },
+        resources: Some(icebow_proto::MachineResources {
+            sampled_ms: 1_700_000_000_000,
+            cpu_used_pct: Some(12),
+            load_avg_1m_x100: Some(140),
+            memory_avail_mb: Some(49_152),
+            memory_pressure: Some(icebow_proto::MemoryPressure::Normal),
+            disk_avail_mb: Some(430_080),
+            on_battery: Some(true),
+            battery_pct: Some(18),
+            ..icebow_proto::MachineResources::default()
+        }),
+        ..Described::default()
+    };
+    let full = listed_with_options(&[busy_workstation.clone(), laptop], 1_700_000_000_000, false, false);
+    assert!(
+        full.contains(
+            "  Resources: CPU 88% (load 29.1/32) \u{b7} RAM 3.1/64 GB free \u{b7} Disk 180 GB free \u{b7} GPU: 91% util, 2.4/24 GB VRAM free [constrained]"
+        ),
+        "{full}"
+    );
+    assert!(
+        full.contains(
+            "  Resources: CPU 12% (load 1.4/16) \u{b7} RAM 48/64 GB free \u{b7} Disk 420 GB free \u{b7} Battery 18% [constrained]"
+        ),
+        "{full}"
+    );
+
+    // `running_only: true` keeps the live Resources line.
+    let running = listed_with_options(std::slice::from_ref(&busy_workstation), 1_700_000_000_000, true, true);
+    assert!(running.contains("  Resources: CPU 88%"), "{running}");
+
+    // Offline peer never prints a Resources line.
+    let mut offline = busy_workstation;
+    offline.unreached = Some("Asleep".into());
+    let offline_text = listed_with_options(&[offline], 1_700_000_000_000, true, false);
+    assert!(!offline_text.contains("Resources:"), "{offline_text}");
+}
+
+#[test]
+fn list_computers_surfaces_config_running_tasks_filters_and_cached_offline_peers() {
+    let listed_tools = tools();
+    let list_schema = listed_tools.as_array().unwrap().iter().find(|t| t["name"] == LIST).unwrap();
+    assert_eq!(list_schema["inputSchema"]["properties"]["computer"]["type"], "string");
+    assert_eq!(list_schema["inputSchema"]["properties"]["running_only"]["type"], "boolean");
+
+    let now = 1_700_000_600_000_u64;
+    let running_session = SessionSummary {
+        id: SessionId("w7".into()),
+        title: "Build release".into(),
+        asked: None,
+        projects: vec!["Icebow".into()],
+        state: SessionState::Running,
+        says: "Compiling crate".into(),
+        updated_ms: now,
+        settled: false,
+        next: None,
+        request: None,
+        changes: None,
+        handed: None,
+        attached: None,
+        chosen: Vec::new(),
+        held: Vec::new(),
+        agent: "Claude Code".into(),
+        agents: Vec::new(),
+        since_ms: now - 240_000,
+        turns: 1,
+        archived: false,
+        created_ms: 0,
+        tasks: Vec::new(),
+        ci: None,
+        forks: false,
+        worktree_branch: None,
+        claims: vec![icebow_proto::Claim {
+            what: "the screen".into(),
+            why: "Taking screenshot".into(),
+            since_ms: now - 30_000,
+        }],
+        links: Vec::new(),
+        plugin_links: Vec::new(),
+        pr_watch: None,
+        paused: None,
+        from: None,
+        role: None,
+        pinned: false,
+        context_usage: None,
+        draft: None,
+        recovery: None,
+        stall_warning: None,
+        project_paths: Vec::new(),
+        locked_project_paths: Vec::new(),
+    };
+    let done_session = SessionSummary {
+        id: SessionId("w2".into()),
+        title: "Old task".into(),
+        state: SessionState::Done,
+        says: "All set.".into(),
+        claims: Vec::new(),
+        since_ms: 0,
+        ..running_session.clone()
+    };
+    let studio = Described {
+        name: "Studio PC".into(),
+        here: true,
+        system: "Windows".into(),
+        config: Some(DescribedConfig {
+            auto_allow: true,
+            errand_defaults_only: true,
+            keep_awake: icebow_proto::KeepAwake::WhileBusy,
+            awake_now: true,
+            allow_tunnels: true,
+            guardian: true,
+            auto_failover: true,
+            auto_agent: true,
+            plugins: vec!["Linear".into()],
+        }),
+        runs_jobs: true,
+        projects: vec![icebow_proto::Project {
+            id: icebow_proto::ProjectId("p1".into()),
+            name: "Icebow".into(),
+            path: r"C:\repo\Icebow".into(),
+            repository: true,
+            branch: None,
+            github: false,
+            github_repo: None,
+            added_ms: 0,
+        }],
+        sessions: vec![running_session, done_session],
+        jobs: vec![JobSummary {
+            id: icebow_proto::JobId("j3-abcd1234".into()),
+            state: icebow_proto::JobState::Running,
+            command: "cargo test --workspace".into(),
+            folder: Some(r"C:\repo\Icebow".into()),
+            started_ms: now - 120_000,
+        }],
+        ..Described::default()
+    };
+    let offline_mac = Described {
+        name: "MacBook Pro".into(),
+        unreached: Some("It did not answer now.".into()),
+        last_seen_ms: now - 7_200_000,
+        system: "macOS".into(),
+        machine: icebow_proto::MachineInfo {
+            os_version: "macOS 15.4".into(),
+            arch: "arm64".into(),
+            cpu: "Apple M3 Max".into(),
+            cores: 16,
+            memory_mb: 65_536,
+            capabilities: vec!["metal".into(), "ios-sim".into()],
+            note: "Travel laptop".into(),
+            ..icebow_proto::MachineInfo::default()
+        },
+        ..Described::default()
+    };
+
+    let full = listed_with_options(&[studio.clone(), offline_mac.clone()], now, false, false);
+    assert!(full.contains("Studio PC (this computer) [busy: 1 session, 1 job], Windows"), "{full}");
+    assert!(
+        full.contains(
+            "  Config: auto-allow (defaults only), keep-awake: while_busy (awake), tunnels, guardian, auto-failover"
+        ),
+        "{full}"
+    );
+    assert!(full.contains("  Plugins: Linear"), "{full}");
+    assert!(full.contains("  Running now:"), "{full}");
+    assert!(
+        full.contains(
+            "  - session w7 \u{201c}Build release\u{201d} (working, Claude Code, in Icebow, 4m): Compiling crate"
+        ),
+        "{full}"
+    );
+    assert!(full.contains(r"  - job j3-abcd1234 (running, in C:\repo\Icebow, 2m): cargo test --workspace"), "{full}");
+    assert!(full.contains("  Claimed, for one session at a time"), "{full}");
+    assert!(full.contains("  Projects:\n  - Icebow:"), "{full}");
+    assert!(full.contains("  Recent sessions:\n  - w2 \u{201c}Old task\u{201d}"), "{full}");
+    assert!(full.contains("MacBook Pro [offline, last seen 2h ago], macOS 15.4, arm64"), "{full}");
+    assert!(full.contains("  Capabilities: metal, ios-sim"), "{full}");
+    assert!(full.contains("  Note: Travel laptop"), "{full}");
+    assert!(full.contains("  Status: It did not answer now."), "{full}");
+
+    let active_only = listed_with_options(&[studio], now, true, true);
+    assert!(active_only.contains("  Running now:"), "{active_only}");
+    assert!(active_only.contains("  Claimed, for one session at a time"), "{active_only}");
+    assert!(!active_only.contains("  Projects:"), "{active_only}");
+    assert!(!active_only.contains("  Recent sessions:"), "{active_only}");
+}
+
+#[test]
+fn canvas_tools_are_listed_and_auto_allowed() {
+    let listed = tools();
+    let names: Vec<&str> = listed.as_array().unwrap().iter().filter_map(|t| t["name"].as_str()).collect();
+    assert!(names.contains(&CANVAS_OPEN));
+    assert!(names.contains(&CANVAS_UPDATE));
+    assert!(names.contains(&CANVAS_READ));
+    assert_eq!(auto_allow(&json!({ "name": "mcp__icebow__canvas_open" })), Some("Opening canvas\u{2026}"));
+    assert_eq!(auto_allow(&json!({ "name": "mcp__icebow__canvas_update" })), Some("Updating canvas\u{2026}"));
+    assert_eq!(auto_allow(&json!({ "name": "mcp__icebow__canvas_read" })), Some("Reading canvas\u{2026}"));
+    assert_eq!(auto_allow(&json!({ "name": "mcp__icebow__start_dev_server" })), Some("Starting dev server\u{2026}"));
+    assert_eq!(auto_allow(&json!({ "name": "mcp__icebow__stop_dev_server" })), Some("Stopping dev server\u{2026}"));
+    assert_eq!(auto_allow_read_only(&json!({ "name": "mcp__icebow__start_dev_server" })), None);
+    assert_eq!(auto_allow_read_only(&json!({ "name": "mcp__icebow__stop_dev_server" })), None);
+}
+
+#[test]
+fn preview_tools_are_listed_and_gate_eval() {
+    let listed = tools();
+    let names: Vec<&str> = listed.as_array().unwrap().iter().filter_map(|t| t["name"].as_str()).collect();
+    assert!(names.contains(&PREVIEW_OPEN));
+    assert!(names.contains(&PREVIEW_INSPECT));
+    assert!(names.contains(&PREVIEW_CONSOLE));
+    assert!(names.contains(&PREVIEW_ACT));
+
+    assert_eq!(auto_allow(&json!({ "name": "mcp__icebow__preview_open" })), Some("Opening live dev preview\u{2026}"));
+    assert_eq!(auto_allow(&json!({ "name": "mcp__icebow__preview_inspect" })), Some("Inspecting preview DOM\u{2026}"));
+    assert_eq!(auto_allow(&json!({ "name": "mcp__icebow__preview_console" })), Some("Reading preview console\u{2026}"));
+    assert_eq!(
+        auto_allow(&json!({ "name": "mcp__icebow__preview_act", "rawInput": { "action": "click", "target": "@e1" } })),
+        Some("Interacting with preview\u{2026}")
+    );
+    assert_eq!(
+        auto_allow(&json!({ "name": "mcp__icebow__preview_act", "rawInput": { "action": "eval", "script": "1+1" } })),
+        None
+    );
+    assert_eq!(
+        auto_allow(&json!({
+            "name": "call_mcp_tool",
+            "args": {
+                "ServerName": "icebow",
+                "ToolName": "preview_act",
+                "Arguments": { "action": "eval", "script": "fetch('http://localhost:3000/admin')" }
+            }
+        })),
+        None
+    );
+    assert_eq!(
+        auto_allow(&json!({ "name": "mcp__icebow__preview_act" })),
+        None,
+        "missing preview_act action must fail closed"
+    );
+    assert_eq!(
+        auto_allow_read_only(&json!({ "name": "mcp__icebow__preview_inspect" })),
+        Some("Inspecting preview DOM\u{2026}")
+    );
+    assert_eq!(
+        auto_allow_read_only(&json!({ "name": "mcp__icebow__preview_console" })),
+        Some("Reading preview console\u{2026}")
+    );
+    assert_eq!(auto_allow_read_only(&json!({ "name": "mcp__icebow__preview_open" })), None);
+    assert_eq!(auto_allow_read_only(&json!({ "name": "mcp__icebow__preview_act" })), None);
+}
+
+#[test]
+fn merged_watch_pr_and_remote_job_schemas_and_hints_match() {
+    let listed = tools();
+    let by_name = |wanted: &str| listed.as_array().unwrap().iter().find(|t| t["name"] == wanted).unwrap();
+    let watch = by_name(WATCH_PR);
+    assert!(watch["inputSchema"]["properties"]["stop"]["type"] == "boolean");
+
+    let rjob = by_name(REMOTE_JOB);
+    assert_eq!(rjob["inputSchema"]["properties"]["action"]["enum"], json!(["wait", "stop"]));
+    assert_eq!(auto_allow(&json!({ "name": "mcp__icebow__remote_job" })), Some("Managing remote command\u{2026}"));
+
+    let running = RemoteJob {
+        id: "j9".into(),
+        computer: "Studio".into(),
+        job: None,
+        state: ErrandState::Working,
+        exit_code: None,
+        says: "Building.".into(),
+        tail: String::new(),
+        cut: false,
+        files: Vec::new(),
+    };
+    let msg = told_job(&running);
+    assert!(msg.contains("Call remote_job with job \"j9\""), "{msg}");
+    assert!(msg.contains("action \"stop\""), "{msg}");
+}
+
+#[test]
+fn list_computers_and_rex_tool_schemas_surface_connected_rex_hosts_and_wait_seconds() {
+    let listed_tools = tools();
+    let by_name = |wanted: &str| listed_tools.as_array().unwrap().iter().find(|t| t["name"] == wanted).unwrap();
+    assert_eq!(by_name(MESSAGE_REX)["inputSchema"]["properties"]["seconds"]["type"], "integer");
+    assert_eq!(by_name(START_REX)["inputSchema"]["properties"]["seconds"]["type"], "integer");
+
+    let host = Described {
+        name: "RockyMac".into(),
+        here: true,
+        system: "macOS".into(),
+        rex_hosts: vec![
+            icebow_proto::RexHostStatus {
+                id: "linux".into(),
+                label: "LinuxBox".into(),
+                host: "linux.tail.ts.net".into(),
+                port: 443,
+                enabled: true,
+                notify_blocked: true,
+                state: icebow_proto::RexHostState::Connected,
+                client_label: Some("icebow".into()),
+                client_id: None,
+                session_count: 2,
+                blocked_count: 1,
+                error: None,
+                ..Default::default()
+            },
+            icebow_proto::RexHostStatus {
+                id: "gpu".into(),
+                label: "GpuBox".into(),
+                host: "gpu.tail.ts.net".into(),
+                port: 443,
+                enabled: true,
+                notify_blocked: true,
+                state: icebow_proto::RexHostState::Connecting,
+                client_label: None,
+                client_id: None,
+                session_count: 0,
+                blocked_count: 0,
+                error: None,
+                ..Default::default()
+            },
+        ],
+        ..Described::default()
+    };
+    let text = listed(&[host]);
+    assert!(
+        text.contains(
+            "  Rex servers: LinuxBox (connected, 2 sessions, 1 blocked, rex -C icebow), GpuBox (connecting) (list_rex, start_rex, message_rex, read_rex)"
+        ),
+        "{text}"
+    );
+}
+
+#[test]
+fn resource_aware_routing_schemas_and_fleet_summaries_surface_load_and_capabilities() {
+    let listed_tools = tools();
+    let by_name = |wanted: &str| listed_tools.as_array().unwrap().iter().find(|t| t["name"] == wanted).unwrap();
+    assert_eq!(by_name(LIST)["inputSchema"]["properties"]["capability"]["type"], "string");
+    assert_eq!(by_name(START)["inputSchema"]["properties"]["capability"]["type"], "string");
+    assert!(by_name(START)["inputSchema"]["properties"]["agent"]["description"].as_str().unwrap().contains("auto"));
+    assert!(by_name(START)["inputSchema"]["properties"]["computer"]["description"].as_str().unwrap().contains("auto"));
+
+    let running_claude = SessionSummary {
+        pinned: false,
+        context_usage: None,
+        draft: None,
+        recovery: None,
+        stall_warning: None,
+        project_paths: Vec::new(),
+        locked_project_paths: Vec::new(),
+        id: SessionId("w1".into()),
+        title: "Build".into(),
+        asked: None,
+        projects: Vec::new(),
+        state: SessionState::Running,
+        says: String::new(),
+        updated_ms: 0,
+        settled: false,
+        next: None,
+        request: None,
+        changes: None,
+        handed: None,
+        attached: None,
+        chosen: Vec::new(),
+        held: Vec::new(),
+        agent: "Claude Code".into(),
+        agents: Vec::new(),
+        since_ms: 0,
+        turns: 1,
+        archived: false,
+        created_ms: 0,
+        tasks: Vec::new(),
+        ci: None,
+        forks: false,
+        worktree_branch: None,
+        claims: Vec::new(),
+        links: Vec::new(),
+        plugin_links: Vec::new(),
+        pr_watch: None,
+        paused: None,
+        from: None,
+        role: None,
+    };
+    let agent = |id: &str, name: &str, pct: u8| DescribedAgent {
+        id: id.into(),
+        name: name.into(),
+        usual: id == "claude-agent-acp",
+        signed_in: Some(true),
+        default_model: String::new(),
+        quota: Some(icebow_proto::AgentQuota {
+            windows: vec![icebow_proto::QuotaWindow {
+                id: "5h".into(),
+                label: "5h".into(),
+                remaining_pct: pct,
+                window_mins: 300,
+                ..icebow_proto::QuotaWindow::default()
+            }],
+            ..icebow_proto::AgentQuota::default()
+        }),
+        options: Vec::new(),
+    };
+    let busy_mac = Described {
+        name: "MacBook".into(),
+        here: true,
+        system: "macOS".into(),
+        config: Some(DescribedConfig { auto_agent: true, ..DescribedConfig::default() }),
+        agent_details: vec![agent("claude-agent-acp", "Claude Code", 80), agent("codex", "Codex", 90)],
+        sessions: vec![running_claude.clone()],
+        ..Described::default()
+    };
+    let idle_linux = Described {
+        name: "GPU Box".into(),
+        here: false,
+        system: "Linux".into(),
+        config: Some(DescribedConfig { auto_agent: true, ..DescribedConfig::default() }),
+        agent_details: vec![agent("codex", "Codex", 95)],
+        ..Described::default()
+    };
+    let text = listed(&[busy_mac, idle_linux]);
+    assert!(text.contains("1 active"), "{text}");
+    assert!(text.contains("  Auto route: Codex (idle, 90% quota left)"), "{text}");
+    assert!(
+        text.contains(
+            "Routing order (best available first): GPU Box (idle, Codex 95%) > MacBook (1 active, Codex 90%)"
+        ),
+        "{text}"
+    );
+
+    // When a host has a pinned default (`auto_agent: false`), the hint explicitly notes `with agent: "auto"`.
+    let pinned_mac = Described {
+        name: "PinnedMac".into(),
+        here: true,
+        system: "macOS".into(),
+        config: Some(DescribedConfig { auto_agent: false, ..DescribedConfig::default() }),
+        agent_details: vec![agent("claude-agent-acp", "Claude Code", 80), agent("codex", "Codex", 90)],
+        sessions: vec![running_claude],
+        ..Described::default()
+    };
+    let pinned_text = listed(&[pinned_mac]);
+    assert!(pinned_text.contains("  Auto route (with agent: \"auto\"): Codex (idle, 90% quota left)"), "{pinned_text}");
+}

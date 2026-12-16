@@ -46,7 +46,7 @@ func DialOverFD(dialer Dialer, addr string, fd int, timeout time.Duration) error
 		return err
 	}
 
-	f := os.NewFile(uintptr(fd), "alton-tsnet-pair")
+	f := os.NewFile(uintptr(fd), "icebow-tsnet-pair")
 	if f == nil {
 		_ = remote.Close()
 		_ = syscall.Close(fd)

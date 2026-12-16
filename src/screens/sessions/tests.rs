@@ -1,5 +1,5 @@
-use alton_client::Link;
-use alton_proto::HostSettings;
+use icebow_client::Link;
+use icebow_proto::HostSettings;
 
 use super::{
     chrome::{OfflinePeersSummary, format_offline_peers, list_away_for, show_in_quota_strip, updates_of},
@@ -13,11 +13,11 @@ use crate::ui::{Updates, Updating};
 
 #[test]
 fn the_foot_says_what_is_updating_and_how_much_of_it_has_come() {
-    let agent = |name: &str, version: &str, latest: &str| alton_proto::AgentOffer {
+    let agent = |name: &str, version: &str, latest: &str| icebow_proto::AgentOffer {
         name: name.into(),
         version: version.into(),
         latest: latest.into(),
-        ..alton_proto::AgentOffer::default()
+        ..icebow_proto::AgentOffer::default()
     };
     let mut settings = HostSettings { agents: vec![agent("Claude Code", "0.113.0", "")], ..HostSettings::default() };
     assert_eq!(updates_of(&settings), Updates::Unheard);
@@ -27,7 +27,7 @@ fn the_foot_says_what_is_updating_and_how_much_of_it_has_come() {
     let looking = Updating { doing: "Checking for updates".into(), share: None, said: "".into() };
     assert_eq!(updates_of(&settings), Updates::Busy(looking));
     settings.agents[0].installing = true;
-    settings.agents[0].fetched = Some(alton_proto::Fetched { done: 23_100_000, of: 46_200_000 });
+    settings.agents[0].fetched = Some(icebow_proto::Fetched { done: 23_100_000, of: 46_200_000 });
     let updating = Updating { doing: "Updating Claude Code".into(), share: Some(0.5), said: "50%".into() };
     assert_eq!(updates_of(&settings), Updates::Busy(updating));
     settings.agents = vec![agent("Codex", "", "")];
@@ -38,13 +38,13 @@ fn the_foot_says_what_is_updating_and_how_much_of_it_has_come() {
 
 #[test]
 fn quota_strip_hides_unsupported_and_keeps_supported_on_failed_fetch() {
-    let offer = |found, disabled, signed_in, quota_supported, has_quota: bool| alton_proto::AgentOffer {
+    let offer = |found, disabled, signed_in, quota_supported, has_quota: bool| icebow_proto::AgentOffer {
         found,
         disabled,
         signed_in,
         quota_supported,
-        quota: has_quota.then(alton_proto::AgentQuota::default),
-        ..alton_proto::AgentOffer::default()
+        quota: has_quota.then(icebow_proto::AgentQuota::default),
+        ..icebow_proto::AgentOffer::default()
     };
     assert!(!show_in_quota_strip(&offer(false, false, Some(true), true, true)), "uninstalled providers stay hidden");
     assert!(!show_in_quota_strip(&offer(true, true, Some(true), true, true)), "disabled providers stay hidden");
@@ -76,16 +76,16 @@ fn the_projects_shown_keep_their_places_and_new_ones_come_in_by_how_recent_they_
     let used = keep_order(&mut kept, vec!["harbour", "build", "tides"], |name| *name);
     assert_eq!(used, ["tides", "harbour", "build"], "harbour used since moves nothing, build comes after it");
     assert_eq!(keep_order(&mut kept, vec!["build", "tides"], |name| *name), ["tides", "build"], "one removed goes");
-    let added = keep_order(&mut kept, vec!["alton", "build", "tides"], |name| *name);
-    assert_eq!(added, ["alton", "tides", "build"], "one just added, ranked first, comes first");
-    assert_eq!(kept, ["alton", "tides", "build"]);
+    let added = keep_order(&mut kept, vec!["icebow", "build", "tides"], |name| *name);
+    assert_eq!(added, ["icebow", "tides", "build"], "one just added, ranked first, comes first");
+    assert_eq!(kept, ["icebow", "tides", "build"]);
 }
 
 #[test]
 fn fallback_agents_filters_unavailable_and_ranks_healthiest_first() {
-    let with_pct = |pct: u8, spent: bool| alton_proto::AgentQuota {
+    let with_pct = |pct: u8, spent: bool| icebow_proto::AgentQuota {
         spent,
-        windows: vec![alton_proto::QuotaWindow {
+        windows: vec![icebow_proto::QuotaWindow {
             id: "5h".into(),
             label: "5h".into(),
             remaining_pct: pct,
@@ -93,17 +93,17 @@ fn fallback_agents_filters_unavailable_and_ranks_healthiest_first() {
             resets_at_ms: 0,
             ..Default::default()
         }],
-        ..alton_proto::AgentQuota::default()
+        ..icebow_proto::AgentQuota::default()
     };
     let agent =
-        |id: &str, name: &str, found: bool, disabled: bool, signed_in: Option<bool>, quota| alton_proto::AgentOffer {
+        |id: &str, name: &str, found: bool, disabled: bool, signed_in: Option<bool>, quota| icebow_proto::AgentOffer {
             id: id.into(),
             name: name.into(),
             found,
             disabled,
             signed_in,
             quota,
-            ..alton_proto::AgentOffer::default()
+            ..icebow_proto::AgentOffer::default()
         };
     let agents = vec![
         agent("claude", "Claude Code", true, false, Some(true), Some(with_pct(0, true))),
@@ -174,7 +174,7 @@ fn offline_peers_strip_formats_single_pair_and_many_computers() {
 
 #[test]
 fn paused_failover_note_includes_reset_countdown_when_known() {
-    let paused = alton_proto::Paused {
+    let paused = icebow_proto::Paused {
         agent: "claude".into(),
         name: "Claude Code".into(),
         why: String::new(),
@@ -184,30 +184,30 @@ fn paused_failover_note_includes_reset_countdown_when_known() {
     let with_reset = paused_failover_note(&paused, 1_000.0, "Codex", 1);
     assert_eq!(with_reset, "Claude Code resets in 45m. Codex picks up from what came before.");
 
-    let no_reset = alton_proto::Paused { until_ms: 0, ..paused };
+    let no_reset = icebow_proto::Paused { until_ms: 0, ..paused };
     let multi = paused_failover_note(&no_reset, 1_000.0, "Codex", 2);
     assert_eq!(multi, "Claude Code cannot work right now. The next agent picks up from what came before.");
 }
 
 #[test]
 fn stopped_resume_kind_distinguishes_interrupted_user_stopped_and_suppressed_states() {
-    let base = alton_proto::SessionSummary {
+    let base = icebow_proto::SessionSummary {
         title: "Work".into(),
-        state: alton_proto::SessionState::Stopped,
+        state: icebow_proto::SessionState::Stopped,
         says: "Interrupted: the host stopped while this was running.".into(),
         settled: false,
-        ..super::inbox::gone(&alton_proto::SessionId("w1".into()))
+        ..super::inbox::gone(&icebow_proto::SessionId("w1".into()))
     };
     assert_eq!(stopped_resume_kind(&base), Some(StoppedResumeKind::Primary));
 
-    let agent_failed = alton_proto::SessionSummary { says: "The agent stopped unexpectedly.".into(), ..base.clone() };
+    let agent_failed = icebow_proto::SessionSummary { says: "The agent stopped unexpectedly.".into(), ..base.clone() };
     assert_eq!(stopped_resume_kind(&agent_failed), Some(StoppedResumeKind::Primary));
 
-    let user_stopped = alton_proto::SessionSummary { says: "Stopped by you.".into(), ..base.clone() };
+    let user_stopped = icebow_proto::SessionSummary { says: "Stopped by you.".into(), ..base.clone() };
     assert_eq!(stopped_resume_kind(&user_stopped), Some(StoppedResumeKind::Quiet));
 
-    let paused = alton_proto::SessionSummary {
-        paused: Some(alton_proto::Paused {
+    let paused = icebow_proto::SessionSummary {
+        paused: Some(icebow_proto::Paused {
             agent: "claude".into(),
             name: "Claude Code".into(),
             why: String::new(),
@@ -218,25 +218,25 @@ fn stopped_resume_kind_distinguishes_interrupted_user_stopped_and_suppressed_sta
     };
     assert_eq!(stopped_resume_kind(&paused), None);
 
-    let queued = alton_proto::SessionSummary {
-        held: vec![alton_proto::Held { id: "h1".into(), text: "Next".into(), error: None }],
+    let queued = icebow_proto::SessionSummary {
+        held: vec![icebow_proto::Held { id: "h1".into(), text: "Next".into(), error: None }],
         ..base.clone()
     };
     assert_eq!(stopped_resume_kind(&queued), None);
 
-    let settled = alton_proto::SessionSummary { settled: true, ..base.clone() };
+    let settled = icebow_proto::SessionSummary { settled: true, ..base.clone() };
     assert_eq!(stopped_resume_kind(&settled), None);
 
-    let archived = alton_proto::SessionSummary { archived: true, ..base.clone() };
+    let archived = icebow_proto::SessionSummary { archived: true, ..base.clone() };
     assert_eq!(stopped_resume_kind(&archived), None);
 
-    let done = alton_proto::SessionSummary { state: alton_proto::SessionState::Done, ..base };
+    let done = icebow_proto::SessionSummary { state: icebow_proto::SessionState::Done, ..base };
     assert_eq!(stopped_resume_kind(&done), None);
 }
 
 #[test]
-fn a_turn_that_stopped_by_itself_says_when_alton_retries_it_or_that_retrying_did_not_help() {
-    use alton_proto::{Recovery, SessionId, SessionState, SessionSummary};
+fn a_turn_that_stopped_by_itself_says_when_icebow_retries_it_or_that_retrying_did_not_help() {
+    use icebow_proto::{Recovery, SessionId, SessionState, SessionSummary};
 
     use super::inbox::{gone, shown_state, when_line};
 
@@ -256,10 +256,10 @@ fn a_turn_that_stopped_by_itself_says_when_alton_retries_it_or_that_retrying_did
         ..gone(&SessionId("w1".into()))
     };
     assert_eq!(stopped_resume_kind(&waits), Some(StoppedResumeKind::Retrying));
-    assert_eq!(stopped_line(&waits, 1_000.0), "The agent stopped unexpectedly. Alton retries in a moment (1 of 2).");
+    assert_eq!(stopped_line(&waits, 1_000.0), "The agent stopped unexpectedly. Icebow retries in a moment (1 of 2).");
     let later = Recovery { retry_ms: 1_000 + 3 * 60_000, ..recovery.clone() };
     let later = SessionSummary { recovery: Some(later), ..waits.clone() };
-    assert_eq!(stopped_line(&later, 1_000.0), "The agent stopped unexpectedly. Alton retries in 3m (1 of 2).");
+    assert_eq!(stopped_line(&later, 1_000.0), "The agent stopped unexpectedly. Icebow retries in 3m (1 of 2).");
     assert_eq!(shown_state(&waits), SessionState::Running, "a retry that waits reads as work going on");
     assert_eq!(when_line(&waits, 1_000.0), "Retrying");
 
@@ -267,7 +267,7 @@ fn a_turn_that_stopped_by_itself_says_when_alton_retries_it_or_that_retrying_did
     let left = SessionSummary { recovery: Some(left), ..waits.clone() };
     assert_eq!(stopped_resume_kind(&left), Some(StoppedResumeKind::Primary));
     assert_eq!(stopped_line(&left, 1_000.0), "The agent stopped unexpectedly. It stopped again after 2 retries.");
-    assert_eq!(shown_state(&left), SessionState::Waiting, "a session Alton gave up on needs the person");
+    assert_eq!(shown_state(&left), SessionState::Waiting, "a session Icebow gave up on needs the person");
 
     let running = Recovery { attempts: 1, retry_ms: 0, ..recovery };
     let just_stopped = SessionSummary { recovery: Some(running), ..waits };
@@ -282,7 +282,7 @@ fn a_turn_that_stopped_by_itself_says_when_alton_retries_it_or_that_retrying_did
 
 #[test]
 fn stall_warning_copy_and_sidebar_when_line_reflect_quiet_tool_and_unresponsive_steer() {
-    use alton_proto::{SessionId, SessionState, SessionSummary, StallWarning};
+    use icebow_proto::{SessionId, SessionState, SessionSummary, StallWarning};
 
     use super::feed::stall_warning_copy;
     use super::inbox::{gone, when_line};
@@ -297,7 +297,7 @@ fn stall_warning_copy_and_sidebar_when_line_reflect_quiet_tool_and_unresponsive_
     let (title, badge, body) = stall_warning_copy(&tool_warn, now);
     assert_eq!(title, "Turn has gone quiet");
     assert_eq!(badge, "Quiet 5m");
-    assert_eq!(body, "No progress on \u{201c}Run single hung CI test\u{201d}. Alton retries in 5m.");
+    assert_eq!(body, "No progress on \u{201c}Run single hung CI test\u{201d}. Icebow retries in 5m.");
 
     let steer_warn = StallWarning {
         since_ms: (now - 45_000.0) as u64,
@@ -351,8 +351,8 @@ fn warm_session_tabs_isolate_cards_updates_and_cross_host_switching() -> Result<
         atomic::{AtomicUsize, Ordering},
     };
 
-    use alton_client::{By, Step, Update};
-    use alton_proto::{Request, SessionId, SessionState, SessionSummary};
+    use icebow_client::{By, Step, Update};
+    use icebow_proto::{Request, SessionId, SessionState, SessionSummary};
     use nsh_core::prelude::*;
     use nsh_engine::{EngineConfig, Points, Root, Size};
     use nsh_testing::Headless;
@@ -393,7 +393,7 @@ fn warm_session_tabs_isolate_cards_updates_and_cross_host_switching() -> Result<
     fn mk_session(id: &str, title: &str, state: SessionState, updated_ms: u64) -> SessionSummary {
         SessionSummary {
             title: title.into(),
-            projects: vec!["Alton".into()],
+            projects: vec!["Icebow".into()],
             state,
             settled: false,
             updated_ms,
@@ -408,7 +408,7 @@ fn warm_session_tabs_isolate_cards_updates_and_cross_host_switching() -> Result<
     #[component]
     fn WarmTabsHarness() -> impl IntoElement {
         nsh_core::element::desktop::window().id("main").open(true).content(|| {
-            let root = std::env::temp_dir().join(format!("alton-warm-tabs-{}", std::process::id()));
+            let root = std::env::temp_dir().join(format!("icebow-warm-tabs-{}", std::process::id()));
             let mac_home = root.join("mac");
             let pc_home = root.join("pc");
             let _ = std::fs::remove_dir_all(&root);
@@ -569,8 +569,8 @@ fn warm_session_tabs_isolate_cards_updates_and_cross_host_switching() -> Result<
 
 #[test]
 fn unreachable_host_shows_loading_state_and_quiet_offline_peer_strip() -> Result<(), String> {
-    use alton_client::{Link, Update};
-    use alton_proto::{SessionId, SessionState, SessionSummary};
+    use icebow_client::{Link, Update};
+    use icebow_proto::{SessionId, SessionState, SessionSummary};
     use nsh_core::{
         geometry::{Points, Size},
         prelude::*,
@@ -584,7 +584,7 @@ fn unreachable_host_shows_loading_state_and_quiet_offline_peer_strip() -> Result
     #[component]
     fn OfflineLoadingHarness() -> impl IntoElement {
         nsh_core::element::desktop::window().id("main").open(true).content(|| {
-            let root = std::env::temp_dir().join(format!("alton-offline-loading-{}", std::process::id()));
+            let root = std::env::temp_dir().join(format!("icebow-offline-loading-{}", std::process::id()));
             let mac_home = root.join("mac");
             let pc_home = root.join("pc");
             let _ = std::fs::remove_dir_all(&root);
@@ -614,7 +614,7 @@ fn unreachable_host_shows_loading_state_and_quiet_offline_peer_strip() -> Result
                     mac.hear_for_test(Update::Link(Link::Connected));
                     mac.hear_for_test(Update::Sessions(vec![SessionSummary {
                         title: "Mac session".into(),
-                        projects: vec!["Alton".into()],
+                        projects: vec!["Icebow".into()],
                         state: SessionState::Done,
                         settled: false,
                         updated_ms: 5_000,
@@ -715,8 +715,8 @@ fn unreachable_host_shows_loading_state_and_quiet_offline_peer_strip() -> Result
 
 #[test]
 fn phone_cold_launch_with_cached_sessions_skips_connecting_wall() -> Result<(), String> {
-    use alton_client::{Link, Update};
-    use alton_proto::{SessionId, SessionState, SessionSummary};
+    use icebow_client::{Link, Update};
+    use icebow_proto::{SessionId, SessionState, SessionSummary};
     use nsh_core::{
         geometry::{Points, Size},
         prelude::*,
@@ -730,7 +730,7 @@ fn phone_cold_launch_with_cached_sessions_skips_connecting_wall() -> Result<(), 
     #[component]
     fn PhoneCachedLaunchHarness() -> impl IntoElement {
         nsh_core::element::desktop::window().id("main").open(true).content(|| {
-            let root = std::env::temp_dir().join(format!("alton-phone-cached-launch-{}", std::process::id()));
+            let root = std::env::temp_dir().join(format!("icebow-phone-cached-launch-{}", std::process::id()));
             let mac_home = root.join("mac");
             let pc_home = root.join("pc");
             let _ = std::fs::remove_dir_all(&root);
@@ -746,7 +746,7 @@ fn phone_cold_launch_with_cached_sessions_skips_connecting_wall() -> Result<(), 
             mac.hear_for_test(Update::Link(Link::Unreachable));
             mac.hear_for_test(Update::Sessions(vec![SessionSummary {
                 title: "Cached iPhone Session".into(),
-                projects: vec!["Alton".into()],
+                projects: vec!["Icebow".into()],
                 state: SessionState::Done,
                 settled: false,
                 updated_ms: 5_000,

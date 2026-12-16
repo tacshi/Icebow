@@ -1,8 +1,8 @@
 //! Session pages: the start page (recent projects and keyboard shortcuts), empty/offline/pairing
 //! states, the single-column navigation stack, and the split-pane content switcher.
 
-use alton_client::Link;
-use alton_proto::ProjectId;
+use icebow_client::Link;
+use icebow_proto::ProjectId;
 use nsh_base::theme;
 use nsh_core::prelude::*;
 
@@ -174,9 +174,11 @@ fn nothing(
                             true
                         },
                     );
-                notice("Alton\u{2019}s host did not start", why, again).into_element()
+                notice("Icebow\u{2019}s host did not start", why, again).into_element()
             }),
-            None => untracked(|| view().flex_1().child(waiting("Starting Alton\u{2019}s host\u{2026}")).into_element()),
+            None => {
+                untracked(|| view().flex_1().child(waiting("Starting Icebow\u{2019}s host\u{2026}")).into_element())
+            }
         })
         .into_element(),
         Showing::Lost => notice(
@@ -191,19 +193,19 @@ fn nothing(
         Showing::Unpaired if asking_mode(desk) => settings::role(desk).into_element(),
         Showing::Unpaired => {
             let asking = asking_mode(desk);
-            let title = if asking { "How will you use Alton here?" } else { "Pair with your computer" };
+            let title = if asking { "How will you use Icebow here?" } else { "Pair with your computer" };
             let about = if asking {
-                "Connect to a computer that already runs Alton, or start a local host on this one. You can change \
+                "Connect to a computer that already runs Icebow, or start a local host on this one. You can change \
                  this anytime in Settings \u{2192} General."
                     .to_owned()
             } else if scans() {
                 format!(
-                    "On the computer, open Alton\u{2019}s Settings, then Devices, and choose Add a device. Type the \
+                    "On the computer, open Icebow\u{2019}s Settings, then Devices, and choose Add a device. Type the \
                      code it shows, or scan it. This {} needs to be on the same Wi\u{2011}Fi.",
                     this_device()
                 )
             } else {
-                "On the computer, open Alton\u{2019}s Settings, then Devices, and choose Add a device. Type the code \
+                "On the computer, open Icebow\u{2019}s Settings, then Devices, and choose Add a device. Type the code \
                  it shows. On another network, paste its long code instead."
                     .to_owned()
             };
@@ -477,7 +479,7 @@ fn start(desk: Desk, field: LineField) -> impl IntoElement {
             });
         }
     }
-    let project = move |known: ReadSignal<(Host, alton_proto::Project, u64)>| {
+    let project = move |known: ReadSignal<(Host, icebow_proto::Project, u64)>| {
         let (there, project, _) = known.get_untracked();
         let (id, name) = (project.id.clone(), SharedString::from(project.name.clone()));
         let computer = on_computer(desk, there).map(|computer| note(computer).number_of_lines(1).flex_shrink_0());
@@ -520,7 +522,7 @@ fn start(desk: Desk, field: LineField) -> impl IntoElement {
             .unwrap_or(0);
         Some((here, active, used))
     });
-    let key = |(host, project, _): &(Host, alton_proto::Project, u64)| (host.key(), project.id.clone());
+    let key = |(host, project, _): &(Host, icebow_proto::Project, u64)| (host.key(), project.id.clone());
     let all = move || desk.projects().len();
     let more = move || SharedString::from(format!("All projects ({})", all()));
     let where_listed = use_context::<WhereListed>();

@@ -4,7 +4,7 @@ source "$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/common.sh"
 
 show_help() {
   cat <<'HELP'
-Builds Alton signed for development, with its alternate icons (scripts/ios-icons.sh), its notice
+Builds Icebow signed for development, with its alternate icons (scripts/ios-icons.sh), its notice
 extension (scripts/ios-notices.sh) and its quota widgets (scripts/ios-widgets.sh), installs it on
 iPhones and iPads and opens it.
 
@@ -16,7 +16,7 @@ iPhones and iPads and opens it.
   scripts/run-ios.sh --no-launch        install without opening
   scripts/run-ios.sh --list             only list the devices, and the signing it would use
 
-By default this builds unoptimized Alton with Cargo (fast incremental dev rebuilds, assembling
+By default this builds unoptimized Icebow with Cargo (fast incremental dev rebuilds, assembling
 the .app bundle directly without running `nsh package`, caching icons and extensions). Pass
 --release for an optimized build via `nsh package`.
 
@@ -24,10 +24,10 @@ Asked which devices, answer with numbers ("1", "1,3", "1 3"), "a" for all, or En
 those connected. Devices that cannot be reached now are listed too, marked [not reachable]:
 they can still be picked.
 
-Signing: ALTON_IOS_SIGN_IDENTITY (an "Apple Development: …" identity), ALTON_IOS_PROFILE (a
-development .mobileprovision), ALTON_IOS_NOTICES_PROFILE (the notice extension's) and
-ALTON_IOS_WIDGETS_PROFILE (the quota widgets extension's). Without them, the newest development
-profiles on this Mac that cover the app and each extension (with group.app.capyvibe.alton), and
+Signing: ICEBOW_IOS_SIGN_IDENTITY (an "Apple Development: …" identity), ICEBOW_IOS_PROFILE (a
+development .mobileprovision), ICEBOW_IOS_NOTICES_PROFILE (the notice extension's) and
+ICEBOW_IOS_WIDGETS_PROFILE (the quota widgets extension's). Without them, the newest development
+profiles on this Mac that cover the app and each extension (with group.dev.icebow.app), and
 the identity of the app's team, are used. Missing extension profiles leave those extensions out.
 HELP
 }
@@ -272,13 +272,13 @@ PY
 }
 
 resolve_signing() {
-  PROFILE="${ALTON_IOS_PROFILE:-}"
-  IDENTITY="${ALTON_IOS_SIGN_IDENTITY:-}"
+  PROFILE="${ICEBOW_IOS_PROFILE:-}"
+  IDENTITY="${ICEBOW_IOS_SIGN_IDENTITY:-}"
   local team="" kind="development" found meta
   if [[ -z "$PROFILE" ]]; then
     found="$(find_profile "$APP_ID")"
     [[ -n "$found" ]] || die "no development provisioning profile for $APP_ID is on this Mac.
-Name one in ALTON_IOS_PROFILE, or let Xcode make one (open any project with this bundle id
+Name one in ICEBOW_IOS_PROFILE, or let Xcode make one (open any project with this bundle id
 and a device chosen)."
     PROFILE="${found%%$'\t'*}"
     team="${found##*$'\t'}"
@@ -294,20 +294,20 @@ and a device chosen)."
       IDENTITY="$(distribution_identities | { if [[ -n "$team" ]]; then grep -F "($team)" || true; else cat; fi; } | head -n 1)"
       [[ -n "$IDENTITY" ]] || IDENTITY="$(distribution_identities | head -n 1)"
       [[ -n "$IDENTITY" ]] || die "no \"Apple Distribution\" signing identity is in the keychain.
-Name one in ALTON_IOS_SIGN_IDENTITY."
+Name one in ICEBOW_IOS_SIGN_IDENTITY."
     else
       IDENTITY="$(development_identities | { if [[ -n "$team" ]]; then grep -F "($team)" || true; else cat; fi; } | head -n 1)"
       [[ -n "$IDENTITY" ]] || IDENTITY="$(development_identities | head -n 1)"
       [[ -n "$IDENTITY" ]] || die "no \"Apple Development\" signing identity is in the keychain.
-Name one in ALTON_IOS_SIGN_IDENTITY."
+Name one in ICEBOW_IOS_SIGN_IDENTITY."
     fi
   fi
-  NOTICES_PROFILE="${ALTON_IOS_NOTICES_PROFILE:-}"
+  NOTICES_PROFILE="${ICEBOW_IOS_NOTICES_PROFILE:-}"
   if [[ -z "$NOTICES_PROFILE" ]]; then
     found="$(find_profile "$APP_ID.notices" "group.$APP_ID")"
     NOTICES_PROFILE="${found%%$'\t'*}"
   fi
-  WIDGETS_PROFILE="${ALTON_IOS_WIDGETS_PROFILE:-}"
+  WIDGETS_PROFILE="${ICEBOW_IOS_WIDGETS_PROFILE:-}"
   if [[ -z "$WIDGETS_PROFILE" ]]; then
     found="$(find_profile "$APP_ID.widgets" "group.$APP_ID")"
     WIDGETS_PROFILE="${found%%$'\t'*}"
@@ -547,10 +547,10 @@ if [[ "$RELEASE" == true ]]; then
   echo "Building $APP_NAME $VERSION for iOS (release)"
   nsh_package ios "$PACKAGE" --sign "$IDENTITY" --profile "$PROFILE"
   if [[ -n "$NOTICES_PROFILE" ]]; then
-    quiet env ALTON_IOS_SKIP_APP_SIGN=1 bash "$ROOT/scripts/ios-notices.sh" "$APP" "$IDENTITY" "$NOTICES_PROFILE"
+    quiet env ICEBOW_IOS_SKIP_APP_SIGN=1 bash "$ROOT/scripts/ios-notices.sh" "$APP" "$IDENTITY" "$NOTICES_PROFILE"
   fi
   if [[ -n "$WIDGETS_PROFILE" ]]; then
-    quiet env ALTON_IOS_SKIP_APP_SIGN=1 bash "$ROOT/scripts/ios-widgets.sh" "$APP" "$IDENTITY" "$WIDGETS_PROFILE"
+    quiet env ICEBOW_IOS_SKIP_APP_SIGN=1 bash "$ROOT/scripts/ios-widgets.sh" "$APP" "$IDENTITY" "$WIDGETS_PROFILE"
   fi
   quiet bash "$ROOT/scripts/ios-icons.sh" "$APP" "$IDENTITY"
 else
@@ -559,7 +559,7 @@ else
   TARGET_DIR="${CARGO_TARGET_DIR:-$ROOT/target}"
   rm -rf "$PACKAGE"
   quiet env IPHONEOS_DEPLOYMENT_TARGET="${IPHONEOS_DEPLOYMENT_TARGET:-15.0}" \
-    cargo build --target aarch64-apple-ios -p alton --bin "$APP_NAME" --manifest-path "$ROOT/Cargo.toml"
+    cargo build --target aarch64-apple-ios -p icebow --bin "$APP_NAME" --manifest-path "$ROOT/Cargo.toml"
   mkdir -p "$APP"
   cp "$TARGET_DIR/aarch64-apple-ios/debug/$APP_NAME" "$APP/$APP_NAME"
   printf 'APPL????' >"$APP/PkgInfo"
@@ -576,17 +576,17 @@ else
   fi
   write_ios_info_plist "$APP/Info.plist" "$ICON_PARTIAL"
   if [[ -d "$ROOT/assets" ]]; then
-    mkdir -p "$APP/nsh/assets/@alton"
-    cp -R "$ROOT/assets/." "$APP/nsh/assets/@alton/"
+    mkdir -p "$APP/nsh/assets/@icebow"
+    cp -R "$ROOT/assets/." "$APP/nsh/assets/@icebow/"
   fi
   cp "$PROFILE" "$APP/embedded.mobileprovision"
   if [[ -n "$NOTICES_PROFILE" ]]; then
-    quiet env ALTON_IOS_SKIP_APP_SIGN=1 bash "$ROOT/scripts/ios-notices.sh" "$APP" "$IDENTITY" "$NOTICES_PROFILE"
+    quiet env ICEBOW_IOS_SKIP_APP_SIGN=1 bash "$ROOT/scripts/ios-notices.sh" "$APP" "$IDENTITY" "$NOTICES_PROFILE"
   fi
   if [[ -n "$WIDGETS_PROFILE" ]]; then
-    quiet env ALTON_IOS_SKIP_APP_SIGN=1 bash "$ROOT/scripts/ios-widgets.sh" "$APP" "$IDENTITY" "$WIDGETS_PROFILE"
+    quiet env ICEBOW_IOS_SKIP_APP_SIGN=1 bash "$ROOT/scripts/ios-widgets.sh" "$APP" "$IDENTITY" "$WIDGETS_PROFILE"
   fi
-  quiet env ALTON_IOS_SKIP_APP_SIGN=1 bash "$ROOT/scripts/ios-icons.sh" "$APP" "$IDENTITY"
+  quiet env ICEBOW_IOS_SKIP_APP_SIGN=1 bash "$ROOT/scripts/ios-icons.sh" "$APP" "$IDENTITY"
   RIGHTS="$(mktemp)"
   trap 'rm -f "$RIGHTS"' EXIT
   write_ios_entitlements "$PROFILE" "$APP_ID" "$RIGHTS"

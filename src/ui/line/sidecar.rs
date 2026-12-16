@@ -4,7 +4,7 @@
 
 use std::rc::Rc;
 
-use alton_proto::{SidecarAccess, SidecarContextMode};
+use icebow_proto::{SidecarAccess, SidecarContextMode};
 use nsh_base::{MenuButtonItem, PopoverEvent, popover, theme};
 use nsh_core::prelude::*;
 

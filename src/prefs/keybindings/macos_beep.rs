@@ -1,7 +1,7 @@
 //! Silences spurious macOS AppKit `NSBeep()` calls on unhandled copy probes, bare modifier
 //! transitions (for example, SelectionBar or PopClip triggering on `Option` and falling back to a
-//! synthetic `⌘C` when Alton's focused view has no active text selection), and key repeats arriving
-//! while Alton has no key window (such as when minimized with a Bluetooth TV remote connected).
+//! synthetic `⌘C` when Icebow's focused view has no active text selection), and key repeats arriving
+//! while Icebow has no key window (such as when minimized with a Bluetooth TV remote connected).
 //!
 //! All real copy paths (`RichEditor`, `Edit -> Copy`, `NshView::copy:`, `NSTextView::copy:`,
 //! `PictureViewer`, `WKWebView`) execute *before* AppKit reaches `NSResponder::noResponderFor:` or

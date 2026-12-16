@@ -1,7 +1,7 @@
 pub(crate) mod naming;
 
-use alton_client::{By, Step};
-use alton_proto::{
+use icebow_client::{By, Step};
+use icebow_proto::{
     CiState, CompactMode, CompactionStatus, CompactionTrigger, HandedFile, Mention, PluginCardAction, PluginCardTone,
     PrOffer, Quote, SessionId, SessionState, SessionSummary, StepDetail, StepKind, Task, TaskState, Todo,
 };
@@ -17,8 +17,8 @@ pub(crate) fn in_background(session: &SessionSummary) -> usize {
 
 /// How the list shows a session: one whose turn ended and that offers the person something to say
 /// yes or no to waits for them, as one that asks does, until they settle or archive it; one whose
-/// agent left something running in the background still works, as one Alton is about to retry
-/// does; one Alton gave up retrying needs the person.
+/// agent left something running in the background still works, as one Icebow is about to retry
+/// does; one Icebow gave up retrying needs the person.
 pub(crate) fn shown_state(session: &SessionSummary) -> SessionState {
     let put_away = session.settled || session.archived;
     match session.state {
@@ -165,7 +165,7 @@ pub(crate) struct PendingFirstAttachments {
 pub(crate) fn shows_pictures(steps: &[Step]) -> bool {
     steps.iter().any(|step| match step.by {
         By::Picture => true,
-        By::Answer | By::AgentSaid => alton_proto::shows_kept_pictures(&step.text),
+        By::Answer | By::AgentSaid => icebow_proto::shows_kept_pictures(&step.text),
         _ => false,
     })
 }
@@ -202,7 +202,7 @@ fn sent<'a>(
         .into_iter()
         .map(|file| {
             let load = match attached {
-                Some(attached) => PictureLoad::Ready(alton_client::address(&attached.from, file).into()),
+                Some(attached) => PictureLoad::Ready(icebow_client::address(&attached.from, file).into()),
                 None => PictureLoad::Pending,
             };
             SentPicture { name: file.name.clone().into(), load }
@@ -290,15 +290,15 @@ fn pending_first_slots(
 }
 
 /// Where the picture this device loads from `address`, served from `from`, is kept beside its
-/// session, as words point at it: the way back from [`alton_client::address`].
+/// session, as words point at it: the way back from [`icebow_client::address`].
 pub(crate) fn kept_at(from: &str, address: &str) -> Option<String> {
-    HandedFile::from_words(&format!("alton:{}", address.strip_prefix(from)?)).map(|file| file.in_words())
+    HandedFile::from_words(&format!("icebow:{}", address.strip_prefix(from)?)).map(|file| file.in_words())
 }
 
 /// Where this device loads the picture kept beside a session, served from `from`, that `address`,
 /// from words, points at.
 pub(crate) fn loads_at(from: &str, address: &str) -> Option<String> {
-    HandedFile::from_words(address).map(|file| alton_client::address(from, &file))
+    HandedFile::from_words(address).map(|file| icebow_client::address(from, &file))
 }
 
 impl Attached {
@@ -308,7 +308,7 @@ impl Attached {
             .filter(|file| shows_as_picture(file))
             .map(|file| Picture {
                 name: file.name.clone().into(),
-                address: alton_client::address(&self.from, file).into(),
+                address: icebow_client::address(&self.from, file).into(),
             })
             .collect()
     }
@@ -316,7 +316,7 @@ impl Attached {
     /// The agent's words with each picture they show from beside the session pointed at where
     /// this device loads it.
     fn shown_in(&self, text: &str) -> String {
-        alton_proto::change_pictures(text, |address| self.loads(address))
+        icebow_proto::change_pictures(text, |address| self.loads(address))
     }
 
     /// Where this device loads the picture kept beside the session that `address`, from words,
@@ -531,7 +531,7 @@ impl Work {
             matches!(
                 entry,
                 Entry::Step { detail: Some(detail), .. }
-                    if detail.subagent.is_some() && detail.status == alton_proto::StepStatus::Running
+                    if detail.subagent.is_some() && detail.status == icebow_proto::StepStatus::Running
             )
         })
     }
@@ -564,7 +564,7 @@ impl Work {
             _ => None,
         })?;
         let mut going =
-            items.iter().filter(|item| item.state == alton_proto::TodoState::Going && !item.text.trim().is_empty());
+            items.iter().filter(|item| item.state == icebow_proto::TodoState::Going && !item.text.trim().is_empty());
         let first = going.next()?;
         let rest = going.count();
         if rest == 0 {
@@ -693,7 +693,7 @@ pub(crate) fn glimpse(steps: &[Step], live: bool, busy: Option<&str>) -> Glimpse
         .map(|step| plain(&step.text))
         .find(|said| !said.is_empty());
     let todos = turn.iter().rev().find(|step| step.by == By::Todos).map(|step| {
-        let done = step.todos.iter().filter(|todo| todo.state == alton_proto::TodoState::Done).count();
+        let done = step.todos.iter().filter(|todo| todo.state == icebow_proto::TodoState::Done).count();
         (done, step.todos.len())
     });
     let steps = turn.iter().filter(|step| matches!(step.by, By::Agent | By::Moment | By::Compacted)).count();
@@ -715,7 +715,7 @@ pub(crate) fn pinned_todos(steps: &[Step], live: bool) -> Vec<Todo> {
     let left = |todos: Vec<Todo>| {
         if todos
             .iter()
-            .any(|todo| !matches!(todo.state, alton_proto::TodoState::Done | alton_proto::TodoState::Skipped))
+            .any(|todo| !matches!(todo.state, icebow_proto::TodoState::Done | icebow_proto::TodoState::Skipped))
         {
             todos
         } else {
@@ -857,7 +857,7 @@ impl Building {
         let collapsible = |d: Option<&StepDetail>| {
             d.is_none_or(|d| {
                 d.id.is_empty()
-                    && d.status == alton_proto::StepStatus::Done
+                    && d.status == icebow_proto::StepStatus::Done
                     && d.computer.is_none()
                     && !d.is_expandable()
                     && d.file.is_none()
@@ -1151,7 +1151,7 @@ fn aim_forks(blocks: &mut [Block], latest: bool) {
 
 #[cfg(test)]
 mod tests {
-    use alton_proto::TodoState;
+    use icebow_proto::TodoState;
 
     use super::*;
 
@@ -1256,7 +1256,7 @@ mod tests {
 
     #[test]
     fn a_compacted_step_builds_a_dedicated_compaction_divider_block() {
-        let info = alton_client::CompactionRef {
+        let info = icebow_client::CompactionRef {
             id: "c-1".into(),
             status: CompactionStatus::Completed,
             trigger: CompactionTrigger::Manual,
@@ -1347,7 +1347,7 @@ mod tests {
 
     #[test]
     fn a_reply_forks_from_before_the_next_message_or_from_the_end_and_a_message_goes_back_only_once_still() {
-        let point = Some(alton_proto::Point { cursor: "before:1".into(), fork: true, rewind: true });
+        let point = Some(icebow_proto::Point { cursor: "before:1".into(), fork: true, rewind: true });
         let second = Step { seq: 4, point, ..step(By::Person, "Second", 20) };
         let steps = [step(By::Answer, "One", 10), second, step(By::Answer, "Two", 30)];
         let looks = |now: Now| {
@@ -1594,7 +1594,7 @@ mod tests {
 
     #[test]
     fn live_work_falls_back_to_in_progress_todos_when_busy_and_last_step_are_absent() {
-        let item = |text: &str, state| alton_proto::Todo { text: text.to_owned(), state };
+        let item = |text: &str, state| icebow_proto::Todo { text: text.to_owned(), state };
         let many = vec![
             item("Split src/desk/mod.rs", TodoState::Going),
             item("Split src/screens/github/mod.rs", TodoState::Going),
@@ -1638,9 +1638,9 @@ mod tests {
     fn a_quoted_picture_is_loaded_from_where_the_host_keeps_it() {
         let from = "http://h/";
         let address = "http://h/shown%2Fthe%20chip.png";
-        assert_eq!(kept_at(from, address).as_deref(), Some("alton:shown/the%20chip.png"));
+        assert_eq!(kept_at(from, address).as_deref(), Some("icebow:shown/the%20chip.png"));
         assert_eq!(kept_at(from, "https://example.com/chip.png"), None);
-        let quote = Quote { reply: "Why red?".into(), ..Quote::picture("The chip", "alton:shown/the%20chip.png") };
+        let quote = Quote { reply: "Why red?".into(), ..Quote::picture("The chip", "icebow:shown/the%20chip.png") };
         let said = Step { about: vec![quote, Quote::from("at 02:14")], ..step(By::Person, "", 1_000) };
         let attached = Attached { from: from.into(), files: Vec::new() };
         let blocks = build(&[said], Now { attached: Some(attached), ..Now::default() }, None);
@@ -1652,7 +1652,7 @@ mod tests {
 
     #[test]
     fn a_picture_the_agents_words_show_is_loaded_from_the_session_wherever_it_is_read() {
-        let words = "Here it is:\n\n![The chip](alton:shown/the%20chip.png)";
+        let words = "Here it is:\n\n![The chip](icebow:shown/the%20chip.png)";
         let steps = [step(By::AgentSaid, words, 1_000), step(By::Answer, words, 2_000)];
         assert!(shows_pictures(&steps), "the session opens where its pictures are kept");
         assert!(!shows_pictures(&[step(By::Answer, "![a file](/Users/ada/chip.png)", 1_000)]));
@@ -1900,7 +1900,7 @@ mod tests {
         let make = |id: &str, range: (u32, u32)| Step {
             detail: Some(StepDetail {
                 id: id.into(),
-                file: Some(alton_proto::StepFile { path: "tests.rs".into(), lines: Some(range) }),
+                file: Some(icebow_proto::StepFile { path: "tests.rs".into(), lines: Some(range) }),
                 ..StepDetail::default()
             }),
             ..step(By::Agent, "Read tests.rs", 1_000)
@@ -1924,22 +1924,22 @@ mod tests {
 
     #[test]
     fn mid_turn_message_keeps_previous_steps_open_and_subagents_live_until_turn_answers() {
-        let subagent = |id: &str, role: &str, status: alton_proto::StepStatus| Step {
+        let subagent = |id: &str, role: &str, status: icebow_proto::StepStatus| Step {
             detail: Some(StepDetail {
                 id: id.into(),
                 status,
-                subagent: Some(Box::new(alton_proto::StepSubagent {
+                subagent: Some(Box::new(icebow_proto::StepSubagent {
                     role: role.into(),
                     kind: Some("research".into()),
-                    ..alton_proto::StepSubagent::default()
+                    ..icebow_proto::StepSubagent::default()
                 })),
                 ..StepDetail::default()
             }),
             ..step(By::Agent, &format!("Subagent \u{00b7} {role}"), 1_500)
         };
         let steps = [
-            subagent("sub_1", "Altond Deadlock Auditor", alton_proto::StepStatus::Running),
-            subagent("sub_2", "Startup Recovery Auditor", alton_proto::StepStatus::Running),
+            subagent("sub_1", "Icebowd Deadlock Auditor", icebow_proto::StepStatus::Running),
+            subagent("sub_2", "Startup Recovery Auditor", icebow_proto::StepStatus::Running),
             step(By::Agent, "Read store/mod.rs", 2_000),
             step(By::AgentSaid, "I'll report the root cause once the audit completes.", 2_500),
             step(By::Person, "w1413 found a deadlock, that maybe helpful", 3_000),

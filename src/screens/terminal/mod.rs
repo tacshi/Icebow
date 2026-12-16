@@ -1,6 +1,6 @@
 use std::{collections::HashMap, rc::Rc};
 
-use alton_proto::{Quote, SessionId, Shell};
+use icebow_proto::{Quote, SessionId, Shell};
 use nsh_base::{MenuButtonItem, PopoverEvent, input, popover, tab as base_tab, tabs as base_tabs, theme};
 use nsh_core::{geometry::Axis, keymap::When, prelude::*, time::unix_ms};
 

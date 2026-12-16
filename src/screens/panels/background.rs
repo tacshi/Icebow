@@ -1,6 +1,6 @@
 use std::{rc::Rc, time::Duration};
 
-use alton_proto::{Call, Task, TaskState};
+use icebow_proto::{Call, Task, TaskState};
 use nsh_core::{prelude::*, time::unix_ms};
 
 use crate::{

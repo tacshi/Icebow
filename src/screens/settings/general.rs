@@ -1,7 +1,7 @@
 //! Settings → General (this computer & app preferences) and Settings → Appearance (theme,
 //! app icon, notifications, quota strip).
 
-use alton_proto::{KeepAwake, SessionState};
+use icebow_proto::{KeepAwake, SessionState};
 use nsh_base::{input, theme};
 use nsh_core::{
     file_dialog::{FileFilter, OpenDialog},
@@ -15,9 +15,9 @@ use crate::{
     prefs::{AppIcon, RemoteEditor, custom_ssh_uri, detected_remote_editors, inspect_editor_app, quota_strip_hideable},
     presence, timeline,
     ui::{
-        Brand, Corner, Icon, NavFocusable, Pick, PickStyle, STRONG, SegmentedStyle, Size, Type, Variant, button,
-        corner, group_of, label, mono, pick, quiet_kept_field, row_button, rule, segmented, setting,
-        setting_with_status, swatches, toggle,
+        Corner, Icon, NavFocusable, Pick, PickStyle, STRONG, SegmentedStyle, Size, Type, Variant, button, corner,
+        group_of, label, mono, pick, quiet_kept_field, row_button, rule, segmented, setting, setting_with_status,
+        swatches, toggle,
     },
 };
 
@@ -46,7 +46,7 @@ fn this_computer_group(desk: Desk, own: Option<Host>) -> Option<impl IntoElement
                 if let Some(why) = desk.start_failed() {
                     format!("Not running: {why}").into()
                 } else {
-                    "Runs Alton\u{2019}s host here so you can work on local folders too.".into()
+                    "Runs Icebow\u{2019}s host here so you can work on local folders too.".into()
                 }
             } else {
                 "Client only. Sessions run on your paired computers; no local host runs here.".into()
@@ -541,7 +541,7 @@ pub(super) fn appearance(desk: Desk) -> impl IntoElement {
         crate::ui::compact(),
     );
     let icon_row = presence::can_change_icon().then(|| {
-        let icons = AppIcon::ALL.map(|icon| (icon.key(), icon.name(), colours(icon))).to_vec();
+        let icons = AppIcon::ALL.map(|icon| (icon.key(), icon.name(), presence::icon_svg(icon))).to_vec();
         let choose = move |key: &str| prefs.set_icon(AppIcon::from_key(key).unwrap_or_default());
         view().child(rule()).child(
             view()
@@ -554,7 +554,7 @@ pub(super) fn appearance(desk: Desk) -> impl IntoElement {
 
     let notif_row = setting(
         "Show notifications",
-        "When a session finishes or needs you while Alton is in the background.",
+        "When a session finishes or needs you while Icebow is in the background.",
         toggle("Show notifications", move || prefs.notifications(), move |on| prefs.set_notifications(on)),
         false,
     );
@@ -570,13 +570,4 @@ pub(super) fn appearance(desk: Desk) -> impl IntoElement {
     view()
         .child(group_of("Theme", view().child(theme_row).child(icon_row)))
         .child(group_of("Interface", view().child(notif_row).child(quota_row)))
-}
-
-fn colours(icon: AppIcon) -> (Brand, Brand, Brand) {
-    match icon {
-        AppIcon::Ink => (Brand::Ink, Brand::Paper, Brand::Live),
-        AppIcon::Sea => (Brand::Sea, Brand::Paper, Brand::Sun),
-        AppIcon::Sun => (Brand::Sun, Brand::Ink, Brand::Sea),
-        AppIcon::Night => (Brand::Ink, Brand::Paper, Brand::Sun),
-    }
 }

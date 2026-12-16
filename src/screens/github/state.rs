@@ -1,6 +1,6 @@
 //! GitHub browser navigation state, link-to-project resolution, cache lookups, and detail fetching.
 
-use alton_proto::{Call, GitHubDetail, GitHubKind, GitHubLink, Project, ProjectId, SessionId, SessionSummary};
+use icebow_proto::{Call, GitHubDetail, GitHubKind, GitHubLink, Project, ProjectId, SessionId, SessionSummary};
 use nsh_core::prelude::*;
 
 use crate::{

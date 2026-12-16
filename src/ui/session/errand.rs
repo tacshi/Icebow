@@ -4,7 +4,7 @@
 
 use std::rc::Rc;
 
-use alton_proto::{AgentOffer, Chosen, ErrandOffer, OptionKind, RequestDetail, active_option_name};
+use icebow_proto::{AgentOffer, Chosen, ErrandOffer, OptionKind, RequestDetail, active_option_name};
 use nsh_base::theme;
 use nsh_core::prelude::*;
 

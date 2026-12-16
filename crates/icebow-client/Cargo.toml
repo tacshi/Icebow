@@ -1,0 +1,13 @@
+[package]
+name = "icebow-client"
+version = "0.1.0"
+edition = "2024"
+publish = false
+description = "A device's view of its hosts: what it has heard, kept in order. Draws nothing."
+
+[dependencies]
+icebow-link = { path = "../icebow-link" }
+icebow-proto = { path = "../icebow-proto" }
+serde = { workspace = true }
+serde_json = { workspace = true }
+tempfile = "3"

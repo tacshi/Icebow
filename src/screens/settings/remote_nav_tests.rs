@@ -1092,7 +1092,7 @@ fn tv_remote_navigate_drives_stage_surface_controls_pickers_open_in_and_surface_
 
 #[test]
 fn tv_remote_navigate_focuses_and_toggles_docked_todos_card() {
-    use alton_proto::{Todo, TodoState};
+    use icebow_proto::{Todo, TodoState};
 
     use crate::{
         keybindings::{NavZone, focus_scope},

@@ -380,7 +380,7 @@ struct NavRegistration {
     handlers: NavHandlers,
 }
 
-/// Reactive, `Copy` handle for Alton's generalized spatial focus & navigation state.
+/// Reactive, `Copy` handle for Icebow's generalized spatial focus & navigation state.
 #[derive(Clone, Copy)]
 pub(crate) struct SpatialNav {
     mode: Signal<NavMode>,

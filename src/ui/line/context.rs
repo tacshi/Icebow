@@ -3,7 +3,7 @@
 
 use std::rc::Rc;
 
-use alton_proto::{CompactMode, ContextUsage};
+use icebow_proto::{CompactMode, ContextUsage};
 use nsh_base::{ButtonElement, MenuButtonItem, PopoverEvent, dialog, input, popover, theme};
 use nsh_core::{ModalPresentation, SheetDetent, color::Rgba, element::ImageSrc, prelude::*};
 

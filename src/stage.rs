@@ -8,7 +8,7 @@
 
 use std::rc::Rc;
 
-use alton_proto::{GitHubKind, GitHubLink, ProjectId, SessionId, SessionSummary};
+use icebow_proto::{GitHubKind, GitHubLink, ProjectId, SessionId, SessionSummary};
 use nsh_core::prelude::*;
 
 use crate::{
@@ -87,13 +87,13 @@ impl SurfaceId {
 
     #[allow(dead_code)]
     pub(crate) fn canvas(plugin: &str, id: &str) -> Self {
-        Self::canvas_scoped(&alton_proto::CanvasScope::Host, plugin, id)
+        Self::canvas_scoped(&icebow_proto::CanvasScope::Host, plugin, id)
     }
 
-    pub(crate) fn canvas_scoped(scope: &alton_proto::CanvasScope, plugin: &str, id: &str) -> Self {
+    pub(crate) fn canvas_scoped(scope: &icebow_proto::CanvasScope, plugin: &str, id: &str) -> Self {
         match scope {
-            alton_proto::CanvasScope::Host => Self(SharedString::from(format!("canvas:host:{plugin}:{id}"))),
-            alton_proto::CanvasScope::Session { session } => {
+            icebow_proto::CanvasScope::Host => Self(SharedString::from(format!("canvas:host:{plugin}:{id}"))),
+            icebow_proto::CanvasScope::Session { session } => {
                 Self(SharedString::from(format!("canvas:session:{}:{plugin}:{id}", session.0)))
             }
         }
@@ -1080,7 +1080,7 @@ impl Stage {
     }
 
     /// Opens a loopback dev server URL (`http://localhost:<port>...`) owned by `host` in Right
-    /// Stage Preview, tunneling automatically over `alton-link` when `host` is a paired remote
+    /// Stage Preview, tunneling automatically over `icebow-link` when `host` is a paired remote
     /// computer.
     pub(crate) fn open_preview_in_stage(
         &self,
@@ -1090,7 +1090,7 @@ impl Stage {
         open_stage: bool,
         pending_open_request: Option<String>,
     ) -> Result<OpenedPreview, String> {
-        let Some((remote_port, rest)) = alton_proto::parse_loopback_http_url(raw_url) else {
+        let Some((remote_port, rest)) = icebow_proto::parse_loopback_http_url(raw_url) else {
             return Err(format!("Live dev preview only accepts loopback HTTP URLs on port 1024+ (got `{raw_url}`)."));
         };
         let logical_url = format!("http://localhost:{remote_port}{rest}");
@@ -1500,7 +1500,7 @@ mod tests {
             title: id.into(),
             asked: None,
             projects: Vec::new(),
-            state: alton_proto::SessionState::Done,
+            state: icebow_proto::SessionState::Done,
             says: String::new(),
             updated_ms: 0,
             settled,
@@ -1579,12 +1579,12 @@ mod tests {
         let w2 = SessionId("w1326".into());
         let w3 = SessionId("w1327".into());
 
-        let settled_w1 = make_session("w1324", true, false, vec![pr_link(385, "tacshi/Alton", "MERGED")]);
+        let settled_w1 = make_session("w1324", true, false, vec![pr_link(385, "tacshi/Icebow", "MERGED")]);
         let unsettled_w1_merged_link =
-            make_session("w1324", false, false, vec![pr_link(385, "tacshi/Alton", "MERGED")]);
-        let active_w1 = make_session("w1324", false, false, vec![pr_link(385, "tacshi/Alton", "OPEN")]);
+            make_session("w1324", false, false, vec![pr_link(385, "tacshi/Icebow", "MERGED")]);
+        let active_w1 = make_session("w1324", false, false, vec![pr_link(385, "tacshi/Icebow", "OPEN")]);
         let active_w2 = make_session("w1326", false, false, Vec::new());
-        let active_w2_same_pr = make_session("w1326", false, false, vec![pr_link(385, "tacshi/Alton", "MERGED")]);
+        let active_w2_same_pr = make_session("w1326", false, false, vec![pr_link(385, "tacshi/Icebow", "MERGED")]);
         let archived_w1 = make_session("w1324", false, true, Vec::new());
 
         // 1. Settled session + merged PR -> closes when switching to another session or Home.
@@ -1592,7 +1592,7 @@ mod tests {
             host: &h1,
             kind: GitHubKind::PullRequest,
             number: 385,
-            repo: "tacshi/alton",
+            repo: "tacshi/icebow",
             origin_session: Some(&w1),
             detail_linked_sessions: std::slice::from_ref(&w1),
             detail_merged: true,
@@ -1620,7 +1620,7 @@ mod tests {
             host: &h1,
             kind: GitHubKind::PullRequest,
             number: 385,
-            repo: "tacshi/alton",
+            repo: "tacshi/icebow",
             origin_session: Some(&w1),
             detail_linked_sessions: &[],
             detail_merged: false,
@@ -1637,7 +1637,7 @@ mod tests {
             &uncached_probe,
             Some((&h1, &settled_w1)),
             Some((&h1, &w2, Some(&active_w2))),
-            |id| (*id == w1).then(|| make_session("w1324", true, false, vec![pr_link(385, "tacshi/Alton", "OPEN")])),
+            |id| (*id == w1).then(|| make_session("w1324", true, false, vec![pr_link(385, "tacshi/Icebow", "OPEN")])),
         ));
 
         // 5. Active (unsettled) owner + OPEN PR stays open when switching to another session.
@@ -1678,7 +1678,7 @@ mod tests {
             host: &h1,
             kind: GitHubKind::PullRequest,
             number: 385,
-            repo: "tacshi/alton",
+            repo: "tacshi/icebow",
             origin_session: Some(&w1),
             detail_linked_sessions: &shared_owners,
             detail_merged: false,
@@ -1696,7 +1696,7 @@ mod tests {
             host: &h1,
             kind: GitHubKind::PullRequest,
             number: 999,
-            repo: "tacshi/alton",
+            repo: "tacshi/icebow",
             origin_session: None,
             detail_linked_sessions: &[],
             detail_merged: true,
@@ -1713,7 +1713,7 @@ mod tests {
             host: &h1,
             kind: GitHubKind::Issue,
             number: 42,
-            repo: "tacshi/alton",
+            repo: "tacshi/icebow",
             origin_session: Some(&w1),
             detail_linked_sessions: &[],
             detail_merged: false,

@@ -1,7 +1,7 @@
 //! Settings → Devices / Computers: paired phones and computers, pairing code entry,
 //! SSH host, and remote unlock password storage.
 
-use alton_proto::{Call, Device, DeviceId, HostId, THIS_COMPUTER};
+use icebow_proto::{Call, Device, DeviceId, HostId, THIS_COMPUTER};
 use nsh_base::theme;
 use nsh_core::prelude::*;
 
@@ -18,14 +18,14 @@ use crate::{
 };
 
 pub(super) fn computer_state(
-    link: &alton_client::Link,
+    link: &icebow_client::Link,
     elsewhere: bool,
     both: bool,
-    transport: Option<alton_client::Transport>,
+    transport: Option<icebow_client::Transport>,
     start_failed: bool,
 ) -> String {
     match (link, elsewhere) {
-        (alton_client::Link::Connected, true) => {
+        (icebow_client::Link::Connected, true) => {
             let mut parts = vec!["Here now"];
             if let Some(transport) = transport {
                 parts.push(transport.label());
@@ -35,11 +35,11 @@ pub(super) fn computer_state(
             }
             parts.join(" \u{00b7} ")
         }
-        (alton_client::Link::Connected, false) => "Alton\u{2019}s host is running".to_owned(),
-        (alton_client::Link::NoHost, false) if !start_failed => "Starting\u{2026}".to_owned(),
-        (alton_client::Link::NoHost, false) => "Not running".to_owned(),
-        (alton_client::Link::Connecting | alton_client::Link::Lost(_), false) => "Reconnecting\u{2026}".to_owned(),
-        (alton_client::Link::Unpaired, true) => "Not paired".to_owned(),
+        (icebow_client::Link::Connected, false) => "Icebow\u{2019}s host is running".to_owned(),
+        (icebow_client::Link::NoHost, false) if !start_failed => "Starting\u{2026}".to_owned(),
+        (icebow_client::Link::NoHost, false) => "Not running".to_owned(),
+        (icebow_client::Link::Connecting | icebow_client::Link::Lost(_), false) => "Reconnecting\u{2026}".to_owned(),
+        (icebow_client::Link::Unpaired, true) => "Not paired".to_owned(),
         (_, false) => "Not running".to_owned(),
         (_, true) => "Away".to_owned(),
     }
@@ -257,7 +257,7 @@ fn add_computer(desk: Desk, then: impl Fn() + Copy + 'static) -> impl IntoElemen
             let add = tile_row(glyph_tile(Icon::Plus), "Add a computer\u{2026}", None::<View>, view());
             let start = move || {
                 desk.clear_pairing_error();
-                alton_link::ask_leave_to_look();
+                icebow_link::ask_leave_to_look();
                 adding.set(true);
             };
             return view()
@@ -285,7 +285,7 @@ fn add_computer(desk: Desk, then: impl Fn() + Copy + 'static) -> impl IntoElemen
             if desk.pairing() {
                 return true;
             }
-            let pairs = alton_link::Given::parse(text).is_ok();
+            let pairs = icebow_link::Given::parse(text).is_ok();
             if pairs {
                 add(text);
             }
@@ -301,18 +301,18 @@ fn add_computer(desk: Desk, then: impl Fn() + Copy + 'static) -> impl IntoElemen
             },
         );
         let says = SharedString::from(if own {
-            "On the other computer, open Alton\u{2019}s Settings, then Devices, and choose Add a device. Type the \
+            "On the other computer, open Icebow\u{2019}s Settings, then Devices, and choose Add a device. Type the \
              code it shows here, or paste its long code if it is on another network. Each computer then sees the \
              other\u{2019}s sessions."
                 .to_owned()
         } else if scans() {
             format!(
-                "On the computer, open Alton\u{2019}s Settings, then Devices, and choose Add a device. Type the code \
+                "On the computer, open Icebow\u{2019}s Settings, then Devices, and choose Add a device. Type the code \
                  it shows, or scan it. This {} needs to be on the same Wi\u{2011}Fi.",
                 crate::host::this_device()
             )
         } else {
-            "On the computer, open Alton\u{2019}s Settings, then Devices, and choose Add a device. Type the code it \
+            "On the computer, open Icebow\u{2019}s Settings, then Devices, and choose Add a device. Type the code it \
              shows, or paste its long code if it is on another network."
                 .to_owned()
         });
@@ -326,9 +326,9 @@ fn add_computer(desk: Desk, then: impl Fn() + Copy + 'static) -> impl IntoElemen
     })
 }
 
-pub(super) fn copy_long(host: Host, long: &alton_link::Ticket) {
+pub(super) fn copy_long(host: Host, long: &icebow_link::Ticket) {
     drop(set_clipboard_text(long.to_text()));
-    host.say("Copied. Paste it into Alton on the other computer. It works once, for five minutes.");
+    host.say("Copied. Paste it into Icebow on the other computer. It works once, for five minutes.");
 }
 
 pub(super) fn paired_here(desk: Desk, own: Host, open: Open) -> impl IntoElement {
@@ -346,7 +346,7 @@ pub(super) fn paired_here(desk: Desk, own: Host, open: Open) -> impl IntoElement
         on_name: move |device: &SharedString, name: String| {
             own.command(Call::NameDevice { device: DeviceId(device.to_string()), name })
         },
-        on_copy: move |long: &alton_link::Ticket| copy_long(own, long),
+        on_copy: move |long: &icebow_link::Ticket| copy_long(own, long),
     };
     view()
         .child(group_of("Phones and other devices", spaced(view().mx(px(-6.0)).child(devices.rows()))))

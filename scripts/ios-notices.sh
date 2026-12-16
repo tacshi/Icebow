@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Builds Alton's notice extension (packaging/ios/notices), which opens what a host sealed in a
+# Builds Icebow's notice extension (packaging/ios/notices), which opens what a host sealed in a
 # notice it pushed, and puts it in an iOS app `nsh package` built:
 #   scripts/ios-notices.sh <app> -                       for the simulator, signed ad hoc
 #   scripts/ios-notices.sh <app> <identity> <profile>    for devices, with the extension's profile
@@ -9,7 +9,7 @@ app="$1"
 identity="$2"
 profile="${3:-}"
 notices="$ROOT/packaging/ios/notices"
-name=AltonNotices
+name=IcebowNotices
 appex="$app/PlugIns/$name.appex"
 
 if [[ "$identity" == - ]]; then
@@ -85,6 +85,6 @@ PY
   rm -f "$rights"
   trap - EXIT
 fi
-if [[ "${ALTON_IOS_SKIP_APP_SIGN:-}" != 1 ]]; then
+if [[ "${ICEBOW_IOS_SKIP_APP_SIGN:-}" != 1 ]]; then
   codesign --force --sign "$identity" --preserve-metadata=identifier,entitlements,flags "$app"
 fi

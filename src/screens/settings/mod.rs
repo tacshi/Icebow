@@ -16,7 +16,7 @@ mod workspace;
 
 use std::rc::Rc;
 
-use alton_proto::HostSettings;
+use icebow_proto::HostSettings;
 use nsh_base::{dialog, theme};
 use nsh_core::{ModalPresentation, prelude::*};
 
@@ -54,7 +54,7 @@ pub(crate) const ABOUT: &str = "about";
 /// The sheet's first page, the parts of Settings listed.
 const LIST: &str = "list";
 
-/// Settings is the system's sheet on a phone or a tablet, and Alton's own
+/// Settings is the system's sheet on a phone or a tablet, and Icebow's own
 /// page over the screen on a computer.
 fn on_sheet() -> bool {
     !is_desktop()
@@ -170,19 +170,19 @@ fn sessions_page(desk: Desk, open: Open) -> impl IntoElement {
 fn host_sidebar_detail(
     settings: Option<&HostSettings>,
     elsewhere: bool,
-    link: &alton_client::Link,
+    link: &icebow_client::Link,
     start_failed: bool,
 ) -> (bool, String) {
-    if matches!(link, alton_client::Link::Connected) {
+    if matches!(link, icebow_client::Link::Connected) {
         return match settings {
             Some(settings) => (true, format!("Running \u{00b7} {}", settings.build)),
             None => (true, "Running".to_owned()),
         };
     }
     match (elsewhere, link) {
-        (false, alton_client::Link::NoHost) if !start_failed => (false, "Starting\u{2026}".to_owned()),
-        (false, alton_client::Link::NoHost) => (false, "Not running".to_owned()),
-        (_, alton_client::Link::Unpaired) => (false, "Not running".to_owned()),
+        (false, icebow_client::Link::NoHost) if !start_failed => (false, "Starting\u{2026}".to_owned()),
+        (false, icebow_client::Link::NoHost) => (false, "Not running".to_owned()),
+        (_, icebow_client::Link::Unpaired) => (false, "Not running".to_owned()),
         _ => (false, "Reconnecting\u{2026}".to_owned()),
     }
 }
@@ -322,7 +322,7 @@ fn sheet(desk: Desk, open: Open) -> impl IntoElement {
 }
 
 /// Back from Settings: on the sheet, from a part to the list of them, and
-/// from the list, or from Alton's own page, out of Settings.
+/// from the list, or from Icebow's own page, out of Settings.
 pub(crate) fn back(open: Open) {
     let part = open.get_untracked().filter(|part| on_sheet() && !panes() && *part != LIST);
     open.set(part.map(|_| LIST));

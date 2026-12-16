@@ -1,15 +1,15 @@
 //! An answer given from a notice's button, carried to its host on a connection of its own. Pressing
-//! "Allow once" may have just woken Alton, or started it with no screen made, long after its own
+//! "Allow once" may have just woken Icebow, or started it with no screen made, long after its own
 //! link to the host went quiet: the answer is tried again while the host cannot be reached, and on
-//! iOS the system keeps Alton awake meanwhile.
+//! iOS the system keeps Icebow awake meanwhile.
 
 use std::{
     path::PathBuf,
     time::{Duration, Instant},
 };
 
-use alton_client::Delivered;
-use alton_proto::Call;
+use icebow_client::Delivered;
+use icebow_proto::Call;
 
 /// How long an answer is tried, within the half minute iOS keeps an app awake for it.
 const TRYING: Duration = Duration::from_secs(25);
@@ -27,8 +27,8 @@ pub(super) fn give(
         let (started, mut pause) = (Instant::now(), Duration::from_millis(500));
         loop {
             let delivered = match home() {
-                Some(home) => alton_client::deliver(&host(home), call.clone()),
-                None => Delivered::Unreached("Where Alton keeps that computer is not known yet.".to_owned()),
+                Some(home) => icebow_client::deliver(&host(home), call.clone()),
+                None => Delivered::Unreached("Where Icebow keeps that computer is not known yet.".to_owned()),
             };
             match delivered {
                 Delivered::Taken(_) => break,
@@ -50,18 +50,18 @@ pub(super) fn give(
     });
 }
 
-fn host(home: PathBuf) -> alton_client::Host {
-    if alton_link::paired(&home) {
-        alton_client::Host::Linked { home, code: None, name: String::new() }
+fn host(home: PathBuf) -> icebow_client::Host {
+    if icebow_link::paired(&home) {
+        icebow_client::Host::Linked { home, code: None, name: String::new() }
     } else {
-        alton_client::Host::Here(home)
+        icebow_client::Host::Here(home)
     }
 }
 
 #[cfg(target_os = "ios")]
 use self::ios::Awake;
 
-/// Elsewhere Alton goes on running while an answer is carried.
+/// Elsewhere Icebow goes on running while an answer is carried.
 #[cfg(not(target_os = "ios"))]
 struct Awake;
 
@@ -81,7 +81,7 @@ mod ios {
     use objc2::MainThreadMarker;
     use objc2_ui_kit::{UIApplication, UIBackgroundTaskIdentifier};
 
-    /// Alton kept running by iOS until this goes, or the time the system allows runs out.
+    /// Icebow kept running by iOS until this goes, or the time the system allows runs out.
     pub(super) struct Awake(Arc<Mutex<Option<UIBackgroundTaskIdentifier>>>);
 
     impl Awake {

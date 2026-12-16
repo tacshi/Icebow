@@ -2,7 +2,7 @@
 //!
 //! `WKWebView` on macOS and iOS (and Android's `WebView`) treat JavaScript's `window.print()` as a
 //! no-op. Canvas intercepts `window.print()` on those platforms, marks the calling document with a
-//! one-time token, and messages Alton; this module locates that exact `WKWebView` and presents the
+//! one-time token, and messages Icebow; this module locates that exact `WKWebView` and presents the
 //! native system print sheet (which includes Save as PDF on macOS and AirPrint / PDF share on iOS).
 //! Windows (`WebView2`) and Linux (`WebKitGTK`) handle `window.print()` natively.
 
@@ -57,7 +57,7 @@ pub(super) fn match_token_script(token: &str) -> String {
         .replace('>', "\\u003e")
         .replace('\u{2028}', "\\u2028")
         .replace('\u{2029}', "\\u2029");
-    format!("window.__altonTakePrintToken?window.__altonTakePrintToken({token_js}):''")
+    format!("window.__icebowTakePrintToken?window.__icebowTakePrintToken({token_js}):''")
 }
 
 /// Presents the native print dialog for the Canvas WebView that issued `token`.
@@ -119,7 +119,7 @@ mod macos {
     define_class!(
         #[unsafe(super(NSObject))]
         #[thread_kind = MainThreadOnly]
-        #[name = "AltonCanvasPrintDelegate"]
+        #[name = "IcebowCanvasPrintDelegate"]
         #[ivars = PrintDelegateIvars]
         struct PrintDelegate;
 
@@ -506,7 +506,7 @@ mod tests {
     #[test]
     fn validates_print_tokens_strictly() {
         assert!(is_valid_print_token("p1_abc123"));
-        assert!(is_valid_print_token("alton-print-42"));
+        assert!(is_valid_print_token("icebow-print-42"));
         assert!(!is_valid_print_token(""));
         assert!(!is_valid_print_token("bad token"));
         assert!(!is_valid_print_token("bad\"quote"));
@@ -526,7 +526,7 @@ mod tests {
     #[test]
     fn match_token_script_escapes_special_characters() {
         let script = match_token_script(r#"p1"</script>"#);
-        assert!(script.starts_with("window.__altonTakePrintToken?window.__altonTakePrintToken("));
+        assert!(script.starts_with("window.__icebowTakePrintToken?window.__icebowTakePrintToken("));
         assert!(!script.contains("</script>"));
         assert!(script.contains("\\u003c/script\\u003e"));
     }

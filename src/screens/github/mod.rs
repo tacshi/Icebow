@@ -4,7 +4,7 @@
 
 use std::rc::Rc;
 
-use alton_proto::{CheckRollup, GitHubKind, Mergeability, ProjectId, PullSummary, ReviewDecision};
+use icebow_proto::{CheckRollup, GitHubKind, Mergeability, ProjectId, PullSummary, ReviewDecision};
 use nsh_base::theme;
 use nsh_core::prelude::*;
 

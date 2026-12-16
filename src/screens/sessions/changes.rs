@@ -4,7 +4,7 @@
 
 use std::collections::HashSet;
 
-use alton_proto::{FileChangeKind, PatchedFile, PatchedProject, PatchedTurn};
+use icebow_proto::{FileChangeKind, PatchedFile, PatchedProject, PatchedTurn};
 use nsh_base::{DiffAnnotation, DiffLayout, DiffLineRange, diff_view, input, theme};
 use nsh_core::prelude::*;
 
@@ -1022,7 +1022,7 @@ mod tests {
 
     #[test]
     fn split_path_and_totals_format_cleanly() {
-        assert_eq!(split_path("crates/altond/src/sleep.rs"), ("sleep.rs", "crates/altond/src"));
+        assert_eq!(split_path("crates/icebowd/src/sleep.rs"), ("sleep.rs", "crates/icebowd/src"));
         assert_eq!(split_path("README.md"), ("README.md", ""));
         let files = vec![
             file("a.rs", FileChangeKind::Added, Some(12), Some(0)),
@@ -1039,11 +1039,11 @@ mod tests {
         let files = vec![
             file("src/prefs.rs", FileChangeKind::Changed, Some(2), Some(1)),
             file("src/tray_icon.rs", FileChangeKind::Added, Some(100), Some(0)),
-            file("crates/altond/src/sleep.rs", FileChangeKind::Added, Some(80), Some(0)),
+            file("crates/icebowd/src/sleep.rs", FileChangeKind::Added, Some(80), Some(0)),
         ];
         assert_eq!(filter_files(&files, "src sleep").len(), 1);
         assert_eq!(step_file(&files, None, 1).as_deref(), Some("src/prefs.rs"));
         assert_eq!(step_file(&files, Some("src/prefs.rs"), 1).as_deref(), Some("src/tray_icon.rs"));
-        assert_eq!(step_file(&files, Some("src/prefs.rs"), -1).as_deref(), Some("crates/altond/src/sleep.rs"));
+        assert_eq!(step_file(&files, Some("src/prefs.rs"), -1).as_deref(), Some("crates/icebowd/src/sleep.rs"));
     }
 }

@@ -1,0 +1,87 @@
+{
+  "id": "preview-tunnel",
+  "name": "Preview Tunnel",
+  "version": "0.1.0",
+  "description": "Exposes local dev servers over public HTTPS tunnels (Cloudflare Quick Tunnel or Tailscale Funnel) with a live Right Stage control surface.",
+  "icebow": ">=0.1.0",
+  "tier": "subprocess",
+  "runtime": {
+    "command": ["node", "server.mjs"],
+    "persistent": true
+  },
+  "inject": ["canvas", "tools", "storage"],
+  "permissions": {
+    "network": ["*"],
+    "filesystem": "none"
+  },
+  "hooks": ["dev_server.started", "dev_server.stopped", "session.settled"],
+  "canvases": [
+    {
+      "id": "panel",
+      "title": "Preview Tunnel",
+      "file": "ui/panel.html",
+      "focus": "passive",
+      "state": {
+        "tunnels": [],
+        "detectedServers": [],
+        "providers": { "cloudflared": false, "tailscale": false }
+      }
+    }
+  ],
+  "tools": [
+    {
+      "name": "open",
+      "description": "Opens a public HTTPS preview tunnel for a local loopback port (1024..=65535) and updates the Preview Tunnel Stage Canvas.",
+      "read_only": false,
+      "auto_allow": false,
+      "input_schema": {
+        "type": "object",
+        "properties": {
+          "port": {
+            "type": "integer",
+            "minimum": 1024,
+            "maximum": 65535,
+            "description": "Local loopback port to expose."
+          },
+          "provider": {
+            "type": "string",
+            "enum": ["auto", "cloudflared", "tailscale", "loopback"],
+            "description": "Tunnel provider (default: auto)."
+          },
+          "label": {
+            "type": "string",
+            "description": "Optional short label (e.g. 'web' or 'api')."
+          }
+        },
+        "required": ["port"]
+      }
+    },
+    {
+      "name": "list",
+      "description": "Lists active preview tunnels, detected dev servers, and installed tunnel binaries.",
+      "read_only": true,
+      "auto_allow": true,
+      "input_schema": {
+        "type": "object",
+        "properties": {}
+      }
+    },
+    {
+      "name": "stop",
+      "description": "Stops the preview tunnel on `port`, or stops all active preview tunnels when `port` is omitted.",
+      "read_only": false,
+      "auto_allow": false,
+      "input_schema": {
+        "type": "object",
+        "properties": {
+          "port": {
+            "type": "integer",
+            "minimum": 1024,
+            "maximum": 65535,
+            "description": "Port whose tunnel should stop; omit to stop all."
+          }
+        }
+      }
+    }
+  ]
+}

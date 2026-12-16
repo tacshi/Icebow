@@ -3,8 +3,8 @@ mod local;
 
 use std::{collections::HashMap, path::PathBuf, sync::Arc, time::Duration};
 
-use alton_client::{Client, Link, Update};
-use alton_proto::{Bytes, Call, Cells, ProjectId, SessionId, Shell, TerminalId};
+use icebow_client::{Client, Link, Update};
+use icebow_proto::{Bytes, Call, Cells, ProjectId, SessionId, Shell, TerminalId};
 use nsh_base::{Terminal, TerminalApi};
 use nsh_core::prelude::*;
 
@@ -206,7 +206,7 @@ struct Waiting {
 /// The size a shell starts at when its pane is too small for one.
 const SIZE: Cells = Cells { cols: 100, rows: 30 };
 
-/// Brief grace period before falling back to an in-process local shell while `altond` is still
+/// Brief grace period before falling back to an in-process local shell while `icebowd` is still
 /// starting or performing its initial handshake on launch.
 const LOCAL_FALLBACK_GRACE: Duration = Duration::from_millis(1500);
 
@@ -447,12 +447,12 @@ impl Shells {
         })
     }
 
-    /// Loopback ports of currently running Alton-managed dev servers on this host (untracked).
+    /// Loopback ports of currently running Icebow-managed dev servers on this host (untracked).
     pub(crate) fn running_dev_server_ports_untracked(&self) -> Vec<u16> {
         self.listed.with_untracked(|all| running_dev_server_ports(all))
     }
 
-    /// Focuses `terminal` inside Alton's Terminal stage and reveals it.
+    /// Focuses `terminal` inside Icebow's Terminal stage and reveals it.
     pub(crate) fn focus_terminal(&self, terminal: &TerminalId) {
         let listed = self.listed.get_untracked();
         self.adopt(&listed);
@@ -633,7 +633,7 @@ impl Shells {
     /// Asks the host for what `pane` opens, at `size`. A command the host did not hear goes with
     /// its pane, as one that may have run does once the link is back ([`Shells::connected`]); a
     /// shell is asked for again then — or falls back to an in-process local PTY on desktop when
-    /// the local `altond` host is down.
+    /// the local `icebowd` host is down.
     fn ask_to_open(&self, pane: PaneId, opening: Opening, size: Cells) {
         let (size, tag) = (if size.usable() { size } else { SIZE }, Some(pane.tag()));
         let (call, runs, shell_start) = match opening {
@@ -756,7 +756,7 @@ impl Shells {
     }
 
     /// Immediately promotes any measured pending shell panes on a local desktop host to in-process
-    /// fallback PTYs (called when `altond` disconnects or fails to start).
+    /// fallback PTYs (called when `icebowd` disconnects or fails to start).
     pub(crate) fn promote_local_fallback(&self) {
         if !self.can_fallback_local || self.ended.get_untracked() {
             return;
@@ -1077,7 +1077,7 @@ impl Shells {
     }
 }
 
-/// Loopback ports of all running Alton-managed dev servers in `shells`.
+/// Loopback ports of all running Icebow-managed dev servers in `shells`.
 pub(crate) fn running_dev_server_ports(shells: &[Shell]) -> Vec<u16> {
     let mut ports = Vec::new();
     for shell in shells {

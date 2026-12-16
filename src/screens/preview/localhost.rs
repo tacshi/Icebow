@@ -4,10 +4,10 @@
 //! session's host (whether viewed in the main pane or in the Right Stage). Clicking one inside a
 //! local session first checks whether a server is listening locally, and when it is not — or when
 //! the message explicitly attributes the link to a paired computer — resolves the matching paired
-//! host using message/session context plus loopback port probing over `alton-link`.
+//! host using message/session context plus loopback port probing over `icebow-link`.
 
-use alton_client::{PortProbe, PortProber};
-use alton_proto::SessionId;
+use icebow_client::{PortProbe, PortProber};
+use icebow_proto::SessionId;
 use nsh_core::prelude::*;
 
 use crate::{
@@ -360,8 +360,8 @@ fn resolve_preview_target(
     }
 }
 
-/// Opens a known `http://localhost:<port>` URL owned by `host` in Alton's Right Stage Preview
-/// (tunneling automatically over `alton-link` when `host` is a paired remote computer).
+/// Opens a known `http://localhost:<port>` URL owned by `host` in Icebow's Right Stage Preview
+/// (tunneling automatically over `icebow-link` when `host` is a paired remote computer).
 pub(in crate::screens) fn open_host_localhost_url(
     desk: Option<Desk>,
     host: Host,
@@ -399,7 +399,7 @@ pub(in crate::screens) fn open_host_localhost_url(
 }
 
 /// Handles a clicked `http://localhost:<port>` link for a session owned by `feed_host`.
-/// Returns `true` when Alton took over opening the URL (synchronously or asynchronously).
+/// Returns `true` when Icebow took over opening the URL (synchronously or asynchronously).
 pub(in crate::screens) fn handle_localhost_link(
     desk: Desk,
     feed_host: Host,

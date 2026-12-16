@@ -82,6 +82,6 @@ build_tsnet_mobile() {
     echo "Preparing built-in Tailscale archive ($*)…"
     quiet bash "$ROOT/scripts/build-tsnet-mobile.sh" "$@"
   else
-    echo "Note: go not found; building without built-in Tailscale (libalton_tsnet)." >&2
+    echo "Note: go not found; building without built-in Tailscale (libicebow_tsnet)." >&2
   fi
 }

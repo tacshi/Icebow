@@ -1,0 +1,352 @@
+use icebow_proto::{
+    Canvas, CanvasScope, CompactionStatus, CompactionTrigger, Computer, Device, DeviceId, HandedFile, HostActivity,
+    HostId, HostSettings, JobId, JobStatus, Opener, Permissions, PluginCardAction, PluginCardTone, PluginSourceItem,
+    PluginSummary, PluginUpdatePreview, Point, PreviewCommand, Project, SessionId, SessionSummary, Shell, Simulator,
+    SimulatorPicture, TerminalId,
+};
+use serde::{Deserialize, Serialize};
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Link {
+    Connecting,
+    Connected,
+    NoHost,
+    Unpaired,
+    Unreachable,
+    Lost(String),
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CanvasRef {
+    pub producer: String,
+    pub id: String,
+    pub rev: u64,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PluginCardRef {
+    pub plugin: String,
+    pub card_id: String,
+    pub subtitle: String,
+    pub body: String,
+    pub tone: PluginCardTone,
+    pub actions: Vec<PluginCardAction>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RoleRef {
+    pub handle: String,
+    pub label: String,
+    pub agent: String,
+    pub child: SessionId,
+}
+
+/// A child session started from this session via `start_session`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SpawnedRef {
+    pub child: SessionId,
+    pub computer: String,
+    pub here: bool,
+    pub agent: String,
+    pub model: String,
+    pub effort: String,
+    pub swapped_from: String,
+}
+
+/// A context compaction event folded in-place by `id` in the session timeline.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CompactionRef {
+    pub id: String,
+    pub status: CompactionStatus,
+    pub trigger: CompactionTrigger,
+    pub before_tokens: Option<u64>,
+    pub after_tokens: Option<u64>,
+    pub summary: String,
+    pub error: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Step {
+    pub text: String,
+    pub by: By,
+    #[serde(default)]
+    pub about: Vec<icebow_proto::Quote>,
+    #[serde(default)]
+    pub from: Option<String>,
+    #[serde(default)]
+    pub drawn: Option<String>,
+    #[serde(default)]
+    pub canvas: Option<CanvasRef>,
+    #[serde(default)]
+    pub plugin_card: Option<PluginCardRef>,
+    #[serde(default)]
+    pub role: Option<RoleRef>,
+    #[serde(default)]
+    pub spawned: Option<SpawnedRef>,
+    #[serde(default)]
+    pub compacted: Option<CompactionRef>,
+    #[serde(default)]
+    pub detail: Option<icebow_proto::StepDetail>,
+    #[serde(default)]
+    pub files: Vec<HandedFile>,
+    #[serde(default)]
+    pub mentions: Vec<icebow_proto::Mention>,
+    #[serde(default)]
+    pub todos: Vec<icebow_proto::Todo>,
+    pub at: u64,
+    pub seq: u64,
+    #[serde(default)]
+    pub point: Option<Point>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum By {
+    CompletionReview {
+        answer: u64,
+        accepted: bool,
+    },
+    Agent,
+    AgentSaid,
+    Moment,
+    Compacted,
+    Mentions,
+    Picture,
+    Todos,
+    /// A plan the agent put to the person to approve, kept in the conversation.
+    Proposal,
+    Person,
+    Answer,
+    Visual,
+    Canvas,
+    PluginCard,
+    Role,
+    /// A child session spawned via `start_session`.
+    Spawned,
+}
+
+/// What the person said, given to the host with `Client::say`. What becomes of it is heard with
+/// this: `Update::Taken` once the host takes it, or `Update::Unsent` with why when the host refuses
+/// it or the connection goes before the host answers.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub struct Said(pub(crate) u64);
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Update {
+    Link(Link),
+    /// The active network transport carrying this remote connection (LAN, Tailscale, direct P2P, or relay).
+    Transport(Option<icebow_link::Transport>),
+    Host(String),
+    Home(String),
+    ShowsScreen(bool),
+    ScreenControl(bool),
+    ChoosesBranches(bool),
+    RunsJobs(bool),
+    Sessions(Vec<SessionSummary>),
+    Projects(Vec<Project>),
+    Steps {
+        session: SessionId,
+        steps: Vec<Step>,
+    },
+    Message {
+        session: SessionId,
+        text: String,
+        turn: u64,
+    },
+    Saying {
+        session: SessionId,
+        text: String,
+    },
+    Busy {
+        session: SessionId,
+        text: Option<String>,
+    },
+    Started(SessionId),
+    Delivery {
+        session: SessionId,
+        held: String,
+        turn: Option<u64>,
+    },
+    Sent {
+        session: SessionId,
+        turn: Option<u64>,
+        held: Option<String>,
+        tracks_delivery: bool,
+    },
+    Taken(Said),
+    Unsent {
+        said: Said,
+        why: String,
+    },
+    Opened {
+        session: SessionId,
+        openers: Vec<Opener>,
+        opener: Option<String>,
+    },
+    Refused(String),
+    Devices(Vec<Device>),
+    Invited(icebow_link::Invitation),
+    Relays(String),
+    Pushes(bool),
+    Settings(Box<HostSettings>),
+    Permissions(Permissions),
+    Reach {
+        host: HostId,
+        reach: Vec<String>,
+        name: Option<String>,
+    },
+    Joined {
+        screen: DeviceId,
+        name: Option<String>,
+    },
+    Folders(icebow_proto::FolderListing),
+    /// The folders where the agents' own apps kept sessions the host does not have yet.
+    Kept(Vec<icebow_proto::KeptFolder>),
+    Branches(icebow_proto::Branches),
+    GitHubList(Box<icebow_proto::GitHubList>),
+    GitHubDetail(Box<icebow_proto::GitHubDetail>),
+    GitHubActed(Box<icebow_proto::GitHubDetail>),
+    GitHubCheckLog {
+        commit: String,
+        check: String,
+        url: String,
+        log: String,
+    },
+    GitHubPullFiles {
+        repo: String,
+        number: u64,
+        head: String,
+        files: Vec<icebow_proto::PullFile>,
+    },
+    Found(icebow_proto::Found),
+    Patched(Box<icebow_proto::Patched>),
+    Computers(Vec<Computer>),
+    Attached {
+        session: SessionId,
+        from: String,
+        files: Vec<HandedFile>,
+    },
+    Files {
+        session: SessionId,
+        from: String,
+        files: Vec<HandedFile>,
+    },
+    JobStarted(JobId),
+    JobStatus(Box<JobStatus>),
+    JobFiles {
+        job: JobId,
+        from: String,
+        files: Vec<HandedFile>,
+    },
+    FileRead {
+        session: SessionId,
+        file: Box<icebow_proto::ShownFile>,
+        from: Option<String>,
+    },
+    Artifacts {
+        session: SessionId,
+        artifacts: Vec<icebow_proto::ArtifactFile>,
+    },
+    Picture(Box<icebow_proto::Picture>),
+    PictureUnchanged {
+        clipboard_seq: Option<u64>,
+    },
+    PictureRefused(String),
+    RemoteClipboard(icebow_proto::ClipboardContent),
+    Asking {
+        asking: bool,
+        at_computer: bool,
+    },
+    Activity(HostActivity),
+    Printed(Printed),
+    Terminals(Vec<Shell>),
+    TerminalOpened {
+        shell: Shell,
+        tag: Option<String>,
+    },
+    Output {
+        terminal: TerminalId,
+        data: Vec<u8>,
+        fresh: bool,
+    },
+    Copied {
+        terminal: TerminalId,
+        text: String,
+    },
+    Simulators(Vec<Simulator>),
+    SimulatorPicture(Box<SimulatorPicture>),
+    Canvas(Box<Canvas>),
+    CanvasRemoved {
+        scope: CanvasScope,
+        producer: String,
+        id: String,
+    },
+    PreviewCommand {
+        request_id: String,
+        session: SessionId,
+        command: PreviewCommand,
+    },
+    PluginAnswered {
+        scope: CanvasScope,
+        plugin: String,
+        canvas: String,
+        call_id: String,
+        result: Result<serde_json::Value, String>,
+    },
+    Plugins(Vec<PluginSummary>),
+    PluginUpdatePreview(Box<PluginUpdatePreview>),
+    PluginSourceItems {
+        prefix: String,
+        query: String,
+        items: Vec<PluginSourceItem>,
+    },
+    SidecarInvoked {
+        parent: SessionId,
+        child: SessionId,
+        agent: String,
+        handle: String,
+    },
+    RexTailnetPeers(Vec<icebow_proto::TailscalePeer>),
+    RexList(Box<icebow_proto::RexListSnapshot>),
+    RexRead(Box<icebow_proto::RexPaneSnapshot>),
+    RexPane(Box<icebow_proto::RexPaneSnapshot>),
+    RexOutput {
+        host_id: String,
+        session_id: String,
+        block_id: String,
+        data: Vec<u8>,
+        fresh: bool,
+        nonce: Option<u64>,
+    },
+    RexError {
+        host_id: String,
+        session_id: String,
+        block_id: String,
+        error: String,
+    },
+    RexSent(Box<icebow_proto::RexSendOutcome>),
+    RexStarted(Box<icebow_proto::RexStartOutcome>),
+    RexPaneAdded(Box<icebow_proto::RexStartOutcome>),
+    RexPaneClosed {
+        host_id: String,
+        session_id: String,
+        block_id: String,
+    },
+    RexSessionRenamed {
+        host_id: String,
+        session_id: String,
+        label: String,
+    },
+    RexSessionDeleted {
+        host_id: String,
+        session_id: String,
+    },
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Printed {
+    pub session: SessionId,
+    pub task: String,
+    pub text: String,
+    pub cut: bool,
+    pub unseen: bool,
+}

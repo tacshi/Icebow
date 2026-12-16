@@ -1,7 +1,7 @@
 use std::collections::HashMap;
 
-use alton_client::Link;
-use alton_proto::{Cells, ProgramStatus, Shell};
+use icebow_client::Link;
+use icebow_proto::{Cells, ProgramStatus, Shell};
 use nsh_base::{TerminalEvent, theme};
 use nsh_core::prelude::*;
 
@@ -61,7 +61,7 @@ fn format_tab_title(base: &str, panes: usize, ended: bool) -> SharedString {
 }
 
 /// Computes distinct titles for all tabs: custom labels stay as given, while multiple tabs
-/// sharing the same automatic base name are numbered (`Alton 1`, `Alton 2`, ...).
+/// sharing the same automatic base name are numbered (`Icebow 1`, `Icebow 2`, ...).
 pub(super) fn disambiguate_titles(entries: &[(Option<SharedString>, String, usize, bool)]) -> Vec<SharedString> {
     let mut counts: HashMap<&str, usize> = HashMap::new();
     for (custom, base, ..) in entries {
@@ -258,7 +258,7 @@ pub(super) fn waiting_state(
         Link::Unreachable if !offline_settled => PaneWaitingState::Connecting { computer: computer.clone() },
         Link::Unreachable => PaneWaitingState::Offline {
             title: format!("{computer} is offline").into(),
-            detail: format!("Check that {computer} is awake and running Alton.").into(),
+            detail: format!("Check that {computer} is awake and running Icebow.").into(),
         },
         Link::Lost(why) => PaneWaitingState::Offline {
             title: format!("Cannot reach {computer}").into(),
@@ -269,8 +269,8 @@ pub(super) fn waiting_state(
             },
         },
         Link::NoHost => PaneWaitingState::HostDown {
-            title: "Alton\u{2019}s host is not running".into(),
-            detail: start_failed.unwrap_or_else(|| "Start Alton\u{2019}s host to open a shell.".to_owned()).into(),
+            title: "Icebow\u{2019}s host is not running".into(),
+            detail: start_failed.unwrap_or_else(|| "Start Icebow\u{2019}s host to open a shell.".to_owned()).into(),
         },
         Link::Unpaired => PaneWaitingState::Unpaired,
         Link::Connected => PaneWaitingState::Starting,
@@ -414,12 +414,12 @@ pub(super) fn shell_status_strip(
                 let link = host.link();
                 if is_local {
                     if link == Link::NoHost && desk.start_failed().is_none() {
-                        "Local shell \u{b7} Starting Alton\u{2019}s host\u{2026}".into()
+                        "Local shell \u{b7} Starting Icebow\u{2019}s host\u{2026}".into()
                     } else {
-                        "Local shell \u{b7} Alton\u{2019}s host is offline".into()
+                        "Local shell \u{b7} Icebow\u{2019}s host is offline".into()
                     }
                 } else if !host.elsewhere() && shells.can_fallback_local() {
-                    "Alton\u{2019}s host disconnected".into()
+                    "Icebow\u{2019}s host disconnected".into()
                 } else {
                     let name = host.computer_name();
                     if link == Link::Connecting || (link == Link::Unreachable && !host.offline_settled()) {

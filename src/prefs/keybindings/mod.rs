@@ -1,4 +1,4 @@
-//! Customizable button and card keybinding system for Alton (keyboard, native desktop game
+//! Customizable button and card keybinding system for Icebow (keyboard, native desktop game
 //! console controllers, generalized spatial navigation, and pluggable input extensions).
 
 pub(crate) mod binding;

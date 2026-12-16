@@ -1,6 +1,6 @@
 use std::rc::Rc;
 
-use alton_proto::{SessionId, SessionState};
+use icebow_proto::{SessionId, SessionState};
 use nsh_base::{PopoverEvent, popover, theme};
 use nsh_core::prelude::*;
 

@@ -1,0 +1,12 @@
+[package]
+name = "icebow-proto"
+version = "0.1.0"
+edition = "2024"
+publish = false
+description = "Wire types and ids shared by Icebow's daemon and app. No I/O."
+
+[dependencies]
+miniz_oxide = "0.9"
+serde = { workspace = true }
+serde_json = { workspace = true }
+shell-words = "1.1"

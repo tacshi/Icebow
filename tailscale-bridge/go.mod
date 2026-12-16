@@ -1,4 +1,4 @@
-module github.com/alton/tailscale-bridge
+module github.com/icebow/tailscale-bridge
 
 go 1.24.0
 

@@ -5,7 +5,7 @@
 //! history and live `busy` labels. Completed and failed rows render zero active motions; only
 //! currently running rows animate (and settle to a static `Ink::Live` glyph under reduced motion).
 
-use alton_proto::{StepDetail, StepKind, StepStatus};
+use icebow_proto::{StepDetail, StepKind, StepStatus};
 use nsh_base::theme;
 use nsh_core::prelude::*;
 
@@ -393,7 +393,7 @@ fn classify_text(text: &str) -> StepGlyphKind {
         return StepGlyphKind::Edit;
     }
 
-    // MCP / plugins / Alton integrations
+    // MCP / plugins / Icebow integrations
     if text.starts_with("MCP Tool ")
         || text.starts_with("mcp__")
         || text.starts_with("Used ")
@@ -984,7 +984,7 @@ pub(in crate::ui::session) fn step_glyph(
 
 #[cfg(test)]
 mod tests {
-    use alton_proto::{StepFile, StepSubagent};
+    use icebow_proto::{StepFile, StepSubagent};
 
     use super::*;
 
@@ -1077,7 +1077,7 @@ mod tests {
         // Inter-session relay / handoff
         assert_eq!(
             classify_step(
-                "Passed to \u{201c}Connecting Alton And Rex Via Tailscale\u{201d}: Heads up from w1277",
+                "Passed to \u{201c}Connecting Icebow And Rex Via Tailscale\u{201d}: Heads up from w1277",
                 None,
                 false
             ),
@@ -1087,7 +1087,7 @@ mod tests {
         assert_eq!(classify_step("Asked The studio PC: Build it", None, false), StepGlyphKind::Relay);
         assert_eq!(classify_step("The new session finished: Looked.", None, false), StepGlyphKind::Relay);
         assert_eq!(
-            classify_step("\u{201c}Connecting Alton And Rex Via Tailscale\u{201d} finished: Done.", None, false),
+            classify_step("\u{201c}Connecting Icebow And Rex Via Tailscale\u{201d} finished: Done.", None, false),
             StepGlyphKind::Relay
         );
         assert_eq!(classify_step("The studio PC finished: Done.", None, false), StepGlyphKind::Relay);
@@ -1099,7 +1099,7 @@ mod tests {
         // Codex directive steps (Comment & Automation)
         let comment_detail = StepDetail {
             kind: Some(StepKind::Comment),
-            file: Some(alton_proto::StepFile { path: "src/auth.rs".into(), lines: Some((42, 48)) }),
+            file: Some(icebow_proto::StepFile { path: "src/auth.rs".into(), lines: Some((42, 48)) }),
             ..StepDetail::default()
         };
         assert_eq!(classify_step("[P1] Check null", Some(&comment_detail), false), StepGlyphKind::Comment);

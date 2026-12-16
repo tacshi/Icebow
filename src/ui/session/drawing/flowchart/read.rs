@@ -440,7 +440,7 @@ fn named_by(letter: char) -> bool {
     letter.is_alphanumeric() || letter == '_'
 }
 
-/// A name: letters, digits and `_`, with `-` or `.` between them (`alton-client`), but not the
+/// A name: letters, digits and `_`, with `-` or `.` between them (`icebow-client`), but not the
 /// start of a link (`A-->B`).
 fn ident<'a>(at: &mut Cursor<'a>) -> Option<&'a str> {
     let mut end = 0;
@@ -604,11 +604,11 @@ mod tests {
     #[test]
     fn the_chart_from_the_dashboard_reads_as_five_nodes_and_nine_links() {
         let chart = read(
-            "flowchart LR\n    App[Alton app] --> Client[alton-client]\n    Host[altond] --> Client\n    App --> Link[alton-link]\n    Host --> Link\n    Client --> Link\n    App --> Proto[alton-proto]\n    Host --> Proto\n    Client --> Proto\n    Link --> Proto",
+            "flowchart LR\n    App[Icebow app] --> Client[icebow-client]\n    Host[icebowd] --> Client\n    App --> Link[icebow-link]\n    Host --> Link\n    Client --> Link\n    App --> Proto[icebow-proto]\n    Host --> Proto\n    Client --> Proto\n    Link --> Proto",
         )
         .unwrap();
         assert_eq!(chart.flow, Flow::Right);
-        assert_eq!(labels(&chart), ["Alton app", "alton-client", "altond", "alton-link", "alton-proto"]);
+        assert_eq!(labels(&chart), ["Icebow app", "icebow-client", "icebowd", "icebow-link", "icebow-proto"]);
         assert_eq!(chart.edges.len(), 9);
         assert_eq!(links(&chart)[0], pair("App", "Client"));
         assert!(chart.edges.iter().all(|edge| edge.tips == [Tip::None, Tip::Arrow] && edge.stroke == Stroke::Solid));

@@ -2,7 +2,7 @@
 //!
 //! Renders host-owned canvases produced by agents (`canvas:agent:<id>`) and future daemon plugins
 //! (`canvas:<plugin>:<id>`) inside an incognito, offline-CSP `WebView` with a bi-directional
-//! `window.alton` bridge and live Alton theme CSS variables.
+//! `window.icebow` bridge and live Icebow theme CSS variables.
 
 use std::{
     cell::RefCell,
@@ -12,7 +12,7 @@ use std::{
     time::Duration,
 };
 
-use alton_proto::{
+use icebow_proto::{
     CANVAS_PRODUCER_AGENT, Call, Canvas, CanvasScope, CanvasShareResult, build_standalone_canvas_html,
     canvas_mobile_fit_script, prepare_canvas_html,
 };
@@ -40,7 +40,7 @@ use crate::{
 
 /// Strict offline CSP: blocks external network requests, CDNs, frames, and plugins.
 #[cfg(test)]
-pub(crate) const OFFLINE_CSP: &str = alton_proto::CANVAS_OFFLINE_CSP;
+pub(crate) const OFFLINE_CSP: &str = icebow_proto::CANVAS_OFFLINE_CSP;
 
 const COPIED_FLASH: Duration = Duration::from_millis(1600);
 
@@ -175,7 +175,7 @@ fn write_canvas_html(folder: &Path, preferred_name: &str, html: &str) -> Result<
     Ok((place, file_name))
 }
 
-/// Publishes a standalone snapshot of a Canvas to Cloudflare Drop via `altond`
+/// Publishes a standalone snapshot of a Canvas to Cloudflare Drop via `icebowd`
 /// (`cf deploy ./public --temporary-account`), invoking `on_done` on the UI thread when finished.
 fn share_canvas(
     host: Host,
@@ -675,7 +675,7 @@ fn js_json(value: &Value) -> String {
         .replace('\u{2029}', "\\u2029")
 }
 
-/// Strips any author-supplied `<meta http-equiv>` tags and places Alton's strict offline CSP,
+/// Strips any author-supplied `<meta http-equiv>` tags and places Icebow's strict offline CSP,
 /// viewport, and base reset styles at byte 0 inside `<head>` so neither HTML comments nor
 /// pre-`<head>` elements can precede or neutralize the CSP.
 #[cfg(test)]
@@ -684,17 +684,17 @@ pub(crate) fn prepare_html(raw_html: &str) -> String {
 }
 
 /// Prepares HTML like [`prepare_html`] and injects a `<head>` bootstrap call that seeds
-/// `window.alton.state` and `window.alton.theme` with the latest values before any author
+/// `window.icebow.state` and `window.icebow.theme` with the latest values before any author
 /// scripts run, so HTML patches and manual reloads never revert to mount-time values.
 pub(crate) fn prepare_html_with_context(raw_html: &str, state: &Value, theme: &Value) -> String {
     let bootstrap =
-        format!("<script>window.__altonInit&&window.__altonInit({},{});</script>", js_json(state), js_json(theme));
+        format!("<script>window.__icebowInit&&window.__icebowInit({},{});</script>", js_json(state), js_json(theme));
     prepare_canvas_html(raw_html, &bootstrap)
 }
 
-/// Formats a host-scoped Canvas `"send"` event payload into an attributed composer [`alton_proto::Quote`]
+/// Formats a host-scoped Canvas `"send"` event payload into an attributed composer [`icebow_proto::Quote`]
 /// so the user explicitly reviews and approves sending it rather than silently dispatching `Call::Send`.
-fn format_canvas_send_quote(canvas_id: &str, payload: &Value) -> Option<alton_proto::Quote> {
+fn format_canvas_send_quote(canvas_id: &str, payload: &Value) -> Option<icebow_proto::Quote> {
     let body = match payload {
         Value::Null => return None,
         Value::String(s) => {
@@ -706,10 +706,10 @@ fn format_canvas_send_quote(canvas_id: &str, payload: &Value) -> Option<alton_pr
         }
         other => other.to_string(),
     };
-    Some(alton_proto::Quote::from(format!("[Canvas `{canvas_id}`]: {body}").as_str()))
+    Some(icebow_proto::Quote::from(format!("[Canvas `{canvas_id}`]: {body}").as_str()))
 }
 
-/// Builds the pre-content JS shim exposing `window.alton` and applying Alton's theme tokens.
+/// Builds the pre-content JS shim exposing `window.icebow` and applying Icebow's theme tokens.
 #[cfg(test)]
 pub(crate) fn bridge_script(initial_state: &Value, initial_theme: &Value) -> String {
     bridge_script_with_options(
@@ -738,7 +738,7 @@ pub(crate) fn bridge_script_with_options(
         r#"
   let nextPrintId = 0;
   const printTokens = new Set();
-  window.__altonTakePrintToken = function(expected) {
+  window.__icebowTakePrintToken = function(expected) {
     if (typeof expected === 'string' && printTokens.delete(expected)) {
       return 'match';
     }
@@ -787,14 +787,14 @@ pub(crate) fn bridge_script_with_options(
     if (!t || typeof t !== 'object') return;
     const root = document.documentElement;
     if (!root) return;
-    root.style.setProperty('--alton-bg', t.bg || '');
-    root.style.setProperty('--alton-fg', t.fg || '');
-    root.style.setProperty('--alton-card', t.card || '');
-    root.style.setProperty('--alton-muted', t.muted || '');
-    root.style.setProperty('--alton-muted-fg', t.mutedFg || '');
-    root.style.setProperty('--alton-accent', t.accent || '');
-    root.style.setProperty('--alton-accent-fg', t.accentFg || '');
-    root.style.setProperty('--alton-border', t.border || '');
+    root.style.setProperty('--icebow-bg', t.bg || '');
+    root.style.setProperty('--icebow-fg', t.fg || '');
+    root.style.setProperty('--icebow-card', t.card || '');
+    root.style.setProperty('--icebow-muted', t.muted || '');
+    root.style.setProperty('--icebow-muted-fg', t.mutedFg || '');
+    root.style.setProperty('--icebow-accent', t.accent || '');
+    root.style.setProperty('--icebow-accent-fg', t.accentFg || '');
+    root.style.setProperty('--icebow-border', t.border || '');
     root.style.colorScheme = t.dark ? 'dark' : 'light';
   }}
   function merge(base, patch) {{
@@ -807,7 +807,7 @@ pub(crate) fn bridge_script_with_options(
     }}
     return out;
   }}
-  const alton = {{
+  const icebow = {{
     state: {state_js},
     theme: {theme_js},
     onState(fn) {{
@@ -824,7 +824,7 @@ pub(crate) fn bridge_script_with_options(
       }}
     }},
     setState(patch) {{
-      alton.state = merge(alton.state, patch);
+      icebow.state = merge(icebow.state, patch);
       if (post) {{
         post(JSON.stringify({{ type: 'state', patch: patch === undefined ? null : patch }}));
       }}
@@ -832,7 +832,7 @@ pub(crate) fn bridge_script_with_options(
     call(method, params) {{
       return new Promise((resolve, reject) => {{
         if (!post) {{
-          reject(new Error('Alton bridge is unavailable'));
+          reject(new Error('Icebow bridge is unavailable'));
           return;
         }}
         const callId = 'c' + (++nextCallId);
@@ -851,8 +851,8 @@ pub(crate) fn bridge_script_with_options(
       }});
     }},
   }};
-  window.alton = alton;
-  window.__altonResolveCall = function(callId, ok, payload) {{
+  window.icebow = icebow;
+  window.__icebowResolveCall = function(callId, ok, payload) {{
     const entry = pendingCalls.get(callId);
     if (!entry) return;
     pendingCalls.delete(callId);
@@ -860,26 +860,26 @@ pub(crate) fn bridge_script_with_options(
     if (ok) entry.resolve(payload);
     else entry.reject(new Error(typeof payload === 'string' ? payload : JSON.stringify(payload)));
   }};
-  window.__altonInit = function(nextState, nextTheme) {{
-    if (nextState !== undefined) alton.state = nextState;
+  window.__icebowInit = function(nextState, nextTheme) {{
+    if (nextState !== undefined) icebow.state = nextState;
     if (nextTheme && typeof nextTheme === 'object') {{
-      alton.theme = nextTheme;
+      icebow.theme = nextTheme;
       applyThemeVars(nextTheme);
     }}
   }};
-  window.__altonApplyState = function(next) {{
-    alton.state = next;
+  window.__icebowApplyState = function(next) {{
+    icebow.state = next;
     stateListeners.forEach((fn) => {{ try {{ fn(next); }} catch (e) {{ console.error(e); }} }});
-    if (window.__altonRefit) window.__altonRefit();
+    if (window.__icebowRefit) window.__icebowRefit();
   }};
-  window.__altonApplyTheme = function(next) {{
-    alton.theme = next;
+  window.__icebowApplyTheme = function(next) {{
+    icebow.theme = next;
     applyThemeVars(next);
     themeListeners.forEach((fn) => {{ try {{ fn(next); }} catch (e) {{ console.error(e); }} }});
-    if (window.__altonRefit) window.__altonRefit();
+    if (window.__icebowRefit) window.__icebowRefit();
   }};{print_js}
-  applyThemeVars(alton.theme);
-  document.addEventListener('DOMContentLoaded', () => applyThemeVars(alton.theme), {{ once: true }});
+  applyThemeVars(icebow.theme);
+  document.addEventListener('DOMContentLoaded', () => applyThemeVars(icebow.theme), {{ once: true }});
 }})();{fit_js}"#
     )
 }
@@ -1057,7 +1057,7 @@ impl Surface for CanvasSurface {
                     });
                     if changed {
                         let js = format!(
-                            "window.__altonApplyState && window.__altonApplyState({});",
+                            "window.__icebowApplyState && window.__icebowApplyState({});",
                             js_json(&canvas.state)
                         );
                         web_ref.inject_java_script(js);
@@ -1078,7 +1078,7 @@ impl Surface for CanvasSurface {
                         }
                     });
                     if changed {
-                        let js = format!("window.__altonApplyTheme && window.__altonApplyTheme({});", js_json(&next));
+                        let js = format!("window.__icebowApplyTheme && window.__icebowApplyTheme({});", js_json(&next));
                         web_ref.inject_java_script(js);
                     }
                 });
@@ -1096,12 +1096,12 @@ impl Surface for CanvasSurface {
                             prev
                         });
                         if active && !prev {
-                            web_ref.inject_java_script("window.__altonRefit && window.__altonRefit();".to_owned());
+                            web_ref.inject_java_script("window.__icebowRefit && window.__icebowRefit();".to_owned());
                         }
                     });
                 }
 
-                // Route host plugin RPC responses back to pending `window.alton.call(...)` promises.
+                // Route host plugin RPC responses back to pending `window.icebow.call(...)` promises.
                 let reply_scope = scope.clone();
                 let reply_producer = producer.clone();
                 let reply_id = id.clone();
@@ -1117,11 +1117,11 @@ impl Surface for CanvasSurface {
                             let call_id_js = js_json(&Value::String(entry.call_id.clone()));
                             let js = match &entry.result {
                                 Ok(val) => format!(
-                                    "window.__altonResolveCall && window.__altonResolveCall({call_id_js}, true, {});",
+                                    "window.__icebowResolveCall && window.__icebowResolveCall({call_id_js}, true, {});",
                                     js_json(val)
                                 ),
                                 Err(why) => format!(
-                                    "window.__altonResolveCall && window.__altonResolveCall({call_id_js}, false, {});",
+                                    "window.__icebowResolveCall && window.__icebowResolveCall({call_id_js}, false, {});",
                                     js_json(&Value::String(why.clone()))
                                 ),
                             };
@@ -1163,7 +1163,7 @@ impl Surface for CanvasSurface {
                             {
                                 last_state.with(|cell| *cell.borrow_mut() = canvas.state.clone());
                                 let js = format!(
-                                    "window.__altonApplyState && window.__altonApplyState({});",
+                                    "window.__icebowApplyState && window.__icebowApplyState({});",
                                     js_json(&canvas.state)
                                 );
                                 web_ref.inject_java_script(js);
@@ -1172,13 +1172,14 @@ impl Surface for CanvasSurface {
                             if cur_theme != boot_theme {
                                 last_theme.with(|cell| *cell.borrow_mut() = cur_theme.clone());
                                 let js = format!(
-                                    "window.__altonApplyTheme && window.__altonApplyTheme({});",
+                                    "window.__icebowApplyTheme && window.__icebowApplyTheme({});",
                                     js_json(&cur_theme)
                                 );
                                 web_ref.inject_java_script(js);
                             }
                             if !is_desktop() {
-                                web_ref.inject_java_script("window.__altonRefit && window.__altonRefit();".to_owned());
+                                web_ref
+                                    .inject_java_script("window.__icebowRefit && window.__icebowRefit();".to_owned());
                             }
                         });
                     })
@@ -1240,9 +1241,9 @@ impl Surface for CanvasSurface {
                                     });
                                     if !sent {
                                         let js = format!(
-                                            "window.__altonResolveCall && window.__altonResolveCall({}, false, {});",
+                                            "window.__icebowResolveCall && window.__icebowResolveCall({}, false, {});",
                                             js_json(&Value::String(call_id)),
-                                            js_json(&Value::String("Not connected to the Alton host.".to_owned())),
+                                            js_json(&Value::String("Not connected to the Icebow host.".to_owned())),
                                         );
                                         web_ref.inject_java_script(js);
                                     }
@@ -1612,7 +1613,7 @@ mod tests {
         let script = bridge_script(&state, &theme);
         assert!(!script.contains("</script>"));
         assert!(script.contains("\\u003c/script\\u003e"));
-        assert!(script.contains("window.alton = alton;"));
+        assert!(script.contains("window.icebow = icebow;"));
     }
 
     #[test]
@@ -1633,14 +1634,14 @@ mod tests {
 
     #[test]
     fn prepare_html_with_context_seeds_latest_state_and_theme_before_author_scripts() {
-        let input = r#"<!doctype html><html><head><script>window.seen = window.alton.state;</script></head><body>Hi</body></html>"#;
+        let input = r#"<!doctype html><html><head><script>window.seen = window.icebow.state;</script></head><body>Hi</body></html>"#;
         let state = json!({ "status": "running", "progress": 75, "note": "</script>" });
         let theme = json!({ "dark": false, "bg": "#ffffff" });
         let out = prepare_html_with_context(input, &state, &theme);
 
         let csp_pos = out.find(OFFLINE_CSP).expect("CSP present");
-        let init_pos = out.find("window.__altonInit&&window.__altonInit(").expect("bootstrap present");
-        let author_pos = out.find("window.seen = window.alton.state;").expect("author script present");
+        let init_pos = out.find("window.__icebowInit&&window.__icebowInit(").expect("bootstrap present");
+        let author_pos = out.find("window.seen = window.icebow.state;").expect("author script present");
 
         assert!(csp_pos < init_pos, "CSP must precede bootstrap");
         assert!(init_pos < author_pos, "bootstrap must precede author scripts");
@@ -1654,9 +1655,9 @@ mod tests {
     #[test]
     fn bridge_script_exposes_init_hook() {
         let script = bridge_script(&json!({}), &json!({ "dark": true }));
-        assert!(script.contains("window.__altonInit = function(nextState, nextTheme)"));
+        assert!(script.contains("window.__icebowInit = function(nextState, nextTheme)"));
         assert!(script.contains("call(method, params)"));
-        assert!(script.contains("window.__altonResolveCall = function(callId, ok, payload)"));
+        assert!(script.contains("window.__icebowResolveCall = function(callId, ok, payload)"));
         assert!(script.contains("k === '__proto__' || k === 'constructor' || k === 'prototype'"));
         assert!(OFFLINE_CSP.contains("form-action 'none';"));
     }
@@ -1679,11 +1680,11 @@ mod tests {
     fn canvas_send_event_stages_attributed_quote_and_ignores_blank_payloads() {
         assert_eq!(
             format_canvas_send_quote("deploy-board", &json!("  ship v1.2  ")),
-            Some(alton_proto::Quote::from("[Canvas `deploy-board`]: ship v1.2"))
+            Some(icebow_proto::Quote::from("[Canvas `deploy-board`]: ship v1.2"))
         );
         assert_eq!(
             format_canvas_send_quote("deploy-board", &json!({ "step": 2 })),
-            Some(alton_proto::Quote::from("[Canvas `deploy-board`]: {\"step\":2}"))
+            Some(icebow_proto::Quote::from("[Canvas `deploy-board`]: {\"step\":2}"))
         );
         assert_eq!(format_canvas_send_quote("deploy-board", &Value::Null), None);
         assert_eq!(format_canvas_send_quote("deploy-board", &json!("   ")), None);
@@ -1692,25 +1693,25 @@ mod tests {
     #[test]
     fn bridge_script_wires_window_print_only_when_intercept_enabled() {
         let bridged = bridge_script_with_print(&json!({}), &json!({ "dark": true }), true);
-        assert!(bridged.contains("window.__altonTakePrintToken = function(expected)"));
+        assert!(bridged.contains("window.__icebowTakePrintToken = function(expected)"));
         assert!(bridged.contains("window.print = function()"));
         assert!(bridged.contains("new Event('beforeprint')"));
         assert!(bridged.contains("type: 'print'"));
 
         let native = bridge_script_with_print(&json!({}), &json!({ "dark": true }), false);
         assert!(!native.contains("window.print = function()"));
-        assert!(!native.contains("window.__altonTakePrintToken"));
+        assert!(!native.contains("window.__icebowTakePrintToken"));
     }
 
     #[test]
     fn bridge_script_includes_mobile_fit_only_when_enabled() {
         let mobile = bridge_script_with_options(&json!({}), &json!({ "dark": true }), false, true);
-        assert!(mobile.contains("window.__altonRefit = function()"));
-        assert!(mobile.contains("if (window.__altonRefit) window.__altonRefit();"));
+        assert!(mobile.contains("window.__icebowRefit = function()"));
+        assert!(mobile.contains("if (window.__icebowRefit) window.__icebowRefit();"));
         assert!(mobile.contains("body.style.zoom"));
 
         let desktop = bridge_script_with_options(&json!({}), &json!({ "dark": true }), false, false);
-        assert!(!desktop.contains("window.__altonRefit = function()"));
+        assert!(!desktop.contains("window.__icebowRefit = function()"));
     }
 
     #[test]
@@ -1729,7 +1730,7 @@ mod tests {
         assert_eq!(sanitize_download_file_name("", Some("application/pdf; charset=utf-8")), "canvas-export.pdf");
         assert_eq!(sanitize_download_file_name("...", None), "canvas-export");
 
-        let dir = std::env::temp_dir().join(format!("alton-canvas-dl-test-{}", std::process::id()));
+        let dir = std::env::temp_dir().join(format!("icebow-canvas-dl-test-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
         assert_eq!(unique_file_name(&dir, "flyer.pdf"), "flyer.pdf");
@@ -1824,13 +1825,13 @@ mod tests {
         app.wait_for("text:Publishing\u{2026}").unwrap();
         let tx2 = queue.lock().unwrap().pop_front().expect("retry publish started");
         tx2.send(Ok(CanvasShareResult {
-            url: "https://alton-first.example.workers.dev".to_owned(),
+            url: "https://icebow-first.example.workers.dev".to_owned(),
             claim_url: None,
             expires_at: None,
             runner: "bunx".to_owned(),
         }))
         .unwrap();
-        app.wait_for("text:https://alton-first.example.workers.dev").unwrap();
+        app.wait_for("text:https://icebow-first.example.workers.dev").unwrap();
         app.wait_for("text:Copy link").unwrap();
 
         // 3. Published -> Publishing -> Published via "Publish again".
@@ -1838,12 +1839,12 @@ mod tests {
         app.wait_for("text:Publishing\u{2026}").unwrap();
         let tx3 = queue.lock().unwrap().pop_front().expect("republish started");
         tx3.send(Ok(CanvasShareResult {
-            url: "https://alton-second.example.workers.dev".to_owned(),
+            url: "https://icebow-second.example.workers.dev".to_owned(),
             claim_url: None,
             expires_at: None,
             runner: "bunx".to_owned(),
         }))
         .unwrap();
-        app.wait_for("text:https://alton-second.example.workers.dev").unwrap();
+        app.wait_for("text:https://icebow-second.example.workers.dev").unwrap();
     }
 }

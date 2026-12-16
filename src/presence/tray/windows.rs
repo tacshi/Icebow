@@ -1,4 +1,4 @@
-//! Windows system tray icon (`Shell_NotifyIconW`) with dynamic Held Moment HICON and Win32 popup menu.
+//! Windows system tray icon (`Shell_NotifyIconW`) with dynamic Polar HICON and Win32 popup menu.
 
 use std::{
     cell::RefCell,
@@ -6,7 +6,7 @@ use std::{
     thread,
 };
 
-use alton_proto::KeepAwake;
+use icebow_proto::KeepAwake;
 use windows::{
     Win32::{
         Foundation::{HWND, LPARAM, LRESULT, POINT, WPARAM},
@@ -51,7 +51,7 @@ fn shared() -> &'static SharedState {
     static SHARED: OnceLock<SharedState> = OnceLock::new();
     SHARED.get_or_init(|| {
         let state = SharedState { latest: Mutex::new(None), hwnd: Mutex::new(None) };
-        let _ = thread::Builder::new().name("alton-tray".to_owned()).spawn(run_loop);
+        let _ = thread::Builder::new().name("icebow-tray".to_owned()).spawn(run_loop);
         state
     })
 }
@@ -109,34 +109,19 @@ fn create_mark_icon(tone: TrayTone) -> Option<HICON> {
     let pixels = unsafe { std::slice::from_raw_parts_mut(bits as *mut u32, (SIDE * SIDE) as usize) };
     pixels.fill(0);
 
-    let (pill_bgra, dot_bgra): ([u8; 4], [u8; 4]) = match tone {
-        TrayTone::Idle => ([0xFF, 0xFF, 0xFF, 0xFF], [0xFF, 0xFF, 0xFF, 0xFF]),
-        TrayTone::Offline => ([0xAA, 0xAA, 0xAA, 0x99], [0xAA, 0xAA, 0xAA, 0x99]),
-        TrayTone::Running => ([0xFF, 0xFF, 0xFF, 0xFF], [0x94, 0xA6, 0x1C, 0xFF]),
-        TrayTone::Attention => ([0xFF, 0xFF, 0xFF, 0xFF], [0x2E, 0xC5, 0xEF, 0xFF]),
+    let (left_fill, right_fill, opacity) = match tone {
+        TrayTone::Idle => ("#FFFFFF", "#FFFFFF", 1.0),
+        TrayTone::Offline => ("#AAAAAA", "#AAAAAA", 0.6),
+        TrayTone::Running => ("#FFFFFF", "#36B8EB", 1.0),
+        TrayTone::Attention => ("#FFFFFF", "#EFC52E", 1.0),
     };
-
-    let pack = |[b, g, r, a]: [u8; 4], cov: f32| -> u32 {
-        let alpha = ((f32::from(a) * cov).clamp(0.0, 255.0)) as u32;
-        (alpha << 24) | (u32::from(r) << 16) | (u32::from(g) << 8) | u32::from(b)
-    };
-
-    for y in 0..SIDE {
-        for x in 0..SIDE {
-            let fx = x as f32 + 0.5;
-            let fy = y as f32 + 0.5;
-            // Pill centered at y=22.5, x in 6..26, radius 2.6
-            let px_clamped = fx.clamp(6.0, 26.0);
-            let pill_dist = ((fx - px_clamped).hypot(fy - 22.5)) - 2.6;
-            let pill_cov = (0.75 - pill_dist).clamp(0.0, 1.0);
-            // Dot centered at (22.0, 10.5), radius 4.6
-            let dot_dist = (fx - 22.0).hypot(fy - 10.5) - 4.6;
-            let dot_cov = (0.75 - dot_dist).clamp(0.0, 1.0);
-            if dot_cov > 0.0 {
-                pixels[(y * SIDE + x) as usize] = pack(dot_bgra, dot_cov);
-            } else if pill_cov > 0.0 {
-                pixels[(y * SIDE + x) as usize] = pack(pill_bgra, pill_cov);
-            }
+    let svg = crate::presence::app_icon::tray_glyph_svg(left_fill, right_fill, opacity);
+    if let Ok(raster) = nsh_core::svg::rasterize_scaled(svg.as_bytes(), 1.0)
+        && raster.width == SIDE as u32
+        && raster.height == SIDE as u32
+    {
+        for (dst, &[r, g, b, a]) in pixels.iter_mut().zip(raster.pixels.as_chunks::<4>().0.iter()) {
+            *dst = (u32::from(a) << 24) | (u32::from(r) << 16) | (u32::from(g) << 8) | u32::from(b);
         }
     }
 
@@ -262,11 +247,11 @@ fn show_menu(hwnd: HWND) {
         }
 
         let _ = AppendMenuW(menu, MF_SEPARATOR, 0, PCWSTR::null());
-        add_item(menu, MENU_ITEM_FLAGS(0), "Open Alton", TrayAction::OpenApp);
+        add_item(menu, MENU_ITEM_FLAGS(0), "Open Icebow", TrayAction::OpenApp);
         add_item(menu, MENU_ITEM_FLAGS(0), "New session\u{2026}", TrayAction::NewSession);
         add_item(menu, MENU_ITEM_FLAGS(0), "Settings\u{2026}", TrayAction::OpenSettings { section: None });
         let _ = AppendMenuW(menu, MF_SEPARATOR, 0, PCWSTR::null());
-        add_item(menu, MENU_ITEM_FLAGS(0), "Quit Alton", TrayAction::Quit);
+        add_item(menu, MENU_ITEM_FLAGS(0), "Quit Icebow", TrayAction::Quit);
 
         let mut pt = POINT::default();
         let _ = GetCursorPos(&mut pt);
@@ -328,7 +313,7 @@ unsafe extern "system" fn wnd_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam:
 fn run_loop() {
     unsafe {
         let Ok(instance) = GetModuleHandleW(None) else { return };
-        let class_name = wide("AltonTrayWindow");
+        let class_name = wide("IcebowTrayWindow");
         let wc = WNDCLASSW {
             lpfnWndProc: Some(wnd_proc),
             hInstance: instance.into(),

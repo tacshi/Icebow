@@ -1593,7 +1593,7 @@ mod tests {
             known.then(|| crate::ui::Named {
                 title: "Stable project sort order".into(),
                 folders: Vec::new(),
-                state: alton_proto::SessionState::Done,
+                state: icebow_proto::SessionState::Done,
                 on: None,
             })
         }
@@ -1647,7 +1647,7 @@ mod tests {
 
     #[test]
     fn an_unknown_id_code_and_a_link_to_a_page_stay_words() {
-        for text in ["w9 is gone", "Merged `alton/w12` and `w12`", "See [@docs](https://example.com)", "alton/w12"] {
+        for text in ["w9 is gone", "Merged `icebow/w12` and `w12`", "See [@docs](https://example.com)", "icebow/w12"] {
             let (chips, written) = put_in(text);
             assert!(chips.is_empty(), "{text}: {chips:?}");
             assert_eq!(written, text);
@@ -1754,8 +1754,8 @@ mod tests {
             fn named(&self, id: &str, on: Option<&str>) -> Option<crate::ui::Named> {
                 (id == "w191" && on.is_none()).then(|| crate::ui::Named {
                     title: "Debating Subagent Roles and Models".into(),
-                    folders: vec!["Alton".into()],
-                    state: alton_proto::SessionState::Running,
+                    folders: vec!["Icebow".into()],
+                    state: icebow_proto::SessionState::Running,
                     on: Some("ROCKYPC".into()),
                 })
             }
@@ -1782,21 +1782,21 @@ mod tests {
             fn named(&self, id: &str, on: Option<&str>) -> Option<crate::ui::Named> {
                 match (id, on) {
                     ("w1275", None) => Some(crate::ui::Named {
-                        title: "Connecting Alton And Rex Via Tailscale".into(),
-                        folders: vec!["Alton".into()],
-                        state: alton_proto::SessionState::Running,
+                        title: "Connecting Icebow And Rex Via Tailscale".into(),
+                        folders: vec!["Icebow".into()],
+                        state: icebow_proto::SessionState::Running,
                         on: None,
                     }),
                     ("w191", None) => Some(crate::ui::Named {
                         title: "Debating Subagent Roles and Models".into(),
-                        folders: vec!["Alton".into()],
-                        state: alton_proto::SessionState::Running,
+                        folders: vec!["Icebow".into()],
+                        state: icebow_proto::SessionState::Running,
                         on: Some("ROCKYPC".into()),
                     }),
                     ("w1", None) => Some(crate::ui::Named {
                         title: "First".into(),
                         folders: Vec::new(),
-                        state: alton_proto::SessionState::Done,
+                        state: icebow_proto::SessionState::Done,
                         on: None,
                     }),
                     _ => None,
@@ -1860,8 +1860,8 @@ mod tests {
         assert!(!chip_before_space(&at_editor, Some(&naming)));
         assert!(session_chips(at_editor.state().doc()).is_empty());
 
-        // Joined paths (`alton/w1275 `) and unknown IDs (`w9999 `) stay plain text.
-        for plain in ["Branch alton/w1275 ", "Unknown w9999 "] {
+        // Joined paths (`icebow/w1275 `) and unknown IDs (`w9999 `) stay plain text.
+        for plain in ["Branch icebow/w1275 ", "Unknown w9999 "] {
             let e = editor_with(plain);
             move_caret(&e, Selection::at_end(e.state().doc()).head());
             assert!(!chip_before_space(&e, Some(&naming)), "{plain}");

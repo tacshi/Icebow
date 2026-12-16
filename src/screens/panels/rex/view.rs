@@ -8,13 +8,13 @@ use std::{
     rc::Rc,
 };
 
-use alton_proto::{RexAddMode, RexLayoutNode, RexPaneSnapshot, RexSplitDirection, RexSplitSide, clean_rex_pwd};
+use icebow_proto::{RexAddMode, RexLayoutNode, RexPaneSnapshot, RexSplitDirection, RexSplitSide, clean_rex_pwd};
 use nsh_base::{MenuButtonItem, TerminalApi, TerminalEvent, input, tab as base_tab, tabs as base_tabs, theme};
 use nsh_core::{geometry::Axis, platform::Lifecycle, prelude::*};
 
 use super::{
     ActiveRex, DEFAULT_READ_LINES, Open, RexPaneRow, RexRowState, RexTarget, RexWindowView, compute_window_slots,
-    continue_in_alton,
+    continue_in_icebow,
     create::new_pane_view,
     default_float_bounds, disambiguate_pane_titles, disambiguate_window_titles, fallback_after_pane_close,
     fallback_after_window_close,
@@ -62,7 +62,7 @@ enum MainViewKey {
     None,
 }
 
-/// Renders the active Rex session (with live split panes) or **New Rex pane** form inside Alton's main view.
+/// Renders the active Rex session (with live split panes) or **New Rex pane** form inside Icebow's main view.
 pub(in crate::screens) fn main_view(desk: Desk, open: Open) -> impl IntoElement {
     let view_key = computed(move || match open.active() {
         Some(ActiveRex::Pane { host, target }) => {
@@ -369,7 +369,7 @@ fn detail_session(desk: Desk, host: Host, open: Open, initial_target: RexTarget)
     // Narrow phones keep the single-pane swipe pager.
     let use_split_stage = is_desktop() || panes();
 
-    // Reclaim PTY sizing when Alton returns to the foreground while this Rex session is visible
+    // Reclaim PTY sizing when Icebow returns to the foreground while this Rex session is visible
     // (latest-active-client policy) so picking up a phone or switching back to desktop after
     // another device resized the pane immediately restores this viewport's aspect ratio.
     let was_app_active = Cell::new(untracked(|| lifecycle() == Lifecycle::Active));
@@ -1460,7 +1460,7 @@ fn close_window_for_session(
     }
 }
 
-/// Inline Rex window tabs mounted in Alton's desktop window bar right beside the session title:
+/// Inline Rex window tabs mounted in Icebow's desktop window bar right beside the session title:
 /// collapses to a quiet `+` button when the session has a single window, and expands into inline
 /// window tabs + `+` once 2+ windows exist.
 pub(in crate::screens) fn top_bar_panes(desk: Desk, open: Open) -> impl IntoElement {
@@ -1724,7 +1724,7 @@ pub(super) fn top_bar_panes_strip(
 }
 
 /// Builds the mobile `•••` pane menu sections (session pane switcher plus pane actions, including
-/// split controls and **Continue in Alton** so every action stays reachable without crowding chrome).
+/// split controls and **Continue in Icebow** so every action stays reachable without crowding chrome).
 pub(super) fn mobile_pane_menu_items(
     panes: &[RexPaneRow],
     active_block: &str,
@@ -1741,7 +1741,7 @@ pub(super) fn mobile_pane_menu_items(
         sections.push(MenuButtonItem::section("Panes", entries).single_selection(true));
     }
     let mut actions = vec![
-        MenuButtonItem::new("act:continue", "Continue in Alton").icon("arrow.up.right.square"),
+        MenuButtonItem::new("act:continue", "Continue in Icebow").icon("arrow.up.right.square"),
         MenuButtonItem::new("act:add", "New tab").icon("plus"),
         MenuButtonItem::new("act:split-right", "Split right").icon("rectangle.split.2x1"),
         MenuButtonItem::new("act:split-down", "Split down").icon("rectangle.split.1x2"),
@@ -1769,7 +1769,7 @@ pub(super) fn pane_shows_continue_button(
     snapshot: Option<&RexPaneSnapshot>,
 ) -> bool {
     if let Some(row) = active_pane {
-        return alton_proto::is_rex_agent_pane(
+        return icebow_proto::is_rex_agent_pane(
             row.title.as_deref(),
             Some(row.target.block_label.as_str()),
             row.program_state.as_deref(),
@@ -1779,14 +1779,14 @@ pub(super) fn pane_shows_continue_button(
     if let Some(snap) = snapshot {
         let block_label =
             if snap.block_label.is_empty() { target.block_label.as_str() } else { snap.block_label.as_str() };
-        return alton_proto::is_rex_agent_pane(
+        return icebow_proto::is_rex_agent_pane(
             snap.title.as_deref(),
             Some(block_label),
             snap.program_state.as_deref(),
             snap.program_kind.as_deref(),
         );
     }
-    alton_proto::is_rex_agent_pane(None, Some(target.block_label.as_str()), None, None)
+    icebow_proto::is_rex_agent_pane(None, Some(target.block_label.as_str()), None, None)
 }
 
 /// Desktop and multi-pane tablet (`split_stage`) always render each pane's unified header inside
@@ -1847,7 +1847,7 @@ fn detail_context_strip(
             .map(|(_, t)| t)
             .unwrap_or_else(|| continue_target.clone());
         let snap = snapshot_memo.get_untracked();
-        continue_in_alton(desk, host, open, &latest_target, snap.as_ref());
+        continue_in_icebow(desk, host, open, &latest_target, snap.as_ref());
     });
 
     let refresh_target = target.clone();
@@ -1940,9 +1940,9 @@ pub(super) fn context_strip_view(
     let continue_btn = (is_desktop() && show_continue).then(move || {
         let desktop_continue_remote = desktop_continue.clone();
         icon_text_button(Variant::Ghost, Size::Xs, Icon::MessageForward, "Continue")
-            .accessibility_label(|| Some("Continue in Alton".into()))
-            .child(hint_on("Continue in Alton", Placement::Bottom))
-            .test_id("rex-continue-alton")
+            .accessibility_label(|| Some("Continue in Icebow".into()))
+            .child(hint_on("Continue in Icebow", Placement::Bottom))
+            .test_id("rex-continue-icebow")
             .on_press(move || desktop_continue())
             .nav_focus_scoped(NavZone::Session, 1, 100, true, move || {
                 desktop_continue_remote();

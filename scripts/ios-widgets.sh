@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
-# Builds Alton's iOS Quota Widget extension (packaging/ios/widgets), which reads `quota.json`
-# from `group.app.capyvibe.alton`, and the small framework the app calls to redraw it, and puts
+# Builds Icebow's iOS Quota Widget extension (packaging/ios/widgets), which reads `quota.json`
+# from `group.dev.icebow.app`, and the small framework the app calls to redraw it, and puts
 # both in an iOS app `nsh package` built:
 #   scripts/ios-widgets.sh <app> -                       for the simulator, signed ad hoc
 #   scripts/ios-widgets.sh <app> <identity> <profile>    for devices, with the extension's profile
@@ -10,7 +10,7 @@ app="$1"
 identity="$2"
 profile="${3:-}"
 widgets="$ROOT/packaging/ios/widgets"
-name=AltonWidgets
+name=IcebowWidgets
 appex="$app/PlugIns/$name.appex"
 
 if [[ "$identity" == - ]]; then
@@ -36,7 +36,7 @@ sdk_build="$(xcrun --sdk "$sdk" --show-sdk-build-version 2>/dev/null || echo unk
 cache="$OUT/ios-cache/$sdk-$sdk_build-$arch"
 bin="$cache/$name"
 needs_build=false
-if [[ ! -f "$bin" || "$widgets/AltonQuotaWidget.swift" -nt "$bin" ]]; then
+if [[ ! -f "$bin" || "$widgets/IcebowQuotaWidget.swift" -nt "$bin" ]]; then
   needs_build=true
 elif [[ "$identity" == - && "$widgets/$name.entitlements" -nt "$bin" ]]; then
   needs_build=true
@@ -47,7 +47,7 @@ if [[ "$needs_build" == true ]]; then
   rm -f "$tmp"
   xcrun --sdk "$sdk" swiftc -O -target "$target" -application-extension -parse-as-library -module-name "$name" \
     -framework WidgetKit -framework SwiftUI -Xlinker -e -Xlinker _NSExtensionMain \
-    ${linked[@]+"${linked[@]}"} -o "$tmp" "$widgets/AltonQuotaWidget.swift"
+    ${linked[@]+"${linked[@]}"} -o "$tmp" "$widgets/IcebowQuotaWidget.swift"
   mv "$tmp" "$bin"
 fi
 cp "$bin" "$appex/$name"
@@ -59,7 +59,7 @@ plutil -replace CFBundleSupportedPlatforms -json "[\"$platform\"]" "$appex/Info.
 plutil -replace DTPlatformName -string "$sdk" "$appex/Info.plist"
 
 # WidgetKit's reload is Swift only: the app loads this framework by name to call it.
-reload=AltonWidgetReload
+reload=IcebowWidgetReload
 framework="$app/Frameworks/$reload.framework"
 rm -rf "$framework"
 mkdir -p "$framework"
@@ -113,6 +113,6 @@ PY
   rm -f "$rights"
   trap - EXIT
 fi
-if [[ "${ALTON_IOS_SKIP_APP_SIGN:-}" != 1 ]]; then
+if [[ "${ICEBOW_IOS_SKIP_APP_SIGN:-}" != 1 ]]; then
   codesign --force --sign "$identity" --preserve-metadata=identifier,entitlements,flags "$app"
 fi

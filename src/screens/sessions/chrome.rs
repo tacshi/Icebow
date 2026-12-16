@@ -1,8 +1,8 @@
 //! Shared status notices, quota/update/tunnel footers, and session navigation helpers used across
 //! the desktop, tablet, and phone session layouts.
 
-use alton_client::Link;
-use alton_proto::{HostSettings, RexHostState, SessionSummary};
+use icebow_client::Link;
+use icebow_proto::{HostSettings, RexHostState, SessionSummary};
 use nsh_core::prelude::*;
 
 use super::super::{
@@ -431,7 +431,7 @@ pub(super) fn updates_of(settings: &HostSettings) -> Updates {
     if waiting { Updates::Waiting } else { Updates::Unheard }
 }
 
-pub(super) fn show_in_quota_strip(agent: &alton_proto::AgentOffer) -> bool {
+pub(super) fn show_in_quota_strip(agent: &icebow_proto::AgentOffer) -> bool {
     agent.found
         && !agent.disabled
         && agent.signed_in != Some(false)

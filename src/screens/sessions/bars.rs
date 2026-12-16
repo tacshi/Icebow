@@ -2,7 +2,7 @@
 
 use std::rc::Rc;
 
-use alton_proto::SessionId;
+use icebow_proto::SessionId;
 use nsh_core::prelude::*;
 
 use super::super::{
@@ -26,7 +26,7 @@ use crate::{
     },
 };
 
-/// The GitHub and New Rex button glyphs on iOS, the ones Alton draws elsewhere: SF Symbols has neither.
+/// The GitHub and New Rex button glyphs on iOS, the ones Icebow draws elsewhere: SF Symbols has neither.
 static PULL_REQUEST: std::sync::LazyLock<String> = std::sync::LazyLock::new(|| Icon::PullRequest.bar_symbol());
 static REX_NEW: std::sync::LazyLock<String> = std::sync::LazyLock::new(|| Icon::RexNew.bar_symbol());
 
@@ -439,17 +439,17 @@ impl Bars {
                     name: "New tab".into(),
                     checked: false,
                     press: Rc::new(move || {
-                        rex_open.add_pane(alton_proto::RexAddMode::Window);
+                        rex_open.add_pane(icebow_proto::RexAddMode::Window);
                     }),
                 });
                 items.push(BarAction {
                     key: "rex-continue".into(),
                     icon: Icon::MessageForward,
                     symbol: "arrow.up.right.square",
-                    name: "Continue in Alton".into(),
+                    name: "Continue in Icebow".into(),
                     checked: false,
                     press: Rc::new(move || {
-                        rex_open.continue_active_in_alton(desk);
+                        rex_open.continue_active_in_icebow(desk);
                     }),
                 });
             }

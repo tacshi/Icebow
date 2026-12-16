@@ -1,5 +1,5 @@
-//! Client-side ownership of built-in Tailscale (`alton-tsnet` sidecar in desktop `LocalHost::Off`
-//! mode, or in-process `libalton_tsnet.{a,so}` on iOS/Android), with clean runtime handoff on
+//! Client-side ownership of built-in Tailscale (`icebow-tsnet` sidecar in desktop `LocalHost::Off`
+//! mode, or in-process `libicebow_tsnet.{a,so}` on iOS/Android), with clean runtime handoff on
 //! desktop `set_local_host(true/false)` and foreground recovery on mobile `Lifecycle::Active`.
 
 use std::{
@@ -11,7 +11,7 @@ use std::{
     time::Duration,
 };
 
-use alton_proto::{EmbeddedTailscaleState, EmbeddedTailscaleStatus, TailscaleLoginRequest};
+use icebow_proto::{EmbeddedTailscaleState, EmbeddedTailscaleStatus, TailscaleLoginRequest};
 use nsh_core::{
     platform::{Lifecycle, NetworkKind},
     prelude::*,
@@ -20,7 +20,7 @@ use nsh_core::{
 #[derive(Clone, Copy)]
 pub(crate) struct ClientTsnet {
     home: Stored<PathBuf>,
-    supervisor: Stored<Arc<alton_link::TsnetSupervisor>>,
+    supervisor: Stored<Arc<icebow_link::TsnetSupervisor>>,
     status: Signal<EmbeddedTailscaleStatus>,
     network_epoch: Signal<u64>,
     client_owned: Stored<Arc<AtomicBool>>,
@@ -64,8 +64,8 @@ fn should_nudge_tsnet(st: &EmbeddedTailscaleStatus) -> bool {
 
 impl ClientTsnet {
     pub(crate) fn start(home: PathBuf, local_host_on: bool) -> Self {
-        let supervisor = alton_link::new_tsnet_supervisor(home.clone());
-        let saved_cfg = alton_link::load_tsnet_config(&home);
+        let supervisor = icebow_link::new_tsnet_supervisor(home.clone());
+        let saved_cfg = icebow_link::load_tsnet_config(&home);
         supervisor.seed_config(saved_cfg.clone());
         let initial = supervisor.status();
         let client_owned = Arc::new(AtomicBool::new(!local_host_on));
@@ -84,14 +84,14 @@ impl ClientTsnet {
             op_gen: stored(op_gen),
         };
 
-        // Single writer to `status`: consumes updates on `alton_link`'s long-lived Tokio runtime.
+        // Single writer to `status`: consumes updates on `icebow_link`'s long-lived Tokio runtime.
         let status_sig = this.status;
         let mut rx = supervisor.watch_status();
         drop(spawn(async move {
             loop {
                 let changed = crate::host::off_thread(move || {
                     let mut rx = rx;
-                    let ok = alton_link::block_on_link(rx.changed()).is_ok();
+                    let ok = icebow_link::block_on_link(rx.changed()).is_ok();
                     let next = rx.borrow_and_update().clone();
                     ok.then_some((rx, next))
                 })
@@ -110,7 +110,7 @@ impl ClientTsnet {
             loop {
                 let changed = crate::host::off_thread(move || {
                     let mut rx = net_rx;
-                    let ok = alton_link::block_on_link(rx.changed()).is_ok();
+                    let ok = icebow_link::block_on_link(rx.changed()).is_ok();
                     let next = *rx.borrow_and_update();
                     ok.then_some((rx, next))
                 })
@@ -123,7 +123,7 @@ impl ClientTsnet {
             }
         }));
 
-        if !local_host_on && saved_cfg.enabled && alton_link::is_tsnet_available() {
+        if !local_host_on && saved_cfg.enabled && icebow_link::is_tsnet_available() {
             this.launch_client(saved_cfg, None, false);
         }
 
@@ -142,14 +142,14 @@ impl ClientTsnet {
                 let pending_again = pending_again.clone();
                 let pending_tsnet = pending_tsnet.clone();
                 let net_tx = net_tx.clone();
-                alton_link::spawn_on_link(async move {
+                icebow_link::spawn_on_link(async move {
                     loop {
                         pending_again.store(false, Ordering::Release);
                         let do_tsnet = pending_tsnet.swap(false, Ordering::AcqRel);
                         if do_tsnet {
                             sup.network_change().await;
                         }
-                        alton_link::network_changed().await;
+                        icebow_link::network_changed().await;
                         net_tx.send_modify(|v| *v = v.wrapping_add(1));
                         if !pending_again.swap(false, Ordering::AcqRel) {
                             resuming.store(false, Ordering::Release);
@@ -219,20 +219,20 @@ impl ClientTsnet {
         }
         let home = self.home.get();
         let supervisor = self.supervisor.get();
-        alton_link::spawn_on_link(async move {
+        icebow_link::spawn_on_link(async move {
             let targets = collect_client_tsnet_targets(&home);
             supervisor.set_allowed_targets(targets).await;
         });
     }
 
-    fn launch_client(self, cfg: alton_link::TsnetConfig, auth_key: Option<String>, retry_lock: bool) {
+    fn launch_client(self, cfg: icebow_link::TsnetConfig, auth_key: Option<String>, retry_lock: bool) {
         let supervisor = self.supervisor.get();
         let home = self.home.get();
         let owned = self.client_owned.get();
         let gen_counter = self.op_gen.get();
         let epoch = gen_counter.fetch_add(1, Ordering::AcqRel) + 1;
 
-        alton_link::spawn_on_link(async move {
+        icebow_link::spawn_on_link(async move {
             let attempts = if retry_lock { 8 } else { 1 };
             for attempt in 0..attempts {
                 if !owned.load(Ordering::Acquire) || gen_counter.load(Ordering::Acquire) != epoch {
@@ -265,9 +265,9 @@ impl ClientTsnet {
 
     pub(crate) fn set_enabled(self, enabled: bool) {
         let home = self.home.get();
-        let mut cfg = alton_link::load_tsnet_config(&home);
+        let mut cfg = icebow_link::load_tsnet_config(&home);
         cfg.enabled = enabled;
-        let _ = alton_link::save_tsnet_config(&home, &cfg);
+        let _ = icebow_link::save_tsnet_config(&home, &cfg);
         if enabled {
             self.launch_client(cfg, None, false);
         } else {
@@ -277,18 +277,18 @@ impl ClientTsnet {
 
     pub(crate) fn login(self, req: TailscaleLoginRequest) -> Result<(), String> {
         let home = self.home.get();
-        let (cfg, auth_key) = alton_link::apply_tsnet_login_config(&home, &req).map_err(|e| format!("{e:#}"))?;
+        let (cfg, auth_key) = icebow_link::apply_tsnet_login_config(&home, &req).map_err(|e| format!("{e:#}"))?;
         self.launch_client(cfg, auth_key, false);
         Ok(())
     }
 
     pub(crate) fn logout(self) {
         let home = self.home.get();
-        let _ = alton_link::clear_tsnet_config_on_logout(&home);
+        let _ = icebow_link::clear_tsnet_config_on_logout(&home);
         let supervisor = self.supervisor.get();
         let gen_counter = self.op_gen.get();
         gen_counter.fetch_add(1, Ordering::AcqRel);
-        alton_link::spawn_on_link(async move {
+        icebow_link::spawn_on_link(async move {
             let _ = supervisor.logout().await;
         });
     }
@@ -299,30 +299,30 @@ impl ClientTsnet {
             return;
         }
         let supervisor = self.supervisor.get();
-        alton_link::spawn_on_link(async move {
+        icebow_link::spawn_on_link(async move {
             let _ = supervisor.restart_for_proxy().await;
         });
     }
 
-    /// Immediately marks client ownership inactive so no queued client launch can race with `altond`,
-    /// then stops any running client-owned `alton-tsnet` off the UI thread.
+    /// Immediately marks client ownership inactive so no queued client launch can race with `icebowd`,
+    /// then stops any running client-owned `icebow-tsnet` off the UI thread.
     pub(crate) async fn release_for_local_host(self) {
         self.client_owned.get().store(false, Ordering::Release);
         self.op_gen.get().fetch_add(1, Ordering::AcqRel);
         let supervisor = self.supervisor.get();
         let _ = crate::host::off_thread(move || {
-            alton_link::block_on_link(supervisor.stop());
+            icebow_link::block_on_link(supervisor.stop());
         })
         .await;
     }
 
-    /// Re-arms client ownership after local `altond` stops (on desktop `set_local_host(false)`),
-    /// retrying briefly while `altond` finishes releasing `<ALTON_HOME>/tsnet/owner.lock`.
+    /// Re-arms client ownership after local `icebowd` stops (on desktop `set_local_host(false)`),
+    /// retrying briefly while `icebowd` finishes releasing `<ICEBOW_HOME>/tsnet/owner.lock`.
     pub(crate) fn resume_after_local_host_stopped(self) {
         self.client_owned.get().store(true, Ordering::Release);
         let home = self.home.get();
-        let cfg = alton_link::load_tsnet_config(&home);
-        if cfg.enabled && alton_link::is_tsnet_available() {
+        let cfg = icebow_link::load_tsnet_config(&home);
+        if cfg.enabled && icebow_link::is_tsnet_available() {
             self.launch_client(cfg, None, true);
         }
     }
@@ -331,7 +331,7 @@ impl ClientTsnet {
         let supervisor = self.supervisor.get();
         let gen_counter = self.op_gen.get();
         gen_counter.fetch_add(1, Ordering::AcqRel);
-        alton_link::spawn_on_link(async move {
+        icebow_link::spawn_on_link(async move {
             supervisor.stop().await;
         });
     }
@@ -339,8 +339,8 @@ impl ClientTsnet {
 
 fn collect_client_tsnet_targets(home: &Path) -> Vec<String> {
     let mut targets = Vec::new();
-    for folder in alton_link::others(home) {
-        for place in alton_link::reach_of(&folder) {
+    for folder in icebow_link::others(home) {
+        for place in icebow_link::reach_of(&folder) {
             if let Some(rest) = place.strip_prefix("tsnet:")
                 && !targets.iter().any(|t| t == rest)
             {

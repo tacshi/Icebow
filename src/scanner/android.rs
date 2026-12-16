@@ -3,7 +3,7 @@
 //!
 //! It uses `android.hardware.Camera`, whose callbacks are interfaces that
 //! [`proxy::implement`] can answer from Rust; Camera2's are abstract
-//! classes, which would need a Java class of Alton's own.
+//! classes, which would need a Java class of Icebow's own.
 
 use std::{
     rc::Rc,
@@ -157,7 +157,7 @@ impl Shared {
         let context = self.context.clone();
         let reading = Arc::clone(&self.reading);
         thread::Builder::new()
-            .name("alton-scanner".into())
+            .name("icebow-scanner".into())
             .spawn(move || read(receive, context, reading))
             .map_err(|_| nsh::jni::errors::Error::JavaException)?;
         let (reading, size) = (Arc::clone(&self.reading), Arc::clone(&self.size));
@@ -407,7 +407,7 @@ impl Scanner {
             Ok(Permission::Default) => {
                 let shared = Arc::downgrade(&self.shared);
                 let asked = permissions::request(&[CAMERA]);
-                let _ = thread::Builder::new().name("alton-scanner-ask".into()).spawn(move || {
+                let _ = thread::Builder::new().name("icebow-scanner-ask".into()).spawn(move || {
                     let answer = futures_executor::block_on(asked);
                     let Some(shared) = shared.upgrade() else { return };
                     if matches!(answer.as_deref(), Ok([Permission::Granted])) {

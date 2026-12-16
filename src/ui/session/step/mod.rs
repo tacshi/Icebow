@@ -5,7 +5,7 @@ mod icon;
 
 use std::time::Duration;
 
-use alton_proto::{StepDetail, StepFile, StepKind, StepPromptAnswer, StepStatus};
+use icebow_proto::{StepDetail, StepFile, StepKind, StepPromptAnswer, StepStatus};
 use nsh_base::theme;
 use nsh_core::prelude::*;
 
@@ -237,7 +237,7 @@ pub(super) fn step_file_parts(text: &str, detail: Option<&StepDetail>) -> Option
     })
 }
 
-/// Shortens long working-directory paths (`~/dev/projects/rust/Alton` -> `~/…/rust/Alton`) so
+/// Shortens long working-directory paths (`~/dev/projects/rust/Icebow` -> `~/…/rust/Icebow`) so
 /// the command prompt header stays scannable.
 pub(super) fn compact_cwd(cwd: &str) -> String {
     let normalized = cwd.trim().replace('\\', "/");
@@ -945,14 +945,14 @@ mod tests {
     fn step_file_parts_uses_structured_detail_and_formats_line_ranges() {
         let detail = StepDetail {
             id: "c1".into(),
-            file: Some(StepFile { path: "crates/altond/src/store/tests.rs".into(), lines: Some((560, 630)) }),
+            file: Some(StepFile { path: "crates/icebowd/src/store/tests.rs".into(), lines: Some((560, 630)) }),
             ..StepDetail::default()
         };
-        let parts = step_file_parts("Read crates/altond/src/store/tests.rs", Some(&detail)).unwrap();
+        let parts = step_file_parts("Read crates/icebowd/src/store/tests.rs", Some(&detail)).unwrap();
         assert_eq!(parts.verb.as_str(), "Read");
         assert_eq!(parts.display.as_str(), "tests.rs");
         assert_eq!(parts.lines.as_deref(), Some("#L560-630"));
-        assert_eq!(parts.target.as_str(), "crates/altond/src/store/tests.rs#L560-L630");
+        assert_eq!(parts.target.as_str(), "crates/icebowd/src/store/tests.rs#L560-L630");
 
         let mod_detail = StepDetail {
             id: "c2".into(),
@@ -989,23 +989,23 @@ mod tests {
         assert_eq!(parsed.display.as_str(), "turn.rs");
         assert_eq!(parsed.target.as_str(), "src/ui/session/turn.rs");
 
-        let with_lines = step_file_parts("Analyzed crates/altond/src/store/tests.rs#L560-630", None).unwrap();
+        let with_lines = step_file_parts("Analyzed crates/icebowd/src/store/tests.rs#L560-630", None).unwrap();
         assert_eq!(with_lines.verb.as_str(), "Analyzed");
         assert_eq!(with_lines.display.as_str(), "tests.rs");
         assert_eq!(with_lines.lines.as_deref(), Some("#L560-630"));
-        assert_eq!(with_lines.target.as_str(), "crates/altond/src/store/tests.rs#L560-L630");
+        assert_eq!(with_lines.target.as_str(), "crates/icebowd/src/store/tests.rs#L560-L630");
 
         assert_eq!(step_file_parts("Delete old.rs", None), None);
-        assert_eq!(step_file_parts("Run cargo test -p altond", None), None);
+        assert_eq!(step_file_parts("Run cargo test -p icebowd", None), None);
         assert_eq!(step_file_parts("Read https://example.com/a.rs", None), None);
         assert_eq!(step_file_parts("Read some long description with spaces", None), None);
     }
 
     #[test]
     fn compact_cwd_shortens_deep_paths() {
-        assert_eq!(compact_cwd("~/dev/projects/rust/Alton"), "~/\u{2026}/rust/Alton");
-        assert_eq!(compact_cwd("~/Alton"), "~/Alton");
-        assert_eq!(compact_cwd("/Users/rocky/code/rust/Alton"), "/\u{2026}/rust/Alton");
+        assert_eq!(compact_cwd("~/dev/projects/rust/Icebow"), "~/\u{2026}/rust/Icebow");
+        assert_eq!(compact_cwd("~/Icebow"), "~/Icebow");
+        assert_eq!(compact_cwd("/Users/rocky/code/rust/Icebow"), "/\u{2026}/rust/Icebow");
     }
 
     #[component]
@@ -1015,11 +1015,11 @@ mod tests {
         let cmd_detail = StepDetail {
             id: "cmd-1".into(),
             status: StepStatus::Done,
-            kind: Some(alton_proto::StepKind::Command),
+            kind: Some(icebow_proto::StepKind::Command),
             computer: None,
-            command: Some(r#"rg -n "state\.sqlite" crates/altond/src src"#.into()),
-            cwd: Some("~/dev/projects/rust/Alton".into()),
-            output: Some("crates/altond/src/host/plugins/mod.rs\n6://! drains post-hooks from state.sqlite".into()),
+            command: Some(r#"rg -n "state\.sqlite" crates/icebowd/src src"#.into()),
+            cwd: Some("~/dev/projects/rust/Icebow".into()),
+            output: Some("crates/icebowd/src/host/plugins/mod.rs\n6://! drains post-hooks from state.sqlite".into()),
             cut: false,
             exit_code: Some(0),
             file: None,
@@ -1029,7 +1029,7 @@ mod tests {
         let file_detail = StepDetail {
             id: "file-1".into(),
             status: StepStatus::Done,
-            file: Some(StepFile { path: "crates/altond/src/store/tests.rs".into(), lines: Some((560, 630)) }),
+            file: Some(StepFile { path: "crates/icebowd/src/store/tests.rs".into(), lines: Some((560, 630)) }),
             ..StepDetail::default()
         };
         let cmd_detail_stored = stored(cmd_detail);
@@ -1049,7 +1049,7 @@ mod tests {
                     move |_| {},
                 ))
                 .child(step_row(
-                    || SharedString::from("Read crates/altond/src/store/tests.rs"),
+                    || SharedString::from("Read crates/icebowd/src/store/tests.rs"),
                     move || Some(file_detail_stored.get()),
                     SharedString::default,
                     false,
@@ -1093,17 +1093,17 @@ mod tests {
         app.wait_for("text:/tests.rs/").unwrap();
         app.wait_for("text:/#L560-630/").unwrap();
         app.press("label:/Open tests.rs #L560-630/").unwrap();
-        app.wait_for("text:Opened crates/altond/src/store/tests.rs#L560-L630").unwrap();
+        app.wait_for("text:Opened crates/icebowd/src/store/tests.rs#L560-L630").unwrap();
     }
 
     #[test]
     fn format_command_prompt_includes_remote_computer_and_compact_cwd() {
         let local = StepDetail {
             command: Some("git status".into()),
-            cwd: Some("~/dev/projects/rust/Alton".into()),
+            cwd: Some("~/dev/projects/rust/Icebow".into()),
             ..StepDetail::default()
         };
-        assert_eq!(format_command_prompt(&local).as_deref(), Some("~/\u{2026}/rust/Alton $ git status"));
+        assert_eq!(format_command_prompt(&local).as_deref(), Some("~/\u{2026}/rust/Icebow $ git status"));
 
         let remote_no_cwd = StepDetail {
             computer: Some("ROCKYPC".into()),
@@ -1115,12 +1115,12 @@ mod tests {
         let remote_with_cwd = StepDetail {
             computer: Some("ROCKYPC".into()),
             command: Some("cargo test".into()),
-            cwd: Some("C:\\Users\\rocky\\Alton".into()),
+            cwd: Some("C:\\Users\\rocky\\Icebow".into()),
             ..StepDetail::default()
         };
         assert_eq!(
             format_command_prompt(&remote_with_cwd).as_deref(),
-            Some("ROCKYPC \u{00b7} C:/\u{2026}/rocky/Alton $ cargo test")
+            Some("ROCKYPC \u{00b7} C:/\u{2026}/rocky/Icebow $ cargo test")
         );
     }
 
@@ -1130,9 +1130,9 @@ mod tests {
         let remote_detail = stored(StepDetail {
             id: "job-7".into(),
             status: StepStatus::Failed,
-            kind: Some(alton_proto::StepKind::Command),
+            kind: Some(icebow_proto::StepKind::Command),
             computer: Some("ROCKYPC".into()),
-            command: Some(r#"Get-Content "$env:USERPROFILE\.alton\host.log" -Tail 100"#.into()),
+            command: Some(r#"Get-Content "$env:USERPROFILE\.icebow\host.log" -Tail 100"#.into()),
             cwd: None,
             output: Some("File not found: host.log".into()),
             cut: false,
@@ -1289,7 +1289,7 @@ mod tests {
 
     #[component]
     fn StepKindsBench() -> impl IntoElement {
-        use alton_proto::StepKind;
+        use icebow_proto::StepKind;
         let running = |id: &str, kind: StepKind| {
             stored(StepDetail { id: id.into(), status: StepStatus::Running, kind: Some(kind), ..StepDetail::default() })
         };
@@ -1567,7 +1567,7 @@ mod tests {
         let open_qa = signal(false);
         let simple_detail = stored(StepDetail {
             id: "prompt:r1".into(),
-            prompt: Some(Box::new(alton_proto::StepPrompt {
+            prompt: Some(Box::new(icebow_proto::StepPrompt {
                 title: "npm install lru-cache".into(),
                 what: None,
                 choice: Some("Allow".into()),
@@ -1578,7 +1578,7 @@ mod tests {
         });
         let choice_detail = stored(StepDetail {
             id: "prompt:pv1".into(),
-            prompt: Some(Box::new(alton_proto::StepPrompt {
+            prompt: Some(Box::new(icebow_proto::StepPrompt {
                 title: "Run JavaScript in live preview?".into(),
                 what: Some("document.querySelector('h1').textContent".into()),
                 choice: Some("Allow".into()),
@@ -1589,7 +1589,7 @@ mod tests {
         });
         let qa_detail = stored(StepDetail {
             id: "prompt:q1".into(),
-            prompt: Some(Box::new(alton_proto::StepPrompt {
+            prompt: Some(Box::new(icebow_proto::StepPrompt {
                 title: String::new(),
                 what: None,
                 choice: None,

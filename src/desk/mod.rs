@@ -11,8 +11,8 @@ use std::{
     path::{Path, PathBuf},
 };
 
-use alton_client::Link;
-use alton_proto::{Call, HostId, Project, ProjectId, Quote, SessionId, SessionSummary, SharedConfig};
+use icebow_client::Link;
+use icebow_proto::{Call, HostId, Project, ProjectId, Quote, SessionId, SessionSummary, SharedConfig};
 use nsh_core::prelude::*;
 
 pub(crate) use self::composer::{Along, AttachKind, Offered, ProviderOffer, SidecarDraft, artifact_asked};
@@ -31,8 +31,8 @@ use crate::{
     stage::{Stage, should_park_side},
 };
 
-/// The link the quota widgets open (packaging/ios/widgets): Alton shows the Quota sheet.
-const QUOTA_LINK: &str = "alton1://quota";
+/// The link the quota widgets open (packaging/ios/widgets): Icebow shows the Quota sheet.
+const QUOTA_LINK: &str = "icebow1://quota";
 const SHARED_CONFIG_FILE: &str = "shared_config.json";
 
 fn load_shared_config(home: &Path) -> SharedConfig {
@@ -57,13 +57,13 @@ fn initial_hosts(home: &Path, own_now: bool, shared: Shared) -> Vec<Host> {
         return vec![Host::start(Place::Here(home.to_path_buf()), shared)];
     }
     let mut paired = Vec::new();
-    if alton_link::paired(home) {
+    if icebow_link::paired(home) {
         paired.push(Host::start(Place::Elsewhere { home: home.to_path_buf(), code: None }, shared));
     }
     paired.extend(
-        alton_link::others(home)
+        icebow_link::others(home)
             .into_iter()
-            .filter(|folder| alton_link::paired(folder))
+            .filter(|folder| icebow_link::paired(folder))
             .map(|folder| Host::start(Place::Elsewhere { home: folder, code: None }, shared)),
     );
     if paired.is_empty() {
@@ -331,7 +331,7 @@ impl Desk {
         desk
     }
 
-    pub(crate) fn client_tsnet_status(self) -> alton_proto::EmbeddedTailscaleStatus {
+    pub(crate) fn client_tsnet_status(self) -> icebow_proto::EmbeddedTailscaleStatus {
         self.client_tsnet.status()
     }
 
@@ -339,7 +339,7 @@ impl Desk {
         self.client_tsnet.set_enabled(on);
     }
 
-    pub(crate) fn client_tsnet_login(self, req: alton_proto::TailscaleLoginRequest) -> Result<(), String> {
+    pub(crate) fn client_tsnet_login(self, req: icebow_proto::TailscaleLoginRequest) -> Result<(), String> {
         self.client_tsnet.login(req)
     }
 
@@ -514,7 +514,7 @@ impl Desk {
         effect(move || {
             // Only a computer this one is paired with makes it one that looks in: the place held
             // for pairing says it has a host while it first tries to reach one.
-            let paired = |host: &Host| host.elsewhere() && host.has_host() && alton_link::paired(host.place().home());
+            let paired = |host: &Host| host.elsewhere() && host.has_host() && icebow_link::paired(host.place().home());
             if self.prefs.local_host() == LocalHost::Ask && self.hosts.with(|all| all.iter().any(paired)) {
                 untracked(|| self.prefs.set_local_host(false));
             }
@@ -589,7 +589,7 @@ impl Desk {
             .flatten()
     }
 
-    pub(crate) fn devices(&self) -> Vec<alton_proto::Device> {
+    pub(crate) fn devices(&self) -> Vec<icebow_proto::Device> {
         let Some(own) = self.own() else { return Vec::new() };
         let computers: Vec<_> = self.hosts.with(|all| all.iter().filter_map(Host::screen).collect());
         own.devices().into_iter().filter(|device| !computers.contains(&device.id)).collect()
@@ -822,7 +822,7 @@ impl Desk {
                 listed.session.role.is_none()
                     && !listed.session.archived
                     && !listed.session.settled
-                    && (listed.session.state == alton_proto::SessionState::Waiting || listed.session.request.is_some())
+                    && (listed.session.state == icebow_proto::SessionState::Waiting || listed.session.request.is_some())
             })
             .collect();
         if waiting.is_empty() {

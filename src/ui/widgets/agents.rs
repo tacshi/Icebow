@@ -3,7 +3,7 @@
 //! - [`agent_split`]: a rail of agents beside the chosen one's header and settings, or a strip of
 //!   them above it on a narrow window (Settings → Agents).
 
-use alton_proto::AgentQuota;
+use icebow_proto::AgentQuota;
 use nsh_base::theme;
 use nsh_core::prelude::*;
 
@@ -28,9 +28,9 @@ pub struct AgentRow {
     pub says: SharedString,
     /// New sessions start with it.
     pub usual: bool,
-    /// Turned off in Alton.
+    /// Turned off in Icebow.
     pub disabled: bool,
-    /// It can be turned on and off in Alton: an installed agent Alton knows.
+    /// It can be turned on and off in Icebow: an installed agent Icebow knows.
     pub toggleable: bool,
     pub act: SharedString,
     /// Remaining quota snapshot, when known.
@@ -195,7 +195,7 @@ fn card() -> View {
 const AGENT_RAIL: f32 = 204.0;
 
 /// A computer's agents for Settings: a rail of them beside the chosen one's header (its
-/// Use in Alton switch and what it waits to have done) and what `body` holds for it. On a
+/// Use in Icebow switch and what it waits to have done) and what `body` holds for it. On a
 /// narrow window the rail becomes a strip of chips above it. A `+` button in the rail header
 /// (or pinned at the end of the chip strip) opens `add` in-place so a custom agent can be set up
 /// without cluttering the list. The one new sessions start with is chosen at first.
@@ -442,7 +442,7 @@ pub fn agent_split<B: IntoElement + 'static>(
     let switch = move || {
         when(
             move || row().toggleable,
-            move || toggle("Use in Alton", move || !row().disabled, move |on| on_toggle(&chosen_key.get(), on)),
+            move || toggle("Use in Icebow", move || !row().disabled, move |on| on_toggle(&chosen_key.get(), on)),
         )
     };
     let glyph = move || {

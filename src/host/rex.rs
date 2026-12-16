@@ -1,4 +1,4 @@
-use alton_proto::{
+use icebow_proto::{
     Bytes, Call, RexAddMode, RexFloatingLayerInfo, RexHostDetail, RexLayoutNode, RexListSnapshot, RexSplitDirection,
     RexSplitSide, RexWindowInfo,
 };
@@ -847,7 +847,7 @@ impl Host {
         }
     }
 
-    pub(crate) fn rex_tailnet_peers(&self) -> Vec<alton_proto::TailscalePeer> {
+    pub(crate) fn rex_tailnet_peers(&self) -> Vec<icebow_proto::TailscalePeer> {
         self.rex_peers.get()
     }
 
@@ -876,7 +876,7 @@ impl Host {
         self.rex
     }
 
-    pub(crate) fn rex_list(&self) -> Signal<Option<alton_proto::RexListSnapshot>> {
+    pub(crate) fn rex_list(&self) -> Signal<Option<icebow_proto::RexListSnapshot>> {
         self.rex_list
     }
 
@@ -1237,7 +1237,7 @@ impl Host {
     }
 
     /// Keeps recently committed Rex layout/layer/close actions from snapping back when an older
-    /// `RexList` refresh arrives from `altond` before the round-trip completes, and flushes any
+    /// `RexList` refresh arrives from `icebowd` before the round-trip completes, and flushes any
     /// follow-up edits made while a freshly floated pane still carried a synthetic `pending-float-*` ID.
     pub(super) fn apply_pending_rex_ops(&self, list: &mut RexListSnapshot) {
         let follow_ups = self.rex_pending_ops.with(|pending| pending.reconcile(list, unix_ms()));

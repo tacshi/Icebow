@@ -22,7 +22,7 @@ use super::{
     catalog::{ActionId, ActionScope, PluginPresetSpec, Preset},
     gamepad::{self, GamepadEvent, GamepadInfo},
     spatial::{FocusScope, NavAction, NavZone, SpatialNav},
-    store::{BadgeMode, KeybindingsConfig, LegacyTvRemoteConfig},
+    store::{BadgeMode, KeybindingsConfig},
 };
 
 static NEXT_REG_ID: AtomicU64 = AtomicU64::new(1);
@@ -161,7 +161,7 @@ type PluginCaptureCallback = Rc<dyn Fn(Binding)>;
 type FeedScroll = Rc<dyn Fn(f32)>;
 type FeedScrollEntry = (u64, Option<Memo<bool>>, FeedScroll);
 
-/// Reactive, `Copy` handle for Alton's customizable keybindings, gamepad connection state,
+/// Reactive, `Copy` handle for Icebow's customizable keybindings, gamepad connection state,
 /// generalized spatial navigation, card action stack, live recorder, and input-plugin registry.
 #[derive(Clone, Copy)]
 pub(crate) struct Keybindings {
@@ -186,7 +186,7 @@ pub(crate) struct Keybindings {
     /// Active input-plugin trigger capture listener while recording in Settings or Quick-Bind.
     plugin_capture: Stored<Option<(u64, PluginCaptureCallback)>>,
     is_recording: Signal<bool>,
-    /// True while the remote screen viewer surface has keyboard capture, suspending Alton's global
+    /// True while the remote screen viewer surface has keyboard capture, suspending Icebow's global
     /// shortcut bindings so chords like Cmd/Ctrl+K/N/T/F/P/Escape reach the remote computer.
     remote_screen_capturing: Signal<bool>,
     handlers: Stored<HashMap<ActionId, Vec<(u64, ActionHandler)>>>,
@@ -426,16 +426,6 @@ impl Keybindings {
                 presets.iter().find(|p| p.key == key).map_or("Desktop keyboard shortcuts.", |p| p.about)
             }
         }
-    }
-
-    // --- Legacy migration helpers ----------------------------------------------------------
-
-    pub(crate) fn pending_tv_remote_migration(self) -> Option<LegacyTvRemoteConfig> {
-        self.config.with_untracked(KeybindingsConfig::pending_tv_remote_migration)
-    }
-
-    pub(crate) fn mark_tv_remote_migrated(self) {
-        self.keep(KeybindingsConfig::mark_tv_remote_migrated);
     }
 
     // --- Gamepad loop ----------------------------------------------------------------------

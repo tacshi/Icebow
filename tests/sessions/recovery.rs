@@ -1,4 +1,4 @@
-//! Turns that stop by themselves: Alton retries them where they stopped, a phone can call a
+//! Turns that stop by themselves: Icebow retries them where they stopped, a phone can call a
 //! waiting retry off, and a turn retrying did not mend is left to the person.
 
 use super::*;
@@ -13,7 +13,7 @@ fn a_turn_cut_off_by_the_host_waits_to_be_retried_and_a_phone_can_call_the_retry
     app.wait_for(LIVE)?;
     drop(host);
     let _host = bench.host(3000);
-    app.wait_for("text:/the host stopped while this was running\\. Alton retries in a moment \\(1 of 2\\)\\.$/")?;
+    app.wait_for("text:/the host stopped while this was running\\. Icebow retries in a moment \\(1 of 2\\)\\.$/")?;
     app.wait_for("id:retry-now")?;
     app.press("id:call-off-retry")?;
     app.wait_for_gone("id:retry-now", GONE)?;

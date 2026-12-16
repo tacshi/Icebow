@@ -263,7 +263,7 @@ fn tray_chip_hit_slop(height: f32) -> EdgeInsets {
 }
 
 /// The session's pull request, under the Line opposite where it runs: what it says, its GitHub
-/// status glyph and tone, and pressed, the pull request in Alton's own GitHub view.
+/// status glyph and tone, and pressed, the pull request in Icebow's own GitHub view.
 pub fn pull_request_chip(
     status: impl Fn() -> PullRequestChipStatus + Copy + 'static,
     says: impl Fn() -> SharedString + Copy + 'static,
@@ -480,7 +480,7 @@ pub fn worktree_check(
         .child(label("Worktree", Type::Step).number_of_lines(1))
 }
 
-/// A labelled checkbox with a comfortable touch target, matching Alton's subtle option controls.
+/// A labelled checkbox with a comfortable touch target, matching Icebow's subtle option controls.
 pub fn check_option(
     title: impl Into<SharedString>,
     checked: impl Fn() -> bool + Copy + 'static,

@@ -1,4 +1,4 @@
-use alton_proto::{Todo, TodoState};
+use icebow_proto::{Todo, TodoState};
 use nsh_base::theme;
 use nsh_core::{color::Rgba, element::ImageSrc, prelude::*};
 

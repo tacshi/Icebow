@@ -1,10 +1,10 @@
-//! macOS menu bar icon (`NSStatusBar` + `NSMenu`) rendering Alton's Held Moment mark.
+//! macOS menu bar icon (`NSStatusBar` + `NSMenu`) rendering the Polar mark.
 
 use std::cell::RefCell;
 
-use alton_proto::KeepAwake;
 use block2::RcBlock;
 use dispatch2::DispatchQueue;
+use icebow_proto::KeepAwake;
 use objc2::{
     DefinedClass, MainThreadMarker, MainThreadOnly, define_class, msg_send,
     rc::Retained,
@@ -27,7 +27,7 @@ struct TargetIvars {
 define_class!(
     #[unsafe(super(NSObject))]
     #[thread_kind = MainThreadOnly]
-    #[name = "AltonTrayTarget"]
+    #[name = "IcebowTrayTarget"]
     #[ivars = TargetIvars]
     struct TrayTarget;
 
@@ -73,40 +73,49 @@ thread_local! {
     static CONTROLLER: RefCell<Option<Controller>> = const { RefCell::new(None) };
 }
 
+fn polygon_path(points: &[(f64, f64)]) -> Retained<NSBezierPath> {
+    let path = NSBezierPath::bezierPath();
+    if let Some(&(x0, y0)) = points.first() {
+        path.moveToPoint(CGPoint::new(x0, y0));
+        for &(x, y) in &points[1..] {
+            path.lineToPoint(CGPoint::new(x, y));
+        }
+        path.closePath();
+    }
+    path
+}
+
 fn mark_image(tone: TrayTone) -> Retained<NSImage> {
     let size = CGSize::new(18.0, 18.0);
     let block = RcBlock::new(move |_rect: CGRect| -> Bool {
-        // Held Moment mark scaled for 18x18pt menu bar clarity: horizontal pill + poised dot.
-        let pill = NSBezierPath::bezierPathWithRoundedRect_xRadius_yRadius(
-            CGRect::new(CGPoint::new(1.5, 11.2), CGSize::new(15.0, 2.8)),
-            1.4,
-            1.4,
-        );
-        let dot = NSBezierPath::bezierPathWithOvalInRect(CGRect::new(CGPoint::new(9.8, 3.2), CGSize::new(5.4, 5.4)));
+        // Polar two-wing mark scaled for 18x18pt menu bar clarity.
+        let (left_pts, right_pts) = crate::presence::app_icon::macos_tray_wings();
+        let left = polygon_path(&left_pts);
+        let right = polygon_path(&right_pts);
         match tone {
             TrayTone::Idle => {
                 NSColor::blackColor().setFill();
-                pill.fill();
-                dot.fill();
+                left.fill();
+                right.fill();
             }
             TrayTone::Offline => {
                 NSColor::blackColor().colorWithAlphaComponent(0.38).setFill();
-                pill.fill();
-                dot.fill();
+                left.fill();
+                right.fill();
             }
             TrayTone::Running => {
                 NSColor::labelColor().setFill();
-                pill.fill();
-                // Vibrant Alton live teal legible on both light and dark menu bars.
-                NSColor::colorWithSRGBRed_green_blue_alpha(0.11, 0.65, 0.58, 1.0).setFill();
-                dot.fill();
+                left.fill();
+                // Crisp glacier-cyan legible on both light and dark menu bars.
+                NSColor::colorWithSRGBRed_green_blue_alpha(0.15, 0.71, 0.88, 1.0).setFill();
+                right.fill();
             }
             TrayTone::Attention => {
                 NSColor::labelColor().setFill();
-                pill.fill();
-                // Alton attention amber (#EFC52E).
+                left.fill();
+                // Attention amber (#EFC52E).
                 NSColor::colorWithSRGBRed_green_blue_alpha(0.937, 0.773, 0.180, 1.0).setFill();
-                dot.fill();
+                right.fill();
             }
         }
         Bool::YES
@@ -229,7 +238,7 @@ fn build_menu(mtm: MainThreadMarker, target: &TrayTarget, state: &TrayState) -> 
 
     // 5. Core app actions
     menu.addItem(&NSMenuItem::separatorItem(mtm));
-    menu.addItem(&action_item(mtm, target, &mut actions, "Open Alton", TrayAction::OpenApp));
+    menu.addItem(&action_item(mtm, target, &mut actions, "Open Icebow", TrayAction::OpenApp));
     menu.addItem(&action_item(mtm, target, &mut actions, "New session\u{2026}", TrayAction::NewSession));
     menu.addItem(&action_item(
         mtm,
@@ -239,7 +248,7 @@ fn build_menu(mtm: MainThreadMarker, target: &TrayTarget, state: &TrayState) -> 
         TrayAction::OpenSettings { section: None },
     ));
     menu.addItem(&NSMenuItem::separatorItem(mtm));
-    menu.addItem(&action_item(mtm, target, &mut actions, "Quit Alton", TrayAction::Quit));
+    menu.addItem(&action_item(mtm, target, &mut actions, "Quit Icebow", TrayAction::Quit));
 
     target.set_actions(actions);
     menu

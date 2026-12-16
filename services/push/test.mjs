@@ -27,7 +27,7 @@ const payload = {
 };
 const expectedDelivered = {
   aps: {
-    alert: { title: "Alton", body: "A session has news." },
+    alert: { title: "Icebow", body: "A session has news." },
     sound: "default",
     "thread-id": "w1@h1",
     "mutable-content": 1,
@@ -60,7 +60,7 @@ test("a notice goes to the APNs server of its token's environment, signed with t
   const [{ url, init }] = sent;
   assert.equal(url, `https://api.sandbox.push.apple.com/3/device/${token}`);
   assert.deepEqual(JSON.parse(init.body), expectedDelivered);
-  assert.equal(init.headers["apns-topic"], "app.capyvibe.alton");
+  assert.equal(init.headers["apns-topic"], "dev.icebow.app");
   assert.equal(init.headers["apns-push-type"], "alert");
   assert.equal(init.headers["apns-collapse-id"], "w1@h1");
   const [head, claims, signature] = init.headers.authorization.replace(/^bearer /, "").split(".");
@@ -103,7 +103,7 @@ test("what is not a notice is refused before APNs hears of it", async () => {
     [post({ token, sandbox: true, payload: { aps: [] } }), 400],
     [post({ token, sandbox: true, payload: [] }), 400],
     [post({ token, sandbox: true, payload: { aps: { alert: "x".repeat(5000) } } }), 400],
-    [post({ token, sandbox: true, payload: { aps: { alert: "hi", category: "app.capyvibe.alton.asks" } } }), 400],
+    [post({ token, sandbox: true, payload: { aps: { alert: "hi", category: "dev.icebow.app.asks" } } }), 400],
     [post({ token, sandbox: true, payload: { aps: { alert: "hi" }, request: "r1", allow: "yes", deny: "yes" } }), 400],
     [post({ token, sandbox: true, payload: { aps: { alert: "hi" }, verified: "deadbeef" } }), 400],
     [new Request("https://push.test/v1/push", { method: "POST", body: "x".repeat(9000) }), 400],

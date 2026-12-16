@@ -7,10 +7,10 @@ use crate::prefs::AppIcon;
 
 fn picture(icon: AppIcon) -> &'static [u8] {
     match icon {
-        AppIcon::Ink => include_bytes!("ink.png"),
-        AppIcon::Sea => include_bytes!("sea.png"),
-        AppIcon::Sun => include_bytes!("sun.png"),
-        AppIcon::Night => include_bytes!("night.png"),
+        AppIcon::Midnight => include_bytes!("midnight.png"),
+        AppIcon::Frost => include_bytes!("frost.png"),
+        AppIcon::Glacier => include_bytes!("glacier.png"),
+        AppIcon::Obsidian => include_bytes!("obsidian.png"),
     }
 }
 

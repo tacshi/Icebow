@@ -2,7 +2,7 @@
 
 use std::rc::Rc;
 
-use alton_proto::{PluginCardAction, PluginCardTone};
+use icebow_proto::{PluginCardAction, PluginCardTone};
 use nsh_base::{text_view, theme};
 use nsh_core::prelude::*;
 

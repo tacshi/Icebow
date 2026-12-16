@@ -3,7 +3,7 @@ mod macos;
 #[cfg(windows)]
 mod windows;
 
-use alton_proto::HostActivity;
+use icebow_proto::HostActivity;
 
 /// Which glow mode the native display border should show, if any.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -26,7 +26,7 @@ impl BorderMode {
         }
     }
 
-    /// RGB color matching Alton's `theme.json` tokens (`attention` amber / `live` sea-teal).
+    /// RGB color matching Icebow's `theme.json` tokens (`attention` amber / `live` sea-teal).
     #[cfg(any(target_os = "macos", windows))]
     pub(crate) const fn rgb(self) -> (u8, u8, u8) {
         match self {

@@ -3,7 +3,7 @@
 
 use std::rc::Rc;
 
-use alton_proto::{GitHubKind, GitHubLink, PrOffer, SessionId, SessionSummary};
+use icebow_proto::{GitHubKind, GitHubLink, PrOffer, SessionId, SessionSummary};
 use nsh_core::prelude::*;
 
 use crate::{

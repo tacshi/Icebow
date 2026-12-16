@@ -1,0 +1,383 @@
+use std::{
+    sync::{OnceLock, mpsc},
+    time::Duration,
+};
+
+use anyhow::{Result, anyhow};
+use icebow_proto::{Area, ClipboardContent, Key, KeyModifiers, MouseButton, Picture, PointerPhase};
+use tokio::sync::oneshot;
+
+#[cfg(target_os = "macos")]
+mod macos;
+#[cfg(target_os = "macos")]
+use macos as system;
+#[cfg(windows)]
+mod windows;
+#[cfg(windows)]
+use windows as system;
+
+const PROMPTS: Duration = Duration::from_secs(2);
+#[cfg(any(target_os = "macos", windows))]
+pub(super) const PROMPT_CACHE_TTL: Duration = Duration::from_millis(500);
+#[cfg(any(target_os = "macos", windows))]
+pub(super) const MAX_CLIPBOARD_BYTES: usize = 512 * 1024;
+
+/// Whether this computer's system is asking to allow something, and whether it keeps the prompt
+/// for a person at the computer (as Windows does for UAC and elevated prompts).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub(crate) enum Asking {
+    #[default]
+    No,
+    /// Visible and answerable from a remote device (e.g. macOS TCC, Windows SmartScreen).
+    Remote,
+    /// Must be answered by a person at the computer (e.g. Windows UAC or elevated prompts).
+    AtComputer,
+}
+
+impl Asking {
+    pub(crate) fn is_asking(self) -> bool {
+        self != Self::No
+    }
+
+    pub(crate) fn at_computer(self) -> bool {
+        self == Self::AtComputer
+    }
+
+    pub(crate) fn as_u8(self) -> u8 {
+        match self {
+            Self::No => 0,
+            Self::Remote => 1,
+            Self::AtComputer => 2,
+        }
+    }
+
+    pub(crate) fn from_u8(value: u8) -> Self {
+        match value {
+            1 => Self::Remote,
+            2 => Self::AtComputer,
+            _ => Self::No,
+        }
+    }
+}
+
+/// Whether this host can show its computer's screen to a device elsewhere, and act on it.
+pub(crate) fn shown() -> bool {
+    system::shown()
+}
+
+pub(crate) enum LookOutcome {
+    Picture(Picture),
+    Unchanged { clipboard_seq: Option<u64> },
+}
+
+pub(crate) enum Act {
+    Look { display: usize, view: Option<Area>, width: u32, since: Option<u64>, quality: Option<u8> },
+}
+
+pub(crate) enum Input {
+    Click { display: usize, x: f64, y: f64, button: MouseButton, clicks: u8 },
+    Pointer { display: usize, x: f64, y: f64, phase: PointerPhase, button: MouseButton },
+    Scroll { display: usize, x: f64, y: f64, dx: f64, dy: f64 },
+    Type(String),
+    Press { key: Key, modifiers: KeyModifiers },
+    Hotkey { key: String, modifiers: KeyModifiers },
+    ClipboardSet { text: String, paste: bool },
+    ReleasePointers,
+}
+
+impl Input {
+    fn is_coalescible_drag(&self) -> Option<MouseButton> {
+        match self {
+            Self::Pointer { phase: PointerPhase::Drag, button, .. } => Some(*button),
+            _ => None,
+        }
+    }
+}
+
+struct InputQueue<T> {
+    send: mpsc::Sender<(T, oneshot::Sender<Result<()>>)>,
+}
+
+impl<T: Send + 'static> InputQueue<T> {
+    fn start(
+        mut run: impl FnMut(T) -> Result<()> + Send + 'static,
+        coalesce: impl Fn(&T, &T) -> bool + Send + 'static,
+    ) -> Self {
+        let (send, recv) = mpsc::channel::<(T, oneshot::Sender<Result<()>>)>();
+        std::thread::Builder::new()
+            .name("icebow-screen-input".into())
+            .spawn(move || {
+                let mut buffered: Option<(T, oneshot::Sender<Result<()>>)> = None;
+                loop {
+                    let Some((mut item, mut reply)) = buffered.take().or_else(|| recv.recv().ok()) else {
+                        break;
+                    };
+                    // Coalesce consecutive in-flight drag moves for the same button so high-rate
+                    // pointer streams never build up lag while keeping all other actions strict FIFO.
+                    while let Ok((next_item, next_reply)) = recv.try_recv() {
+                        if coalesce(&item, &next_item) {
+                            let _ = reply.send(Ok(()));
+                            item = next_item;
+                            reply = next_reply;
+                        } else {
+                            buffered = Some((next_item, next_reply));
+                            break;
+                        }
+                    }
+                    let _ = reply.send(run(item));
+                }
+            })
+            .expect("screen input thread");
+        Self { send }
+    }
+
+    fn enqueue(&self, item: T) -> oneshot::Receiver<Result<()>> {
+        let (reply, done) = oneshot::channel();
+        if self.send.send((item, reply)).is_err() {
+            let (err_tx, err_rx) = oneshot::channel();
+            let _ = err_tx.send(Err(anyhow!("Screen input worker stopped.")));
+            return err_rx;
+        }
+        done
+    }
+}
+
+/// Enqueues a screen input action synchronously so back-to-back actions (such as typing a
+/// lock-screen password followed by Return, or setting clipboard followed by Paste) execute in
+/// strict FIFO order without interleaving, while coalescing stale intermediate drag coordinates.
+pub(crate) fn enqueue_input(input: Input) -> oneshot::Receiver<Result<()>> {
+    static QUEUE: OnceLock<InputQueue<Input>> = OnceLock::new();
+    QUEUE
+        .get_or_init(|| {
+            InputQueue::start(
+                |input| match input {
+                    Input::Click { display, x, y, button, clicks } => system::click(display, x, y, button, clicks),
+                    Input::Pointer { display, x, y, phase, button } => system::pointer(display, x, y, phase, button),
+                    Input::Scroll { display, x, y, dx, dy } => system::scroll(display, x, y, dx, dy),
+                    Input::Type(text) => system::type_text(&text),
+                    Input::Press { key, modifiers } => system::press(key, modifiers),
+                    Input::Hotkey { key, modifiers } => system::hotkey(&key, modifiers),
+                    Input::ClipboardSet { text, paste } => system::clipboard_set(&text, paste),
+                    Input::ReleasePointers => system::release_pointers(),
+                },
+                |prev, next| {
+                    prev.is_coalescible_drag().is_some() && prev.is_coalescible_drag() == next.is_coalescible_drag()
+                },
+            )
+        })
+        .enqueue(input)
+}
+
+pub(crate) async fn act(act: Act) -> Result<LookOutcome> {
+    tokio::task::spawn_blocking(move || match act {
+        Act::Look { display, view, width, since, quality } => system::look(display, view, width, since, quality),
+    })
+    .await?
+}
+
+pub(crate) async fn clipboard_get() -> Result<ClipboardContent> {
+    tokio::task::spawn_blocking(system::clipboard_get).await?
+}
+
+/// Fast exact FNV-1a hash over captured frame pixels and geometry, used to skip redundant JPEG
+/// encoding and wire transfer when the screen has not changed.
+#[cfg(any(target_os = "macos", windows))]
+pub(super) fn hash_frame(pixels: &[u8], display: usize, view: Area, width: u32, height: u32) -> u64 {
+    let mut hash: u64 = 0xcbf2_9ce4_8422_2325;
+    let mix = |h: &mut u64, v: u64| {
+        *h ^= v;
+        *h = h.wrapping_mul(0x0000_0100_0000_01b3);
+    };
+    mix(&mut hash, display as u64);
+    mix(&mut hash, view.x.to_bits());
+    mix(&mut hash, view.y.to_bits());
+    mix(&mut hash, view.width.to_bits());
+    mix(&mut hash, view.height.to_bits());
+    mix(&mut hash, (u64::from(width) << 32) | u64::from(height));
+    let (chunks, rem) = pixels.as_chunks::<8>();
+    for chunk in chunks {
+        mix(&mut hash, u64::from_le_bytes(*chunk));
+    }
+    if !rem.is_empty() {
+        let mut tail = [0u8; 8];
+        tail[..rem.len()].copy_from_slice(rem);
+        mix(&mut hash, u64::from_le_bytes(tail));
+    }
+    hash
+}
+
+/// Whether the point (`x`, `y`) is in `area`: its top and left edges are, its bottom and right edges
+/// belong to what lies beyond.
+#[cfg(any(target_os = "macos", windows))]
+fn holds(area: &Area, x: f64, y: f64) -> bool {
+    (area.x..area.x + area.width).contains(&x) && (area.y..area.y + area.height).contains(&y)
+}
+
+/// The part of `view` on a display `width` by `height`, if a point or more of it is.
+#[cfg(any(target_os = "macos", windows))]
+fn inside(view: Area, width: f64, height: f64) -> Option<Area> {
+    let x = view.x.clamp(0.0, width);
+    let y = view.y.clamp(0.0, height);
+    let right = (view.x + view.width).clamp(0.0, width);
+    let bottom = (view.y + view.height).clamp(0.0, height);
+    (right - x >= 1.0 && bottom - y >= 1.0).then_some(Area { x, y, width: right - x, height: bottom - y })
+}
+
+pub(crate) fn watch(heard: impl Fn(Asking) -> bool + Send + 'static) {
+    if !cfg!(any(target_os = "macos", windows)) || !shown() {
+        return;
+    }
+    tokio::spawn(async move {
+        loop {
+            tokio::time::sleep(PROMPTS).await;
+            let asking = tokio::task::spawn_blocking(system::asking).await.unwrap_or(Asking::No);
+            if !heard(asking) {
+                return;
+            }
+        }
+    });
+}
+
+#[cfg(not(any(target_os = "macos", windows)))]
+mod system {
+    use anyhow::{Result, bail};
+    use icebow_proto::{Area, ClipboardContent, Key, KeyModifiers, MouseButton, PointerPhase};
+
+    use super::{Asking, LookOutcome};
+
+    const NOT_YET: &str = "Icebow shows the screen of a Mac or a Windows PC, and not yet this computer\u{2019}s.";
+
+    pub(super) fn shown() -> bool {
+        false
+    }
+
+    pub(super) fn look(_: usize, _: Option<Area>, _: u32, _: Option<u64>, _: Option<u8>) -> Result<LookOutcome> {
+        bail!(NOT_YET)
+    }
+
+    pub(super) fn click(_: usize, _: f64, _: f64, _: MouseButton, _: u8) -> Result<()> {
+        bail!(NOT_YET)
+    }
+
+    pub(super) fn pointer(_: usize, _: f64, _: f64, _: PointerPhase, _: MouseButton) -> Result<()> {
+        bail!(NOT_YET)
+    }
+
+    pub(super) fn scroll(_: usize, _: f64, _: f64, _: f64, _: f64) -> Result<()> {
+        bail!(NOT_YET)
+    }
+
+    pub(super) fn type_text(_: &str) -> Result<()> {
+        bail!(NOT_YET)
+    }
+
+    pub(super) fn press(_: Key, _: KeyModifiers) -> Result<()> {
+        bail!(NOT_YET)
+    }
+
+    pub(super) fn hotkey(_: &str, _: KeyModifiers) -> Result<()> {
+        bail!(NOT_YET)
+    }
+
+    pub(super) fn clipboard_get() -> Result<ClipboardContent> {
+        bail!(NOT_YET)
+    }
+
+    pub(super) fn clipboard_set(_: &str, _: bool) -> Result<()> {
+        bail!(NOT_YET)
+    }
+
+    pub(super) fn release_pointers() -> Result<()> {
+        Ok(())
+    }
+
+    pub(super) fn asking() -> Asking {
+        Asking::No
+    }
+}
+
+#[cfg(all(test, any(target_os = "macos", windows)))]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn an_area_holds_its_top_left_and_not_its_far_edges() {
+        let area = Area { x: 10.0, y: 20.0, width: 100.0, height: 50.0 };
+        assert!(holds(&area, 10.0, 20.0) && holds(&area, 109.5, 69.5));
+        assert!(!holds(&area, 110.0, 30.0) && !holds(&area, 50.0, 70.0) && !holds(&area, 9.0, 30.0));
+    }
+
+    #[test]
+    fn a_view_is_kept_on_its_display() {
+        let asked = Area { x: -10.0, y: 900.0, width: 100.0, height: 200.0 };
+        assert_eq!(inside(asked, 1512.0, 982.0), Some(Area { x: 0.0, y: 900.0, width: 90.0, height: 82.0 }));
+        assert_eq!(inside(Area { x: 2000.0, y: 0.0, width: 10.0, height: 10.0 }, 1512.0, 982.0), None);
+    }
+
+    #[test]
+    fn frame_hash_changes_on_single_pixel_diff() {
+        let view = Area { x: 0.0, y: 0.0, width: 4.0, height: 4.0 };
+        let a = vec![0x42u8; 64];
+        let mut b = a.clone();
+        assert_eq!(hash_frame(&a, 0, view, 4, 4), hash_frame(&b, 0, view, 4, 4));
+        b[37] ^= 1;
+        assert_ne!(hash_frame(&a, 0, view, 4, 4), hash_frame(&b, 0, view, 4, 4));
+    }
+
+    #[tokio::test]
+    async fn screen_inputs_execute_in_strict_fifo_order() {
+        use std::sync::{Arc, Mutex};
+
+        let log = Arc::new(Mutex::new(Vec::<&'static str>::new()));
+        let recorded = log.clone();
+        let queue = InputQueue::start(
+            move |step: (&'static str, Duration)| {
+                recorded.lock().unwrap().push(step.0);
+                if !step.1.is_zero() {
+                    std::thread::sleep(step.1);
+                }
+                recorded.lock().unwrap().push(match step.0 {
+                    "type:start" => "type:end",
+                    _ => "return:end",
+                });
+                Ok(())
+            },
+            |_, _| false,
+        );
+
+        let first = queue.enqueue(("type:start", Duration::from_millis(60)));
+        let second = queue.enqueue(("return:start", Duration::ZERO));
+        first.await.unwrap().unwrap();
+        second.await.unwrap().unwrap();
+
+        assert_eq!(*log.lock().unwrap(), vec!["type:start", "type:end", "return:start", "return:end"]);
+    }
+
+    #[tokio::test]
+    async fn queued_drag_moves_coalesce_without_reordering_release() {
+        use std::sync::{Arc, Mutex};
+
+        let executed = Arc::new(Mutex::new(Vec::<(&'static str, i32)>::new()));
+        let recorded = executed.clone();
+        let queue = InputQueue::start(
+            move |step: (&'static str, i32)| {
+                if step.0 == "down" {
+                    std::thread::sleep(Duration::from_millis(50));
+                }
+                recorded.lock().unwrap().push(step);
+                Ok(())
+            },
+            |prev, next| prev.0 == "drag" && next.0 == "drag",
+        );
+
+        let r0 = queue.enqueue(("down", 0));
+        let r1 = queue.enqueue(("drag", 1));
+        let r2 = queue.enqueue(("drag", 2));
+        let r3 = queue.enqueue(("drag", 3));
+        let r4 = queue.enqueue(("up", 4));
+        for rx in [r0, r1, r2, r3, r4] {
+            rx.await.unwrap().unwrap();
+        }
+        assert_eq!(*executed.lock().unwrap(), vec![("down", 0), ("drag", 3), ("up", 4)]);
+    }
+}

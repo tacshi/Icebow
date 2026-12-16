@@ -1,4 +1,4 @@
-use alton_proto::{
+use icebow_proto::{
     ProjectId, RexBlockInfo, RexHostDetail, RexHostState, RexListSnapshot, RexPaneSnapshot, RexSessionInfo,
 };
 use nsh_core::prelude::*;
@@ -33,7 +33,7 @@ fn sample_snapshot() -> RexListSnapshot {
                 enabled: true,
                 notify_blocked: true,
                 state: RexHostState::Connected,
-                client_label: Some("alton".into()),
+                client_label: Some("icebow".into()),
                 error: None,
                 sessions: vec![RexSessionInfo {
                     session_id: "sess:1".into(),
@@ -54,7 +54,7 @@ fn sample_snapshot() -> RexListSnapshot {
                             label: "claude".into(),
                             creator_name: "com.superlogical.terminal".into(),
                             title: Some("claude".into()),
-                            pwd: Some("~/code/alton".into()),
+                            pwd: Some("~/code/icebow".into()),
                             program_state: Some("blocked".into()),
                             program_kind: Some("permission".into()),
                             program_detail: Some("Run `cargo test`?".into()),
@@ -88,7 +88,7 @@ fn sample_snapshot() -> RexListSnapshot {
                 enabled: true,
                 notify_blocked: true,
                 state: RexHostState::Connected,
-                client_label: Some("alton".into()),
+                client_label: Some("icebow".into()),
                 error: None,
                 sessions: Vec::new(),
                 icon: Some("cloud".into()),
@@ -168,7 +168,7 @@ If you would like me to start fixing findings:\n\
     // 2. Bottom-anchored TUI permission selector (Claude Code / agy / Codex) with active cursor.
     let tui_screen = "\
 Bash command\n\
-  cargo test -p altond\n\
+  cargo test -p icebowd\n\
 Do you want to proceed?\n\
   1. Yes, allow once\n\
 ❯ 2. Yes, allow for this session\n\
@@ -252,7 +252,7 @@ Esc to cancel · ↑/↓ to choose\n";
     );
     assert_eq!(classify_blocked_prompt(Some("question"), None, Some("Proceed? [y/N]")), BlockedMode::OpenReply);
     assert_eq!(
-        classify_blocked_prompt(Some("permission"), None, Some("Proceed? [y/N]\n~/Code/Alton % ")),
+        classify_blocked_prompt(Some("permission"), None, Some("Proceed? [y/N]\n~/Code/Icebow % ")),
         BlockedMode::OpenReply
     );
 }
@@ -424,7 +424,7 @@ fn build_handoff_prompt_includes_metadata_osc7501_and_tail() {
         block_id: "block:blocked".into(),
         block_label: "claude".into(),
         title: Some("claude".into()),
-        pwd: Some("/Users/dev/alton".into()),
+        pwd: Some("/Users/dev/icebow".into()),
         program_state: Some("blocked".into()),
         program_kind: Some("permission".into()),
         program_detail: Some("Run `cargo test`?".into()),
@@ -435,7 +435,7 @@ fn build_handoff_prompt_includes_metadata_osc7501_and_tail() {
     assert!(prompt.contains("Studio"));
     assert!(prompt.contains("sess:1"));
     assert!(prompt.contains("block:blocked"));
-    assert!(prompt.contains("/Users/dev/alton"));
+    assert!(prompt.contains("/Users/dev/icebow"));
     assert!(prompt.contains("blocked (permission): Run `cargo test`?"));
     assert!(prompt.contains("Allow running cargo test? (y/n)"));
     assert!(prompt.contains("message_rex"));
@@ -445,16 +445,16 @@ fn build_handoff_prompt_includes_metadata_osc7501_and_tail() {
 fn match_project_for_pwd_picks_most_specific_project() {
     let projects = vec![
         (ProjectId("p1".into()), "/Users/dev/code".into(), "~/code".into()),
-        (ProjectId("p2".into()), "/Users/dev/code/alton".into(), "~/code/alton".into()),
+        (ProjectId("p2".into()), "/Users/dev/code/icebow".into(), "~/code/icebow".into()),
     ];
-    assert_eq!(match_project_for_pwd(&projects, Some("~/code/alton/crates/altond")), Some(ProjectId("p2".into())));
+    assert_eq!(match_project_for_pwd(&projects, Some("~/code/icebow/crates/icebowd")), Some(ProjectId("p2".into())));
     assert_eq!(
-        match_project_for_pwd(&projects, Some("file://RockyMac.local/Users/dev/code/alton/src")),
+        match_project_for_pwd(&projects, Some("file://RockyMac.local/Users/dev/code/icebow/src")),
         Some(ProjectId("p2".into()))
     );
     assert_eq!(match_project_for_pwd(&projects, Some("/Users/dev/code")), Some(ProjectId("p1".into())));
     assert_eq!(match_project_for_pwd(&projects, Some("/Users/dev/other")), None);
-    assert_eq!(match_project_for_pwd(&projects, Some("~/code/alton-extra")), Some(ProjectId("p1".into())));
+    assert_eq!(match_project_for_pwd(&projects, Some("~/code/icebow-extra")), Some(ProjectId("p1".into())));
 }
 
 #[test]
@@ -479,7 +479,7 @@ fn new_pane_form_renders_cleanly_on_phone_width_and_submits() -> Result<(), Box<
             vec![("studio".into(), "Studio".into(), None), ("bwg".into(), "BWG".into(), Some("cloud".into()))],
             None,
             vec![
-                FolderChoice { name: "Alton".into(), path: "/Users/dev/Alton".into(), display: "~/Alton".into() },
+                FolderChoice { name: "Icebow".into(), path: "/Users/dev/Icebow".into(), display: "~/Icebow".into() },
                 FolderChoice { name: "Rex".into(), path: "/Users/dev/Rex".into(), display: "~/Rex".into() },
             ],
             false,
@@ -525,7 +525,7 @@ fn new_pane_form_renders_cleanly_on_phone_width_and_submits() -> Result<(), Box<
     assert_eq!(
         recorded,
         vec![
-            ("studio".to_owned(), None, Some("/Users/dev/Alton".to_owned()), None),
+            ("studio".to_owned(), None, Some("/Users/dev/Icebow".to_owned()), None),
             ("studio".to_owned(), None, Some("/Users/dev/Picked".to_owned()), None),
         ]
     );
@@ -1018,7 +1018,7 @@ fn mobile_terminal_tab_dock_and_minimap_stay_above_key_bar_and_keyboard() -> Res
 }
 
 #[test]
-fn mobile_pane_menu_places_continue_in_alton_first_in_actions() {
+fn mobile_pane_menu_places_continue_in_icebow_first_in_actions() {
     let sessions = group_sessions(&sample_snapshot());
     let panes = sessions[0].panes.clone();
     let sections = mobile_pane_menu_items(&panes, "block:blocked", true, false, false);
@@ -1028,7 +1028,7 @@ fn mobile_pane_menu_places_continue_in_alton_first_in_actions() {
 
     let ids: Vec<&str> = sections[1].items.iter().map(|it| it.id.as_str()).collect();
     assert_eq!(ids, vec!["act:continue", "act:add", "act:split-right", "act:split-down", "act:reconnect", "act:close"]);
-    assert_eq!(sections[1].items[0].label, "Continue in Alton");
+    assert_eq!(sections[1].items[0].label, "Continue in Icebow");
     assert_eq!(sections[1].items[0].icon.as_deref(), Some("arrow.up.right.square"));
     assert!(sections[1].items[4].disabled);
     assert!(sections[1].items[5].destructive);
@@ -1066,7 +1066,7 @@ fn context_strip_shows_quiet_ghost_continue_on_desktop_and_omits_it_inline_on_ip
         view().w(px(width)).h(px(80.0)).child(context_strip_view(
             true,
             show_continue,
-            "~/code/alton".into(),
+            "~/code/icebow".into(),
             false,
             false,
             false,
@@ -1124,14 +1124,14 @@ fn context_strip_shows_quiet_ghost_continue_on_desktop_and_omits_it_inline_on_ip
     desktop_cfg.environment.os = Os::MacOs;
     desktop_cfg.viewport = nsh_core::Size::new(Points(720.0), Points(80.0));
     let mut desktop = Headless::start(desktop_cfg).map_err(|e| e.to_string())?;
-    desktop.wait_for("id:rex-continue-alton")?;
+    desktop.wait_for("id:rex-continue-icebow")?;
 
     assert!(desktop.screen().layout("id:rex-fit-size")?.is_none());
     assert!(
         desktop.screen().layout("id:rex-copy-output")?.is_none(),
         "desktop context strip replaces Copy with Float pane"
     );
-    let cont_b = desktop.screen().layout("id:rex-continue-alton")?.ok_or("missing desktop continue")?.bounds;
+    let cont_b = desktop.screen().layout("id:rex-continue-icebow")?.ok_or("missing desktop continue")?.bounds;
     let refresh_b = desktop.screen().layout("id:rex-refresh-pane")?.ok_or("missing desktop refresh")?.bounds;
     let sr_b = desktop.screen().layout("id:rex-split-right")?.ok_or("missing desktop split-right")?.bounds;
     let sd_b = desktop.screen().layout("id:rex-split-down")?.ok_or("missing desktop split-down")?.bounds;
@@ -1145,7 +1145,7 @@ fn context_strip_shows_quiet_ghost_continue_on_desktop_and_omits_it_inline_on_ip
     assert!(refresh_b.origin.x.0 + refresh_b.size.width.0 <= sr_b.origin.x.0 + 0.5, "Refresh precedes Split right");
     assert!(sr_b.origin.x.0 + sr_b.size.width.0 <= sd_b.origin.x.0 + 0.5, "Split right precedes Split down");
 
-    desktop.press("id:rex-continue-alton")?;
+    desktop.press("id:rex-continue-icebow")?;
     assert_eq!(continued.load(Ordering::Relaxed), 1);
 
     // Desktop multi-pane strip: Float appears to the left of Split right / Split down so Split stays anchored.
@@ -1182,7 +1182,7 @@ fn context_strip_shows_quiet_ghost_continue_on_desktop_and_omits_it_inline_on_ip
     let mut shell_desktop = Headless::start(shell_cfg).map_err(|e| e.to_string())?;
     shell_desktop.wait_for("id:rex-refresh-pane")?;
     assert!(
-        shell_desktop.screen().layout("id:rex-continue-alton")?.is_none(),
+        shell_desktop.screen().layout("id:rex-continue-icebow")?.is_none(),
         "Continue must be hidden inline on desktop for non-agent shell panes"
     );
     assert!(shell_desktop.screen().layout("id:rex-copy-output")?.is_none());
@@ -1200,7 +1200,7 @@ fn context_strip_shows_quiet_ghost_continue_on_desktop_and_omits_it_inline_on_ip
     let mut ios = Headless::start(ios_cfg).map_err(|e| e.to_string())?;
     ios.wait_for("id:rex-mobile-panes-menu")?;
 
-    assert!(ios.screen().layout("id:rex-continue-alton")?.is_none(), "Continue must not appear inline on iPhone");
+    assert!(ios.screen().layout("id:rex-continue-icebow")?.is_none(), "Continue must not appear inline on iPhone");
     assert!(ios.screen().layout("id:rex-refresh-pane")?.is_none());
     assert!(ios.screen().layout("id:rex-pane-add")?.is_none(), "iPhone keeps + in the bottom dock, not inline");
     let pwd_b = ios.screen().layout("id:rex-context-pwd")?.ok_or("missing ios pwd")?.bounds;
@@ -1245,12 +1245,12 @@ fn pane_shows_continue_button_only_for_agent_panes() {
         host_id: "rockymac-rex".into(),
         host_label: "rockymac-rex".into(),
         session_id: "sess:1".into(),
-        session_label: "Alton".into(),
+        session_label: "Icebow".into(),
         block_id: "block:1".into(),
         block_label: "shell".into(),
     };
     let shell_snap = RexPaneSnapshot {
-        title: Some("shibang@RockyMac:~/Code/personal/rust/Alton".into()),
+        title: Some("shibang@RockyMac:~/Code/personal/rust/Icebow".into()),
         block_label: "shell".into(),
         ..RexPaneSnapshot::default()
     };
@@ -1425,7 +1425,7 @@ fn selecting_rex_session_autofocuses_terminal_on_ipad_and_desktop() -> Result<()
                         open.refocus();
                     });
                 })
-                .child(text("Alton")),
+                .child(text("Icebow")),
         );
 
         let center = view().flex_1().min_w(px(0.0)).min_h(px(0.0)).child(when(
@@ -1758,7 +1758,7 @@ fn rex_command_click_maps_scrolled_terminal_cells_to_url() -> Result<(), Box<dyn
 
 #[test]
 fn split_layout_computes_slots_dividers_zoom_and_spatial_neighbors() {
-    use alton_proto::{RexLayoutNode, RexSplitDirection, RexWindowInfo};
+    use icebow_proto::{RexLayoutNode, RexSplitDirection, RexWindowInfo};
 
     let mut snap = sample_snapshot();
     snap.hosts[0].sessions[0].active_window_id = Some("win:1".into());
@@ -1842,7 +1842,7 @@ fn split_layout_computes_slots_dividers_zoom_and_spatial_neighbors() {
 
 #[test]
 fn drop_zone_hit_test_detects_all_five_zones_and_ignores_self() {
-    use alton_proto::{RexLayoutNode, RexSplitDirection, RexWindowInfo};
+    use icebow_proto::{RexLayoutNode, RexSplitDirection, RexWindowInfo};
 
     let mut snap = sample_snapshot();
     snap.hosts[0].sessions[0].windows = vec![RexWindowInfo {
@@ -1929,7 +1929,7 @@ fn desktop_context_strip_exposes_split_right_split_down_and_disabled_float_on_si
             view().w(px(720.0)).h(px(80.0)).child(context_strip_view(
                 true,
                 true,
-                "~/code/alton".into(),
+                "~/code/icebow".into(),
                 false,
                 false,
                 false,
@@ -2104,7 +2104,7 @@ fn split_and_floating_pane_header_actions_keep_consistent_order_and_float_contro
                     .overflow_hidden()
                     .test_id("rex-test-drag-pill")
                     .child(
-                        crate::ui::label("shibang@RockyMac:~/Code/personal/rust/Alton", crate::ui::Type::Micro)
+                        crate::ui::label("shibang@RockyMac:~/Code/personal/rust/Icebow", crate::ui::Type::Micro)
                             .number_of_lines(1_u32)
                             .flex_shrink(1.0)
                             .min_w(px(0.0)),
@@ -2288,7 +2288,7 @@ fn split_and_floating_pane_header_actions_keep_consistent_order_and_float_contro
 
 #[test]
 fn floating_layout_slots_enforce_single_tiled_pane_guard_and_track_minimized_layers() {
-    use alton_proto::{RexFloatingLayerInfo, RexLayoutNode, RexWindowInfo};
+    use icebow_proto::{RexFloatingLayerInfo, RexLayoutNode, RexWindowInfo};
 
     let mut snap = sample_snapshot();
     // Single tiled pane: cannot float or zoom.
@@ -2406,7 +2406,7 @@ fn phone_single_tab_add_button_stays_visible_with_keyboard_open_and_dismissed() 
             .child(dock)
             .child(bar);
         let under = stacked("under", None, || {}, view().flex_1());
-        let over = stacked("rex-page", Some(PageBar::new(|| "Alton".into())), || {}, rex_body);
+        let over = stacked("rex-page", Some(PageBar::new(|| "Icebow".into())), || {}, rex_body);
         let foot = steps_aside(|| true, view().h(px(56.0)));
         frame(
             Top::<View>::System,
@@ -2446,7 +2446,7 @@ fn phone_single_tab_add_button_stays_visible_with_keyboard_open_and_dismissed() 
 #[test]
 fn blocked_prompt_stabilizer_prevents_sigwinch_redraw_oscillation() {
     let key = ("rockymac-rex".to_owned(), "session:1".to_owned(), "block:1".to_owned());
-    let detail_text = "Approve Bash: rex -C alton-rockymac do alton.message_session session=w1361";
+    let detail_text = "Approve Bash: rex -C icebow-rockymac do icebow.message_session session=w1361";
     let detail = Some(detail_text);
     let full_agy = concat!(
         "Run this command?\n",
@@ -2465,7 +2465,7 @@ Command\n\
 ────────────────────────────────────────────────────────────\n\
 Reason: The command sends a message to a pre-existing session.\n\
 Requesting permission for:\n\
-  rex -C alton-rockymac do alton.message_session session=w1361\n";
+  rex -C icebow-rockymac do icebow.message_session session=w1361\n";
 
     let mut stabilizer = BlockedPromptStabilizer::default();
 
@@ -2545,7 +2545,7 @@ Requesting permission for:\n\
 fn picking_rex_session_keeps_current_and_stage_terminal_host_unchanged() -> Result<(), String> {
     use std::sync::{Mutex, OnceLock};
 
-    use alton_proto::SessionId;
+    use icebow_proto::SessionId;
     use nsh_engine::{EngineConfig, Points, Root};
     use nsh_testing::Headless;
 
@@ -2559,7 +2559,7 @@ fn picking_rex_session_keeps_current_and_stage_terminal_host_unchanged() -> Resu
     #[component]
     fn RexHostPreservationBench() -> impl IntoElement {
         nsh_core::element::desktop::window().id("main").open(true).content(|| {
-            let root = std::env::temp_dir().join(format!("alton-rex-host-keep-{}", std::process::id()));
+            let root = std::env::temp_dir().join(format!("icebow-rex-host-keep-{}", std::process::id()));
             let mac_home = root.join("mac");
             let pc_home = root.join("pc");
             let _ = std::fs::create_dir_all(&mac_home);
@@ -2573,7 +2573,7 @@ fn picking_rex_session_keeps_current_and_stage_terminal_host_unchanged() -> Resu
                 let terminal_host: Signal<Option<Host>> = signal(None);
                 let active_terminal = computed(move || terminal_host.get().unwrap_or_else(|| desk.current()));
 
-                // Open an Alton session on PC so both `desk.current()` and Stage Terminal default
+                // Open an Icebow session on PC so both `desk.current()` and Stage Terminal default
                 // to PC (`terminal_host` is None, following `desk.current()`).
                 desk.open_on(&pc, &SessionId("w213".into()));
                 if untracked(|| desk.current()) != pc || active_terminal.get_untracked() != pc {
@@ -2586,19 +2586,19 @@ fn picking_rex_session_keeps_current_and_stage_terminal_host_unchanged() -> Resu
                     host_id: "rockymac-rex".into(),
                     host_label: "rockymac-rex".into(),
                     host_icon: None,
-                    session_id: "alton".into(),
-                    session_label: "Alton".into(),
+                    session_id: "icebow".into(),
+                    session_label: "Icebow".into(),
                     panes: vec![RexPaneRow {
                         target: RexTarget {
                             host_id: "rockymac-rex".into(),
                             host_label: "rockymac-rex".into(),
-                            session_id: "alton".into(),
-                            session_label: "Alton".into(),
+                            session_id: "icebow".into(),
+                            session_label: "Icebow".into(),
                             block_id: "b1".into(),
                             block_label: "shell".into(),
                         },
                         title: Some("shell".into()),
-                        pwd: Some("~/Code/personal/rust/Alton".into()),
+                        pwd: Some("~/Code/personal/rust/Icebow".into()),
                         program_state: None,
                         program_kind: None,
                         program_detail: None,
@@ -2607,7 +2607,7 @@ fn picking_rex_session_keeps_current_and_stage_terminal_host_unchanged() -> Resu
                 };
                 rex_open.pick_session(desk, mac, &row);
 
-                if !untracked(|| rex_open.is_session_picked(mac, "rockymac-rex", "alton")) {
+                if !untracked(|| rex_open.is_session_picked(mac, "rockymac-rex", "icebow")) {
                     return Err("expected Rex session on Mac to be active".to_owned());
                 }
                 if untracked(|| desk.current()) != pc {
@@ -2617,7 +2617,7 @@ fn picking_rex_session_keeps_current_and_stage_terminal_host_unchanged() -> Resu
                     return Err("picking Rex session must not auto-switch Stage Terminal host".to_owned());
                 }
                 if untracked(|| pc.shown_page().is_some() || mac.shown_page().is_some()) {
-                    return Err("picking Rex session must still close open Alton sessions".to_owned());
+                    return Err("picking Rex session must still close open Icebow sessions".to_owned());
                 }
 
                 // Starting a new Rex session on Mac must also preserve the current/terminal host.
@@ -2908,7 +2908,7 @@ fn swipe_pane_switch_preserves_keyboard_open_and_dismissed_states() -> Result<()
 
 #[test]
 fn ipad_dragging_floating_pane_does_not_pan_or_switch_pane_beneath() -> Result<(), Box<dyn std::error::Error>> {
-    use alton_proto::{RexFloatingLayerInfo, RexLayoutNode, RexWindowInfo};
+    use icebow_proto::{RexFloatingLayerInfo, RexLayoutNode, RexWindowInfo};
     use nsh_core::{
         geometry::{Point, Points},
         platform::{Idiom, Os},
@@ -2920,7 +2920,7 @@ fn ipad_dragging_floating_pane_does_not_pan_or_switch_pane_beneath() -> Result<(
 
     #[component]
     fn IpadFloatingDragBench() -> impl IntoElement {
-        let root = std::env::temp_dir().join(format!("alton-rex-float-drag-{}", std::process::id()));
+        let root = std::env::temp_dir().join(format!("icebow-rex-float-drag-{}", std::process::id()));
         let home = root.join("mac");
         let _ = std::fs::create_dir_all(&home);
         let desk = Desk::test_with_homes(std::slice::from_ref(&home));
@@ -3030,7 +3030,7 @@ fn ipad_dragging_floating_pane_does_not_pan_or_switch_pane_beneath() -> Result<(
 
 #[test]
 fn ipad_floating_and_docking_rex_pane_keeps_terminal_mounted_in_place() -> Result<(), Box<dyn std::error::Error>> {
-    use alton_proto::{RexFloatingLayerInfo, RexLayoutNode, RexSplitDirection, RexWindowInfo};
+    use icebow_proto::{RexFloatingLayerInfo, RexLayoutNode, RexSplitDirection, RexWindowInfo};
     use nsh_core::platform::{Idiom, Os};
     use nsh_engine::{EngineConfig, Root};
     use nsh_testing::Headless;
@@ -3039,7 +3039,7 @@ fn ipad_floating_and_docking_rex_pane_keeps_terminal_mounted_in_place() -> Resul
 
     #[component]
     fn IpadRexFloatMountBench() -> impl IntoElement {
-        let root = std::env::temp_dir().join(format!("alton-rex-float-mount-{}", std::process::id()));
+        let root = std::env::temp_dir().join(format!("icebow-rex-float-mount-{}", std::process::id()));
         let home = root.join("mac");
         let _ = std::fs::create_dir_all(&home);
         let desk = Desk::test_with_homes(std::slice::from_ref(&home));
@@ -3180,7 +3180,7 @@ fn ipad_floating_and_docking_rex_pane_keeps_terminal_mounted_in_place() -> Resul
 
 #[test]
 fn ipad_tapping_split_pane_body_or_header_focuses_pane_and_moves_toolbar() -> Result<(), Box<dyn std::error::Error>> {
-    use alton_proto::{RexLayoutNode, RexSplitDirection, RexWindowInfo};
+    use icebow_proto::{RexLayoutNode, RexSplitDirection, RexWindowInfo};
     use nsh_core::{
         geometry::Points,
         platform::{Idiom, Os},
@@ -3192,7 +3192,7 @@ fn ipad_tapping_split_pane_body_or_header_focuses_pane_and_moves_toolbar() -> Re
 
     #[component]
     fn IpadSplitPaneTapFocusBench() -> impl IntoElement {
-        let root = std::env::temp_dir().join(format!("alton-rex-tap-focus-{}", std::process::id()));
+        let root = std::env::temp_dir().join(format!("icebow-rex-tap-focus-{}", std::process::id()));
         let home = root.join("mac");
         let _ = std::fs::create_dir_all(&home);
         let desk = Desk::test_with_homes(std::slice::from_ref(&home));
@@ -3284,7 +3284,7 @@ fn ipad_tapping_split_pane_body_or_header_focuses_pane_and_moves_toolbar() -> Re
 
 #[test]
 fn desktop_dragging_split_divider_reflows_both_terminals() -> Result<(), Box<dyn std::error::Error>> {
-    use alton_proto::{RexLayoutNode, RexSplitDirection, RexWindowInfo};
+    use icebow_proto::{RexLayoutNode, RexSplitDirection, RexWindowInfo};
     use nsh_core::{
         geometry::{Point, Points},
         keymap::When,
@@ -3301,7 +3301,7 @@ fn desktop_dragging_split_divider_reflows_both_terminals() -> Result<(), Box<dyn
     }
 
     fn desktop_split_reflow_content() -> impl IntoElement {
-        let root = std::env::temp_dir().join(format!("alton-rex-split-reflow-{}", std::process::id()));
+        let root = std::env::temp_dir().join(format!("icebow-rex-split-reflow-{}", std::process::id()));
         let home = root.join("mac");
         let _ = std::fs::create_dir_all(&home);
         let desk = Desk::test_with_homes(std::slice::from_ref(&home));
@@ -3396,7 +3396,7 @@ fn desktop_dragging_split_divider_does_not_reframe_terminal_rows() -> Result<(),
         atomic::{AtomicUsize, Ordering},
     };
 
-    use alton_proto::{RexLayoutNode, RexSplitDirection, RexWindowInfo};
+    use icebow_proto::{RexLayoutNode, RexSplitDirection, RexWindowInfo};
     use nsh_core::{
         geometry::{Point, Points},
         keymap::When,
@@ -3413,7 +3413,7 @@ fn desktop_dragging_split_divider_does_not_reframe_terminal_rows() -> Result<(),
     }
 
     fn bench_content() -> impl IntoElement {
-        let root = std::env::temp_dir().join(format!("alton-rex-split-bench-{}", std::process::id()));
+        let root = std::env::temp_dir().join(format!("icebow-rex-split-bench-{}", std::process::id()));
         let home = root.join("mac");
         let _ = std::fs::create_dir_all(&home);
         let desk = Desk::test_with_homes(std::slice::from_ref(&home));
@@ -3518,7 +3518,7 @@ fn desktop_dragging_split_divider_does_not_reframe_terminal_rows() -> Result<(),
 
 #[test]
 fn ipad_dragging_split_divider_stays_smooth_across_stale_list_refreshes() -> Result<(), Box<dyn std::error::Error>> {
-    use alton_proto::{RexLayoutNode, RexSplitDirection, RexWindowInfo};
+    use icebow_proto::{RexLayoutNode, RexSplitDirection, RexWindowInfo};
     use nsh_core::{
         geometry::{Point, Points},
         keymap::When,
@@ -3531,7 +3531,7 @@ fn ipad_dragging_split_divider_stays_smooth_across_stale_list_refreshes() -> Res
 
     #[component]
     fn IpadSplitDragBench() -> impl IntoElement {
-        let root = std::env::temp_dir().join(format!("alton-rex-split-drag-{}", std::process::id()));
+        let root = std::env::temp_dir().join(format!("icebow-rex-split-drag-{}", std::process::id()));
         let home = root.join("mac");
         let _ = std::fs::create_dir_all(&home);
         let desk = Desk::test_with_homes(std::slice::from_ref(&home));
@@ -3676,7 +3676,7 @@ fn ipad_dragging_split_divider_stays_smooth_across_stale_list_refreshes() -> Res
 
 #[test]
 fn ipad_dragging_pane_pill_shows_gpu_ghost_and_swaps_on_drop() -> Result<(), Box<dyn std::error::Error>> {
-    use alton_proto::{RexLayoutNode, RexSplitDirection, RexWindowInfo};
+    use icebow_proto::{RexLayoutNode, RexSplitDirection, RexWindowInfo};
     use nsh_core::{
         geometry::{Point, Points},
         platform::{Idiom, Os},
@@ -3688,7 +3688,7 @@ fn ipad_dragging_pane_pill_shows_gpu_ghost_and_swaps_on_drop() -> Result<(), Box
 
     #[component]
     fn IpadRearrangeBench() -> impl IntoElement {
-        let root = std::env::temp_dir().join(format!("alton-rex-rearrange-{}", std::process::id()));
+        let root = std::env::temp_dir().join(format!("icebow-rex-rearrange-{}", std::process::id()));
         let home = root.join("mac");
         let _ = std::fs::create_dir_all(&home);
         let desk = Desk::test_with_homes(std::slice::from_ref(&home));
@@ -3768,7 +3768,7 @@ fn ipad_dragging_pane_pill_shows_gpu_ghost_and_swaps_on_drop() -> Result<(), Box
 #[test]
 fn ipad_and_desktop_keep_consistent_pane_height_top_gap_tools_dock_and_minimap_across_split_and_single_tabs()
 -> Result<(), Box<dyn std::error::Error>> {
-    use alton_proto::{RexLayoutNode, RexSplitDirection, RexWindowInfo};
+    use icebow_proto::{RexLayoutNode, RexSplitDirection, RexWindowInfo};
     use nsh_core::{
         geometry::{Point, Points},
         platform::{Idiom, Os},
@@ -3780,7 +3780,7 @@ fn ipad_and_desktop_keep_consistent_pane_height_top_gap_tools_dock_and_minimap_a
 
     fn make_mixed_windows_session() -> View {
         let root = std::env::temp_dir().join(format!(
-            "alton-rex-consistent-{}-{}",
+            "icebow-rex-consistent-{}-{}",
             std::process::id(),
             nsh_core::time::unix_ms() as u64
         ));
@@ -4030,7 +4030,7 @@ fn ipad_and_desktop_keep_consistent_pane_height_top_gap_tools_dock_and_minimap_a
 
 #[test]
 fn watched_blocks_for_list_includes_adjacent_windows_on_tablet_and_adjacent_panes_on_phone() {
-    use alton_proto::{RexLayoutNode, RexWindowInfo};
+    use icebow_proto::{RexLayoutNode, RexWindowInfo};
 
     let mut snap = sample_snapshot();
     // Add a fourth terminal block so we can test 3+ windows/panes and confirm non-adjacent ones stay excluded.
@@ -4115,7 +4115,7 @@ fn watched_blocks_for_list_includes_adjacent_windows_on_tablet_and_adjacent_pane
 
 #[test]
 fn ipad_swipe_reveals_next_pane_side_by_side_without_clipping() -> Result<(), Box<dyn std::error::Error>> {
-    use alton_proto::{RexLayoutNode, RexWindowInfo};
+    use icebow_proto::{RexLayoutNode, RexWindowInfo};
     use nsh_core::{
         geometry::{Point, Points},
         platform::{Idiom, Os},
@@ -4127,7 +4127,7 @@ fn ipad_swipe_reveals_next_pane_side_by_side_without_clipping() -> Result<(), Bo
 
     #[component]
     fn IpadSideBySideSwipeBench() -> impl IntoElement {
-        let root = std::env::temp_dir().join(format!("alton-rex-side-by-side-ipad-{}", std::process::id()));
+        let root = std::env::temp_dir().join(format!("icebow-rex-side-by-side-ipad-{}", std::process::id()));
         let home = root.join("mac");
         let _ = std::fs::create_dir_all(&home);
         let desk = Desk::test_with_homes(std::slice::from_ref(&home));
@@ -4261,7 +4261,7 @@ fn iphone_swipe_reveals_next_pane_side_by_side_and_settles() -> Result<(), Box<d
 
     #[component]
     fn IphoneSideBySideSwipeBench() -> impl IntoElement {
-        let root = std::env::temp_dir().join(format!("alton-rex-side-by-side-iphone-{}", std::process::id()));
+        let root = std::env::temp_dir().join(format!("icebow-rex-side-by-side-iphone-{}", std::process::id()));
         let home = root.join("mac");
         let _ = std::fs::create_dir_all(&home);
         let desk = Desk::test_with_homes(std::slice::from_ref(&home));
@@ -4395,7 +4395,7 @@ fn context_strip_fit_chip_shows_server_cols_without_fit_text_and_triggers_claim(
             context_strip_view(
                 true,
                 false,
-                "~/Code/personal/rust/Alton".into(),
+                "~/Code/personal/rust/Icebow".into(),
                 false,
                 false,
                 false,
@@ -4508,8 +4508,8 @@ fn tab_primary_detail_and_icon_resolve_shell_vs_agent_without_duplicating_pwd() 
                 block_id: "b1".into(),
                 block_label: String::new(),
             },
-            title: Some("zsh ~/Code/personal/rust/Alton".into()),
-            pwd: Some("/Users/shibang/Code/personal/rust/Alton".into()),
+            title: Some("zsh ~/Code/personal/rust/Icebow".into()),
+            pwd: Some("/Users/shibang/Code/personal/rust/Icebow".into()),
             program_state: Some("idle".into()),
             program_kind: None,
             program_detail: None,
@@ -4518,7 +4518,7 @@ fn tab_primary_detail_and_icon_resolve_shell_vs_agent_without_duplicating_pwd() 
     let (primary, detail, attention) =
         super::sidebar::tab_primary_and_detail(&shell_tab, |p| p.replace("/Users/shibang", "~"));
     assert_eq!(primary, "zsh");
-    assert_eq!(detail, "~/Code/personal/rust/Alton");
+    assert_eq!(detail, "~/Code/personal/rust/Icebow");
     assert!(!attention);
     assert_eq!(super::sidebar::tab_icon_for_pane(&shell_tab.panes[0]), (Icon::Terminal, false));
 
@@ -4537,7 +4537,7 @@ fn tab_primary_detail_and_icon_resolve_shell_vs_agent_without_duplicating_pwd() 
                 block_label: "claude".into(),
             },
             title: Some("claude".into()),
-            pwd: Some("~/Code/Alton".into()),
+            pwd: Some("~/Code/Icebow".into()),
             program_state: Some("blocked".into()),
             program_kind: Some("permission".into()),
             program_detail: Some("Allow cargo test?".into()),
@@ -4578,7 +4578,7 @@ fn iphone_rex_has_prev_pane_gates_nav_swipe_back_and_switches_to_left_pane() -> 
 
     #[component]
     fn IphoneSwipeBackGateBench() -> impl IntoElement {
-        let root = std::env::temp_dir().join(format!("alton-rex-swipe-back-gate-{}", std::process::id()));
+        let root = std::env::temp_dir().join(format!("icebow-rex-swipe-back-gate-{}", std::process::id()));
         let home = root.join("mac");
         let _ = std::fs::create_dir_all(&home);
         let desk = Desk::test_with_homes(std::slice::from_ref(&home));
@@ -4666,7 +4666,7 @@ fn iphone_rex_swipe_commits_immediately_so_rapid_back_swipe_switches_pane_instea
 
     #[component]
     fn IphoneRapidBackSwipeBench() -> impl IntoElement {
-        let root = std::env::temp_dir().join(format!("alton-rex-rapid-back-swipe-{}", std::process::id()));
+        let root = std::env::temp_dir().join(format!("icebow-rex-rapid-back-swipe-{}", std::process::id()));
         let home = root.join("mac");
         let _ = std::fs::create_dir_all(&home);
         let desk = Desk::test_with_homes(std::slice::from_ref(&home));

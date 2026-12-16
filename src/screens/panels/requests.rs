@@ -3,7 +3,7 @@
 
 use std::rc::Rc;
 
-use alton_proto::{Call, Choice, ChoiceKind, ErrandOffer, Request, SessionId};
+use icebow_proto::{Call, Choice, ChoiceKind, ErrandOffer, Request, SessionId};
 use nsh_core::prelude::*;
 
 use crate::{

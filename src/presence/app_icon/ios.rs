@@ -9,7 +9,7 @@ pub(super) fn offered() -> bool {
     let Some(app) = std::env::current_exe().ok().and_then(|program| program.parent().map(|app| app.to_owned())) else {
         return false;
     };
-    AppIcon::ALL.into_iter().filter(|icon| *icon != AppIcon::Ink).all(|icon| {
+    AppIcon::ALL.into_iter().filter(|icon| *icon != AppIcon::Midnight).all(|icon| {
         let picture = format!("{}60x60@2x.png", icon.key());
         app.join(picture).exists()
     })
@@ -22,7 +22,7 @@ pub(super) fn show(icon: AppIcon) {
         if !app.supportsAlternateIcons() {
             return;
         }
-        let wanted = (icon != AppIcon::Ink).then(|| icon.key());
+        let wanted = (icon != AppIcon::Midnight).then(|| icon.key());
         let shown = app.alternateIconName().map(|name| name.to_string());
         if shown.as_deref() == wanted {
             return;

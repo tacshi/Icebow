@@ -114,7 +114,7 @@ pub fn note(says: impl IntoReactive<SharedString>) -> Text {
     label(says, Type::Step).text_pretty().text_color(|| theme().muted_foreground)
 }
 
-/// An inline toggle switch styled with Alton's semantic tokens.
+/// An inline toggle switch styled with Icebow's semantic tokens.
 pub fn toggle(
     name: impl Into<SharedString>,
     checked: impl Fn() -> bool + Copy + 'static,

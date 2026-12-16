@@ -56,15 +56,6 @@ impl BadgeMode {
     }
 }
 
-/// Legacy TV-remote settings read once from pre-plugin `keybindings.json` files so existing
-/// TV Remote users auto-migrate into the `tv-remote` built-in plugin without losing preferences.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub(crate) struct LegacyTvRemoteConfig {
-    pub(crate) exclusive_capture: Option<bool>,
-    pub(crate) voice_release: Option<String>,
-    pub(crate) background_mode: Option<String>,
-}
-
 fn default_arrival_guard_ms() -> u64 {
     DEFAULT_ARRIVAL_GUARD_MS
 }
@@ -85,16 +76,6 @@ pub(crate) struct KeybindingsConfig {
     /// Per-action override lists keyed by `ActionId::id()`. Missing entries inherit the preset.
     /// An empty `Vec` means the user explicitly unbound the action.
     pub(crate) overrides: HashMap<String, Vec<Binding>>,
-    /// One-time migration marker ensuring pre-plugin TV remote users are auto-migrated once.
-    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
-    pub(crate) tv_remote_migrated: bool,
-    /// Legacy pre-plugin fields read for one-time migration and never written back.
-    #[serde(default, skip_serializing)]
-    pub(crate) remote_exclusive: Option<bool>,
-    #[serde(default, skip_serializing)]
-    pub(crate) remote_voice_release: Option<String>,
-    #[serde(default, skip_serializing)]
-    pub(crate) remote_background_mode: Option<String>,
 }
 
 impl Default for KeybindingsConfig {
@@ -106,10 +87,6 @@ impl Default for KeybindingsConfig {
             couch_mode: false,
             arrival_guard_ms: DEFAULT_ARRIVAL_GUARD_MS,
             overrides: HashMap::new(),
-            tv_remote_migrated: false,
-            remote_exclusive: None,
-            remote_voice_release: None,
-            remote_background_mode: None,
         }
     }
 }
@@ -147,36 +124,6 @@ impl KeybindingsConfig {
                 let _ = std::fs::remove_file(&tmp);
             }
         }
-    }
-
-    /// Returns legacy TV Remote settings if this config was actively configured for TV Remote
-    /// prior to the plugin split and has not yet been migrated.
-    pub(crate) fn pending_tv_remote_migration(&self) -> Option<LegacyTvRemoteConfig> {
-        if self.tv_remote_migrated {
-            return None;
-        }
-        let has_preset = self.preset == Preset::Plugin("tv_remote".to_owned());
-        let has_remote_override =
-            self.overrides.values().any(|list| list.iter().any(|b| b.is_plugin_namespace("remote")));
-        let has_non_default_legacy = self.remote_exclusive == Some(false)
-            || self.remote_voice_release.as_deref().is_some_and(|v| v != "confirm")
-            || self.remote_background_mode.as_deref().is_some_and(|v| v != "pause");
-        if has_preset || has_remote_override || has_non_default_legacy {
-            Some(LegacyTvRemoteConfig {
-                exclusive_capture: self.remote_exclusive,
-                voice_release: self.remote_voice_release.clone(),
-                background_mode: self.remote_background_mode.clone(),
-            })
-        } else {
-            None
-        }
-    }
-
-    pub(crate) fn mark_tv_remote_migrated(&mut self) {
-        self.tv_remote_migrated = true;
-        self.remote_exclusive = None;
-        self.remote_voice_release = None;
-        self.remote_background_mode = None;
     }
 
     /// Effective bindings for `action` on `os` (user override if present, otherwise preset default).
@@ -299,7 +246,7 @@ mod tests {
 
     #[test]
     fn persists_overrides_and_prunes_defaults() {
-        let dir = std::env::temp_dir().join(format!("alton-kb-test-{}", std::process::id()));
+        let dir = std::env::temp_dir().join(format!("icebow-kb-test-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         let mut cfg = KeybindingsConfig::default();
         cfg.add_binding(ActionId::CardPrimary, Binding::key("f9"), Os::Windows, false, &[]);
@@ -326,28 +273,5 @@ mod tests {
         assert!(cfg.conflicts(ActionId::CardReject, &Binding::pad(PadButton::East), Os::Windows, &[]).is_empty());
         let conflicts = cfg.conflicts(ActionId::NavSettings, &Binding::key("mod+n"), Os::Windows, &[]);
         assert_eq!(conflicts, vec![ActionId::SessionNew]);
-    }
-
-    #[test]
-    fn detects_legacy_tv_remote_config_for_one_time_migration() {
-        let legacy_json = r#"{
-            "preset": "tv_remote",
-            "remote_exclusive": false,
-            "remote_voice_release": "auto_send",
-            "remote_background_mode": "wake_on_power",
-            "overrides": { "card.primary": ["remote:ok"] }
-        }"#;
-        let mut cfg: KeybindingsConfig = serde_json::from_str(legacy_json).unwrap();
-        let pending = cfg.pending_tv_remote_migration().expect("should detect legacy TV remote config");
-        assert_eq!(pending.exclusive_capture, Some(false));
-        assert_eq!(pending.voice_release.as_deref(), Some("auto_send"));
-        assert_eq!(pending.background_mode.as_deref(), Some("wake_on_power"));
-
-        cfg.mark_tv_remote_migrated();
-        assert!(cfg.pending_tv_remote_migration().is_none());
-        let serialized = serde_json::to_string(&cfg).unwrap();
-        assert!(!serialized.contains("remote_exclusive"));
-        assert!(serialized.contains("\"tv_remote_migrated\":true"));
-        assert!(serialized.contains("\"remote:ok\""));
     }
 }

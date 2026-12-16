@@ -1,0 +1,509 @@
+use std::{
+    collections::{BTreeMap, BTreeSet, HashSet, VecDeque},
+    path::{Path, PathBuf},
+    sync::Mutex,
+    time::{Duration, Instant},
+};
+
+use anyhow::{Context, Result, bail};
+use icebow_proto::{
+    CanvasScope, PluginConfigField, PluginConfigKind, PluginScorecard, PluginToolSpec, encode_plugin_tool_name,
+    valid_plugin_tool_name,
+};
+use serde_json::{Value, json};
+
+const MAX_STORAGE_BYTES: usize = 256 * 1024;
+const KV_FILE: &str = "kv.json";
+const CONFIG_FILE: &str = "config.json";
+const LATENCY_WINDOW: usize = 32;
+const MAX_WAKES_PER_MINUTE: usize = 6;
+const WAKE_WINDOW: Duration = Duration::from_secs(60);
+pub(super) const BREAKER_THRESHOLD: u64 = 5;
+pub(super) const BREAKER_COOLDOWN: Duration = Duration::from_secs(60);
+
+#[derive(Debug, Clone, Copy)]
+pub(super) struct BreakerToken {
+    pub(super) generation: u64,
+    pub(super) half_open_probe: bool,
+}
+
+/// Reversible registration scope, rolling latency percentiles, wake rate budget, and 5-strike
+/// transport circuit breaker owned by a single plugin.
+#[derive(Debug, Default)]
+pub(super) struct EffectScope {
+    declared_tools: Vec<PluginToolSpec>,
+    tools: BTreeMap<String, PluginToolSpec>,
+    canvases: HashSet<(CanvasScope, String)>,
+    hooks: BTreeSet<String>,
+    interceptors: BTreeSet<String>,
+    scorecard: PluginScorecard,
+    latencies: VecDeque<u64>,
+    wake_timestamps: VecDeque<Instant>,
+    breaker_opened_at: Option<Instant>,
+    breaker_gen: u64,
+    probe_in_flight: bool,
+    trouble: String,
+}
+
+#[derive(Debug, Default)]
+pub(super) struct UnwoundEffects {
+    pub(super) canvases: Vec<(CanvasScope, String)>,
+}
+
+impl EffectScope {
+    pub(super) fn seed(&mut self, tools: Vec<PluginToolSpec>, hooks: &[String], interceptors: &[String]) {
+        self.declared_tools = tools.clone();
+        self.tools.clear();
+        for spec in tools {
+            self.tools.insert(spec.name.clone(), spec);
+        }
+        self.hooks = hooks.iter().map(|h| h.trim().to_owned()).filter(|h| !h.is_empty()).collect();
+        self.interceptors = interceptors.iter().map(|i| i.trim().to_owned()).filter(|i| !i.is_empty()).collect();
+        self.reset_breaker();
+        self.trouble.clear();
+    }
+
+    pub(super) fn register_dynamic_tool(
+        &mut self,
+        plugin_id: &str,
+        name: &str,
+        description: String,
+        input_schema: Value,
+        read_only: bool,
+        auto_allow: bool,
+    ) -> Result<PluginToolSpec> {
+        let name = name.trim();
+        if !valid_plugin_tool_name(name) {
+            bail!("Invalid plugin tool name `{name}`.");
+        }
+        let Some(mcp_name) = encode_plugin_tool_name(plugin_id, name) else {
+            bail!("Plugin tool `{name}` exceeds the 64-character MCP name limit.");
+        };
+        let spec = PluginToolSpec {
+            plugin: plugin_id.to_owned(),
+            name: name.to_owned(),
+            mcp_name,
+            description,
+            input_schema,
+            read_only,
+            auto_allow,
+        };
+        self.tools.insert(name.to_owned(), spec.clone());
+        Ok(spec)
+    }
+
+    /// Replaces dynamically discovered tools (e.g. from MCP `tools/list`), removing stale tools
+    /// while keeping any tools explicitly declared in `icebow-plugin.json`.
+    pub(super) fn replace_dynamic_tools(&mut self, dynamic: Vec<PluginToolSpec>) {
+        self.tools.clear();
+        for spec in &self.declared_tools {
+            self.tools.insert(spec.name.clone(), spec.clone());
+        }
+        for spec in dynamic {
+            self.tools.insert(spec.name.clone(), spec);
+        }
+    }
+
+    pub(super) fn track_canvas(&mut self, scope: CanvasScope, id: String) {
+        self.canvases.insert((scope, id));
+    }
+
+    pub(super) fn untrack_canvas(&mut self, scope: &CanvasScope, id: &str) {
+        self.canvases.remove(&(scope.clone(), id.to_owned()));
+    }
+
+    pub(super) fn listens_to(&self, hook: &str) -> bool {
+        self.hooks.contains(hook)
+    }
+
+    pub(super) fn has_any_hooks(&self) -> bool {
+        !self.hooks.is_empty()
+    }
+
+    pub(super) fn intercepts(&self, interceptor: &str) -> bool {
+        self.interceptors.contains(interceptor)
+    }
+
+    pub(super) fn tools(&self) -> Vec<PluginToolSpec> {
+        self.tools.values().cloned().collect()
+    }
+
+    pub(super) fn tool(&self, name: &str) -> Option<&PluginToolSpec> {
+        self.tools.get(name)
+    }
+
+    pub(super) fn tool_names(&self) -> Vec<String> {
+        self.tools.values().map(|t| t.mcp_name.clone()).collect()
+    }
+
+    pub(super) fn canvas_ids(&self) -> Vec<String> {
+        let mut ids: Vec<String> = self
+            .canvases
+            .iter()
+            .map(|(scope, id)| match scope {
+                CanvasScope::Host => id.clone(),
+                CanvasScope::Session { session } => format!("{}:{id}", session.0),
+            })
+            .collect();
+        ids.sort();
+        ids
+    }
+
+    pub(super) fn tracked_canvases(&self) -> HashSet<(CanvasScope, String)> {
+        self.canvases.clone()
+    }
+
+    pub(super) fn hook_names(&self) -> Vec<String> {
+        self.hooks.iter().cloned().collect()
+    }
+
+    pub(super) fn interceptor_names(&self) -> Vec<String> {
+        self.interceptors.iter().cloned().collect()
+    }
+
+    /// Attempts to acquire permission to call the plugin, enforcing single-flight half-open probing
+    /// after `cooldown` expires.
+    pub(super) fn try_acquire_call_with_cooldown(&mut self, cooldown: Duration) -> Option<BreakerToken> {
+        if let Some(opened_at) = self.breaker_opened_at {
+            if opened_at.elapsed() < cooldown || self.probe_in_flight {
+                self.scorecard.breaker_open = true;
+                return None;
+            }
+            self.probe_in_flight = true;
+            return Some(BreakerToken { generation: self.breaker_gen, half_open_probe: true });
+        }
+        Some(BreakerToken { generation: self.breaker_gen, half_open_probe: false })
+    }
+
+    pub(super) fn try_acquire_call(&mut self) -> Option<BreakerToken> {
+        self.try_acquire_call_with_cooldown(BREAKER_COOLDOWN)
+    }
+
+    pub(super) fn abort_call(&mut self, token: BreakerToken) {
+        if token.half_open_probe && token.generation == self.breaker_gen {
+            self.probe_in_flight = false;
+        }
+    }
+
+    pub(super) fn is_breaker_open_now(&self) -> bool {
+        self.breaker_opened_at.is_some_and(|at| at.elapsed() < BREAKER_COOLDOWN || self.probe_in_flight)
+    }
+
+    pub(super) fn reset_breaker(&mut self) {
+        self.breaker_gen = self.breaker_gen.wrapping_add(1);
+        self.breaker_opened_at = None;
+        self.probe_in_flight = false;
+        self.scorecard.consecutive_errors = 0;
+        self.scorecard.breaker_open = false;
+    }
+
+    fn push_latency(&mut self, latency_ms: u64) {
+        if self.latencies.len() >= LATENCY_WINDOW {
+            self.latencies.pop_front();
+        }
+        self.latencies.push_back(latency_ms);
+        let mut sorted: Vec<u64> = self.latencies.iter().copied().collect();
+        sorted.sort_unstable();
+        let n = sorted.len();
+        self.scorecard.last_latency_ms = latency_ms;
+        self.scorecard.p50_latency_ms = sorted[(n - 1) / 2];
+        self.scorecard.p95_latency_ms = sorted[((n - 1) * 95) / 100];
+    }
+
+    pub(super) fn record_ok(&mut self, token: BreakerToken, latency_ms: u64) {
+        self.scorecard.calls_ok += 1;
+        self.push_latency(latency_ms);
+        if token.generation == self.breaker_gen {
+            self.probe_in_flight = false;
+            self.breaker_opened_at = None;
+            self.scorecard.consecutive_errors = 0;
+            self.scorecard.breaker_open = false;
+            self.trouble.clear();
+        }
+    }
+
+    /// Records an ordinary application-level JSON-RPC error or MCP `isError: true` response:
+    /// increments `calls_err` and sets `trouble`, without tripping the transport circuit breaker.
+    pub(super) fn record_app_err(&mut self, token: BreakerToken, latency_ms: u64, err: impl Into<String>) {
+        self.scorecard.calls_err += 1;
+        self.push_latency(latency_ms);
+        self.trouble = err.into();
+        if token.half_open_probe && token.generation == self.breaker_gen {
+            self.probe_in_flight = false;
+            self.breaker_opened_at = None;
+            self.scorecard.consecutive_errors = 0;
+            self.scorecard.breaker_open = false;
+        }
+    }
+
+    /// Records a transport/timeout/crash error, tripping the circuit breaker after 5 consecutive
+    /// strikes (or immediately if a half-open probe fails).
+    pub(super) fn record_transport_err(&mut self, token: BreakerToken, latency_ms: u64, err: impl Into<String>) {
+        self.scorecard.calls_err += 1;
+        self.scorecard.consecutive_errors += 1;
+        self.push_latency(latency_ms);
+        self.trouble = err.into();
+        let probe_failed = token.half_open_probe && token.generation == self.breaker_gen;
+        if probe_failed || self.scorecard.consecutive_errors >= BREAKER_THRESHOLD {
+            self.breaker_gen = self.breaker_gen.wrapping_add(1);
+            self.probe_in_flight = false;
+            self.breaker_opened_at = Some(Instant::now());
+            self.scorecard.breaker_open = true;
+        }
+    }
+
+    pub(super) fn record_hook_ok(&mut self, latency_ms: u64) {
+        self.scorecard.calls_ok += 1;
+        self.push_latency(latency_ms);
+    }
+
+    /// Records an async post-hook error without tripping the synchronous tool/interceptor breaker.
+    pub(super) fn record_hook_err(&mut self, latency_ms: u64, err: impl Into<String>) {
+        self.scorecard.calls_err += 1;
+        self.push_latency(latency_ms);
+        self.trouble = err.into();
+    }
+
+    pub(super) fn record_restart(&mut self) {
+        self.scorecard.restarts += 1;
+    }
+
+    pub(super) fn set_trouble(&mut self, msg: impl Into<String>) {
+        self.trouble = msg.into();
+    }
+
+    pub(super) fn scorecard(&mut self) -> PluginScorecard {
+        self.scorecard.breaker_open = self.is_breaker_open_now();
+        self.scorecard.clone()
+    }
+
+    pub(super) fn trouble(&self) -> &str {
+        &self.trouble
+    }
+
+    /// Enforces a per-plugin sliding-window session wake budget (`MAX_WAKES_PER_MINUTE` per 60s)
+    /// so runaway triggers or pollers cannot spawn unbounded sessions.
+    pub(super) fn try_consume_wake_budget(&mut self, plugin_id: &str) -> Result<()> {
+        let now = Instant::now();
+        while let Some(oldest) = self.wake_timestamps.front() {
+            if now.duration_since(*oldest) >= WAKE_WINDOW {
+                self.wake_timestamps.pop_front();
+            } else {
+                break;
+            }
+        }
+        if self.wake_timestamps.len() >= MAX_WAKES_PER_MINUTE {
+            bail!(
+                "Plugin `{plugin_id}` exceeded the session wake rate limit (max {MAX_WAKES_PER_MINUTE} wakes per minute)."
+            );
+        }
+        self.wake_timestamps.push_back(now);
+        Ok(())
+    }
+
+    /// Atomically clears all tools, hooks, interceptors, and tracked canvases for clean disable/reload.
+    pub(super) fn unwind(&mut self) -> UnwoundEffects {
+        self.declared_tools.clear();
+        self.tools.clear();
+        self.hooks.clear();
+        self.interceptors.clear();
+        self.wake_timestamps.clear();
+        self.reset_breaker();
+        let canvases = std::mem::take(&mut self.canvases).into_iter().collect();
+        UnwoundEffects { canvases }
+    }
+}
+
+/// Isolated per-plugin JSON key-value store (`<ICEBOW_HOME>/plugins/data/<id>/kv.json`).
+/// Keeps plugin persistence completely separate from `icebowd`'s `state.sqlite`.
+pub(super) struct PluginStorage {
+    dir: PathBuf,
+    entries: Mutex<BTreeMap<String, Value>>,
+    config: Mutex<BTreeMap<String, Value>>,
+}
+
+impl PluginStorage {
+    pub(super) fn open(data_root: &Path, plugin_id: &str) -> Result<Self> {
+        let dir = data_root.join(plugin_id);
+        std::fs::create_dir_all(&dir).with_context(|| format!("could not create {}", dir.display()))?;
+        let kv_path = dir.join(KV_FILE);
+        let entries =
+            std::fs::read_to_string(&kv_path).ok().and_then(|raw| serde_json::from_str(&raw).ok()).unwrap_or_default();
+        let cfg_path = dir.join(CONFIG_FILE);
+        let config =
+            std::fs::read_to_string(&cfg_path).ok().and_then(|raw| serde_json::from_str(&raw).ok()).unwrap_or_default();
+        Ok(Self { dir, entries: Mutex::new(entries), config: Mutex::new(config) })
+    }
+
+    pub(super) fn dir(&self) -> &Path {
+        &self.dir
+    }
+
+    pub(super) fn get(&self, key: &str) -> Value {
+        let guard = self.entries.lock().unwrap_or_else(|p| p.into_inner());
+        guard.get(key).cloned().unwrap_or(Value::Null)
+    }
+
+    pub(super) fn list(&self) -> Value {
+        let guard = self.entries.lock().unwrap_or_else(|p| p.into_inner());
+        json!(guard.clone())
+    }
+
+    pub(super) fn set(&self, key: &str, value: Value) -> Result<()> {
+        let key = key.trim();
+        if key.is_empty() || key.len() > 128 {
+            bail!("Storage key must be 1..=128 characters.");
+        }
+        let mut guard = self.entries.lock().unwrap_or_else(|p| p.into_inner());
+        let mut next = guard.clone();
+        if value.is_null() {
+            next.remove(key);
+        } else {
+            next.insert(key.to_owned(), value);
+        }
+        let serialized = serde_json::to_string_pretty(&next)?;
+        if serialized.len() > MAX_STORAGE_BYTES {
+            bail!("Plugin storage limit exceeded ({} KB max).", MAX_STORAGE_BYTES / 1024);
+        }
+        self.write_atomic(&serialized)?;
+        *guard = next;
+        Ok(())
+    }
+
+    pub(super) fn delete(&self, key: &str) -> Result<bool> {
+        let mut guard = self.entries.lock().unwrap_or_else(|p| p.into_inner());
+        let existed = guard.remove(key).is_some();
+        if existed {
+            let serialized = serde_json::to_string_pretty(&*guard)?;
+            self.write_atomic(&serialized)?;
+        }
+        Ok(existed)
+    }
+
+    fn write_atomic(&self, body: &str) -> Result<()> {
+        let dst = self.dir.join(KV_FILE);
+        let tmp = self.dir.join(format!("kv.json.tmp.{}", std::process::id()));
+        std::fs::write(&tmp, format!("{body}\n")).with_context(|| format!("could not write {}", tmp.display()))?;
+        std::fs::rename(&tmp, &dst).with_context(|| format!("could not replace {}", dst.display()))
+    }
+
+    pub(super) fn resolved_config(&self, schema: &[PluginConfigField]) -> BTreeMap<String, Value> {
+        let overrides = self.config.lock().unwrap_or_else(|p| p.into_inner());
+        let mut out = BTreeMap::new();
+        for field in schema {
+            let val = overrides.get(&field.key).cloned().unwrap_or_else(|| default_for_field(field));
+            out.insert(field.key.clone(), val);
+        }
+        out
+    }
+
+    pub(super) fn set_config_value(&self, schema: &[PluginConfigField], key: &str, value: Value) -> Result<()> {
+        let key = key.trim();
+        let Some(field) = schema.iter().find(|f| f.key == key) else {
+            bail!("Unknown config key `{key}`.");
+        };
+        let normalized = validate_config_value(field, value)?;
+        let mut guard = self.config.lock().unwrap_or_else(|p| p.into_inner());
+        let mut next = guard.clone();
+        if normalized.is_null() {
+            next.remove(key);
+        } else {
+            next.insert(key.to_owned(), normalized);
+        }
+        let body = serde_json::to_string_pretty(&next)?;
+        let dst = self.dir.join(CONFIG_FILE);
+        let tmp = self.dir.join(format!("config.json.tmp.{}", std::process::id()));
+        std::fs::write(&tmp, format!("{body}\n")).with_context(|| format!("could not write {}", tmp.display()))?;
+        std::fs::rename(&tmp, &dst).with_context(|| format!("could not replace {}", dst.display()))?;
+        *guard = next;
+        Ok(())
+    }
+}
+
+fn default_for_field(field: &PluginConfigField) -> Value {
+    if !field.default_value.is_null() {
+        return field.default_value.clone();
+    }
+    match field.kind {
+        PluginConfigKind::Boolean => Value::Bool(false),
+        PluginConfigKind::String | PluginConfigKind::Unknown => Value::String(String::new()),
+        PluginConfigKind::Select => Value::String(field.options.first().map(|o| o.value.clone()).unwrap_or_default()),
+    }
+}
+
+fn validate_config_value(field: &PluginConfigField, value: Value) -> Result<Value> {
+    if value.is_null() {
+        return Ok(Value::Null);
+    }
+    match field.kind {
+        PluginConfigKind::Boolean => match value {
+            Value::Bool(b) => Ok(Value::Bool(b)),
+            _ => bail!("Config `{}` expects a boolean.", field.key),
+        },
+        PluginConfigKind::String => match value {
+            Value::String(s) => {
+                if s.len() > 4096 {
+                    bail!("Config `{}` exceeds 4096 characters.", field.key);
+                }
+                Ok(Value::String(s))
+            }
+            _ => bail!("Config `{}` expects a string.", field.key),
+        },
+        PluginConfigKind::Select => {
+            let Some(chosen) = value.as_str() else {
+                bail!("Config `{}` expects a string option value.", field.key);
+            };
+            if !field.options.iter().any(|o| o.value == chosen) {
+                bail!("Config `{}` value `{chosen}` is not a valid option.", field.key);
+            }
+            Ok(Value::String(chosen.to_owned()))
+        }
+        PluginConfigKind::Unknown => bail!("Config `{}` uses an unsupported field kind.", field.key),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn breaker_distinguishes_app_errors_enforces_single_flight_probe_and_guards_late_ok() {
+        let mut scope = EffectScope::default();
+        scope.seed(Vec::new(), &["session.turn.after".into()], &["session.turn.before".into()]);
+
+        // Application errors never trip the breaker:
+        for i in 0..10 {
+            let tok = scope.try_acquire_call().unwrap();
+            scope.record_app_err(tok, 5, format!("user err {i}"));
+        }
+        assert!(!scope.is_breaker_open_now());
+        assert_eq!(scope.scorecard().consecutive_errors, 0);
+
+        // Capture a slow pre-trip call token:
+        let slow_token = scope.try_acquire_call().unwrap();
+
+        // 5 transport errors trip the breaker:
+        for i in 1..=BREAKER_THRESHOLD {
+            let tok = scope.try_acquire_call().unwrap();
+            scope.record_transport_err(tok, 50, format!("crash {i}"));
+        }
+        assert!(scope.is_breaker_open_now());
+
+        // Late completion of `slow_token` must NOT close the tripped breaker:
+        scope.record_ok(slow_token, 100);
+        assert!(scope.is_breaker_open_now());
+
+        // Half-open after cooldown allows ONLY ONE probe through while concurrent callers are rejected:
+        let probe = scope.try_acquire_call_with_cooldown(Duration::ZERO).expect("first half-open probe allowed");
+        assert!(probe.half_open_probe);
+        assert!(
+            scope.try_acquire_call_with_cooldown(Duration::ZERO).is_none(),
+            "second concurrent caller must be blocked while half-open probe is in flight"
+        );
+
+        // Completing the probe closes the breaker:
+        scope.record_ok(probe, 8);
+        assert!(!scope.is_breaker_open_now());
+        assert_eq!(scope.scorecard().consecutive_errors, 0);
+    }
+}

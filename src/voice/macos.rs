@@ -366,7 +366,7 @@ fn begin_external_pcm(
     let send_req = SendRequest(request.clone());
     let tx_level = tx.clone();
 
-    let _ = std::thread::Builder::new().name("alton-voice-pcm".to_owned()).spawn(move || {
+    let _ = std::thread::Builder::new().name("icebow-voice-pcm".to_owned()).spawn(move || {
         let Some(fmt_cls) = AnyClass::get(c"AVAudioFormat") else { return };
         let Some(buf_cls) = AnyClass::get(c"AVAudioPCMBuffer") else { return };
         let format: Option<Retained<AnyObject>> = unsafe {

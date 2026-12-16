@@ -112,7 +112,7 @@ func TestWatchLoopDoesNotForceInteractiveLoginDuringNoStateStartup(t *testing.T)
 	node.bgWG.Add(1)
 	go func() {
 		defer node.bgWG.Done()
-		node.watchLoop(ctx, gen, fc, Config{Hostname: "alton-mac"})
+		node.watchLoop(ctx, gen, fc, Config{Hostname: "icebow-mac"})
 	}()
 
 	// Simulate LocalBackend startup with persisted credentials: NoState -> Starting -> Running.
@@ -134,13 +134,13 @@ func TestWatchLoopDoesNotForceInteractiveLoginDuringNoStateStartup(t *testing.T)
 		BackendState: "Running",
 		Self: &ipnstate.PeerStatus{
 			TailscaleIPs: []netip.Addr{netip.MustParseAddr("100.64.0.10")},
-			DNSName:      "alton-mac.tail1234.ts.net.",
+			DNSName:      "icebow-mac.tail1234.ts.net.",
 		},
 	})
 	fc.events <- ipn.Notify{State: statePtr(ipn.Running)}
 
 	running := waitForStatus(t, updates, func(s StatusSnapshot) bool { return s.State == "running" })
-	if len(running.IPs) != 1 || running.IPs[0] != "100.64.0.10" || running.DNSName != "alton-mac.tail1234.ts.net" {
+	if len(running.IPs) != 1 || running.IPs[0] != "100.64.0.10" || running.DNSName != "icebow-mac.tail1234.ts.net" {
 		t.Fatalf("unexpected running snapshot: %+v", running)
 	}
 
@@ -169,7 +169,7 @@ func TestWatchLoopKicksInteractiveLoginOncePerNeedsLoginEpisode(t *testing.T) {
 	node.bgWG.Add(1)
 	go func() {
 		defer node.bgWG.Done()
-		node.watchLoop(ctx, gen, fc, Config{Hostname: "alton-ios"})
+		node.watchLoop(ctx, gen, fc, Config{Hostname: "icebow-ios"})
 	}()
 
 	// Initial NoState must not kick interactive login.
@@ -236,12 +236,12 @@ func TestWatchLoopSkipsInteractiveLoginWhenAuthURLPresentOrAuthKeySet(t *testing
 	}{
 		{
 			name:   "existing_auth_url",
-			cfg:    Config{Hostname: "alton-mac"},
+			cfg:    Config{Hostname: "icebow-mac"},
 			status: &ipnstate.Status{BackendState: "NeedsLogin", AuthURL: "https://login.tailscale.com/a/already"},
 		},
 		{
 			name:   "auth_key_configured",
-			cfg:    Config{Hostname: "alton-mac", AuthKey: "tskey-auth-test"},
+			cfg:    Config{Hostname: "icebow-mac", AuthKey: "tskey-auth-test"},
 			status: &ipnstate.Status{BackendState: "NeedsLogin"},
 		},
 	}
@@ -384,7 +384,7 @@ func TestResolveTailnetPeerIPFromStatusRequiresRunningBackend(t *testing.T) {
 		BackendState: "Running",
 		Peer: map[key.NodePublic]*ipnstate.PeerStatus{
 			peerKey: {
-				DNSName:      "alton-rockymac.tail1234.ts.net.",
+				DNSName:      "icebow-rockymac.tail1234.ts.net.",
 				TailscaleIPs: []netip.Addr{peerIP},
 			},
 		},
@@ -393,7 +393,7 @@ func TestResolveTailnetPeerIPFromStatusRequiresRunningBackend(t *testing.T) {
 	if err != nil || gotIP != peerIP {
 		t.Fatalf("resolve by IP: got (%v, %v), want (%v, nil)", gotIP, err, peerIP)
 	}
-	gotDNS, err := resolveTailnetPeerIPFromStatus(running, "alton-rockymac.tail1234.ts.net")
+	gotDNS, err := resolveTailnetPeerIPFromStatus(running, "icebow-rockymac.tail1234.ts.net")
 	if err != nil || gotDNS != peerIP {
 		t.Fatalf("resolve by DNS: got (%v, %v), want (%v, nil)", gotDNS, err, peerIP)
 	}

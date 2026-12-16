@@ -4,7 +4,7 @@
 
 use std::time::Duration;
 
-use alton_proto::{StepDetail, StepStatus};
+use icebow_proto::{StepDetail, StepStatus};
 use nsh_base::theme;
 use nsh_core::prelude::*;
 
@@ -604,7 +604,7 @@ pub(super) fn subagents_card(
 
 #[cfg(test)]
 mod tests {
-    use alton_proto::StepSubagent;
+    use icebow_proto::StepSubagent;
 
     use super::*;
     use crate::timeline::Folds;

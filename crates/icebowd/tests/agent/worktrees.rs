@@ -1,0 +1,624 @@
+//! Worktree creation, branch tracking, turn diffs/patches, and settling/archiving cleanup.
+
+use super::*;
+
+fn git(folder: &std::path::Path, args: &[&str]) -> String {
+    let done = std::process::Command::new("git")
+        .arg("-C")
+        .arg(folder)
+        .args(["-c", "user.name=Ada", "-c", "user.email=ada@example.com", "-c", "init.defaultBranch=main"])
+        .args(args)
+        .output()
+        .unwrap();
+    assert!(done.status.success(), "git {args:?}: {}", String::from_utf8_lossy(&done.stderr));
+    String::from_utf8_lossy(&done.stdout).trim().to_owned()
+}
+
+#[test]
+fn a_session_in_a_worktree_leaves_the_folder_alone_and_its_worktree_goes_once_settled() {
+    let home = home("worktree");
+    let _host = host_with_agent(&home);
+    let (device, updates) = device(&home);
+    connected(&updates);
+    let repo = home.join("code/tide-tables");
+    std::fs::create_dir_all(&repo).unwrap();
+    let repo = real(&repo);
+    git(&repo, &["init", "--quiet"]);
+    std::fs::write(
+        repo.join("tides.csv"),
+        "day,high
+mon,04:12
+tue,05:03
+",
+    )
+    .unwrap();
+    git(&repo, &["add", "--all"]);
+    git(&repo, &["commit", "--quiet", "-m", "first"]);
+    device.add_project(repo.to_str().unwrap());
+    let project = projects_when(&updates, |projects| projects.len() == 1).remove(0);
+    assert_eq!(project.branch.as_deref(), Some("main"));
+
+    let apart = icebow_proto::Saying {
+        text: "Please note it".into(),
+        projects: vec![project.id.clone()],
+        branching: Some(icebow_proto::Branching::New { from: icebow_proto::Base::Current }),
+        ..icebow_proto::Saying::default()
+    };
+    assert!(device.ask(Call::Send(apart)));
+    let session = started(&updates);
+    let done = ended(&updates, &session, SessionState::Done);
+    assert_eq!(done.projects, ["tide-tables"]);
+    assert_eq!(done.worktree_branch, Some(session.0.clone()));
+    let tree = home.join("worktrees").join(&session.0).join("tide-tables");
+    assert!(tree.join("notes.txt").is_file(), "the agent worked in the worktree");
+    assert_eq!(git(&repo, &["status", "--porcelain"]), "", "the folder itself is as it was");
+    let branch = session.0.clone();
+    git(&tree, &["add", "--all"]);
+    git(&tree, &["commit", "--quiet", "-m", "note it"]);
+    let remote = home.join("upstream.git");
+    git(&home, &["init", "--bare", remote.to_str().unwrap()]);
+    git(&tree, &["remote", "add", "origin", remote.to_str().unwrap()]);
+    git(&tree, &["push", "--set-upstream", "origin", &branch]);
+
+    assert!(device.settle(&session));
+    common::eventually(|| (!tree.exists()).then_some(()));
+    assert_eq!(git(&repo, &["branch", "--list", &branch]), branch, "work not yet in main keeps its branch");
+    let patched = common::eventually(|| {
+        assert!(device.does(Call::Patch {
+            session: session.clone(),
+            turn: None,
+            all_turns: false,
+            project: None,
+            file: None,
+        }));
+        let patched = until(&updates, |update| match update {
+            Update::Patched(patched) if patched.session == session => Some(patched.clone()),
+            _ => None,
+        });
+        patched.projects.into_iter().next()
+    });
+    assert!(patched.text.contains("+++ b/notes.txt"), "the changes are still there to read: {}", patched.text);
+
+    assert!(device.send("What is in here?", &[], Some(&session), None));
+    ended(&updates, &session, SessionState::Running);
+    ended(&updates, &session, SessionState::Done);
+    assert!(tree.join("notes.txt").is_file(), "going on brings the worktree back on its branch");
+}
+
+#[test]
+fn a_new_session_starts_before_its_worktree_is_made_and_its_agent_works_there_once_it_is() {
+    let home = home("worktree-gated");
+    let _host = host_with_agent(&home);
+    let (device, updates) = device(&home);
+    connected(&updates);
+    let repo = home.join("code/tide-tables");
+    std::fs::create_dir_all(&repo).unwrap();
+    let repo = real(&repo);
+    git(&repo, &["init", "--quiet"]);
+    // The worktree's setup hook waits for the gate, so the worktree is not made until the test says.
+    let gate = home.join("gate").to_string_lossy().replace('\\', "/");
+    #[cfg(unix)]
+    let wait = format!("i=0; while [ ! -f '{gate}' ] && [ $i -lt 600 ]; do sleep 0.05; i=$((i+1)); done");
+    #[cfg(windows)]
+    let wait = format!(
+        "powershell -NoProfile -Command for($i=0; $i -lt 600 -and -not(Test-Path '{gate}'); $i++){{Start-Sleep -Milliseconds 50}}"
+    );
+    let config = serde_json::json!({ "worktree": { "setup": [wait] } });
+    std::fs::write(repo.join("icebow.json"), config.to_string()).unwrap();
+    git(&repo, &["add", "--all"]);
+    git(&repo, &["commit", "--quiet", "-m", "first"]);
+    device.add_project(repo.to_str().unwrap());
+    let project = projects_when(&updates, |projects| projects.len() == 1).remove(0);
+
+    let apart = icebow_proto::Saying {
+        text: "Please note it".into(),
+        projects: vec![project.id.clone()],
+        branching: Some(icebow_proto::Branching::New { from: icebow_proto::Base::Current }),
+        ..icebow_proto::Saying::default()
+    };
+    assert!(device.ask(Call::Send(apart)));
+    let session = started(&updates);
+    let busy = until(&updates, |update| match update {
+        Update::Busy { session: of, text: Some(text) } if *of == session => Some(text.clone()),
+        _ => None,
+    });
+    assert_eq!(busy, "Preparing worktree\u{2026}");
+    let tree = home.join("worktrees").join(&session.0).join("tide-tables");
+    assert!(!tree.join("notes.txt").exists(), "the agent waits for its worktree");
+
+    std::fs::write(home.join("gate"), "").unwrap();
+    let done = ended(&updates, &session, SessionState::Done);
+    assert_eq!(done.worktree_branch, Some(session.0.clone()));
+    assert!(tree.join("notes.txt").is_file(), "the agent worked in the worktree");
+    assert_eq!(git(&repo, &["status", "--porcelain"]), "", "the folder itself is as it was");
+}
+
+#[test]
+fn a_settled_session_whose_branch_is_all_in_the_trunk_goes_on_in_the_folder_itself() {
+    let home = home("in-place");
+    let _host = host_with_agent(&home);
+    let (device, updates) = device(&home);
+    connected(&updates);
+    let repo = home.join("code/tide-tables");
+    std::fs::create_dir_all(&repo).unwrap();
+    let repo = real(&repo);
+    git(&repo, &["init", "--quiet"]);
+    git(&repo, &["commit", "--quiet", "--allow-empty", "-m", "first"]);
+    device.add_project(repo.to_str().unwrap());
+    let project = projects_when(&updates, |projects| projects.len() == 1).remove(0);
+
+    let apart = icebow_proto::Saying {
+        text: "Look around".into(),
+        projects: vec![project.id.clone()],
+        branching: Some(icebow_proto::Branching::New { from: icebow_proto::Base::Current }),
+        ..icebow_proto::Saying::default()
+    };
+    assert!(device.ask(Call::Send(apart)));
+    let session = started(&updates);
+    let branch = session.0.clone();
+    assert_eq!(ended(&updates, &session, SessionState::Done).worktree_branch.as_deref(), Some(branch.as_str()));
+    let tree = home.join("worktrees").join(&session.0).join("tide-tables");
+    assert!(tree.is_dir());
+
+    assert!(device.settle(&session));
+    common::eventually(|| (!tree.exists()).then_some(()));
+    common::eventually(|| git(&repo, &["branch", "--list", &branch]).is_empty().then_some(()));
+    assert!(device.send("What is in here?", &[], Some(&session), None));
+    ended(&updates, &session, SessionState::Running);
+    assert_eq!(ended(&updates, &session, SessionState::Done).worktree_branch, None);
+    assert!(!tree.exists(), "going on makes no worktree again");
+    assert_eq!(git(&repo, &["branch", "--list", &branch]), "", "nor its branch");
+}
+
+#[test]
+fn a_branch_renamed_in_a_sessions_worktree_is_the_sessions_and_goes_by_its_new_name_once_settled() {
+    let home = home("renamed");
+    let _host = host_with_agent(&home);
+    let (device, updates) = device(&home);
+    connected(&updates);
+    let repo = home.join("code/tide-tables");
+    std::fs::create_dir_all(&repo).unwrap();
+    let repo = real(&repo);
+    git(&repo, &["init", "--quiet"]);
+    git(&repo, &["commit", "--quiet", "--allow-empty", "-m", "first"]);
+    device.add_project(repo.to_str().unwrap());
+    let project = projects_when(&updates, |projects| projects.len() == 1).remove(0);
+
+    let apart = icebow_proto::Saying {
+        text: "Look around".into(),
+        projects: vec![project.id.clone()],
+        branching: Some(icebow_proto::Branching::New { from: icebow_proto::Base::Current }),
+        ..icebow_proto::Saying::default()
+    };
+    assert!(device.ask(Call::Send(apart)));
+    let session = started(&updates);
+    let made = session.0.clone();
+    assert_eq!(ended(&updates, &session, SessionState::Done).worktree_branch.as_deref(), Some(made.as_str()));
+    let tree = home.join("worktrees").join(&session.0).join("tide-tables");
+
+    git(&tree, &["branch", "--move", "tide-fix"]);
+    sessions_when(&updates, |sessions| {
+        sessions.iter().any(|known| known.id == session && known.worktree_branch.as_deref() == Some("tide-fix"))
+    });
+
+    assert!(device.settle(&session));
+    common::eventually(|| (!tree.exists()).then_some(()));
+    common::eventually(|| git(&repo, &["branch", "--list", "tide-fix"]).is_empty().then_some(()));
+    assert_eq!(git(&repo, &["branch", "--list", &made]), "", "the name it was made with is not made again");
+}
+
+#[test]
+fn a_session_carries_on_a_branch_there_already_in_a_folder_of_its_own_and_leaves_it_once_settled() {
+    let home = home("carried");
+    let _host = host_with_agent(&home);
+    let (device, updates) = device(&home);
+    connected(&updates);
+    let repo = home.join("code/tide-tables");
+    std::fs::create_dir_all(&repo).unwrap();
+    let repo = real(&repo);
+    git(&repo, &["init", "--quiet"]);
+    git(&repo, &["commit", "--quiet", "--allow-empty", "-m", "first"]);
+    git(&repo, &["branch", "tide-fix"]);
+    device.add_project(repo.to_str().unwrap());
+    let project = projects_when(&updates, |projects| projects.len() == 1).remove(0);
+
+    let carried = icebow_proto::Saying {
+        text: "Look around".into(),
+        projects: vec![project.id.clone()],
+        branching: Some(icebow_proto::Branching::Existing { branch: "tide-fix".into() }),
+        ..icebow_proto::Saying::default()
+    };
+    assert!(device.ask(Call::Send(carried)));
+    let session = started(&updates);
+    assert_eq!(ended(&updates, &session, SessionState::Done).worktree_branch.as_deref(), Some("tide-fix"));
+    let tree = home.join("worktrees").join(&session.0).join("tide-tables");
+    assert_eq!(git(&tree, &["branch", "--show-current"]), "tide-fix");
+    assert_eq!(git(&repo, &["branch", "--show-current"]), "main", "the folder itself stays on main");
+
+    assert!(device.settle(&session));
+    common::eventually(|| (!tree.exists()).then_some(()));
+    let kept = git(&repo, &["branch", "--list", "tide-fix"]);
+    assert_eq!(kept, "tide-fix", "all of it is in main, and it stays: the person chose it");
+}
+
+#[test]
+fn a_same_repo_pr_works_when_its_branch_is_checked_out_and_worktree_errors_keep_their_cause() {
+    let home = home("pr-checked-out");
+    let _host = host_with_agent(&home);
+    let (device, updates) = device(&home);
+    connected(&updates);
+    let repo = home.join("code/tide-tables");
+    std::fs::create_dir_all(&repo).unwrap();
+    let repo = real(&repo);
+    git(&repo, &["init", "--quiet"]);
+    git(&repo, &["commit", "--quiet", "--allow-empty", "-m", "first"]);
+    git(&repo, &["switch", "--quiet", "-c", "tide-fix"]);
+    git(&repo, &["commit", "--quiet", "--allow-empty", "-m", "pr commit"]);
+    let pr_sha = git(&repo, &["rev-parse", "HEAD"]);
+    device.add_project(repo.to_str().unwrap());
+    let project = projects_when(&updates, |projects| projects.len() == 1).remove(0);
+
+    // Explicitly asking for an already-checked-out branch surfaces git's underlying cause over RPC.
+    let conflict = icebow_proto::Saying {
+        text: "Conflict".into(),
+        projects: vec![project.id.clone()],
+        branching: Some(icebow_proto::Branching::Existing { branch: "tide-fix".into() }),
+        ..icebow_proto::Saying::default()
+    };
+    let said = device.say(Call::Send(conflict)).unwrap();
+    let (heard, why) = fate(&updates);
+    assert_eq!(heard, said);
+    let why = why.expect("checked-out branch conflict should be refused");
+    assert!(why.contains("could not make a worktree"), "{why}");
+    assert!(why.contains("already used by worktree"), "RPC error should preserve git cause: {why}");
+
+    // A same-repo PR on that same already-checked-out branch falls back to a detached worktree.
+    let pr_review = icebow_proto::Saying {
+        text: "Review PR #93".into(),
+        projects: vec![project.id.clone()],
+        branching: Some(icebow_proto::Branching::PullRequest { number: 93, branch: "tide-fix".into(), fork: false }),
+        ..icebow_proto::Saying::default()
+    };
+    let pr_said = device.say(Call::Send(pr_review)).unwrap();
+    assert_eq!(fate(&updates), (pr_said, None));
+    let session = started(&updates);
+    let done = ended(&updates, &session, SessionState::Done);
+    assert_eq!(done.worktree_branch.as_deref(), Some("tide-fix"));
+    let tree = home.join("worktrees").join(&session.0).join("tide-tables");
+    assert_eq!(git(&tree, &["rev-parse", "HEAD"]), pr_sha);
+    assert_eq!(git(&tree, &["branch", "--show-current"]), "", "falls back to detached HEAD");
+    assert_eq!(git(&repo, &["branch", "--show-current"]), "tide-fix", "main checkout is untouched");
+}
+
+#[test]
+fn a_branch_switched_in_a_project_is_told_to_every_device() {
+    let home = home("switched");
+    let _host = host(&home, 5);
+    let (device, updates) = device(&home);
+    connected(&updates);
+    let repo = home.join("code/tide-tables");
+    std::fs::create_dir_all(&repo).unwrap();
+    let repo = real(&repo);
+    git(&repo, &["init", "--quiet"]);
+    git(&repo, &["commit", "--quiet", "--allow-empty", "-m", "first"]);
+    device.add_project(repo.to_str().unwrap());
+    let on = |branch: &'static str| {
+        move |projects: &[Project]| projects.first().is_some_and(|project| project.branch.as_deref() == Some(branch))
+    };
+    projects_when(&updates, on("main"));
+    git(&repo, &["switch", "--quiet", "-c", "tide-fix"]);
+    projects_when(&updates, on("tide-fix"));
+}
+
+#[test]
+fn what_a_turn_changed_shows_while_it_still_works() {
+    let home = home("changes-while-working");
+    let _host = host_with_agent(&home);
+    let (device, updates) = device(&home);
+    connected(&updates);
+    let repo = home.join("code/tide-tables");
+    std::fs::create_dir_all(&repo).unwrap();
+    let repo = real(&repo);
+    git(&repo, &["init", "--quiet"]);
+    git(&repo, &["commit", "--quiet", "--allow-empty", "-m", "first"]);
+    device.add_project(repo.to_str().unwrap());
+    let project = projects_when(&updates, |projects| projects.len() == 1).remove(0);
+
+    device.send("Please note it slowly", std::slice::from_ref(&project.id), None, None);
+    let session = started(&updates);
+    let changed =
+        sessions_when(&updates, |sessions| sessions.iter().any(|known| known.id == session && known.changes.is_some()));
+    let known = changed.into_iter().find(|known| known.id == session).unwrap();
+    assert_eq!(known.state, SessionState::Running, "the changes show before the turn ends");
+    let changes = known.changes.unwrap();
+    assert_eq!((changes.turn, changes.files), (1, 1));
+    device.stop(&session);
+    ended(&updates, &session, SessionState::Stopped);
+}
+
+#[test]
+fn what_a_turn_changed_is_the_sessions_changes_and_the_host_serves_them() {
+    let home = home("changes");
+    let _host = host_with_agent(&home);
+    let (device, updates) = device(&home);
+    connected(&updates);
+    let repo = home.join("code/tide-tables");
+    std::fs::create_dir_all(&repo).unwrap();
+    let repo = real(&repo);
+    git(&repo, &["init", "--quiet"]);
+    std::fs::write(repo.join("tides.csv"), "day,high\nmon,04:12\ntue,05:03\n").unwrap();
+    git(&repo, &["add", "--all"]);
+    git(&repo, &["commit", "--quiet", "-m", "first"]);
+    std::fs::write(repo.join("mine.txt"), "the person's own, from before\n").unwrap();
+    device.add_project(repo.to_str().unwrap());
+    let project = projects_when(&updates, |projects| projects.len() == 1).remove(0);
+
+    assert!(device.does(Call::Send(icebow_proto::Saying {
+        text: "What is in here?".into(),
+        projects: vec![project.id.clone()],
+        branching: Some(icebow_proto::Branching::Here),
+        ..icebow_proto::Saying::default()
+    })));
+    let session = started(&updates);
+    assert_eq!(ended(&updates, &session, SessionState::Done).changes, None);
+    device.open_changes(&session);
+    assert_eq!(refused(&updates), "That session has changed no files.");
+
+    assert!(device.send("Please note it", &[], Some(&session), None));
+    let changed =
+        sessions_when(&updates, |sessions| sessions.iter().any(|known| known.id == session && known.changes.is_some()));
+    let changes = changed.into_iter().find(|known| known.id == session).unwrap().changes.unwrap();
+    assert_eq!((changes.turn, changes.files, changes.projects), (2, 2, vec!["tide-tables".to_owned()]));
+    ended(&updates, &session, SessionState::Done);
+    assert_eq!(git(&repo, &["log", "--oneline"]).lines().count(), 1);
+    assert_eq!(git(&repo, &["status", "--porcelain"]), "M tides.csv\n?? mine.txt\n?? notes.txt");
+    assert_eq!(git(&repo, &["for-each-ref", "--format=%(refname)", "refs/icebow"]).lines().count(), 4);
+
+    assert!(device.does(Call::Patch {
+        session: session.clone(),
+        turn: None,
+        all_turns: false,
+        project: None,
+        file: None,
+    }));
+    let patched = until(&updates, |update| match update {
+        Update::Patched(patched) if patched.session == session => Some(patched.clone()),
+        _ => None,
+    });
+    assert_eq!((patched.turn, patched.turns.iter().map(|turn| turn.turn).collect::<Vec<_>>()), (2, vec![2]));
+    let place = &patched.projects[0];
+    assert_eq!((place.name.as_str(), place.cut), ("tide-tables", false));
+    assert_eq!(place.files.len(), 2);
+    assert!(place.text.contains("diff --git a/tides.csv b/tides.csv"), "{}", place.text);
+    assert!(place.text.contains("+++ b/notes.txt"), "{}", place.text);
+    assert!(!place.text.contains("mine.txt"), "what was there before the turn is not its change");
+
+    assert!(device.does(Call::Patch {
+        session: session.clone(),
+        turn: Some(2),
+        all_turns: false,
+        project: Some(place.at),
+        file: Some("tides.csv".into()),
+    }));
+    let single = until(&updates, |update| match update {
+        Update::Patched(patched)
+            if patched.session == session && patched.projects[0].file.as_deref() == Some("tides.csv") =>
+        {
+            Some(patched.clone())
+        }
+        _ => None,
+    });
+    assert!(single.projects[0].text.contains("diff --git a/tides.csv b/tides.csv"));
+    assert!(!single.projects[0].text.contains("notes.txt"), "single-file diff includes only the selected file");
+    assert_eq!(single.projects[0].files.len(), 2, "file list stays complete while viewing a single file");
+
+    device.open_changes(&session);
+    let (openers, opener) = until(&updates, |update| match update {
+        Update::Opened { session: of, openers, opener } if *of == session => Some((openers.clone(), opener.clone())),
+        _ => None,
+    });
+    let offered: Vec<_> = openers.iter().map(|opener| (opener.id.as_str(), opener.name.as_str())).collect();
+    assert_eq!((offered, opener), (vec![("quill", "Quill")], None));
+
+    let opened = || std::fs::read_to_string(home.join("opened.txt")).unwrap_or_default();
+    assert!(device.does(icebow_proto::Call::OpenIn { session: session.clone(), opener: "quill".into() }));
+    let asked = common::eventually(|| Some(opened()).filter(|asked| asked.lines().count() >= 4));
+    let lines: Vec<&str> = asked.lines().collect();
+    assert_eq!(lines[..2], [repo.to_str().unwrap(), "--goto"]);
+    assert_eq!(lines[2], format!("{}:1", repo.join("notes.txt").display()));
+    assert_eq!(lines[3], format!("{}:3", repo.join("tides.csv").display()));
+    device.open_changes(&session);
+    let chosen = until(&updates, |update| match update {
+        Update::Opened { opener, .. } => Some(opener.clone()),
+        _ => None,
+    });
+    assert_eq!(chosen.as_deref(), Some("quill"));
+    device.does(icebow_proto::Call::OpenIn { session: session.clone(), opener: "typewriter".into() });
+    assert_eq!(refused(&updates), "This host cannot open things there.");
+
+    assert!(device.send("And note it again", &[], Some(&session), None));
+    let later = sessions_when(&updates, |sessions| {
+        sessions
+            .iter()
+            .any(|known| known.id == session && known.changes.as_ref().is_some_and(|changes| changes.turn == 3))
+    });
+    assert_eq!(later.into_iter().find(|known| known.id == session).unwrap().changes.unwrap().files, 2);
+    ended(&updates, &session, SessionState::Done);
+    assert!(device.does(Call::Patch {
+        session: session.clone(),
+        turn: None,
+        all_turns: false,
+        project: None,
+        file: None,
+    }));
+    let latest = until(&updates, |update| match update {
+        Update::Patched(patched) if patched.session == session && patched.turn == 3 => Some(patched.clone()),
+        _ => None,
+    });
+    let said: Vec<_> = latest.turns.iter().map(|turn| turn.said.as_str()).collect();
+    assert_eq!(said, ["And note it again", "Please note it"]);
+
+    assert!(device.does(Call::Patch {
+        session: session.clone(),
+        turn: None,
+        all_turns: true,
+        project: None,
+        file: None,
+    }));
+    let cumulative = until(&updates, |update| match update {
+        Update::Patched(patched) if patched.session == session && patched.all_turns => Some(patched.clone()),
+        _ => None,
+    });
+    assert!(cumulative.all_turns);
+    assert_eq!(cumulative.projects[0].files.len(), 2);
+}
+
+#[test]
+fn archiving_an_unsettled_session_removes_its_worktree_and_a_settled_branch_goes_once_merged_later() {
+    let home = home("worktree-later");
+    let _host = host_with_agent(&home);
+    let (device, updates) = device(&home);
+    connected(&updates);
+    let (remote, repo) = (home.join("upstream.git"), home.join("code/tide-tables"));
+    std::fs::create_dir_all(&repo).unwrap();
+    let repo = real(&repo);
+    git(&home, &["init", "--quiet", "--bare", remote.to_str().unwrap()]);
+    git(&repo, &["init", "--quiet"]);
+    std::fs::write(repo.join("tides.csv"), "day,high\nmon,04:12\n").unwrap();
+    git(&repo, &["add", "--all"]);
+    git(&repo, &["commit", "--quiet", "-m", "first"]);
+    git(&repo, &["remote", "add", "origin", remote.to_str().unwrap()]);
+    git(&repo, &["push", "--quiet", "-u", "origin", "main"]);
+    device.add_project(repo.to_str().unwrap());
+    let project = projects_when(&updates, |projects| projects.len() == 1).remove(0);
+
+    // 1. Archiving an unsettled worktree session removes its worktree directory.
+    let first = icebow_proto::Saying {
+        text: "Please note it".into(),
+        projects: vec![project.id.clone()],
+        branching: Some(icebow_proto::Branching::New { from: icebow_proto::Base::Current }),
+        ..icebow_proto::Saying::default()
+    };
+    assert!(device.ask(Call::Send(first)));
+    let s1 = started(&updates);
+    ended(&updates, &s1, SessionState::Done);
+    let tree1 = home.join("worktrees").join(&s1.0).join("tide-tables");
+    git(&tree1, &["add", "--all"]);
+    git(&tree1, &["commit", "--quiet", "-m", "note 1"]);
+    assert!(device.does(Call::Archive { session: s1.clone(), archived: true }));
+    common::eventually(|| (!tree1.exists()).then_some(()));
+
+    // 2. Settling a session before its branch merges removes the worktree now and deletes the
+    //    branch later once it lands, fast-forwarding local `main` to `origin/main`.
+    let second = icebow_proto::Saying {
+        text: "Please note it".into(),
+        projects: vec![project.id.clone()],
+        branching: Some(icebow_proto::Branching::New { from: icebow_proto::Base::Current }),
+        ..icebow_proto::Saying::default()
+    };
+    assert!(device.ask(Call::Send(second)));
+    let s2 = started(&updates);
+    ended(&updates, &s2, SessionState::Done);
+    let tree2 = home.join("worktrees").join(&s2.0).join("tide-tables");
+    let branch2 = s2.0.clone();
+    git(&tree2, &["add", "--all"]);
+    git(&tree2, &["commit", "--quiet", "-m", "note 2"]);
+    let head2 = git(&tree2, &["rev-parse", "HEAD"]);
+
+    assert!(device.settle(&s2));
+    common::eventually(|| (!tree2.exists()).then_some(()));
+    assert_eq!(git(&repo, &["branch", "--list", &branch2]), branch2, "unmerged branch stays at first");
+
+    // Push `branch2`'s commit to `origin/main` (as when merged upstream while local `main` lags).
+    git(&repo, &["push", "--quiet", "origin", &format!("{head2}:refs/heads/main")]);
+    git(&repo, &["update-ref", "refs/remotes/origin/main", &head2]);
+    assert!(device.settle(&s2));
+    common::eventually(|| git(&repo, &["branch", "--list", &branch2]).is_empty().then_some(()));
+    common::eventually(|| (git(&repo, &["rev-parse", "HEAD"]) == head2).then_some(()));
+}
+
+#[test]
+fn switching_branches_in_a_worktree_to_create_new_prs_cleans_up_worktree_and_branches_on_settle() {
+    let home = home("switched-multi-pr-tidy");
+    let _host = host_with_agent(&home);
+    let (device, updates) = device(&home);
+    connected(&updates);
+    let repo = home.join("code/tide-tables");
+    std::fs::create_dir_all(&repo).unwrap();
+    let repo = real(&repo);
+    git(&repo, &["init", "--quiet"]);
+    std::fs::write(repo.join("tides.csv"), "mon,04:12\n").unwrap();
+    git(&repo, &["add", "--all"]);
+    git(&repo, &["commit", "--quiet", "-m", "first"]);
+    let remote = home.join("origin.git");
+    git(&home, &["init", "--bare", "--quiet", remote.to_str().unwrap()]);
+    git(&repo, &["remote", "add", "origin", remote.to_str().unwrap()]);
+    git(&repo, &["push", "--quiet", "-u", "origin", "main"]);
+    device.add_project(repo.to_str().unwrap());
+    let project = projects_when(&updates, |projects| projects.len() == 1).remove(0);
+
+    let apart = icebow_proto::Saying {
+        text: "Please note it".into(),
+        projects: vec![project.id.clone()],
+        branching: Some(icebow_proto::Branching::New { from: icebow_proto::Base::Trunk }),
+        ..icebow_proto::Saying::default()
+    };
+    assert!(device.ask(Call::Send(apart)));
+    let session = started(&updates);
+    ended(&updates, &session, SessionState::Done);
+    let original_branch = session.0.clone();
+    let tree = home.join("worktrees").join(&session.0).join("tide-tables");
+
+    // First PR commit on the initial session branch.
+    git(&tree, &["add", "--all"]);
+    git(&tree, &["commit", "--quiet", "-m", "first PR"]);
+    let head_first = git(&tree, &["rev-parse", "HEAD"]);
+    assert!(device.does(Call::GitHubLink {
+        session: session.clone(),
+        link: icebow_proto::GitHubLink {
+            kind: icebow_proto::GitHubKind::PullRequest,
+            number: 388,
+            title: "First PR".into(),
+            url: "https://github.com/ada/tide-tables/pull/388".into(),
+            state: "merged".into(),
+            repo: String::new(),
+            head_sha: Some(head_first.clone()),
+            draft: false,
+        },
+    }));
+
+    // Switch through detached/origin/main to a brand-new branch for a second PR, and settle right
+    // away (even before the background branch poller ticks) with a disposable lockfile present.
+    git(&tree, &["checkout", "--quiet", "--detach", "origin/main"]);
+    git(&tree, &["switch", "--quiet", "-c", "layerfs-plugin"]);
+    std::fs::write(tree.join("plugin.txt"), "layerfs\n").unwrap();
+    git(&tree, &["add", "plugin.txt"]);
+    git(&tree, &["commit", "--quiet", "-m", "second PR"]);
+    let head_second = git(&tree, &["rev-parse", "HEAD"]);
+    std::fs::write(tree.join("Cargo.lock"), "disposable\n").unwrap();
+    assert!(device.does(Call::GitHubLink {
+        session: session.clone(),
+        link: icebow_proto::GitHubLink {
+            kind: icebow_proto::GitHubKind::PullRequest,
+            number: 391,
+            title: "Second PR".into(),
+            url: "https://github.com/ada/tide-tables/pull/391".into(),
+            state: "merged".into(),
+            repo: String::new(),
+            head_sha: Some(head_second.clone()),
+            draft: false,
+        },
+    }));
+    sessions_when(&updates, |sessions| {
+        sessions.iter().any(|s| s.id == session && s.links.iter().any(|l| l.number == 391))
+    });
+
+    assert!(device.settle(&session));
+    common::eventually(|| (!tree.exists()).then_some(()));
+    common::eventually(|| git(&repo, &["branch", "--list", "layerfs-plugin"]).is_empty().then_some(()));
+    common::eventually(|| git(&repo, &["branch", "--list", &original_branch]).is_empty().then_some(()));
+    assert_eq!(git(&repo, &["branch", "--list", "main"]), "* main", "trunk is preserved");
+    sessions_when(&updates, |sessions| {
+        sessions.iter().any(|s| s.id == session && s.settled && s.worktree_branch.is_none())
+    });
+}

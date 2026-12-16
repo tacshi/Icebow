@@ -421,7 +421,7 @@ rl.on('line', async (line) => {
 
   try {
     if (frame.method === 'plugin.initialize') {
-      reply({ protocol: 'alton-plugin/1', providers });
+      reply({ protocol: 'icebow-plugin/1', providers });
       setImmediate(() => {
         pushCanvasState();
       });

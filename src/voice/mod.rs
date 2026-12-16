@@ -93,7 +93,7 @@ mod system {
     use super::Event;
 
     pub(super) fn start() -> Result<UnboundedReceiver<Event>, String> {
-        Err("Voice input is only built into Alton on macOS, iOS, and Android.".to_owned())
+        Err("Voice input is only built into Icebow on macOS, iOS, and Android.".to_owned())
     }
 
     pub(super) fn stop() {}

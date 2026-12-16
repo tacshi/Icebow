@@ -71,7 +71,7 @@ fn an_at_lists_the_session_begun_last_first_whichever_changed_since() -> Result<
     app.wait_for("text:/^Nothing was done/")?;
     app.press("id:inbox >> The older one")?;
     say(&mut app, "Once more")?;
-    app.wait_for("text:/Alton heard: “Once more”/")?;
+    app.wait_for("text:/Icebow heard: “Once more”/")?;
     app.press("label:New session")?;
     app.type_text(LINE, "@")?;
     let (newer, older) = ("label:Point at w2", "label:Point at w1");
@@ -88,14 +88,14 @@ fn an_at_lists_the_session_begun_last_first_whichever_changed_since() -> Result<
 fn an_at_offers_the_current_provider_even_with_three_providers_files_and_sessions() -> Result<(), String> {
     let bench = Bench::new("at-current-provider");
     let scripted = built("examples/scripted_agent").to_string_lossy().into_owned();
-    let known = |id: &str, name: &str, with_effort: bool| altond::KnownAgent {
+    let known = |id: &str, name: &str, with_effort: bool| icebowd::KnownAgent {
         id: id.into(),
         name: name.into(),
         command: if with_effort { vec![scripted.clone(), "--effort".into()] } else { vec![scripted.clone()] },
         found: true,
         listed: None,
     };
-    let _host = altond::start(Config {
+    let _host = icebowd::start(Config {
         home: bench.home.clone(),
         pace: Duration::ZERO,
         agent: None,
@@ -107,7 +107,7 @@ fn an_at_offers_the_current_provider_even_with_three_providers_files_and_session
         editors: Vec::new(),
         tool: None,
         link: false,
-        relays: Some(alton_link::Relays::Off),
+        relays: Some(icebow_link::Relays::Off),
     })
     .unwrap();
     let mut app = bench.mac(PANES);

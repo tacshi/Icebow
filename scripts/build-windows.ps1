@@ -10,29 +10,29 @@ function Stop-Build([string]$Why) {
 trap { Stop-Build "$_" }
 
 $Help = @'
-Builds Alton for this PC, with a PC's icon (src/presence/app_icon/ink-windows.png, rounded out to its
+Builds Icebow for this PC, with a PC's icon (src/presence/app_icon/midnight-windows.png, rounded out to its
 edges: nsh.json's is square, for a phone's system to round).
 
-  scripts\build-windows.ps1 debug     build\Alton-<arch>-debug\Alton.exe, fast unoptimized dev build
-  scripts\build-windows.ps1 release   build\Alton-<version>-windows-<arch>-setup.exe, and the
+  scripts\build-windows.ps1 debug     build\Icebow-<arch>-debug\Icebow.exe, fast unoptimized dev build
+  scripts\build-windows.ps1 release   build\Icebow-<version>-windows-<arch>-setup.exe, and the
                                       same programs as a .zip, for nsh's updater
 
-debug builds unoptimized Alton.exe and altond.exe with Cargo (fast incremental dev rebuilds,
+debug builds unoptimized Icebow.exe and icebowd.exe with Cargo (fast incremental dev rebuilds,
 staging fonts and icon beside them without running `nsh package`). release builds optimized
 programs with `nsh package` and `cargo build --release`, then packages the .zip and installer.
-Each carries its host, altond.exe, beside its own program: the app starts it from there whenever
+Each carries its host, icebowd.exe, beside its own program: the app starts it from there whenever
 it finds none. A debug app that is running is closed while it is replaced, and so is a host that
 runs from it; each starts again from the new build. A terminal or session of that host ends with
 it, so a build run there (from a phone, say) hands this last step to `scripts\build-windows.ps1 replace`,
-started apart from the host, and Alton comes back a few seconds later. What that step did is kept
+started apart from the host, and Icebow comes back a few seconds later. What that step did is kept
 in build\logs\windows-replace.log. The installer takes Inno Setup 6
 (https://jrsoftware.org/isinfo.php); without it a release is only the .zip.
 
-Signing: ALTON_WIN_SIGN_CERT names a code signing certificate, by its thumbprint in the
-certificate store or as a .pfx file (its password in ALTON_WIN_SIGN_PASSWORD), and signtool
+Signing: ICEBOW_WIN_SIGN_CERT names a code signing certificate, by its thumbprint in the
+certificate store or as a .pfx file (its password in ICEBOW_WIN_SIGN_PASSWORD), and signtool
 from the Windows SDK signs the programs and the installer with it. Unset, nothing is signed,
 and SmartScreen warns about a release on other PCs. A release's signatures are timestamped by
-ALTON_WIN_TIMESTAMP (default http://timestamp.digicert.com) and must be trusted on this PC.
+ICEBOW_WIN_TIMESTAMP (default http://timestamp.digicert.com) and must be trusted on this PC.
 
 Runs in Windows PowerShell 5.1 and PowerShell 7.
 '@
@@ -95,8 +95,8 @@ function Test-RunsUnder([string]$Program) {
 function Set-DebugApp {
     if (-not (Test-Path -LiteralPath (Join-Path $Built "$Name.exe") -PathType Leaf)) { Stop-Build "there is no build in $Built to put in place" }
     $app = Join-Path $DebugApp "$Name.exe"
-    $daemon = Join-Path $DebugApp 'altond.exe'
-    $tsnet = Join-Path $DebugApp 'alton-tsnet.exe'
+    $daemon = Join-Path $DebugApp 'icebowd.exe'
+    $tsnet = Join-Path $DebugApp 'icebow-tsnet.exe'
     $wasOpen = Stop-Running $app 'the debug app, which is running'
     $hostRan = Stop-Running $daemon 'the host that runs from the debug app'
     $null = Stop-Running $tsnet 'the built-in Tailscale helper'
@@ -133,7 +133,7 @@ function Start-Replace {
     $line = "cmd.exe /d /s /c `"`"$shell`" -NoProfile -ExecutionPolicy Bypass -File `"$PSCommandPath`" replace > `"$ReplaceLog`" 2>&1`""
     $hidden = New-CimInstance -ClassName Win32_ProcessStartup -ClientOnly -Property @{ ShowWindow = [uint16]0 }
     Write-Host 'Next a process of its own closes the old host, and this terminal or session with it, puts the new build'
-    Write-Host "in place and starts Alton again, in a few seconds. Its log: $ReplaceLog"
+    Write-Host "in place and starts Icebow again, in a few seconds. Its log: $ReplaceLog"
     if (Test-Path -LiteralPath $ReplaceLog) { Remove-Item -LiteralPath $ReplaceLog -Force }
     $started = Invoke-CimMethod -ClassName Win32_Process -MethodName Create -Arguments @{
         CommandLine = $line; CurrentDirectory = $Root; ProcessStartupInformation = $hidden
@@ -161,7 +161,7 @@ if ($Mode -eq 'release') {
     $Wanted = if ($Locked) { $Locked.Context.PostContext[0] -replace '^version = "(.+)"$', '$1' }
     $Have = ("$(& nsh --version)" -split ' ')[1]
     if ($Wanted -and $Have -ne $Wanted) {
-        Stop-Build ("nsh $Have is installed, and Alton is built on nsh $Wanted. Install that one, then build again:`n" +
+        Stop-Build ("nsh $Have is installed, and Icebow is built on nsh $Wanted. Install that one, then build again:`n" +
             "  `$env:NSH_VERSION = 'v$Wanted'; irm https://nsh.dev/install.ps1 | iex")
     }
 }
@@ -239,7 +239,7 @@ function Find-InnoSetup {
         Where-Object { Test-Path -LiteralPath $_ -PathType Leaf } | Select-Object -First 1
 }
 
-$Certificate = $env:ALTON_WIN_SIGN_CERT
+$Certificate = $env:ICEBOW_WIN_SIGN_CERT
 $PfxPath = $null
 if ($Certificate) {
     $SignTool = Find-SignTool
@@ -251,7 +251,7 @@ if ($Certificate) {
         $Signing += '/sha1', ($Certificate -replace '\s', '')
     }
     if ($Mode -eq 'release') {
-        $Timestamp = if ($env:ALTON_WIN_TIMESTAMP) { $env:ALTON_WIN_TIMESTAMP } else { 'http://timestamp.digicert.com' }
+        $Timestamp = if ($env:ICEBOW_WIN_TIMESTAMP) { $env:ICEBOW_WIN_TIMESTAMP } else { 'http://timestamp.digicert.com' }
         $Signing += '/tr', $Timestamp, '/td', 'SHA256'
     }
 }
@@ -261,8 +261,8 @@ function Add-Signatures([string[]]$Files) {
     try {
         $signArgs = $Signing
         if ($PfxPath) {
-            if ($env:ALTON_WIN_SIGN_PASSWORD) {
-                $securePw = ConvertTo-SecureString -String $env:ALTON_WIN_SIGN_PASSWORD -AsPlainText -Force
+            if ($env:ICEBOW_WIN_SIGN_PASSWORD) {
+                $securePw = ConvertTo-SecureString -String $env:ICEBOW_WIN_SIGN_PASSWORD -AsPlainText -Force
                 $pfxCert = (Get-PfxData -FilePath $PfxPath -Password $securePw).EndEntityCertificates | Select-Object -First 1
                 if (-not $pfxCert -or -not $pfxCert.Thumbprint) {
                     Stop-Build "could not read a signing certificate thumbprint from $PfxPath"
@@ -354,18 +354,18 @@ if (Test-Path -LiteralPath $Package) { Remove-Item -LiteralPath $Package -Recurs
 Push-Location $Root
 try {
     if ($Mode -eq 'debug') {
-        Invoke-Logged 'cargo' @('build', '-p', 'alton', '-p', 'altond', '--bin', $Name, '--bin', 'altond')
+        Invoke-Logged 'cargo' @('build', '-p', 'icebow', '-p', 'icebowd', '--bin', $Name, '--bin', 'icebowd')
         New-Item -ItemType Directory -Force -Path $Built | Out-Null
         $DebugTarget = Join-Path $Target 'debug'
         Copy-Item -LiteralPath (Join-Path $DebugTarget "$Name.exe") -Destination $Built
-        Copy-Item -LiteralPath (Join-Path $DebugTarget 'altond.exe') -Destination $Built
+        Copy-Item -LiteralPath (Join-Path $DebugTarget 'icebowd.exe') -Destination $Built
         $AssetsSource = Join-Path $Root 'assets'
         if (Test-Path -LiteralPath $AssetsSource -PathType Container) {
-            $AssetsDest = Join-Path $Built 'nsh\assets\@alton'
+            $AssetsDest = Join-Path $Built 'nsh\assets\@icebow'
             New-Item -ItemType Directory -Force -Path $AssetsDest | Out-Null
             Copy-Item -Path (Join-Path $AssetsSource '*') -Destination $AssetsDest -Recurse -Force
         }
-        $IconPng = Join-Path $Root 'src\presence\app_icon\ink-windows.png'
+        $IconPng = Join-Path $Root 'src\presence\app_icon\midnight-windows.png'
         if (Test-Path -LiteralPath $IconPng -PathType Leaf) {
             $IconCache = Join-Path $Out 'windows-icon.ico'
             Write-WindowsIcon $IconPng $IconCache
@@ -375,18 +375,18 @@ try {
         }
     } else {
         Remove-StaleBuilds
-        Invoke-Logged 'nsh' @('package', '--target', 'windows', '--out', $Package, '--icon', (Join-Path $Root 'src\presence\app_icon\ink-windows.png'))
-        Write-Host 'Building its host, altond'
-        Invoke-Logged 'cargo' @('build', '--release', '-p', 'altond')
+        Invoke-Logged 'nsh' @('package', '--target', 'windows', '--out', $Package, '--icon', (Join-Path $Root 'src\presence\app_icon\midnight-windows.png'))
+        Write-Host 'Building its host, icebowd'
+        Invoke-Logged 'cargo' @('build', '--release', '-p', 'icebowd')
         if (-not (Test-Path -LiteralPath (Join-Path $Built "$Name.exe") -PathType Leaf)) { Stop-Build "nsh package made no $Built\$Name.exe" }
-        Copy-Item -LiteralPath (Join-Path $Target 'release\altond.exe') -Destination $Built
+        Copy-Item -LiteralPath (Join-Path $Target 'release\icebowd.exe') -Destination $Built
     }
     $TsnetDir = Join-Path $Root 'tailscale-bridge'
-    $TsnetExe = Join-Path $Built 'alton-tsnet.exe'
+    $TsnetExe = Join-Path $Built 'icebow-tsnet.exe'
     if (Test-Path -LiteralPath $TsnetDir -PathType Container) {
         if (Get-Command go -ErrorAction SilentlyContinue) {
             $GoArch = if ($Arch -eq 'arm64') { 'arm64' } else { 'amd64' }
-            Write-Host "Building built-in Tailscale helper, alton-tsnet.exe ($GoArch)"
+            Write-Host "Building built-in Tailscale helper, icebow-tsnet.exe ($GoArch)"
             $prevCgo = $env:CGO_ENABLED
             $prevGoos = $env:GOOS
             $prevGoarch = $env:GOARCH
@@ -395,7 +395,7 @@ try {
                 $env:CGO_ENABLED = '0'
                 $env:GOOS = 'windows'
                 $env:GOARCH = $GoArch
-                Invoke-Logged 'go' @('build', '-trimpath', '-ldflags=-s -w', '-o', $TsnetExe, './cmd/alton-tsnet')
+                Invoke-Logged 'go' @('build', '-trimpath', '-ldflags=-s -w', '-o', $TsnetExe, './cmd/icebow-tsnet')
             } finally {
                 Pop-Location
                 if ($null -eq $prevCgo) { Remove-Item Env:CGO_ENABLED -ErrorAction SilentlyContinue } else { $env:CGO_ENABLED = $prevCgo }
@@ -403,9 +403,9 @@ try {
                 if ($null -eq $prevGoarch) { Remove-Item Env:GOARCH -ErrorAction SilentlyContinue } else { $env:GOARCH = $prevGoarch }
             }
         } elseif ($Mode -eq 'release') {
-            Stop-Build 'go is required for Windows release builds so built-in Tailscale (alton-tsnet.exe) is bundled.'
+            Stop-Build 'go is required for Windows release builds so built-in Tailscale (icebow-tsnet.exe) is bundled.'
         } else {
-            Write-Warning 'go not found; bundling debug build without built-in Tailscale helper (alton-tsnet.exe).'
+            Write-Warning 'go not found; bundling debug build without built-in Tailscale helper (icebow-tsnet.exe).'
         }
     }
 } finally {
@@ -415,17 +415,17 @@ if (-not (Test-Path -LiteralPath (Join-Path $Built "$Name.exe") -PathType Leaf))
 
 if ($Certificate) {
     Write-Host "Signing with $(Split-Path -Leaf $Certificate)"
-    $toSign = @("$Name.exe", 'altond.exe' | ForEach-Object { Join-Path $Built $_ })
-    if (Test-Path -LiteralPath (Join-Path $Built 'alton-tsnet.exe') -PathType Leaf) {
-        $toSign += (Join-Path $Built 'alton-tsnet.exe')
+    $toSign = @("$Name.exe", 'icebowd.exe' | ForEach-Object { Join-Path $Built $_ })
+    if (Test-Path -LiteralPath (Join-Path $Built 'icebow-tsnet.exe') -PathType Leaf) {
+        $toSign += (Join-Path $Built 'icebow-tsnet.exe')
     }
     Add-Signatures $toSign
 } elseif ($Mode -eq 'release') {
-    Write-Host 'Not signed: SmartScreen warns about it on other PCs. Name a certificate in ALTON_WIN_SIGN_CERT (see --help).'
+    Write-Host 'Not signed: SmartScreen warns about it on other PCs. Name a certificate in ICEBOW_WIN_SIGN_CERT (see --help).'
 }
 
 if ($Mode -eq 'debug') {
-    if (Test-RunsUnder (Join-Path $DebugApp 'altond.exe')) { Start-Replace } else { Set-DebugApp }
+    if (Test-RunsUnder (Join-Path $DebugApp 'icebowd.exe')) { Start-Replace } else { Set-DebugApp }
     exit 0
 }
 

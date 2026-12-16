@@ -3,7 +3,7 @@
 
 use std::time::Duration;
 
-use alton_proto::{Call, Permissions, Project, ProjectId};
+use icebow_proto::{Call, Permissions, Project, ProjectId};
 use nsh_base::theme;
 use nsh_core::prelude::*;
 
@@ -79,7 +79,7 @@ pub(super) fn offline_sync_note(desk: Desk) -> impl IntoElement {
 
 /// Settings → Instructions: unified across paired computers, with the pieces the person may turn
 /// off or reword from any device; their own words, synced everywhere and followed by each
-/// computer's AGENTS.md; and how Alton works, which stays in Alton's words.
+/// computer's AGENTS.md; and how Icebow works, which stays in Icebow's words.
 pub(super) fn instructions(desk: Desk, _open: Open) -> impl IntoElement {
     sync::look_all_settings(desk);
     let pieces = move || sync::synced_instructions(desk);
@@ -94,10 +94,10 @@ pub(super) fn instructions(desk: Desk, _open: Open) -> impl IntoElement {
         let words: usize = pieces()
             .iter()
             .filter(|piece| !piece.off && !piece.deleted)
-            .map(|piece| piece.yours.as_ref().unwrap_or(&piece.altons).split_whitespace().count())
+            .map(|piece| piece.yours.as_ref().unwrap_or(&piece.icebows).split_whitespace().count())
             .sum();
         SharedString::from(format!(
-            "Alton tells each agent it starts these words, after the agent\u{2019}s own instructions: {words} \
+            "Icebow tells each agent it starts these words, after the agent\u{2019}s own instructions: {words} \
              words at most, fewer where a piece is not for that session. Instructions sync across your paired \
              computers; new sessions start with them."
         ))
@@ -107,7 +107,7 @@ pub(super) fn instructions(desk: Desk, _open: Open) -> impl IntoElement {
         SharedString::from(match host.settings() {
             None => format!("Asking {} what it tells its agents\u{2026}", called(host)),
             Some(_) => {
-                format!("Alton on {} is too old to say what it tells its agents. Update it there.", called(host))
+                format!("Icebow on {} is too old to say what it tells its agents. Update it there.", called(host))
             }
         })
     };
@@ -115,18 +115,18 @@ pub(super) fn instructions(desk: Desk, _open: Open) -> impl IntoElement {
     let file = move || {
         if desk.several() {
             return SharedString::from(
-                "Told after all of Alton\u{2019}s words, followed by AGENTS.md in Alton\u{2019}s home on each \
+                "Told after all of Icebow\u{2019}s words, followed by AGENTS.md in Icebow\u{2019}s home on each \
                  computer if you keep one.",
             );
         }
         let home = desk.current().settings().map(|settings| settings.home).unwrap_or_default();
         let sep = if home.contains('\\') { '\\' } else { '/' };
         let file = if home.is_empty() {
-            "AGENTS.md in Alton\u{2019}s home".to_owned()
+            "AGENTS.md in Icebow\u{2019}s home".to_owned()
         } else {
             format!("{home}{sep}AGENTS.md")
         };
-        SharedString::from(format!("Told after all of Alton\u{2019}s words, followed by {file} if you keep one."))
+        SharedString::from(format!("Told after all of Icebow\u{2019}s words, followed by {file} if you keep one."))
     };
     let all = move || {
         let own_words = kept_words(
@@ -139,7 +139,7 @@ pub(super) fn instructions(desk: Desk, _open: Open) -> impl IntoElement {
         view()
             .child(group_of("What agents are told", habits(kind(true), keep, switch, delete, restore)))
             .child(group_of("Your own words", spaced(view().gap_2().child(note(file)).child(own_words))))
-            .child(group_of("How Alton works", workings(kind(false))))
+            .child(group_of("How Icebow works", workings(kind(false))))
     };
     view()
         .child(view().mb_6().gap_2().child(note(says)).child(offline_sync_note(desk)))
@@ -150,7 +150,7 @@ pub(super) fn instructions(desk: Desk, _open: Open) -> impl IntoElement {
 const LOOK_AGAIN: Duration = Duration::from_secs(2);
 
 pub(super) fn allowances_of(stand: &Permissions, changes: bool) -> Vec<Allowance> {
-    let row = |permission: &alton_proto::Permission| Allowance {
+    let row = |permission: &icebow_proto::Permission| Allowance {
         key: permission.id.clone().into(),
         name: permission.name.clone().into(),
         about: permission.about.clone().into(),
@@ -168,10 +168,10 @@ pub(super) fn allowances_of(stand: &Permissions, changes: bool) -> Vec<Allowance
 pub(super) fn standing(stand: Option<&Permissions>, called: &str) -> String {
     match stand {
         None => format!("Asking {called} what its system allows\u{2026}"),
-        Some(stand) if stand.needed.is_empty() => format!("Alton knows of nothing {called} has to allow first."),
-        Some(stand) if stand.program.is_empty() => format!("Every agent Alton starts on {called} can do these."),
+        Some(stand) if stand.needed.is_empty() => format!("Icebow knows of nothing {called} has to allow first."),
+        Some(stand) if stand.program.is_empty() => format!("Every agent Icebow starts on {called} can do these."),
         Some(Permissions { program, .. }) => format!(
-            "The system asks about every agent Alton starts on {called} as \u{201c}{program}\u{201d}: what it allows \
+            "The system asks about every agent Icebow starts on {called} as \u{201c}{program}\u{201d}: what it allows \
              {program}, they all have, in every session. Nobody needs to be at the computer to say yes while one works."
         ),
     }

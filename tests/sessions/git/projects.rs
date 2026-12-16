@@ -101,7 +101,7 @@ fn a_new_branch_starts_from_main_or_from_the_branch_checked_out_once_that_holds_
 fn a_session_carries_on_an_open_pull_request_on_its_branch_in_a_folder_of_its_own() -> Result<(), String> {
     let bench = Bench::new("carried");
     let gh = built("examples/fake_gh");
-    let _told = Told::that(&[("ALTON_GH", gh.as_os_str())]);
+    let _told = Told::that(&[("ICEBOW_GH", gh.as_os_str())]);
     let _host = bench.host(5);
     let mut app = bench.mac(COLUMN);
     app.wait_for("Nothing here yet")?;
@@ -196,7 +196,7 @@ fn a_session_sent_for_shows_what_was_said_while_its_folder_is_still_being_made()
         format!("i=0; while [ ! -f '{path}' ] && [ $i -lt 600 ]; do sleep 0.05; i=$((i+1)); done")
     };
     let config = serde_json::json!({ "worktree": { "setup": [wait] } });
-    std::fs::write(folder.join("alton.json"), config.to_string()).unwrap();
+    std::fs::write(folder.join("icebow.json"), config.to_string()).unwrap();
     git(&folder, &["add", "--all"]);
     git(&folder, &["commit", "--quiet", "-m", "first"]);
     git(&folder, &["branch", "tide-fix"]);
@@ -231,7 +231,7 @@ fn switching_machines_keeps_a_shared_project_and_falls_back_to_just_chat() -> Re
     std::fs::create_dir_all(&home_b).unwrap();
     std::fs::write(home_b.join("prefs"), "welcomed=role,agents,history,permissions,phone\n").unwrap();
 
-    let host_a = altond::start(Config {
+    let host_a = icebowd::start(Config {
         home: bench_a.home.clone(),
         pace: Duration::from_millis(5),
         agent: None,
@@ -239,10 +239,10 @@ fn switching_machines_keeps_a_shared_project_and_falls_back_to_just_chat() -> Re
         editors: Vec::new(),
         tool: None,
         link: true,
-        relays: Some(alton_link::Relays::Off),
+        relays: Some(icebow_link::Relays::Off),
     })
     .unwrap();
-    let host_b = altond::start(Config {
+    let host_b = icebowd::start(Config {
         home: home_b.clone(),
         pace: Duration::from_millis(5),
         agent: None,
@@ -250,34 +250,34 @@ fn switching_machines_keeps_a_shared_project_and_falls_back_to_just_chat() -> Re
         editors: Vec::new(),
         tool: None,
         link: true,
-        relays: Some(alton_link::Relays::Off),
+        relays: Some(icebow_link::Relays::Off),
     })
     .unwrap();
 
-    let wait_call = |home: &std::path::Path, call: alton_proto::Call| {
+    let wait_call = |home: &std::path::Path, call: icebow_proto::Call| {
         let deadline = std::time::Instant::now() + Duration::from_secs(5);
         loop {
-            match alton_client::ask_once(home, call.clone()) {
+            match icebow_client::ask_once(home, call.clone()) {
                 Ok(v) => return v,
                 Err(_) if std::time::Instant::now() < deadline => std::thread::sleep(Duration::from_millis(20)),
                 Err(why) => panic!("host call failed: {why}"),
             }
         }
     };
-    wait_call(&bench_a.home, alton_proto::Call::Set { key: "name".into(), value: "AlphaMac".into() });
-    wait_call(&home_b, alton_proto::Call::Set { key: "name".into(), value: "BetaPC".into() });
+    wait_call(&bench_a.home, icebow_proto::Call::Set { key: "name".into(), value: "AlphaMac".into() });
+    wait_call(&home_b, icebow_proto::Call::Set { key: "name".into(), value: "BetaPC".into() });
 
-    let mac_alton = bench_a.home.join("code/Alton");
+    let mac_icebow = bench_a.home.join("code/Icebow");
     let mac_only = bench_a.home.join("code/MacOnly");
-    let pc_alton = home_b.join("code/Alton");
-    for folder in [&mac_alton, &mac_only, &pc_alton] {
+    let pc_icebow = home_b.join("code/Icebow");
+    for folder in [&mac_icebow, &mac_only, &pc_icebow] {
         std::fs::create_dir_all(folder).unwrap();
     }
-    wait_call(&bench_a.home, alton_proto::Call::AddProject { path: mac_alton.to_string_lossy().into_owned() });
-    wait_call(&bench_a.home, alton_proto::Call::AddProject { path: mac_only.to_string_lossy().into_owned() });
-    wait_call(&home_b, alton_proto::Call::AddProject { path: pc_alton.to_string_lossy().into_owned() });
+    wait_call(&bench_a.home, icebow_proto::Call::AddProject { path: mac_icebow.to_string_lossy().into_owned() });
+    wait_call(&bench_a.home, icebow_proto::Call::AddProject { path: mac_only.to_string_lossy().into_owned() });
+    wait_call(&home_b, icebow_proto::Call::AddProject { path: pc_icebow.to_string_lossy().into_owned() });
 
-    let pair = wait_call(&home_b, alton_proto::Call::Invite {});
+    let pair = wait_call(&home_b, icebow_proto::Call::Invite {});
     let code: String = pair
         .get("code")
         .and_then(|v| v.as_str())
@@ -301,33 +301,33 @@ fn switching_machines_keeps_a_shared_project_and_falls_back_to_just_chat() -> Re
     app.wait_for("id:machine-chip")?;
     app.wait_for("label:/^No project on BetaPC/")?;
     app.wait_until("BetaPC projects arrived", Duration::from_secs(10), |s| {
-        s.count("label:Work in Alton").unwrap_or(0) == 2
+        s.count("label:Work in Icebow").unwrap_or(0) == 2
     })?;
 
-    // Pick Alton on This Mac, then switch machines via the machine chip: BetaPC also has Alton,
-    // so Alton stays selected instead of resetting to No project.
+    // Pick Icebow on This Mac, then switch machines via the machine chip: BetaPC also has Icebow,
+    // so Icebow stays selected instead of resetting to No project.
     app.press("label:/^Where: /")?;
-    app.wait_for("label:/^Alton(, chosen)?$/")?;
-    app.press("label:/^Alton(, chosen)?$/")?;
-    app.wait_for("label:Where: Alton")?;
+    app.wait_for("label:/^Icebow(, chosen)?$/")?;
+    app.press("label:/^Icebow(, chosen)?$/")?;
+    app.wait_for("label:Where: Icebow")?;
     app.wait_for("label:Machine: This Mac")?;
 
     app.press("id:machine-chip")?;
     app.wait_for("label:BetaPC")?;
     app.press("label:BetaPC")?;
     app.wait_for("label:Machine: BetaPC")?;
-    app.wait_for("label:Where: Alton")?;
+    app.wait_for("label:Where: Icebow")?;
 
-    // Switching back to This Mac keeps Alton too.
+    // Switching back to This Mac keeps Icebow too.
     app.press("id:machine-chip")?;
     app.wait_for("label:This Mac")?;
     app.press("label:This Mac")?;
     app.wait_for("label:Machine: This Mac")?;
-    app.wait_for("label:Where: Alton")?;
+    app.wait_for("label:Where: Icebow")?;
 
     // Pick MacOnly on This Mac, then switch to BetaPC (which doesn't have MacOnly):
     // falls back to No project.
-    app.press("label:Where: Alton")?;
+    app.press("label:Where: Icebow")?;
     app.wait_for("label:/^MacOnly(, chosen)?$/")?;
     app.press("label:/^MacOnly(, chosen)?$/")?;
     app.wait_for("label:Where: MacOnly")?;
@@ -338,15 +338,15 @@ fn switching_machines_keeps_a_shared_project_and_falls_back_to_just_chat() -> Re
     app.wait_for("label:Machine: BetaPC")?;
     app.wait_for("label:Where: No project")?;
 
-    // Tapping BetaPC's No project inline pill while Alton is selected on This Mac still explicitly
+    // Tapping BetaPC's No project inline pill while Icebow is selected on This Mac still explicitly
     // switches to No project on BetaPC.
     app.press("id:machine-chip")?;
     app.wait_for("label:This Mac")?;
     app.press("label:This Mac")?;
     app.press("label:/^Where: /")?;
-    app.wait_for("label:/^Alton(, chosen)?$/")?;
-    app.press("label:/^Alton(, chosen)?$/")?;
-    app.wait_for("label:Where: Alton")?;
+    app.wait_for("label:/^Icebow(, chosen)?$/")?;
+    app.press("label:/^Icebow(, chosen)?$/")?;
+    app.wait_for("label:Where: Icebow")?;
     app.press("label:/^No project on BetaPC/")?;
     app.wait_for("label:Machine: BetaPC")?;
     app.wait_for("label:Where: No project")?;

@@ -10,7 +10,7 @@ for key in CFBundleIcons CFBundleIcons~ipad; do
   "$buddy" -c "Delete :$key:CFBundleAlternateIcons" "$plist" 2>/dev/null || true
   "$buddy" -c "Add :$key:CFBundleAlternateIcons dict" "$plist"
 done
-for icon in sea sun night; do
+for icon in frost glacier obsidian; do
   cp "$icons/$icon"*.png "$app/"
   for key in CFBundleIcons CFBundleIcons~ipad; do
     "$buddy" -c "Add :$key:CFBundleAlternateIcons:$icon dict" "$plist"
@@ -21,7 +21,7 @@ for icon in sea sun night; do
   "$buddy" -c "Add :CFBundleIcons~ipad:CFBundleAlternateIcons:$icon:CFBundleIconFiles:2 string ${icon}83.5x83.5" "$plist"
 done
 
-if [[ "${ALTON_IOS_SKIP_APP_SIGN:-}" != 1 ]]; then
+if [[ "${ICEBOW_IOS_SKIP_APP_SIGN:-}" != 1 ]]; then
   codesign --force --sign "$identity" --preserve-metadata=identifier,entitlements,flags "$app"
 fi
 

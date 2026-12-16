@@ -16,21 +16,21 @@ fn settings_change_how_the_app_looks_its_icon_and_what_the_host_is_called() -> R
     app.wait_for("text:/^Light or dark$/")?;
     app.press("text:/^Dark$/")?;
     let kept = || std::fs::read_to_string(bench.home.join("prefs")).unwrap_or_default();
-    assert_eq!(kept(), "appearance=dark\nicon=ink\nwelcomed=role,agents,history,permissions,phone\n");
+    assert_eq!(kept(), "appearance=dark\nicon=midnight\nwelcomed=role,agents,history,permissions,phone\n");
     let icon = if cfg!(any(target_os = "macos", target_os = "ios")) {
-        app.wait_for("label:Ink, chosen")?;
-        app.press("label:Sea")?;
-        app.wait_for("label:Sea, chosen")?;
-        assert_eq!(kept(), "appearance=dark\nicon=sea\nwelcomed=role,agents,history,permissions,phone\n");
-        "sea"
+        app.wait_for("label:Midnight, chosen")?;
+        app.press("label:Frost")?;
+        app.wait_for("label:Frost, chosen")?;
+        assert_eq!(kept(), "appearance=dark\nicon=frost\nwelcomed=role,agents,history,permissions,phone\n");
+        "frost"
     } else {
-        assert_eq!(app.screen().count("label:Ink, chosen")?, 0);
-        "ink"
+        assert_eq!(app.screen().count("label:Midnight, chosen")?, 0);
+        "midnight"
     };
     app.press("text:/^System$/")?;
     assert_eq!(kept(), format!("appearance=system\nicon={icon}\nwelcomed=role,agents,history,permissions,phone\n"));
     app.press("text:/^About$/")?;
-    app.wait_for("text:/^The studio Mac: Alton\u{2019}s host /")?;
+    app.wait_for("text:/^The studio Mac: Icebow\u{2019}s host /")?;
     app.press("label:Close Settings")?;
     app.wait_for_gone("text:/^Light or dark$/", GONE)?;
     app.wait_for("Nothing here yet")?;
@@ -77,7 +77,7 @@ fn on_a_computer_settings_stand_over_the_window_and_their_search_finds_a_part_by
 }
 
 #[test]
-fn what_alton_tells_agents_is_changed_or_turned_off_in_settings_and_its_own_words_put_back() -> Result<(), String> {
+fn what_icebow_tells_agents_is_changed_or_turned_off_in_settings_and_its_own_words_put_back() -> Result<(), String> {
     let bench = Bench::new("instructions");
     let _host = bench.host(5);
     let mut app = bench.mac(PANES);
@@ -89,7 +89,7 @@ fn what_alton_tells_agents_is_changed_or_turned_off_in_settings_and_its_own_word
     };
     open(&mut app)?;
     app.wait_for("text:/^Handing over files$/")?;
-    assert_eq!(app.screen().count("label:Handing over files")?, 0, "how Alton works is not changed here");
+    assert_eq!(app.screen().count("label:Handing over files")?, 0, "how Icebow works is not changed here");
     assert_eq!(app.screen().count("label:Tidying up after a merge")?, 0, "details start folded");
     assert_eq!(app.screen().count("text:/^Yours$/")?, 0);
     app.press("id:instruction-tidying >> text:/^Tidying up after a merge$/")?;
@@ -111,10 +111,10 @@ fn what_alton_tells_agents_is_changed_or_turned_off_in_settings_and_its_own_word
     app.press("id:instruction-tidying >> text:/^Tidying up after a merge$/")?;
     app.wait_for("label:Tidying up after a merge")?;
     assert_eq!(kept(&app, "label:Tidying up after a merge")?, "Leave every branch as it is.");
-    app.press("text:/^Use Alton\u{2019}s words$/")?;
+    app.press("text:/^Use Icebow\u{2019}s words$/")?;
     app.wait_for_gone("text:/^Yours$/", GONE)?;
     let back = kept(&app, "label:Tidying up after a merge")?;
-    assert!(back.starts_with("If this session uses an Alton worktree"), "{back}");
+    assert!(back.starts_with("If this session uses an Icebow worktree"), "{back}");
     // Toggle off and back on with the switch (consistent with Agents).
     app.press("id:instruction-pictures >> label:Use Showing pictures")?;
     app.wait_for("id:instruction-pictures >> text:/^Off$/")?;
@@ -152,16 +152,16 @@ fn settings_say_what_this_computers_system_allows_its_agents() -> Result<(), Str
     app.wait_for("text:/^What agents may do$/")?;
     if cfg!(windows) {
         app.wait_for("text:/^Mouse and keyboard$/")?;
-        app.wait_for("Every agent Alton starts on this computer can do these.")?;
+        app.wait_for("Every agent Icebow starts on this computer can do these.")?;
         assert_eq!(app.screen().count("text:/^Allowed$/")?, 2);
         assert_eq!(app.screen().count("label:/^Allow /")?, 0);
     } else if cfg!(target_os = "macos") {
         app.wait_for("text:/^Full Disk Access$/")?;
-        app.wait_for("text:/^The system asks about every agent Alton starts on this computer/")?;
+        app.wait_for("text:/^The system asks about every agent Icebow starts on this computer/")?;
         let (allowed, asked) = (app.screen().count("text:/^Allowed$/")?, app.screen().count("label:/^Allow /")?);
         assert_eq!(allowed + asked, 3, "{allowed} allowed, {asked} to ask for");
     } else {
-        app.wait_for("Alton knows of nothing this computer has to allow first.")?;
+        app.wait_for("Icebow knows of nothing this computer has to allow first.")?;
     }
     close_settings(&mut app)?;
     app.wait_for_gone("text:/^What agents may do$/", GONE)?;
@@ -172,14 +172,14 @@ fn settings_say_what_this_computers_system_allows_its_agents() -> Result<(), Str
 fn the_agent_is_chosen_in_settings_among_those_installed() -> Result<(), String> {
     let bench = Bench::new("agents");
     let scripted = built("examples/scripted_agent").to_string_lossy().into_owned();
-    let known = |id: &str, name: &str, found: bool| altond::KnownAgent {
+    let known = |id: &str, name: &str, found: bool| icebowd::KnownAgent {
         id: id.into(),
         name: name.into(),
         command: vec![scripted.clone()],
         found,
         listed: None,
     };
-    let _host = altond::start(Config {
+    let _host = icebowd::start(Config {
         home: bench.home.clone(),
         pace: Duration::ZERO,
         agent: None,
@@ -187,7 +187,7 @@ fn the_agent_is_chosen_in_settings_among_those_installed() -> Result<(), String>
         editors: Vec::new(),
         tool: None,
         link: false,
-        relays: Some(alton_link::Relays::Off),
+        relays: Some(icebow_link::Relays::Off),
     })
     .unwrap();
     let mut app = bench.app(PANES);
@@ -196,14 +196,14 @@ fn the_agent_is_chosen_in_settings_among_those_installed() -> Result<(), String>
     app.press("text:/^Agents$/")?;
     app.wait_for("label:/^Quill, .*new sessions start with it\\. Selected$/")?;
     app.wait_for("text:/^New sessions on this computer start with it/")?;
-    app.wait_for("label:Use in Alton")?;
+    app.wait_for("label:Use in Icebow")?;
     app.wait_for("label:/^Absent, Not installed\\. Show its settings$/")?;
     assert_eq!(app.screen().count("text:Choose for me")?, 0);
     assert_eq!(app.screen().count("label:Agent command")?, 0);
-    app.press("label:Use in Alton")?;
+    app.press("label:Use in Icebow")?;
     app.wait_for("text:/^Hidden from new sessions and the quota bar/")?;
     assert_eq!(app.screen().count("label:/^Quill, .*new sessions start with it/")?, 0);
-    app.press("label:Use in Alton")?;
+    app.press("label:Use in Icebow")?;
     app.wait_for("text:/^New sessions on this computer start with it/")?;
     app.wait_for("label:/^Quill, .*new sessions start with it\\. Selected$/")?;
     assert_eq!(app.screen().count("label:/^Another agent, /")?, 0);
@@ -322,7 +322,7 @@ fn pairing_two_computers_while_both_are_on_devices_tab_does_not_freeze_either_ui
     .unwrap();
 
     let agent = Some(vec![built("examples/scripted_agent").to_string_lossy().into_owned()]);
-    let host_a = altond::start(Config {
+    let host_a = icebowd::start(Config {
         home: bench_a.home.clone(),
         pace: Duration::from_millis(5),
         agent: agent.clone(),
@@ -330,10 +330,10 @@ fn pairing_two_computers_while_both_are_on_devices_tab_does_not_freeze_either_ui
         editors: Vec::new(),
         tool: None,
         link: true,
-        relays: Some(alton_link::Relays::Off),
+        relays: Some(icebow_link::Relays::Off),
     })
     .unwrap();
-    let host_b = altond::start(Config {
+    let host_b = icebowd::start(Config {
         home: home_b.clone(),
         pace: Duration::from_millis(5),
         agent,
@@ -341,7 +341,7 @@ fn pairing_two_computers_while_both_are_on_devices_tab_does_not_freeze_either_ui
         editors: Vec::new(),
         tool: None,
         link: true,
-        relays: Some(alton_link::Relays::Off),
+        relays: Some(icebow_link::Relays::Off),
     })
     .unwrap();
 
@@ -352,10 +352,10 @@ fn pairing_two_computers_while_both_are_on_devices_tab_does_not_freeze_either_ui
     let path_b = proj_b.to_string_lossy().into_owned();
     assert!((0..200).any(|_| {
         std::thread::sleep(Duration::from_millis(10));
-        alton_client::ask_once(&home_b, alton_proto::Call::AddProject { path: path_b.clone() }).is_ok()
+        icebow_client::ask_once(&home_b, icebow_proto::Call::AddProject { path: path_b.clone() }).is_ok()
     }));
 
-    unsafe { std::env::set_var("ALTON_HOME", &bench_a.home) };
+    unsafe { std::env::set_var("ICEBOW_HOME", &bench_a.home) };
     let mut app_a = bench_a.mac(PANES);
     app_a.wait_for("text:/^alpha-repo$/")?;
     say(&mut app_a, "Hello from A")?;
@@ -383,7 +383,7 @@ fn pairing_two_computers_while_both_are_on_devices_tab_does_not_freeze_either_ui
     app_a.press("text:/^Add a computer/")?;
     app_a.wait_for("label:Pairing code")?;
 
-    unsafe { std::env::set_var("ALTON_HOME", &home_b) };
+    unsafe { std::env::set_var("ICEBOW_HOME", &home_b) };
     let mut app_b = bench_a.mac(PANES);
     app_b.wait_for("text:/^beta-repo$/")?;
     say(&mut app_b, "Hello from B")?;
@@ -507,11 +507,11 @@ fn command_palette_scrolls_to_keep_keyboard_selection_in_view() -> Result<(), St
 fn command_palette_surfaces_repos_switches_scopes_with_tab_and_runs_cmd_1_to_4() -> Result<(), String> {
     let bench = Bench::new("palette-repos");
     let _host = bench.host(5);
-    for name in ["Alton", "Soflover", "mPDF", "Leaflet", "Harbor", "Beacon"] {
+    for name in ["Icebow", "Soflover", "mPDF", "Leaflet", "Harbor", "Beacon"] {
         bench.project(name);
     }
     let mut app = bench.mac(PANES);
-    app.wait_for("text:/^Alton$/")?;
+    app.wait_for("text:/^Icebow$/")?;
 
     // Create 5 sessions so All mode has more than the 4-session empty-state preview cap.
     for n in 1..=5 {
@@ -593,10 +593,10 @@ fn command_palette_surfaces_repos_switches_scopes_with_tab_and_runs_cmd_1_to_4()
 fn mobile_pull_down_opens_touch_command_palette_and_avoids_keyboard_and_safe_area() -> Result<(), String> {
     let bench = Bench::new("mobile-pull-palette");
     let _host = bench.host(5);
-    bench.project("Alton");
+    bench.project("Icebow");
     bench.project("Leaflet");
 
-    let mut config = EngineConfig::new(Root::of::<alton::App>().links_json(include_str!("../../nsh.json")));
+    let mut config = EngineConfig::new(Root::of::<icebow::App>().links_json(include_str!("../../nsh.json")));
     config.viewport = Size::new(Points(390.0), Points(844.0));
     config.environment.os = nsh_core::platform::Os::Ios;
     config.environment.idiom = nsh_core::platform::Idiom::Phone;

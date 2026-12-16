@@ -1,6 +1,6 @@
 use std::{rc::Rc, time::Duration};
 
-use alton_proto::Quote;
+use icebow_proto::Quote;
 use nsh_base::{
     ButtonElement, TextViewElement, TextViewLinkPressEvent, TextViewLinks, TextViewSelectionEvent, TextViewStyles,
     button as base_button, input, text_view,

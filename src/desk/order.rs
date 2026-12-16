@@ -7,7 +7,7 @@ use std::{
     path::PathBuf,
 };
 
-use alton_proto::{Asker, SessionId, SessionState, SessionSummary};
+use icebow_proto::{Asker, SessionId, SessionState, SessionSummary};
 
 use crate::{host::Host, timeline::shown_state};
 

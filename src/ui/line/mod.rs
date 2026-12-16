@@ -25,7 +25,7 @@ pub use sidecar::{SidecarOptionChoice, SidecarRouteBar};
 
 use std::{path::PathBuf, rc::Rc};
 
-use alton_proto::Quote;
+use icebow_proto::Quote;
 use nsh_base::theme;
 use nsh_core::{element::FileDropEvent, keymap::When, prelude::*};
 

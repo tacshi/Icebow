@@ -1,7 +1,7 @@
 //! Untrusted GitHub Markdown sanitization, safe URL validation, in-app Markdown rendering, and
 //! action-intent prompt builders for pull requests and issues.
 
-use alton_proto::{IssueDetail, PullDetail};
+use icebow_proto::{IssueDetail, PullDetail};
 use nsh_core::prelude::*;
 
 use crate::{

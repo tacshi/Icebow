@@ -1,9 +1,9 @@
-//! Seamless Rex terminal integration for Alton's sidebar and main view.
+//! Seamless Rex terminal integration for Icebow's sidebar and main view.
 //!
-//! Renders Rex terminal panes as first-class items in Alton's sidebar (promoting blocked panes into
+//! Renders Rex terminal panes as first-class items in Icebow's sidebar (promoting blocked panes into
 //! `Needs you` and listing active/idle panes under `Rex`), and loads any selected pane—or the
-//! **New Rex pane** form—directly into Alton's borderless, theme-consistent main view with sticky
-//! bottom scroll, one-tap quick replies, and **Continue in Alton** handoff.
+//! **New Rex pane** form—directly into Icebow's borderless, theme-consistent main view with sticky
+//! bottom scroll, one-tap quick replies, and **Continue in Icebow** handoff.
 
 mod create;
 mod layout;
@@ -17,7 +17,9 @@ mod tests;
 
 use std::collections::{HashMap, HashSet};
 
-use alton_proto::{ProjectId, RexAddMode, RexBlockInfo, RexHostState, RexListSnapshot, RexPaneSnapshot, clean_rex_pwd};
+use icebow_proto::{
+    ProjectId, RexAddMode, RexBlockInfo, RexHostState, RexListSnapshot, RexPaneSnapshot, clean_rex_pwd,
+};
 use nsh_base::theme;
 use nsh_core::{keymap::When, platform::Lifecycle, prelude::*};
 
@@ -102,7 +104,7 @@ impl RexPaneRow {
     }
 }
 
-/// Maps Rex's optional `icon` hint (e.g. `"cloud"` from `hosts.list`) to an Alton vector icon.
+/// Maps Rex's optional `icon` hint (e.g. `"cloud"` from `hosts.list`) to an Icebow vector icon.
 pub(in crate::screens) fn host_icon(name: Option<&str>) -> Icon {
     match name.map(str::trim).map(str::to_ascii_lowercase).as_deref() {
         Some("cloud") => Icon::Cloud,
@@ -408,7 +410,7 @@ impl AckedRexStates {
     }
 }
 
-/// What Rex currently shows in Alton's main view.
+/// What Rex currently shows in Icebow's main view.
 #[derive(Clone, PartialEq)]
 pub(in crate::screens) enum ActiveRex {
     Pane { host: Host, target: RexTarget },
@@ -710,8 +712,8 @@ impl Open {
         }
     }
 
-    /// Hands off the currently active Rex pane into a new Alton session.
-    pub(in crate::screens) fn continue_active_in_alton(self, desk: Desk) -> bool {
+    /// Hands off the currently active Rex pane into a new Icebow session.
+    pub(in crate::screens) fn continue_active_in_icebow(self, desk: Desk) -> bool {
         let Some((host, target)) = untracked(|| self.picked()) else { return false };
         let key = target.key();
         let snap = host.rex_cache().with_untracked(|c| {
@@ -723,7 +725,7 @@ impl Open {
                 })
             })
         });
-        continue_in_alton(desk, host, self, &target, snap.as_ref());
+        continue_in_icebow(desk, host, self, &target, snap.as_ref());
         true
     }
 
@@ -820,7 +822,7 @@ impl Open {
     }
 
     /// Picks a pane inside the active Rex session and notifies the Rex server (`session.focus_block`)
-    /// so focus stays mirrored across Alton and native Rex clients.
+    /// so focus stays mirrored across Icebow and native Rex clients.
     pub(super) fn focus_pane(self, desk: Desk, host: Host, target: RexTarget) {
         self.switch_pane(desk, host, target, true);
     }
@@ -1012,7 +1014,7 @@ impl Open {
     }
 
     fn sync(self, desk: Desk) {
-        // 1. Opening any Alton session clears the active Rex view and brings the sidebar to Sessions.
+        // 1. Opening any Icebow session clears the active Rex view and brings the sidebar to Sessions.
         let shown_session = computed(move || {
             let host = desk.current();
             host.shown_page().map(|page| page.key(host))
@@ -1306,13 +1308,13 @@ impl Open {
     }
 }
 
-/// Opens a Rex pane directly in Alton's main view, refreshing the live list and switching the
+/// Opens a Rex pane directly in Icebow's main view, refreshing the live list and switching the
 /// sidebar to the Rex tab. Falls back to the **New Rex pane** form if no panes exist yet.
 pub(in crate::screens) fn open_default(desk: Desk, host: Host, open: Open, jump_to_blocked: bool) {
     open.open_default(desk, host, jump_to_blocked);
 }
 
-/// Opens a specific Rex pane directly in Alton's main view (used from Glance tiles, Command
+/// Opens a specific Rex pane directly in Icebow's main view (used from Glance tiles, Command
 /// Palette, and blocked-Rex notifications).
 pub(in crate::screens) fn open_target(desk: Desk, host: Host, open: Open, target: RexTarget) {
     open.pick(desk, host, target);
@@ -1365,7 +1367,7 @@ pub(in crate::screens) fn bind_keys(desk: Desk, open: Open) {
 }
 
 /// Reactive lifecycle controller mounted once on the sessions screen:
-/// - hands the main view back whenever an Alton session opens;
+/// - hands the main view back whenever an Icebow session opens;
 /// - keeps `host.rex_watch_window(...)` live while a Rex window is shown in the main view;
 /// - auto-selects newly created Rex panes and deferred `open_default` targets;
 /// - keeps the Rex list warm whenever any Rex host is configured.
@@ -1373,7 +1375,7 @@ pub(in crate::screens) fn sync(desk: Desk, open: Open) {
     open.sync(desk);
 }
 
-pub(super) fn continue_in_alton(
+pub(super) fn continue_in_icebow(
     desk: Desk,
     host: Host,
     open: Open,
@@ -1837,8 +1839,8 @@ pub(in crate::screens) fn pane_subtitle(row: &RexPaneRow, multi_host: bool) -> S
     parts.join(" \u{00b7} ")
 }
 
-/// Builds the initial Alton session prompt when handing off a Rex terminal pane via
-/// **Continue in Alton**, carrying all pane metadata, OSC 7501 status, and recent output.
+/// Builds the initial Icebow session prompt when handing off a Rex terminal pane via
+/// **Continue in Icebow**, carrying all pane metadata, OSC 7501 status, and recent output.
 pub(super) fn build_handoff_prompt(target: &RexTarget, snapshot: Option<&RexPaneSnapshot>) -> String {
     let host_name = if target.host_label.is_empty() { &target.host_id } else { &target.host_label };
     let mut out = format!("Continue work from Rex pane `{}` on {host_name}.\n\n", target.display_name());
@@ -1887,7 +1889,7 @@ pub(super) fn build_handoff_prompt(target: &RexTarget, snapshot: Option<&RexPane
     out
 }
 
-/// Finds the most specific registered Alton project whose path matches or contains a Rex pane's `pwd`.
+/// Finds the most specific registered Icebow project whose path matches or contains a Rex pane's `pwd`.
 pub(super) fn match_project_for_pwd(projects: &[(ProjectId, String, String)], pwd: Option<&str>) -> Option<ProjectId> {
     let cleaned = clean_rex_pwd(pwd?);
     let raw_pwd = cleaned.trim().trim_end_matches('/');

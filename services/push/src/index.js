@@ -1,11 +1,11 @@
-// Alton's push service. A host hands it a notice for one device's push token, and it passes the
-// notice on to Apple's push service (APNs), signed with Alton's APNs key, which hosts never hold.
+// Icebow's push service. A host hands it a notice for one device's push token, and it passes the
+// notice on to Apple's push service (APNs), signed with Icebow's APNs key, which hosts never hold.
 //
 // POST /v1/push {"token": hex, "sandbox": bool, "payload": {"aps": …, …}, "collapse"?: string}
 //   200 {"status": what APNs answered, "reason"?: why it refused, "gone": whether to forget the token}
 //   400 {"error": why the notice was not sent}
 
-const TOPIC = "app.capyvibe.alton";
+const TOPIC = "dev.icebow.app";
 const APNS = { production: "https://api.push.apple.com", sandbox: "https://api.sandbox.push.apple.com" };
 /** APNs refuses a payload larger than this, in bytes. */
 const LARGEST = 4096;
@@ -27,7 +27,7 @@ const ipWindows = new Map();
 export default {
   async fetch(request, env) {
     if (new URL(request.url).pathname !== "/v1/push") {
-      return Response.json({ error: "Alton's push service takes POST /v1/push" }, { status: 404 });
+      return Response.json({ error: "Icebow's push service takes POST /v1/push" }, { status: 404 });
     }
     if (request.method !== "POST") {
       return Response.json({ error: "POST only" }, { status: 405 });
@@ -208,7 +208,7 @@ function sanitizeOutgoingPayload(payload) {
       : undefined;
   const hasSealed = typeof payload.sealed === "string" && payload.sealed.length > 0;
   const aps = {
-    alert: { title: "Alton", body: "A session has news." },
+    alert: { title: "Icebow", body: "A session has news." },
     sound: "default",
     ...(threadId ? { "thread-id": threadId } : {}),
     ...(hasSealed ? { "mutable-content": 1 } : {}),

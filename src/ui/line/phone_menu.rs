@@ -2,7 +2,7 @@
 //! options, and Context window compaction into one native platform menu so the phone composer
 //! stays a single capsule row matching the bottom tools dock height.
 
-use alton_proto::CompactMode;
+use icebow_proto::CompactMode;
 use nsh_base::MenuButtonItem;
 use nsh_core::prelude::*;
 
@@ -15,7 +15,7 @@ use super::{
 };
 use crate::ui::button::{capsule_plus_button, system_menu};
 
-const FOLDERS_MENU_ID: &str = "alton:session_folders";
+const FOLDERS_MENU_ID: &str = "icebow:session_folders";
 
 /// Builds the combined native platform menu items for the phone capsule `+` button:
 /// Attachments, Agent & Model options, and (when available) Session folders and Context window

@@ -1,6 +1,6 @@
 //! Default keybinding preset contributed by the `tv-remote` plugin.
 
-use alton_tv_remote::{RemoteButton, RemoteTrigger};
+use icebow_tv_remote::{RemoteButton, RemoteTrigger};
 use nsh_core::platform::Os;
 
 use crate::keybindings::{ActionId, Binding, PluginPresetSpec};

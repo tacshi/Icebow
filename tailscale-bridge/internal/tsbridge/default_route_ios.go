@@ -6,7 +6,7 @@ package tsbridge
 #cgo ios CFLAGS: -fblocks
 #cgo ios LDFLAGS: -framework Network
 
-extern void alton_tsnet_start_path_monitor(void);
+extern void icebow_tsnet_start_path_monitor(void);
 */
 import "C"
 
@@ -29,8 +29,8 @@ var (
 	iosPathListeners = make(map[uint64]iosPathListener)
 )
 
-//export altonTsnetOnPathUpdate
-func altonTsnetOnPathUpdate(cIfName *C.char, cSatisfied C.int) {
+//export icebowTsnetOnPathUpdate
+func icebowTsnetOnPathUpdate(cIfName *C.char, cSatisfied C.int) {
 	ifName := ""
 	if cIfName != nil {
 		ifName = C.GoString(cIfName)
@@ -67,7 +67,7 @@ func altonTsnetOnPathUpdate(cIfName *C.char, cSatisfied C.int) {
 
 func primeDefaultRouteMonitor() {
 	iosPathStartOnce.Do(func() {
-		C.alton_tsnet_start_path_monitor()
+		C.icebow_tsnet_start_path_monitor()
 	})
 }
 

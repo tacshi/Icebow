@@ -2,13 +2,13 @@
 
 use std::rc::Rc;
 
-use alton_proto::RexAddMode;
+use icebow_proto::RexAddMode;
 use nsh_base::{MenuButtonItem, input, theme};
 use nsh_core::prelude::*;
 
 use super::{
     DEFAULT_READ_LINES, Open, RexFilter, RexPaneRow, RexRowState, RexServerGroup, RexSessionRow, RexTabRow,
-    continue_in_alton, host_icon, pane_title,
+    continue_in_icebow, host_icon, pane_title,
 };
 use crate::{
     desk::Desk,
@@ -109,7 +109,7 @@ pub(super) fn tab_icon_for_pane(pane: &RexPaneRow) -> (Icon, bool) {
 }
 
 /// Splits a Rex tab into its crisp single-line `(primary, detail)` pair matching Rex's
-/// **`zsh`** `~/Code/personal/rust/Alton` presentation without duplicating the path.
+/// **`zsh`** `~/Code/personal/rust/Icebow` presentation without duplicating the path.
 pub(super) fn tab_primary_and_detail(tab: &RexTabRow, written_pwd: impl Fn(&str) -> String) -> (String, String, bool) {
     let Some(primary) = tab.primary_pane() else {
         let label = tab.window_label.trim();
@@ -138,7 +138,7 @@ pub(super) fn tab_primary_and_detail(tab: &RexTabRow, written_pwd: impl Fn(&str)
         }
     };
 
-    // Strip a trailing copy of the working directory from OSC titles like `zsh ~/Code/Alton`
+    // Strip a trailing copy of the working directory from OSC titles like `zsh ~/Code/Icebow`
     // so the bold command and muted path stay distinct without repeating the path twice.
     let primary_text = if let Some(ref pwd) = pwd_text {
         if let Some(stripped) = raw_primary.strip_suffix(pwd.as_str()).map(str::trim)
@@ -357,7 +357,7 @@ fn sidebar_session_block(
                             })
                         })
                     });
-                    continue_in_alton(desk, host, open, target, snap.as_ref());
+                    continue_in_icebow(desk, host, open, target, snap.as_ref());
                 }
             }
             "refresh" => {
@@ -555,7 +555,7 @@ fn sidebar_tab_row(
                 })
             })
         });
-        continue_in_alton(desk, host, open, target, snap.as_ref());
+        continue_in_icebow(desk, host, open, target, snap.as_ref());
     };
 
     let do_ack = move || {
@@ -583,7 +583,7 @@ fn sidebar_tab_row(
             vec![
                 SwipeAct {
                     key: "continue",
-                    label: "Alton",
+                    label: "Icebow",
                     glyph: Icon::MessageForward,
                     tone: SwipeTone::Neutral,
                     on_press: Rc::new(do_continue),
@@ -683,7 +683,7 @@ pub(super) fn session_context_acts(can_ack: bool) -> Vec<Act> {
     if can_ack {
         acts.push(Act::new("acknowledge", "Acknowledge", "checkmark.circle"));
     }
-    acts.push(Act::new("continue", "Continue in Alton", "arrow.up.right.square"));
+    acts.push(Act::new("continue", "Continue in Icebow", "arrow.up.right.square"));
     acts.push(Act::new("rename", "Rename session", "pencil"));
     acts.push(Act::new("refresh", "Refresh", "arrow.clockwise"));
     acts.push(Act::destructive("delete", "Delete session", "trash"));
@@ -695,7 +695,7 @@ pub(super) fn tab_context_acts(can_ack: bool) -> Vec<Act> {
     if can_ack {
         acts.push(Act::new("acknowledge", "Acknowledge", "checkmark.circle"));
     }
-    acts.push(Act::new("continue", "Continue in Alton", "arrow.up.right.square"));
+    acts.push(Act::new("continue", "Continue in Icebow", "arrow.up.right.square"));
     acts.push(Act::new("refresh", "Refresh", "arrow.clockwise"));
     acts.push(Act::destructive("close", "Close tab", "xmark.circle"));
     acts

@@ -11,8 +11,8 @@ use crate::ui::{
     label, mono, note, row_button, rule, segmented,
 };
 
-const INSTALL_SCRIPT_URL: &str = "https://raw.githubusercontent.com/tacshi/Alton/main/scripts/install-relay.sh";
-const DOCKER_IMAGE: &str = "ghcr.io/tacshi/alton-relay";
+const INSTALL_SCRIPT_URL: &str = "https://raw.githubusercontent.com/tacshi/Icebow/main/scripts/install-relay.sh";
+const DOCKER_IMAGE: &str = "ghcr.io/tacshi/icebow-relay";
 const DEFAULT_DOMAIN: &str = "relay.example.com";
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -44,7 +44,7 @@ pub(super) fn relay_setup_command(method: &str, domain: &str) -> String {
     let host = normalize_relay_domain(domain);
     match method {
         "docker" => format!(
-            "docker run -d --name alton-relay --restart unless-stopped --network host -v alton-relay:/data \
+            "docker run -d --name icebow-relay --restart unless-stopped --network host -v icebow-relay:/data \
              {DOCKER_IMAGE} {host}"
         ),
         _ => format!("curl -fsSL {INSTALL_SCRIPT_URL} | sudo sh -s -- {host}"),
@@ -132,7 +132,7 @@ pub(super) fn own_relay_panel(
         probe_seq.set(seq);
         probe.set(ProbeState::Testing);
         drop(spawn(async move {
-            let result = crate::host::off_thread(move || alton_link::probe_relay(&target)).await;
+            let result = crate::host::off_thread(move || icebow_link::probe_relay(&target)).await;
             if probe_seq.get_untracked() != seq {
                 return;
             }

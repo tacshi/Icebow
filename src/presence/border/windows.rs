@@ -45,7 +45,7 @@ fn shared() -> &'static SharedState {
     static SHARED: OnceLock<SharedState> = OnceLock::new();
     SHARED.get_or_init(|| {
         let state = SharedState { latest: Mutex::new(None), hwnd: Mutex::new(None) };
-        let _ = thread::Builder::new().name("alton-border".to_owned()).spawn(run_loop);
+        let _ = thread::Builder::new().name("icebow-border".to_owned()).spawn(run_loop);
         state
     })
 }
@@ -104,7 +104,7 @@ pub(super) fn update(mode: Option<BorderMode>) {
 fn run_loop() {
     unsafe {
         let Ok(hinstance) = GetModuleHandleW(PCWSTR::null()) else { return };
-        let class_name = wide("AltonBorderGlowWindow");
+        let class_name = wide("IcebowBorderGlowWindow");
         let wc = WNDCLASSW {
             lpfnWndProc: Some(wnd_proc),
             hInstance: hinstance.into(),

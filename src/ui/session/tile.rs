@@ -3,7 +3,7 @@
 
 use std::rc::Rc;
 
-use alton_proto::SessionState;
+use icebow_proto::SessionState;
 use nsh_base::theme;
 use nsh_core::prelude::*;
 
