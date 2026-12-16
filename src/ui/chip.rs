@@ -48,7 +48,21 @@ fn place_named(
     names: impl Fn() -> Vec<SharedString> + Copy + 'static,
     branch: impl Fn() -> Option<SharedString> + Copy + 'static,
 ) -> View {
-    let checked_out = when(
+    // Short of room, the branch gives way before the folders: their names say where it works.
+    view()
+        .flex_row()
+        .flex_shrink(1.0)
+        .min_w(px(0.0))
+        .items_center()
+        .gap_1p5()
+        .child(
+            one_line(move || on(computer(), chosen(&names()))).flex_shrink(1.0).min_w(px(0.0)).max_w(px(BRANCH_MOST)),
+        )
+        .child(branch_inline(branch))
+}
+
+fn branch_inline(branch: impl Fn() -> Option<SharedString> + Copy + 'static) -> impl IntoElement {
+    when(
         move || branch().is_some(),
         move || {
             view()
@@ -60,18 +74,7 @@ fn place_named(
                 .child(icon(Icon::Branch, 12.0).flex_shrink_0())
                 .child(one_line(move || branch().unwrap_or_default()).max_w(px(BRANCH_MOST)))
         },
-    );
-    // Short of room, the branch gives way before the folders: their names say where it works.
-    view()
-        .flex_row()
-        .flex_shrink(1.0)
-        .min_w(px(0.0))
-        .items_center()
-        .gap_1p5()
-        .child(
-            one_line(move || on(computer(), chosen(&names()))).flex_shrink(1.0).min_w(px(0.0)).max_w(px(BRANCH_MOST)),
-        )
-        .child(checked_out)
+    )
 }
 
 /// Which computer a new session runs on, shown beside `where_chip` when multiple paired computers
@@ -590,19 +593,19 @@ pub fn place_mark(
 }
 
 /// Interactive open-session place chip: looks as quiet as `place_mark` at rest while inviting a
-/// click or tap to add or remove extra context folders on the active session.
+/// click or tap to add or remove extra context folders on the active session. The git branch is
+/// rendered outside this button via [`branch_mark`] so clicking the folder picker never includes
+/// the branch.
 pub fn session_place_chip(
     computer: impl Fn() -> Option<SharedString> + Copy + 'static,
     names: impl Fn() -> Vec<SharedString> + Copy + 'static,
-    branch: impl Fn() -> Option<SharedString> + Copy + 'static,
     open: impl Fn() -> bool + Copy + 'static,
 ) -> ButtonElement {
     let phone = !is_desktop() && !tokens::panes();
     let height = if phone { tray_chip_height() } else { tokens::small() };
     let scale = motion::press_scale(false);
-    let says = move || {
-        SharedString::from(format!("{}, add or remove folders", place_mark_spoken(computer(), &names(), branch())))
-    };
+    let says =
+        move || SharedString::from(format!("{}, add or remove folders", place_mark_spoken(computer(), &names(), None)));
     nsh_base::button()
         .test_id("session-place-chip")
         .h(px(height))
@@ -625,8 +628,35 @@ pub fn session_place_chip(
         .style_when(open, |s| s.bg(|| theme().muted).text_color(|| theme().foreground))
         .focus_visible(focus_ring)
         .accessibility_label(move || Some(says()))
-        .child(place_named(computer, names, branch))
+        .child(
+            one_line(move || on(computer(), chosen(&names()))).flex_shrink(1.0).min_w(px(0.0)).max_w(px(BRANCH_MOST)),
+        )
         .child(view().flex_shrink_0().opacity(0.75).child(icon(Icon::ChevronDown, 11.0)))
+}
+
+/// Quiet, non-interactive git branch label placed beside [`session_place_chip`] so the branch stays
+/// visible without extending the folder picker's clickable target.
+pub fn branch_mark(branch: impl Fn() -> Option<SharedString> + Copy + 'static) -> impl IntoElement {
+    let phone = !is_desktop() && !tokens::panes();
+    let height = if phone { tray_chip_height() } else { tokens::small() };
+    when(
+        move || branch().is_some(),
+        move || {
+            view()
+                .test_id("session-branch-mark")
+                .h(px(height))
+                .flex_row()
+                .flex_shrink(2.0)
+                .min_w(px(0.0))
+                .items_center()
+                .gap_1()
+                .text_color(|| theme().muted_foreground)
+                .accessible(true)
+                .label(move || SharedString::from(format!("Branch {}", branch().unwrap_or_default())))
+                .child(icon(Icon::Branch, 12.0).flex_shrink_0())
+                .child(one_line(move || branch().unwrap_or_default()).max_w(px(BRANCH_MOST)))
+        },
+    )
 }
 
 fn place_mark_spoken(

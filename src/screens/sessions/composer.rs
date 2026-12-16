@@ -27,8 +27,8 @@ use crate::{
         ContextNudgeBar, ContextSnapshot, FolderBrowser, Given, Icon, Ink, Line, LineField, Listing, MachinePicker,
         NavFocusable, Offer, PhoneComposerMenu, Pick, Place, SessionContextPicker, SessionPlace, Shown,
         SidecarOptionChoice, SidecarRouteBar, Size as ButtonSize, Stop, Taker, Type, Variant, WherePicker, add_menu,
-        along_row, button, compact, context_nudge_reason, file_size, fingers, icon_of, ink, label, offer_list,
-        place_mark, quota_subtitle, quoted, session_place_chip, small_icon_button, todos_card, where_chip,
+        along_row, branch_mark, button, compact, context_nudge_reason, file_size, fingers, icon_of, ink, label,
+        offer_list, place_mark, quota_subtitle, quoted, session_place_chip, small_icon_button, todos_card, where_chip,
         where_chip_group, worktree_check,
     },
     voice,
@@ -134,20 +134,24 @@ fn runs(desk: Desk) -> impl IntoElement {
         let projects = desk.current().open_session().map(|session| session.projects).unwrap_or_default();
         projects.into_iter().map(SharedString::from).collect::<Vec<_>>()
     };
+    let branch = move || desk.current().open_branch();
     let chip = dynamic(move || {
         let is_archived = archived.get();
         untracked(|| {
             if is_archived {
-                place_mark(move || other_computer(desk, desk.current()), names, move || desk.current().open_branch())
-                    .into_element()
+                place_mark(move || other_computer(desk, desk.current()), names, branch).into_element()
             } else {
-                let trigger = session_place_chip(
-                    move || other_computer(desk, desk.current()),
-                    names,
-                    move || desk.current().open_branch(),
-                    move || listed.get(),
-                );
-                session_folders_picker(desk, listed, Some(trigger))
+                let trigger =
+                    session_place_chip(move || other_computer(desk, desk.current()), names, move || listed.get());
+                view()
+                    .flex_row()
+                    .flex_shrink(1.0)
+                    .min_w(px(0.0))
+                    .items_center()
+                    .gap_1()
+                    .child(session_folders_picker(desk, listed, Some(trigger)))
+                    .child(branch_mark(branch))
+                    .into_element()
             }
         })
     });
