@@ -914,6 +914,14 @@ impl RexBridge {
     }
 
     /// Requests a new column/row size for a Rex terminal block on the live control WebSocket.
+    ///
+    /// Rex applies a terminal resize only for the client that owns the block (or when no client
+    /// does) and otherwise just records it as that client's desired size. Blocks the native Rex
+    /// app created or focused are owned by it, so a resize from Alton would silently do nothing:
+    /// the pane stays clipped at the other client's width and never reflows. Alton only resizes
+    /// when its viewport has sizing intent (layout of the active pane, divider drag, focus, input
+    /// or the Fit chip), so it first takes ownership (`session.own_block`, `take`) on the same
+    /// FIFO connection, then the resize applies at once.
     pub(in crate::host) fn resize(
         &self,
         host: &str,
@@ -926,6 +934,14 @@ impl RexBridge {
             return Ok(());
         }
         let (cfg, client) = self.connected_client(host)?;
+        client.fire(
+            "session.own_block",
+            json!({
+                "session_id": session_id,
+                "block_ids": [block_id],
+                "mode": "take",
+            }),
+        )?;
         client.fire(
             "com.superlogical.terminal.resize",
             json!({

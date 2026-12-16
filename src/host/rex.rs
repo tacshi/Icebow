@@ -1152,6 +1152,11 @@ impl Host {
         }
     }
 
+    #[cfg(test)]
+    pub(crate) fn rex_viewport_size_for(&self, key: &(String, String, String)) -> Option<(u16, u16)> {
+        self.rex_feed.with(|feed| feed.viewport_size_for(key))
+    }
+
     pub(crate) fn rex_size_mismatch_for(&self, key: &(String, String, String)) -> Option<rex_feed::RexSizeMismatch> {
         let _ = self.rex_stream_state_rev.get();
         self.rex_feed.with(|feed| feed.size_mismatch_for(key))
