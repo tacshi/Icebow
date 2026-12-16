@@ -260,13 +260,39 @@ ensure_rust_target() {
   fi
 }
 
+CLEANUP_DIRS=()
+cleanup() {
+  if ((${#CLEANUP_DIRS[@]} > 0)); then
+    rm -rf "${CLEANUP_DIRS[@]}"
+  fi
+}
+trap cleanup EXIT
+
+make_zig_shim() {
+  local real_zig dir
+  real_zig="$(command -v zig)"
+  dir="$(mktemp -d)"
+  cat >"$dir/zig" <<EOF
+#!/usr/bin/env bash
+if [[ "\${1:-}" == cc || "\${1:-}" == c++ ]]; then
+  sub="\$1"; shift
+  args=()
+  for arg in "\$@"; do
+    [[ "\$arg" == -Wl,-O1 ]] && continue
+    args+=("\$arg")
+  done
+  exec $(printf '%q' "$real_zig") "\$sub" \${args[@]+"\${args[@]}"}
+fi
+exec $(printf '%q' "$real_zig") "\$@"
+EOF
+  chmod +x "$dir/zig"
+  echo "$dir"
+}
+
 build_cargo() {
   local subcmd="$1" triple="$2" dest="$3"
   local rust_triple="${triple%%.*}"
   ensure_rust_target "$rust_triple"
-  if [[ "$subcmd" == "zigbuild" ]]; then
-    has_zigbuild || die "--backend zigbuild requires both cargo-zigbuild and zig"
-  fi
 
   local target_dir="${CARGO_TARGET_DIR:-$ROOT/target}"
   local bin_ext=""
@@ -275,6 +301,16 @@ build_cargo() {
   local cargo_args=("$subcmd" --locked -p icebow-relay --bin icebow-relay --target "$triple" --manifest-path "$ROOT/Cargo.toml")
   local profile_dir="debug"
   local env_args=()
+  if [[ "$subcmd" == "zigbuild" ]]; then
+    has_zigbuild || die "--backend zigbuild requires both cargo-zigbuild and zig"
+    # rustc passes -Wl,-O1 for ELF release links, which Zig >= 0.15 warns is deprecated
+    # ("ignoring deprecated linker optimization setting"). Strip that single flag so real
+    # linker diagnostics still surface without mutating RUSTFLAGS or busting Cargo's cache.
+    local zig_shim
+    zig_shim="$(make_zig_shim)"
+    CLEANUP_DIRS+=("$zig_shim")
+    env_args+=(PATH="$zig_shim:$PATH")
+  fi
   if [[ "$PROFILE" == "release" ]]; then
     cargo_args+=(--release)
     profile_dir="release"
