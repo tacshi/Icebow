@@ -7,18 +7,19 @@
 //! the retrying: their word goes on instead.
 
 use std::{
-    collections::{HashMap, HashSet},
+    collections::HashMap,
     path::PathBuf,
     sync::Arc,
     time::{Duration, Instant},
 };
 
 use alton_proto::{
-    Changes, Item, Recovery, SessionId, SessionState, SessionSummary, StepStatus, THIS_COMPUTER, notice,
+    Changes, Item, Recovery, SessionId, SessionState, SessionSummary, StallWarning, StepKind, StepStatus,
+    THIS_COMPUTER, notice,
 };
 use anyhow::{Result, bail};
 
-use super::{Busy, Sessions};
+use super::Sessions;
 use crate::{
     agent::{Ask, Did},
     files,
@@ -36,13 +37,36 @@ const BACKOFF_UNPACED: Duration = Duration::from_millis(200);
 /// How long a turn may go without a word from its agent, and with nothing running, before it is
 /// taken for stuck.
 const STALL_AFTER: Duration = Duration::from_secs(15 * 60);
+/// How long an idle turn goes quiet before showing an early warning.
+const IDLE_WARN_AFTER: Duration = Duration::from_secs(5 * 60);
+/// How long a silent foreground tool call (e.g. a hung command/test) goes quiet before warning.
+pub(super) const TOOL_WARN_AFTER: Duration = Duration::from_secs(5 * 60);
+/// How long a silent foreground tool call goes quiet before Alton stops and retries the turn.
+pub(super) const TOOL_STALL_AFTER: Duration = Duration::from_secs(10 * 60);
+/// How long a silent subagent step goes quiet before warning.
+pub(super) const SUBAGENT_WARN_AFTER: Duration = Duration::from_secs(15 * 60);
+/// How long a silent subagent step goes quiet before Alton stops and retries the turn.
+pub(super) const SUBAGENT_STALL_AFTER: Duration = Duration::from_secs(30 * 60);
+/// How long an unacknowledged mid-turn user steer goes without progress before warning.
+pub(super) const STEER_WARN_AFTER: Duration = Duration::from_secs(45);
+/// How long an unacknowledged mid-turn user steer goes without progress before auto-recovery.
+pub(super) const STEER_STALL_AFTER: Duration = Duration::from_secs(2 * 60);
 /// How often a running turn is looked at for being stuck.
-pub(super) const STALL_CHECK: Duration = Duration::from_secs(30);
+pub(super) const STALL_CHECK: Duration = Duration::from_secs(15);
+/// How often the host-wide monitor sweeps all running sessions for orphans or wedged pre-turn hooks.
+pub(super) const MONITOR_SWEEP: Duration = Duration::from_secs(30);
+/// Grace period before an orphaned `Running` session (no live runner) is recovered by the sweep.
+pub(super) const ORPHAN_GRACE: Duration = Duration::from_secs(60);
+/// How long a `Live` runner may go without ticking `attend()` (e.g. wedged in worktree prep or a
+/// pre-turn hook) before the host-wide monitor recovers it.
+pub(super) const WEDGED_LIVE_AFTER: Duration = Duration::from_secs(15 * 60);
 /// How recently a turn the host's stopping interrupted must have moved for it to be picked up
 /// again by itself: one older than this waits for the person, who may have moved on.
 const RESUME_WITHIN: Duration = Duration::from_secs(6 * 60 * 60);
 /// The longest reason kept for the person and the agent.
 const WHY_CHARS: usize = 240;
+/// The longest step label kept inside a stall warning or recovery reason.
+const STEP_CHARS: usize = 96;
 
 /// What a turn interrupted by the host's stopping says.
 pub(super) const INTERRUPTED: &str = "Interrupted: the host stopped while this was running.";
@@ -55,8 +79,32 @@ fn brief(why: &str) -> String {
     }
 }
 
-fn now_ms() -> u64 {
+fn brief_step(label: &str) -> String {
+    let label = label.trim();
+    match label.char_indices().nth(STEP_CHARS) {
+        Some((cut, _)) => format!("{}\u{2026}", label[..cut].trim_end()),
+        None => label.to_owned(),
+    }
+}
+
+pub(super) fn now_ms() -> u64 {
     std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |since| since.as_millis() as u64)
+}
+
+fn format_stall_why(after: Duration, step: Option<&str>) -> String {
+    let mins = (after.as_secs() / 60).max(1);
+    let unit = if mins == 1 { "minute" } else { "minutes" };
+    match step.map(brief_step).filter(|s| !s.is_empty()) {
+        Some(step) => format!("It made no progress for {mins} {unit} while running \u{201c}{step}\u{201d}."),
+        None => format!("It made no progress for {mins} {unit}."),
+    }
+}
+
+fn format_steer_stall_why(step: Option<&str>) -> String {
+    match step.map(brief_step).filter(|s| !s.is_empty()) {
+        Some(step) => format!("It did not respond to your message while running \u{201c}{step}\u{201d}."),
+        None => "It did not respond to your message for 2 minutes.".to_owned(),
+    }
 }
 
 /// What the agent of a retried turn is told.
@@ -69,18 +117,36 @@ fn retry_prompt(why: &str) -> String {
     )
 }
 
+#[derive(Debug, Clone)]
+struct RunningStep {
+    label: String,
+    kind: Option<StepKind>,
+    last_heard: Instant,
+    last_heard_ms: u64,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(super) enum WatchState {
+    Active,
+    Warn(StallWarning),
+    Stuck { turn: u64, why: String },
+}
+
 /// What a running turn has been heard doing, to tell a stuck turn from a busy one.
 #[derive(Debug)]
 pub(super) struct Watch {
     turn: Option<u64>,
     heard: Instant,
-    /// The agent's tool calls that run, by their ids: a turn that waits on one is not stuck.
-    running: HashSet<String>,
+    heard_ms: u64,
+    /// The agent's running tool calls by step id, with their latest label and last-heard time.
+    running: HashMap<String, RunningStep>,
+    /// Earliest unacknowledged mid-turn user steer, cleared once the agent makes real progress.
+    steered: Option<(Instant, u64)>,
 }
 
 impl Default for Watch {
     fn default() -> Self {
-        Self { turn: None, heard: Instant::now(), running: HashSet::new() }
+        Self { turn: None, heard: Instant::now(), heard_ms: now_ms(), running: HashMap::new(), steered: None }
     }
 }
 
@@ -89,30 +155,165 @@ impl Watch {
         *self = Self { turn: Some(turn), ..Self::default() };
     }
 
+    /// Records that the person sent a mid-turn steer. Preserves the earliest unacknowledged steer
+    /// timestamp so repeated nudges do not keep postponing recovery.
+    pub(super) fn steered(&mut self) {
+        if self.turn.is_some() && self.steered.is_none() {
+            self.steered = Some((Instant::now(), now_ms()));
+        }
+    }
+
+    pub(super) fn has_foreground_tool(&self) -> bool {
+        self.running.values().any(|step| step.kind != Some(StepKind::Subagent))
+    }
+
     pub(super) fn heard(&mut self, did: &Did) {
-        self.heard = Instant::now();
+        let now = Instant::now();
+        let ms = now_ms();
         match did {
-            Did::Step { detail: Some(detail), .. } if !detail.id.is_empty() => {
-                if detail.status == StepStatus::Running {
-                    self.running.insert(detail.id.clone());
-                } else {
-                    self.running.remove(&detail.id);
-                }
+            Did::Finished(_) | Did::Stopped | Did::Out { .. } | Did::Failed { .. } => {
+                *self = Self::default();
+                return;
             }
-            Did::Finished(_) | Did::Stopped | Did::Out { .. } | Did::Failed { .. } => *self = Self::default(),
+            // Session metadata / capability notices keep startup warm without clearing an active
+            // user steer waiting for a real response from the agent.
+            Did::Steers(_)
+            | Did::Offers(_)
+            | Did::Commands(_)
+            | Did::AgentSession(_)
+            | Did::Named(_)
+            | Did::Forks(_)
+            | Did::Replayed(_)
+            | Did::Next(_)
+            | Did::Allowed(_)
+            | Did::ApprovedPreviewEval => {
+                self.heard = now;
+                self.heard_ms = ms;
+                return;
+            }
             _ => {}
+        }
+
+        self.heard = now;
+        self.heard_ms = ms;
+        self.steered = None;
+        for step in self.running.values_mut() {
+            step.last_heard = now;
+            step.last_heard_ms = ms;
+        }
+        if let Did::Step { text, detail: Some(detail), .. } = did
+            && !detail.id.is_empty()
+        {
+            if detail.status == StepStatus::Running {
+                self.running.insert(
+                    detail.id.clone(),
+                    RunningStep { label: text.clone(), kind: detail.kind, last_heard: now, last_heard_ms: ms },
+                );
+            } else {
+                self.running.remove(&detail.id);
+            }
         }
     }
 
     /// Counts the time from now, as when the turn waited on the person or a delegated tool rather
     /// than its agent.
     pub(super) fn touch(&mut self) {
-        self.heard = Instant::now();
+        let now = Instant::now();
+        let ms = now_ms();
+        self.heard = now;
+        self.heard_ms = ms;
+        self.steered = None;
+        for step in self.running.values_mut() {
+            step.last_heard = now;
+            step.last_heard_ms = ms;
+        }
     }
 
-    /// The turn that has gone `after` without a word and with nothing running, if this one has.
-    pub(super) fn stuck(&self, after: Duration) -> Option<u64> {
-        self.turn.filter(|_| self.running.is_empty() && self.heard.elapsed() >= after)
+    fn quietest_step(&self, subagent_only: bool) -> Option<&RunningStep> {
+        self.running
+            .values()
+            .filter(|step| {
+                if subagent_only {
+                    step.kind == Some(StepKind::Subagent)
+                } else {
+                    step.kind != Some(StepKind::Subagent)
+                }
+            })
+            .min_by_key(|step| step.last_heard)
+    }
+
+    /// Evaluates whether the running turn is active, quietly warning, or stuck and ready for
+    /// automatic recovery.
+    pub(super) fn evaluate(&self, now: Instant, idle_stall_after: Duration) -> WatchState {
+        let Some(turn) = self.turn else { return WatchState::Active };
+        let active_step = self
+            .quietest_step(false)
+            .or_else(|| self.quietest_step(true))
+            .map(|step| brief_step(&step.label))
+            .unwrap_or_default();
+
+        if let Some((steered_at, steered_ms)) = self.steered {
+            let elapsed = now.saturating_duration_since(steered_at);
+            if elapsed >= STEER_STALL_AFTER {
+                let step_ref = (!active_step.is_empty()).then_some(active_step.as_str());
+                return WatchState::Stuck { turn, why: format_steer_stall_why(step_ref) };
+            }
+            if elapsed >= STEER_WARN_AFTER {
+                return WatchState::Warn(StallWarning {
+                    since_ms: steered_ms,
+                    retry_at_ms: steered_ms.saturating_add(STEER_STALL_AFTER.as_millis() as u64),
+                    step: active_step,
+                    steered: true,
+                });
+            }
+        }
+
+        if let Some(step) = self.quietest_step(false) {
+            let silence = now.saturating_duration_since(step.last_heard);
+            if silence >= TOOL_STALL_AFTER {
+                return WatchState::Stuck { turn, why: format_stall_why(TOOL_STALL_AFTER, Some(&step.label)) };
+            }
+            if silence >= TOOL_WARN_AFTER {
+                return WatchState::Warn(StallWarning {
+                    since_ms: step.last_heard_ms,
+                    retry_at_ms: step.last_heard_ms.saturating_add(TOOL_STALL_AFTER.as_millis() as u64),
+                    step: brief_step(&step.label),
+                    steered: false,
+                });
+            }
+            return WatchState::Active;
+        }
+
+        if let Some(step) = self.quietest_step(true) {
+            let silence = now.saturating_duration_since(step.last_heard);
+            if silence >= SUBAGENT_STALL_AFTER {
+                return WatchState::Stuck { turn, why: format_stall_why(SUBAGENT_STALL_AFTER, Some(&step.label)) };
+            }
+            if silence >= SUBAGENT_WARN_AFTER {
+                return WatchState::Warn(StallWarning {
+                    since_ms: step.last_heard_ms,
+                    retry_at_ms: step.last_heard_ms.saturating_add(SUBAGENT_STALL_AFTER.as_millis() as u64),
+                    step: brief_step(&step.label),
+                    steered: false,
+                });
+            }
+            return WatchState::Active;
+        }
+
+        let silence = now.saturating_duration_since(self.heard);
+        if silence >= idle_stall_after {
+            return WatchState::Stuck { turn, why: format_stall_why(idle_stall_after, None) };
+        }
+        let warn_after = IDLE_WARN_AFTER.min(idle_stall_after);
+        if silence >= warn_after && warn_after < idle_stall_after {
+            return WatchState::Warn(StallWarning {
+                since_ms: self.heard_ms,
+                retry_at_ms: self.heard_ms.saturating_add(idle_stall_after.as_millis() as u64),
+                step: String::new(),
+                steered: false,
+            });
+        }
+        WatchState::Active
     }
 }
 
@@ -131,9 +332,9 @@ impl Sessions {
     }
 
     /// Whether `agent` in `session` is legitimately waiting rather than stuck: it waits on the
-    /// person, compacts context, runs one of Alton's own tools or background jobs, or has an
-    /// active child or role sidecar session.
-    pub(super) fn turn_waits_or_works(&self, session: &SessionId, agent: u64) -> bool {
+    /// person, compacts context, runs one of Alton's own tools, waits on background jobs (when no
+    /// foreground tool call is currently hung), or has an active child or role sidecar session.
+    pub(super) fn turn_waits_or_works(&self, session: &SessionId, agent: u64, has_foreground_tool: bool) -> bool {
         let busy_live = self
             .live()
             .get(session)
@@ -143,9 +344,13 @@ impl Sessions {
         }
         let store = self.store();
         let Some(summary) = store.summary(session).ok().flatten() else { return false };
-        if summary.state == SessionState::Waiting || notice::has_background_jobs(&summary) {
+        if summary.state == SessionState::Waiting || (!has_foreground_tool && notice::has_background_jobs(&summary)) {
             return true;
         }
+        self.has_active_child_session(&store, session)
+    }
+
+    fn has_active_child_session(&self, store: &crate::store::Store, session: &SessionId) -> bool {
         let local_children = store
             .children(session)
             .unwrap_or_default()
@@ -343,10 +548,22 @@ impl Sessions {
         }
     }
 
-    /// The turn of `agent` went `after` without a word and with nothing running: it is stopped,
-    /// and retried as a turn that stopped by itself.
+    /// Stops the stalled turn of `agent`, evicting the stalled runner so retries/failovers spawn a
+    /// fresh process while the old runner unwinds or kills its process group.
+    #[cfg(test)]
     pub(super) fn stalled(self: &Arc<Self>, session: &SessionId, agent: u64, turn: u64, after: Duration) {
-        if self.turn_waits_or_works(session, agent) {
+        self.stalled_with_why(session, agent, turn, format_stall_why(after, None), false);
+    }
+
+    pub(super) fn stalled_with_why(
+        self: &Arc<Self>,
+        session: &SessionId,
+        agent: u64,
+        turn: u64,
+        why: String,
+        has_foreground_tool: bool,
+    ) {
+        if self.turn_waits_or_works(session, agent, has_foreground_tool) {
             return;
         }
         let current = self.live().get(session).is_some_and(|live| live.id == agent && live.turn == turn);
@@ -354,23 +571,150 @@ impl Sessions {
         if !current || !running {
             return;
         }
-        let why = format!("It made no progress for {} minutes.", after.as_secs() / 60);
-        // Stop the stalled runner before `end_by_itself` may spawn a failover replacement, and
-        // double-check `live.id == agent` afterwards so we never stop a newly spawned failover agent.
-        let before_asks = self.live().get(session).filter(|live| live.id == agent).map(|live| live.asks.clone());
-        if let Some(asks) = before_asks {
-            let _ = asks.send(Ask::Stop);
+        // Evict and stop the stalled runner before `end_by_itself` may spawn a failover replacement
+        // or schedule a retry, so nothing can queue onto a wedged runner.
+        let evicted = {
+            let mut live = self.live();
+            if live.get(session).is_some_and(|l| l.id == agent) { live.remove(session) } else { None }
+        };
+        if let Some(old) = evicted {
+            if old.busy.shown().is_some() {
+                self.tell(super::Change::Busy { session: session.clone(), text: None });
+            }
+            let _ = old.asks.send(Ask::Stop);
         }
         match self.end_by_itself(session, &why, true) {
             Ok(Ended::Now) => {}
-            Ok(_) => return,
-            Err(why) => return crate::host_log!("{} was not retried after it stalled: {why:#}", session.0),
+            Ok(_) => {}
+            Err(why) => crate::host_log!("{} was not retried after it stalled: {why:#}", session.0),
         }
-        let after_asks = self.live().get(session).filter(|live| live.id == agent).map(|live| live.asks.clone());
-        if let Some(asks) = after_asks {
-            self.busy(session, |busy| *busy = Busy::default());
-            let _ = asks.send(Ask::Stop);
+    }
+
+    /// Immediately stops a quiet/stuck running turn (or triggers a waiting retry) and restarts it
+    /// on a fresh agent runner without waiting for the auto-retry deadline.
+    pub(in crate::host) fn recover_now(self: &Arc<Self>, session: &SessionId) -> Result<()> {
+        let Some(summary) = self.store().summary(session)? else {
+            bail!("That session does not exist.");
+        };
+        if summary.retrying() {
+            return self.retry_now(session);
         }
+        if summary.state != SessionState::Running || summary.settled || summary.archived {
+            bail!("That session is not running.");
+        }
+        let why = match summary.stall_warning.as_ref() {
+            Some(warn) if warn.steered && !warn.step.is_empty() => {
+                format!("Restarted after no response while running \u{201c}{}\u{201d}.", brief_step(&warn.step))
+            }
+            Some(warn) if warn.steered => "Restarted after no response to your message.".to_owned(),
+            Some(warn) if !warn.step.is_empty() => {
+                format!("Restarted while \u{201c}{}\u{201d} was stuck.", brief_step(&warn.step))
+            }
+            _ => "Restarted after the turn stopped making progress.".to_owned(),
+        };
+        let evicted = self.live().remove(session);
+        if let Some(old) = evicted {
+            if old.busy.shown().is_some() {
+                self.tell(super::Change::Busy { session: session.clone(), text: None });
+            }
+            let _ = old.asks.send(Ask::Stop);
+        }
+        let hops = self.store().hops(session)?;
+        self.forget_recovery(session);
+        if !matches!(self.asking.end(session, SessionState::Stopped, &why)?, Ended::Now) {
+            bail!("That session is not running.");
+        }
+        let said = Item::Step { text: "Restarted stuck turn".to_owned(), moment: true, detail: None };
+        self.again(session, said, hops, None)?;
+        self.ask(session, &retry_prompt(&why), Vec::new(), None, None).inspect_err(|err| {
+            let _ = self.asking.end(session, SessionState::Stopped, &err.to_string());
+        })
+    }
+
+    /// Host-wide sweep over all `Running` sessions to catch orphaned sessions (missing or closed
+    /// live runner) and turns wedged before `attend()`'s event loop ticks.
+    pub(super) fn sweep_stuck_sessions(self: &Arc<Self>, now: Instant, now_epoch_ms: u64) {
+        let running = match self.store().running_sessions_for_monitor() {
+            Ok(rows) => rows,
+            Err(_) => return,
+        };
+        let orphan_grace_ms = ORPHAN_GRACE.as_millis() as u64;
+        for (session, updated_ms) in running {
+            let live_info = self.live().get(&session).map(|live| {
+                (
+                    live.id,
+                    live.turn,
+                    live.asks.is_closed(),
+                    live.last_progress,
+                    live.busy.has_tool() || live.compaction.is_some(),
+                )
+            });
+            match live_info {
+                None => {
+                    if now_epoch_ms.saturating_sub(updated_ms) < orphan_grace_ms {
+                        continue;
+                    }
+                    let waits = {
+                        let store = self.store();
+                        store
+                            .summary(&session)
+                            .ok()
+                            .flatten()
+                            .is_some_and(|s| s.state != SessionState::Running || notice::has_background_jobs(&s))
+                            || self.has_active_child_session(&store, &session)
+                    };
+                    if waits {
+                        continue;
+                    }
+                    crate::host_log!("{} was still Running with no live agent; recovering", session.0);
+                    let _ = self.end_by_itself(&session, "The agent stopped unexpectedly.", true);
+                }
+                Some((id, _turn, true, _, _)) => {
+                    if now_epoch_ms.saturating_sub(updated_ms) < orphan_grace_ms {
+                        continue;
+                    }
+                    let evicted = {
+                        let mut live = self.live();
+                        if live.get(&session).is_some_and(|l| l.id == id && l.asks.is_closed()) {
+                            live.remove(&session)
+                        } else {
+                            None
+                        }
+                    };
+                    if let Some(old) = evicted
+                        && old.busy.shown().is_some()
+                    {
+                        self.tell(super::Change::Busy { session: session.clone(), text: None });
+                    }
+                    crate::host_log!("{} had a closed live agent channel; recovering", session.0);
+                    let _ = self.end_by_itself(&session, "The agent stopped unexpectedly.", true);
+                }
+                Some((id, turn, false, last_progress, busy_or_compacting)) => {
+                    if !busy_or_compacting && now.saturating_duration_since(last_progress) >= WEDGED_LIVE_AFTER {
+                        crate::host_log!("{} stopped ticking its turn monitor; recovering", session.0);
+                        self.stalled_with_why(&session, id, turn, format_stall_why(WEDGED_LIVE_AFTER, None), true);
+                    }
+                }
+            }
+        }
+    }
+
+    pub(super) fn start_health_monitor(self: &Arc<Self>) {
+        if self.pace.is_zero() {
+            return;
+        }
+        let host = Arc::downgrade(self);
+        let Ok(runtime) = tokio::runtime::Handle::try_current() else { return };
+        runtime.spawn(async move {
+            let mut ticks = tokio::time::interval(MONITOR_SWEEP);
+            ticks.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+            ticks.tick().await;
+            loop {
+                ticks.tick().await;
+                let Some(host) = host.upgrade() else { break };
+                host.sweep_stuck_sessions(Instant::now(), now_ms());
+            }
+        });
     }
 
     pub(super) async fn keep_before(&self, session: &SessionId, turn: u64, continues: bool) {
@@ -528,6 +872,7 @@ mod tests {
     use alton_proto::StepDetail;
 
     use super::*;
+    use crate::host::sessions::Busy;
 
     #[test]
     fn a_long_reason_is_cut_where_a_character_ends() {
@@ -539,23 +884,131 @@ mod tests {
     }
 
     #[test]
-    fn a_turn_is_stuck_only_once_it_goes_unheard_with_nothing_running() {
-        let step = |id: &str, status| Did::Step {
-            text: "cargo test".into(),
-            detail: Some(StepDetail { id: id.into(), status, ..StepDetail::default() }),
+    fn idle_turn_warns_then_stalls_and_clears_on_finish() {
+        let mut watch = Watch::default();
+        let t0 = Instant::now();
+        assert_eq!(watch.evaluate(t0, STALL_AFTER), WatchState::Active, "no turn runs");
+
+        watch.began(3);
+        let start = watch.heard;
+        assert_eq!(watch.evaluate(start + Duration::from_secs(60), STALL_AFTER), WatchState::Active);
+        assert!(matches!(watch.evaluate(start + IDLE_WARN_AFTER, STALL_AFTER), WatchState::Warn(w) if !w.steered));
+        assert!(matches!(
+            watch.evaluate(start + STALL_AFTER, STALL_AFTER),
+            WatchState::Stuck { turn: 3, ref why } if why.contains("15 minutes")
+        ));
+
+        watch.heard(&Did::Finished("Done.".into()));
+        assert_eq!(watch.evaluate(start + STALL_AFTER, STALL_AFTER), WatchState::Active, "turn ended");
+    }
+
+    #[test]
+    fn silent_foreground_tool_warns_at_5m_and_stalls_at_10m_while_heartbeats_keep_it_alive() {
+        let step = |id: &str, text: &str, kind: Option<StepKind>, status| Did::Step {
+            text: text.into(),
+            detail: Some(StepDetail { id: id.into(), status, kind, ..StepDetail::default() }),
             update: false,
         };
         let mut watch = Watch::default();
-        assert_eq!(watch.stuck(Duration::ZERO), None, "no turn runs");
-        watch.began(3);
-        assert_eq!(watch.stuck(Duration::ZERO), Some(3));
-        assert_eq!(watch.stuck(Duration::from_secs(60)), None, "it was heard just now");
-        watch.heard(&step("t1", StepStatus::Running));
-        assert_eq!(watch.stuck(Duration::ZERO), None, "a command runs");
-        watch.heard(&step("t1", StepStatus::Done));
-        assert_eq!(watch.stuck(Duration::ZERO), Some(3));
-        watch.heard(&Did::Finished("Done.".into()));
-        assert_eq!(watch.stuck(Duration::ZERO), None, "the turn ended");
+        watch.began(1);
+        watch.heard(&step("t1", "Run single hung CI test", Some(StepKind::Command), StepStatus::Running));
+        assert!(watch.has_foreground_tool());
+
+        let t_step = watch.heard;
+        assert_eq!(watch.evaluate(t_step + Duration::from_secs(4 * 60), STALL_AFTER), WatchState::Active);
+        match watch.evaluate(t_step + TOOL_WARN_AFTER, STALL_AFTER) {
+            WatchState::Warn(w) => {
+                assert_eq!(w.step, "Run single hung CI test");
+                assert!(!w.steered);
+                assert!(w.retry_at_ms > w.since_ms);
+            }
+            other => panic!("expected tool warning at 5m, got {other:?}"),
+        }
+        match watch.evaluate(t_step + TOOL_STALL_AFTER, STALL_AFTER) {
+            WatchState::Stuck { turn: 1, why } => {
+                assert!(why.contains("10 minutes"), "{why}");
+                assert!(why.contains("Run single hung CI test"), "{why}");
+            }
+            other => panic!("expected tool stall at 10m, got {other:?}"),
+        }
+
+        // Streaming output heartbeat resets the running tool's silence window.
+        watch.heard(&Did::Heartbeat);
+        assert_eq!(watch.evaluate(watch.heard + Duration::from_secs(60), STALL_AFTER), WatchState::Active);
+
+        // Completing the step clears foreground tracking.
+        watch.heard(&step("t1", "Run single hung CI test", Some(StepKind::Command), StepStatus::Done));
+        assert!(!watch.has_foreground_tool());
+    }
+
+    #[test]
+    fn silent_subagent_uses_longer_thresholds_than_foreground_commands() {
+        let mut watch = Watch::default();
+        watch.began(2);
+        watch.heard(&Did::Step {
+            text: "Researcher".into(),
+            detail: Some(StepDetail {
+                id: "sub_1".into(),
+                status: StepStatus::Running,
+                kind: Some(StepKind::Subagent),
+                ..StepDetail::default()
+            }),
+            update: false,
+        });
+        assert!(!watch.has_foreground_tool());
+        let t0 = watch.heard;
+        assert_eq!(watch.evaluate(t0 + TOOL_STALL_AFTER, STALL_AFTER), WatchState::Active);
+        assert!(
+            matches!(watch.evaluate(t0 + SUBAGENT_WARN_AFTER, STALL_AFTER), WatchState::Warn(w) if w.step == "Researcher")
+        );
+        assert!(matches!(
+            watch.evaluate(t0 + SUBAGENT_STALL_AFTER, STALL_AFTER),
+            WatchState::Stuck { turn: 2, ref why } if why.contains("30 minutes") && why.contains("Researcher")
+        ));
+    }
+
+    #[test]
+    fn unresponsive_user_steer_warns_at_45s_stalls_at_2m_and_ignores_repeated_nudges_or_metadata() {
+        let mut watch = Watch::default();
+        watch.began(4);
+        watch.heard(&Did::Step {
+            text: "Run single hung CI test".into(),
+            detail: Some(StepDetail {
+                id: "cmd_1".into(),
+                status: StepStatus::Running,
+                kind: Some(StepKind::Command),
+                ..StepDetail::default()
+            }),
+            update: false,
+        });
+        watch.steered();
+        let steered_at = watch.steered.expect("steer recorded").0;
+
+        // Metadata updates and repeated nudges must not clear or reset the steer timer.
+        watch.heard(&Did::Steers(true));
+        watch.steered();
+        assert_eq!(watch.steered.expect("steer preserved").0, steered_at);
+
+        assert_eq!(watch.evaluate(steered_at + Duration::from_secs(30), STALL_AFTER), WatchState::Active);
+        match watch.evaluate(steered_at + STEER_WARN_AFTER, STALL_AFTER) {
+            WatchState::Warn(w) => {
+                assert!(w.steered);
+                assert_eq!(w.step, "Run single hung CI test");
+            }
+            other => panic!("expected steer warning at 45s, got {other:?}"),
+        }
+        match watch.evaluate(steered_at + STEER_STALL_AFTER, STALL_AFTER) {
+            WatchState::Stuck { turn: 4, why } => {
+                assert!(why.contains("did not respond to your message"), "{why}");
+                assert!(why.contains("Run single hung CI test"), "{why}");
+            }
+            other => panic!("expected steer stall at 2m, got {other:?}"),
+        }
+
+        // Real progress clears the steer timer.
+        watch.heard(&Did::Saying("Stopping that test now".into()));
+        assert!(watch.steered.is_none());
+        assert_eq!(watch.evaluate(watch.heard + Duration::from_secs(30), STALL_AFTER), WatchState::Active);
     }
 
     #[test]

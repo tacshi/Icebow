@@ -139,6 +139,12 @@ impl Tasks {
         })
     }
 
+    pub(super) fn has_live_non_subagent(&self) -> bool {
+        self.all.iter().any(|known| {
+            live(known.task.state) && !matches!(known.task.kind.as_str(), "agent" | "subagent" | "local_agent")
+        })
+    }
+
     pub(super) fn stoppable(&self) -> Vec<String> {
         let live = self.all.iter().filter(|known| live(known.task.state) && known.task.can_stop);
         live.map(|known| known.task.id.clone()).chain(self.own_turn.clone()).collect()

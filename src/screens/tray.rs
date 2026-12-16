@@ -1128,6 +1128,7 @@ mod tests {
             context_usage: None,
             draft: None,
             recovery: None,
+            stall_warning: None,
             project_paths: Vec::new(),
             locked_project_paths: Vec::new(),
             id: SessionId("w1".into()),

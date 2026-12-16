@@ -281,6 +281,46 @@ fn a_turn_that_stopped_by_itself_says_when_alton_retries_it_or_that_retrying_did
 }
 
 #[test]
+fn stall_warning_copy_and_sidebar_when_line_reflect_quiet_tool_and_unresponsive_steer() {
+    use alton_proto::{SessionId, SessionState, SessionSummary, StallWarning};
+
+    use super::feed::stall_warning_copy;
+    use super::inbox::{gone, when_line};
+
+    let now = 1_000_000.0;
+    let tool_warn = StallWarning {
+        since_ms: (now - 5.0 * 60_000.0) as u64,
+        retry_at_ms: (now + 5.0 * 60_000.0) as u64,
+        step: "Run single hung CI test".into(),
+        steered: false,
+    };
+    let (title, badge, body) = stall_warning_copy(&tool_warn, now);
+    assert_eq!(title, "Turn has gone quiet");
+    assert_eq!(badge, "Quiet 5m");
+    assert_eq!(body, "No progress on \u{201c}Run single hung CI test\u{201d}. Alton retries in 5m.");
+
+    let steer_warn = StallWarning {
+        since_ms: (now - 45_000.0) as u64,
+        retry_at_ms: (now + 75_000.0) as u64,
+        step: "Run single hung CI test".into(),
+        steered: true,
+    };
+    let (s_title, s_badge, s_body) = stall_warning_copy(&steer_warn, now);
+    assert_eq!(s_title, "No response to your message");
+    assert_eq!(s_badge, "Quiet");
+    assert!(s_body.contains("Still on \u{201c}Run single hung CI test\u{201d}."), "{s_body}");
+
+    let quiet_row = SessionSummary {
+        state: SessionState::Running,
+        settled: false,
+        since_ms: (now - 8.0 * 60_000.0) as u64,
+        stall_warning: Some(tool_warn),
+        ..gone(&SessionId("w1442".into()))
+    };
+    assert_eq!(when_line(&quiet_row, now), "Quiet 5m");
+}
+
+#[test]
 fn warm_pane_pool_preserves_stable_order_and_evicts_least_recently_used() {
     use super::pages::touch_warm_pool;
 

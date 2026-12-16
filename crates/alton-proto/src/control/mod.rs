@@ -368,6 +368,9 @@ pub enum Call {
     /// Resumes a stopped session with its current agent from where it left off.
     #[serde(rename = "sessions.resume")]
     Resume { session: SessionId },
+    /// Immediately stops a stuck/quiet running turn and triggers Alton's recovery retry now.
+    #[serde(rename = "sessions.recoverNow")]
+    RecoverNow { session: SessionId },
     /// Compacts a resting session's context via native provider compaction or host-driven fresh handoff.
     #[serde(rename = "sessions.compact")]
     Compact {

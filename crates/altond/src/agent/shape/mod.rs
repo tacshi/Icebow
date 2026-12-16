@@ -82,7 +82,7 @@ impl RunningSubagents {
             .into_iter()
             .map(|step| Shown::Step { text: step.text, detail: step.detail, update: step.update })
             .collect();
-        self.calls.retain(|_, call| call.is_running_async_subagent());
+        self.calls.retain(|_, call| call.is_running_carried());
         updates
     }
 
@@ -105,7 +105,7 @@ impl RunningSubagents {
             .into_iter()
             .map(|step| Shown::Step { text: step.text, detail: step.detail, update: step.update })
             .collect();
-        self.calls.retain(|_, call| call.is_running_async_subagent());
+        self.calls.retain(|_, call| call.is_running_carried());
         updates
     }
 
@@ -113,7 +113,7 @@ impl RunningSubagents {
         let updates: Vec<Shown> = self
             .calls
             .values_mut()
-            .filter_map(Call::finish_async_subagent)
+            .filter_map(Call::finish_running_step)
             .map(|step| Shown::Step { text: step.text, detail: step.detail, update: step.update })
             .collect();
         self.calls.clear();
@@ -212,6 +212,26 @@ fn complete_subagent_in_calls(
     updates
 }
 
+fn bind_command_task_id_in_calls(calls: &mut HashMap<String, Call>, task_id: &str, name: Option<&str>) {
+    if let Some(key) = calls
+        .iter()
+        .filter(|(_, call)| call.matches_async_command_task(Some(task_id), name))
+        .min_by_key(|(_, call)| call.order())
+        .map(|(k, _)| k.clone())
+        && let Some(call) = calls.get_mut(&key)
+    {
+        call.bind_async_task_id(task_id);
+        return;
+    }
+    let unbound: Vec<String> =
+        calls.iter().filter(|(_, call)| call.is_unbound_running_command()).map(|(k, _)| k.clone()).collect();
+    if unbound.len() == 1
+        && let Some(call) = calls.get_mut(&unbound[0])
+    {
+        call.bind_async_task_id(task_id);
+    }
+}
+
 fn apply_async_task_update_in_calls(calls: &mut HashMap<String, Call>, update: &Value) -> Vec<EmittedStep> {
     let kind = update["sessionUpdate"].as_str().unwrap_or_default();
     if kind == "async_task_spawned" {
@@ -224,12 +244,15 @@ fn apply_async_task_update_in_calls(calls: &mut HashMap<String, Call>, update: &
         let name =
             update["name"].as_str().or_else(|| update["description"].as_str()).map(str::trim).filter(|s| !s.is_empty());
         let is_subagent = update["taskType"].as_str().is_some_and(is_subagent_task_type);
+        if !is_subagent {
+            bind_command_task_id_in_calls(calls, id, name);
+        }
         return bind_subagent_id_in_calls(calls, id, name, is_subagent).into_iter().collect();
     }
     let Some(parsed) = parse_async_task_subagent_update(update) else {
         return Vec::new();
     };
-    calls
+    let mut updates: Vec<EmittedStep> = calls
         .values_mut()
         .filter_map(|call| {
             call.update_subagent_live(
@@ -239,8 +262,22 @@ fn apply_async_task_update_in_calls(calls: &mut HashMap<String, Call>, update: &
                 parsed.activity.clone(),
                 parsed.result.clone(),
             )
+            .or_else(|| {
+                call.update_command_from_async_task(parsed.id, parsed.name, parsed.status, parsed.result.clone())
+            })
         })
-        .collect()
+        .collect();
+    if updates.is_empty() && parsed.status != StepStatus::Running {
+        let unbound: Vec<String> =
+            calls.iter().filter(|(_, call)| call.is_unbound_running_command()).map(|(k, _)| k.clone()).collect();
+        if unbound.len() == 1
+            && let Some(call) = calls.get_mut(&unbound[0])
+            && let Some(step) = call.finish_command_with(parsed.status, parsed.result)
+        {
+            updates.push(step);
+        }
+    }
+    updates
 }
 
 fn parse_async_task_subagent_update(update: &Value) -> Option<AsyncSubagentUpdate<'_>> {
@@ -519,15 +556,22 @@ impl Turn {
     }
 
     pub(super) fn take_running_subagents(&mut self) -> RunningSubagents {
-        let calls =
-            std::mem::take(&mut self.calls).into_iter().filter(|(_, call)| call.is_running_async_subagent()).collect();
+        let calls = std::mem::take(&mut self.calls).into_iter().filter(|(_, call)| call.is_running_carried()).collect();
         RunningSubagents { calls }
     }
 
     pub(super) fn finish_running_subagents(&mut self) -> Vec<Shown> {
         self.calls
             .values_mut()
-            .filter_map(Call::finish_async_subagent)
+            .filter_map(Call::finish_running_step)
+            .map(|step| Shown::Step { text: step.text, detail: step.detail, update: step.update })
+            .collect()
+    }
+
+    pub(super) fn finish_non_subagent_steps(&mut self) -> Vec<Shown> {
+        self.calls
+            .values_mut()
+            .filter_map(|call| call.finish_command_with(StepStatus::Done, None))
             .map(|step| Shown::Step { text: step.text, detail: step.detail, update: step.update })
             .collect()
     }

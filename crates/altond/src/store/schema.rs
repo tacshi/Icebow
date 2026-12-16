@@ -46,7 +46,9 @@ CREATE TABLE IF NOT EXISTS sessions (
     context_usage TEXT,
     draft TEXT,
     -- JSON-encoded Recovery while Alton retries a turn that stopped by itself.
-    recovery TEXT
+    recovery TEXT,
+    -- JSON-encoded StallWarning while a running turn has gone unusually quiet.
+    stall_warning TEXT
 );
 -- The devices this host trusts, each by its own key on the link.
 CREATE TABLE IF NOT EXISTS devices (id TEXT PRIMARY KEY, name TEXT NOT NULL, added_ms INTEGER NOT NULL, given TEXT);
@@ -233,6 +235,7 @@ const COLUMN_MIGRATIONS: &[(&str, &str, &str)] = &[
     ("sessions", "context_usage", "TEXT"),
     ("sessions", "draft", "TEXT"),
     ("sessions", "recovery", "TEXT"),
+    ("sessions", "stall_warning", "TEXT"),
     ("session_github_links", "linked_turn", "INTEGER NOT NULL DEFAULT 0"),
     ("session_roles", "parent_seen_seq", "INTEGER NOT NULL DEFAULT 0"),
     ("session_roles", "context_mode", "TEXT NOT NULL DEFAULT 'auto'"),

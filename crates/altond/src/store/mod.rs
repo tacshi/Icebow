@@ -289,7 +289,8 @@ pub(super) const SUMMARY: &str = "SELECT id, title, state, says, updated_ms,
               FROM session_plugin_links WHERE session_id = sessions.id ORDER BY linked_ms)),
     context_usage, draft, recovery,
     (SELECT group_concat(root, char(31)) FROM (SELECT COALESCE(origin, path) AS root FROM session_projects WHERE session_id = sessions.id ORDER BY position)),
-    (SELECT group_concat(root, char(31)) FROM (SELECT COALESCE(origin, path) AS root FROM session_projects WHERE session_id = sessions.id AND (position = 0 OR origin IS NOT NULL) ORDER BY position))
+    (SELECT group_concat(root, char(31)) FROM (SELECT COALESCE(origin, path) AS root FROM session_projects WHERE session_id = sessions.id AND (position = 0 OR origin IS NOT NULL) ORDER BY position)),
+    stall_warning
     FROM sessions";
 
 fn agents_from(kept: Option<String>) -> Vec<String> {
@@ -380,6 +381,7 @@ pub(super) fn summary(row: &rusqlite::Row<'_>) -> rusqlite::Result<SessionSummar
         context_usage: row.get::<_, Option<String>>(33)?.and_then(|kept| serde_json::from_str(&kept).ok()),
         draft: row.get::<_, Option<String>>(34)?.and_then(|kept| serde_json::from_str(&kept).ok()),
         recovery: row.get::<_, Option<String>>(35)?.and_then(|kept| serde_json::from_str(&kept).ok()),
+        stall_warning: row.get::<_, Option<String>>(38)?.and_then(|kept| serde_json::from_str(&kept).ok()),
     })
 }
 
@@ -773,7 +775,7 @@ impl Store {
                  says = ?2, updated_ms = ?3,
                  since_ms = CASE WHEN ?7 AND since_ms > 0 THEN since_ms ELSE ?3 END,
                  agent = ?4, agents = coalesce(?6, agents), archived = 0,
-                 hops = ?5, paused = NULL
+                 hops = ?5, paused = NULL, stall_warning = NULL
                  WHERE id = ?1 AND state NOT IN ('running', 'waiting') RETURNING items",
                 params![id, says, now_ms(), taken.agent, taken.hops, kept_agents, continues],
                 seq,
@@ -831,7 +833,7 @@ impl Store {
                  settled_turns = CASE WHEN settled != 0 THEN turns ELSE settled_turns END,
                  next = NULL, items = items + 1, turns = turns + 1,
                  says = ?2, updated_ms = ?3, since_ms = ?3, agent = ?4, agents = coalesce(?6, agents), archived = 0,
-                 hops = ?5, paused = NULL, recovery = NULL
+                 hops = ?5, paused = NULL, recovery = NULL, stall_warning = NULL
                  WHERE id = ?1 AND state NOT IN ('running', 'waiting') RETURNING items",
                 params![id, says, now_ms(), taken.agent, taken.hops, kept_agents],
                 seq,
@@ -1207,7 +1209,7 @@ fn parse_paused_row(found: rusqlite::Result<(i64, String)>) -> Option<(SessionId
 
 fn update_resting_agent(db: &Connection, id: i64, name: &str, choice: &str) -> Result<bool> {
     let switched = db.execute(
-        "UPDATE sessions SET agent = ?2, agent_choice = ?3, agent_session = NULL, forks = 0, paused = NULL, recovery = NULL
+        "UPDATE sessions SET agent = ?2, agent_choice = ?3, agent_session = NULL, forks = 0, paused = NULL, recovery = NULL, stall_warning = NULL
          WHERE id = ?1 AND state NOT IN ('running', 'waiting')",
         params![id, name, choice],
     )?;

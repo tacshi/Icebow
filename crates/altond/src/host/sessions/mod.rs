@@ -26,7 +26,7 @@ use std::{
         Arc, Mutex, MutexGuard,
         atomic::{AtomicU64, Ordering},
     },
-    time::Duration,
+    time::{Duration, Instant},
 };
 
 use alton_proto::{
@@ -130,6 +130,9 @@ struct Live {
     words: agent::Words,
     compaction: Option<compact::ActiveCompaction>,
     compaction_guard: compact::CompactionGuard,
+    /// Last time this live runner started or ticked its `attend()` monitor loop, used by the
+    /// host-wide sweep monitor to catch turns wedged before `attend()` begins.
+    last_progress: Instant,
 }
 
 /// Ensures `Live` detachment and stuck-turn recovery still run if a session's spawned agent task
@@ -266,6 +269,7 @@ impl Sessions {
         });
         sessions.sweep_empty_session_dirs();
         sessions.recover_interrupted(interrupted);
+        sessions.start_health_monitor();
         Ok(sessions)
     }
 
@@ -1052,6 +1056,7 @@ impl Sessions {
         let stood_in = |running: &&mut Live| running.name.is_empty() && taking.is_some();
         if let Some(agent) = live.get_mut(session).filter(|running| !stood_in(running)) {
             agent.turn = turn;
+            agent.last_progress = Instant::now();
             if agent.asks.send(ask.clone()).is_ok() {
                 return Ok(());
             }
@@ -1162,6 +1167,7 @@ impl Sessions {
                 words,
                 compaction: None,
                 compaction_guard: compact::CompactionGuard::default(),
+                last_progress: Instant::now(),
             },
         );
         drop(live);
@@ -1368,21 +1374,42 @@ impl Sessions {
         let mut pr_tracker = TurnPrTracker::default();
         let mut looks = tokio::time::interval(LOOK_AGAIN);
         looks.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
-        // A turn that goes long unheard with nothing running is taken for stuck, and retried.
+        // A turn that goes long unheard (idle, silent tool, or unacknowledged steer) warns early,
+        // then stops and retries automatically.
         let (stall_after, mut watch) = (self.stall_after(), recover::Watch::default());
+        let mut warning_shown = false;
         let mut checks = tokio::time::interval(recover::STALL_CHECK);
         checks.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
         loop {
             tokio::select! {
                 () = &mut agent, if there => there = false,
                 _ = checks.tick(), if stall_after.is_some() => {
-                    if self.turn_waits_or_works(session, id) {
+                    self.touch_live_progress(session, id);
+                    let has_fg_tool = watch.has_foreground_tool();
+                    if self.turn_waits_or_works(session, id, has_fg_tool) {
                         watch.touch();
-                    } else if let Some(after) = stall_after
-                        && let Some(turn) = watch.stuck(after)
-                    {
-                        watch = recover::Watch::default();
-                        self.stalled(session, id, turn, after);
+                        if warning_shown {
+                            self.keep_stall_warning(session, None);
+                            warning_shown = false;
+                        }
+                    } else if let Some(after) = stall_after {
+                        match watch.evaluate(Instant::now(), after) {
+                            recover::WatchState::Active => {
+                                if warning_shown {
+                                    self.keep_stall_warning(session, None);
+                                    warning_shown = false;
+                                }
+                            }
+                            recover::WatchState::Warn(warning) => {
+                                self.keep_stall_warning(session, Some(&warning));
+                                warning_shown = true;
+                            }
+                            recover::WatchState::Stuck { turn, why } => {
+                                watch = recover::Watch::default();
+                                warning_shown = false;
+                                self.stalled_with_why(session, id, turn, why, has_fg_tool);
+                            }
+                        }
                     }
                 }
                 _ = looks.tick(), if stepped.is_some() => {
@@ -1397,10 +1424,16 @@ impl Sessions {
                         watch.began(turn);
                         let continues = turn > 1 && of.is_none();
                         pr_tracker.began(continues);
+                        if warning_shown {
+                            self.keep_stall_warning(session, None);
+                            warning_shown = false;
+                        }
+                        self.touch_live_progress(session, id);
                         active_origin = origin_plugin;
                         self.keep_before(session, turn, continues).await;
                         let mut text = self.plugin_before_turn(session, turn, text, active_origin.as_deref()).await;
                         text = self.refresh_project_context(session, text, &mut last_project);
+                        self.touch_live_progress(session, id);
                         let _ = to_agent.as_ref().map(|to| {
                             to.send(Ask::Turn { turn, of, text, files, chosen, origin_plugin: active_origin.clone() })
                         });
@@ -1411,6 +1444,10 @@ impl Sessions {
                         let _ = to_agent.as_ref().map(|to| {
                             to.send(Ask::Compact { turn, compaction_id, instructions, mode, chosen })
                         });
+                    }
+                    Some(Ask::Steer { turn, text, files }) => {
+                        watch.steered();
+                        let _ = to_agent.as_ref().map(|to| to.send(Ask::Steer { turn, text, files }));
                     }
                     Some(other) => drop(to_agent.as_ref().map(|to| to.send(other))),
                     None => (open, to_agent) = (false, None),
@@ -1432,6 +1469,17 @@ impl Sessions {
                             continue;
                         }
                         watch.heard(&did);
+                        if matches!(did, Did::Heartbeat) {
+                            if warning_shown {
+                                self.keep_stall_warning(session, None);
+                                warning_shown = false;
+                            }
+                            continue;
+                        }
+                        if warning_shown && !matches!(did, Did::Steers(_) | Did::Offers(_) | Did::Commands(_)) {
+                            self.keep_stall_warning(session, None);
+                            warning_shown = false;
+                        }
                         let ended = matches!(did, Did::Finished(_) | Did::Stopped | Did::Out { .. } | Did::Failed { .. });
                         let finished = matches!(did, Did::Finished(_));
                         match &did {
@@ -1532,10 +1580,10 @@ impl Sessions {
         }
         let outcome = match did {
             Did::Step { text, detail, update } => {
-                let is_subagent_update = update && detail.as_ref().is_some_and(|d| d.subagent.is_some());
+                let is_in_place_update = update && detail.as_ref().is_some_and(|d| !d.id.is_empty());
                 let says = (!update).then_some(text.as_str());
                 let item = Item::Step { text: text.clone(), moment: false, detail };
-                if is_subagent_update { self.record_any(session, item) } else { self.record(session, item, says) }
+                if is_in_place_update { self.record_any(session, item) } else { self.record(session, item, says) }
             }
             Did::Moment(text) => self.record(session, Item::Step { text, moment: true, detail: None }, None),
             Did::Said(text) => {
@@ -1629,6 +1677,7 @@ impl Sessions {
                 self.busy(session, |busy| busy.told = text);
                 Ok(())
             }
+            Did::Heartbeat => Ok(()),
             Did::Next(next) => self.store().predict(session, next.as_deref()).map(|predicted| {
                 if let Some(event) = predicted {
                     self.tell(Change::Shell(event));
@@ -2008,6 +2057,22 @@ impl Sessions {
             Ok(Some(event)) => self.tell(Change::Shell(event)),
             Ok(None) => {}
             Err(why) => crate::host_log!("{} did not keep its recovery: {why:#}", session.0),
+        }
+    }
+
+    pub(super) fn keep_stall_warning(&self, session: &SessionId, warning: Option<&alton_proto::StallWarning>) {
+        match self.store().set_stall_warning(session, warning) {
+            Ok(Some(event)) => self.tell(Change::Shell(event)),
+            Ok(None) => {}
+            Err(why) => crate::host_log!("{} did not keep its stall warning: {why:#}", session.0),
+        }
+    }
+
+    fn touch_live_progress(&self, session: &SessionId, id: u64) {
+        if let Some(live) = self.live().get_mut(session)
+            && live.id == id
+        {
+            live.last_progress = Instant::now();
         }
     }
 

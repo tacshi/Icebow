@@ -3,7 +3,7 @@
 
 use std::rc::Rc;
 
-use alton_proto::{Call, CiState, SessionId, SessionState, SessionSummary, SidecarAccess};
+use alton_proto::{Call, CiState, SessionId, SessionState, SessionSummary, SidecarAccess, StallWarning};
 use nsh_core::{keymap::Modifiers, prelude::*};
 
 use super::super::{
@@ -21,7 +21,8 @@ use crate::{
     ui::{
         Icon, LineField, Mentions, Named, NavFocusable, OpenLink, QuotaTone, Quoting, RoleCardStatus, RoleCards, Size,
         Unfolded, Variant, Waiting, action_button, bindable, button, following, following_in_stage, history,
-        icon_action_button, note, offer_card, panes, row, stopped_strip, unfolded, waiting, waiting_list,
+        icon_action_button, note, offer_card, panes, row, stall_warning_strip, stopped_strip, unfolded, waiting,
+        waiting_list,
     },
 };
 
@@ -142,6 +143,35 @@ pub(super) fn stopped_line(session: &SessionSummary, now_ms: f64) -> String {
         1 => format!("{why} It stopped again after a retry."),
         n => format!("{why} It stopped again after {n} retries."),
     }
+}
+
+/// Title, badge, and guidance line for an active quiet-turn stall warning banner.
+pub(super) fn stall_warning_copy(warn: &StallWarning, now_ms: f64) -> (String, String, String) {
+    let title = if warn.steered { "No response to your message".to_owned() } else { "Turn has gone quiet".to_owned() };
+    let quiet_for = timeline::brief(now_ms, warn.since_ms);
+    let badge =
+        if quiet_for.is_empty() || quiet_for == "now" { "Quiet".to_owned() } else { format!("Quiet {quiet_for}") };
+    let retry_in = if warn.retry_at_ms > 0 {
+        let left_ms = warn.retry_at_ms as f64 - now_ms;
+        if left_ms <= 60_000.0 {
+            Some("Alton retries in a moment.".to_owned())
+        } else {
+            Some(format!("Alton retries in {}.", timeline::resets_in(now_ms, warn.retry_at_ms)))
+        }
+    } else {
+        None
+    };
+    let lead = match (warn.steered, warn.step.trim()) {
+        (true, step) if !step.is_empty() => format!("Still on \u{201c}{step}\u{201d}."),
+        (false, step) if !step.is_empty() => format!("No progress on \u{201c}{step}\u{201d}."),
+        (true, _) => "The agent has not responded yet.".to_owned(),
+        (false, _) => "No progress from the agent yet.".to_owned(),
+    };
+    let body = match retry_in {
+        Some(when) => format!("{lead} {when}"),
+        None => lead,
+    };
+    (title, badge, body)
 }
 
 pub(super) fn gave_up_failover_note(agent: &str, primary_name: &str, count: usize) -> String {
@@ -478,6 +508,113 @@ fn opened_feed_live(
         },
     );
     let pr_watch_offer = github::offer_banner(host, gh, of);
+    let stall_warning = computed(move || of().active_stall_warning().cloned());
+    let quiet_banner = when(
+        move || stall_warning.with(Option::is_some),
+        move || {
+            let recovering = signal(false);
+            let active_sig = signal(false);
+            let active = move || active_sig.get();
+            let warning_key = computed(move || {
+                let s = of();
+                (s.id, s.turns, s.stall_warning.as_ref().map(|w| w.since_ms))
+            });
+            effect(move || {
+                let _ = warning_key.get();
+                recovering.set(false);
+            });
+            let do_recover = Rc::new(move || {
+                if recovering.get_untracked() {
+                    return false;
+                }
+                if !host.ask(Call::RecoverNow { session: id() }) {
+                    host.say("The host did not hear that.");
+                    return false;
+                }
+                recovering.set(true);
+                spawn(async move {
+                    timer(std::time::Duration::from_secs(4)).await;
+                    let _ = recovering.try_set(false);
+                });
+                true
+            });
+            let do_stop = Rc::new(move || {
+                if !host.ask(Call::Stop { session: id() }) {
+                    host.say("The host did not hear that.");
+                    return false;
+                }
+                true
+            });
+            if let Some(kb) = current_keybindings() {
+                let card_id = kb.register_card(
+                    CardPriority::Offer,
+                    CardHandlers {
+                        primary: Some(do_recover.clone()),
+                        reject: Some(do_stop.clone()),
+                        choices: vec![do_recover.clone()],
+                        ..CardHandlers::default()
+                    },
+                );
+                effect(move || active_sig.set(kb.is_active_card(card_id)));
+            }
+            let do_recover_nav = do_recover.clone();
+            let do_stop_nav = do_stop.clone();
+            let retry_btn = bindable(
+                ActionId::CardPrimary,
+                icon_action_button(
+                    Variant::Primary,
+                    Size::Sm,
+                    Icon::Run,
+                    move || SharedString::from(if recovering.get() { "Retrying\u{2026}" } else { "Retry now" }),
+                    ActionId::CardPrimary,
+                    active,
+                )
+                .test_id("stall-retry-now")
+                .accessibility_label(move || {
+                    Some(SharedString::from(if recovering.get() {
+                        "Retrying stuck turn"
+                    } else {
+                        "Retry stuck turn now"
+                    }))
+                })
+                .disabled(move || recovering.get())
+                .on_press(move || {
+                    let _ = do_recover();
+                })
+                .nav_focus_ring_scoped_when(
+                    NavZone::Session,
+                    10,
+                    20,
+                    false,
+                    move || !recovering.get(),
+                    move || do_recover_nav(),
+                ),
+            );
+            let stop_btn = button(Variant::Default, Size::Sm, "Stop")
+                .test_id("stall-stop")
+                .disabled(move || recovering.get())
+                .on_press(move || {
+                    let _ = do_stop();
+                })
+                .nav_focus_scoped_when(
+                    NavZone::Session,
+                    10,
+                    10,
+                    false,
+                    move || !recovering.get(),
+                    move || do_stop_nav(),
+                );
+            let copy =
+                move || stall_warning.get().map(|warn| stall_warning_copy(&warn, host.now_ms())).unwrap_or_default();
+            let actions = view().flex_row().items_center().gap_2().child(stop_btn).child(retry_btn);
+            stall_warning_strip(
+                move || SharedString::from(copy().0),
+                move || SharedString::from(copy().1),
+                move || SharedString::from(copy().2),
+                actions,
+            )
+        },
+    );
     let why = move || {
         Some(of()).filter(|session| session.state == SessionState::Stopped).map(|session| {
             let now = host.now_ms();
@@ -823,6 +960,7 @@ fn opened_feed_live(
             move |command| host.run(&id(), command),
             move |plan| desk.stage().read_plan_in_stage(host, &id(), plan),
         ))
+        .child(quiet_banner)
         .child(stopped)
         .child(failover_offer)
         .child(request())

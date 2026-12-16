@@ -28,6 +28,7 @@ async fn an_old_exit_preserves_the_new_agent_even_with_a_merged_pr() {
             words: agent::Words::default(),
             compaction: None,
             compaction_guard: compact::CompactionGuard::default(),
+            last_progress: Instant::now(),
         },
     );
     sessions.agent_exited(session.clone(), 1, None).await;
@@ -155,6 +156,7 @@ async fn steering_ignores_live_agents_whose_channel_is_closed() {
             words: agent::Words::default(),
             compaction: None,
             compaction_guard: compact::CompactionGuard::default(),
+            last_progress: Instant::now(),
         },
     );
     assert_eq!(sessions.steering(&session), Some(1));
@@ -192,6 +194,7 @@ async fn agent_exit_settles_stuck_running_session_and_guard_recovers_from_panic(
             words: agent::Words::default(),
             compaction: None,
             compaction_guard: compact::CompactionGuard::default(),
+            last_progress: Instant::now(),
         },
     );
     let guard_sessions = Arc::clone(sessions);
@@ -236,6 +239,7 @@ async fn agent_exit_settles_stuck_running_session_and_guard_recovers_from_panic(
             words: agent::Words::default(),
             compaction: None,
             compaction_guard: compact::CompactionGuard::default(),
+            last_progress: Instant::now(),
         },
     );
     sessions.agent_exited(waiting_session.clone(), 20, None).await;
@@ -274,6 +278,7 @@ async fn did_steers_true_drains_held_startup_messages_into_running_turn() {
             words: agent::Words::default(),
             compaction: None,
             compaction_guard: compact::CompactionGuard::default(),
+            last_progress: Instant::now(),
         },
     );
     let sent = sessions
@@ -329,6 +334,7 @@ async fn did_steers_true_drains_held_startup_messages_into_running_turn() {
             words: agent::Words::default(),
             compaction: None,
             compaction_guard: compact::CompactionGuard::default(),
+            last_progress: Instant::now(),
         },
     );
     let request = Request {
@@ -409,10 +415,12 @@ fn stalled_auto_failover_stops_old_runner_keeps_new_agent_alive_preserves_hops_a
                 words: agent::Words::default(),
                 compaction: None,
                 compaction_guard: compact::CompactionGuard::default(),
+                last_progress: Instant::now(),
             },
         );
         sessions.stalled(&first_stall, 55, 1, Duration::from_secs(600));
         assert!(matches!(first_rx.try_recv(), Ok(Ask::Stop)));
+        assert!(!sessions.live().contains_key(&first_stall), "stalled runner must be evicted so retry starts fresh");
         assert!(sessions.store().summary(&first_stall).unwrap().unwrap().retrying());
 
         // 2. Delegated session (`hops = 2`) on Quill at exhausted retry limit (`attempts: 2, limit: 2`):
@@ -444,6 +452,7 @@ fn stalled_auto_failover_stops_old_runner_keeps_new_agent_alive_preserves_hops_a
                 words: agent::Words::default(),
                 compaction: None,
                 compaction_guard: compact::CompactionGuard::default(),
+                last_progress: Instant::now(),
             },
         );
 
@@ -474,5 +483,97 @@ fn stalled_auto_failover_stops_old_runner_keeps_new_agent_alive_preserves_hops_a
         drop(host);
     });
     rt.shutdown_background();
+    let _ = std::fs::remove_dir_all(home);
+}
+
+#[tokio::test]
+async fn recover_now_and_host_sweep_rescue_hung_and_orphaned_running_sessions() {
+    let home = std::env::temp_dir().join(format!("alton-monitor-sweep-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&home);
+    std::fs::create_dir_all(&home).unwrap();
+    let host =
+        crate::host::Host::open(&home, Duration::ZERO, None, vec![], vec![], None, Arc::new(Terminals::default()))
+            .unwrap();
+    let sessions = &host.sessions;
+
+    // 1. `recover_now` evicts the quiet runner, clears `stall_warning`, and starts a fresh turn immediately.
+    let quiet = sessions.begin("Link PRs To Session", "", &[], AGENT_AUTO, 1, &Saying::default()).unwrap();
+    let (old_asks, mut old_rx) = mpsc::unbounded_channel();
+    sessions.live().insert(
+        quiet.clone(),
+        Live {
+            id: 101,
+            name: "Stand-in".into(),
+            asks: old_asks,
+            turn: 1,
+            steers: true,
+            outputs: HashMap::new(),
+            busy: Busy::default(),
+            words: agent::Words::default(),
+            compaction: None,
+            compaction_guard: compact::CompactionGuard::default(),
+            last_progress: Instant::now(),
+        },
+    );
+    sessions.keep_stall_warning(
+        &quiet,
+        Some(&alton_proto::StallWarning {
+            since_ms: 1_000,
+            retry_at_ms: 601_000,
+            step: "Run single hung CI test".into(),
+            steered: true,
+        }),
+    );
+    assert!(sessions.store().summary(&quiet).unwrap().unwrap().active_stall_warning().is_some());
+
+    sessions.recover_now(&quiet).unwrap();
+    assert!(matches!(old_rx.try_recv(), Ok(Ask::Stop)), "old runner must receive Ask::Stop");
+    let after_recover = sessions.store().summary(&quiet).unwrap().unwrap();
+    assert_eq!(after_recover.state, SessionState::Running);
+    assert_eq!(after_recover.turns, 2);
+    assert!(after_recover.stall_warning.is_none(), "stall warning clears once restarted");
+    assert_ne!(sessions.live().get(&quiet).map(|l| l.id), Some(101), "restart must spawn a fresh runner");
+
+    // 2. Host-wide sweep respects ORPHAN_GRACE for fresh sessions, then recovers orphaned Running sessions.
+    let orphan = sessions.begin("Orphaned turn", "", &[], AGENT_AUTO, 0, &Saying::default()).unwrap();
+    let orphan_updated = sessions.store().summary(&orphan).unwrap().unwrap().updated_ms;
+    sessions.sweep_stuck_sessions(Instant::now(), orphan_updated + 5_000);
+    assert_eq!(
+        sessions.store().summary(&orphan).unwrap().unwrap().state,
+        SessionState::Running,
+        "within orphan grace period, sweep must not prematurely stop session"
+    );
+    sessions.sweep_stuck_sessions(Instant::now(), orphan_updated + recover::ORPHAN_GRACE.as_millis() as u64 + 1_000);
+    assert!(
+        sessions.store().summary(&orphan).unwrap().unwrap().retrying(),
+        "orphan past grace period must enter recovery"
+    );
+
+    // 3. Host-wide sweep catches a Live runner wedged before attend() ticks past WEDGED_LIVE_AFTER.
+    let wedged = sessions.begin("Wedged pre-attend", "", &[], AGENT_AUTO, 0, &Saying::default()).unwrap();
+    let (wedged_asks, mut wedged_rx) = mpsc::unbounded_channel();
+    let now = Instant::now();
+    sessions.live().insert(
+        wedged.clone(),
+        Live {
+            id: 202,
+            name: "Quill".into(),
+            asks: wedged_asks,
+            turn: 1,
+            steers: false,
+            outputs: HashMap::new(),
+            busy: Busy::default(),
+            words: agent::Words::default(),
+            compaction: None,
+            compaction_guard: compact::CompactionGuard::default(),
+            last_progress: now,
+        },
+    );
+    sessions.sweep_stuck_sessions(now + recover::WEDGED_LIVE_AFTER + Duration::from_secs(1), recover::now_ms());
+    assert!(matches!(wedged_rx.try_recv(), Ok(Ask::Stop)));
+    assert!(!sessions.live().contains_key(&wedged));
+    assert!(sessions.store().summary(&wedged).unwrap().unwrap().retrying());
+
+    drop(host);
     let _ = std::fs::remove_dir_all(home);
 }
