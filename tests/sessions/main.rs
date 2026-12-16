@@ -651,7 +651,7 @@ const SEARCHED: &str = "id:search";
 fn search_narrows_the_list_to_the_sessions_with_every_word_typed_until_it_is_stopped() -> Result<(), String> {
     let bench = Bench::new("search");
     let _host = bench.host(5);
-    let mut app = bench.app(PANES);
+    let mut app = bench.mac(PANES);
     app.wait_for("Nothing here yet")?;
     app.wait_for(SEARCHED)?;
     assert_eq!(app.screen().count("id:search-sessions")?, 0, "the search field is always at the top, no button below");
@@ -839,25 +839,30 @@ fn on_a_computer_the_full_height_sidebar_splits_the_top_bar_with_back_forward_an
 }
 
 #[test]
-fn on_a_phone_the_lists_top_searches_it_and_back_ends_the_search() -> Result<(), String> {
+fn on_a_phone_pulling_down_opens_the_command_palette_and_back_closes_it() -> Result<(), String> {
     let bench = Bench::new("search-phone");
     let _host = bench.host(5);
     let mut phone = bench.app(390.0);
     phone.wait_for("Nothing here yet")?;
     say(&mut phone, "Check the tide table")?;
     phone.wait_for(FOLDED)?;
-    assert_eq!(phone.screen().count(SEARCH)?, 0, "a session's bar leaves searching to the list's");
+    assert_eq!(phone.screen().count(SEARCH)?, 0, "a session's bar leaves searching to the list");
     phone.back()?;
     phone.wait_for_gone(FOLDED, GONE)?;
-    phone.wait_for(SEARCHED)?;
+    phone.wait_for("id:feed")?;
+    assert_eq!(phone.screen().count(SEARCHED)?, 0, "mobile list replaces the pinned search bar with pull-to-palette");
     assert_eq!(phone.screen().count("id:search-sessions")?, 0, "no search button below");
-    assert_eq!(phone.screen().count("label:Stop searching")?, 0, "nothing typed, nothing to clear");
-    phone.type_text(SEARCHED, "tide")?;
-    phone.wait_for("text:/^Found$/")?;
+    phone.drag(
+        "id:feed",
+        nsh_core::geometry::Point::new(Points(0.0), Points(180.0)),
+        nsh_testing::DragOptions::default(),
+    )?;
+    phone.wait_for("id:command-palette")?;
+    phone.type_text("id:palette-input", "tide")?;
+    phone.wait_for("id:palette-list >> Check the tide table")?;
     phone.back()?;
-    phone.wait_for_gone("label:Stop searching", GONE)?;
+    phone.wait_for_gone("id:command-palette", GONE)?;
     phone.wait_for("text:/^Done$/")?;
-    phone.wait_for(SEARCHED)?;
     Ok(())
 }
 
