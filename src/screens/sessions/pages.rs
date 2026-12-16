@@ -42,6 +42,23 @@ fn back_to_list(host: Host) {
     host.close_session();
 }
 
+fn session_hero_key(host: Host, shown: &ShownPage) -> Option<std::sync::Arc<str>> {
+    let ShownPage::Session(id) = shown else {
+        return None;
+    };
+    if id.0.is_empty() {
+        return None;
+    }
+    let row_key = if !host.elsewhere() {
+        format!("session-{}", id.0)
+    } else {
+        let computer = host.computer_name().to_lowercase();
+        let words: Vec<&str> = computer.split(|c: char| !c.is_alphanumeric()).filter(|word| !word.is_empty()).collect();
+        format!("session-{}-on-{}", id.0, words.join("-"))
+    };
+    Some(std::sync::Arc::from(format!("session-hero:{row_key}")))
+}
+
 fn stop_composing(composing: Signal<bool>) {
     if !is_desktop() {
         dismiss_keyboard();
@@ -340,13 +357,25 @@ pub(super) fn column(
         untracked(|| match target {
             Some(Page::Opened(host, shown)) => {
                 let key = shown.key(host);
+                let hero_key = session_hero_key(host, &shown);
                 let id = page_session_id(host, shown);
-                let bar = bars.map(|bars| bars.session(host, move || id.get()));
-                Some(
-                    stacked(key, bar, move || back_to_list(host), opened(desk, host, id, field, gh))
-                        .pop_on_back(move || !is_desktop() && !stage.is_open())
-                        .on_back_press(collapse_sheet),
-                )
+                let use_shared = os() != nsh_core::platform::Os::Ios;
+                let bar = bars.map(|bars| {
+                    let bar = bars.session(host, move || id.get());
+                    if use_shared { bar.animation(ScreenAnimation::Shared) } else { bar }
+                });
+                let body = view()
+                    .flex_1()
+                    .min_h(px(0.0))
+                    .bg(|| theme().background)
+                    .shared_bounds(move || {
+                        if !panes() && os() != nsh_core::platform::Os::Ios { hero_key.clone() } else { None }
+                    })
+                    .child(opened(desk, host, id, field, gh));
+                let page = stacked(key, bar, move || back_to_list(host), body)
+                    .pop_on_back(move || !is_desktop() && !stage.is_open())
+                    .on_back_press(collapse_sheet);
+                Some(if use_shared && bars.is_none() { page.animation(ScreenAnimation::Shared) } else { page })
             }
             Some(Page::Rex(key)) => {
                 let bar = bars.map(Bars::rex_page);

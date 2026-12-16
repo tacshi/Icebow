@@ -1,7 +1,0 @@
-{
-  "name": "iOS video file regression",
-  "id": "com.longbridge.nsh.tests.videofile",
-  "capabilities": {
-    "fs": { "read": ["${dataDir}"], "write": ["${dataDir}"] }
-  }
-}

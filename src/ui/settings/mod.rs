@@ -425,7 +425,13 @@ fn across(
         .px(px(tokens::inset() - 6.0))
         .py_1p5()
         .child(parts.into_iter().map(|part| part_tab(part, false, shown, on_show)).collect::<Vec<_>>());
-    scroll().horizontal().flex_shrink_0().border_b(px(1.0)).border_color(|| theme().border).child(names)
+    scroll()
+        .horizontal()
+        .fading_edge_length(|| nsh_core::FadingEdge::both(px(16.0)))
+        .flex_shrink_0()
+        .border_b(px(1.0))
+        .border_color(|| theme().border)
+        .child(names)
 }
 
 #[cfg(test)]

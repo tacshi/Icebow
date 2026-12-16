@@ -1060,11 +1060,12 @@ fn commit_glyph() -> f32 {
 }
 
 /// Total outer height of the floating bottom tools [`capsule`] and [`capsule_button`]:
-/// `52pt` on iOS (`44pt` control + `8pt` glass padding) and `58dp` on Android (`48dp`
-/// control + `8dp` padding + `2dp` frosted border).
+/// `52pt` on iOS (`44pt` control + `8pt` glass padding), `56dp` on Android 13+ with native
+/// glass (`48dp` control + `8dp` padding), and `58dp` on older Android (`48dp` control + `8dp`
+/// padding + `2dp` frosted border).
 pub fn capsule_height() -> f32 {
     let base = tokens::control() + 8.0;
-    if os() == nsh_core::platform::Os::Ios { base } else { base + 2.0 }
+    if uses_native_glass() { base } else { base + 2.0 }
 }
 
 /// Diameter of inline circular actions (Talk, Stop, Send) and the voice-dictation `Done` pill
@@ -1262,6 +1263,8 @@ pub struct BarAction {
 
 type BarMenu = Rc<dyn Fn() -> Vec<BarAction>>;
 
+type BarBadge = Rc<dyn Fn() -> Option<SharedString>>;
+
 /// A button of the bar the system draws over a page on a phone. iOS draws
 /// it as its own, with an SF Symbol; where it does not (Android, headless
 /// runs), it is Icebow's, pressing the same.
@@ -1277,6 +1280,7 @@ pub struct BarButton {
     shown: Option<Holds>,
     waits: Option<(Holds, &'static str)>,
     open: Option<(Holds, &'static str)>,
+    badge: Option<BarBadge>,
 }
 
 type Holds = Rc<dyn Fn() -> bool>;
@@ -1300,6 +1304,7 @@ impl BarButton {
             shown: None,
             waits: None,
             open: None,
+            badge: None,
         }
     }
 
@@ -1322,6 +1327,16 @@ impl BarButton {
             shown: None,
             waits: None,
             open: None,
+            badge: None,
+        }
+    }
+
+    /// Formats a numeric badge count (`None` when zero, `"1"`..`"99"`, or `"99+"`).
+    pub fn count_badge(count: usize) -> Option<SharedString> {
+        match count {
+            0 => None,
+            1..=99 => Some(SharedString::from(count.to_string())),
+            _ => Some(SharedString::from("99+")),
         }
     }
 
@@ -1346,6 +1361,12 @@ impl BarButton {
         Self { open: Some((Rc::new(open), symbol)), ..self }
     }
 
+    /// Optional badge on iOS header bar buttons (`""` for a dot badge, or short text like `"3"`
+    /// or `"99+"`; `None` hides the badge).
+    pub fn badge(self, badge: impl Fn() -> Option<SharedString> + 'static) -> Self {
+        Self { badge: Some(Rc::new(badge)), ..self }
+    }
+
     /// The SF Symbol it shows now.
     pub(super) fn symbol(&self) -> &'static str {
         match (&self.waits, &self.open) {
@@ -1353,6 +1374,21 @@ impl BarButton {
             (_, Some((open, symbol))) if open() => symbol,
             _ => self.symbol,
         }
+    }
+
+    /// The badge text shown on iOS header items (`Some("")` for a dot, `Some("3")` for text,
+    /// `None` for no badge). Avoids double-badging when `waits` already swaps to a badge symbol.
+    fn badge_text(&self) -> Option<SharedString> {
+        if let Some(badge) = &self.badge {
+            return badge();
+        }
+        if let Some((waits, symbol)) = &self.waits
+            && waits()
+            && !symbol.contains("badge")
+        {
+            return Some(SharedString::default());
+        }
+        None
     }
 
     /// Whether this button currently occupies a slot in the navigation bar.
@@ -1368,7 +1404,10 @@ impl BarButton {
         if !self.shown.as_ref().is_none_or(|shown| shown()) {
             return None;
         }
-        let item = HeaderItem::symbol(self.symbol()).key(self.key).label((self.name)().as_str());
+        let mut item = HeaderItem::symbol(self.symbol()).key(self.key).label((self.name)().as_str());
+        if let Some(text) = self.badge_text() {
+            item = item.badge(text.as_str());
+        }
         if let Some(menu) = &self.menu {
             let actions = menu();
             if actions.is_empty() {
@@ -1394,25 +1433,34 @@ impl BarButton {
         let shown = copied(self.shown.clone().unwrap_or_else(|| Rc::new(|| true)));
         when(shown, move || {
             let (name, press) = (copied(self.name.clone()), self.press.clone());
-            let button = match (&self.waits, &self.open) {
+            let mut button = match (&self.waits, &self.open) {
                 (Some((waits, _)), _) => waiting_icon_button(self.icon, name, copied(waits.clone())),
                 (None, Some((open, _))) => tool_button(self.icon, name, copied(open.clone())),
                 (None, None) => small_icon_button(self.icon, name),
             };
+            if let Some(badge) = self.badge.clone() {
+                let suppressed = self.waits.as_ref().map(|(waits, _)| waits.clone());
+                button = button.child(bar_badge_overlay(badge, suppressed, false));
+            }
             match self.menu.clone() {
                 Some(menu) if self.press_single => {
                     let key = self.key;
                     let icon = self.icon;
                     let waits = self.waits.clone();
                     let open = self.open.clone();
+                    let badge = self.badge.clone();
                     let count_menu = menu.clone();
                     let many = computed(move || count_menu().len() > 1);
                     dynamic(move || {
-                        let button = match (&waits, &open) {
+                        let mut button = match (&waits, &open) {
                             (Some((waits, _)), _) => waiting_icon_button(icon, name, copied(waits.clone())),
                             (None, Some((open, _))) => tool_button(icon, name, copied(open.clone())),
                             (None, None) => small_icon_button(icon, name),
                         };
+                        if let Some(badge) = badge.clone() {
+                            let suppressed = waits.as_ref().map(|(waits, _)| waits.clone());
+                            button = button.child(bar_badge_overlay(badge, suppressed, false));
+                        }
                         if many.get() {
                             bar_menu_trigger(key, name, menu.clone(), button, Placement::Bottom, Align::End)
                         } else {
@@ -1476,12 +1524,73 @@ impl BarButton {
                         .bg(|| tokens::ink(Ink::Attention))
                 }));
             }
+            if let Some(badge) = self.badge.clone() {
+                let suppressed = self.waits.as_ref().map(|(waits, _)| waits.clone());
+                button = button.child(bar_badge_overlay(badge, suppressed, true));
+            }
             match self.menu.clone() {
                 Some(menu) => bar_menu_trigger(self.key, name, menu, button, Placement::Top, Align::Start),
                 None => button.test_id(self.key).on_press(move || press()).into_element(),
             }
         })
     }
+}
+
+fn bar_badge_overlay(badge: BarBadge, suppressed: Option<Holds>, in_capsule: bool) -> impl IntoElement {
+    let badge = copied(badge);
+    let suppressed = suppressed.map(copied);
+    let value = move || {
+        if suppressed.is_some_and(|s| s()) {
+            return None;
+        }
+        badge()
+    };
+    when(
+        move || value().is_some(),
+        move || {
+            let text = move || value().unwrap_or_default();
+            let is_dot = move || text().is_empty();
+            let (dot_top, dot_right, pill_top, pill_right) =
+                if in_capsule { (6.0, 8.0, 3.0, 4.0) } else { (4.0, 4.0, 1.0, 1.0) };
+            dynamic(move || {
+                if is_dot() {
+                    view()
+                        .absolute()
+                        .top(px(dot_top))
+                        .right(px(dot_right))
+                        .size(px(8.0))
+                        .rounded_full()
+                        .border_2()
+                        .border_color(|| theme().background)
+                        .bg(|| tokens::ink(Ink::Attention))
+                        .pointer_events(PointerEvents::None)
+                        .accessibility_elements_hidden(true)
+                        .into_element()
+                } else {
+                    view()
+                        .absolute()
+                        .top(px(pill_top))
+                        .right(px(pill_right))
+                        .min_w(px(14.0))
+                        .h(px(14.0))
+                        .px_1()
+                        .items_center()
+                        .justify_center()
+                        .rounded_full()
+                        .bg(|| theme().primary)
+                        .pointer_events(PointerEvents::None)
+                        .accessibility_elements_hidden(true)
+                        .child(
+                            label(text, Type::Micro)
+                                .tabular_nums()
+                                .font_weight(STRONG)
+                                .text_color(|| theme().primary_foreground),
+                        )
+                        .into_element()
+                }
+            })
+        },
+    )
 }
 
 fn bar_menu_items(actions: &[BarAction]) -> Vec<MenuButtonItem> {
@@ -1575,9 +1684,22 @@ fn bar_menu_trigger(
     .into_element()
 }
 
-pub(super) fn frosted(pill: View) -> View {
-    if os() == nsh_core::platform::Os::Ios {
-        pill.glass_effect(nsh_core::GlassEffect::Regular)
+fn uses_native_glass() -> bool {
+    match os() {
+        nsh_core::platform::Os::Ios => true,
+        nsh_core::platform::Os::Android => os_version().0 >= 33,
+        _ => false,
+    }
+}
+
+fn frosted_surface(pill: View, interactive: bool) -> View {
+    if uses_native_glass() {
+        let glass = if interactive {
+            nsh_core::GlassEffect::Regular.interactive()
+        } else {
+            nsh_core::GlassEffect::Regular.into()
+        };
+        pill.glass_effect(glass).backdrop_blur(px(16.0))
     } else {
         pill.border_1()
             .border_color(|| theme().border)
@@ -1587,11 +1709,19 @@ pub(super) fn frosted(pill: View) -> View {
     }
 }
 
+pub(super) fn frosted(pill: View) -> View {
+    frosted_surface(pill, false)
+}
+
+pub(super) fn frosted_interactive(pill: View) -> View {
+    frosted_surface(pill, true)
+}
+
 /// Bar buttons Icebow draws, gathered in one floating capsule at the bottom of the list: of glass
-/// on iOS, of the card surface frosted elsewhere.
+/// on iOS and Android 13+, of the card surface frosted elsewhere.
 pub fn capsule(buttons: impl IntoIterator<Item = BarButton>) -> View {
     let gathered = view().flex_row().items_center().gap_0p5().p_1().flex_shrink_0().rounded_full();
-    frosted(buttons.into_iter().fold(gathered, |row, button| row.child(button.in_capsule())))
+    frosted_interactive(buttons.into_iter().fold(gathered, |row, button| row.child(button.in_capsule())))
 }
 
 /// A standalone round action beside a bottom [`capsule`] (e.g. New session in a sidebar), of the
@@ -1620,7 +1750,7 @@ pub fn capsule_button(button: BarButton) -> impl IntoElement {
             .on_press(move || press())
             .child(hint_on(name, Placement::Top))
             .child(icon(button.icon, 18.0));
-        frosted(view().flex_shrink_0().rounded_full().child(trigger))
+        frosted_interactive(view().flex_shrink_0().rounded_full().child(trigger))
     })
 }
 
@@ -1720,7 +1850,7 @@ pub fn key_circle_button(
         .accessibility_label(move || Some(name()))
         .on_press(on_press)
         .child(icon_of(glyph, 17.0));
-    frosted(view().size(px(side)).flex_shrink_0().rounded_full().child(trigger))
+    frosted_interactive(view().size(px(side)).flex_shrink_0().rounded_full().child(trigger))
 }
 
 /// Subtle vertical separator between logical groups of keys inside the floating mobile key pill.
@@ -1773,7 +1903,7 @@ pub fn key_direction_wheel(
         .child(view().absolute().right(px(2.0)).child(rim_chevron(Icon::ChevronRight)))
         .child(puck);
 
-    frosted(
+    frosted_interactive(
         view()
             .size(px(side))
             .flex_shrink_0()
@@ -1843,13 +1973,14 @@ where
     });
     let rail = scroll()
         .horizontal()
+        .fading_edge_length(|| nsh_core::FadingEdge { start: px(0.0), end: px(24.0) })
         .flex_1()
         .min_w(px(0.0))
         .h_full()
         .keyboard_taps(KeyboardTaps::Always)
         .label("Terminal keys")
         .child(view().flex_row().items_center().gap_0p5().pl_1p5().pr_5().h_full().child(keys));
-    let pill = frosted(
+    let pill = frosted_interactive(
         view()
             .flex_row()
             .flex_1()
@@ -1859,24 +1990,7 @@ where
             .rounded_full()
             .overflow_hidden()
             .child(target_chip)
-            .child(rail)
-            .child(
-                // Surface-tinted edge fade rather than a masked `backdrop_blur` inside iOS
-                // `UIGlassEffect`, which loses backdrop compositing and renders a dark gray band.
-                view()
-                    .absolute()
-                    .right_0()
-                    .top_0()
-                    .bottom_0()
-                    .w(px(24.0))
-                    .pointer_events(PointerEvents::None)
-                    .test_id("terminal-key-bar-fade")
-                    .bg_linear_to_r()
-                    .gradient_from(|| theme().card.opacity(0.0))
-                    .gradient_via(|| theme().card.opacity(0.6))
-                    .gradient_via_position(Percentage(0.55))
-                    .gradient_to(|| theme().card.opacity(0.92)),
-            ),
+            .child(rail),
     );
     let row = view()
         .flex_row()
@@ -1994,5 +2108,27 @@ mod target_tests {
         )
         .press_single();
         assert!(single.item().is_some(), "a single-action press_single bar button produces a direct header item");
+    }
+
+    #[test]
+    fn bar_button_badges_format_counts_and_avoid_double_badging() {
+        assert_eq!(BarButton::count_badge(0), None);
+        assert_eq!(BarButton::count_badge(1), Some(SharedString::from("1")));
+        assert_eq!(BarButton::count_badge(99), Some(SharedString::from("99")));
+        assert_eq!(BarButton::count_badge(100), Some(SharedString::from("99+")));
+
+        let counted = BarButton::new("open-results", Icon::Tray, "tray.full", || "Results".into(), || {})
+            .badge(|| BarButton::count_badge(4));
+        assert_eq!(counted.badge_text(), Some(SharedString::from("4")));
+        assert!(counted.item().is_some());
+
+        let waiting_plain = BarButton::new("screen", Icon::Screen, "monochrome:display", || "Screen".into(), || {})
+            .waiting(|| true, "display");
+        assert_eq!(waiting_plain.badge_text(), Some(SharedString::default()));
+
+        let waiting_badged_symbol =
+            BarButton::new("screen", Icon::Screen, "monochrome:display", || "Screen".into(), || {})
+                .waiting(|| true, "display.trianglebadge.exclamationmark");
+        assert_eq!(waiting_badged_symbol.badge_text(), None);
     }
 }

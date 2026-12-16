@@ -2,7 +2,7 @@ use std::time::Duration;
 
 use nsh_base::{ButtonElement, Input, input, nav_page, nav_stack, tab, tabs, theme, title_bar};
 use nsh_core::{
-    LayoutAnimation, LayoutCurve, LayoutTransition, ModalPresentation, ScrollbarSetting, StatusBarSetting,
+    FadingEdge, LayoutAnimation, LayoutCurve, LayoutTransition, ModalPresentation, ScrollbarSetting, StatusBarSetting,
     StatusBarStyle,
     element::{IntoChild, Orientation, desktop::current_window},
     geometry::Axis,
@@ -715,7 +715,7 @@ fn fold_with_action<A, M>(
 
 pub const BAR: f32 = 44.0;
 
-/// How far above the Line what scrolls under it starts to fade.
+/// How far above the bottom edge scrolled feeds fade out on touch devices.
 const FADE: f32 = 28.0;
 
 /// Desktop blur backdrop behind the Line's bottom scope row: tucks behind the composer card's
@@ -961,21 +961,8 @@ pub fn frame_with_sub<B: IntoChild<T>, T, I, P, S, O, F, C>(
     )
 }
 
-fn touch_line_fade() -> Option<View> {
-    (!is_desktop()).then(|| {
-        view()
-            .absolute()
-            .left_0()
-            .right_0()
-            .bottom_0()
-            .top(px(-FADE))
-            .pointer_events(PointerEvents::None)
-            .bg_linear_to_b()
-            .gradient_from(|| theme().background.opacity(0.0))
-            .gradient_via(|| theme().background)
-            .gradient_via_position(Percentage(0.25))
-            .gradient_to(|| theme().background)
-    })
+fn touch_bottom_fade() -> FadingEdge {
+    if is_desktop() { FadingEdge::default() } else { FadingEdge { start: px(0.0), end: px(FADE) } }
 }
 
 fn desktop_scope_blur(
@@ -1404,7 +1391,6 @@ fn frame_inner<B: IntoChild<T>, T, I, P, S, O, F, C>(
                 room.room.set(bounds.size.height.0);
             }
         });
-    let fade = touch_line_fade().map(|v| v.test_id("touch-line-fade").style_when(foot_aside, |s| s.hidden()));
     let scope_height = move || room.map_or(0.0, |room| room.scope_height.get());
     let hide_scope_blur =
         move || foot_aside() || room.is_some_and(|room| room.lift.get() > 0.0) || scope_height() <= 0.0;
@@ -1426,7 +1412,6 @@ fn frame_inner<B: IntoChild<T>, T, I, P, S, O, F, C>(
         .style_with(move |s| s.bottom(px(room.map_or(0.0, |room| room.lift.get()))))
         .pointer_events(PointerEvents::BoxNone)
         .element_ref(&lifted)
-        .child(fade)
         .child(scope_blur)
         .child(over)
         .child(foot);
@@ -1944,6 +1929,7 @@ where
         .test_id("feed")
         .label("Sessions")
         .element_ref(&scrolled)
+        .fading_edge_length(touch_bottom_fade)
         .child(list.child(measure().child(groups)).child(measure().child(folds)));
     let body = match on_pull_command {
         Some(on_pull) => pull_command_wrap(list, on_pull).into_element(),
@@ -2115,6 +2101,7 @@ pub fn feed<M>(name: &'static str, content: impl IntoChild<M>) -> impl IntoEleme
     scrolling()
         .test_id("feed")
         .label(name)
+        .fading_edge_length(touch_bottom_fade)
         .child(column(view().gap_3().child(content)).pt_1().style_with(move |s| s.pb(px(20.0 + room()))))
 }
 
@@ -2247,6 +2234,7 @@ fn following_with<M>(
         .test_id(test_id)
         .label("Conversation")
         .element_ref(&list)
+        .fading_edge_length(move || if under_line { touch_bottom_fade() } else { FadingEdge::default() })
         .event_throttle(50.0)
         .on_wheel(move |_: &WheelEvent| wheeled.set(unix_ms()))
         .on_scroll_drag_start(move |_: &Point<Points>| dragged.set(unix_ms()))
