@@ -329,8 +329,15 @@ fn tray_summary(session: &SessionSummary) -> (usize, TrayTone) {
     (count, tone)
 }
 
-fn holds(session: &SessionSummary) -> bool {
-    !rows(session).is_empty()
+fn session_tray_summary(host: Host, id: &SessionId, session: Option<&SessionSummary>) -> (usize, TrayTone) {
+    let (count, mut tone) = session.map(tray_summary).unwrap_or((0, TrayTone::Quiet));
+    let artifacts = artifact_rows(&host.artifacts_of(id)).len();
+    let canvases = host.session_canvases(id).len();
+    let servers = host.shells().dev_servers_for(id);
+    if tone == TrayTone::Quiet && servers.iter().any(|shell| shell.ended.is_none()) {
+        tone = TrayTone::Live;
+    }
+    (count + artifacts + canvases + servers.len(), tone)
 }
 
 pub(super) fn file_count(count: u32) -> String {
@@ -605,16 +612,7 @@ pub(super) fn button(host: impl Fn() -> Host + Copy + 'static, gh: github::Open)
     let session = move || host().open_session();
     let summary = computed(move || {
         session()
-            .map(|session| {
-                let (count, mut tone) = tray_summary(&session);
-                let artifacts = artifact_rows(&host().artifacts_of(&session.id)).len();
-                let canvases = host().session_canvases(&session.id).len();
-                let servers = host().shells().dev_servers_for(&session.id);
-                if tone == TrayTone::Quiet && servers.iter().any(|shell| shell.ended.is_none()) {
-                    tone = TrayTone::Live;
-                }
-                (count + artifacts + canvases + servers.len(), tone)
-            })
+            .map(|session| session_tray_summary(host(), &session.id, Some(&session)))
             .unwrap_or((0, TrayTone::Quiet))
     });
     when(
@@ -736,14 +734,15 @@ pub(super) fn bar_button(session: impl Fn() -> Option<(Host, SessionId)> + Copy 
             host.open_tray(&id);
         }
     };
-    BarButton::new("open-results", Icon::Tray, "tray.full", || NAME.into(), open).shown_when(move || {
-        session().is_some_and(|(host, id)| {
-            host.session(&id).is_some_and(|session| holds(&session))
-                || !artifact_rows(&host.artifacts_of(&id)).is_empty()
-                || !host.session_canvases(&id).is_empty()
-                || !host.shells().dev_servers_for(&id).is_empty()
+    let count = move || {
+        session().map_or(0, |(host, id)| {
+            let summary = host.session(&id);
+            session_tray_summary(host, &id, summary.as_ref()).0
         })
-    })
+    };
+    BarButton::new("open-results", Icon::Tray, "tray.full", || NAME.into(), open)
+        .shown_when(move || count() > 0)
+        .badge(move || BarButton::count_badge(count()))
 }
 
 /// The list as a sheet (touch screens), which a line pressed closes as its view opens.

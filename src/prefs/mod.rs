@@ -11,6 +11,8 @@ use nsh_core::prelude::*;
 
 const LOOK: &str = "appearance";
 const ICON: &str = "icon";
+const TEXT_SIZE: &str = "text_size";
+const SYSTEM_ACCENT: &str = "system_accent";
 const PIN: &str = "pin";
 const STAGE_WIDTH: &str = "stage_width";
 const STAGE_SPLIT: &str = "stage_split";
@@ -441,10 +443,78 @@ fn named(look: Appearance) -> &'static str {
     }
 }
 
+/// In-app text scale override; `System` follows the OS text size setting.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub(crate) enum TextSize {
+    #[default]
+    System,
+    Compact,
+    Default,
+    Large,
+    Larger,
+}
+
+impl TextSize {
+    pub(crate) const ALL: [TextSize; 5] =
+        [TextSize::System, TextSize::Compact, TextSize::Default, TextSize::Large, TextSize::Larger];
+
+    pub(crate) fn key(self) -> &'static str {
+        match self {
+            TextSize::System => "system",
+            TextSize::Compact => "compact",
+            TextSize::Default => "default",
+            TextSize::Large => "large",
+            TextSize::Larger => "larger",
+        }
+    }
+
+    pub(crate) fn from_key(key: &str) -> Option<Self> {
+        Self::ALL.into_iter().find(|size| size.key() == key)
+    }
+
+    pub(crate) fn name(self) -> &'static str {
+        match self {
+            TextSize::System => "Auto",
+            TextSize::Compact => "Small",
+            TextSize::Default => "Default",
+            TextSize::Large => "Large",
+            TextSize::Larger => "Larger",
+        }
+    }
+
+    pub(crate) fn scale(self) -> Option<f32> {
+        match self {
+            TextSize::System => None,
+            TextSize::Compact => Some(0.9),
+            TextSize::Default => Some(1.0),
+            TextSize::Large => Some(1.12),
+            TextSize::Larger => Some(1.25),
+        }
+    }
+}
+
+/// Reactive bridge so `ui::tokens` can follow the `system_accent` preference without coupling to `Desk`.
+#[derive(Clone, Copy, Default, PartialEq, Eq)]
+struct SystemAccentState(bool);
+
+pub(crate) fn system_accent_enabled() -> bool {
+    try_global::<SystemAccentState>().is_some_and(|sig| sig.get().0)
+}
+
+fn publish_system_accent(on: bool) {
+    if let Some(sig) = try_global::<SystemAccentState>()
+        && sig.get_untracked().0 != on
+    {
+        sig.set(SystemAccentState(on));
+    }
+}
+
 #[derive(Debug, Clone, PartialEq)]
 struct Chosen {
     look: Appearance,
     icon: AppIcon,
+    text_size: TextSize,
+    system_accent: bool,
     pinned: Vec<(String, String)>,
     stage_width: Option<f32>,
     stage_split: Option<f32>,
@@ -471,6 +541,8 @@ impl Default for Chosen {
         Self {
             look: Appearance::default(),
             icon: AppIcon::default(),
+            text_size: TextSize::default(),
+            system_accent: false,
             pinned: Vec::new(),
             stage_width: None,
             stage_split: None,
@@ -502,6 +574,9 @@ impl Chosen {
                 (LOOK, "light") => chosen.look = Appearance::Light,
                 (LOOK, "dark") => chosen.look = Appearance::Dark,
                 (ICON, icon) => chosen.icon = AppIcon::from_key(icon).unwrap_or_default(),
+                (TEXT_SIZE, size) => chosen.text_size = TextSize::from_key(size).unwrap_or_default(),
+                (SYSTEM_ACCENT, "on" | "true" | "1") => chosen.system_accent = true,
+                (SYSTEM_ACCENT, "off" | "false" | "0") => chosen.system_accent = false,
                 (PIN, pair) => {
                     if let Some((agent, model)) = pair.split_once('\t')
                         && !agent.is_empty()
@@ -587,6 +662,12 @@ impl Chosen {
         }
         let _ = std::fs::create_dir_all(folder);
         let mut out = format!("{LOOK}={}\n{ICON}={}\n", named(self.look), self.icon.key());
+        if self.text_size != TextSize::System {
+            out.push_str(&format!("{TEXT_SIZE}={}\n", self.text_size.key()));
+        }
+        if self.system_accent {
+            out.push_str(&format!("{SYSTEM_ACCENT}=on\n"));
+        }
         for (agent, model) in &self.pinned {
             out.push_str(&format!("{PIN}={}\t{}\n", clean_cell(agent), clean_cell(model)));
         }
@@ -715,6 +796,8 @@ impl Prefs {
     pub(crate) fn start(folder: PathBuf) -> Self {
         let chosen = Chosen::read(&folder);
         set_color_scheme(chosen.look);
+        set_font_scale(chosen.text_size.scale());
+        publish_system_accent(chosen.system_accent);
         icebow_link::set_proxy(chosen.proxy());
         Self { chosen: signal(chosen), folder: stored(folder) }
     }
@@ -734,6 +817,24 @@ impl Prefs {
 
     pub(crate) fn set_icon(&self, icon: AppIcon) {
         self.keep(|chosen| chosen.icon = icon);
+    }
+
+    pub(crate) fn text_size(&self) -> TextSize {
+        self.chosen.with(|chosen| chosen.text_size)
+    }
+
+    pub(crate) fn set_text_size(&self, size: TextSize) {
+        set_font_scale(size.scale());
+        self.keep(|chosen| chosen.text_size = size);
+    }
+
+    pub(crate) fn system_accent(&self) -> bool {
+        self.chosen.with(|chosen| chosen.system_accent)
+    }
+
+    pub(crate) fn set_system_accent(&self, on: bool) {
+        publish_system_accent(on);
+        self.keep(|chosen| chosen.system_accent = on);
     }
 
     pub(crate) fn pinned(&self) -> Vec<(SharedString, SharedString)> {
@@ -1006,6 +1107,8 @@ mod tests {
                 let entry = Chosen {
                     look,
                     icon,
+                    text_size: TextSize::Large,
+                    system_accent: true,
                     pinned,
                     stage_width: Some(460.0),
                     stage_split: Some(0.62),
@@ -1035,6 +1138,8 @@ mod tests {
             Chosen {
                 look: Appearance::Dark,
                 icon: AppIcon::Midnight,
+                text_size: TextSize::System,
+                system_accent: false,
                 pinned: Vec::new(),
                 stage_width: None,
                 stage_split: None,
@@ -1164,5 +1269,39 @@ mod tests {
             </dict>
         "#;
         assert_eq!(extract_plist_url_scheme(plist).as_deref(), Some("kiro"));
+    }
+
+    #[test]
+    fn text_size_and_system_accent_round_trip() {
+        let folder = std::env::temp_dir().join(format!("icebow-prefs-text-accent-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&folder);
+
+        assert_eq!(TextSize::System.scale(), None);
+        assert_eq!(TextSize::Compact.scale(), Some(0.9));
+        assert_eq!(TextSize::Default.scale(), Some(1.0));
+        assert_eq!(TextSize::Large.scale(), Some(1.12));
+        assert_eq!(TextSize::Larger.scale(), Some(1.25));
+
+        for size in TextSize::ALL {
+            for system_accent in [false, true] {
+                let entry = Chosen { text_size: size, system_accent, ..Chosen::default() };
+                entry.write(&folder);
+                let loaded = Chosen::read(&folder);
+                assert_eq!(loaded.text_size, size);
+                assert_eq!(loaded.system_accent, system_accent);
+            }
+        }
+
+        std::fs::write(folder.join("prefs"), "text_size=unknown\nsystem_accent=1\n").unwrap();
+        let loaded = Chosen::read(&folder);
+        assert_eq!(loaded.text_size, TextSize::System);
+        assert!(loaded.system_accent);
+
+        std::fs::write(folder.join("prefs"), "text_size=compact\nsystem_accent=off\n").unwrap();
+        let loaded = Chosen::read(&folder);
+        assert_eq!(loaded.text_size, TextSize::Compact);
+        assert!(!loaded.system_accent);
+
+        let _ = std::fs::remove_dir_all(&folder);
     }
 }
