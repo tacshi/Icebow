@@ -161,6 +161,9 @@ pub(crate) fn bar_button(stage: Stage, shells: impl Fn() -> Shells + Copy + 'sta
     };
     BarButton::new(KEY, Icon::Terminal, "terminal", move || name(stage, shells()), toggle)
         .open_while(move || stage.is_surface_open(&SurfaceId::terminal()), "terminal.fill")
+        .badge(move || {
+            if stage.is_surface_open(&SurfaceId::terminal()) { None } else { BarButton::count_badge(shells().count()) }
+        })
 }
 
 pub(crate) const KEY: &str = "terminal-button";
@@ -271,7 +274,7 @@ fn tab(
                 .bg(move || status_dot().unwrap_or_else(|| theme().muted_foreground))
         },
     );
-    base_tab()
+    let tab_button = base_tab()
         .selected(selected)
         .flex_row()
         .items_center()
@@ -331,7 +334,15 @@ fn tab(
                     .child(label("Local", Type::Micro).text_color(|| theme().muted_foreground))
             },
         ))
-        .child(when(move || !pinned() && !editing.get(), close))
+        .child(when(move || !pinned() && !editing.get(), close));
+    view()
+        .flex_shrink_0()
+        .on_aux_click(move |event: &AuxClickEvent| {
+            if event.button == AuxClickButton::Middle && !untracked(pinned) && !editing.get_untracked() {
+                shells.close_tab(untracked(at));
+            }
+        })
+        .child(tab_button)
 }
 
 /// The agents of other sessions, kept out of the tabs: choosing one opens its session, and with it
@@ -751,26 +762,32 @@ fn leading_bar(desk: Desk, active_host: Memo<Host>, on_pick: Rc<dyn Fn(Host)>) -
             .child(active_summary);
     }
 
-    let tabs = scroll().horizontal().flex_shrink(1.0).min_w(px(0.0)).label("Shells").child(dynamic(move || {
-        let host = active_host.get();
-        untracked(|| {
-            let shells = host.shells();
-            let heads = move || shells.heads();
-            let titles = computed(move || resolved_titles(host, shells));
-            let shown = move || shells.shown_tab();
-            base_tabs()
-                .orientation(Some(Axis::Horizontal))
-                .accessibility_label("Shells")
-                .indicator_style(|s| {
-                    s.top(px(0.0)).bottom(px(0.0)).rounded(|| corner(Corner::Small)).bg(|| theme().muted)
-                })
-                .flex_row()
-                .items_center()
-                .gap_1()
-                .child(each(heads, |head: &TabHead| head.first, move |head, _| tab(shells, head, shown, titles)))
-                .into_element()
-        })
-    }));
+    let tabs = scroll()
+        .horizontal()
+        .fading_edge_length(|| nsh_core::FadingEdge::both(px(16.0)))
+        .flex_shrink(1.0)
+        .min_w(px(0.0))
+        .label("Shells")
+        .child(dynamic(move || {
+            let host = active_host.get();
+            untracked(|| {
+                let shells = host.shells();
+                let heads = move || shells.heads();
+                let titles = computed(move || resolved_titles(host, shells));
+                let shown = move || shells.shown_tab();
+                base_tabs()
+                    .orientation(Some(Axis::Horizontal))
+                    .accessibility_label("Shells")
+                    .indicator_style(|s| {
+                        s.top(px(0.0)).bottom(px(0.0)).rounded(|| corner(Corner::Small)).bg(|| theme().muted)
+                    })
+                    .flex_row()
+                    .items_center()
+                    .gap_1()
+                    .child(each(heads, |head: &TabHead| head.first, move |head, _| tab(shells, head, shown, titles)))
+                    .into_element()
+            })
+        }));
     let add_btn = small_icon_button(
         Icon::Plus,
         crate::ui::action_tooltip(|| "New shell".into(), crate::keybindings::ActionId::TerminalNewTab),

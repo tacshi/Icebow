@@ -3,6 +3,7 @@ mod along;
 mod branch;
 mod composer;
 mod context;
+mod file_browser;
 mod mention;
 mod menu;
 mod phone_menu;
@@ -12,10 +13,13 @@ mod sidecar;
 mod spell;
 
 pub use agent::{AgentMenu, Choosable, Taker};
-pub use along::{Adding, Along, Choosing, Offer, Shown, add_menu, along_row, file_size, offer_list, went_along};
+pub use along::{
+    Adding, Along, Choosing, Offer, Shown, add_menu, along_row, file_size, offer_list, this_device_label, went_along,
+};
 pub use branch::{BranchChoice, BranchMenu};
 pub use composer::LineField;
 pub use context::{ContextMeter, ContextNudgeBar, ContextSnapshot, context_nudge_reason};
+pub use file_browser::{PickedRemoteFile, RemoteFilePicker};
 pub(crate) use mention::ChipSurface;
 pub use mention::{Fill, Mentions, Named, Naming, file_chip, session_chip, source_chip};
 pub use phone_menu::PhoneComposerMenu;

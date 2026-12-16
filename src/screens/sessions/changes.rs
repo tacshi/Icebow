@@ -5,7 +5,7 @@
 use std::collections::HashSet;
 
 use icebow_proto::{FileChangeKind, PatchedFile, PatchedProject, PatchedTurn};
-use nsh_base::{DiffAnnotation, DiffLayout, DiffLineRange, diff_view, input, theme};
+use nsh_base::{DiffAnnotation, DiffLayout, DiffLineRange, DiffView, DiffViewApi, diff_view, input, theme};
 use nsh_core::prelude::*;
 
 use super::super::tray;
@@ -856,6 +856,7 @@ fn changed(desk: Desk, host: Host, ctx: SurfaceContext, state: ChangesState) -> 
         },
     );
 
+    let diff_ref = component_ref::<DiffView>();
     let layout = move || if beside() { DiffLayout::Split } else { DiffLayout::Unified };
     let index = computed(move || place().map(|p| diff_comment::PatchIndex::parse(&p.text)).unwrap_or_default());
     let annotations = move || {
@@ -869,6 +870,11 @@ fn changed(desk: Desk, host: Host, ctx: SurfaceContext, state: ChangesState) -> 
                 vec![ann]
             })
             .unwrap_or_default()
+    };
+    let decorations = move || {
+        let range = commenting.get();
+        let api = diff_ref.api::<DiffViewApi>();
+        index.with(|idx| diff_comment::comment_decorations(range, idx, api.as_deref(), ink(Ink::LiveWash)))
     };
     let add_button = move |range: &DiffLineRange| {
         let range = *range;
@@ -889,15 +895,17 @@ fn changed(desk: Desk, host: Host, ctx: SurfaceContext, state: ChangesState) -> 
     let comment_box = move |_ann: &DiffAnnotation| {
         let range = commenting.get_untracked();
         let heading = move || {
+            let api = diff_ref.api::<DiffViewApi>();
             range
-                .and_then(|r| index.with(|idx| idx.describe(r)).map(|sel| sel.label))
+                .and_then(|r| index.with(|idx| idx.describe(r, api.as_deref())).map(|sel| sel.label))
                 .unwrap_or_else(|| "Selected lines".to_owned())
         };
         let submit = move || {
             let Some(range) = commenting.get_untracked() else { return };
             let Some(shown) = host.shown() else { return };
             let reply = comment_text.get_untracked();
-            let quote = index.with(|idx| idx.quote(range, &reply));
+            let api = diff_ref.api::<DiffViewApi>();
+            let quote = index.with(|idx| idx.quote(range, &reply, api.as_deref()));
             desk.ask_about(&host, &shown.session, quote);
             commenting.set(None);
             comment_text.set(String::new());
@@ -976,11 +984,13 @@ fn changed(desk: Desk, host: Host, ctx: SurfaceContext, state: ChangesState) -> 
     );
 
     let shown_diff = diff_view()
+        .component_ref(&diff_ref)
         .patch(move || place().map(|p| SharedString::from(p.text)))
         .layout(layout)
         .soft_wrap(wrap)
         .content_inset(EdgeInsets { top: px(8.0), right: px(12.0), bottom: px(16.0), left: px(12.0) })
         .select_line_on_press(true)
+        .decorations(decorations)
         .annotations(annotations)
         .render_annotation(comment_box)
         .render_add_annotation(add_button)

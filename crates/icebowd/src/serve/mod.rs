@@ -1176,6 +1176,7 @@ impl Connection {
                 | Call::LookAtSimulator { .. }
                 | Call::TouchSimulator { .. }
                 | Call::Folders { .. }
+                | Call::BrowseFiles { .. }
                 | Call::OpenIn { .. }
                 | Call::OpenFile { .. }
                 | Call::ReadFile { .. }

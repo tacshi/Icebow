@@ -12,7 +12,10 @@ use nsh_core::{
 use crate::{
     desk::Desk,
     host::Host,
-    prefs::{AppIcon, RemoteEditor, custom_ssh_uri, detected_remote_editors, inspect_editor_app, quota_strip_hideable},
+    prefs::{
+        AppIcon, RemoteEditor, TextSize, custom_ssh_uri, detected_remote_editors, inspect_editor_app,
+        quota_strip_hideable,
+    },
     presence, timeline,
     ui::{
         Corner, Icon, NavFocusable, Pick, PickStyle, STRONG, SegmentedStyle, Size, Type, Variant, button, corner,
@@ -540,6 +543,31 @@ pub(super) fn appearance(desk: Desk) -> impl IntoElement {
         segmented("Theme", SegmentedStyle::Standard, looks, chosen, choose),
         crate::ui::compact(),
     );
+    let accent_row = when(
+        move || accent_color().is_some(),
+        move || {
+            view().child(rule()).child(setting(
+                "Use system accent color",
+                "Match focus rings, highlights, and links to your system accent.",
+                toggle("Use system accent color", move || prefs.system_accent(), move |on| prefs.set_system_accent(on)),
+                false,
+            ))
+        },
+    );
+    let sizes: Vec<(&'static str, Option<Icon>, &'static str)> =
+        TextSize::ALL.into_iter().map(|size| (size.key(), None, size.name())).collect();
+    let text_size_row = view().child(rule()).child(setting(
+        "Text size",
+        "Override the system text size across Icebow.",
+        segmented(
+            "Text size",
+            SegmentedStyle::Standard,
+            sizes,
+            move || prefs.text_size().key(),
+            move |key| prefs.set_text_size(TextSize::from_key(key).unwrap_or_default()),
+        ),
+        crate::ui::compact() || crate::ui::grouped(),
+    ));
     let icon_row = presence::can_change_icon().then(|| {
         let icons = AppIcon::ALL.map(|icon| (icon.key(), icon.name(), presence::icon_svg(icon))).to_vec();
         let choose = move |key: &str| prefs.set_icon(AppIcon::from_key(key).unwrap_or_default());
@@ -568,6 +596,6 @@ pub(super) fn appearance(desk: Desk) -> impl IntoElement {
     });
 
     view()
-        .child(group_of("Theme", view().child(theme_row).child(icon_row)))
+        .child(group_of("Theme", view().child(theme_row).child(accent_row).child(text_size_row).child(icon_row)))
         .child(group_of("Interface", view().child(notif_row).child(quota_row)))
 }

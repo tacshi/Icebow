@@ -12,7 +12,7 @@ use nsh_base::{tab, tabs, theme};
 use nsh_core::{geometry::Axis, prelude::*};
 
 use crate::ui::{
-    button::{focus_ring, frosted},
+    button::{focus_ring, frosted, frosted_interactive},
     icons::{Icon, icon, icon_of},
     motion,
     tokens::{self, Corner, Ink},
@@ -393,6 +393,7 @@ fn terminal_tab_dock_inner(
             .horizontal()
             .bounces(false)
             .scrollbar(false)
+            .fading_edge_length(|| nsh_core::FadingEdge::both(px(14.0)))
             .keyboard_taps(KeyboardTaps::Always)
             .flex_shrink(1.0)
             .min_w(px(0.0))
@@ -400,7 +401,7 @@ fn terminal_tab_dock_inner(
             .label(list_label)
             .child(list);
 
-        frosted(
+        frosted_interactive(
             view()
                 .flex_row()
                 .flex_shrink(1.0)
@@ -436,7 +437,7 @@ fn terminal_tab_dock_inner(
             .test_id(add_test_id)
             .on_press(on_add)
             .child(icon(Icon::Plus, metrics.add_icon_size));
-        frosted(
+        frosted_interactive(
             view()
                 .size(px(metrics.height))
                 .hit_slop(EdgeInsets::all(px(metrics.add_slop)))

@@ -4,19 +4,21 @@
 
 mod app_icon;
 mod border;
+mod dock;
 mod tray;
 mod widgets;
 
 use std::time::Duration;
 
-use nsh_core::{prelude::*, time::unix_ms};
+use nsh_core::{element::desktop::set_dock_menu, platform::Os, prelude::*, time::unix_ms};
 
 use tray::TrayAction;
 
-/// Keeps the tray icon and the widgets showing what the desk holds, and answers the tray's menu.
+/// Keeps the tray icon, Dock menu, and widgets showing what the desk holds, and answers their menus.
 pub(crate) fn watch(desk: crate::desk::Desk, show: impl Fn() + Copy + 'static) {
     watch_icon(desk);
     watch_tray(desk, show);
+    watch_dock(desk, show);
     watch_border(desk);
     watch_widgets(desk);
 }
@@ -67,6 +69,55 @@ fn watch_widgets(desk: crate::desk::Desk) {
     });
 }
 
+fn gather_tray_state(desk: crate::desk::Desk, visible: bool) -> tray::TrayState {
+    let own = desk.own();
+    let primary = own.unwrap_or_else(|| desk.current());
+    let connected = primary.connected();
+    let host_name = primary.host_name().unwrap_or_default();
+    let settings = primary.settings();
+    let mut sessions = Vec::new();
+    for host in desk.hosts() {
+        let home = host.place().home().to_path_buf();
+        for session in host.sessions() {
+            sessions.push((home.clone(), session));
+        }
+    }
+    tray::compute_state(visible, &host_name, connected, own.is_some(), settings.as_ref(), &sessions, unix_ms())
+}
+
+fn watch_dock(desk: crate::desk::Desk, show: impl Fn() + Copy + 'static) {
+    if os() != Os::MacOs || !is_desktop() {
+        return;
+    }
+    let snapshot = computed(move || dock::DockSnapshot::from_tray(&gather_tray_state(desk, true)));
+    effect(move || {
+        let current = snapshot.get();
+        let items = dock::build_menu(&current, move |action| match action {
+            dock::DockAction::OpenSession { host_home, id } => {
+                tray::activate_app();
+                show();
+                desk.open(&host_home, &id);
+            }
+            dock::DockAction::NewSession => {
+                tray::activate_app();
+                show();
+                desk.go_home();
+            }
+            dock::DockAction::SetKeepAwake(mode) => {
+                if let Some(own) = desk.own() {
+                    own.set("keep_awake", mode.as_str());
+                }
+            }
+            dock::DockAction::OpenSettings => {
+                tray::activate_app();
+                show();
+                desk.request_settings(None);
+            }
+        });
+        set_dock_menu(items);
+    });
+}
+
 fn watch_tray(desk: crate::desk::Desk, show: impl Fn() + Copy + 'static) {
     if !cfg!(any(target_os = "macos", windows)) || !is_desktop() {
         return;
@@ -81,21 +132,7 @@ fn watch_tray(desk: crate::desk::Desk, show: impl Fn() + Copy + 'static) {
     effect(move || {
         let _ = tick.get();
         let visible = desk.prefs().tray_icon();
-        let own = desk.own();
-        let primary = own.unwrap_or_else(|| desk.current());
-        let connected = primary.connected();
-        let host_name = primary.host_name().unwrap_or_default();
-        let settings = primary.settings();
-        let mut sessions = Vec::new();
-        for host in desk.hosts() {
-            let home = host.place().home().to_path_buf();
-            for session in host.sessions() {
-                sessions.push((home.clone(), session));
-            }
-        }
-        let state =
-            tray::compute_state(visible, &host_name, connected, own.is_some(), settings.as_ref(), &sessions, unix_ms());
-        tray::update(state);
+        tray::update(gather_tray_state(desk, visible));
     });
     if let Some(mut actions) = tray::take_actions() {
         spawn(async move {

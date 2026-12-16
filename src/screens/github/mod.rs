@@ -6,7 +6,10 @@ use std::rc::Rc;
 
 use icebow_proto::{CheckRollup, GitHubKind, Mergeability, ProjectId, PullSummary, ReviewDecision};
 use nsh_base::theme;
-use nsh_core::prelude::*;
+use nsh_core::{
+    element::{LinkedSignal, linked_signal},
+    prelude::*,
+};
 
 use crate::{
     host::Host,
@@ -376,12 +379,10 @@ fn project_pick(host: Host, open: Open) -> impl IntoElement {
 /// and leading-edge swipe-right reveal; on phones (`!panes()`), pushes detail onto a native
 /// [`nav_stack`] so iOS/Android swipe-back returns to the list while pull-down dismisses the sheet.
 fn touch_sheet(host: Host, open: Open, empty: Memo<bool>) -> impl IntoElement {
-    let list_hidden = signal(false);
     let has_picked = computed(move || !empty.get() && open.has_picked());
-    effect(move || {
-        if !has_picked.get() && list_hidden.get_untracked() {
-            list_hidden.set(false);
-        }
+    let list_hidden = linked_signal(move || {
+        let _ = has_picked.get();
+        false
     });
     let close_all = move || close(host, open);
     let make_trail = move || {
@@ -407,7 +408,7 @@ fn touch_sheet(host: Host, open: Open, empty: Memo<bool>) -> impl IntoElement {
                 move || SharedString::from(if list_hidden.get() { "Show GitHub list" } else { "Hide GitHub list" }),
                 move || {
                     glides();
-                    list_hidden.update(|h| *h = !*h);
+                    list_hidden.set(!list_hidden.get());
                 },
             )
             .shown_when(move || has_picked.get());
@@ -454,7 +455,7 @@ fn touch_sheet(host: Host, open: Open, empty: Memo<bool>) -> impl IntoElement {
 
 /// Tablet side-by-side GitHub view: swipe left across the list pane to collapse it for wider PR
 /// reading, and swipe right from the leading edge of the detail pane to reveal it again.
-fn side_by_side_touch(host: Host, open: Open, list_hidden: Signal<bool>, has_picked: Memo<bool>) -> View {
+fn side_by_side_touch(host: Host, open: Open, list_hidden: LinkedSignal<bool>, has_picked: Memo<bool>) -> View {
     let drag_x = animated_value(0.0);
     let slide_left = drag_x.node().interpolate(&[-LIST, 0.0], &[-LIST, 0.0]);
     let list = view()
@@ -571,7 +572,7 @@ fn detail_pane(host: Host, open: Open) -> impl IntoElement {
             return quiet(says);
         };
         let (project, picked_kind, number) = picked.into_parts();
-        item_detail_view(host, DetailMode::Browser(open), project, picked_kind, number, detail.get(), loading)
+        item_detail_view(host, DetailMode::Browser(open), project, picked_kind, number, detail, loading)
     })
 }
 

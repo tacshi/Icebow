@@ -380,7 +380,7 @@ impl Sessions {
     }
 
     pub(super) fn add_project(&self, path: &str) -> Result<()> {
-        let folder = projects::look(path)?;
+        let folder = projects::look_project(path)?;
         let mut store = self.store();
         let taken: Vec<String> = store.projects()?.into_iter().map(|project| project.name).collect();
         let name = projects::name(&folder.path, &taken);
@@ -469,7 +469,7 @@ impl Sessions {
             .collect();
         let replied = said.session.is_some() && about.iter().any(|quote| !quote.reply.is_empty());
         let has_sidecar_quote = about.iter().any(|quote| quote.quoted_sidecar().is_some());
-        let has_files = said.files.iter().any(|file| !file.trim().is_empty());
+        let has_files = said.files.iter().chain(&said.host_files).any(|file| !file.trim().is_empty());
         let text = said.text.trim();
         if text.is_empty() && !replied && !has_sidecar_quote && !has_files {
             bail!("There was nothing to do: the request was empty.")
@@ -556,7 +556,10 @@ impl Sessions {
             let turn = self.compact_inner(session, instructions, icebow_proto::CompactMode::Auto, release_claim)?;
             return Ok(Sent { session: session.clone(), turn: Some(turn), held: None });
         }
-        let files = attached::taken(self.shared.home(), &said.files, screen == Screen::Own)?;
+        let mut files = attached::taken(self.shared.home(), &said.files, screen == Screen::Own)?;
+        if !said.host_files.is_empty() {
+            files.extend(attached::taken_host(self.shared.home(), &said.host_files)?);
+        }
         let kept: Vec<HandedFile> =
             files.iter().filter_map(|file| attached::listed_file(self.shared.home(), file)).collect();
         let names: Vec<String> =
@@ -781,6 +784,7 @@ impl Sessions {
                     let names: Vec<String> = said
                         .files
                         .iter()
+                        .chain(&said.host_files)
                         .filter_map(|file| Path::new(file).file_name().map(|n| n.to_string_lossy().into_owned()))
                         .collect();
                     attached::listed(&names)
@@ -867,7 +871,7 @@ impl Sessions {
     }
 
     fn project_at(&self, path: &str) -> Result<ProjectId> {
-        let folder = projects::look(path)?;
+        let folder = projects::look_project(path)?;
         let at = folder.path.to_string_lossy().into_owned();
         let found = || -> Result<Option<ProjectId>> {
             Ok(self.store().projects()?.into_iter().find(|project| project.path == at).map(|project| project.id))
@@ -2111,7 +2115,7 @@ impl Sessions {
 fn is_compact_slash(said: &Saying) -> bool {
     said.from.is_none()
         && said.about.iter().all(|q| q.words.trim().is_empty())
-        && said.files.iter().all(|f| f.trim().is_empty())
+        && said.files.iter().chain(&said.host_files).all(|f| f.trim().is_empty())
         && said.mentions.is_empty()
         && said.providers.is_empty()
         && said.brought.is_empty()

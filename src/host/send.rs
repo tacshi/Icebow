@@ -702,6 +702,18 @@ impl Host {
         }
     }
 
+    pub(crate) fn file_listing(&self) -> Option<FileListing> {
+        self.file_listing.get()
+    }
+
+    pub(crate) fn browse_files(&self, path: Option<String>, show_hidden: bool, sort: BrowseSort) {
+        self.file_listing.set(None);
+        let session = path.is_none().then(|| self.open.get_untracked()).flatten();
+        if !self.ask(Call::BrowseFiles { path, session, show_hidden, sort }) {
+            self.say("The host did not hear that.");
+        }
+    }
+
     /// Asks which folders the agents' own apps kept sessions in since `since_ms`.
     pub(crate) fn look_kept(&self, since_ms: u64) {
         self.kept.set(None);
@@ -830,7 +842,7 @@ impl Host {
         if !trimmed.is_empty() {
             return trimmed.to_owned();
         }
-        taken.attached.iter().filter_map(|file| file.file_name()?.to_str()).collect::<Vec<_>>().join(", ")
+        taken.attached.iter().map(|file| file.name().to_string()).collect::<Vec<_>>().join(", ")
     }
 
     fn worktree_branch_of(branching: &Option<Branching>) -> Option<String> {
@@ -890,24 +902,32 @@ impl Host {
         }
     }
 
-    fn local_attachments(files: &[PathBuf]) -> Vec<timeline::LocalAttachment> {
+    fn local_attachments(files: &[crate::drafts::DraftAttachment]) -> Vec<timeline::LocalAttachment> {
         files
             .iter()
-            .map(|path| {
-                let name: SharedString = path
-                    .file_name()
-                    .map_or_else(|| path.to_string_lossy(), |name| name.to_string_lossy())
-                    .into_owned()
-                    .into();
-                let is_dir = path.is_dir();
-                let bytes = (!is_dir).then(|| std::fs::metadata(path).ok().map(|meta| meta.len())).flatten();
-                let is_picture = !is_dir && timeline::is_picture(&name);
-                timeline::LocalAttachment {
-                    name,
-                    local_path: path.to_string_lossy().into_owned().into(),
-                    bytes,
-                    is_dir,
-                    is_picture,
+            .map(|item| match item {
+                crate::drafts::DraftAttachment::Local(path) => {
+                    let name = item.name();
+                    let is_dir = path.is_dir();
+                    let bytes = (!is_dir).then(|| std::fs::metadata(path).ok().map(|meta| meta.len())).flatten();
+                    let is_picture = !is_dir && timeline::is_picture(&name);
+                    timeline::LocalAttachment {
+                        name,
+                        local_path: path.to_string_lossy().into_owned().into(),
+                        bytes,
+                        is_dir,
+                        is_picture,
+                    }
+                }
+                crate::drafts::DraftAttachment::Remote(remote) => {
+                    let is_picture = !remote.is_dir && timeline::is_picture(&remote.name);
+                    timeline::LocalAttachment {
+                        name: remote.name.clone(),
+                        local_path: SharedString::default(),
+                        bytes: remote.bytes,
+                        is_dir: remote.is_dir,
+                        is_picture,
+                    }
                 }
             })
             .collect()
@@ -948,6 +968,8 @@ impl Host {
                         unix_ms() as u64,
                     );
                     let starting_id = SessionId(STARTING_ID.to_owned());
+                    let has_local =
+                        taken.attached.iter().any(|item| matches!(item, crate::drafts::DraftAttachment::Local(_)));
                     let items = Self::local_attachments(&taken.attached);
                     self.pending_first_attachments.update(|pending| {
                         if items.is_empty() {
@@ -955,7 +977,7 @@ impl Host {
                         } else {
                             pending.insert(
                                 starting_id,
-                                timeline::PendingFirstAttachments { items, uploading: self.elsewhere },
+                                timeline::PendingFirstAttachments { items, uploading: self.elsewhere && has_local },
                             );
                         }
                     });
@@ -1012,7 +1034,26 @@ impl Host {
             branching: chose,
             optimistic_follow_up,
         };
-        let Unsent { draft: text, quotes: about, editing, attached: files, preferred } = taken;
+        let Unsent { draft: text, quotes: about, editing, attached, preferred } = taken;
+        let mut local_files = Vec::new();
+        let mut host_files = Vec::new();
+        for item in attached {
+            match item {
+                crate::drafts::DraftAttachment::Local(path) => local_files.push(path),
+                crate::drafts::DraftAttachment::Remote(remote) => {
+                    if remote.host != home {
+                        let why = format!(
+                            "Remove files from {} before sending to {}.",
+                            remote.host_name,
+                            self.computer_name()
+                        );
+                        self.put_back(outgoing, why);
+                        return;
+                    }
+                    host_files.push(remote.path);
+                }
+            }
+        }
         let projects = if starts { self.chosen.get_untracked() } else { Vec::new() };
         let preferred = if starts { preferred } else { Vec::new() };
         let agent = if starts { self.agent.get_untracked() } else { None };
@@ -1024,6 +1065,7 @@ impl Host {
                 session: open.clone(),
                 about,
                 files,
+                host_files,
                 mentions,
                 providers,
                 brought,
@@ -1037,18 +1079,19 @@ impl Host {
                 _ => Call::Send(saying),
             }
         };
-        let crosses = self.elsewhere && !files.is_empty();
+        let crosses = self.elsewhere && !local_files.is_empty();
         if !crosses && there.is_empty() {
-            return self.give(said(where_they_are(&files), Vec::new()), outgoing);
+            return self.give(said(where_they_are(&local_files), Vec::new()), outgoing);
         }
         let address = self.place().host();
         self.sending.set(true);
         if crosses {
-            self.say(if files.len() == 1 { "Sending the file\u{2026}" } else { "Sending the files\u{2026}" });
+            self.say(if local_files.len() == 1 { "Sending the file\u{2026}" } else { "Sending the files\u{2026}" });
         }
         let host = *self;
         self.task(async move {
-            let fetched = off_thread(move || Self::fetch_remote_send_inputs(crosses, &address, &files, &there)).await;
+            let fetched =
+                off_thread(move || Self::fetch_remote_send_inputs(crosses, &address, &local_files, &there)).await;
             host.sending.set(false);
             match fetched {
                 Some(Ok((files, brought))) => {

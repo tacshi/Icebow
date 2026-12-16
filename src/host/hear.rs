@@ -49,6 +49,7 @@ impl Host {
             Update::Taken(said) => self.hear_taken(said),
             Update::Unsent { said, why } => self.hear_unsent(said, why),
             Update::Folders(listing) => self.listing.set(Some(listing)),
+            Update::BrowsedFiles(listing) => self.file_listing.set(Some(listing)),
             Update::Kept(kept) => self.kept.set(Some(kept)),
             Update::Branches(branches) => self.branches.set(Some(branches)),
             Update::GitHubList(list) => self.hear_github_list(*list),

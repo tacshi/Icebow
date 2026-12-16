@@ -6,7 +6,12 @@
 use std::{cell::Cell, rc::Rc, time::Duration};
 
 use nsh_base::theme;
-use nsh_core::{LayoutAnimation, LayoutCurve, LayoutTransition, prelude::*, time::unix_ms};
+use nsh_core::{
+    LayoutAnimation, LayoutCurve, LayoutTransition,
+    element::{LinkedSignal, linked_signal},
+    prelude::*,
+    time::unix_ms,
+};
 
 use crate::{
     desk::Desk,
@@ -553,6 +558,7 @@ fn switcher_bar(
             let switch_remote = chosen.clone();
             let close_id = chosen.clone();
             let close_id_nav = chosen.clone();
+            let close_id_aux = chosen.clone();
             let tab_test_id = format!("stage-tab-{}", chosen.as_str());
             let close_test_id = format!("stage-tab-close-{}", chosen.as_str());
             let close_aria = spec
@@ -570,6 +576,11 @@ fn switcher_bar(
                 .transition_colors()
                 .duration(INSTANT)
                 .style_when(move || selected.get(), |s| s.bg(|| ink(Ink::Selection)))
+                .on_aux_click(move |event: &AuxClickEvent| {
+                    if event.button == AuxClickButton::Middle {
+                        stage.close_surface(&close_id_aux);
+                    }
+                })
                 .child(
                     crate::ui::pressable()
                         .flex_row()
@@ -1070,11 +1081,22 @@ fn docked_with(
     };
 
     let drag_x = animated_value(0.0);
-    let swipe_dismissing = signal(false);
+    let open_gen = {
+        let count = Cell::new(0_u64);
+        computed(move || {
+            if visible.get() {
+                count.set(count.get().wrapping_add(1));
+            }
+            count.get()
+        })
+    };
+    let swipe_dismissing = linked_signal(move || {
+        let _ = open_gen.get();
+        false
+    });
     effect(move || {
         if visible.get() {
             drag_x.set(0.0);
-            swipe_dismissing.set(false);
         }
     });
     animate_docked(stage, glancing, visible, on_screen, swipe_dismissing, slot_ref);
@@ -1209,7 +1231,7 @@ fn animate_docked(
     glancing: impl Fn() -> bool + Copy + 'static,
     visible: Memo<bool>,
     on_screen: Signal<bool>,
-    swipe_dismissing: Signal<bool>,
+    swipe_dismissing: LinkedSignal<bool>,
     slot_ref: ElementRef,
 ) {
     let hide_gen = stored(0_u64);
@@ -1268,12 +1290,15 @@ pub(crate) fn sheet(desk: Desk, field: LineField) -> impl IntoElement {
     let drag_x = animated_value(0.0);
     let sheet_h = signal(600.0_f32);
     let sheet_w = signal(390.0_f32);
-    let dismissing = signal(false);
+    let open = computed(move || stage.is_open());
+    let dismissing = linked_signal(move || {
+        let _ = open.get();
+        false
+    });
     effect(move || {
-        if stage.is_open() {
+        if open.get() {
             drag_y.set(0.0);
             drag_x.set(0.0);
-            dismissing.set(false);
         }
     });
     let down = drag_y.node().interpolate_with(

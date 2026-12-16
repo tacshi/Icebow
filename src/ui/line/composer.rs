@@ -1195,7 +1195,7 @@ impl Composer {
                 ("italic".to_owned(), "italic".to_owned()),
                 ("strike".to_owned(), "line-through".to_owned()),
                 ("link".to_owned(), "underline".to_owned()),
-                ("code".to_owned(), "font-mono bg-muted rounded-sm".to_owned()),
+                ("code".to_owned(), "font-mono bg-muted rounded-[4px]".to_owned()),
             ]));
             classes
         };

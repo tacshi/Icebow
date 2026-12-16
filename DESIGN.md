@@ -127,6 +127,20 @@ In an active non-archived session, the bottom-left place chip (`session_place_ch
 | `SessionContextPicker` sheet presentation (tablet & phone) | Native `ModalPresentation::FormSheet` sheet physics | Platform reduced-motion presentation |
 | Folder row hover, active tint & selected pill remove press | Background transition & `press_scale(false)` (`INSTANT`, ease-out) | No scale, instant tint |
 
+# Computer File Picker
+
+When composing toward a remote computer (`host.elsewhere()`, including all phones/tablets and desktop sessions targeting another paired host), the `Attach` menu adds a direct **`From <Host>…`** row (`Icon::Computer` / `desktopcomputer`) alongside the device-local file picker (`On this iPhone` / `On this iPad` / `On this Mac`) and `Photos and videos`. Selecting it opens `RemoteFilePicker`—a native `ModalPresentation::FormSheet` on mobile/tablet and a centered modal dialog (`540pt` max width) on desktop—landing on quick places (current session folders, Desktop, Downloads, Documents, Home, Projects) with live filtering, `Recent` / `A–Z` sorting, a `Hidden` dotfiles toggle, and cross-folder multi-select for both files and folders. Chosen items attach to the composer with a host subtitle (`EXT · Size · Host`) and stage directly on the host via `Saying.host_files` with zero network upload.
+
+## Motion inventory
+
+| Change | Tool & tokens | Reduced motion |
+| --- | --- | --- |
+| `RemoteFilePicker` sheet presentation (mobile & tablet) | Native `ModalPresentation::FormSheet` sheet physics | Platform reduced-motion presentation |
+| `RemoteFilePicker` modal dialog & scrim (desktop) | `ModalAnimation::Fade` over `Ink::Scrim` (`0.45`) backdrop | Instant open/close |
+| File/folder row hover, selected tint & check circle fill | Background, border & foreground transition + `press_scale(false)` (`INSTANT`, ease-out) | No scale, instant tint |
+| Sort (`Recent` ↔ `A–Z`), `Hidden`, `Places` & selected chip press | Background/foreground transition & `press_scale(false)` (`INSTANT`, ease-out) | No scale, instant wash |
+| Attached remote cards entering `along_row` | Existing `motion::along_arrives()` & layout glide (`BASE`) on removal | Instant appear/remove |
+
 
 
 

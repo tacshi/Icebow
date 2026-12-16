@@ -11,7 +11,7 @@ use std::{
 };
 
 use anyhow::{Result, bail};
-use icebow_proto::{Bringing, FolderListing, Item, KeptBy, KeptFolder, ProjectId};
+use icebow_proto::{Bringing, BrowseSort, FileListing, FolderListing, Item, KeptBy, KeptFolder, ProjectId, SessionId};
 
 use super::Sessions;
 use crate::{
@@ -233,7 +233,7 @@ impl Sessions {
     /// user's own non-hidden folders under home (e.g. `/tmp/...` or `~/.xxx/...`).
     fn make_project(&self, folder: &Path) {
         let Some(home) = apps_home() else { return };
-        let Ok(found) = projects::look(&folder.to_string_lossy()) else { return };
+        let Ok(found) = projects::look_project(&folder.to_string_lossy()) else { return };
         if !should_make_project(folder, &found.path, &home) {
             return;
         }
@@ -372,6 +372,37 @@ impl Sessions {
                         .to_owned(),
                 ),
                 ..FolderListing::default()
+            }),
+        }
+    }
+
+    pub(in crate::host) async fn browse_files(
+        &self,
+        path: Option<String>,
+        session: Option<&SessionId>,
+        show_hidden: bool,
+        sort: BrowseSort,
+    ) -> Result<FileListing> {
+        let projects: Vec<String> = self.store().projects()?.into_iter().map(|project| project.path).collect();
+        let session_folders = match session {
+            Some(session) => self.store().folders(session).unwrap_or_default(),
+            None => Vec::new(),
+        };
+        let asked = path.clone();
+        let looked = tokio::task::spawn_blocking(move || match asked {
+            Some(path) => projects::browse_files(&path, &projects, show_hidden, sort),
+            None => Ok(projects::file_places(&session_folders, &projects)),
+        });
+        match tokio::time::timeout(LOOKING, looked).await {
+            Ok(looked) => looked?,
+            Err(_) => Ok(FileListing {
+                at: path,
+                unreadable: Some(
+                    "This computer is asking, on its own screen, whether Icebow may look in this folder. Answer it \
+                     there, then try again."
+                        .to_owned(),
+                ),
+                ..FileListing::default()
             }),
         }
     }

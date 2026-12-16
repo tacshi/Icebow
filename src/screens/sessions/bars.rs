@@ -116,8 +116,9 @@ impl Bars {
         )
         .press_single()
         .shown_when(move || !looking::screen_hosts(desk).is_empty())
-        .waiting(move || looking::any_asking(desk), "display.trianglebadge.exclamationmark")
+        .waiting(move || looking::any_asking(desk), "display")
         .open_while(move || looking::active_host(desk).is_some(), "display")
+        .badge(move || looking::any_asking(desk).then_some(SharedString::default()))
     }
 
     /// The unified computer menu on phones: Screen (when available), Simulator (when available),
@@ -189,10 +190,21 @@ impl Bars {
             items
         };
         let stage = desk.stage();
+        let term_host = self.terminal_host;
         BarButton::menu("computer-tools", Icon::Computer, "monochrome:display", name, actions)
             .shown_when(move || host().has_host() || !looking::screen_hosts(desk).is_empty())
-            .waiting(move || looking::any_asking(desk), "display.trianglebadge.exclamationmark")
+            .waiting(move || looking::any_asking(desk), "display")
             .open_while(move || stage.is_open() || looking::active_host(desk).is_some(), "display")
+            .badge(move || {
+                if looking::any_asking(desk) {
+                    return Some(SharedString::default());
+                }
+                if stage.is_open() {
+                    return None;
+                }
+                let shells = term_host.get().unwrap_or_else(host).shells().count();
+                BarButton::count_badge(shells)
+            })
     }
 
     fn settings(self) -> BarButton {

@@ -1,0 +1,231 @@
+//! macOS Dock icon menu built from Icebow's live session and host state.
+
+use std::path::PathBuf;
+
+use icebow_proto::{KeepAwake, SessionId};
+use nsh_core::element::desktop::MenuItem;
+
+use super::tray::{TraySession, TrayState};
+
+const MAX_DOCK_SESSIONS: usize = 6;
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(super) struct DockSnapshot {
+    pub(super) sessions: Vec<TraySession>,
+    pub(super) keep_awake: KeepAwake,
+    pub(super) has_own_host: bool,
+}
+
+impl DockSnapshot {
+    pub(super) fn from_tray(state: &TrayState) -> Self {
+        Self {
+            sessions: state.sessions.iter().take(MAX_DOCK_SESSIONS).cloned().collect(),
+            keep_awake: state.keep_awake,
+            has_own_host: state.has_own_host,
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(super) enum DockAction {
+    OpenSession { host_home: PathBuf, id: SessionId },
+    NewSession,
+    SetKeepAwake(KeepAwake),
+    OpenSettings,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(super) enum DockEntry {
+    Action { label: String, checked: Option<bool>, action: DockAction },
+    Separator,
+    Submenu { label: String, items: Vec<DockEntry> },
+}
+
+fn keep_awake_label(mode: KeepAwake) -> &'static str {
+    match mode {
+        KeepAwake::Off => "Off",
+        KeepAwake::WhileBusy => "While busy",
+        KeepAwake::Always => "Always",
+    }
+}
+
+pub(super) fn menu_entries(state: &DockSnapshot) -> Vec<DockEntry> {
+    let mut entries = Vec::new();
+
+    for session in state.sessions.iter().take(MAX_DOCK_SESSIONS) {
+        entries.push(DockEntry::Action {
+            label: format!("{} \u{00b7} {}", session.title, session.detail),
+            checked: None,
+            action: DockAction::OpenSession { host_home: session.host_home.clone(), id: session.id.clone() },
+        });
+    }
+
+    if !state.sessions.is_empty() {
+        entries.push(DockEntry::Separator);
+    }
+
+    entries.push(DockEntry::Action { label: "New Session".to_owned(), checked: None, action: DockAction::NewSession });
+
+    if state.has_own_host {
+        let keep_awake_items = [KeepAwake::Off, KeepAwake::WhileBusy, KeepAwake::Always]
+            .into_iter()
+            .map(|mode| DockEntry::Action {
+                label: keep_awake_label(mode).to_owned(),
+                checked: Some(state.keep_awake == mode),
+                action: DockAction::SetKeepAwake(mode),
+            })
+            .collect();
+        entries.push(DockEntry::Submenu { label: "Keep Awake".to_owned(), items: keep_awake_items });
+    }
+
+    entries.push(DockEntry::Action {
+        label: "Settings\u{2026}".to_owned(),
+        checked: None,
+        action: DockAction::OpenSettings,
+    });
+
+    entries
+}
+
+fn into_menu_items(entries: Vec<DockEntry>, dispatch: impl Fn(DockAction) + Copy + 'static) -> Vec<MenuItem> {
+    entries
+        .into_iter()
+        .map(|entry| match entry {
+            DockEntry::Separator => MenuItem::separator(),
+            DockEntry::Action { label, checked, action } => {
+                let mut item = MenuItem::new(label).on_select(move || dispatch(action.clone()));
+                if let Some(checked) = checked {
+                    item = item.checked(checked);
+                }
+                item
+            }
+            DockEntry::Submenu { label, items } => MenuItem::submenu(label, into_menu_items(items, dispatch)),
+        })
+        .collect()
+}
+
+pub(super) fn build_menu(state: &DockSnapshot, dispatch: impl Fn(DockAction) + Copy + 'static) -> Vec<MenuItem> {
+    into_menu_items(menu_entries(state), dispatch)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::presence::tray::TrayTone;
+
+    fn sample_session(id: &str, title: &str, detail: &str, attention: bool) -> TraySession {
+        TraySession {
+            host_home: PathBuf::from("/tmp/host"),
+            id: SessionId(id.into()),
+            title: title.into(),
+            detail: detail.into(),
+            attention,
+        }
+    }
+
+    fn sample_tray_state(sessions: Vec<TraySession>, keep_awake: KeepAwake, has_own_host: bool) -> TrayState {
+        TrayState {
+            visible: false,
+            tone: TrayTone::Idle,
+            header: "Studio Mac \u{00b7} Ready".into(),
+            sessions,
+            quotas: Vec::new(),
+            keep_awake,
+            has_own_host,
+        }
+    }
+
+    #[test]
+    fn dock_menu_includes_sessions_separator_keep_awake_and_core_actions() {
+        let state = sample_tray_state(
+            vec![
+                sample_session("w1", "Fix auth", "Needs approval", true),
+                sample_session("w2", "Build app", "Running", false),
+            ],
+            KeepAwake::WhileBusy,
+            true,
+        );
+        let snapshot = DockSnapshot::from_tray(&state);
+        let entries = menu_entries(&snapshot);
+
+        assert_eq!(entries.len(), 6);
+        assert_eq!(
+            entries[0],
+            DockEntry::Action {
+                label: "Fix auth \u{00b7} Needs approval".into(),
+                checked: None,
+                action: DockAction::OpenSession { host_home: PathBuf::from("/tmp/host"), id: SessionId("w1".into()) },
+            }
+        );
+        assert_eq!(
+            entries[1],
+            DockEntry::Action {
+                label: "Build app \u{00b7} Running".into(),
+                checked: None,
+                action: DockAction::OpenSession { host_home: PathBuf::from("/tmp/host"), id: SessionId("w2".into()) },
+            }
+        );
+        assert_eq!(entries[2], DockEntry::Separator);
+        assert_eq!(
+            entries[3],
+            DockEntry::Action { label: "New Session".into(), checked: None, action: DockAction::NewSession }
+        );
+        assert_eq!(
+            entries[4],
+            DockEntry::Submenu {
+                label: "Keep Awake".into(),
+                items: vec![
+                    DockEntry::Action {
+                        label: "Off".into(),
+                        checked: Some(false),
+                        action: DockAction::SetKeepAwake(KeepAwake::Off),
+                    },
+                    DockEntry::Action {
+                        label: "While busy".into(),
+                        checked: Some(true),
+                        action: DockAction::SetKeepAwake(KeepAwake::WhileBusy),
+                    },
+                    DockEntry::Action {
+                        label: "Always".into(),
+                        checked: Some(false),
+                        action: DockAction::SetKeepAwake(KeepAwake::Always),
+                    },
+                ],
+            }
+        );
+        assert_eq!(
+            entries[5],
+            DockEntry::Action { label: "Settings\u{2026}".into(), checked: None, action: DockAction::OpenSettings }
+        );
+
+        let items = build_menu(&snapshot, |_| {});
+        assert_eq!(items.len(), 6);
+        let rendered = format!("{items:?}");
+        assert!(rendered.contains("Fix auth \u{00b7} Needs approval"));
+        assert!(rendered.contains("Separator"));
+        assert!(rendered.contains("New Session"));
+        assert!(rendered.contains("Keep Awake"));
+        assert!(rendered.contains("Settings\u{2026}"));
+    }
+
+    #[test]
+    fn dock_menu_caps_sessions_and_omits_separator_and_keep_awake_when_absent() {
+        let many: Vec<TraySession> =
+            (0..8).map(|i| sample_session(&format!("w{i}"), &format!("Task {i}"), "Running", false)).collect();
+        let capped = DockSnapshot::from_tray(&sample_tray_state(many, KeepAwake::Off, true));
+        assert_eq!(capped.sessions.len(), MAX_DOCK_SESSIONS);
+        let entries = menu_entries(&capped);
+        assert_eq!(entries.len(), MAX_DOCK_SESSIONS + 4);
+        assert_eq!(entries[MAX_DOCK_SESSIONS], DockEntry::Separator);
+
+        let empty = DockSnapshot::from_tray(&sample_tray_state(Vec::new(), KeepAwake::Off, false));
+        let entries = menu_entries(&empty);
+        assert_eq!(
+            entries,
+            vec![
+                DockEntry::Action { label: "New Session".into(), checked: None, action: DockAction::NewSession },
+                DockEntry::Action { label: "Settings\u{2026}".into(), checked: None, action: DockAction::OpenSettings },
+            ]
+        );
+    }
+}

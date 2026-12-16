@@ -1201,15 +1201,13 @@ pub(crate) fn screen(open: Open, actions: Actions) -> impl IntoElement {
                 Vec::new()
             } else {
                 let mut collected = Vec::new();
-                for host in actions.desk.hosts() {
-                    let panes = host.rex_list().with(|list| list.as_ref().map(rex::flatten_panes).unwrap_or_default());
-                    if panes.is_empty() {
-                        continue;
-                    }
+                for (host, group) in rex::collect_rex_servers(actions.desk) {
                     let host_idx = host_index(host);
                     let computer = host.computer_name().to_string();
-                    for row in panes {
-                        collected.push(RexPaletteRow { host_idx, computer: computer.clone(), row });
+                    for session in group.sessions {
+                        for row in session.panes {
+                            collected.push(RexPaletteRow { host_idx, computer: computer.clone(), row });
+                        }
                     }
                 }
                 collected.sort_by_key(|item| (!item.row.is_blocked(), !item.row.needs_attention()));

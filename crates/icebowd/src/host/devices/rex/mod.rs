@@ -263,6 +263,7 @@ struct HostRuntime {
     data_target: Option<RexDataTarget>,
     client_id: Option<String>,
     client_label: Option<String>,
+    server_host_id: Option<String>,
     reconnect_token: Option<String>,
     session_count: usize,
     blocked_blocks: HashSet<(String, String)>,
@@ -327,6 +328,7 @@ fn build_host_status(entry: &HostEntry, rt: Option<&HostRuntime>) -> RexHostStat
         error: rt.and_then(|r| r.error.clone()),
         icon: entry.icon.clone(),
         discovered_from: entry.discovered_from.clone(),
+        server_host_id: rt.and_then(|r| r.server_host_id.clone()).or_else(|| entry.remote_host_id.clone()),
     }
 }
 
@@ -1013,6 +1015,7 @@ impl RexBridge {
             {
                 rt.state = RexHostState::Disconnected;
                 rt.client_id = None;
+                rt.server_host_id = None;
                 rt.session_count = 0;
                 rt.blocked_blocks.clear();
                 rt.error = None;
@@ -1079,6 +1082,10 @@ impl RexBridge {
             .and_then(|c| parse_rex_endpoint(&c.host, c.port, suffix.as_deref()).ok())
             .is_some_and(|ep| ep.is_local_machine_endpoint());
         let saved_overrides = self.discovered_overrides.lock().unwrap_or_else(|e| e.into_inner()).clone();
+        let configured_server_ids: HashSet<String> = {
+            let runtimes = self.runtimes.lock().unwrap_or_else(|e| e.into_inner());
+            configured.iter().filter_map(|c| runtimes.get(&c.id).and_then(|r| r.server_host_id.clone())).collect()
+        };
         let icebow_home = self.shared.home();
         let (to_stop, to_restart, changed) = {
             let mut discovered = self.discovered.lock().unwrap_or_else(|e| e.into_inner());
@@ -1119,15 +1126,20 @@ impl RexBridge {
                     continue;
                 }
                 // Skip entries already configured manually in rex.json.
-                let already_configured = configured.iter().any(|c| {
-                    c.label.eq_ignore_ascii_case(label)
-                        || endpoints.iter().any(|ep| {
-                            ep.eq_ignore_ascii_case(&c.host)
-                                || parse_rex_endpoint(ep, DEFAULT_REX_PORT, None).ok().is_some_and(|parsed| {
-                                    parse_rex_endpoint(&c.host, c.port, None).ok() == Some(parsed)
-                                })
-                        })
-                });
+                let already_configured = remote_host_id
+                    .as_deref()
+                    .is_some_and(|rid| configured_server_ids.contains(rid))
+                    || configured.iter().any(|c| {
+                        c.label.eq_ignore_ascii_case(label)
+                            || endpoints.iter().any(|ep| {
+                                ep.eq_ignore_ascii_case(&c.host)
+                                    || parse_rex_endpoint(ep, DEFAULT_REX_PORT, suffix.as_deref()).ok().is_some_and(
+                                        |parsed| {
+                                            parse_rex_endpoint(&c.host, c.port, suffix.as_deref()).ok() == Some(parsed)
+                                        },
+                                    )
+                            })
+                    });
                 if already_configured {
                     continue;
                 }
@@ -1407,6 +1419,9 @@ impl RexBridge {
         if let Some(w) = welcome {
             rt.client_id = w.client_id;
             rt.client_label = Some(w.client_label);
+            if w.server_host_id.is_some() {
+                rt.server_host_id = w.server_host_id;
+            }
             if w.reconnect_token.is_some() {
                 rt.reconnect_token = w.reconnect_token;
             }
@@ -1414,6 +1429,7 @@ impl RexBridge {
             rt.session_count = 0;
             rt.blocked_blocks.clear();
             rt.client_label = None;
+            rt.server_host_id = None;
         }
         rt.error = error;
         drop(runtimes);

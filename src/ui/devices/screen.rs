@@ -3,8 +3,8 @@ use std::time::Duration;
 use icebow_proto::{Key, KeyModifiers, MouseButton, PointerPhase};
 use nsh_base::{input, theme};
 use nsh_core::{
-    AutoFill, ContextMenuEvent, Haptic, HapticImpact, KeyCapture, KeyEvent, MouseEvent, ObjectPosition, PinchEvent,
-    TouchEvent, TouchPhase, WheelEvent,
+    AutoFill, ContextMenuEvent, Haptic, HapticImpact, KeyCapture, KeyEvent, ObjectPosition, PinchEvent, TouchEvent,
+    TouchPhase, WheelEvent,
     element::{Composition, ImageSrc},
     prelude::*,
     time::unix_ms,
@@ -254,6 +254,9 @@ pub fn remote_key(event: &KeyEvent) -> Option<RemoteKey> {
 }
 
 fn remote_key_for(event: &KeyEvent, mac_client: bool) -> Option<RemoteKey> {
+    if event.is_composing {
+        return None;
+    }
     let primary = if mac_client { event.modifiers.cmd } else { event.modifiers.ctrl };
     let extra_ctrl = mac_client && event.modifiers.ctrl && !event.modifiers.cmd;
     let modifiers = KeyModifiers {
@@ -1057,8 +1060,8 @@ fn screen_picture_with(
         }
     };
 
-    let mouse_up = move |event: &MouseEvent| {
-        if event.button == Some(nsh_core::MouseButton::Middle)
+    let aux_click = move |event: &AuxClickEvent| {
+        if event.button == AuxClickButton::Middle
             && let Some((x, y)) = share_point(event.position, false)
         {
             flash_tap(event.position, false);
@@ -1155,7 +1158,7 @@ fn screen_picture_with(
         .on_touch(touch_event)
         .on_pinch(desktop_pinch)
         .on_context_menu(context_menu)
-        .on_mouse_up(mouse_up)
+        .on_aux_click(aux_click)
         .on_wheel(wheeled)
         .on_press(pressed)
         .on_key_down(keyed)

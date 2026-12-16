@@ -213,17 +213,19 @@ pub(super) fn rex_split_stage(
             .unwrap_or_else(|| layout_state.with(|(_, divs)| divs.clone()))
     });
 
-    {
-        let opts = KeyOptions { over_focused: true.into(), when: When::Always, ..KeyOptions::default() };
-        on_key_with("escape", opts, move |_| {
-            if pane_drag.session.with_untracked(Option::is_some) || pane_drag.target.with_untracked(Option::is_some) {
-                batch(|| {
-                    pane_drag.session.set(None);
-                    pane_drag.target.set(None);
+    effect(move || {
+        if pane_drag.session.with(Option::is_some) || pane_drag.target.with(Option::is_some) {
+            untracked(|| {
+                let opts = KeyOptions { over_focused: true.into(), when: When::Always, ..KeyOptions::default() };
+                on_key_with("escape", opts, move |_| {
+                    batch(|| {
+                        pane_drag.session.set(None);
+                        pane_drag.target.set(None);
+                    });
                 });
-            }
-        });
-    }
+            });
+        }
+    });
 
     let host_for_div = host;
     let session_for_div = active_target;

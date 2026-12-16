@@ -93,6 +93,7 @@ fn sample_snapshot() -> RexListSnapshot {
                 sessions: Vec::new(),
                 icon: Some("cloud".into()),
                 discovered_from: Some("Studio".into()),
+                ..RexHostDetail::default()
             },
             RexHostDetail {
                 id: "offline".into(),
@@ -4748,4 +4749,189 @@ fn iphone_rex_swipe_commits_immediately_so_rapid_back_swipe_switches_pane_instea
     app.drag("id:rex-terminal-pager", Point::new(Points(-160.0), Points(0.0)), DragOptions::default())?;
     app.wait_for("STATE:block:blocked:prev=true")?;
     Ok(())
+}
+
+#[test]
+fn cross_host_rex_dedup_collapses_same_server_and_prefers_local_connected_host() {
+    use super::dedup::{DedupCandidate, RexServerIdentity, dedup_blocked_fallback, dedup_candidates, same_rex_server};
+
+    let mac_detail = RexHostDetail {
+        id: "rockymac-rex".into(),
+        label: "rockymac-rex".into(),
+        host: "rockymac-rex.taild4099.ts.net".into(),
+        port: 443,
+        enabled: true,
+        state: RexHostState::Connected,
+        sessions: vec![RexSessionInfo {
+            session_id: "session:01a26a22-9f34-7822-80ac-44c89a39ff7a".into(),
+            label: "default".into(),
+            ..RexSessionInfo::default()
+        }],
+        ..RexHostDetail::default()
+    };
+    // Remote PC running an older icebowd without `server_host_id` connecting to the same Rex server.
+    let pc_detail = RexHostDetail {
+        id: "rockymac-rex".into(),
+        label: "rockymac-rex".into(),
+        host: "rockymac-rex.taild4099.ts.net".into(),
+        port: 443,
+        enabled: true,
+        state: RexHostState::Connected,
+        sessions: vec![RexSessionInfo {
+            session_id: "session:01a26a22-9f34-7822-80ac-44c89a39ff7a".into(),
+            label: "default".into(),
+            ..RexSessionInfo::default()
+        }],
+        ..RexHostDetail::default()
+    };
+
+    // Put remote PC first in the raw input to prove priority prefers local RockyMac (`elsewhere = false`).
+    let (kept, seen) = dedup_candidates(vec![
+        DedupCandidate {
+            priority: (false, true, true, false, 0, 0),
+            identity: RexServerIdentity::from_detail(&pc_detail, Some("taild4099.ts.net".into())),
+            value: "ROCKYPC",
+        },
+        DedupCandidate {
+            priority: (false, false, true, false, 1, 0),
+            identity: RexServerIdentity::from_detail(&mac_detail, Some("taild4099.ts.net".into())),
+            value: "RockyMac",
+        },
+    ]);
+    assert_eq!(kept, vec!["RockyMac"]);
+
+    // Short MagicDNS name vs full `.ts.net` FQDN on the same port collapses even with 0 sessions.
+    let short_id = RexServerIdentity {
+        server_host_id: None,
+        host: "rockymac-rex".into(),
+        port: 443,
+        magic_dns_suffix: None,
+        session_ids: Vec::new(),
+    };
+    let fqdn_id = RexServerIdentity {
+        server_host_id: None,
+        host: "rockymac-rex.taild4099.ts.net".into(),
+        port: 443,
+        magic_dns_suffix: None,
+        session_ids: Vec::new(),
+    };
+    assert!(same_rex_server(&short_id, &fqdn_id));
+
+    // Mixed local unix:// socket and remote Tailscale endpoint collapse when sharing a session UUID
+    // or matching `server_host_id`.
+    let unix_same_sess = RexServerIdentity {
+        server_host_id: None,
+        host: "unix:///tmp/rex.sock".into(),
+        port: 443,
+        magic_dns_suffix: None,
+        session_ids: vec!["session:01a26a22-9f34-7822-80ac-44c89a39ff7a".into()],
+    };
+    assert!(same_rex_server(&unix_same_sess, &seen[0]));
+
+    let unix_same_host_id = RexServerIdentity {
+        server_host_id: Some("rex-host-abc".into()),
+        host: "unix:///tmp/rex.sock".into(),
+        port: 443,
+        magic_dns_suffix: None,
+        session_ids: Vec::new(),
+    };
+    let ts_same_host_id = RexServerIdentity {
+        server_host_id: Some("rex-host-abc".into()),
+        host: "rockymac-rex.taild4099.ts.net".into(),
+        port: 443,
+        magic_dns_suffix: None,
+        session_ids: Vec::new(),
+    };
+    assert!(same_rex_server(&unix_same_host_id, &ts_same_host_id));
+
+    // Two distinct local unix:// Rex servers on different machines MUST NOT collapse.
+    let unix_mac = RexServerIdentity {
+        server_host_id: None,
+        host: "unix:///tmp/rex.sock".into(),
+        port: 443,
+        magic_dns_suffix: None,
+        session_ids: vec!["session:mac-1".into()],
+    };
+    let unix_linux = RexServerIdentity {
+        server_host_id: None,
+        host: "unix:///tmp/rex.sock".into(),
+        port: 443,
+        magic_dns_suffix: None,
+        session_ids: vec!["session:linux-1".into()],
+    };
+    assert!(!same_rex_server(&unix_mac, &unix_linux));
+
+    // Distinct explicit `server_host_id`s never collapse even if they somehow shared anything else.
+    let diff_a = RexServerIdentity {
+        server_host_id: Some("host-a".into()),
+        host: "rex.taild4099.ts.net".into(),
+        port: 443,
+        magic_dns_suffix: None,
+        session_ids: Vec::new(),
+    };
+    let diff_b = RexServerIdentity {
+        server_host_id: Some("host-b".into()),
+        host: "rex.taild4099.ts.net".into(),
+        port: 443,
+        magic_dns_suffix: None,
+        session_ids: Vec::new(),
+    };
+    assert!(!same_rex_server(&diff_a, &diff_b));
+
+    // Connected remote host beats a disconnected local host with stale cached data.
+    let (kept_conn, _) = dedup_candidates(vec![
+        DedupCandidate {
+            priority: (true, false, true, false, 0, 0),
+            identity: RexServerIdentity::from_detail(&mac_detail, None),
+            value: "OfflineMac",
+        },
+        DedupCandidate {
+            priority: (false, true, true, false, 1, 0),
+            identity: RexServerIdentity::from_detail(&pc_detail, None),
+            value: "OnlinePC",
+        },
+    ]);
+    assert_eq!(kept_conn, vec!["OnlinePC"]);
+
+    // Fallback blocked counts ignore servers already represented in loaded lists and deduplicate
+    // remaining unloaded hosts pointing at the same Rex server.
+    let extra_status = icebow_proto::RexHostStatus {
+        id: "linux-rex".into(),
+        label: "linux-rex".into(),
+        host: "linux-rex.taild4099.ts.net".into(),
+        port: 443,
+        enabled: true,
+        blocked_count: 2,
+        ..icebow_proto::RexHostStatus::default()
+    };
+    let dup_seen_status = icebow_proto::RexHostStatus {
+        id: "rockymac-rex".into(),
+        label: "rockymac-rex".into(),
+        host: "rockymac-rex.taild4099.ts.net".into(),
+        port: 443,
+        enabled: true,
+        blocked_count: 1,
+        ..icebow_proto::RexHostStatus::default()
+    };
+    let fallback = dedup_blocked_fallback(
+        &seen,
+        vec![
+            DedupCandidate {
+                priority: (false, true, true, false, 1, 0),
+                identity: RexServerIdentity::from_status(&dup_seen_status, None),
+                value: 1,
+            },
+            DedupCandidate {
+                priority: (false, false, true, false, 0, 1),
+                identity: RexServerIdentity::from_status(&extra_status, None),
+                value: 2,
+            },
+            DedupCandidate {
+                priority: (false, true, true, false, 1, 1),
+                identity: RexServerIdentity::from_status(&extra_status, None),
+                value: 2,
+            },
+        ],
+    );
+    assert_eq!(fallback, 2);
 }

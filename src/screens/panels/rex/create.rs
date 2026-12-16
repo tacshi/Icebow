@@ -335,7 +335,7 @@ where
                     .border_1()
                     .border_color(|| theme().border)
                     .bg(|| theme().card)
-                    .child(browser.build(move || browsing_folders.set(false)))
+                    .child(browser.build_any(move || browsing_folders.set(false)))
             },
         )
     });

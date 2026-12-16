@@ -2,7 +2,7 @@
 
 use std::rc::Rc;
 
-use nsh_base::{DiffLayout, DiffViewEvent, LinkElement, diff_view, input, tab, tabs, theme};
+use nsh_base::{DiffDecoration, DiffLayout, DiffViewEvent, LinkElement, diff_view, input, tab, tabs, theme};
 use nsh_core::{color::rgb, element::IntoChild, geometry::Axis, prelude::*};
 
 use super::{
@@ -814,8 +814,20 @@ pub fn gh_check_log_row(
 const GH_DIFF_LINE_HEIGHT: f32 = 20.0;
 const GH_DIFF_MAX_HEIGHT: f32 = 520.0;
 
+fn normalize_file_patch(path: &str, patch: String) -> String {
+    if !patch.is_empty() && !patch.starts_with("diff --git ") && patch.starts_with("--- ") {
+        format!("diff --git a/{path} b/{path}\n{patch}")
+    } else {
+        patch
+    }
+}
+
 fn estimate_diff_height(patch: &str) -> f32 {
-    let rows = patch.lines().filter(|line| !line.starts_with("--- ") && !line.starts_with("+++ ")).count().max(1);
+    let rows = patch
+        .lines()
+        .filter(|line| !line.starts_with("diff --git ") && !line.starts_with("--- ") && !line.starts_with("+++ "))
+        .count()
+        .max(1);
     (rows as f32 * GH_DIFF_LINE_HEIGHT).clamp(GH_DIFF_LINE_HEIGHT, GH_DIFF_MAX_HEIGHT)
 }
 
@@ -829,6 +841,7 @@ pub fn gh_file_diff_card(
     deletions: u32,
     patch: String,
     thread_count: usize,
+    decorations: Vec<DiffDecoration>,
     expanded: impl Fn() -> bool + Copy + 'static,
     on_toggle: impl Fn() + Copy + 'static,
     threads: impl Fn() -> Vec<View> + Copy + 'static,
@@ -899,7 +912,8 @@ pub fn gh_file_diff_card(
         .child(add_label)
         .child(del_label);
 
-    let patch_stored = stored(SharedString::from(patch));
+    let patch_stored = stored(SharedString::from(normalize_file_patch(&path, patch)));
+    let decorations_stored = stored(decorations);
     let body = when(expanded, move || {
         let diff_part: AnyElement = if patch_stored.with(|p| p.is_empty()) {
             view()
@@ -918,6 +932,7 @@ pub fn gh_file_diff_card(
                 .h(move || px(height.get()))
                 .test_id("gh-file-diff")
                 .patch(move || Some(patch_stored.get()))
+                .decorations(move || decorations_stored.get())
                 .layout(DiffLayout::Unified)
                 .soft_wrap(true)
                 .on_scroll(move |event: &DiffViewEvent| {
@@ -1252,6 +1267,7 @@ mod tests {
                 1,
                 String::new(),
                 1,
+                Vec::new(),
                 move || expanded.get(),
                 move || expanded.update(|o| *o = !*o),
                 || vec![view().child(label("inline thread note", Type::Meta))],
@@ -1283,6 +1299,7 @@ mod tests {
                 1,
                 patch.clone(),
                 0,
+                Vec::new(),
                 move || expanded.get(),
                 move || expanded.update(|o| *o = !*o),
                 Vec::new,

@@ -56,7 +56,7 @@ pub(crate) fn key_recorder(kb: Keybindings, action: ActionId, on_done: impl Fn()
     });
 
     let on_key_down = move |event: &KeyEvent| {
-        if event.repeat {
+        if event.repeat || event.is_composing {
             return;
         }
         let no_mods = !event.modifiers.ctrl && !event.modifiers.alt && !event.modifiers.shift && !event.modifiers.cmd;
@@ -477,6 +477,7 @@ pub(crate) fn controller_connected_banner(kb: Keybindings) -> impl IntoElement {
                     .border_color(|| theme().border)
                     .bg(|| theme().card)
                     .shadow_lg()
+                    .role(AccessibilityRole::Status)
                     .test_id("pad-connected-banner")
                     .child(
                         view()

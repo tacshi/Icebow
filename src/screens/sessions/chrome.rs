@@ -248,7 +248,7 @@ pub(super) fn any_rex_shown(desk: Desk) -> bool {
 }
 
 pub(super) fn rex_total_blocked_count(desk: Desk) -> usize {
-    desk.hosts().into_iter().map(|h| h.rex_blocked_count()).sum()
+    rex::collect_rex_blocked_count(desk)
 }
 
 /// Effective sidebar tab: falls back to `Sessions` whenever no Rex server is configured.
@@ -262,27 +262,22 @@ pub(super) fn effective_sidebar_tab(desk: Desk, rex_open: rex::Open) -> rex::Sid
 /// 2. `Live` count when any Rex session is `Working`;
 /// 3. Quiet `Neutral` total count when only `Done`/`Idle` sessions exist.
 pub(super) fn rex_tab_badge(desk: Desk, rex_open: rex::Open) -> Option<SidebarTabBadge> {
-    let mut attention = 0_usize;
+    let (servers, fallback_blocked) = rex::collect_rex_servers_with_fallback(desk);
+    let mut attention = fallback_blocked;
     let mut working = 0_usize;
     let mut total = 0_usize;
-    for host in desk.hosts() {
-        let mut had_list = false;
-        host.rex_list().with(|list| {
-            if let Some(list) = list {
-                had_list = true;
-                for row in rex::group_sessions(list) {
-                    total += 1;
-                    let state = rex_open.effective_session_state(host, &row);
-                    if state.is_attention() {
-                        attention += 1;
-                    } else if state == rex::RexRowState::Working {
-                        working += 1;
-                    }
-                }
+    for (host, group) in servers {
+        for row in group.sessions {
+            if row.is_empty() {
+                continue;
             }
-        });
-        if !had_list {
-            attention += host.rex_blocked_count();
+            total += 1;
+            let state = rex_open.effective_session_state(host, &row);
+            if state.is_attention() {
+                attention += 1;
+            } else if state == rex::RexRowState::Working {
+                working += 1;
+            }
         }
     }
     if attention > 0 {

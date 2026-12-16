@@ -12,10 +12,10 @@ use std::{
 use icebow_client::{Client, Link, Printed, Said, Step, Update};
 use icebow_link::{Given, Invitation};
 use icebow_proto::{
-    AgentCommand, AgentOffer, AgentOption, ArtifactFile, Base, Branches, Branching, Brought, Call, Canvas, CanvasFocus,
-    CanvasScope, Chosen, Computer, ConsultSidecar, Device, DeviceId, FolderListing, Found, FoundFile, GitHubDetail,
-    GitHubList, HandedFile, HostActivity, HostId, HostSettings, KeptFolder, Opener, Patched, Permissions,
-    PluginSourceItem, PluginSummary, Project, ProjectId, Quote, Request, Saying, SessionId, SessionState,
+    AgentCommand, AgentOffer, AgentOption, ArtifactFile, Base, Branches, Branching, Brought, BrowseSort, Call, Canvas,
+    CanvasFocus, CanvasScope, Chosen, Computer, ConsultSidecar, Device, DeviceId, FileListing, FolderListing, Found,
+    FoundFile, GitHubDetail, GitHubList, HandedFile, HostActivity, HostId, HostSettings, KeptFolder, Opener, Patched,
+    Permissions, PluginSourceItem, PluginSummary, Project, ProjectId, Quote, Request, Saying, SessionId, SessionState,
     SessionSummary, SharedConfig, ShownFile, SidecarAccess, SidecarContextMode,
 };
 use nsh_core::{
@@ -844,6 +844,7 @@ pub(crate) struct Host {
     github: Signal<GitHubCache>,
     adding: Signal<bool>,
     listing: Signal<Option<FolderListing>>,
+    file_listing: Signal<Option<FileListing>>,
     rex_peers: Signal<Vec<icebow_proto::TailscalePeer>>,
     rex_peers_loading: Signal<bool>,
     rex_list: Signal<Option<icebow_proto::RexListSnapshot>>,
@@ -1039,6 +1040,7 @@ impl Host {
                 github: signal(GitHubCache::default()),
                 adding: signal(false),
                 listing: signal(None),
+                file_listing: signal(None),
                 rex_peers: signal(Vec::new()),
                 rex_peers_loading: signal(false),
                 rex_list: signal(None),
@@ -1479,6 +1481,10 @@ impl Host {
         self.sessions.get()
     }
 
+    pub(crate) fn with_sessions<R>(&self, f: impl FnOnce(&[SessionSummary]) -> R) -> R {
+        self.sessions.with(|sessions| f(sessions))
+    }
+
     pub(crate) fn has_sessions(&self) -> bool {
         self.sessions.with(|sessions| !sessions.is_empty())
     }
@@ -1692,7 +1698,27 @@ impl Host {
         let open = self.open.get_untracked();
         let starts = open.is_none();
         let branching = untracked(|| self.can_branch().then(|| self.branching()));
-        let Unsent { draft: text, attached: files, .. } = self.take_role_draft(body, starts);
+        let Unsent { draft: text, attached, .. } = self.take_role_draft(body, starts);
+        let home = self.place().home().clone();
+        let mut local_files = Vec::new();
+        let mut host_files = Vec::new();
+        for item in attached {
+            match item {
+                crate::drafts::DraftAttachment::Local(path) => local_files.push(path),
+                crate::drafts::DraftAttachment::Remote(remote) => {
+                    if remote.host != home {
+                        self.say(format!(
+                            "Remove files from {} before asking @{} on {}.",
+                            remote.host_name,
+                            agent,
+                            self.computer_name()
+                        ));
+                        return;
+                    }
+                    host_files.push(remote.path);
+                }
+            }
+        }
         let projects = if starts { self.chosen.get_untracked() } else { Vec::new() };
         let main_agent = if starts { self.agent.get_untracked() } else { None };
         let agent = agent.to_owned();
@@ -1706,6 +1732,7 @@ impl Host {
                 context_mode,
                 text,
                 files,
+                host_files,
                 reset: false,
                 wait_seconds: None,
                 projects,
@@ -1714,11 +1741,11 @@ impl Host {
                 main_agent,
             })
         };
-        if !(self.elsewhere && !files.is_empty()) {
-            self.command(make_call(where_they_are(&files)));
+        if !(self.elsewhere && !local_files.is_empty()) {
+            self.command(make_call(where_they_are(&local_files)));
             return;
         }
-        self.upload_role_files(files, make_call);
+        self.upload_role_files(local_files, make_call);
     }
 
     fn upload_role_files(&self, files: Vec<PathBuf>, make_call: impl FnOnce(Vec<String>) -> Call + 'static) {

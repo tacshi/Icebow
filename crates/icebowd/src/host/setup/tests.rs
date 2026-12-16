@@ -52,6 +52,38 @@ fn github_setting_defaults_on_and_toggles_from_any_screen() {
 }
 
 #[test]
+fn guardian_setting_defaults_on_and_requires_own_screen() {
+    let home = std::env::temp_dir().join(format!("mf-setup-guardian-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&home);
+    std::fs::create_dir_all(&home).unwrap();
+    let shared = Shared::open(&home).unwrap();
+    let mut updates = shared.listen();
+    let pairing = Pairing::new(shared.clone());
+    let agents = Agents::open(&home, Vec::new());
+    let terminals = Arc::new(Terminals::default());
+    let setup = Setup::new(shared, pairing, None, agents, terminals);
+
+    assert!(setup.guardian());
+    assert!(setup.settings().guardian);
+
+    assert!(setup.set(GUARDIAN, "false", Screen::Elsewhere).is_err());
+    assert!(setup.guardian());
+
+    setup.set(GUARDIAN, "false", Screen::Own).unwrap();
+    assert!(!setup.guardian());
+    assert!(!setup.settings().guardian);
+    assert!(matches!(updates.try_recv(), Ok(Change::Settings)));
+
+    setup.set(GUARDIAN, "true", Screen::Own).unwrap();
+    assert!(setup.guardian());
+    assert!(setup.settings().guardian);
+    assert!(matches!(updates.try_recv(), Ok(Change::Settings)));
+
+    assert!(setup.set(GUARDIAN, "maybe", Screen::Own).is_err());
+    let _ = std::fs::remove_dir_all(&home);
+}
+
+#[test]
 fn allow_tunnels_broadcasts_settings_change() {
     let home = std::env::temp_dir().join(format!("mf-setup-tunnels-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&home);

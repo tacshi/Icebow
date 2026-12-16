@@ -199,6 +199,7 @@ pub enum Update {
         name: Option<String>,
     },
     Folders(icebow_proto::FolderListing),
+    BrowsedFiles(icebow_proto::FileListing),
     /// The folders where the agents' own apps kept sessions the host does not have yet.
     Kept(Vec<icebow_proto::KeptFolder>),
     Branches(icebow_proto::Branches),
