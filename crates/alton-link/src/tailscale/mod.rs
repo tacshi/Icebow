@@ -88,7 +88,7 @@ pub(crate) fn write_private_file(path: &Path, bytes: &[u8]) -> Result<()> {
     Ok(())
 }
 
-const OS_TAILNET_DIAL_TIMEOUT: Duration = Duration::from_secs(3);
+const OS_TAILNET_DIAL_TIMEOUT: Duration = Duration::from_secs(8);
 
 /// Persisted built-in Tailscale configuration stored at `<ALTON_HOME>/tsnet/config.json`.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -328,15 +328,40 @@ async fn dial_os_tailnet_tcp(host: &str, port: u16) -> Result<BoxStream> {
         tailnet
     };
 
-    let mut last_err = None;
+    connect_first_tcp(addrs, OS_TAILNET_DIAL_TIMEOUT).await
+}
+
+async fn connect_first_tcp(addrs: Vec<SocketAddr>, timeout: Duration) -> Result<BoxStream> {
+    if addrs.is_empty() {
+        bail!("no tailnet addresses to dial");
+    }
+    if addrs.len() == 1 {
+        let addr = addrs[0];
+        let stream = tokio::time::timeout(timeout, TcpStream::connect(addr))
+            .await
+            .map_err(|_| anyhow::anyhow!("OS tailnet TCP connect to {addr} timed out"))??;
+        let _ = stream.set_nodelay(true);
+        return Ok(Box::new(stream));
+    }
+    let mut race = tokio::task::JoinSet::new();
     for addr in addrs {
-        match tokio::time::timeout(OS_TAILNET_DIAL_TIMEOUT, TcpStream::connect(addr)).await {
+        race.spawn(async move {
+            let stream = tokio::time::timeout(timeout, TcpStream::connect(addr))
+                .await
+                .map_err(|_| anyhow::anyhow!("OS tailnet TCP connect to {addr} timed out"))??;
+            let _ = stream.set_nodelay(true);
+            Ok::<BoxStream, anyhow::Error>(Box::new(stream))
+        });
+    }
+    let mut last_err = None;
+    while let Some(joined) = race.join_next().await {
+        match joined {
             Ok(Ok(stream)) => {
-                let _ = stream.set_nodelay(true);
-                return Ok(Box::new(stream));
+                race.abort_all();
+                return Ok(stream);
             }
-            Ok(Err(err)) => last_err = Some(anyhow::Error::from(err)),
-            Err(_) => last_err = Some(anyhow::anyhow!("OS tailnet TCP connect to {addr} timed out")),
+            Ok(Err(err)) => last_err = Some(err),
+            Err(err) => last_err = Some(anyhow::Error::from(err)),
         }
     }
     Err(last_err.unwrap_or_else(|| anyhow::anyhow!("no tailnet addresses to dial")))
@@ -640,5 +665,29 @@ mod tests {
         accept_task.abort();
         runtime().block_on(listening.close());
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn connect_first_tcp_races_multiple_candidates_and_picks_live_socket() {
+        runtime().block_on(async {
+            let dead = tokio::net::TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).await.unwrap();
+            let dead_addr = dead.local_addr().unwrap();
+            drop(dead);
+
+            let live = tokio::net::TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).await.unwrap();
+            let live_addr = live.local_addr().unwrap();
+
+            let accept = tokio::spawn(async move {
+                let (mut s, _) = live.accept().await.unwrap();
+                s.write_all(b"ok").await.unwrap();
+            });
+
+            let mut stream =
+                connect_first_tcp(vec![dead_addr, live_addr], Duration::from_secs(2)).await.expect("live wins race");
+            let mut buf = [0u8; 2];
+            stream.read_exact(&mut buf).await.unwrap();
+            assert_eq!(&buf, b"ok");
+            accept.await.unwrap();
+        });
     }
 }

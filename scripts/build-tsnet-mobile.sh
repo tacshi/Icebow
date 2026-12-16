@@ -87,7 +87,7 @@ is_fresh() {
   [[ "$ROOT/scripts/build-tsnet-mobile.sh" -nt "$dest" ]] && return 1
   local newer
   newer="$(find "$ROOT/tailscale-bridge" \
-    \( -name '*.go' -o -name 'go.mod' -o -name 'go.sum' \) \
+    \( -name '*.go' -o -name '*.c' -o -name '*.h' -o -name 'go.mod' -o -name 'go.sum' \) \
     -newer "$dest" -print -quit)" || return 1
   [[ -z "$newer" ]]
 }
@@ -114,11 +114,14 @@ build_ios() {
   echo "Building $dest (GOOS=ios GOARCH=$goarch SDK=$sdk_name)…"
   (
     cd "$ROOT/tailscale-bridge"
+    # Do not pass -tags netgo: iOS lacks /etc/resolv.conf, so Go's pure-Go DNS resolver falls
+    # back to 127.0.0.1:53 and fails every lookup. Without netgo, Go uses libSystem getaddrinfo
+    # (supporting Wi-Fi, 5G/4G NAT64/DNS64, and active VPN DNS).
     SDKROOT="$sdk" GOOS=ios GOARCH="$goarch" CGO_ENABLED=1 \
       CC="$cc" \
       CGO_CFLAGS="$cflags" \
       CGO_LDFLAGS="$cflags" \
-      go build -buildmode=c-archive -tags ios,netgo -trimpath -ldflags="-s -w" -o "$tmp_out" ./capi
+      go build -buildmode=c-archive -tags ios -trimpath -ldflags="-s -w" -o "$tmp_out" ./capi
   )
   mv "$tmp_out" "$dest"
   [[ -f "$tmp_hdr" ]] && mv "$tmp_hdr" "$dest_dir/libalton_tsnet.h"
@@ -153,11 +156,13 @@ build_android() {
     if [[ -n "$extra_env" ]]; then
       export "${extra_env?}"
     fi
+    # Do not pass -tags netgo: Android lacks /etc/resolv.conf, so Go's pure-Go DNS resolver falls
+    # back to 127.0.0.1:53. Without netgo (with CGO_ENABLED=1), Go uses Bionic getaddrinfo via netd.
     GOOS=android GOARCH="$goarch" CGO_ENABLED=1 \
       CC="$cc" \
       CGO_CFLAGS="-fPIC" \
       CGO_LDFLAGS="" \
-      go build -buildmode=c-shared -tags android,netgo -trimpath \
+      go build -buildmode=c-shared -tags android -trimpath \
         -ldflags="-s -w -extldflags=-Wl,-soname,libalton_tsnet.so,-z,max-page-size=16384" \
         -o "$tmp_out" ./capi
   )
