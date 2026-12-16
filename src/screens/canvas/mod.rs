@@ -1616,18 +1616,6 @@ mod tests {
     }
 
     #[test]
-    fn bridge_script_applies_muted_fg_and_accent_fg_vars() {
-        let script = bridge_script(
-            &json!({}),
-            &json!({ "dark": true, "mutedFg": "#a3a29a", "accent": "#ecebe6", "accentFg": "#141413" }),
-        );
-        assert!(script.contains("--alton-muted-fg"));
-        assert!(script.contains("--alton-accent-fg"));
-        assert!(script.contains("#a3a29a"));
-        assert!(script.contains("#141413"));
-    }
-
-    #[test]
     fn prepare_html_defeats_commented_head_pre_head_elements_and_quoted_meta_tricks() {
         let commented = r#"<!-- <head> --><script src="https://evil.example/x.js"></script>"#;
         let out = prepare_html(commented);

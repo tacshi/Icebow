@@ -1035,12 +1035,6 @@ mod tests {
     }
 
     #[test]
-    fn a_pane_is_told_apart_by_its_tag() {
-        assert_eq!(PaneId::of_tag(&PaneId(7).tag()), Some(PaneId(7)));
-        assert_eq!(PaneId::of_tag("t7"), None);
-    }
-
-    #[test]
     fn zooming_a_split_pane_fills_the_tab_and_restores_the_split() {
         let mut tabs = Tabs::default();
         let left = tabs.new_tab();

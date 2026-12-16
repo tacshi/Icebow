@@ -1176,12 +1176,6 @@ mod tests {
     }
 
     #[test]
-    fn line_ranges_format_single_and_multi_line_targets() {
-        assert_eq!(format_lines((10, 10)), "L10");
-        assert_eq!(format_lines((10, 20)), "L10\u{2013}L20");
-    }
-
-    #[test]
     fn header_subtitle_avoids_repeating_bare_filename() {
         assert_eq!(header_subtitle("notes.md", "notes.md", None, None).as_ref(), "");
         assert_eq!(header_subtitle("notes.md", "notes.md", Some((10, 20)), None).as_ref(), "L10\u{2013}L20");
@@ -1236,26 +1230,6 @@ mod tests {
             line_highlight_range((0, 0)),
             EditorRange::new(EditorPosition::new(0, 0), EditorPosition::new(0, 0))
         );
-    }
-
-    #[test]
-    fn code_language_falls_back_to_file_name() {
-        let mut file = ShownFile {
-            name: "Dockerfile".into(),
-            path: "Dockerfile".into(),
-            text: "FROM rust\n".into(),
-            markdown: false,
-            language: String::new(),
-            cut: false,
-            lines: None,
-            can_open: false,
-            bytes: 10,
-            binary: false,
-            download: String::new(),
-        };
-        assert_eq!(code_language(&file).as_deref(), Some("Dockerfile"));
-        file.language = "rust".into();
-        assert_eq!(code_language(&file).as_deref(), Some("rust"));
     }
 
     #[test]

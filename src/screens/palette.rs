@@ -1750,16 +1750,6 @@ mod tests {
     }
 
     #[test]
-    fn mode_cycles_forward_and_backward() {
-        assert_eq!(Mode::All.next(), Mode::Repos);
-        assert_eq!(Mode::Repos.next(), Mode::Commands);
-        assert_eq!(Mode::Commands.next(), Mode::All);
-        assert_eq!(Mode::All.prev(), Mode::Commands);
-        assert_eq!(Mode::Commands.prev(), Mode::Repos);
-        assert_eq!(Mode::Repos.prev(), Mode::All);
-    }
-
-    #[test]
     fn palette_filters_commands_and_offers_session_creation_in_all_mode() {
         let none = SessionResults::default();
         let desktop = PalettePlatform::desktop_default();

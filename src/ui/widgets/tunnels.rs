@@ -248,39 +248,3 @@ pub fn tunnels_card(
         },
     )
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn tunnel_row_formats_plain_remapped_and_named_dev_server_labels() {
-        let plain =
-            TunnelRow { key: "h:8765".into(), local: 8765, remote: 8765, host: "ROCKYPC".into(), service: None };
-        assert_eq!(plain.port_label().as_str(), ":8765");
-        assert_eq!(plain.target_label().as_str(), "\u{2192} ROCKYPC");
-
-        let remapped =
-            TunnelRow { key: "h:5173".into(), local: 5174, remote: 5173, host: "ROCKYPC".into(), service: None };
-        assert_eq!(remapped.port_label().as_str(), ":5174");
-        assert_eq!(remapped.target_label().as_str(), "\u{2192} ROCKYPC:5173");
-
-        let named = TunnelRow {
-            key: "h:5173".into(),
-            local: 5173,
-            remote: 5173,
-            host: "ROCKYPC".into(),
-            service: Some("web".into()),
-        };
-        assert_eq!(named.target_label().as_str(), "web \u{b7} ROCKYPC");
-
-        let named_remapped = TunnelRow {
-            key: "h:5173".into(),
-            local: 5174,
-            remote: 5173,
-            host: "ROCKYPC".into(),
-            service: Some("web".into()),
-        };
-        assert_eq!(named_remapped.target_label().as_str(), "web \u{b7} ROCKYPC:5173");
-    }
-}

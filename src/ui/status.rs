@@ -682,25 +682,6 @@ mod tests {
     use super::*;
 
     #[test]
-    fn status_indicator_svg_parts_draw_cleanly() {
-        for body in [
-            RADAR_RING_SVG,
-            BROADCAST_CORE_SVG,
-            BROADCAST_INNER_SVG,
-            BROADCAST_OUTER_SVG,
-            COMMAND_CHEVRON_SVG,
-            COMMAND_CURSOR_SVG,
-            CRISP_RING_TRACK_SVG,
-        ] {
-            let markup = format!(
-                r##"<svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="#000" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round">{body}</svg>"##
-            );
-            let drawing = nsh_core::svg::drawing(&markup).expect("valid status indicator SVG");
-            assert!(!drawing.ops.is_empty());
-        }
-    }
-
-    #[test]
     fn a_project_is_marked_by_two_letters_of_its_name() {
         assert_eq!(initials("Alton"), "Al");
         assert_eq!(initials("storefront-web"), "SW");

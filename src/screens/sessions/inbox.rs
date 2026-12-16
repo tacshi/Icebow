@@ -1039,12 +1039,6 @@ fn visible_sessions_to_sync<K: Clone + Eq + Hash>(
     out
 }
 
-/// Whether a session is active above the Settled fold (Needs you, Pinned, Working, or Done).
-#[cfg(test)]
-pub(super) fn is_active_alton(session: &SessionSummary) -> bool {
-    needs_you(session) || in_pinned(session) || in_working(session) || in_done(session)
-}
-
 fn is_row_selected(desk: Desk, rex_open: rex::Open, host: Host, id: &SessionId) -> bool {
     !rex_open.is_active() && desk.is_open(&host, id)
 }

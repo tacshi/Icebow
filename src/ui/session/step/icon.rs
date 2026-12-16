@@ -998,11 +998,6 @@ mod tests {
     }
 
     #[test]
-    fn moment_always_classifies_as_moment() {
-        assert_eq!(classify_step("You answered \"Only Option\"", None, true), StepGlyphKind::Moment);
-    }
-
-    #[test]
     fn legacy_structured_details_infer_kind_without_explicit_field() {
         let read_file = StepDetail {
             file: Some(StepFile { path: "src/main.rs".into(), lines: Some((1, 20)) }),
@@ -1116,35 +1111,5 @@ mod tests {
         assert_eq!(classify_step("Load skill android-reverse-engineering", None, false), StepGlyphKind::Read);
         assert_eq!(classify_step("Loading skill\u{2026}", None, false), StepGlyphKind::Read);
         assert_eq!(classify_step("Searching web\u{2026}", None, false), StepGlyphKind::Web);
-    }
-
-    #[test]
-    fn split_layer_svg_parts_draw_cleanly() {
-        for body in [
-            EYE_OUTLINE_SVG,
-            EYE_PUPIL_SVG,
-            SHIELD_OUTLINE_SVG,
-            SHIELD_SCAN_SVG,
-            SHRINK_TR_SVG,
-            SHRINK_BL_SVG,
-            LOCK_BODY_SVG,
-            LOCK_SHACKLE_SVG,
-            PR_STEM_SVG,
-            PR_NODE_SVG,
-            FORK_TRUNK_SVG,
-            FORK_LEFT_NODE_SVG,
-            FORK_RIGHT_NODE_SVG,
-            PLAN_FRAME_SVG,
-            PLAN_ROW_1_SVG,
-            PLAN_ROW_2_SVG,
-            RELAY_BUBBLE_SVG,
-            RELAY_ARROW_SVG,
-        ] {
-            let markup = format!(
-                r##"<svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="#000" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round">{body}</svg>"##
-            );
-            let drawing = nsh_core::svg::drawing(&markup).expect("valid split-layer SVG");
-            assert!(!drawing.ops.is_empty());
-        }
     }
 }

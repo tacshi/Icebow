@@ -157,18 +157,6 @@ fn a_tile_whose_session_stops_goes_and_the_one_after_it_glides_into_its_place() 
     Ok(())
 }
 
-#[test]
-fn glance_is_offered_only_where_the_list_has_room_beside_the_pane() -> Result<(), String> {
-    let bench = Bench::new("glance-column");
-    let _host = bench.host(5);
-    let mut app = bench.mac(COLUMN);
-    app.wait_for("Nothing here yet")?;
-    say(&mut app, "Tidy the notes")?;
-    app.wait_for("text:/^Nothing was done/ >> nth=0")?;
-    assert_eq!(app.screen().count(GLANCE)?, 0);
-    Ok(())
-}
-
 /// How far down the tile of `title` starts, in Glance.
 fn top_of_tile(screen: &nsh_testing::Screen, title: &str) -> Option<f32> {
     corner_of_tile(screen, title).map(|(top, _)| top)

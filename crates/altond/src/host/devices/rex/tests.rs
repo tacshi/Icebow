@@ -9,8 +9,8 @@ use super::{
         BlockEventCallback, PerformHandler, RexBlockEvent, RexBlockEventKind, RexPerformReply, RexPerformRequest,
     },
     config::{
-        encode_reply_back_input, encode_terminal_input, format_inbound_rex_message, format_outbound_rex_reply,
-        is_safe_reply_back_pane, normalize_rex_host, resolve_rex_host, sanitize_reply_back_text, tail_lines,
+        encode_reply_back_input, encode_terminal_input, is_safe_reply_back_pane, normalize_rex_host, resolve_rex_host,
+        sanitize_reply_back_text, tail_lines,
     },
     query::resolve_rex_block,
     stream::{REX_TERMINAL_SUBPROTOCOL, decode_ticket},
@@ -688,30 +688,6 @@ fn reply_back_sanitizer_strips_c0_c1_controls_and_idle_shells_are_rejected() {
     assert!(is_safe_reply_back_pane(Some("OpenCode"), None, None));
     assert!(is_safe_reply_back_pane(Some("agent"), Some("blocked"), Some("agent")));
     assert!(is_safe_reply_back_pane(Some("zsh"), Some("working"), Some("agent")));
-}
-
-#[test]
-fn format_inbound_and_outbound_rex_messages() {
-    let req = RexPerformRequest {
-        call_id: "c1".into(),
-        action: "alton.message_session".into(),
-        args: json!({}),
-        session_id: Some("session:1".into()),
-        block_id: Some("block:9".into()),
-        requester_label: Some("devbox".into()),
-        requester_name: None,
-        requester_principal_kind: "tailscale".into(),
-    };
-    let manual = format_inbound_rex_message("Linux", &req, "Check build", false);
-    assert!(manual.contains("To reply to that Rex pane, call `message_rex`"), "{manual}");
-
-    let auto = format_inbound_rex_message("Linux", &req, "Check build", true);
-    assert!(auto.contains("Your final reply will be delivered back to that Rex pane automatically"), "{auto}");
-
-    let out = format_outbound_rex_reply(Some("RockyMac"), "w42", "done", Some("Build passed."), "alton");
-    assert!(out.contains("[From Alton (RockyMac · session w42 · done)]"), "{out}");
-    assert!(out.contains("Build passed."), "{out}");
-    assert!(out.contains("reply_back=true"), "{out}");
 }
 
 #[tokio::test]

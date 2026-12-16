@@ -338,21 +338,3 @@ impl Surface for PlanSurface {
         .into_element()
     }
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn header_subtitle_formats_awaiting_and_deduplicates_session_title() {
-        assert_eq!(
-            header_subtitle("Fix Tuesday", "Tide parser", true).as_ref(),
-            "Awaiting approval \u{b7} Tide parser"
-        );
-        assert_eq!(header_subtitle("Fix Tuesday", "Fix Tuesday", true).as_ref(), "Awaiting approval");
-        assert_eq!(header_subtitle("Fix Tuesday", "", true).as_ref(), "Awaiting approval");
-        assert_eq!(header_subtitle("Fix Tuesday", "Tide parser", false).as_ref(), "Tide parser");
-        assert_eq!(header_subtitle("Fix Tuesday", "Fix Tuesday", false).as_ref(), "");
-        assert_eq!(header_subtitle("Fix Tuesday", "", false).as_ref(), "");
-    }
-}

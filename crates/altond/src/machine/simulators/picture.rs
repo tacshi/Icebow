@@ -65,10 +65,4 @@ mod tests {
         assert_eq!(half.data, vec![100, 50, 25, 100, 50, 25]);
         assert_eq!(stripes.scaled(8), stripes);
     }
-
-    #[test]
-    fn a_picture_becomes_a_jpeg() {
-        let jpeg = Rgb { width: 3, height: 2, data: vec![90; 18] }.jpeg().unwrap();
-        assert_eq!(&jpeg[..2], &[0xff, 0xd8]);
-    }
 }

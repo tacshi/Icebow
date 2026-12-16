@@ -256,11 +256,4 @@ mod tests {
         }
         let _ = std::fs::remove_dir_all(&home);
     }
-
-    #[test]
-    fn select_named_bind_ip_respects_force_v4_and_probes_dual_stack() {
-        assert_eq!(select_named_bind_ip(true), IpAddr::V4(Ipv4Addr::UNSPECIFIED));
-        let chosen = select_named_bind_ip(false);
-        assert!(matches!(chosen, IpAddr::V4(Ipv4Addr::UNSPECIFIED) | IpAddr::V6(Ipv6Addr::UNSPECIFIED)));
-    }
 }

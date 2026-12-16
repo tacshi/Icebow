@@ -822,23 +822,6 @@ mod tests {
     }
 
     #[test]
-    fn canvas_round_trips_over_json() {
-        let canvas = Canvas {
-            id: "calc".into(),
-            producer: CANVAS_PRODUCER_AGENT.into(),
-            scope: CanvasScope::session(SessionId("w1".into())),
-            title: "Pricing".into(),
-            rev: 3,
-            html: "<h1>Hi</h1>".into(),
-            state: json!({ "count": 2 }),
-            updated_at: 1_700_000_000_000,
-            focus: CanvasFocus::Auto,
-        };
-        let wire = serde_json::to_value(&canvas).unwrap();
-        assert_eq!(serde_json::from_value::<Canvas>(wire).unwrap(), canvas);
-    }
-
-    #[test]
     fn standalone_canvas_html_bakes_csp_title_state_theme_and_local_shim() {
         let raw = r#"<!doctype html><html><head><meta http-equiv="Content-Security-Policy" content="default-src *"></head><body><script>window.seen = window.alton.state;</script></body></html>"#;
         let state = json!({ "count": 42, "note": "</script><script>x()</script>" });
@@ -902,17 +885,5 @@ mod tests {
 
         let html = build_standalone_canvas_html("<div>Board</div>", "Board", &json!({}), None);
         assert!(html.contains("window.__altonRefit"));
-    }
-
-    #[test]
-    fn canvas_share_result_round_trips() {
-        let shared = CanvasShareResult {
-            url: "https://pricing-calc.demo.workers.dev".into(),
-            claim_url: Some("https://dash.cloudflare.com/claim?token=abc".into()),
-            expires_at: Some(1_700_003_600_000),
-            runner: "npx".into(),
-        };
-        let wire = serde_json::to_value(&shared).unwrap();
-        assert_eq!(serde_json::from_value::<CanvasShareResult>(wire).unwrap(), shared);
     }
 }

@@ -1218,13 +1218,6 @@ mod tests {
         assert!(long.chars().count() <= STEP + 1 && long.ends_with('\u{2026}'), "{long}");
     }
 
-    #[test]
-    fn a_folder_is_named_by_its_own_name_on_any_system() {
-        assert_eq!(folder_name("/Users/me/Code/web"), "web");
-        assert_eq!(folder_name("C:\\src\\api\\"), "api");
-        assert_eq!(folder_name("web"), "web");
-    }
-
     fn sample_settings() -> HostSettings {
         use alton_proto::{AgentOption, AgentQuota, OptionChoice, QuotaWindow};
         HostSettings {

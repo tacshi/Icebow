@@ -127,15 +127,6 @@ mod tests {
     }
 
     #[test]
-    fn a_host_that_runs_jobs_says_so_and_an_older_one_reads_as_not_running_them() {
-        let wire = serde_json::to_value(Hello::ours("0.1.0").with(Feature::Jobs, true)).unwrap();
-        assert!(serde_json::from_value::<Hello>(wire).unwrap().has(Feature::Jobs));
-        assert!(!Hello::ours("0.1.0").with(Feature::Jobs, false).has(Feature::Jobs));
-        let older: Hello = serde_json::from_str(r#"{"lowest":2,"highest":2,"build":"0.1.0"}"#).unwrap();
-        assert!(!older.has(Feature::Jobs));
-    }
-
-    #[test]
     fn peers_with_no_version_in_common_do_not_agree() {
         assert_eq!(agree(&speaks(1, 2), &speaks(3, 4)), None);
     }

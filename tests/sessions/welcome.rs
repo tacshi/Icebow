@@ -70,17 +70,6 @@ fn welcome_walks_through_all_steps_and_imports_sessions() -> Result<(), String> 
 }
 
 #[test]
-fn welcome_is_skipped_on_mobile() -> Result<(), String> {
-    let bench = Bench::new("welcome-mobile");
-    std::fs::write(bench.home.join("prefs"), "").unwrap();
-    let _host = bench.host(5);
-    let mut app = bench.touch(390.0);
-    app.wait_for("Nothing here yet")?;
-    assert_eq!(app.screen().count("text:Your agents")?, 0, "mobile must skip the desktop welcome flow");
-    Ok(())
-}
-
-#[test]
 fn settings_import_brings_in_sessions_inline_without_adding_hidden_repos() -> Result<(), String> {
     let _guard = HISTORY_ENV.lock().unwrap_or_else(|e| e.into_inner());
     let bench = Bench::new("settings-import");

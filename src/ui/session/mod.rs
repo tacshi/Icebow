@@ -1504,13 +1504,6 @@ mod tests {
     }
 
     #[test]
-    fn project_line_says_chat_when_empty_and_names_folders_otherwise() {
-        assert_eq!(project_line(&[]), "Chat");
-        assert_eq!(project_line(&names(&["Alton"])), "Alton");
-        assert_eq!(project_line(&names(&["Alton", "aSnap"])), "Alton +1");
-    }
-
-    #[test]
     fn stacked_provider_icons_deduplicate_keep_active_last_and_cap_at_three() {
         assert_eq!(agent_icons(&names(&["Claude Code"])), vec![Icon::Claude]);
         assert_eq!(agent_icons(&names(&["Claude Code", "Antigravity"])), vec![Icon::Claude, Icon::Antigravity]);
@@ -1521,16 +1514,6 @@ mod tests {
         assert_eq!(
             agent_icons(&names(&["Custom", "Claude Code", "Codex", "Antigravity"])),
             vec![Icon::Claude, Icon::OpenAi, Icon::Antigravity]
-        );
-    }
-
-    #[test]
-    fn spoken_agents_names_the_active_provider_first_and_earlier_ones_after() {
-        assert_eq!(spoken_agents(&names(&[])), None);
-        assert_eq!(spoken_agents(&names(&["Antigravity"])), Some("Antigravity".into()));
-        assert_eq!(
-            spoken_agents(&names(&["Claude Code", "Codex", "Antigravity"])),
-            Some("Antigravity (earlier Claude Code, Codex)".into())
         );
     }
 

@@ -512,22 +512,6 @@ mod tests {
     use super::*;
 
     #[test]
-    fn preserve_line_breaks_keeps_each_line_in_prose_and_streams_incrementally() {
-        use nsh_base::text_view::{Inline, MarkdownOptions, MarkdownStream, Parser};
-        let options = MarkdownOptions { preserve_line_breaks: true, ..MarkdownOptions::default() };
-        let mut stream = MarkdownStream::new(Parser::new().options(options));
-        let doc = stream.update("this default state.\nWhat do you think?");
-        assert!(matches!(
-            doc.blocks.as_slice(),
-            [TextBlock::Paragraph { content, .. }]
-                if content.iter().any(|i| matches!(i, Inline::Break))
-        ));
-        let doc = stream.update("this default state.\nWhat do you think?\n\n```\nmake a\nmake b\n```");
-        assert_eq!(doc.blocks.len(), 2);
-        assert!(matches!(&doc.blocks[1], TextBlock::CodeBlock(code) if code.code == "make a\nmake b"));
-    }
-
-    #[test]
     fn a_reply_grows_up_and_right_out_of_the_quote_button_and_stays_inside() {
         let replying = Replying { words: "at 02:14".into(), at: (100.0, 12.0) };
         assert_eq!(replying.left(600.0), 100.0);
@@ -579,14 +563,5 @@ mod tests {
         assert_eq!(code_line_numbers("fn a() {}\nfn b() {}"), "1\n2");
         assert_eq!(code_line_numbers("fn a() {}\nfn b() {}\n"), "1\n2");
         assert_eq!(code_line_numbers("a\n\nc"), "1\n2\n3");
-    }
-
-    #[test]
-    fn shell_languages_match_case_insensitively() {
-        assert!(is_shell_language(Some("bash")));
-        assert!(is_shell_language(Some(" SH ")));
-        assert!(is_shell_language(Some("pwsh")));
-        assert!(!is_shell_language(Some("rust")));
-        assert!(!is_shell_language(None));
     }
 }

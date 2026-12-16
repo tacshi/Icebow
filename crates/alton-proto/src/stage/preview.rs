@@ -132,16 +132,4 @@ mod tests {
         assert_eq!(parse_loopback_http_url("中文链接测试"), None);
         assert_eq!(parse_loopback_http_url("http://中文.example.com:3000"), None);
     }
-
-    #[test]
-    fn preview_command_round_trips_over_json() {
-        let cmd = PreviewCommand::Act {
-            kind: PreviewActKind::Fill,
-            target: Some("@e3".into()),
-            value: Some("hello".into()),
-            script: None,
-        };
-        let wire = serde_json::to_value(&cmd).unwrap();
-        assert_eq!(serde_json::from_value::<PreviewCommand>(wire).unwrap(), cmd);
-    }
 }

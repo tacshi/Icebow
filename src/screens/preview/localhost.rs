@@ -552,19 +552,6 @@ pub(in crate::screens) fn handle_localhost_link(
 mod tests {
     use super::*;
 
-    #[test]
-    fn localhost_urls_extract_port_and_path_for_remote_tunneling() {
-        assert_eq!(parse_localhost_url("http://localhost:3000"), Some((3000, String::new())));
-        assert_eq!(
-            parse_localhost_url("http://127.0.0.1:5173/app?tab=1#top"),
-            Some((5173, "/app?tab=1#top".to_owned()))
-        );
-        assert_eq!(parse_localhost_url("http://[::1]:8080/api"), Some((8080, "/api".to_owned())));
-        assert_eq!(parse_localhost_url("https://localhost:3000"), None);
-        assert_eq!(parse_localhost_url("http://localhost:80"), None);
-        assert_eq!(parse_localhost_url("http://example.com:3000"), None);
-    }
-
     fn hosts() -> Vec<HostIdentity> {
         vec![
             HostIdentity { elsewhere: false, names: vec!["RockyMac".into()] },

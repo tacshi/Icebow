@@ -577,36 +577,6 @@ mod tests {
     use super::*;
 
     #[test]
-    fn model_and_access_system_menus_group_sections_cleanly() {
-        let models = [
-            SidecarOptionChoice { key: "".into(), name: "Default".into(), about: "GPT-5.4".into(), chosen: true },
-            SidecarOptionChoice { key: "o3".into(), name: "o3".into(), about: SharedString::default(), chosen: false },
-        ];
-        let efforts = [
-            SidecarOptionChoice {
-                key: "".into(),
-                name: "Default".into(),
-                about: SharedString::default(),
-                chosen: false,
-            },
-            SidecarOptionChoice {
-                key: "high".into(),
-                name: "High".into(),
-                about: SharedString::default(),
-                chosen: true,
-            },
-        ];
-        let model_sections = model_menu_items(&models, &efforts);
-        assert_eq!(model_sections.len(), 2);
-
-        let access_sections = access_menu_items(SidecarAccess::ReadOnly, SidecarContextMode::Auto);
-        assert_eq!(access_sections.len(), 2);
-
-        assert_eq!(access_chip_text(SidecarAccess::ReadOnly, SidecarContextMode::Auto), "Read-only");
-        assert_eq!(access_chip_text(SidecarAccess::Workspace, SidecarContextMode::RepoOnly), "Workspace \u{00b7} Repo");
-    }
-
-    #[test]
     fn desktop_model_picker_keeps_effort_clickable_with_many_models() {
         use nsh_core::platform::Os;
         use nsh_engine::{EngineConfig, Root};

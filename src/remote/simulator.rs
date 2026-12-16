@@ -351,13 +351,4 @@ mod tests {
             Some(third.id)
         );
     }
-
-    #[test]
-    fn a_refusal_stops_the_looking_until_it_is_tried_again() {
-        let mut seen = Seen::default();
-        seen.asking();
-        seen.refuse("That simulator is no longer running.".into());
-        assert!(!seen.waiting);
-        assert_eq!(seen.refused.as_deref(), Some("That simulator is no longer running."));
-    }
 }

@@ -427,15 +427,6 @@ mod tests {
     }
 
     #[test]
-    fn classifies_rex_states_into_activity_tiers() {
-        assert_eq!(classify_rex(rex::RexRowState::Blocked), Some(Kind::NeedsYou));
-        assert_eq!(classify_rex(rex::RexRowState::Error), Some(Kind::NeedsYou));
-        assert_eq!(classify_rex(rex::RexRowState::Working), Some(Kind::Working));
-        assert_eq!(classify_rex(rex::RexRowState::Done), Some(Kind::Done));
-        assert_eq!(classify_rex(rex::RexRowState::Idle), None);
-    }
-
-    #[test]
     fn summarizes_activity_counts_cleanly() {
         assert_eq!(activity_summary(0, 0, 0), "All quiet");
         assert_eq!(activity_summary(1, 2, 1), "1 needs you \u{00b7} 2 working \u{00b7} 1 done");

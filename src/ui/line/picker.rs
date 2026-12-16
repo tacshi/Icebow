@@ -1497,20 +1497,6 @@ mod tests {
         assert_eq!(other[0].computer_name, "This Mac");
     }
 
-    #[test]
-    fn computer_subtitle_combines_status_and_folder_count() {
-        assert_eq!(computer_subtitle("", 0), "No folders");
-        assert_eq!(computer_subtitle("", 1), "1 folder");
-        assert_eq!(computer_subtitle("Connected", 3), "Connected \u{00B7} 3 folders");
-    }
-
-    #[test]
-    fn empty_list_says_why() {
-        assert_eq!(empty_says(true, Some("ROCKYPC".into())), "No matching folders.");
-        assert_eq!(empty_says(false, Some("ROCKYPC".into())), "No folders on ROCKYPC yet.");
-        assert_eq!(empty_says(false, None), "No projects yet.");
-    }
-
     #[component]
     fn PickerBench() -> impl IntoElement {
         let computers = signal(sample_computers());

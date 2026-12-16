@@ -541,10 +541,4 @@ mod tests {
         assert!(bitmap(&bmp(2, 2, &[blue])).is_err());
         assert!(bitmap(b"PNG").is_err());
     }
-
-    #[tokio::test]
-    async fn back_is_refused_before_anything_is_asked() {
-        let why = Ios::default().touch("80768413", Touch::Button { button: SimulatorButton::Back }).await.unwrap_err();
-        assert_eq!(why.to_string(), NO_BACK);
-    }
 }

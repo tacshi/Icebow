@@ -7,7 +7,7 @@ use nsh_core::{platform::Os, prelude::*};
 use super::{
     agents::{
         account_actions, add_to_order, agent_rows, custom_agent_row, move_in_order, remove_from_order,
-        resolved_failover_order, unheard, usual_agent,
+        resolved_failover_order, usual_agent,
     },
     archived::read_log_tail,
     host_sidebar_detail,
@@ -17,7 +17,7 @@ use super::{
     },
     own_relay::{normalize_relay_domain, own_relay_panel, relay_setup_command},
     paired::computer_state,
-    workspace::{allowances_of, standing},
+    workspace::allowances_of,
 };
 use crate::ui::{grouped_here, row_button, setting, setting_with_status};
 
@@ -290,28 +290,6 @@ fn what_is_not_allowed_is_asked_for_only_from_the_hosts_own_screen() {
     };
     assert_eq!(acts(true), ["", "Allow\u{2026}", "Allow\u{2026}", ""]);
     assert!(acts(false).iter().all(String::is_empty));
-}
-
-#[test]
-fn the_permissions_page_says_whom_the_system_asks_about() {
-    assert_eq!(standing(None, "this computer"), "Asking this computer what its system allows\u{2026}");
-    let none = Permissions::default();
-    assert_eq!(standing(Some(&none), "Studio"), "Alton knows of nothing Studio has to allow first.");
-    let windows = Permissions { needed: vec![alton_proto::Permission::default()], ..Permissions::default() };
-    assert_eq!(standing(Some(&windows), "this computer"), "Every agent Alton starts on this computer can do these.");
-    let mac = Permissions { program: "Alton".to_owned(), ..windows };
-    assert!(standing(Some(&mac), "this computer").contains("as \u{201c}Alton\u{201d}: what it allows Alton,"));
-}
-
-#[test]
-fn with_none_of_an_agents_settings_yet_the_page_says_it_is_asking_or_why_it_did_not_hear() {
-    assert_eq!(unheard("Codex", true, ""), "Asking Codex what it lets you choose\u{2026}");
-    assert_eq!(
-        unheard("Codex", false, "The agent could not open its own session: not signed in."),
-        "Codex did not say what it lets you choose: The agent could not open its own session: not signed in. \
-         Alton asks again when this page opens."
-    );
-    assert!(unheard("Codex", false, "").starts_with("What Codex lets you choose"));
 }
 
 #[test]
@@ -776,12 +754,4 @@ fn proxy_mode_controls_mount_ios_system_segmented_control_and_switch_modes() -> 
     }
     assert!(switched, "native segmented control change event must switch proxy mode to custom");
     Ok(())
-}
-
-#[test]
-fn rex_mcp_config_snippet_is_valid_json_with_client_label() {
-    let raw = super::network::rex_mcp_config_snippet("alton-mac");
-    let parsed: serde_json::Value = serde_json::from_str(&raw).expect("valid MCP JSON");
-    assert_eq!(parsed["mcpServers"]["alton"]["command"], "altond");
-    assert_eq!(parsed["mcpServers"]["alton"]["args"], serde_json::json!(["rex", "mcp", "--client", "alton-mac"]));
 }

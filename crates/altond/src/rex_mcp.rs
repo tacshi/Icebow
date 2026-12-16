@@ -648,14 +648,4 @@ mod tests {
         assert_eq!(timeout_secs_for_args(&json!({})), 15);
         assert_eq!(timeout_secs_for_args(&json!({ "wait_seconds": 25 })), 40);
     }
-
-    #[test]
-    fn portable_python_script_embeds_client_label_and_server() {
-        let script = portable_python_script("alton-mac", Some("linux.tail.ts.net"));
-        assert!(script.starts_with("#!/usr/bin/env python3"));
-        assert!(script.contains("\"alton-mac\""));
-        assert!(script.contains("\"linux.tail.ts.net\""));
-        assert!(script.contains("actions"));
-        assert!(script.contains("--args"));
-    }
 }

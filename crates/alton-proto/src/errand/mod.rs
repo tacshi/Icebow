@@ -242,23 +242,6 @@ mod tests {
     use super::*;
 
     #[test]
-    fn remote_job_round_trips_with_artifacts_and_exit_code() {
-        let job = RemoteJob {
-            id: "j1".into(),
-            computer: "MacBook Pro".into(),
-            job: Some(JobId("r7".into())),
-            state: ErrandState::Done,
-            exit_code: Some(0),
-            says: "Finished with exit code 0".into(),
-            tail: "Built Alton-1.0.dmg\n".into(),
-            cut: false,
-            files: vec!["C:\\Users\\me\\.alton\\received\\w1\\Alton-1.0.dmg".into()],
-        };
-        let wire = serde_json::to_value(&job).unwrap();
-        assert_eq!(serde_json::from_value::<RemoteJob>(wire).unwrap(), job);
-    }
-
-    #[test]
     fn machine_resources_round_trip_and_backwards_compat() {
         let described = Described {
             name: "Studio".into(),

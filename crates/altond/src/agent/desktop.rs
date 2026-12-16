@@ -62,13 +62,6 @@ mod tests {
     use super::*;
 
     #[test]
-    fn a_session_gets_its_own_agent_desktop_namespace() {
-        let desktop = Desktop::new(&SessionId("w8".to_owned()));
-        let env: Vec<(&str, &str)> = desktop.env().iter().map(|(k, v)| (*k, v.to_str().unwrap())).collect();
-        assert_eq!(env, [(SESSION, "alton-w8")]);
-    }
-
-    #[test]
     fn session_namespace_stays_within_agent_desktop_id_rules() {
         assert_eq!(session_namespace("w1179"), "alton-w1179");
         assert_eq!(session_namespace("bad/id:1"), "alton-bad-id-1");

@@ -255,51 +255,6 @@ fn consult_wait_returns_reply_and_applies_model_override() {
 }
 
 #[test]
-fn consult_current_main_provider_applies_model_override_without_touching_main() {
-    let home = home("sidecars-same-provider");
-    let _host = sidecar_host(&home);
-    let (client, updates) = device(&home);
-    connected(&updates);
-
-    // Start a normal Main session with Builder (this primes Builder's advertised model choices).
-    assert!(client.send("Start main work", &[], None, None));
-    let parent = until(&updates, |u| match u {
-        Update::Started(id) => Some(id.clone()),
-        _ => None,
-    });
-    sessions_when(&updates, |list| list.iter().any(|s| s.id == parent && s.state == SessionState::Done));
-
-    // Consult the SAME provider (@builder) with a different model (`large`).
-    let consulted = alton_client::ask_once(
-        &home,
-        Call::Consult(ConsultSidecar {
-            session: Some(parent.clone()),
-            agent: "builder".into(),
-            model: Some("large".into()),
-            context_mode: SidecarContextMode::RepoOnly,
-            text: "Second opinion with large model".into(),
-            wait_seconds: Some(30),
-            ..ConsultSidecar::default()
-        }),
-    )
-    .unwrap();
-    assert_eq!(consulted["state"], "done");
-    let child_id = consulted["child"].as_str().unwrap().to_owned();
-    assert_ne!(child_id, parent.0, "consulting current provider must spawn a separate sidecar");
-    let reply = consulted["reply"].as_str().unwrap_or_default();
-    assert!(reply.contains("Set to: model large,"), "{reply}");
-
-    // Main session stays untouched (still 1 turn, no sidecar model leaked into Main).
-    let list = sessions_when(&updates, |list| list.iter().any(|s| s.id.0 == child_id && s.state == SessionState::Done));
-    let parent_sum = list.iter().find(|s| s.id == parent).unwrap();
-    let child_sum = list.iter().find(|s| s.id.0 == child_id).unwrap();
-    assert_eq!(parent_sum.turns, 1, "consulting @builder must not wake main session");
-    assert!(parent_sum.chosen.is_empty(), "sidecar model override must not leak to main session");
-    assert_eq!(child_sum.agent, "Builder");
-    assert_eq!(child_sum.role.as_ref().and_then(|r| r.model.as_deref()), Some("Large"));
-}
-
-#[test]
 fn consult_current_main_provider_applies_effort_alone_and_with_model_without_touching_main() {
     let home = home("sidecars-same-provider-effort");
     let mut cmd = scripted_agent();

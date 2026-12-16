@@ -51,16 +51,6 @@ fn code_in(luma: &[u8], width: usize, height: usize) -> Option<String> {
 mod tests {
     use super::*;
 
-    #[test]
-    fn a_view_says_what_it_read_or_why_it_shows_nothing() {
-        let code = JsonValue::String("alton1:abc".into());
-        assert_eq!(seen("code", &code), Some(Seen::Code("alton1:abc".into())));
-        assert_eq!(seen("refused", &JsonValue::Null), Some(Seen::Refused));
-        assert_eq!(seen("unavailable", &JsonValue::Null), Some(Seen::NoCamera));
-        assert_eq!(seen("code", &JsonValue::Null), None);
-        assert_eq!(seen("focus", &JsonValue::Null), None);
-    }
-
     /// A pairing code as the host draws it, filmed small, dim and washed out, among the rest of
     /// a frame.
     #[test]

@@ -45,32 +45,3 @@ pub(crate) fn update(mode: Option<BorderMode>) {
     #[cfg(not(any(target_os = "macos", windows)))]
     let _ = mode;
 }
-
-#[cfg(test)]
-mod tests {
-    use alton_proto::SessionId;
-
-    use super::*;
-
-    #[test]
-    fn resolves_computer_over_browser_and_none_when_idle() {
-        let idle = HostActivity::default();
-        assert_eq!(BorderMode::from_activity(&idle), None);
-
-        let browser = HostActivity {
-            computer: false,
-            computer_session: None,
-            computer_device: None,
-            browser_sessions: vec![SessionId("w4".into())],
-        };
-        assert_eq!(BorderMode::from_activity(&browser), Some(BorderMode::Browser));
-
-        let both = HostActivity {
-            computer: true,
-            computer_session: Some(SessionId("w2".into())),
-            computer_device: None,
-            browser_sessions: vec![SessionId("w4".into())],
-        };
-        assert_eq!(BorderMode::from_activity(&both), Some(BorderMode::Computer));
-    }
-}

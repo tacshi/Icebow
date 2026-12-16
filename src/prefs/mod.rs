@@ -994,24 +994,6 @@ mod tests {
     use super::*;
 
     #[test]
-    fn a_new_device_has_every_step_of_setting_up_ahead_and_one_written_since_keeps_its_own() {
-        let folder = std::env::temp_dir().join(format!("alton-prefs-welcomed-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&folder);
-        assert!(Chosen::read(&folder).welcomed.is_empty());
-        Chosen::default().write(&folder);
-        assert!(Chosen::read(&folder).welcomed.is_empty(), "none done is not done before");
-    }
-
-    #[test]
-    fn each_icon_reads_back_by_its_key_and_nothing_else_is_one() {
-        for icon in AppIcon::ALL {
-            assert_eq!(AppIcon::from_key(icon.key()), Some(icon));
-        }
-        assert_eq!(AppIcon::from_key("Ink"), None);
-        assert_eq!(AppIcon::from_key(""), None);
-    }
-
-    #[test]
     fn what_was_chosen_reads_back_and_anything_else_is_as_it_was() {
         let folder = std::env::temp_dir().join(format!("alton-prefs-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&folder);

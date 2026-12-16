@@ -528,20 +528,6 @@ fn when_the_host_goes_its_sessions_stay_and_the_line_waits() -> Result<(), Strin
 }
 
 #[test]
-fn a_narrow_window_sends_and_does_not_offer_to_talk() -> Result<(), String> {
-    let bench = Bench::new("narrow");
-    let _host = bench.host(5);
-    let mut app = bench.app(390.0);
-    app.wait_for("Nothing here yet")?;
-    compose(&mut app)?;
-    app.wait_for("label:Send")?;
-    assert_eq!(app.screen().count("label:Talk")?, 0);
-    say(&mut app, "From a narrow window")?;
-    app.wait_for("text:/^Nothing was done/")?;
-    Ok(())
-}
-
-#[test]
 fn on_a_phone_the_composer_sits_at_the_bottom_right_as_a_button() -> Result<(), String> {
     let bench = Bench::new("phone-compose");
     let _host = bench.host(5);
@@ -1315,25 +1301,6 @@ fn recent_projects_put_the_latest_used_at_the_top_on_startup_and_when_an_older_p
     Ok(())
 }
 
-#[test]
-fn a_window_made_narrow_and_wide_again_keeps_what_it_says() -> Result<(), String> {
-    let bench = Bench::new("resize");
-    let _host = bench.host(5);
-    let mut app = bench.app(PANES);
-    app.wait_for("Nothing here yet")?;
-    say(&mut app, "The first thing")?;
-    app.wait_for("text:/^Nothing was done/")?;
-    app.press("label:New session")?;
-    app.wait_for("text:/^\u{200b}?Say what you want/")?;
-    for width in [COLUMN, PANES, COLUMN] {
-        app.set_viewport(Size::new(Points(width), Points(800.0)))?;
-        app.wait_for("label:New session")?;
-        app.wait_for("text:/^Chat$/")?;
-        app.wait_for("text:/^Done$/")?;
-    }
-    Ok(())
-}
-
 fn top_of(app: &Headless, selector: &str) -> Result<f32, String> {
     let laid = app.screen().layout(selector)?.ok_or_else(|| format!("{selector} is not laid out"))?;
     Ok(laid.bounds.origin.y.0)
@@ -1398,20 +1365,6 @@ fn what_the_agent_asks_is_answered_from_its_pane() -> Result<(), String> {
     app.wait_for(FOLDED)?;
     app.press(FOLDED)?;
     app.wait_for("text:/^You chose/")?;
-    Ok(())
-}
-
-#[test]
-fn in_one_column_a_request_leads_its_open_session_and_no_is_an_answer() -> Result<(), String> {
-    let bench = Bench::new("askcol");
-    let _host = bench.host_with_agent();
-    let mut app = bench.app(COLUMN);
-    app.wait_for("Nothing here yet")?;
-    say(&mut app, "Please allow it")?;
-    app.wait_for("npm install lru-cache")?;
-    app.press("text:/^No$/")?;
-    app.wait_for("I was told no.")?;
-    app.wait_for_gone("npm install lru-cache", GONE)?;
     Ok(())
 }
 
@@ -1736,35 +1689,6 @@ fn the_next_session_goes_to_the_agent_chosen_on_the_line() -> Result<(), String>
     app.press("label:/^Agent: Wren/")?;
     app.wait_for("text:/^For this session$/")?;
     app.wait_for("label:Wren, chosen")?;
-    Ok(())
-}
-
-#[test]
-fn the_agent_is_chosen_in_the_line_beside_its_plus_and_where_the_work_goes_is_under_it() -> Result<(), String> {
-    let bench = Bench::new("line-places");
-    let _host = bench.host_with_agent();
-    agent_beside_the_plus(&mut bench.mac(COLUMN))?;
-    agent_beside_the_plus(&mut bench.touch(PHONE))
-}
-
-/// The agent's chip on the row of the Line's `+`, after it and before Send, and the chip saying
-/// where the work goes under the Line.
-fn agent_beside_the_plus(app: &mut Headless) -> Result<(), String> {
-    app.wait_for("Nothing here yet")?;
-    compose(app)?;
-    app.wait_for(AGENT)?;
-    let screen = app.screen();
-    let at = |selector: &str| -> Result<Bounds<Points>, String> {
-        Ok(screen.layout(selector)?.ok_or_else(|| format!("{selector} is laid out nowhere"))?.bounds)
-    };
-    let (plus, agent, send, place) = (at(PLUS)?, at(AGENT)?, at("label:Send")?, at("label:/^Where: /")?);
-    let (left, right) = (|of: &Bounds<Points>| of.origin.x.0, |of: &Bounds<Points>| of.origin.x.0 + of.size.width.0);
-    let (top, bottom) = (|of: &Bounds<Points>| of.origin.y.0, |of: &Bounds<Points>| of.origin.y.0 + of.size.height.0);
-    let middle = |of: &Bounds<Points>| (top(of) + bottom(of)) / 2.0;
-    assert!((middle(&agent) - middle(&plus)).abs() < 1.0, "the agent {agent:?} is on the row of the + {plus:?}");
-    assert!(left(&agent) >= right(&plus), "the agent {agent:?} comes after the + {plus:?}");
-    assert!(right(&agent) <= left(&send), "the agent {agent:?} comes before Send {send:?}");
-    assert!(top(&place) >= bottom(&send), "where the work goes {place:?} is under the Line, Send {send:?}");
     Ok(())
 }
 

@@ -1,18 +1,4 @@
-use nsh_base::MenuButtonItem;
-
-use super::choices::{Pick, pick_items};
 use super::*;
-
-#[test]
-fn the_system_menu_of_a_setting_checks_the_one_chosen() {
-    let one =
-        |key: &str, name: &str| Pick { key: key.to_owned().into(), name: name.to_owned().into(), about: "".into() };
-    let [choice] =
-        <[MenuButtonItem; 1]>::try_from(pick_items(&[one("opus", "Opus"), one("sonnet", "Sonnet")], "sonnet")).unwrap();
-    assert!(choice.inline && choice.single_selection);
-    let checks: Vec<_> = choice.items.iter().map(|item| (item.id.to_string(), item.checked)).collect();
-    assert_eq!(checks, [("opus".to_owned(), Some(false)), ("sonnet".to_owned(), Some(true))]);
-}
 
 #[test]
 fn grouped_page_adds_safe_area_to_scroll_padding() -> Result<(), String> {

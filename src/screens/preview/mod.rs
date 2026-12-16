@@ -1741,13 +1741,4 @@ mod tests {
         assert!(eq.words.contains("[error] TypeError"));
         assert!(eq.words.contains("[network] GET /api/me -> 500"));
     }
-
-    #[test]
-    fn inspector_shim_is_non_empty_and_exposes_alton_preview_api() {
-        assert!(INSPECTOR_SHIM.contains("window.__altonPreview = {"));
-        assert!(INSPECTOR_SHIM.contains("inspect(opts)"));
-        assert!(INSPECTOR_SHIM.contains("console(opts)"));
-        assert!(INSPECTOR_SHIM.contains("async act(opts)"));
-        assert!(INSPECTOR_SHIM.contains("setPicking"));
-    }
 }

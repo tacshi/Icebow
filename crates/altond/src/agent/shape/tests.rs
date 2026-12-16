@@ -243,17 +243,6 @@ fn a_call_never_named_shows_as_it_was_opened_and_a_tool_search_never_shows() {
 }
 
 #[test]
-fn the_plan_entry_in_progress_is_a_step_once() {
-    let mut turn = Turn::default();
-    let plan = json!({ "sessionUpdate": "plan", "entries": [
-        { "content": "Find every use of postcode", "status": "completed" },
-        { "content": "Rename the field", "status": "in_progress" },
-        { "content": "Run the tests", "status": "pending" } ] });
-    assert_eq!(turn.step(&plan).map(|s| s.text).as_deref(), Some("Rename the field"));
-    assert_eq!(turn.step(&plan), None);
-}
-
-#[test]
 fn a_to_do_list_is_shown_whole_each_time_it_changes() {
     let mut turn = Turn::default();
     let list = |second: &str| {

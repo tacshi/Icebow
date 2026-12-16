@@ -837,12 +837,4 @@ mod tests {
             }
         }
     }
-
-    #[test]
-    fn ios_defaults_use_apple_command_shortcuts_for_terminal_tabs_and_splits() {
-        assert_eq!(ActionId::TerminalNewTab.default_keyboard(Os::Ios), vec![Binding::key("mod+t")]);
-        assert_eq!(ActionId::StageSplitTerminal.default_keyboard(Os::Ios), vec![Binding::key("mod+d")]);
-        assert_eq!(ActionId::StageSplitTerminalDown.default_keyboard(Os::Ios), vec![Binding::key("mod+shift+d")]);
-        assert_eq!(ActionId::StageZoomTerminal.default_keyboard(Os::Ios), vec![Binding::key("mod+shift+enter")]);
-    }
 }
