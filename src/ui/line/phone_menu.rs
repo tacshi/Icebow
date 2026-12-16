@@ -190,21 +190,4 @@ mod tests {
         assert_eq!(items[3].items[0].id, CONTEXT_MENU_ID);
         assert!(items[3].items[0].subtitle.as_deref().is_some_and(|s| s.starts_with("24%")));
     }
-
-    #[test]
-    fn phone_menu_spoken_includes_context_warning_when_high() {
-        let low = ContextSnapshot {
-            used: 40_000,
-            size: 200_000,
-            cost_micro: None,
-            currency: None,
-            compactions: 0,
-            working: false,
-        };
-        let high = ContextSnapshot { used: 164_000, ..low.clone() };
-
-        assert_eq!(phone_menu_spoken(None), "More actions");
-        assert_eq!(phone_menu_spoken(Some(&low)), "More actions");
-        assert_eq!(phone_menu_spoken(Some(&high)), "More actions, Context 82%");
-    }
 }

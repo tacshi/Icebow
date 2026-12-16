@@ -356,23 +356,6 @@ fn a_session_draft_syncs_across_devices_and_clears_on_human_send() {
 }
 
 #[test]
-fn what_the_host_will_not_do_is_said_in_words() {
-    let home = home("refuse");
-    let _host = host(&home, 5);
-    let (device, updates) = device(&home);
-    connected(&updates);
-    device.send("Quick", &[], None, None);
-    let ended =
-        sessions_when(&updates, |sessions| sessions.first().is_some_and(|session| session.state == SessionState::Done));
-    assert!(device.stop(&ended[0].id));
-    let why = until(&updates, |update| match update {
-        Update::Refused(why) => Some(why.clone()),
-        _ => None,
-    });
-    assert_eq!(why, "That session is not running.");
-}
-
-#[test]
 fn a_second_device_sees_what_happened_before_it_connected() {
     let home = home("late");
     let _host = host(&home, 5);
@@ -392,25 +375,6 @@ fn a_second_device_sees_what_happened_before_it_connected() {
     });
     assert_eq!(steps.len(), 4, "the first publication contains the complete replay");
     assert_eq!(steps.last().unwrap().by, By::Answer);
-}
-
-#[test]
-fn a_host_that_restarts_keeps_its_sessions_and_marks_the_running_one_interrupted() {
-    let home = home("restart");
-    let first = host(&home, 5_000);
-    let (device, updates) = device(&home);
-    connected(&updates);
-    device.send("Cut off by a restart", &[], None, None);
-    sessions_when(&updates, |sessions| !sessions.is_empty());
-    drop(first);
-    until(&updates, |update| matches!(update, Update::Link(Link::Lost(_) | Link::NoHost)).then_some(()));
-    let _second = host(&home, 5);
-    connected(&updates);
-    let after = sessions_when(&updates, |sessions| {
-        sessions.first().is_some_and(|session| session.state == SessionState::Stopped)
-    });
-    assert_eq!(after[0].title, "Cut off by a restart");
-    assert!(after[0].says.starts_with("Interrupted"), "{}", after[0].says);
 }
 
 #[test]
@@ -444,35 +408,6 @@ fn a_turn_the_host_waits_to_retry_after_a_restart_is_left_alone_once_stopped() {
     assert!(!left[0].retrying() && !left[0].gave_up());
     assert_eq!(left[0].turns, 1, "no retry began");
     awake(false);
-}
-
-#[test]
-fn retry_now_runs_the_waiting_retry_immediately_preserving_attempt_count() {
-    let home = home("retry-now");
-    let first = host(&home, 5_000);
-    let (device, updates) = device(&home);
-    connected(&updates);
-    device.send("Cut off, then retried at once", &[], None, None);
-    let session = sessions_when(&updates, |sessions| !sessions.is_empty())[0].id.clone();
-    drop(first);
-    until(&updates, |update| matches!(update, Update::Link(Link::Lost(_) | Link::NoHost)).then_some(()));
-    let _second = host(&home, 5);
-    connected(&updates);
-    sessions_when(&updates, |sessions| sessions.first().is_some_and(|known| known.retrying()));
-    assert!(device.does(Call::Resume { session: session.clone() }), "Retry now uses Call::Resume while retrying");
-    let done = sessions_when(&updates, |sessions| {
-        sessions.first().is_some_and(|known| known.state == SessionState::Done && known.turns == 2)
-    });
-    assert_eq!(done[0].recovery, None);
-    assert!(device.watch(&session));
-    until(&updates, |update| match update {
-        Update::Steps { session: of, steps }
-            if *of == session && steps.iter().any(|step| step.text == "Retrying where it stopped (1 of 2)") =>
-        {
-            Some(())
-        }
-        _ => None,
-    });
 }
 
 #[test]

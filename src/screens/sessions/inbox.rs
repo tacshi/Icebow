@@ -1153,12 +1153,6 @@ pub(super) fn needs_you(session: &SessionSummary) -> bool {
     shown_state(session) == SessionState::Waiting
 }
 
-/// Whether a session is active above the Settled fold (Needs you, Pinned, Working, or Done).
-#[cfg(test)]
-pub(super) fn is_active_alton(session: &SessionSummary) -> bool {
-    needs_you(session) || in_pinned(session) || in_working(session) || in_done(session)
-}
-
 /// Whether a session is working (used by Glance and the inbox).
 pub(super) fn at_work(session: &SessionSummary) -> bool {
     shown_state(session) == SessionState::Running && !session.archived

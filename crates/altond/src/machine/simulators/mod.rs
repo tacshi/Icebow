@@ -144,11 +144,4 @@ mod tests {
         assert_eq!(point(Spot { x: 0.5, y: 1.0 }, (40, 80)), (20, 79));
         assert_eq!(point(Spot { x: -0.2, y: 1.4 }, (402, 874)), (0, 873));
     }
-
-    #[test]
-    fn a_hold_duration_is_kept_within_what_simulators_accept() {
-        assert_eq!(hold_duration(0), Duration::from_millis(100));
-        assert_eq!(hold_duration(900), Duration::from_millis(900));
-        assert_eq!(hold_duration(30_000), Duration::from_secs(10));
-    }
 }

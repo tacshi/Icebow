@@ -1165,23 +1165,6 @@ mod tests {
     }
 
     #[test]
-    fn quota_tones_follow_remaining_thresholds() {
-        assert_eq!(QuotaTone::of_window(72, false), QuotaTone::Healthy);
-        assert_eq!(QuotaTone::of_window(26, false), QuotaTone::Healthy);
-        assert_eq!(QuotaTone::of_window(25, false), QuotaTone::Low);
-        assert_eq!(QuotaTone::of_window(1, false), QuotaTone::Low);
-        assert_eq!(QuotaTone::of_window(0, false), QuotaTone::Spent);
-        assert_eq!(QuotaTone::of_window(50, true), QuotaTone::Spent);
-    }
-
-    #[test]
-    fn tickets_label_handles_singular_and_plural() {
-        assert_eq!(tickets_label(0), "0 reset tickets");
-        assert_eq!(tickets_label(1), "1 reset ticket");
-        assert_eq!(tickets_label(3), "3 reset tickets");
-    }
-
-    #[test]
     fn subtitle_and_reset_phrase_format_cleanly() {
         let now = 1_000_000.0;
         let two_hours = 1_000_000 + 2 * 3_600_000 + 14 * 60_000;

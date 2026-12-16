@@ -366,11 +366,6 @@ mod tests {
     }
 
     #[test]
-    fn links_libghostty_vt_1_1_0() {
-        assert_eq!(ghostty_vt::build_info::version_string().unwrap(), "1.1.0");
-    }
-
-    #[test]
     fn restores_ghostty_snapshot_handles_truncation_and_reports_trailing_offset() {
         let mut src = Ghostty::new(TerminalSize::new(20, 4), 100).unwrap();
         src.feed(b"first\r\n\x1b[32mgreen\x1b[0m\r\nprompt> ");

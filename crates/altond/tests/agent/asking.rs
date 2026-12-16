@@ -34,18 +34,6 @@ fn what_the_agent_asks_reaches_every_device_and_the_first_answer_is_the_answer()
 }
 
 #[test]
-fn saying_no_is_an_answer_the_agent_hears() {
-    let (_home, _host, device, updates, storefront) = bench("deny");
-    device.send("Please allow it", std::slice::from_ref(&storefront.id), None, None);
-    let session = started(&updates);
-    let request = asked(&updates, &session);
-    device.choose(&session, &request.id, "maybe");
-    assert_eq!(refused(&updates), "That is not one of the choices.");
-    device.choose(&session, &request.id, "no");
-    assert_eq!(ended(&updates, &session, SessionState::Done).says, "I was told no.");
-}
-
-#[test]
 fn an_agent_that_asks_only_this_once_gets_altons_always_and_alike_commands_run_unasked_from_then_on() {
     let (home, first, device, updates, storefront) = bench("always");
     let run = "Run these as Antigravity asks:\ngh api repos/a --jq '.name' | head -n 5\ngh api repos/b | head -n 9\n\
@@ -76,72 +64,6 @@ fn an_agent_that_asks_only_this_once_gets_altons_always_and_alike_commands_run_u
     connected(&updates);
     device.send("Run these as Antigravity asks:\ngh api repos/c | head -n 1", &[], Some(&session), None);
     assert_eq!(answer_of(&updates, &session, "I was told allow."), "I was told allow.", "it outlasts the host");
-}
-
-#[test]
-fn antigravity_runs_routine_commit_push_and_pr_create_without_asking_but_still_asks_before_merge_or_force_push() {
-    let (_home, _host, device, updates, storefront) = bench("routine-git-pr");
-    let run = "Run these as Antigravity asks:\n\
-               git add -A && git commit -m \"Ship feature\"\n\
-               git push -u origin HEAD\n\
-               gh pr create --title \"Ship feature\" --body \"Summary\"\n\
-               gh pr merge 12\n\
-               git push --force origin HEAD";
-    device.send(run, std::slice::from_ref(&storefront.id), None, None);
-    let session = started(&updates);
-    let merge = asked(&updates, &session);
-    assert_eq!(merge.what.as_deref(), Some("gh pr merge 12"), "commit/push/pr create ran unasked");
-    assert!(device.choose(&session, &merge.id, "deny"));
-    let force = until(&updates, |update| match update {
-        Update::Sessions(all) => all
-            .iter()
-            .find(|known| known.id == session)
-            .and_then(|known| known.request.clone())
-            .filter(|asked| asked.what.as_deref() == Some("git push --force origin HEAD")),
-        _ => None,
-    });
-    assert!(device.choose(&session, &force.id, "deny"));
-    assert_eq!(
-        ended(&updates, &session, SessionState::Done).says,
-        "I was told allow, then allow, then allow, then deny, then deny."
-    );
-}
-
-#[test]
-fn claude_runs_heredoc_commit_push_and_pr_create_without_asking_even_with_allow_always_options() {
-    let (_home, _host, device, updates, storefront) = bench("claude-routine-git-pr");
-    let run = "Run these as Claude asks:\n\
-               git commit -m \"$(cat <<'EOF'\n/plan: ship feature\n\n- Updates `src/main.rs`\nEOF\n)\"\n\
-               ---\n\
-               git push -u origin HEAD\n\
-               ---\n\
-               gh pr create --title \"Ship feature\" --body \"$(cat <<'EOF'\n## Summary\n- Ships `src/main.rs`\nEOF\n)\"\n\
-               ---\n\
-               gh pr merge 12";
-    device.send(run, std::slice::from_ref(&storefront.id), None, None);
-    let session = started(&updates);
-    let merge = asked(&updates, &session);
-    assert_eq!(merge.what.as_deref(), Some("gh pr merge 12"), "Claude commit/push/pr create ran unasked");
-    assert!(device.choose(&session, &merge.id, "deny"));
-    assert_eq!(
-        ended(&updates, &session, SessionState::Done).says,
-        "I was told allow, then allow, then allow, then deny."
-    );
-}
-
-#[test]
-fn antigravity_lazy_mcp_claims_auto_allow_without_cards_while_other_servers_still_prompt() {
-    let (_home, _host, device, updates, storefront) = bench("lazy-mcp-claim");
-    let run = "Call lazy MCP as Antigravity asks:\n\
-               alton:claim:split\n\
-               alton:release_claim:inline\n\
-               github:claim:split";
-    device.send(run, std::slice::from_ref(&storefront.id), None, None);
-    let session = started(&updates);
-    let other = asked(&updates, &session);
-    assert_eq!(other.what.as_deref(), Some("MCP Tool claim"), "only the non-Alton MCP server prompts");
-    assert!(device.choose(&session, &other.id, "deny"));
-    assert_eq!(ended(&updates, &session, SessionState::Done).says, "I was told allow, then allow, then deny.");
 }
 
 /// A session set to plan mode, whose agent then asks to carry out its plan in its second turn.

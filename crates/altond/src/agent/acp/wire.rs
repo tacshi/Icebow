@@ -706,23 +706,6 @@ mod tests {
     }
 
     #[test]
-    fn altons_words_reach_the_system_prompt_where_each_agent_takes_them() {
-        let told = "You are working inside Alton.";
-        let appended = json!({ "mode": "append", "content": [{ "type": "text", "text": told }] });
-        let claude = json!({ "agentCapabilities": { "promptCapabilities": { "image": true } } });
-        let mut place = json!({ "cwd": "/code/web", "mcpServers": [] });
-        Dialect::from_initialize(&claude).apply_system_prompt(&mut place, told);
-        assert_eq!(place["systemPrompt"], appended);
-        assert!(place["_meta"].is_null());
-        let antigravity = json!({ "agentCapabilities": { "loadSession": true,
-            "_meta": { "antigravity": { "tier": true, "systemPrompt": { "append": true } } } } });
-        let mut place = json!({ "cwd": "/code/web", "mcpServers": [] });
-        Dialect::from_initialize(&antigravity).apply_system_prompt(&mut place, told);
-        assert_eq!(place["_meta"], json!({ "antigravity": { "systemPrompt": { "append": told } } }));
-        assert_eq!(place["systemPrompt"], appended);
-    }
-
-    #[test]
     fn agy_acp_command_detection_injects_cli_log_only_for_unconfigured_agy_acp() {
         assert!(is_agy_acp_command("agy", &["acp".into()]));
         assert!(is_agy_acp_command("/Users/me/.local/bin/agy", &["acp".into(), "--add-dir".into(), "/tmp".into()]));

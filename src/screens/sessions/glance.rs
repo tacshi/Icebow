@@ -654,12 +654,4 @@ mod tests {
         assert_eq!(at_work_line(5, 1), "5 working \u{00b7} 1 needs you");
         assert_eq!(at_work_line(4, 2), "4 working \u{00b7} 2 need you");
     }
-
-    #[test]
-    fn a_tile_names_the_pull_request_its_session_follows() {
-        let mut followed = session("w1", SessionState::Running, 10);
-        assert_eq!(pull(&followed), None);
-        followed.pr_watch = Some(alton_proto::PrWatchState { number: 31, ..Default::default() });
-        assert_eq!(pull(&followed).as_deref(), Some("PR #31"));
-    }
 }

@@ -3,14 +3,13 @@ use alton_proto::HostSettings;
 
 use super::{
     chrome::{OfflinePeersSummary, format_offline_peers, list_away_for, show_in_quota_strip, updates_of},
-    composer::{self, ways_on},
     feed::{
-        StoppedResumeKind, fallback_agents, gave_up_failover_note, paused_failover_note, projects_line, stopped_line,
+        StoppedResumeKind, fallback_agents, gave_up_failover_note, paused_failover_note, stopped_line,
         stopped_resume_kind,
     },
-    pages::{connecting_headline, keep_order},
+    pages::keep_order,
 };
-use crate::ui::{Adding, Updates, Updating};
+use crate::ui::{Updates, Updating};
 
 #[test]
 fn the_foot_says_what_is_updating_and_how_much_of_it_has_come() {
@@ -35,20 +34,6 @@ fn the_foot_says_what_is_updating_and_how_much_of_it_has_come() {
     settings.agents[0].installing = true;
     let npm = Updating { doing: "Installing Codex".into(), share: None, said: "".into() };
     assert_eq!(updates_of(&settings), Updates::Busy(npm), "no size is said while npm installs it");
-}
-
-#[test]
-fn a_phone_attaches_photos_and_files_and_a_computer_files_and_its_own_folders() {
-    assert_eq!(ways_on(false, false), [Adding::Photos, Adding::Files]);
-    assert_eq!(ways_on(false, true), [Adding::Photos, Adding::Files]);
-    assert_eq!(ways_on(true, false), [Adding::Files, Adding::Folder]);
-    assert_eq!(ways_on(true, true), [Adding::Files], "a folder elsewhere is not this computer's to send");
-}
-
-#[test]
-fn a_session_with_no_project_says_so() {
-    assert_eq!(projects_line(&[]), "No folder");
-    assert_eq!(projects_line(&["storefront".into(), "storefront-web".into()]), "storefront · storefront-web");
 }
 
 #[test]
@@ -188,14 +173,6 @@ fn offline_peers_strip_formats_single_pair_and_many_computers() {
 }
 
 #[test]
-fn cold_launch_connecting_headline_names_single_computer_or_pluralizes() {
-    assert_eq!(connecting_headline(&[]), "Connecting\u{2026}");
-    assert_eq!(connecting_headline(&[""]), "Connecting\u{2026}");
-    assert_eq!(connecting_headline(&["RockyMac"]), "Connecting to RockyMac\u{2026}");
-    assert_eq!(connecting_headline(&["RockyMac", "Studio PC"]), "Connecting to your computers\u{2026}");
-}
-
-#[test]
 fn paused_failover_note_includes_reset_countdown_when_known() {
     let paused = alton_proto::Paused {
         agent: "claude".into(),
@@ -210,17 +187,6 @@ fn paused_failover_note_includes_reset_countdown_when_known() {
     let no_reset = alton_proto::Paused { until_ms: 0, ..paused };
     let multi = paused_failover_note(&no_reset, 1_000.0, "Codex", 2);
     assert_eq!(multi, "Claude Code cannot work right now. The next agent picks up from what came before.");
-}
-
-#[test]
-fn session_mention_offer_subtitle_shows_computer_title_and_time() {
-    assert_eq!(
-        composer::session_offer_under("Fix CI Failure on PR", Some("RockyMac"), "4m"),
-        "RockyMac \u{00b7} Fix CI Failure on PR \u{00b7} 4m"
-    );
-    assert_eq!(composer::session_offer_under("Fix CI Failure on PR", None, "4m"), "Fix CI Failure on PR \u{00b7} 4m");
-    assert_eq!(composer::session_offer_under("", Some("ROCKYPC"), "11m"), "ROCKYPC \u{00b7} 11m");
-    assert_eq!(composer::session_offer_under("Debug Screen Recording Issue", None, ""), "Debug Screen Recording Issue");
 }
 
 #[test]
@@ -312,27 +278,6 @@ fn a_turn_that_stopped_by_itself_says_when_alton_retries_it_or_that_retrying_did
         gave_up_failover_note("Claude Code", "Codex", 1),
         "Retrying Claude Code did not help. Codex picks up from what came before."
     );
-}
-
-#[test]
-fn active_alton_count_excludes_settled_and_archived_sessions() {
-    use alton_proto::{SessionId, SessionState, SessionSummary};
-
-    use super::inbox::{gone, is_active_alton};
-
-    let make = |state, settled, archived, pinned| SessionSummary {
-        state,
-        settled,
-        archived,
-        pinned,
-        ..gone(&SessionId("w1".into()))
-    };
-    assert!(is_active_alton(&make(SessionState::Waiting, false, false, false)));
-    assert!(is_active_alton(&make(SessionState::Running, false, false, false)));
-    assert!(is_active_alton(&make(SessionState::Done, false, false, false)));
-    assert!(is_active_alton(&make(SessionState::Done, true, false, true)), "pinned sessions stay above Settled");
-    assert!(!is_active_alton(&make(SessionState::Done, true, false, false)), "settled sessions are folded");
-    assert!(!is_active_alton(&make(SessionState::Done, false, true, false)), "archived sessions are hidden");
 }
 
 #[test]

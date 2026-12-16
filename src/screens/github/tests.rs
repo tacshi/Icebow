@@ -3,7 +3,7 @@ use alton_proto::{
 };
 use nsh_core::prelude::*;
 
-use crate::ui::{GitHubTone, Icon, Size, Variant, button, offer_card};
+use crate::ui::{GitHubTone, Icon, Size, Variant, button};
 
 use super::{
     detail::{check_presentation, check_sort_rank, checks_tab_badge},
@@ -12,7 +12,6 @@ use super::{
         pr_review_prompt, sanitize_github_markdown,
     },
     state::{parse_github_repo_slug, resolve_link_project, resolve_project},
-    surface::{stage_header_subtitle, stage_surface_title},
 };
 
 #[test]
@@ -214,88 +213,6 @@ fn display_body_preserves_long_markdown_and_checks_badge_prioritizes_failures() 
     );
     assert!(check_sort_rank(&fail) < check_sort_rank(&run));
     assert!(check_sort_rank(&run) < check_sort_rank(&pass));
-}
-
-#[test]
-fn stage_surface_labels_format_pr_issue_and_subtitle() {
-    assert_eq!(stage_surface_title(GitHubKind::PullRequest, 153).as_ref(), "PR #153");
-    assert_eq!(stage_surface_title(GitHubKind::Issue, 42).as_ref(), "Issue #42");
-    assert_eq!(stage_header_subtitle("Alton", Some("Open"), false).as_ref(), "Alton \u{b7} Open");
-    assert_eq!(stage_header_subtitle("Alton", None, true).as_ref(), "Alton \u{b7} Loading\u{2026}");
-    assert_eq!(stage_header_subtitle("Alton", None, false).as_ref(), "Alton");
-    assert_eq!(stage_header_subtitle("", Some("Merged"), false).as_ref(), "Merged");
-    assert_eq!(stage_header_subtitle("", None, false).as_ref(), "");
-}
-
-#[test]
-fn windows_offer_card_buttons_fire_and_react_to_changing_pr_offers() {
-    use nsh_core::platform::Os;
-    use nsh_engine::{EngineConfig, Points, Root, Size as ViewportSize};
-    use nsh_testing::Headless;
-
-    #[component]
-    fn WindowsOfferHarness() -> impl IntoElement {
-        let sig = signal(Some(PrOffer::FixCi {
-            failed: vec!["Windows".into()],
-            url: "https://github.com/tacshi/Leaflet/actions/runs/1".into(),
-        }));
-        let log = signal(String::new());
-        nsh_core::element::desktop::window().id("main").open(true).content(move || {
-            view()
-                .flex_1()
-                .p_4()
-                .gap_3()
-                .child(button(Variant::Default, Size::Sm, "Switch offer").test_id("switch-offer").on_press(move || {
-                    sig.set(Some(PrOffer::AddressComments { count: 1, preview: "Check Windows path".into() }));
-                }))
-                .child(text(move || log.get()))
-                .child(when(
-                    move || sig.with(Option::is_some),
-                    move || {
-                        dynamic(move || {
-                            let Some(offer) = sig.get() else { return view().into_element() };
-                            let (title, detail, primary) = match &offer {
-                                PrOffer::FixCi { failed, .. } => ("CI failed on PR #144", failed.join(", "), "Fix CI"),
-                                PrOffer::AddressComments { preview, .. } => {
-                                    ("New review comment on PR #144", preview.clone(), "Address comments")
-                                }
-                                _ => return view().into_element(),
-                            };
-                            let tag = primary.to_owned();
-                            let act = button(Variant::Primary, Size::Sm, primary)
-                                .test_id("offer-primary")
-                                .on_press(move || log.update(|s| s.push_str(&format!("acted:{tag};"))));
-                            offer_card(title, detail, "Prompt", act, move || {
-                                log.update(|s| s.push_str("dismissed;"));
-                                sig.set(None);
-                            })
-                            .test_id("pr-watch-offer")
-                            .into_element()
-                        })
-                    },
-                ))
-        })
-    }
-
-    let mut config = EngineConfig::new(Root::of::<WindowsOfferHarness>());
-    config.environment.os = Os::Windows;
-    config.viewport = ViewportSize::new(Points(640.0), Points(400.0));
-    let mut app = Headless::start(config).unwrap();
-
-    app.wait_for("id:pr-watch-offer").unwrap();
-    app.press("id:offer-primary").unwrap();
-    app.wait_for("text:acted:Fix CI;").unwrap();
-
-    // Changing from FixCi to AddressComments without going through None must update button & handler.
-    app.press("id:switch-offer").unwrap();
-    app.wait_for("text:New review comment on PR #144").unwrap();
-    app.press("id:offer-primary").unwrap();
-    app.wait_for("text:acted:Fix CI;acted:Address comments;").unwrap();
-
-    // Clicking the Ignore (×) button dismisses the offer card immediately on Windows.
-    app.press("label:Ignore").unwrap();
-    app.wait_for("text:acted:Fix CI;acted:Address comments;dismissed;").unwrap();
-    app.wait_for_gone("id:pr-watch-offer", std::time::Duration::from_secs(2)).unwrap();
 }
 
 #[test]

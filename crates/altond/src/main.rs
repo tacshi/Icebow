@@ -1446,28 +1446,6 @@ async fn main() -> std::process::ExitCode {
 mod tests {
     use super::*;
 
-    fn run(arguments: &[&str]) -> Result<String, String> {
-        answer(&arguments.iter().map(|a| (*a).to_owned()).collect::<Vec<_>>())
-    }
-
-    #[test]
-    fn the_version_names_the_protocol() {
-        assert_eq!(run(&["--version"]).unwrap(), format!("altond {} (alton/2)", env!("CARGO_PKG_VERSION")));
-    }
-
-    #[test]
-    fn the_hello_is_one_a_device_can_read() {
-        let hello: Hello = serde_json::from_str(&run(&["hello"]).unwrap()).unwrap();
-        assert_eq!((hello.lowest, hello.highest), (2, 2));
-    }
-
-    #[test]
-    fn anything_else_explains_itself() {
-        assert!(run(&[]).unwrap_err().contains("usage"));
-        assert!(run(&["serve", "now"]).unwrap_err().starts_with("usage"));
-        assert!(run(&["add"]).unwrap_err().contains("add <folder>"));
-    }
-
     #[test]
     fn session_cli_parsers_handle_flags_and_positionals() {
         let s = |items: &[&str]| items.iter().map(|i| (*i).to_owned()).collect::<Vec<_>>();

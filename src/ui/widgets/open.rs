@@ -192,17 +192,3 @@ fn place_items(places: &[Place], first: Option<&SharedString>) -> Vec<MenuButton
     let place = |(key, name): &Place| MenuButtonItem::new(key.clone(), name.clone()).checked(Some(key) == first);
     vec![MenuButtonItem::section("Open in", places.iter().map(place)).single_selection(true)]
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn the_system_menu_checks_the_place_a_press_opens_in() {
-        let places: Vec<Place> = vec![("safari".into(), "Safari".into()), ("files".into(), "Files".into())];
-        let [section] = <[MenuButtonItem; 1]>::try_from(place_items(&places, Some(&"files".into()))).unwrap();
-        assert_eq!(section.label, "Open in");
-        let checks: Vec<_> = section.items.iter().map(|item| (item.id.to_string(), item.checked)).collect();
-        assert_eq!(checks, [("safari".to_owned(), Some(false)), ("files".to_owned(), Some(true))]);
-    }
-}

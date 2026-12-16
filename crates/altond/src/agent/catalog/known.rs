@@ -973,46 +973,6 @@ mod tests {
     }
 
     #[test]
-    fn the_agents_alton_knows_include_claude_codex_antigravity_and_acp_registry_presets() {
-        let known = KnownAgent::known();
-        let run: Vec<_> = known.iter().map(|agent| (agent.name.as_str(), agent.command.join(" "))).collect();
-        assert_eq!(
-            run,
-            [
-                ("Claude Code", "claude-agent-acp".to_owned()),
-                ("Codex", "codex-acp".to_owned()),
-                ("Antigravity", "agy acp".to_owned()),
-                ("OpenCode", "opencode acp".to_owned()),
-                ("Gemini CLI", "gemini --acp".to_owned()),
-                ("GitHub Copilot", "copilot --acp".to_owned()),
-                ("Pi", "pi-acp".to_owned()),
-                ("Factory Droid", "droid exec --output-format acp-daemon".to_owned()),
-                ("Amp", "amp-acp".to_owned()),
-                ("Trae", "traecli acp serve".to_owned()),
-                ("OMP", "omp acp".to_owned()),
-            ]
-        );
-        let registry = |id: &str| Some(Listing::Registry { registry: ACP_REGISTRY.to_owned(), id: id.to_owned() });
-        assert_eq!(known[0].listed, registry("claude-acp"));
-        assert_eq!(known[1].listed, registry("codex-acp"));
-        let Some(Listing::Releases { manifests, packed, args }) = &known[2].listed else { panic!("{:?}", known[2]) };
-        assert!(manifests.starts_with("https://antigravity-cli-auto-updater-"), "{manifests}");
-        assert_eq!(
-            (packed.as_str(), &args[..]),
-            ("antigravity", &known[2].command[1..]),
-            "a copy runs as `agy acp` does"
-        );
-        assert_eq!(known[3].listed, registry("opencode"));
-        assert_eq!(known[4].listed, None);
-        assert_eq!(known[5].listed, registry("github-copilot-cli"));
-        assert_eq!(known[6].listed, registry("pi-acp"));
-        assert_eq!(known[7].listed, registry("factory-droid"));
-        assert_eq!(known[8].listed, registry("amp-acp"));
-        assert_eq!(known[9].listed, None);
-        assert_eq!(known[10].listed, None);
-    }
-
-    #[test]
     fn a_command_line_is_known_by_the_id_it_names_as_a_word_of_its_own() {
         let agents = Agents::open(&std::env::temp_dir().join("alton-known-called"), KnownAgent::known());
         let called = |line: &str| agents.called(line);

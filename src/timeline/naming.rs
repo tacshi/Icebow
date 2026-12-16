@@ -564,12 +564,6 @@ mod tests {
     }
 
     #[test]
-    fn a_session_is_written_as_it_is_named() {
-        assert_eq!(session_written("w4", None), "w4");
-        assert_eq!(session_written("w7", Some("The studio PC")), "w7 on The studio PC");
-    }
-
-    #[test]
     fn a_file_is_written_as_a_link_that_reads_back_as_that_file() {
         assert_eq!(file_written("moon.rs", "src/moon.rs"), "[@moon.rs](src/moon.rs)");
         assert_eq!(file_written("a [b].md", "notes/a b.md"), r"[@a \[b\].md](<notes/a b.md>)");

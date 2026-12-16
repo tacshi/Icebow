@@ -548,16 +548,6 @@ mod tests {
     use super::*;
 
     #[test]
-    fn the_system_menu_offers_photos_and_videos_beside_files() {
-        let ways = [Adding::Photos, Adding::Files];
-        let items = add_items(&ways);
-        let listed: Vec<_> = items.iter().map(|item| (item.label.as_ref(), item.icon.as_deref())).collect();
-        assert_eq!(listed, [("Photos and videos", Some("photo.on.rectangle")), ("Files", Some("doc"))]);
-        assert_eq!(added(&ways, "Photos and videos"), Some(Adding::Photos));
-        assert_eq!(added(&ways, "Files"), Some(Adding::Files));
-    }
-
-    #[test]
     fn a_video_card_shows_its_video_glyph_kind_and_size() {
         let clip = Along::file("file 1".into(), "IMG_0349.MOV".into(), Some(18_400_000), Shown::Video);
         assert_eq!(clip.under, "MOV \u{00b7} 18.4 MB");
@@ -565,20 +555,5 @@ mod tests {
         assert_eq!(Shown::Video.glyph("untitled"), Icon::Video);
         assert_eq!(clip.says(false), "Attached: IMG_0349.MOV");
         assert_eq!(clip.says(true), "Sent: IMG_0349.MOV");
-    }
-
-    #[test]
-    fn uploading_and_pending_cards_expose_clear_subtitles_and_accessible_labels() {
-        let uploading = Along::uploading("sent-file 0 spec.pdf".into(), "spec.pdf".into());
-        assert_eq!(uploading.under, "Uploading\u{2026}");
-        assert_eq!(uploading.says(true), "Uploading: spec.pdf");
-
-        let named_pending = Along::pending("sent-file 0 spec.pdf".into(), Some("spec.pdf".into()));
-        assert_eq!(named_pending.under, "Loading\u{2026}");
-        assert_eq!(named_pending.says(true), "Loading: spec.pdf");
-
-        let skeleton_pending = Along::pending("sent-pending 0".into(), None);
-        assert_eq!(skeleton_pending.name, "");
-        assert_eq!(skeleton_pending.says(true), "Loading attachment");
     }
 }

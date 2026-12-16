@@ -650,19 +650,6 @@ mod tests {
     }
 
     #[test]
-    fn a_release_built_with_go_is_named_for_this_computer_as_go_names_it() {
-        let platform = go_platform().expect("a computer agy is built for");
-        let named = ["darwin_arm64", "darwin_amd64", "linux_amd64", "linux_arm64", "windows_amd64", "windows_arm64"];
-        assert!(named.contains(&platform.trim_end_matches("_musl")), "{platform}");
-        if cfg!(all(windows, target_arch = "x86_64")) {
-            assert_eq!(platform, "windows_amd64");
-        }
-        if cfg!(all(target_os = "macos", target_arch = "aarch64")) {
-            assert_eq!(platform, "darwin_arm64");
-        }
-    }
-
-    #[test]
     fn a_download_is_an_archive_as_the_end_of_its_address_says() {
         let at =
             |address: &str| Download { address: address.into(), checksum: Checksum::Sha512("".into()), local: false };

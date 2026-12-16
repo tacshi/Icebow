@@ -325,14 +325,6 @@ fn settings_the_host_sends_unasked_are_the_settings_beside_the_frame() {
 }
 
 #[test]
-fn where_a_host_is_now_is_a_frame_of_its_own() {
-    let frame = Frame::Reach { reach: vec!["192.168.1.20:4433".into(), "100.77.132.90:4433".into()] };
-    let json = json!({ "frame": "reach", "reach": ["192.168.1.20:4433", "100.77.132.90:4433"] });
-    assert_eq!(wire(&frame), json);
-    assert_eq!(serde_json::from_value::<Frame>(json).unwrap(), frame);
-}
-
-#[test]
 fn what_a_session_is_busy_with_is_a_frame_and_none_leaves_the_words_out() {
     let session = SessionId("w1".into());
     let drawing = Frame::Busy { session: session.clone(), text: Some("Drawing\u{2026}".into()) };

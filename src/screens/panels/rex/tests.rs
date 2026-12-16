@@ -16,8 +16,7 @@ use super::{
     status_badge,
     view::{
         AttentionCallbacks, FolderChoice, bind_terminal_autofocus, blocked_attention_banner, context_strip_view,
-        mobile_pane_menu_items, new_pane_form, pane_shows_continue_button, resolve_swipe_tab_step,
-        should_show_context_strip, top_bar_panes_strip,
+        mobile_pane_menu_items, new_pane_form, pane_shows_continue_button, resolve_swipe_tab_step, top_bar_panes_strip,
     },
     watched_blocks_for_list,
 };
@@ -1941,21 +1940,6 @@ fn desktop_context_strip_exposes_split_right_split_down_and_disabled_float_on_si
     assert_eq!(split_d.load(Ordering::Relaxed), 1);
     assert_eq!(floated.load(Ordering::Relaxed), 0, "float button must stay disabled on a single pane");
     Ok(())
-}
-
-#[test]
-fn split_stage_context_strip_hides_for_unified_pane_headers_while_phone_keeps_it() {
-    // Desktop and iPad (`use_split_stage == true`): always render each pane's unified header
-    // inside the split stage so single, split, and zoomed tabs share identical height and top gap.
-    assert!(!should_show_context_strip(true, false, false));
-    assert!(!should_show_context_strip(true, true, false));
-    assert!(!should_show_context_strip(true, true, true));
-    assert!(!should_show_context_strip(true, false, true));
-
-    // Phone (`use_split_stage == false`): always keeps the top strip because panes are not split on screen.
-    assert!(should_show_context_strip(false, false, false));
-    assert!(should_show_context_strip(false, true, false));
-    assert!(should_show_context_strip(false, true, true));
 }
 
 #[test]

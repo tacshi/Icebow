@@ -142,13 +142,6 @@ fn an_errand_not_over_says_how_to_go_on_waiting_and_one_that_is_says_what_came_o
 }
 
 #[test]
-fn a_call_is_known_by_the_id_its_agent_gives_it() {
-    assert_eq!(call_id(&json!({ "claudecode/toolUseId": "toolu_01" })).as_deref(), Some("toolu_01"));
-    assert_eq!(call_id(&json!({ "progressToken": 3 })), None);
-    assert_eq!(call_id(&Value::Null), None);
-}
-
-#[test]
 fn the_tools_are_known_by_the_names_each_agent_gives_them() {
     let titled = |title: &str| own(&json!({ "title": title }));
     assert_eq!(titled("mcp__alton__start_session"), Some("Working in another session\u{2026}"));

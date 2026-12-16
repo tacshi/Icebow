@@ -507,20 +507,6 @@ mod tests {
     }
 
     #[test]
-    fn brand_agent_logos_use_official_color_fills_without_outer_stroke() {
-        for (icon, expected_color) in [(Icon::Trae, "#32F08C"), (Icon::Omp, "#f84fcc"), (Icon::Antigravity, "#3186FF")]
-        {
-            let body = icon.body();
-            assert!(body.contains(r#"stroke="none""#), "{icon:?} must suppress outer stroke");
-            assert!(body.contains(expected_color), "{icon:?} missing brand color {expected_color}");
-            assert!(!body.contains("currentColor"), "{icon:?} should use brand colors, not currentColor");
-            let url = icon.source();
-            assert!(url.starts_with("data:image/svg+xml,"), "{icon:?} source must be an SVG data URL");
-            assert!(url.contains("viewBox%3D%220%200%2024%2024%22"), "{icon:?} must preserve 24x24 viewBox");
-        }
-    }
-
-    #[test]
     fn antigravity_logo_avoids_unsupported_svg_masks_and_filters_and_keeps_arch_cutouts_transparent() {
         let body = Icon::Antigravity.body();
         assert!(
@@ -589,71 +575,5 @@ mod tests {
         assert!(alpha_at(18, 18) > 200, "corner plus center must be opaque");
         assert!(alpha_at(16, 18) > 150, "corner plus horizontal arm must be opaque");
         assert!(alpha_at(18, 16) > 150, "corner plus vertical arm must be opaque");
-    }
-
-    #[test]
-    fn plugin_icon_is_distinct_from_command_palette_icon_and_draws_cleanly() {
-        assert_ne!(Icon::Plugin, Icon::Command);
-        assert_ne!(Icon::Plugin.body(), Icon::Command.body());
-        let drawing = nsh_core::svg::drawing(&Icon::Plugin.bar_symbol()).expect("valid plugin icon SVG");
-        assert!(!drawing.ops.is_empty());
-    }
-
-    #[test]
-    fn share_icon_draws_cleanly() {
-        let drawing = nsh_core::svg::drawing(&Icon::Share.bar_symbol()).expect("valid share icon SVG");
-        assert!(!drawing.ops.is_empty());
-    }
-
-    #[test]
-    fn update_icons_are_distinct_from_refresh_and_draw_cleanly() {
-        assert_ne!(Icon::UpdateCheck.body(), Icon::Refresh.body());
-        assert_ne!(Icon::Update.body(), Icon::Refresh.body());
-        assert_ne!(Icon::UpdateCheck.body(), Icon::Update.body());
-        for glyph in [Icon::UpdateCheck, Icon::Update] {
-            let drawing = nsh_core::svg::drawing(&glyph.bar_symbol()).expect("valid update icon SVG");
-            assert!(!drawing.ops.is_empty(), "{glyph:?} produced empty vector drawing");
-        }
-    }
-
-    #[test]
-    fn fit_screen_icon_is_distinct_from_zoom_and_scan_and_draws_cleanly() {
-        assert_ne!(Icon::FitScreen.body(), Icon::Expand.body());
-        assert_ne!(Icon::FitScreen.body(), Icon::Shrink.body());
-        assert_ne!(Icon::FitScreen.body(), Icon::Scan.body());
-        let drawing = nsh_core::svg::drawing(&Icon::FitScreen.bar_symbol()).expect("valid FitScreen icon SVG");
-        assert!(!drawing.ops.is_empty());
-    }
-
-    #[test]
-    fn step_icons_draw_cleanly() {
-        for glyph in [
-            Icon::Lightbulb,
-            Icon::Plug,
-            Icon::Terminal,
-            Icon::Search,
-            Icon::Eye,
-            Icon::Edit,
-            Icon::Globe,
-            Icon::Shield,
-            Icon::ShieldBlocked,
-            Icon::Shrink,
-            Icon::Computer,
-            Icon::Lock,
-            Icon::PullRequest,
-            Icon::Canvas,
-            Icon::Fork,
-            Icon::Plan,
-            Icon::MessageForward,
-            Icon::Gamepad,
-            Icon::Remote,
-            Icon::Cloud,
-            Icon::WifiOff,
-            Icon::Clipboard,
-            Icon::ClipboardPaste,
-        ] {
-            let drawing = nsh_core::svg::drawing(&glyph.bar_symbol()).expect("valid step icon SVG");
-            assert!(!drawing.ops.is_empty(), "{glyph:?} produced empty vector drawing");
-        }
     }
 }

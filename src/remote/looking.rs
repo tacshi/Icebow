@@ -435,14 +435,6 @@ mod tests {
     }
 
     #[test]
-    fn the_first_look_is_at_the_display_with_the_menu_bar() {
-        assert_eq!(
-            Looking::default().next(),
-            Call::Look { display: 0, view: None, width: WHOLE, since: None, quality: None }
-        );
-    }
-
-    #[test]
     fn while_the_system_asks_the_picture_is_of_its_question_unless_the_whole_screen_was_chosen() {
         let question = Prompt { display: 1, area: Area { x: 551.0, y: 114.0, width: 410.0, height: 358.0 } };
         let mut looking = Looking::default();

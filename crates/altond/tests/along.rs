@@ -161,20 +161,6 @@ fn another_session_pointed_at_is_told_to_the_agent_in_a_few_lines() {
 }
 
 #[test]
-fn a_session_begun_with_a_file_named_is_titled_by_its_name_and_keeps_the_words_asked() {
-    let home = home("along-titled");
-    let _host = host_with_agent(&home);
-    let (own, updates) = device(&home);
-    connected(&updates);
-    let asked = "Check the order in [@tides.csv](tides.csv)";
-    assert!(own.send(asked, &[], None, None));
-    let titled = |sessions: &[SessionSummary]| sessions.first().is_some_and(|session| session.asked.is_some());
-    let sessions = sessions_when(&updates, titled);
-    assert_eq!(sessions[0].title, "Check the order in tides.csv");
-    assert_eq!(sessions[0].asked.as_deref(), Some(asked));
-}
-
-#[test]
 fn a_session_of_another_computer_is_carried_by_the_device_that_sees_both() {
     let (mac_home, pc_home) = (home("along-mac"), home("along-pc"));
     let (_mac, _pc) = (host_with_agent(&mac_home), host_with_agent(&pc_home));

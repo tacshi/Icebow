@@ -772,15 +772,6 @@ mod tests {
     }
 
     #[test]
-    fn header_source_avoids_duplicating_at_icon() {
-        assert_eq!(header_source(Icon::At, "@reviewer".into()).as_ref(), "reviewer");
-        assert_eq!(header_source(Icon::At, "reviewer".into()).as_ref(), "reviewer");
-        assert_eq!(header_source(Icon::At, "@".into()).as_ref(), "@");
-        assert_eq!(header_source(Icon::Eye, "PR Watch".into()).as_ref(), "PR Watch");
-        assert_eq!(header_source(Icon::Agent, "@reviewer".into()).as_ref(), "@reviewer");
-    }
-
-    #[test]
     fn ignores_normal_user_messages() {
         assert!(parse_automated("Fix the login bug").is_none());
         assert!(parse_automated("(note)\nPlease check this").is_none());

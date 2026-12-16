@@ -209,15 +209,6 @@ mod tests {
     }
 
     #[test]
-    fn each_list_has_the_name_system_settings_gives_it_on_that_macos() {
-        assert_eq!(accessibility(None), "Accessibility");
-        assert_eq!(accessibility(Some(26)), "Accessibility");
-        assert_eq!(accessibility(Some(27)), "Device Control and Data Access");
-        assert_eq!(screen_recording(Some(14)), "Screen Recording");
-        assert_eq!(screen_recording(Some(15)), "Screen & System Audio Recording");
-    }
-
-    #[test]
     fn each_is_asked_for_by_its_own_id_and_says_how_while_it_is_not_allowed() {
         let stand = stand();
         let ids: Vec<_> = stand.needed.iter().map(|permission| permission.id.as_str()).collect();

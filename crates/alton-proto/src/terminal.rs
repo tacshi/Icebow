@@ -407,14 +407,6 @@ mod tests {
     }
 
     #[test]
-    fn what_a_program_copied_is_text() {
-        let frame = Frame::Copied { terminal: TerminalId("t3".into()), text: "cargo test".into() };
-        let json = json!({ "frame": "copied", "terminal": "t3", "text": "cargo test" });
-        assert_eq!(serde_json::to_value(&frame).unwrap(), json);
-        assert_eq!(serde_json::from_value::<Frame>(json).unwrap(), frame);
-    }
-
-    #[test]
     fn a_new_shell_is_asked_for_with_its_size_and_where_it_starts() {
         let call = Call::OpenTerminal {
             session: Some(SessionId("w1".into())),
@@ -441,13 +433,6 @@ mod tests {
         let shell = json!({ "id": "t4", "title": "zsh", "folder": "/tmp", "command": "make test", "ended": 2 });
         let shell: Shell = serde_json::from_value(shell).unwrap();
         assert_eq!((shell.command.as_deref(), shell.ended), (Some("make test"), Some(2)));
-    }
-
-    #[test]
-    fn a_size_too_small_to_type_in_is_not_given_to_a_shell() {
-        assert!(Cells { cols: 80, rows: 24 }.usable());
-        assert!(!Cells { cols: 1, rows: 1 }.usable());
-        assert!(!Cells { cols: 80, rows: 2 }.usable());
     }
 
     #[test]

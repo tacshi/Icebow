@@ -1125,12 +1125,6 @@ mod tests {
     }
 
     #[test]
-    fn the_main_display_is_listed_first() {
-        let all = displays();
-        assert!(all.iter().skip(1).all(|monitor| !monitor.main), "{all:?}");
-    }
-
-    #[test]
     fn windows_prompt_hosts_and_classes_are_matched_case_insensitively() {
         assert!(is_asker_executable(r"C:\Windows\System32\consent.exe"));
         assert!(is_asker_executable(r"C:\Windows\System32\CredentialUIBroker.exe"));

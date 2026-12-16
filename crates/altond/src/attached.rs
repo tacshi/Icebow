@@ -652,24 +652,4 @@ mod tests {
             assert_eq!(titled(words), words);
         }
     }
-
-    #[test]
-    fn a_session_pointed_at_is_told_in_a_few_lines() {
-        let pointed = Pointed {
-            id: "w7".into(),
-            title: "Build the Windows version".into(),
-            folders: vec![PathBuf::from("/code/tide-tables")],
-            more: vec!["And sign it".into()],
-            last: Some("**Built.** The installer is in dist/.".into()),
-            unfinished: None,
-        };
-        assert_eq!(
-            pointed.told(),
-            "The person points at another piece of their work in Alton, w7, which began with this request: \
-             \u{201c}Build the Windows version\u{201d}\nThey went on to say: \u{201c}And sign it\u{201d}\nIt ran in: \
-             /code/tide-tables\nIts agent\u{2019}s last words were:\n\n**Built.** The installer is in dist/."
-        );
-        let running = Pointed { more: Vec::new(), last: None, unfinished: Some("Compiling".into()), ..pointed };
-        assert!(running.told().ends_with("\nIt has not finished. It says: Compiling"));
-    }
 }

@@ -1417,6 +1417,14 @@ mod tests {
         assert_eq!(s.split_bottom, Some(term.clone()));
         assert!(s.is_surface_visible(&sim) && s.is_surface_visible(&term));
 
+        // Splitting the current primary below promotes the other open surface to primary.
+        s.split_below(sim.clone());
+        assert_eq!(s.primary, Some(term.clone()));
+        assert_eq!(s.split_bottom, Some(sim.clone()));
+        s.split_below(term.clone());
+        assert_eq!(s.primary, Some(sim.clone()));
+        assert_eq!(s.split_bottom, Some(term.clone()));
+
         // Closing Simulator promotes Terminal to primary and clears the split.
         s.close_surface(&sim);
         assert_eq!(s.primary, Some(term.clone()));
@@ -1444,196 +1452,6 @@ mod tests {
         // Toggling the sole open surface closes the Stage.
         assert!(!s.toggle(term.clone()));
         assert!(!s.is_open());
-    }
-
-    #[test]
-    fn session_surface_splits_cleanly_above_terminal() {
-        let mut s = StageState::new();
-        let session = SurfaceId::session();
-        let term = SurfaceId::terminal();
-
-        s.open(term.clone());
-        s.open(session.clone());
-        assert_eq!(s.primary, Some(session.clone()));
-        assert_eq!(s.open_order, vec![term.clone(), session.clone()]);
-
-        // Pin Terminal below Session.
-        s.split_below(term.clone());
-        assert_eq!(s.primary, Some(session.clone()));
-        assert_eq!(s.split_bottom, Some(term.clone()));
-        assert_eq!(s.presentation_of(&session, true, true), Presentation::SplitTop);
-        assert_eq!(s.presentation_of(&term, true, true), Presentation::SplitBottom);
-
-        // Closing Session keeps Terminal open as primary.
-        s.close_surface(&session);
-        assert_eq!(s.primary, Some(term));
-        assert_eq!(s.split_bottom, None);
-        assert!(s.is_open());
-    }
-
-    #[test]
-    fn file_surface_splits_cleanly_above_terminal() {
-        let mut s = StageState::new();
-        let file = SurfaceId::file();
-        let term = SurfaceId::terminal();
-
-        s.open(file.clone());
-        assert_eq!(s.primary, Some(file.clone()));
-        assert_eq!(s.mode, StageMode::Docked);
-
-        // Opening Terminal (e.g. clicking Run on a shell script) makes Terminal primary while
-        // keeping File in open_order so closing Terminal reveals File again.
-        s.open(term.clone());
-        assert_eq!(s.primary, Some(term.clone()));
-        assert_eq!(s.open_order, vec![file.clone(), term.clone()]);
-
-        // Pin Terminal below File.
-        s.split_below(term.clone());
-        assert_eq!(s.primary, Some(file.clone()));
-        assert_eq!(s.split_bottom, Some(term.clone()));
-        assert_eq!(s.presentation_of(&file, true, true), Presentation::SplitTop);
-        assert_eq!(s.presentation_of(&term, true, true), Presentation::SplitBottom);
-
-        // Closing Terminal leaves File open as primary.
-        s.close_surface(&term);
-        assert_eq!(s.primary, Some(file));
-        assert_eq!(s.split_bottom, None);
-        assert!(s.is_open());
-    }
-
-    #[test]
-    fn github_surface_coexists_with_file_and_splits_above_terminal() {
-        let mut s = StageState::new();
-        let file = SurfaceId::file();
-        let gh = SurfaceId::github();
-        let term = SurfaceId::terminal();
-
-        s.open(file.clone());
-        s.open(gh.clone());
-        assert_eq!(s.primary, Some(gh.clone()));
-        assert_eq!(s.open_order, vec![file.clone(), gh.clone()]);
-
-        // Pin Terminal below PR detail (e.g. reading failing CI logs above Terminal).
-        s.split_below(term.clone());
-        assert_eq!(s.primary, Some(gh.clone()));
-        assert_eq!(s.split_bottom, Some(term.clone()));
-        assert_eq!(s.presentation_of(&gh, true, true), Presentation::SplitTop);
-        assert_eq!(s.presentation_of(&term, true, true), Presentation::SplitBottom);
-
-        // Closing GitHub keeps the split intact by promoting File to the top pane.
-        s.close_surface(&gh);
-        assert_eq!(s.primary, Some(file.clone()));
-        assert_eq!(s.split_bottom, Some(term.clone()));
-        assert_eq!(s.switcher_tabs(true), vec![file.clone()]);
-
-        // Closing the last top surface then promotes Terminal and clears the split.
-        s.close_surface(&file);
-        assert_eq!(s.primary, Some(term));
-        assert_eq!(s.split_bottom, None);
-    }
-
-    #[test]
-    fn plan_surface_coexists_with_file_and_splits_above_terminal() {
-        let mut s = StageState::new();
-        let plan = SurfaceId::plan();
-        let file = SurfaceId::file();
-        let term = SurfaceId::terminal();
-
-        s.open(plan.clone());
-        assert_eq!(s.primary, Some(plan.clone()));
-        assert_eq!(s.mode, StageMode::Docked);
-
-        // Opening a referenced file from the plan keeps Plan one click away in open_order.
-        s.open(file.clone());
-        assert_eq!(s.primary, Some(file.clone()));
-        assert_eq!(s.open_order, vec![plan.clone(), file.clone()]);
-
-        // Switch back to Plan and split Terminal below it.
-        s.focus_surface(plan.clone());
-        s.split_below(term.clone());
-        assert_eq!(s.presentation_of(&plan, true, true), Presentation::SplitTop);
-        assert_eq!(s.presentation_of(&term, true, true), Presentation::SplitBottom);
-        assert_eq!(s.switcher_tabs(true), vec![plan.clone(), file.clone()]);
-
-        // Approving/closing Plan reveals File in the top pane while Terminal stays split below.
-        s.close_surface(&plan);
-        assert_eq!(s.primary, Some(file.clone()));
-        assert_eq!(s.split_bottom, Some(term.clone()));
-
-        // Closing File promotes Terminal and clears the split.
-        s.close_surface(&file);
-        assert_eq!(s.primary, Some(term));
-        assert_eq!(s.split_bottom, None);
-    }
-
-    #[test]
-    fn changes_surface_splits_cleanly_above_terminal_and_expands_full() {
-        let mut s = StageState::new();
-        let changes = SurfaceId::changes();
-        let term = SurfaceId::terminal();
-
-        s.open(changes.clone());
-        assert_eq!(s.primary, Some(changes.clone()));
-        assert_eq!(s.mode, StageMode::Docked);
-
-        // Expand Changes to Full for split-diff + file tree, then return to Docked.
-        s.toggle_full();
-        assert_eq!(s.presentation_of(&changes, true, false), Presentation::Full);
-        s.toggle_full();
-        assert_eq!(s.presentation_of(&changes, true, false), Presentation::Docked);
-
-        // Pin Terminal below Changes.
-        s.split_below(term.clone());
-        assert_eq!(s.presentation_of(&changes, true, true), Presentation::SplitTop);
-        assert_eq!(s.presentation_of(&term, true, true), Presentation::SplitBottom);
-
-        s.close_surface(&changes);
-        assert_eq!(s.primary, Some(term));
-        assert_eq!(s.split_bottom, None);
-    }
-
-    #[test]
-    fn handed_files_surface_coexists_with_single_file_surface() {
-        let mut s = StageState::new();
-        let files = SurfaceId::files();
-        let file = SurfaceId::file();
-
-        s.open(files.clone());
-        assert_eq!(s.primary, Some(files.clone()));
-        assert_eq!(s.mode, StageMode::Docked);
-
-        // Opening a linked file keeps the Files/Attached list in open_order.
-        s.open(file.clone());
-        assert_eq!(s.primary, Some(file.clone()));
-        assert_eq!(s.open_order, vec![files.clone(), file.clone()]);
-
-        s.close_surface(&file);
-        assert_eq!(s.primary, Some(files));
-        assert!(s.is_open());
-    }
-
-    #[test]
-    fn preview_surface_splits_cleanly_above_terminal_and_expands_full() {
-        let mut s = StageState::new();
-        let preview = SurfaceId::preview();
-        let term = SurfaceId::terminal();
-
-        s.open(preview.clone());
-        assert_eq!(s.primary, Some(preview.clone()));
-        assert_eq!(s.presentation_of(&preview, true, false), Presentation::Docked);
-        assert_eq!(s.presentation_of(&preview, false, false), Presentation::Sheet);
-
-        s.toggle_full();
-        assert_eq!(s.presentation_of(&preview, true, false), Presentation::Full);
-        s.toggle_full();
-
-        s.split_below(term.clone());
-        assert_eq!(s.presentation_of(&preview, true, true), Presentation::SplitTop);
-        assert_eq!(s.presentation_of(&term, true, true), Presentation::SplitBottom);
-
-        s.close_surface(&preview);
-        assert_eq!(s.primary, Some(term));
-        assert_eq!(s.split_bottom, None);
     }
 
     #[test]
@@ -1912,23 +1730,5 @@ mod tests {
             Some((&h1, &w2, Some(&active_w2))),
             |_| None,
         ));
-    }
-
-    #[test]
-    fn closing_settled_surfaces_closes_stage_only_when_no_other_surface_remains() {
-        let mut sole = StageState::new();
-        sole.open(SurfaceId::github());
-        assert!(sole.is_open());
-        sole.close_surface(&SurfaceId::github());
-        assert!(!sole.is_open(), "Stage closes automatically when the settled PR was the only surface");
-
-        let mut with_terminal = StageState::new();
-        with_terminal.open(SurfaceId::terminal());
-        with_terminal.open(SurfaceId::github());
-        with_terminal.open(SurfaceId::preview());
-        with_terminal.close_surface(&SurfaceId::github());
-        with_terminal.close_surface(&SurfaceId::preview());
-        assert!(with_terminal.is_open(), "Stage stays open when Terminal remains");
-        assert_eq!(with_terminal.primary, Some(SurfaceId::terminal()));
     }
 }

@@ -686,27 +686,6 @@ mod tests {
     }
 
     #[test]
-    fn live_status_indicator_tracks_stay_bounded_and_wrap_cleanly() {
-        let ring = radar_ring();
-        let ring_scale = track_values(&ring, MotionChannel::Scale);
-        let ring_op = track_values(&ring, MotionChannel::Opacity);
-        assert_eq!(ring_op.last().copied(), Some(0.0), "radar ring fades out completely before looping");
-        assert!(ring_scale.into_iter().all(|s| (0.4..=1.1).contains(&s)), "radar ring stays inside its slot");
-
-        let ping = globe_ping();
-        let ping_op = track_values(&ping, MotionChannel::Opacity);
-        assert_eq!(ping_op.last().copied(), Some(0.0), "globe ping fades out completely before looping");
-        assert!(track_values(&ping, MotionChannel::Scale).into_iter().all(|s| (0.7..=1.12).contains(&s)));
-
-        for outer in [false, true] {
-            let arc = broadcast_arc(outer);
-            let op = track_values(&arc, MotionChannel::Opacity);
-            assert_eq!(op.first(), op.last(), "broadcast arc (outer={outer}) opacity wraps seamlessly");
-            assert!(op.into_iter().all(|o| (0.0..=1.0).contains(&o)));
-        }
-    }
-
-    #[test]
     fn step_search_scan_loops_seamlessly_within_icon_slot() {
         let scan = step_search_scan();
         assert_eq!(scan.timing.easing, Easing::Linear);

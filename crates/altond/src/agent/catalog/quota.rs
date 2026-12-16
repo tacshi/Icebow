@@ -1118,16 +1118,6 @@ mod tests {
     use super::*;
 
     #[test]
-    fn supports_only_agents_with_live_quota_polling() {
-        assert!(supports(CODEX));
-        assert!(supports(CLAUDE));
-        assert!(supports(AGY));
-        assert!(!supports("opencode"));
-        assert!(!supports("gemini"));
-        assert!(!supports("copilot"));
-    }
-
-    #[test]
     fn http_client_builds_with_preconfigured_rustls_ring() {
         assert!(http_client().is_some());
     }

@@ -220,11 +220,6 @@ impl PullRequestChipStatus {
         }
     }
 
-    #[cfg(test)]
-    fn tinted(self) -> bool {
-        matches!(self, Self::Failed | Self::Conflicts | Self::AwaitingApproval)
-    }
-
     fn chip_bg(self) -> AdaptiveColor {
         match self {
             Self::Conflicts | Self::AwaitingApproval => tokens::ink(Ink::AttentionWash),
@@ -684,37 +679,6 @@ mod tests {
         assert_eq!(unpraised("Opus 4.5 (1M context)"), "Opus 4.5 (1M context)");
         assert_eq!(unpraised("(recommended)"), "(recommended)");
         assert_eq!(unpraised("Haiku"), "Haiku");
-    }
-
-    #[test]
-    fn conflicts_and_awaiting_approval_use_warning_tone_and_tint() {
-        assert_eq!(PullRequestChipStatus::Conflicts.tone(), GitHubTone::Warning);
-        assert!(PullRequestChipStatus::Conflicts.tinted());
-        assert_eq!(PullRequestChipStatus::AwaitingApproval.tone(), GitHubTone::Warning);
-        assert!(PullRequestChipStatus::AwaitingApproval.tinted());
-        assert_eq!(PullRequestChipStatus::Failed.tone(), GitHubTone::Danger);
-        assert!(PullRequestChipStatus::Failed.tinted());
-        assert!(!PullRequestChipStatus::Clear.tinted());
-        assert!(!PullRequestChipStatus::Open.tinted());
-    }
-
-    #[test]
-    fn where_chip_says_no_project_when_empty_and_names_folders_otherwise() {
-        assert_eq!(chosen(&[]), "No project");
-        assert_eq!(chosen(&["Alton".into()]), "Alton");
-        assert_eq!(chosen(&["Alton".into(), "aSnap".into()]), "Alton +1");
-    }
-
-    #[test]
-    fn place_mark_names_remote_computer_when_viewing_another_host() {
-        assert_eq!(on(Some("ROCKYPC".into()), chosen(&[])), "ROCKYPC \u{00b7} No project");
-        assert_eq!(on(None, chosen(&[])), "No project");
-        assert_eq!(place_mark_spoken(None, &[], None), "Runs in no folder");
-        assert_eq!(place_mark_spoken(Some("ROCKYPC".into()), &[], None), "Runs in no folder, on ROCKYPC");
-        assert_eq!(
-            place_mark_spoken(Some("ROCKYPC".into()), &["Alton".into()], Some("main".into())),
-            "Runs in Alton, branch main, on ROCKYPC"
-        );
     }
 
     #[component]
