@@ -12,6 +12,7 @@ pub(crate) mod ci;
 mod find;
 pub(crate) mod github;
 mod hooks;
+mod pr_detect;
 mod remote;
 mod worktree;
 
@@ -20,7 +21,8 @@ pub(crate) use branch::{
     is_trunk, left_of, on_branch, on_trunk, sync_trunk, tidy_landed_branch,
 };
 pub(crate) use find::find;
-pub(crate) use github::{BranchPr, extract_github_pull_urls, parse_github_item_url, repo_slug};
+pub(crate) use github::{BranchPr, PrLinkMeta, extract_github_pull_urls, parse_github_item_url, repo_slug};
+pub(crate) use pr_detect::extract_created_pull_urls;
 pub(crate) use remote::{Pushed, Remotes};
 pub(crate) use worktree::Worktree;
 
@@ -29,6 +31,16 @@ const MOST: usize = 400_000;
 pub(crate) fn is_repository(folder: &Path) -> bool {
     let git = folder.join(".git");
     git.is_file() || git.join("HEAD").is_file()
+}
+
+/// Returns the git repository root containing `folder`, when `folder` is inside a git worktree.
+pub(crate) fn git_root(folder: &Path) -> Option<PathBuf> {
+    if !folder.is_dir() {
+        return None;
+    }
+    let root = word(git(folder).args(["rev-parse", "--show-toplevel"])).ok()?;
+    let path = PathBuf::from(root);
+    path.is_dir().then_some(path)
 }
 
 const SKIP_NESTED_DIRS: &[&str] = &["node_modules", "target", "vendor", "dist", "build", "__pycache__", "venv"];

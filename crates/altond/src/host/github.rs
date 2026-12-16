@@ -193,43 +193,60 @@ impl GitHub {
         {
             link.repo = parsed_repo;
         }
-        if (link.repo.is_empty() || link.title.is_empty() || link.url.is_empty())
-            && let Ok(folder) = self.session_folder_for(session, &link.repo)
-        {
-            if link.repo.is_empty() {
-                link.repo = files::repo_slug(&folder).unwrap_or_default();
-            }
-            match link.kind {
-                GitHubKind::Issue => {
-                    if let Ok(detail) = files::github::issue_detail(&folder, link.number).await {
-                        if link.title.is_empty() {
-                            link.title = detail.summary.title;
+        if link.repo.is_empty() || link.title.is_empty() || link.url.is_empty() {
+            if let Ok(folder) = self.session_folder_for(session, &link.repo) {
+                if link.repo.is_empty() {
+                    link.repo = files::repo_slug(&folder).unwrap_or_default();
+                }
+                match link.kind {
+                    GitHubKind::Issue => {
+                        if let Ok(detail) = files::github::issue_detail(&folder, link.number).await {
+                            if link.title.is_empty() {
+                                link.title = detail.summary.title;
+                            }
+                            if link.url.is_empty() {
+                                link.url = detail.summary.url;
+                            }
+                            if link.state.is_empty() {
+                                link.state = detail.summary.state;
+                            }
                         }
-                        if link.url.is_empty() {
-                            link.url = detail.summary.url;
-                        }
-                        if link.state.is_empty() {
-                            link.state = detail.summary.state;
+                    }
+                    _ => {
+                        if let Ok((detail, _)) = files::github::pull(&folder, link.number).await {
+                            if link.title.is_empty() {
+                                link.title = detail.summary.title;
+                            }
+                            if link.url.is_empty() {
+                                link.url = detail.summary.url;
+                            }
+                            if link.state.is_empty() {
+                                link.state = detail.summary.state;
+                            }
+                            if link.head_sha.is_none() && !detail.summary.head_sha.is_empty() {
+                                link.head_sha = Some(detail.summary.head_sha);
+                            }
+                            link.draft = detail.summary.draft;
                         }
                     }
                 }
-                _ => {
-                    if let Ok((detail, _)) = files::github::pull(&folder, link.number).await {
-                        if link.title.is_empty() {
-                            link.title = detail.summary.title;
-                        }
-                        if link.url.is_empty() {
-                            link.url = detail.summary.url;
-                        }
-                        if link.state.is_empty() {
-                            link.state = detail.summary.state;
-                        }
-                        if link.head_sha.is_none() && !detail.summary.head_sha.is_empty() {
-                            link.head_sha = Some(detail.summary.head_sha);
-                        }
-                        link.draft = detail.summary.draft;
-                    }
+            } else if link.kind == GitHubKind::PullRequest
+                && !link.repo.is_empty()
+                && let Some(meta) = files::github::pull_link_meta(self.shared.home(), &link.repo, link.number).await
+            {
+                if link.title.is_empty() {
+                    link.title = meta.title;
                 }
+                if link.url.is_empty() {
+                    link.url = meta.url;
+                }
+                if link.state.is_empty() {
+                    link.state = meta.state;
+                }
+                if link.head_sha.is_none() && !meta.head_sha.is_empty() {
+                    link.head_sha = Some(meta.head_sha);
+                }
+                link.draft = meta.draft;
             }
         }
         if link.state.is_empty() {

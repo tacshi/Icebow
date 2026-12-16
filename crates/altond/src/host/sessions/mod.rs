@@ -31,7 +31,7 @@ use std::{
 
 use alton_proto::{
     AGENT_AUTO, Base, Branching, Call, Event, HandedFile, Item, OptionKind, Point, Project, ProjectId, Quote, Saying,
-    Seq, SessionId, SessionState, SessionSummary, StepDetail, Task, active_option_name,
+    Seq, SessionId, SessionState, SessionSummary, StepDetail, StepStatus, Task, active_option_name,
 };
 use anyhow::{Context, Result, bail};
 use serde_json::{Value, json};
@@ -40,7 +40,7 @@ use tokio::sync::{mpsc, oneshot};
 use super::{
     activity::Activity,
     asking::{Answer, Asking, Ended},
-    git::{ci_watch::CiWatch, landings::Landings},
+    git::{ci_watch::CiWatch, landings::Landings, pr_links::TurnPrTracker},
     plugins::PluginManager,
     results::Results,
     setup::{Has, Setup},
@@ -631,21 +631,23 @@ impl Sessions {
                     if let Some(ev) = linked_ev {
                         self.tell(Change::Shell(ev));
                     }
-                    if link.kind == alton_proto::GitHubKind::PullRequest
-                        && let Some(folder) = self
+                    if link.kind == alton_proto::GitHubKind::PullRequest {
+                        // Drop the Store guard before calling `attach_pr_for_session`, which acquires `store()`.
+                        let folder = self
                             .store()
                             .folders(&session)
                             .ok()
-                            .and_then(|folders| files::find_repository_for(&folders, &link.repo, &link.url))
-                    {
-                        self.ci.attach_pr_for_session(
-                            &session,
-                            link.number,
-                            &link.url,
-                            link.head_sha.as_deref().unwrap_or_default(),
-                            &folder,
-                            None,
-                        );
+                            .and_then(|folders| files::find_repository_for(&folders, &link.repo, &link.url));
+                        if let Some(folder) = folder {
+                            self.ci.attach_pr_for_session(
+                                &session,
+                                link.number,
+                                &link.url,
+                                link.head_sha.as_deref().unwrap_or_default(),
+                                &folder,
+                                None,
+                            );
+                        }
                     }
                 }
                 if let Some(note) = &route_note {
@@ -1363,6 +1365,7 @@ impl Sessions {
         let mut last_project = initial_project;
         let mut active_origin: Option<String> = None;
         let mut out_task: Option<tokio::task::JoinHandle<()>> = None;
+        let mut pr_tracker = TurnPrTracker::default();
         let mut looks = tokio::time::interval(LOOK_AGAIN);
         looks.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
         // A turn that goes long unheard with nothing running is taken for stuck, and retried.
@@ -1392,8 +1395,10 @@ impl Sessions {
                 ask = asked.recv(), if there && open => match ask {
                     Some(Ask::Turn { turn, of, text, files, chosen, origin_plugin }) => {
                         watch.began(turn);
+                        let continues = turn > 1 && of.is_none();
+                        pr_tracker.began(continues);
                         active_origin = origin_plugin;
-                        self.keep_before(session, turn, turn > 1 && of.is_none()).await;
+                        self.keep_before(session, turn, continues).await;
                         let mut text = self.plugin_before_turn(session, turn, text, active_origin.as_deref()).await;
                         text = self.refresh_project_context(session, text, &mut last_project);
                         let _ = to_agent.as_ref().map(|to| {
@@ -1429,10 +1434,35 @@ impl Sessions {
                         watch.heard(&did);
                         let ended = matches!(did, Did::Finished(_) | Did::Stopped | Did::Out { .. } | Did::Failed { .. });
                         let finished = matches!(did, Did::Finished(_));
-                        let mentioned_prs = match &did {
-                            Did::Finished(text) => files::extract_github_pull_urls(text),
-                            _ => Vec::new(),
-                        };
+                        match &did {
+                            Did::Finished(text) | Did::Said(text) => {
+                                pr_tracker.note_mentioned(files::extract_github_pull_urls(text));
+                            }
+                            Did::Step { detail: Some(detail), .. } => {
+                                let cwd = detail.cwd.as_deref().and_then(|c| pr_tracker.note_cwd(c));
+                                if detail.status == StepStatus::Done
+                                    && detail.exit_code.is_none_or(|code| code == 0)
+                                    && let Some(output) = detail.output.as_deref()
+                                {
+                                    if let Some(command) = detail.command.as_deref() {
+                                        let created_all = files::extract_created_pull_urls(command, output);
+                                        let strict_age = created_all.len() > 1;
+                                        for (repo, number) in pr_tracker.take_new_created(created_all) {
+                                            self.ci.link_created_pr(
+                                                session,
+                                                repo,
+                                                number,
+                                                cwd.clone(),
+                                                pr_tracker.started_ms(),
+                                                strict_age,
+                                            );
+                                        }
+                                    }
+                                    pr_tracker.note_mentioned(files::extract_github_pull_urls(output));
+                                }
+                            }
+                            _ => {}
+                        }
                         let pushes = if ended {
                             stepped = None;
                             self.keep_after(session, turn, true).await
@@ -1460,7 +1490,8 @@ impl Sessions {
                                 browser.close().await;
                                 self.activity.refresh_now();
                             }
-                            self.ci.turn_ended(session, pushes, mentioned_prs);
+                            let (mentioned_prs, step_cwds, turn_started_ms) = pr_tracker.take_turn_end();
+                            self.ci.turn_ended(session, pushes, mentioned_prs, step_cwds, turn_started_ms);
                             self.landings.turn_ended();
                             self.plugin_turn_ended(session, turn, finished, active_origin.as_deref());
                         }

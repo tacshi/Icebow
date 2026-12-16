@@ -192,7 +192,7 @@ fn query_link_session_ids(tx: &Transaction<'_>, repo: &str, kind: GitHubKind, nu
                          )))
              FROM session_github_links AS l
              JOIN sessions AS s ON s.id = l.session_id
-             WHERE l.repo = ?1 AND l.kind = ?2 AND l.number = ?3",
+             WHERE lower(l.repo) = lower(?1) AND l.kind = ?2 AND l.number = ?3",
         )?
         .query_map(params![repo, kind.as_str(), number as i64], |r| Ok((r.get(0)?, r.get::<_, i64>(1)? != 0)))?
         .collect::<rusqlite::Result<_>>()?)
@@ -208,7 +208,7 @@ fn apply_link_state(
 ) -> Result<()> {
     tx.execute(
         "UPDATE session_github_links SET state = ?4, head_sha = coalesce(?5, head_sha)
-         WHERE repo = ?1 AND kind = ?2 AND number = ?3",
+         WHERE lower(repo) = lower(?1) AND kind = ?2 AND number = ?3",
         params![repo, kind.as_str(), number as i64, state, head_sha],
     )?;
     Ok(())

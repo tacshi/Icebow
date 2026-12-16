@@ -153,7 +153,7 @@ impl Branch {
 
     /// Whether `pr` was merged holding the work on this branch: its head, or a later commit.
     pub(crate) async fn merged_in(&self, folder: &Path, pr: &BranchPr) -> bool {
-        let BranchPr::Merged { head: merged } = pr else { return false };
+        let BranchPr::Merged { head: merged, .. } = pr else { return false };
         let (path, head, merged) = (folder.to_path_buf(), self.head.clone(), merged.clone());
         tokio::task::spawn_blocking(move || {
             head == merged || succeeds(git(&path).args(["merge-base", "--is-ancestor", &head, &merged]))

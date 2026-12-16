@@ -85,7 +85,8 @@ impl Landings {
                     else {
                         continue;
                     };
-                    match look(&shared, &item.left, &item.open_pulls, &item.folders, github && github_allowed).await {
+                    let open_pulls = if github_allowed { item.open_pulls.as_slice() } else { &[] };
+                    match look(&shared, &item.left, open_pulls, &item.folders, github && github_allowed).await {
                         Looked::Landed => {
                             watched.remove(&item.session);
                             settle(&item.session);
@@ -145,7 +146,7 @@ impl Landings {
                 settled_now.push(session);
                 continue;
             }
-            let open_pulls = if left.is_empty() { self.shared.store().open_pull_links(&session) } else { Vec::new() };
+            let open_pulls = self.shared.store().open_pull_links(&session);
             if !left.is_empty() || !open_pulls.is_empty() {
                 waiting.push(PendingLanding { session, left, open_pulls, folders });
             }
@@ -175,6 +176,7 @@ async fn look(
     folders: &[PathBuf],
     github: bool,
 ) -> Looked {
+    let mut just_merged: Vec<(String, u64)> = Vec::new();
     for landing in left {
         let branch = Branch { name: landing.branch.clone(), head: landing.head.clone() };
         if branch.landed_here(&landing.path).await {
@@ -182,41 +184,113 @@ async fn look(
         }
         let pr = if github { BranchPr::of(&landing.path, &landing.branch).await } else { None };
         match pr {
-            Some(pr) if branch.merged_in(&landing.path, &pr).await => {}
+            Some(ref merged @ BranchPr::Merged { pr: ref merged_pr, ref head })
+                if branch.merged_in(&landing.path, merged).await =>
+            {
+                if let Some(merged_pr) = merged_pr {
+                    let repo = files::parse_github_item_url(&merged_pr.url)
+                        .map(|(r, _, _)| r)
+                        .or_else(|| files::repo_slug(&landing.path))
+                        .unwrap_or_default();
+                    if !repo.is_empty() {
+                        let sha = (!head.is_empty()).then_some(head.as_str());
+                        let updated = shared.store().update_github_link_state(
+                            &repo,
+                            GitHubKind::PullRequest,
+                            merged_pr.number,
+                            "merged",
+                            sha,
+                        );
+                        if let Ok((_, events)) = updated {
+                            for ev in events {
+                                shared.tell(Change::Shell(ev));
+                            }
+                        }
+                        just_merged.push((repo, merged_pr.number));
+                    }
+                }
+            }
             Some(BranchPr::Open { .. }) => return Looked::Waiting { open: Some(true) },
             Some(_) => return Looked::Waiting { open: Some(false) },
             None => return Looked::Waiting { open: None },
         }
     }
-    if left.is_empty() {
-        if open_pulls.is_empty() {
-            return Looked::Waiting { open: None };
-        }
+    let remaining_pulls: Vec<&(String, u64)> = open_pulls
+        .iter()
+        .filter(|(repo, number)| {
+            !just_merged
+                .iter()
+                .any(|(r, n)| n == number && (r.is_empty() || repo.is_empty() || r.eq_ignore_ascii_case(repo)))
+        })
+        .collect();
+    if left.is_empty() && remaining_pulls.is_empty() {
+        return Looked::Waiting { open: None };
+    }
+    if !remaining_pulls.is_empty() {
         if !github {
             return Looked::Waiting { open: None };
         }
         let repos = files::repositories_in(folders);
-        for (repo, number) in open_pulls {
+        let projects = shared.store().projects().unwrap_or_default();
+        for (repo, number) in remaining_pulls {
             let folder = repos
                 .iter()
                 .find(|f| {
                     repo.is_empty()
                         || files::repo_slug(f).as_deref().is_some_and(|slug| slug.eq_ignore_ascii_case(repo))
                 })
-                .cloned();
+                .cloned()
+                .or_else(|| {
+                    (!repo.trim().is_empty()).then(|| {
+                        projects
+                            .iter()
+                            .find(|p| {
+                                p.repository
+                                    && (p.github_repo.as_deref().is_some_and(|s| s.eq_ignore_ascii_case(repo))
+                                        || files::repo_slug(std::path::Path::new(&p.path))
+                                            .as_deref()
+                                            .is_some_and(|s| s.eq_ignore_ascii_case(repo)))
+                            })
+                            .map(|p| PathBuf::from(&p.path))
+                            .unwrap_or_else(|| shared.home().to_path_buf())
+                    })
+                });
             let Some(folder) = folder else { return Looked::Waiting { open: None } };
-            let Ok((detail, _)) = files::github::pull(&folder, *number).await else {
+            let Some(meta) = files::github::pull_link_meta(&folder, repo, *number).await else {
                 return Looked::Waiting { open: None };
             };
-            match detail.summary.state.as_str() {
+            let target_repo = if !repo.is_empty() { repo.as_str() } else { meta.repo.as_str() };
+            match meta.state.as_str() {
                 "merged" => {
-                    let sha = (!detail.summary.head_sha.is_empty()).then_some(detail.summary.head_sha.as_str());
-                    let updated =
-                        shared.store().update_github_link_state(repo, GitHubKind::PullRequest, *number, "merged", sha);
+                    let sha = (!meta.head_sha.is_empty()).then_some(meta.head_sha.as_str());
+                    let updated = shared.store().update_github_link_state(
+                        target_repo,
+                        GitHubKind::PullRequest,
+                        *number,
+                        "merged",
+                        sha,
+                    );
                     if let Ok((_, events)) = updated {
                         for ev in events {
                             shared.tell(Change::Shell(ev));
                         }
+                    }
+                }
+                "closed" => {
+                    let updated = shared.store().update_github_link_state(
+                        target_repo,
+                        GitHubKind::PullRequest,
+                        *number,
+                        "closed",
+                        None,
+                    );
+                    if let Ok((_, events)) = updated {
+                        for ev in events {
+                            shared.tell(Change::Shell(ev));
+                        }
+                    }
+                    if left.is_empty() {
+                        return Looked::Waiting { open: Some(false) };
                     }
                 }
                 "open" => return Looked::Waiting { open: Some(true) },
