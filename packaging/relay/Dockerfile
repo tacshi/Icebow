@@ -25,6 +25,7 @@ COPY Cargo.toml Cargo.lock ./
 COPY crates/icebow-proto/Cargo.toml ./crates/icebow-proto/Cargo.toml
 COPY crates/icebow-link/Cargo.toml ./crates/icebow-link/Cargo.toml
 COPY crates/icebow-client/Cargo.toml ./crates/icebow-client/Cargo.toml
+COPY crates/icebow-tv-remote/Cargo.toml ./crates/icebow-tv-remote/Cargo.toml
 COPY crates/icebowd/Cargo.toml ./crates/icebowd/Cargo.toml
 COPY crates/icebow-relay/Cargo.toml ./crates/icebow-relay/Cargo.toml
 COPY patches/ghostty-vt/Cargo.toml ./patches/ghostty-vt/Cargo.toml
@@ -37,6 +38,7 @@ RUN mkdir -p src \
         crates/icebow-proto/src \
         crates/icebow-link/src \
         crates/icebow-client/src \
+        crates/icebow-tv-remote/src \
         crates/icebowd/src \
         patches/ghostty-vt/src \
         patches/ghostty-vt-sys/src \
@@ -47,6 +49,7 @@ RUN mkdir -p src \
         crates/icebow-proto/src/lib.rs \
         crates/icebow-link/src/lib.rs \
         crates/icebow-client/src/lib.rs \
+        crates/icebow-tv-remote/src/lib.rs \
         crates/icebowd/src/lib.rs \
         crates/icebowd/src/main.rs \
         patches/ghostty-vt/src/lib.rs \

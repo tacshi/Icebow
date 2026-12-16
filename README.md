@@ -76,11 +76,11 @@ docker run -d --name icebow-relay --restart unless-stopped \
   ghcr.io/tacshi/icebow-relay relay.example.com you@example.com
 ```
 
-You can also build `icebow-relay` directly from source:
+You can also build `icebow-relay` directly from source (including cross-compiling a static Linux binary from macOS):
 
 ```sh
-cargo build --release -p icebow-relay
-target/release/icebow-relay relay.example.com you@example.com
+scripts/build-relay.sh linux-amd64   # build/relay/icebow-relay-linux-amd64 (static musl, runs on any Ubuntu/Debian)
+scripts/build-relay.sh               # native binary for this machine
 ```
 
 It gets its own certificate from Let's Encrypt, serves only who brings its token (stored in
