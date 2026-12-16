@@ -277,7 +277,7 @@ pub struct SharedPaneActions {
 }
 
 /// Unified trailing pane header action controls shared by Rex and the built-in Terminal:
-/// - Tiled: `[extra?] [Split right] [Split down] [Float?] [Zoom?] [Close?]`
+/// - Tiled: `[extra?] [Float?] [Zoom?] [Split right] [Split down] [Close?]`
 /// - Zoomed: `[extra?] [Restore split] [Close?]`
 /// - Floating: `[extra?] [Minimize] [Dock] [Close?]`
 ///
@@ -470,46 +470,6 @@ pub fn pane_actions_view(
                     },
                 )
                 .child(extra)
-                .child(
-                    pane_header_icon_button(
-                        Icon::SideBySide,
-                        action_tooltip(|| "Split right".into(), ActionId::StageSplitTerminal),
-                    )
-                    .disabled(move || !can_split_r())
-                    .test_id(ids.split_right.as_ref())
-                    .on_press(move || on_split_right())
-                    .nav_focus_scoped_when(
-                        nav_zone,
-                        1,
-                        120,
-                        false,
-                        move || is_focused() && can_split_r_remote(),
-                        move || {
-                            on_split_right_remote();
-                            true
-                        },
-                    ),
-                )
-                .child(
-                    pane_header_icon_button(
-                        Icon::Stacked,
-                        action_tooltip(|| "Split down".into(), ActionId::StageSplitTerminalDown),
-                    )
-                    .disabled(move || !can_split_d())
-                    .test_id(ids.split_down.as_ref())
-                    .on_press(move || on_split_down())
-                    .nav_focus_scoped_when(
-                        nav_zone,
-                        1,
-                        130,
-                        false,
-                        move || is_focused() && can_split_d_remote(),
-                        move || {
-                            on_split_down_remote();
-                            true
-                        },
-                    ),
-                )
                 .child(when(
                     {
                         let can_float = can_float.clone();
@@ -530,7 +490,7 @@ pub fn pane_actions_view(
                                 .nav_focus_scoped_when(
                                     nav_zone,
                                     1,
-                                    140,
+                                    120,
                                     false,
                                     move || is_focused() && can_float_remote(),
                                     move || {
@@ -564,7 +524,7 @@ pub fn pane_actions_view(
                             .nav_focus_scoped_when(
                                 nav_zone,
                                 1,
-                                150,
+                                130,
                                 false,
                                 move || is_focused() && can_zoom_remote(),
                                 move || {
@@ -575,6 +535,46 @@ pub fn pane_actions_view(
                         }
                     },
                 ))
+                .child(
+                    pane_header_icon_button(
+                        Icon::SideBySide,
+                        action_tooltip(|| "Split right".into(), ActionId::StageSplitTerminal),
+                    )
+                    .disabled(move || !can_split_r())
+                    .test_id(ids.split_right.as_ref())
+                    .on_press(move || on_split_right())
+                    .nav_focus_scoped_when(
+                        nav_zone,
+                        1,
+                        140,
+                        false,
+                        move || is_focused() && can_split_r_remote(),
+                        move || {
+                            on_split_right_remote();
+                            true
+                        },
+                    ),
+                )
+                .child(
+                    pane_header_icon_button(
+                        Icon::Stacked,
+                        action_tooltip(|| "Split down".into(), ActionId::StageSplitTerminalDown),
+                    )
+                    .disabled(move || !can_split_d())
+                    .test_id(ids.split_down.as_ref())
+                    .on_press(move || on_split_down())
+                    .nav_focus_scoped_when(
+                        nav_zone,
+                        1,
+                        150,
+                        false,
+                        move || is_focused() && can_split_d_remote(),
+                        move || {
+                            on_split_down_remote();
+                            true
+                        },
+                    ),
+                )
                 .child(when(
                     {
                         let can_close = can_close.clone();
