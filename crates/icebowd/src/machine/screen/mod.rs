@@ -15,6 +15,10 @@ use macos as system;
 mod windows;
 #[cfg(windows)]
 use windows as system;
+#[cfg(any(windows, test))]
+mod windows_ipc;
+#[cfg(windows)]
+mod windows_service;
 
 const PROMPTS: Duration = Duration::from_secs(2);
 #[cfg(any(target_os = "macos", windows))]
@@ -63,6 +67,68 @@ impl Asking {
 /// Whether this host can show its computer's screen to a device elsewhere, and act on it.
 pub(crate) fn shown() -> bool {
     system::shown()
+}
+
+/// Whether the Windows `IcebowScreen` SYSTEM helper service is installed, running, and authorized
+/// for this host binary (used to enable UAC Secure Desktop, elevated windows, and lock screen).
+#[cfg(windows)]
+pub(crate) fn helper_ready() -> bool {
+    windows::helper_ready()
+}
+
+#[cfg(windows)]
+pub(crate) fn request_install_helper() -> Result<()> {
+    windows::request_install_helper()
+}
+
+#[cfg(windows)]
+pub fn install_helper(host_exe: Option<&std::path::Path>, user_sid: Option<&str>) -> Result<String> {
+    windows::install_helper(host_exe, user_sid)
+}
+
+#[cfg(windows)]
+pub fn uninstall_helper() -> Result<String> {
+    windows::uninstall_helper()
+}
+
+#[cfg(windows)]
+pub fn helper_status() -> String {
+    windows::helper_status()
+}
+
+#[cfg(windows)]
+pub fn run_service() -> Result<()> {
+    windows::run_service()
+}
+
+#[cfg(windows)]
+pub fn run_helper(pipe_name: &str) -> Result<()> {
+    windows::run_helper(pipe_name)
+}
+
+#[cfg(not(windows))]
+pub fn install_helper(_host_exe: Option<&std::path::Path>, _user_sid: Option<&str>) -> Result<String> {
+    anyhow::bail!("The screen service is only used on Windows.")
+}
+
+#[cfg(not(windows))]
+pub fn uninstall_helper() -> Result<String> {
+    anyhow::bail!("The screen service is only used on Windows.")
+}
+
+#[cfg(not(windows))]
+pub fn helper_status() -> String {
+    "The screen service is only used on Windows.".to_owned()
+}
+
+#[cfg(not(windows))]
+pub fn run_service() -> Result<()> {
+    anyhow::bail!("The screen service is only used on Windows.")
+}
+
+#[cfg(not(windows))]
+pub fn run_helper(_pipe_name: &str) -> Result<()> {
+    anyhow::bail!("The screen helper is only used on Windows.")
 }
 
 pub(crate) enum LookOutcome {

@@ -1634,7 +1634,14 @@ fn viewer(desk: Desk, host: Host) -> impl IntoElement {
                 .child(mobile_guide_overlay(looking, remote_controls))
                 .child(screen_status(host, looking));
             let face_bar = when(
-                move || unlock::keeps() && sees() && !looking().locked() && !controls_open.get() && !full.get(),
+                move || {
+                    unlock::keeps()
+                        && sees()
+                        && looking().size().is_some()
+                        && !looking().locked()
+                        && !controls_open.get()
+                        && !full.get()
+                },
                 move || {
                     let setup = when(
                         move || face.setup.get(),

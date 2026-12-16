@@ -2,6 +2,7 @@ use std::{
     collections::HashMap,
     ffi::c_void,
     mem::{size_of, size_of_val},
+    path::Path,
     ptr::{null, null_mut},
     sync::{
         Mutex,
@@ -11,7 +12,11 @@ use std::{
     time::{Duration, Instant},
 };
 
-use super::{Asking, LookOutcome, MAX_CLIPBOARD_BYTES, PROMPT_CACHE_TTL, hash_frame, holds, inside};
+use super::{
+    Asking, LookOutcome, MAX_CLIPBOARD_BYTES, PROMPT_CACHE_TTL, hash_frame, holds, inside,
+    windows_ipc::{HelperRequest, HelperResponse},
+    windows_service,
+};
 use anyhow::{Result, anyhow, bail};
 use icebow_proto::{
     Area, Bytes, ClipboardContent, Display, Key, KeyModifiers, MouseButton, Picture, PointerPhase, Prompt,
@@ -49,8 +54,10 @@ use windows_sys::{
                 WTSSessionInfoEx,
             },
             StationsAndDesktops::{
-                CloseDesktop, DESKTOP_READOBJECTS, GetProcessWindowStation, GetThreadDesktop,
-                GetUserObjectInformationW, OpenInputDesktop, UOI_FLAGS, UOI_NAME, USEROBJECTFLAGS,
+                CloseDesktop, DESKTOP_CREATEWINDOW, DESKTOP_ENUMERATE, DESKTOP_HOOKCONTROL, DESKTOP_JOURNALPLAYBACK,
+                DESKTOP_READOBJECTS, DESKTOP_SWITCHDESKTOP, DESKTOP_WRITEOBJECTS, GetProcessWindowStation,
+                GetThreadDesktop, GetUserObjectInformationW, OpenInputDesktop, SetThreadDesktop, UOI_FLAGS, UOI_NAME,
+                USEROBJECTFLAGS,
             },
             Threading::{
                 GetCurrentProcessId, GetCurrentThreadId, OpenProcess, OpenProcessToken,
@@ -61,16 +68,18 @@ use windows_sys::{
             HiDpi::{DPI_AWARENESS_CONTEXT, DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2, SetThreadDpiAwarenessContext},
             Input::KeyboardAndMouse::{
                 INPUT, INPUT_0, INPUT_KEYBOARD, INPUT_MOUSE, KEYBDINPUT, KEYEVENTF_EXTENDEDKEY, KEYEVENTF_KEYUP,
-                KEYEVENTF_UNICODE, MAPVK_VK_TO_VSC, MOUSEEVENTF_HWHEEL, MOUSEEVENTF_LEFTDOWN, MOUSEEVENTF_LEFTUP,
-                MOUSEEVENTF_MIDDLEDOWN, MOUSEEVENTF_MIDDLEUP, MOUSEEVENTF_MOVE, MOUSEEVENTF_RIGHTDOWN,
-                MOUSEEVENTF_RIGHTUP, MOUSEEVENTF_WHEEL, MOUSEINPUT, MapVirtualKeyW, SendInput, VIRTUAL_KEY, VK_BACK,
-                VK_CONTROL, VK_DELETE, VK_DOWN, VK_END, VK_ESCAPE, VK_HOME, VK_LEFT, VK_LWIN, VK_MENU, VK_NEXT,
-                VK_PRIOR, VK_RETURN, VK_RIGHT, VK_SHIFT, VK_SPACE, VK_TAB, VK_UP,
+                KEYEVENTF_UNICODE, MAPVK_VK_TO_VSC, MOUSEEVENTF_ABSOLUTE, MOUSEEVENTF_HWHEEL, MOUSEEVENTF_LEFTDOWN,
+                MOUSEEVENTF_LEFTUP, MOUSEEVENTF_MIDDLEDOWN, MOUSEEVENTF_MIDDLEUP, MOUSEEVENTF_MOVE,
+                MOUSEEVENTF_RIGHTDOWN, MOUSEEVENTF_RIGHTUP, MOUSEEVENTF_VIRTUALDESK, MOUSEEVENTF_WHEEL, MOUSEINPUT,
+                MapVirtualKeyW, SendInput, VIRTUAL_KEY, VK_BACK, VK_CONTROL, VK_DELETE, VK_DOWN, VK_END, VK_ESCAPE,
+                VK_HOME, VK_LEFT, VK_LWIN, VK_MENU, VK_NEXT, VK_PRIOR, VK_RETURN, VK_RIGHT, VK_SHIFT, VK_SPACE, VK_TAB,
+                VK_UP,
             },
             WindowsAndMessaging::{
                 EnumWindows, FindWindowExW, GetClassNameW, GetForegroundWindow, GetSystemMetrics, GetWindowRect,
-                GetWindowThreadProcessId, IsIconic, IsWindowVisible, MONITORINFOF_PRIMARY, SM_SWAPBUTTON, SetCursorPos,
-                WSF_VISIBLE, WindowFromPoint,
+                GetWindowThreadProcessId, IsIconic, IsWindowVisible, MONITORINFOF_PRIMARY, SM_CXVIRTUALSCREEN,
+                SM_CYVIRTUALSCREEN, SM_SWAPBUTTON, SM_XVIRTUALSCREEN, SM_YVIRTUALSCREEN, SetCursorPos, WSF_VISIBLE,
+                WindowFromPoint,
             },
         },
     },
@@ -79,11 +88,12 @@ use windows_sys::{
 
 const APART: &str = "Icebow\u{2019}s host on that computer runs apart from its screen, as a service does. Start \
     Icebow at the computer, and its host sees the screen.";
-const LOCKED: &str = "That computer is locked, and Windows lets only a person at it unlock it.";
-const KEPT: &str = "Windows is asking something at that computer, on a screen it keeps for a person there: only \
-    they can see it and answer.";
-const ABOVE: &str = "Windows lets only a person at that computer use that window, as it does with its own \
-    prompts for a password and with programs run as administrator.";
+const LOCKED: &str = "That computer is locked. Allow \u{201c}Admin & UAC prompts\u{201d} in Icebow\u{2019}s \
+    Settings \u{2192} Permissions at that computer to see and unlock it from here.";
+const KEPT: &str = "Windows is asking something on its secure desktop (UAC). Allow \u{201c}Admin & UAC \
+    prompts\u{201d} in Icebow\u{2019}s Settings \u{2192} Permissions at that computer to see and answer it from here.";
+const ABOVE: &str = "That window runs as administrator. Allow \u{201c}Admin & UAC prompts\u{201d} in \
+    Icebow\u{2019}s Settings \u{2192} Permissions at that computer to control it from here.";
 const NOT_TAKEN: &str = "Windows gave no picture of that computer\u{2019}s screen.";
 const NOT_MOVED: &str = "Windows kept that from the computer\u{2019}s mouse and keyboard.";
 
@@ -97,6 +107,7 @@ const NARROWEST: u32 = 64;
 const WIDEST: u32 = 4096;
 
 static HELD_BUTTONS: AtomicU8 = AtomicU8::new(0);
+static HELPER_HELD_BUTTONS: AtomicU8 = AtomicU8::new(0);
 static PROMPT_CACHE: Mutex<Option<(Instant, Option<Prompt>)>> = Mutex::new(None);
 
 /// Executables that host Windows permission, consent, credential, or SmartScreen dialogs.
@@ -264,22 +275,147 @@ fn cached_prompt(monitors: &[Monitor]) -> Option<Prompt> {
     {
         return prompt;
     }
-    let prompt = found_prompt_on(monitors).map(|found| found.prompt);
+    let prompt = found_prompt_on(monitors).filter(|found| !found.fullscreen).map(|found| found.prompt);
     if let Ok(mut guard) = PROMPT_CACHE.lock() {
         *guard = Some((now, prompt));
     }
     prompt
 }
 
-pub(super) fn look(
+pub(super) fn helper_ready() -> bool {
+    windows_service::probe_now()
+}
+
+pub(super) fn request_install_helper() -> Result<()> {
+    windows_service::request_install_elevated()
+}
+
+pub(super) fn install_helper(host_exe: Option<&Path>, user_sid: Option<&str>) -> Result<String> {
+    windows_service::install(host_exe, user_sid)
+}
+
+pub(super) fn uninstall_helper() -> Result<String> {
+    windows_service::uninstall()
+}
+
+pub(super) fn helper_status() -> String {
+    windows_service::status()
+}
+
+pub(super) fn run_service() -> Result<()> {
+    windows_service::run_service()
+}
+
+pub(super) fn run_helper(pipe_name: &str) -> Result<()> {
+    windows_service::run_helper(pipe_name)
+}
+
+/// Manages attaching the Session-N `SYSTEM` worker thread to whichever desktop (`Default` or
+/// `Winlogon`) currently owns user input.
+#[derive(Default)]
+pub(super) struct DesktopAttachment {
+    owned: Option<*mut c_void>,
+}
+
+impl DesktopAttachment {
+    fn open_input() -> Option<*mut c_void> {
+        let access = DESKTOP_READOBJECTS
+            | DESKTOP_WRITEOBJECTS
+            | DESKTOP_CREATEWINDOW
+            | DESKTOP_HOOKCONTROL
+            | DESKTOP_JOURNALPLAYBACK
+            | DESKTOP_ENUMERATE
+            | DESKTOP_SWITCHDESKTOP;
+        let desktop = unsafe { OpenInputDesktop(0, 0, access) };
+        if !desktop.is_null() {
+            return Some(desktop);
+        }
+        const MAXIMUM_ALLOWED: u32 = 0x0200_0000;
+        let fallback = unsafe { OpenInputDesktop(0, 0, MAXIMUM_ALLOWED) };
+        (!fallback.is_null()).then_some(fallback)
+    }
+
+    pub(super) fn attach_input(&mut self) -> Result<()> {
+        let Some(input) = Self::open_input() else {
+            bail!("OpenInputDesktop failed: {}", std::io::Error::last_os_error());
+        };
+        let input_name = name(input);
+        let current_name = name(unsafe { GetThreadDesktop(GetCurrentThreadId()) });
+        if input_name.is_some() && input_name == current_name {
+            unsafe { CloseDesktop(input) };
+            return Ok(());
+        }
+        if unsafe { SetThreadDesktop(input) } == 0 {
+            let err = std::io::Error::last_os_error();
+            unsafe { CloseDesktop(input) };
+            bail!("SetThreadDesktop failed: {err}");
+        }
+        if let Some(prev) = self.owned.replace(input) {
+            unsafe { CloseDesktop(prev) };
+        }
+        Ok(())
+    }
+
+    fn force_reattach_input(&mut self) -> Result<()> {
+        let Some(input) = Self::open_input() else {
+            bail!("OpenInputDesktop failed: {}", std::io::Error::last_os_error());
+        };
+        if unsafe { SetThreadDesktop(input) } == 0 {
+            let err = std::io::Error::last_os_error();
+            unsafe { CloseDesktop(input) };
+            bail!("SetThreadDesktop failed: {err}");
+        }
+        if let Some(prev) = self.owned.replace(input) {
+            unsafe { CloseDesktop(prev) };
+        }
+        Ok(())
+    }
+}
+
+impl Drop for DesktopAttachment {
+    fn drop(&mut self) {
+        if let Some(desktop) = self.owned.take() {
+            unsafe { CloseDesktop(desktop) };
+        }
+    }
+}
+
+fn forward_ok(req: &HelperRequest, fallback_err: &str) -> Result<()> {
+    match windows_service::call(req) {
+        Ok(HelperResponse::Ok) => Ok(()),
+        Ok(HelperResponse::Error(msg)) => bail!("{msg}"),
+        Ok(_) => bail!("Unexpected response from Icebow Screen Service."),
+        Err(_) => bail!("{fallback_err}"),
+    }
+}
+
+fn look_via_helper(
     display: usize,
     view: Option<Area>,
     width: u32,
     since: Option<u64>,
     quality: Option<u8>,
+    fallback_err: &str,
 ) -> Result<LookOutcome> {
-    let _pixels = Pixels::counted();
-    reachable()?;
+    let req = HelperRequest::Look { display, view, width, since, quality };
+    match windows_service::call(&req) {
+        Ok(HelperResponse::Picture(picture)) => Ok(LookOutcome::Picture(*picture)),
+        Ok(HelperResponse::Unchanged { clipboard_seq }) => Ok(LookOutcome::Unchanged { clipboard_seq }),
+        Ok(HelperResponse::Error(msg)) => bail!("{msg}"),
+        Ok(_) => bail!("Unexpected response from Icebow Screen Service."),
+        Err(_) => bail!("{fallback_err}"),
+    }
+}
+
+fn look_here(
+    display: usize,
+    view: Option<Area>,
+    width: u32,
+    since: Option<u64>,
+    quality: Option<u8>,
+    is_locked: bool,
+    desktop: Option<&mut DesktopAttachment>,
+) -> Result<LookOutcome> {
     wake();
     let all = displays();
     let Some(&monitor) = all.get(display).or(all.first()) else { bail!("This computer shows no display.") };
@@ -295,9 +431,21 @@ pub(super) fn look(
     let quality = quality.map_or(QUALITY, |q| q.clamp(40, 90));
     let fast = quality < FAST_QUALITY_CUTOFF;
     let from = Area { x: f64::from(monitor.left) + view.x, y: f64::from(monitor.top) + view.y, ..view };
-    let Some(bgra) = take(from, width, height, fast) else { bail!(NOT_TAKEN) };
+    let bgra = match take(from, width, height, fast) {
+        Some(bgra) => bgra,
+        None => {
+            if let Some(guard) = desktop
+                && guard.force_reattach_input().is_ok()
+                && let Some(retry) = take(from, width, height, fast)
+            {
+                retry
+            } else {
+                bail!(NOT_TAKEN)
+            }
+        }
+    };
     let hash = hash_frame(&bgra, display, view, width, height);
-    let clip_seq = clipboard_seq();
+    let clip_seq = if is_locked { None } else { clipboard_seq() };
     if since == Some(hash) {
         return Ok(LookOutcome::Unchanged { clipboard_seq: clip_seq });
     }
@@ -308,12 +456,31 @@ pub(super) fn look(
         jpeg: Bytes(jpeg(&bgra, width, height, quality)?),
         width,
         height,
-        locked: false,
-        prompt: cached_prompt(&all),
+        locked: is_locked,
+        prompt: if is_locked { None } else { cached_prompt(&all) },
         hash: Some(hash),
         clipboard_seq: clip_seq,
         os: Some("windows".into()),
     }))
+}
+
+pub(super) fn look(
+    display: usize,
+    view: Option<Area>,
+    width: u32,
+    since: Option<u64>,
+    quality: Option<u8>,
+) -> Result<LookOutcome> {
+    if !shown() {
+        bail!(APART)
+    }
+    let is_locked = locked();
+    if is_locked || !sees_ours() {
+        let fallback = if is_locked { LOCKED } else { KEPT };
+        return look_via_helper(display, view, width, since, quality, fallback);
+    }
+    let _pixels = Pixels::counted();
+    look_here(display, view, width, since, quality, false, None)
 }
 
 /// The pixels of `from` on the desktop, made `width` by `height`, four bytes each (blue, green, red
@@ -377,10 +544,15 @@ fn jpeg(bgra: &[u8], width: u32, height: u32, quality: u8) -> Result<Vec<u8>> {
     Ok(jpeg)
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq)]
 struct FoundPrompt {
     prompt: Prompt,
     at_computer: bool,
+    /// True when the matched window covers nearly the entire display (e.g., the UAC dimmed
+    /// backdrop on `Winlogon`), so we still detect a prompt without zooming awkwardly on it.
+    fullscreen: bool,
+    /// True when matched by an explicit consent/credential dialog window class.
+    class_match: bool,
 }
 
 fn executable_name(path_or_name: &str) -> &str {
@@ -537,9 +709,9 @@ fn prompt_on_monitors(rect: RECT, monitors: &[Monitor]) -> Option<Prompt> {
     })
 }
 
-fn is_asker_window(hwnd: HWND, fallback: &mut Option<HashMap<u32, String>>) -> Option<bool> {
+fn is_asker_window(hwnd: HWND, fallback: &mut Option<HashMap<u32, String>>) -> Option<(bool, bool)> {
     if window_class(hwnd).is_some_and(|class| is_asker_class(&class)) {
-        return Some(kept(hwnd));
+        return Some((kept(hwnd), true));
     }
     let mut pid = 0u32;
     if unsafe { GetWindowThreadProcessId(hwnd, &mut pid) } == 0 || pid == 0 {
@@ -547,7 +719,7 @@ fn is_asker_window(hwnd: HWND, fallback: &mut Option<HashMap<u32, String>>) -> O
     }
     let exe = process_name(pid, fallback)?;
     if is_asker_executable(&exe) {
-        return Some(kept(hwnd));
+        return Some((kept(hwnd), false));
     }
     if executable_name(&exe).eq_ignore_ascii_case(APPLICATION_FRAME_HOST) {
         let child = core_window(hwnd)?;
@@ -557,17 +729,35 @@ fn is_asker_window(hwnd: HWND, fallback: &mut Option<HashMap<u32, String>>) -> O
         }
         let child_exe = process_name(child_pid, fallback)?;
         if is_asker_executable(&child_exe) {
-            return Some(kept(hwnd) || kept(child));
+            return Some((kept(hwnd) || kept(child), false));
         }
     }
     None
+}
+
+fn is_nearly_fullscreen(prompt: &Prompt, monitors: &[Monitor]) -> bool {
+    let Some(monitor) = monitors.get(prompt.display) else {
+        return false;
+    };
+    let monitor_area = f64::from(monitor.width).max(1.0) * f64::from(monitor.height).max(1.0);
+    let prompt_area = prompt.area.width.max(0.0) * prompt.area.height.max(0.0);
+    prompt_area / monitor_area >= 0.85
+}
+
+fn pick_best_prompt(candidates: &[FoundPrompt]) -> Option<FoundPrompt> {
+    candidates
+        .iter()
+        .copied()
+        .find(|c| !c.fullscreen && c.class_match)
+        .or_else(|| candidates.iter().copied().find(|c| !c.fullscreen))
+        .or_else(|| candidates.first().copied())
 }
 
 fn found_prompt_on(monitors: &[Monitor]) -> Option<FoundPrompt> {
     struct Search<'a> {
         monitors: &'a [Monitor],
         fallback: Option<HashMap<u32, String>>,
-        found: Option<FoundPrompt>,
+        candidates: Vec<FoundPrompt>,
     }
     unsafe extern "system" fn each(hwnd: HWND, param: LPARAM) -> BOOL {
         if unsafe { IsWindowVisible(hwnd) } == 0 || unsafe { IsIconic(hwnd) } != 0 || is_cloaked(hwnd) {
@@ -581,34 +771,46 @@ fn found_prompt_on(monitors: &[Monitor]) -> Option<FoundPrompt> {
         let Some(prompt) = prompt_on_monitors(rect, search.monitors) else {
             return 1;
         };
-        if let Some(at_computer) = is_asker_window(hwnd, &mut search.fallback) {
-            search.found = Some(FoundPrompt { prompt, at_computer });
-            return 0;
+        if let Some((at_computer, class_match)) = is_asker_window(hwnd, &mut search.fallback) {
+            let fullscreen = is_nearly_fullscreen(&prompt, search.monitors);
+            search.candidates.push(FoundPrompt { prompt, at_computer, fullscreen, class_match });
+            if !fullscreen && class_match {
+                return 0;
+            }
         }
         1
     }
     if monitors.is_empty() {
         return None;
     }
-    let mut search = Search { monitors, fallback: None, found: None };
+    let mut search = Search { monitors, fallback: None, candidates: Vec::new() };
     unsafe { EnumWindows(Some(each), (&raw mut search) as LPARAM) };
-    search.found
+    pick_best_prompt(&search.candidates)
 }
 
 /// Whether Windows is currently showing a system permission, consent, credential, or SmartScreen
 /// prompt, and whether Windows keeps it for a person at the computer (Secure Desktop UAC or
-/// elevated/protected prompts).
+/// elevated/protected prompts when the Icebow Screen Service is not installed).
 pub(super) fn asking() -> Asking {
     if !shown() || locked() {
         return Asking::No;
     }
     if !sees_ours() {
-        return if process_in_own_session(UAC_CONSENT) { Asking::AtComputer } else { Asking::No };
+        if !process_in_own_session(UAC_CONSENT) {
+            return Asking::No;
+        }
+        return if windows_service::available() { Asking::Remote } else { Asking::AtComputer };
     }
     let _pixels = Pixels::counted();
     let monitors = displays();
     match found_prompt_on(&monitors) {
-        Some(found) if found.at_computer => Asking::AtComputer,
+        Some(found) if found.at_computer => {
+            if windows_service::available() {
+                Asking::Remote
+            } else {
+                Asking::AtComputer
+            }
+        }
         Some(_) => Asking::Remote,
         None => Asking::No,
     }
@@ -718,17 +920,46 @@ fn screen_point(display: usize, x: f64, y: f64) -> Result<POINT> {
     Ok(POINT { x: monitor.left + x as i32, y: monitor.top + y as i32 })
 }
 
-pub(super) fn click(display: usize, x: f64, y: f64, button: MouseButton, clicks: u8) -> Result<()> {
-    let _pixels = Pixels::counted();
-    reachable()?;
-    let at = screen_point(display, x, y)?;
-    if kept(unsafe { WindowFromPoint(at) }) {
-        bail!(ABOVE)
+fn absolute_virtual_move(at: POINT) -> INPUT {
+    let vx = unsafe { GetSystemMetrics(SM_XVIRTUALSCREEN) };
+    let vy = unsafe { GetSystemMetrics(SM_YVIRTUALSCREEN) };
+    let vw = unsafe { GetSystemMetrics(SM_CXVIRTUALSCREEN) };
+    let vh = unsafe { GetSystemMetrics(SM_CYVIRTUALSCREEN) };
+    let norm = |coord: i32, origin: i32, span: i32| -> i32 {
+        if span <= 1 {
+            return 0;
+        }
+        (((f64::from(coord - origin) + 0.5) * 65536.0) / f64::from(span)).floor().clamp(0.0, 65535.0) as i32
+    };
+    let mi = MOUSEINPUT {
+        dx: norm(at.x, vx, vw),
+        dy: norm(at.y, vy, vh),
+        mouseData: 0,
+        dwFlags: MOUSEEVENTF_MOVE | MOUSEEVENTF_ABSOLUTE | MOUSEEVENTF_VIRTUALDESK,
+        time: 0,
+        dwExtraInfo: 0,
+    };
+    INPUT { r#type: INPUT_MOUSE, Anonymous: INPUT_0 { mi } }
+}
+
+fn move_cursor(at: POINT, elevated: bool) -> Result<()> {
+    if elevated {
+        // On Winlogon (Secure Desktop), `SendInput` with absolute virtual coordinates reliably
+        // positions the hardware cursor even when `SetCursorPos` is ignored.
+        send(&[absolute_virtual_move(at)])?;
+        let _ = unsafe { SetCursorPos(at.x, at.y) };
+        return Ok(());
     }
-    wake();
     if unsafe { SetCursorPos(at.x, at.y) } == 0 {
         bail!(NOT_MOVED)
     }
+    Ok(())
+}
+
+fn click_here(display: usize, x: f64, y: f64, button: MouseButton, clicks: u8, elevated: bool) -> Result<()> {
+    let at = screen_point(display, x, y)?;
+    wake();
+    move_cursor(at, elevated)?;
     sleep(REST);
     let (down, up) = button_flags(button);
     let count = clicks.clamp(1, 3);
@@ -743,17 +974,34 @@ pub(super) fn click(display: usize, x: f64, y: f64, button: MouseButton, clicks:
     Ok(())
 }
 
-pub(super) fn pointer(display: usize, x: f64, y: f64, phase: PointerPhase, button: MouseButton) -> Result<()> {
+pub(super) fn click(display: usize, x: f64, y: f64, button: MouseButton, clicks: u8) -> Result<()> {
+    if !shown() {
+        bail!(APART)
+    }
+    let is_locked = locked();
+    if is_locked || !sees_ours() {
+        let fallback = if is_locked { LOCKED } else { KEPT };
+        return forward_ok(&HelperRequest::Click { display, x, y, button, clicks }, fallback);
+    }
     let _pixels = Pixels::counted();
-    reachable()?;
     let at = screen_point(display, x, y)?;
-    if matches!(phase, PointerPhase::Down) && kept(unsafe { WindowFromPoint(at) }) {
-        bail!(ABOVE)
+    if kept(unsafe { WindowFromPoint(at) }) {
+        return forward_ok(&HelperRequest::Click { display, x, y, button, clicks }, ABOVE);
     }
+    click_here(display, x, y, button, clicks, false)
+}
+
+fn pointer_here(
+    display: usize,
+    x: f64,
+    y: f64,
+    phase: PointerPhase,
+    button: MouseButton,
+    elevated: bool,
+) -> Result<()> {
+    let at = screen_point(display, x, y)?;
     wake();
-    if unsafe { SetCursorPos(at.x, at.y) } == 0 {
-        bail!(NOT_MOVED)
-    }
+    move_cursor(at, elevated)?;
     let (down, up) = button_flags(button);
     let bit = button_bit(button);
     match phase {
@@ -772,7 +1020,48 @@ pub(super) fn pointer(display: usize, x: f64, y: f64, phase: PointerPhase, butto
     }
 }
 
-pub(super) fn release_pointers() -> Result<()> {
+pub(super) fn pointer(display: usize, x: f64, y: f64, phase: PointerPhase, button: MouseButton) -> Result<()> {
+    if !shown() {
+        bail!(APART)
+    }
+    let bit = button_bit(button);
+    let helper_held = HELPER_HELD_BUTTONS.load(Ordering::SeqCst) & bit != 0;
+    let is_locked = locked();
+    if is_locked || !sees_ours() || helper_held {
+        let fallback = if is_locked {
+            LOCKED
+        } else if helper_held {
+            ABOVE
+        } else {
+            KEPT
+        };
+        let res = forward_ok(&HelperRequest::Pointer { display, x, y, phase, button }, fallback);
+        if res.is_ok() {
+            match phase {
+                PointerPhase::Down => {
+                    HELPER_HELD_BUTTONS.fetch_or(bit, Ordering::SeqCst);
+                }
+                PointerPhase::Up => {
+                    HELPER_HELD_BUTTONS.fetch_and(!bit, Ordering::SeqCst);
+                }
+                PointerPhase::Move | PointerPhase::Drag => {}
+            }
+        }
+        return res;
+    }
+    let _pixels = Pixels::counted();
+    let at = screen_point(display, x, y)?;
+    if matches!(phase, PointerPhase::Down) && kept(unsafe { WindowFromPoint(at) }) {
+        let res = forward_ok(&HelperRequest::Pointer { display, x, y, phase, button }, ABOVE);
+        if res.is_ok() {
+            HELPER_HELD_BUTTONS.fetch_or(bit, Ordering::SeqCst);
+        }
+        return res;
+    }
+    pointer_here(display, x, y, phase, button, false)
+}
+
+fn release_pointers_here() -> Result<()> {
     let held = HELD_BUTTONS.swap(0, Ordering::SeqCst);
     if held == 0 {
         return Ok(());
@@ -786,22 +1075,23 @@ pub(super) fn release_pointers() -> Result<()> {
     Ok(())
 }
 
+pub(super) fn release_pointers() -> Result<()> {
+    let _ = release_pointers_here();
+    if HELPER_HELD_BUTTONS.swap(0, Ordering::SeqCst) != 0 {
+        let _ = windows_service::call(&HelperRequest::ReleasePointers);
+    }
+    Ok(())
+}
+
 fn wheel_delta(points: f64) -> i32 {
     // NSH reports wheel notches as 3 lines * 16pt = 48pt; 48 * 2.5 = 120 (exact Win32 WHEEL_DELTA).
     (points * 2.5).round().clamp(-3600.0, 3600.0) as i32
 }
 
-pub(super) fn scroll(display: usize, x: f64, y: f64, dx: f64, dy: f64) -> Result<()> {
-    let _pixels = Pixels::counted();
-    reachable()?;
+fn scroll_here(display: usize, x: f64, y: f64, dx: f64, dy: f64, elevated: bool) -> Result<()> {
     let at = screen_point(display, x, y)?;
-    if kept(unsafe { WindowFromPoint(at) }) {
-        bail!(ABOVE)
-    }
     wake();
-    if unsafe { SetCursorPos(at.x, at.y) } == 0 {
-        bail!(NOT_MOVED)
-    }
+    move_cursor(at, elevated)?;
     let mut events = Vec::with_capacity(2);
     // Positive `dy` scrolls down in DOM/NSH coordinates, which is negative in Win32 MOUSEEVENTF_WHEEL.
     let v = wheel_delta(-dy);
@@ -816,25 +1106,56 @@ pub(super) fn scroll(display: usize, x: f64, y: f64, dx: f64, dy: f64) -> Result
     send(&events)
 }
 
+pub(super) fn scroll(display: usize, x: f64, y: f64, dx: f64, dy: f64) -> Result<()> {
+    if !shown() {
+        bail!(APART)
+    }
+    let is_locked = locked();
+    if is_locked || !sees_ours() {
+        let fallback = if is_locked { LOCKED } else { KEPT };
+        return forward_ok(&HelperRequest::Scroll { display, x, y, dx, dy }, fallback);
+    }
+    let _pixels = Pixels::counted();
+    let at = screen_point(display, x, y)?;
+    if kept(unsafe { WindowFromPoint(at) }) {
+        return forward_ok(&HelperRequest::Scroll { display, x, y, dx, dy }, ABOVE);
+    }
+    scroll_here(display, x, y, dx, dy, false)
+}
+
 /// The keys that type `text` as it is written, whatever the keyboard's layout or input method.
 fn typed(text: &str) -> Vec<INPUT> {
     let key = |unit: u16, up: u32| keyboard(0, unit, KEYEVENTF_UNICODE | up);
     text.encode_utf16().flat_map(|unit| [key(unit, 0), key(unit, KEYEVENTF_KEYUP)]).collect()
 }
 
-/// Refuses keys where they would not land: in the window in front, when Windows keeps it.
-fn keys_land() -> Result<()> {
-    reachable()?;
-    if kept(unsafe { GetForegroundWindow() }) {
-        bail!(ABOVE)
+/// Returns `Some(fallback_error)` when keyboard input must go through the SYSTEM helper.
+fn keys_need_helper() -> Result<Option<&'static str>> {
+    if !shown() {
+        bail!(APART)
     }
-    Ok(())
+    if locked() {
+        return Ok(Some(LOCKED));
+    }
+    if !sees_ours() {
+        return Ok(Some(KEPT));
+    }
+    if kept(unsafe { GetForegroundWindow() }) {
+        return Ok(Some(ABOVE));
+    }
+    Ok(None)
+}
+
+fn type_text_here(text: &str) -> Result<()> {
+    wake();
+    send(&typed(text))
 }
 
 pub(super) fn type_text(text: &str) -> Result<()> {
-    keys_land()?;
-    wake();
-    send(&typed(text))
+    if let Some(fallback) = keys_need_helper()? {
+        return forward_ok(&HelperRequest::Type { text: text.to_owned() }, fallback);
+    }
+    type_text_here(text)
 }
 
 /// The key for `key`, and whether it is one of the extended keys, as the arrows are.
@@ -910,11 +1231,17 @@ fn send_vk_chord(vk: VIRTUAL_KEY, extended: bool, modifiers: KeyModifiers) -> Re
     send(&events)
 }
 
-pub(super) fn press(key: Key, modifiers: KeyModifiers) -> Result<()> {
-    keys_land()?;
+fn press_here(key: Key, modifiers: KeyModifiers) -> Result<()> {
     wake();
     let (vk, extended) = key_for(key);
     send_vk_chord(vk, extended, modifiers)
+}
+
+pub(super) fn press(key: Key, modifiers: KeyModifiers) -> Result<()> {
+    if let Some(fallback) = keys_need_helper()? {
+        return forward_ok(&HelperRequest::Press { key, modifiers }, fallback);
+    }
+    press_here(key, modifiers)
 }
 
 fn hotkey_vk(key: &str) -> Option<(VIRTUAL_KEY, bool)> {
@@ -953,14 +1280,84 @@ fn hotkey_vk(key: &str) -> Option<(VIRTUAL_KEY, bool)> {
     }
 }
 
-pub(super) fn hotkey(key: &str, mut modifiers: KeyModifiers) -> Result<()> {
-    keys_land()?;
+fn hotkey_here(key: &str, mut modifiers: KeyModifiers) -> Result<()> {
     wake();
     let Some((vk, needs_shift)) = hotkey_vk(key) else { bail!("That key shortcut is not supported.") };
     if needs_shift {
         modifiers.shift = true;
     }
     send_vk_chord(vk, false, modifiers)
+}
+
+pub(super) fn hotkey(key: &str, modifiers: KeyModifiers) -> Result<()> {
+    if let Some(fallback) = keys_need_helper()? {
+        return forward_ok(&HelperRequest::Hotkey { key: key.to_owned(), modifiers }, fallback);
+    }
+    hotkey_here(key, modifiers)
+}
+
+/// Executes a privileged screen request inside `icebowd screen-helper` (Session N, `SYSTEM` +
+/// `TokenUIAccess = 1`), dynamically switching the worker thread onto whichever desktop (`Default`
+/// or `Winlogon`) currently holds user input.
+pub(super) fn execute_elevated_request(req: HelperRequest, desktop: &mut DesktopAttachment) -> HelperResponse {
+    if let Err(why) = desktop.attach_input() {
+        return HelperResponse::Error(format!("Could not attach to active Windows desktop: {why:#}"));
+    }
+    match req {
+        HelperRequest::Ping => HelperResponse::Ok,
+        HelperRequest::Asking => {
+            if locked() {
+                return HelperResponse::Asking { state: Asking::No.as_u8() };
+            }
+            let monitors = displays();
+            let state = if found_prompt_on(&monitors).is_some() || process_in_own_session(UAC_CONSENT) {
+                Asking::Remote
+            } else {
+                Asking::No
+            };
+            HelperResponse::Asking { state: state.as_u8() }
+        }
+        HelperRequest::Look { display, view, width, since, quality } => {
+            let is_locked = locked();
+            match look_here(display, view, width, since, quality, is_locked, Some(desktop)) {
+                Ok(LookOutcome::Picture(picture)) => HelperResponse::Picture(Box::new(picture)),
+                Ok(LookOutcome::Unchanged { clipboard_seq }) => HelperResponse::Unchanged { clipboard_seq },
+                Err(why) => HelperResponse::Error(format!("{why:#}")),
+            }
+        }
+        HelperRequest::Click { display, x, y, button, clicks } => {
+            match click_here(display, x, y, button, clicks, true) {
+                Ok(()) => HelperResponse::Ok,
+                Err(why) => HelperResponse::Error(format!("{why:#}")),
+            }
+        }
+        HelperRequest::Pointer { display, x, y, phase, button } => {
+            match pointer_here(display, x, y, phase, button, true) {
+                Ok(()) => HelperResponse::Ok,
+                Err(why) => HelperResponse::Error(format!("{why:#}")),
+            }
+        }
+        HelperRequest::Scroll { display, x, y, dx, dy } => match scroll_here(display, x, y, dx, dy, true) {
+            Ok(()) => HelperResponse::Ok,
+            Err(why) => HelperResponse::Error(format!("{why:#}")),
+        },
+        HelperRequest::Type { text } => match type_text_here(&text) {
+            Ok(()) => HelperResponse::Ok,
+            Err(why) => HelperResponse::Error(format!("{why:#}")),
+        },
+        HelperRequest::Press { key, modifiers } => match press_here(key, modifiers) {
+            Ok(()) => HelperResponse::Ok,
+            Err(why) => HelperResponse::Error(format!("{why:#}")),
+        },
+        HelperRequest::Hotkey { key, modifiers } => match hotkey_here(&key, modifiers) {
+            Ok(()) => HelperResponse::Ok,
+            Err(why) => HelperResponse::Error(format!("{why:#}")),
+        },
+        HelperRequest::ReleasePointers => match release_pointers_here() {
+            Ok(()) => HelperResponse::Ok,
+            Err(why) => HelperResponse::Error(format!("{why:#}")),
+        },
+    }
 }
 
 fn open_clipboard_retry() -> Result<()> {
@@ -1160,5 +1557,19 @@ mod tests {
         assert_eq!(prompt_on_monitors(tiny, &monitors), None);
         let offscreen = RECT { left: 5000, top: 5000, right: 5400, bottom: 5300 };
         assert_eq!(prompt_on_monitors(offscreen, &monitors), None);
+    }
+
+    #[test]
+    fn best_prompt_prefers_dialog_card_over_fullscreen_uac_backdrop() {
+        let monitors = [Monitor { left: 0, top: 0, width: 2560, height: 1440, main: true }];
+        let backdrop = Prompt { display: 0, area: Area { x: 0.0, y: 0.0, width: 2560.0, height: 1440.0 } };
+        let dialog = Prompt { display: 0, area: Area { x: 1050.0, y: 520.0, width: 460.0, height: 400.0 } };
+        assert!(is_nearly_fullscreen(&backdrop, &monitors));
+        assert!(!is_nearly_fullscreen(&dialog, &monitors));
+        let candidates = [
+            FoundPrompt { prompt: backdrop, at_computer: true, fullscreen: true, class_match: false },
+            FoundPrompt { prompt: dialog, at_computer: true, fullscreen: false, class_match: true },
+        ];
+        assert_eq!(pick_best_prompt(&candidates), Some(candidates[1]));
     }
 }

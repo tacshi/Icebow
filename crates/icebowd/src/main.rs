@@ -13,11 +13,14 @@ use icebowd::Config;
 static INFO: [u8; include_bytes!("../../../packaging/macos/host-Info.plist").len()] =
     *include_bytes!("../../../packaging/macos/host-Info.plist");
 
-const USAGE: &str = "usage: icebowd [serve | start | ls | run | send | wait | logs | guardian <on|off> | profile <ls|set|rm> | plugin <ls|add|add-mcp|reload|enable|disable|rm> | add <folder> | invite | pair <code> | name <name> | relay <public|tailscale|off|address> | tailscale [status|login|logout|on|off] | proxy [system|none|<url>] [--no-proxy <list>] | hello | --version]
+const USAGE: &str = "usage: icebowd [serve | start | stop | screen-service [install|uninstall|status] | ls | run | send | wait | logs | guardian <on|off> | profile <ls|set|rm> | plugin <ls|add|add-mcp|reload|enable|disable|rm> | add <folder> | invite | pair <code> | name <name> | relay <public|tailscale|off|address> | tailscale [status|login|logout|on|off] | proxy [system|none|<url>] [--no-proxy <list>] | hello | --version]
 
   serve       run the host: answer this machine's Icebow app, and devices paired with it, until stopped
   start       keep the host running with no terminal: started now, and on a Mac again at each
               login. What Icebow's app does when it finds no host
+  screen-service
+              (Windows) install, uninstall, or check Icebow's SYSTEM screen service so UAC prompts,
+              elevated windows, and the lock screen can be viewed and controlled remotely
   ls          list sessions on this host: [--all|-a] [--json]
   run         start a new session: [--cwd <folder>]... [--worktree] [--branch <name>] [--agent <id>] [--wait] [--timeout <secs>] [--json] <prompt>
   send        send a follow-up prompt: [--wait] [--timeout <secs>] [--json] <session> <prompt>
@@ -1367,10 +1370,89 @@ fn parse_add_mcp(args: &[String]) -> Result<ParsedAddMcp, String> {
     Ok(ParsedAddMcp { id, name, env, secret_env, command })
 }
 
-#[tokio::main]
-async fn main() -> std::process::ExitCode {
+fn parse_screen_service_install(args: &[String]) -> Result<(Option<std::path::PathBuf>, Option<String>), String> {
+    let usage = "usage: icebowd screen-service install [--host-exe <path>] [--user-sid <sid>]";
+    let mut host_exe = None;
+    let mut user_sid = None;
+    let mut i = 0;
+    while i < args.len() {
+        match args[i].as_str() {
+            "--host-exe" => {
+                let Some(val) = args.get(i + 1) else {
+                    return Err(format!("missing path after --host-exe\n{usage}"));
+                };
+                host_exe = Some(std::path::PathBuf::from(val));
+                i += 2;
+            }
+            "--user-sid" => {
+                let Some(val) = args.get(i + 1) else {
+                    return Err(format!("missing SID after --user-sid\n{usage}"));
+                };
+                user_sid = Some(val.clone());
+                i += 2;
+            }
+            other => return Err(format!("unknown flag `{other}`\n{usage}")),
+        }
+    }
+    Ok((host_exe, user_sid))
+}
+
+fn screen_service_cmd(args: &[String]) -> Result<String, String> {
+    match args {
+        [sub, rest @ ..] if sub == "install" => {
+            let (host_exe, user_sid) = parse_screen_service_install(rest)?;
+            icebowd::screen_service_install(host_exe.as_deref(), user_sid.as_deref()).map_err(|why| format!("{why:#}"))
+        }
+        [sub] if sub == "uninstall" => icebowd::screen_service_uninstall().map_err(|why| format!("{why:#}")),
+        [sub] if sub == "status" => Ok(icebowd::screen_service_status()),
+        _ => Err("usage: icebowd screen-service [install | uninstall | status]".to_owned()),
+    }
+}
+
+fn main() -> std::process::ExitCode {
     icebowd::keep_own_bundle();
     let arguments: Vec<String> = std::env::args().skip(1).collect();
+    if arguments == ["screen-service"] {
+        return match icebowd::run_screen_service() {
+            Ok(()) => std::process::ExitCode::SUCCESS,
+            Err(why) => {
+                eprintln!("icebowd: {why:#}");
+                std::process::ExitCode::FAILURE
+            }
+        };
+    }
+    if let [command, pipe] = arguments.as_slice()
+        && command == "screen-helper"
+    {
+        return match icebowd::run_screen_helper(pipe) {
+            Ok(()) => std::process::ExitCode::SUCCESS,
+            Err(why) => {
+                eprintln!("icebowd: {why:#}");
+                std::process::ExitCode::FAILURE
+            }
+        };
+    }
+    if let [command, rest @ ..] = arguments.as_slice()
+        && command == "screen-service"
+    {
+        return match screen_service_cmd(rest) {
+            Ok(text) => {
+                if !text.is_empty() {
+                    println!("{text}");
+                }
+                std::process::ExitCode::SUCCESS
+            }
+            Err(why) => {
+                eprintln!("icebowd: {why}");
+                std::process::ExitCode::FAILURE
+            }
+        };
+    }
+    let runtime = tokio::runtime::Builder::new_multi_thread().enable_all().build().expect("tokio runtime");
+    runtime.block_on(async_main(arguments))
+}
+
+async fn async_main(arguments: Vec<String>) -> std::process::ExitCode {
     if let [command, home, folder, session, id] = arguments.as_slice()
         && (command.as_str(), home.as_str(), session.as_str()) == ("tool", "--home", "--session")
     {
@@ -1584,5 +1666,21 @@ mod tests {
             _ => panic!("expected RexCliAction::Start"),
         }
         assert!(parse_rex_args(&s(&["start", "--bogus"])).is_err());
+
+        assert_eq!(parse_screen_service_install(&s(&[])).unwrap(), (None, None));
+        assert_eq!(
+            parse_screen_service_install(&s(&[
+                "--host-exe",
+                r"C:\Program Files\Icebow\icebowd.exe",
+                "--user-sid",
+                "S-1-5-21-1-2-3-1001"
+            ]))
+            .unwrap(),
+            (
+                Some(std::path::PathBuf::from(r"C:\Program Files\Icebow\icebowd.exe")),
+                Some("S-1-5-21-1-2-3-1001".into())
+            )
+        );
+        assert!(parse_screen_service_install(&s(&["--bogus"])).is_err());
     }
 }

@@ -50,6 +50,8 @@ mod system {
     use anyhow::{Result, bail};
     use icebow_proto::{Permission, Permissions};
 
+    const UAC: &str = "uac";
+
     pub(super) fn stand() -> Permissions {
         let allowed = |id: &str, name: &str, about: &str| Permission {
             id: id.to_owned(),
@@ -59,21 +61,40 @@ mod system {
             how: String::new(),
             askable: false,
         };
+        let uac_allowed = crate::machine::screen::helper_ready();
         let needed = vec![
             allowed("screen", "Screen", "See the screen: take screenshots of it. Windows asks nothing for this."),
             allowed(
                 "input",
                 "Mouse and keyboard",
-                "Use the mouse and keyboard as a person at this computer does. Windows asks nothing for this, and \
-                 keeps some things for a person at it: its lock screen, its own prompts to allow a change or to \
-                 give a password, and windows run as administrator.",
+                "Use the mouse and keyboard as a person at this computer does. Windows asks nothing for normal \
+                 windows.",
             ),
+            Permission {
+                id: UAC.to_owned(),
+                name: "Admin & UAC prompts".to_owned(),
+                about: "See and answer Windows User Account Control (UAC) prompts, windows run as administrator, and \
+                        the lock screen from another device."
+                    .to_owned(),
+                allowed: Some(uac_allowed),
+                how: if uac_allowed {
+                    String::new()
+                } else {
+                    "Click Allow to install Icebow\u{2019}s background screen service (Windows asks for administrator \
+                     confirmation once)."
+                        .to_owned()
+                },
+                askable: true,
+            },
         ];
         Permissions { program: String::new(), needed }
     }
 
-    pub(super) fn ask(_: &str) -> Result<()> {
-        bail!("Windows asks nothing for that: an agent here has it already.")
+    pub(super) fn ask(id: &str) -> Result<()> {
+        match id {
+            UAC => crate::machine::screen::request_install_helper(),
+            _ => bail!("Windows asks nothing for that: an agent here has it already."),
+        }
     }
 }
 
