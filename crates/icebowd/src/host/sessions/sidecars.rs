@@ -595,6 +595,8 @@ impl Sessions {
 
         let kept: Vec<HandedFile> =
             files.iter().filter_map(|file| attached::listed_file(self.shared.home(), file)).collect();
+        let names: Vec<String> =
+            files.iter().filter_map(|file| Some(file.file_name()?.to_string_lossy().into_owned())).collect();
         let folders = self.folders(&parent)?;
 
         let resolve_option_name = |kind: OptionKind, wanted: Option<&str>| {
@@ -614,7 +616,8 @@ impl Sessions {
         let existing = self.bound_sidecar(&parent, &offer.id, &agent_name, req.access)?;
         let (child, of, asked_for_sidecar, pending_sync) = if let Some(child_id) = existing {
             let sync = self.prepare_sidecar_followup(&child_id, Some(req.context_mode))?;
-            let said = Item::Said { delivery: None, text: prompt.clone(), about: Vec::new(), from: None, files: kept };
+            let said =
+                Item::Said { delivery: None, text: prompt.clone(), about: Vec::new(), from: None, files: kept.clone() };
             let of = self.again(&child_id, said, 0, None)?;
             let full = match sync.as_ref().filter(|s| !s.addon.is_empty()) {
                 Some(sync) => format!("{}\n\nUser request:\n{prompt}", sync.addon),
@@ -681,6 +684,13 @@ impl Sessions {
             .map_err(fail_back)?;
         if resolved_model_name.is_some() || resolved_effort_name.is_some() {
             self.update_sidecar_options(&child, resolved_model_name.clone(), resolved_effort_name.clone());
+        }
+        let attached = self.store().attach(&child, &kept);
+        if let Some(event) = attached.map_err(fail_back)? {
+            self.tell(Change::Shell(event));
+        }
+        if !names.is_empty() {
+            self.moment(&child, &format!("Attached {}", attached::listed(&names)));
         }
         let (turn_of, ask) = self.turn_ask(&child, &asked_for_sidecar, files, of, None).map_err(fail_back)?;
         self.hand(&child, turn_of, ask, None).map_err(fail_back)?;

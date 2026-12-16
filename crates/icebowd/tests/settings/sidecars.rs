@@ -645,3 +645,114 @@ fn sidecar_syncs_main_followups_from_right_stage_and_supports_read_main() {
         "RepoOnly sidecar must not auto-inject Main chat: {ro_reply}"
     );
 }
+
+#[test]
+fn sidecar_attachments_are_recorded_and_served_on_first_and_followup_turns() {
+    let home = home("sidecars-attachments");
+    let _host = sidecar_host(&home);
+    let (client, updates) = device(&home);
+    connected(&updates);
+
+    assert!(client.send("Main session task", &[], None, None));
+    let parent = until(&updates, |u| match u {
+        Update::Started(id) => Some(id.clone()),
+        _ => None,
+    });
+    sessions_when(&updates, |list| list.iter().any(|s| s.id == parent && s.state == SessionState::Done));
+
+    let desk = home.join("desk");
+    std::fs::create_dir_all(&desk).unwrap();
+    let first = desk.join("first.png");
+    std::fs::write(&first, b"PNG first image bytes").unwrap();
+    let first_path = first.to_string_lossy().into_owned();
+
+    // Turn 1: create sidecar with an attached image.
+    assert!(client.does(Call::Consult(ConsultSidecar {
+        session: Some(parent.clone()),
+        agent: "second".into(),
+        text: "What does this mean?".into(),
+        files: vec![first_path],
+        ..ConsultSidecar::default()
+    })));
+    let child = until(&updates, |u| match u {
+        Update::SidecarInvoked { child, handle, .. } if handle == "second" => Some(child.clone()),
+        _ => None,
+    });
+    let list = sessions_when(&updates, |list| {
+        list.iter().any(|s| {
+            s.id == child && s.state == SessionState::Done && s.attached.as_ref().is_some_and(|a| a.files == 1)
+        })
+    });
+    let child_sum = list.iter().find(|s| s.id == child).unwrap();
+    assert_eq!(child_sum.attached.as_ref().map(|a| a.files), Some(1));
+
+    let (viewer, viewer_updates) = device(&home);
+    connected(&viewer_updates);
+    assert!(viewer.watch(&child));
+    let first_steps = until(&viewer_updates, |u| match u {
+        Update::Steps { session, steps } if *session == child && !steps.is_empty() => Some(steps.clone()),
+        _ => None,
+    });
+    assert!(
+        first_steps.iter().any(|s| s.by == By::Moment && s.text == "Attached first.png"),
+        "expected Attached moment on turn 1: {first_steps:?}"
+    );
+
+    assert!(client.does(Call::Attached { session: child.clone() }));
+    let (from, listed) = until(&updates, |u| match u {
+        Update::Attached { session, from, files } if *session == child => Some((from.clone(), files.clone())),
+        _ => None,
+    });
+    assert_eq!(listed.iter().map(|f| f.name.as_str()).collect::<Vec<_>>(), ["first.png"]);
+    let url_path = |base: &str, file: &icebow_proto::HandedFile| {
+        format!("/{}", icebow_client::address(base, file).splitn(4, '/').nth(3).unwrap())
+    };
+    let served1 = super::common::send("GET", &from, &url_path(&from, &listed[0]), &[]);
+    assert!(served1.starts_with("HTTP/1.1 200") && served1.contains("Content-Type: image/png"), "{served1}");
+
+    // Turn 2: follow-up consult on the same sidecar with a second image.
+    let second = desk.join("second.png");
+    std::fs::write(&second, b"PNG second image bytes").unwrap();
+    let second_path = second.to_string_lossy().into_owned();
+    assert!(client.does(Call::Consult(ConsultSidecar {
+        session: Some(parent),
+        agent: "second".into(),
+        text: "And what about this one?".into(),
+        files: vec![second_path],
+        ..ConsultSidecar::default()
+    })));
+    sessions_when(&updates, |list| {
+        list.iter().any(|s| {
+            s.id == child
+                && s.turns == 2
+                && s.state == SessionState::Done
+                && s.attached.as_ref().is_some_and(|a| a.files == 2)
+        })
+    });
+    let (viewer2, viewer2_updates) = device(&home);
+    connected(&viewer2_updates);
+    assert!(viewer2.watch(&child));
+    let later_files = until(&viewer2_updates, |u| match u {
+        Update::Steps { session, steps } if *session == child => {
+            let names: Vec<Vec<String>> = steps
+                .iter()
+                .filter(|s| s.by == By::Person)
+                .map(|s| s.files.iter().map(|f| f.name.clone()).collect())
+                .collect();
+            (!names.is_empty()).then_some(names)
+        }
+        _ => None,
+    });
+    assert_eq!(later_files, vec![vec!["second.png".to_owned()]]);
+
+    assert!(client.does(Call::Attached { session: child.clone() }));
+    let (from2, listed2) = until(&updates, |u| match u {
+        Update::Attached { session, from, files } if *session == child && files.len() == 2 => {
+            Some((from.clone(), files.clone()))
+        }
+        _ => None,
+    });
+    assert_eq!(listed2.iter().map(|f| f.name.as_str()).collect::<Vec<_>>(), ["first.png", "second.png"]);
+    let served2 = super::common::send("GET", &from2, &url_path(&from2, &listed2[1]), &[]);
+    assert!(served2.starts_with("HTTP/1.1 200") && served2.contains("Content-Type: image/png"), "{served2}");
+}
