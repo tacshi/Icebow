@@ -1,7 +1,7 @@
 //! The sessions and files the words of a conversation name, read out of their Markdown as chips
 //! (see [`crate::timeline::naming`]). The first time a message names a session, its chip has the
 //! session's title too. A name of a session the app does not know stays as it was written, and so
-//! does one inside another name: a branch or a path (`alton/w4`), a web address (`w3.org`).
+//! does one inside another name: a branch or a path (`icebow/w4`), a web address (`w3.org`).
 
 use std::{collections::HashSet, rc::Rc};
 
@@ -252,16 +252,16 @@ mod tests {
 
     #[test]
     fn code_links_and_addresses_keep_their_words() {
-        let words = "Merged `alton/w4`, see [w4](https://example.com) and w4.org; w4 is done.";
+        let words = "Merged `icebow/w4`, see [w4](https://example.com) and w4.org; w4 is done.";
         let document = read(words, &[], &[("w4", None)]);
-        assert_eq!(shown(&document), ["Merged alton/w4, see w4 and w4.org; [w4*] is done."]);
+        assert_eq!(shown(&document), ["Merged icebow/w4, see w4 and w4.org; [w4*] is done."]);
     }
 
     #[test]
     fn an_id_in_a_branch_or_a_path_keeps_its_words() {
-        let words = r"Rebased alton/w4 in worktrees/w4/src and C:\work\w4, so w4 is done.";
+        let words = r"Rebased icebow/w4 in worktrees/w4/src and C:\work\w4, so w4 is done.";
         let document = read(words, &[], &[("w4", None)]);
-        assert_eq!(shown(&document), [r"Rebased alton/w4 in worktrees/w4/src and C:\work\w4, so [w4*] is done."]);
+        assert_eq!(shown(&document), [r"Rebased icebow/w4 in worktrees/w4/src and C:\work\w4, so [w4*] is done."]);
     }
 
     #[test]

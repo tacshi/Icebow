@@ -1,7 +1,7 @@
 //! Settings → General (this computer & app preferences) and Settings → Appearance (theme,
 //! app icon, notifications, quota strip).
 
-use alton_proto::{KeepAwake, SessionState};
+use icebow_proto::{KeepAwake, SessionState};
 use nsh_base::{input, theme};
 use nsh_core::{
     file_dialog::{FileFilter, OpenDialog},
@@ -46,7 +46,7 @@ fn this_computer_group(desk: Desk, own: Option<Host>) -> Option<impl IntoElement
                 if let Some(why) = desk.start_failed() {
                     format!("Not running: {why}").into()
                 } else {
-                    "Runs Alton\u{2019}s host here so you can work on local folders too.".into()
+                    "Runs Icebow\u{2019}s host here so you can work on local folders too.".into()
                 }
             } else {
                 "Client only. Sessions run on your paired computers; no local host runs here.".into()
@@ -554,7 +554,7 @@ pub(super) fn appearance(desk: Desk) -> impl IntoElement {
 
     let notif_row = setting(
         "Show notifications",
-        "When a session finishes or needs you while Alton is in the background.",
+        "When a session finishes or needs you while Icebow is in the background.",
         toggle("Show notifications", move || prefs.notifications(), move |on| prefs.set_notifications(on)),
         false,
     );

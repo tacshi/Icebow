@@ -11,7 +11,7 @@ use std::{
     time::Duration,
 };
 
-use alton_proto::{Call, SessionId, SessionState, SessionSummary};
+use icebow_proto::{Call, SessionId, SessionState, SessionSummary};
 use nsh_base::theme;
 use nsh_core::prelude::*;
 
@@ -40,7 +40,7 @@ use crate::{
 pub(super) use crate::desk::order::{at_work, needs_you};
 
 const INBOX_PAGE_CAP: usize = 60;
-/// Maximum number of visible sessions proactively synced per host. Kept well below `alton-client`'s
+/// Maximum number of visible sessions proactively synced per host. Kept well below `icebow-client`'s
 /// `MAX_WATCHED` (96) so explicitly opened sessions, Glance tiles, and Beside sessions never cause
 /// watch-eviction thrashing against the inbox set.
 const VISIBLE_SYNC_CAP: usize = 48;
@@ -416,7 +416,7 @@ fn build_inbox(
     let working_total = bucket_count(InboxBucket::Working);
     let done_total = bucket_count(InboxBucket::Done);
     let settled_total = bucket_count(InboxBucket::Settled);
-    let active_alton_total = move || needs_total() + pinned_total() + working_total() + done_total();
+    let active_icebow_total = move || needs_total() + pinned_total() + working_total() + done_total();
     let settled_shown = move || {
         let open = desk.settled_open().get();
         all_threads.with(|all| {
@@ -565,7 +565,7 @@ fn build_inbox(
             move || label("No sessions yet", Type::Meta).px_3p5().py_2().text_color(|| theme().muted_foreground),
         ))
         .child(when(
-            move || !all_sessions.with(Vec::is_empty) && active_alton_total() == 0,
+            move || !all_sessions.with(Vec::is_empty) && active_icebow_total() == 0,
             move || label("All caught up", Type::Meta).px_3p5().py_2().text_color(|| theme().muted_foreground),
         ));
     let rex_filter = when(
@@ -1443,7 +1443,7 @@ fn session_agents(session: &SessionSummary) -> Vec<SharedString> {
     if session.agent.is_empty() { Vec::new() } else { vec![SharedString::from(session.agent.clone())] }
 }
 
-fn session_origin(asker: &alton_proto::Asker, host_name: &str) -> Origin {
+fn session_origin(asker: &icebow_proto::Asker, host_name: &str) -> Origin {
     let id = SharedString::from(asker.session.0.clone());
     let on = asker.on.trim();
     let spoken = if on.is_empty() || on.eq_ignore_ascii_case(host_name.trim()) {
@@ -1557,7 +1557,7 @@ pub(super) fn gone(id: &SessionId) -> SessionSummary {
 
 #[cfg(test)]
 mod tests {
-    use alton_proto::{CiState, PrOffer};
+    use icebow_proto::{CiState, PrOffer};
 
     use super::*;
 
@@ -1577,11 +1577,11 @@ mod tests {
         assert_eq!(when_line(&of(SessionState::Running, 0, 0), now), "");
         assert_eq!(when_line(&of(SessionState::Waiting, since(5.0), 0), now), "Needs you");
         assert_eq!(when_line(&of(SessionState::Done, 0, since(3.0 * 24.0 * 60.0)), now), "3d");
-        let task = alton_proto::Task {
+        let task = icebow_proto::Task {
             id: "t1".into(),
             name: "dev server".into(),
             kind: String::new(),
-            state: alton_proto::TaskState::Running,
+            state: icebow_proto::TaskState::Running,
             says: String::new(),
             since_ms: 0,
             ended_ms: 0,
@@ -1592,7 +1592,7 @@ mod tests {
 
         let retrying = SessionSummary {
             settled: false,
-            recovery: Some(alton_proto::Recovery {
+            recovery: Some(icebow_proto::Recovery {
                 turn: 1,
                 attempts: 0,
                 limit: 2,
@@ -1611,7 +1611,7 @@ mod tests {
 
         let quiet = SessionSummary {
             settled: false,
-            stall_warning: Some(alton_proto::StallWarning {
+            stall_warning: Some(icebow_proto::StallWarning {
                 since_ms: since(5.0),
                 retry_at_ms: (now + 5.0 * 60_000.0) as u64,
                 step: "Run single hung CI test".into(),
@@ -1624,7 +1624,7 @@ mod tests {
 
     #[test]
     fn a_session_that_offers_what_follows_its_push_needs_you_until_it_is_put_away() {
-        let pushed = |state| alton_proto::Ci {
+        let pushed = |state| icebow_proto::Ci {
             state,
             branch: "main".into(),
             commit: "abc1234".into(),
@@ -1633,7 +1633,8 @@ mod tests {
             since_ms: 0,
             pr: None,
         };
-        let watched = |offer| alton_proto::PrWatchState { number: 7, pending_offer: Some(offer), ..Default::default() };
+        let watched =
+            |offer| icebow_proto::PrWatchState { number: 7, pending_offer: Some(offer), ..Default::default() };
         let ended = SessionSummary { state: SessionState::Done, settled: false, ..gone(&SessionId("w1".into())) };
         let merge = PrOffer::ReadyToMerge { pr: 7, head_sha: "abc1234".into() };
         let offering = [
@@ -1662,7 +1663,7 @@ mod tests {
     #[test]
     fn a_session_whose_agent_cannot_work_says_it_waits_for_it() {
         let paused =
-            alton_proto::Paused { agent: "claude-agent-acp".into(), name: "Claude Code".into(), ..Default::default() };
+            icebow_proto::Paused { agent: "claude-agent-acp".into(), name: "Claude Code".into(), ..Default::default() };
         let waits = SessionSummary { paused: Some(paused), ..gone(&SessionId("w1".into())) };
         assert_eq!(when_line(&waits, 0.0), "Waits for Claude Code");
     }
@@ -1686,12 +1687,12 @@ mod tests {
             vec![UNPIN, SETTLE, ARCHIVE, MUTE]
         );
         let sidecar = SessionSummary {
-            role: Some(alton_proto::SessionSidecar {
+            role: Some(icebow_proto::SessionSidecar {
                 agent_id: "codex-acp".into(),
                 handle: "codex".into(),
                 label: "Codex".into(),
                 parent: SessionId("w0".into()),
-                access: alton_proto::SidecarAccess::ReadOnly,
+                access: icebow_proto::SidecarAccess::ReadOnly,
                 model: None,
                 effort: None,
             }),
@@ -1744,12 +1745,12 @@ mod tests {
         let done_pc = mk("w199", SessionState::Done, false, false, 40);
         let settled_pc = mk("w-settled", SessionState::Done, true, false, 5);
         let sidecar = SessionSummary {
-            role: Some(alton_proto::SessionSidecar {
+            role: Some(icebow_proto::SessionSidecar {
                 agent_id: "codex-acp".into(),
                 handle: "codex".into(),
                 label: "Codex".into(),
                 parent: SessionId("w-work-new".into()),
-                access: alton_proto::SidecarAccess::ReadOnly,
+                access: icebow_proto::SidecarAccess::ReadOnly,
                 model: None,
                 effort: None,
             }),
@@ -1811,7 +1812,7 @@ mod tests {
         #[component]
         fn InboxSelectionBench() -> impl IntoElement {
             nsh_core::element::desktop::window().id("main").open(true).content(|| {
-                let root = std::env::temp_dir().join(format!("alton-inbox-sel-{}", std::process::id()));
+                let root = std::env::temp_dir().join(format!("icebow-inbox-sel-{}", std::process::id()));
                 let mac_home = root.join("mac");
                 let pc_home = root.join("pc");
                 let _ = std::fs::create_dir_all(&mac_home);
@@ -1835,13 +1836,13 @@ mod tests {
                         return Err(format!("expected only mac selected (mac={mac_sel}, pc={pc_sel})"));
                     }
 
-                    // While Rex is active, no Alton session row is selected.
+                    // While Rex is active, no Icebow session row is selected.
                     rex_open.start_creating(desk, mac);
                     let mac_sel_rex = untracked(|| is_row_selected(desk, rex_open, mac, &w1365));
                     let pc_sel_rex = untracked(|| is_row_selected(desk, rex_open, pc, &w213));
                     if mac_sel_rex || pc_sel_rex {
                         return Err(format!(
-                            "expected no Alton row selected while Rex is active (mac={mac_sel_rex}, pc={pc_sel_rex})"
+                            "expected no Icebow row selected while Rex is active (mac={mac_sel_rex}, pc={pc_sel_rex})"
                         ));
                     }
 
@@ -1875,7 +1876,7 @@ mod tests {
                 state,
                 settled,
                 pinned,
-                from: from.map(|(sid, on)| alton_proto::Asker {
+                from: from.map(|(sid, on)| icebow_proto::Asker {
                     session: SessionId(sid.into()),
                     title: String::new(),
                     on: on.into(),

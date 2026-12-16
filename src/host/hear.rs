@@ -1,4 +1,4 @@
-use alton_client::By;
+use icebow_client::By;
 
 use super::*;
 
@@ -166,7 +166,7 @@ impl Host {
         }
         if let_go {
             self.forget();
-            alton_link::ask_leave_to_look();
+            icebow_link::ask_leave_to_look();
         }
         self.trying.set(false);
         if known && let Some(code) = self.arrived.get_untracked() {
@@ -278,7 +278,7 @@ impl Host {
 
     fn should_retain_steps(sessions: &[SessionSummary], open_now: Option<&SessionId>, id: &SessionId) -> bool {
         // Retain steps for every session the host still knows (including archived ones the user
-        // opened) so `Host.steps` stays in lockstep with `alton-client`'s watched set and reopening
+        // opened) so `Host.steps` stays in lockstep with `icebow-client`'s watched set and reopening
         // a previously synced session never misses its timeline.
         open_now == Some(id) || Self::is_session_known(sessions, id)
     }
@@ -563,7 +563,7 @@ impl Host {
         });
     }
 
-    fn hear_github_pull_files(&self, repo: String, number: u64, head: String, files: Vec<alton_proto::PullFile>) {
+    fn hear_github_pull_files(&self, repo: String, number: u64, head: String, files: Vec<icebow_proto::PullFile>) {
         self.github.update(|g| {
             let key = (repo, number, head);
             g.pull_files_errors.remove(&key);
@@ -584,14 +584,14 @@ impl Host {
         }
     }
 
-    fn device_ids(devices: &[alton_proto::Device]) -> Vec<DeviceId> {
+    fn device_ids(devices: &[icebow_proto::Device]) -> Vec<DeviceId> {
         devices.iter().map(|device| device.id.clone()).collect()
     }
 
     pub(super) fn should_refresh_computers_on_devices(
         elsewhere: bool,
-        prev: &[alton_proto::Device],
-        next: &[alton_proto::Device],
+        prev: &[icebow_proto::Device],
+        next: &[icebow_proto::Device],
     ) -> bool {
         // Remote clients must re-query `Call::Computers` on every `Event::Devices` because
         // `Pairing::join` emits `Event::Devices` with the same `device_ids` right after `Open::Pair`
@@ -600,7 +600,7 @@ impl Host {
         elsewhere || Self::device_ids(prev) != Self::device_ids(next)
     }
 
-    fn hear_devices(&self, devices: Vec<alton_proto::Device>) {
+    fn hear_devices(&self, devices: Vec<icebow_proto::Device>) {
         if devices.len() > self.devices.with_untracked(Vec::len) {
             self.invited.set(None);
         }
@@ -614,16 +614,16 @@ impl Host {
     fn hear_settings(&self, settings: HostSettings) {
         self.checking_agents.set(false);
         self.heard_updating(&settings);
-        let prev_rex: Option<Vec<(String, alton_proto::RexHostState, usize, usize)>> =
+        let prev_rex: Option<Vec<(String, icebow_proto::RexHostState, usize, usize)>> =
             self.settings.with_untracked(|cur| {
                 cur.as_ref().map(|st| {
                     st.rex_hosts.iter().map(|h| (h.id.clone(), h.state, h.session_count, h.blocked_count)).collect()
                 })
             });
-        let next_rex: Vec<(String, alton_proto::RexHostState, usize, usize)> =
+        let next_rex: Vec<(String, icebow_proto::RexHostState, usize, usize)> =
             settings.rex_hosts.iter().map(|h| (h.id.clone(), h.state, h.session_count, h.blocked_count)).collect();
         let has_connected_rex =
-            settings.rex_hosts.iter().any(|h| h.enabled && h.state == alton_proto::RexHostState::Connected);
+            settings.rex_hosts.iter().any(|h| h.enabled && h.state == icebow_proto::RexHostState::Connected);
         let allow_tunnels = settings.allow_tunnels;
         self.settings.set(Some(settings));
         if self.elsewhere && !allow_tunnels {
@@ -646,7 +646,7 @@ impl Host {
         }
     }
 
-    fn hear_picture(&self, picture: alton_proto::Picture) {
+    fn hear_picture(&self, picture: icebow_proto::Picture) {
         if self.looking.with_untracked(Option::is_some) {
             let mut clip_changed = false;
             let now = unix_ms();
@@ -689,7 +689,7 @@ impl Host {
         }
     }
 
-    fn hear_remote_clipboard(&self, content: alton_proto::ClipboardContent) {
+    fn hear_remote_clipboard(&self, content: icebow_proto::ClipboardContent) {
         let notify = self.pending_clipboard_notify.replace(false);
         let Some(text) = content.text.filter(|t| !t.is_empty()) else {
             if notify {
@@ -779,7 +779,7 @@ impl Host {
     fn hear_file_read(&self, session: SessionId, file: ShownFile, from: Option<String>) {
         let matches = self.opened_file.with_untracked(|open| open.as_ref().is_some_and(|open| open.session == session));
         if matches {
-            if alton_proto::shows_kept_pictures(&file.text)
+            if icebow_proto::shows_kept_pictures(&file.text)
                 && self.sent_along.with_untracked(|all| !all.contains_key(&session))
             {
                 self.ask(Call::Attached { session: session.clone() });
@@ -859,7 +859,7 @@ impl Host {
         }
     }
 
-    fn hear_preview_command(&self, request_id: String, session: SessionId, command: alton_proto::PreviewCommand) {
+    fn hear_preview_command(&self, request_id: String, session: SessionId, command: icebow_proto::PreviewCommand) {
         self.preview_commands.update(|all| {
             let next_seq = all.last().map_or(1, |entry| entry.seq + 1);
             all.push(IncomingPreviewCommand { seq: next_seq, request_id, session, command });
@@ -870,7 +870,7 @@ impl Host {
         });
     }
 
-    fn hear_rex_list(&self, mut list: alton_proto::RexListSnapshot) {
+    fn hear_rex_list(&self, mut list: icebow_proto::RexListSnapshot) {
         self.apply_pending_rex_ops(&mut list);
         if self.rex_list.with_untracked(|cur| cur.as_ref() != Some(&list)) {
             self.rex_list.set(Some(list));
@@ -883,7 +883,7 @@ impl Host {
         }
     }
 
-    fn hear_rex_read(&self, pane: alton_proto::RexPaneSnapshot) {
+    fn hear_rex_read(&self, pane: icebow_proto::RexPaneSnapshot) {
         // Keep the cached list's block metadata in sync with live pane updates so badges in
         // the Rex panel, Glance, and Command Palette reflect status recovery immediately,
         // without notifying `rex_list` subscribers when only terminal output changed.
@@ -991,7 +991,7 @@ impl Host {
         });
     }
 
-    fn hear_rex_started(&self, started: alton_proto::RexStartOutcome) {
+    fn hear_rex_started(&self, started: icebow_proto::RexStartOutcome) {
         self.rex.update(|r| {
             r.starting = false;
             r.start_error = None;
@@ -1001,7 +1001,7 @@ impl Host {
         self.rex_refresh_list(None);
     }
 
-    fn hear_rex_pane_added(&self, added: alton_proto::RexStartOutcome) {
+    fn hear_rex_pane_added(&self, added: icebow_proto::RexStartOutcome) {
         self.rex.update(|r| {
             r.adding_pane = false;
             r.added_seq = r.added_seq.saturating_add(1);
@@ -1010,7 +1010,7 @@ impl Host {
         self.rex_refresh_list(None);
     }
 
-    fn hear_rex_sent(&self, sent: alton_proto::RexSendOutcome) {
+    fn hear_rex_sent(&self, sent: icebow_proto::RexSendOutcome) {
         let host_key = if sent.host_id.is_empty() { sent.host.clone() } else { sent.host_id.clone() };
         let session_id = sent.session_id.clone();
         let block_id = sent.block_id.clone();

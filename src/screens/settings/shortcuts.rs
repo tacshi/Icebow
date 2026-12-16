@@ -294,7 +294,7 @@ pub(crate) fn shortcuts_view(kb: crate::keybindings::Keybindings, plugins: Optio
 
     let tip = view().mb_4().px_1().child(
         label(
-            "Tip: Right-click any card button or toolbar button anywhere in Alton to bind or change its key directly.",
+            "Tip: Right-click any card button or toolbar button anywhere in Icebow to bind or change its key directly.",
             Type::Meta,
         )
         .text_pretty()

@@ -1,0 +1,112 @@
+---
+name: icebow-plugins
+description: 'Author, test, and propose Icebow host plugins (`icebow-plugin.json` + `icebow-plugin/1` stdio JSON-RPC + `"tier": "mcp"` bridges). Use whenever creating or modifying plugins in `~/.icebow/plugins/`, `plugins/`, Stage Canvases (`window.icebow.call`), `/spells`, `@prefix:` context sources, durable schedules, custom providers/quotas, custom file openers, or calling `propose_plugin`.'
+---
+
+# Icebow Plugins
+
+Icebow plugins install once on the host daemon (`icebowd` under `<ICEBOW_HOME>/plugins/<id>/icebow-plugin.json`) and project natively across desktop and mobile over `icebow/2` without shipping executable client bundles.
+
+## Choose the Lightest Tier
+
+1. **`"tier": "declarative"` (Zero Process):**
+   Pure `icebow-plugin.json` + sibling `.md` / `.html` files. Supports `/spells` (`"commands"` with `"prompt"` or `"template"`), static Right Stage Canvases (`"canvases"`), scheduled Markdown session prompts (`"schedules"`), custom ACP agent wrappers (`"providers"`), and Stage/desktop file openers (`"openers"`).
+2. **`"tier": "mcp"` (Stdio MCP Bridge):**
+   Mounts an unmodified stdio MCP server (`"runtime": { "command": [...] }`, or via `icebowd plugin add-mcp <id> -- <cmd...>`) into Icebow's `EffectScope`, OS sandbox, Keychain `secret_env`, and 5-strike circuit breaker, exposing `plugin_<id>__<tool>` to every agent on the host.
+3. **`"tier": "subprocess"` (`icebow-plugin/1` JSON-RPC 2.0 over stdio):**
+   Full host plugin capable of bidirectional Stage RPCs (`window.icebow.call`), `@prefix:` live autocomplete and context injection (`"sources"`), synchronous pre-hooks (`"interceptors"`), durable SQLite `Seq` post-hooks (`"hooks"`), durable cron/interval triggers (`"schedules"` + `triggers.schedule`), timeline cards (`sessions.post_card`), Results Tray links (`sessions.link_item`), loop-guarded session wakes (`sessions.create` / `sessions.send`), and live `AgentQuota` feeds (`providers.report_quota`).
+
+## Manifest Structure (`icebow-plugin.json`)
+
+```json
+{
+  "id": "my-plugin",
+  "name": "My Plugin",
+  "version": "0.1.0",
+  "description": "One-sentence description shown in Settings -> Plugins.",
+  "update": { "github": "owner/repo", "subdir": "plugins/my-plugin" },
+  "tier": "subprocess",
+  "runtime": {
+    "command": ["node", "server.mjs"],
+    "persistent": false,
+    "env": { "LOG_LEVEL": "info" },
+    "secret_env": { "SERVICE_API_KEY": "SERVICE_API_KEY" }
+  },
+  "inject": ["canvas", "tools", "sources", "triggers", "providers", "sessions.read", "sessions.wake", "storage", "secrets"],
+  "permissions": {
+    "network": ["*"],
+    "filesystem": "none",
+    "secrets": ["SERVICE_API_KEY"]
+  },
+  "hooks": ["session.turn.after", "ci.failed"],
+  "interceptors": ["session.turn.before"],
+  "schedules": [{ "id": "heartbeat", "every_secs": 300 }],
+  "canvases": [{ "id": "panel", "title": "My Panel", "file": "ui/panel.html", "focus": "passive", "state": {} }],
+  "openers": [{ "id": "stage-view", "name": "Inspect in My Panel", "canvas": "panel" }],
+  "commands": [{ "name": "my-spell", "description": "Run custom workflow", "hint": "<arg>" }],
+  "sources": [{ "prefix": "myitem", "label": "My Items", "placeholder": "Search items..." }],
+  "config": [{ "key": "project_key", "label": "Project Key", "kind": "string", "default_value": "ENG" }],
+  "secrets": [{ "key": "SERVICE_API_KEY", "label": "Service API Key", "description": "Stored in host OS Keychain" }],
+  "tools": [
+    {
+      "name": "lookup",
+      "description": "Looks up an item.",
+      "read_only": true,
+      "auto_allow": true,
+      "input_schema": { "type": "object", "properties": { "id": { "type": "string" } }, "required": ["id"] }
+    }
+  ]
+}
+```
+
+### Naming & Safety Rules
+
+- **`id` / tool / command / opener / schedule slugs:** `1..=40` chars, starts with `a-z`, uses `a-z0-9-_` (`id` cannot contain `__`, end with `_`, or match reserved names `agent`, `icebow`, `host`, `auto`, `custom`, `plugin`, `data`, `secrets`, `installed`).
+- **`sources[].prefix`:** `2..=24` chars, starts with `a-z`, not `w`, `file`, `session`, `role`, `agent`, `icebow`, `host`. Source item IDs must be `1..=64` ASCII chars (`a-zA-Z0-9-_.:/`).
+- **Sibling assets (`file`, `prompt`):** Must be clean relative paths inside the plugin folder (no `..` or symlinks).
+- **Binary network & sandbox isolation:** `permissions.network` accepts `false`/`[]` (network blocked) or `true`/`["*"]` (unrestricted network); per-host lists are rejected. Plugin subprocesses run with `env_clear()` and cannot access `<ICEBOW_HOME>` (`icebowd.sock`, `state.sqlite*`, `plugins/secrets`), OS Keychain IPC, or user credential dotfiles.
+- **Agent environment allowlist:** `worktree.setup` and `agent.spawn.before` can only inject `PLUGIN_[A-Z0-9_]+` environment keys into host agents.
+- **Secrets & tool policies:** Never hardcode tokens in `icebow-plugin.json` or Canvas state. Declare keys under `secrets` + `permissions.secrets`. `auto_allow` and `read_only` tool flags are honored strictly from the approved `icebow-plugin.json` manifest.
+
+## `icebow-plugin/1` Stdio Protocol
+
+Newline-delimited JSON-RPC 2.0 over `stdin` / `stdout` (`stderr` logs to `host.log` and updates `trouble` in `Settings -> Plugins`).
+
+### Host -> Plugin Requests
+
+- `plugin.initialize` (`{ protocol, pluginId, dataDir, sandboxed, config }`) -> `{ ready: true }`
+- `plugin.call` (`{ method, params, session?, canvas? }`) — invoked by `window.icebow.call(method, params)` from a Stage Canvas
+- `plugin.tool_call` (`{ tool, arguments, session }`) -> `{ text: "..." }` (or structured JSON)
+- `plugin.command` (`{ command, args, session }`) -> `{ prompt: "..." }`
+- `plugin.source_query` (`{ prefix, query, session? }`) -> `{ items: [{ id, title, subtitle?, url? }] }`
+- `plugin.source_resolve` (`{ prefix, id, session }`) -> `{ prepend_context: "...", link?: { title, url?, canvas?, kind_label? } }`
+- `plugin.card_action` (`{ session, card_id, action_id, payload }`) -> `{ ... }`
+- `plugin.intercept` (`{ interceptor, payload }`):
+  - `worktree.setup` -> `{ env?, abort? }`
+  - `worktree.teardown` -> `{ block_reason? }`
+  - `agent.spawn.before` -> `{ env?, append_instructions?, disable_tools? }`
+  - `session.turn.before` -> `{ prepend_context? }`
+  - `permission.classify` -> `{ verdict: "allow" | "ask" | "deny", reason? }`
+- `plugin.hook` (`{ seq, event, session?, payload, at_ms }`) — durable `Seq` post-hook
+- `plugin.trigger` (`{ id, scheduled_ms, fired_ms, payload }`) — durable cron/interval fire
+- `plugin.config_changed` (`{ config }`) & `plugin.shutdown` (`{}`)
+
+### Plugin -> Host Callbacks (gated by `"inject"`)
+
+- Always available: `config.get`
+- `"storage"`: `storage.get`, `storage.set`, `storage.delete`, `storage.list`
+- `"secrets"`: `secrets.get` (`{ key }` must be in `permissions.secrets`)
+- `"canvas"`: `canvas.open`, `canvas.update`, `canvas.read`, `canvas.close`
+- `"tools"`: `tools.register`
+- `"sessions.read"`: `sessions.list`, `sessions.get`
+- `"sessions.wake"`: `sessions.post_card` (set `open_canvas: "<slug>"` on an action to open Stage directly on client), `sessions.link_item`, `sessions.create`, `sessions.send` (rate-limited to 6 wakes/min with turn-bound `origin_plugin` loop suppression)
+- `"triggers"`: `triggers.schedule` (`{ id, every_secs? | cron?, payload? }`), `triggers.cancel`, `triggers.list`
+- `"providers"`: `providers.report_quota` (`{ agent, quota: { windows: [...], credits?: ... } }`)
+
+## Right Stage Canvases (`OFFLINE_CSP`)
+
+Stage Canvases run under strict `connect-src 'none'`. Write self-contained HTML/CSS/JS using Icebow's theme variables (`var(--icebow-bg)`, `var(--icebow-fg)`, `var(--icebow-card)`, `var(--icebow-muted)`, `var(--icebow-muted-fg)`, `var(--icebow-accent)`, `var(--icebow-accent-fg)`, `var(--icebow-border)`), read `window.icebow.state` / `window.icebow.onState(fn)`, and call your backend via `await window.icebow.call(method, params)`.
+
+## Installing via Creator Mode (`propose_plugin`)
+
+Never write directly into `~/.icebow/plugins/`. Instead, build the plugin files in the session workspace (or pass an inline `files` map) and call the `icebow` MCP tool `propose_plugin` (`action: "save"`, `id`, `source_dir` or `files`, `summary`) so the person can review its capabilities and approve installation in one tap.

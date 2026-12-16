@@ -263,22 +263,22 @@ pub(crate) fn masked_secret_field(
 const WORDS: (f32, f32) = (88.0, 280.0);
 
 /// Words the person may change, in a field of several lines called `name`: Save keeps what they
-/// typed and Cancel lets it go; once their words differ from `altons`, Alton's own (none for
-/// words wholly theirs), a button puts Alton's back.
+/// typed and Cancel lets it go; once their words differ from `icebows`, Icebow's own (none for
+/// words wholly theirs), a button puts Icebow's back.
 pub fn kept_words(
     name: SharedString,
     kept: impl Fn() -> SharedString + Copy + 'static,
-    altons: impl Fn() -> SharedString + Copy + 'static,
+    icebows: impl Fn() -> SharedString + Copy + 'static,
     invites: &'static str,
     on_keep: impl Fn(String) + Copy + 'static,
 ) -> View {
-    kept_words_with(name, kept, altons, invites, on_keep, None::<View>)
+    kept_words_with(name, kept, icebows, invites, on_keep, None::<View>)
 }
 
 pub(super) fn kept_words_with<E>(
     name: SharedString,
     kept: impl Fn() -> SharedString + Copy + 'static,
-    altons: impl Fn() -> SharedString + Copy + 'static,
+    icebows: impl Fn() -> SharedString + Copy + 'static,
     invites: &'static str,
     on_keep: impl Fn(String) + Copy + 'static,
     leading: impl IntoChild<E>,
@@ -302,14 +302,14 @@ pub(super) fn kept_words_with<E>(
         .border_color(|| theme().border)
         .focus(|s| s.border_color(|| theme().ring))
         .bg(|| theme().background);
-    let theirs = move || !altons().is_empty() && kept().trim() != altons().trim();
+    let theirs = move || !icebows().is_empty() && kept().trim() != icebows().trim();
     let back = when(
         move || theirs() && !typing.differs(),
         move || {
-            row_button("Use Alton\u{2019}s words", false)
-                .on_press(move || on_keep(altons().to_string()))
+            row_button("Use Icebow\u{2019}s words", false)
+                .on_press(move || on_keep(icebows().to_string()))
                 .nav_focus_in_scope(2, 140, false, move || {
-                    on_keep(altons().to_string());
+                    on_keep(icebows().to_string());
                     true
                 })
         },

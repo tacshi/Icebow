@@ -730,7 +730,7 @@ const SCOPE_BLUR_TINT: f32 = 0.72;
 const SCOPE_BLUR_SIDE_FADE: f32 = 16.0;
 
 /// What a bar names at its middle: a title, and optionally the project it belongs to, whose
-/// prefix (`Alton/`) wears that project's colour (or a Rex server prefix with a Rex mark).
+/// prefix (`Icebow/`) wears that project's colour (or a Rex server prefix with a Rex mark).
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct BarTitle {
     pub project: Option<SharedString>,

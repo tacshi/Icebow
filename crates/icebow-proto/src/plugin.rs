@@ -1,0 +1,476 @@
+use std::collections::BTreeMap;
+
+use serde::{Deserialize, Serialize};
+use serde_json::Value;
+
+const RESERVED_PLUGIN_IDS: &[&str] =
+    &["agent", "icebow", "host", "auto", "custom", "plugin", "data", "secrets", "installed"];
+
+pub const MAX_PLUGIN_CARD_ACTIONS: usize = 3;
+pub const MAX_PLUGIN_LINKS_PER_SESSION: usize = 8;
+pub const MAX_SOURCE_ITEM_ID_LEN: usize = 64;
+
+/// Runtime tier of an installed Icebow plugin.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum PluginTier {
+    /// Zero-process declarative pack (`icebow-plugin.json` + sibling Markdown/HTML assets).
+    #[default]
+    Declarative,
+    /// Managed host subprocess speaking `icebow-plugin/1` JSON-RPC 2.0 over stdio.
+    Subprocess,
+    /// Standard stdio MCP server mounted into Icebow's `EffectScope`, sandbox, and Scorecard.
+    Mcp,
+    /// Unrecognized tier reported by a newer host.
+    #[serde(other)]
+    Unknown,
+}
+
+/// Rolling health, latency percentiles, and circuit-breaker state tracked per plugin by `icebowd`.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PluginScorecard {
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub calls_ok: u64,
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub calls_err: u64,
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub consecutive_errors: u64,
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub restarts: u64,
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub last_latency_ms: u64,
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub p50_latency_ms: u64,
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub p95_latency_ms: u64,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub breaker_open: bool,
+}
+
+/// A composer slash command (`/spell`) contributed by an enabled plugin.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PluginCommandSpec {
+    pub plugin: String,
+    pub name: String,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub description: String,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub hint: String,
+}
+
+/// A composer `@prefix:` context source contributed by an enabled plugin.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PluginSourceSpec {
+    pub plugin: String,
+    pub prefix: String,
+    pub label: String,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub placeholder: String,
+}
+
+/// One searchable item returned by `Call::QueryPluginSource` for `@<prefix>:<query>`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PluginSourceItem {
+    pub plugin: String,
+    pub prefix: String,
+    pub id: String,
+    pub title: String,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub subtitle: String,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub url: String,
+}
+
+/// Control type for auto-rendered plugin settings in `Settings → Plugins`.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum PluginConfigKind {
+    #[default]
+    String,
+    Boolean,
+    Select,
+    #[serde(other)]
+    Unknown,
+}
+
+/// One selectable option in a `PluginConfigKind::Select` plugin setting.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PluginConfigChoice {
+    pub value: String,
+    pub name: String,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub about: String,
+}
+
+/// One schema field declared under `"config"` in `icebow-plugin.json`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PluginConfigField {
+    pub key: String,
+    pub label: String,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub description: String,
+    #[serde(default)]
+    pub kind: PluginConfigKind,
+    #[serde(default)]
+    pub default_value: Value,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub options: Vec<PluginConfigChoice>,
+}
+
+/// Write-only secret status reported to clients (secret values never cross `icebow/2` back to UI).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PluginSecretStatus {
+    pub key: String,
+    pub label: String,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub description: String,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub configured: bool,
+}
+
+/// Semantic visual tone of an `Item::PluginCard` in the session timeline.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum PluginCardTone {
+    #[default]
+    Neutral,
+    Info,
+    Success,
+    Warning,
+    Danger,
+    #[serde(other)]
+    Unknown,
+}
+
+/// One interactive button (up to 3) on an `Item::PluginCard`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PluginCardAction {
+    pub id: String,
+    pub label: String,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub primary: bool,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub open_canvas: String,
+}
+
+/// Bounded external/canvas link attached to a session's Results Tray by a plugin.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PluginLink {
+    pub plugin: String,
+    pub id: String,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub kind_label: String,
+    pub title: String,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub url: String,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub canvas: String,
+}
+
+/// Summary of an active durable schedule (`cron` or `every_secs`) owned by a plugin.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PluginScheduleSummary {
+    pub id: String,
+    pub cadence: String,
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub next_run_ms: u64,
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub last_run_ms: u64,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub last_status: String,
+}
+
+/// Custom file/diff opener contributed by an enabled plugin (`Call::OpenIn`).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PluginOpenerSpec {
+    pub plugin: String,
+    pub id: String,
+    pub name: String,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub canvas: String,
+}
+
+/// Action requested by an agent via `propose_plugin` Creator Mode.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum PluginProposalAction {
+    #[default]
+    Save,
+    Delete,
+    #[serde(other)]
+    Unknown,
+}
+
+/// Agent-authored plugin installation, update, or removal proposal gated behind one-tap approval.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PluginProposal {
+    #[serde(default)]
+    pub action: PluginProposalAction,
+    pub id: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub source_dir: Option<String>,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub files: BTreeMap<String, String>,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub summary: String,
+}
+
+/// Catalog entry for a first-party plugin bundled inside `icebowd` that can be installed in one tap.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct BuiltInPlugin {
+    pub id: String,
+    pub name: String,
+    pub version: String,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub description: String,
+    #[serde(default)]
+    pub tier: PluginTier,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub commands: Vec<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub sources: Vec<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub canvases: Vec<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub tools: Vec<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub schedules: Vec<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub secrets: Vec<String>,
+}
+
+/// Origin kind of an installed plugin, used for provenance and update checks.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum PluginSourceKind {
+    BuiltIn,
+    LocalDir,
+    GitHub,
+    RemoteUrl,
+    #[default]
+    Custom,
+    Mcp,
+    #[serde(other)]
+    Unknown,
+}
+
+/// Where an installed plugin came from and how it checks for updates.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PluginSourceInfo {
+    #[serde(default)]
+    pub kind: PluginSourceKind,
+    /// Human-readable origin label: local path, `owner/repo`, or release manifest URL.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub location: String,
+}
+
+/// Pending update information attached to an installed plugin.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PluginUpdateStatus {
+    pub available_version: String,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub modified_locally: bool,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub notes: String,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub url: String,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub can_apply: bool,
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub checked_at_ms: u64,
+}
+
+/// Staged preview of a pending plugin update with capability/permission diffs pinned to a content
+/// hash for TOCTOU-safe confirmation.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PluginUpdatePreview {
+    pub plugin: String,
+    pub name: String,
+    pub current_version: String,
+    pub next_version: String,
+    pub tier: PluginTier,
+    pub staged_hash: String,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub notes: String,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub url: String,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub warnings: Vec<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub files: Vec<String>,
+}
+
+/// Host-reported status and contributions of one installed plugin.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PluginSummary {
+    pub id: String,
+    pub name: String,
+    pub version: String,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub description: String,
+    #[serde(default)]
+    pub tier: PluginTier,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub built_in: bool,
+    #[serde(default)]
+    pub source: PluginSourceInfo,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub update: Option<PluginUpdateStatus>,
+    pub enabled: bool,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub running: bool,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub sandboxed: bool,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub inject: Vec<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub tools: Vec<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub canvases: Vec<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub hooks: Vec<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub interceptors: Vec<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub commands: Vec<PluginCommandSpec>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub sources: Vec<PluginSourceSpec>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub config_schema: Vec<PluginConfigField>,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub config_values: BTreeMap<String, Value>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub secrets: Vec<PluginSecretStatus>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub schedules: Vec<PluginScheduleSummary>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub openers: Vec<PluginOpenerSpec>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub providers: Vec<String>,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub trouble: String,
+    #[serde(default)]
+    pub scorecard: PluginScorecard,
+}
+
+/// An MCP tool registered by an enabled plugin into Icebow's `icebow` MCP server.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PluginToolSpec {
+    pub plugin: String,
+    pub name: String,
+    pub mcp_name: String,
+    pub description: String,
+    #[serde(default = "default_object_schema")]
+    pub input_schema: Value,
+    #[serde(default)]
+    pub read_only: bool,
+    #[serde(default)]
+    pub auto_allow: bool,
+}
+
+fn default_object_schema() -> Value {
+    serde_json::json!({ "type": "object", "properties": {} })
+}
+
+fn is_zero(value: &u64) -> bool {
+    *value == 0
+}
+
+fn valid_lower_slug(value: &str, max_len: usize) -> bool {
+    let bytes = value.as_bytes();
+    !bytes.is_empty()
+        && bytes.len() <= max_len
+        && bytes[0].is_ascii_lowercase()
+        && bytes.iter().all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || *b == b'-' || *b == b'_')
+}
+
+fn has_unambiguous_plugin_boundary(id: &str) -> bool {
+    !id.contains("__") && !id.ends_with('_') && !RESERVED_PLUGIN_IDS.contains(&id)
+}
+
+fn valid_source_id_byte(b: u8) -> bool {
+    b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b'.' | b'/' | b':')
+}
+
+/// Validates a plugin identifier (`1..=40` chars, starts with `a-z`, uses `a-z0-9-_`, no `__` or
+/// trailing `_`, and not a reserved Icebow producer/storage directory).
+pub fn valid_plugin_id(id: &str) -> bool {
+    valid_lower_slug(id, 40) && has_unambiguous_plugin_boundary(id)
+}
+
+/// Validates a plugin-local tool name (`1..=40` chars, starts with `a-z`, uses `a-z0-9-_`).
+pub fn valid_plugin_tool_name(name: &str) -> bool {
+    valid_lower_slug(name, 40)
+}
+
+/// Validates a `@prefix:<id>` context source item identifier (`1..=64` ASCII chars, starts and ends
+/// with an ASCII alphanumeric, and avoids Markdown/URI delimiter characters).
+pub fn valid_source_item_id(id: &str) -> bool {
+    let bytes = id.as_bytes();
+    !bytes.is_empty()
+        && bytes.len() <= MAX_SOURCE_ITEM_ID_LEN
+        && bytes[0].is_ascii_alphanumeric()
+        && bytes[bytes.len() - 1].is_ascii_alphanumeric()
+        && !id.contains("..")
+        && bytes.iter().copied().all(valid_source_id_byte)
+}
+
+/// Encodes `(plugin, tool)` as the unambiguous MCP tool name `plugin_<plugin>__<tool>` (`<= 64` chars).
+pub fn encode_plugin_tool_name(plugin: &str, tool: &str) -> Option<String> {
+    if !valid_plugin_id(plugin) || !valid_plugin_tool_name(tool) {
+        return None;
+    }
+    let mcp_name = format!("plugin_{plugin}__{tool}");
+    (mcp_name.len() <= 64).then_some(mcp_name)
+}
+
+/// Decodes an MCP tool name `plugin_<plugin>__<tool>` back into `(plugin, tool)`.
+pub fn decode_plugin_tool_name(mcp_name: &str) -> Option<(&str, &str)> {
+    if mcp_name.len() > 64 {
+        return None;
+    }
+    let rest = mcp_name.strip_prefix("plugin_")?;
+    let (plugin, tool) = rest.split_once("__")?;
+    (valid_plugin_id(plugin) && valid_plugin_tool_name(tool)).then_some((plugin, tool))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn plugin_id_and_tool_validation() {
+        assert!(valid_plugin_id("preview-tunnel"));
+        assert!(valid_plugin_id("sqlite_viewer"));
+        assert!(!valid_plugin_id("agent"));
+        assert!(!valid_plugin_id("icebow"));
+        assert!(!valid_plugin_id("data"));
+        assert!(!valid_plugin_id("secrets"));
+        assert!(!valid_plugin_id("installed"));
+        assert!(!valid_plugin_id("bad__id"));
+        assert!(!valid_plugin_id("trailing_"));
+        assert!(!valid_plugin_id("1starts-digit"));
+        assert!(!valid_plugin_id("UpperCase"));
+
+        let encoded = encode_plugin_tool_name("preview-tunnel", "open_url").unwrap();
+        assert_eq!(encoded, "plugin_preview-tunnel__open_url");
+        assert_eq!(decode_plugin_tool_name(&encoded), Some(("preview-tunnel", "open_url")));
+        assert_eq!(decode_plugin_tool_name("start_session"), None);
+        assert_eq!(decode_plugin_tool_name("plugin_agent__open"), None);
+        assert_eq!(decode_plugin_tool_name("plugin_trailing___open"), None);
+
+        assert!(valid_source_item_id("ENG-412"));
+        assert!(valid_source_item_id("docs/auth-v2"));
+        assert!(!valid_source_item_id("a)b"));
+        assert!(!valid_source_item_id("a[b]"));
+        assert!(!valid_source_item_id("../secret"));
+        assert!(!valid_source_item_id(""));
+
+        let tier: PluginTier = serde_json::from_str("\"wasm_future\"").unwrap();
+        assert_eq!(tier, PluginTier::Unknown);
+        let kind: PluginConfigKind = serde_json::from_str("\"slider\"").unwrap();
+        assert_eq!(kind, PluginConfigKind::Unknown);
+        let tone: PluginCardTone = serde_json::from_str("\"purple\"").unwrap();
+        assert_eq!(tone, PluginCardTone::Unknown);
+    }
+}

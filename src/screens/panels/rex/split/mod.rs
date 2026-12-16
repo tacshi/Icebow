@@ -12,7 +12,7 @@ use std::{
     rc::Rc,
 };
 
-use alton_proto::{RexAddMode, RexSplitDirection, clean_rex_pwd};
+use icebow_proto::{RexAddMode, RexSplitDirection, clean_rex_pwd};
 use nsh_base::{TerminalApi, TerminalEvent, theme};
 use nsh_core::{keymap::When, platform::Lifecycle, prelude::*};
 
@@ -23,7 +23,7 @@ use self::chrome::{PaneHeaderActions, pane_actions_view};
 pub(super) use self::chrome::{empty_state_with_action, rex_fit_chip};
 use super::{
     DEFAULT_READ_LINES, DropTarget, Open, PaneSlot, RexRowState, RexTarget, RexWindowView, SplitDivider,
-    compute_window_slots, continue_in_alton, hit_test_drop_target, layout::Rect,
+    compute_window_slots, continue_in_icebow, hit_test_drop_target, layout::Rect,
 };
 pub(super) use crate::ui::pane_stage::{SPLIT_GUTTER, StageDragLock, pane_head_height};
 use crate::{
@@ -954,7 +954,7 @@ fn rex_split_pane(
                 on_continue: Rc::new(move || {
                     let target = stage_slot.with_untracked(|s| s.slot.pane.target.clone());
                     let snap = snapshot_memo.get_untracked();
-                    continue_in_alton(desk, host, open, &target, snap.as_ref());
+                    continue_in_icebow(desk, host, open, &target, snap.as_ref());
                 }),
                 on_reconnect: Rc::new(move || {
                     let target = stage_slot.with_untracked(|s| s.slot.pane.target.clone());

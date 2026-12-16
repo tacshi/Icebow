@@ -1,6 +1,6 @@
 use std::path::PathBuf;
 
-use alton_proto::TerminalId;
+use icebow_proto::TerminalId;
 
 pub(crate) const LOCAL_TERMINAL_PREFIX: &str = "local-";
 
@@ -32,7 +32,7 @@ mod desktop {
         time::Duration,
     };
 
-    use alton_proto::{Cells, Shell, TerminalId};
+    use icebow_proto::{Cells, Shell, TerminalId};
     use portable_pty::{Child, ChildKiller, CommandBuilder, MasterPty, PtySize, native_pty_system};
     use tokio::sync::mpsc::UnboundedSender;
 
@@ -106,9 +106,7 @@ mod desktop {
     }
 
     fn found(name: &str) -> Option<PathBuf> {
-        std::env::split_paths(&std::env::var_os("PATH")?)
-            .map(|folder| folder.join(name))
-            .find(|path| path.is_file())
+        std::env::split_paths(&std::env::var_os("PATH")?).map(|folder| folder.join(name)).find(|path| path.is_file())
     }
 
     fn program() -> (PathBuf, Vec<&'static str>) {
@@ -163,7 +161,7 @@ mod desktop {
             size: Cells,
         ) -> Result<Shell, String> {
             if held(&self.all).len() >= MOST_LOCAL {
-                return Err(format!("Alton already has {MOST_LOCAL} local shells open. Close one first."));
+                return Err(format!("Icebow already has {MOST_LOCAL} local shells open. Close one first."));
             }
             let size = if size.usable() { size } else { Cells { cols: 80, rows: 24 } };
             let dir = resolve_folder(folder);
@@ -175,7 +173,7 @@ mod desktop {
             command.cwd(&dir);
             command.env("TERM", "xterm-256color");
             command.env("COLORTERM", "truecolor");
-            command.env("TERM_PROGRAM", "Alton");
+            command.env("TERM_PROGRAM", "Icebow");
             let child = pair
                 .slave
                 .spawn_command(command)
@@ -185,10 +183,8 @@ mod desktop {
                 .master
                 .try_clone_reader()
                 .map_err(|why| format!("Could not read local terminal output: {why}."))?;
-            let writer = pair
-                .master
-                .take_writer()
-                .map_err(|why| format!("Could not open local terminal input: {why}."))?;
+            let writer =
+                pair.master.take_writer().map_err(|why| format!("Could not open local terminal input: {why}."))?;
             let id = TerminalId(format!("{LOCAL_TERMINAL_PREFIX}{}", self.next.fetch_add(1, Ordering::Relaxed)));
             let (input_tx, input_rx) = mpsc::channel();
             std::thread::Builder::new()
@@ -208,9 +204,8 @@ mod desktop {
             let reader_pty = pty.clone();
             let reader_events = self.events.clone();
             let reader_id = id.clone();
-            if let Err(why) = std::thread::Builder::new()
-                .name(format!("local terminal {} output", id.0))
-                .spawn(move || {
+            if let Err(why) =
+                std::thread::Builder::new().name(format!("local terminal {} output", id.0)).spawn(move || {
                     read_output(reader, &reader_id, &reader_pty, &reader_events);
                     drop(read_done_tx);
                 })
@@ -336,9 +331,9 @@ mod desktop {
             let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
             let locals = LocalTerminals::new(tx);
             let (program, args): (&Path, &[&str]) = if cfg!(windows) {
-                (Path::new("cmd.exe"), &["/C", "echo alton-local-ok"])
+                (Path::new("cmd.exe"), &["/C", "echo icebow-local-ok"])
             } else {
-                (Path::new("/bin/sh"), &["-c", "echo alton-local-ok"])
+                (Path::new("/bin/sh"), &["-c", "echo icebow-local-ok"])
             };
             let shell = locals.open_command(program, args, None, Cells { cols: 80, rows: 24 }).unwrap();
             assert!(super::super::is_local_terminal_id(&shell.id));
@@ -355,7 +350,7 @@ mod desktop {
                 }
             }
             let text = String::from_utf8_lossy(&collected);
-            assert!(text.contains("alton-local-ok"), "expected output to contain marker, got: {text:?}");
+            assert!(text.contains("icebow-local-ok"), "expected output to contain marker, got: {text:?}");
             assert!(exited, "expected local pty to emit Exited event");
         }
 
@@ -400,7 +395,7 @@ mod desktop {
 mod mobile {
     use std::{path::PathBuf, sync::Arc};
 
-    use alton_proto::{Cells, Shell, TerminalId};
+    use icebow_proto::{Cells, Shell, TerminalId};
     use tokio::sync::mpsc::UnboundedSender;
 
     use super::LocalEvent;
@@ -441,9 +436,5 @@ pub(crate) fn preferred_local_folder(
     session_project_paths: &[String],
     chosen_project_paths: &[String],
 ) -> Option<PathBuf> {
-    session_project_paths
-        .iter()
-        .chain(chosen_project_paths.iter())
-        .map(PathBuf::from)
-        .find(|path| path.is_dir())
+    session_project_paths.iter().chain(chosen_project_paths.iter()).map(PathBuf::from).find(|path| path.is_dir())
 }

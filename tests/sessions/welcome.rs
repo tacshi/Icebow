@@ -52,7 +52,7 @@ fn welcome_walks_through_all_steps_and_imports_sessions() -> Result<(), String> 
         "Fix the flaky tide test",
         "Why does the tide test flake?",
     );
-    let _history_env = Told::that(&[("ALTON_AGENT_HISTORY", apps.as_os_str())]);
+    let _history_env = Told::that(&[("ICEBOW_AGENT_HISTORY", apps.as_os_str())]);
     let _host = bench.host(5);
     let mut app = bench.mac(1100.0);
     app.wait_for("Your agents")?;
@@ -81,7 +81,7 @@ fn settings_import_brings_in_sessions_inline_without_adding_hidden_repos() -> Re
     std::fs::create_dir_all(&hidden).unwrap();
     write_claude_session(&apps, "-tide", "t1", &project, "Fix the flaky tide test", "Why does the tide test flake?");
     write_claude_session(&apps, "-scratch", "t2", &hidden, "Inspect worktree", "Check generated worktree");
-    let _history_env = Told::that(&[("ALTON_AGENT_HISTORY", apps.as_os_str())]);
+    let _history_env = Told::that(&[("ICEBOW_AGENT_HISTORY", apps.as_os_str())]);
     let _host = bench.host(5);
     let mut app = bench.mac(PANES);
     app.wait_for("Nothing here yet")?;

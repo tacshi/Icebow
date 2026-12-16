@@ -17,8 +17,8 @@
       gap: 12px;
     }
     .card {
-      background: var(--alton-card);
-      border: 1px solid var(--alton-border);
+      background: var(--icebow-card);
+      border: 1px solid var(--icebow-border);
       border-radius: 10px;
       padding: 12px;
       display: flex;
@@ -40,9 +40,9 @@
       flex-wrap: wrap;
     }
     input, select {
-      background: var(--alton-bg);
-      color: var(--alton-fg);
-      border: 1px solid var(--alton-border);
+      background: var(--icebow-bg);
+      color: var(--icebow-fg);
+      border: 1px solid var(--icebow-border);
       border-radius: 7px;
       height: 34px;
       padding: 0 10px;
@@ -59,15 +59,15 @@
     }
     input:focus, select:focus {
       outline: none;
-      border-color: var(--alton-accent);
+      border-color: var(--icebow-accent);
     }
     input:disabled, select:disabled {
       opacity: 0.55;
       cursor: not-allowed;
     }
     select option {
-      background: var(--alton-card);
-      color: var(--alton-fg);
+      background: var(--icebow-card);
+      color: var(--icebow-fg);
     }
     .select-wrap {
       position: relative;
@@ -84,15 +84,15 @@
       right: 9px;
       width: 12px;
       height: 12px;
-      color: var(--alton-muted-fg);
+      color: var(--icebow-muted-fg);
       pointer-events: none;
     }
     .select-wrap select:disabled + svg {
       opacity: 0.55;
     }
     button {
-      background: var(--alton-accent);
-      color: var(--alton-accent-fg);
+      background: var(--icebow-accent);
+      color: var(--icebow-accent-fg);
       border: 1px solid transparent;
       border-radius: 7px;
       height: 34px;
@@ -114,7 +114,7 @@
       opacity: 0.9;
     }
     button:focus-visible {
-      outline: 2px solid var(--alton-accent);
+      outline: 2px solid var(--icebow-accent);
       outline-offset: 1px;
     }
     button:disabled {
@@ -122,9 +122,9 @@
       cursor: not-allowed;
     }
     button.ghost {
-      background: var(--alton-muted);
-      color: var(--alton-fg);
-      border-color: var(--alton-border);
+      background: var(--icebow-muted);
+      color: var(--icebow-fg);
+      border-color: var(--icebow-border);
       height: 28px;
       padding: 0 9px;
       font-size: 11.5px;
@@ -137,8 +137,8 @@
       min-width: 0;
     }
     .issue {
-      background: var(--alton-card);
-      border: 1px solid var(--alton-border);
+      background: var(--icebow-card);
+      border: 1px solid var(--icebow-border);
       border-radius: 9px;
       padding: 10px 12px;
       display: flex;
@@ -184,15 +184,15 @@
       font-weight: 600;
       padding: 2px 7px;
       border-radius: 999px;
-      background: var(--alton-muted);
-      color: var(--alton-fg);
-      border: 1px solid var(--alton-border);
+      background: var(--icebow-muted);
+      color: var(--icebow-fg);
+      border: 1px solid var(--icebow-border);
       white-space: nowrap;
       flex-shrink: 0;
     }
     .meta {
       font-size: 11.5px;
-      color: var(--alton-muted-fg);
+      color: var(--icebow-muted-fg);
       min-width: 0;
       overflow-wrap: anywhere;
       word-break: break-word;
@@ -200,7 +200,7 @@
     .notice {
       font-size: 12px;
       line-height: 1.45;
-      color: var(--alton-muted-fg);
+      color: var(--icebow-muted-fg);
       overflow-wrap: anywhere;
       word-break: break-word;
     }
@@ -259,7 +259,7 @@
       refreshBtn.disabled = true;
       try {
         showNotice('', false);
-        await window.alton.call('list', {});
+        await window.icebow.call('list', {});
       } catch (err) {
         showNotice(err?.message || String(err), true);
       } finally {
@@ -273,12 +273,12 @@
       createBtn.disabled = true;
       try {
         showNotice('', false);
-        await window.alton.call('create_issue', { title, priority: prioEl.value });
+        await window.icebow.call('create_issue', { title, priority: prioEl.value });
         titleEl.value = '';
       } catch (err) {
         showNotice(err?.message || String(err), true);
       } finally {
-        createBtn.disabled = window.alton.state?.mode === 'unconfigured';
+        createBtn.disabled = window.icebow.state?.mode === 'unconfigured';
       }
     };
 
@@ -337,7 +337,7 @@
             b.disabled = true;
             try {
               showNotice('', false);
-              await window.alton.call('set_state', { id: issue.id, state: nextState });
+              await window.icebow.call('set_state', { id: issue.id, state: nextState });
             } catch (err) {
               showNotice(err?.message || String(err), true);
             } finally {
@@ -360,10 +360,10 @@
       }
     }
 
-    render(window.alton.state);
-    window.alton.onState(render);
-    if (!window.alton.state?.issues?.length) {
-      window.alton.call('list', {}).catch(() => {});
+    render(window.icebow.state);
+    window.icebow.onState(render);
+    if (!window.icebow.state?.issues?.length) {
+      window.icebow.call('list', {}).catch(() => {});
     }
   </script>
 </body>

@@ -3,7 +3,7 @@
 
 use std::time::Duration;
 
-use alton_proto::session_error::{AgentError, AgentErrorKind, parse_stopped_error};
+use icebow_proto::session_error::{AgentError, AgentErrorKind, parse_stopped_error};
 use nsh_base::theme;
 use nsh_core::{element::IntoChild, prelude::*};
 
@@ -380,7 +380,7 @@ pub(super) fn stopped_error_strip<A>(
 }
 
 /// Inline attention card shown under the live feed when a running turn has gone unusually quiet
-/// (silent command/tool or unacknowledged user steer) before Alton automatically stops and retries it.
+/// (silent command/tool or unacknowledged user steer) before Icebow automatically stops and retries it.
 pub(super) fn stall_warning_strip<A>(
     title: impl IntoReactive<SharedString>,
     badge: impl IntoReactive<SharedString>,
@@ -439,7 +439,7 @@ pub(super) fn stall_warning_strip<A>(
 
 #[cfg(test)]
 mod tests {
-    use alton_proto::session_error::parse_executor_error;
+    use icebow_proto::session_error::parse_executor_error;
     use nsh_core::platform::Os;
     use nsh_engine::{EngineConfig, Root};
     use nsh_testing::Headless;
@@ -469,7 +469,7 @@ mod tests {
             let why = move || match mode.get() {
                 0 => SharedString::from("Stopped by you."),
                 1 => SharedString::from(
-                    "Couldn\u{2019}t reach Antigravity (Service Unavailable). Check your VPN or network connection, then try again. Alton retries in a moment (1 of 2).",
+                    "Couldn\u{2019}t reach Antigravity (Service Unavailable). Check your VPN or network connection, then try again. Icebow retries in a moment (1 of 2).",
                 ),
                 _ => SharedString::from(VPN_DOWN_RAW),
             };
@@ -557,7 +557,7 @@ mod tests {
         app.press("id:mode-retrying").unwrap();
         app.wait_for("Couldn\u{2019}t reach Antigravity").unwrap();
         assert!(app.screen().matches("Service Unavailable").unwrap());
-        assert!(app.screen().matches("text:/Alton retries in a moment/").unwrap());
+        assert!(app.screen().matches("text:/Icebow retries in a moment/").unwrap());
         assert_eq!(app.screen().count("id:error-details-toggle").unwrap(), 0);
 
         app.press("id:mode-raw").unwrap();
@@ -592,7 +592,7 @@ mod tests {
                 .child(stall_warning_strip(
                     "Turn has gone quiet",
                     "Quiet 5m",
-                    "No progress on \u{201c}Run single hung CI test\u{201d}. Alton retries in 5m.",
+                    "No progress on \u{201c}Run single hung CI test\u{201d}. Icebow retries in 5m.",
                     actions,
                 ))
                 .child(when(move || retried.get(), || label("Retried", Type::Step).test_id("retried-flag")))

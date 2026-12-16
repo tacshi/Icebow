@@ -1,7 +1,7 @@
 use std::time::Duration;
 
-use alton_client::{Client, Update};
-use alton_proto::{Call, Simulator, SimulatorButton, SimulatorId, SimulatorPicture, Spot, Touch};
+use icebow_client::{Client, Update};
+use icebow_proto::{Call, Simulator, SimulatorButton, SimulatorId, SimulatorPicture, Spot, Touch};
 use nsh_core::prelude::*;
 
 const AGAIN: Duration = Duration::from_millis(400);
@@ -294,7 +294,7 @@ impl Simulators {
 
 #[cfg(test)]
 mod tests {
-    use alton_proto::{Bytes, System};
+    use icebow_proto::{Bytes, System};
 
     use super::*;
 

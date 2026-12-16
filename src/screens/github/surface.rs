@@ -1,6 +1,6 @@
 //! Pull request / issue detail view registered as a built-in [`Surface`] inside the Right Stage.
 
-use alton_proto::{GitHubDetail, GitHubKind};
+use icebow_proto::{GitHubDetail, GitHubKind};
 use nsh_base::theme;
 use nsh_core::prelude::*;
 

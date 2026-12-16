@@ -3,7 +3,7 @@
 
 use std::rc::Rc;
 
-use alton_proto::{AGENT_AUTO, AGENT_CUSTOM, AgentOffer, AgentOption, AgentSource, Call, Fetched, HostSettings};
+use icebow_proto::{AGENT_AUTO, AGENT_CUSTOM, AgentOffer, AgentOption, AgentSource, Call, Fetched, HostSettings};
 use nsh_base::theme;
 use nsh_core::{element::IntoChild, prelude::*};
 
@@ -149,7 +149,7 @@ fn agent_says(agent: &AgentOffer) -> String {
         }
         return match agent.source {
             AgentSource::Global => "Not found on PATH".to_owned(),
-            AgentSource::Managed => "Alton\u{2019}s copy not installed".to_owned(),
+            AgentSource::Managed => "Icebow\u{2019}s copy not installed".to_owned(),
             AgentSource::Custom if agent.custom_path.trim().is_empty() => "No custom path set".to_owned(),
             AgentSource::Custom => "Custom path not found".to_owned(),
             AgentSource::Auto => "Not installed".to_owned(),
@@ -168,8 +168,8 @@ fn agent_says(agent: &AgentOffer) -> String {
         AgentSource::Global => "Your own install".to_owned(),
         AgentSource::Custom => "Custom path".to_owned(),
         AgentSource::Managed | AgentSource::Auto => match (agent.version.is_empty(), agent.latest.is_empty()) {
-            (false, false) => format!("Alton\u{2019}s own copy, {} is out", agent.latest),
-            (false, true) => "Alton\u{2019}s own copy".to_owned(),
+            (false, false) => format!("Icebow\u{2019}s own copy, {} is out", agent.latest),
+            (false, true) => "Icebow\u{2019}s own copy".to_owned(),
             (true, _) => "Your own install".to_owned(),
         },
     };
@@ -180,7 +180,7 @@ pub(super) fn agent(desk: Desk, open: Open) -> impl IntoElement {
     per_computer(desk, open, |host, open| agent_on(host, open).into_element())
 }
 
-/// Runs a way an agent signs in, in Alton's terminal, out from Settings, which stands over it.
+/// Runs a way an agent signs in, in Icebow's terminal, out from Settings, which stands over it.
 pub(super) fn sign_in(host: Host, open: Open, agent: &str, way: &str) {
     match host.connected() {
         true => host.shells().sign_in(agent.to_owned(), way.to_owned()),
@@ -198,7 +198,7 @@ fn agent_on(host: Host, open: Open) -> impl IntoElement {
         move || {
             note(move || {
                 SharedString::from(format!(
-                    "No agent would start on {} now. Until one is installed, Alton only says back what it heard.",
+                    "No agent would start on {} now. Until one is installed, Icebow only says back what it heard.",
                     called(host)
                 ))
             })
@@ -378,19 +378,19 @@ fn agent_on(host: Host, open: Open) -> impl IntoElement {
                     Pick {
                         key: "true".into(),
                         name: "Your own install".into(),
-                        about: "Use your globally installed agent on PATH first, falling back to Alton\u{2019}s copy."
+                        about: "Use your globally installed agent on PATH first, falling back to Icebow\u{2019}s copy."
                             .into(),
                     },
                     Pick {
                         key: "false".into(),
-                        name: "Alton\u{2019}s copy".into(),
-                        about: "Use Alton\u{2019}s managed copy first, falling back to your global install.".into(),
+                        name: "Icebow\u{2019}s copy".into(),
+                        about: "Use Icebow\u{2019}s managed copy first, falling back to your global install.".into(),
                     },
                 ]
             };
             setting(
                 "Install priority",
-                "When an agent is installed both globally on PATH and by Alton, choose which copy Automatic uses first.",
+                "When an agent is installed both globally on PATH and by Icebow, choose which copy Automatic uses first.",
                 pick(
                     PickStyle::Standard,
                     || "Install priority".into(),
@@ -464,11 +464,11 @@ pub(super) fn unheard(agent: &str, asking: bool, why: &str) -> String {
     }
     if !why.is_empty() {
         let why = why.trim_end_matches('.');
-        return format!("{agent} did not say what it lets you choose: {why}. Alton asks again when this page opens.");
+        return format!("{agent} did not say what it lets you choose: {why}. Icebow asks again when this page opens.");
     }
     format!(
-        "What {agent} lets you choose, such as its model and how much it asks before it acts, shows here once Alton \
-         has heard from it. Alton asks it when this page opens."
+        "What {agent} lets you choose, such as its model and how much it asks before it acts, shows here once Icebow \
+         has heard from it. Icebow asks it when this page opens."
     )
 }
 
@@ -596,14 +596,14 @@ fn agent_body(host: Host, open: Open, key: SharedString, changes: bool) -> impl 
         move || {
             let about = move || {
                 SharedString::from(match offer().unwrap_or_default().signed_in {
-                    Some(true) => "Signing in again can switch its account. It runs in Alton\u{2019}s terminal.",
-                    _ => "Its own sign-in runs in Alton\u{2019}s terminal, so you can finish it from a phone.",
+                    Some(true) => "Signing in again can switch its account. It runs in Icebow\u{2019}s terminal.",
+                    _ => "Its own sign-in runs in Icebow\u{2019}s terminal, so you can finish it from a phone.",
                 })
             };
             let buttons =
                 each(
                     ways,
-                    |way: &alton_proto::SignIn| way.id.clone(),
+                    |way: &icebow_proto::SignIn| way.id.clone(),
                     move |way, _| {
                         let (id, name) = way.with_untracked(|way| (way.id.clone(), way.name.clone()));
                         let id_nav = id.clone();
@@ -650,11 +650,11 @@ fn agent_body(host: Host, open: Open, key: SharedString, changes: bool) -> impl 
             let auto_about = if s.prefers_global_agents() {
                 "Follows install priority (your own install first)."
             } else {
-                "Follows install priority (Alton\u{2019}s copy first)."
+                "Follows install priority (Icebow\u{2019}s copy first)."
             };
             let global_about = if agent.global_found && !agent.global_path.is_empty() {
                 if agent.needs_adapter && agent.version.is_empty() {
-                    format!("Uses {} (needs Alton\u{2019}s {} adapter).", agent.global_path, agent.id)
+                    format!("Uses {} (needs Icebow\u{2019}s {} adapter).", agent.global_path, agent.id)
                 } else {
                     format!("Uses {}", agent.global_path)
                 }
@@ -664,9 +664,9 @@ fn agent_body(host: Host, open: Open, key: SharedString, changes: bool) -> impl 
                 "Not currently found on PATH.".to_owned()
             };
             let managed_about = if !agent.version.is_empty() {
-                format!("Version {}, managed by Alton.", agent.version)
+                format!("Version {}, managed by Icebow.", agent.version)
             } else {
-                "Not installed yet. Install Alton\u{2019}s copy below.".to_owned()
+                "Not installed yet. Install Icebow\u{2019}s copy below.".to_owned()
             };
             vec![
                 Pick { key: AgentSource::Auto.as_str().into(), name: "Automatic".into(), about: auto_about.into() },
@@ -677,7 +677,7 @@ fn agent_body(host: Host, open: Open, key: SharedString, changes: bool) -> impl 
                 },
                 Pick {
                     key: AgentSource::Managed.as_str().into(),
-                    name: "Alton\u{2019}s copy".into(),
+                    name: "Icebow\u{2019}s copy".into(),
                     about: managed_about.into(),
                 },
                 Pick {
@@ -692,7 +692,7 @@ fn agent_body(host: Host, open: Open, key: SharedString, changes: bool) -> impl 
             if !agent.active_path.is_empty() {
                 let kind = match effective_source(&agent) {
                     AgentSource::Global => "Using your own install",
-                    AgentSource::Managed => "Using Alton\u{2019}s copy",
+                    AgentSource::Managed => "Using Icebow\u{2019}s copy",
                     AgentSource::Custom => "Using custom path",
                     AgentSource::Auto => "Active binary",
                 };
@@ -705,12 +705,12 @@ fn agent_body(host: Host, open: Open, key: SharedString, changes: bool) -> impl 
                 };
                 if !found_path.is_empty() {
                     SharedString::from(format!(
-                        "Found {found_path}. Install Alton\u{2019}s {} adapter below to run it.",
+                        "Found {found_path}. Install Icebow\u{2019}s {} adapter below to run it.",
                         agent.id
                     ))
                 } else {
                     SharedString::from(format!(
-                        "Install Alton\u{2019}s {} adapter below to run your own install.",
+                        "Install Icebow\u{2019}s {} adapter below to run your own install.",
                         agent.id
                     ))
                 }
@@ -722,9 +722,9 @@ fn agent_body(host: Host, open: Open, key: SharedString, changes: bool) -> impl 
             } else if agent.source == AgentSource::Global {
                 SharedString::from("Not found on PATH. Install it globally or switch to Automatic.")
             } else if agent.source == AgentSource::Managed {
-                SharedString::from("Alton\u{2019}s copy is not installed yet.")
+                SharedString::from("Icebow\u{2019}s copy is not installed yet.")
             } else {
-                SharedString::from("Choose whether Alton runs your global install, its own copy, or a custom path.")
+                SharedString::from("Choose whether Icebow runs your global install, its own copy, or a custom path.")
             }
         };
         let picker = when(
@@ -777,12 +777,12 @@ fn agent_body(host: Host, open: Open, key: SharedString, changes: bool) -> impl 
                 if agent.version.is_empty() {
                     if agent.needs_adapter {
                         return SharedString::from(format!(
-                            "Not installed. Install Alton\u{2019}s {} adapter to run your own install.",
+                            "Not installed. Install Icebow\u{2019}s {} adapter to run your own install.",
                             agent.id
                         ));
                     }
                     return SharedString::from(
-                        "Not installed. Install Alton\u{2019}s managed copy to use or keep as a fallback.",
+                        "Not installed. Install Icebow\u{2019}s managed copy to use or keep as a fallback.",
                     );
                 }
                 let ver = &agent.version;
@@ -791,7 +791,7 @@ fn agent_body(host: Host, open: Open, key: SharedString, changes: bool) -> impl 
                 } else if !agent.latest.is_empty() {
                     SharedString::from(format!("Version {ver} ({} is available).", agent.latest))
                 } else {
-                    SharedString::from(format!("Version {ver}. Removes Alton\u{2019}s copy from this computer."))
+                    SharedString::from(format!("Version {ver}. Removes Icebow\u{2019}s copy from this computer."))
                 }
             };
             let is_missing = move || offer().is_some_and(|agent| agent.version.is_empty());
@@ -860,7 +860,7 @@ fn agent_body(host: Host, open: Open, key: SharedString, changes: bool) -> impl 
                                 })
                         },
                     ));
-            view().gap_3().child(rule()).child(setting("Alton\u{2019}s copy", about, controls, true))
+            view().gap_3().child(rule()).child(setting("Icebow\u{2019}s copy", about, controls, true))
         });
     let options = move || {
         let settings = settings();
@@ -898,7 +898,7 @@ fn agent_body(host: Host, open: Open, key: SharedString, changes: bool) -> impl 
                         "What it lets you choose, such as its model, shows here once it is signed in.".to_owned()
                     }
                     _ if usual() => unheard(&named(), settings.asking, &settings.unheard),
-                    _ => "What it lets you choose, such as its model, shows here once Alton has heard from it."
+                    _ => "What it lets you choose, such as its model, shows here once Icebow has heard from it."
                         .to_owned(),
                 })
             })

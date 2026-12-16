@@ -87,7 +87,7 @@ impl Host {
     fn timeline_now(&self, session: &SessionSummary) -> Now {
         let fleeting = self.fleeting_signal(&session.id).get();
         let has_live_tasks = session.tasks.iter().any(|task| {
-            matches!(task.state, alton_proto::TaskState::Running | alton_proto::TaskState::Paused)
+            matches!(task.state, icebow_proto::TaskState::Running | icebow_proto::TaskState::Paused)
                 && matches!(task.kind.as_str(), "" | "agent" | "subagent" | "local_agent")
         });
         Now {
@@ -128,7 +128,7 @@ impl Host {
     }
 
     /// The to-dos pinned over the Line, as `timeline::pinned_todos` chooses them.
-    pub(crate) fn todos_of(&self, session: &SessionId, turn: bool) -> Vec<alton_proto::Todo> {
+    pub(crate) fn todos_of(&self, session: &SessionId, turn: bool) -> Vec<icebow_proto::Todo> {
         self.steps_signal(session).with(|steps| timeline::pinned_todos(steps.as_deref().unwrap_or_default(), turn))
     }
 
@@ -141,10 +141,10 @@ impl Host {
                     steps
                         .iter()
                         .filter(|s| {
-                            s.by == alton_client::By::Compacted
+                            s.by == icebow_client::By::Compacted
                                 && s.compacted
                                     .as_ref()
-                                    .is_some_and(|c| c.status == alton_proto::CompactionStatus::Completed)
+                                    .is_some_and(|c| c.status == icebow_proto::CompactionStatus::Completed)
                         })
                         .count()
                 })

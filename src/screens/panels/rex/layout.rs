@@ -3,7 +3,7 @@
 
 use std::collections::{HashMap, HashSet};
 
-use alton_proto::{
+use icebow_proto::{
     RexHostDetail, RexLayoutNode, RexListSnapshot, RexSessionInfo, RexSplitDirection, RexSplitSide, RexWindowInfo,
     clean_rex_pwd,
 };
@@ -599,7 +599,7 @@ fn is_default_window_label(label: &str) -> bool {
 }
 
 /// Computes distinct, compact titles for Rex window tabs (disambiguating duplicates and appending
-/// `+N` when a window contains multiple split panes, matching Alton's native Terminal tabs).
+/// `+N` when a window contains multiple split panes, matching Icebow's native Terminal tabs).
 pub fn disambiguate_window_titles(windows: &[RexWindowView]) -> Vec<String> {
     if windows.iter().all(|w| !w.server_window && w.panes.len() == 1) {
         let flat: Vec<RexPaneRow> = windows.iter().filter_map(|w| w.panes.first().cloned()).collect();

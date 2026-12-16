@@ -4,7 +4,7 @@
 
 use std::rc::Rc;
 
-use alton_proto::{
+use icebow_proto::{
     Base, BranchLeft, Branching, Call, CheckItem, GitHubComment, GitHubDetail, GitHubKind, GitHubLink, IssueDetail,
     IssueSummary, MergeMethod, Mergeability, ProjectId, PullDetail, PullSummary, ReviewDecision, ReviewThread, Saying,
     SessionId,

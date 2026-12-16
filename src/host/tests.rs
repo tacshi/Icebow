@@ -1,4 +1,4 @@
-use alton_client::By;
+use icebow_client::By;
 
 use super::*;
 
@@ -8,26 +8,26 @@ fn agent(name: &str, version: &str) -> AgentOffer {
 
 #[test]
 fn a_path_under_the_hosts_home_is_written_from_a_tilde_and_any_other_as_it_is() {
-    assert_eq!(from_home("/Users/ada/Code/alton", "/Users/ada"), "~/Code/alton");
+    assert_eq!(from_home("/Users/ada/Code/icebow", "/Users/ada"), "~/Code/icebow");
     assert_eq!(from_home("/Users/ada", "/Users/ada/"), "~");
     assert_eq!(from_home("/Users/adam/Code", "/Users/ada"), "/Users/adam/Code");
     assert_eq!(from_home("/opt/work", "/Users/ada"), "/opt/work");
-    assert_eq!(from_home(r"C:\Users\Ada\code\alton", r"C:\Users\Ada"), r"~\code\alton");
-    assert_eq!(from_home(r"E:\projects\alton", r"C:\Users\Ada"), r"E:\projects\alton");
+    assert_eq!(from_home(r"C:\Users\Ada\code\icebow", r"C:\Users\Ada"), r"~\code\icebow");
+    assert_eq!(from_home(r"E:\projects\icebow", r"C:\Users\Ada"), r"E:\projects\icebow");
     assert_eq!(from_home("/srv/x", "/"), "/srv/x");
 }
 
 #[test]
 fn once_the_host_has_updated_its_agents_the_screen_says_what_it_brought_or_what_went_wrong() {
     let before = [agent("Claude", "0.113.0"), agent("Codex", "2.12.1")];
-    assert_eq!(updated(&before, &before), "The agents Alton installed are up to date.");
+    assert_eq!(updated(&before, &before), "The agents Icebow installed are up to date.");
     let now = [agent("Claude", "0.114.0"), agent("Codex", "2.13.0")];
     assert_eq!(updated(&before, &now), "Updated Claude to 0.114.0 and Codex to 2.13.0.");
-    let failed = [AgentOffer { trouble: "Alton could not download Claude.".into(), ..agent("Claude", "0.113.0") }];
-    assert_eq!(updated(&before, &failed), "Alton could not download Claude.");
-    assert_eq!(updated(&failed, &failed), "The agents Alton installed are up to date.");
+    let failed = [AgentOffer { trouble: "Icebow could not download Claude.".into(), ..agent("Claude", "0.113.0") }];
+    assert_eq!(updated(&before, &failed), "Icebow could not download Claude.");
+    assert_eq!(updated(&failed, &failed), "The agents Icebow installed are up to date.");
     let none = [agent("Claude", ""), agent("Codex", "")];
-    assert!(updated(&none, &none).starts_with("Alton has installed no agents here"));
+    assert!(updated(&none, &none).starts_with("Icebow has installed no agents here"));
 }
 
 #[test]
@@ -35,7 +35,7 @@ fn linked_file_names_strip_fragments_and_decode_percent_escapes() {
     assert_eq!(linked_file_name("file:///Users/ada/.gemini/antigravity-cli/brain/id/walkthrough.md"), "walkthrough.md");
     assert_eq!(linked_file_name("file:///Users/ada/my%20notes.md#L10-L20"), "my notes.md");
     assert_eq!(
-        linked_file_name("file:///Users/shibang/.alton/handed/w1322/1796651007-降噪.m4a"),
+        linked_file_name("file:///Users/shibang/.icebow/handed/w1322/1796651007-降噪.m4a"),
         "1796651007-降噪.m4a"
     );
     assert_eq!(linked_file_name(r"C:\Users\ada\walkthrough.md#L1"), "walkthrough.md");
@@ -112,7 +112,7 @@ fn picture_data_uri_handles_data_and_file_uris() {
     let expected = nsh_core::platform::clipboard::data_uri("image/png", &png);
     assert_eq!(picture_data_uri(&expected, bg).unwrap(), expected);
 
-    let path = std::env::temp_dir().join(format!("alton-copy-test-{}.png", std::process::id()));
+    let path = std::env::temp_dir().join(format!("icebow-copy-test-{}.png", std::process::id()));
     std::fs::write(&path, png).unwrap();
     let file_uri = nsh_core::platform::clipboard::file_url(&path.to_string_lossy());
     assert_eq!(picture_data_uri(&file_uri, bg).unwrap(), expected);
@@ -335,12 +335,15 @@ fn remote_host_refreshes_computers_even_when_devices_event_keeps_same_ids_after_
 fn github_cache_clears_loading_on_disconnect_and_reissues_interrupted_requests_on_reconnect() {
     let list_call = Call::GitHubList {
         project: Some(ProjectId("p1".into())),
-        kind: alton_proto::GitHubKind::PullRequest,
+        kind: icebow_proto::GitHubKind::PullRequest,
         state: "open".into(),
         query: String::new(),
     };
-    let detail_call =
-        Call::GitHubDetail { project: ProjectId("p1".into()), kind: alton_proto::GitHubKind::PullRequest, number: 144 };
+    let detail_call = Call::GitHubDetail {
+        project: ProjectId("p1".into()),
+        kind: icebow_proto::GitHubKind::PullRequest,
+        number: 144,
+    };
     let mut cache = GitHubCache {
         list_loading: true,
         list_request: Some(list_call.clone()),
@@ -519,11 +522,11 @@ fn sort_projects_by_recent_orders_by_latest_session_or_added_time_and_preserves_
         (project("p2", "SelectionBar", 10), false),
         (project("p3", "Leaflet", 50), false),
         (project("p4", "Soflow", 40), false),
-        (project("p5", "Alton", 30), true),
+        (project("p5", "Icebow", 30), true),
         (project("p6", "BrandNew", 950), false),
     ];
     let sessions = vec![
-        session("w1", &["Alton"], 1000),
+        session("w1", &["Icebow"], 1000),
         session("w2", &["Soflow", "Leaflet"], 800),
         session("w3", &["Soflow"], 900),
         session("w4", &[], 2000),
@@ -535,7 +538,7 @@ fn sort_projects_by_recent_orders_by_latest_session_or_added_time_and_preserves_
     assert_eq!(
         summary,
         vec![
-            ("Alton", true, 1000),
+            ("Icebow", true, 1000),
             ("BrandNew", false, 950),
             ("Soflow", false, 900),
             ("Leaflet", false, 800),
@@ -646,7 +649,7 @@ fn pending_canvas_waits_for_canvas_presence_and_clears_on_removal_or_passive_dow
 
 #[test]
 fn reconcile_pending_layer_bounds_prevents_stale_snapback_and_clears_on_confirm_or_expiry() {
-    use alton_proto::{
+    use icebow_proto::{
         RexFloatingLayerInfo, RexHostDetail, RexHostState, RexLayoutNode, RexListSnapshot, RexSessionInfo,
         RexWindowInfo,
     };
@@ -732,7 +735,7 @@ fn reconcile_pending_layer_bounds_prevents_stale_snapback_and_clears_on_confirm_
 
 #[test]
 fn reconcile_pending_split_ratios_prevents_stale_snapback_and_clears_on_confirm_or_expiry() {
-    use alton_proto::{
+    use icebow_proto::{
         RexHostDetail, RexHostState, RexLayoutNode, RexListSnapshot, RexSessionInfo, RexSplitDirection, RexWindowInfo,
     };
 
@@ -838,7 +841,7 @@ fn reconcile_pending_split_ratios_prevents_stale_snapback_and_clears_on_confirm_
 
 #[test]
 fn pending_rex_queue_reconciles_layout_ops_and_flushes_synthetic_float_edits() {
-    use alton_proto::{
+    use icebow_proto::{
         Call, RexBlockInfo, RexFloatingLayerInfo, RexHostDetail, RexHostState, RexLayoutNode, RexListSnapshot,
         RexSessionInfo, RexSplitDirection, RexSplitSide, RexWindowInfo,
     };
@@ -1011,26 +1014,26 @@ fn pending_rex_queue_reconciles_layout_ops_and_flushes_synthetic_float_edits() {
 
 #[test]
 fn remote_host_hydrates_local_cache_on_cold_start_and_clears_on_unpair() -> Result<(), String> {
-    use alton_client::{By, Link, Step, Update};
+    use icebow_client::{By, Link, Step, Update};
     use nsh_core::prelude::*;
     use nsh_engine::{EngineConfig, Root};
     use nsh_testing::Headless;
 
     #[component]
     fn CacheHydrationHarness() -> impl IntoElement {
-        let home = std::env::temp_dir().join(format!("alton-host-hydrate-{}", std::process::id()));
+        let home = std::env::temp_dir().join(format!("icebow-host-hydrate-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&home);
         std::fs::create_dir_all(&home).unwrap();
 
         let host_id = HostId("c".repeat(64));
-        alton_link::pair_with(&home, &host_id, &["127.0.0.1:4433".into()], "RockyMac").unwrap();
+        icebow_link::pair_with(&home, &host_id, &["127.0.0.1:4433".into()], "RockyMac").unwrap();
 
         let sid = SessionId("w77".into());
         let cached_summary = SessionSummary {
             id: sid.clone(),
             title: "Cached session".into(),
             asked: None,
-            projects: vec!["Alton".into()],
+            projects: vec!["Icebow".into()],
             state: SessionState::Done,
             says: "All done.".into(),
             updated_ms: 5_000,
@@ -1069,8 +1072,8 @@ fn remote_host_hydrates_local_cache_on_cold_start_and_clears_on_unpair() -> Resu
         };
         let cached_project = Project {
             id: ProjectId("p1".into()),
-            name: "Alton".into(),
-            path: "/code/Alton".into(),
+            name: "Icebow".into(),
+            path: "/code/Icebow".into(),
             repository: true,
             branch: None,
             github: false,

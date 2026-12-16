@@ -4,7 +4,7 @@
 
 use std::{rc::Rc, time::Duration};
 
-use alton_proto::{Request, SessionId};
+use icebow_proto::{Request, SessionId};
 use nsh_base::{input, theme};
 use nsh_core::prelude::*;
 

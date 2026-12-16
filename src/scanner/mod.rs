@@ -9,7 +9,7 @@ pub(crate) use android::register;
 #[cfg(target_os = "ios")]
 pub(crate) use ios::register;
 
-const NAME: &str = "alton.scanner";
+const NAME: &str = "icebow.scanner";
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) enum Seen {
@@ -55,7 +55,7 @@ mod tests {
     /// a frame.
     #[test]
     fn a_frame_gives_the_pairing_link_its_code_holds() {
-        let link = "alton1:01234567";
+        let link = "icebow1:01234567";
         let code = qrcodegen::QrCode::encode_text(link, qrcodegen::QrCodeEcc::Low).unwrap();
         let (width, height, scale, left, top) = (640, 480, 6, 200, 120);
         let mut luma = vec![150_u8; width * height];

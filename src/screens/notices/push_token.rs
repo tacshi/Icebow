@@ -1,6 +1,6 @@
 //! The token Apple's push service reaches this iPhone or iPad by, which it gives each of its hosts
-//! (`Call::Push`) so that they push their news here while Alton sleeps, with the key they seal what
-//! a notice says with: only Alton's notice extension (packaging/ios/notices) opens it, here.
+//! (`Call::Push`) so that they push their news here while Icebow sleeps, with the key they seal what
+//! a notice says with: only Icebow's notice extension (packaging/ios/notices) opens it, here.
 
 #[cfg(target_os = "ios")]
 pub(crate) use self::system::{Token, ask, hear, tokens, verify_pushed_answers};
@@ -24,7 +24,7 @@ mod system {
     use tokio::sync::watch;
 
     /// The group whose folder the app shares with its notice extension.
-    const GROUP: &str = "group.app.capyvibe.alton";
+    const GROUP: &str = "group.dev.icebow.app";
 
     /// A token, in hex, whether it is one of Apple's sandbox, as a development build's is, and the
     /// key, in hex, hosts seal what this device's notices say with: none where the app has no
@@ -42,7 +42,7 @@ mod system {
     }
 
     /// Listens for the token. UIKit tells the app only through what listened before it launched,
-    /// so this runs where Alton's UI set is made, which the runner does first.
+    /// so this runs where Icebow's UI set is made, which the runner does first.
     pub(crate) fn hear() {
         static HEARING: Once = Once::new();
         if MainThreadMarker::new().is_none() {
@@ -91,13 +91,13 @@ mod system {
     }
 
     pub(crate) fn verify_pushed_answers(
-        host: &alton_proto::HostId,
-        session: &alton_proto::SessionId,
-        answers: &alton_proto::notice::Answers,
+        host: &icebow_proto::HostId,
+        session: &icebow_proto::SessionId,
+        answers: &icebow_proto::notice::Answers,
         verified: Option<&str>,
     ) -> bool {
         let (Some(master), Some(given)) = (key(), verified) else { return false };
-        alton_link::verify_push_action(&master, host, session, &answers.request, &answers.allow, &answers.deny, given)
+        icebow_link::verify_push_action(&master, host, session, &answers.request, &answers.allow, &answers.deny, given)
     }
 
     fn write_protected_atomic(dir: &std::path::Path, target: &std::path::Path, data: &[u8]) -> Option<()> {
@@ -219,7 +219,7 @@ mod tests {
 
     #[test]
     fn master_key_is_created_only_when_not_found_and_never_overwritten_on_read_errors() {
-        let dir = std::env::temp_dir().join(format!("alton-notices-key-test-{}", std::process::id()));
+        let dir = std::env::temp_dir().join(format!("icebow-notices-key-test-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
         let kept = dir.join("notices.key");

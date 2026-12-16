@@ -3,20 +3,20 @@
 <plist version="1.0">
 <dict>
 	<key>CFBundleIdentifier</key>
-	<string>app.capyvibe.alton.host</string>
+	<string>dev.icebow.app.host</string>
 	<key>NSAppleEventsUsageDescription</key>
-	<string>An agent working in Alton controls another app when you ask it to.</string>
+	<string>An agent working in Icebow controls another app when you ask it to.</string>
 	<key>NSLocalNetworkUsageDescription</key>
-	<string>Alton finds the computer you pair with on your network, and reaches it there.</string>
+	<string>Icebow finds the computer you pair with on your network, and reaches it there.</string>
 	<key>NSBonjourServices</key>
 	<array>
-		<string>_alton._udp</string>
+		<string>_icebow._udp</string>
 	</array>
 	<key>NSBluetoothAlwaysUsageDescription</key>
-	<string>Alton connects to your Bluetooth TV remote microphone so you can dictate prompts into the Line.</string>
+	<string>Icebow connects to your Bluetooth TV remote microphone so you can dictate prompts into the Line.</string>
 	<key>NSMicrophoneUsageDescription</key>
-	<string>Alton listens while you dictate into the Line.</string>
+	<string>Icebow listens while you dictate into the Line.</string>
 	<key>NSSpeechRecognitionUsageDescription</key>
-	<string>Alton turns your speech into text in the Line.</string>
+	<string>Icebow turns your speech into text in the Line.</string>
 </dict>
 </plist>

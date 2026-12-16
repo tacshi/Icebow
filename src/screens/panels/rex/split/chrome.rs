@@ -122,7 +122,7 @@ pub(in crate::screens::panels::rex) fn pane_actions_view(
             let on_reconnect_remote = on_reconnect.clone();
             let bid = a.block_id.clone();
             let continue_btn = (a.show_continue)().then(|| {
-                small_icon_button(Icon::MessageForward, || "Continue in Alton".into())
+                small_icon_button(Icon::MessageForward, || "Continue in Icebow".into())
                     .size(px(22.0))
                     .test_id(&format!("rex-pane-continue-{bid}"))
                     .on_press(move || on_continue())
@@ -188,7 +188,7 @@ pub(in crate::screens::panels::rex) fn pane_actions_view(
                         "Actions",
                         vec![
                             MenuButtonItem::new("act:copy", "Copy output").icon("doc.on.doc"),
-                            MenuButtonItem::new("act:continue", "Continue in Alton").icon("arrow.up.right.square"),
+                            MenuButtonItem::new("act:continue", "Continue in Icebow").icon("arrow.up.right.square"),
                             MenuButtonItem::new("act:add", "New tab").icon("plus").disabled(adding()),
                             MenuButtonItem::new("act:reconnect", "Reconnect terminal stream")
                                 .icon("arrow.clockwise")

@@ -14,16 +14,16 @@ fn main() -> ! {
     let mut log_options = nsh_platform_apple::unified_log::Options::default();
     log_options.development = cfg!(debug_assertions);
     nsh_platform_apple::unified_log::install(log_options);
-    alton::enable_hardware_input();
+    icebow::enable_hardware_input();
     platform::set_ui_sets(vec![
         nsh_base::registry(),
         nsh_extra::registry(),
         nsh_system_controls::registry(),
-        alton::registry(),
+        icebow::registry(),
     ]);
-    platform::set_components(alton::__nsh_native_components_ios);
+    platform::set_components(icebow::__nsh_native_components_ios);
     let theme = nsh_base::Theme::from_json(include_str!("../theme.json")).expect("theme.json is a valid theme");
-    let app_id = "app.capyvibe.alton";
+    let app_id = "dev.icebow.app";
     let asset_base = std::env::current_exe()
         .ok()
         .and_then(|exe| {
@@ -34,7 +34,7 @@ fn main() -> ! {
         .map(platform::AssetBase::Directory);
     let options = platform::AppOptions { asset_base, ..Default::default() };
     platform::run_app(
-        platform::AppSource::Rust(platform::Root::of::<alton::App>().tokens(theme.into_tokens()).app_id(app_id)),
+        platform::AppSource::Rust(platform::Root::of::<icebow::App>().tokens(theme.into_tokens()).app_id(app_id)),
         options,
     )
 }
@@ -42,15 +42,15 @@ fn main() -> ! {
 #[cfg(any(target_os = "linux", target_os = "macos", target_os = "windows"))]
 fn main() -> impl std::process::Termination {
     env_logger::init();
-    alton::enable_hardware_input();
+    icebow::enable_hardware_input();
     platform::set_ui_sets(vec![
         nsh_base::registry(),
         nsh_extra::registry(),
         nsh_system_controls::registry(),
-        alton::registry(),
+        icebow::registry(),
     ]);
     let theme = nsh_base::Theme::from_json(include_str!("../theme.json")).expect("theme.json is a valid theme");
-    let app_id = "app.capyvibe.alton";
+    let app_id = "dev.icebow.app";
     let nsh_dir = std::env::current_exe().ok().and_then(|exe| {
         let exe = exe.canonicalize().unwrap_or(exe);
         #[cfg(target_os = "macos")]
@@ -67,7 +67,7 @@ fn main() -> impl std::process::Termination {
     let asset_base =
         nsh_dir.as_ref().map(|dir| dir.join("assets")).filter(|dir| dir.is_dir()).map(platform::AssetBase::Directory);
     let options = platform::AppOptions {
-        title: "Alton".to_owned(),
+        title: "Icebow".to_owned(),
         app_id: app_id.to_owned(),
         size: (1200, 800),
         asset_base,
@@ -76,11 +76,11 @@ fn main() -> impl std::process::Termination {
         #[cfg(target_os = "windows")]
         icon: nsh_dir.as_ref().map(|dir| dir.join("icon.ico")).filter(|file| file.is_file()),
         #[cfg(any(target_os = "windows", target_os = "linux"))]
-        schemes: vec!["alton1".to_owned()],
+        schemes: vec!["icebow1".to_owned()],
         ..Default::default()
     };
     platform::run_app(
-        platform::AppSource::Rust(platform::Root::of::<alton::App>().tokens(theme.into_tokens()).app_id(app_id)),
+        platform::AppSource::Rust(platform::Root::of::<icebow::App>().tokens(theme.into_tokens()).app_id(app_id)),
         options,
     )
 }

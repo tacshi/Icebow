@@ -1,6 +1,6 @@
-// Alton's notice extension. A host seals what a notice it pushes says with the per-host key this
+// Icebow's notice extension. A host seals what a notice it pushes says with the per-host key this
 // device derived for it, authenticated against the routing envelope, so that Apple's push service
-// and Alton's carry only "A session has news."; the extension opens it before iOS shows the notice.
+// and Icebow's carry only "A session has news."; the extension opens it before iOS shows the notice.
 
 import CryptoKit
 import Foundation
@@ -8,10 +8,10 @@ import UserNotifications
 
 final class NotificationService: UNNotificationServiceExtension {
     /// The group whose folder holds the master key, shared with the app (`notices.key`).
-    static let group = "group.app.capyvibe.alton"
+    static let group = "group.dev.icebow.app"
 
     private static let strippedActionKeys = [
-        "sealed", "request", "allow", "deny", "verified", "alton_local", "home",
+        "sealed", "request", "allow", "deny", "verified", "icebow_local", "home",
     ]
 
     private let lock = NSLock()
@@ -60,7 +60,7 @@ final class NotificationService: UNNotificationServiceExtension {
             return
         }
 
-        content.title = told["title"] as? String ?? "Alton"
+        content.title = told["title"] as? String ?? "Icebow"
         content.body = told["body"] as? String ?? "A session has news."
         var info = request.content.userInfo
         for key in Self.strippedActionKeys {
@@ -114,7 +114,7 @@ final class NotificationService: UNNotificationServiceExtension {
             info.removeValue(forKey: key)
         }
         if hasMasterKey || hasSealed {
-            content.title = "Alton"
+            content.title = "Icebow"
             content.body = "A session has news."
             for key in ["opens", "host", "session"] {
                 info.removeValue(forKey: key)
@@ -156,7 +156,7 @@ final class NotificationService: UNNotificationServiceExtension {
 
     static func derivedHostKey(masterKey: Data, host: String) -> SymmetricKey {
         let mac = HMAC<SHA256>.authenticationCode(
-            for: Data("alton-push-host:\(host)".utf8),
+            for: Data("icebow-push-host:\(host)".utf8),
             using: SymmetricKey(data: masterKey)
         )
         return SymmetricKey(data: Data(mac))
@@ -170,7 +170,7 @@ final class NotificationService: UNNotificationServiceExtension {
         allow: String,
         deny: String
     ) -> String {
-        var msg = Data("alton-push-verified-v2".utf8)
+        var msg = Data("icebow-push-verified-v2".utf8)
         for field in [host, session, request, allow, deny] {
             let utf8 = Data(field.utf8)
             msg.append(Data(":\(utf8.count):".utf8))

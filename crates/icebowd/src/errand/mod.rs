@@ -1,0 +1,1441 @@
+mod follow;
+pub(crate) mod job;
+mod survey;
+
+use std::{
+    collections::HashMap,
+    sync::{
+        Arc, Mutex,
+        atomic::{AtomicBool, AtomicU64, Ordering},
+    },
+    time::Duration,
+};
+
+use anyhow::{Context, Result, bail};
+use icebow_client::{Client, SubscribeMode};
+use icebow_proto::{
+    AGENT_AUTO, AgentOffer, Asker, Branching, Choice, ChoiceKind, Chosen, Computer, Errand, ErrandOffer, ErrandState,
+    HostId, HostSettings, OptionKind, RemoteJob, Request, RequestDetail, Saying, SessionId, SessionSummary,
+    THIS_COMPUTER, active_option_name, match_option_choice,
+};
+use tokio::sync::{Notify, mpsc, watch};
+
+pub(crate) use job::AskedJob;
+pub(crate) use survey::{here as here_described, list_agents, survey};
+
+use crate::{
+    agent::routing,
+    host::{Host, MOST_HOPS},
+};
+
+const REACH: Duration = Duration::from_secs(20);
+const USUAL: u64 = 50;
+const LONGEST: u64 = 600;
+const STEP: usize = 140;
+const PROMPT_PREVIEW_CHARS: usize = 220;
+const PROMPT_PREVIEW_LINES: usize = 3;
+
+const YES: &str = "ask";
+const ALWAYS: &str = "always";
+const NO: &str = "no";
+
+fn over(state: ErrandState) -> bool {
+    matches!(state, ErrandState::Done | ErrandState::Refused | ErrandState::Failed)
+}
+
+#[derive(Debug, Clone, Default)]
+pub(crate) struct Asked {
+    pub computer: String,
+    pub capability: Option<String>,
+    pub to: Option<SessionId>,
+    pub folders: Vec<String>,
+    pub agent: Option<String>,
+    pub model: Option<String>,
+    pub effort: Option<String>,
+    pub chosen: Vec<Chosen>,
+    pub branching: Option<Branching>,
+    pub text: String,
+}
+
+#[derive(Debug, Clone)]
+enum Place {
+    Here,
+    There(Computer),
+}
+
+#[derive(Debug, Clone)]
+struct Aim {
+    place: Place,
+    auto_computer: bool,
+    capability: Option<String>,
+    computer: String,
+    to: Option<SessionId>,
+    title: String,
+    folders: Vec<String>,
+    agent: Option<String>,
+    agent_name: String,
+    model: Option<String>,
+    effort: Option<String>,
+    chosen: Vec<Chosen>,
+    branching: Option<Branching>,
+    model_name: String,
+    effort_name: String,
+    swapped_from: String,
+    asked_text: String,
+}
+
+fn folder_name(path: &str) -> &str {
+    path.trim_end_matches(['/', '\\']).rsplit(['/', '\\']).next().filter(|name| !name.is_empty()).unwrap_or(path)
+}
+
+impl Aim {
+    fn rule(&self) -> HostId {
+        match &self.place {
+            Place::Here => HostId(THIS_COMPUTER.to_owned()),
+            Place::There(computer) => computer.id.clone(),
+        }
+    }
+
+    fn called(&self) -> String {
+        let title = format!("\u{201c}{}\u{201d}", brief(&self.title));
+        match (&self.place, &self.to) {
+            (Place::There(_), None) => self.computer.clone(),
+            (Place::Here, None) => "a new session".to_owned(),
+            (Place::Here, Some(_)) => title,
+            (Place::There(_), Some(_)) => format!("{title} on {}", self.computer),
+        }
+    }
+
+    fn within(&self) -> String {
+        let mut within = String::new();
+        if !self.folders.is_empty() {
+            let names: Vec<String> = self.folders.iter().map(|folder| folder_name(folder).to_owned()).collect();
+            within.push_str(&format!(" in {}", crate::attached::listed(&names)));
+        }
+        let agent = self.resolved_agent_name();
+        if self.agent.is_some() && !agent.trim().is_empty() {
+            within.push_str(&format!(" with {}", agent.trim()));
+        }
+        within
+    }
+
+    fn resolved_agent_name(&self) -> String {
+        if !self.agent_name.is_empty() { self.agent_name.clone() } else { self.agent.clone().unwrap_or_default() }
+    }
+
+    fn question(&self) -> String {
+        match (&self.place, &self.to) {
+            (Place::Here, None) => format!("Start a session on this computer{} to do this?", self.within()),
+            (Place::There(_), None) => format!("Ask {}{} to do this?", self.computer, self.within()),
+            (_, Some(_)) => format!("Pass this to {}?", self.called()),
+        }
+    }
+
+    fn always(&self) -> String {
+        match &self.place {
+            Place::Here => {
+                "Yes, and let agents here start and message sessions on this computer without asking you".to_owned()
+            }
+            Place::There(to) => {
+                format!("Yes, and let agents on this computer ask {} without asking you first", to.name)
+            }
+        }
+    }
+
+    fn asked(&self, text: &str) -> String {
+        match (&self.place, &self.to) {
+            (Place::There(_), None) => format!("Asked {}: {}", self.computer, brief(text)),
+            (Place::Here, None) => format!("Started a session: {}", brief(text)),
+            (_, Some(_)) => format!("Passed to {}: {}", self.called(), brief(text)),
+        }
+    }
+
+    fn finished(&self, says: &str) -> String {
+        let who = match (&self.place, &self.to) {
+            (Place::Here, None) => "The new session".to_owned(),
+            _ => self.called(),
+        };
+        format!("{who} finished: {}", brief(says))
+    }
+
+    fn door(&self, host: &Host) -> icebow_client::Host {
+        match &self.place {
+            Place::Here => icebow_client::Host::Here(host.home().to_path_buf()),
+            Place::There(to) => door_of(host, to),
+        }
+    }
+}
+
+fn door_of(host: &Host, to: &Computer) -> icebow_client::Host {
+    let folder = icebow_link::other(host.home(), &to.id);
+    let name = host.name().unwrap_or_else(|| "Another computer".to_owned());
+    icebow_client::Host::Linked { home: folder, code: None, name }
+}
+
+struct Entry {
+    session: SessionId,
+    here: AtomicBool,
+    now: watch::Sender<Errand>,
+}
+
+impl Entry {
+    fn stands(&self, state: ErrandState, says: impl Into<String>) {
+        let says = says.into();
+        self.now.send_modify(|errand| {
+            errand.state = state;
+            errand.says = says;
+        });
+    }
+}
+
+struct RouteGuard {
+    in_flight: Arc<Mutex<HashMap<String, (String, String)>>>,
+    errand_id: String,
+    computer_key: String,
+}
+
+impl RouteGuard {
+    fn update_agent(&self, agent_name: &str) {
+        let key = agent_name.trim().to_ascii_lowercase();
+        if key.is_empty() {
+            return;
+        }
+        let mut map = self.in_flight.lock().unwrap_or_else(|p| p.into_inner());
+        if let Some(entry) = map.get_mut(&self.errand_id) {
+            *entry = (self.computer_key.clone(), key);
+        }
+    }
+}
+
+impl Drop for RouteGuard {
+    fn drop(&mut self) {
+        self.in_flight.lock().unwrap_or_else(|p| p.into_inner()).remove(&self.errand_id);
+    }
+}
+
+#[derive(Default)]
+pub(crate) struct Errands {
+    all: Mutex<HashMap<String, Arc<Entry>>>,
+    jobs: Mutex<HashMap<String, Arc<job::JobEntry>>>,
+    in_flight: Arc<Mutex<HashMap<String, (String, String)>>>,
+    made: AtomicU64,
+}
+
+fn named(computers: Vec<Computer>, wanted: &str) -> Result<Computer> {
+    let wanted = wanted.trim();
+    let names: Vec<String> = computers.iter().map(|computer| computer.name.clone()).collect();
+    let is = |computer: &Computer| computer.id.0 == wanted || computer.name.trim().eq_ignore_ascii_case(wanted);
+    match computers.into_iter().find(is) {
+        Some(found) => Ok(found),
+        None if names.is_empty() => bail!("No other computer is paired with this one."),
+        None => bail!("No computer called {wanted} is paired with this one. There is: {}.", names.join(", ")),
+    }
+}
+
+fn place(own: Option<&str>, computers: Vec<Computer>, wanted: &str) -> Result<Place> {
+    let wanted = wanted.trim();
+    let is_own = own.is_some_and(|own| own.trim().eq_ignore_ascii_case(wanted));
+    if wanted.is_empty() || wanted.eq_ignore_ascii_case("this computer") || is_own {
+        return Ok(Place::Here);
+    }
+    named(computers, wanted).map(Place::There)
+}
+
+fn brief(text: &str) -> String {
+    let one = text.split_whitespace().collect::<Vec<_>>().join(" ");
+    if one.chars().count() <= STEP {
+        return one;
+    }
+    let cut: String = one.chars().take(STEP).collect();
+    format!("{}\u{2026}", cut.rsplit_once(' ').map_or(cut.as_str(), |(kept, _)| kept))
+}
+
+fn prompt_preview(text: &str) -> (String, Vec<RequestDetail>) {
+    let line_count = text.lines().count();
+    let char_count = text.chars().count();
+    if line_count <= PROMPT_PREVIEW_LINES && char_count <= PROMPT_PREVIEW_CHARS {
+        return (text.to_owned(), Vec::new());
+    }
+    let mut preview = text.lines().take(PROMPT_PREVIEW_LINES).collect::<Vec<_>>().join("\n");
+    if preview.chars().count() > PROMPT_PREVIEW_CHARS {
+        let cut: String = preview.chars().take(PROMPT_PREVIEW_CHARS).collect();
+        preview = cut.rsplit_once(' ').map_or(cut.as_str(), |(kept, _)| kept).to_owned();
+    }
+    preview.push('\u{2026}');
+    let detail = RequestDetail { label: format!("Full prompt ({line_count} lines)"), text: text.to_owned() };
+    (preview, vec![detail])
+}
+
+fn request(errand: &str, aim: &Aim, text: &str, offer: Option<ErrandOffer>, include_always: bool) -> Request {
+    let choice = |id: &str, name: String, kind| Choice { id: id.to_owned(), name, kind };
+    let (what, details) = if offer.is_some() { prompt_preview(text) } else { (text.to_owned(), Vec::new()) };
+    let mut choices = vec![choice(YES, "Yes".to_owned(), ChoiceKind::AllowOnce)];
+    if include_always {
+        choices.push(choice(ALWAYS, aim.always(), ChoiceKind::AllowAlways));
+    }
+    choices.push(choice(NO, "No".to_owned(), ChoiceKind::RejectOnce));
+    Request {
+        id: format!("errand-{errand}"),
+        title: aim.question(),
+        what: Some(what),
+        choices,
+        plan: None,
+        questions: Vec::new(),
+        details,
+        errand: offer,
+    }
+}
+
+#[derive(Debug, Clone)]
+struct ResolvedLaunch {
+    agent_id: String,
+    agent_name: String,
+    chosen: Vec<Chosen>,
+    model_name: String,
+    effort_name: String,
+    default_model: String,
+    non_default: bool,
+    low_quota: Option<(String, u8)>,
+    enabled_agents: Vec<AgentOffer>,
+    routed_provider: bool,
+    routing_note: Option<String>,
+}
+
+fn healthy_alternatives(enabled: &[&AgentOffer], skip_id: &str) -> String {
+    let others: Vec<String> = enabled
+        .iter()
+        .filter(|a| {
+            a.id != skip_id
+                && a.signed_in != Some(false)
+                && !a.quota.as_ref().is_some_and(icebow_proto::AgentQuota::is_spent)
+        })
+        .map(|a| {
+            let model = OptionKind::Model.chosen_name(&a.options);
+            if model.is_empty() { format!("{} ({})", a.name, a.id) } else { format!("{} ({}, {model})", a.name, a.id) }
+        })
+        .collect();
+    if others.is_empty() {
+        "No other healthy provider is enabled on that computer.".to_owned()
+    } else {
+        format!("Healthy alternatives: {}.", others.join(", "))
+    }
+}
+
+fn resolve_launch(
+    aim: &Aim,
+    settings: &HostSettings,
+    active_load: &HashMap<String, usize>,
+) -> Result<Option<ResolvedLaunch>> {
+    let enabled: Vec<&AgentOffer> = settings.agents.iter().filter(|a| a.found && !a.disabled).collect();
+    let explicit_agent = aim.agent.as_deref().map(str::trim).filter(|s| !s.is_empty());
+    let explicit_auto = explicit_agent.is_some_and(|s| s.eq_ignore_ascii_case(AGENT_AUTO));
+    let has_option_request = aim.model.is_some() || aim.effort.is_some() || !aim.chosen.is_empty();
+
+    if explicit_auto && has_option_request {
+        bail!(
+            "Cannot combine agent \"auto\" with model, effort, or provider-specific options; omit options or name a \
+             provider."
+        );
+    }
+
+    // When a host runs a custom/scripted agent with no built-in agents detected and the caller
+    // didn't specify a concrete provider or model, let `Saying` pass through untouched.
+    if enabled.is_empty() && (explicit_agent.is_none() || explicit_auto) && !has_option_request {
+        return Ok(None);
+    }
+
+    let (offer, routed_provider, routing_note) = match explicit_agent {
+        Some(wanted) if !explicit_auto => {
+            if let Some(found) = enabled.iter().copied().find(|a| a.id == wanted || a.name.eq_ignore_ascii_case(wanted))
+            {
+                (found, false, None)
+            } else if let Some(known) =
+                settings.agents.iter().find(|a| a.id == wanted || a.name.eq_ignore_ascii_case(wanted))
+            {
+                let why = if !known.found { "is not installed" } else { "is turned off" };
+                bail!("{} {why} on {}. {}", known.name, aim.computer, healthy_alternatives(&enabled, &known.id));
+            } else {
+                bail!("No enabled agent called `{wanted}` on {}. {}", aim.computer, healthy_alternatives(&enabled, ""));
+            }
+        }
+        _ if explicit_auto || !has_option_request => {
+            if let Some(route) = routing::choose_for_host(settings, active_load, explicit_auto)
+                && let Some(found) = enabled.iter().copied().find(|a| a.id == route.id)
+            {
+                let routed = explicit_auto || route.diverted_from.is_some() || settings.agent == AGENT_AUTO;
+                let note = routing::diversion_moment(&route);
+                (found, routed, note)
+            } else {
+                let fallback = settings
+                    .taking
+                    .as_deref()
+                    .and_then(|taking| enabled.iter().copied().find(|a| a.name == taking || a.id == taking))
+                    .or_else(|| enabled.first().copied())
+                    .ok_or_else(|| anyhow::anyhow!("No enabled agent is installed on {}.", aim.computer))?;
+                (fallback, explicit_auto || has_option_request, None)
+            }
+        }
+        _ => {
+            let fallback = settings
+                .taking
+                .as_deref()
+                .and_then(|taking| enabled.iter().copied().find(|a| a.name == taking || a.id == taking))
+                .or_else(|| enabled.first().copied())
+                .ok_or_else(|| anyhow::anyhow!("No enabled agent is installed on {}.", aim.computer))?;
+            (fallback, true, None)
+        }
+    };
+
+    // Fail fast (no dead approval card, no silent downgrade) when the target provider is signed out.
+    if offer.signed_in == Some(false) {
+        bail!("{} is signed out on {}. {}", offer.name, aim.computer, healthy_alternatives(&enabled, &offer.id));
+    }
+
+    // Resolve requested options (`chosen`, `model`, `effort`) against cached `offer.options`.
+    let mut resolved_chosen: Vec<Chosen> = Vec::new();
+    for given in &aim.chosen {
+        let Some(opt) = offer.options.iter().find(|o| o.id == given.id || o.name.eq_ignore_ascii_case(&given.id))
+        else {
+            let valid: Vec<&str> = offer.options.iter().map(|o| o.id.as_str()).collect();
+            let hint = if valid.is_empty() {
+                "Call list_agents(refresh: true) first or omit options.".to_owned()
+            } else {
+                format!("Valid option IDs: {}.", valid.join(", "))
+            };
+            bail!("{} does not offer an option called `{}`. {hint}", offer.name, given.id);
+        };
+        let Some(choice) = match_option_choice(opt, &given.value) else {
+            let valid: Vec<String> = opt.choices.iter().map(|c| format!("{} ({})", c.name, c.value)).collect();
+            bail!(
+                "Unknown value `{}` for {} on {}. Available: {}.",
+                given.value,
+                opt.name,
+                offer.name,
+                valid.join(", ")
+            );
+        };
+        resolved_chosen.retain(|c| c.id != opt.id);
+        resolved_chosen.push(Chosen { id: opt.id.clone(), value: choice.value.clone() });
+    }
+
+    if let Some(wanted_model) = aim.model.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+        let Some(opt) = offer.options.iter().find(|o| o.kind() == Some(OptionKind::Model)) else {
+            bail!(
+                "{} has no cached model list on {}. Call list_agents(refresh: true) or omit model to use its default.",
+                offer.name,
+                aim.computer
+            );
+        };
+        let Some(choice) = match_option_choice(opt, wanted_model) else {
+            let valid: Vec<String> = opt.choices.iter().map(|c| format!("{} ({})", c.name, c.value)).collect();
+            bail!(
+                "Unknown model `{wanted_model}` for {} on {}. Available: {}.",
+                offer.name,
+                aim.computer,
+                valid.join(", ")
+            );
+        };
+        resolved_chosen.retain(|c| c.id != opt.id);
+        resolved_chosen.push(Chosen { id: opt.id.clone(), value: choice.value.clone() });
+    }
+
+    if let Some(wanted_effort) = aim.effort.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+        let Some(opt) = offer.options.iter().find(|o| o.kind() == Some(OptionKind::Effort)) else {
+            bail!("{} does not advertise a reasoning/effort option on {}.", offer.name, aim.computer);
+        };
+        let Some(choice) = match_option_choice(opt, wanted_effort) else {
+            let valid: Vec<String> = opt.choices.iter().map(|c| format!("{} ({})", c.name, c.value)).collect();
+            bail!(
+                "Unknown effort `{wanted_effort}` for {} on {}. Available: {}.",
+                offer.name,
+                aim.computer,
+                valid.join(", ")
+            );
+        };
+        resolved_chosen.retain(|c| c.id != opt.id);
+        resolved_chosen.push(Chosen { id: opt.id.clone(), value: choice.value.clone() });
+    }
+
+    let model_name = offer
+        .options
+        .iter()
+        .find(|o| o.kind() == Some(OptionKind::Model))
+        .map(|o| active_option_name(o, &resolved_chosen))
+        .unwrap_or_default();
+    let effort_name = offer
+        .options
+        .iter()
+        .find(|o| o.kind() == Some(OptionKind::Effort))
+        .map(|o| active_option_name(o, &resolved_chosen))
+        .unwrap_or_default();
+    let default_model = OptionKind::Model.chosen_name(&offer.options);
+
+    // Check whether any chosen option deviates from the host's default for this provider.
+    let non_default = resolved_chosen.iter().any(|c| {
+        offer.options.iter().find(|o| o.id == c.id).is_some_and(|o| {
+            let default_val = if !o.chosen.is_empty() { o.chosen.as_str() } else { o.current.as_str() };
+            !default_val.is_empty() && c.value != default_val
+        })
+    });
+
+    // Fail fast if the requested provider/model quota pool is completely spent (0%).
+    let glance = offer.quota.as_ref().and_then(|q| q.glance_window((!model_name.is_empty()).then_some(&model_name)));
+    let spent = offer.quota.as_ref().is_some_and(|q| q.spent) || glance.is_some_and(|w| w.remaining_pct == 0);
+    if spent {
+        bail!("{} has no quota left on {}. {}", offer.name, aim.computer, healthy_alternatives(&enabled, &offer.id));
+    }
+    let low_quota = glance.filter(|w| w.remaining_pct > 0 && w.remaining_pct <= routing::LOW_QUOTA_PCT).map(|w| {
+        let label = if w.label.is_empty() { "quota".to_owned() } else { w.label.clone() };
+        (label, w.remaining_pct)
+    });
+
+    Ok(Some(ResolvedLaunch {
+        agent_id: offer.id.clone(),
+        agent_name: offer.name.clone(),
+        chosen: resolved_chosen,
+        model_name,
+        effort_name,
+        default_model,
+        non_default,
+        low_quota,
+        enabled_agents: enabled.into_iter().cloned().collect(),
+        routed_provider,
+        routing_note,
+    }))
+}
+
+fn pause_reason(launch: &ResolvedLaunch, defaults_only: bool) -> Option<String> {
+    let mut parts = Vec::new();
+    if let Some((label, pct)) = &launch.low_quota {
+        parts.push(format!("{} {label} quota is at {pct}%", launch.agent_name));
+    }
+    if defaults_only && launch.non_default {
+        if !launch.model_name.is_empty()
+            && !launch.default_model.is_empty()
+            && launch.model_name != launch.default_model
+        {
+            parts.push(format!("Requested {} instead of default {}", launch.model_name, launch.default_model));
+        } else if !launch.effort_name.is_empty() {
+            parts.push(format!("Requested non-default option ({})", launch.effort_name));
+        } else {
+            parts.push("Requested a non-default model or option".to_owned());
+        }
+    }
+    (!parts.is_empty()).then(|| parts.join(" \u{00b7} "))
+}
+
+fn build_errand_offer(aim: &Aim, launch: &ResolvedLaunch, reason: String) -> ErrandOffer {
+    let folders = aim.folders.iter().map(|folder| folder_name(folder).to_owned()).collect();
+    ErrandOffer {
+        computer: aim.computer.clone(),
+        here: matches!(aim.place, Place::Here),
+        folders,
+        agent_id: launch.agent_id.clone(),
+        agent_name: launch.agent_name.clone(),
+        chosen: launch.chosen.clone(),
+        model_name: launch.model_name.clone(),
+        effort_name: launch.effort_name.clone(),
+        default_model: launch.default_model.clone(),
+        non_default: launch.non_default,
+        pause_reason: reason,
+        agents: launch.enabled_agents.clone(),
+    }
+}
+
+fn apply_override(
+    aim: &mut Aim,
+    launch: Option<&ResolvedLaunch>,
+    override_agent: Option<String>,
+    override_chosen: Vec<Chosen>,
+) {
+    let has_override = override_agent.as_deref().is_some_and(|a| !a.trim().is_empty()) || !override_chosen.is_empty();
+    if !has_override {
+        return;
+    }
+    let orig_agent = aim.resolved_agent_name();
+    let orig_model = aim.model_name.clone();
+    let orig_label = match (orig_agent.is_empty(), orig_model.is_empty()) {
+        (false, false) => format!("{orig_agent} \u{00b7} {orig_model}"),
+        (false, true) => orig_agent.clone(),
+        (true, false) => orig_model.clone(),
+        (true, true) => String::new(),
+    };
+
+    if let Some(new_agent) = override_agent.map(|s| s.trim().to_owned()).filter(|s| !s.is_empty()) {
+        aim.agent = Some(new_agent.clone());
+        if let Some(found) = launch.and_then(|l| {
+            l.enabled_agents.iter().find(|a| a.id == new_agent || a.name.eq_ignore_ascii_case(&new_agent))
+        }) {
+            aim.agent_name = found.name.clone();
+        } else {
+            aim.agent_name = new_agent;
+        }
+    }
+    if !override_chosen.is_empty() {
+        aim.chosen = override_chosen;
+    } else if launch.is_some_and(|l| aim.agent.as_deref() != Some(l.agent_id.as_str())) {
+        // When the person switched providers without picking specific options, clear stale option
+        // overrides from the previous provider so the new provider uses its own defaults.
+        aim.chosen.clear();
+    }
+
+    // Recompute resolved display names from the selected provider's cached options.
+    if let Some(offer) = launch.and_then(|l| {
+        let key = aim.agent.as_deref().unwrap_or(&l.agent_id);
+        l.enabled_agents.iter().find(|a| a.id == key || a.name.eq_ignore_ascii_case(key))
+    }) {
+        aim.agent_name = offer.name.clone();
+        aim.model_name = offer
+            .options
+            .iter()
+            .find(|o| o.kind() == Some(OptionKind::Model))
+            .map(|o| active_option_name(o, &aim.chosen))
+            .unwrap_or_default();
+        aim.effort_name = offer
+            .options
+            .iter()
+            .find(|o| o.kind() == Some(OptionKind::Effort))
+            .map(|o| active_option_name(o, &aim.chosen))
+            .unwrap_or_default();
+    }
+
+    let same_agent = aim.resolved_agent_name() == orig_agent;
+    let same_model = aim.model_name == orig_model;
+    if !same_agent {
+        aim.swapped_from = orig_label;
+    } else if !same_model && !orig_model.is_empty() {
+        aim.swapped_from = orig_model;
+    }
+}
+
+async fn allowed(
+    host: &Host,
+    entry: &Entry,
+    aim: &mut Aim,
+    text: &str,
+    launch: Option<&ResolvedLaunch>,
+    defaults_only: bool,
+) -> Result<(), String> {
+    let rule = aim.rule();
+    let is_unasked = host.unasked(&rule);
+    let reason = launch.and_then(|l| pause_reason(l, defaults_only));
+    // Triggers 1, 2, and 3:
+    // - Trigger 1: computer is not auto-allowed (`!is_unasked`).
+    // - Trigger 2: guardrail is "My defaults only" and agent requested a non-default model/option.
+    // - Trigger 3: requested model's quota pool is running low (<= 15%).
+    if is_unasked && reason.is_none() {
+        return Ok(());
+    }
+    let id = entry.now.borrow().id.clone();
+    let called = aim.called();
+    let offer = launch.map(|l| build_errand_offer(aim, l, reason.clone().unwrap_or_default()));
+    let include_always = !is_unasked && reason.is_none();
+    let answered = host
+        .raise_with_overrides(&entry.session, request(&id, aim, text, offer, include_always))
+        .map_err(|why| format!("The person could not be asked, so nothing was passed to {called}: {why}"))?;
+    match answered.await {
+        Ok(reply) if reply.choice == YES => {
+            apply_override(aim, launch, reply.override_agent, reply.override_chosen);
+            Ok(())
+        }
+        Ok(reply) if reply.choice == ALWAYS => {
+            let _ = host.set_unasked(&rule, true);
+            apply_override(aim, launch, reply.override_agent, reply.override_chosen);
+            Ok(())
+        }
+        Ok(_) => Err(format!("The person said no: nothing was passed to {called}.")),
+        Err(_) => Err(format!("The session ended before the person answered: nothing was passed to {called}.")),
+    }
+}
+
+async fn run(
+    host: Arc<Host>,
+    entry: Arc<Entry>,
+    in_flight: Arc<Mutex<HashMap<String, (String, String)>>>,
+    mut aim: Aim,
+    text: String,
+    from: Asker,
+) {
+    let _tracking = host.track_errand(&entry.session);
+    let failed = |why: anyhow::Error| {
+        let why = format!("{why:#}");
+        host.step(&entry.session, &brief(&why));
+        entry.stands(ErrandState::Failed, why);
+    };
+    let mut surveyed_load: Option<HashMap<String, usize>> = None;
+    if aim.auto_computer {
+        entry.stands(ErrandState::Reaching, "Selecting the best computer.".to_owned());
+        let computers = match survey::survey(&host, None).await {
+            Ok(all) => all,
+            Err(why) => return failed(why),
+        };
+        let in_flight_counts: HashMap<String, usize> = {
+            let guard = in_flight.lock().unwrap_or_else(|p| p.into_inner());
+            let mut counts = HashMap::new();
+            for (comp, _) in guard.values() {
+                *counts.entry(comp.clone()).or_insert(0) += 1;
+            }
+            counts
+        };
+        let route = match routing::rank_computers_with_in_flight(
+            &computers,
+            aim.capability.as_deref(),
+            aim.agent.as_deref(),
+            &aim.folders,
+            &in_flight_counts,
+        ) {
+            Ok(route) => route,
+            Err(why) => return failed(why),
+        };
+        let own = host.name();
+        let resolved_place = if route.here {
+            Place::Here
+        } else {
+            match place(own.as_deref(), host.computers(), &route.name) {
+                Ok(p) => p,
+                Err(why) => return failed(why),
+            }
+        };
+        aim.place = resolved_place;
+        aim.computer = route.name.clone();
+        surveyed_load = Some(route.active_load);
+        entry.here.store(matches!(aim.place, Place::Here), Ordering::Release);
+        entry.now.send_modify(|errand| errand.computer = aim.computer.clone());
+        host.step(&entry.session, &format!("Selected {} ({})", route.name, route.reason));
+    }
+    entry.stands(ErrandState::Reaching, format!("Reaching {}.", aim.computer));
+    let (heard, mut updates) = mpsc::unbounded_channel();
+    let there =
+        Client::connect_with(aim.door(&host), SubscribeMode::Light { session: aim.to.clone() }, move |update| {
+            drop(heard.send(update))
+        });
+    let want_remote_settings = aim.to.is_none() && matches!(aim.place, Place::There(_));
+    let need_remote_overview = want_remote_settings && surveyed_load.is_none();
+    let (latest, remote_settings, remote_overview) =
+        match follow::reached(&aim.computer, &there, want_remote_settings, need_remote_overview, &mut updates).await {
+            Ok(got) => got,
+            Err(why) => return failed(why),
+        };
+    if let Some(to) = &aim.to {
+        let Some(session) = latest.iter().find(|session| session.id == *to) else {
+            let none = anyhow::anyhow!(
+                "There is no session {} on {}. list_computers lists the sessions of each computer.",
+                to.0,
+                aim.computer
+            );
+            return failed(none);
+        };
+        aim.title = session.title.clone();
+    }
+    let target_settings = if aim.to.is_none() {
+        match &aim.place {
+            Place::Here => Some(host.settings()),
+            Place::There(_) => remote_settings,
+        }
+    } else {
+        None
+    };
+    if let (Some(cap), Some(settings)) = (aim.capability.as_deref(), target_settings.as_ref())
+        && !routing::settings_matches_capability(settings, cap)
+    {
+        let hint = if matches!(aim.place, Place::Here) {
+            "Pass computer: \"auto\" to route to a matching paired computer, or inspect list_computers."
+        } else {
+            "Pass computer: \"auto\" or inspect list_computers."
+        };
+        return failed(anyhow::anyhow!("{} does not advertise capability `{cap}`. {hint}", aim.computer));
+    }
+    let (launch, route_guard) = match target_settings.as_ref() {
+        Some(settings) => {
+            let computer_key = aim.computer.trim().to_ascii_lowercase();
+            let errand_id = entry.now.borrow().id.clone();
+            let mut active_load = match &aim.place {
+                Place::Here => host.active_agent_load(),
+                Place::There(_) => surveyed_load
+                    .or_else(|| remote_overview.as_ref().map(|d| routing::active_load_from_sessions(&d.sessions)))
+                    .unwrap_or_else(|| routing::active_load_from_sessions(&latest)),
+            };
+            let mut guard_map = in_flight.lock().unwrap_or_else(|p| p.into_inner());
+            for (comp, agent_key) in guard_map.values() {
+                if *comp == computer_key {
+                    *active_load.entry(agent_key.clone()).or_insert(0) += 1;
+                }
+            }
+            let resolved = match resolve_launch(&aim, settings, &active_load) {
+                Ok(resolved) => resolved,
+                Err(why) => {
+                    drop(guard_map);
+                    return failed(why);
+                }
+            };
+            let route_guard = resolved.as_ref().map(|r| {
+                guard_map.insert(errand_id.clone(), (computer_key.clone(), r.agent_name.trim().to_ascii_lowercase()));
+                RouteGuard { in_flight: in_flight.clone(), errand_id, computer_key }
+            });
+            drop(guard_map);
+            (resolved, route_guard)
+        }
+        None => (None, None),
+    };
+    if let Some(resolved) = &launch {
+        aim.agent_name = resolved.agent_name.clone();
+        aim.chosen = resolved.chosen.clone();
+        aim.model_name = resolved.model_name.clone();
+        aim.effort_name = resolved.effort_name.clone();
+        if aim.agent.is_some() || resolved.routed_provider {
+            aim.agent = Some(resolved.agent_id.clone());
+        }
+    }
+    let defaults_only = target_settings
+        .as_ref()
+        .map_or_else(|| host.errand_defaults_only(), |s| s.errand_defaults_only || host.errand_defaults_only());
+    entry.stands(ErrandState::Asking, String::new());
+    if let Err(why) = allowed(&host, &entry, &mut aim, &text, launch.as_ref(), defaults_only).await {
+        return entry.stands(ErrandState::Refused, why);
+    }
+    if let Some(guard) = &route_guard {
+        guard.update_agent(&aim.resolved_agent_name());
+    }
+    let mut here = host.listen();
+    if host.was_stopped(&entry.session) {
+        let called = aim.called();
+        return entry.stands(
+            ErrandState::Refused,
+            format!("The session that asked was stopped: nothing was passed to {called}."),
+        );
+    }
+    if let Some(note) = launch.as_ref().and_then(|r| r.routing_note.as_deref())
+        && aim.swapped_from.is_empty()
+    {
+        host.step(&entry.session, note);
+    }
+    if aim.to.is_none() && matches!(aim.branching, Some(Branching::New { .. })) {
+        if aim.folders.is_empty() && entry.here.load(Ordering::Acquire) {
+            aim.folders = host.origin_repositories(&entry.session);
+        }
+        if aim.folders.is_empty() {
+            return failed(anyhow::anyhow!(
+                "worktree \"new\" requires a git repository folder: pass `folders` or call from a repository session \
+                 on this computer."
+            ));
+        }
+    }
+    host.step(&entry.session, &aim.asked(&text));
+    let said = Saying {
+        text,
+        session: aim.to.clone(),
+        folders: aim.folders.clone(),
+        agent: aim.agent.clone(),
+        chosen: aim.chosen.clone(),
+        branching: aim.branching.clone(),
+        from: Some(from),
+        ..Saying::default()
+    };
+    let mut following =
+        follow::Following { host: &host, entry: &entry, aim: &aim, there: &there, updates: &mut updates };
+    let went = async {
+        let (done, answer) = following.carried(said, &mut here, latest, route_guard).await?;
+        let files = match done.handed {
+            Some(_) => following.fetched(&done.id).await?,
+            None => Vec::new(),
+        };
+        anyhow::Ok((done.says, answer, files))
+    };
+    match went.await {
+        Ok((says, answer, files)) => {
+            host.step(&entry.session, &aim.finished(&says));
+            if !files.is_empty() {
+                let what = if files.len() == 1 { "a file".to_owned() } else { format!("{} files", files.len()) };
+                host.step(&entry.session, &format!("Brought {what} back from {}", aim.computer));
+            }
+            entry.now.send_modify(|errand| {
+                errand.answer = answer;
+                errand.files = files;
+            });
+            entry.stands(ErrandState::Done, says);
+        }
+        Err(why) => failed(why),
+    }
+}
+
+impl Errands {
+    pub(crate) fn ask(&self, host: &Arc<Host>, session: &SessionId, asked: Asked) -> Result<String> {
+        let text = asked.text.trim();
+        if text.is_empty() {
+            bail!("There was nothing to ask: the request was empty.")
+        }
+        if !host.attended(session) {
+            bail!("Only the agent of a session that is running can pass work to another session.")
+        }
+        if asked.to.is_some()
+            && (!asked.folders.is_empty()
+                || asked.agent.is_some()
+                || asked.model.is_some()
+                || asked.effort.is_some()
+                || !asked.chosen.is_empty()
+                || asked.branching.is_some())
+        {
+            bail!(
+                "A session goes on in its own folders, with its own agent and model: name those for a new session only."
+            )
+        }
+        let hops = host.hops(session)?;
+        if hops >= MOST_HOPS {
+            bail!(
+                "Agents have passed this work along {MOST_HOPS} times since the person last said something: it goes \
+                 no further from here. Say what is needed in your own answer instead."
+            )
+        }
+        let capability = asked.capability.map(|c| c.trim().to_owned()).filter(|c| !c.is_empty());
+        let computer_trimmed = asked.computer.trim();
+        let auto_computer = computer_trimmed.eq_ignore_ascii_case(AGENT_AUTO);
+        if asked.to.is_some() && (auto_computer || capability.is_some()) {
+            bail!("Cannot use computer \"auto\" or capability routing when messaging an existing session.");
+        }
+        let own = host.name();
+        let (place, computer) = if auto_computer {
+            (Place::Here, AGENT_AUTO.to_owned())
+        } else {
+            let p = place(own.as_deref(), host.computers(), &asked.computer)?;
+            if matches!(p, Place::Here) && asked.to.as_ref() == Some(session) {
+                bail!("message_session cannot target its own session; reply directly instead.");
+            }
+            let name = match &p {
+                Place::Here => own.clone().unwrap_or_else(|| "this computer".to_owned()),
+                Place::There(to) => to.name.clone(),
+            };
+            (p, name)
+        };
+        let asking = host.summary(session)?.context("The session that asks is not on this host.")?;
+        let from = Asker {
+            session: session.clone(),
+            title: asking.title,
+            on: own.unwrap_or_else(|| "another computer".to_owned()),
+            hops,
+        };
+        let id = format!("e{}", self.made.fetch_add(1, Ordering::Relaxed) + 1);
+        let first = Errand {
+            id: id.clone(),
+            computer: computer.clone(),
+            session: asked.to.clone(),
+            state: ErrandState::Reaching,
+            says: String::new(),
+            answer: None,
+            files: Vec::new(),
+        };
+        let here = !auto_computer && matches!(place, Place::Here);
+        let entry =
+            Arc::new(Entry { session: session.clone(), here: AtomicBool::new(here), now: watch::channel(first).0 });
+        {
+            let mut all = self.lock();
+            evict_oldest_over(&mut all, 128, |existing| over(existing.now.borrow().state));
+            all.insert(id.clone(), entry.clone());
+        }
+        let aim = Aim {
+            place,
+            auto_computer,
+            capability,
+            computer,
+            to: asked.to,
+            title: String::new(),
+            folders: asked
+                .folders
+                .into_iter()
+                .map(|folder| folder.trim().to_owned())
+                .filter(|f| !f.is_empty())
+                .collect(),
+            agent: asked.agent.map(|agent| agent.trim().to_owned()).filter(|agent| !agent.is_empty()),
+            agent_name: String::new(),
+            model: asked.model.map(|model| model.trim().to_owned()).filter(|m| !m.is_empty()),
+            effort: asked.effort.map(|effort| effort.trim().to_owned()).filter(|e| !e.is_empty()),
+            chosen: asked.chosen,
+            branching: asked.branching,
+            model_name: String::new(),
+            effort_name: String::new(),
+            swapped_from: String::new(),
+            asked_text: text.to_owned(),
+        };
+        tokio::spawn(run(host.clone(), entry, self.in_flight.clone(), aim, text.to_owned(), from));
+        Ok(id)
+    }
+
+    /// The sessions on this computer that `session` works for now: those whose errand to it, or to
+    /// a session working for them, is still going.
+    pub(crate) fn asking(&self, session: &SessionId) -> Vec<SessionId> {
+        let all = self.lock();
+        let mut found: Vec<SessionId> = Vec::new();
+        let mut next = vec![session.clone()];
+        while let Some(of) = next.pop() {
+            for entry in all.values().filter(|entry| entry.here.load(Ordering::Acquire)) {
+                let now = entry.now.borrow();
+                let to_it = !over(now.state) && now.session.as_ref() == Some(&of);
+                if to_it && entry.session != *session && !found.contains(&entry.session) {
+                    found.push(entry.session.clone());
+                    next.push(entry.session.clone());
+                }
+            }
+        }
+        found
+    }
+
+    fn lock(&self) -> std::sync::MutexGuard<'_, HashMap<String, Arc<Entry>>> {
+        self.all.lock().unwrap_or_else(|poisoned| poisoned.into_inner())
+    }
+
+    pub(crate) async fn standing(&self, id: &str, wait: u64) -> Result<Errand> {
+        let entry = self.lock().get(id).cloned();
+        let entry = entry.with_context(|| format!("There is no errand {id} on this host."))?;
+        let wait = Duration::from_secs(if wait == 0 { USUAL } else { wait.min(LONGEST) });
+        let mut now = entry.now.subscribe();
+        let over = now.wait_for(|errand| over(errand.state));
+        drop(tokio::time::timeout(wait, over).await);
+        Ok(entry.now.borrow().clone())
+    }
+
+    pub(crate) fn ask_job(&self, host: &Arc<Host>, session: &SessionId, asked: AskedJob) -> Result<String> {
+        if asked.command.trim().is_empty() {
+            bail!("There was no command to run.");
+        }
+        if !host.attended(session) {
+            bail!("Only the agent of a session that is running can run a command on another computer.")
+        }
+        self.spawn_job(host, session.clone(), asked)
+    }
+
+    /// Starts a remote command requested from a connected Rex bridge, honoring Icebow's auto-allow
+    /// policy: if the target computer is pre-approved (`unasked`), it runs directly; otherwise it
+    /// requires an active Icebow `session` so Icebow can show a one-tap approval card to the user.
+    pub(crate) fn ask_job_from_rex(
+        &self,
+        host: &Arc<Host>,
+        session: Option<&SessionId>,
+        mut asked: AskedJob,
+    ) -> Result<String> {
+        if asked.command.trim().is_empty() {
+            bail!("There was no command to run.");
+        }
+        let own = host.name();
+        let target = place(own.as_deref(), host.computers(), &asked.computer)?;
+        let computer = match &target {
+            Place::Here => own.unwrap_or_else(|| "this computer".to_owned()),
+            Place::There(to) => to.name.clone(),
+        };
+        let rule = match &target {
+            Place::Here => HostId(THIS_COMPUTER.to_owned()),
+            Place::There(to) => to.id.clone(),
+        };
+        let owner = if host.unasked(&rule) {
+            if let Some(sid) = session.filter(|s| host.attended(s)) {
+                sid.clone()
+            } else {
+                asked.sync = false;
+                SessionId("rex".into())
+            }
+        } else {
+            let Some(sid) = session.filter(|s| host.attended(s)) else {
+                bail!(
+                    "{computer} requires approval before running commands. Pass an active Icebow `session` ID (from icebow.list_sessions) so Icebow can prompt for approval, or enable auto-allow for {computer} in Icebow Settings."
+                );
+            };
+            sid.clone()
+        };
+        self.spawn_job(host, owner, asked)
+    }
+
+    fn spawn_job(&self, host: &Arc<Host>, session: SessionId, asked: AskedJob) -> Result<String> {
+        let own = host.name();
+        let place = place(own.as_deref(), host.computers(), &asked.computer)?;
+        let computer = match &place {
+            Place::Here => own.unwrap_or_else(|| "this computer".to_owned()),
+            Place::There(to) => to.name.clone(),
+        };
+        let id = format!("j{}", self.made.fetch_add(1, Ordering::Relaxed) + 1);
+        let first = RemoteJob {
+            id: id.clone(),
+            computer: computer.clone(),
+            job: None,
+            state: ErrandState::Asking,
+            exit_code: None,
+            says: String::new(),
+            tail: String::new(),
+            cut: false,
+            files: Vec::new(),
+        };
+        let entry = Arc::new(job::JobEntry {
+            session,
+            now: watch::channel(first).0,
+            cancel: Notify::new(),
+            cancelled: std::sync::atomic::AtomicBool::new(false),
+        });
+        {
+            let mut jobs = self.jobs.lock().unwrap_or_else(|p| p.into_inner());
+            evict_oldest_over(&mut jobs, 128, |existing| over(existing.now.borrow().state));
+            jobs.insert(id.clone(), entry.clone());
+        }
+        tokio::spawn(job::run(host.clone(), entry, place, computer, asked));
+        Ok(id)
+    }
+
+    pub(crate) async fn job_standing(&self, id: &str, wait: u64, caller: Option<&SessionId>) -> Result<RemoteJob> {
+        let entry = self
+            .jobs
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .get(id)
+            .cloned()
+            .with_context(|| format!("There is no remote job {id} on this host."))?;
+        if let Some(caller) = caller
+            && entry.session != *caller
+        {
+            bail!("Remote job {id} belongs to another session.");
+        }
+        Ok(job::wait_for(entry, wait).await)
+    }
+
+    pub(crate) async fn stop_job(&self, id: &str, caller: Option<&SessionId>) -> Result<RemoteJob> {
+        let entry = self
+            .jobs
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .get(id)
+            .cloned()
+            .with_context(|| format!("There is no remote job {id} on this host."))?;
+        if let Some(caller) = caller
+            && entry.session != *caller
+        {
+            bail!("Remote job {id} belongs to another session.");
+        }
+        entry.cancelled.store(true, Ordering::Release);
+        entry.cancel.notify_waiters();
+        Ok(job::wait_for(entry, 5).await)
+    }
+}
+
+fn evict_oldest_over<V>(map: &mut HashMap<String, V>, cap: usize, is_over: impl Fn(&V) -> bool) {
+    if map.len() < cap {
+        return;
+    }
+    let need_free = (map.len() + 1).saturating_sub(cap);
+    let mut finished: Vec<(u64, String)> = map
+        .iter()
+        .filter(|(_, v)| is_over(v))
+        .map(|(k, _)| {
+            let seq = k.trim_start_matches(|c: char| !c.is_ascii_digit()).parse::<u64>().unwrap_or(0);
+            (seq, k.clone())
+        })
+        .collect();
+    finished.sort_by_key(|(seq, _)| *seq);
+    for (_, key) in finished.into_iter().take(need_free) {
+        map.remove(&key);
+    }
+}
+
+type Latest = Vec<SessionSummary>;
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn computer(id: &str, name: &str) -> Computer {
+        Computer { id: HostId(id.to_owned()), name: name.to_owned(), unasked: false, reach: Vec::new() }
+    }
+
+    fn aim(place: Place, to: Option<&str>) -> Aim {
+        let computer = match &place {
+            Place::Here => "The Mac".to_owned(),
+            Place::There(to) => to.name.clone(),
+        };
+        Aim {
+            place,
+            auto_computer: false,
+            capability: None,
+            computer,
+            to: to.map(|to| SessionId(to.to_owned())),
+            title: "Fix the tax totals".to_owned(),
+            folders: Vec::new(),
+            agent: None,
+            agent_name: String::new(),
+            model: None,
+            effort: None,
+            chosen: Vec::new(),
+            branching: None,
+            model_name: String::new(),
+            effort_name: String::new(),
+            swapped_from: String::new(),
+            asked_text: String::new(),
+        }
+    }
+
+    #[test]
+    fn a_computer_is_asked_by_its_name_however_it_is_written_or_by_its_id() {
+        let both = || vec![computer("aa11", "The studio PC"), computer("bb22", "Mini")];
+        assert_eq!(named(both(), " the Studio pc ").unwrap().id.0, "aa11");
+        assert_eq!(named(both(), "bb22").unwrap().name, "Mini");
+        let unknown = named(both(), "The laptop").unwrap_err().to_string();
+        assert_eq!(unknown, "No computer called The laptop is paired with this one. There is: The studio PC, Mini.");
+        assert_eq!(named(Vec::new(), "Mini").unwrap_err().to_string(), "No other computer is paired with this one.");
+    }
+
+    #[test]
+    fn this_computer_is_named_by_nothing_by_its_own_name_or_as_this_computer() {
+        let both = || vec![computer("aa11", "The studio PC")];
+        for here in ["", "  ", "this computer", "The MAC"] {
+            assert!(matches!(place(Some("The Mac"), both(), here).unwrap(), Place::Here), "{here:?}");
+        }
+        assert!(matches!(place(Some("The Mac"), both(), "the studio pc").unwrap(), Place::There(_)));
+        assert!(place(None, both(), "The Mac").is_err());
+    }
+
+    #[test]
+    fn the_person_is_asked_with_the_request_in_full_where_it_goes_and_three_answers() {
+        let pc = || Place::There(computer("aa11", "The studio PC"));
+        let asked = request("e1", &aim(pc(), None), "Build the Windows version", None, true);
+        assert_eq!(asked.title, "Ask The studio PC to do this?");
+        assert_eq!(asked.what.as_deref(), Some("Build the Windows version"));
+        let kinds: Vec<_> = asked.choices.iter().map(|choice| (choice.id.as_str(), choice.kind)).collect();
+        assert_eq!(
+            kinds,
+            [(YES, ChoiceKind::AllowOnce), (ALWAYS, ChoiceKind::AllowAlways), (NO, ChoiceKind::RejectOnce)]
+        );
+        let mut new = aim(Place::Here, None);
+        new.folders = vec!["/Users/me/Code/web/".into(), "C:\\src\\api".into()];
+        new.agent = Some("Codex".into());
+        assert_eq!(new.question(), "Start a session on this computer in web and api with Codex to do this?");
+        assert!(new.always().contains("on this computer"));
+        assert_eq!(aim(Place::Here, Some("w2")).question(), "Pass this to \u{201c}Fix the tax totals\u{201d}?");
+        assert_eq!(
+            aim(pc(), Some("w2")).question(),
+            "Pass this to \u{201c}Fix the tax totals\u{201d} on The studio PC?"
+        );
+        assert_eq!(aim(pc(), None).rule().0, "aa11");
+        assert_eq!(aim(Place::Here, None).rule().0, THIS_COMPUTER);
+    }
+
+    #[test]
+    fn a_long_request_is_one_short_line_in_a_step() {
+        assert_eq!(brief("Build it\nand hand it over"), "Build it and hand it over");
+        let long = brief(&"word ".repeat(60));
+        assert!(long.chars().count() <= STEP + 1 && long.ends_with('\u{2026}'), "{long}");
+    }
+
+    fn sample_settings() -> HostSettings {
+        use icebow_proto::{AgentOption, AgentQuota, OptionChoice, QuotaWindow};
+        HostSettings {
+            taking: Some("Claude Code".into()),
+            agents: vec![
+                AgentOffer {
+                    id: "claude-agent-acp".into(),
+                    name: "Claude Code".into(),
+                    found: true,
+                    signed_in: Some(true),
+                    options: vec![
+                        AgentOption {
+                            id: "model".into(),
+                            name: "Model".into(),
+                            category: "model".into(),
+                            current: "claude-sonnet-4-6".into(),
+                            chosen: "claude-sonnet-4-6".into(),
+                            choices: vec![
+                                OptionChoice {
+                                    value: "claude-sonnet-4-6".into(),
+                                    name: "Sonnet 4.6".into(),
+                                    about: String::new(),
+                                },
+                                OptionChoice {
+                                    value: "claude-opus-4-6".into(),
+                                    name: "Opus 4.6".into(),
+                                    about: String::new(),
+                                },
+                            ],
+                            ..AgentOption::default()
+                        },
+                        AgentOption {
+                            id: "effort".into(),
+                            name: "Effort".into(),
+                            category: "effort".into(),
+                            current: "medium".into(),
+                            chosen: String::new(),
+                            choices: vec![
+                                OptionChoice { value: "low".into(), name: "Low".into(), about: String::new() },
+                                OptionChoice { value: "medium".into(), name: "Medium".into(), about: String::new() },
+                                OptionChoice { value: "high".into(), name: "High".into(), about: String::new() },
+                            ],
+                            ..AgentOption::default()
+                        },
+                    ],
+                    quota: Some(AgentQuota {
+                        windows: vec![QuotaWindow {
+                            id: "5h".into(),
+                            label: "5h".into(),
+                            remaining_pct: 60,
+                            window_mins: 300,
+                            ..QuotaWindow::default()
+                        }],
+                        ..AgentQuota::default()
+                    }),
+                    ..AgentOffer::default()
+                },
+                AgentOffer {
+                    id: "codex".into(),
+                    name: "Codex".into(),
+                    found: true,
+                    signed_in: Some(false),
+                    ..AgentOffer::default()
+                },
+                AgentOffer {
+                    id: "antigravity".into(),
+                    name: "Antigravity".into(),
+                    found: true,
+                    disabled: true,
+                    ..AgentOffer::default()
+                },
+            ],
+            ..HostSettings::default()
+        }
+    }
+
+    #[test]
+    fn resolve_launch_validates_models_effort_disabled_and_signed_out_honestly() {
+        let settings = sample_settings();
+
+        // Matches model by display name and effort by value; marks non-default.
+        let mut req = aim(Place::Here, None);
+        req.agent = Some("Claude Code".into());
+        req.model = Some("Opus 4.6".into());
+        req.effort = Some("high".into());
+        let empty = HashMap::new();
+        let resolved = resolve_launch(&req, &settings, &empty).unwrap().unwrap();
+        assert_eq!(resolved.agent_id, "claude-agent-acp");
+        assert_eq!(resolved.model_name, "Opus 4.6");
+        assert_eq!(resolved.effort_name, "High");
+        assert_eq!(resolved.default_model, "Sonnet 4.6");
+        assert!(resolved.non_default);
+        assert!(resolved.low_quota.is_none());
+
+        // Trigger 2 fires only when defaults_only is enabled.
+        assert!(pause_reason(&resolved, false).is_none());
+        let reason = pause_reason(&resolved, true).unwrap();
+        assert!(reason.contains("Opus 4.6") && reason.contains("Sonnet 4.6"), "{reason}");
+
+        // Unknown model fails with available choices.
+        let mut bad_model = aim(Place::Here, None);
+        bad_model.model = Some("gpt-99".into());
+        let err = resolve_launch(&bad_model, &settings, &empty).unwrap_err().to_string();
+        assert!(err.contains("Sonnet 4.6") && err.contains("Opus 4.6"), "{err}");
+
+        // Disabled provider is rejected with healthy alternatives.
+        let mut disabled = aim(Place::Here, None);
+        disabled.agent = Some("antigravity".into());
+        let err = resolve_launch(&disabled, &settings, &empty).unwrap_err().to_string();
+        assert!(err.contains("turned off") && err.contains("Claude Code"), "{err}");
+
+        // Signed-out provider fails fast without silently downgrading.
+        let mut signed_out = aim(Place::Here, None);
+        signed_out.agent = Some("codex".into());
+        let err = resolve_launch(&signed_out, &settings, &empty).unwrap_err().to_string();
+        assert!(err.contains("signed out") && err.contains("Claude Code"), "{err}");
+    }
+
+    #[test]
+    fn low_quota_triggers_pause_and_spent_quota_fails_fast() {
+        let empty = HashMap::new();
+        let mut settings = sample_settings();
+        settings.agents[0].quota.as_mut().unwrap().windows[0].remaining_pct = 12;
+        let req = aim(Place::Here, None);
+        let resolved = resolve_launch(&req, &settings, &empty).unwrap().unwrap();
+        assert_eq!(resolved.low_quota, Some(("5h".into(), 12)));
+        let reason = pause_reason(&resolved, false).unwrap();
+        assert!(reason.contains("12%"), "{reason}");
+
+        settings.agents[0].quota.as_mut().unwrap().windows[0].remaining_pct = 0;
+        let err = resolve_launch(&req, &settings, &empty).unwrap_err().to_string();
+        assert!(err.contains("no quota left"), "{err}");
+    }
+
+    #[test]
+    fn auto_agent_routes_around_spent_and_busy_providers_and_rejects_provider_options() {
+        use icebow_proto::{AgentQuota, QuotaWindow};
+        let mut settings = sample_settings();
+        settings.agent = AGENT_AUTO.into();
+        // Make Codex healthy with 90% quota.
+        settings.agents[1].signed_in = Some(true);
+        settings.agents[1].quota = Some(AgentQuota {
+            windows: vec![QuotaWindow {
+                id: "5h".into(),
+                label: "5h".into(),
+                remaining_pct: 90,
+                window_mins: 300,
+                ..QuotaWindow::default()
+            }],
+            ..AgentQuota::default()
+        });
+        // Claude at 0% -> omitted agent routes automatically to Codex instead of failing fast.
+        settings.agents[0].quota.as_mut().unwrap().windows[0].remaining_pct = 0;
+        settings.agents[0].quota.as_mut().unwrap().spent = true;
+        let empty = HashMap::new();
+        let req = aim(Place::Here, None);
+        let resolved = resolve_launch(&req, &settings, &empty).unwrap().unwrap();
+        assert_eq!(resolved.agent_id, "codex");
+        assert!(resolved.routed_provider);
+        assert!(resolved.routing_note.as_deref().is_some_and(|n| n.contains("no quota left")));
+
+        // Both healthy, Claude busy -> explicit agent "auto" picks idle Codex.
+        settings.agents[0].quota.as_mut().unwrap().windows[0].remaining_pct = 85;
+        settings.agents[0].quota.as_mut().unwrap().spent = false;
+        let mut busy = HashMap::new();
+        busy.insert("claude code".into(), 2);
+        let mut auto_req = aim(Place::Here, None);
+        auto_req.agent = Some("auto".into());
+        let balanced = resolve_launch(&auto_req, &settings, &busy).unwrap().unwrap();
+        assert_eq!(balanced.agent_id, "codex");
+        assert!(balanced.routed_provider);
+
+        // Combining agent "auto" with provider-specific model fails clearly.
+        auto_req.model = Some("Opus 4.6".into());
+        let err = resolve_launch(&auto_req, &settings, &empty).unwrap_err().to_string();
+        assert!(err.contains("Cannot combine agent \"auto\""), "{err}");
+
+        // Requesting `model` or `effort` without an explicit `agent` pins the validated provider
+        // (`routed_provider == true`) so `Saying.agent` cannot drift under load at send time.
+        let mut model_only = aim(Place::Here, None);
+        model_only.model = Some("Opus 4.6".into());
+        let pinned = resolve_launch(&model_only, &settings, &busy).unwrap().unwrap();
+        assert_eq!(pinned.agent_id, "claude-agent-acp");
+        assert!(pinned.routed_provider, "option-validated launch must pin provider");
+    }
+
+    #[test]
+    fn inline_override_updates_model_and_records_swapped_from() {
+        let empty = HashMap::new();
+        let settings = sample_settings();
+        let mut req = aim(Place::Here, None);
+        req.agent = Some("claude-agent-acp".into());
+        req.model = Some("Opus 4.6".into());
+        let resolved = resolve_launch(&req, &settings, &empty).unwrap().unwrap();
+        req.agent_name = resolved.agent_name.clone();
+        req.model_name = resolved.model_name.clone();
+        req.chosen = resolved.chosen.clone();
+
+        apply_override(
+            &mut req,
+            Some(&resolved),
+            Some("claude-agent-acp".into()),
+            vec![Chosen { id: "model".into(), value: "claude-sonnet-4-6".into() }],
+        );
+        assert_eq!(req.model_name, "Sonnet 4.6");
+        assert_eq!(req.swapped_from, "Opus 4.6");
+    }
+
+    #[test]
+    fn long_prompts_collapse_into_expandable_detail() {
+        let (short, details) = prompt_preview("Run the unit tests.");
+        assert_eq!(short, "Run the unit tests.");
+        assert!(details.is_empty());
+
+        let long = "Line 1\nLine 2\nLine 3\nLine 4\nLine 5";
+        let (preview, details) = prompt_preview(long);
+        assert!(preview.ends_with('\u{2026}') && !preview.contains("Line 4"));
+        assert_eq!(details.len(), 1);
+        assert_eq!(details[0].text, long);
+    }
+}

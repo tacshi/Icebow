@@ -3,7 +3,7 @@
 
 use std::rc::Rc;
 
-use alton_proto::{OptionChoice, Question, QuestionAnswer};
+use icebow_proto::{OptionChoice, Question, QuestionAnswer};
 use nsh_base::{input, theme};
 use nsh_core::prelude::*;
 
@@ -727,7 +727,7 @@ Then the tests."
             Question {
                 id: "count".into(),
                 text: "How many?".into(),
-                numeric: Some(alton_proto::Numeric::Integer),
+                numeric: Some(icebow_proto::Numeric::Integer),
                 ..Question::default()
             },
             single("q2", &["Done"]),

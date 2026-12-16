@@ -2,7 +2,7 @@
 
 use std::rc::Rc;
 
-use alton_proto::RexHostState;
+use icebow_proto::RexHostState;
 use nsh_base::{input, theme};
 use nsh_core::{file_dialog::OpenDialog, prelude::*};
 

@@ -1,6 +1,6 @@
 use std::rc::Rc;
 
-use alton_proto::{Call, Key, KeyModifiers, MouseButton, PointerPhase};
+use icebow_proto::{Call, Key, KeyModifiers, MouseButton, PointerPhase};
 use nsh_base::{MenuButtonItem, PopoverEvent, popover, theme};
 use nsh_core::{Haptic, HapticImpact, desktop::WindowMode, element::desktop::current_window, prelude::*};
 
@@ -1511,7 +1511,7 @@ fn viewer(desk: Desk, host: Host) -> impl IntoElement {
     let live_field = element_ref();
     let sees = move || looking().refused().is_none();
 
-    // Suspend Alton's global keyboard shortcuts while the remote screen canvas captures hardware
+    // Suspend Icebow's global keyboard shortcuts while the remote screen canvas captures hardware
     // keys so chords like Cmd/Ctrl+K, N, T, F, P, and Escape go straight to the remote computer.
     if let Some(kb) = crate::keybindings::current_keybindings() {
         let capturing =

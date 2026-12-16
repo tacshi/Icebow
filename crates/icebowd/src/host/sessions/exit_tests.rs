@@ -1,0 +1,579 @@
+use icebow_proto::{ChoiceKind, Request};
+
+use super::*;
+
+#[tokio::test]
+async fn an_old_exit_preserves_the_new_agent_even_with_a_merged_pr() {
+    let home = std::env::temp_dir().join(format!("icebow-old-exit-{}", std::process::id()));
+    std::fs::create_dir_all(&home).unwrap();
+    let host =
+        crate::host::Host::open(&home, Duration::ZERO, None, vec![], vec![], None, Arc::new(Terminals::default()))
+            .unwrap();
+    let sessions = &host.sessions;
+    let session = sessions.begin("Cleanup race", "", &[], AGENT_AUTO, 0, &icebow_proto::Saying::default()).unwrap();
+    let link = serde_json::from_value(json!({"kind":"pull_request","number":12,"repo":"studio/repo","state":"merged"}))
+        .unwrap();
+    sessions.store().link_github_item(&session, &link).unwrap();
+    let (asks, mut received) = mpsc::unbounded_channel();
+    sessions.live().insert(
+        session.clone(),
+        Live {
+            id: 2,
+            name: "replacement".into(),
+            asks,
+            turn: 2,
+            steers: false,
+            outputs: HashMap::new(),
+            busy: Busy::default(),
+            words: agent::Words::default(),
+            compaction: None,
+            compaction_guard: compact::CompactionGuard::default(),
+            last_progress: Instant::now(),
+        },
+    );
+    sessions.agent_exited(session.clone(), 1, None).await;
+    sessions.live().get(&session).unwrap().asks.send(Ask::Stop).unwrap();
+    assert!(matches!(received.try_recv(), Ok(Ask::Stop)));
+    drop(host);
+    let _ = std::fs::remove_dir_all(home);
+}
+
+#[test]
+fn default_branching_isolates_human_sessions_from_trunk_and_keeps_agent_helpers_here() {
+    let human = Saying::default();
+    assert_eq!(branching(&human), Branching::New { from: Base::Trunk });
+
+    let explicit_here = Saying { branching: Some(Branching::Here), ..Saying::default() };
+    assert_eq!(branching(&explicit_here), Branching::Here);
+
+    let helper = Saying {
+        from: Some(icebow_proto::Asker {
+            session: SessionId("w1".into()),
+            title: "Parent".into(),
+            on: "Mac".into(),
+            hops: 0,
+        }),
+        ..Saying::default()
+    };
+    assert_eq!(branching(&helper), Branching::Here);
+
+    let helper_worktree = Saying { branching: Some(Branching::New { from: Base::Trunk }), ..helper };
+    assert_eq!(branching(&helper_worktree), Branching::New { from: Base::Trunk });
+}
+
+#[test]
+fn context_disables_github_remote_job_and_rex_tools_only_when_unavailable() {
+    let mut none = Vec::new();
+    super::extend_context_disabled_tools(&mut none, false, false, false);
+    for &tool in crate::agent::GITHUB_TOOLS.iter().chain(crate::agent::REMOTE_JOB_TOOLS).chain(crate::agent::REX_TOOLS)
+    {
+        assert!(none.iter().any(|name| name == tool), "expected {tool} disabled: {none:?}");
+    }
+
+    let mut github_only = Vec::new();
+    super::extend_context_disabled_tools(&mut github_only, true, false, false);
+    for &tool in crate::agent::GITHUB_TOOLS {
+        assert!(!github_only.iter().any(|name| name == tool), "did not expect {tool} disabled");
+    }
+    for &tool in crate::agent::REMOTE_JOB_TOOLS.iter().chain(crate::agent::REX_TOOLS) {
+        assert!(github_only.iter().any(|name| name == tool), "expected {tool} disabled");
+    }
+
+    let mut rex_only = Vec::new();
+    super::extend_context_disabled_tools(&mut rex_only, false, false, true);
+    for &tool in crate::agent::REX_TOOLS {
+        assert!(!rex_only.iter().any(|name| name == tool), "did not expect {tool} disabled");
+    }
+    for &tool in crate::agent::GITHUB_TOOLS.iter().chain(crate::agent::REMOTE_JOB_TOOLS) {
+        assert!(rex_only.iter().any(|name| name == tool), "expected {tool} disabled");
+    }
+
+    let mut all = vec!["draw".to_owned()];
+    super::extend_context_disabled_tools(&mut all, true, true, true);
+    assert_eq!(all, vec!["draw"]);
+
+    let mut dup = vec!["link_github_item".to_owned(), "run_on_computer".to_owned(), "message_rex".to_owned()];
+    super::extend_context_disabled_tools(&mut dup, false, false, false);
+    assert_eq!(dup.iter().filter(|name| name.as_str() == "link_github_item").count(), 1);
+    assert_eq!(dup.iter().filter(|name| name.as_str() == "run_on_computer").count(), 1);
+    assert_eq!(dup.iter().filter(|name| name.as_str() == "message_rex").count(), 1);
+}
+
+#[tokio::test]
+async fn ending_a_turn_while_waiting_on_a_question_still_releases_claims() {
+    let home = std::env::temp_dir().join(format!("icebow-end-asks-claim-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&home);
+    std::fs::create_dir_all(&home).unwrap();
+    let host =
+        crate::host::Host::open(&home, Duration::ZERO, None, vec![], vec![], None, Arc::new(Terminals::default()))
+            .unwrap();
+    let sessions = &host.sessions;
+    let session = sessions.begin("Claim release", "", &[], AGENT_AUTO, 0, &icebow_proto::Saying::default()).unwrap();
+    let claimed = host.claim(&session, "the browser", "Checking checkout", 1, &[]).await.unwrap();
+    assert!(claimed.contains("is yours"), "{claimed}");
+    assert_eq!(sessions.store().claims().unwrap().len(), 1);
+
+    let request = Request {
+        id: "req-1".into(),
+        title: "Continue?".into(),
+        what: None,
+        details: Vec::new(),
+        plan: None,
+        choices: vec![icebow_proto::Choice { id: "yes".into(), name: "Yes".into(), kind: ChoiceKind::AllowOnce }],
+        questions: Vec::new(),
+        errand: None,
+    };
+    let _answered = sessions.raise(&session, request).unwrap();
+    let ended = sessions.asking.end(&session, SessionState::Done, "Done.").unwrap();
+    assert!(matches!(ended, Ended::Asks));
+    assert!(sessions.store().claims().unwrap().is_empty(), "claims must be released when the turn ends");
+
+    drop(host);
+    let _ = std::fs::remove_dir_all(home);
+}
+
+#[tokio::test]
+async fn steering_ignores_live_agents_whose_channel_is_closed() {
+    let home = std::env::temp_dir().join(format!("icebow-steer-closed-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&home);
+    std::fs::create_dir_all(&home).unwrap();
+    let host =
+        crate::host::Host::open(&home, Duration::ZERO, None, vec![], vec![], None, Arc::new(Terminals::default()))
+            .unwrap();
+    let sessions = &host.sessions;
+    let session = sessions.begin("Closed steer", "", &[], AGENT_AUTO, 0, &icebow_proto::Saying::default()).unwrap();
+    let (asks, rx) = mpsc::unbounded_channel();
+    sessions.live().insert(
+        session.clone(),
+        Live {
+            id: 1,
+            name: "Antigravity".into(),
+            asks,
+            turn: 1,
+            steers: true,
+            outputs: HashMap::new(),
+            busy: Busy::default(),
+            words: agent::Words::default(),
+            compaction: None,
+            compaction_guard: compact::CompactionGuard::default(),
+            last_progress: Instant::now(),
+        },
+    );
+    assert_eq!(sessions.steering(&session), Some(1));
+    drop(rx);
+    assert_eq!(sessions.steering(&session), None, "must not steer into a dead agent channel");
+
+    drop(host);
+    let _ = std::fs::remove_dir_all(home);
+}
+
+#[tokio::test]
+async fn agent_exit_settles_stuck_running_session_and_guard_recovers_from_panic() {
+    let home = std::env::temp_dir().join(format!("icebow-exit-panic-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&home);
+    std::fs::create_dir_all(&home).unwrap();
+    let host =
+        crate::host::Host::open(&home, Duration::ZERO, None, vec![], vec![], None, Arc::new(Terminals::default()))
+            .unwrap();
+    let sessions = &host.sessions;
+
+    // 1. A panicked agent task settles a Running session via AgentExitGuard.
+    let panicked_session =
+        sessions.begin("Panicked turn", "", &[], AGENT_AUTO, 0, &icebow_proto::Saying::default()).unwrap();
+    let (asks, _rx) = mpsc::unbounded_channel();
+    sessions.live().insert(
+        panicked_session.clone(),
+        Live {
+            id: 10,
+            name: "Antigravity".into(),
+            asks,
+            turn: 1,
+            steers: true,
+            outputs: HashMap::new(),
+            busy: Busy::default(),
+            words: agent::Words::default(),
+            compaction: None,
+            compaction_guard: compact::CompactionGuard::default(),
+            last_progress: Instant::now(),
+        },
+    );
+    let guard_sessions = Arc::clone(sessions);
+    let guard_session_id = panicked_session.clone();
+    let join = tokio::spawn(async move {
+        let _guard =
+            AgentExitGuard { host: guard_sessions, session: guard_session_id, id: 10, browser: None, armed: true };
+        panic!("simulated before-turn panic");
+    })
+    .await;
+    assert!(join.is_err());
+    assert!(!sessions.live().contains_key(&panicked_session), "dead Live entry must be removed on panic");
+    let after_panic = sessions.store().summary(&panicked_session).unwrap().unwrap();
+    assert_eq!(after_panic.state, SessionState::Stopped);
+
+    // 2. Normal exit while a post-turn plan card is Waiting keeps the card intact.
+    let waiting_session =
+        sessions.begin("Waiting plan", "", &[], AGENT_AUTO, 0, &icebow_proto::Saying::default()).unwrap();
+    let _ = sessions.asking.end(&waiting_session, SessionState::Done, "Done.").unwrap();
+    let request = Request {
+        id: "plan-1".into(),
+        title: "Approve plan?".into(),
+        what: None,
+        details: Vec::new(),
+        plan: Some("Step 1".into()),
+        choices: vec![icebow_proto::Choice { id: "yes".into(), name: "Approve".into(), kind: ChoiceKind::AllowOnce }],
+        questions: Vec::new(),
+        errand: None,
+    };
+    let _answered = sessions.raise(&waiting_session, request).unwrap();
+    let (asks2, _rx2) = mpsc::unbounded_channel();
+    sessions.live().insert(
+        waiting_session.clone(),
+        Live {
+            id: 20,
+            name: "Antigravity".into(),
+            asks: asks2,
+            turn: 1,
+            steers: true,
+            outputs: HashMap::new(),
+            busy: Busy::default(),
+            words: agent::Words::default(),
+            compaction: None,
+            compaction_guard: compact::CompactionGuard::default(),
+            last_progress: Instant::now(),
+        },
+    );
+    sessions.agent_exited(waiting_session.clone(), 20, None).await;
+    assert!(!sessions.live().contains_key(&waiting_session));
+    let still_waiting = sessions.store().summary(&waiting_session).unwrap().unwrap();
+    assert_eq!(still_waiting.state, SessionState::Waiting, "idle exit must preserve post-turn waiting card");
+
+    drop(host);
+    let _ = std::fs::remove_dir_all(home);
+}
+
+#[tokio::test]
+async fn did_steers_true_drains_held_startup_messages_into_running_turn() {
+    let home = std::env::temp_dir().join(format!("icebow-steer-held-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&home);
+    std::fs::create_dir_all(&home).unwrap();
+    let host =
+        crate::host::Host::open(&home, Duration::ZERO, None, vec![], vec![], None, Arc::new(Terminals::default()))
+            .unwrap();
+    let sessions = &host.sessions;
+
+    // 1. A Running session whose agent is still opening (`steers: false`) holds a follow-up, then
+    //    drains and steers it immediately once `Did::Steers(true)` arrives.
+    let session = sessions.begin("Startup steer", "", &[], AGENT_AUTO, 0, &Saying::default()).unwrap();
+    let (asks, mut rx) = mpsc::unbounded_channel();
+    sessions.live().insert(
+        session.clone(),
+        Live {
+            id: 7,
+            name: "Antigravity".into(),
+            asks,
+            turn: 1,
+            steers: false,
+            outputs: HashMap::new(),
+            busy: Busy::default(),
+            words: agent::Words::default(),
+            compaction: None,
+            compaction_guard: compact::CompactionGuard::default(),
+            last_progress: Instant::now(),
+        },
+    );
+    let sent = sessions
+        .send(
+            &Saying {
+                session: Some(session.clone()),
+                text: "Also check these screenshots".into(),
+                ..Saying::default()
+            },
+            Screen::Own,
+        )
+        .unwrap();
+    let held_id = sent.held.expect("message sent before Did::Steers(true) is held");
+    assert_eq!(sessions.store().summary(&session).unwrap().unwrap().held.len(), 1);
+    assert!(rx.try_recv().is_err(), "held message must not reach agent before steering is known");
+
+    sessions.did(&session, 7, 1, Did::Steers(true));
+
+    assert!(
+        sessions.store().summary(&session).unwrap().unwrap().held.is_empty(),
+        "held startup message must drain as soon as steering becomes available"
+    );
+    let ask = rx.try_recv().expect("drained message must be sent as Ask::Steer");
+    match ask {
+        Ask::Steer { turn, text, .. } => {
+            assert_eq!(turn, 1);
+            assert!(text.contains("Also check these screenshots"), "{text}");
+        }
+        other => panic!("expected Ask::Steer, got {other:?}"),
+    }
+    let items = sessions.store().conversation(&session).unwrap();
+    assert!(
+        items.iter().any(|timed| matches!(
+            &timed.item,
+            Item::Said { delivery: Some(d), text, .. } if d.held == held_id && d.turn == 1 && text == "Also check these screenshots"
+        )),
+        "steered held item must carry delivery metadata: {items:?}"
+    );
+
+    // 2. A session Waiting on a permission/plan card must NOT drain held messages on Did::Steers.
+    let waiting = sessions.begin("Waiting card", "", &[], AGENT_AUTO, 0, &Saying::default()).unwrap();
+    let (asks2, mut rx2) = mpsc::unbounded_channel();
+    sessions.live().insert(
+        waiting.clone(),
+        Live {
+            id: 8,
+            name: "Antigravity".into(),
+            asks: asks2,
+            turn: 1,
+            steers: false,
+            outputs: HashMap::new(),
+            busy: Busy::default(),
+            words: agent::Words::default(),
+            compaction: None,
+            compaction_guard: compact::CompactionGuard::default(),
+            last_progress: Instant::now(),
+        },
+    );
+    let request = Request {
+        id: "perm-1".into(),
+        title: "Run command?".into(),
+        what: None,
+        details: Vec::new(),
+        plan: None,
+        choices: vec![icebow_proto::Choice { id: "yes".into(), name: "Allow".into(), kind: ChoiceKind::AllowOnce }],
+        questions: Vec::new(),
+        errand: None,
+    };
+    let _ = sessions.asking.put(&waiting, request, super::Answer::Agent).unwrap();
+    let held_waiting = sessions
+        .send(
+            &Saying { session: Some(waiting.clone()), text: "Wait for card".into(), ..Saying::default() },
+            Screen::Own,
+        )
+        .unwrap();
+    assert!(held_waiting.held.is_some());
+    sessions.did(&waiting, 8, 1, Did::Steers(true));
+    assert_eq!(sessions.store().summary(&waiting).unwrap().unwrap().held.len(), 1);
+    assert!(rx2.try_recv().is_err());
+
+    drop(host);
+    let _ = std::fs::remove_dir_all(home);
+}
+
+#[test]
+fn stalled_auto_failover_stops_old_runner_keeps_new_agent_alive_preserves_hops_and_call_off_marks_gave_up() {
+    use crate::KnownAgent;
+    let rt = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
+    let home = std::env::temp_dir().join(format!("icebow-stall-failover-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&home);
+    std::fs::create_dir_all(&home).unwrap();
+
+    rt.block_on(async {
+        let agents = vec![
+            KnownAgent {
+                id: "quill-acp".into(),
+                name: "Quill".into(),
+                command: vec!["true".into()],
+                found: true,
+                listed: None,
+            },
+            KnownAgent {
+                id: "ink-acp".into(),
+                name: "Ink".into(),
+                command: vec!["true".into()],
+                found: true,
+                listed: None,
+            },
+        ];
+        let host =
+            crate::host::Host::open(&home, Duration::ZERO, None, agents, vec![], None, Arc::new(Terminals::default()))
+                .unwrap();
+        let own = crate::host::shared::Screen::Own;
+        host.setup.set_async("agent", "quill-acp", own).await.unwrap();
+        host.setup.set_async("auto_failover", "true", own).await.unwrap();
+        host.setup.set_async("failover_order", "quill-acp,ink-acp", own).await.unwrap();
+
+        let sessions = &host.sessions;
+
+        // 1. First stall (`attempts: 0 < LIMIT`) stops the stalled runner cleanly without self-deadlocking
+        //    `self.live()` when clearing `Busy`, and schedules retry #1.
+        let first_stall = sessions.begin("First stall", "", &[], "quill-acp", 1, &Saying::default()).unwrap();
+        let (first_asks, mut first_rx) = mpsc::unbounded_channel();
+        sessions.live().insert(
+            first_stall.clone(),
+            Live {
+                id: 55,
+                name: "Quill".into(),
+                asks: first_asks,
+                turn: 1,
+                steers: false,
+                outputs: HashMap::new(),
+                busy: Busy::default(),
+                words: agent::Words::default(),
+                compaction: None,
+                compaction_guard: compact::CompactionGuard::default(),
+                last_progress: Instant::now(),
+            },
+        );
+        sessions.stalled(&first_stall, 55, 1, Duration::from_secs(600));
+        assert!(matches!(first_rx.try_recv(), Ok(Ask::Stop)));
+        assert!(!sessions.live().contains_key(&first_stall), "stalled runner must be evicted so retry starts fresh");
+        assert!(sessions.store().summary(&first_stall).unwrap().unwrap().retrying());
+
+        // 2. Delegated session (`hops = 2`) on Quill at exhausted retry limit (`attempts: 2, limit: 2`):
+        //    `stalled` stops the old runner, spawns failover agent Ink on Turn 2 without stopping Ink,
+        //    and preserves `hops = 2`.
+        let session = sessions.begin("Stalled worker", "", &[], "quill-acp", 2, &Saying::default()).unwrap();
+        sessions.keep_recovery(
+            &session,
+            Some(&icebow_proto::Recovery {
+                turn: 1,
+                attempts: 2,
+                limit: 2,
+                why: "It made no progress for 10 minutes.".into(),
+                retry_ms: 0,
+                given_up: false,
+            }),
+        );
+        let (old_asks, mut old_rx) = mpsc::unbounded_channel();
+        sessions.live().insert(
+            session.clone(),
+            Live {
+                id: 77,
+                name: "Quill".into(),
+                asks: old_asks,
+                turn: 1,
+                steers: false,
+                outputs: HashMap::new(),
+                busy: Busy::default(),
+                words: agent::Words::default(),
+                compaction: None,
+                compaction_guard: compact::CompactionGuard::default(),
+                last_progress: Instant::now(),
+            },
+        );
+
+        sessions.stalled(&session, 77, 1, Duration::from_secs(600));
+
+        assert!(matches!(old_rx.try_recv(), Ok(Ask::Stop)), "stalled runner must be stopped");
+        let (new_id, new_name, new_turn, new_asks) = sessions
+            .live()
+            .get(&session)
+            .map(|l| (l.id, l.name.clone(), l.turn, l.asks.clone()))
+            .expect("failover agent must be live");
+        assert_ne!(new_id, 77);
+        assert_eq!(new_name, "Ink");
+        assert_eq!(new_turn, 2);
+        assert!(!new_asks.is_closed());
+        assert_eq!(sessions.store().hops(&session).unwrap(), 2, "delegation hops must survive failover");
+        let summary = sessions.store().summary(&session).unwrap().unwrap();
+        assert_eq!(summary.state, SessionState::Running);
+        assert!(summary.recovering(), "failover turn keeps active recovery until completion");
+
+        // 3. Calling `stop` ("Don't retry") while a session is in retry backoff sets `gave_up() == true`
+        //    rather than wiping `recovery` to `None`, so the failover card still renders.
+        sessions.stop(&first_stall).unwrap();
+        let called_off = sessions.store().summary(&first_stall).unwrap().unwrap();
+        assert!(!called_off.retrying());
+        assert!(called_off.gave_up(), "calling off retry must preserve gave_up() for failover offer");
+
+        drop(host);
+    });
+    rt.shutdown_background();
+    let _ = std::fs::remove_dir_all(home);
+}
+
+#[tokio::test]
+async fn recover_now_and_host_sweep_rescue_hung_and_orphaned_running_sessions() {
+    let home = std::env::temp_dir().join(format!("icebow-monitor-sweep-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&home);
+    std::fs::create_dir_all(&home).unwrap();
+    let host =
+        crate::host::Host::open(&home, Duration::ZERO, None, vec![], vec![], None, Arc::new(Terminals::default()))
+            .unwrap();
+    let sessions = &host.sessions;
+
+    // 1. `recover_now` evicts the quiet runner, clears `stall_warning`, and starts a fresh turn immediately.
+    let quiet = sessions.begin("Link PRs To Session", "", &[], AGENT_AUTO, 1, &Saying::default()).unwrap();
+    let (old_asks, mut old_rx) = mpsc::unbounded_channel();
+    sessions.live().insert(
+        quiet.clone(),
+        Live {
+            id: 101,
+            name: "Stand-in".into(),
+            asks: old_asks,
+            turn: 1,
+            steers: true,
+            outputs: HashMap::new(),
+            busy: Busy::default(),
+            words: agent::Words::default(),
+            compaction: None,
+            compaction_guard: compact::CompactionGuard::default(),
+            last_progress: Instant::now(),
+        },
+    );
+    sessions.keep_stall_warning(
+        &quiet,
+        Some(&icebow_proto::StallWarning {
+            since_ms: 1_000,
+            retry_at_ms: 601_000,
+            step: "Run single hung CI test".into(),
+            steered: true,
+        }),
+    );
+    assert!(sessions.store().summary(&quiet).unwrap().unwrap().active_stall_warning().is_some());
+
+    sessions.recover_now(&quiet).unwrap();
+    assert!(matches!(old_rx.try_recv(), Ok(Ask::Stop)), "old runner must receive Ask::Stop");
+    let after_recover = sessions.store().summary(&quiet).unwrap().unwrap();
+    assert_eq!(after_recover.state, SessionState::Running);
+    assert_eq!(after_recover.turns, 2);
+    assert!(after_recover.stall_warning.is_none(), "stall warning clears once restarted");
+    assert_ne!(sessions.live().get(&quiet).map(|l| l.id), Some(101), "restart must spawn a fresh runner");
+
+    // 2. Host-wide sweep respects ORPHAN_GRACE for fresh sessions, then recovers orphaned Running sessions.
+    let orphan = sessions.begin("Orphaned turn", "", &[], AGENT_AUTO, 0, &Saying::default()).unwrap();
+    let orphan_updated = sessions.store().summary(&orphan).unwrap().unwrap().updated_ms;
+    sessions.sweep_stuck_sessions(Instant::now(), orphan_updated + 5_000);
+    assert_eq!(
+        sessions.store().summary(&orphan).unwrap().unwrap().state,
+        SessionState::Running,
+        "within orphan grace period, sweep must not prematurely stop session"
+    );
+    sessions.sweep_stuck_sessions(Instant::now(), orphan_updated + recover::ORPHAN_GRACE.as_millis() as u64 + 1_000);
+    assert!(
+        sessions.store().summary(&orphan).unwrap().unwrap().retrying(),
+        "orphan past grace period must enter recovery"
+    );
+
+    // 3. Host-wide sweep catches a Live runner wedged before attend() ticks past WEDGED_LIVE_AFTER.
+    let wedged = sessions.begin("Wedged pre-attend", "", &[], AGENT_AUTO, 0, &Saying::default()).unwrap();
+    let (wedged_asks, mut wedged_rx) = mpsc::unbounded_channel();
+    let now = Instant::now();
+    sessions.live().insert(
+        wedged.clone(),
+        Live {
+            id: 202,
+            name: "Quill".into(),
+            asks: wedged_asks,
+            turn: 1,
+            steers: false,
+            outputs: HashMap::new(),
+            busy: Busy::default(),
+            words: agent::Words::default(),
+            compaction: None,
+            compaction_guard: compact::CompactionGuard::default(),
+            last_progress: now,
+        },
+    );
+    sessions.sweep_stuck_sessions(now + recover::WEDGED_LIVE_AFTER + Duration::from_secs(1), recover::now_ms());
+    assert!(matches!(wedged_rx.try_recv(), Ok(Ask::Stop)));
+    assert!(!sessions.live().contains_key(&wedged));
+    assert!(sessions.store().summary(&wedged).unwrap().unwrap().retrying());
+
+    drop(host);
+    let _ = std::fs::remove_dir_all(home);
+}

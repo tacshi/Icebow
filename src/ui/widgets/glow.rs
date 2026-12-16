@@ -1,6 +1,6 @@
 use std::path::PathBuf;
 
-use alton_proto::{HostActivity, SessionId};
+use icebow_proto::{HostActivity, SessionId};
 use nsh_base::theme;
 use nsh_core::prelude::*;
 

@@ -1,4 +1,4 @@
-use alton_proto::{
+use icebow_proto::{
     AGENT_AUTO, AGENT_CUSTOM, AgentOffer, AgentSource, EmbeddedTailscaleState, EmbeddedTailscaleStatus, HostSettings,
     Permissions, ProxyMode, ProxySettings, RexHostState, RexHostStatus, TailscalePeer, TailscaleStatus,
 };
@@ -38,7 +38,7 @@ fn each_agent_says_where_it_comes_from_and_who_it_is_signed_in_as_and_the_one_ne
         account: "ada@example.com \u{b7} Max 20x".into(),
         ..offered("Claude", true)
     };
-    let way = alton_proto::SignIn { id: "chat-gpt".into(), name: "ChatGPT".into(), about: String::new() };
+    let way = icebow_proto::SignIn { id: "chat-gpt".into(), name: "ChatGPT".into(), about: String::new() };
     let out = AgentOffer { signed_in: Some(false), sign_ins: vec![way], ..offered("Codex", true) };
     let settings = HostSettings {
         agents: vec![signed, out, offered("Quill", false)],
@@ -46,7 +46,7 @@ fn each_agent_says_where_it_comes_from_and_who_it_is_signed_in_as_and_the_one_ne
         taking: Some("Claude".to_owned()),
         ..HostSettings::default()
     };
-    let own = "Alton\u{2019}s own copy";
+    let own = "Icebow\u{2019}s own copy";
     assert_eq!(
         rows(&settings, true),
         [
@@ -105,7 +105,7 @@ fn reach_ways_and_tailscale_notes_reflect_live_tailscale_status() {
         enabled: true,
         state: EmbeddedTailscaleState::Running,
         ips: vec!["100.90.1.5".to_owned()],
-        dns_name: Some("alton-rockymac.tail1234.ts.net".to_owned()),
+        dns_name: Some("icebow-rockymac.tail1234.ts.net".to_owned()),
         ..EmbeddedTailscaleStatus::default()
     };
     let with_embedded = TailscaleStatus { embedded: Some(embedded_running.clone()), ..TailscaleStatus::default() };
@@ -114,7 +114,7 @@ fn reach_ways_and_tailscale_notes_reflect_live_tailscale_status() {
     assert!(tailscale_says("tailscale", &with_embedded).unwrap().contains("without the Tailscale app"));
     assert_eq!(
         embedded_tailscale_status_line(&embedded_running, false),
-        (true, "Connected \u{00b7} 100.90.1.5 \u{00b7} alton-rockymac.tail1234.ts.net".to_owned())
+        (true, "Connected \u{00b7} 100.90.1.5 \u{00b7} icebow-rockymac.tail1234.ts.net".to_owned())
     );
     let embedded_off =
         EmbeddedTailscaleStatus { available: true, enabled: false, ..EmbeddedTailscaleStatus::default() };
@@ -127,13 +127,13 @@ fn reach_ways_and_tailscale_notes_reflect_live_tailscale_status() {
         port: 443,
         enabled: true,
         state: RexHostState::Connected,
-        client_label: Some("alton".into()),
+        client_label: Some("icebow".into()),
         session_count: 2,
         ..RexHostStatus::default()
     };
     assert_eq!(
         rex_host_status_line(&rex_connected, true),
-        (true, "Connected \u{00b7} 2 sessions \u{00b7} rex -C alton".to_owned())
+        (true, "Connected \u{00b7} 2 sessions \u{00b7} rex -C icebow".to_owned())
     );
     assert_eq!(rex_host_status_line(&rex_connected, false), (false, "Waiting for built-in Tailscale".to_owned()));
     let rex_ssh = RexHostStatus {
@@ -143,7 +143,7 @@ fn reach_ways_and_tailscale_notes_reflect_live_tailscale_status() {
         port: 443,
         enabled: true,
         state: RexHostState::Connected,
-        client_label: Some("alton".into()),
+        client_label: Some("icebow".into()),
         session_count: 0,
         icon: Some("cloud".into()),
         discovered_from: Some("Studio".into()),
@@ -151,15 +151,15 @@ fn reach_ways_and_tailscale_notes_reflect_live_tailscale_status() {
     };
     assert_eq!(
         rex_host_status_line(&rex_ssh, false),
-        (true, "Connected \u{00b7} no sessions \u{00b7} rex -C alton".to_owned())
+        (true, "Connected \u{00b7} no sessions \u{00b7} rex -C icebow".to_owned())
     );
     let rex_paused = RexHostStatus { enabled: false, ..rex_connected.clone() };
     assert_eq!(rex_host_status_line(&rex_paused, true), (false, "Paused".to_owned()));
 
     let peers = vec![
         TailscalePeer {
-            hostname: "alton-rockymac".into(),
-            dns_name: Some("alton-rockymac.tail1234.ts.net".into()),
+            hostname: "icebow-rockymac".into(),
+            dns_name: Some("icebow-rockymac.tail1234.ts.net".into()),
             ips: vec!["100.90.1.5".into()],
             os: Some("macos".into()),
             online: true,
@@ -186,56 +186,60 @@ fn reach_ways_and_tailscale_notes_reflect_live_tailscale_status() {
             online: true,
         },
     ];
-    let suggested =
-        rex_peer_suggestions(&peers, &[rex_connected], Some("alton-rockymac.tail1234.ts.net"), Some("alton-rockymac"));
+    let suggested = rex_peer_suggestions(
+        &peers,
+        &[rex_connected],
+        Some("icebow-rockymac.tail1234.ts.net"),
+        Some("icebow-rockymac"),
+    );
     let names: Vec<&str> = suggested.iter().map(|p| p.hostname.as_str()).collect();
     assert_eq!(names, vec!["linux-rex", "dev-box"]);
     assert!(embedded_tailscale_status_line(&embedded_off, false).1.contains("Not signed in"));
 
     assert_eq!(
-        computer_state(&alton_client::Link::Connected, true, false, Some(alton_client::Transport::Tailscale), false,),
+        computer_state(&icebow_client::Link::Connected, true, false, Some(icebow_client::Transport::Tailscale), false,),
         "Here now \u{00b7} Tailscale"
     );
     assert_eq!(
-        computer_state(&alton_client::Link::Connected, true, true, Some(alton_client::Transport::Relay), false,),
+        computer_state(&icebow_client::Link::Connected, true, true, Some(icebow_client::Transport::Relay), false,),
         "Here now \u{00b7} Relay \u{00b7} sees this computer too"
     );
-    assert_eq!(computer_state(&alton_client::Link::NoHost, false, false, None, false), "Starting\u{2026}");
-    assert_eq!(computer_state(&alton_client::Link::NoHost, false, false, None, true), "Not running");
-    assert_eq!(computer_state(&alton_client::Link::Unreachable, true, false, None, false), "Away");
+    assert_eq!(computer_state(&icebow_client::Link::NoHost, false, false, None, false), "Starting\u{2026}");
+    assert_eq!(computer_state(&icebow_client::Link::NoHost, false, false, None, true), "Not running");
+    assert_eq!(computer_state(&icebow_client::Link::Unreachable, true, false, None, false), "Away");
     assert_eq!(
-        host_sidebar_detail(None, false, &alton_client::Link::NoHost, false),
+        host_sidebar_detail(None, false, &icebow_client::Link::NoHost, false),
         (false, "Starting\u{2026}".to_owned())
     );
-    assert_eq!(host_sidebar_detail(None, false, &alton_client::Link::NoHost, true), (false, "Not running".to_owned()));
+    assert_eq!(host_sidebar_detail(None, false, &icebow_client::Link::NoHost, true), (false, "Not running".to_owned()));
     assert_eq!(
-        host_sidebar_detail(None, true, &alton_client::Link::Unreachable, false),
+        host_sidebar_detail(None, true, &icebow_client::Link::Unreachable, false),
         (false, "Reconnecting\u{2026}".to_owned())
     );
     let cached = HostSettings { build: "0.1.0".into(), ..HostSettings::default() };
     assert_eq!(
-        host_sidebar_detail(Some(&cached), false, &alton_client::Link::Connected, false),
+        host_sidebar_detail(Some(&cached), false, &icebow_client::Link::Connected, false),
         (true, "Running \u{00b7} 0.1.0".to_owned())
     );
-    assert_eq!(host_sidebar_detail(None, false, &alton_client::Link::Connected, false), (true, "Running".to_owned()));
+    assert_eq!(host_sidebar_detail(None, false, &icebow_client::Link::Connected, false), (true, "Running".to_owned()));
     assert_eq!(
-        host_sidebar_detail(Some(&cached), false, &alton_client::Link::NoHost, false),
+        host_sidebar_detail(Some(&cached), false, &icebow_client::Link::NoHost, false),
         (false, "Starting\u{2026}".to_owned())
     );
     assert_eq!(
-        host_sidebar_detail(Some(&cached), false, &alton_client::Link::NoHost, true),
+        host_sidebar_detail(Some(&cached), false, &icebow_client::Link::NoHost, true),
         (false, "Not running".to_owned())
     );
     assert_eq!(
-        host_sidebar_detail(Some(&cached), false, &alton_client::Link::Lost("gone".into()), false),
+        host_sidebar_detail(Some(&cached), false, &icebow_client::Link::Lost("gone".into()), false),
         (false, "Reconnecting\u{2026}".to_owned())
     );
 }
 
 #[test]
 fn proxy_status_and_about_cover_system_none_and_custom_modes() {
-    let empty_sys = alton_link::SystemProxy::default();
-    let active_sys = alton_link::SystemProxy {
+    let empty_sys = icebow_link::SystemProxy::default();
+    let active_sys = icebow_link::SystemProxy {
         http: Some("http://user:secret@127.0.0.1:7890".into()),
         https: Some("http://user:secret@127.0.0.1:7890".into()),
         all: None,
@@ -269,15 +273,15 @@ fn proxy_status_and_about_cover_system_none_and_custom_modes() {
 
 #[test]
 fn what_is_not_allowed_is_asked_for_only_from_the_hosts_own_screen() {
-    let permission = |id: &str, allowed: Option<bool>, askable: bool| alton_proto::Permission {
+    let permission = |id: &str, allowed: Option<bool>, askable: bool| icebow_proto::Permission {
         id: id.to_owned(),
         name: id.to_owned(),
         allowed,
         askable,
-        ..alton_proto::Permission::default()
+        ..icebow_proto::Permission::default()
     };
     let stand = Permissions {
-        program: "altond".to_owned(),
+        program: "icebowd".to_owned(),
         needed: vec![
             permission("accessibility", Some(true), true),
             permission("screen", Some(false), true),
@@ -305,9 +309,9 @@ fn an_agent_the_host_installs_has_a_button_to_install_it_and_then_to_update_it()
     let installing = AgentOffer { installing: true, ..claude.clone() };
     assert_eq!(row(installing, true), ("Installing\u{2026}".into(), String::new()));
     let installed = AgentOffer { found: true, version: "0.113.0".into(), latest: String::new(), ..claude.clone() };
-    assert_eq!(row(installed.clone(), true), ("Alton\u{2019}s own copy".into(), String::new()));
+    assert_eq!(row(installed.clone(), true), ("Icebow\u{2019}s own copy".into(), String::new()));
     let behind = AgentOffer { latest: "0.114.0".into(), ..installed.clone() };
-    assert_eq!(row(behind.clone(), true), ("Alton\u{2019}s own copy, 0.114.0 is out".into(), "Update".into()));
+    assert_eq!(row(behind.clone(), true), ("Icebow\u{2019}s own copy, 0.114.0 is out".into(), "Update".into()));
     assert_eq!(row(AgentOffer { installing: true, ..behind }, true), ("Updating\u{2026}".into(), String::new()));
     let failed = AgentOffer { trouble: "npm could not install Claude: offline.".into(), ..claude };
     assert_eq!(row(failed, true), ("npm could not install Claude: offline.".into(), "Install".into()));
@@ -323,7 +327,7 @@ fn an_agent_the_host_installs_has_a_button_to_install_it_and_then_to_update_it()
     assert_eq!(row(both_global_active, true), ("Your own install".into(), String::new()));
     let pinned_managed_missing =
         AgentOffer { found: false, installable: true, source: AgentSource::Managed, ..offered("Codex", false) };
-    assert_eq!(row(pinned_managed_missing, true), ("Alton\u{2019}s copy not installed".into(), "Install".into()));
+    assert_eq!(row(pinned_managed_missing, true), ("Icebow\u{2019}s copy not installed".into(), "Install".into()));
     let pinned_custom_missing = AgentOffer {
         found: false,
         installable: true,
@@ -349,7 +353,7 @@ fn an_agent_the_host_installs_has_a_button_to_install_it_and_then_to_update_it()
 
 #[test]
 fn read_log_tail_returns_last_lines_and_handles_missing_files() {
-    let dir = std::env::temp_dir().join(format!("alton-log-tail-{}", std::process::id()));
+    let dir = std::env::temp_dir().join(format!("icebow-log-tail-{}", std::process::id()));
     let _ = std::fs::create_dir_all(&dir);
     let path = dir.join("host.log");
     assert_eq!(read_log_tail(&path, 5), None);
@@ -406,12 +410,12 @@ fn account_actions_sit_below_heading_and_note_and_wrap_cleanly() -> Result<(), S
             grouped_here();
             let ways = move || {
                 vec![
-                    alton_proto::SignIn {
+                    icebow_proto::SignIn {
                         id: "claude".into(),
                         name: "Claude Subscription".into(),
                         about: String::new(),
                     },
-                    alton_proto::SignIn {
+                    icebow_proto::SignIn {
                         id: "console".into(),
                         name: "Anthropic Console".into(),
                         about: String::new(),
@@ -420,7 +424,7 @@ fn account_actions_sit_below_heading_and_note_and_wrap_cleanly() -> Result<(), S
             };
             let buttons = each(
                 ways,
-                |way: &alton_proto::SignIn| way.id.clone(),
+                |way: &icebow_proto::SignIn| way.id.clone(),
                 |way, _| {
                     let (id, name) = way.with_untracked(|way| (way.id.clone(), way.name.clone()));
                     row_button(name, false).test_id(&format!("way-{id}"))
@@ -428,7 +432,7 @@ fn account_actions_sit_below_heading_and_note_and_wrap_cleanly() -> Result<(), S
             );
             let sign_out = row_button("Sign out", true).test_id("way-sign-out");
             let single_way = move || {
-                vec![alton_proto::SignIn {
+                vec![icebow_proto::SignIn {
                     id: "terminal".into(),
                     name: "Log in from the terminal".into(),
                     about: String::new(),
@@ -436,7 +440,7 @@ fn account_actions_sit_below_heading_and_note_and_wrap_cleanly() -> Result<(), S
             };
             let single_button = each(
                 single_way,
-                |way: &alton_proto::SignIn| way.id.clone(),
+                |way: &icebow_proto::SignIn| way.id.clone(),
                 |way, _| {
                     let (id, name) = way.with_untracked(|way| (way.id.clone(), way.name.clone()));
                     row_button(name, false).test_id(&format!("way-{id}"))
@@ -474,19 +478,19 @@ fn account_actions_sit_below_heading_and_note_and_wrap_cleanly() -> Result<(), S
                 .gap_4()
                 .child(setting(
                     "Account",
-                    "Signing in again can switch its account. It runs in Alton\u{2019}s terminal.",
+                    "Signing in again can switch its account. It runs in Icebow\u{2019}s terminal.",
                     account_actions(buttons, sign_out),
                     true,
                 ))
                 .child(setting(
                     "Sign in",
-                    "Its own sign-in runs in Alton\u{2019}s terminal, so you can finish it from a phone.",
+                    "Its own sign-in runs in Icebow\u{2019}s terminal, so you can finish it from a phone.",
                     account_actions(single_button, None::<View>),
                     true,
                 ))
                 .child(setting(
-                    "Alton\u{2019}s copy",
-                    "Version 0.115.0. Removes Alton\u{2019}s copy from this computer.",
+                    "Icebow\u{2019}s copy",
+                    "Version 0.115.0. Removes Icebow\u{2019}s copy from this computer.",
                     uninstall_controls,
                     true,
                 ))
@@ -580,7 +584,7 @@ fn own_relay_setup_command_normalizes_domains_for_vps_and_docker() {
     assert!(vps.ends_with("relay.acme.dev"), "{vps}");
 
     let docker = relay_setup_command("docker", "relay.acme.dev");
-    assert!(docker.contains("ghcr.io/tacshi/alton-relay"));
+    assert!(docker.contains("ghcr.io/tacshi/icebow-relay"));
     assert!(docker.contains("--network host"));
     assert!(docker.ends_with("relay.acme.dev"), "{docker}");
 }
@@ -604,7 +608,7 @@ fn own_relay_panel_expands_setup_drawer_and_switches_between_vps_and_docker() ->
     app.press("Set up a relay on your server")?;
     app.wait_for("text:/install-relay\\.sh/")?;
     app.press("Docker")?;
-    app.wait_for("text:/ghcr\\.io\\/tacshi\\/alton-relay/")?;
+    app.wait_for("text:/ghcr\\.io\\/tacshi\\/icebow-relay/")?;
     app.press("Hide server setup")?;
     app.wait_for("Set up a relay on your server")?;
     Ok(())

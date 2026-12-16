@@ -12,7 +12,7 @@ fn the_offer_to_watch_a_pushs_ci_waits_under_needs_you_and_its_cross_ignores_it_
 -> Result<(), String> {
     let bench = Bench::new("ci-ignored");
     let gh = built("examples/fake_gh");
-    let _told = Told::that(&[("ALTON_GH", gh.as_os_str()), ("ALTON_FAKE_CI", "failure".as_ref())]);
+    let _told = Told::that(&[("ICEBOW_GH", gh.as_os_str()), ("ICEBOW_FAKE_CI", "failure".as_ref())]);
     let _host = bench.host_with_agent();
     let mut app = bench.mac(PANES);
     app.wait_for("Nothing here yet")?;
@@ -39,7 +39,7 @@ fn the_offer_to_watch_a_pushs_ci_waits_under_needs_you_and_its_cross_ignores_it_
 fn a_push_asks_to_watch_its_ci_and_once_agreed_a_failure_shows_and_fixing_it_waits_in_the_line() -> Result<(), String> {
     let bench = Bench::new("ci");
     let gh = built("examples/fake_gh");
-    let _told = Told::that(&[("ALTON_GH", gh.as_os_str()), ("ALTON_FAKE_CI", "failure".as_ref())]);
+    let _told = Told::that(&[("ICEBOW_GH", gh.as_os_str()), ("ICEBOW_FAKE_CI", "failure".as_ref())]);
     let _host = bench.host_with_agent();
     let mut app = bench.mac(PANES);
     app.wait_for("Nothing here yet")?;
@@ -63,7 +63,7 @@ fn a_push_asks_to_watch_its_ci_and_once_agreed_a_failure_shows_and_fixing_it_wai
     app.press_key("Tab")?;
     app.press("label:Send")?;
     app.wait_for("text:/^You said: Fix CI/")?;
-    app.wait_for("text:/Alton: CI failed for [0-9a-f]{7} on main, which you pushed: daemon \\(windows-latest\\)/")?;
+    app.wait_for("text:/Icebow: CI failed for [0-9a-f]{7} on main, which you pushed: daemon \\(windows-latest\\)/")?;
     Ok(())
 }
 
@@ -72,7 +72,7 @@ fn a_branch_pushed_offers_a_pull_request_that_its_agent_opens_and_whose_checks_s
 -> Result<(), String> {
     let bench = Bench::new("ci-pr");
     let gh = built("examples/fake_gh");
-    let _told = Told::that(&[("ALTON_GH", gh.as_os_str())]);
+    let _told = Told::that(&[("ICEBOW_GH", gh.as_os_str())]);
     let _host = bench.host_with_agent();
     let mut app = bench.mac(PANES);
     app.wait_for("Nothing here yet")?;

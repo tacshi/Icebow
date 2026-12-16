@@ -13,8 +13,8 @@ use std::{
     time::Duration,
 };
 
-use alton_client::Step;
-use alton_proto::{HostId, Project, SessionId, SessionSummary};
+use icebow_client::Step;
+use icebow_proto::{HostId, Project, SessionId, SessionSummary};
 use serde::{Deserialize, Serialize};
 
 const CACHE_FILE: &str = "snapshot_cache.json";
@@ -210,14 +210,14 @@ pub(super) fn clear(home: &Path) {
 
 #[cfg(test)]
 mod tests {
-    use alton_client::By;
-    use alton_proto::{ProjectId, SessionState};
+    use icebow_client::By;
+    use icebow_proto::{ProjectId, SessionState};
 
     use super::*;
 
     fn temp_home(label: &str) -> PathBuf {
         let dir = std::env::temp_dir().join(format!(
-            "alton-host-cache-{label}-{}-{}",
+            "icebow-host-cache-{label}-{}-{}",
             std::process::id(),
             TMP_SEQ.fetch_add(1, Ordering::Relaxed)
         ));
@@ -231,7 +231,7 @@ mod tests {
             id: SessionId(id.into()),
             title: format!("Session {id}"),
             asked: None,
-            projects: vec!["Alton".into()],
+            projects: vec!["Icebow".into()],
             state: SessionState::Done,
             says: "Done.".into(),
             updated_ms,
@@ -318,7 +318,7 @@ mod tests {
             Some(host_a.clone()),
             Some("RockyMac".into()),
             vec![summary("w1", 5_000, false)],
-            vec![project("Alton")],
+            vec![project("Icebow")],
             None,
             &steps,
         );

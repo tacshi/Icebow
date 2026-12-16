@@ -4,7 +4,7 @@
 //! opened via "Open beside") alongside the primary conversation, with inline approvals/requests,
 //! a compact reply bar, and a one-click swap to the main pane.
 
-use alton_proto::{Call, SessionId, SessionState, SessionSummary, SidecarAccess};
+use icebow_proto::{Call, SessionId, SessionState, SessionSummary, SidecarAccess};
 use nsh_base::{input, theme};
 use nsh_core::prelude::*;
 
@@ -521,7 +521,7 @@ mod tests {
         let mut session = gone(&SessionId("w72".into()));
         assert_eq!(format_origin_subtitle(&session, None), "w72");
 
-        session.from = Some(alton_proto::Asker {
+        session.from = Some(icebow_proto::Asker {
             session: SessionId("w67".into()),
             on: "ROCKYPC".into(),
             hops: 1,
@@ -538,7 +538,7 @@ mod tests {
     fn origin_subtitle_formats_sidecar_model_access_and_computer_without_duplicating_provider() {
         let mut sidecar = gone(&SessionId("w9".into()));
         sidecar.agent = "Codex".into();
-        sidecar.role = Some(alton_proto::SessionSidecar {
+        sidecar.role = Some(icebow_proto::SessionSidecar {
             agent_id: "codex-acp".into(),
             handle: "codex".into(),
             label: "Codex".into(),

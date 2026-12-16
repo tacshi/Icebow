@@ -5,15 +5,15 @@
 	<key>CFBundleDevelopmentRegion</key>
 	<string>en</string>
 	<key>CFBundleDisplayName</key>
-	<string>Alton Quota</string>
+	<string>Icebow Quota</string>
 	<key>CFBundleExecutable</key>
-	<string>AltonWidgets</string>
+	<string>IcebowWidgets</string>
 	<key>CFBundleIdentifier</key>
-	<string>app.capyvibe.alton.widgets</string>
+	<string>dev.icebow.app.widgets</string>
 	<key>CFBundleInfoDictionaryVersion</key>
 	<string>6.0</string>
 	<key>CFBundleName</key>
-	<string>AltonWidgets</string>
+	<string>IcebowWidgets</string>
 	<key>CFBundlePackageType</key>
 	<string>XPC!</string>
 	<key>CFBundleShortVersionString</key>

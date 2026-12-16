@@ -1,8 +1,8 @@
 CARGO := cargo
 
-ifeq ($(ALTON_AGENT),)
+ifeq ($(ICEBOW_AGENT),)
 ifneq ($(shell command -v claude-agent-acp),)
-export ALTON_AGENT := claude-agent-acp
+export ICEBOW_AGENT := claude-agent-acp
 endif
 endif
 
@@ -48,11 +48,11 @@ test:
 pr: check test
 
 run:
-	$(CARGO) build -p altond
+	$(CARGO) build -p icebowd
 	$(CARGO) run
 
 daemon:
-	$(CARGO) run -p altond -- serve
+	$(CARGO) run -p icebowd -- serve
 
 agent-test:
-	$(CARGO) test -p altond --test real_agent -- --ignored --nocapture
+	$(CARGO) test -p icebowd --test real_agent -- --ignored --nocapture

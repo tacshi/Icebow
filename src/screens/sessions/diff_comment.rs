@@ -2,7 +2,7 @@
 //! file path, 1-based line numbers, and selected code excerpt, so inline diff comments drop
 //! cleanly into the session's reply quotes.
 
-use alton_proto::Quote;
+use icebow_proto::Quote;
 use nsh_base::{DiffLineRange, DiffSide};
 
 const MAX_EXCERPT_LINES: usize = 12;

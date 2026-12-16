@@ -6,7 +6,7 @@ use std::{
     sync::OnceLock,
 };
 
-use alton_proto::{ProxyMode, ProxySettings};
+use icebow_proto::{ProxyMode, ProxySettings};
 use nsh_core::prelude::*;
 
 const LOOK: &str = "appearance";
@@ -422,7 +422,7 @@ fn encode_uri_path(path: &str) -> String {
     out
 }
 
-/// Whether this desktop runs a local `altond` host or works as a client to paired computers.
+/// Whether this desktop runs a local `icebowd` host or works as a client to paired computers.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum LocalHost {
     /// Fresh desktop install: ask whether to connect to another computer or run locally.
@@ -459,7 +459,7 @@ struct Chosen {
     notifications: bool,
     quota_strip: bool,
     spell_check: bool,
-    /// The steps of setting Alton up done or passed by.
+    /// The steps of setting Icebow up done or passed by.
     welcomed: Vec<String>,
     proxy_mode: ProxyMode,
     proxy_url: String,
@@ -715,7 +715,7 @@ impl Prefs {
     pub(crate) fn start(folder: PathBuf) -> Self {
         let chosen = Chosen::read(&folder);
         set_color_scheme(chosen.look);
-        alton_link::set_proxy(chosen.proxy());
+        icebow_link::set_proxy(chosen.proxy());
         Self { chosen: signal(chosen), folder: stored(folder) }
     }
 
@@ -890,7 +890,7 @@ impl Prefs {
         self.keep(|chosen| chosen.notifications = on);
     }
 
-    /// Whether this step of setting Alton up is done or was passed by.
+    /// Whether this step of setting Icebow up is done or was passed by.
     pub(crate) fn welcomed(&self, step: &str) -> bool {
         self.chosen.with(|chosen| chosen.welcomed.iter().any(|done| done == step))
     }
@@ -950,7 +950,7 @@ impl Prefs {
                 chosen.proxy_no_proxy = saved.no_proxy;
             });
         }
-        alton_link::set_proxy(clean) || changed
+        icebow_link::set_proxy(clean) || changed
     }
 
     fn keep(&self, change: impl FnOnce(&mut Chosen)) {
@@ -966,7 +966,7 @@ pub(crate) fn quota_strip_hideable() -> bool {
 }
 
 fn resolve_local_host(folder: &Path, explicit: Option<bool>) -> LocalHost {
-    if cfg!(any(target_os = "ios", target_os = "android")) || std::env::var_os("ALTON_REMOTE").is_some() {
+    if cfg!(any(target_os = "ios", target_os = "android")) || std::env::var_os("ICEBOW_REMOTE").is_some() {
         return LocalHost::Off;
     }
     match explicit {
@@ -980,10 +980,10 @@ fn infer_local_host(folder: &Path) -> LocalHost {
     if folder.join("host.key").is_file() {
         return LocalHost::On;
     }
-    if alton_link::paired(folder) {
+    if icebow_link::paired(folder) {
         return LocalHost::Off;
     }
-    if folder.join("prefs").is_file() || !alton_link::others(folder).is_empty() {
+    if folder.join("prefs").is_file() || !icebow_link::others(folder).is_empty() {
         return LocalHost::On;
     }
     LocalHost::Ask
@@ -995,7 +995,7 @@ mod tests {
 
     #[test]
     fn what_was_chosen_reads_back_and_anything_else_is_as_it_was() {
-        let folder = std::env::temp_dir().join(format!("alton-prefs-{}", std::process::id()));
+        let folder = std::env::temp_dir().join(format!("icebow-prefs-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&folder);
         assert_eq!(Chosen::read(&folder), Chosen::default());
         for look in [Appearance::Dark, Appearance::Light, Appearance::System] {
@@ -1066,7 +1066,7 @@ mod tests {
 
     #[test]
     fn fresh_folder_asks_while_existing_host_defaults_on() {
-        let folder = std::env::temp_dir().join(format!("alton-prefs-mode-{}", std::process::id()));
+        let folder = std::env::temp_dir().join(format!("icebow-prefs-mode-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&folder);
         assert_eq!(infer_local_host(&folder), LocalHost::Ask);
         std::fs::create_dir_all(&folder).unwrap();

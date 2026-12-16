@@ -1,6 +1,6 @@
 use std::{rc::Rc, time::Duration};
 
-use alton_proto::{
+use icebow_proto::{
     Mention, Quote, SessionId, StepStatus,
     session_error::{AgentError, AgentErrorKind, parse_executor_error},
 };
@@ -990,7 +990,7 @@ pub fn history(
                 let notice = move || {
                     let text = of().text;
                     parse_automated(&text).unwrap_or_else(|| AutomatedNotice {
-                        source: SharedString::from("Alton"),
+                        source: SharedString::from("Icebow"),
                         summary: text.clone(),
                         prompt: text,
                         ..AutomatedNotice::new(Tone::Live)
@@ -1811,7 +1811,7 @@ mod tests {
     fn sent_file_keys_stay_stable_across_uploading_and_ready_states() {
         let uploading =
             SentFile::Uploading { name: "spec.pdf".into(), bytes: Some(2_400), is_dir: false, uploading: true };
-        let ready = SentFile::Ready(alton_proto::HandedFile {
+        let ready = SentFile::Ready(icebow_proto::HandedFile {
             name: "spec.pdf".into(),
             bytes: 2_400,
             at: "a1".into(),
@@ -1837,7 +1837,7 @@ mod tests {
 
     #[test]
     fn mid_turn_message_keeps_previous_steps_expanded_and_subagents_running_in_ui() -> Result<(), String> {
-        use alton_proto::StepDetail;
+        use icebow_proto::StepDetail;
         use nsh_engine::{EngineConfig, Root};
         use nsh_testing::Headless;
 
@@ -1848,19 +1848,19 @@ mod tests {
                 detail: Some(StepDetail {
                     id: id.into(),
                     status,
-                    subagent: Some(Box::new(alton_proto::StepSubagent {
+                    subagent: Some(Box::new(icebow_proto::StepSubagent {
                         role: role.into(),
                         kind: Some("research".into()),
-                        ..alton_proto::StepSubagent::default()
+                        ..icebow_proto::StepSubagent::default()
                     })),
                     ..StepDetail::default()
                 }),
             };
             Rc::new(vec![
-                Block::Said(Said { text: "Fix altond crash".into(), ..Said::default() }),
+                Block::Said(Said { text: "Fix icebowd crash".into(), ..Said::default() }),
                 Block::Work(Work {
                     entries: vec![
-                        sub_entry("sub_1", "Altond Deadlock Auditor"),
+                        sub_entry("sub_1", "Icebowd Deadlock Auditor"),
                         sub_entry("sub_2", "Startup Recovery Auditor"),
                         Entry::Step { text: "Read store/mod.rs".into(), times: 1, detail: None },
                         Entry::Note("I'll report the root cause once the audit completes.".into()),
@@ -1911,7 +1911,7 @@ mod tests {
         // Previous steps stay visible (not collapsed) and both subagents remain Running.
         app.wait_for("text:store/mod.rs")?;
         app.wait_for("text:2 running")?;
-        app.wait_for("text:Altond Deadlock Auditor")?;
+        app.wait_for("text:Icebowd Deadlock Auditor")?;
         app.wait_for("text:Startup Recovery Auditor")?;
         assert_eq!(app.screen().count("text:Running")?, 2);
 

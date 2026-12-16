@@ -498,7 +498,7 @@ mod tests {
     fn maps_languages_special_filenames_compound_extensions_and_line_suffixes() {
         let cases = [
             ("src/screens/activity.rs", Some(FileIcon::Rust)),
-            ("crates/altond/src/store/tests.rs#L560-L630", Some(FileIcon::Rust)),
+            ("crates/icebowd/src/store/tests.rs#L560-L630", Some(FileIcon::Rust)),
             ("Cargo.toml", Some(FileIcon::Rust)),
             ("Cargo.lock", Some(FileIcon::Lock)),
             ("package.json", Some(FileIcon::Node)),

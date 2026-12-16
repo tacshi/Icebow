@@ -181,7 +181,7 @@ fn the_agents_own_settings_are_listed_before_its_first_session_and_are_chosen_in
     app.press("id:settings >> text:/^Agents$/")?;
     app.wait_for("label:Model: Default")?;
     app.wait_for("label:Mode: Ask first")?;
-    assert_eq!(app.screen().count("text:/shows here once Alton has heard from it/")?, 0);
+    assert_eq!(app.screen().count("text:/shows here once Icebow has heard from it/")?, 0);
     app.press("label:Model: Default")?;
     app.wait_for("text:/^Slower, for hard work$/")?;
     assert_eq!(app.screen().count("text:/^As it is/")?, 0);
@@ -252,11 +252,11 @@ fn the_steps_a_session_was_left_showing_show_again_when_it_is_opened_again() -> 
     app.wait_for("Reading what you asked")?;
     app.press("label:New session")?;
     say(&mut app, "The second thing")?;
-    app.wait_for("text:/Alton heard: “The second thing”/")?;
+    app.wait_for("text:/Icebow heard: “The second thing”/")?;
     app.wait_for(FOLDED)?;
     assert_eq!(app.screen().count("Reading what you asked")?, 0, "the other session's steps stay folded");
     app.press("id:inbox >> The first thing")?;
-    app.wait_for("text:/Alton heard: “The first thing”/")?;
+    app.wait_for("text:/Icebow heard: “The first thing”/")?;
     app.wait_for("Reading what you asked")?;
     app.wait_for("Finding none connected yet")?;
     Ok(())
@@ -347,7 +347,7 @@ fn what_is_said_to_an_agent_that_cannot_hear_it_mid_turn_waits_its_turn() -> Res
     app.wait_for("text:/^Waiting to be sent$/")?;
     app.press("text:/^Send now$/")?;
     app.wait_for_gone("text:/^Waiting to be sent$/", GONE)?;
-    app.wait_for("text:/Alton heard: \u{201c}Afterwards\u{201d}/")?;
+    app.wait_for("text:/Icebow heard: \u{201c}Afterwards\u{201d}/")?;
     Ok(())
 }
 
@@ -360,19 +360,19 @@ fn a_queued_attachment_error_is_shown_beside_the_retry_action() -> Result<(), St
     say(&mut app, "Draft the notes")?;
     app.wait_for(STOP)?;
     let file = bench.home.join("notes.txt");
-    let followup = alton_proto::Saying {
-        session: Some(alton_proto::SessionId("w1".into())),
+    let followup = icebow_proto::Saying {
+        session: Some(icebow_proto::SessionId("w1".into())),
         text: "Read the notes".into(),
         files: vec![file.to_string_lossy().into_owned()],
         ..Default::default()
     };
-    let answer = alton_client::ask_once(&bench.home, alton_proto::Call::Send(followup))?;
+    let answer = icebow_client::ask_once(&bench.home, icebow_proto::Call::Send(followup))?;
     assert!(answer["held"].is_string());
     app.wait_for("text:/notes.txt is not there to attach/")?;
     app.wait_for("label:Take back “Read the notes”")?;
     std::fs::write(file, "notes").unwrap();
     app.press("text:/^Send now$/")?;
     app.wait_for_gone("text:/notes.txt is not there to attach/", GONE)?;
-    app.wait_for("text:/Alton heard: “Read the notes”/")?;
+    app.wait_for("text:/Icebow heard: “Read the notes”/")?;
     Ok(())
 }

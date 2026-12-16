@@ -114,7 +114,7 @@ fn dragged(
         })
 }
 
-fn session_is_settled(host: Host, id: &alton_proto::SessionId) -> bool {
+fn session_is_settled(host: Host, id: &icebow_proto::SessionId) -> bool {
     host.session(id).is_some_and(|s| s.settled || s.archived)
 }
 
@@ -123,8 +123,8 @@ fn session_is_settled(host: Host, id: &alton_proto::SessionId) -> bool {
 /// closes the Stage while leaving unrelated surfaces (Terminal, Simulator, etc.) open.
 fn close_settled_surfaces(
     stage: Stage,
-    prev: Option<&(Host, alton_proto::SessionId)>,
-    active: Option<&(Host, alton_proto::SessionId)>,
+    prev: Option<&(Host, icebow_proto::SessionId)>,
+    active: Option<&(Host, icebow_proto::SessionId)>,
 ) {
     let active_pair = active.map(|(h, id)| (h, id));
     let prev_summary = prev.and_then(|(h, id)| h.session(id).map(|s| (*h, s)));
@@ -134,10 +134,10 @@ fn close_settled_surfaces(
         if let Some(item) = stage.opened_github_item() {
             let (repo, detail) = super::github::cached_detail(item.host, &item.project, item.kind, item.number);
             let (linked, detail_merged) = match detail.as_ref() {
-                Some(alton_proto::GitHubDetail::Pull(p)) => {
+                Some(icebow_proto::GitHubDetail::Pull(p)) => {
                     (p.summary.linked_sessions.as_slice(), p.summary.state.eq_ignore_ascii_case("merged"))
                 }
-                Some(alton_proto::GitHubDetail::Issue(i)) => (i.summary.linked_sessions.as_slice(), false),
+                Some(icebow_proto::GitHubDetail::Issue(i)) => (i.summary.linked_sessions.as_slice(), false),
                 None => (&[][..], false),
             };
             let probe = GitHubSurfaceProbe {
@@ -243,7 +243,7 @@ pub(crate) fn controller(desk: Desk) {
     // When switching away from a session (to another session, host, or Home), close any Right
     // Stage surfaces belonging to a settled/archived session (or a merged PR) rather than the
     // newly active session. If no other surfaces remain, Stage closes automatically.
-    let last_active = stored(None::<(Host, Option<alton_proto::SessionId>)>);
+    let last_active = stored(None::<(Host, Option<icebow_proto::SessionId>)>);
     effect(move || {
         let host = desk.current();
         let (_, session_id) = host.line_of();
@@ -318,7 +318,7 @@ pub(crate) fn controller(desk: Desk) {
     // Palette, etc.), and clear `host.close_result()` when Stage closes the Changes surface.
     let changes_surface_id = SurfaceId::changes();
     let changes_open_id = changes_surface_id.clone();
-    let last_changes_req = Cell::new(None::<(std::path::PathBuf, alton_proto::SessionId, bool)>);
+    let last_changes_req = Cell::new(None::<(std::path::PathBuf, icebow_proto::SessionId, bool)>);
     effect(move || {
         let active = desk.hosts().into_iter().find_map(|host| {
             let shown = host.shown()?;
@@ -346,7 +346,7 @@ pub(crate) fn controller(desk: Desk) {
     // tray, Command Palette, etc.), and clear `host.close_files()` when Stage closes the surface.
     let files_surface_id = SurfaceId::files();
     let files_open_id = files_surface_id.clone();
-    let last_files_req = Cell::new(None::<(std::path::PathBuf, alton_proto::SessionId, bool, bool)>);
+    let last_files_req = Cell::new(None::<(std::path::PathBuf, icebow_proto::SessionId, bool, bool)>);
     effect(move || {
         let active = desk.hosts().into_iter().find_map(|host| {
             let files = host.files()?;
@@ -1500,12 +1500,12 @@ mod tests {
     fn docked_stage_slot_slides_flush_with_beside_and_collapses_in_glance() -> Result<(), String> {
         static ACTIVE: AtomicBool = AtomicBool::new(false);
         ACTIVE.store(false, Ordering::SeqCst);
-        let dir = std::env::temp_dir().join(format!("alton-stage-test-{}", std::process::id()));
+        let dir = std::env::temp_dir().join(format!("icebow-stage-test-{}", std::process::id()));
 
         #[component]
         fn StageBench() -> impl IntoElement {
             nsh_core::element::desktop::window().id("main").open(true).content(move || {
-                let dir = std::env::temp_dir().join(format!("alton-stage-test-{}", std::process::id()));
+                let dir = std::env::temp_dir().join(format!("icebow-stage-test-{}", std::process::id()));
                 let prefs = Prefs::start(dir);
                 let glancing = signal(false);
                 let stage = Stage::new(prefs, glancing);
@@ -1632,12 +1632,12 @@ mod tests {
     fn docked_stage_hides_immediately_when_reduce_motion_is_enabled() -> Result<(), String> {
         static ACTIVE: AtomicBool = AtomicBool::new(false);
         ACTIVE.store(false, Ordering::SeqCst);
-        let dir = std::env::temp_dir().join(format!("alton-stage-rm-test-{}", std::process::id()));
+        let dir = std::env::temp_dir().join(format!("icebow-stage-rm-test-{}", std::process::id()));
 
         #[component]
         fn ReducedBench() -> impl IntoElement {
             nsh_core::element::desktop::window().id("main").open(true).content(move || {
-                let dir = std::env::temp_dir().join(format!("alton-stage-rm-test-{}", std::process::id()));
+                let dir = std::env::temp_dir().join(format!("icebow-stage-rm-test-{}", std::process::id()));
                 let prefs = Prefs::start(dir);
                 let glancing = signal(false);
                 let stage = Stage::new(prefs, glancing);
@@ -1683,11 +1683,11 @@ mod tests {
     fn tablet_fullscreen_stage_clears_top_safe_area_status_bar() -> Result<(), String> {
         static ACTIVE: AtomicBool = AtomicBool::new(false);
         ACTIVE.store(false, Ordering::SeqCst);
-        let dir = std::env::temp_dir().join(format!("alton-stage-ipad-test-{}", std::process::id()));
+        let dir = std::env::temp_dir().join(format!("icebow-stage-ipad-test-{}", std::process::id()));
 
         #[component]
         fn TabletStageBench() -> impl IntoElement {
-            let dir = std::env::temp_dir().join(format!("alton-stage-ipad-test-{}", std::process::id()));
+            let dir = std::env::temp_dir().join(format!("icebow-stage-ipad-test-{}", std::process::id()));
             let prefs = Prefs::start(dir);
             let glancing = signal(false);
             let stage = Stage::new(prefs, glancing);
@@ -1770,11 +1770,11 @@ mod tests {
     fn tablet_stage_switcher_tabs_are_tappable_and_closable() -> Result<(), String> {
         static ACTIVE: AtomicBool = AtomicBool::new(false);
         ACTIVE.store(false, Ordering::SeqCst);
-        let dir = std::env::temp_dir().join(format!("alton-stage-switcher-test-{}", std::process::id()));
+        let dir = std::env::temp_dir().join(format!("icebow-stage-switcher-test-{}", std::process::id()));
 
         #[component]
         fn SwitcherBench() -> impl IntoElement {
-            let dir = std::env::temp_dir().join(format!("alton-stage-switcher-test-{}", std::process::id()));
+            let dir = std::env::temp_dir().join(format!("icebow-stage-switcher-test-{}", std::process::id()));
             let prefs = Prefs::start(dir);
             let glancing = signal(false);
             let stage = Stage::new(prefs, glancing);
@@ -1865,7 +1865,7 @@ mod tests {
         #[component]
         fn StageSignalBench() -> impl IntoElement {
             let res = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-                let dir = std::env::temp_dir().join(format!("alton-stage-signal-{}", std::process::id()));
+                let dir = std::env::temp_dir().join(format!("icebow-stage-signal-{}", std::process::id()));
                 let stage = Stage::new(Prefs::start(dir.clone()), signal(false));
                 stage.open(SurfaceId::terminal());
 

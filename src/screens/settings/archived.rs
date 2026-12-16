@@ -1,6 +1,6 @@
 use std::time::Duration;
 
-use alton_proto::Call;
+use icebow_proto::Call;
 use nsh_base::theme;
 use nsh_core::prelude::*;
 
@@ -37,16 +37,16 @@ pub(super) fn read_log_tail(path: &std::path::Path, max_lines: usize) -> Option<
 }
 
 fn format_debug_info(app: &str, host: Host, hosts: &[Host]) -> String {
-    let mut lines = vec![format!("Alton: {app} ({:?})", os())];
+    let mut lines = vec![format!("Icebow: {app} ({:?})", os())];
     match host.settings() {
         Some(settings) => {
             lines.push(format!("Host: {} ({} on {})", settings.name, settings.build, settings.system));
             lines.push(format!("Home: {}", settings.home));
             let proxy_desc = match settings.proxy.mode {
-                alton_proto::ProxyMode::System => "system".to_owned(),
-                alton_proto::ProxyMode::None => "none".to_owned(),
-                alton_proto::ProxyMode::Custom => {
-                    format!("custom ({})", alton_proto::ProxySettings::redact_url(&settings.proxy.url))
+                icebow_proto::ProxyMode::System => "system".to_owned(),
+                icebow_proto::ProxyMode::None => "none".to_owned(),
+                icebow_proto::ProxyMode::Custom => {
+                    format!("custom ({})", icebow_proto::ProxySettings::redact_url(&settings.proxy.url))
                 }
             };
             lines.push(format!("Proxy: {proxy_desc}"));
@@ -92,11 +92,11 @@ pub(super) fn about(desk: Desk) -> impl IntoElement {
     let host_says = move || {
         SharedString::from(match host.settings() {
             Some(settings) => {
-                format!("{}: Alton\u{2019}s host {} on {}.", settings.name, settings.build, settings.system)
+                format!("{}: Icebow\u{2019}s host {} on {}.", settings.name, settings.build, settings.system)
             }
-            None if !host.elsewhere() && host.link() == alton_client::Link::NoHost => match desk.start_failed() {
+            None if !host.elsewhere() && host.link() == icebow_client::Link::NoHost => match desk.start_failed() {
                 Some(why) => format!("Not running: {why}"),
-                None => "Starting Alton\u{2019}s host\u{2026}".to_owned(),
+                None => "Starting Icebow\u{2019}s host\u{2026}".to_owned(),
             },
             None if host.has_host() => "Not heard from just now.".to_owned(),
             None => "This device has no host yet.".to_owned(),
@@ -238,7 +238,7 @@ pub(super) fn about(desk: Desk) -> impl IntoElement {
     view()
         .child(group_of(
             "This device",
-            setting("Alton", SharedString::from(format!("Version {app}.")), copy_info, false),
+            setting("Icebow", SharedString::from(format!("Version {app}.")), copy_info, false),
         ))
         .child(group_of("The host", view().child(setting("Host", host_says, None::<View>, false)).child(kept)))
         .child(diagnostics)

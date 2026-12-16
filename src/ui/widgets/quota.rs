@@ -6,7 +6,7 @@
 
 use std::rc::Rc;
 
-use alton_proto::{AgentQuota, QuotaCredits, QuotaWindow, ResetTickets};
+use icebow_proto::{AgentQuota, QuotaCredits, QuotaWindow, ResetTickets};
 use nsh_base::theme;
 use nsh_core::{color::rgb, prelude::*};
 
@@ -1646,7 +1646,7 @@ mod tests {
                 reset_tickets: Some(ResetTickets {
                     available: 1,
                     next_expires_ms: 8_000_000,
-                    items: vec![alton_proto::ResetTicket {
+                    items: vec![icebow_proto::ResetTicket {
                         id: "credit-1".into(),
                         title: "Full reset (Weekly + 5 hr)".into(),
                         expires_at_ms: 8_000_000,
@@ -1770,12 +1770,12 @@ mod tests {
                             available: 2,
                             next_expires_ms: 1_000_000 + 4 * 86_400_000 + 10 * 3_600_000,
                             items: vec![
-                                alton_proto::ResetTicket {
+                                icebow_proto::ResetTicket {
                                     id: "t1".into(),
                                     title: "Full reset (Weekly + 5 hr)".into(),
                                     expires_at_ms: 1_000_000 + 4 * 86_400_000 + 10 * 3_600_000,
                                 },
-                                alton_proto::ResetTicket {
+                                icebow_proto::ResetTicket {
                                     id: "t2".into(),
                                     title: "Full reset (Weekly + 5 hr)".into(),
                                     expires_at_ms: 1_000_000 + 17 * 86_400_000 + 23 * 3_600_000,

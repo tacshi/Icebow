@@ -4,7 +4,7 @@
 
 use std::{rc::Rc, time::Duration};
 
-use alton_proto::{
+use icebow_proto::{
     ArtifactFile, Canvas, CanvasScope, Changes, Ci, CiState, GitHubKind, GitHubLink, Mergeability, PrWatchState,
     SessionId, SessionSummary, Shell, Task, TerminalId,
 };
@@ -92,7 +92,7 @@ impl Kind {
         }
     }
 
-    /// Checks and external plugin links open in the browser; dev-server previews and the rest open in Alton.
+    /// Checks and external plugin links open in the browser; dev-server previews and the rest open in Icebow.
     fn leaves(&self) -> bool {
         matches!(self, Kind::Checks)
             || matches!(self, Kind::PluginLink { canvas, url, .. } if canvas.is_empty() && !url.is_empty())
@@ -457,7 +457,7 @@ fn open(
         Kind::PluginLink { plugin, url, canvas, .. } => {
             if !canvas.is_empty() {
                 if let Some(stage) = stage {
-                    stage.open(SurfaceId::canvas_scoped(&alton_proto::CanvasScope::Host, plugin, canvas));
+                    stage.open(SurfaceId::canvas_scoped(&icebow_proto::CanvasScope::Host, plugin, canvas));
                 }
             } else if !url.is_empty() {
                 drop(open_url(url));
@@ -599,7 +599,7 @@ fn lines(
 }
 
 /// The button in a computer's bar, while the open session has something to list: it opens the
-/// list under it, as Alton's other popovers do (the session stays uncovered and its Line keeps
+/// list under it, as Icebow's other popovers do (the session stays uncovered and its Line keeps
 /// the keyboard), and a line pressed closes it as its view opens.
 pub(super) fn button(host: impl Fn() -> Host + Copy + 'static, gh: github::Open) -> impl IntoElement {
     let session = move || host().open_session();
@@ -891,14 +891,14 @@ fn pull_request_chip_state(session: &SessionSummary, pr: &GitHubLink) -> (PullRe
         (PullRequestChipStatus::Closed, format!("{prefix} \u{b7} Closed"))
     } else if watch.is_some_and(|w| w.conflicts || w.mergeable == Mergeability::Conflicting) {
         (PullRequestChipStatus::Conflicts, format!("{prefix} \u{b7} Conflicts"))
-    } else if ci_state == Some(CiState::Failed) || matches!(watch_offer, Some(alton_proto::PrOffer::FixCi { .. })) {
+    } else if ci_state == Some(CiState::Failed) || matches!(watch_offer, Some(icebow_proto::PrOffer::FixCi { .. })) {
         (PullRequestChipStatus::Failed, format!("{prefix} \u{b7} Failed"))
     } else if watch.is_some_and(|w| !w.awaiting_approval.is_empty())
-        || matches!(watch_offer, Some(alton_proto::PrOffer::ChecksAwaitingApproval { .. }))
+        || matches!(watch_offer, Some(icebow_proto::PrOffer::ChecksAwaitingApproval { .. }))
     {
         (PullRequestChipStatus::AwaitingApproval, format!("{prefix} \u{b7} Awaiting approval"))
     } else if watch.is_some_and(|w| w.ready_to_merge)
-        || matches!(watch_offer, Some(alton_proto::PrOffer::ReadyToMerge { .. }))
+        || matches!(watch_offer, Some(icebow_proto::PrOffer::ReadyToMerge { .. }))
     {
         (PullRequestChipStatus::Clear, format!("{prefix} \u{b7} Ready"))
     } else if ci_state == Some(CiState::Passed) {
@@ -921,9 +921,9 @@ fn running_checks(session: &SessionSummary) -> Option<Ci> {
         let settled_offer = watch.and_then(|w| w.pending_offer.as_ref()).is_some_and(|offer| {
             matches!(
                 offer,
-                alton_proto::PrOffer::FixCi { .. }
-                    | alton_proto::PrOffer::ChecksAwaitingApproval { .. }
-                    | alton_proto::PrOffer::ReadyToMerge { .. }
+                icebow_proto::PrOffer::FixCi { .. }
+                    | icebow_proto::PrOffer::ChecksAwaitingApproval { .. }
+                    | icebow_proto::PrOffer::ReadyToMerge { .. }
             )
         });
         if pr.state.eq_ignore_ascii_case("merged")
@@ -1118,7 +1118,7 @@ pub(super) fn running(host: Host, gh: github::Open, id: SessionId, wrap: bool) -
 
 #[cfg(test)]
 mod tests {
-    use alton_proto::{Handed, PullRequest, SessionState, TaskState};
+    use icebow_proto::{Handed, PullRequest, SessionState, TaskState};
 
     use super::*;
 
@@ -1299,7 +1299,7 @@ mod tests {
             title: "Rex-inspired UX improvements".into(),
             url: "https://example.com/pull/112".into(),
             state: "merged".into(),
-            repo: "tacshi/Alton".into(),
+            repo: "tacshi/Icebow".into(),
             head_sha: None,
             draft: false,
         }];
@@ -1325,7 +1325,7 @@ mod tests {
             title: "Fix PR status".into(),
             url: "https://example.com/pull/153".into(),
             state: "open".into(),
-            repo: "tacshi/Alton".into(),
+            repo: "tacshi/Icebow".into(),
             head_sha: None,
             draft: false,
         };
@@ -1393,7 +1393,7 @@ mod tests {
             title: "Add MCP role config".into(),
             url: "https://example.com/pull/183".into(),
             state: "open".into(),
-            repo: "tacshi/Alton".into(),
+            repo: "tacshi/Icebow".into(),
             head_sha: None,
             draft: false,
         };
@@ -1437,7 +1437,7 @@ mod tests {
         session.ci = Some(ci(CiState::Running, Some(144)));
         session.pr_watch = Some(PrWatchState {
             number: 144,
-            pending_offer: Some(alton_proto::PrOffer::FixCi {
+            pending_offer: Some(icebow_proto::PrOffer::FixCi {
                 failed: vec!["Windows".into()],
                 url: "https://github.com/tacshi/Leaflet/actions/runs/1".into(),
             }),
@@ -1460,7 +1460,7 @@ mod tests {
             title: "First PR".into(),
             url: "https://example.com/pull/388".into(),
             state: "merged".into(),
-            repo: "tacshi/Alton".into(),
+            repo: "tacshi/Icebow".into(),
             head_sha: None,
             draft: false,
         };
@@ -1470,7 +1470,7 @@ mod tests {
             title: "Second PR".into(),
             url: "https://example.com/pull/391".into(),
             state: "open".into(),
-            repo: "tacshi/Alton".into(),
+            repo: "tacshi/Icebow".into(),
             head_sha: None,
             draft: false,
         };
@@ -1577,7 +1577,7 @@ mod tests {
             rows: 36,
             agent: false,
             command: Some("npm run dev".into()),
-            dev_server: Some(alton_proto::DevServer { name: Some("web".into()), port, url: None }),
+            dev_server: Some(icebow_proto::DevServer { name: Some("web".into()), port, url: None }),
             program_status: None,
         };
         assert_eq!(dev_server_says(&make(Some(5173), None)), "web \u{b7} localhost:5173");
@@ -1599,18 +1599,18 @@ mod tests {
             html: String::new(),
             state: serde_json::Value::Null,
             updated_at: 0,
-            focus: alton_proto::CanvasFocus::Passive,
+            focus: icebow_proto::CanvasFocus::Passive,
         };
         let session_canvas = Canvas {
             id: "pricing".into(),
-            producer: alton_proto::CANVAS_PRODUCER_AGENT.into(),
+            producer: icebow_proto::CANVAS_PRODUCER_AGENT.into(),
             scope: CanvasScope::session(session_id.clone()),
             title: "Pricing".into(),
             rev: 2,
             html: String::new(),
             state: serde_json::Value::Null,
             updated_at: 0,
-            focus: alton_proto::CanvasFocus::Auto,
+            focus: icebow_proto::CanvasFocus::Auto,
         };
 
         let items = canvas_rows(&[host_canvas, session_canvas]);
@@ -1619,7 +1619,7 @@ mod tests {
             items[0].kind,
             Kind::Canvas {
                 scope: CanvasScope::session(session_id),
-                producer: alton_proto::CANVAS_PRODUCER_AGENT.into(),
+                producer: icebow_proto::CANVAS_PRODUCER_AGENT.into(),
                 id: "pricing".into(),
             }
         );
@@ -1629,9 +1629,9 @@ mod tests {
     #[test]
     fn artifact_rows_exclude_handed_files_and_order_after_changes_and_files_before_attached() {
         let mut s = session();
-        s.changes = Some(Changes { files: 2, projects: vec!["Alton".into()], turn: 0 });
-        s.handed = Some(alton_proto::Handed { files: 1, bytes: 512, changed_turn: None });
-        s.attached = Some(alton_proto::Handed { files: 2, bytes: 2048, changed_turn: None });
+        s.changes = Some(Changes { files: 2, projects: vec!["Icebow".into()], turn: 0 });
+        s.handed = Some(icebow_proto::Handed { files: 1, bytes: 512, changed_turn: None });
+        s.attached = Some(icebow_proto::Handed { files: 2, bytes: 2048, changed_turn: None });
 
         let artifacts = vec![
             ArtifactFile {

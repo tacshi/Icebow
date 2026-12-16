@@ -1431,8 +1431,8 @@ mod tests {
                 places: vec![
                     Place {
                         key: "p1".into(),
-                        name: "Alton".into(),
-                        path: "C:/Code/Alton".into(),
+                        name: "Icebow".into(),
+                        path: "C:/Code/Icebow".into(),
                         repository: true,
                         chosen: true,
                     },
@@ -1455,8 +1455,8 @@ mod tests {
                 places: vec![
                     Place {
                         key: "m1".into(),
-                        name: "Alton".into(),
-                        path: "~/Code/personal/rust/Alton".into(),
+                        name: "Icebow".into(),
+                        path: "~/Code/personal/rust/Icebow".into(),
                         repository: true,
                         chosen: false,
                     },
@@ -1483,7 +1483,7 @@ mod tests {
         assert!(other.is_empty());
 
         // Query matching both devices splits into active first, then other devices.
-        let (active, other) = visible_entries(&computers, "alt");
+        let (active, other) = visible_entries(&computers, "ice");
         assert_eq!(active.len(), 1);
         assert_eq!(active[0].computer_name, "ROCKYPC");
         assert_eq!(other.len(), 1);
@@ -1607,10 +1607,10 @@ mod tests {
         app.wait_for("text:Where: ROCKYPC [Leaflet]").unwrap();
         app.wait_for_gone("label:Search folders", std::time::Duration::from_secs(2)).unwrap();
 
-        // Reopening shows only Leaflet chosen (Alton was replaced).
+        // Reopening shows only Leaflet chosen (Icebow was replaced).
         app.press("id:open-where").unwrap();
         app.wait_for("label:Leaflet, chosen").unwrap();
-        assert_eq!(app.screen().count("label:Alton, chosen").unwrap(), 0);
+        assert_eq!(app.screen().count("label:Icebow, chosen").unwrap(), 0);
     }
 
     fn bench() -> nsh_testing::Headless {
@@ -1623,7 +1623,7 @@ mod tests {
         let mut app = nsh_testing::Headless::start(config).unwrap();
         app.wait_for("id:open-where").unwrap();
         app.press("id:open-where").unwrap();
-        app.wait_for("label:Alton, chosen").unwrap();
+        app.wait_for("label:Icebow, chosen").unwrap();
         app
     }
 
@@ -1631,13 +1631,13 @@ mod tests {
     fn where_picker_search_shows_hidden_selection_and_row_click_switches() {
         let mut app = bench();
 
-        // When only Alton is chosen and visible, no selected strip is needed.
+        // When only Icebow is chosen and visible, no selected strip is needed.
         assert_eq!(app.screen().count("id:where-selected").unwrap(), 0);
 
-        // Searching "leaf" filters out Alton, so the Selected strip keeps Alton visible.
+        // Searching "leaf" filters out Icebow, so the Selected strip keeps Icebow visible.
         app.type_text("label:Search folders", "leaf").unwrap();
         app.wait_for("id:where-selected").unwrap();
-        app.wait_for("id:where-selected >> label:Unselect Alton").unwrap();
+        app.wait_for("id:where-selected >> label:Unselect Icebow").unwrap();
 
         // Pressing Leaflet's row switches directly to Leaflet and closes the popover.
         app.press("label:Leaflet").unwrap();
@@ -1649,22 +1649,22 @@ mod tests {
     fn where_picker_plus_adds_without_closing_and_selected_strip_unselects() {
         let mut app = bench();
 
-        // Clicking `+` on Leaflet adds it alongside Alton and keeps the popover open.
+        // Clicking `+` on Leaflet adds it alongside Icebow and keeps the popover open.
         app.wait_for("label:Also work in Leaflet").unwrap();
         app.press("label:Also work in Leaflet").unwrap();
-        app.wait_for("text:Where: ROCKYPC [Alton, Leaflet]").unwrap();
-        app.wait_for("label:Alton, chosen").unwrap();
+        app.wait_for("text:Where: ROCKYPC [Icebow, Leaflet]").unwrap();
+        app.wait_for("label:Icebow, chosen").unwrap();
         app.wait_for("label:Leaflet, chosen").unwrap();
 
         // With 2 folders chosen, the Selected strip shows both as removable chips.
-        app.wait_for("id:where-selected >> label:Unselect Alton").unwrap();
+        app.wait_for("id:where-selected >> label:Unselect Icebow").unwrap();
         app.wait_for("id:where-selected >> label:Unselect Leaflet").unwrap();
 
-        // Removing Alton from the Selected strip leaves only Leaflet and hides the strip again.
-        app.press("id:where-selected >> label:Unselect Alton").unwrap();
+        // Removing Icebow from the Selected strip leaves only Leaflet and hides the strip again.
+        app.press("id:where-selected >> label:Unselect Icebow").unwrap();
         app.wait_for("text:Where: ROCKYPC [Leaflet]").unwrap();
         app.wait_for_gone("id:where-selected", std::time::Duration::from_secs(2)).unwrap();
-        app.wait_for("label:Also work in Alton").unwrap();
+        app.wait_for("label:Also work in Icebow").unwrap();
     }
 
     #[test]
@@ -1674,7 +1674,7 @@ mod tests {
         // Nothing is highlighted before anything is typed, so Enter leaves the folders as they are
         // and keeps the popover open.
         app.submit("label:Search folders").unwrap();
-        app.wait_for("label:Alton, chosen").unwrap();
+        app.wait_for("label:Icebow, chosen").unwrap();
         app.wait_for("label:Leaflet").unwrap();
 
         // Typing highlights the first match, MirrorPhone on This Mac: Enter switches to it and
@@ -1694,9 +1694,9 @@ mod tests {
         app.type_text("label:Search folders", "leaf").unwrap();
         app.wait_for("label:Leaflet").unwrap();
         app.press_key("cmd+enter").unwrap();
-        app.wait_for("text:Where: ROCKYPC [Alton, Leaflet]").unwrap();
+        app.wait_for("text:Where: ROCKYPC [Icebow, Leaflet]").unwrap();
         app.wait_for("label:Leaflet, chosen").unwrap();
-        app.wait_for("id:where-selected >> label:Unselect Alton").unwrap();
+        app.wait_for("id:where-selected >> label:Unselect Icebow").unwrap();
         app.wait_for("id:where-selected >> label:Unselect Leaflet").unwrap();
     }
 
@@ -1712,12 +1712,12 @@ mod tests {
 
         app.wait_for("id:open-where").unwrap();
         app.press("id:open-where").unwrap();
-        app.wait_for("label:Alton, chosen").unwrap();
+        app.wait_for("label:Icebow, chosen").unwrap();
 
         // Tapping `+` adds Leaflet without dismissing the sheet and reveals the Selected strip.
         app.press("label:Also work in Leaflet").unwrap();
-        app.wait_for("text:Where: ROCKYPC [Alton, Leaflet]").unwrap();
-        app.wait_for("id:where-selected >> label:Unselect Alton").unwrap();
+        app.wait_for("text:Where: ROCKYPC [Icebow, Leaflet]").unwrap();
+        app.wait_for("id:where-selected >> label:Unselect Icebow").unwrap();
         app.wait_for("id:done-choosing").unwrap();
 
         // Tapping a row replaces the selection with only Leaflet and dismisses the sheet.
@@ -1772,8 +1772,8 @@ mod tests {
                 browsed: false,
                 places: vec![Place {
                     key: "m1".into(),
-                    name: "Alton".into(),
-                    path: "~/Code/Alton".into(),
+                    name: "Icebow".into(),
+                    path: "~/Code/Icebow".into(),
                     repository: true,
                     chosen: true,
                 }],
@@ -1787,8 +1787,8 @@ mod tests {
                 browsed: true,
                 places: vec![Place {
                     key: "p1".into(),
-                    name: "Alton".into(),
-                    path: "E:\\projects\\Alton".into(),
+                    name: "Icebow".into(),
+                    path: "E:\\projects\\Icebow".into(),
                     repository: true,
                     chosen: false,
                 }],

@@ -2,7 +2,7 @@
 //!
 //! Remains completely dormant (zero HID/BLE threads, zero event taps, zero UI overlays, no TV
 //! Remote preset in Settings) until the user installs and enables `tv-remote` in Settings ->
-//! Plugins. When enabled, bridges `alton-tv-remote` hardware events into Alton's generalized
+//! Plugins. When enabled, bridges `icebow-tv-remote` hardware events into Icebow's generalized
 //! `SpatialNav`, `Keybindings` plugin input seam, and `ExternalMicProvider` voice bridge.
 
 mod preset;
@@ -12,8 +12,8 @@ pub(crate) mod ui;
 
 use std::{collections::BTreeMap, rc::Rc, sync::Arc};
 
-pub(crate) use alton_tv_remote::{RemoteButton, RemoteControl, RemoteEvent, RemoteInfo, RemoteTrigger};
-use alton_tv_remote::{RemoteGesture, SuppressedEvent};
+pub(crate) use icebow_tv_remote::{RemoteButton, RemoteControl, RemoteEvent, RemoteInfo, RemoteTrigger};
+use icebow_tv_remote::{RemoteGesture, SuppressedEvent};
 use nsh_core::{
     keymap::{Key, Keystroke},
     platform::Lifecycle,
@@ -50,7 +50,7 @@ impl RemoteVoiceRelease {
     }
 }
 
-/// How Alton behaves with a native HID TV remote while minimized or in the background.
+/// How Icebow behaves with a native HID TV remote while minimized or in the background.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub(crate) enum RemoteBackgroundMode {
     #[default]
@@ -313,7 +313,7 @@ impl TvRemotePlugin {
 
     fn spawn_hardware_loop(self, cfg: TvRemoteConfig) {
         let wake = cfg.background_mode == RemoteBackgroundMode::WakeOnPower;
-        let Some((rx, control)) = alton_tv_remote::start(cfg.exclusive_capture, wake) else {
+        let Some((rx, control)) = icebow_tv_remote::start(cfg.exclusive_capture, wake) else {
             return;
         };
         control.set_app_active(untracked(|| lifecycle() == Lifecycle::Active));

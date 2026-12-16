@@ -4,7 +4,7 @@
 
 use std::{path::Path, time::Duration};
 
-use alton_proto::{HandedFile, Quote, ShownFile};
+use icebow_proto::{HandedFile, Quote, ShownFile};
 use nsh_base::{
     Editor, EditorApi, EditorDecoration, EditorPosition, EditorRange, EditorScrollBeyond, EditorStyles, editor, theme,
 };
@@ -49,7 +49,7 @@ fn pdf_preview_url(open: &OpenedFile) -> Option<String> {
         return None;
     }
     let from = open.from.as_deref()?;
-    alton_client::file_url(from, &loaded.download)
+    icebow_client::file_url(from, &loaded.download)
 }
 
 fn allowed_pdf_navigation(nav_url: &str, expected_url: &str) -> bool {
@@ -174,8 +174,8 @@ fn resolved_markdown(file: &ShownFile, from: Option<&str>) -> String {
     let Some(from) = from else {
         return file.text.clone();
     };
-    alton_proto::change_pictures(&file.text, |address| {
-        HandedFile::from_words(address).map(|kept| alton_client::address(from, &kept))
+    icebow_proto::change_pictures(&file.text, |address| {
+        HandedFile::from_words(address).map(|kept| icebow_client::address(from, &kept))
     })
 }
 
@@ -351,7 +351,7 @@ fn binary_file_view(
         }
         if is_desktop() && !safe_open() {
             return Some(
-                "Executable files are not opened directly from Alton. Show in folder or download to inspect.".into(),
+                "Executable files are not opened directly from Icebow. Show in folder or download to inspect.".into(),
             );
         }
         None
@@ -1168,7 +1168,7 @@ mod tests {
         assert!(is_file_link("~/notes.md"));
         assert!(is_file_link("src/host.rs#L12"));
         assert!(is_file_link(r"C:\Users\ada\notes.md"));
-        assert!(!is_file_link("https://github.com/tacshi/Alton/pull/53"));
+        assert!(!is_file_link("https://github.com/tacshi/Icebow/pull/53"));
         assert!(!is_file_link("http://127.0.0.1:8080"));
         assert!(!is_file_link("mailto:ada@example.com"));
         assert!(!is_file_link("#section"));
@@ -1189,9 +1189,9 @@ mod tests {
             "46.0 MB"
         );
         assert_eq!(
-            header_subtitle("1796651007-降噪.m4a", "~/.alton/handed/w1322/1796651007-降噪.m4a", None, Some(1000))
+            header_subtitle("1796651007-降噪.m4a", "~/.icebow/handed/w1322/1796651007-降噪.m4a", None, Some(1000))
                 .as_ref(),
-            "~/.alton/handed/w1322/1796651007-降噪.m4a \u{b7} 1.0 KB"
+            "~/.icebow/handed/w1322/1796651007-降噪.m4a \u{b7} 1.0 KB"
         );
     }
 
@@ -1240,13 +1240,13 @@ mod tests {
         assert!(!is_pdf_name("pdf"));
 
         let opened = OpenedFile {
-            session: alton_proto::SessionId("w1328".into()),
-            path: "/Users/ada/.alton/handed/w1328/Soflover A5.pdf".into(),
+            session: icebow_proto::SessionId("w1328".into()),
+            path: "/Users/ada/.icebow/handed/w1328/Soflover A5.pdf".into(),
             name: "Soflover A5.pdf".into(),
             from: Some("http://127.0.0.1:41234/get/0123456789abcdef/".into()),
             loaded: Some(ShownFile {
                 name: "Soflover A5.pdf".into(),
-                path: "/Users/ada/.alton/handed/w1328/Soflover A5.pdf".into(),
+                path: "/Users/ada/.icebow/handed/w1328/Soflover A5.pdf".into(),
                 text: String::new(),
                 markdown: false,
                 language: String::new(),

@@ -934,7 +934,7 @@ mod tests {
                             "rex-tab-0",
                             || RexTabFace {
                                 primary: "zsh".into(),
-                                detail: "~/Code/personal/rust/Alton".into(),
+                                detail: "~/Code/personal/rust/Icebow".into(),
                                 detail_attention: false,
                                 glyph: Icon::Terminal,
                                 is_agent: false,
@@ -944,7 +944,7 @@ mod tests {
                                 host_badge: None,
                                 recedes: true,
                                 can_ack: false,
-                                spoken: "zsh, ~/Code/personal/rust/Alton, Idle".into(),
+                                spoken: "zsh, ~/Code/personal/rust/Icebow, Idle".into(),
                             },
                             || false,
                             move || picked_0.lock().unwrap().push("tab-0".into()),

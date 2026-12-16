@@ -41,7 +41,7 @@ type ControlRequest struct {
 	AuthKey        string   `json:"auth_key,omitempty"`
 	DialListen     string   `json:"dial_listen,omitempty"`
 	DialToken      string   `json:"dial_token,omitempty"`
-	AltonPort      uint16   `json:"alton_port,omitempty"`
+	IcebowPort      uint16   `json:"icebow_port,omitempty"`
 	Port           uint16   `json:"port,omitempty"`
 	ForwardAddr    string   `json:"forward_addr,omitempty"`
 	ForwardToken   string   `json:"forward_token,omitempty"`
@@ -136,21 +136,21 @@ func ValidateTailnetHostPort(addr string) error {
 
 // ValidateDialTarget enforces the tailnet SSRF guard: the shared dial socket may only connect to
 // tailnet IPv4 (100.64.0.0/10), tailnet IPv6 (fd7a:115c:a1e0::/48), or valid MagicDNS targets on
-// Alton's virtual port (default 44330), or an explicitly allowlisted canonical host:port.
-func ValidateDialTarget(addr string, altonPort uint16, allowed map[string]struct{}) error {
-	_, err := validateDialTargetWithSuffix(addr, altonPort, allowed, "")
+// Icebow's virtual port (default 44330), or an explicitly allowlisted canonical host:port.
+func ValidateDialTarget(addr string, icebowPort uint16, allowed map[string]struct{}) error {
+	_, err := validateDialTargetWithSuffix(addr, icebowPort, allowed, "")
 	return err
 }
 
-func validateDialTargetWithSuffix(addr string, altonPort uint16, allowed map[string]struct{}, extraSuffix string) (string, error) {
+func validateDialTargetWithSuffix(addr string, icebowPort uint16, allowed map[string]struct{}, extraSuffix string) (string, error) {
 	canonical, _, port, err := CanonicalizeTailnetTarget(addr, extraSuffix)
 	if err != nil {
 		return "", err
 	}
-	if altonPort == 0 {
-		altonPort = DefaultAltonPort
+	if icebowPort == 0 {
+		icebowPort = DefaultIcebowPort
 	}
-	if port == altonPort {
+	if port == icebowPort {
 		return canonical, nil
 	}
 	if _, ok := allowed[canonical]; ok {
@@ -192,7 +192,7 @@ type Controller struct {
 	dialUnix      string
 	dialStop      chan struct{}
 	dialToken     []byte
-	altonPort     uint16
+	icebowPort     uint16
 	rawAllowed    []string
 	allowed       map[string]struct{}
 	deniedPID     map[int]struct{}
@@ -211,7 +211,7 @@ func NewController(out io.Writer, logf func(string, ...any)) *Controller {
 	}
 	c := &Controller{
 		out:        out,
-		altonPort:  DefaultAltonPort,
+		icebowPort:  DefaultIcebowPort,
 		allowed:    make(map[string]struct{}),
 		deniedPID:  make(map[int]struct{}),
 		dialSem:    make(chan struct{}, maxConcurrentConns),
@@ -230,7 +230,7 @@ func NewTestController(out io.Writer, dialer Dialer) *Controller {
 	return &Controller{
 		dialer:     dialer,
 		out:        out,
-		altonPort:  DefaultAltonPort,
+		icebowPort:  DefaultIcebowPort,
 		allowed:    make(map[string]struct{}),
 		deniedPID:  make(map[int]struct{}),
 		dialSem:    make(chan struct{}, maxConcurrentConns),
@@ -353,13 +353,13 @@ func (c *Controller) handleStart(req ControlRequest) ControlResponse {
 	}
 	c.stopInboundListener()
 
-	port := req.AltonPort
+	port := req.IcebowPort
 	if port == 0 {
-		port = DefaultAltonPort
+		port = DefaultIcebowPort
 	}
 	c.mu.Lock()
 	c.dialToken = []byte(req.DialToken)
-	c.altonPort = port
+	c.icebowPort = port
 	c.mu.Unlock()
 
 	var dialAddr string
@@ -391,7 +391,7 @@ func (c *Controller) handleListen(req ControlRequest) ControlResponse {
 	}
 	port := req.Port
 	if port == 0 {
-		port = DefaultAltonPort
+		port = DefaultIcebowPort
 	}
 	c.stopInboundListener()
 
@@ -726,7 +726,7 @@ func (c *Controller) magicSuffix() string {
 func (c *Controller) validateTarget(addr string) (string, error) {
 	suffix := c.magicSuffix()
 	c.mu.Lock()
-	altonPort := c.altonPort
+	icebowPort := c.icebowPort
 	rawAllowed := make([]string, len(c.rawAllowed))
 	copy(rawAllowed, c.rawAllowed)
 	allowed := make(map[string]struct{}, len(c.allowed)+len(c.rawAllowed))
@@ -739,7 +739,7 @@ func (c *Controller) validateTarget(addr string) (string, error) {
 			allowed[canonical] = struct{}{}
 		}
 	}
-	return validateDialTargetWithSuffix(addr, altonPort, allowed, suffix)
+	return validateDialTargetWithSuffix(addr, icebowPort, allowed, suffix)
 }
 
 func (c *Controller) setAllowedTargets(targets []string) {

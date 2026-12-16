@@ -1,7 +1,7 @@
 //! Automatic lifecycle and liveness tracking for cross-computer localhost tunnels.
 //!
 //! Releases a local tunnel automatically when:
-//! 1. An Alton-managed dev server on the target machine exits or is stopped (`Update::Terminals`),
+//! 1. An Icebow-managed dev server on the target machine exits or is stopped (`Update::Terminals`),
 //!    confirmed with an immediate remote loopback probe (plus a brief recheck if the server is
 //!    still draining its socket).
 //! 2. Any remote dev server (including unmanaged servers started in a regular shell or external
@@ -12,8 +12,8 @@
 
 use std::{collections::HashMap, time::Duration};
 
-use alton_client::PortProbe;
-use alton_proto::Shell;
+use icebow_client::PortProbe;
+use icebow_proto::Shell;
 
 use super::*;
 use crate::terminal::running_dev_server_ports;
@@ -417,7 +417,7 @@ impl Host {
         self.tunnels.update(|all| all.retain(|t| t.remote != remote));
     }
 
-    pub(crate) fn port_prober(&self) -> alton_client::PortProber {
+    pub(crate) fn port_prober(&self) -> icebow_client::PortProber {
         self.client.with(|client| client.port_prober())
     }
 }

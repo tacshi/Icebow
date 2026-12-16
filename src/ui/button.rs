@@ -1264,7 +1264,7 @@ type BarMenu = Rc<dyn Fn() -> Vec<BarAction>>;
 
 /// A button of the bar the system draws over a page on a phone. iOS draws
 /// it as its own, with an SF Symbol; where it does not (Android, headless
-/// runs), it is Alton's, pressing the same.
+/// runs), it is Icebow's, pressing the same.
 #[derive(Clone)]
 pub struct BarButton {
     key: &'static str,
@@ -1335,12 +1335,12 @@ impl BarButton {
         Self { shown: Some(Rc::new(shown)), ..self }
     }
 
-    /// While `waits`, Alton's button wears a dot and iOS's shows `symbol`.
+    /// While `waits`, Icebow's button wears a dot and iOS's shows `symbol`.
     pub fn waiting(self, waits: impl Fn() -> bool + 'static, symbol: &'static str) -> Self {
         Self { waits: Some((Rc::new(waits), symbol)), ..self }
     }
 
-    /// A tool's button: while `open`, the panel it opens is, Alton's button is filled as
+    /// A tool's button: while `open`, the panel it opens is, Icebow's button is filled as
     /// [`tool_button`]'s, and iOS's shows `symbol`.
     pub fn open_while(self, open: impl Fn() -> bool + 'static, symbol: &'static str) -> Self {
         Self { open: Some((Rc::new(open), symbol)), ..self }
@@ -1389,7 +1389,7 @@ impl BarButton {
         Some(item.on_press(move || press()))
     }
 
-    /// Alton's, while it is shown.
+    /// Icebow's, while it is shown.
     pub(super) fn drawn(self) -> impl IntoElement {
         let shown = copied(self.shown.clone().unwrap_or_else(|| Rc::new(|| true)));
         when(shown, move || {
@@ -1587,7 +1587,7 @@ pub(super) fn frosted(pill: View) -> View {
     }
 }
 
-/// Bar buttons Alton draws, gathered in one floating capsule at the bottom of the list: of glass
+/// Bar buttons Icebow draws, gathered in one floating capsule at the bottom of the list: of glass
 /// on iOS, of the card surface frosted elsewhere.
 pub fn capsule(buttons: impl IntoIterator<Item = BarButton>) -> View {
     let gathered = view().flex_row().items_center().gap_0p5().p_1().flex_shrink_0().rounded_full();

@@ -1,6 +1,6 @@
 use std::time::Duration;
 
-use alton_proto::{Key, KeyModifiers, MouseButton, PointerPhase};
+use icebow_proto::{Key, KeyModifiers, MouseButton, PointerPhase};
 use nsh_base::{input, theme};
 use nsh_core::{
     AutoFill, ContextMenuEvent, Haptic, HapticImpact, KeyCapture, KeyEvent, MouseEvent, ObjectPosition, PinchEvent,

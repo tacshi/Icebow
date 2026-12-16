@@ -65,7 +65,7 @@ let cachedProviders = detectProviders();
 function allowedIpaRoots() {
   const roots = [];
   try {
-    const parsed = JSON.parse(process.env.ALTON_WORKSPACE_ROOTS || '[]');
+    const parsed = JSON.parse(process.env.ICEBOW_WORKSPACE_ROOTS || '[]');
     if (Array.isArray(parsed)) {
       for (const item of parsed) {
         if (typeof item === 'string' && item.trim()) roots.push(item.trim());
@@ -74,8 +74,8 @@ function allowedIpaRoots() {
   } catch {
     // Ignore malformed env.
   }
-  if (process.env.ALTON_PLUGIN_DATA_DIR) {
-    roots.push(process.env.ALTON_PLUGIN_DATA_DIR);
+  if (process.env.ICEBOW_PLUGIN_DATA_DIR) {
+    roots.push(process.env.ICEBOW_PLUGIN_DATA_DIR);
   }
   return roots
     .map((r) => {
@@ -1047,7 +1047,7 @@ rl.on('line', async (line) => {
     if (frame.method === 'plugin.initialize') {
       cachedProviders = detectProviders();
       reply({
-        protocol: 'alton-plugin/1',
+        protocol: 'icebow-plugin/1',
         ready: true,
         providers: { tailscale: cachedProviders.tailscale, cloudflared: cachedProviders.cloudflared },
       });

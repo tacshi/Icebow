@@ -222,7 +222,7 @@ pub(super) fn unique_file_name(folder: &std::path::Path, name: &str) -> String {
 
 fn read_picture_source_bytes(src: &str, max_bytes: usize) -> Result<Vec<u8>, String> {
     if src.starts_with("http://") {
-        alton_client::fetch_bytes(src, max_bytes)
+        icebow_client::fetch_bytes(src, max_bytes)
     } else if let Some(path) = local_file_path(src) {
         let meta = std::fs::metadata(&path).map_err(|_| "That picture is no longer on this computer.".to_owned())?;
         if meta.len() > max_bytes as u64 {

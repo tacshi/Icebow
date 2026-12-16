@@ -5,7 +5,7 @@
 
 use std::{cell::Cell, collections::HashMap, path::PathBuf};
 
-use alton_proto::{CiState, SessionId, SessionState, SessionSummary};
+use icebow_proto::{CiState, SessionId, SessionState, SessionSummary};
 use nsh_base::theme;
 use nsh_core::prelude::*;
 
@@ -199,7 +199,7 @@ pub(super) fn over(desk: Desk, rex_open: rex::Open, pane: impl IntoElement) -> V
             });
         }
     });
-    let none = ("Nothing at work", "Alton and Rex sessions that work or need you show here as tiles.");
+    let none = ("Nothing at work", "Icebow and Rex sessions that work or need you show here as tiles.");
     glance(
         move || desk.glancing(),
         pane,
@@ -252,8 +252,8 @@ fn tiles(desk: Desk, rex_sessions: Memo<RexSessionMap>) -> Memo<Vec<Key>> {
 /// A session listed, by where it runs and its id.
 type Seen<'a> = (Key, &'a SessionSummary);
 
-/// The sessions Glance shows as it opens: those that need the person (Alton sessions, then
-/// blocked/errored Rex sessions), then those at work (newest Alton sessions first, then working
+/// The sessions Glance shows as it opens: those that need the person (Icebow sessions, then
+/// blocked/errored Rex sessions), then those at work (newest Icebow sessions first, then working
 /// Rex sessions).
 fn wanted(all: &[Seen], rex_needs: &[Key], rex_working: &[Key]) -> Vec<Key> {
     let needs = all.iter().filter(|(_, session)| needs_you(session)).map(|(key, _)| key.clone());
@@ -414,7 +414,7 @@ fn rex_glanced_from_parts(
     }
 }
 
-/// What a session that needs the person asks of them: its request, or what Alton offers after its
+/// What a session that needs the person asks of them: its request, or what Icebow offers after its
 /// push.
 fn asks(session: &SessionSummary) -> Option<SharedString> {
     if let Some(request) = &session.request {
@@ -439,7 +439,7 @@ fn pull(session: &SessionSummary) -> Option<SharedString> {
 
 #[cfg(test)]
 mod tests {
-    use alton_proto::{Request, SessionState};
+    use icebow_proto::{Request, SessionState};
 
     use super::*;
 
@@ -474,7 +474,7 @@ mod tests {
                 host_id: host_id.into(),
                 host_label: host_id.into(),
                 session_id: session_id.into(),
-                session_label: "Alton".into(),
+                session_label: "Icebow".into(),
                 block_id: block_id.into(),
                 block_label: "shell".into(),
             },
@@ -545,9 +545,9 @@ mod tests {
         let blocked = rex_session(
             "rockymac-rex",
             "s1",
-            "Alton",
+            "Icebow",
             vec![
-                rex_pane("rockymac-rex", "s1", "b1", Some("working"), None, None, Some("/Users/rocky/Alton")),
+                rex_pane("rockymac-rex", "s1", "b1", Some("working"), None, None, Some("/Users/rocky/Icebow")),
                 rex_pane(
                     "rockymac-rex",
                     "s1",
@@ -555,7 +555,7 @@ mod tests {
                     Some("blocked"),
                     Some("permission"),
                     Some("Allow cargo test?"),
-                    Some("/Users/rocky/Alton"),
+                    Some("/Users/rocky/Icebow"),
                 ),
             ],
         );
@@ -576,7 +576,7 @@ mod tests {
                 Some("working"),
                 None,
                 Some("Auditing crates"),
-                Some("/Users/rocky/Alton"),
+                Some("/Users/rocky/Icebow"),
             )],
         );
         let idle = rex_session(
@@ -597,7 +597,7 @@ mod tests {
         let blocked_tile =
             rex_glanced_from_parts(false, "ROCKYPC".into(), Some(&blocked), |p| SharedString::from(p.to_owned()));
         assert_eq!(blocked_tile.face.state, SessionState::Waiting);
-        assert_eq!(blocked_tile.face.title.as_ref(), "Alton");
+        assert_eq!(blocked_tile.face.title.as_ref(), "Icebow");
         assert_eq!(blocked_tile.face.id.as_ref(), "2 panes");
         assert_eq!(blocked_tile.face.computer.as_ref(), "rockymac-rex");
         assert_eq!(blocked_tile.asks.as_deref(), Some("Allow cargo test?"));
@@ -617,7 +617,7 @@ mod tests {
         assert_eq!(working_tile.face.state, SessionState::Running);
         assert_eq!(working_tile.face.title.as_ref(), "Review");
         assert_eq!(working_tile.glimpse.doing.as_deref(), Some("Auditing crates"));
-        assert_eq!(working_tile.glimpse.said.as_deref(), Some("/Users/rocky/Alton"));
+        assert_eq!(working_tile.glimpse.said.as_deref(), Some("/Users/rocky/Icebow"));
         assert_eq!(working_tile.asks, None);
         assert_eq!(working_tile.pull, None);
     }

@@ -2,7 +2,7 @@
 
 use std::time::SystemTime;
 
-use alton_proto::{Instruction, SyncedPiece, SyncedText};
+use icebow_proto::{Instruction, SyncedPiece, SyncedText};
 use nsh_core::prelude::*;
 
 use crate::desk::Desk;
@@ -31,8 +31,8 @@ pub(super) fn offline_computers(desk: Desk) -> Vec<SharedString> {
         .collect()
 }
 
-/// Unified Alton instructions list across paired computers (changeable pieces overlaid with
-/// LWW synced state; fixed "How Alton works" pieces taken from the reference host).
+/// Unified Icebow instructions list across paired computers (changeable pieces overlaid with
+/// LWW synced state; fixed "How Icebow works" pieces taken from the reference host).
 pub(super) fn synced_instructions(desk: Desk) -> Vec<Instruction> {
     let base = desk
         .current()
@@ -53,7 +53,7 @@ pub(super) fn synced_instructions(desk: Desk) -> Vec<Instruction> {
                 && let Some(synced) = cfg.instructions.get(&piece.id)
             {
                 piece.yours = synced.yours.clone();
-                piece.moved = synced.yours.is_some() && !synced.from.is_empty() && synced.from != piece.altons;
+                piece.moved = synced.yours.is_some() && !synced.from.is_empty() && synced.from != piece.icebows;
                 piece.off = synced.off;
                 piece.deleted = synced.deleted;
             }
@@ -74,23 +74,27 @@ pub(super) fn synced_own_words(desk: Desk) -> String {
     desk.current().settings().map(|s| s.own_words).unwrap_or_default()
 }
 
-/// Saves replacement words (or resets to Alton's words / off) for an instruction piece across computers.
+/// Saves replacement words (or resets to Icebow's words / off) for an instruction piece across computers.
 pub(super) fn set_synced_instruction_words(desk: Desk, id: &str, words: String) {
-    let altons = untracked(|| {
-        synced_instructions(desk).into_iter().find(|piece| piece.id == id).map(|piece| piece.altons).unwrap_or_default()
+    let icebows = untracked(|| {
+        synced_instructions(desk)
+            .into_iter()
+            .find(|piece| piece.id == id)
+            .map(|piece| piece.icebows)
+            .unwrap_or_default()
     });
     let trimmed = words.trim();
     desk.update_shared_config(|cfg| {
         let prev = cfg.instructions.get(id).map_or(0, |p| p.updated_ms);
         let next = if trimmed.is_empty() {
             SyncedPiece { updated_ms: bump_ms(prev), yours: None, from: String::new(), off: true, deleted: false }
-        } else if trimmed == altons {
+        } else if trimmed == icebows {
             SyncedPiece { updated_ms: bump_ms(prev), yours: None, from: String::new(), off: false, deleted: false }
         } else {
             SyncedPiece {
                 updated_ms: bump_ms(prev),
                 yours: Some(words.clone()),
-                from: altons.clone(),
+                from: icebows.clone(),
                 off: false,
                 deleted: false,
             }

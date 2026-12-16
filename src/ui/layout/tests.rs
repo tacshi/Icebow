@@ -652,7 +652,7 @@ fn fold_with_action_toggles_content_and_keeps_action_clickable() -> Result<(), S
 }
 
 #[test]
-fn stepped_aside_composer_hides_buttons_so_rex_clicks_never_hit_alton_controls() -> Result<(), String> {
+fn stepped_aside_composer_hides_buttons_so_rex_clicks_never_hit_icebow_controls() -> Result<(), String> {
     use nsh_core::platform::Os;
     use nsh_engine::{EngineConfig, Root};
     use nsh_testing::Headless;
@@ -679,7 +679,7 @@ fn stepped_aside_composer_hides_buttons_so_rex_clicks_never_hit_alton_controls()
                 )
                 .child(label(move || format!("rex:{} composer:{}", rex_hits.get(), composer_hits.get()), Type::Body));
 
-            let composer = button(Variant::Primary, ButtonSize::Md, "Alton model")
+            let composer = button(Variant::Primary, ButtonSize::Md, "Icebow model")
                 .on_press(move || composer_hits.update(|n| *n += 1))
                 .h(px(72.0))
                 .test_id("stepped-aside-model-btn");
@@ -751,7 +751,7 @@ fn desktop_scope_blur_covers_scope_row_and_hides_when_stepped_aside() -> Result<
                 .flex_row()
                 .items_center()
                 .justify_between()
-                .child(place_mark(|| None, || vec!["Alton".into()], || Some("w1314".into())).test_id("scope-place"))
+                .child(place_mark(|| None, || vec!["Icebow".into()], || Some("w1314".into())).test_id("scope-place"))
                 .child(
                     button(Variant::Ghost, ButtonSize::Sm, "20%")
                         .test_id("scope-meter")
@@ -1128,7 +1128,7 @@ fn phone_capsule_foot_reduces_total_room_below_and_renders_nav_subtitle() -> Res
     fn PhoneCapsuleFrameBench() -> impl IntoElement {
         leave_room_underneath();
         let room = room_below();
-        let subtitle = place_subtitle(|| Some("ROCKYPC".into()), || vec!["Alton".into()], || Some("w219".into()));
+        let subtitle = place_subtitle(|| Some("ROCKYPC".into()), || vec!["Icebow".into()], || Some("w219".into()));
         let page = stacked(
             "session",
             Some(PageBar::titled_with_subtitle(|| BarTitle::plain("Remote Control Feature"), subtitle)),
@@ -1294,7 +1294,7 @@ fn page_bar_long_title_and_subtitle_fit_between_nav_buttons_and_react_to_trail_a
         let show_third = signal(false);
         let subtitle = place_subtitle(
             || Some("RockyMac-Studio-Workstation".into()),
-            || vec!["Alton-Very-Long-Project-Name".into()],
+            || vec!["Icebow-Very-Long-Project-Name".into()],
             || Some("feature/very-long-branch-name".into()),
         );
         let third = BarButton::new("results", Icon::File, "doc", || "Results".into(), || {})

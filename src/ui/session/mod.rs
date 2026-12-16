@@ -1,6 +1,6 @@
 use std::rc::Rc;
 
-use alton_proto::{RequestDetail, SessionState};
+use icebow_proto::{RequestDetail, SessionState};
 
 use nsh_base::{MenuButtonItem, theme};
 use nsh_core::{element::IntoChild, prelude::*};
@@ -1386,7 +1386,7 @@ pub fn asking_card<W, M>(
     card(label(title, Type::Body).font_weight(STRONG), what, place, choices, means)
 }
 
-/// What Alton itself offers, like watching the CI of a push: a request card with a cross in its
+/// What Icebow itself offers, like watching the CI of a push: a request card with a cross in its
 /// corner, so the person can ignore it and leave things as they are.
 pub fn offer_card<M>(
     title: impl IntoReactive<SharedString>,
@@ -1460,7 +1460,7 @@ pub fn stopped_strip<A>(
 }
 
 /// Inline attention banner shown below the live feed when a running turn has gone unusually quiet
-/// before Alton automatically stops and retries it.
+/// before Icebow automatically stops and retries it.
 pub fn stall_warning_strip<A>(
     title: impl IntoReactive<SharedString>,
     badge: impl IntoReactive<SharedString>,
@@ -1500,7 +1500,7 @@ mod tests {
 
         let face = |id: &'static str, title: &'static str, from: Option<Origin>| Face {
             state: SessionState::Running,
-            folders: vec!["Alton".into()],
+            folders: vec!["Icebow".into()],
             id: id.into(),
             worktree_branch: None,
             from,
@@ -1524,8 +1524,8 @@ mod tests {
             Some(Origin { id: "w65".into(), spoken: "from w65 on ROCKYPC".into() }),
         );
         let direct = face("w114", "Onboarding experience design", None);
-        assert_eq!(row_name(&spawned), "Composer caret fix verification, Alton w115, from w65 on ROCKYPC, Running");
-        assert_eq!(row_name(&direct), "Onboarding experience design, Alton w114, Running");
+        assert_eq!(row_name(&spawned), "Composer caret fix verification, Icebow w115, from w65 on ROCKYPC, Running");
+        assert_eq!(row_name(&direct), "Onboarding experience design, Icebow w114, Running");
         let mut chat_row = direct.clone();
         chat_row.folders.clear();
         assert_eq!(row_name(&chat_row), "Onboarding experience design, Chat w114, Running");
@@ -1533,17 +1533,17 @@ mod tests {
         beside_row.beside = true;
         assert_eq!(
             row_name(&beside_row),
-            "Composer caret fix verification, Alton w115, from w65 on ROCKYPC, Running, open beside"
+            "Composer caret fix verification, Icebow w115, from w65 on ROCKYPC, Running, open beside"
         );
         let mut pinned_row = direct.clone();
         pinned_row.pinned = true;
-        assert_eq!(row_name(&pinned_row), "Onboarding experience design, Alton w114, Running, pinned");
+        assert_eq!(row_name(&pinned_row), "Onboarding experience design, Icebow w114, Running, pinned");
 
         #[component]
         fn RowHarness() -> impl IntoElement {
             let spawned_face = move || Face {
                 state: SessionState::Running,
-                folders: vec!["Alton".into()],
+                folders: vec!["Icebow".into()],
                 id: "w115".into(),
                 worktree_branch: None,
                 from: Some(Origin { id: "w65".into(), spoken: "from w65 on ROCKYPC".into() }),
@@ -1562,7 +1562,7 @@ mod tests {
             };
             let direct_face = move || Face {
                 state: SessionState::Running,
-                folders: vec!["Alton".into()],
+                folders: vec!["Icebow".into()],
                 id: "w114".into(),
                 worktree_branch: None,
                 from: None,
@@ -1604,7 +1604,7 @@ mod tests {
     fn session_row_distinguishes_own_worktree_from_custom_branch() {
         assert!(is_own_worktree_branch("w1187", "w1187"));
         assert!(!is_own_worktree_branch("w1187", "wt/w1187"));
-        assert!(!is_own_worktree_branch("w1187", "alton/w1187"));
+        assert!(!is_own_worktree_branch("w1187", "icebow/w1187"));
         assert!(!is_own_worktree_branch("w1187", "w1188"));
         assert!(!is_own_worktree_branch("w1187", "fix/oauth"));
         assert!(!is_own_worktree_branch("", ""));
@@ -1823,7 +1823,7 @@ mod tests {
         fn ThreeLineRowHarness() -> impl IntoElement {
             let local_plain = move || Face {
                 state: SessionState::Running,
-                folders: vec!["Alton".into()],
+                folders: vec!["Icebow".into()],
                 id: "w1320".into(),
                 worktree_branch: Some("w1320".into()),
                 from: None,
@@ -1861,7 +1861,7 @@ mod tests {
             };
             let local_with_claim = move || Face {
                 state: SessionState::Done,
-                folders: vec!["Alton".into()],
+                folders: vec!["Icebow".into()],
                 id: "w1319".into(),
                 worktree_branch: None,
                 from: None,
@@ -1880,7 +1880,7 @@ mod tests {
             };
             let remote_with_claim = move || Face {
                 state: SessionState::Running,
-                folders: vec!["Alton".into()],
+                folders: vec!["Icebow".into()],
                 id: "w205".into(),
                 worktree_branch: Some("w205".into()),
                 from: None,
@@ -1975,7 +1975,7 @@ mod tests {
 
         let claimed_face = Face {
             state: SessionState::Running,
-            folders: vec!["Alton".into()],
+            folders: vec!["Icebow".into()],
             id: "w1319".into(),
             worktree_branch: None,
             from: None,
@@ -1992,7 +1992,7 @@ mod tests {
             beside: false,
             quiet: false,
         };
-        assert_eq!(row_name(&claimed_face), "Hold screen verification, Alton w1319, holds screen, Running");
+        assert_eq!(row_name(&claimed_face), "Hold screen verification, Icebow w1319, holds screen, Running");
     }
 
     #[test]
@@ -2006,7 +2006,7 @@ mod tests {
             let expanded = signal(true);
             let parent_face = move || Face {
                 state: SessionState::Done,
-                folders: vec!["Alton".into()],
+                folders: vec!["Icebow".into()],
                 id: "w1369".into(),
                 worktree_branch: None,
                 from: None,
@@ -2025,7 +2025,7 @@ mod tests {
             };
             let child_face = move || Face {
                 state: SessionState::Running,
-                folders: vec!["Alton".into()],
+                folders: vec!["Icebow".into()],
                 id: "w1371".into(),
                 worktree_branch: None,
                 from: Some(Origin { id: "w1369".into(), spoken: "from w1369".into() }),

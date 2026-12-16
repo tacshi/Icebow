@@ -35,9 +35,9 @@ pub struct FolderBrowser<Said, Open, Take> {
     pub on_take: Take,
 }
 
-impl From<alton_proto::FolderListing> for Listing {
-    fn from(said: alton_proto::FolderListing) -> Self {
-        let folder = |entry: alton_proto::FolderEntry| Folder {
+impl From<icebow_proto::FolderListing> for Listing {
+    fn from(said: icebow_proto::FolderListing) -> Self {
+        let folder = |entry: icebow_proto::FolderEntry| Folder {
             name: entry.name.into(),
             path: entry.path.into(),
             repository: entry.repository,

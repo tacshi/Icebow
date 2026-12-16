@@ -1,6 +1,6 @@
 use std::rc::Rc;
 
-use alton_proto::{Call, ProjectId, SessionId, SessionState, SessionSummary};
+use icebow_proto::{Call, ProjectId, SessionId, SessionState, SessionSummary};
 use nsh_base::{input, theme};
 use nsh_core::{keymap::When, prelude::*};
 
@@ -833,9 +833,9 @@ fn run_entry(entry: &Entry, actions: Actions, hosts: &[Host]) {
             }
             CommandId::NewTerminalTab | CommandId::SplitTerminalRight | CommandId::SplitTerminalDown => {
                 let mode = match cmd {
-                    CommandId::NewTerminalTab => alton_proto::RexAddMode::Window,
-                    CommandId::SplitTerminalDown => alton_proto::RexAddMode::SplitDown,
-                    _ => alton_proto::RexAddMode::SplitRight,
+                    CommandId::NewTerminalTab => icebow_proto::RexAddMode::Window,
+                    CommandId::SplitTerminalDown => icebow_proto::RexAddMode::SplitDown,
+                    _ => icebow_proto::RexAddMode::SplitRight,
                 };
                 if rex_open.owns_terminal_shortcuts(desk) {
                     rex_open.add_pane(mode);
@@ -846,9 +846,9 @@ fn run_entry(entry: &Entry, actions: Actions, hosts: &[Host]) {
                     }
                     let start = if host == desk.current() { host.shell_start() } else { Start::default() };
                     match mode {
-                        alton_proto::RexAddMode::Window => host.shells().new_tab(start),
-                        alton_proto::RexAddMode::SplitRight => host.shells().split(Across::Right, start),
-                        alton_proto::RexAddMode::SplitDown => host.shells().split(Across::Down, start),
+                        icebow_proto::RexAddMode::Window => host.shells().new_tab(start),
+                        icebow_proto::RexAddMode::SplitRight => host.shells().split(Across::Right, start),
+                        icebow_proto::RexAddMode::SplitDown => host.shells().split(Across::Down, start),
                     }
                 }
             }
@@ -1866,15 +1866,15 @@ mod tests {
             ProjectEntry {
                 host_idx: 0,
                 id: ProjectId("p1".into()),
-                name: "Alton".into(),
-                path: "~/code/Alton".into(),
+                name: "Icebow".into(),
+                path: "~/code/Icebow".into(),
                 computer: "This Mac".into(),
             },
             ProjectEntry {
                 host_idx: 1,
                 id: ProjectId("p2".into()),
-                name: "Alton".into(),
-                path: r"C:\dev\Alton".into(),
+                name: "Icebow".into(),
+                path: r"C:\dev\Icebow".into(),
                 computer: "ROCKYPC".into(),
             },
             ProjectEntry {
@@ -1896,7 +1896,7 @@ mod tests {
             host_idx: 0,
             id: SessionId("w1".into()),
             title: "Bump nsh".into(),
-            folder: Some("Alton".into()),
+            folder: Some("Icebow".into()),
             computer: "This Mac".into(),
             state: SessionState::Done,
             archived: false,
@@ -1912,17 +1912,17 @@ mod tests {
         assert!(matches!(&empty.entries[0].kind, EntryKind::Session { id, .. } if id.0 == "w1"));
         assert_eq!(empty.entries[0].shortcut, quick_shortcut(0));
         assert!(matches!(&empty.entries[1].kind, EntryKind::Project { id, .. } if id.0 == "p1"));
-        assert_eq!(empty.entries[1].title, "Alton");
-        assert_eq!(empty.entries[1].subtitle, "This Mac · ~/code/Alton");
+        assert_eq!(empty.entries[1].title, "Icebow");
+        assert_eq!(empty.entries[1].subtitle, "This Mac · ~/code/Icebow");
         assert_eq!(empty.entries[1].shortcut, quick_shortcut(1));
 
         // Matches repo name and appears first with computer + path subtitle.
         let by_name =
-            build_entries(Mode::All, "alton", &projects, &[], &[], false, None, false, true, false, &none, desktop);
-        assert_eq!(by_name.entries[0].title, "Alton");
-        assert_eq!(by_name.entries[0].subtitle, "This Mac · ~/code/Alton");
-        assert_eq!(by_name.entries[1].title, "Alton");
-        assert_eq!(by_name.entries[1].subtitle, r"ROCKYPC · C:\dev\Alton");
+            build_entries(Mode::All, "icebow", &projects, &[], &[], false, None, false, true, false, &none, desktop);
+        assert_eq!(by_name.entries[0].title, "Icebow");
+        assert_eq!(by_name.entries[0].subtitle, "This Mac · ~/code/Icebow");
+        assert_eq!(by_name.entries[1].title, "Icebow");
+        assert_eq!(by_name.entries[1].subtitle, r"ROCKYPC · C:\dev\Icebow");
 
         // Path tokens work as a fallback match in Repos and All modes.
         let by_path =
@@ -1933,7 +1933,7 @@ mod tests {
         // Matches repo + computer in All mode too.
         let by_host = build_entries(
             Mode::All,
-            "alton rockypc",
+            "icebow rockypc",
             &projects,
             &[],
             &[],
@@ -1959,15 +1959,15 @@ mod tests {
         let projects = vec![ProjectEntry {
             host_idx: 0,
             id: ProjectId("p1".into()),
-            name: "Alton".into(),
-            path: "~/code/Alton".into(),
+            name: "Icebow".into(),
+            path: "~/code/Icebow".into(),
             computer: "This Mac".into(),
         }];
         let session = |id: &str, title: &str| SessionRow {
             host_idx: 0,
             id: SessionId(id.into()),
             title: title.into(),
-            folder: Some("Alton".into()),
+            folder: Some("Icebow".into()),
             computer: "This Mac".into(),
             state: SessionState::Done,
             archived: false,
@@ -1975,14 +1975,14 @@ mod tests {
             updated_ms: 1,
             muted: false,
         };
-        let sessions = vec![session("w1", "Bump nsh"), session("w2", "Alton icon refresh")];
+        let sessions = vec![session("w1", "Bump nsh"), session("w2", "Icebow icon refresh")];
         let is_repo = |e: &Entry| matches!(e.kind, EntryKind::Project { .. });
 
         // Typing a repo name keeps the matching repo first even if an existing session title contains it.
         let desktop = PalettePlatform::desktop_default();
         let by_repo_name = build_entries(
             Mode::All,
-            "alton",
+            "icebow",
             &projects,
             &sessions,
             &[],
@@ -2000,7 +2000,7 @@ mod tests {
         // Narrowing to a session title token puts the session first.
         let by_session_title = build_entries(
             Mode::All,
-            "alton icon",
+            "icebow icon",
             &projects,
             &sessions,
             &[],
@@ -2068,7 +2068,7 @@ mod tests {
             host_idx: 0,
             id: SessionId(id.into()),
             title: format!("Session {id}"),
-            folder: Some("Alton".into()),
+            folder: Some("Icebow".into()),
             computer: "ROCKYPC".into(),
             state,
             archived: false,
@@ -2113,8 +2113,8 @@ mod tests {
         let projects = vec![ProjectEntry {
             host_idx: 0,
             id: ProjectId("p1".into()),
-            name: "Alton".into(),
-            path: "~/code/Alton".into(),
+            name: "Icebow".into(),
+            path: "~/code/Icebow".into(),
             computer: "This Mac".into(),
         }];
         let sessions = vec![
@@ -2122,7 +2122,7 @@ mod tests {
                 host_idx: 0,
                 id: SessionId("w73".into()),
                 title: "Session reset flicker on new session".into(),
-                folder: Some("Alton".into()),
+                folder: Some("Icebow".into()),
                 computer: "ROCKYPC".into(),
                 state: SessionState::Waiting,
                 archived: false,
@@ -2134,7 +2134,7 @@ mod tests {
                 host_idx: 0,
                 id: SessionId("w42".into()),
                 title: "New Session Experience Redesign".into(),
-                folder: Some("Alton".into()),
+                folder: Some("Icebow".into()),
                 computer: "ROCKYPC".into(),
                 state: SessionState::Done,
                 archived: false,
@@ -2268,7 +2268,7 @@ mod tests {
                     block_label: label.into(),
                 },
                 title: Some(label.into()),
-                pwd: Some("~/code/alton".into()),
+                pwd: Some("~/code/icebow".into()),
                 program_state: Some(state.into()),
                 program_kind: (state == "blocked").then(|| "permission".into()),
                 program_detail: detail.map(str::to_owned),
@@ -2282,7 +2282,7 @@ mod tests {
             host_idx: 0,
             id: SessionId("w1".into()),
             title: "Other work".into(),
-            folder: Some("Alton".into()),
+            folder: Some("Icebow".into()),
             computer: "This Mac".into(),
             state: SessionState::Done,
             archived: false,

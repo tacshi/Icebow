@@ -20,9 +20,9 @@ import (
 	"tailscale.com/tsnet"
 )
 
-// DefaultAltonPort is the virtual TCP port inside the isolated tsnet node used for
-// Alton's mutual-TLS + yamux link.
-const DefaultAltonPort uint16 = 44330
+// DefaultIcebowPort is the virtual TCP port inside the isolated tsnet node used for
+// Icebow's mutual-TLS + yamux link.
+const DefaultIcebowPort uint16 = 44330
 
 // Config controls how a Node joins a tailnet.
 type Config struct {
@@ -60,7 +60,7 @@ type Dialer interface {
 	Listen(port uint16) (net.Listener, error)
 }
 
-// Node wraps tailscale.com/tsnet.Server so both the Phase 1 desktop sidecar (cmd/alton-tsnet)
+// Node wraps tailscale.com/tsnet.Server so both the Phase 1 desktop sidecar (cmd/icebow-tsnet)
 // and Phase 2 mobile C-ABI wrapper (capi) share identical lifecycle and status logic.
 type Node struct {
 	lifecycleMu sync.Mutex
@@ -112,7 +112,7 @@ func (n *Node) Start(cfg Config) error {
 
 	hostname := sanitizeHostname(cfg.Hostname)
 	if hostname == "" {
-		hostname = "alton"
+		hostname = "icebow"
 	}
 	cfg.Hostname = hostname
 	cfg.ControlURL = strings.TrimSpace(cfg.ControlURL)
@@ -546,7 +546,7 @@ func (n *Node) NetworkChange(ctx context.Context) {
 		func() {
 			if sys != nil {
 				if ms := sys.MagicSock.Get(); ms != nil {
-					ms.ReSTUN("alton-network-change")
+					ms.ReSTUN("icebow-network-change")
 				}
 			}
 		},

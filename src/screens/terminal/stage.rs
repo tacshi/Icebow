@@ -7,7 +7,7 @@ use std::{
     rc::Rc,
 };
 
-use alton_proto::{Quote, TerminalId};
+use icebow_proto::{Quote, TerminalId};
 use nsh_base::{TerminalEvent, theme};
 use nsh_core::{element::desktop::MenuItem, keymap::When, prelude::*};
 

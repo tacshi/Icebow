@@ -1,6 +1,6 @@
 use std::rc::Rc;
 
-use alton_proto::{Base, Branching, Quote, SessionId};
+use icebow_proto::{Base, Branching, Quote, SessionId};
 use nsh_base::theme;
 use nsh_core::{keymap::When, prelude::*};
 
@@ -288,7 +288,7 @@ fn top(
         match host().shown_session() {
             _ if !host().connected() => BarTitle::default(),
             Some(session) => bar_title(&session),
-            None => BarTitle::plain("Alton"),
+            None => BarTitle::plain("Icebow"),
         }
     };
     let way = move |go: Go, glyph: Icon, name: &'static str, key: &str, action: ActionId, order: u16| {
@@ -987,7 +987,7 @@ fn screen(desk: Desk, open: Open, ways: Ways) -> impl IntoElement {
             }
             let host = untracked(|| desk.current());
             if let Some(session) = untracked(|| host.open_session()) {
-                host.command(alton_proto::Call::Settle { session: session.id });
+                host.command(icebow_proto::Call::Settle { session: session.id });
                 true
             } else {
                 false
@@ -998,7 +998,7 @@ fn screen(desk: Desk, open: Open, ways: Ways) -> impl IntoElement {
             if let Some(session) = untracked(|| host.open_session())
                 && !session.archived
             {
-                host.command(alton_proto::Call::Pin { session: session.id, pinned: !session.pinned });
+                host.command(icebow_proto::Call::Pin { session: session.id, pinned: !session.pinned });
                 true
             } else {
                 false
@@ -1044,7 +1044,7 @@ fn screen(desk: Desk, open: Open, ways: Ways) -> impl IntoElement {
                         && (right_stage.primary() == Some(SurfaceId::github())
                             || right_stage.split_bottom() == Some(SurfaceId::github()))
                         && right_stage.opened_github_item().is_some_and(|item| {
-                            item.kind == alton_proto::GitHubKind::PullRequest && item.number == link.number
+                            item.kind == icebow_proto::GitHubKind::PullRequest && item.number == link.number
                         })
                 });
                 if showing_same_pr {
@@ -1080,7 +1080,7 @@ fn screen(desk: Desk, open: Open, ways: Ways) -> impl IntoElement {
         kb.register_action(ActionId::ComposerStop, move || {
             let host = untracked(|| desk.current());
             if let Some(session) = untracked(|| host.open_session())
-                && matches!(session.state, alton_proto::SessionState::Running | alton_proto::SessionState::Waiting)
+                && matches!(session.state, icebow_proto::SessionState::Running | icebow_proto::SessionState::Waiting)
             {
                 host.stop(&session.id);
                 true

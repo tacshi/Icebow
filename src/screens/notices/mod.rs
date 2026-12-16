@@ -4,7 +4,7 @@ use std::{
     sync::OnceLock,
 };
 
-use alton_proto::{
+use icebow_proto::{
     HostId, SessionId, SessionState,
     notice::{self, News, Notice, Seen},
 };
@@ -271,8 +271,8 @@ fn show(notice: Notification, answers: Option<Answers>) {
 }
 
 /// Gives each host elsewhere the token Apple's push service reaches this device by, so that it
-/// pushes its news here while Alton sleeps. The token is asked for once a host is paired, while
-/// Alton is in front, after leave to show notices. While the person has turned notifications off,
+/// pushes its news here while Icebow sleeps. The token is asked for once a host is paired, while
+/// Icebow is in front, after leave to show notices. While the person has turned notifications off,
 /// each host forgets the token instead, and is given it again once they turn them back on.
 #[cfg(target_os = "ios")]
 fn push_here(desk: Desk) {
@@ -299,7 +299,7 @@ fn push_here(desk: Desk) {
             given.with(|given| given.clear());
             for host in elsewhere {
                 if taken_back.with(|taken| taken.insert(host.place().home().clone())) {
-                    host.ask(alton_proto::Call::Unpush {});
+                    host.ask(icebow_proto::Call::Unpush {});
                 }
             }
             return;
@@ -317,9 +317,9 @@ fn push_here(desk: Desk) {
         for host in elsewhere {
             let Some(host_id) = host.host_id() else { continue };
             if given.with(|given| given.insert((host.place().home().clone(), host_id.0.clone(), token.hex.clone()))) {
-                let derived = token.key.as_deref().and_then(|master| alton_link::push_host_key(master, &host_id));
+                let derived = token.key.as_deref().and_then(|master| icebow_link::push_host_key(master, &host_id));
                 let (hex, sandbox) = (token.hex.clone(), token.sandbox);
-                host.ask(alton_proto::Call::Push { token: hex, sandbox, key: derived });
+                host.ask(icebow_proto::Call::Push { token: hex, sandbox, key: derived });
             }
         }
     });
@@ -521,7 +521,7 @@ mod tests {
     #[test]
     fn an_answer_from_a_notification_names_the_choice_the_request_the_session_and_its_host() {
         let answers = Answers {
-            home: PathBuf::from("/Users/ada/.alton/hosts/the studio: PC"),
+            home: PathBuf::from("/Users/ada/.icebow/hosts/the studio: PC"),
             session: SessionId("w12".into()),
             request: "r1".into(),
             allow: "allow_once".into(),
@@ -539,33 +539,33 @@ mod tests {
         assert!(answers.named(&answers.allow).contains(local_notice_token()));
         // Forged toast arguments without the per-process 256-bit token or with a wrong token must be rejected.
         let without_token =
-            ["answer", "allow_once", "r1", "w12", "/Users/ada/.alton/hosts/the studio: PC"].join(&BETWEEN.to_string());
+            ["answer", "allow_once", "r1", "w12", "/Users/ada/.icebow/hosts/the studio: PC"].join(&BETWEEN.to_string());
         let wrong_token = [
             "answer",
             "0000000000000000000000000000000000000000000000000000000000000000",
             "allow_once",
             "r1",
             "w12",
-            "/Users/ada/.alton/hosts/the studio: PC",
+            "/Users/ada/.icebow/hosts/the studio: PC",
         ]
         .join(&BETWEEN.to_string());
         assert_eq!(answer_naming(&without_token), None);
         assert_eq!(answer_naming(&wrong_token), None);
-        assert_eq!(answer_naming("session:w12:/Users/ada/.alton"), None);
+        assert_eq!(answer_naming("session:w12:/Users/ada/.icebow"), None);
     }
 
     #[test]
     fn a_computer_asking_is_named_by_its_hosts_folder_and_not_taken_for_a_session() {
-        let home = PathBuf::from("/Users/ada/.alton/hosts/the studio: Mac");
+        let home = PathBuf::from("/Users/ada/.icebow/hosts/the studio: Mac");
         let id = asking_named(&home);
         assert_eq!(asking_naming(&id), Some(home));
         assert_eq!(naming(&id), None);
-        assert_eq!(asking_naming("session:w12:/Users/ada/.alton"), None);
+        assert_eq!(asking_naming("session:w12:/Users/ada/.icebow"), None);
     }
 
     #[test]
     fn a_notification_names_its_session_and_its_hosts_folder() {
-        let home = "/Users/ada/.alton/hosts/the studio: PC";
+        let home = "/Users/ada/.icebow/hosts/the studio: PC";
         assert_eq!(naming(&format!("session:w12:{home}")), Some((PathBuf::from(home), SessionId("w12".into()))));
         assert_eq!(naming("something else"), None);
     }

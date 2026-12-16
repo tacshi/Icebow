@@ -3,7 +3,7 @@
 
 use std::rc::Rc;
 
-use alton_proto::PluginScorecard;
+use icebow_proto::PluginScorecard;
 use nsh_base::{input, theme};
 use nsh_core::prelude::*;
 

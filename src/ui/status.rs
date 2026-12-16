@@ -1,6 +1,6 @@
 use std::collections::HashMap;
 
-use alton_proto::SessionState;
+use icebow_proto::SessionState;
 use nsh_base::theme;
 use nsh_core::prelude::*;
 
@@ -683,7 +683,7 @@ mod tests {
 
     #[test]
     fn a_project_is_marked_by_two_letters_of_its_name() {
-        assert_eq!(initials("Alton"), "Al");
+        assert_eq!(initials("Icebow"), "Ic");
         assert_eq!(initials("storefront-web"), "SW");
         assert_eq!(initials("tide tables"), "TT");
         assert_eq!(initials("x"), "X");
@@ -696,28 +696,28 @@ mod tests {
 
     #[test]
     fn a_project_keeps_its_color_however_its_name_is_written() {
-        assert_eq!(own_hue("Alton"), own_hue("alton"));
-        let worn = worn(&names(&["Alton", "alton", "ALTON"]));
+        assert_eq!(own_hue("Icebow"), own_hue("icebow"));
+        let worn = worn(&names(&["Icebow", "icebow", "ICEBOW"]));
         assert_eq!(worn.len(), 1);
-        assert_eq!(worn["alton"], own_hue("Alton"));
+        assert_eq!(worn["icebow"], own_hue("Icebow"));
     }
 
     #[test]
     fn two_projects_whose_names_give_the_same_hue_wear_different_ones() {
-        assert_eq!(own_hue("Alton"), own_hue("Leaflet"));
-        let worn = worn(&names(&["Leaflet", "Alton"]));
-        assert_eq!(worn["alton"], own_hue("Alton"), "the first in the alphabet keeps its own");
-        assert_ne!(worn["leaflet"], worn["alton"]);
+        assert_eq!(own_hue("Icebow"), own_hue("Lantern"));
+        let worn = worn(&names(&["Lantern", "Icebow"]));
+        assert_eq!(worn["icebow"], own_hue("Icebow"), "the first in the alphabet keeps its own");
+        assert_ne!(worn["lantern"], worn["icebow"]);
     }
 
     #[test]
     fn a_project_moved_off_its_hue_takes_the_one_furthest_from_those_worn() {
-        let worn = worn(&names(&["Alton", "Leaflet", "MyGo"]));
-        let (alton, mygo) = (worn["alton"], worn["mygo"]);
+        let worn = worn(&names(&["Icebow", "Lantern", "MyGo"]));
+        let (icebow, mygo) = (worn["icebow"], worn["mygo"]);
         assert_eq!(mygo, own_hue("MyGo"));
-        let nearest = |hue: usize| apart(hue, alton).min(apart(hue, mygo));
-        let furthest = (0..HUES.len()).filter(|&hue| hue != alton && hue != mygo).map(nearest).max();
-        assert_eq!(Some(nearest(worn["leaflet"])), furthest);
+        let nearest = |hue: usize| apart(hue, icebow).min(apart(hue, mygo));
+        let furthest = (0..HUES.len()).filter(|&hue| hue != icebow && hue != mygo).map(nearest).max();
+        assert_eq!(Some(nearest(worn["lantern"])), furthest);
     }
 
     #[test]

@@ -29,7 +29,7 @@ pub const BEFORE: &str = "before";
 pub const AFTER: &str = "after";
 
 /// How words name a session: `w4`, and `w7 on The studio PC` for one on computer The studio PC,
-/// one of `computers`. An id joined to the name around it (`alton/w4`, `w4/src`, `w3.org`) is not
+/// one of `computers`. An id joined to the name around it (`icebow/w4`, `w4/src`, `w3.org`) is not
 /// a name of a session; the pattern matches it with what joins it, to be read as words.
 pub fn pattern(computers: &[SharedString]) -> String {
     let id = format!(r"(?P<{BEFORE}>[/\\])?\bw(?P<{ID}>[1-9][0-9]*)\b(?P<{AFTER}>[/\\]|\.\w)?");
@@ -463,7 +463,7 @@ pub fn source_linked(words: &str, goes: &str) -> Option<(String, String)> {
     let rest = goes.strip_prefix("plugin://")?;
     let (prefix, id) = rest.split_once('/')?;
     let (prefix, id) = (prefix.trim(), id.trim());
-    if !valid_source_prefix_str(prefix) || !alton_proto::valid_source_item_id(id) {
+    if !valid_source_prefix_str(prefix) || !icebow_proto::valid_source_item_id(id) {
         return None;
     }
     Some((prefix.to_owned(), id.to_owned()))
@@ -552,7 +552,7 @@ mod tests {
 
     #[test]
     fn sessions_are_named_by_id_and_by_computer_but_not_inside_other_names() {
-        let words = "w4 and w7 on The studio PC, not alton/w4, worktrees/w4/src or w3.org.";
+        let words = "w4 and w7 on The studio PC, not icebow/w4, worktrees/w4/src or w3.org.";
         assert_eq!(
             named(words, &["The studio PC"]),
             [

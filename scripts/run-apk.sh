@@ -4,7 +4,7 @@ source "$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/common.sh"
 
 show_help() {
   cat <<'HELP'
-Builds Alton as an APK signed with the debug key, installs it on the Android devices connected
+Builds Icebow as an APK signed with the debug key, installs it on the Android devices connected
 over USB or wireless debugging, and opens it.
 
   scripts/run-apk.sh                    lists the connected devices and asks which
@@ -221,7 +221,7 @@ find_keytool() {
   return 1
 }
 
-# Embed libalton_tsnet.so into the APK for every ABI present in lib/<abi>/ when not already bundled,
+# Embed libicebow_tsnet.so into the APK for every ABI present in lib/<abi>/ when not already bundled,
 # keeping .so files uncompressed and 16 KB aligned, then re-signing atomically with the debug key.
 embed_tsnet_so_in_apk() {
   local apk="$1"
@@ -235,14 +235,14 @@ embed_tsnet_so_in_apk() {
       armeabi-v7a) target="armv7-linux-androideabi" ;;
       x86_64) target="x86_64-linux-android" ;;
     esac
-    src="$OUT/tsnet/mobile/$target/libalton_tsnet.so"
+    src="$OUT/tsnet/mobile/$target/libicebow_tsnet.so"
     [[ -f "$src" ]] || continue
     unzip -l "$apk" "lib/$abi/*" >/dev/null 2>&1 || continue
-    if unzip -l "$apk" "lib/$abi/libalton_tsnet.so" >/dev/null 2>&1; then
+    if unzip -l "$apk" "lib/$abi/libicebow_tsnet.so" >/dev/null 2>&1; then
       continue
     fi
     mkdir -p "$tmp/lib/$abi"
-    cp "$src" "$tmp/lib/$abi/libalton_tsnet.so"
+    cp "$src" "$tmp/lib/$abi/libicebow_tsnet.so"
     added=1
   done
   if ((added == 0)); then
@@ -250,14 +250,14 @@ embed_tsnet_so_in_apk() {
   fi
 
   local bt zipalign apksigner
-  local ks="${ALTON_ANDROID_KEYSTORE:-$HOME/.android/debug.keystore}"
-  local ks_alias="${ALTON_ANDROID_KEY_ALIAS:-androiddebugkey}"
-  local ks_pass="${ALTON_ANDROID_KEYSTORE_PASS:-android}"
+  local ks="${ICEBOW_ANDROID_KEYSTORE:-$HOME/.android/debug.keystore}"
+  local ks_alias="${ICEBOW_ANDROID_KEY_ALIAS:-androiddebugkey}"
+  local ks_pass="${ICEBOW_ANDROID_KEYSTORE_PASS:-android}"
   bt="$(find "$ANDROID_HOME/build-tools" -mindepth 1 -maxdepth 1 -type d 2>/dev/null | sort -V | tail -n 1)"
   zipalign="${bt:+$bt/zipalign}"
   apksigner="${bt:+$bt/apksigner}"
   [[ -x "$zipalign" && -x "$apksigner" ]] ||
-    die "Android SDK build-tools (zipalign, apksigner) are needed to package libalton_tsnet.so into $apk"
+    die "Android SDK build-tools (zipalign, apksigner) are needed to package libicebow_tsnet.so into $apk"
 
   if [[ ! -f "$ks" ]]; then
     local kt
@@ -270,7 +270,7 @@ embed_tsnet_so_in_apk() {
   cp "$apk" "$tmp/work.apk"
   # Remove stale v1 signatures before mutating and re-signing.
   zip -q -d "$tmp/work.apk" 'META-INF/*.SF' 'META-INF/*.RSA' 'META-INF/*.DSA' 'META-INF/*.EC' >/dev/null 2>&1 || true
-  (cd "$tmp" && zip -0 -q "$tmp/work.apk" lib/*/libalton_tsnet.so)
+  (cd "$tmp" && zip -0 -q "$tmp/work.apk" lib/*/libicebow_tsnet.so)
   if "$zipalign" --help 2>&1 | grep -q -- '-P '; then
     quiet "$zipalign" -P 16 -f 4 "$tmp/work.apk" "$tmp/aligned.apk"
   else

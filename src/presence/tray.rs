@@ -1,4 +1,4 @@
-//! Native desktop tray icon (macOS menu bar / Windows system tray) reflecting Alton's
+//! Native desktop tray icon (macOS menu bar / Windows system tray) reflecting Icebow's
 //! Held Moment mark, active/waiting sessions, agent quota glance, and Keep awake mode.
 
 #[cfg(target_os = "macos")]
@@ -10,7 +10,7 @@ use std::path::PathBuf;
 #[cfg(any(target_os = "macos", windows))]
 use std::sync::{Mutex, OnceLock, PoisonError};
 
-use alton_proto::{AgentOffer, CiState, HostSettings, KeepAwake, SessionId, SessionState, SessionSummary};
+use icebow_proto::{AgentOffer, CiState, HostSettings, KeepAwake, SessionId, SessionState, SessionSummary};
 use tokio::sync::mpsc::UnboundedReceiver;
 #[cfg(any(target_os = "macos", windows))]
 use tokio::sync::mpsc::{UnboundedSender, unbounded_channel};
@@ -253,7 +253,7 @@ pub(crate) fn compute_state(
         TrayTone::Idle
     };
 
-    let name = if host_name.trim().is_empty() { "Alton" } else { host_name.trim() };
+    let name = if host_name.trim().is_empty() { "Icebow" } else { host_name.trim() };
     let status = match (connected, waiting_count, running_count) {
         (false, _, _) => "Reconnecting\u{2026}".to_owned(),
         (true, 0, 0) => "Ready".to_owned(),
@@ -277,7 +277,7 @@ pub(crate) fn compute_state(
 
 #[cfg(test)]
 mod tests {
-    use alton_proto::{AgentQuota, QuotaWindow};
+    use icebow_proto::{AgentQuota, QuotaWindow};
 
     use super::*;
 

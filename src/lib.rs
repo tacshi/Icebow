@@ -31,7 +31,7 @@ use nsh_core::{
     prelude::*,
 };
 
-#[native_module("alton/native")]
+#[native_module("icebow/native")]
 fn native(registry: &mut Registry) {
     registry.register::<App>();
     registry.assets(assets!());
@@ -79,7 +79,7 @@ pub fn App() -> impl IntoElement {
     window.title_bar = Some(bar);
     app_window()
         .id("main")
-        .title("Alton")
+        .title("Icebow")
         .attributes(window)
         .open(shown)
         .on_open_change(move |change| shown.set(change.open))

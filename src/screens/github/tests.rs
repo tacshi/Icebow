@@ -1,4 +1,4 @@
-use alton_proto::{
+use icebow_proto::{
     CheckItem, GitHubKind, GitHubLink, IssueDetail, IssueSummary, PrOffer, Project, ProjectId, PullDetail, PullSummary,
 };
 use nsh_core::prelude::*;
@@ -20,7 +20,7 @@ fn action_intent_prompts_carry_context_and_expected_head_sha_guard() {
         summary: IssueSummary {
             number: 18,
             title: "Support dark theme".into(),
-            url: "https://github.com/ada/alton/issues/18".into(),
+            url: "https://github.com/ada/icebow/issues/18".into(),
             ..IssueSummary::default()
         },
         body: "Add dark tokens.".into(),
@@ -35,7 +35,7 @@ fn action_intent_prompts_carry_context_and_expected_head_sha_guard() {
         summary: PullSummary {
             number: 42,
             title: "Add GitHub browser".into(),
-            url: "https://github.com/ada/alton/pull/42".into(),
+            url: "https://github.com/ada/icebow/pull/42".into(),
             head_branch: "gh-ui".into(),
             base_branch: "main".into(),
             head_sha: "abc123456789".into(),
@@ -52,16 +52,16 @@ fn action_intent_prompts_carry_context_and_expected_head_sha_guard() {
 
 #[test]
 fn parses_github_pr_and_issue_urls() {
-    assert_eq!(parse_github_repo_slug("https://github.com/ada/Alton/pull/44").as_deref(), Some("ada/Alton"));
+    assert_eq!(parse_github_repo_slug("https://github.com/ada/Icebow/pull/44").as_deref(), Some("ada/Icebow"));
     assert_eq!(
-        parse_github_repo_slug("https://www.GitHub.com/ada/Alton/pull/44/#issuecomment-99").as_deref(),
-        Some("ada/Alton")
+        parse_github_repo_slug("https://www.GitHub.com/ada/Icebow/pull/44/#issuecomment-99").as_deref(),
+        Some("ada/Icebow")
     );
-    assert_eq!(parse_github_repo_slug("https://github.com/ada/Alton/issues/18?w=1").as_deref(), Some("ada/Alton"));
-    assert_eq!(parse_github_repo_slug("https://github.com/ada/Alton/pull/44/files"), None);
-    assert_eq!(parse_github_repo_slug("https://github.com/ada/Alton/pull/0"), None);
-    assert_eq!(parse_github_repo_slug("https://github.com/ada/Alton/issues/new"), None);
-    assert_eq!(parse_github_repo_slug("https://example.com/ada/Alton/pull/44"), None);
+    assert_eq!(parse_github_repo_slug("https://github.com/ada/Icebow/issues/18?w=1").as_deref(), Some("ada/Icebow"));
+    assert_eq!(parse_github_repo_slug("https://github.com/ada/Icebow/pull/44/files"), None);
+    assert_eq!(parse_github_repo_slug("https://github.com/ada/Icebow/pull/0"), None);
+    assert_eq!(parse_github_repo_slug("https://github.com/ada/Icebow/issues/new"), None);
+    assert_eq!(parse_github_repo_slug("https://example.com/ada/Icebow/pull/44"), None);
 }
 
 #[test]
@@ -76,9 +76,9 @@ fn resolves_project_for_github_url_and_ignores_foreign_repos() {
         github_repo: Some(slug.into()),
         added_ms: 0,
     };
-    let projects = [project("p1", "ada/alton"), project("p2", "studio/alton")];
-    assert_eq!(resolve_project(&projects, "Studio/Alton"), Some(ProjectId("p2".into())));
-    assert_eq!(resolve_project(&projects, "other/alton"), None);
+    let projects = [project("p1", "ada/icebow"), project("p2", "studio/icebow")];
+    assert_eq!(resolve_project(&projects, "Studio/Icebow"), Some(ProjectId("p2".into())));
+    assert_eq!(resolve_project(&projects, "other/icebow"), None);
 }
 
 #[test]
@@ -105,52 +105,52 @@ fn resolves_link_project_across_renamed_repos_missing_slugs_and_session_fallback
     };
 
     // Repo renamed on GitHub (URL has new slug, local remote & link.repo still have old slug).
-    let renamed = [project("p1", "Alton", Some("tacshi/OldName"))];
+    let renamed = [project("p1", "Icebow", Some("tacshi/OldName"))];
     assert_eq!(
         resolve_link_project(
             &renamed,
-            &link("https://github.com/tacshi/Alton/pull/205", "tacshi/OldName"),
-            &["Alton".into()],
+            &link("https://github.com/tacshi/Icebow/pull/205", "tacshi/OldName"),
+            &["Icebow".into()],
         ),
         Some(ProjectId("p1".into()))
     );
 
     // Pre-rename link opened after local remote was updated to the new slug: falls back to session project.
-    let updated = [project("p1", "Alton", Some("tacshi/Alton")), project("p2", "nsh", Some("other/nsh"))];
+    let updated = [project("p1", "Icebow", Some("tacshi/Icebow")), project("p2", "nsh", Some("other/nsh"))];
     assert_eq!(
         resolve_link_project(
             &updated,
             &link("https://github.com/tacshi/OldName/pull/203", "tacshi/OldName"),
-            &["Alton".into()],
+            &["Icebow".into()],
         ),
         Some(ProjectId("p1".into()))
     );
 
     // Project has github=true but github_repo not yet populated (or older daemon), and link has empty repo.
-    let uncached = [project("p1", "Alton", None)];
+    let uncached = [project("p1", "Icebow", None)];
     assert_eq!(
-        resolve_link_project(&uncached, &link("https://github.com/tacshi/Alton/pull/205", ""), &["Alton".into()]),
+        resolve_link_project(&uncached, &link("https://github.com/tacshi/Icebow/pull/205", ""), &["Icebow".into()]),
         Some(ProjectId("p1".into()))
     );
 
     // Two checkouts of the same repo: prefers the checkout belonging to the session.
-    let duplicate = [project("p1", "Alton", Some("tacshi/Alton")), project("p2", "Alton-2", Some("tacshi/Alton"))];
+    let duplicate = [project("p1", "Icebow", Some("tacshi/Icebow")), project("p2", "Icebow-2", Some("tacshi/Icebow"))];
     assert_eq!(
         resolve_link_project(
             &duplicate,
-            &link("https://github.com/tacshi/Alton/pull/205", "tacshi/Alton"),
-            &["Alton-2".into()],
+            &link("https://github.com/tacshi/Icebow/pull/205", "tacshi/Icebow"),
+            &["Icebow-2".into()],
         ),
         Some(ProjectId("p2".into()))
     );
 
     // Multi-project session tie-breaks by repo name or unique matching owner.
-    let multi = [project("p1", "Alton", Some("tacshi/OldName")), project("p2", "nsh", Some("other/nsh"))];
+    let multi = [project("p1", "Icebow", Some("tacshi/OldName")), project("p2", "nsh", Some("other/nsh"))];
     assert_eq!(
         resolve_link_project(
             &multi,
-            &link("https://github.com/tacshi/Alton/pull/205", ""),
-            &["Alton".into(), "nsh".into()],
+            &link("https://github.com/tacshi/Icebow/pull/205", ""),
+            &["Icebow".into(), "nsh".into()],
         ),
         Some(ProjectId("p1".into()))
     );
@@ -227,7 +227,7 @@ fn offer_banner_updates_in_place_without_remounting_on_changing_pr_offers() {
             144_u64,
             PrOffer::FixCi {
                 failed: vec!["Windows".into()],
-                url: "https://github.com/tacshi/Alton/actions/runs/1".into(),
+                url: "https://github.com/tacshi/Icebow/actions/runs/1".into(),
             },
         )));
         let log = signal(String::new());
@@ -241,7 +241,7 @@ fn offer_banner_updates_in_place_without_remounting_on_changing_pr_offers() {
                         144_u64,
                         PrOffer::FixCi {
                             failed: vec!["Windows".into(), "Linux".into()],
-                            url: "https://github.com/tacshi/Alton/actions/runs/1".into(),
+                            url: "https://github.com/tacshi/Icebow/actions/runs/1".into(),
                         },
                     )));
                 }))
@@ -308,14 +308,14 @@ fn offer_banner_updates_in_place_without_remounting_on_changing_pr_offers() {
 
 #[test]
 fn sanitizes_untrusted_github_markdown_images_and_validates_link_schemes() {
-    assert!(crate::ui::is_safe_http_url("https://github.com/ada/alton/pull/1"));
+    assert!(crate::ui::is_safe_http_url("https://github.com/ada/icebow/pull/1"));
     assert!(crate::ui::is_safe_http_url("http://example.com/a"));
     assert!(!crate::ui::is_safe_http_url("file:///etc/passwd"));
     assert!(!crate::ui::is_safe_http_url("javascript:alert(1)"));
     assert!(!crate::ui::is_safe_http_url("ssh://git@github.com"));
     assert!(!crate::ui::is_safe_http_url("https://"));
 
-    assert!(is_safe_markdown_link_url("https://github.com/ada/alton"));
+    assert!(is_safe_markdown_link_url("https://github.com/ada/icebow"));
     assert!(is_safe_markdown_link_url("mailto:sec@example.com"));
     assert!(!is_safe_markdown_link_url("file:///System/Applications/Calculator.app"));
     assert!(!is_safe_markdown_link_url("ms-msdt:/id PCWDiagnostic"));

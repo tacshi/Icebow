@@ -4,7 +4,7 @@
 
 use std::rc::Rc;
 
-use alton_proto::SessionState;
+use icebow_proto::SessionState;
 use nsh_base::theme;
 use nsh_core::prelude::*;
 
@@ -278,13 +278,13 @@ mod tests {
             match id {
                 "w173" => Some(Named {
                     title: "Debug Screen Recording Issue".into(),
-                    folders: vec!["Alton".into()],
+                    folders: vec!["Icebow".into()],
                     state: SessionState::Running,
                     on: None,
                 }),
                 "w191" if on.is_none() => Some(Named {
                     title: "Debating Subagent Roles and Models".into(),
-                    folders: vec!["Alton".into()],
+                    folders: vec!["Icebow".into()],
                     state: SessionState::Running,
                     on: Some("ROCKYPC".into()),
                 }),
@@ -360,7 +360,7 @@ mod tests {
             fn named(&self, id: &str, _: Option<&str>) -> Option<Named> {
                 (id == "w1413").then(|| Named {
                     title: self.title.get(),
-                    folders: vec!["Alton".into()],
+                    folders: vec!["Icebow".into()],
                     state: self.state.get(),
                     on: None,
                 })
@@ -377,7 +377,7 @@ mod tests {
         fn HiddenRoundTripHarness() -> impl IntoElement {
             let hidden = signal(false);
             let state = signal(SessionState::Running);
-            let title = signal(SharedString::from("Fix Altond Deadlock"));
+            let title = signal(SharedString::from("Fix Icebowd Deadlock"));
             let naming: Naming = Rc::new(LiveMentions { state, title });
             nsh_core::element::desktop::window().id("main").open(true).content(move || {
                 let chip_layout = ChipSurface::provide();
@@ -427,7 +427,7 @@ mod tests {
         let mut app = Headless::start(config).unwrap();
         app.wait_for("id:chip").unwrap();
         let initial_id = app.screen().layout("text:/^w1413$/").unwrap().unwrap().bounds.size;
-        let initial_title = app.screen().layout("text:/^Fix Altond Deadlock$/").unwrap().unwrap().bounds.size;
+        let initial_title = app.screen().layout("text:/^Fix Icebowd Deadlock$/").unwrap().unwrap().bounds.size;
         assert!(initial_id.width.0 > 0.0 && initial_id.height.0 > 0.0, "initial id visible: {initial_id:?}");
         assert!(
             initial_title.width.0 > 0.0 && initial_title.height.0 > 0.0,
@@ -442,7 +442,7 @@ mod tests {
 
         let chip_size = app.screen().layout("id:chip").unwrap().unwrap().bounds.size;
         let id_size = app.screen().layout("text:/^w1413$/").unwrap().unwrap().bounds.size;
-        let title_size = app.screen().layout("text:/^Fix Altond Deadlock$/").unwrap().unwrap().bounds.size;
+        let title_size = app.screen().layout("text:/^Fix Icebowd Deadlock$/").unwrap().unwrap().bounds.size;
         assert!(chip_size.width.0 > 60.0 && chip_size.height.0 >= 18.0, "chip bounds: {chip_size:?}");
         assert!(id_size.width.0 > 0.0 && id_size.height.0 > 0.0, "id bounds after 1st round-trip: {id_size:?}");
         assert!(title_size.width.0 > 0.0 && title_size.height.0 > 0.0, "title bounds after 1st: {title_size:?}");
@@ -517,7 +517,7 @@ mod tests {
             fn named(&self, id: &str, _: Option<&str>) -> Option<Named> {
                 (id == "w1413").then(|| Named {
                     title: self.title.get(),
-                    folders: vec!["Alton".into()],
+                    folders: vec!["Icebow".into()],
                     state: self.state.get(),
                     on: None,
                 })
@@ -534,7 +534,7 @@ mod tests {
         fn WarmPaneHarness() -> impl IntoElement {
             let active = signal(true);
             let state = signal(SessionState::Running);
-            let title = signal(SharedString::from("Fix Altond Deadlock"));
+            let title = signal(SharedString::from("Fix Icebowd Deadlock"));
             let naming: Naming = Rc::new(WarmMentions { state, title });
             nsh_core::element::desktop::window().id("main").open(true).content(move || {
                 let active_memo = computed(move || active.get());
@@ -577,7 +577,7 @@ mod tests {
         config.environment.os = Os::Windows;
         config.viewport = Size::new(Points(480.0), Points(240.0));
         let mut app = Headless::start(config).unwrap();
-        app.wait_for("text:/^Fix Altond Deadlock$/").unwrap();
+        app.wait_for("text:/^Fix Icebowd Deadlock$/").unwrap();
 
         // Switch away, settle & rename the mentioned session, then switch back.
         app.press("id:toggle-active").unwrap();

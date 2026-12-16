@@ -2,7 +2,7 @@
 //!
 //! OSC 7501 reports *status* (`blocked`, `permission | question | auth`, optional 1-line detail),
 //! not an interactive choice schema. This module inspects `(program_kind, bottom_screen_lines)`
-//! so Alton never blindly injects `y\r` / `n\r` into free-text prompts, password fields, or
+//! so Icebow never blindly injects `y\r` / `n\r` into free-text prompts, password fields, or
 //! non-binary TUI selectors.
 
 use super::title_case_token;
@@ -90,7 +90,7 @@ impl BlockedPromptStabilizer {
         }
 
         let screen = select_blocked_screen(live_text, snap_output);
-        if alton_proto::notice::is_rex_transient_auth_progress(program_kind, program_detail, screen) {
+        if icebow_proto::notice::is_rex_transient_auth_progress(program_kind, program_detail, screen) {
             self.last = None;
             return None;
         }
@@ -146,7 +146,7 @@ pub(super) fn is_open_freetext_screen(screen_text: Option<&str>) -> bool {
     meaningful.last().is_some_and(|line| is_open_freetext_prompt(line))
 }
 
-/// Classifies how Alton should present controls for a `blocked` Rex pane.
+/// Classifies how Icebow should present controls for a `blocked` Rex pane.
 ///
 /// Safety invariants:
 /// - `kind=auth` always resolves to [`BlockedMode::Auth`].
@@ -446,7 +446,7 @@ fn is_open_freetext_prompt(line: &str) -> bool {
     if matches!(s, ">" | "›" | "❯" | "$" | "%" | "#" | "»" | ">>>" | "...") {
         return true;
     }
-    // Shell prompt ending with a sigil after cwd/host (e.g. `~/Code/Alton %`, `user@host $`, `~/app ❯`).
+    // Shell prompt ending with a sigil after cwd/host (e.g. `~/Code/Icebow %`, `user@host $`, `~/app ❯`).
     if (s.ends_with(" $") || s.ends_with(" %") || s.ends_with(" ❯") || s.ends_with(" ›") || s.ends_with(" #"))
         && !s.contains('?')
     {

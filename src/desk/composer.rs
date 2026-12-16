@@ -6,7 +6,7 @@ use std::{
     time::{Duration, SystemTime},
 };
 
-use alton_proto::{
+use icebow_proto::{
     AgentCommand, AgentOffer, ArtifactFile, FoundFile, OptionKind, SessionId, SessionSummary, SidecarAccess,
     SidecarContextMode, provider_handles,
 };
@@ -277,7 +277,7 @@ pub(super) fn pick_bare_session<H>(
 }
 
 pub(super) fn session_offer_tier(session: &SessionSummary) -> u8 {
-    let working = matches!(session.state, alton_proto::SessionState::Running | alton_proto::SessionState::Waiting)
+    let working = matches!(session.state, icebow_proto::SessionState::Running | icebow_proto::SessionState::Waiting)
         || crate::timeline::in_background(session) > 0;
     if working {
         0
@@ -480,8 +480,8 @@ impl SidecarDraft {
 
 pub(crate) enum Offered {
     Provider(Box<ProviderOffer>),
-    SourceTrigger(alton_proto::PluginSourceSpec),
-    SourceItem(alton_proto::PluginSourceItem),
+    SourceTrigger(icebow_proto::PluginSourceSpec),
+    SourceItem(icebow_proto::PluginSourceItem),
     Session(Box<Listed>),
     File(FoundFile),
 }

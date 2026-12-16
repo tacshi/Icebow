@@ -4,27 +4,27 @@ source "$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/common.sh"
 
 show_help() {
   cat <<'HELP'
-Builds Alton for this Mac, with a Mac's icon (src/presence/app_icon/midnight.png, on Apple's grid like the
+Builds Icebow for this Mac, with a Mac's icon (src/presence/app_icon/midnight.png, on Apple's grid like the
 Dock's other icons: nsh.json's is square, for a phone's system to round).
 
-  scripts/build-macos.sh debug     build/Alton-<arch>-debug.app, fast unoptimized dev build
-  scripts/build-macos.sh release   build/Alton-<version>-macos-<arch>.dmg, signed and notarized
+  scripts/build-macos.sh debug     build/Icebow-<arch>-debug.app, fast unoptimized dev build
+  scripts/build-macos.sh release   build/Icebow-<version>-macos-<arch>.dmg, signed and notarized
 
-debug builds unoptimized Alton and altond with Cargo (fast incremental dev rebuilds, assembling
+debug builds unoptimized Icebow and icebowd with Cargo (fast incremental dev rebuilds, assembling
 the .app bundle with fonts and icon without running `nsh package`). release builds optimized
 programs with `nsh package` and `cargo build --release`, then packages, signs and notarizes the
-.dmg. Each carries its host, altond, beside its own program: the app
+.dmg. Each carries its host, icebowd, beside its own program: the app
 starts it from there whenever it finds none. A debug app that is running is closed while it is
 replaced, and so is a host that runs from it; each starts again from the new build. A terminal
 or session of that host ends with it, so a build run there (from a phone, say) hands this last
-step to `scripts/build-macos.sh replace`, started in a session of its own, and Alton comes back
+step to `scripts/build-macos.sh replace`, started in a session of its own, and Icebow comes back
 a few seconds later. What that step did is kept in build/logs/macos-replace.log.
 
-Signing: ALTON_MAC_SIGN_IDENTITY, else DEVELOPER_ID_APPLICATION, names a "Developer ID
+Signing: ICEBOW_MAC_SIGN_IDENTITY, else DEVELOPER_ID_APPLICATION, names a "Developer ID
 Application: …" identity, or "-" for ad hoc. Unset, a debug build takes the keychain's
 Developer ID identity if it holds just one, and is signed ad hoc otherwise; a release build
 is signed ad hoc and will not pass Gatekeeper on other Macs. Notarizing uses the notarytool
-keychain profile ALTON_NOTARY_PROFILE (default "Alton").
+keychain profile ICEBOW_NOTARY_PROFILE (default "Icebow").
 HELP
 }
 
@@ -34,7 +34,7 @@ if [[ "$MODE" == -h || "$MODE" == --help ]]; then show_help; exit 0; fi
   die "usage: scripts/build-macos.sh debug|release (see --help)"
 [[ "$(uname -s)" == Darwin ]] || die "a Mac build runs on a Mac."
 ARCH="$(uname -m)"
-NOTARY="${ALTON_NOTARY_PROFILE:-Alton}"
+NOTARY="${ICEBOW_NOTARY_PROFILE:-Icebow}"
 PACKAGE="$OUT/nsh/macos"
 APP="$PACKAGE/$APP_NAME.app"
 DEBUG_APP="$OUT/$APP_NAME-$ARCH-debug.app"
@@ -80,7 +80,7 @@ runs_under() {
 
 replace_debug_app() {
   [[ -d "$APP" ]] || die "there is no build in $APP to put in place"
-  local daemon="$DEBUG_APP/Contents/MacOS/altond" tsnet="$DEBUG_APP/Contents/MacOS/alton-tsnet" was_open="" host_ran="" failed=""
+  local daemon="$DEBUG_APP/Contents/MacOS/icebowd" tsnet="$DEBUG_APP/Contents/MacOS/icebow-tsnet" was_open="" host_ran="" failed=""
   if stop_running "$DEBUG_APP/Contents/MacOS/$APP_NAME" "Closing the debug app that is running"; then was_open=1; fi
   if stop_running "$daemon" "Stopping the host that runs from the debug app"; then host_ran=1; fi
   stop_running "$tsnet" "Stopping built-in Tailscale helper" || true
@@ -104,7 +104,7 @@ start_replace() {
   python3 -c 'import os, sys; os.fork() and os._exit(0); os.setsid(); os.execvp(sys.argv[1], sys.argv[1:])' \
     bash "$ROOT/scripts/build-macos.sh" replace </dev/null >"$REPLACE_LOG" 2>&1
   echo "Next the old host is stopped, and this terminal or session with it: a process of its own puts the new build"
-  echo "in place and starts Alton again, in a few seconds. Its log: $REPLACE_LOG"
+  echo "in place and starts Icebow again, in a few seconds. Its log: $REPLACE_LOG"
 }
 
 if [[ "$MODE" == replace ]]; then
@@ -116,7 +116,7 @@ fi
 start_log "macos-$MODE"
 
 sign_identity() {
-  local chosen="${ALTON_MAC_SIGN_IDENTITY:-${DEVELOPER_ID_APPLICATION:-}}" found
+  local chosen="${ICEBOW_MAC_SIGN_IDENTITY:-${DEVELOPER_ID_APPLICATION:-}}" found
   if [[ -n "$chosen" || "$MODE" == release ]]; then
     echo "${chosen:--}"
     return
@@ -130,7 +130,7 @@ IDENTITY="$(sign_identity)"
 if [[ "$MODE" == release && "$IDENTITY" != - ]]; then
   xcrun notarytool history --keychain-profile "$NOTARY" >/dev/null 2>&1 ||
     die "no working notarytool keychain profile named '$NOTARY'. Make one with
-'xcrun notarytool store-credentials $NOTARY ...', or name another in ALTON_NOTARY_PROFILE."
+'xcrun notarytool store-credentials $NOTARY ...', or name another in ICEBOW_NOTARY_PROFILE."
 fi
 
 write_macos_info_plist() {
@@ -209,20 +209,20 @@ write_macos_icon() {
 
 echo "Building $APP_NAME $VERSION for macOS ($ARCH, $MODE)"
 TARGET_DIR="${CARGO_TARGET_DIR:-$ROOT/target}"
-HOST="$APP/Contents/MacOS/altond"
-TSNET="$APP/Contents/MacOS/alton-tsnet"
+HOST="$APP/Contents/MacOS/icebowd"
+TSNET="$APP/Contents/MacOS/icebow-tsnet"
 if [[ "$MODE" == debug ]]; then
   command -v cargo >/dev/null 2>&1 || die "the cargo command is needed: https://rustup.rs"
   rm -rf "$PACKAGE"
-  quiet cargo build -p alton -p altond --bin "$APP_NAME" --bin altond --manifest-path "$ROOT/Cargo.toml"
+  quiet cargo build -p icebow -p icebowd --bin "$APP_NAME" --bin icebowd --manifest-path "$ROOT/Cargo.toml"
   mkdir -p "$APP/Contents/MacOS" "$APP/Contents/Resources"
   cp "$TARGET_DIR/debug/$APP_NAME" "$APP/Contents/MacOS/$APP_NAME"
-  cp "$TARGET_DIR/debug/altond" "$HOST"
+  cp "$TARGET_DIR/debug/icebowd" "$HOST"
   printf 'APPL????' >"$APP/Contents/PkgInfo"
   write_macos_info_plist "$APP/Contents/Info.plist"
   if [[ -d "$ROOT/assets" ]]; then
-    mkdir -p "$APP/Contents/Resources/nsh/assets/@alton"
-    cp -R "$ROOT/assets/." "$APP/Contents/Resources/nsh/assets/@alton/"
+    mkdir -p "$APP/Contents/Resources/nsh/assets/@icebow"
+    cp -R "$ROOT/assets/." "$APP/Contents/Resources/nsh/assets/@icebow/"
   fi
   ICON_PNG="$ROOT/src/presence/app_icon/midnight.png"
   if [[ -f "$ICON_PNG" ]]; then
@@ -233,9 +233,9 @@ if [[ "$MODE" == debug ]]; then
 else
   nsh_package macos "$PACKAGE" --icon "$ROOT/src/presence/app_icon/midnight.png"
   [[ -d "$APP" ]] || die "nsh package made no $APP"
-  echo "Building its host, altond"
-  quiet cargo build --release -p altond --manifest-path "$ROOT/Cargo.toml"
-  cp "$TARGET_DIR/release/altond" "$HOST"
+  echo "Building its host, icebowd"
+  quiet cargo build --release -p icebowd --manifest-path "$ROOT/Cargo.toml"
+  cp "$TARGET_DIR/release/icebowd" "$HOST"
 fi
 [[ -x "$APP/Contents/MacOS/$APP_NAME" ]] || die "build made no $APP/Contents/MacOS/$APP_NAME"
 
@@ -243,14 +243,14 @@ if [[ -d "$ROOT/tailscale-bridge" ]]; then
   TSNET_GOARCH="amd64"
   [[ "$ARCH" == arm64 ]] && TSNET_GOARCH="arm64"
   if PATH="$TSNET_GO_PATH" command -v go >/dev/null 2>&1; then
-    echo "Building built-in Tailscale helper, alton-tsnet ($TSNET_GOARCH)"
+    echo "Building built-in Tailscale helper, icebow-tsnet ($TSNET_GOARCH)"
     quiet env GOOS=darwin GOARCH="$TSNET_GOARCH" bash "$ROOT/scripts/build-tsnet.sh" "$TSNET"
   elif [[ "$MODE" == release ]]; then
-    die "go is required for macOS release builds so built-in Tailscale (alton-tsnet) is bundled"
-  elif [[ -x "$OUT/tsnet/alton-tsnet" ]] && lipo -archs "$OUT/tsnet/alton-tsnet" 2>/dev/null | grep -qw "$ARCH"; then
-    cp "$OUT/tsnet/alton-tsnet" "$TSNET"
+    die "go is required for macOS release builds so built-in Tailscale (icebow-tsnet) is bundled"
+  elif [[ -x "$OUT/tsnet/icebow-tsnet" ]] && lipo -archs "$OUT/tsnet/icebow-tsnet" 2>/dev/null | grep -qw "$ARCH"; then
+    cp "$OUT/tsnet/icebow-tsnet" "$TSNET"
   else
-    echo "Note: go not found; bundling debug build without built-in Tailscale helper (alton-tsnet)." >&2
+    echo "Note: go not found; bundling debug build without built-in Tailscale helper (icebow-tsnet)." >&2
   fi
 fi
 
@@ -277,7 +277,7 @@ quiet codesign "${SIGNING[@]}" --entitlements "$ROOT/packaging/macos/app.entitle
 quiet codesign --verify --deep --strict "$APP"
 
 if [[ "$MODE" == debug ]]; then
-  if runs_under "$(pids_of "$DEBUG_APP/Contents/MacOS/altond")"; then start_replace; else replace_debug_app; fi
+  if runs_under "$(pids_of "$DEBUG_APP/Contents/MacOS/icebowd")"; then start_replace; else replace_debug_app; fi
   exit 0
 fi
 

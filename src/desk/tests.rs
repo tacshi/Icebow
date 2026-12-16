@@ -1,6 +1,6 @@
 use nsh_core::prelude::PastedFile;
 
-use alton_proto::{AgentCommand, Project, ProjectId};
+use icebow_proto::{AgentCommand, Project, ProjectId};
 
 use super::{
     about,
@@ -33,16 +33,16 @@ fn project(name: &str, added_ms: u64) -> Project {
 
 #[test]
 fn quota_link_opens_the_quota_sheet() {
-    assert!(super::is_quota_link("alton1://quota"));
-    assert!(super::is_quota_link("alton1://quota/"));
-    assert!(super::is_quota_link("ALTON1://QUOTA?source=widget"));
-    assert!(!super::is_quota_link("alton1://quotas"));
-    assert!(!super::is_quota_link("alton1://pair/abc"));
+    assert!(super::is_quota_link("icebow1://quota"));
+    assert!(super::is_quota_link("icebow1://quota/"));
+    assert!(super::is_quota_link("ICEBOW1://QUOTA?source=widget"));
+    assert!(!super::is_quota_link("icebow1://quotas"));
+    assert!(!super::is_quota_link("icebow1://pair/abc"));
 }
 
 #[test]
 fn a_project_was_last_used_when_a_session_in_it_last_changed_or_else_when_it_was_added() {
-    let session = |projects: &[&str], updated_ms| alton_proto::SessionSummary {
+    let session = |projects: &[&str], updated_ms| icebow_proto::SessionSummary {
         pinned: false,
         context_usage: None,
         draft: None,
@@ -50,11 +50,11 @@ fn a_project_was_last_used_when_a_session_in_it_last_changed_or_else_when_it_was
         stall_warning: None,
         project_paths: Vec::new(),
         locked_project_paths: Vec::new(),
-        id: alton_proto::SessionId(format!("w{updated_ms}")),
+        id: icebow_proto::SessionId(format!("w{updated_ms}")),
         title: String::new(),
         asked: None,
         projects: projects.iter().map(|name| (*name).to_owned()).collect(),
-        state: alton_proto::SessionState::Done,
+        state: icebow_proto::SessionState::Done,
         says: String::new(),
         updated_ms,
         settled: false,
@@ -87,29 +87,29 @@ fn a_project_was_last_used_when_a_session_in_it_last_changed_or_else_when_it_was
     assert_eq!(last_used(&project("tides", 100), &sessions), 900, "its latest session");
     assert_eq!(last_used(&project("harbour", 100), &sessions), 900, "one of several folders a session works in");
     assert_eq!(last_used(&project("build", 300), &sessions), 300, "no session yet: when it was added");
-    assert_eq!(last_used(&project("alton", 1000), &sessions), 1000, "added after its last session");
+    assert_eq!(last_used(&project("icebow", 1000), &sessions), 1000, "added after its last session");
     let ranked = most_recent_first(vec![
         ("mac", project("build", 300), 300),
         ("mac", project("tides", 100), 900),
         ("pc", project("harbour", 100), 900),
-        ("pc", project("alton", 1000), 1000),
+        ("pc", project("icebow", 1000), 1000),
     ]);
     let names: Vec<String> = ranked.into_iter().map(|(_, project, _)| project.name).collect();
-    assert_eq!(names, ["alton", "tides", "harbour", "build"], "used at once, they keep their order");
+    assert_eq!(names, ["icebow", "tides", "harbour", "build"], "used at once, they keep their order");
 }
 
 #[test]
 fn projects_keep_the_order_they_were_added_in_whichever_computer_added_them() {
-    // As the computers list them: this Mac's, then the PC's. Alton and build came before
+    // As the computers list them: this Mac's, then the PC's. Icebow and build came before
     // hosts kept when a project was added.
     let listed = vec![
-        ("mac", project("alton", 0)),
+        ("mac", project("icebow", 0)),
         ("mac", project("tides", 300)),
         ("pc", project("build", 0)),
         ("pc", project("harbour", 200)),
     ];
     let names: Vec<String> = in_order_added(listed).into_iter().map(|(_, project)| project.name).collect();
-    assert_eq!(names, ["alton", "build", "harbour", "tides"]);
+    assert_eq!(names, ["icebow", "build", "harbour", "tides"]);
 }
 
 #[test]
@@ -203,7 +203,7 @@ fn a_search_finds_a_session_by_every_word_typed_its_title_first() {
     assert_eq!(found("tide whitby"), Some(1));
     assert_eq!(found("tide harbour"), None);
 
-    let session = alton_proto::SessionSummary {
+    let session = icebow_proto::SessionSummary {
         pinned: false,
         context_usage: None,
         draft: None,
@@ -211,11 +211,11 @@ fn a_search_finds_a_session_by_every_word_typed_its_title_first() {
         stall_warning: None,
         project_paths: Vec::new(),
         locked_project_paths: Vec::new(),
-        id: alton_proto::SessionId("w173".into()),
+        id: icebow_proto::SessionId("w173".into()),
         title: "Debug Screen Recording Issue".into(),
         asked: None,
-        projects: vec!["Alton".into()],
-        state: alton_proto::SessionState::Running,
+        projects: vec!["Icebow".into()],
+        state: icebow_proto::SessionState::Running,
         says: "Working".into(),
         updated_ms: 0,
         settled: false,
@@ -280,7 +280,7 @@ fn session_mentions_match_only_by_id_or_numeric_shorthand() {
 
 #[test]
 fn session_offer_priority_orders_roles_files_working_done_and_settled() {
-    let base = |state, settled| alton_proto::SessionSummary {
+    let base = |state, settled| icebow_proto::SessionSummary {
         pinned: false,
         context_usage: None,
         draft: None,
@@ -288,7 +288,7 @@ fn session_offer_priority_orders_roles_files_working_done_and_settled() {
         stall_warning: None,
         project_paths: Vec::new(),
         locked_project_paths: Vec::new(),
-        id: alton_proto::SessionId("w1".into()),
+        id: icebow_proto::SessionId("w1".into()),
         title: String::new(),
         asked: None,
         projects: Vec::new(),
@@ -322,23 +322,23 @@ fn session_offer_priority_orders_roles_files_working_done_and_settled() {
         role: None,
     };
 
-    assert_eq!(session_offer_tier(&base(alton_proto::SessionState::Running, false)), 0);
-    assert_eq!(session_offer_tier(&base(alton_proto::SessionState::Waiting, false)), 0);
-    let mut bg = base(alton_proto::SessionState::Done, false);
-    bg.tasks.push(alton_proto::Task {
+    assert_eq!(session_offer_tier(&base(icebow_proto::SessionState::Running, false)), 0);
+    assert_eq!(session_offer_tier(&base(icebow_proto::SessionState::Waiting, false)), 0);
+    let mut bg = base(icebow_proto::SessionState::Done, false);
+    bg.tasks.push(icebow_proto::Task {
         id: "t1".into(),
         name: "dev server".into(),
         kind: String::new(),
-        state: alton_proto::TaskState::Running,
+        state: icebow_proto::TaskState::Running,
         says: String::new(),
         since_ms: 0,
         ended_ms: 0,
         can_stop: true,
     });
     assert_eq!(session_offer_tier(&bg), 0, "sessions with running background tasks count as working");
-    assert_eq!(session_offer_tier(&base(alton_proto::SessionState::Done, false)), 1);
-    assert_eq!(session_offer_tier(&base(alton_proto::SessionState::Stopped, false)), 1);
-    assert_eq!(session_offer_tier(&base(alton_proto::SessionState::Done, true)), 2);
+    assert_eq!(session_offer_tier(&base(icebow_proto::SessionState::Done, false)), 1);
+    assert_eq!(session_offer_tier(&base(icebow_proto::SessionState::Stopped, false)), 1);
+    assert_eq!(session_offer_tier(&base(icebow_proto::SessionState::Done, true)), 2);
 
     assert_eq!(named_offer_rank("reviewer", "Code Reviewer", "rev"), Some(0));
     assert_eq!(named_offer_rank("reviewer", "Code Reviewer", "view"), Some(1));
@@ -398,10 +398,10 @@ fn session_offer_priority_orders_roles_files_working_done_and_settled() {
 
     // Non-empty `@w17`: a working or done/unsettled prefix match (`w179`, `w178`) must rank ahead
     // of an old settled exact match (`w17`), while exact still beats prefix within the same tier.
-    let working_w179 = session_offer_tier(&base(alton_proto::SessionState::Running, false));
-    let done_w178 = session_offer_tier(&base(alton_proto::SessionState::Done, false));
-    let settled_w17 = session_offer_tier(&base(alton_proto::SessionState::Done, true));
-    let settled_w177 = session_offer_tier(&base(alton_proto::SessionState::Done, true));
+    let working_w179 = session_offer_tier(&base(icebow_proto::SessionState::Running, false));
+    let done_w178 = session_offer_tier(&base(icebow_proto::SessionState::Done, false));
+    let settled_w17 = session_offer_tier(&base(icebow_proto::SessionState::Done, true));
+    let settled_w177 = session_offer_tier(&base(icebow_proto::SessionState::Done, true));
     assert_eq!(
         merge_non_empty_offers(
             vec![],
@@ -459,7 +459,7 @@ fn session_offer_priority_orders_roles_files_working_done_and_settled() {
 
 #[test]
 fn bare_session_reference_prefers_active_or_recent_cross_machine_session() {
-    let make = |id: &str, state, settled, archived, created_ms, updated_ms| alton_proto::SessionSummary {
+    let make = |id: &str, state, settled, archived, created_ms, updated_ms| icebow_proto::SessionSummary {
         pinned: false,
         context_usage: None,
         draft: None,
@@ -467,7 +467,7 @@ fn bare_session_reference_prefers_active_or_recent_cross_machine_session() {
         stall_warning: None,
         project_paths: Vec::new(),
         locked_project_paths: Vec::new(),
-        id: alton_proto::SessionId(id.into()),
+        id: icebow_proto::SessionId(id.into()),
         title: String::new(),
         asked: None,
         projects: Vec::new(),
@@ -506,8 +506,8 @@ fn bare_session_reference_prefers_active_or_recent_cross_machine_session() {
     const NOW_MS: u64 = 1_800_003_600_000;
 
     // 1. Working remote w191 beats an old settled local w191.
-    let local_old = make("w191", alton_proto::SessionState::Done, true, false, OLD_MS, OLD_MS);
-    let remote_working = make("w191", alton_proto::SessionState::Running, false, false, RECENT_MS, NOW_MS);
+    let local_old = make("w191", icebow_proto::SessionState::Done, true, false, OLD_MS, OLD_MS);
+    let remote_working = make("w191", icebow_proto::SessionState::Running, false, false, RECENT_MS, NOW_MS);
     let picked = pick_bare_session(
         vec![("RockyMac", local_old.clone(), true), ("ROCKYPC", remote_working.clone(), false)],
         None,
@@ -515,7 +515,7 @@ fn bare_session_reference_prefers_active_or_recent_cross_machine_session() {
     assert_eq!(picked.map(|(h, _)| h), Some("ROCKYPC"));
 
     // 2. Even after remote w191 finishes and settles, it still beats a months-old local w191.
-    let remote_settled = make("w191", alton_proto::SessionState::Done, true, false, RECENT_MS, NOW_MS);
+    let remote_settled = make("w191", icebow_proto::SessionState::Done, true, false, RECENT_MS, NOW_MS);
     let picked = pick_bare_session(
         vec![("RockyMac", local_old.clone(), true), ("ROCKYPC", remote_settled, false)],
         Some(NOW_MS),
@@ -523,8 +523,8 @@ fn bare_session_reference_prefers_active_or_recent_cross_machine_session() {
     assert_eq!(picked.map(|(h, _)| h), Some("ROCKYPC"));
 
     // 3. When both hosts have an active working session with the same id, own host wins.
-    let local_working = make("w5", alton_proto::SessionState::Running, false, false, RECENT_MS, RECENT_MS);
-    let remote_working_newer = make("w5", alton_proto::SessionState::Running, false, false, RECENT_MS, NOW_MS);
+    let local_working = make("w5", icebow_proto::SessionState::Running, false, false, RECENT_MS, RECENT_MS);
+    let remote_working_newer = make("w5", icebow_proto::SessionState::Running, false, false, RECENT_MS, NOW_MS);
     let picked =
         pick_bare_session(vec![("RockyMac", local_working, true), ("ROCKYPC", remote_working_newer, false)], None);
     assert_eq!(picked.map(|(h, _)| h), Some("RockyMac"));
@@ -541,8 +541,8 @@ fn bare_session_reference_prefers_active_or_recent_cross_machine_session() {
     assert_eq!(picked.map(|(h, _)| h), Some("ROCKYPC"));
 
     // 6. Non-archived remote beats archived local.
-    let local_archived = make("w191", alton_proto::SessionState::Done, false, true, NOW_MS, NOW_MS);
-    let remote_done = make("w191", alton_proto::SessionState::Done, true, false, OLD_MS, OLD_MS);
+    let local_archived = make("w191", icebow_proto::SessionState::Done, false, true, NOW_MS, NOW_MS);
+    let remote_done = make("w191", icebow_proto::SessionState::Done, true, false, OLD_MS, OLD_MS);
     let picked = pick_bare_session(vec![("RockyMac", local_archived, true), ("ROCKYPC", remote_done, false)], None);
     assert_eq!(picked.map(|(h, _)| h), Some("ROCKYPC"));
 }
@@ -574,29 +574,29 @@ fn what_is_picked_is_written_in_place_of_the_at_that_asked_for_it() {
 #[test]
 fn provider_offer_rank_matches_handle_alias_and_cached_model_names() {
     let claude = ProviderOffer {
-        agent: alton_proto::AgentOffer {
+        agent: icebow_proto::AgentOffer {
             id: "claude-agent-acp".into(),
             name: "Claude Code".into(),
             found: true,
-            options: vec![alton_proto::AgentOption {
+            options: vec![icebow_proto::AgentOption {
                 id: "model".into(),
                 name: "Model".into(),
                 category: "model".into(),
                 choices: vec![
-                    alton_proto::OptionChoice {
+                    icebow_proto::OptionChoice {
                         value: "sonnet-4-6".into(),
                         name: "Sonnet 4.6".into(),
                         about: String::new(),
                     },
-                    alton_proto::OptionChoice {
+                    icebow_proto::OptionChoice {
                         value: "opus-4-6".into(),
                         name: "Opus 4.6".into(),
                         about: String::new(),
                     },
                 ],
-                ..alton_proto::AgentOption::default()
+                ..icebow_proto::AgentOption::default()
             }],
-            ..alton_proto::AgentOffer::default()
+            ..icebow_proto::AgentOffer::default()
         },
         handle: "claude".into(),
         aliases: vec!["claude-agent-acp".into(), "claude-code".into()],
@@ -605,11 +605,11 @@ fn provider_offer_rank_matches_handle_alias_and_cached_model_names() {
         preset_model: None,
     };
     let agy = ProviderOffer {
-        agent: alton_proto::AgentOffer {
+        agent: icebow_proto::AgentOffer {
             id: "agy".into(),
             name: "Antigravity".into(),
             found: true,
-            ..alton_proto::AgentOffer::default()
+            ..icebow_proto::AgentOffer::default()
         },
         handle: "antigravity".into(),
         aliases: vec!["agy".into()],
@@ -653,22 +653,22 @@ fn local_host_retry_backoff_and_dev_daemon_lookup_cover_windows_and_custom_targe
     assert_eq!(host_retry_delay(99), Duration::from_secs(30));
 
     let candidates = dev_daemon_candidates(
-        Path::new("/repo/Alton"),
+        Path::new("/repo/Icebow"),
         Some(Path::new("/custom/targets")),
-        Some(Path::new("/repo/Alton/.nsh/windows/Alton.exe")),
-        "altond.exe",
+        Some(Path::new("/repo/Icebow/.nsh/windows/Icebow.exe")),
+        "icebowd.exe",
     );
-    assert!(candidates.contains(&Path::new("/custom/targets/debug/altond.exe").to_path_buf()));
-    assert!(candidates.contains(&Path::new("/repo/Alton/target/debug/altond.exe").to_path_buf()));
-    assert!(candidates.contains(&Path::new("/repo/Alton/target/release/altond.exe").to_path_buf()));
-    assert!(candidates.contains(&Path::new("/repo/Alton/build/Alton-x64-debug/altond.exe").to_path_buf()));
+    assert!(candidates.contains(&Path::new("/custom/targets/debug/icebowd.exe").to_path_buf()));
+    assert!(candidates.contains(&Path::new("/repo/Icebow/target/debug/icebowd.exe").to_path_buf()));
+    assert!(candidates.contains(&Path::new("/repo/Icebow/target/release/icebowd.exe").to_path_buf()));
+    assert!(candidates.contains(&Path::new("/repo/Icebow/build/Icebow-x64-debug/icebowd.exe").to_path_buf()));
 }
 
 #[test]
 fn connected_host_propagates_fresher_reach_to_already_paired_offline_peers() {
     use std::{collections::HashMap, path::PathBuf};
 
-    use alton_proto::{Computer, HostId};
+    use icebow_proto::{Computer, HostId};
 
     let mac_id = HostId("a".repeat(64));
     let pc_id = HostId("b".repeat(64));
@@ -704,7 +704,7 @@ fn meet_tracker_retries_failed_introductions_with_backoff_resets_on_reconnect_an
         time::{Duration, Instant},
     };
 
-    use alton_proto::HostId;
+    use icebow_proto::HostId;
 
     assert_eq!(meet_retry_delay(0), Duration::ZERO);
     assert_eq!(meet_retry_delay(1), Duration::from_secs(10));
@@ -749,14 +749,14 @@ fn meet_tracker_retries_failed_introductions_with_backoff_resets_on_reconnect_an
 #[test]
 fn step_session_follows_visual_sidebar_order_and_respects_settled_fold() {
     let make = |id: &str,
-                state: alton_proto::SessionState,
+                state: icebow_proto::SessionState,
                 settled: bool,
                 pinned: bool,
                 archived: bool,
                 since_ms: u64,
                 updated_ms: u64,
-                from: Option<&str>| alton_proto::SessionSummary {
-        id: alton_proto::SessionId(id.into()),
+                from: Option<&str>| icebow_proto::SessionSummary {
+        id: icebow_proto::SessionId(id.into()),
         title: String::new(),
         asked: None,
         projects: Vec::new(),
@@ -793,8 +793,8 @@ fn step_session_follows_visual_sidebar_order_and_respects_settled_fold() {
         plugin_links: Vec::new(),
         pr_watch: None,
         paused: None,
-        from: from.map(|parent| alton_proto::Asker {
-            session: alton_proto::SessionId(parent.into()),
+        from: from.map(|parent| icebow_proto::Asker {
+            session: icebow_proto::SessionId(parent.into()),
             title: String::new(),
             on: String::new(),
             hops: 1,
@@ -805,16 +805,16 @@ fn step_session_follows_visual_sidebar_order_and_respects_settled_fold() {
     // Intentionally ordered by Reverse(updated_ms) (like `Desk::sessions()`), which is opposite to
     // visual sidebar order across NeedsYou, Pinned, Working (by begun), and Done.
     let mut sessions = vec![
-        make("done_new", alton_proto::SessionState::Done, false, false, false, 0, 900, None),
-        make("work_old_begun", alton_proto::SessionState::Running, false, false, false, 100, 800, None),
-        make("done_old", alton_proto::SessionState::Done, false, false, false, 0, 700, None),
-        make("work_new_begun", alton_proto::SessionState::Running, false, false, false, 300, 200, None),
-        make("work_child", alton_proto::SessionState::Running, false, false, false, 250, 250, Some("work_new_begun")),
-        make("pinned", alton_proto::SessionState::Done, false, true, false, 0, 100, None),
-        make("waiting", alton_proto::SessionState::Waiting, false, false, false, 0, 50, None),
-        make("s1", alton_proto::SessionState::Done, true, false, false, 0, 40, None),
-        make("s2", alton_proto::SessionState::Done, true, false, false, 0, 30, None),
-        make("archived", alton_proto::SessionState::Done, false, false, true, 0, 950, None),
+        make("done_new", icebow_proto::SessionState::Done, false, false, false, 0, 900, None),
+        make("work_old_begun", icebow_proto::SessionState::Running, false, false, false, 100, 800, None),
+        make("done_old", icebow_proto::SessionState::Done, false, false, false, 0, 700, None),
+        make("work_new_begun", icebow_proto::SessionState::Running, false, false, false, 300, 200, None),
+        make("work_child", icebow_proto::SessionState::Running, false, false, false, 250, 250, Some("work_new_begun")),
+        make("pinned", icebow_proto::SessionState::Done, false, true, false, 0, 100, None),
+        make("waiting", icebow_proto::SessionState::Waiting, false, false, false, 0, 50, None),
+        make("s1", icebow_proto::SessionState::Done, true, false, false, 0, 40, None),
+        make("s2", icebow_proto::SessionState::Done, true, false, false, 0, 30, None),
+        make("archived", icebow_proto::SessionState::Done, false, false, true, 0, 950, None),
     ];
     sessions.sort_by_key(|s| std::cmp::Reverse(s.updated_ms));
 
@@ -864,8 +864,8 @@ fn step_session_follows_visual_sidebar_order_and_respects_settled_fold() {
 
     // When zero active sessions exist, stepping falls back to Settled sessions even when collapsed.
     let only_settled = vec![
-        make("s1", alton_proto::SessionState::Done, true, false, false, 0, 20, None),
-        make("s2", alton_proto::SessionState::Done, true, false, false, 0, 10, None),
+        make("s1", icebow_proto::SessionState::Done, true, false, false, 0, 20, None),
+        make("s2", icebow_proto::SessionState::Done, true, false, false, 0, 10, None),
     ];
     let picked = super::order::pick_step_session(
         &only_settled,
@@ -894,32 +894,32 @@ fn matching_projects_keeps_same_project_across_machines_and_falls_back_to_just_c
         added_ms: 0,
     };
 
-    let mac_alton = make("p1", "Alton", Some("owner/Alton"));
-    let pc_alton = make("p9", "Alton", Some("owner/Alton"));
+    let mac_icebow = make("p1", "Icebow", Some("owner/Icebow"));
+    let pc_icebow = make("p9", "Icebow", Some("owner/Icebow"));
     let pc_other = make("p2", "Other", Some("owner/Other"));
 
     // Same project on both machines stays selected.
     assert_eq!(
-        super::matching_projects(std::slice::from_ref(&mac_alton), &[pc_other.clone(), pc_alton.clone()]),
+        super::matching_projects(std::slice::from_ref(&mac_icebow), &[pc_other.clone(), pc_icebow.clone()]),
         vec![ProjectId("p9".into())]
     );
 
     // Matching GitHub repo slug wins even when folder names differ across machines.
-    let pc_renamed = make("p10", "alton-win", Some("OWNER/alton"));
+    let pc_renamed = make("p10", "icebow-win", Some("OWNER/icebow"));
     assert_eq!(
-        super::matching_projects(std::slice::from_ref(&mac_alton), &[pc_other.clone(), pc_renamed.clone()]),
+        super::matching_projects(std::slice::from_ref(&mac_icebow), &[pc_other.clone(), pc_renamed.clone()]),
         vec![ProjectId("p10".into())]
     );
 
     // When multiple checkouts share the same GitHub repo, exact name match beats an arbitrary one,
     // and otherwise recency order (first in `target`) breaks ties.
     assert_eq!(
-        super::matching_projects(std::slice::from_ref(&mac_alton), &[pc_renamed.clone(), pc_alton.clone()]),
+        super::matching_projects(std::slice::from_ref(&mac_icebow), &[pc_renamed.clone(), pc_icebow.clone()]),
         vec![ProjectId("p9".into())]
     );
-    let pc_recent = make("p11", "alton-dev", Some("owner/Alton"));
+    let pc_recent = make("p11", "icebow-dev", Some("owner/Icebow"));
     assert_eq!(
-        super::matching_projects(std::slice::from_ref(&mac_alton), &[pc_recent, pc_renamed]),
+        super::matching_projects(std::slice::from_ref(&mac_icebow), &[pc_recent, pc_renamed]),
         vec![ProjectId("p11".into())]
     );
 
@@ -937,9 +937,9 @@ fn matching_projects_keeps_same_project_across_machines_and_falls_back_to_just_c
     );
 
     // One side missing github_repo (e.g. older daemon or stale metadata) still matches by name.
-    let pc_alton_no_slug = make("p14", "Alton", None);
+    let pc_icebow_no_slug = make("p14", "Icebow", None);
     assert_eq!(
-        super::matching_projects(std::slice::from_ref(&mac_alton), &[pc_alton_no_slug]),
+        super::matching_projects(std::slice::from_ref(&mac_icebow), &[pc_icebow_no_slug]),
         vec![ProjectId("p14".into())]
     );
 
@@ -949,15 +949,15 @@ fn matching_projects_keeps_same_project_across_machines_and_falls_back_to_just_c
     assert!(super::matching_projects(&[mac_work_app], &[pc_personal_app]).is_empty());
 
     // Missing project on the target machine falls back to empty (No project).
-    assert!(super::matching_projects(std::slice::from_ref(&mac_alton), std::slice::from_ref(&pc_other)).is_empty());
+    assert!(super::matching_projects(std::slice::from_ref(&mac_icebow), std::slice::from_ref(&pc_other)).is_empty());
 
     // No project on the source machine stays No project on the target machine.
-    assert!(super::matching_projects(&[], &[pc_alton.clone(), pc_other.clone()]).is_empty());
+    assert!(super::matching_projects(&[], &[pc_icebow.clone(), pc_other.clone()]).is_empty());
 
     // Multi-project selection keeps all matching projects in order and drops unmatched ones.
     let mac_missing = make("p5", "OnlyOnMac", None);
     assert_eq!(
-        super::matching_projects(&[mac_alton, mac_missing, mac_notes], &[pc_other, pc_notes_exact, pc_alton]),
+        super::matching_projects(&[mac_icebow, mac_missing, mac_notes], &[pc_other, pc_notes_exact, pc_icebow]),
         vec![ProjectId("p9".into()), ProjectId("p13".into())]
     );
 }
@@ -966,8 +966,8 @@ fn matching_projects_keeps_same_project_across_machines_and_falls_back_to_just_c
 fn switching_hosts_and_background_updates_never_leave_two_sessions_open() -> Result<(), String> {
     use std::sync::{Mutex, OnceLock};
 
-    use alton_client::Update;
-    use alton_proto::{Quote, SessionId};
+    use icebow_client::Update;
+    use icebow_proto::{Quote, SessionId};
     use nsh_core::prelude::*;
     use nsh_engine::{EngineConfig, Points, Root};
     use nsh_testing::Headless;
@@ -980,7 +980,7 @@ fn switching_hosts_and_background_updates_never_leave_two_sessions_open() -> Res
     #[component]
     fn MultiHostSelectionBench() -> impl IntoElement {
         nsh_core::element::desktop::window().id("main").open(true).content(|| {
-            let root = std::env::temp_dir().join(format!("alton-multi-sel-{}", std::process::id()));
+            let root = std::env::temp_dir().join(format!("icebow-multi-sel-{}", std::process::id()));
             let mac_home = root.join("mac");
             let pc_home = root.join("pc");
             let _ = std::fs::create_dir_all(&mac_home);
@@ -1001,7 +1001,7 @@ fn switching_hosts_and_background_updates_never_leave_two_sessions_open() -> Res
                     return Err("expected pc w213 open initially".into());
                 }
 
-                desk.start_in(&mac, &ProjectId("alton".into()));
+                desk.start_in(&mac, &ProjectId("icebow".into()));
                 if untracked(|| pc.is_open(&w213) || desk.is_open(&pc, &w213)) {
                     return Err("start_in on mac must close pc w213".into());
                 }

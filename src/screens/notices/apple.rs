@@ -1,10 +1,10 @@
 use std::sync::{Mutex, Once, OnceLock, PoisonError};
 
-use alton_proto::{
+use block2::RcBlock;
+use icebow_proto::{
     Call, SessionId,
     notice::{ANSWERED_HERE, Opens},
 };
-use block2::RcBlock;
 use nsh_core::notifications::Notification;
 use nsh_platform_apple::notifications::{
     ForeignNotification, ForeignNotificationHandler, Presentation, set_foreign_handler,
@@ -19,17 +19,17 @@ use tokio::sync::mpsc::{UnboundedReceiver, UnboundedSender, unbounded_channel};
 
 use super::{ALLOW, Answers, DENY, Heard, Of, constant_time_eq_hex, local_notice_token};
 
-const ALLOWS: &str = "app.capyvibe.alton.allow";
-const DENIES: &str = "app.capyvibe.alton.deny";
+const ALLOWS: &str = "dev.icebow.app.allow";
+const DENIES: &str = "dev.icebow.app.deny";
 const UNLOCKED: usize = 1;
 const DESTRUCTIVE: usize = 2;
-const KEYS: [&str; 6] = ["home", "session", "request", "allow", "deny", "alton_local"];
+const KEYS: [&str; 6] = ["home", "session", "request", "allow", "deny", "icebow_local"];
 
 fn is_verified_local_notice(user_info: &serde_json::Value) -> bool {
     if user_info.get("aps").is_some() {
         return false;
     }
-    let Some(given) = user_info.get("alton_local").and_then(|v| v.as_str()) else {
+    let Some(given) = user_info.get("icebow_local").and_then(|v| v.as_str()) else {
         return false;
     };
     constant_time_eq_hex(given, local_notice_token())
@@ -54,7 +54,7 @@ fn tell(heard: Heard) {
     drop(told().tell.lock().unwrap_or_else(PoisonError::into_inner).send(heard));
 }
 
-/// Hears what is done with notices from now on. It runs where Alton's UI set is made, before the
+/// Hears what is done with notices from now on. It runs where Icebow's UI set is made, before the
 /// app launches, so a notice that starts the app is heard too, and its answer given with no screen
 /// made.
 pub(super) fn hear() {
@@ -110,7 +110,7 @@ fn pressed_heard(user_info: &serde_json::Value) -> Option<Heard> {
 }
 
 impl ForeignNotificationHandler for Hears {
-    /// A notice a host pushed shows nothing while Alton is in front, where its news shows already.
+    /// A notice a host pushed shows nothing while Icebow is in front, where its news shows already.
     fn presentation(&self, notification: &ForeignNotification) -> Presentation {
         let is_remote_push =
             notification.user_info.get("aps").is_some() || Opens::read(&notification.user_info).is_some();
@@ -164,7 +164,7 @@ impl ForeignNotificationHandler for Hears {
             home,
             Call::Choose { session, request, choice, override_agent: None, override_chosen: Vec::new() },
             || {
-                let says = "Alton could not reach your computer. Open it to answer there.";
+                let says = "Icebow could not reach your computer. Open it to answer there.";
                 post("unanswered", "Your answer did not get through", says, |_| {});
             },
         );
@@ -263,7 +263,7 @@ fn post(id: &str, title: &str, body: &str, dress: impl FnOnce(&AnyObject)) -> bo
 
 #[cfg(test)]
 mod tests {
-    use alton_proto::HostId;
+    use icebow_proto::HostId;
     use serde_json::json;
 
     use super::*;

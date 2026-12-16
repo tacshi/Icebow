@@ -7,8 +7,8 @@ use std::{
     time::{Duration, Instant},
 };
 
-use alton_client::Link;
-use alton_proto::{Call, Computer, HostId, SessionId};
+use icebow_client::Link;
+use icebow_proto::{Call, Computer, HostId, SessionId};
 use nsh_core::prelude::*;
 
 use super::Desk;
@@ -16,8 +16,8 @@ use crate::host::{Host, Place, device_name, off_thread};
 
 pub(super) fn keeps(phone: bool) -> PathBuf {
     match data_dir() {
-        Some(own) if phone && std::env::var_os("ALTON_HOME").is_none() => own,
-        _ => alton_link::home(),
+        Some(own) if phone && std::env::var_os("ICEBOW_HOME").is_none() => own,
+        _ => icebow_link::home(),
     }
 }
 
@@ -29,8 +29,8 @@ pub(super) static KEPT: std::sync::OnceLock<PathBuf> = std::sync::OnceLock::new(
 #[cfg(target_os = "ios")]
 pub(crate) fn home_of(id: &HostId) -> Option<PathBuf> {
     let home = KEPT.get()?;
-    let kept = std::iter::once(home.clone()).chain(alton_link::others(home));
-    kept.into_iter().find(|folder| alton_link::host_of(folder).as_ref() == Some(id))
+    let kept = std::iter::once(home.clone()).chain(icebow_link::others(home));
+    kept.into_iter().find(|folder| icebow_link::host_of(folder).as_ref() == Some(id))
 }
 
 pub(super) fn dev_daemon_candidates(
@@ -52,7 +52,7 @@ pub(super) fn dev_daemon_candidates(
     push(manifest_dir.join("target").join("debug").join(name));
     push(manifest_dir.join("target").join("release").join(name));
     for arch in ["x64", "arm64", "x86_64", "aarch64"] {
-        push(manifest_dir.join("build").join(format!("Alton-{arch}-debug")).join(name));
+        push(manifest_dir.join("build").join(format!("Icebow-{arch}-debug")).join(name));
     }
     if let Some(exe) = own_exe {
         for ancestor in exe.ancestors().skip(1).take(4) {
@@ -65,12 +65,12 @@ pub(super) fn dev_daemon_candidates(
 }
 
 fn daemon() -> Option<PathBuf> {
-    let name = if cfg!(windows) { "altond.exe" } else { "altond" };
+    let name = if cfg!(windows) { "icebowd.exe" } else { "icebowd" };
     let there = |program: PathBuf| Some(program).filter(|program| program.is_file());
-    if let Some(named) = std::env::var_os("ALTON_DAEMON") {
+    if let Some(named) = std::env::var_os("ICEBOW_DAEMON") {
         return there(PathBuf::from(named));
     }
-    let own = alton_link::own_program();
+    let own = icebow_link::own_program();
     let beside = own.as_ref().and_then(|app| there(app.parent()?.join(name)));
     let on_path = || std::env::split_paths(&std::env::var_os("PATH")?).find_map(|folder| there(folder.join(name)));
     let built = || {
@@ -87,7 +87,7 @@ fn daemon() -> Option<PathBuf> {
 
 fn keep_host_running() -> Result<(), String> {
     let Some(program) = daemon() else {
-        return Err("Alton could not find its host. Installing Alton again puts it back.".to_owned());
+        return Err("Icebow could not find its host. Installing Icebow again puts it back.".to_owned());
     };
     let mut start = std::process::Command::new(&program);
     start.arg("start").stdin(std::process::Stdio::null());
@@ -98,7 +98,7 @@ fn keep_host_running() -> Result<(), String> {
         return Ok(());
     }
     let said = String::from_utf8_lossy(&told.stderr);
-    let why = said.trim().trim_start_matches("altond: ");
+    let why = said.trim().trim_start_matches("icebowd: ");
     Err(if why.is_empty() { "It stopped as soon as it started.".to_owned() } else { why.to_owned() })
 }
 
@@ -218,7 +218,7 @@ impl Desk {
         })
     }
 
-    /// Turns this computer's local `altond` host on or off at runtime.
+    /// Turns this computer's local `icebowd` host on or off at runtime.
     pub(crate) fn set_local_host(&self, on: bool) {
         self.prefs.set_local_host(on);
         let was = self.own.get_untracked();
@@ -232,8 +232,8 @@ impl Desk {
             let desk = *self;
             self.owner.run(|| {
                 drop(spawn(async move {
-                    // Release client-owned `alton-tsnet` off the UI thread before local `altond`
-                    // claims `<ALTON_HOME>/tsnet/owner.lock`.
+                    // Release client-owned `icebow-tsnet` off the UI thread before local `icebowd`
+                    // claims `<ICEBOW_HOME>/tsnet/owner.lock`.
                     tsnet.release_for_local_host().await;
                     if !desk.own.get_untracked() {
                         return;
@@ -308,9 +308,9 @@ impl Desk {
     pub(super) fn look(&self) {
         let paired_folders: Vec<PathBuf> = self
             .home
-            .with(|home| alton_link::others(home))
+            .with(|home| icebow_link::others(home))
             .into_iter()
-            .filter(|folder| alton_link::paired(folder))
+            .filter(|folder| icebow_link::paired(folder))
             .collect();
         self.apply_looked(paired_folders);
     }
@@ -318,7 +318,7 @@ impl Desk {
     pub(super) async fn look_async(&self) {
         let home = self.home.get();
         let Some(paired_folders) = off_thread(move || {
-            alton_link::others(&home).into_iter().filter(|folder| alton_link::paired(folder)).collect::<Vec<_>>()
+            icebow_link::others(&home).into_iter().filter(|folder| icebow_link::paired(folder)).collect::<Vec<_>>()
         })
         .await
         else {
@@ -394,13 +394,13 @@ impl Desk {
             .filter_map(|h| {
                 let folder = h.place().home().clone();
                 let connected = h.connected();
-                let awaiting_vouch = !connected && alton_link::awaiting_vouch(&folder);
+                let awaiting_vouch = !connected && icebow_link::awaiting_vouch(&folder);
                 Some(PeerReachSlot { folder, host: h.host_id()?, connected, awaiting_vouch })
             })
             .collect();
         let any_peer_offline = peer_slots.iter().any(|peer| !peer.connected);
         let mut seen: Vec<HostId> = hosts.iter().filter_map(Host::host_id).collect();
-        seen.extend(self.home.with(|home| alton_link::own_host(home)));
+        seen.extend(self.home.with(|home| icebow_link::own_host(home)));
         let mut scheduled_this_tick: HashSet<HostId> = HashSet::new();
         let mut reach_updates = Vec::new();
         for host in hosts {
@@ -443,7 +443,7 @@ impl Desk {
                 drop(spawn(async move {
                     let _ = off_thread(move || {
                         for (folder, id, reach) in reach_updates {
-                            alton_link::keep_reach(&folder, &id, &reach);
+                            icebow_link::keep_reach(&folder, &id, &reach);
                         }
                     })
                     .await;
@@ -464,7 +464,7 @@ impl Desk {
         let target_id = computer.id.clone();
         let meets = async move {
             let name = computer.name.clone();
-            let met = off_thread(move || alton_client::introduce_via(&home, &asker, &computer, &called, own)).await;
+            let met = off_thread(move || icebow_client::introduce_via(&home, &asker, &computer, &called, own)).await;
             let (succeeded, pending) = match &met {
                 Some(Ok(joined)) => (true, joined.pending),
                 _ => (false, false),
@@ -533,7 +533,7 @@ impl Desk {
         self.pairing_error.set(None);
         self.pairing.set(true);
         let pairs = async move {
-            let answer = off_thread(move || alton_client::join(&home, &code, &called, hosts)).await;
+            let answer = off_thread(move || icebow_client::join(&home, &code, &called, hosts)).await;
             desk.pairing.set(false);
             match answer {
                 Some(Ok(paired)) => {
@@ -580,7 +580,7 @@ impl Desk {
     }
 
     /// Opens a file on a paired remote `host` using the desktop's configured local IDE over SSH,
-    /// falling back to a temporary local copy (when `fallback_text` is provided) or Alton's
+    /// falling back to a temporary local copy (when `fallback_text` is provided) or Icebow's
     /// in-app file viewer.
     pub(crate) fn open_remote_path(
         &self,

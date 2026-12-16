@@ -170,7 +170,7 @@ fn contains_scrollback_clear(bytes: &[u8]) -> bool {
 
 impl TerminalEmulator for Ghostty {
     fn feed(&mut self, bytes: &[u8]) {
-        let compacted = alton_proto::compact_viewport_repaints(bytes, self.size.rows);
+        let compacted = icebow_proto::compact_viewport_repaints(bytes, self.size.rows);
         let bytes = compacted.as_ref();
         let before = self.scrolled_off();
         let cleared_history = contains_scrollback_clear(bytes);
@@ -394,8 +394,9 @@ mod tests {
     #[test]
     fn restore_snapshot_keeps_server_grid_dimensions_without_reflow() {
         let mut server = Ghostty::new(TerminalSize::new(46, 18), 100).unwrap();
-        server
-            .feed(b"~ took 1m7s\r\n> pwd && echo ENV=$ALTON_SESSION:$ALTON_REX_CLIENT && echo HINT=$ALTON_REPLY_HINT");
+        server.feed(
+            b"~ took 1m7s\r\n> pwd && echo ENV=$ICEBOW_SESSION:$ICEBOW_REX_CLIENT && echo HINT=$ICEBOW_REPLY_HINT",
+        );
         let snap = ghostty_vt::snapshot::encode(&server.term).unwrap();
 
         // Restoring a 46x18 server snapshot into a 150x46 desktop emulator must preserve 46x18

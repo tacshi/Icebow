@@ -11,7 +11,7 @@ use std::{
     time::SystemTime,
 };
 
-use alton_proto::{Chosen, MAX_DRAFT_BYTES, Quote, SessionId, SessionSummary};
+use icebow_proto::{Chosen, MAX_DRAFT_BYTES, Quote, SessionId, SessionSummary};
 use nsh_core::prelude::*;
 
 static ORIGIN_COUNTER: AtomicU64 = AtomicU64::new(1);
@@ -696,13 +696,13 @@ mod tests {
         assert_eq!(drafts.draft.get_untracked(), "Session note");
     }
 
-    fn summary_with_draft(id: &str, draft: Option<alton_proto::SessionDraft>) -> SessionSummary {
+    fn summary_with_draft(id: &str, draft: Option<icebow_proto::SessionDraft>) -> SessionSummary {
         SessionSummary {
             id: SessionId(id.into()),
             title: id.into(),
             asked: None,
             projects: Vec::new(),
-            state: alton_proto::SessionState::Done,
+            state: icebow_proto::SessionState::Done,
             says: String::new(),
             updated_ms: 0,
             settled: false,
@@ -757,7 +757,7 @@ mod tests {
             &[
                 summary_with_draft(
                     "w1",
-                    Some(alton_proto::SessionDraft {
+                    Some(icebow_proto::SessionDraft {
                         text: "commit".into(),
                         rev: 1,
                         updated_ms: 10,
@@ -766,7 +766,7 @@ mod tests {
                 ),
                 summary_with_draft(
                     "w2",
-                    Some(alton_proto::SessionDraft {
+                    Some(icebow_proto::SessionDraft {
                         text: "background draft".into(),
                         rev: 1,
                         updated_ms: 10,
@@ -800,7 +800,7 @@ mod tests {
                 summary_with_draft("w1", None),
                 summary_with_draft(
                     "w2",
-                    Some(alton_proto::SessionDraft {
+                    Some(icebow_proto::SessionDraft {
                         text: "local edit".into(),
                         rev: 2,
                         updated_ms: 20,
@@ -821,7 +821,7 @@ mod tests {
             &home,
             &[summary_with_draft(
                 "w1",
-                Some(alton_proto::SessionDraft {
+                Some(icebow_proto::SessionDraft {
                     text: "from phone while composing".into(),
                     rev: 2,
                     updated_ms: 30,
@@ -843,7 +843,7 @@ mod tests {
             &home,
             &[summary_with_draft(
                 "w1",
-                Some(alton_proto::SessionDraft {
+                Some(icebow_proto::SessionDraft {
                     text: "from phone".into(),
                     rev: 3,
                     updated_ms: 40,
@@ -856,7 +856,7 @@ mod tests {
             &home,
             &[summary_with_draft(
                 "w1",
-                Some(alton_proto::SessionDraft { text: String::new(), rev: 4, updated_ms: 50, origin: String::new() }),
+                Some(icebow_proto::SessionDraft { text: String::new(), rev: 4, updated_ms: 50, origin: String::new() }),
             )],
         );
         assert_eq!(drafts.draft().get_untracked(), "");
@@ -866,7 +866,7 @@ mod tests {
             &home,
             &[summary_with_draft(
                 "w1",
-                Some(alton_proto::SessionDraft {
+                Some(icebow_proto::SessionDraft {
                     text: "synced follow-up".into(),
                     rev: 5,
                     updated_ms: 60,

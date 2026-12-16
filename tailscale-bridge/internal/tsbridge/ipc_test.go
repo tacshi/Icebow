@@ -45,11 +45,11 @@ func TestValidateDialTargetEnforcesTailnetSSRFGuard(t *testing.T) {
 		"100.64.0.1:44330",
 		"100.127.255.254:44330",
 		"[fd7a:115c:a1e0::1]:44330",
-		"alton-rockymac.tail1234.ts.net:44330",
+		"icebow-rockymac.tail1234.ts.net:44330",
 		"100.88.1.2:55123",
 	}
 	for _, target := range valid {
-		if err := ValidateDialTarget(target, DefaultAltonPort, allowed); err != nil {
+		if err := ValidateDialTarget(target, DefaultIcebowPort, allowed); err != nil {
 			t.Fatalf("expected %q to be valid, got %v", target, err)
 		}
 	}
@@ -63,14 +63,14 @@ func TestValidateDialTargetEnforcesTailnetSSRFGuard(t *testing.T) {
 		"8.8.8.8:44330",
 		"example.com:44330",
 		"evil.ts.net.attacker.com:44330",
-		"alton-rockymac.tail1234.ts.net:22",
+		"icebow-rockymac.tail1234.ts.net:22",
 		"100.63.255.255:44330",
 		"100.128.0.1:44330",
 		"[fd7a:115c:a1e0::1%en0]:44330",
 		"[::ffff:192.168.1.10]:44330",
 	}
 	for _, target := range rejected {
-		if err := ValidateDialTarget(target, DefaultAltonPort, allowed); err == nil {
+		if err := ValidateDialTarget(target, DefaultIcebowPort, allowed); err == nil {
 			t.Fatalf("expected %q to be rejected", target)
 		}
 	}
@@ -82,8 +82,8 @@ func TestValidateDialTargetEnforcesTailnetSSRFGuard(t *testing.T) {
 	}
 
 	// Headscale custom MagicDNS suffix must be accepted when supplied.
-	canon, _, _, err = CanonicalizeTailnetTarget("Alton-Mac.headscale.example.internal.:44330", "headscale.example.internal")
-	if err != nil || canon != "alton-mac.headscale.example.internal:44330" {
+	canon, _, _, err = CanonicalizeTailnetTarget("Icebow-Mac.headscale.example.internal.:44330", "headscale.example.internal")
+	if err != nil || canon != "icebow-mac.headscale.example.internal:44330" {
 		t.Fatalf("expected Headscale suffix match, got canon=%q err=%v", canon, err)
 	}
 	if _, _, _, err := CanonicalizeTailnetTarget("evil.other.internal:44330", "headscale.example.internal"); err == nil {
@@ -114,7 +114,7 @@ func TestDialSocketAuthTokenAndPipingAndWatchdog(t *testing.T) {
 		}
 	}()
 
-	dir, err := os.MkdirTemp("/tmp", "alton-ts-*")
+	dir, err := os.MkdirTemp("/tmp", "icebow-ts-*")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -153,7 +153,7 @@ func TestDialSocketAuthTokenAndPipingAndWatchdog(t *testing.T) {
 		Op:         "start",
 		DialListen: "unix:" + sockPath,
 		DialToken:  token,
-		AltonPort:  DefaultAltonPort,
+		IcebowPort:  DefaultIcebowPort,
 	})
 	if !resp.OK || resp.DialAddr != "unix:"+sockPath {
 		t.Fatalf("unexpected start response: %+v", resp)
@@ -183,7 +183,7 @@ func TestDialSocketAuthTokenAndPipingAndWatchdog(t *testing.T) {
 	}
 	_ = ssrfConn.Close()
 
-	// Valid token + tailnet Alton port must pipe bidirectionally.
+	// Valid token + tailnet Icebow port must pipe bidirectionally.
 	goodConn, err := net.Dial("unix", sockPath)
 	if err != nil {
 		t.Fatal(err)
@@ -264,7 +264,7 @@ func TestInboundListenForwardingAuthenticatesWithToken(t *testing.T) {
 	raw, _ := json.Marshal(ControlRequest{
 		ID:           1,
 		Op:           "listen",
-		Port:         DefaultAltonPort,
+		Port:         DefaultIcebowPort,
 		ForwardAddr:  "tcp:" + forwardLn.Addr().String(),
 		ForwardToken: "fwd-secret-123",
 	})
@@ -428,7 +428,7 @@ func TestAllowedTargetsBeforeMagicSuffixLearned(t *testing.T) {
 	node.bgWG.Add(1)
 	go func() {
 		defer node.bgWG.Done()
-		node.watchLoop(watchCtx, gen, fc, Config{Hostname: "alton-mac"})
+		node.watchLoop(watchCtx, gen, fc, Config{Hostname: "icebow-mac"})
 	}()
 	defer func() {
 		watchCancel()
@@ -497,7 +497,7 @@ func TestAllowedTargetsBeforeMagicSuffixLearned(t *testing.T) {
 		BackendState: "Running",
 		Self: &ipnstate.PeerStatus{
 			TailscaleIPs: []netip.Addr{netip.MustParseAddr("100.64.0.10")},
-			DNSName:      "alton-mac.corp.example.",
+			DNSName:      "icebow-mac.corp.example.",
 		},
 		CurrentTailnet: &ipnstate.TailnetStatus{
 			Name:           "corp.example",

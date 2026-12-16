@@ -1,0 +1,86 @@
+mod control;
+mod device;
+mod errand;
+mod files;
+mod git;
+mod id;
+mod plugin;
+mod session;
+mod settings;
+mod sidecar;
+mod stage;
+mod sync;
+mod terminal;
+mod wire;
+
+pub use control::checks;
+pub use control::{
+    Answer, Brought, Call, ConsultSidecar, Delivery, Frame, Item, Mention, Point, Quote, STEP_PROMPT_INLINE_CHARS,
+    Saying, StepDetail, StepFile, StepKind, StepPrompt, StepPromptAnswer, StepStatus, StepSubagent, Todo, TodoState,
+};
+pub use device::{
+    Area, ClipboardContent, Display, HostActivity, Key, KeyModifiers, MouseButton, Permission, Permissions, Picture,
+    PointerPhase, Prompt, Simulator, SimulatorButton, SimulatorId, SimulatorPicture, Spot, System, Touch,
+};
+pub use errand::{
+    Computer, Described, DescribedAgent, DescribedConfig, Errand, ErrandState, GpuUtilization, JobId, JobShell,
+    JobState, JobStatus, JobSummary, JobSync, MachineResources, MemoryPressure, RemoteJob, THIS_COMPUTER,
+};
+pub use files::{
+    ArtifactFile, FolderEntry, FolderListing, Found, FoundFile, HandedFile, ShownFile, change_pictures,
+    shows_kept_pictures,
+};
+pub use git::{
+    Base, BranchLeft, Branches, Branching, CheckItem, CheckRollup, GitHubApproval, GitHubComment, GitHubDetail,
+    GitHubKind, GitHubLink, GitHubList, IssueDetail, IssueSummary, KnownBranch, MergeMethod, Mergeability, OpenPull,
+    PrOffer, PrWatchState, PullDetail, PullFile, PullSummary, ReviewDecision, ReviewThread, ReviewVerdict,
+};
+pub use id::{DeviceId, HostId, ProjectId, Seq, SessionId};
+pub use plugin::{
+    BuiltInPlugin, MAX_PLUGIN_CARD_ACTIONS, MAX_PLUGIN_LINKS_PER_SESSION, MAX_SOURCE_ITEM_ID_LEN, PluginCardAction,
+    PluginCardTone, PluginCommandSpec, PluginConfigChoice, PluginConfigField, PluginConfigKind, PluginLink,
+    PluginOpenerSpec, PluginProposal, PluginProposalAction, PluginScheduleSummary, PluginScorecard, PluginSecretStatus,
+    PluginSourceInfo, PluginSourceItem, PluginSourceKind, PluginSourceSpec, PluginSummary, PluginTier, PluginToolSpec,
+    PluginUpdatePreview, PluginUpdateStatus, decode_plugin_tool_name, encode_plugin_tool_name, valid_plugin_id,
+    valid_plugin_tool_name, valid_source_item_id,
+};
+pub use session::error as session_error;
+pub use session::notice;
+pub use session::{
+    Asker, Changes, Choice, ChoiceKind, Ci, CiState, Claim, CompactMode, CompactionStatus, CompactionTrigger,
+    ContextUsage, Device, ErrandOffer, Event, FileChangeKind, Handed, Held, MAX_DRAFT_BYTES, Numeric, Opener, Patched,
+    PatchedFile, PatchedProject, PatchedTurn, Paused, Project, PullRequest, Question, QuestionAnswer, Recovery,
+    Request, RequestDetail, SessionDraft, SessionSidecar, SessionState, SessionSummary, StallWarning, Task, TaskState,
+};
+pub use settings::{
+    AGENT_AUTO, AGENT_CUSTOM, AgentCommand, AgentOffer, AgentOption, AgentQuota, AgentSource, Bringing, Chosen,
+    DEFAULT_REX_PORT, EmbeddedTailscaleState, EmbeddedTailscaleStatus, Fetched, HostSettings, Instruction, KeepAwake,
+    KeptBy, KeptFolder, MachineGpu, MachineInfo, OptionChoice, OptionKind, ProxyMode, ProxySettings, QuotaCredits,
+    QuotaWindow, ResetTicket, ResetTickets, RexAddMode, RexBlockInfo, RexFloatingLayerInfo, RexHostConfig,
+    RexHostDetail, RexHostState, RexHostStatus, RexLayoutNode, RexListSnapshot, RexPaneSnapshot, RexSendOutcome,
+    RexSessionInfo, RexSplitDirection, RexSplitSide, RexStartOutcome, RexWindowInfo, SignIn, TailscaleLoginRequest,
+    TailscalePeer, TailscaleStatus, active_option_name, clean_rex_pwd, is_rex_agent_pane, is_rex_safe_reply_back_pane,
+    match_option_choice, rex_host_requires_tailscale,
+};
+pub use sidecar::{
+    ProviderHandle, SidecarAccess, SidecarContextMode, provider_handle, provider_handles, resolve_provider_handle,
+    valid_sidecar_handle,
+};
+pub use stage::{
+    canvas::{
+        CANVAS_BASE_CSS, CANVAS_OFFLINE_CSP, CANVAS_PRODUCER_AGENT, Canvas, CanvasEvent, CanvasFocus, CanvasPatch,
+        CanvasScope, CanvasShareResult, MAX_CANVAS_HTML, MAX_CANVAS_STATE, build_standalone_canvas_html,
+        canvas_mobile_fit_script, merge_json_state, prepare_canvas_html, valid_canvas_slug,
+    },
+    preview::{
+        MAX_PREVIEW_RESULT, PreviewActKind, PreviewCommand, PreviewFocus, normalize_loopback_url,
+        parse_loopback_http_url,
+    },
+};
+pub use sync::{SharedConfig, SyncedPiece, SyncedText};
+pub use terminal::{Cells, DevServer, ProgramStatus, Ran, Shell, TerminalId, compact_viewport_repaints};
+pub use wire::{
+    Bytes, COMPRESSED_FLAG, Feature, FrameError, Hello, MAX_FRAME, Reader, agree, encode_wire_bytes, try_encode_wire,
+};
+
+pub const PROTOCOL: &str = "icebow/2";

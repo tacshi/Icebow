@@ -4,7 +4,7 @@ use std::{
     time::Duration,
 };
 
-use altond::{Config, Program, Running};
+use icebowd::{Config, Program, Running};
 use nsh_engine::{Bounds, EngineConfig, Points, Root, Size};
 
 mod accessible;
@@ -68,13 +68,13 @@ impl Bench {
         let _ = std::fs::remove_dir_all(&home);
         std::fs::create_dir_all(&home).unwrap();
         std::fs::write(home.join("prefs"), "welcomed=role,agents,history,permissions,phone\n").unwrap();
-        unsafe { std::env::set_var("ALTON_HOME", &home) };
-        unsafe { std::env::set_var("ALTON_DAEMON", home.join("no-such-program")) };
+        unsafe { std::env::set_var("ICEBOW_HOME", &home) };
+        unsafe { std::env::set_var("ICEBOW_DAEMON", home.join("no-such-program")) };
         Self { home, _turn: turn }
     }
 
     fn host(&self, pace_ms: u64) -> Running {
-        altond::start(Config {
+        icebowd::start(Config {
             home: self.home.clone(),
             pace: Duration::from_millis(pace_ms),
             agent: None,
@@ -82,7 +82,7 @@ impl Bench {
             editors: Vec::new(),
             tool: None,
             link: false,
-            relays: Some(alton_link::Relays::Off),
+            relays: Some(icebow_link::Relays::Off),
         })
         .unwrap()
     }
@@ -95,7 +95,7 @@ impl Bench {
         let path = folder.to_string_lossy().into_owned();
         let added = (0..200).any(|_| {
             std::thread::sleep(Duration::from_millis(10));
-            alton_client::ask_once(&self.home, alton_proto::Call::AddProject { path: path.clone() }).is_ok()
+            icebow_client::ask_once(&self.home, icebow_proto::Call::AddProject { path: path.clone() }).is_ok()
         });
         assert!(added, "the host never added {name}");
     }
@@ -141,8 +141,8 @@ impl Bench {
             vec!["/bin/sh".into(), script.to_string_lossy().into_owned()]
         };
         let quill =
-            altond::Editor { id: "quill".into(), name: "Quill".into(), command, at_line: Some("--goto".into()) };
-        altond::start(Config {
+            icebowd::Editor { id: "quill".into(), name: "Quill".into(), command, at_line: Some("--goto".into()) };
+        icebowd::start(Config {
             home: self.home.clone(),
             pace: Duration::ZERO,
             agent,
@@ -150,7 +150,7 @@ impl Bench {
             editors: vec![quill],
             tool: None,
             link: false,
-            relays: Some(alton_link::Relays::Off),
+            relays: Some(icebow_link::Relays::Off),
         })
         .unwrap()
     }
@@ -158,7 +158,7 @@ impl Bench {
     fn app(&self, width: f32) -> Headless {
         Headless::start(EngineConfig {
             viewport: Size::new(Points(width), Points(800.0)),
-            ..EngineConfig::new(Root::of::<alton::App>().links_json(include_str!("../../nsh.json")))
+            ..EngineConfig::new(Root::of::<icebow::App>().links_json(include_str!("../../nsh.json")))
         })
         .unwrap()
     }
@@ -172,7 +172,7 @@ impl Bench {
     }
 
     fn on(&self, os: nsh_core::platform::Os, width: f32) -> Headless {
-        let mut config = EngineConfig::new(Root::of::<alton::App>().links_json(include_str!("../../nsh.json")));
+        let mut config = EngineConfig::new(Root::of::<icebow::App>().links_json(include_str!("../../nsh.json")));
         config.viewport = Size::new(Points(width), Points(800.0));
         config.environment.os = os;
         Headless::start(config).unwrap()
@@ -330,14 +330,14 @@ impl Started {
     fn program(bench: &Bench) -> (Self, PathBuf, Told) {
         std::fs::create_dir_all(&bench.home).unwrap();
         let process = bench.home.join("host.pid");
-        let (altond, written) = (built("altond"), process.display());
+        let (icebowd, written) = (built("icebowd"), process.display());
         #[cfg(unix)]
         let script = {
             let script = bench.home.join("host.sh");
             let runs = format!(
                 "#!/bin/sh\ntold=$('{}' \"$@\") || exit $?\n\
                  echo \"$told\" | sed -n 's/.*(process \\([0-9]*\\)).*/\\1/p' > '{written}'\necho \"$told\"\n",
-                altond.display(),
+                icebowd.display(),
             );
             std::fs::write(&script, runs).unwrap();
             std::fs::set_permissions(&script, std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
@@ -348,7 +348,7 @@ impl Started {
             let script = bench.home.join("host.cmd");
             let runs = [
                 "@echo off".to_owned(),
-                format!("\"{}\" %* > \"%~dp0host.told\"", altond.display()),
+                format!("\"{}\" %* > \"%~dp0host.told\"", icebowd.display()),
                 "if errorlevel 1 exit /b 1".to_owned(),
                 "set /p told=<\"%~dp0host.told\"".to_owned(),
                 "set \"process=%told:*(process =%\"".to_owned(),
@@ -361,7 +361,7 @@ impl Started {
             script
         };
         let agent = built("examples/scripted_agent");
-        let told = Told::that(&[("ALTON_RELAY", "off".as_ref()), ("ALTON_AGENT", agent.as_os_str())]);
+        let told = Told::that(&[("ICEBOW_RELAY", "off".as_ref()), ("ICEBOW_AGENT", agent.as_os_str())]);
         (Self(process), script, told)
     }
 }
@@ -385,11 +385,11 @@ impl Drop for Started {
 fn the_host_is_started_with_nothing_pressed_when_there_is_none() -> Result<(), String> {
     let bench = Bench::new("start");
     let (_started, program, _told) = Started::program(&bench);
-    let _given = Told::that(&[("ALTON_DAEMON", program.as_os_str())]);
+    let _given = Told::that(&[("ICEBOW_DAEMON", program.as_os_str())]);
     let mut app = bench.app(COLUMN);
     app.wait_for("Nothing here yet")?;
     app.wait_for_gone("Starting…", GONE)?;
-    assert_eq!(app.screen().count("altond serve")?, 0);
+    assert_eq!(app.screen().count("icebowd serve")?, 0);
     assert_eq!(app.screen().count("text:/^Try again$/")?, 0);
     Ok(())
 }
@@ -398,11 +398,11 @@ fn the_host_is_started_with_nothing_pressed_when_there_is_none() -> Result<(), S
 fn a_host_that_did_not_start_says_why_and_is_started_again_at_a_press() -> Result<(), String> {
     let bench = Bench::new("again");
     let mut app = bench.mac(COLUMN);
-    app.wait_for("Alton’s host did not start")?;
-    app.wait_for("text:/^Alton could not find its host/")?;
+    app.wait_for("Icebow’s host did not start")?;
+    app.wait_for("text:/^Icebow could not find its host/")?;
     app.wait_for("Not running")?;
     let (_started, program, _told) = Started::program(&bench);
-    let _given = Told::that(&[("ALTON_DAEMON", program.as_os_str())]);
+    let _given = Told::that(&[("ICEBOW_DAEMON", program.as_os_str())]);
     app.press("text:/^Try again$/")?;
     app.wait_for("Nothing here yet")?;
     app.wait_for_gone("Not running", GONE)?;
@@ -413,7 +413,7 @@ fn a_host_that_did_not_start_says_why_and_is_started_again_at_a_press() -> Resul
 fn with_no_host_the_screen_says_so_and_finds_one_when_it_starts() -> Result<(), String> {
     let bench = Bench::new("none");
     let mut app = bench.mac(COLUMN);
-    app.wait_for("Alton’s host did not start")?;
+    app.wait_for("Icebow’s host did not start")?;
     app.wait_for("Not running")?;
     app.type_text(LINE, "Tidy the changelog")?;
     assert!(!app.screen().enabled("label:Send")?);
@@ -571,7 +571,7 @@ fn a_sessions_bar_starts_a_new_one_and_back_goes_to_the_list() -> Result<(), Str
     app.press("label:New session")?;
     app.wait_for("text:/^\u{200b}?Say what you want/")?;
     say(&mut app, "The second thing")?;
-    app.wait_for("text:/Alton heard: “The second thing”/")?;
+    app.wait_for("text:/Icebow heard: “The second thing”/")?;
     app.back()?;
     app.wait_for("text:/^Done$/")?;
     assert_eq!(app.screen().count(LINE)?, 0);
@@ -592,8 +592,8 @@ fn saying_more_continues_the_open_session() -> Result<(), String> {
     say(&mut app, "Shorter, please")?;
     app.wait_for("text:/^Next, once this turn ends$/")?;
     app.wait_for_gone("text:/^Next, once this turn ends$/", Duration::from_secs(10))?;
-    app.wait_for("text:/Alton heard: “Shorter, please”/")?;
-    app.wait_for("text:/Alton heard: “Draft the notes”/")?;
+    app.wait_for("text:/Icebow heard: “Shorter, please”/")?;
+    app.wait_for("text:/Icebow heard: “Draft the notes”/")?;
     assert_eq!(app.screen().count("Shorter, please")?, 1);
     assert_eq!(app.screen().count("Draft the notes")?, 1);
     assert_eq!(app.screen().count(FOLDED)?, 2, "each turn keeps its work, folded");
@@ -646,7 +646,7 @@ fn search_narrows_the_list_to_the_sessions_with_every_word_typed_until_it_is_sto
     app.wait_for("text:/^Nothing was done/")?;
     app.press("label:New session")?;
     say(&mut app, "Plan the harbour walk")?;
-    app.wait_for("text:/Alton heard: “Plan the harbour walk”/")?;
+    app.wait_for("text:/Icebow heard: “Plan the harbour walk”/")?;
     app.type_text(SEARCHED, "TIDE")?;
     app.wait_for("id:inbox >> text:/^Found$/")?;
     app.wait_for("id:inbox >> Check the tide table")?;
@@ -718,7 +718,7 @@ fn on_a_computer_the_list_beside_the_session_has_its_search_field_and_new_sessio
     app.wait_for("text:/^Nothing was done/")?;
     app.press(NEW)?;
     say(&mut app, "Plan the harbour walk")?;
-    app.wait_for("text:/Alton heard: “Plan the harbour walk”/")?;
+    app.wait_for("text:/Icebow heard: “Plan the harbour walk”/")?;
     assert_eq!(app.screen().count("label:Stop searching")?, 0, "nothing typed, nothing to clear");
     app.type_text(SEARCHED, "tide")?;
     app.wait_for("id:inbox >> text:/^Found$/")?;
@@ -886,7 +886,7 @@ fn on_a_computer_the_bar_goes_back_and_forward_through_what_was_open() -> Result
     app.press("label:New session")?;
     app.wait_for("text:/^\u{200b}?Say what you want/")?;
     say(&mut app, "The second thing")?;
-    app.wait_for("text:/Alton heard: “The second thing”/")?;
+    app.wait_for("text:/Icebow heard: “The second thing”/")?;
     open_is(&mut app, "The second thing")?;
     assert!(!app.screen().enabled(FORWARD)?);
     app.press(BACK)?;
@@ -1233,7 +1233,7 @@ fn recent_projects_put_the_latest_used_at_the_top_on_startup_and_when_an_older_p
     let _host = bench.host(5);
     // Add `homepage` last so it has the highest `added_ms` even though the other five projects will
     // be used more recently.
-    for name in ["alton", "soflover", "mpdf", "leaflet", "tides", "homepage"] {
+    for name in ["icebow", "soflover", "mpdf", "leaflet", "tides", "homepage"] {
         bench.project(name);
     }
     {
@@ -1244,7 +1244,7 @@ fn recent_projects_put_the_latest_used_at_the_top_on_startup_and_when_an_older_p
             ("leaflet", "Work in leaflet"),
             ("mpdf", "Work in mpdf"),
             ("soflover", "Work in soflover"),
-            ("alton", "Work in alton"),
+            ("icebow", "Work in icebow"),
         ] {
             seed.press("label:/^Where: /")?;
             seed.wait_for(&format!("label:/^{name}(, chosen)?$/"))?;
@@ -1259,11 +1259,11 @@ fn recent_projects_put_the_latest_used_at_the_top_on_startup_and_when_an_older_p
 
     // Fresh launch against the existing host: `Update::Projects` arrives before `Update::Sessions`.
     // The start page must wait for sessions before auto-picking and must show the latest used
-    // project (`alton`) first, never the most recently added one (`homepage`).
+    // project (`icebow`) first, never the most recently added one (`homepage`).
     let mut app = bench.mac(PANES);
     app.wait_for("text:Where to run")?;
-    app.wait_for("label:Where: alton")?;
-    for name in ["alton", "soflover", "mpdf", "leaflet", "tides"] {
+    app.wait_for("label:Where: icebow")?;
+    for name in ["icebow", "soflover", "mpdf", "leaflet", "tides"] {
         app.wait_for(&format!("label:Work in {name}"))?;
     }
     let leads = |app: &Headless, first: &str, then: &str| {
@@ -1271,7 +1271,7 @@ fn recent_projects_put_the_latest_used_at_the_top_on_startup_and_when_an_older_p
             top_of(app, &format!("label:Work in {first}"))? < top_of(app, &format!("label:Work in {then}"))?,
         )
     };
-    assert!(leads(&app, "alton", "soflover")?, "alton was used last and must sit at the top");
+    assert!(leads(&app, "icebow", "soflover")?, "icebow was used last and must sit at the top");
     assert!(leads(&app, "soflover", "mpdf")?, "soflover precedes mpdf");
     assert!(leads(&app, "mpdf", "leaflet")?, "mpdf precedes leaflet");
     assert!(leads(&app, "leaflet", "tides")?, "leaflet precedes tides");
@@ -1283,21 +1283,21 @@ fn recent_projects_put_the_latest_used_at_the_top_on_startup_and_when_an_older_p
     app.press("label:homepage")?;
     app.wait_for("label:Where: homepage")?;
     app.wait_for("label:Work in homepage")?;
-    assert!(leads(&app, "alton", "tides")?, "alton still leads after picking an older project");
+    assert!(leads(&app, "icebow", "tides")?, "icebow still leads after picking an older project");
     assert!(leads(&app, "tides", "homepage")?, "an older picked project sits below the recent 5, never at the top");
 
-    // Start a session in `homepage`, then do newer work in the existing `alton` session; clicking
-    // New session must select `alton` (the latest used) rather than keeping stale `homepage`.
+    // Start a session in `homepage`, then do newer work in the existing `icebow` session; clicking
+    // New session must select `icebow` (the latest used) rather than keeping stale `homepage`.
     say(&mut app, "Check homepage")?;
     app.wait_for("text:/^Nothing was done/")?;
-    app.press("id:inbox >> Work in alton")?;
-    say(&mut app, "Follow up in alton")?;
-    app.wait_for("text:/Alton heard: “Follow up in alton”/")?;
+    app.press("id:inbox >> Work in icebow")?;
+    say(&mut app, "Follow up in icebow")?;
+    app.wait_for("text:/Icebow heard: “Follow up in icebow”/")?;
     app.press("label:New session")?;
     app.wait_for("text:Where to run")?;
-    app.wait_for("label:Where: alton")?;
+    app.wait_for("label:Where: icebow")?;
     app.wait_for("label:Work in homepage")?;
-    assert!(leads(&app, "alton", "homepage")?, "alton leads above homepage after newer work in alton");
+    assert!(leads(&app, "icebow", "homepage")?, "icebow leads above homepage after newer work in icebow");
     Ok(())
 }
 
@@ -1474,7 +1474,7 @@ fn a_link_in_what_was_said_opens_where_it_leads() -> Result<(), String> {
 }
 
 #[test]
-fn a_file_link_in_what_was_said_displays_in_alton() -> Result<(), String> {
+fn a_file_link_in_what_was_said_displays_in_icebow() -> Result<(), String> {
     let bench = Bench::new("file-link");
     let _host = bench.host_with_agent();
     let mut app = bench.mac(PANES);
@@ -1498,7 +1498,7 @@ fn a_file_link_in_what_was_said_displays_in_alton() -> Result<(), String> {
     app.wait_for("text:/All targeted tests passed/")?;
     app.wait_for("id:file-view >> text:/^1\\n2$/")?;
     app.wait_for("id:file-view >> text:/let first = 1;/")?;
-    assert!(app.screen().opened_urls().is_empty(), "file:// link must display inside Alton");
+    assert!(app.screen().opened_urls().is_empty(), "file:// link must display inside Icebow");
     app.press("id:stage >> label:Copy >> nth=0")?;
     app.wait_for("id:stage >> label:Copied")?;
     app.press("id:stage >> label:Fill the window")?;
@@ -1510,7 +1510,7 @@ fn a_file_link_in_what_was_said_displays_in_alton() -> Result<(), String> {
 }
 
 #[test]
-fn a_binary_linked_file_displays_actions_and_downloads_in_alton() -> Result<(), String> {
+fn a_binary_linked_file_displays_actions_and_downloads_in_icebow() -> Result<(), String> {
     let bench = Bench::new("binary-linked-file");
     let downloads = Downloads::in_bench(&bench);
     let _host = bench.host_with_agent();
@@ -1543,7 +1543,7 @@ fn a_binary_linked_file_displays_actions_and_downloads_in_alton() -> Result<(), 
 }
 
 #[test]
-fn a_code_file_displays_with_line_numbers_in_alton() -> Result<(), String> {
+fn a_code_file_displays_with_line_numbers_in_icebow() -> Result<(), String> {
     let bench = Bench::new("code-file-lines");
     let _host = bench.host_with_agent();
     let mut app = bench.mac(PANES);
@@ -1641,14 +1641,14 @@ struct Downloads(PathBuf);
 impl Downloads {
     fn in_bench(bench: &Bench) -> Self {
         let folder = bench.home.join("downloads");
-        unsafe { std::env::set_var("ALTON_DOWNLOADS", &folder) };
+        unsafe { std::env::set_var("ICEBOW_DOWNLOADS", &folder) };
         Self(folder)
     }
 }
 
 impl Drop for Downloads {
     fn drop(&mut self) {
-        unsafe { std::env::remove_var("ALTON_DOWNLOADS") };
+        unsafe { std::env::remove_var("ICEBOW_DOWNLOADS") };
     }
 }
 
@@ -1656,14 +1656,14 @@ impl Drop for Downloads {
 fn the_next_session_goes_to_the_agent_chosen_on_the_line() -> Result<(), String> {
     let bench = Bench::new("line-agent");
     let scripted = built("examples/scripted_agent").to_string_lossy().into_owned();
-    let known = |id: &str, name: &str| altond::KnownAgent {
+    let known = |id: &str, name: &str| icebowd::KnownAgent {
         id: id.into(),
         name: name.into(),
         command: vec![scripted.clone()],
         found: true,
         listed: None,
     };
-    let _host = altond::start(Config {
+    let _host = icebowd::start(Config {
         home: bench.home.clone(),
         pace: Duration::ZERO,
         agent: None,
@@ -1671,7 +1671,7 @@ fn the_next_session_goes_to_the_agent_chosen_on_the_line() -> Result<(), String>
         editors: Vec::new(),
         tool: None,
         link: false,
-        relays: Some(alton_link::Relays::Off),
+        relays: Some(icebow_link::Relays::Off),
     })
     .unwrap();
     let mut app = bench.mac(COLUMN);
@@ -1727,8 +1727,8 @@ fn a_file_a_session_hands_over_is_saved_on_this_device() -> Result<(), String> {
 
 fn computer(home: &std::path::Path, tools: bool) -> Running {
     let agent = built("examples/scripted_agent").to_string_lossy().into_owned();
-    let tool = tools.then(|| Program::At(built("altond")));
-    altond::start(Config {
+    let tool = tools.then(|| Program::At(built("icebowd")));
+    icebowd::start(Config {
         home: home.to_path_buf(),
         pace: Duration::ZERO,
         agent: Some(vec![agent]),
@@ -1736,7 +1736,7 @@ fn computer(home: &std::path::Path, tools: bool) -> Running {
         editors: Vec::new(),
         tool,
         link: false,
-        relays: Some(alton_link::Relays::Off),
+        relays: Some(icebow_link::Relays::Off),
     })
     .unwrap()
 }
@@ -1747,7 +1747,7 @@ fn a_session_holding_a_claim_says_what_it_holds_in_the_list() -> Result<(), Stri
     let _host = computer(&bench.home, true);
     let mut app = bench.app(PANES);
     app.wait_for("label:Where: No project")?;
-    say(&mut app, r#"and hold on: use alton.claim {"what":"iOS  simulator","why":"Running the UI tests"}"#)?;
+    say(&mut app, r#"and hold on: use icebow.claim {"what":"iOS  simulator","why":"Running the UI tests"}"#)?;
     app.wait_for("id:inbox >> label:/, holds iOS simulator, scripted_agent$/")?;
     app.wait_for("id:inbox >> text:/^\u{00b7} holds iOS simulator$/")?;
     Ok(())
@@ -1767,7 +1767,7 @@ fn bar_shows(screen: &nsh_testing::Screen) -> bool {
 }
 
 fn on_its_side(width: f32, height: f32) -> Headless {
-    let mut config = EngineConfig::new(Root::of::<alton::App>().links_json(include_str!("../../nsh.json")));
+    let mut config = EngineConfig::new(Root::of::<icebow::App>().links_json(include_str!("../../nsh.json")));
     config.viewport = Size::new(Points(width), Points(height));
     let (side, foot) = (Points(62.0), Points(21.0));
     config.environment.safe_area = nsh_core::Edges { top: Points(0.0), right: side, bottom: foot, left: side };
@@ -1809,7 +1809,7 @@ fn on_a_mac_reopening_from_the_dock_brings_back_a_closed_window_with_its_session
 
     app.press_window_close("main")?;
     assert!(app.window_ids()?.is_empty(), "closing the window removes it");
-    assert!(!app.quit(), "on macOS closing the window keeps Alton running in the Dock");
+    assert!(!app.quit(), "on macOS closing the window keeps Icebow running in the Dock");
 
     app.reopen()?;
     assert_eq!(app.window_ids()?, vec!["main"], "clicking the Dock icon opens the window again");

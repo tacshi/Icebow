@@ -1,0 +1,27 @@
+{
+  "id": "release-checklist",
+  "name": "Release Checklist",
+  "version": "0.1.0",
+  "description": "Zero-process declarative pack providing a /release-check spell and an interactive Stage readiness checklist.",
+  "icebow": ">=0.1.0",
+  "tier": "declarative",
+  "commands": [
+    {
+      "name": "release-check",
+      "description": "Audit version bumps, migrations, security gates, and test readiness before cutting a release",
+      "hint": "[version]",
+      "prompt": "prompts/release-check.md"
+    }
+  ],
+  "canvases": [
+    {
+      "id": "checklist",
+      "title": "Release Checklist",
+      "file": "ui/checklist.html",
+      "focus": "passive",
+      "state": {
+        "checked": {}
+      }
+    }
+  ]
+}

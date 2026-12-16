@@ -9,9 +9,9 @@ use std::{
     time::Duration,
 };
 
-use alton_client::{Client, Link, Printed, Said, Step, Update};
-use alton_link::{Given, Invitation};
-use alton_proto::{
+use icebow_client::{Client, Link, Printed, Said, Step, Update};
+use icebow_link::{Given, Invitation};
+use icebow_proto::{
     AgentCommand, AgentOffer, AgentOption, ArtifactFile, Base, Branches, Branching, Brought, Call, Canvas, CanvasFocus,
     CanvasScope, Chosen, Computer, ConsultSidecar, Device, DeviceId, FolderListing, Found, FoundFile, GitHubDetail,
     GitHubList, HandedFile, HostActivity, HostId, HostSettings, KeptFolder, Opener, Patched, Permissions,
@@ -52,7 +52,7 @@ fn fallback_device_name() -> &'static str {
 }
 
 pub(crate) fn device_name() -> String {
-    alton_link::machine_name().unwrap_or_else(|| fallback_device_name().to_owned())
+    icebow_link::machine_name().unwrap_or_else(|| fallback_device_name().to_owned())
 }
 
 fn this_computer() -> &'static str {
@@ -80,11 +80,11 @@ impl Place {
         }
     }
 
-    pub(crate) fn host(&self) -> alton_client::Host {
+    pub(crate) fn host(&self) -> icebow_client::Host {
         match self {
-            Place::Here(home) => alton_client::Host::Here(home.clone()),
+            Place::Here(home) => icebow_client::Host::Here(home.clone()),
             Place::Elsewhere { home, code } => {
-                alton_client::Host::Linked { home: home.clone(), code: code.clone(), name: device_name() }
+                icebow_client::Host::Linked { home: home.clone(), code: code.clone(), name: device_name() }
             }
         }
     }
@@ -146,7 +146,7 @@ pub(crate) enum Saved {
 }
 
 pub(crate) fn downloads() -> PathBuf {
-    if let Some(named) = std::env::var_os("ALTON_DOWNLOADS") {
+    if let Some(named) = std::env::var_os("ICEBOW_DOWNLOADS") {
         return PathBuf::from(named);
     }
     let phone = cfg!(any(target_os = "ios", target_os = "android"));
@@ -264,9 +264,9 @@ fn updated(before: &[AgentOffer], now: &[AgentOffer]) -> String {
     }
     match brought_agent_versions(before, now).as_slice() {
         [] if now.iter().all(|agent| agent.version.is_empty()) => {
-            "Alton has installed no agents here to update. Install one in Settings, under Agent.".to_owned()
+            "Icebow has installed no agents here to update. Install one in Settings, under Agent.".to_owned()
         }
-        [] => "The agents Alton installed are up to date.".to_owned(),
+        [] => "The agents Icebow installed are up to date.".to_owned(),
         brought => format!("Updated {}.", brought.join(" and ")),
     }
 }
@@ -285,7 +285,7 @@ pub(crate) struct Pictures {
 pub(crate) struct Pointed {
     pub home: PathBuf,
     pub session: SessionId,
-    pub host: alton_client::Host,
+    pub host: icebow_client::Host,
     pub on: SharedString,
 }
 
@@ -354,7 +354,7 @@ pub(crate) struct Tunnel {
     pub local: u16,
 }
 
-/// A linked file (such as an Antigravity artifact or workspace file) open to display in Alton.
+/// A linked file (such as an Antigravity artifact or workspace file) open to display in Icebow.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct OpenedFile {
     pub session: SessionId,
@@ -401,8 +401,8 @@ fn handle_lifecycle(host: Host, client: Stored<Client>, away: Stored<bool>, behi
     }
 }
 
-/// Opens the way to the host again when Alton comes back from the background or a sleep, and tells
-/// the host whenever Alton comes to the front, so it looks at once for work merged meanwhile.
+/// Opens the way to the host again when Icebow comes back from the background or a sleep, and tells
+/// the host whenever Icebow comes to the front, so it looks at once for work merged meanwhile.
 fn awake_on_return(host: Host, client: Stored<Client>, ended: Signal<bool>) {
     let (away, behind) = (stored(false), stored(false));
     effect(move || {
@@ -425,9 +425,9 @@ pub(crate) struct GitHubCache {
     pub list: Option<GitHubList>,
     pub detail: Option<GitHubDetail>,
     /// Cached PR/issue details keyed by `(repo_slug_lowercase, kind, number)` for instant switching.
-    pub details: HashMap<(String, alton_proto::GitHubKind, u64), GitHubDetail>,
+    pub details: HashMap<(String, icebow_proto::GitHubKind, u64), GitHubDetail>,
     /// The item currently targeted by the detail pane, used to ignore stale responses.
-    pub detail_target: Option<(String, alton_proto::GitHubKind, u64)>,
+    pub detail_target: Option<(String, icebow_proto::GitHubKind, u64)>,
     /// The list is on its way; what was listed before stays until it comes.
     pub list_loading: bool,
     /// Last `Call::GitHubList` requested while the GitHub browser is open, so a dropped link can re-ask on reconnect.
@@ -454,7 +454,7 @@ pub(crate) struct GitHubCache {
     /// The check whose failure log is currently being fetched.
     pub check_log_loading: Option<(String, String, String)>,
     /// Cached changed files and diffs for a PR, keyed by `(repo_slug, pr_number, head_sha)`.
-    pub pull_files: HashMap<(String, u64, String), Vec<alton_proto::PullFile>>,
+    pub pull_files: HashMap<(String, u64, String), Vec<icebow_proto::PullFile>>,
     /// Inline error messages when changed files could not be fetched, keyed by `(repo_slug, pr_number, head_sha)`.
     pub pull_files_errors: HashMap<(String, u64, String), String>,
     /// The PR whose changed files are currently being fetched.
@@ -466,8 +466,8 @@ pub(crate) struct GitHubCache {
 pub(crate) struct RexCache {
     pub list_loading: bool,
     pub list_error: Option<String>,
-    pub pane: Option<alton_proto::RexPaneSnapshot>,
-    pub panes: HashMap<(String, String, String), alton_proto::RexPaneSnapshot>,
+    pub pane: Option<icebow_proto::RexPaneSnapshot>,
+    pub panes: HashMap<(String, String, String), icebow_proto::RexPaneSnapshot>,
     pub pane_errors: HashMap<(String, String, String), String>,
     pub pane_exited_keys: HashSet<(String, String, String)>,
     pub watched_keys: Vec<(String, String, String)>,
@@ -477,13 +477,13 @@ pub(crate) struct RexCache {
     pub pane_live: bool,
     pub pane_exited: bool,
     pub sending: bool,
-    pub last_sent: Option<alton_proto::RexSendOutcome>,
+    pub last_sent: Option<icebow_proto::RexSendOutcome>,
     pub starting: bool,
     pub start_error: Option<String>,
-    pub last_started: Option<alton_proto::RexStartOutcome>,
+    pub last_started: Option<icebow_proto::RexStartOutcome>,
     pub start_seq: u64,
     pub adding_pane: bool,
-    pub last_added: Option<alton_proto::RexStartOutcome>,
+    pub last_added: Option<icebow_proto::RexStartOutcome>,
     pub added_seq: u64,
 }
 
@@ -500,16 +500,18 @@ impl RexCache {
 }
 
 impl GitHubCache {
-    fn detail_key(detail: &GitHubDetail) -> (String, alton_proto::GitHubKind, u64) {
+    fn detail_key(detail: &GitHubDetail) -> (String, icebow_proto::GitHubKind, u64) {
         match detail {
             GitHubDetail::Pull(p) => {
-                (p.summary.repo.to_lowercase(), alton_proto::GitHubKind::PullRequest, p.summary.number)
+                (p.summary.repo.to_lowercase(), icebow_proto::GitHubKind::PullRequest, p.summary.number)
             }
-            GitHubDetail::Issue(i) => (i.summary.repo.to_lowercase(), alton_proto::GitHubKind::Issue, i.summary.number),
+            GitHubDetail::Issue(i) => {
+                (i.summary.repo.to_lowercase(), icebow_proto::GitHubKind::Issue, i.summary.number)
+            }
         }
     }
 
-    fn target_matches(&self, key: &(String, alton_proto::GitHubKind, u64)) -> bool {
+    fn target_matches(&self, key: &(String, icebow_proto::GitHubKind, u64)) -> bool {
         match &self.detail_target {
             None => true,
             Some((repo, kind, number)) => {
@@ -518,7 +520,7 @@ impl GitHubCache {
         }
     }
 
-    fn remember_detail(&mut self, detail: &GitHubDetail) -> (String, alton_proto::GitHubKind, u64) {
+    fn remember_detail(&mut self, detail: &GitHubDetail) -> (String, icebow_proto::GitHubKind, u64) {
         let key = Self::detail_key(detail);
         if self.details.len() >= 32 && !self.details.contains_key(&key) {
             self.details.clear();
@@ -819,7 +821,7 @@ pub(crate) struct Host {
     cache_enabled: bool,
     cache_dirty: Stored<bool>,
     cache_gen: Stored<Arc<AtomicU64>>,
-    transport: Signal<Option<alton_client::Transport>>,
+    transport: Signal<Option<icebow_client::Transport>>,
     sessions: Signal<Vec<SessionSummary>>,
     session_by_id: Stored<HashMap<SessionId, Signal<Option<SessionSummary>>>>,
     session_ids: Signal<HashSet<SessionId>>,
@@ -835,9 +837,9 @@ pub(crate) struct Host {
     github: Signal<GitHubCache>,
     adding: Signal<bool>,
     listing: Signal<Option<FolderListing>>,
-    rex_peers: Signal<Vec<alton_proto::TailscalePeer>>,
+    rex_peers: Signal<Vec<icebow_proto::TailscalePeer>>,
     rex_peers_loading: Signal<bool>,
-    rex_list: Signal<Option<alton_proto::RexListSnapshot>>,
+    rex_list: Signal<Option<icebow_proto::RexListSnapshot>>,
     rex: Signal<RexCache>,
     rex_feed: Stored<rex_feed::RexTerminalFeed>,
     rex_pending_ops: Stored<rex::PendingRexQueue>,
@@ -891,7 +893,7 @@ pub(crate) struct Host {
     shown: Signal<Option<Shown>>,
     /// The plan open to read whole.
     reviewing: Signal<Option<Reviewing>>,
-    /// A linked file open to display in Alton.
+    /// A linked file open to display in Icebow.
     opened_file: Signal<Option<OpenedFile>>,
     saved_linked: Signal<HashMap<(SessionId, String), Saved>>,
     /// Cached user-facing artifacts per session, ordered most recently modified first.
@@ -936,7 +938,7 @@ pub(crate) struct Host {
     canvases: Signal<Vec<Canvas>>,
     pending_canvases: Signal<Vec<CanvasKey>>,
     plugin_answers: Signal<Vec<PluginAnswerEntry>>,
-    plugin_update_preview: Signal<Option<alton_proto::PluginUpdatePreview>>,
+    plugin_update_preview: Signal<Option<icebow_proto::PluginUpdatePreview>>,
     preview_commands: Signal<Vec<IncomingPreviewCommand>>,
     source_items: Signal<Option<(String, String, Vec<PluginSourceItem>)>>,
     source_query_seq: Signal<u64>,
@@ -975,9 +977,9 @@ impl Host {
         let (root, host) = create_root(|| {
             let (heard, updates) = tokio::sync::mpsc::unbounded_channel();
             let elsewhere = matches!(place, Place::Elsewhere { .. });
-            let paired_now = elsewhere && alton_link::paired(place.home());
+            let paired_now = elsewhere && icebow_link::paired(place.home());
             let cached = if cache_enabled && paired_now {
-                cache::load(place.home(), alton_link::host_of(place.home()).as_ref())
+                cache::load(place.home(), icebow_link::host_of(place.home()).as_ref())
             } else {
                 None
             };
@@ -986,7 +988,7 @@ impl Host {
                 None => (None, Vec::new(), Vec::new(), HashMap::new()),
             };
             let initial_host_name: Option<SharedString> = cached_name
-                .or_else(|| paired_now.then(|| alton_link::host_name(place.home())).flatten())
+                .or_else(|| paired_now.then(|| icebow_link::host_name(place.home())).flatten())
                 .map(SharedString::from);
             let initial_session_ids: HashSet<SessionId> = initial_sessions.iter().map(|s| s.id.clone()).collect();
             let initial_steps: HashMap<SessionId, Signal<Option<Vec<Step>>>> =
@@ -1155,7 +1157,7 @@ impl Host {
     }
 
     pub(crate) fn screen(&self) -> Option<DeviceId> {
-        alton_link::screen_of(self.place().home())
+        icebow_link::screen_of(self.place().home())
     }
 
     pub(crate) fn unpair(&self) {
@@ -1234,7 +1236,7 @@ impl Host {
         let guard = self.cache_gen.with(|g| Arc::clone(g));
         self.task(async move {
             let _ = off_thread(move || {
-                let host_id = alton_link::host_of(&home);
+                let host_id = icebow_link::host_of(&home);
                 if host_id.is_none() {
                     return;
                 }
@@ -1434,7 +1436,7 @@ impl Host {
         let _ = self.offline_settled.try_set(false);
     }
 
-    pub(crate) fn transport(&self) -> Option<alton_client::Transport> {
+    pub(crate) fn transport(&self) -> Option<icebow_client::Transport> {
         self.transport.get()
     }
 
@@ -1717,7 +1719,7 @@ impl Host {
         self.sending.set(true);
         let host = *self;
         self.task(async move {
-            let uploaded = off_thread(move || alton_client::attach(&address, &files)).await;
+            let uploaded = off_thread(move || icebow_client::attach(&address, &files)).await;
             host.sending.set(false);
             match uploaded {
                 Some(Ok(files)) => host.command(make_call(files)),
@@ -1923,7 +1925,7 @@ impl Host {
         self.saved.update(|saved| drop(saved.insert(key.clone(), Saved::Saving)));
         self.task(async move {
             let (asked, called) = (from, name.clone());
-            let fetched = off_thread(move || alton_client::save(&asked, &called, &downloads())).await;
+            let fetched = off_thread(move || icebow_client::save(&asked, &called, &downloads())).await;
             let short = name.rsplit('/').next().unwrap_or(&name);
             let (now, share_place, says) = Self::saved_outcome(short, fetched);
             if cfg!(any(target_os = "ios", target_os = "android"))
@@ -1964,7 +1966,7 @@ impl Host {
     }
 
     /// Reads `path`, a linked file of `session` (such as an Antigravity artifact or handed-over
-    /// file), to display, open, or download in Alton.
+    /// file), to display, open, or download in Icebow.
     pub(crate) fn read_file(&self, session: &SessionId, path: &str) {
         let name = SharedString::from(linked_file_name(path));
         self.opened_file.set(Some(OpenedFile {
@@ -1999,7 +2001,7 @@ impl Host {
     }
 
     /// Refreshes `session`'s artifacts and opens the best match for `query` (or the most recently
-    /// updated artifact when `query` is `None`) in Alton's Right Stage file viewer.
+    /// updated artifact when `query` is `None`) in Icebow's Right Stage file viewer.
     pub(crate) fn open_artifact(&self, session: &SessionId, query: Option<String>) {
         self.pending_artifact_open.replace(Some((session.clone(), query)));
         if !self.ask(Call::ListArtifacts { session: session.clone() }) {
@@ -2044,7 +2046,7 @@ impl Host {
         let display_name = loaded.name.clone();
         self.saved_linked.update(|saved| drop(saved.insert(key.clone(), Saved::Saving)));
         self.task(async move {
-            let fetched = off_thread(move || alton_client::save(&from, &download, &downloads())).await;
+            let fetched = off_thread(move || icebow_client::save(&from, &download, &downloads())).await;
             let (now, saved_place, says) = Self::saved_outcome(&display_name, fetched);
             if let Some(place) = &saved_place {
                 if cfg!(any(target_os = "ios", target_os = "android")) {
@@ -2141,7 +2143,7 @@ pub(crate) struct IncomingPreviewCommand {
     pub seq: u64,
     pub request_id: String,
     pub session: SessionId,
-    pub command: alton_proto::PreviewCommand,
+    pub command: icebow_proto::PreviewCommand,
 }
 
 mod cache;

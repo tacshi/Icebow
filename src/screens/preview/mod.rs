@@ -2,12 +2,12 @@
 //!
 //! Renders `http://localhost:<port>` dev servers inside `nsh`'s native OS `WebView` (`WKWebView`,
 //! `WebView2`, `WebKitGTK`, Android `WebView`) with zero bundled Chromium. Supports transparent
-//! `alton-link` tunneling for paired remote hosts, interactive "Pick Element → Chat" quoting,
+//! `icebow-link` tunneling for paired remote hosts, interactive "Pick Element → Chat" quoting,
 //! console/network error capture, and host-initiated agent DOM inspection/actions.
 
 use std::{cell::RefCell, collections::HashMap, path::PathBuf, time::Duration};
 
-use alton_proto::{PreviewActKind, PreviewCommand, PreviewFocus, Quote, parse_loopback_http_url};
+use icebow_proto::{PreviewActKind, PreviewCommand, PreviewFocus, Quote, parse_loopback_http_url};
 use nsh_base::{input, theme};
 use nsh_core::{element::EvaluateOptions, prelude::*};
 use serde_json::{Value, json};
@@ -33,7 +33,7 @@ const EVAL_TIMEOUT: Duration = Duration::from_secs(6);
 /// React/Vue component names), runs React/Vue-compatible DOM actions, and powers the interactive
 /// element picker overlay.
 pub(crate) const INSPECTOR_SHIM: &str = r#"(function() {
-  if (window.__altonPreview) return;
+  if (window.__icebowPreview) return;
 
   const MAX_LOGS = 100;
   const MAX_SNAPSHOT_CHARS = 48000;
@@ -135,11 +135,11 @@ pub(crate) const INSPECTOR_SHIM: &str = r#"(function() {
     const origOpen = XMLHttpRequest.prototype.open;
     const origSend = XMLHttpRequest.prototype.send;
     XMLHttpRequest.prototype.open = function(method, url) {
-      this.__altonReq = { method: String(method || 'GET').toUpperCase(), url: String(url || '') };
+      this.__icebowReq = { method: String(method || 'GET').toUpperCase(), url: String(url || '') };
       return origOpen.apply(this, arguments);
     };
     XMLHttpRequest.prototype.send = function() {
-      const meta = this.__altonReq;
+      const meta = this.__icebowReq;
       if (meta) {
         this.addEventListener('loadend', () => {
           if (this.status === 0 || this.status >= 400) {
@@ -153,7 +153,7 @@ pub(crate) const INSPECTOR_SHIM: &str = r#"(function() {
 
   function isIgnored(el) {
     if (!el || el.nodeType !== 1) return true;
-    if (el.hasAttribute && el.hasAttribute('data-alton-picker')) return true;
+    if (el.hasAttribute && el.hasAttribute('data-icebow-picker')) return true;
     const tag = el.tagName ? el.tagName.toLowerCase() : '';
     return tag === 'script' || tag === 'style' || tag === 'noscript' || tag === 'template' || tag === 'meta' || tag === 'link';
   }
@@ -416,7 +416,7 @@ pub(crate) const INSPECTOR_SHIM: &str = r#"(function() {
   function ensureOverlay() {
     if (overlay && document.documentElement.contains(overlay)) return;
     overlay = document.createElement('div');
-    overlay.setAttribute('data-alton-picker', '1');
+    overlay.setAttribute('data-icebow-picker', '1');
     Object.assign(overlay.style, {
       position: 'fixed',
       pointerEvents: 'none',
@@ -428,7 +428,7 @@ pub(crate) const INSPECTOR_SHIM: &str = r#"(function() {
       boxSizing: 'border-box',
     });
     overlayLabel = document.createElement('div');
-    overlayLabel.setAttribute('data-alton-picker', '1');
+    overlayLabel.setAttribute('data-icebow-picker', '1');
     Object.assign(overlayLabel.style, {
       position: 'fixed',
       pointerEvents: 'none',
@@ -527,7 +527,7 @@ pub(crate) const INSPECTOR_SHIM: &str = r#"(function() {
     else el.value = value;
   }
 
-  window.__altonPreview = {
+  window.__icebowPreview = {
     summary() {
       return {
         url: location.href,
@@ -675,12 +675,12 @@ fn is_loopback_preview_url(url: &str) -> bool {
     parse_loopback_http_url(url).is_some()
 }
 
-fn is_viewing_session(desk: Desk, host: Host, session: &alton_proto::SessionId) -> bool {
+fn is_viewing_session(desk: Desk, host: Host, session: &icebow_proto::SessionId) -> bool {
     (desk.current() == host && host.open_session().is_some_and(|s| s.id == *session))
         || desk.stage().is_beside(&host, session)
 }
 
-fn can_handle_preview_command(desk: Desk, host: Host, session: &alton_proto::SessionId) -> bool {
+fn can_handle_preview_command(desk: Desk, host: Host, session: &icebow_proto::SessionId) -> bool {
     is_viewing_session(desk, host, session)
         || (desk.current() == host && !host.elsewhere() && host.open_session().is_none())
 }
@@ -835,14 +835,14 @@ fn build_eval_script(command: &PreviewCommand, pinned_local_port: Option<u16>) -
                 "includeStyles": include_styles,
             });
             format!(
-                "(window.__altonPreview ? window.__altonPreview.inspect({}) : {{ error: 'Inspector shim not initialized yet; reload the preview.' }})",
+                "(window.__icebowPreview ? window.__icebowPreview.inspect({}) : {{ error: 'Inspector shim not initialized yet; reload the preview.' }})",
                 js_json(&opts)
             )
         }
         PreviewCommand::Console { level, clear } => {
             let opts = json!({ "level": level, "clear": clear });
             format!(
-                "(window.__altonPreview ? window.__altonPreview.console({}) : {{ error: 'Inspector shim not initialized yet; reload the preview.' }})",
+                "(window.__icebowPreview ? window.__icebowPreview.console({}) : {{ error: 'Inspector shim not initialized yet; reload the preview.' }})",
                 js_json(&opts)
             )
         }
@@ -863,7 +863,7 @@ fn build_eval_script(command: &PreviewCommand, pinned_local_port: Option<u16>) -
                 "script": script,
             });
             format!(
-                "(window.__altonPreview ? window.__altonPreview.act({}) : Promise.resolve({{ error: 'Inspector shim not initialized yet; reload the preview.' }}))",
+                "(window.__icebowPreview ? window.__icebowPreview.act({}) : Promise.resolve({{ error: 'Inspector shim not initialized yet; reload the preview.' }}))",
                 js_json(&opts)
             )
         }
@@ -1099,7 +1099,7 @@ impl Surface for PreviewSurface {
             let next = !picking.get_untracked();
             picking.set(next);
             web_ref.inject_java_script(format!(
-                "window.__altonPreview && window.__altonPreview.setPicking({});",
+                "window.__icebowPreview && window.__icebowPreview.setPicking({});",
                 if next { "true" } else { "false" }
             ));
         };
@@ -1144,7 +1144,7 @@ impl Surface for PreviewSurface {
                     let logical_url = open.logical_url.clone();
                     let host = open.host;
                     drop(spawn(async move {
-                        let script = "window.__altonPreview ? window.__altonPreview.console({ level: 'all', clear: false }) : { entries: [] }";
+                        let script = "window.__icebowPreview ? window.__icebowPreview.console({ level: 'all', clear: false }) : { entries: [] }";
                         if let Ok(eval) = web_ref.evaluate(script, eval_options()).await {
                             let errors: Vec<Value> = eval
                                 .value
@@ -1535,7 +1535,7 @@ impl Surface for PreviewSurface {
                                 drop(spawn(async move {
                                     let summary = match web_ref
                                         .evaluate(
-                                            "window.__altonPreview ? window.__altonPreview.summary() : { url: location.href, title: document.title || '', errorCount: 0 }",
+                                            "window.__icebowPreview ? window.__icebowPreview.summary() : { url: location.href, title: document.title || '', errorCount: 0 }",
                                             eval_options(),
                                         )
                                         .await

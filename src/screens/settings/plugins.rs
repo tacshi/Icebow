@@ -4,7 +4,7 @@
 
 use std::{collections::BTreeMap, rc::Rc};
 
-use alton_proto::{
+use icebow_proto::{
     BuiltInPlugin, Call, CanvasScope, PluginConfigField, PluginConfigKind, PluginScheduleSummary, PluginSecretStatus,
     PluginSourceKind, PluginSummary, PluginTier,
 };
@@ -31,31 +31,31 @@ const ADD_FOLDER: &str = "folder";
 const STARTERS: &[(&str, &str)] = &[
     (
         "\u{2726} @linear: issue lookup",
-        "Create an Alton plugin (`alton-plugin.json`) that adds a `@linear:` live context source so I can reference \
+        "Create an Icebow plugin (`icebow-plugin.json`) that adds a `@linear:` live context source so I can reference \
          Linear issues inline, stores `LINEAR_API_KEY` in the host Keychain, tests it, and proposes it with `propose_plugin`.",
     ),
     (
         "\u{2726} Deploy Stage canvas",
-        "Create an Alton plugin (`alton-plugin.json`) with an interactive offline Right Stage Canvas dashboard showing \
+        "Create an Icebow plugin (`icebow-plugin.json`) with an interactive offline Right Stage Canvas dashboard showing \
          git branch/deploy status and quick actions, tests it, and proposes it with `propose_plugin`.",
     ),
     (
         "\u{2726} Morning CI schedule",
-        "Create an Alton plugin (`alton-plugin.json`) with a durable morning schedule that checks open PR CI health \
+        "Create an Icebow plugin (`icebow-plugin.json`) with a durable morning schedule that checks open PR CI health \
          and posts a summary card when checks fail, tests it, and proposes it with `propose_plugin`.",
     ),
     (
         "\u{2726} /release-notes",
-        "Create a declarative Alton plugin (`alton-plugin.json`) that adds a `/release-notes` spell command summarizing \
+        "Create a declarative Icebow plugin (`icebow-plugin.json`) that adds a `/release-notes` spell command summarizing \
          commits since the latest tag into clean user-facing notes, and proposes it with `propose_plugin`.",
     ),
 ];
 
-const DEFAULT_CREATOR_PROMPT: &str = "Help me create an Alton host plugin (`alton-plugin.json`). Ask what `/spells`, \
+const DEFAULT_CREATOR_PROMPT: &str = "Help me create an Icebow host plugin (`icebow-plugin.json`). Ask what `/spells`, \
     `@prefix:` context chips, Right Stage Canvas, MCP bridge, or background schedule I want, scaffold and test it, \
     and install it via `propose_plugin`.";
 
-/// Converts a human plugin name or command into a valid `1..=40` char Alton plugin id (`[a-z][a-z0-9_-]*`).
+/// Converts a human plugin name or command into a valid `1..=40` char Icebow plugin id (`[a-z][a-z0-9_-]*`).
 pub(crate) fn slugify_plugin_id(name: &str, command: &[String]) -> String {
     let seed = if !name.trim().is_empty() {
         name.trim()
@@ -219,7 +219,7 @@ fn plugins_on(desk: Desk, host: Host, open: Open) -> impl IntoElement {
     let unsupported_note = move || {
         SharedString::from(match host.settings() {
             None => format!("Asking {where_at} about its plugins\u{2026}"),
-            Some(_) => format!("Alton on {where_at} is too old for plugins. Update it there."),
+            Some(_) => format!("Icebow on {where_at} is too old for plugins. Update it there."),
         })
     };
     view()
@@ -316,7 +316,7 @@ fn plugins_body(desk: Desk, host: Host, open: Open) -> impl IntoElement {
                 .items_baseline()
                 .justify_between()
                 .gap_1()
-                .child(label("What plugins add to Alton", Type::Step).font_weight(STRONG))
+                .child(label("What plugins add to Icebow", Type::Step).font_weight(STRONG))
                 .child(label(runs_on_note, Type::Micro).text_color(|| theme().muted_foreground)),
         )
         .child(
@@ -369,7 +369,7 @@ fn plugins_body(desk: Desk, host: Host, open: Open) -> impl IntoElement {
                         .gap_1()
                         .child(label("Create a plugin with an agent", Type::Body).font_weight(STRONG))
                         .child(note(
-                            "Describe what you want \u{2014} the agent scaffolds alton-plugin.json, tests it, and shows a one-tap install card.",
+                            "Describe what you want \u{2014} the agent scaffolds icebow-plugin.json, tests it, and shows a one-tap install card.",
                         )),
                 )
                 .child(
@@ -504,7 +504,7 @@ fn plugins_body(desk: Desk, host: Host, open: Open) -> impl IntoElement {
                             ),
                     )
                     .child(note(
-                        "Wraps any stdio MCP server into a sandboxed Alton plugin with OS Keychain secret injection.",
+                        "Wraps any stdio MCP server into a sandboxed Icebow plugin with OS Keychain secret injection.",
                     ))
             },
         );
@@ -532,7 +532,7 @@ fn plugins_body(desk: Desk, host: Host, open: Open) -> impl IntoElement {
                         browse_clone,
                     ))
                     .child(note(
-                        "Point at a local folder containing alton-plugin.json, a GitHub repo (github:owner/repo[:subdir]), or an HTTPS release.json.",
+                        "Point at a local folder containing icebow-plugin.json, a GitHub repo (github:owner/repo[:subdir]), or an HTTPS release.json.",
                     ))
             },
         );
@@ -910,7 +910,7 @@ fn plugins_body(desk: Desk, host: Host, open: Open) -> impl IntoElement {
                                     },
                                 )
                                 .into_element(),
-                                PluginConfigKind::Unknown => note("Requires a newer Alton app.").into_element(),
+                                PluginConfigKind::Unknown => note("Requires a newer Icebow app.").into_element(),
                             };
                             let stack_field = matches!(kind, PluginConfigKind::String);
                             setting(lbl_reactive, about_reactive, control, stack_field)
@@ -982,7 +982,7 @@ fn plugins_body(desk: Desk, host: Host, open: Open) -> impl IntoElement {
             let source_line = move || {
                 plugin.with(|p| {
                     let text = match p.source.kind {
-                        PluginSourceKind::BuiltIn => "Source: Built-in (auto-updates with altond)".to_owned(),
+                        PluginSourceKind::BuiltIn => "Source: Built-in (auto-updates with icebowd)".to_owned(),
                         PluginSourceKind::LocalDir if !p.source.location.is_empty() => {
                             format!("Source: Local folder \u{00b7} {}", p.source.location)
                         }
@@ -1345,7 +1345,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn slugify_plugin_id_produces_valid_alton_plugin_slugs() {
+    fn slugify_plugin_id_produces_valid_icebow_plugin_slugs() {
         let cmd = vec!["npx".to_owned(), "-y".to_owned(), "@sentry/mcp-server".to_owned()];
         assert_eq!(slugify_plugin_id("Sentry Triage", &cmd), "sentry-triage");
         assert_eq!(slugify_plugin_id("", &cmd), "mcp-server");

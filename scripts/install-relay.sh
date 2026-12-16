@@ -1,31 +1,31 @@
 #!/usr/bin/env sh
-# One-line Linux VPS installer for alton-relay.
+# One-line Linux VPS installer for icebow-relay.
 #
 # Usage:
-#   curl -fsSL https://raw.githubusercontent.com/tacshi/Alton/main/scripts/install-relay.sh \
+#   curl -fsSL https://raw.githubusercontent.com/tacshi/Icebow/main/scripts/install-relay.sh \
 #     | sudo sh -s -- relay.example.com [you@example.com]
 #
 # Behind an existing TLS proxy (Nginx/Caddy):
-#   curl -fsSL https://raw.githubusercontent.com/tacshi/Alton/main/scripts/install-relay.sh \
+#   curl -fsSL https://raw.githubusercontent.com/tacshi/Icebow/main/scripts/install-relay.sh \
 #     | sudo sh -s -- --plain 127.0.0.1:8080
 #
 # Options:
 #   --version <tag>   GitHub release tag to download (default: relay-latest)
-#   --bin <path>      Install from a local alton-relay binary instead of downloading
+#   --bin <path>      Install from a local icebow-relay binary instead of downloading
 #   --token <token>   Use a fixed relay token instead of generating one
 #   --plain <addr>    Serve plain HTTP on <addr> (for use behind a TLS reverse proxy)
-#   --uninstall       Stop and remove the systemd service and binary (keeps /var/lib/alton-relay)
-#   --purge           With --uninstall, also delete /var/lib/alton-relay and /etc/alton-relay.env
+#   --uninstall       Stop and remove the systemd service and binary (keeps /var/lib/icebow-relay)
+#   --purge           With --uninstall, also delete /var/lib/icebow-relay and /etc/icebow-relay.env
 
 set -eu
 
-REPO="${ALTON_RELAY_REPO:-tacshi/Alton}"
-VERSION="${ALTON_RELAY_VERSION:-relay-latest}"
-BIN_PATH="/usr/local/bin/alton-relay"
-DATA_DIR="/var/lib/alton-relay"
-ENV_FILE="/etc/alton-relay.env"
-SERVICE_FILE="/etc/systemd/system/alton-relay.service"
-SERVICE_USER="alton-relay"
+REPO="${ICEBOW_RELAY_REPO:-tacshi/Icebow}"
+VERSION="${ICEBOW_RELAY_VERSION:-relay-latest}"
+BIN_PATH="/usr/local/bin/icebow-relay"
+DATA_DIR="/var/lib/icebow-relay"
+ENV_FILE="/etc/icebow-relay.env"
+SERVICE_FILE="/etc/systemd/system/icebow-relay.service"
+SERVICE_USER="icebow-relay"
 
 LOCAL_BIN=""
 FIXED_TOKEN=""
@@ -43,24 +43,24 @@ usage: install-relay.sh [options] <domain> [<email>]
 
 options:
   --version <tag>   GitHub release tag to download (default: relay-latest)
-  --bin <path>      Install from a local alton-relay binary instead of downloading
-  --token <token>   Set a fixed ALTON_RELAY_TOKEN in /etc/alton-relay.env
+  --bin <path>      Install from a local icebow-relay binary instead of downloading
+  --token <token>   Set a fixed ICEBOW_RELAY_TOKEN in /etc/icebow-relay.env
   --plain <addr>    Serve plain HTTP at <addr> (behind a reverse proxy that ends TLS)
-  --uninstall       Remove systemd service and /usr/local/bin/alton-relay
-  --purge           With --uninstall, also remove /var/lib/alton-relay and /etc/alton-relay.env
+  --uninstall       Remove systemd service and /usr/local/bin/icebow-relay
+  --purge           With --uninstall, also remove /var/lib/icebow-relay and /etc/icebow-relay.env
 EOF
 }
 
 say() {
-    printf 'alton-relay: %s\n' "$*"
+    printf 'icebow-relay: %s\n' "$*"
 }
 
 warn() {
-    printf 'alton-relay: warning: %s\n' "$*" >&2
+    printf 'icebow-relay: warning: %s\n' "$*" >&2
 }
 
 die() {
-    printf 'alton-relay: error: %s\n' "$*" >&2
+    printf 'icebow-relay: error: %s\n' "$*" >&2
     exit 1
 }
 
@@ -219,7 +219,7 @@ done
 
 if [ "$UNINSTALL" -eq 1 ]; then
     if command -v systemctl >/dev/null 2>&1; then
-        systemctl disable --now alton-relay >/dev/null 2>&1 || true
+        systemctl disable --now icebow-relay >/dev/null 2>&1 || true
     fi
     rm -f "$SERVICE_FILE" "$BIN_PATH"
     if command -v systemctl >/dev/null 2>&1; then
@@ -227,9 +227,9 @@ if [ "$UNINSTALL" -eq 1 ]; then
     fi
     if [ "$PURGE" -eq 1 ]; then
         rm -rf "$DATA_DIR" "$ENV_FILE"
-        say "uninstalled alton-relay and purged $DATA_DIR"
+        say "uninstalled icebow-relay and purged $DATA_DIR"
     else
-        say "uninstalled alton-relay (kept $DATA_DIR; re-run with --purge to delete it)"
+        say "uninstalled icebow-relay (kept $DATA_DIR; re-run with --purge to delete it)"
     fi
     exit 0
 fi
@@ -279,7 +279,7 @@ download_file() {
     elif command -v wget >/dev/null 2>&1; then
         wget -qO "$out" "$url"
     else
-        die "curl or wget is required to download alton-relay"
+        die "curl or wget is required to download icebow-relay"
     fi
 }
 
@@ -295,7 +295,7 @@ preflight_named() {
 
     if command -v ss >/dev/null 2>&1; then
         for port in 80 443; do
-            busy="$(ss -tlnp "sport = :$port" 2>/dev/null | awk 'NR>1 && $0 !~ /alton-relay/ {print}' || true)"
+            busy="$(ss -tlnp "sport = :$port" 2>/dev/null | awk 'NR>1 && $0 !~ /icebow-relay/ {print}' || true)"
             if [ -n "$busy" ]; then
                 warn "TCP port $port appears to be in use by another process. Stop it first or re-run with --plain 127.0.0.1:8080 behind your proxy."
             fi
@@ -332,14 +332,14 @@ install_binary() {
     fi
 
     arch="$(detect_arch)"
-    asset="alton-relay-linux-${arch}"
+    asset="icebow-relay-linux-${arch}"
     base_url="https://github.com/${REPO}/releases/download/${VERSION}"
     tmp_dir="$(mktemp -d)"
     trap 'rm -rf "$tmp_dir"' EXIT
 
     say "downloading ${asset} (${VERSION})..."
     if ! download_file "${base_url}/${asset}" "${tmp_dir}/${asset}"; then
-        die "could not download ${base_url}/${asset}. Check that release '${VERSION}' exists on github.com/${REPO}, or pass --bin /path/to/alton-relay."
+        die "could not download ${base_url}/${asset}. Check that release '${VERSION}' exists on github.com/${REPO}, or pass --bin /path/to/icebow-relay."
     fi
 
     if ! download_file "${base_url}/SHA256SUMS" "${tmp_dir}/SHA256SUMS"; then
@@ -391,7 +391,7 @@ chmod 700 "$DATA_DIR"
 if [ -n "$FIXED_TOKEN" ]; then
     (
         umask 077
-        printf 'ALTON_RELAY_TOKEN=%s\n' "$FIXED_TOKEN" > "$ENV_FILE"
+        printf 'ICEBOW_RELAY_TOKEN=%s\n' "$FIXED_TOKEN" > "$ENV_FILE"
     )
     chown root:"$SERVICE_USER" "$ENV_FILE"
     chmod 640 "$ENV_FILE"
@@ -408,7 +408,7 @@ fi
 
 cat > "$SERVICE_FILE" <<EOF
 [Unit]
-Description=Alton Relay Server
+Description=Icebow Relay Server
 After=network-online.target
 Wants=network-online.target
 
@@ -416,7 +416,7 @@ Wants=network-online.target
 Type=simple
 User=${SERVICE_USER}
 Group=${SERVICE_USER}
-Environment=ALTON_RELAY_HOME=${DATA_DIR}
+Environment=ICEBOW_RELAY_HOME=${DATA_DIR}
 EnvironmentFile=-${ENV_FILE}
 ExecStart=${BIN_PATH} ${EXEC_ARGS}
 AmbientCapabilities=CAP_NET_BIND_SERVICE
@@ -438,13 +438,13 @@ chmod 644 "$SERVICE_FILE"
 
 command -v systemctl >/dev/null 2>&1 || die "systemd is required to manage the service"
 systemctl daemon-reload
-systemctl enable alton-relay >/dev/null 2>&1
-systemctl restart alton-relay
+systemctl enable icebow-relay >/dev/null 2>&1
+systemctl restart icebow-relay
 
 sleep 2
-if ! systemctl is-active --quiet alton-relay; then
-    warn "alton-relay failed to stay running. Recent logs:"
-    journalctl -u alton-relay -n 30 --no-pager >&2 || true
+if ! systemctl is-active --quiet icebow-relay; then
+    warn "icebow-relay failed to stay running. Recent logs:"
+    journalctl -u icebow-relay -n 30 --no-pager >&2 || true
     exit 1
 fi
 
@@ -452,9 +452,9 @@ EFFECTIVE_TOKEN=""
 if [ -n "$FIXED_TOKEN" ]; then
     EFFECTIVE_TOKEN="$FIXED_TOKEN"
 elif [ -f "$ENV_FILE" ]; then
-    parsed_token="$(sed -n 's/^[[:space:]]*ALTON_RELAY_TOKEN=//p' "$ENV_FILE" | tail -n 1 | tr -d '\r')"
+    parsed_token="$(sed -n 's/^[[:space:]]*ICEBOW_RELAY_TOKEN=//p' "$ENV_FILE" | tail -n 1 | tr -d '\r')"
     if [ -n "$parsed_token" ]; then
-        is_valid_token "$parsed_token" || die "invalid ALTON_RELAY_TOKEN in $ENV_FILE"
+        is_valid_token "$parsed_token" || die "invalid ICEBOW_RELAY_TOKEN in $ENV_FILE"
         EFFECTIVE_TOKEN="$parsed_token"
     fi
 fi
@@ -462,17 +462,17 @@ fi
 print_relay_address() {
     if command -v runuser >/dev/null 2>&1; then
         if [ -n "$EFFECTIVE_TOKEN" ]; then
-            runuser -u "$SERVICE_USER" -- env ALTON_RELAY_HOME="$DATA_DIR" ALTON_RELAY_TOKEN="$EFFECTIVE_TOKEN" "$BIN_PATH" --print-address "$@"
+            runuser -u "$SERVICE_USER" -- env ICEBOW_RELAY_HOME="$DATA_DIR" ICEBOW_RELAY_TOKEN="$EFFECTIVE_TOKEN" "$BIN_PATH" --print-address "$@"
         else
-            runuser -u "$SERVICE_USER" -- env ALTON_RELAY_HOME="$DATA_DIR" "$BIN_PATH" --print-address "$@"
+            runuser -u "$SERVICE_USER" -- env ICEBOW_RELAY_HOME="$DATA_DIR" "$BIN_PATH" --print-address "$@"
         fi
     elif command -v su >/dev/null 2>&1; then
-        su -s /bin/sh "$SERVICE_USER" -c 'home="$1"; tok="$2"; bin="$3"; shift 3; if [ -n "$tok" ]; then ALTON_RELAY_HOME="$home" ALTON_RELAY_TOKEN="$tok" exec "$bin" --print-address "$@"; else ALTON_RELAY_HOME="$home" exec "$bin" --print-address "$@"; fi' sh "$DATA_DIR" "$EFFECTIVE_TOKEN" "$BIN_PATH" "$@"
+        su -s /bin/sh "$SERVICE_USER" -c 'home="$1"; tok="$2"; bin="$3"; shift 3; if [ -n "$tok" ]; then ICEBOW_RELAY_HOME="$home" ICEBOW_RELAY_TOKEN="$tok" exec "$bin" --print-address "$@"; else ICEBOW_RELAY_HOME="$home" exec "$bin" --print-address "$@"; fi' sh "$DATA_DIR" "$EFFECTIVE_TOKEN" "$BIN_PATH" "$@"
     else
         if [ -n "$EFFECTIVE_TOKEN" ]; then
-            ALTON_RELAY_HOME="$DATA_DIR" ALTON_RELAY_TOKEN="$EFFECTIVE_TOKEN" "$BIN_PATH" --print-address "$@"
+            ICEBOW_RELAY_HOME="$DATA_DIR" ICEBOW_RELAY_TOKEN="$EFFECTIVE_TOKEN" "$BIN_PATH" --print-address "$@"
         else
-            ALTON_RELAY_HOME="$DATA_DIR" "$BIN_PATH" --print-address "$@"
+            ICEBOW_RELAY_HOME="$DATA_DIR" "$BIN_PATH" --print-address "$@"
         fi
     fi
 }
@@ -497,8 +497,8 @@ else
     fi
     printf '\n'
     say "running and enabled on boot."
-    say "paste this address into Alton -> Settings -> Network -> Through a relay of your own:"
+    say "paste this address into Icebow -> Settings -> Network -> Through a relay of your own:"
     printf '\n  %s\n\n' "$RELAY_ADDR"
     say "or run on each host:"
-    printf '  altond relay %s\n\n' "$RELAY_ADDR"
+    printf '  icebowd relay %s\n\n' "$RELAY_ADDR"
 fi

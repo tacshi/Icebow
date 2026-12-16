@@ -135,7 +135,7 @@ fn sizes(screen: &nsh_testing::Screen) -> Vec<String> {
 fn on_a_computer_a_shell_starts_at_the_size_its_pane_shows_it_at() -> Result<(), String> {
     use std::sync::{Arc, Mutex};
 
-    use alton_client::{Client, Host, Link, Update};
+    use icebow_client::{Client, Host, Link, Update};
 
     let bench = Bench::new("sized");
     let _host = bench.host(5);
@@ -442,7 +442,7 @@ fn on_a_phone_the_terminal_shows_the_key_bar_and_sends_modifiers_arrows_and_symb
 fn on_a_phone_the_terminal_keeps_the_latest_line_above_the_keyboard_and_scrolls_to_it_on_input() -> Result<(), String> {
     let bench = Bench::new("phone-terminal-keyboard");
     let _host = bench.host(5);
-    let mut config = EngineConfig::new(Root::of::<alton::App>().links_json(include_str!("../../../nsh.json")));
+    let mut config = EngineConfig::new(Root::of::<icebow::App>().links_json(include_str!("../../../nsh.json")));
     config.viewport = Size::new(Points(393.0), Points(852.0));
     config.environment.os = nsh_core::platform::Os::Ios;
     config.environment.idiom = nsh_core::platform::Idiom::Phone;
@@ -551,7 +551,7 @@ fn on_a_phone_dismissing_the_keyboard_does_not_reclaim_terminal_focus_on_resize(
 fn on_a_phone_dismissing_the_keyboard_keeps_short_terminal_output_anchored_at_the_top() -> Result<(), String> {
     let bench = Bench::new("phone-term-top-anchor");
     let _host = bench.host(5);
-    let mut config = EngineConfig::new(Root::of::<alton::App>().links_json(include_str!("../../../nsh.json")));
+    let mut config = EngineConfig::new(Root::of::<icebow::App>().links_json(include_str!("../../../nsh.json")));
     config.viewport = Size::new(Points(393.0), Points(852.0));
     config.environment.os = nsh_core::platform::Os::Ios;
     config.environment.idiom = nsh_core::platform::Idiom::Phone;
@@ -599,7 +599,7 @@ fn switching_terminal_computers_keeps_each_hosts_terminal_mounted_without_unmoun
     std::fs::create_dir_all(&home_b).unwrap();
     std::fs::write(home_b.join("prefs"), "welcomed=role,agents,history,permissions,phone\n").unwrap();
 
-    let host_a = altond::start(Config {
+    let host_a = icebowd::start(Config {
         home: bench_a.home.clone(),
         pace: Duration::from_millis(5),
         agent: None,
@@ -607,10 +607,10 @@ fn switching_terminal_computers_keeps_each_hosts_terminal_mounted_without_unmoun
         editors: Vec::new(),
         tool: None,
         link: true,
-        relays: Some(alton_link::Relays::Off),
+        relays: Some(icebow_link::Relays::Off),
     })
     .unwrap();
-    let host_b = altond::start(Config {
+    let host_b = icebowd::start(Config {
         home: home_b.clone(),
         pace: Duration::from_millis(5),
         agent: None,
@@ -618,23 +618,23 @@ fn switching_terminal_computers_keeps_each_hosts_terminal_mounted_without_unmoun
         editors: Vec::new(),
         tool: None,
         link: true,
-        relays: Some(alton_link::Relays::Off),
+        relays: Some(icebow_link::Relays::Off),
     })
     .unwrap();
 
-    let wait_call = |home: &std::path::Path, call: alton_proto::Call| {
+    let wait_call = |home: &std::path::Path, call: icebow_proto::Call| {
         let deadline = std::time::Instant::now() + Duration::from_secs(5);
         loop {
-            match alton_client::ask_once(home, call.clone()) {
+            match icebow_client::ask_once(home, call.clone()) {
                 Ok(v) => return v,
                 Err(_) if std::time::Instant::now() < deadline => std::thread::sleep(Duration::from_millis(20)),
                 Err(why) => panic!("host call failed: {why}"),
             }
         }
     };
-    wait_call(&bench_a.home, alton_proto::Call::Set { key: "name".into(), value: "AlphaMac".into() });
-    wait_call(&home_b, alton_proto::Call::Set { key: "name".into(), value: "BetaPC".into() });
-    let pair = wait_call(&home_b, alton_proto::Call::Invite {});
+    wait_call(&bench_a.home, icebow_proto::Call::Set { key: "name".into(), value: "AlphaMac".into() });
+    wait_call(&home_b, icebow_proto::Call::Set { key: "name".into(), value: "BetaPC".into() });
+    let pair = wait_call(&home_b, icebow_proto::Call::Invite {});
     let code: String = pair
         .get("code")
         .and_then(|v| v.as_str())

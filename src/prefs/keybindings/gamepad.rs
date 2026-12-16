@@ -191,7 +191,7 @@ pub(crate) fn start() -> Option<UnboundedReceiver<GamepadEvent>> {
     #[cfg(any(target_os = "windows", target_os = "macos", target_os = "linux"))]
     {
         let (tx, rx) = unbounded_channel();
-        let builder = std::thread::Builder::new().name("alton-gamepad".to_owned());
+        let builder = std::thread::Builder::new().name("icebow-gamepad".to_owned());
         let spawned = builder.spawn(move || {
             let mut backend = platform::Backend::new();
             let mut tracker = PadTracker::default();

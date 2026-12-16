@@ -145,8 +145,8 @@ fn a_tile_whose_session_stops_goes_and_the_one_after_it_glides_into_its_place() 
     let first = corner_of_tile(app.screen(), "Read it slowly");
     assert!(first.is_some() && first < corner_of_tile(app.screen(), "Make a plan and go slow"));
     let glided = glides(&mut app);
-    let stop = alton_proto::Call::Stop { session: alton_proto::SessionId("w2".into()) };
-    alton_client::ask_once(&bench.home, stop)?;
+    let stop = icebow_proto::Call::Stop { session: icebow_proto::SessionId("w2".into()) };
+    icebow_client::ask_once(&bench.home, stop)?;
     app.wait_for_gone(&tile("Read it slowly"), Duration::from_secs(10))?;
     app.wait_until("the tile left to take the first place", GONE, |screen| {
         corner_of_tile(screen, "Make a plan and go slow") == first

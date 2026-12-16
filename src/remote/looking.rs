@@ -1,6 +1,6 @@
 use std::time::Duration;
 
-use alton_proto::{Area, Call, MouseButton, Picture, PointerPhase};
+use icebow_proto::{Area, Call, MouseButton, Picture, PointerPhase};
 use nsh_core::prelude::*;
 
 const WHOLE: u32 = 1600;
@@ -412,7 +412,7 @@ fn around(area: Area) -> Area {
 
 #[cfg(test)]
 mod tests {
-    use alton_proto::{Bytes, Display, Prompt};
+    use icebow_proto::{Bytes, Display, Prompt};
 
     use super::*;
 

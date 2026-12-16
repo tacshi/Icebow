@@ -1,6 +1,6 @@
 {
-  "name": "Alton",
-  "id": "app.capyvibe.alton",
+  "name": "Icebow",
+  "id": "dev.icebow.app",
   "version": "0.1.0",
   "build": 1,
   "icon": "src/presence/app_icon/midnight-square.png",
@@ -9,7 +9,7 @@
   "rust": ".",
   "root": "App",
   "schemes": [
-    "alton1"
+    "icebow1"
   ],
   "android": {
     "permissions": [
@@ -22,14 +22,14 @@
       "NSAppTransportSecurity": {
         "NSAllowsLocalNetworking": true
       },
-      "NSLocalNetworkUsageDescription": "Alton finds the computer you pair with on your network, and reaches it there.",
+      "NSLocalNetworkUsageDescription": "Icebow finds the computer you pair with on your network, and reaches it there.",
       "NSBonjourServices": [
-        "_alton._udp"
+        "_icebow._udp"
       ],
-      "NSCameraUsageDescription": "Alton reads the pairing code your host shows.",
-      "NSFaceIDUsageDescription": "Alton unlocks your computer with the password you kept here, once Face ID knows it is you.",
-      "NSMicrophoneUsageDescription": "Alton listens while you dictate into the Line.",
-      "NSSpeechRecognitionUsageDescription": "Alton turns your speech into text in the Line."
+      "NSCameraUsageDescription": "Icebow reads the pairing code your host shows.",
+      "NSFaceIDUsageDescription": "Icebow unlocks your computer with the password you kept here, once Face ID knows it is you.",
+      "NSMicrophoneUsageDescription": "Icebow listens while you dictate into the Line.",
+      "NSSpeechRecognitionUsageDescription": "Icebow turns your speech into text in the Line."
     }
   }
 }

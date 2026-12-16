@@ -93,7 +93,7 @@ impl Host {
                 .map(|o| o.canvas.clone())
         });
         if let Some(slug) = canvas_slug {
-            self.queue_canvas_open(CanvasKey::new(alton_proto::CanvasScope::Host, plugin_id.to_owned(), slug));
+            self.queue_canvas_open(CanvasKey::new(icebow_proto::CanvasScope::Host, plugin_id.to_owned(), slug));
         }
     }
 
@@ -138,7 +138,7 @@ impl Host {
     }
 
     pub(crate) fn host_id(&self) -> Option<HostId> {
-        alton_link::host_of(self.place().home())
+        icebow_link::host_of(self.place().home())
     }
 
     pub(crate) fn computers(&self) -> Vec<Computer> {
@@ -418,7 +418,7 @@ impl Host {
         let key = if cut { "x" } else { "c" };
         self.send_screen_input([Call::Hotkey {
             key: key.to_owned(),
-            modifiers: alton_proto::KeyModifiers { primary: true, ..Default::default() },
+            modifiers: icebow_proto::KeyModifiers { primary: true, ..Default::default() },
         }]);
         let host = *self;
         self.task(async move {
@@ -659,7 +659,7 @@ impl Host {
     }
 
     async fn pick_and_add_folders(self) {
-        let dialog = OpenDialog::folders().title("Add a folder to Alton").button_label("Add");
+        let dialog = OpenDialog::folders().title("Add a folder to Icebow").button_label("Add");
         match pick_paths(dialog).await {
             Ok(Some(folders)) => {
                 for folder in folders {
@@ -970,7 +970,7 @@ impl Host {
     fn partition_pointed(
         pointed: Vec<Pointed>,
         home: &std::path::Path,
-    ) -> (Vec<SessionId>, Vec<(alton_client::Host, SessionId, String)>) {
+    ) -> (Vec<SessionId>, Vec<(icebow_client::Host, SessionId, String)>) {
         let (here, there): (Vec<Pointed>, Vec<Pointed>) = pointed.into_iter().partition(|at| at.home == home);
         let mentions = here.into_iter().map(|at| at.session).collect();
         let remote = there.into_iter().map(|at| (at.host, at.session, at.on.to_string())).collect();
@@ -979,13 +979,13 @@ impl Host {
 
     fn fetch_remote_send_inputs(
         crosses: bool,
-        address: &alton_client::Host,
+        address: &icebow_client::Host,
         files: &[PathBuf],
-        there: &[(alton_client::Host, SessionId, String)],
+        there: &[(icebow_client::Host, SessionId, String)],
     ) -> Result<(Vec<String>, Vec<Brought>), String> {
-        let files = if crosses { alton_client::attach(address, files)? } else { where_they_are(files) };
-        let told = |(other, session, on): &(alton_client::Host, SessionId, String)| {
-            let (title, text) = alton_client::describe(other, session)?;
+        let files = if crosses { icebow_client::attach(address, files)? } else { where_they_are(files) };
+        let told = |(other, session, on): &(icebow_client::Host, SessionId, String)| {
+            let (title, text) = icebow_client::describe(other, session)?;
             Ok(Brought { title, on: on.clone(), text })
         };
         let brought = there.iter().map(told).collect::<Result<Vec<_>, String>>()?;
@@ -1294,7 +1294,7 @@ impl Host {
         self.now_ms.get()
     }
 
-    pub(crate) fn asker(&self) -> alton_client::Asker {
+    pub(crate) fn asker(&self) -> icebow_client::Asker {
         self.client.with(|client| client.asker())
     }
 
@@ -1353,7 +1353,7 @@ impl Host {
         Some(items)
     }
 
-    pub(crate) fn plugin_update_preview(&self) -> Option<alton_proto::PluginUpdatePreview> {
+    pub(crate) fn plugin_update_preview(&self) -> Option<icebow_proto::PluginUpdatePreview> {
         self.plugin_update_preview.get()
     }
 
@@ -1376,7 +1376,7 @@ impl Host {
 
 fn prediction_for(open: &SessionSummary) -> Option<SharedString> {
     if open.pr_watch.as_ref().and_then(|watch| watch.pending_offer.as_ref()).is_some_and(|offer| {
-        !matches!(offer, alton_proto::PrOffer::ResolveConflicts { .. } | alton_proto::PrOffer::Unknown)
+        !matches!(offer, icebow_proto::PrOffer::ResolveConflicts { .. } | icebow_proto::PrOffer::Unknown)
     }) {
         return None;
     }
@@ -1385,7 +1385,7 @@ fn prediction_for(open: &SessionSummary) -> Option<SharedString> {
 
 #[cfg(test)]
 mod tests {
-    use alton_proto::{PrOffer, PrWatchState, SessionId, SessionState, SessionSummary};
+    use icebow_proto::{PrOffer, PrWatchState, SessionId, SessionState, SessionSummary};
 
     use super::prediction_for;
 

@@ -2,9 +2,9 @@
 
 use std::cell::RefCell;
 
-use alton_proto::KeepAwake;
 use block2::RcBlock;
 use dispatch2::DispatchQueue;
+use icebow_proto::KeepAwake;
 use objc2::{
     DefinedClass, MainThreadMarker, MainThreadOnly, define_class, msg_send,
     rc::Retained,
@@ -27,7 +27,7 @@ struct TargetIvars {
 define_class!(
     #[unsafe(super(NSObject))]
     #[thread_kind = MainThreadOnly]
-    #[name = "AltonTrayTarget"]
+    #[name = "IcebowTrayTarget"]
     #[ivars = TargetIvars]
     struct TrayTarget;
 
@@ -238,7 +238,7 @@ fn build_menu(mtm: MainThreadMarker, target: &TrayTarget, state: &TrayState) -> 
 
     // 5. Core app actions
     menu.addItem(&NSMenuItem::separatorItem(mtm));
-    menu.addItem(&action_item(mtm, target, &mut actions, "Open Alton", TrayAction::OpenApp));
+    menu.addItem(&action_item(mtm, target, &mut actions, "Open Icebow", TrayAction::OpenApp));
     menu.addItem(&action_item(mtm, target, &mut actions, "New session\u{2026}", TrayAction::NewSession));
     menu.addItem(&action_item(
         mtm,
@@ -248,7 +248,7 @@ fn build_menu(mtm: MainThreadMarker, target: &TrayTarget, state: &TrayState) -> 
         TrayAction::OpenSettings { section: None },
     ));
     menu.addItem(&NSMenuItem::separatorItem(mtm));
-    menu.addItem(&action_item(mtm, target, &mut actions, "Quit Alton", TrayAction::Quit));
+    menu.addItem(&action_item(mtm, target, &mut actions, "Quit Icebow", TrayAction::Quit));
 
     target.set_actions(actions);
     menu

@@ -5,10 +5,10 @@ use nsh_core::{
     prelude::*,
 };
 
-/// On an iPhone or an iPad Alton takes iOS's own colours: its whites, blacks
+/// On an iPhone or an iPad Icebow takes iOS's own colours: its whites, blacks
 /// and greys, controls in the colour of the text, orange only for what
 /// waits for the person, green for what succeeded or was added, and red for
-/// what failed or destroys; and iOS's own font. The Mac keeps Alton's theme,
+/// what failed or destroys; and iOS's own font. The Mac keeps Icebow's theme,
 /// and a project's mark wears the same hue on every device. Values as iOS
 /// draws them, light then dark.
 const IOS: [(&str, u32, u32); 40] = [

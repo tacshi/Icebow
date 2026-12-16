@@ -4,7 +4,7 @@ source "$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/common.sh"
 
 show_help() {
   cat <<'HELP'
-Builds Alton for the iOS simulator, with its alternate icons (scripts/ios-icons.sh), its notice
+Builds Icebow for the iOS simulator, with its alternate icons (scripts/ios-icons.sh), its notice
 extension (scripts/ios-notices.sh) and its quota widgets (scripts/ios-widgets.sh), installs it
 there and opens it.
 

@@ -1,4 +1,4 @@
-use alton_proto::{ProgramStatus, TerminalId};
+use icebow_proto::{ProgramStatus, TerminalId};
 use nsh_base::TerminalEvent;
 
 use super::*;
@@ -34,7 +34,7 @@ fn a_tab_is_named_by_its_folder_and_says_how_many_panes_more_and_when_it_ended()
     assert_eq!(tab_title(Some(&long), 1), "cargo test --workspace --al\u{2026}");
     assert_eq!(tab_title(Some(&run("cd app\nnpm test", None)), 1), "cd app\u{2026}");
     let dev = Shell {
-        dev_server: Some(alton_proto::DevServer { name: Some("web".into()), port: Some(5173), url: None }),
+        dev_server: Some(icebow_proto::DevServer { name: Some("web".into()), port: Some(5173), url: None }),
         command: Some("npm run dev".into()),
         ..shell("/Users/ada/storefront", None)
     };
@@ -44,19 +44,19 @@ fn a_tab_is_named_by_its_folder_and_says_how_many_panes_more_and_when_it_ended()
 #[test]
 fn multiple_tabs_in_the_same_folder_get_distinct_labels_while_custom_labels_stick() {
     let entries = vec![
-        (None, "Alton".into(), 1, false),
-        (None, "Alton".into(), 2, false),
-        (Some("Server".into()), "Alton".into(), 1, false),
+        (None, "Icebow".into(), 1, false),
+        (None, "Icebow".into(), 2, false),
+        (Some("Server".into()), "Icebow".into(), 1, false),
         (None, "Leaflet".into(), 1, true),
     ];
-    assert_eq!(disambiguate_titles(&entries), vec!["Alton 1", "Alton 2 +1", "Server", "Leaflet (ended)"]);
+    assert_eq!(disambiguate_titles(&entries), vec!["Icebow 1", "Icebow 2 +1", "Server", "Leaflet (ended)"]);
 }
 
 #[test]
 fn surface_badge_reflects_highest_osc7501_program_status() {
     let with_status = |state: Option<&str>| Shell {
         program_status: state.map(|s| ProgramStatus { state: s.into(), kind: None, detail: None }),
-        ..shell("/Users/ada/Alton", None)
+        ..shell("/Users/ada/Icebow", None)
     };
     assert_eq!(surface_badge_for(&[]), None);
     assert_eq!(surface_badge_for(&[with_status(None)]), Some(SurfaceBadge::Count(1)));
@@ -184,7 +184,7 @@ fn terminal_screen_command_click_opens_links_on_apple_and_ctrl_click_on_windows(
 
 #[test]
 fn waiting_tab_name_and_state_reflect_connectivity_and_fallback() {
-    use alton_client::Link;
+    use icebow_client::Link;
 
     let pc = SharedString::from("Studio PC");
     assert_eq!(waiting_tab_name(&Link::Connected, false, false, false), "Starting\u{2026}");
@@ -208,7 +208,7 @@ fn waiting_tab_name_and_state_reflect_connectivity_and_fallback() {
         waiting_state(&Link::Unreachable, true, &pc, false, None, None),
         PaneWaitingState::Offline {
             title: "Studio PC is offline".into(),
-            detail: "Check that Studio PC is awake and running Alton.".into(),
+            detail: "Check that Studio PC is awake and running Icebow.".into(),
         }
     );
     assert_eq!(waiting_tab_name(&Link::Lost("Connection timed out.".into()), false, false, false), "Offline");
@@ -228,7 +228,7 @@ fn waiting_tab_name_and_state_reflect_connectivity_and_fallback() {
     assert_eq!(waiting_tab_name(&Link::NoHost, false, false, false), "Not running");
     assert_eq!(
         waiting_state(&Link::NoHost, false, &pc, false, Some("Port busy.".into()), None),
-        PaneWaitingState::HostDown { title: "Alton\u{2019}s host is not running".into(), detail: "Port busy.".into() }
+        PaneWaitingState::HostDown { title: "Icebow\u{2019}s host is not running".into(), detail: "Port busy.".into() }
     );
     assert_eq!(waiting_tab_name(&Link::Lost("gone".into()), true, true, true), "Unavailable");
     assert_eq!(
@@ -238,9 +238,9 @@ fn waiting_tab_name_and_state_reflect_connectivity_and_fallback() {
 }
 
 #[test]
-fn terminal_shows_remote_offline_state_and_local_fallback_pty_when_altond_fails()
+fn terminal_shows_remote_offline_state_and_local_fallback_pty_when_icebowd_fails()
 -> Result<(), Box<dyn std::error::Error>> {
-    use alton_client::{Link, Update};
+    use icebow_client::{Link, Update};
     use nsh_core::platform::Os;
     use nsh_engine::{EngineConfig, Root};
     use nsh_testing::Headless;
@@ -249,7 +249,7 @@ fn terminal_shows_remote_offline_state_and_local_fallback_pty_when_altond_fails(
     fn TerminalFallbackBench() -> impl IntoElement {
         emulators();
         nsh_core::element::desktop::window().id("main").open(true).content(|| {
-            let root = std::env::temp_dir().join(format!("alton-term-fallback-{}", std::process::id()));
+            let root = std::env::temp_dir().join(format!("icebow-term-fallback-{}", std::process::id()));
             let mac_home = root.join("mac");
             let pc_home = root.join("pc");
             let _ = std::fs::remove_dir_all(&root);
@@ -301,7 +301,7 @@ fn terminal_shows_remote_offline_state_and_local_fallback_pty_when_altond_fails(
                 .child(
                     nsh_base::button()
                         .test_id("btn-send-local-echo")
-                        .on_press(move || mac.shells().send_to_focused("echo alton-fallback-live\n"))
+                        .on_press(move || mac.shells().send_to_focused("echo icebow-fallback-live\n"))
                         .child(text("send-local-echo")),
                 )
                 .child(
@@ -312,7 +312,7 @@ fn terminal_shows_remote_offline_state_and_local_fallback_pty_when_altond_fails(
                             mac.hear_for_test(Update::Terminals(vec![Shell {
                                 id: TerminalId("t1".into()),
                                 title: "zsh".into(),
-                                folder: "/tmp/alton-remote".into(),
+                                folder: "/tmp/icebow-remote".into(),
                                 session: None,
                                 ended: None,
                                 cols: 80,
@@ -371,7 +371,7 @@ fn terminal_shows_remote_offline_state_and_local_fallback_pty_when_altond_fails(
     app.wait_for("text:Cannot reach Studio PC")?;
     app.wait_for("text:Network dropped.")?;
 
-    // 4. Switching to This Mac while altond is Lost spawns a live local fallback PTY.
+    // 4. Switching to This Mac while icebowd is Lost spawns a live local fallback PTY.
     app.press("id:btn-switch-mac")?;
     app.wait_for("id:terminal-local-fallback-bar")?;
     app.wait_for("text:Local")?;
@@ -379,12 +379,12 @@ fn terminal_shows_remote_offline_state_and_local_fallback_pty_when_altond_fails(
 
     // 5. Typing into the local fallback PTY executes and renders output.
     app.press("id:btn-send-local-echo")?;
-    app.wait_for("text:/alton-fallback-live/")?;
+    app.wait_for("text:/icebow-fallback-live/")?;
 
-    // 6. When altond reconnects, the offline strip disappears while the local tab stays alive
-    //    alongside the reconnected altond tab.
+    // 6. When icebowd reconnects, the offline strip disappears while the local tab stays alive
+    //    alongside the reconnected icebowd tab.
     app.press("id:btn-reconnect-mac")?;
-    app.wait_for("text:alton-remote")?;
+    app.wait_for("text:icebow-remote")?;
     assert_eq!(app.screen().count("id:terminal-local-fallback-bar")?, 0);
     assert!(app.screen().count("text:Local")? >= 1, "local fallback tab pill should remain visible");
     Ok(())
@@ -393,7 +393,7 @@ fn terminal_shows_remote_offline_state_and_local_fallback_pty_when_altond_fails(
 #[test]
 fn desktop_terminal_aligns_with_rex_border_gap_pane_header_and_floating_panes() -> Result<(), Box<dyn std::error::Error>>
 {
-    use alton_client::{Link, Update};
+    use icebow_client::{Link, Update};
     use nsh_core::platform::Os;
     use nsh_engine::{EngineConfig, Root};
     use nsh_testing::Headless;
@@ -402,7 +402,7 @@ fn desktop_terminal_aligns_with_rex_border_gap_pane_header_and_floating_panes() 
     fn TerminalRexParityBench() -> impl IntoElement {
         emulators();
         nsh_core::element::desktop::window().id("main").open(true).content(|| {
-            let root = std::env::temp_dir().join(format!("alton-term-rex-parity-{}", std::process::id()));
+            let root = std::env::temp_dir().join(format!("icebow-term-rex-parity-{}", std::process::id()));
             let mac_home = root.join("mac");
             let _ = std::fs::remove_dir_all(&root);
             let _ = std::fs::create_dir_all(&mac_home);
@@ -414,7 +414,7 @@ fn desktop_terminal_aligns_with_rex_border_gap_pane_header_and_floating_panes() 
             mac.hear_for_test(Update::Terminals(vec![Shell {
                 id: TerminalId("t1".into()),
                 title: "zsh".into(),
-                folder: "/tmp/alton-work".into(),
+                folder: "/tmp/icebow-work".into(),
                 session: None,
                 ended: None,
                 cols: 80,

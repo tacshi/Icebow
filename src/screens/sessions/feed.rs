@@ -3,7 +3,7 @@
 
 use std::rc::Rc;
 
-use alton_proto::{Call, CiState, SessionId, SessionState, SessionSummary, SidecarAccess, StallWarning};
+use icebow_proto::{Call, CiState, SessionId, SessionState, SessionSummary, SidecarAccess, StallWarning};
 use nsh_core::{keymap::Modifiers, prelude::*};
 
 use super::super::{
@@ -39,7 +39,7 @@ fn request_place(desk: Desk, host: Host, projects: &[String]) -> SharedString {
     format!("On {computer}, in {folders}").into()
 }
 
-fn pushed_line(ci: &alton_proto::Ci) -> SharedString {
+fn pushed_line(ci: &icebow_proto::Ci) -> SharedString {
     let short: String = ci.commit.chars().take(7).collect();
     if ci.branch.is_empty() {
         format!("Pushed {short}").into()
@@ -52,12 +52,12 @@ fn pushed_line(ci: &alton_proto::Ci) -> SharedString {
 /// configured `failover_order` first (when set), then healthy/unlimited quota over low quota,
 /// confirmed signed-in over unknown, higher remaining % first, preserving the host's order on ties.
 pub(super) fn fallback_agents(
-    agents: &[alton_proto::AgentOffer],
+    agents: &[icebow_proto::AgentOffer],
     current_name: &str,
     paused_agent: &str,
     failover_order: &[String],
-) -> Vec<alton_proto::AgentOffer> {
-    let mut ranked: Vec<(usize, alton_proto::AgentOffer)> = agents
+) -> Vec<icebow_proto::AgentOffer> {
+    let mut ranked: Vec<(usize, icebow_proto::AgentOffer)> = agents
         .iter()
         .enumerate()
         .filter(|(_, agent)| {
@@ -91,7 +91,7 @@ pub(super) enum StoppedResumeKind {
     Primary,
     /// Deliberately stopped by the user (`"Stopped by you."`) — quieter default Resume action.
     Quiet,
-    /// Stopped by itself, and Alton retries it shortly: retry now, or call the retry off.
+    /// Stopped by itself, and Icebow retries it shortly: retry now, or call the retry off.
     Retrying,
 }
 
@@ -120,7 +120,7 @@ fn sentence(words: &str) -> String {
 }
 
 /// What a stopped session's strip says: why it stopped and, for a turn that stopped by itself,
-/// when Alton retries it or that its retries did not help.
+/// when Icebow retries it or that its retries did not help.
 pub(super) fn stopped_line(session: &SessionSummary, now_ms: f64) -> String {
     let Some(recovery) = session.recovery.as_ref().filter(|_| session.state == SessionState::Stopped) else {
         return session.says.trim().to_owned();
@@ -133,7 +133,7 @@ pub(super) fn stopped_line(session: &SessionSummary, now_ms: f64) -> String {
         } else {
             format!("in {}", timeline::resets_in(now_ms, recovery.retry_ms))
         };
-        return format!("{why} Alton retries {when} ({} of {}).", recovery.attempts + 1, recovery.limit);
+        return format!("{why} Icebow retries {when} ({} of {}).", recovery.attempts + 1, recovery.limit);
     }
     if !recovery.given_up {
         return session.says.trim().to_owned();
@@ -154,9 +154,9 @@ pub(super) fn stall_warning_copy(warn: &StallWarning, now_ms: f64) -> (String, S
     let retry_in = if warn.retry_at_ms > 0 {
         let left_ms = warn.retry_at_ms as f64 - now_ms;
         if left_ms <= 60_000.0 {
-            Some("Alton retries in a moment.".to_owned())
+            Some("Icebow retries in a moment.".to_owned())
         } else {
-            Some(format!("Alton retries in {}.", timeline::resets_in(now_ms, warn.retry_at_ms)))
+            Some(format!("Icebow retries in {}.", timeline::resets_in(now_ms, warn.retry_at_ms)))
         }
     } else {
         None
@@ -186,7 +186,7 @@ pub(super) fn gave_up_failover_note(agent: &str, primary_name: &str, count: usiz
 }
 
 pub(super) fn paused_failover_note(
-    paused: &alton_proto::Paused,
+    paused: &icebow_proto::Paused,
     now_ms: f64,
     primary_name: &str,
     count: usize,
@@ -225,7 +225,7 @@ impl Known {
 
     /// Resolves `id` (with optional explicit computer `on`) in this view's host context, returning
     /// the matched host, its session summary, and whether that host differs from the words' own.
-    fn resolve(&self, id: &str, on: Option<&str>) -> Option<(Host, alton_proto::SessionSummary, bool)> {
+    fn resolve(&self, id: &str, on: Option<&str>) -> Option<(Host, icebow_proto::SessionSummary, bool)> {
         let own = match &self.said_in {
             Some((host, _)) => *host,
             None => self.desk.current(),
@@ -460,7 +460,7 @@ fn opened_feed_live(
                     })
                     .nav_focus_ring_scoped_when(NavZone::Session, 10, 20, false, || true, move || do_watch_nav()),
             );
-            let what = "Alton asks GitHub how its checks went, says if they fail, and offers to fix them.";
+            let what = "Icebow asks GitHub how its checks went, says if they fail, and offers to fix them.";
             offer_card("Watch the CI of this push?", pushed, what, watch, move || {
                 let _ = do_ignore();
             })
@@ -501,7 +501,7 @@ fn opened_feed_live(
                     })
                     .nav_focus_ring_scoped_when(NavZone::Session, 10, 20, false, || true, move || do_open_nav()),
             );
-            let what = "The agent writes it. Alton follows its checks, and settles this session once it is merged.";
+            let what = "The agent writes it. Icebow follows its checks, and settles this session once it is merged.";
             offer_card("Open a pull request for this branch?", pushed, what, open, move || {
                 let _ = do_ignore();
             })
@@ -897,7 +897,7 @@ fn opened_feed_live(
             let Some(role) = untracked(of).role else {
                 return;
             };
-            desk.ask_about(&host, &role.parent, alton_proto::Quote::sidecar(&role.handle, trimmed));
+            desk.ask_about(&host, &role.parent, icebow_proto::Quote::sidecar(&role.handle, trimmed));
             field.focus();
             if !panes() {
                 desk.stage().close();
@@ -938,7 +938,7 @@ fn opened_feed_live(
                     return;
                 }
                 if let Going::Canvas { producer, id: canvas_id } = going {
-                    let scope = alton_proto::CanvasScope::Session { session: id() };
+                    let scope = icebow_proto::CanvasScope::Session { session: id() };
                     desk.stage().open(SurfaceId::canvas_scoped(&scope, producer.as_ref(), canvas_id.as_ref()));
                     return;
                 }
@@ -946,7 +946,7 @@ fn opened_feed_live(
                     && !open_canvas.is_empty()
                 {
                     desk.stage().open(SurfaceId::canvas_scoped(
-                        &alton_proto::CanvasScope::Host,
+                        &icebow_proto::CanvasScope::Host,
                         plugin.as_ref(),
                         open_canvas.as_ref(),
                     ));

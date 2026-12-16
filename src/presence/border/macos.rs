@@ -29,7 +29,7 @@ struct ViewIvars {
 define_class!(
     #[unsafe(super(NSView))]
     #[thread_kind = MainThreadOnly]
-    #[name = "AltonBorderGlowView"]
+    #[name = "IcebowBorderGlowView"]
     #[ivars = ViewIvars]
     struct BorderGlowView;
 

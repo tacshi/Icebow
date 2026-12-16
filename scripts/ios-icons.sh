@@ -21,7 +21,7 @@ for icon in frost glacier obsidian; do
   "$buddy" -c "Add :CFBundleIcons~ipad:CFBundleAlternateIcons:$icon:CFBundleIconFiles:2 string ${icon}83.5x83.5" "$plist"
 done
 
-if [[ "${ALTON_IOS_SKIP_APP_SIGN:-}" != 1 ]]; then
+if [[ "${ICEBOW_IOS_SKIP_APP_SIGN:-}" != 1 ]]; then
   codesign --force --sign "$identity" --preserve-metadata=identifier,entitlements,flags "$app"
 fi
 

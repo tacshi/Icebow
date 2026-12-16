@@ -119,7 +119,7 @@ impl<'de> Deserialize<'de> for Preset {
     }
 }
 
-/// Every bindable button or shortcut action in Alton.
+/// Every bindable button or shortcut action in Icebow.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub(crate) enum ActionId {
     // Card actions
@@ -444,9 +444,9 @@ impl ActionId {
             Self::NavDismiss => "Close overlays, exit full-screen Stage, or blur the composer.",
             Self::NavPaletteCommands => "Open the command palette.",
             Self::NavPaletteSessions => "Open the quick session switcher.",
-            Self::NavSettings => "Open Alton Settings.",
+            Self::NavSettings => "Open Icebow Settings.",
             Self::NavGitHub => "Browse pull requests and issues.",
-            Self::NavRex => "Switch between Alton and Rex tabs in the sidebar, or jump to a blocked pane.",
+            Self::NavRex => "Switch between Icebow and Rex tabs in the sidebar, or jump to a blocked pane.",
             Self::NavGuide => "Show or hide the on-screen button cheat sheet.",
             Self::NavCycleMode => "Toggle spatial Navigate mode for browsing sessions and controls.",
             Self::NavStageMode => "Toggle Stage mode for scrolling and switching tabs in Right Stage.",

@@ -1,6 +1,6 @@
 use std::collections::HashMap;
 
-use alton_proto::{SessionId, Shell, TerminalId};
+use icebow_proto::{SessionId, Shell, TerminalId};
 
 pub(crate) use crate::ui::pane_stage::PaneDropZone as DropZone;
 use crate::ui::pane_stage::{FLOAT_MIN_SHARE, PaneDropPreview, hit_test_rect_drop_zone};

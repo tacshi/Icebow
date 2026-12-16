@@ -1,0 +1,301 @@
+use std::{
+    io::Read,
+    path::{Path, PathBuf},
+    sync::{
+        Arc,
+        atomic::{AtomicBool, Ordering},
+    },
+    time::{Duration, Instant},
+};
+
+use icebow_link::DialError;
+use icebow_proto::{
+    Answer, Bytes, Call, Described, Feature, Frame, Hello, HostId, HostSettings, Reader, SessionId, agree,
+    try_encode_wire,
+};
+use serde_json::Value;
+
+use crate::client::{Host, VERSIONS, next};
+
+const PART: usize = 256 * 1024;
+const ONCE_HELLO_TIMEOUT: Duration = Duration::from_secs(15);
+const ONCE_CALL_TIMEOUT: Duration = Duration::from_secs(120);
+
+struct ReadDeadlineGuard {
+    done: Arc<AtomicBool>,
+}
+
+impl ReadDeadlineGuard {
+    fn arm(hang_up: Arc<dyn Fn() + Send + Sync>, timeout: Duration) -> Self {
+        let done = Arc::new(AtomicBool::new(false));
+        let done_bg = done.clone();
+        std::thread::spawn(move || {
+            let deadline = Instant::now() + timeout;
+            while Instant::now() < deadline {
+                if done_bg.load(Ordering::Acquire) {
+                    return;
+                }
+                std::thread::sleep(Duration::from_millis(100));
+            }
+            if !done_bg.load(Ordering::Acquire) {
+                hang_up();
+            }
+        });
+        Self { done }
+    }
+}
+
+impl Drop for ReadDeadlineGuard {
+    fn drop(&mut self) {
+        self.done.store(true, Ordering::Release);
+    }
+}
+
+struct Asking {
+    line: icebow_link::Line,
+    hang_up: Arc<dyn Fn() + Send + Sync>,
+    reader: Reader,
+    asked: u64,
+    linked_home: Option<(PathBuf, HostId)>,
+    compress: bool,
+    light_errand: bool,
+}
+
+impl Drop for Asking {
+    fn drop(&mut self) {
+        (self.hang_up)();
+    }
+}
+
+impl Asking {
+    fn open(host: &Host) -> Result<Self, String> {
+        Self::open_with_timeout(host, ONCE_HELLO_TIMEOUT)
+    }
+
+    fn open_with_timeout(host: &Host, hello_timeout: Duration) -> Result<Self, String> {
+        let gone = |_| "The connection to the host was lost.".to_owned();
+        let (mut line, linked_home) = match host {
+            Host::Here(home) => (
+                icebow_link::reach_locally(home)
+                    .map_err(|_| "Icebow\u{2019}s host is not running on this computer.".to_owned())?,
+                None,
+            ),
+            Host::Linked { home, .. } => {
+                let target = icebow_link::host_of(home).map(|id| (home.clone(), id));
+                let line = match icebow_link::dial_via_local_daemon(home) {
+                    Some(bridged) => bridged,
+                    None => icebow_link::dial(home).map_err(|why| match why {
+                        DialError::Unpaired => "This device is not paired with that computer.".to_owned(),
+                        DialError::Device(why) => format!("This device could not start: {why}."),
+                        _ => "That computer did not answer. It may be asleep, or on another network.".to_owned(),
+                    })?,
+                };
+                (line, target)
+            }
+        };
+        let raw_hang_up = std::mem::replace(&mut line.hang_up, Box::new(|| {}));
+        let hang_up: Arc<dyn Fn() + Send + Sync> = raw_hang_up.into();
+        let mut asking = Self {
+            line,
+            hang_up: hang_up.clone(),
+            reader: Reader::default(),
+            asked: 0,
+            linked_home,
+            compress: false,
+            light_errand: false,
+        };
+        let ours = Hello::ours(env!("CARGO_PKG_VERSION"));
+        let hello = serde_json::to_value(Frame::Hello(ours.clone())).map_err(|why| why.to_string())?;
+        let hello_bytes = try_encode_wire(&hello, false).map_err(|why| why.to_string())?;
+        asking.line.write.write_all(&hello_bytes).map_err(gone)?;
+        let _guard = ReadDeadlineGuard::arm(hang_up, hello_timeout);
+        match next(&mut *asking.line.read, &mut asking.reader)? {
+            Frame::Hello(theirs) if agree(&ours, &theirs).is_some() => {
+                asking.compress = theirs.has(Feature::Deflate);
+                asking.light_errand = theirs.has(Feature::LightErrand);
+                Ok(asking)
+            }
+            Frame::Bye { reason } => Err(reason),
+            _ => Err(VERSIONS.into()),
+        }
+    }
+
+    fn ask(&mut self, call: Call) -> Result<Value, String> {
+        self.ask_with_timeout(call, ONCE_CALL_TIMEOUT)
+    }
+
+    fn ask_with_timeout(&mut self, call: Call, timeout: Duration) -> Result<Value, String> {
+        match self.answer_with_timeout(call, timeout) {
+            Delivered::Taken(value) => Ok(value),
+            Delivered::Refused(why) | Delivered::Unreached(why) => Err(why),
+        }
+    }
+
+    fn answer(&mut self, call: Call) -> Delivered {
+        self.answer_with_timeout(call, ONCE_CALL_TIMEOUT)
+    }
+
+    fn answer_with_timeout(&mut self, call: Call, timeout: Duration) -> Delivered {
+        self.asked += 1;
+        let asked = match serde_json::to_value(Frame::Req { id: self.asked, call }) {
+            Ok(asked) => asked,
+            Err(why) => return Delivered::Refused(why.to_string()),
+        };
+        let bytes = match try_encode_wire(&asked, self.compress) {
+            Ok(bytes) => bytes,
+            Err(why) => return Delivered::Refused(why.to_string()),
+        };
+        if self.line.write.write_all(&bytes).is_err() {
+            return Delivered::Unreached("The connection to the host was lost.".to_owned());
+        }
+        let _guard = ReadDeadlineGuard::arm(self.hang_up.clone(), timeout);
+        loop {
+            match next(&mut *self.line.read, &mut self.reader) {
+                Ok(Frame::Res { id, answer: Answer::Ok(value) }) if id == self.asked => return Delivered::Taken(value),
+                Ok(Frame::Res { id, answer: Answer::Error(why) }) if id == self.asked => {
+                    return Delivered::Refused(why);
+                }
+                Ok(Frame::Reach { reach }) => {
+                    if let Some((home, host)) = &self.linked_home {
+                        icebow_link::keep_reach(home, host, &reach);
+                    }
+                }
+                Ok(Frame::Bye { reason }) | Err(reason) => return Delivered::Unreached(reason),
+                Ok(_) => {}
+            }
+        }
+    }
+}
+
+/// What became of a call given on a connection of its own ([`deliver`]).
+#[derive(Debug, Clone, PartialEq)]
+pub enum Delivered {
+    /// The host took it, answering this.
+    Taken(Value),
+    /// The host refused it, saying why.
+    Refused(String),
+    /// The host was not reached, or the connection went before it answered.
+    Unreached(String),
+}
+
+/// Gives `call` to the host on a connection of its own and says what became of it: for what is
+/// given while the app's own connection may be down, as an answer from a notice's button.
+pub fn deliver(host: &Host, call: Call) -> Delivered {
+    match Asking::open(host) {
+        Ok(mut asking) => asking.answer(call),
+        Err(why) => Delivered::Unreached(why),
+    }
+}
+
+pub fn ask_once(home: &Path, call: Call) -> Result<Value, String> {
+    ask(&Host::Here(home.to_path_buf()), call)
+}
+
+pub fn ask(host: &Host, call: Call) -> Result<Value, String> {
+    Asking::open(host)?.ask(call)
+}
+
+/// Fetches a compact [`Described`] peer overview in a single round-trip when the remote host
+/// supports lightweight errands (`host.overview`). Returns `Ok(None)` when the remote host is an
+/// older build that does not advertise `light_errand`, so callers can fall back cleanly.
+pub fn peer_overview(host: &Host, timeout: Duration) -> Result<Option<Described>, String> {
+    let mut asking = Asking::open_with_timeout(host, timeout)?;
+    if !asking.light_errand {
+        return Ok(None);
+    }
+    let said = asking.ask_with_timeout(Call::PeerOverview {}, timeout)?;
+    serde_json::from_value(said["described"].clone())
+        .map(Some)
+        .map_err(|_| "That computer did not return a valid peer overview.".to_owned())
+}
+
+/// Fetches brief [`HostSettings`] (without per-agent slash-command catalogs) in a single
+/// round-trip when the remote host supports lightweight errands (`host.brief_settings`). Returns
+/// `Ok(None)` on older hosts so callers can fall back cleanly.
+pub fn brief_settings(host: &Host, timeout: Duration) -> Result<Option<HostSettings>, String> {
+    let mut asking = Asking::open_with_timeout(host, timeout)?;
+    if !asking.light_errand {
+        return Ok(None);
+    }
+    let said = asking.ask_with_timeout(Call::BriefSettings {}, timeout)?;
+    serde_json::from_value(said["settings"].clone())
+        .map(Some)
+        .map_err(|_| "That computer did not return valid host settings.".to_owned())
+}
+
+/// Fetches brief [`HostSettings`] and compact [`Described`] overview over a single connection when
+/// the remote host supports lightweight errands, avoiding a second dial/handshake round-trip.
+pub fn brief_settings_and_overview(
+    host: &Host,
+    timeout: Duration,
+) -> Result<Option<(HostSettings, Option<Described>)>, String> {
+    let mut asking = Asking::open_with_timeout(host, timeout)?;
+    if !asking.light_errand {
+        return Ok(None);
+    }
+    let said = asking.ask_with_timeout(Call::BriefSettings {}, timeout)?;
+    let settings: HostSettings = serde_json::from_value(said["settings"].clone())
+        .map_err(|_| "That computer did not return valid host settings.".to_owned())?;
+    let overview = asking
+        .ask_with_timeout(Call::PeerOverview {}, timeout)
+        .ok()
+        .and_then(|res| serde_json::from_value::<Described>(res["described"].clone()).ok());
+    Ok(Some((settings, overview)))
+}
+
+pub fn describe(host: &Host, session: &SessionId) -> Result<(String, String), String> {
+    let said = Asking::open(host)?.ask(Call::Describe { session: session.clone() })?;
+    match (said["title"].as_str(), said["told"].as_str()) {
+        (Some(title), Some(told)) => Ok((title.to_owned(), told.to_owned())),
+        _ => Err("That computer did not say what the session is.".to_owned()),
+    }
+}
+
+pub fn attach(host: &Host, files: &[PathBuf]) -> Result<Vec<String>, String> {
+    attach_uploaded(host, files).map(|all| all.into_iter().map(|(_, _, path)| path).collect())
+}
+
+/// Uploads `files` via `files.put` and returns `(attachment_id, file_name)` for each file.
+pub fn attach_ids(host: &Host, files: &[PathBuf]) -> Result<Vec<(String, String)>, String> {
+    attach_uploaded(host, files).map(|all| all.into_iter().map(|(id, name, _)| (id, name)).collect())
+}
+
+fn attach_uploaded(host: &Host, files: &[PathBuf]) -> Result<Vec<(String, String, String)>, String> {
+    let mut asking = Asking::open(host)?;
+    let mut sent = Vec::new();
+    for file in files {
+        let name = file.file_name().map(|name| name.to_string_lossy().into_owned()).unwrap_or_default();
+        let unread = |_| format!("{name} could not be read to attach it.");
+        if file.is_dir() {
+            return Err(format!("{name} is a folder. A folder is attached only on the computer it is on."));
+        }
+        let mut from = std::fs::File::open(file).map_err(unread)?;
+        let (mut id, mut at, mut part) = (None::<String>, 0_u64, vec![0_u8; PART]);
+        let mut put = None::<String>;
+        loop {
+            let mut filled = 0;
+            while filled < PART {
+                let n = from.read(&mut part[filled..]).map_err(unread)?;
+                if n == 0 {
+                    break;
+                }
+                filled += n;
+            }
+            if filled == 0 && id.is_some() {
+                break;
+            }
+            let call = Call::Attach { id: id.clone(), name: name.clone(), at, data: Bytes(part[..filled].to_vec()) };
+            let answer = asking.ask(call)?;
+            at += filled as u64;
+            id = answer["id"].as_str().map(str::to_owned);
+            put = answer["path"].as_str().map(str::to_owned);
+            if id.is_none() || filled < PART {
+                break;
+            }
+        }
+        let id = id.ok_or_else(|| "The host did not say the id of the uploaded file.".to_owned())?;
+        let put = put.ok_or_else(|| "The host did not say where it put the file.".to_owned())?;
+        sent.push((id, name, put));
+    }
+    Ok(sent)
+}

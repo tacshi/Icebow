@@ -4,7 +4,7 @@
 //!
 //! To prevent cursor/wrap corruption when multiple Rex clients share one pane at different sizes,
 //! the local Ghostty grid always follows the Rex server's authoritative `(cols, rows)` from the
-//! initial `GHOSTSNP` snapshot and in-band `rex1` resize frames. Alton only requests a server PTY
+//! initial `GHOSTSNP` snapshot and in-band `rex1` resize frames. Icebow only requests a server PTY
 //! resize when the user explicitly fits or interacts with the pane (or resizes an already-claimed
 //! viewport).
 
@@ -720,7 +720,7 @@ impl RexTerminalFeed {
     }
 
     /// Records a mounted terminal's viewport cell capacity `(cols, rows)`, flushes any queued
-    /// stream chunks, and returns whether the viewport changed and whether this Alton view
+    /// stream chunks, and returns whether the viewport changed and whether this Icebow view
     /// currently owns sizing so the server PTY should resize to match the new viewport.
     #[cfg(test)]
     pub(crate) fn sized(&mut self, mount_id: u64, cols: u16, rows: u16, can_claim: bool) -> SizedOutcome {
@@ -823,7 +823,7 @@ impl RexTerminalFeed {
         BatchClaimOutcome { resizes, state_changed }
     }
 
-    /// Marks this Alton view as the active interacting client for `key` and returns the viewport
+    /// Marks this Icebow view as the active interacting client for `key` and returns the viewport
     /// size to send when the server grid differs.
     pub(crate) fn claim_size(&mut self, key: &RexKey) -> ClaimOutcome {
         let Some(matched) = self
@@ -1156,7 +1156,7 @@ mod tests {
                                     let mut server =
                                         GhosttyTerm::new(Options { cols: 80, rows: 24, max_scrollback: 1000 * 256 })
                                             .unwrap();
-                                    server.vt_write(b"Alton on main\r\n> ");
+                                    server.vt_write(b"Icebow on main\r\n> ");
                                     let mut chunk = ghostty_vt::snapshot::encode(&server).unwrap().as_ref().to_vec();
                                     // Rex sends an initial resize matching the snapshot, then the resized PTY size.
                                     chunk.extend_from_slice(
@@ -1175,7 +1175,7 @@ mod tests {
                                     });
                                     let api1 = term1.api::<TerminalApi>().unwrap();
                                     assert_eq!(api1.grid_size(), (120, 35));
-                                    assert!(api1.text().contains("Alton on main"));
+                                    assert!(api1.text().contains("Icebow on main"));
 
                                     // Unmount Terminal #1 while the pane stays watched, then mount Terminal #2.
                                     feed.with(|f| {
@@ -1241,17 +1241,17 @@ mod tests {
                                     );
                                     let before_pwd = api2.text();
                                     assert!(
-                                        before_pwd.contains("Alton on main") && before_pwd.contains(">"),
+                                        before_pwd.contains("Icebow on main") && before_pwd.contains(">"),
                                         "remounted terminal must retain initial prompt, got: {before_pwd:?}"
                                     );
 
                                     // Now run `pwd` followed by zsh PROMPT_SP (`%` + 119 spaces + `\r\x1b[K`)
                                     // at 120 columns: `%` must be erased cleanly rather than wrapping at col 80.
                                     let mut after_pwd =
-                                        b"\x1b[32mpwd\x1b[39m\r\n/Users/shibang/Code/personal/rust/Alton\r\n".to_vec();
+                                        b"\x1b[32mpwd\x1b[39m\r\n/Users/shibang/Code/personal/rust/Icebow\r\n".to_vec();
                                     after_pwd.extend_from_slice(b"\x1b[1m\x1b[7m%\x1b[27m\x1b[0m");
                                     after_pwd.extend(std::iter::repeat_n(b' ', 119));
-                                    after_pwd.extend_from_slice(b"\r\x1b[KAlton on main\r\n> ");
+                                    after_pwd.extend_from_slice(b"\r\x1b[KIcebow on main\r\n> ");
                                     feed.with(|f| {
                                         f.take(&key_r2.0, &key_r2.1, &key_r2.2, after_pwd, false, Some(77));
                                     });
@@ -1260,7 +1260,7 @@ mod tests {
                                     let lines: Vec<&str> = rendered.lines().collect();
                                     assert_eq!(
                                         lines.first().copied(),
-                                        Some("Alton on main"),
+                                        Some("Icebow on main"),
                                         "first line must still show the initial prompt, got: {lines:?}"
                                     );
                                     assert_eq!(
@@ -1270,7 +1270,7 @@ mod tests {
                                     );
                                     assert_eq!(
                                         lines.get(2).copied(),
-                                        Some("/Users/shibang/Code/personal/rust/Alton"),
+                                        Some("/Users/shibang/Code/personal/rust/Icebow"),
                                         "pwd output line mismatch: {lines:?}"
                                     );
                                     assert!(

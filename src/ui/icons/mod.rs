@@ -487,7 +487,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn an_agent_alton_knows_is_its_makers_logo_by_either_name() {
+    fn an_agent_icebow_knows_is_its_makers_logo_by_either_name() {
         assert_eq!(Icon::of_agent("Claude Code"), Icon::Claude);
         assert_eq!(Icon::of_agent("claude-agent-acp"), Icon::Claude);
         assert_eq!(Icon::of_agent("Codex"), Icon::OpenAi);

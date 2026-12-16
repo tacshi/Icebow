@@ -484,7 +484,7 @@ rl.on('line', async (line) => {
   try {
     if (frame.method === 'plugin.initialize') {
       if (frame.params?.config) cachedConfig = { ...cachedConfig, ...frame.params.config };
-      reply({ protocol: 'alton-plugin/1' });
+      reply({ protocol: 'icebow-plugin/1' });
     } else if (frame.method === 'plugin.config_changed') {
       if (frame.params?.config) cachedConfig = { ...cachedConfig, ...frame.params.config };
       reply({ ok: true });
