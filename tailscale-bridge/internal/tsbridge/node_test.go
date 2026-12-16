@@ -285,7 +285,10 @@ func TestRunNetworkChangeSequenceOrdersNetMonBeforeRebindAndStatus(t *testing.T)
 	var order []string
 	runNetworkChangeSequence(
 		context.Background(),
-		func(context.Context) { order = append(order, "netmon") },
+		func(context.Context) bool {
+			order = append(order, "netmon")
+			return false
+		},
 		func() { order = append(order, "rebind") },
 		func() { order = append(order, "restun") },
 		func(context.Context) { order = append(order, "status") },
@@ -301,18 +304,60 @@ func TestRunNetworkChangeSequenceOrdersNetMonBeforeRebindAndStatus(t *testing.T)
 	}
 }
 
+func TestRunNetworkChangeSequenceSkipsDuplicateRebindWhenNetMonHandledMajorChange(t *testing.T) {
+	var order []string
+	runNetworkChangeSequence(
+		context.Background(),
+		func(context.Context) bool {
+			order = append(order, "netmon-major")
+			return true
+		},
+		func() { order = append(order, "rebind") },
+		func() { order = append(order, "restun") },
+		func(context.Context) { order = append(order, "status") },
+	)
+	want := []string{"netmon-major", "status"}
+	if len(order) != len(want) {
+		t.Fatalf("unexpected step count: got %v, want %v", order, want)
+	}
+	for i := range want {
+		if order[i] != want[i] {
+			t.Fatalf("unexpected order at %d: got %v, want %v", i, order, want)
+		}
+	}
+}
+
 func TestRunNetworkChangeSequenceStopsWhenCancelled(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	var rebindCalled, statusCalled bool
 	runNetworkChangeSequence(
 		ctx,
-		func(context.Context) { cancel() },
+		func(context.Context) bool {
+			cancel()
+			return false
+		},
 		func() { rebindCalled = true },
 		func() {},
 		func(context.Context) { statusCalled = true },
 	)
 	if rebindCalled || statusCalled {
 		t.Fatalf("cancelled context must skip rebind (%v) and status (%v)", rebindCalled, statusCalled)
+	}
+}
+
+func TestShouldSkipDebouncedNetworkChange(t *testing.T) {
+	t0 := time.Now()
+	if !shouldSkipDebouncedNetworkChange(1, 1, "pdp_ip0", "pdp_ip0", t0, t0.Add(500*time.Millisecond)) {
+		t.Fatal("duplicate same-interface NetworkChange within debounce window must be skipped")
+	}
+	if shouldSkipDebouncedNetworkChange(1, 1, "pdp_ip0", "en0", t0, t0.Add(500*time.Millisecond)) {
+		t.Fatal("interface switch within debounce window must still run NetworkChange")
+	}
+	if shouldSkipDebouncedNetworkChange(1, 1, "pdp_ip0", "pdp_ip0", t0, t0.Add(networkChangeDebounce)) {
+		t.Fatal("NetworkChange after debounce window must run")
+	}
+	if shouldSkipDebouncedNetworkChange(1, 2, "pdp_ip0", "pdp_ip0", t0, t0.Add(100*time.Millisecond)) {
+		t.Fatal("new node generation must not be debounced by prior generation")
 	}
 }
 
@@ -326,46 +371,76 @@ func TestControllerHandlesNetworkChangeOp(t *testing.T) {
 
 func TestPathMonitorStateClassifiesInitialSameInterfaceAndRouteSwitches(t *testing.T) {
 	var state pathMonitorState
+	t0 := time.Now()
 
 	// Cold-start satisfied route must poll netmon so DefaultRouteInterface is populated immediately.
-	if got := state.update("en0", true); got != pathActionPoll {
-		t.Fatalf("initial satisfied en0: got %v, want pathActionPoll", got)
+	if chosen, got := state.updateAt([]string{"en0"}, true, t0); chosen != "en0" || got != pathActionPoll {
+		t.Fatalf("initial satisfied en0: got (%q, %v), want (en0, pathActionPoll)", chosen, got)
 	}
 
 	// Same-interface path updates (e.g. 4G <-> 5G handoff or IP renewal on pdp_ip0) poll netmon.
-	if got := state.update("en0", true); got != pathActionPoll {
-		t.Fatalf("same-interface update: got %v, want pathActionPoll", got)
+	if chosen, got := state.updateAt([]string{"en0"}, true, t0.Add(time.Second)); chosen != "en0" || got != pathActionPoll {
+		t.Fatalf("same-interface update: got (%q, %v), want (en0, pathActionPoll)", chosen, got)
 	}
 
 	// Switching interfaces (Wi-Fi -> Cellular or VPN utun toggle) triggers full NetworkChange.
-	if got := state.update("pdp_ip0", true); got != pathActionNetworkChange {
-		t.Fatalf("en0 -> pdp_ip0: got %v, want pathActionNetworkChange", got)
+	if chosen, got := state.updateAt([]string{"pdp_ip0"}, true, t0.Add(2*time.Second)); chosen != "pdp_ip0" || got != pathActionNetworkChange {
+		t.Fatalf("en0 -> pdp_ip0: got (%q, %v), want (pdp_ip0, pathActionNetworkChange)", chosen, got)
 	}
-	if got := state.update("pdp_ip0", true); got != pathActionPoll {
-		t.Fatalf("4G <-> 5G on pdp_ip0: got %v, want pathActionPoll", got)
-	}
-	if got := state.update("utun4", true); got != pathActionNetworkChange {
-		t.Fatalf("pdp_ip0 -> utun4: got %v, want pathActionNetworkChange", got)
-	}
-	if got := state.update("pdp_ip0", true); got != pathActionNetworkChange {
-		t.Fatalf("utun4 -> pdp_ip0: got %v, want pathActionNetworkChange", got)
+	if chosen, got := state.updateAt([]string{"pdp_ip0"}, true, t0.Add(3*time.Second)); chosen != "pdp_ip0" || got != pathActionPoll {
+		t.Fatalf("4G <-> 5G on pdp_ip0: got (%q, %v), want (pdp_ip0, pathActionPoll)", chosen, got)
 	}
 
-	// Dropping offline does not nudge; coming back online triggers NetworkChange even on same interface.
-	if got := state.update("", false); got != pathActionNone {
-		t.Fatalf("offline transition: got %v, want pathActionNone", got)
+	// Dual-PDP cellular (pdp_ip1 appearing alongside pdp_ip0) must keep pdp_ip0 and only poll.
+	if chosen, got := state.updateAt([]string{"pdp_ip1", "pdp_ip0"}, true, t0.Add(4*time.Second)); chosen != "pdp_ip0" || got != pathActionPoll {
+		t.Fatalf("dual PDP churn: got (%q, %v), want (pdp_ip0, pathActionPoll)", chosen, got)
 	}
-	if got := state.update("pdp_ip0", true); got != pathActionNetworkChange {
-		t.Fatalf("offline -> online pdp_ip0: got %v, want pathActionNetworkChange", got)
+
+	// Turning VPN on (new utun4 ahead of pdp_ip0) switches to utun4 and triggers NetworkChange.
+	if chosen, got := state.updateAt([]string{"utun4", "pdp_ip0"}, true, t0.Add(5*time.Second)); chosen != "utun4" || got != pathActionNetworkChange {
+		t.Fatalf("VPN enable: got (%q, %v), want (utun4, pathActionNetworkChange)", chosen, got)
+	}
+	// Reordering already-present interfaces [utun4, pdp_ip0] -> [pdp_ip0, utun4] must NOT flap.
+	if chosen, got := state.updateAt([]string{"pdp_ip0", "utun4"}, true, t0.Add(6*time.Second)); chosen != "utun4" || got != pathActionPoll {
+		t.Fatalf("VPN+cellular reorder: got (%q, %v), want (utun4, pathActionPoll)", chosen, got)
+	}
+	// Turning VPN off (utun4 disappears) switches back to pdp_ip0 and triggers NetworkChange.
+	if chosen, got := state.updateAt([]string{"pdp_ip0"}, true, t0.Add(7*time.Second)); chosen != "pdp_ip0" || got != pathActionNetworkChange {
+		t.Fatalf("VPN disable: got (%q, %v), want (pdp_ip0, pathActionNetworkChange)", chosen, got)
+	}
+
+	// Brief 5G <-> 4G unsatisfied blip (< 3s) returning on the same interface must only poll netmon,
+	// not tear down healthy DERP/UDP sockets with a forced Rebind.
+	if _, got := state.updateAt(nil, false, t0.Add(8*time.Second)); got != pathActionNone {
+		t.Fatalf("brief offline start: got %v, want pathActionNone", got)
+	}
+	if chosen, got := state.updateAt([]string{"pdp_ip0"}, true, t0.Add(8*time.Second+800*time.Millisecond)); chosen != "pdp_ip0" || got != pathActionPoll {
+		t.Fatalf("brief offline -> same pdp_ip0: got (%q, %v), want (pdp_ip0, pathActionPoll)", chosen, got)
+	}
+
+	// Sustained offline (>= 3s) returning on the same interface triggers full NetworkChange.
+	if _, got := state.updateAt(nil, false, t0.Add(10*time.Second)); got != pathActionNone {
+		t.Fatalf("sustained offline start: got %v, want pathActionNone", got)
+	}
+	if chosen, got := state.updateAt([]string{"pdp_ip0"}, true, t0.Add(10*time.Second+briefOfflineThreshold)); chosen != "pdp_ip0" || got != pathActionNetworkChange {
+		t.Fatalf("sustained offline -> pdp_ip0: got (%q, %v), want (pdp_ip0, pathActionNetworkChange)", chosen, got)
+	}
+
+	// Brief offline followed by a different interface (pdp_ip0 -> en0) still triggers NetworkChange.
+	if _, got := state.updateAt(nil, false, t0.Add(15*time.Second)); got != pathActionNone {
+		t.Fatalf("switch offline start: got %v, want pathActionNone", got)
+	}
+	if chosen, got := state.updateAt([]string{"en0"}, true, t0.Add(15*time.Second+200*time.Millisecond)); chosen != "en0" || got != pathActionNetworkChange {
+		t.Fatalf("brief offline -> en0: got (%q, %v), want (en0, pathActionNetworkChange)", chosen, got)
 	}
 
 	// Cold start while offline -> later first online interface triggers NetworkChange.
 	var offlineFirst pathMonitorState
-	if got := offlineFirst.update("", false); got != pathActionNone {
+	if _, got := offlineFirst.updateAt(nil, false, t0); got != pathActionNone {
 		t.Fatalf("cold offline: got %v, want pathActionNone", got)
 	}
-	if got := offlineFirst.update("pdp_ip0", true); got != pathActionNetworkChange {
-		t.Fatalf("cold offline -> online: got %v, want pathActionNetworkChange", got)
+	if chosen, got := offlineFirst.updateAt([]string{"pdp_ip0"}, true, t0.Add(500*time.Millisecond)); chosen != "pdp_ip0" || got != pathActionNetworkChange {
+		t.Fatalf("cold offline -> online: got (%q, %v), want (pdp_ip0, pathActionNetworkChange)", chosen, got)
 	}
 }
 

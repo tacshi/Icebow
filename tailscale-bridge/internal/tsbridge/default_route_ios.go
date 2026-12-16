@@ -12,6 +12,7 @@ import "C"
 
 import (
 	"sync"
+	"time"
 
 	"tailscale.com/net/netmon"
 )
@@ -30,18 +31,16 @@ var (
 )
 
 //export icebowTsnetOnPathUpdate
-func icebowTsnetOnPathUpdate(cIfName *C.char, cSatisfied C.int) {
-	ifName := ""
-	if cIfName != nil {
-		ifName = C.GoString(cIfName)
+func icebowTsnetOnPathUpdate(cIfNames *C.char, cSatisfied C.int) {
+	rawIfaces := ""
+	if cIfNames != nil {
+		rawIfaces = C.GoString(cIfNames)
 	}
+	ifaces := parsePathInterfaces(rawIfaces)
 	satisfied := cSatisfied != 0
-	if ifName != "" {
-		netmon.UpdateLastKnownDefaultRouteInterface(ifName)
-	}
 
 	iosPathMu.Lock()
-	action := iosPathState.update(ifName, satisfied)
+	chosen, action := iosPathState.updateAt(ifaces, satisfied, time.Now())
 	var callbacks []func()
 	if action != pathActionNone {
 		callbacks = make([]func(), 0, len(iosPathListeners))
@@ -59,6 +58,10 @@ func icebowTsnetOnPathUpdate(cIfName *C.char, cSatisfied C.int) {
 		}
 	}
 	iosPathMu.Unlock()
+
+	if chosen != "" {
+		netmon.UpdateLastKnownDefaultRouteInterface(chosen)
+	}
 
 	for _, fn := range callbacks {
 		go fn()

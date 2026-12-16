@@ -384,11 +384,18 @@ fn handle_lifecycle(host: Host, client: Stored<Client>, away: Stored<bool>, behi
         }
         Lifecycle::Active => {
             let woke_from_background = away.replace(false);
+            // On mobile, `ClientTsnet` handles `Background -> Active` by rebinding `tsnet` and
+            // `iroh` first and then bumping `network_epoch` to call `host.reconnect()` on every
+            // remote host. Calling `client.awake()` immediately here would probe pre-rebind
+            // sockets and race with `tsnet` recovery.
+            let deferred_mobile_recovery = cfg!(any(target_os = "ios", target_os = "android")) && host.elsewhere();
             if woke_from_background {
                 if !untracked(|| host.connected()) {
                     host.arm_offline_grace();
                 }
-                client.with(|client| client.awake());
+                if !deferred_mobile_recovery {
+                    client.with(|client| client.awake());
+                }
             }
             if behind.replace(false) {
                 if !woke_from_background && !untracked(|| host.connected()) {
