@@ -12,8 +12,8 @@ use super::{
     archived::read_log_tail,
     host_sidebar_detail,
     network::{
-        embedded_tailscale_status_line, proxy_about, proxy_mode_controls, proxy_status, reach_ways,
-        rex_host_status_line, rex_peer_suggestions, tailscale_says,
+        embedded_tailscale_status_line, proxy_about, proxy_mode_controls, proxy_status, reach_way_chosen, reach_ways,
+        rex_host_status_line, rex_peer_suggestions, rex_section_visible, tailscale_says,
     },
     own_relay::{normalize_relay_domain, own_relay_panel, relay_setup_command},
     paired::computer_state,
@@ -234,6 +234,25 @@ fn reach_ways_and_tailscale_notes_reflect_live_tailscale_status() {
         host_sidebar_detail(Some(&cached), false, &icebow_client::Link::Lost("gone".into()), false),
         (false, "Reconnecting\u{2026}".to_owned())
     );
+}
+
+#[test]
+fn network_rex_section_is_shown_only_when_through_tailscale_is_chosen() {
+    let settings_with = |relays: &str| HostSettings { relays: relays.into(), ..HostSettings::default() };
+    assert_eq!(reach_way_chosen("", false), "public");
+    assert_eq!(reach_way_chosen("public", false), "public");
+    assert_eq!(reach_way_chosen("tailscale", false), "tailscale");
+    assert_eq!(reach_way_chosen("off", false), "off");
+    assert_eq!(reach_way_chosen("https://relay.example.com", false), "own");
+    assert_eq!(reach_way_chosen("tailscale", true), "own");
+
+    assert!(!rex_section_visible(None, false));
+    assert!(!rex_section_visible(Some(&settings_with("")), false));
+    assert!(!rex_section_visible(Some(&settings_with("public")), false));
+    assert!(!rex_section_visible(Some(&settings_with("off")), false));
+    assert!(!rex_section_visible(Some(&settings_with("https://relay.example.com")), false));
+    assert!(!rex_section_visible(Some(&settings_with("tailscale")), true));
+    assert!(rex_section_visible(Some(&settings_with("tailscale")), false));
 }
 
 #[test]

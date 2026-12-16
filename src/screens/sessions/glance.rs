@@ -68,23 +68,18 @@ fn rex_counts_from_sessions(sessions: &[rex::RexSessionRow]) -> (usize, usize) {
     (working, needing)
 }
 
-/// Active Rex session counts across all hosts as `(working, needing)`.
-/// Falls back to `host.rex_blocked_count()` when a host has not loaded its Rex list yet.
+/// Active Rex session counts across all hosts as `(working, needing)` (deduplicated across
+/// paired Icebow computers connected to the same Rex server).
+/// Falls back to deduplicated `RexHostStatus::blocked_count` when a host has not loaded its Rex list yet.
 fn rex_counts(desk: Desk) -> (usize, usize) {
+    let (servers, fallback_blocked) = rex::collect_rex_servers_with_fallback(desk);
     let mut working = 0;
-    let mut needing = 0;
-    for host in desk.hosts() {
-        let cached =
-            host.rex_list().with(|list| list.as_ref().map(|l| rex_counts_from_sessions(&rex::group_sessions(l))));
-        match cached {
-            Some((w, n)) => {
-                working += w;
-                needing += n;
-            }
-            None => {
-                needing += host.rex_blocked_count();
-            }
-        }
+    let mut needing = fallback_blocked;
+    for (_, group) in servers {
+        let non_empty: Vec<rex::RexSessionRow> = group.sessions.into_iter().filter(|s| !s.is_empty()).collect();
+        let (w, n) = rex_counts_from_sessions(&non_empty);
+        working += w;
+        needing += n;
     }
     (working, needing)
 }
@@ -157,15 +152,14 @@ fn at_work_line(working: usize, needing: usize) -> String {
 pub(super) fn over(desk: Desk, rex_open: rex::Open, pane: impl IntoElement) -> View {
     let rex_sessions: Memo<RexSessionMap> = computed(move || {
         let mut map = HashMap::new();
-        for host in desk.hosts() {
+        for (host, group) in rex::collect_rex_servers(desk) {
             let home = host.place().home().clone();
-            host.rex_list().with(|list| {
-                if let Some(list) = list {
-                    for row in rex::group_sessions(list) {
-                        map.insert((home.clone(), row.host_id.clone(), row.session_id.clone()), row);
-                    }
+            for row in group.sessions {
+                if row.is_empty() {
+                    continue;
                 }
-            });
+                map.insert((home.clone(), row.host_id.clone(), row.session_id.clone()), row);
+            }
         }
         map
     });
