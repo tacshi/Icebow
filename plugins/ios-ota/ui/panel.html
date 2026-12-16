@@ -1,0 +1,704 @@
+<!doctype html>
+<html>
+<head>
+  <title>iOS OTA Installer</title>
+  <style>
+    [hidden] { display: none !important; }
+    html, body { max-width: 100%; overflow-x: hidden; }
+    body {
+      padding: 16px;
+      display: flex;
+      flex-direction: column;
+      gap: 12px;
+    }
+    .header {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+      flex-wrap: wrap;
+      min-width: 0;
+    }
+    .title {
+      font-size: 15px;
+      font-weight: 600;
+      letter-spacing: -0.01em;
+    }
+    .badges {
+      display: flex;
+      gap: 6px;
+      flex-wrap: wrap;
+    }
+    .pill {
+      display: inline-flex;
+      align-items: center;
+      font-size: 11px;
+      padding: 3px 8px;
+      border-radius: 999px;
+      background: var(--alton-muted);
+      color: var(--alton-muted-fg);
+      border: 1px solid var(--alton-border);
+      white-space: nowrap;
+      flex-shrink: 0;
+    }
+    .pill.ready {
+      color: var(--alton-fg);
+      font-weight: 500;
+    }
+    .stack {
+      display: flex;
+      flex-direction: column;
+      gap: 10px;
+      min-width: 0;
+    }
+    .card {
+      background: var(--alton-card);
+      border: 1px solid var(--alton-border);
+      border-radius: 10px;
+      padding: 12px;
+      display: flex;
+      flex-direction: column;
+      gap: 10px;
+      min-width: 0;
+      max-width: 100%;
+    }
+    .row {
+      display: flex;
+      gap: 8px;
+      align-items: center;
+      flex-wrap: wrap;
+      min-width: 0;
+    }
+    .share-top {
+      display: flex;
+      align-items: flex-start;
+      justify-content: space-between;
+      gap: 10px;
+      min-width: 0;
+    }
+    .share-info {
+      flex: 1 1 0;
+      min-width: 0;
+      display: flex;
+      flex-direction: column;
+      gap: 2px;
+    }
+    .share-name {
+      font-size: 13.5px;
+      font-weight: 600;
+      overflow-wrap: anywhere;
+    }
+    .share-body {
+      display: flex;
+      gap: 12px;
+      align-items: flex-start;
+      flex-wrap: wrap;
+      min-width: 0;
+    }
+    .qr-wrap {
+      background: #ffffff;
+      padding: 8px;
+      border-radius: 8px;
+      border: 1px solid var(--alton-border);
+      flex-shrink: 0;
+      line-height: 0;
+    }
+    .qr-wrap svg {
+      display: block;
+      width: 132px;
+      height: 132px;
+    }
+    .share-details {
+      flex: 1 1 180px;
+      min-width: 0;
+      display: flex;
+      flex-direction: column;
+      gap: 8px;
+    }
+    input, select {
+      background: var(--alton-bg);
+      color: var(--alton-fg);
+      border: 1px solid var(--alton-border);
+      border-radius: 7px;
+      height: 34px;
+      padding: 0 10px;
+      font-size: 12.5px;
+      font-family: inherit;
+      line-height: 1.35;
+      min-width: 0;
+      -webkit-appearance: none;
+      appearance: none;
+    }
+    input:focus, select:focus {
+      outline: none;
+      border-color: var(--alton-accent);
+    }
+    input[type="text"] {
+      flex: 1 1 200px;
+      min-width: 0;
+    }
+    input[type="number"] {
+      width: 72px;
+      flex-shrink: 0;
+    }
+    select option {
+      background: var(--alton-card);
+      color: var(--alton-fg);
+    }
+    .select-wrap {
+      position: relative;
+      display: inline-flex;
+      align-items: center;
+      flex-shrink: 0;
+    }
+    .select-wrap select {
+      padding-right: 28px;
+      cursor: pointer;
+    }
+    .select-wrap svg {
+      position: absolute;
+      right: 9px;
+      width: 12px;
+      height: 12px;
+      color: var(--alton-muted-fg);
+      pointer-events: none;
+    }
+    button {
+      background: var(--alton-accent);
+      color: var(--alton-accent-fg);
+      border: 1px solid transparent;
+      border-radius: 7px;
+      height: 34px;
+      padding: 0 12px;
+      font-size: 12.5px;
+      font-weight: 600;
+      font-family: inherit;
+      line-height: 1;
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      cursor: pointer;
+      white-space: nowrap;
+      flex-shrink: 0;
+      -webkit-appearance: none;
+      appearance: none;
+    }
+    button:hover:not(:disabled) { opacity: 0.9; }
+    button:disabled { opacity: 0.45; cursor: not-allowed; }
+    button.ghost {
+      background: var(--alton-muted);
+      color: var(--alton-fg);
+      border-color: var(--alton-border);
+      height: 28px;
+      padding: 0 10px;
+      font-size: 11.5px;
+      font-weight: 500;
+    }
+    .url {
+      font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+      font-size: 11.5px;
+      overflow-wrap: anywhere;
+      word-break: break-all;
+      padding: 8px 10px;
+      border-radius: 6px;
+      background: var(--alton-muted);
+      border: 1px solid var(--alton-border);
+    }
+    .meta {
+      font-size: 11.5px;
+      color: var(--alton-muted-fg);
+      min-width: 0;
+      overflow-wrap: anywhere;
+      word-break: break-word;
+    }
+    .logs {
+      font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+      font-size: 11px;
+      line-height: 1.45;
+      color: var(--alton-muted-fg);
+      max-height: 84px;
+      overflow-x: hidden;
+      overflow-y: auto;
+      white-space: pre-wrap;
+      overflow-wrap: anywhere;
+      margin: 0;
+    }
+    .error {
+      font-size: 12px;
+      line-height: 1.45;
+      color: #ef4444;
+      padding: 8px 10px;
+      border-radius: 7px;
+      border: 1px solid var(--alton-border);
+      background: var(--alton-muted);
+      overflow-wrap: anywhere;
+    }
+  </style>
+</head>
+<body>
+  <div class="header">
+    <div class="title">iOS OTA Installer</div>
+    <div class="badges" id="providers"></div>
+  </div>
+
+  <div class="card">
+    <div class="row">
+      <input id="ipaPath" type="text" placeholder="/path/to/build/nsh/ios/Alton.ipa" aria-label="Signed IPA path">
+    </div>
+    <div class="row">
+      <div class="select-wrap">
+        <select id="provider" aria-label="HTTPS provider">
+          <option value="auto">Auto</option>
+          <option value="tailscale-serve">Tailscale Serve (private)</option>
+          <option value="tailscale-funnel">Tailscale Funnel (public)</option>
+          <option value="cloudflared">Cloudflare Quick Tunnel</option>
+        </select>
+        <svg viewBox="0 0 12 12" fill="none" aria-hidden="true">
+          <path d="M3 4.5L6 7.5L9 4.5" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/>
+        </svg>
+      </div>
+      <input id="ttl" type="number" min="1" max="60" value="15" title="TTL (minutes)" aria-label="TTL in minutes">
+      <span class="meta">min</span>
+      <button id="serveBtn" type="button">Serve IPA</button>
+    </div>
+    <div id="statusMsg" class="error" hidden></div>
+  </div>
+
+  <div id="list" class="stack"></div>
+
+  <script>
+    // Minimal QR Code encoder (Byte mode, ECC Level L, Versions 1..10, max 271 bytes)
+    // Pure inline JS for OFFLINE_CSP (zero external requests).
+    const QR = (() => {
+      const EXP = new Uint8Array(512);
+      const LOG = new Uint8Array(256);
+      let x = 1;
+      for (let i = 0; i < 255; i++) {
+        EXP[i] = x;
+        LOG[x] = i;
+        x = (x << 1) ^ (x & 128 ? 0x11d : 0);
+      }
+      for (let i = 255; i < 512; i++) EXP[i] = EXP[i - 255];
+
+      // [version, totalCodewords, ecPerBlock, numBlocks, alignCenters]
+      const VERSIONS = [
+        null,
+        [1, 26, 7, 1, []],
+        [2, 44, 10, 1, [6, 18]],
+        [3, 70, 15, 1, [6, 22]],
+        [4, 100, 20, 1, [6, 26]],
+        [5, 134, 26, 1, [6, 30]],
+        [6, 172, 18, 2, [6, 34]],
+        [7, 196, 20, 2, [6, 22, 38]],
+        [8, 242, 24, 2, [6, 24, 42]],
+        [9, 292, 30, 2, [6, 26, 46]],
+        [10, 346, 18, 4, [6, 28, 50]],
+      ];
+
+      function gfMul(a, b) {
+        return a && b ? EXP[LOG[a] + LOG[b]] : 0;
+      }
+
+      function rsPoly(deg) {
+        let poly = [1];
+        for (let i = 0; i < deg; i++) {
+          const next = new Array(poly.length + 1).fill(0);
+          for (let j = 0; j < poly.length; j++) {
+            next[j] ^= poly[j];
+            next[j + 1] ^= gfMul(poly[j], EXP[i]);
+          }
+          poly = next;
+        }
+        return poly;
+      }
+
+      function rsEncode(data, ecLen) {
+        const gen = rsPoly(ecLen);
+        const out = new Uint8Array(ecLen);
+        for (let i = 0; i < data.length; i++) {
+          const factor = data[i] ^ out[0];
+          for (let j = 0; j < ecLen - 1; j++) out[j] = out[j + 1];
+          out[ecLen - 1] = 0;
+          if (factor) {
+            for (let j = 0; j < ecLen; j++) out[j] ^= gfMul(gen[j + 1], factor);
+          }
+        }
+        return out;
+      }
+
+      function encodeBytes(text) {
+        const bytes = new TextEncoder().encode(text);
+        let verInfo = null;
+        for (let v = 1; v < VERSIONS.length; v++) {
+          const [, total, ecPer, blocks] = VERSIONS[v];
+          const dataCap = total - ecPer * blocks;
+          const countBits = v <= 9 ? 8 : 16;
+          if (4 + countBits + bytes.length * 8 <= dataCap * 8) {
+            verInfo = VERSIONS[v];
+            break;
+          }
+        }
+        if (!verInfo) return null;
+
+        const [ver, total, ecPer, blocks, aligns] = verInfo;
+        const dataCap = total - ecPer * blocks;
+        const bits = [];
+        const pushBits = (val, len) => {
+          for (let i = len - 1; i >= 0; i--) bits.push((val >> i) & 1);
+        };
+        pushBits(0b0100, 4); // Byte mode
+        pushBits(bytes.length, ver <= 9 ? 8 : 16);
+        for (const b of bytes) pushBits(b, 8);
+        const capBits = dataCap * 8;
+        pushBits(0, Math.min(4, capBits - bits.length));
+        while (bits.length % 8 !== 0) bits.push(0);
+        const pads = [0xec, 0x11];
+        let padIdx = 0;
+        while (bits.length < capBits) {
+          pushBits(pads[padIdx & 1], 8);
+          padIdx++;
+        }
+
+        const dataBytes = new Uint8Array(dataCap);
+        for (let i = 0; i < dataCap; i++) {
+          let v = 0;
+          for (let b = 0; b < 8; b++) v = (v << 1) | bits[i * 8 + b];
+          dataBytes[i] = v;
+        }
+
+        const shortLen = Math.floor(dataCap / blocks);
+        const numLong = dataCap % blocks;
+        const dataBlocks = [];
+        const ecBlocks = [];
+        let pos = 0;
+        for (let b = 0; b < blocks; b++) {
+          const len = shortLen + (b >= blocks - numLong ? 1 : 0);
+          const slice = dataBytes.subarray(pos, pos + len);
+          pos += len;
+          dataBlocks.push(slice);
+          ecBlocks.push(rsEncode(slice, ecPer));
+        }
+
+        const codewords = [];
+        const maxDataLen = shortLen + (numLong > 0 ? 1 : 0);
+        for (let i = 0; i < maxDataLen; i++) {
+          for (let b = 0; b < blocks; b++) {
+            if (i < dataBlocks[b].length) codewords.push(dataBlocks[b][i]);
+          }
+        }
+        for (let i = 0; i < ecPer; i++) {
+          for (let b = 0; b < blocks; b++) codewords.push(ecBlocks[b][i]);
+        }
+
+        const size = ver * 4 + 17;
+        const grid = Array.from({ length: size }, () => new Uint8Array(size));
+        const func = Array.from({ length: size }, () => new Uint8Array(size));
+        const setFunc = (r, c, dark) => {
+          if (r < 0 || c < 0 || r >= size || c >= size) return;
+          grid[r][c] = dark ? 1 : 0;
+          func[r][c] = 1;
+        };
+
+        const placeFinder = (r0, c0) => {
+          for (let dr = -1; dr <= 7; dr++) {
+            for (let dc = -1; dc <= 7; dc++) {
+              const r = r0 + dr;
+              const c = c0 + dc;
+              if (r < 0 || c < 0 || r >= size || c >= size) continue;
+              const d = Math.max(Math.abs(dr - 3), Math.abs(dc - 3));
+              setFunc(r, c, d !== 2 && d !== 4);
+            }
+          }
+        };
+        placeFinder(0, 0);
+        placeFinder(0, size - 7);
+        placeFinder(size - 7, 0);
+
+        for (let i = 8; i < size - 8; i++) {
+          setFunc(6, i, (i & 1) === 0);
+          setFunc(i, 6, (i & 1) === 0);
+        }
+
+        for (const r0 of aligns) {
+          for (const c0 of aligns) {
+            if (func[r0][c0]) continue;
+            for (let dr = -2; dr <= 2; dr++) {
+              for (let dc = -2; dc <= 2; dc++) {
+                setFunc(r0 + dr, c0 + dc, Math.max(Math.abs(dr), Math.abs(dc)) !== 1);
+              }
+            }
+          }
+        }
+
+        // Reserve format info & dark module
+        for (let i = 0; i <= 8; i++) {
+          if (i !== 6) {
+            setFunc(8, i, false);
+            setFunc(i, 8, false);
+          }
+        }
+        for (let i = 0; i < 8; i++) {
+          setFunc(8, size - 1 - i, false);
+          setFunc(size - 1 - i, 8, false);
+        }
+        setFunc(size - 8, 8, true);
+
+        // Version info for versions >= 7
+        if (ver >= 7) {
+          let rem = ver;
+          for (let i = 0; i < 12; i++) rem = (rem << 1) ^ ((rem >> 11) * 0x1f25);
+          const vbits = (ver << 12) | rem;
+          for (let i = 0; i < 18; i++) {
+            const bit = ((vbits >> i) & 1) === 1;
+            const a = size - 11 + (i % 3);
+            const b = Math.floor(i / 3);
+            setFunc(a, b, bit);
+            setFunc(b, a, bit);
+          }
+        }
+
+        // Place data bits (mask 0: (r + c) % 2 === 0)
+        let bitIdx = 0;
+        const totalBits = codewords.length * 8;
+        for (let right = size - 1; right >= 1; right -= 2) {
+          if (right === 6) right = 5;
+          const upward = ((right + 1) & 2) === 0;
+          for (let vert = 0; vert < size; vert++) {
+            const r = upward ? size - 1 - vert : vert;
+            for (let j = 0; j < 2; j++) {
+              const c = right - j;
+              if (func[r][c]) continue;
+              let bit = false;
+              if (bitIdx < totalBits) {
+                bit = ((codewords[bitIdx >> 3] >> (7 - (bitIdx & 7))) & 1) === 1;
+                bitIdx++;
+              }
+              if (((r + c) & 1) === 0) bit = !bit;
+              grid[r][c] = bit ? 1 : 0;
+            }
+          }
+        }
+
+        // Format bits for ECC Level L (01) + Mask 0 (000) => 01000
+        const fmtData = (0b01 << 3) | 0;
+        let rem = fmtData;
+        for (let i = 0; i < 10; i++) rem = (rem << 1) ^ ((rem >> 9) * 0x537);
+        const fmt = ((fmtData << 10) | rem) ^ 0x5412;
+        for (let i = 0; i <= 5; i++) grid[8][i] = (fmt >> (14 - i)) & 1;
+        grid[8][7] = (fmt >> 8) & 1;
+        grid[8][8] = (fmt >> 7) & 1;
+        grid[7][8] = (fmt >> 6) & 1;
+        for (let i = 9; i < 15; i++) grid[14 - i][8] = (fmt >> (14 - i)) & 1;
+        for (let i = 0; i < 8; i++) grid[8][size - 1 - i] = (fmt >> i) & 1;
+        for (let i = 0; i < 7; i++) grid[size - 1 - i][8] = (fmt >> (14 - i)) & 1;
+
+        return { size, grid };
+      }
+
+      function toSvg(text) {
+        const encoded = encodeBytes(text);
+        if (!encoded) return null;
+        const { size, grid } = encoded;
+        const quiet = 2;
+        const dim = size + quiet * 2;
+        let d = '';
+        for (let r = 0; r < size; r++) {
+          for (let c = 0; c < size; c++) {
+            if (grid[r][c]) d += `M${c + quiet},${r + quiet}h1v1h-1z`;
+          }
+        }
+        const svg = document.createElementNS('http://www.w3.org/2000/svg', 'svg');
+        svg.setAttribute('viewBox', `0 0 ${dim} ${dim}`);
+        svg.setAttribute('shape-rendering', 'crispEdges');
+        svg.setAttribute('aria-label', 'QR code for iOS OTA install URL');
+        const bg = document.createElementNS('http://www.w3.org/2000/svg', 'rect');
+        bg.setAttribute('width', String(dim));
+        bg.setAttribute('height', String(dim));
+        bg.setAttribute('fill', '#ffffff');
+        const pathEl = document.createElementNS('http://www.w3.org/2000/svg', 'path');
+        pathEl.setAttribute('d', d);
+        pathEl.setAttribute('fill', '#111111');
+        svg.appendChild(bg);
+        svg.appendChild(pathEl);
+        return svg;
+      }
+
+      return { toSvg };
+    })();
+
+    const statusMsg = document.getElementById('statusMsg');
+    const serveBtn = document.getElementById('serveBtn');
+
+    function showError(msg) {
+      if (!msg) {
+        statusMsg.hidden = true;
+        statusMsg.textContent = '';
+        return;
+      }
+      statusMsg.hidden = false;
+      statusMsg.textContent = msg;
+    }
+
+    function formatBytes(bytes) {
+      if (!Number.isFinite(bytes) || bytes < 1024) return `${bytes || 0} B`;
+      if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(1)} KB`;
+      return `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
+    }
+
+    function formatRemaining(expiresAt) {
+      const secs = Math.max(0, Math.round((expiresAt - Date.now()) / 1000));
+      const m = Math.floor(secs / 60);
+      const s = secs % 60;
+      return m > 0 ? `${m}m ${s}s left` : `${s}s left`;
+    }
+
+    async function serveIpa() {
+      showError('');
+      const ipa = document.getElementById('ipaPath').value.trim();
+      const provider = document.getElementById('provider').value;
+      const ttl_minutes = Number(document.getElementById('ttl').value) || 15;
+      if (!ipa) {
+        showError('Enter the path to a signed .ipa file in your workspace.');
+        return;
+      }
+      serveBtn.disabled = true;
+      try {
+        await window.alton.call('serve', { ipa, provider, ttl_minutes });
+      } catch (err) {
+        showError(err.message || String(err));
+      } finally {
+        serveBtn.disabled = false;
+      }
+    }
+
+    async function stopShare(id) {
+      showError('');
+      try {
+        await window.alton.call('stop', { id });
+      } catch (err) {
+        showError(err.message || String(err));
+      }
+    }
+
+    serveBtn.addEventListener('click', serveIpa);
+
+    function render(state) {
+      const s = state || {};
+      const prov = s.providers || {};
+      const provEl = document.getElementById('providers');
+      provEl.innerHTML = '';
+      for (const [name, ok] of [['tailscale', prov.tailscale], ['cloudflared', prov.cloudflared]]) {
+        const span = document.createElement('span');
+        span.className = 'pill' + (ok ? ' ready' : '');
+        span.textContent = name + (ok ? ' ready' : ' missing');
+        provEl.appendChild(span);
+      }
+
+      const listEl = document.getElementById('list');
+      listEl.innerHTML = '';
+      const shares = Array.isArray(s.shares) ? s.shares : [];
+      if (shares.length === 0) {
+        const empty = document.createElement('div');
+        empty.className = 'meta';
+        empty.textContent = 'No active OTA links. Build a signed .ipa (e.g., scripts/run-ios.sh --ipa) and serve it above.';
+        listEl.appendChild(empty);
+        return;
+      }
+
+      for (const item of shares) {
+        const card = document.createElement('div');
+        card.className = 'card';
+
+        const top = document.createElement('div');
+        top.className = 'share-top';
+        const info = document.createElement('div');
+        info.className = 'share-info';
+        const name = document.createElement('div');
+        name.className = 'share-name';
+        const ver = item.buildNumber && item.buildNumber !== item.shortVersion
+          ? `${item.shortVersion} (${item.buildNumber})`
+          : item.shortVersion;
+        name.textContent = `${item.appName} ${ver}`;
+        const meta = document.createElement('div');
+        meta.className = 'meta';
+        meta.textContent = `${item.bundleId} · ${formatBytes(item.sizeBytes)} · ${item.provider} · ${item.downloads}/${item.maxDownloads} downloads · ${formatRemaining(item.expiresAt)}`;
+        info.appendChild(name);
+        info.appendChild(meta);
+
+        const stopBtn = document.createElement('button');
+        stopBtn.className = 'ghost';
+        stopBtn.type = 'button';
+        stopBtn.textContent = 'Stop';
+        stopBtn.onclick = () => stopShare(item.id);
+        top.appendChild(info);
+        top.appendChild(stopBtn);
+        card.appendChild(top);
+
+        if (item.installUrl) {
+          const body = document.createElement('div');
+          body.className = 'share-body';
+
+          const svg = QR.toSvg(item.installUrl);
+          if (svg) {
+            const qrWrap = document.createElement('div');
+            qrWrap.className = 'qr-wrap';
+            qrWrap.appendChild(svg);
+            body.appendChild(qrWrap);
+          }
+
+          const details = document.createElement('div');
+          details.className = 'share-details';
+
+          const urlBox = document.createElement('div');
+          urlBox.className = 'url';
+          urlBox.textContent = item.installUrl;
+          details.appendChild(urlBox);
+
+          const actions = document.createElement('div');
+          actions.className = 'row';
+          const copyBtn = document.createElement('button');
+          copyBtn.className = 'ghost';
+          copyBtn.type = 'button';
+          copyBtn.textContent = 'Copy Install URL';
+          copyBtn.onclick = async () => {
+            try {
+              await navigator.clipboard.writeText(item.installUrl);
+              copyBtn.textContent = 'Copied';
+              setTimeout(() => { copyBtn.textContent = 'Copy Install URL'; }, 1500);
+            } catch {
+              showError('Clipboard unavailable; select and copy the URL above.');
+            }
+          };
+          actions.appendChild(copyBtn);
+          details.appendChild(actions);
+
+          const hint = document.createElement('div');
+          hint.className = 'meta';
+          hint.textContent = item.provider === 'tailscale-serve'
+            ? 'Scan on iPhone/iPad (requires system Tailscale VPN app active) or open the install card in Alton.'
+            : 'Scan with the iPhone/iPad Camera app or tap the install card in Alton.';
+          details.appendChild(hint);
+
+          body.appendChild(details);
+          card.appendChild(body);
+        }
+
+        if (Array.isArray(item.logs) && item.logs.length > 0) {
+          const pre = document.createElement('pre');
+          pre.className = 'logs';
+          pre.textContent = item.logs.join('\n');
+          card.appendChild(pre);
+        }
+
+        listEl.appendChild(card);
+      }
+    }
+
+    render(window.alton.state);
+    window.alton.onState(render);
+    window.alton.call('status', {}).then((res) => {
+      if (res && (res.providers || res.shares)) render(res);
+    }).catch(() => {});
+  </script>
+</body>
+</html>

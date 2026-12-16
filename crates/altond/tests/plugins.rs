@@ -758,11 +758,12 @@ fn host_lists_and_installs_built_in_plugins_over_rpc() {
     let listed = alton_client::ask_once(&home, Call::ListPlugins {}).unwrap();
     let installed: Vec<PluginSummary> = serde_json::from_value(listed["plugins"].clone()).unwrap();
     let built_ins: Vec<BuiltInPlugin> = serde_json::from_value(listed["built_in_plugins"].clone()).unwrap();
-    assert_eq!(built_ins.len(), 5);
+    assert_eq!(built_ins.len(), 6);
     assert!(!built_ins.iter().any(|p| p.id == "ops-pulse" || p.id == "release-checklist"));
     assert_eq!(installed.len(), 2);
     assert!(installed.iter().all(|p| p.built_in && !p.enabled));
     assert!(built_ins.iter().any(|p| p.id == "repo-memory"));
+    assert!(built_ins.iter().any(|p| p.id == "ios-ota"));
     assert!(!installed.iter().any(|p| p.id == "linear"), "optional built-ins stay uninstalled until requested");
 
     let tools = alton_client::ask_once(&home, Call::ListPluginTools {}).unwrap();
@@ -924,4 +925,315 @@ fn spawn_sync_mock_linear_graphql(expected_key: &'static str) -> String {
         }
     });
     format!("http://{addr}/graphql")
+}
+
+fn build_stored_zip(entries: &[(&str, &[u8])]) -> Vec<u8> {
+    fn crc32(data: &[u8]) -> u32 {
+        let mut crc = 0xffff_ffffu32;
+        for &b in data {
+            crc ^= u32::from(b);
+            for _ in 0..8 {
+                let mask = (crc & 1).wrapping_neg();
+                crc = (crc >> 1) ^ (0xedb8_8320 & mask);
+            }
+        }
+        !crc
+    }
+
+    let mut out = Vec::new();
+    let mut central = Vec::new();
+    for &(name, body) in entries {
+        let offset = u32::try_from(out.len()).unwrap();
+        let name_bytes = name.as_bytes();
+        let crc = crc32(body);
+        let len = u32::try_from(body.len()).unwrap();
+        let name_len = u16::try_from(name_bytes.len()).unwrap();
+
+        out.extend_from_slice(&0x0403_4b50u32.to_le_bytes());
+        out.extend_from_slice(&20u16.to_le_bytes());
+        out.extend_from_slice(&0u16.to_le_bytes());
+        out.extend_from_slice(&0u16.to_le_bytes());
+        out.extend_from_slice(&0u16.to_le_bytes());
+        out.extend_from_slice(&0u16.to_le_bytes());
+        out.extend_from_slice(&crc.to_le_bytes());
+        out.extend_from_slice(&len.to_le_bytes());
+        out.extend_from_slice(&len.to_le_bytes());
+        out.extend_from_slice(&name_len.to_le_bytes());
+        out.extend_from_slice(&0u16.to_le_bytes());
+        out.extend_from_slice(name_bytes);
+        out.extend_from_slice(body);
+
+        central.extend_from_slice(&0x0201_4b50u32.to_le_bytes());
+        central.extend_from_slice(&20u16.to_le_bytes());
+        central.extend_from_slice(&20u16.to_le_bytes());
+        central.extend_from_slice(&0u16.to_le_bytes());
+        central.extend_from_slice(&0u16.to_le_bytes());
+        central.extend_from_slice(&0u16.to_le_bytes());
+        central.extend_from_slice(&0u16.to_le_bytes());
+        central.extend_from_slice(&crc.to_le_bytes());
+        central.extend_from_slice(&len.to_le_bytes());
+        central.extend_from_slice(&len.to_le_bytes());
+        central.extend_from_slice(&name_len.to_le_bytes());
+        central.extend_from_slice(&0u16.to_le_bytes());
+        central.extend_from_slice(&0u16.to_le_bytes());
+        central.extend_from_slice(&0u16.to_le_bytes());
+        central.extend_from_slice(&0u16.to_le_bytes());
+        central.extend_from_slice(&0u32.to_le_bytes());
+        central.extend_from_slice(&offset.to_le_bytes());
+        central.extend_from_slice(name_bytes);
+    }
+
+    let cd_offset = u32::try_from(out.len()).unwrap();
+    let cd_size = u32::try_from(central.len()).unwrap();
+    let count = u16::try_from(entries.len()).unwrap();
+    out.extend_from_slice(&central);
+    out.extend_from_slice(&0x0605_4b50u32.to_le_bytes());
+    out.extend_from_slice(&0u16.to_le_bytes());
+    out.extend_from_slice(&0u16.to_le_bytes());
+    out.extend_from_slice(&count.to_le_bytes());
+    out.extend_from_slice(&count.to_le_bytes());
+    out.extend_from_slice(&cd_size.to_le_bytes());
+    out.extend_from_slice(&cd_offset.to_le_bytes());
+    out.extend_from_slice(&0u16.to_le_bytes());
+    out
+}
+
+fn http_get_sync(url: &str, range: Option<&str>) -> (u16, String, Vec<u8>) {
+    use std::io::{Read, Write};
+
+    let without_scheme = url.strip_prefix("http://").expect("http:// loopback url");
+    let (host_port, path) = match without_scheme.split_once('/') {
+        Some((hp, rest)) => (hp, format!("/{rest}")),
+        None => (without_scheme, "/".to_owned()),
+    };
+    let mut stream = std::net::TcpStream::connect(host_port).expect("connect loopback OTA server");
+    stream.set_read_timeout(Some(Duration::from_secs(5))).unwrap();
+    let mut req = format!("GET {path} HTTP/1.1\r\nHost: {host_port}\r\nConnection: close\r\n");
+    if let Some(r) = range {
+        req.push_str(&format!("Range: {r}\r\n"));
+    }
+    req.push_str("\r\n");
+    stream.write_all(req.as_bytes()).unwrap();
+    let mut raw = Vec::new();
+    stream.read_to_end(&mut raw).unwrap();
+    let split = raw.windows(4).position(|w| w == b"\r\n\r\n").expect("HTTP header separator");
+    let headers = String::from_utf8_lossy(&raw[..split]).into_owned();
+    let status: u16 = headers.lines().next().unwrap().split_whitespace().nth(1).unwrap().parse().unwrap();
+    (status, headers, raw[split + 4..].to_vec())
+}
+
+#[test]
+fn host_installs_and_serves_ipa_with_ios_ota_plugin() {
+    #[cfg(not(any(target_os = "macos", target_os = "linux", target_os = "windows")))]
+    unsafe {
+        std::env::set_var("ALTON_PLUGIN_SANDBOX", "off");
+    }
+    let home = std::env::temp_dir().join(format!("altond-ios-ota-it-{}", std::process::id()));
+    let ext_dir = std::env::temp_dir().join(format!("altond-ios-ota-ext-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&home);
+    let _ = std::fs::remove_dir_all(&ext_dir);
+    std::fs::create_dir_all(&home).unwrap();
+    let ws_dir = ext_dir.join("workspace");
+    let outside_dir = ext_dir.join("outside");
+    std::fs::create_dir_all(&ws_dir).unwrap();
+    std::fs::create_dir_all(&outside_dir).unwrap();
+
+    let info_plist = br#"<?xml version="1.0" encoding="UTF-8"?>
+<plist version="1.0">
+<dict>
+  <key>CFBundleIdentifier</key>
+  <string>app.capyvibe.alton</string>
+  <key>CFBundleDisplayName</key>
+  <string>Alton</string>
+  <key>CFBundleShortVersionString</key>
+  <string>1.2.3</string>
+  <key>CFBundleVersion</key>
+  <string>42</string>
+</dict>
+</plist>"#;
+    let ipa_bytes = build_stored_zip(&[
+        ("Payload/Alton.app/Info.plist", info_plist),
+        ("Payload/Alton.app/Alton", b"FAKE-MACH-O-PAYLOAD-BYTES"),
+    ]);
+    let ipa_path = ws_dir.join("Alton.ipa");
+    let outside_ipa = outside_dir.join("Outside.ipa");
+    let not_ipa = ws_dir.join("notes.txt");
+    std::fs::write(&ipa_path, &ipa_bytes).unwrap();
+    std::fs::write(&outside_ipa, &ipa_bytes).unwrap();
+    std::fs::write(&not_ipa, b"plain text").unwrap();
+
+    let running = altond::start(Config {
+        home: home.clone(),
+        pace: Duration::from_millis(50),
+        agent: None,
+        agents: Vec::new(),
+        editors: Vec::new(),
+        tool: None,
+        link: false,
+        relays: None,
+    })
+    .unwrap();
+    alton_client::ask_once(&home, Call::AddProject { path: ws_dir.to_string_lossy().into_owned() }).unwrap();
+
+    // 1. Install `ios-ota` from the bundled built-in catalog.
+    let installed = alton_client::ask_once(&home, Call::InstallBuiltInPlugin { plugin: "ios-ota".into() }).unwrap();
+    let summary: PluginSummary = serde_json::from_value(installed["plugin"].clone()).unwrap();
+    assert_eq!(summary.id, "ios-ota");
+    assert!(summary.built_in);
+    assert!(summary.enabled);
+    assert_eq!(summary.canvases, vec!["installer"]);
+    assert!(summary.tools.contains(&"plugin_ios-ota__serve".to_owned()));
+
+    // 2. Reject paths outside the workspace and non-.ipa files.
+    let outside_err = alton_client::ask_once(
+        &home,
+        Call::PluginToolCall {
+            session: SessionId("w1".into()),
+            plugin: "ios-ota".into(),
+            tool: "serve".into(),
+            arguments: json!({ "ipa": outside_ipa.to_string_lossy(), "provider": "loopback" }),
+        },
+    );
+    assert!(outside_err.is_err(), "ios-ota must reject IPA paths outside workspace roots");
+
+    let ext_err = alton_client::ask_once(
+        &home,
+        Call::PluginToolCall {
+            session: SessionId("w1".into()),
+            plugin: "ios-ota".into(),
+            tool: "serve".into(),
+            arguments: json!({ "ipa": not_ipa.to_string_lossy(), "provider": "loopback" }),
+        },
+    );
+    assert!(ext_err.is_err(), "ios-ota must reject non-.ipa files");
+
+    // 3. Serve the signed workspace IPA over loopback and verify OTA endpoints.
+    let served = alton_client::ask_once(
+        &home,
+        Call::PluginToolCall {
+            session: SessionId("w1".into()),
+            plugin: "ios-ota".into(),
+            tool: "serve".into(),
+            arguments: json!({
+                "ipa": ipa_path.to_string_lossy(),
+                "provider": "loopback",
+                "max_downloads": 3
+            }),
+        },
+    )
+    .unwrap();
+    let result = &served["result"];
+    let share_id = result["id"].as_str().expect("share id");
+    let install_url = result["installUrl"].as_str().expect("installUrl");
+    let manifest_url = result["manifestUrl"].as_str().expect("manifestUrl");
+    assert_eq!(result["appName"], "Alton");
+    assert_eq!(result["bundleId"], "app.capyvibe.alton");
+    assert_eq!(result["shortVersion"], "1.2.3");
+    assert_eq!(result["buildNumber"], "42");
+    assert!(result["itmsUrl"].as_str().unwrap().starts_with("itms-services://?action=download-manifest&url="));
+
+    // Wrong token must 404.
+    let wrong_url = format!("{}/t/wrong-token/manifest.plist", install_url.split("/t/").next().unwrap());
+    let (status_404, _, _) = http_get_sync(&wrong_url, None);
+    assert_eq!(status_404, 404);
+
+    // Install landing page contains itms-services link and app metadata.
+    let (status_html, _, body_html) = http_get_sync(install_url, None);
+    assert_eq!(status_html, 200);
+    let html = String::from_utf8(body_html).unwrap();
+    assert!(html.contains("itms-services://?action=download-manifest&amp;url="));
+    assert!(html.contains("Alton"));
+    assert!(html.contains("app.capyvibe.alton"));
+
+    // Manifest plist references the exact bundle metadata and /app.ipa URL.
+    let (status_xml, _, body_xml) = http_get_sync(manifest_url, None);
+    assert_eq!(status_xml, 200);
+    let xml = String::from_utf8(body_xml).unwrap();
+    assert!(xml.contains("<string>software-package</string>"));
+    assert!(xml.contains("<string>app.capyvibe.alton</string>"));
+    assert!(xml.contains("<string>1.2.3</string>"));
+    let ipa_url = manifest_url.replace("/manifest.plist", "/app.ipa");
+    assert!(xml.contains(&format!("<string>{ipa_url}</string>")));
+
+    // Byte-range download (used by iOS appstored) returns 206 Partial Content.
+    let (status_206, hdrs_206, body_206) = http_get_sync(&ipa_url, Some("bytes=0-15"));
+    assert_eq!(status_206, 206);
+    assert!(hdrs_206.to_ascii_lowercase().contains("content-range: bytes 0-15/"));
+    assert_eq!(body_206, &ipa_bytes[..16]);
+
+    // Full download returns exact IPA bytes.
+    let (status_200, _, body_200) = http_get_sync(&ipa_url, None);
+    assert_eq!(status_200, 200);
+    assert_eq!(body_200, ipa_bytes);
+
+    // List reflects the active share and download count, then stop shuts it down.
+    let listed = alton_client::ask_once(
+        &home,
+        Call::PluginToolCall {
+            session: SessionId("w1".into()),
+            plugin: "ios-ota".into(),
+            tool: "list".into(),
+            arguments: json!({}),
+        },
+    )
+    .unwrap();
+    let shares = listed["result"]["shares"].as_array().unwrap();
+    assert_eq!(shares.len(), 1);
+    assert!(shares[0]["downloads"].as_u64().unwrap() >= 1);
+
+    let stopped = alton_client::ask_once(
+        &home,
+        Call::PluginToolCall {
+            session: SessionId("w1".into()),
+            plugin: "ios-ota".into(),
+            tool: "stop".into(),
+            arguments: json!({ "id": share_id }),
+        },
+    )
+    .unwrap();
+    assert_eq!(stopped["result"]["stopped"], json!([share_id]));
+
+    // 4. On macOS, also verify binary Info.plist extraction via `plutil` inside the Seatbelt sandbox.
+    #[cfg(target_os = "macos")]
+    {
+        let bin_plist_path = ext_dir.join("Info.plist");
+        std::fs::write(&bin_plist_path, info_plist).unwrap();
+        let converted =
+            std::process::Command::new("plutil").args(["-convert", "binary1"]).arg(&bin_plist_path).status().unwrap();
+        assert!(converted.success());
+        let bin_plist_bytes = std::fs::read(&bin_plist_path).unwrap();
+        assert!(bin_plist_bytes.starts_with(b"bplist"));
+        let bin_ipa_path = ws_dir.join("AltonBinary.ipa");
+        std::fs::write(&bin_ipa_path, build_stored_zip(&[("Payload/Alton.app/Info.plist", &bin_plist_bytes)])).unwrap();
+        let bin_served = alton_client::ask_once(
+            &home,
+            Call::PluginToolCall {
+                session: SessionId("w1".into()),
+                plugin: "ios-ota".into(),
+                tool: "serve".into(),
+                arguments: json!({
+                    "ipa": bin_ipa_path.to_string_lossy(),
+                    "provider": "loopback",
+                }),
+            },
+        )
+        .unwrap();
+        assert_eq!(bin_served["result"]["bundleId"], "app.capyvibe.alton");
+        assert_eq!(bin_served["result"]["shortVersion"], "1.2.3");
+        assert_eq!(bin_served["result"]["buildNumber"], "42");
+        alton_client::ask_once(
+            &home,
+            Call::PluginToolCall {
+                session: SessionId("w1".into()),
+                plugin: "ios-ota".into(),
+                tool: "stop".into(),
+                arguments: json!({}),
+            },
+        )
+        .unwrap();
+    }
+
+    drop(running);
+    let _ = std::fs::remove_dir_all(&home);
+    let _ = std::fs::remove_dir_all(&ext_dir);
 }
