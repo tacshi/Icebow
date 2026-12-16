@@ -870,29 +870,34 @@ impl Host {
             Call::GitHubLink { session, link } => {
                 self.reject_if_read_only_role(&session, "link_github_item")?;
                 let linked = self.github.link(&session, link).await?;
-                if linked.kind == alton_proto::GitHubKind::PullRequest
-                    && let Ok(folder) = self.github.session_folder_for(&session, &linked.repo)
-                {
-                    self.plugins.emit_hook(
-                        "pr.event",
-                        Some(&session),
-                        json!({
-                            "session": session.0,
-                            "kind": "opened",
-                            "pr": linked.number,
-                            "url": linked.url,
-                            "head_sha": linked.head_sha,
-                        }),
-                    );
-                    if linked.state.eq_ignore_ascii_case("open") {
-                        self.ci.attach_pr_for_session(
-                            &session,
-                            linked.number,
-                            &linked.url,
-                            linked.head_sha.as_deref().unwrap_or_default(),
-                            &folder,
-                            None,
+                if linked.kind == alton_proto::GitHubKind::PullRequest {
+                    let folder = self
+                        .github
+                        .session_folder_for(&session, &linked.repo)
+                        .ok()
+                        .or_else(|| (!linked.repo.is_empty()).then(|| self.shared.home().to_path_buf()));
+                    if let Some(folder) = folder {
+                        self.plugins.emit_hook(
+                            "pr.event",
+                            Some(&session),
+                            json!({
+                                "session": session.0,
+                                "kind": "opened",
+                                "pr": linked.number,
+                                "url": linked.url,
+                                "head_sha": linked.head_sha,
+                            }),
                         );
+                        if linked.state.eq_ignore_ascii_case("open") {
+                            self.ci.attach_pr_for_session(
+                                &session,
+                                linked.number,
+                                &linked.url,
+                                linked.head_sha.as_deref().unwrap_or_default(),
+                                &folder,
+                                None,
+                            );
+                        }
                     }
                 }
                 Ok(json!({ "link": linked }))

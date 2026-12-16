@@ -188,9 +188,9 @@ pub(crate) fn extract_github_pull_urls(text: &str) -> Vec<(String, u64)> {
     while let Some(pos) = rest.find("http://").into_iter().chain(rest.find("https://")).min() {
         let slice = &rest[pos..];
         let end = slice
-            .find(|c: char| c.is_whitespace() || matches!(c, ')' | ']' | '>' | '"' | '\'' | '`'))
+            .find(|c: char| c.is_whitespace() || matches!(c, ')' | ']' | '>' | '"' | '\'' | '`' | '*'))
             .unwrap_or(slice.len());
-        let candidate = slice[..end].trim_end_matches(['.', ',', ';', ':']);
+        let candidate = slice[..end].trim_end_matches(['.', ',', ';', ':', '!', '*']);
         if let Some((repo, alton_proto::GitHubKind::PullRequest, number)) = parse_github_item_url(candidate)
             && !found.iter().any(|(r, n)| *n == number && r.eq_ignore_ascii_case(&repo))
         {
@@ -199,6 +199,136 @@ pub(crate) fn extract_github_pull_urls(text: &str) -> Vec<(String, u64)> {
         rest = &slice[end.max(1)..];
     }
     found
+}
+
+/// Lightweight pull request metadata used for automatic session PR linking and status sync.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct PrLinkMeta {
+    pub repo: String,
+    pub number: u64,
+    pub title: String,
+    pub url: String,
+    pub state: String,
+    pub head_ref: String,
+    pub head_sha: String,
+    pub draft: bool,
+    pub created_ms: Option<u64>,
+    pub authored_by_viewer: bool,
+}
+
+const PR_LINK_META_GRAPHQL: &str = "\
+query($owner:String!, $name:String!, $number:Int!) {
+  viewer { login }
+  repository(owner:$owner, name:$name) {
+    pullRequest(number:$number) {
+      number title url state isDraft headRefName headRefOid createdAt
+      author { login }
+    }
+  }
+}";
+
+/// Fetches lightweight metadata for PR `number` in `repo` (or `folder`'s origin when `repo` is
+/// empty). Works from any working directory when `repo` is supplied.
+pub(crate) async fn pull_link_meta(folder: &Path, repo: &str, number: u64) -> Option<PrLinkMeta> {
+    let slug = if !repo.trim().is_empty() { repo.trim().to_owned() } else { repo_slug(folder).unwrap_or_default() };
+    if let Some((owner, name)) = slug.split_once('/') {
+        let owner_arg = format!("owner={owner}");
+        let name_arg = format!("name={name}");
+        let num_arg = format!("number={number}");
+        if let Some(told) = ask(
+            folder,
+            &[
+                "api",
+                "graphql",
+                "-f",
+                &format!("query={PR_LINK_META_GRAPHQL}"),
+                "-f",
+                &owner_arg,
+                "-f",
+                &name_arg,
+                "-F",
+                &num_arg,
+            ],
+        )
+        .await
+            && let Some(meta) = parse_pr_link_meta_graphql(&told, &slug, number)
+        {
+            return Some(meta);
+        }
+    }
+    let num = number.to_string();
+    let fields = "number,title,url,state,isDraft,headRefName,headRefOid,createdAt";
+    let args = if slug.is_empty() {
+        vec!["pr", "view", &num, "--json", fields]
+    } else {
+        vec!["pr", "view", &num, "--repo", &slug, "--json", fields]
+    };
+    let told = ask(folder, &args).await?;
+    parse_pr_link_meta_cli(&told, &slug, number)
+}
+
+fn normalize_pr_state(raw: Option<&str>) -> String {
+    match raw.map(str::trim).unwrap_or_default().to_ascii_lowercase().as_str() {
+        "merged" => "merged".to_owned(),
+        "closed" => "closed".to_owned(),
+        _ => "open".to_owned(),
+    }
+}
+
+fn parse_pr_link_meta_graphql(told: &Value, fallback_repo: &str, fallback_number: u64) -> Option<PrLinkMeta> {
+    let pr = &told["data"]["repository"]["pullRequest"];
+    if pr.is_null() {
+        return None;
+    }
+    let number = pr["number"].as_u64().filter(|&n| n > 0).unwrap_or(fallback_number);
+    let url = pr["url"]
+        .as_str()
+        .filter(|s| !s.is_empty())
+        .map(str::to_owned)
+        .unwrap_or_else(|| format!("https://github.com/{fallback_repo}/pull/{number}"));
+    let repo = parse_github_item_url(&url).map(|(r, _, _)| r).unwrap_or_else(|| fallback_repo.to_owned());
+    let viewer = told["data"]["viewer"]["login"].as_str().unwrap_or_default().trim();
+    let author = pr["author"]["login"].as_str().unwrap_or_default().trim();
+    let authored_by_viewer = !viewer.is_empty() && !author.is_empty() && viewer.eq_ignore_ascii_case(author);
+    let created = parse_iso_ms(pr["createdAt"].as_str());
+    Some(PrLinkMeta {
+        repo,
+        number,
+        title: pr["title"].as_str().unwrap_or_default().to_owned(),
+        url,
+        state: normalize_pr_state(pr["state"].as_str()),
+        head_ref: pr["headRefName"].as_str().unwrap_or_default().to_owned(),
+        head_sha: pr["headRefOid"].as_str().unwrap_or_default().to_owned(),
+        draft: pr["isDraft"].as_bool().unwrap_or(false),
+        created_ms: (created > 0).then_some(created),
+        authored_by_viewer,
+    })
+}
+
+fn parse_pr_link_meta_cli(told: &Value, fallback_repo: &str, fallback_number: u64) -> Option<PrLinkMeta> {
+    if !told.is_object() {
+        return None;
+    }
+    let number = told["number"].as_u64().filter(|&n| n > 0).unwrap_or(fallback_number);
+    let url = told["url"]
+        .as_str()
+        .filter(|s| !s.is_empty())
+        .map(str::to_owned)
+        .unwrap_or_else(|| format!("https://github.com/{fallback_repo}/pull/{number}"));
+    let repo = parse_github_item_url(&url).map(|(r, _, _)| r).unwrap_or_else(|| fallback_repo.to_owned());
+    let created = parse_iso_ms(told["createdAt"].as_str());
+    Some(PrLinkMeta {
+        repo,
+        number,
+        title: told["title"].as_str().unwrap_or_default().to_owned(),
+        url,
+        state: normalize_pr_state(told["state"].as_str()),
+        head_ref: told["headRefName"].as_str().unwrap_or_default().to_owned(),
+        head_sha: told["headRefOid"].as_str().unwrap_or_default().to_owned(),
+        draft: told["isDraft"].as_bool().unwrap_or(false),
+        created_ms: (created > 0).then_some(created),
+        authored_by_viewer: false,
+    })
 }
 
 /// Cached GitHub rate-limit snapshot (kept in `HOME/github-rate.json`, refreshed via free call).
@@ -260,7 +390,7 @@ fn parse_rate_limit(told: &Value, now: u64) -> Option<QuotaStatus> {
 pub(crate) enum BranchPr {
     None,
     Open { pr: PullRequest, head: String },
-    Merged { head: String },
+    Merged { pr: Option<PullRequest>, head: String },
 }
 
 impl BranchPr {
@@ -312,7 +442,10 @@ fn read_branch_pr(newest: Option<&Value>) -> BranchPr {
         (Some("OPEN"), Some(number)) => {
             BranchPr::Open { pr: PullRequest { number, url: text("url") }, head: text("headRefOid") }
         }
-        (Some("MERGED"), _) => BranchPr::Merged { head: text("headRefOid") },
+        (Some("MERGED"), Some(number)) => {
+            BranchPr::Merged { pr: Some(PullRequest { number, url: text("url") }), head: text("headRefOid") }
+        }
+        (Some("MERGED"), None) => BranchPr::Merged { pr: None, head: text("headRefOid") },
         _ => BranchPr::None,
     }
 }
@@ -618,9 +751,10 @@ async fn load_older_thread_comments(folder: &Path, detail: &mut Value) -> Result
     Ok(())
 }
 
-/// Fetches a batched GraphQL snapshot of PR `number` for PR Watch (one request total).
-pub(crate) async fn pr_watch_snapshot(folder: &Path, number: u64) -> Option<PrSnapshot> {
-    let slug = repo_slug(folder)?;
+/// Fetches a batched GraphQL snapshot of PR `number` in `repo` (or `folder`'s origin when `repo`
+/// is empty) for PR Watch. Works from any working directory when `repo` is supplied.
+pub(crate) async fn pr_watch_snapshot_for_repo(folder: &Path, repo: &str, number: u64) -> Option<PrSnapshot> {
+    let slug = if !repo.trim().is_empty() { repo.trim().to_owned() } else { repo_slug(folder)? };
     let (owner, name) = slug.split_once('/')?;
     let owner_arg = format!("owner={owner}");
     let name_arg = format!("name={name}");
@@ -1430,7 +1564,10 @@ mod tests {
         let newest = |state: &str| json!({ "number": 7, "state": state, "headRefOid": "f1ac048", "url": url });
         let open = BranchPr::Open { pr: PullRequest { number: 7, url: url.into() }, head: "f1ac048".into() };
         assert_eq!(read_branch_pr(Some(&newest("OPEN"))), open);
-        assert_eq!(read_branch_pr(Some(&newest("MERGED"))), BranchPr::Merged { head: "f1ac048".into() });
+        assert_eq!(
+            read_branch_pr(Some(&newest("MERGED"))),
+            BranchPr::Merged { pr: Some(PullRequest { number: 7, url: url.into() }), head: "f1ac048".into() }
+        );
         assert_eq!(read_branch_pr(Some(&newest("CLOSED"))), BranchPr::None, "one closed unmerged is as good as none");
         assert_eq!(read_branch_pr(None), BranchPr::None);
     }
@@ -1699,8 +1836,43 @@ mod tests {
         let reply = "Opened pull requests:\n\
             - 115Lab (feat/115life-39.2.1 -> main): https://github.com/tacshi/115Lab/pull/150.\n\
             - Portkey (w1412 -> main): [PR #3](https://github.com/tacshi/Portkey/pull/3)\n\
+            - Bold: **https://github.com/tacshi/Portkey/pull/4**\n\
             - Duplicate: https://github.com/TACSHI/115lab/pull/150\n\
             - Issue ignored: https://github.com/tacshi/Portkey/issues/4";
-        assert_eq!(extract_github_pull_urls(reply), vec![("tacshi/115Lab".into(), 150), ("tacshi/Portkey".into(), 3)]);
+        assert_eq!(
+            extract_github_pull_urls(reply),
+            vec![("tacshi/115Lab".into(), 150), ("tacshi/Portkey".into(), 3), ("tacshi/Portkey".into(), 4)]
+        );
+    }
+
+    #[test]
+    fn parse_pr_link_meta_extracts_viewer_authorship_and_creation_timestamp() {
+        let gql = json!({
+            "data": {
+                "viewer": { "login": "tacshi" },
+                "repository": {
+                    "pullRequest": {
+                        "number": 4,
+                        "title": "JDesire v2 signing",
+                        "url": "https://github.com/tacshi/Portkey/pull/4",
+                        "state": "OPEN",
+                        "isDraft": false,
+                        "headRefName": "feat/jdesire-v2-signing",
+                        "headRefOid": "e8daac9",
+                        "createdAt": "2026-12-16T07:09:30Z",
+                        "author": { "login": "Tacshi" }
+                    }
+                }
+            }
+        });
+        let meta = parse_pr_link_meta_graphql(&gql, "tacshi/Portkey", 4).expect("parsed");
+        assert_eq!(meta.repo, "tacshi/Portkey");
+        assert_eq!(meta.number, 4);
+        assert_eq!(meta.title, "JDesire v2 signing");
+        assert_eq!(meta.state, "open");
+        assert_eq!(meta.head_ref, "feat/jdesire-v2-signing");
+        assert_eq!(meta.head_sha, "e8daac9");
+        assert!(meta.created_ms.is_some());
+        assert!(meta.authored_by_viewer);
     }
 }

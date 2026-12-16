@@ -19,6 +19,9 @@ use alton_proto::{
 use anyhow::{Result, bail};
 use tokio::sync::Notify;
 
+use super::pr_links::{
+    link_from_meta, link_matches_pr, project_repo_hints, resolve_repo_folder, same_repo, should_link_mentioned_pr,
+};
 use crate::host::shared::{Change, Shared};
 use crate::{
     files::{
@@ -396,19 +399,21 @@ impl CiWatch {
 
     /// What follows the end of a turn: for each push it made, an offer or the checks of the pull
     /// request open for its branch; with none, the checks of the pull request its agent was asked
-    /// to open; plus any open pull request mentioned in the finished reply whose branch matches a
-    /// repository of the session.
+    /// to open; plus any pull request created during the turn or matching a local repo branch
+    /// mentioned in the turn's replies or step outputs.
     pub(in crate::host) fn turn_ended(
         self: &Arc<Self>,
         session: &SessionId,
         pushes: Vec<(PathBuf, files::Pushed)>,
         mentioned_prs: Vec<(String, u64)>,
+        step_cwds: Vec<PathBuf>,
+        turn_started_ms: u64,
     ) {
         if !crate::host::setup::github_enabled(&self.shared) {
             return;
         }
         self.nudge_pr_watch();
-        let pushed_folders: Vec<PathBuf> = pushes.iter().map(|(folder, _)| folder.clone()).collect();
+        let follow_new = pushes.is_empty();
         if pushes.is_empty() {
             self.opened(session);
         } else {
@@ -417,64 +422,140 @@ impl CiWatch {
             }
         }
         if !mentioned_prs.is_empty() {
-            self.check_mentioned_prs(session, mentioned_prs, pushed_folders);
+            self.check_mentioned_prs(session, mentioned_prs, step_cwds, turn_started_ms, follow_new);
         }
+    }
+
+    /// Immediately links a pull request confirmed created by a command step (e.g. `gh pr create`)
+    /// during an active turn, hydrating its metadata from GitHub and attaching PR Watch when open.
+    pub(in crate::host) fn link_created_pr(
+        self: &Arc<Self>,
+        session: &SessionId,
+        repo: String,
+        number: u64,
+        cwd_hint: Option<PathBuf>,
+        turn_started_ms: u64,
+        strict_age: bool,
+    ) {
+        if !crate::host::setup::github_enabled(&self.shared) {
+            return;
+        }
+        let (folders, projects, already_linked) = {
+            let store = self.store();
+            let folders = store.folders(session).unwrap_or_default();
+            let projects = project_repo_hints(&store);
+            let linked = store
+                .summary(session)
+                .ok()
+                .flatten()
+                .is_some_and(|s| s.links.iter().any(|l| link_matches_pr(l, &repo, number)));
+            (folders, projects, linked)
+        };
+        if already_linked {
+            return;
+        }
+        let (watch, session) = (self.clone(), session.clone());
+        let extra_cwds: Vec<PathBuf> = cwd_hint.into_iter().collect();
+        tokio::spawn(async move {
+            let url_fallback = format!("https://github.com/{repo}/pull/{number}");
+            let repo_for_find = repo.clone();
+            let url_for_find = url_fallback.clone();
+            let local_folder = tokio::task::spawn_blocking(move || {
+                resolve_repo_folder(&folders, &extra_cwds, &projects, &repo_for_find, &url_for_find)
+            })
+            .await
+            .ok()
+            .flatten();
+            let run_dir = local_folder.as_deref().unwrap_or_else(|| watch.shared.home());
+            let meta = files::github::pull_link_meta(run_dir, &repo, number).await;
+            if strict_age
+                && turn_started_ms > 0
+                && let Some(ref meta) = meta
+                && let Some(created_ms) = meta.created_ms
+                && created_ms.saturating_add(60_000) < turn_started_ms
+            {
+                return;
+            }
+            let link = match meta {
+                Some(meta) => link_from_meta(&meta),
+                None => GitHubLink {
+                    kind: GitHubKind::PullRequest,
+                    number,
+                    title: String::new(),
+                    url: url_fallback,
+                    state: "open".to_owned(),
+                    repo,
+                    head_sha: None,
+                    draft: false,
+                },
+            };
+            watch.link_pr_for_session(&session, &link, local_folder.as_deref(), None);
+        });
     }
 
     fn check_mentioned_prs(
         self: &Arc<Self>,
         session: &SessionId,
         mentioned_prs: Vec<(String, u64)>,
-        pushed_folders: Vec<PathBuf>,
+        step_cwds: Vec<PathBuf>,
+        turn_started_ms: u64,
+        follow_new: bool,
     ) {
-        let (folders, existing_links) = {
+        let (folders, projects, existing_links) = {
             let store = self.store();
             let folders = store.folders(session).unwrap_or_default();
+            let projects = project_repo_hints(&store);
             let links = store.summary(session).ok().flatten().map(|s| s.links).unwrap_or_default();
-            (folders, links)
+            (folders, projects, links)
         };
         let unlinked: Vec<(String, u64)> = mentioned_prs
             .into_iter()
-            .filter(|(repo, number)| {
-                !existing_links
-                    .iter()
-                    .any(|l| l.kind == GitHubKind::PullRequest && l.number == *number && same_repo(&l.repo, repo))
-            })
+            .filter(|(repo, number)| !existing_links.iter().any(|l| link_matches_pr(l, repo, *number)))
+            .take(16)
             .collect();
-        if unlinked.is_empty() || folders.is_empty() {
+        if unlinked.is_empty() {
             return;
         }
         let (watch, session) = (self.clone(), session.clone());
-        let follow_new = pushed_folders.is_empty();
         tokio::spawn(async move {
-            let (candidates, unlinked) = tokio::task::spawn_blocking(move || {
-                let mut found = Vec::new();
-                for folder in files::repositories_in(&folders) {
-                    if pushed_folders.contains(&folder) {
-                        continue;
-                    }
-                    let Some(slug) = files::repo_slug(&folder) else { continue };
-                    if !unlinked.iter().any(|(repo, _)| repo.eq_ignore_ascii_case(&slug)) {
-                        continue;
-                    }
-                    let Some(branch) = files::on_branch(&folder) else { continue };
-                    if files::is_trunk(&folder, &branch) {
-                        continue;
-                    }
-                    found.push((folder, slug, branch));
+            let resolved = tokio::task::spawn_blocking(move || {
+                let mut out = Vec::with_capacity(unlinked.len());
+                for (repo, number) in unlinked {
+                    let url = format!("https://github.com/{repo}/pull/{number}");
+                    let local_folder = resolve_repo_folder(&folders, &step_cwds, &projects, &repo, &url);
+                    let checked_out_branch = local_folder.as_deref().and_then(|f| {
+                        let branch = files::on_branch(f)?;
+                        (!files::is_trunk(f, &branch)).then_some(branch)
+                    });
+                    out.push((repo, number, local_folder, checked_out_branch));
                 }
-                (found, unlinked)
+                out
             })
             .await
             .unwrap_or_default();
-            for (folder, slug, branch) in candidates {
-                if let Some(BranchPr::Open { pr, head }) = BranchPr::of(&folder, &branch).await
-                    && unlinked.iter().any(|(repo, num)| *num == pr.number && repo.eq_ignore_ascii_case(&slug))
+            for (repo, number, local_folder, checked_out_branch) in resolved {
+                let run_dir = local_folder.as_deref().unwrap_or_else(|| watch.shared.home());
+                let Some(meta) = files::github::pull_link_meta(run_dir, &repo, number).await else {
+                    continue;
+                };
+                if !should_link_mentioned_pr(
+                    &meta,
+                    local_folder.is_some(),
+                    checked_out_branch.as_deref(),
+                    turn_started_ms,
+                ) {
+                    continue;
+                }
+                let link = link_from_meta(&meta);
+                watch.link_pr_for_session(&session, &link, local_folder.as_deref(), None);
+                if follow_new
+                    && meta.state == "open"
+                    && let Some(folder) = local_folder
+                    && !meta.head_ref.is_empty()
+                    && !meta.head_sha.is_empty()
                 {
-                    watch.attach_pr_for_session(&session, pr.number, &pr.url, &head, &folder, None);
-                    if follow_new {
-                        watch.follow_pr(&session, ci::following(&branch, pr, head), folder);
-                    }
+                    let pr = alton_proto::PullRequest { number: meta.number, url: meta.url };
+                    watch.follow_pr(&session, ci::following(&meta.head_ref, pr, meta.head_sha), folder);
                 }
             }
         });
@@ -492,7 +573,25 @@ impl CiWatch {
                     watch.attach_pr_for_session(&session, pr.number, &pr.url, &head, &folder, None);
                     watch.follow_pr(&session, ci::following(&pushed.branch, pr, head), folder)
                 }
-                Some(merged) if branch.merged_in(&folder, &merged).await => {}
+                Some(ref merged @ BranchPr::Merged { ref pr, ref head }) if branch.merged_in(&folder, merged).await => {
+                    if let Some(pr) = pr {
+                        let repo = files::parse_github_item_url(&pr.url)
+                            .map(|(r, _, _)| r)
+                            .or_else(|| files::repo_slug(&folder))
+                            .unwrap_or_default();
+                        let link = GitHubLink {
+                            kind: GitHubKind::PullRequest,
+                            number: pr.number,
+                            title: String::new(),
+                            url: pr.url.clone(),
+                            state: "merged".to_owned(),
+                            repo,
+                            head_sha: (!head.is_empty()).then(|| head.clone()),
+                            draft: false,
+                        };
+                        watch.link_pr_for_session(&session, &link, Some(&folder), None);
+                    }
+                }
                 Some(_) => watch.keep(&session, &ci::offered(CiState::PrOffered, pushed), &folder),
                 None => watch.keep(&session, &ci::offered(CiState::Offered, pushed), &folder),
             }
@@ -526,37 +625,10 @@ impl CiWatch {
         folder: &Path,
         auto_wake: Option<bool>,
     ) {
-        let repo = files::repo_slug(folder).unwrap_or_default();
-        let existing = self.store().pr_watch(session).ok().flatten();
-        let mut record = match existing {
-            Some(rec) if rec.state.number == number && same_repo(&rec.repo, &repo) => rec,
-            _ => PrWatchRecord {
-                state: PrWatchState {
-                    number,
-                    url: url.to_owned(),
-                    head_sha: String::new(),
-                    auto_wake: auto_wake.unwrap_or(false),
-                    wake_limit: PR_WATCH_WAKE_LIMIT,
-                    ..PrWatchState::default()
-                },
-                repo: repo.clone(),
-                folder: folder.to_path_buf(),
-                since_ms: now_ms(),
-                ..PrWatchRecord::default()
-            },
-        };
-        if record.repo.is_empty() {
-            record.repo = repo.clone();
-        }
-        if record.folder.as_os_str().is_empty() {
-            record.folder = folder.to_path_buf();
-        }
-        if let Some(aw) = auto_wake {
-            record.state.auto_wake = aw;
-        }
-        if !url.is_empty() {
-            record.state.url = url.to_owned();
-        }
+        let repo = files::parse_github_item_url(url)
+            .map(|(r, _, _)| r)
+            .or_else(|| files::repo_slug(folder))
+            .unwrap_or_default();
         let link = GitHubLink {
             kind: GitHubKind::PullRequest,
             number,
@@ -567,11 +639,70 @@ impl CiWatch {
             head_sha: (!head_sha.is_empty()).then(|| head_sha.to_owned()),
             draft: false,
         };
-        let linked = self.store().link_github_item(session, &link).ok();
-        let watched = self.store().save_pr_watch(session, Some(&record), None).ok();
+        self.link_pr_for_session(session, &link, Some(folder), auto_wake);
+    }
+
+    /// Links `link` to `session` and, when open, attaches PR Watch for it (falling back to
+    /// `shared.home()` as `gh`'s working directory when no local checkout exists for `link.repo`).
+    pub(in crate::host) fn link_pr_for_session(
+        &self,
+        session: &SessionId,
+        link: &GitHubLink,
+        folder: Option<&Path>,
+        auto_wake: Option<bool>,
+    ) {
+        let watch_folder = folder.filter(|f| f.is_dir()).unwrap_or_else(|| self.shared.home());
+        let repo = if !link.repo.trim().is_empty() {
+            link.repo.trim().to_owned()
+        } else {
+            files::parse_github_item_url(&link.url)
+                .map(|(r, _, _)| r)
+                .or_else(|| files::repo_slug(watch_folder))
+                .unwrap_or_default()
+        };
+        let mut normalized = link.clone();
+        normalized.repo.clone_from(&repo);
+        if normalized.url.is_empty() && !repo.is_empty() {
+            normalized.url = format!("https://github.com/{repo}/pull/{}", normalized.number);
+        }
+        let linked = self.store().link_github_item(session, &normalized).ok();
         if let Some(ev) = linked {
             self.tell(Change::Shell(ev));
         }
+        if !normalized.state.is_empty() && !normalized.state.eq_ignore_ascii_case("open") {
+            return;
+        }
+        let existing = self.store().pr_watch(session).ok().flatten();
+        let mut record = match existing {
+            Some(rec) if rec.state.number == normalized.number && same_repo(&rec.repo, &repo) => rec,
+            _ => PrWatchRecord {
+                state: PrWatchState {
+                    number: normalized.number,
+                    url: normalized.url.clone(),
+                    head_sha: String::new(),
+                    auto_wake: auto_wake.unwrap_or(false),
+                    wake_limit: PR_WATCH_WAKE_LIMIT,
+                    ..PrWatchState::default()
+                },
+                repo: repo.clone(),
+                folder: watch_folder.to_path_buf(),
+                since_ms: now_ms(),
+                ..PrWatchRecord::default()
+            },
+        };
+        if record.repo.is_empty() {
+            record.repo = repo;
+        }
+        if record.folder.as_os_str().is_empty() || folder.is_some_and(|f| f.is_dir()) {
+            record.folder = watch_folder.to_path_buf();
+        }
+        if let Some(aw) = auto_wake {
+            record.state.auto_wake = aw;
+        }
+        if !normalized.url.is_empty() {
+            record.state.url = normalized.url;
+        }
+        let watched = self.store().save_pr_watch(session, Some(&record), None).ok();
         if let Some(ev) = watched {
             self.tell(Change::Shell(ev));
         }
@@ -619,10 +750,13 @@ impl CiWatch {
                 bail!("No pull request is linked to this session yet.");
             };
             let folders = store.folders(session)?;
+            let projects = project_repo_hints(&store);
             let link_repo = from_link.as_ref().map(|l| l.repo.as_str()).unwrap_or_default();
             let link_url = from_link.as_ref().map(|l| l.url.as_str()).unwrap_or_default();
-            let folder = files::find_repository_for(&folders, link_repo, link_url)
+            let has_slug = !link_repo.trim().is_empty() || files::parse_github_item_url(link_url).is_some();
+            let folder = resolve_repo_folder(&folders, &[], &projects, link_repo, link_url)
                 .or_else(|| files::repositories_in(&folders).into_iter().next())
+                .or_else(|| has_slug.then(|| self.shared.home().to_path_buf()))
                 .ok_or_else(|| anyhow::anyhow!("This session has no git repository."))?;
             let url = from_link
                 .as_ref()
@@ -805,13 +939,16 @@ impl CiWatch {
                     if now.saturating_sub(record.since_ms) < ACTIVE_WINDOW_MS {
                         any_fresh = true;
                     }
-                    if let Some(q) = files::github::check_quota(watch.shared.home(), &record.folder).await
+                    let run_dir = if record.folder.is_dir() { record.folder.as_path() } else { watch.shared.home() };
+                    if let Some(q) = files::github::check_quota(watch.shared.home(), run_dir).await
                         && q.starved()
                     {
                         starved = true;
                         break;
                     }
-                    let Some(snap) = files::github::pr_watch_snapshot(&record.folder, record.state.number).await else {
+                    let Some(snap) =
+                        files::github::pr_watch_snapshot_for_repo(run_dir, &record.repo, record.state.number).await
+                    else {
                         continue;
                     };
                     let open = !snap.state.eq_ignore_ascii_case("MERGED") && !snap.state.eq_ignore_ascii_case("CLOSED");
@@ -1036,6 +1173,7 @@ impl CiWatch {
             let store = self.store();
             let summary = store.summary(session).ok().flatten();
             let folders = store.folders(session).unwrap_or_default();
+            let projects = project_repo_hints(&store);
             summary.and_then(|s| {
                 s.links
                     .into_iter()
@@ -1045,19 +1183,13 @@ impl CiWatch {
                             && l.state.eq_ignore_ascii_case("open")
                             && !(l.number == finished_pr && same_repo(&l.repo, finished_repo))
                     })
-                    .map(|link| (link, folders))
+                    .map(|link| (link, folders, projects))
             })
         };
-        let Some((link, folders)) = next else { return };
-        if let Some(folder) = files::find_repository_for(&folders, &link.repo, &link.url) {
-            self.attach_pr_for_session(
-                session,
-                link.number,
-                &link.url,
-                link.head_sha.as_deref().unwrap_or_default(),
-                &folder,
-                None,
-            );
+        let Some((link, folders, projects)) = next else { return };
+        let folder = resolve_repo_folder(&folders, &[], &projects, &link.repo, &link.url);
+        if folder.is_some() || !link.repo.trim().is_empty() || files::parse_github_item_url(&link.url).is_some() {
+            self.link_pr_for_session(session, &link, folder.as_deref(), None);
         }
     }
 
@@ -1143,10 +1275,6 @@ impl CiWatch {
             Err(why) => crate::host_log!("what CI said was not kept: {why:#}"),
         }
     }
-}
-
-fn same_repo(a: &str, b: &str) -> bool {
-    a.is_empty() || b.is_empty() || a.eq_ignore_ascii_case(b)
 }
 
 fn ci_matches_pr(ci: &Ci, number: u64, repo: &str) -> bool {
@@ -1674,6 +1802,112 @@ mod tests {
         let after = shared.store().summary(&session).unwrap().unwrap();
         let states: Vec<(&str, &str)> = after.links.iter().map(|l| (l.repo.as_str(), l.state.as_str())).collect();
         assert_eq!(states, vec![("tacshi/115Lab", "open"), ("tacshi/Portkey", "merged")]);
+
+        let _ = std::fs::remove_dir_all(&home);
+    }
+
+    #[test]
+    fn cross_repo_pr_outside_session_folders_links_and_receives_watch_handoff() {
+        let home = std::env::temp_dir().join(format!("alton-pr-watch-cross-repo-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&home);
+        let ws = home.join("115");
+        let repo_a = ws.join("115Lab");
+        std::fs::create_dir_all(&repo_a).unwrap();
+        let init = std::process::Command::new("git").arg("-C").arg(&repo_a).args(["init", "--quiet"]).output().unwrap();
+        assert!(init.status.success());
+        let remote = std::process::Command::new("git")
+            .arg("-C")
+            .arg(&repo_a)
+            .args(["remote", "add", "origin", "https://github.com/tacshi/115Lab.git"])
+            .output()
+            .unwrap();
+        assert!(remote.status.success());
+
+        let shared = Shared::open(&home).unwrap();
+        // Session ONLY has project `115` — `tacshi/Portkey` is NOT in session folders or host projects.
+        let session = {
+            let mut store = shared.store();
+            let taken = crate::store::Taken { agent: "Antigravity", choice: "agy", hops: 0 };
+            let p_ws = alton_proto::Project {
+                id: alton_proto::ProjectId("p1".into()),
+                name: "115".into(),
+                path: ws.to_string_lossy().into(),
+                repository: false,
+                github: false,
+                github_repo: None,
+                branch: None,
+                added_ms: 0,
+            };
+            let Ok(alton_proto::Event::Session { session, .. }) =
+                store.start("Cross repo PRs", "Starting", &[p_ws], taken, None)
+            else {
+                panic!("expected session")
+            };
+            session.id
+        };
+        let watch = CiWatch::new(shared.clone());
+
+        watch.attach_pr_for_session(
+            &session,
+            151,
+            "https://github.com/tacshi/115Lab/pull/151",
+            "72ec6f9",
+            &repo_a,
+            None,
+        );
+        watch.link_pr_for_session(
+            &session,
+            &GitHubLink {
+                kind: GitHubKind::PullRequest,
+                number: 4,
+                title: "JDesire v2 signing".into(),
+                url: "https://github.com/tacshi/Portkey/pull/4".into(),
+                state: "open".into(),
+                repo: "tacshi/Portkey".into(),
+                head_sha: Some("e8daac9".into()),
+                draft: false,
+            },
+            None,
+            None,
+        );
+
+        let summary = shared.store().summary(&session).unwrap().unwrap();
+        assert_eq!(summary.links.len(), 2);
+        assert!(summary.links.iter().any(|l| l.repo == "tacshi/115Lab" && l.number == 151));
+        assert!(summary.links.iter().any(|l| l.repo == "tacshi/Portkey" && l.number == 4));
+
+        // Watch `115Lab#151`, then merge it: PR Watch must hand off to `tacshi/Portkey#4` even
+        // though `Portkey` has no local folder in `session.folders`.
+        watch.attach_pr_for_session(
+            &session,
+            151,
+            "https://github.com/tacshi/115Lab/pull/151",
+            "72ec6f9",
+            &repo_a,
+            None,
+        );
+        let rec = shared.store().pr_watch(&session).unwrap().expect("active pr_watch");
+        assert_eq!(rec.repo, "tacshi/115Lab");
+
+        let settled = Mutex::new(Vec::new());
+        let merged = PrSnapshot {
+            number: 151,
+            state: "MERGED".into(),
+            url: "https://github.com/tacshi/115Lab/pull/151".into(),
+            head_sha: "72ec6f9".into(),
+            base_branch: "main".into(),
+            mergeable: Mergeability::Mergeable,
+            review_decision: ReviewDecision::None,
+            viewer: "tacshi".into(),
+            checks: Vec::new(),
+            remarks: Vec::new(),
+        };
+        watch.apply_pr_snapshot(&session, &rec, &merged, &|_, _| {}, &|s| settled.lock().unwrap().push(s), &|_| {});
+
+        assert!(settled.lock().unwrap().is_empty(), "session must stay unsettled while Portkey #4 is open");
+        let handed = shared.store().pr_watch(&session).unwrap().expect("pr_watch should hand off to Portkey #4");
+        assert_eq!(handed.repo, "tacshi/Portkey");
+        assert_eq!(handed.state.number, 4);
 
         let _ = std::fs::remove_dir_all(&home);
     }
