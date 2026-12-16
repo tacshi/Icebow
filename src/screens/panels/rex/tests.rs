@@ -4648,3 +4648,104 @@ fn iphone_rex_has_prev_pane_gates_nav_swipe_back_and_switches_to_left_pane() -> 
     app.wait_for("STATE:none:prev=false")?;
     Ok(())
 }
+
+#[test]
+fn iphone_rex_swipe_commits_immediately_so_rapid_back_swipe_switches_pane_instead_of_quitting()
+-> Result<(), Box<dyn std::error::Error>> {
+    use nsh_core::{
+        geometry::{Point, Points},
+        platform::{Idiom, Os},
+    };
+    use nsh_engine::{EngineConfig, Root};
+    use nsh_testing::{DragOptions, Headless};
+
+    use crate::{
+        desk::Desk,
+        ui::{stack, stacked},
+    };
+
+    #[component]
+    fn IphoneRapidBackSwipeBench() -> impl IntoElement {
+        let root = std::env::temp_dir().join(format!("alton-rex-rapid-back-swipe-{}", std::process::id()));
+        let home = root.join("mac");
+        let _ = std::fs::create_dir_all(&home);
+        let desk = Desk::test_with_homes(std::slice::from_ref(&home));
+        let host = untracked(|| desk.hosts())[0];
+        let rex_open = super::Open::new();
+
+        host.rex_list().set(Some(sample_snapshot()));
+        // Start on pane 0 (`block:idle`), where `has_prev_pane()` is false and `pop_on_swipe` is enabled.
+        rex_open.pick(
+            desk,
+            host,
+            RexTarget {
+                host_id: "studio".into(),
+                host_label: "Studio".into(),
+                session_id: "sess:1".into(),
+                session_label: "main".into(),
+                block_id: "block:idle".into(),
+                block_label: "shell".into(),
+            },
+        );
+
+        let dir_to_clean = root;
+        cleanup(move || {
+            host.end();
+            let _ = std::fs::remove_dir_all(&dir_to_clean);
+        });
+
+        let under = stacked("under", None, || {}, view().flex_1().child(text("REX_LIST_PAGE")));
+        let over = dynamic(move || {
+            let active = rex_open.active()?;
+            let key = active.page_key();
+            Some(untracked(move || {
+                stacked(key, None, move || rex_open.close(), super::main_view(desk, rex_open))
+                    .pop_on_back(true)
+                    .pop_on_swipe(move || !rex_open.has_prev_pane())
+            }))
+        });
+
+        view().flex_1().min_w(px(0.0)).min_h(px(0.0)).child(stack(under, over)).child(text(move || {
+            let block = rex_open.picked().map(|(_, t)| t.block_id).unwrap_or_else(|| "none".into());
+            let prev = rex_open.has_prev_pane();
+            format!("STATE:{block}:prev={prev}")
+        }))
+    }
+
+    let mut cfg = EngineConfig::new(Root::of::<IphoneRapidBackSwipeBench>());
+    cfg.clock = nsh_core::time::Clock::manual(std::time::SystemTime::UNIX_EPOCH);
+    cfg.environment.os = Os::Ios;
+    cfg.environment.idiom = Idiom::Phone;
+    cfg.viewport = nsh_core::Size::new(Points(390.0), Points(844.0));
+    let mut app = Headless::start(cfg).map_err(|e| e.to_string())?;
+
+    app.wait_for("STATE:block:idle:prev=false")?;
+
+    // Pause the manual clock so the commit spring stays mid-flight after release instead of running
+    // to rest: `open.switch_pane`, `has_prev_pane()`, the bottom tab pill, and `pop_on_swipe` must
+    // ALL update immediately on release without waiting for the spring's ~0.8s sub-pixel tail.
+    app.pause_clock()?;
+    app.drag("id:rex-terminal-pager", Point::new(Points(-160.0), Points(0.0)), DragOptions::default())?;
+    assert!(
+        app.screen().texts().contains(&"STATE:block:blocked:prev=true"),
+        "pane switch and has_prev_pane() must commit immediately on swipe release while spring is still running; got {:?}",
+        app.screen().texts()
+    );
+
+    // Advance only 100ms (still mid-spring, well short of the ~800ms spring tail) and immediately
+    // swipe rightward: `pan_enabled` must stay active so the pager catches the mid-flight spring
+    // and switches back to `block:idle` instead of dropping the gesture to iOS content swipe-back.
+    app.run_for(std::time::Duration::from_millis(100))?;
+    app.drag("id:rex-terminal-pager", Point::new(Points(160.0), Points(0.0)), DragOptions::default())?;
+    assert!(
+        app.screen().texts().contains(&"STATE:block:idle:prev=false"),
+        "rapid rightward swipe during mid-flight spring must switch back to pane 0 immediately; got {:?}",
+        app.screen().texts()
+    );
+
+    // Resume the clock and confirm a normal swipe still settles cleanly onto pane 1.
+    app.resume_clock()?;
+    app.drag("id:rex-terminal-pager", Point::new(Points(-160.0), Points(0.0)), DragOptions::default())?;
+    app.wait_for("STATE:block:blocked:prev=true")?;
+    Ok(())
+}

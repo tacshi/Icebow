@@ -811,25 +811,31 @@ fn tablet_split_pager(
     let drag_x = animated_value(0.0);
     let has_prev = animated_value(0.0);
     let has_next = animated_value(0.0);
-    effect(move || {
-        let count = session_windows_memo.with(Vec::len);
-        let idx = active_win_idx.get();
-        has_prev.set(if idx > 0 { 1.0 } else { 0.0 });
-        has_next.set(if idx + 1 < count { 1.0 } else { 0.0 });
-    });
+    let keep_spring = Rc::new(Cell::new(false));
+    {
+        let keep_spring = keep_spring.clone();
+        let prev_idx = Cell::new(Option::<usize>::None);
+        effect(move || {
+            let count = session_windows_memo.with(Vec::len);
+            let idx = active_win_idx.get();
+            has_prev.set(if idx > 0 { 1.0 } else { 0.0 });
+            has_next.set(if idx + 1 < count { 1.0 } else { 0.0 });
+            let changed = prev_idx.replace(Some(idx)).is_some_and(|old| old != idx);
+            if !keep_spring.replace(false) && changed {
+                drag_x.set(0.0);
+            }
+        });
+    }
     let translate_x = pager_edge_translate_x(&drag_x, &has_prev, &has_next);
 
-    let settling = signal(false);
-    let preview_index = signal(Option::<usize>::None);
     let surface_width = signal(820.0_f32);
     let pan_started = Rc::new(Cell::new(false));
-    let settle_gen = Rc::new(Cell::new(0_u64));
 
     let minimap_top = move || SPLIT_GUTTER / 2.0 + pane_head_height() + 10.0;
     let minimap_right = SPLIT_GUTTER / 2.0 + 10.0;
     let minimap_overlay = terminal_minimap_hud_at(
         move || windows_dock_tabs.get(),
-        move || preview_index.get().unwrap_or_else(|| active_win_idx.get()),
+        move || active_win_idx.get(),
         move || minimap.is_visible(),
         minimap_top,
         minimap_right,
@@ -855,9 +861,9 @@ fn tablet_split_pager(
         })
         .pan_values(Some(&drag_x), None)
         .pan_activation(PanActivation::default().active_offset_x(px(18.0)).fail_offset_y(px(12.0)))
-        .pan_enabled(move || !settling.get() && !stage_drag.active() && session_windows_memo.with(Vec::len) > 1)
+        .pan_enabled(move || !stage_drag.active() && session_windows_memo.with(Vec::len) > 1)
         .on_pan_start(move |event: &PanEvent| {
-            if event.origin.x.0 <= 24.0 || settling.get_untracked() || stage_drag.active_untracked() {
+            if event.origin.x.0 <= 24.0 || stage_drag.active_untracked() {
                 pan_started_on_start.set(false);
                 return;
             }
@@ -866,12 +872,8 @@ fn tablet_split_pager(
         })
         .on_pan_end(move |event: &PanEvent| {
             let was_started = pan_started_on_end.replace(false);
-            if settling.get_untracked() {
-                return;
-            }
             if !was_started || stage_drag.active_untracked() {
                 drag_x.set(0.0);
-                preview_index.set(None);
                 if was_started {
                     end_map.set_dragging(false);
                 }
@@ -897,56 +899,30 @@ fn tablet_split_pager(
                     windows.get(next_idx).and_then(|w| w.primary_pane()).map(|p| p.target.clone())
             {
                 let dest_x = dir_width.signum() * pager_page_stride(width);
-                preview_index.set(Some(next_idx));
-                if reduce_motion() || (dest_x - dx).abs() <= 1.0 {
-                    let keep_focus = surface_focused.get_untracked();
-                    batch(|| {
-                        drag_x.set(0.0);
-                        preview_index.set(None);
-                        end_map.set_dragging(false);
-                        open.switch_pane(desk, host, next_target, keep_focus);
-                    });
-                } else {
-                    settling.set(true);
-                    let token = settle_gen.get().wrapping_add(1);
-                    settle_gen.set(token);
-                    let gen_check = settle_gen.clone();
-                    let velocity = event.velocity_x;
-                    let settle_map = end_map;
-                    spawn(async move {
-                        let _ = drag_x.spring(dest_x, pager_spring(velocity)).await;
-                        let keep_focus = surface_focused.get_untracked();
-                        let still_valid = gen_check.get() == token && active_win_idx.get_untracked() == current;
-                        batch(|| {
-                            drag_x.set(0.0);
-                            settling.set(false);
-                            preview_index.set(None);
-                            settle_map.set_dragging(false);
-                            if still_valid {
-                                open.switch_pane(desk, host, next_target, keep_focus);
-                            }
-                        });
-                    });
-                }
+                let remaining = dx - dest_x;
+                let keep_focus = surface_focused.get_untracked();
+                let animate = !reduce_motion() && remaining.abs() > 1.0;
+                batch(|| {
+                    has_prev.set(if next_idx > 0 { 1.0 } else { 0.0 });
+                    has_next.set(if next_idx + 1 < windows.len() { 1.0 } else { 0.0 });
+                    keep_spring.set(animate);
+                    drag_x.set(if animate { remaining } else { 0.0 });
+                    end_map.set_dragging(false);
+                    open.switch_pane(desk, host, next_target, keep_focus);
+                    if animate {
+                        let _ = drag_x.spring(0.0, pager_spring(event.velocity_x));
+                    }
+                });
             } else if reduce_motion() || dx.abs() <= 1.0 {
                 drag_x.set(0.0);
-                preview_index.set(None);
                 end_map.set_dragging(false);
             } else {
-                settling.set(true);
                 let overscrolled = (dx > 0.0 && current == 0) || (dx < 0.0 && current + 1 >= windows.len());
                 if overscrolled && dx.abs() > PAGER_EDGE_CLAMP {
                     drag_x.set(dx.clamp(-PAGER_EDGE_CLAMP, PAGER_EDGE_CLAMP));
                 }
-                let velocity = event.velocity_x;
-                spawn(async move {
-                    let _ = drag_x.spring(0.0, swipe_spring(velocity)).await;
-                    batch(|| {
-                        settling.set(false);
-                        preview_index.set(None);
-                        end_map.set_dragging(false);
-                    });
-                });
+                end_map.set_dragging(false);
+                let _ = drag_x.spring(0.0, swipe_spring(event.velocity_x));
             }
         })
         .child(view().flex_1().min_w(px(0.0)).min_h(px(0.0)).bind_translate_x(&translate_x).child(stage))
@@ -1239,18 +1215,24 @@ fn mobile_single_pane_pager(
     let drag_x = animated_value(0.0);
     let has_prev = animated_value(0.0);
     let has_next = animated_value(0.0);
-    effect(move || {
-        let count = session_tabs_memo.with(Vec::len);
-        let idx = active_index.get();
-        has_prev.set(if idx > 0 { 1.0 } else { 0.0 });
-        has_next.set(if idx + 1 < count { 1.0 } else { 0.0 });
-    });
+    let keep_spring = Rc::new(Cell::new(false));
+    {
+        let keep_spring = keep_spring.clone();
+        let prev_idx = Cell::new(Option::<usize>::None);
+        effect(move || {
+            let count = session_tabs_memo.with(Vec::len);
+            let idx = active_index.get();
+            has_prev.set(if idx > 0 { 1.0 } else { 0.0 });
+            has_next.set(if idx + 1 < count { 1.0 } else { 0.0 });
+            let changed = prev_idx.replace(Some(idx)).is_some_and(|old| old != idx);
+            if !keep_spring.replace(false) && changed {
+                drag_x.set(0.0);
+            }
+        });
+    }
     let translate_x = pager_edge_translate_x(&drag_x, &has_prev, &has_next);
-    let settling = signal(false);
-    let preview_index = signal(Option::<usize>::None);
     let surface_width = signal(0.0_f32);
     let pan_started = Rc::new(Cell::new(false));
-    let settle_gen = Rc::new(Cell::new(0_u64));
 
     {
         let pulse_map = minimap;
@@ -1310,11 +1292,8 @@ fn mobile_single_pane_pager(
             },
         ));
 
-    let minimap_overlay = terminal_minimap_hud(
-        move || dock_tabs.get(),
-        move || preview_index.get().unwrap_or_else(|| active_index.get()),
-        move || minimap.is_visible(),
-    );
+    let minimap_overlay =
+        terminal_minimap_hud(move || dock_tabs.get(), move || active_index.get(), move || minimap.is_visible());
 
     let start_map = minimap;
     let end_map = minimap;
@@ -1337,10 +1316,10 @@ fn mobile_single_pane_pager(
         })
         .pan_values(Some(&drag_x), None)
         .pan_activation(PanActivation::default().active_offset_x(px(18.0)).fail_offset_y(px(12.0)))
-        .pan_enabled(move || !settling.get() && session_tabs_memo.with(Vec::len) > 1)
+        .pan_enabled(move || session_tabs_memo.with(Vec::len) > 1)
         .on_pan_start(move |event: &PanEvent| {
             let reserve_leading_edge = active_index.get_untracked() == 0;
-            if (reserve_leading_edge && event.origin.x.0 <= 24.0) || settling.get_untracked() {
+            if reserve_leading_edge && event.origin.x.0 <= 24.0 {
                 pan_started_on_start.set(false);
                 return;
             }
@@ -1349,12 +1328,8 @@ fn mobile_single_pane_pager(
         })
         .on_pan_end(move |event: &PanEvent| {
             let was_started = pan_started_on_end.replace(false);
-            if settling.get_untracked() {
-                return;
-            }
             if !was_started {
                 drag_x.set(0.0);
-                preview_index.set(None);
                 return;
             }
             let dx = event.value_x.unwrap_or(event.translation.x.0);
@@ -1376,55 +1351,35 @@ fn mobile_single_pane_pager(
             if let Some((next_idx, dir_width)) = target_step
                 && let Some(next_pane) = panes.get(next_idx).cloned()
             {
+                // Commit the pane switch immediately on release and rebase `drag_x` to the
+                // remaining travel (`dx - dest_x` -> `0.0`) so `has_prev_pane()`, `pop_on_swipe`,
+                // the dock pill, and interruptible follow-up swipes never wait on the spring's
+                // long sub-pixel tail (0.001pt rest threshold).
                 let dest_x = dir_width.signum() * pager_page_stride(width);
-                preview_index.set(Some(next_idx));
-                if reduce_motion() || (dest_x - dx).abs() <= 1.0 {
-                    let keep_focus = surface_focused.get_untracked();
-                    batch(|| {
-                        drag_x.set(0.0);
-                        preview_index.set(None);
-                        end_map.set_dragging(false);
-                        open.switch_pane(desk, host, next_pane.target, keep_focus);
-                    });
-                } else {
-                    settling.set(true);
-                    let token = settle_gen.get().wrapping_add(1);
-                    settle_gen.set(token);
-                    let gen_check = settle_gen.clone();
-                    let velocity = event.velocity_x;
-                    let settle_map = end_map;
-                    spawn(async move {
-                        let _ = drag_x.spring(dest_x, pager_spring(velocity)).await;
-                        let keep_focus = surface_focused.get_untracked();
-                        let still_valid = gen_check.get() == token && active_index.get_untracked() == current;
-                        batch(|| {
-                            drag_x.set(0.0);
-                            settling.set(false);
-                            preview_index.set(None);
-                            settle_map.set_dragging(false);
-                            if still_valid {
-                                open.switch_pane(desk, host, next_pane.target, keep_focus);
-                            }
-                        });
-                    });
-                }
+                let remaining = dx - dest_x;
+                let keep_focus = surface_focused.get_untracked();
+                let animate = !reduce_motion() && remaining.abs() > 1.0;
+                batch(|| {
+                    has_prev.set(if next_idx > 0 { 1.0 } else { 0.0 });
+                    has_next.set(if next_idx + 1 < panes.len() { 1.0 } else { 0.0 });
+                    keep_spring.set(animate);
+                    drag_x.set(if animate { remaining } else { 0.0 });
+                    end_map.set_dragging(false);
+                    open.switch_pane(desk, host, next_pane.target, keep_focus);
+                    if animate {
+                        let _ = drag_x.spring(0.0, pager_spring(event.velocity_x));
+                    }
+                });
             } else if reduce_motion() || dx.abs() <= 1.0 {
                 drag_x.set(0.0);
-                preview_index.set(None);
                 end_map.set_dragging(false);
             } else {
-                settling.set(true);
                 let overscrolled = (dx > 0.0 && current == 0) || (dx < 0.0 && current + 1 >= panes.len());
                 if overscrolled && dx.abs() > PAGER_EDGE_CLAMP {
                     drag_x.set(dx.clamp(-PAGER_EDGE_CLAMP, PAGER_EDGE_CLAMP));
                 }
-                let velocity = event.velocity_x;
-                spawn(async move {
-                    let _ = drag_x.spring(0.0, swipe_spring(velocity)).await;
-                    settling.set(false);
-                    preview_index.set(None);
-                    end_map.set_dragging(false);
-                });
+                end_map.set_dragging(false);
+                let _ = drag_x.spring(0.0, swipe_spring(event.velocity_x));
             }
         })
         .child(panes_stage)

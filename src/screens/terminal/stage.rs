@@ -907,19 +907,24 @@ pub(super) fn body(
     let has_prev = animated_value(0.0);
     let has_next = animated_value(0.0);
     let translate_x = pager_edge_translate_x(&drag_x, &has_prev, &has_next);
-    let settling = signal(false);
-    let preview_tab = signal(Option::<usize>::None);
     let minimap = MinimapPulse::new();
     let pan_started = Rc::new(Cell::new(false));
 
     let titles = computed(move || resolved_titles(host, shells));
     let dock_tabs = computed(move || dock_tabs_for(shells, titles));
+    let keep_spring = Rc::new(Cell::new(false));
     if !is_desktop() {
+        let keep_spring = keep_spring.clone();
+        let prev_shown = Cell::new(Option::<usize>::None);
         effect(move || {
             let count = shells.heads().len();
             let shown = shells.shown_tab();
             has_prev.set(if shown > 0 { 1.0 } else { 0.0 });
             has_next.set(if shown + 1 < count { 1.0 } else { 0.0 });
+            let changed = prev_shown.replace(Some(shown)).is_some_and(|old| old != shown);
+            if !keep_spring.replace(false) && changed {
+                drag_x.set(0.0);
+            }
         });
         let prev_tabs = Cell::new(Option::<(usize, usize)>::None);
         let pulse_map = minimap;
@@ -1073,7 +1078,7 @@ pub(super) fn body(
         let right_offset = if use_split_stage { SPLIT_GUTTER / 2.0 + 10.0 } else { 10.0 };
         terminal_minimap_hud_at(
             move || dock_tabs.get(),
-            move || preview_tab.get().unwrap_or_else(|| shells.shown_tab()),
+            move || shells.shown_tab(),
             move || hud_vis.is_visible(),
             top_offset,
             right_offset,
@@ -1134,10 +1139,10 @@ pub(super) fn body(
             .test_id("terminal-pager")
             .pan_values(Some(&drag_x), None)
             .pan_activation(PanActivation::default().active_offset_x(px(18.0)).fail_offset_y(px(12.0)))
-            .pan_enabled(move || !settling.get() && !stage_drag.active() && shells.heads().len() > 1)
+            .pan_enabled(move || !stage_drag.active() && shells.heads().len() > 1)
             .on_pan_start(move |event: &PanEvent| {
                 // Leave the leading edge to Stage's native back-swipe gesture.
-                if event.origin.x.0 <= 24.0 || settling.get_untracked() || stage_drag.active_untracked() {
+                if event.origin.x.0 <= 24.0 || stage_drag.active_untracked() {
                     pan_started_on_start.set(false);
                     return;
                 }
@@ -1146,12 +1151,8 @@ pub(super) fn body(
             })
             .on_pan_end(move |event: &PanEvent| {
                 let was_started = pan_started_on_end.replace(false);
-                if settling.get_untracked() {
-                    return;
-                }
                 if !was_started || stage_drag.active_untracked() {
                     drag_x.set(0.0);
-                    preview_tab.set(None);
                     if was_started {
                         end_map.set_dragging(false);
                     }
@@ -1179,53 +1180,31 @@ pub(super) fn body(
                 };
 
                 if let Some((next_tab, dest_x)) = target {
-                    preview_tab.set(Some(next_tab));
-                    if reduce_motion() || (dest_x - dx).abs() <= 1.0 {
-                        let keep_focus = panes_focused.get_untracked();
-                        batch(|| {
-                            autofocus_allowed.set(keep_focus);
-                            shells.show_tab_with_focus(next_tab, keep_focus);
-                            drag_x.set(0.0);
-                            preview_tab.set(None);
-                            end_map.set_dragging(false);
-                        });
-                    } else {
-                        settling.set(true);
-                        let velocity = event.velocity_x;
-                        let settle_map = end_map;
-                        spawn(async move {
-                            let _ = drag_x.spring(dest_x, pager_spring(velocity)).await;
-                            let keep_focus = panes_focused.get_untracked();
-                            let still_same = untracked(|| shells.shown_tab() == shown);
-                            batch(|| {
-                                if still_same {
-                                    autofocus_allowed.set(keep_focus);
-                                    shells.show_tab_with_focus(next_tab, keep_focus);
-                                }
-                                drag_x.set(0.0);
-                                settling.set(false);
-                                preview_tab.set(None);
-                                settle_map.set_dragging(false);
-                            });
-                        });
-                    }
+                    let remaining = dx - dest_x;
+                    let keep_focus = panes_focused.get_untracked();
+                    let animate = !reduce_motion() && remaining.abs() > 1.0;
+                    batch(|| {
+                        has_prev.set(if next_tab > 0 { 1.0 } else { 0.0 });
+                        has_next.set(if next_tab + 1 < count { 1.0 } else { 0.0 });
+                        keep_spring.set(animate);
+                        autofocus_allowed.set(keep_focus);
+                        shells.show_tab_with_focus(next_tab, keep_focus);
+                        drag_x.set(if animate { remaining } else { 0.0 });
+                        end_map.set_dragging(false);
+                        if animate {
+                            let _ = drag_x.spring(0.0, pager_spring(event.velocity_x));
+                        }
+                    });
                 } else if reduce_motion() || dx.abs() <= 1.0 {
                     drag_x.set(0.0);
-                    preview_tab.set(None);
                     end_map.set_dragging(false);
                 } else {
-                    settling.set(true);
                     let overscrolled = (dx > 0.0 && shown == 0) || (dx < 0.0 && shown + 1 >= count);
                     if overscrolled && dx.abs() > PAGER_EDGE_CLAMP {
                         drag_x.set(dx.clamp(-PAGER_EDGE_CLAMP, PAGER_EDGE_CLAMP));
                     }
-                    let velocity = event.velocity_x;
-                    spawn(async move {
-                        let _ = drag_x.spring(0.0, swipe_spring(velocity)).await;
-                        settling.set(false);
-                        preview_tab.set(None);
-                        end_map.set_dragging(false);
-                    });
+                    end_map.set_dragging(false);
+                    let _ = drag_x.spring(0.0, swipe_spring(event.velocity_x));
                 }
             })
     } else {
