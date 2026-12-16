@@ -589,6 +589,46 @@ pub fn place_mark(
         .child(place_named(computer, names, branch))
 }
 
+/// Interactive open-session place chip: looks as quiet as `place_mark` at rest while inviting a
+/// click or tap to add or remove extra context folders on the active session.
+pub fn session_place_chip(
+    computer: impl Fn() -> Option<SharedString> + Copy + 'static,
+    names: impl Fn() -> Vec<SharedString> + Copy + 'static,
+    branch: impl Fn() -> Option<SharedString> + Copy + 'static,
+    open: impl Fn() -> bool + Copy + 'static,
+) -> ButtonElement {
+    let phone = !is_desktop() && !tokens::panes();
+    let height = if phone { tray_chip_height() } else { tokens::small() };
+    let scale = motion::press_scale(false);
+    let says = move || {
+        SharedString::from(format!("{}, add or remove folders", place_mark_spoken(computer(), &names(), branch())))
+    };
+    nsh_base::button()
+        .test_id("session-place-chip")
+        .h(px(height))
+        .when(phone, |b| b.hit_slop(tray_chip_hit_slop(height)))
+        .flex_row()
+        .flex_shrink(1.0)
+        .min_w(px(0.0))
+        .items_center()
+        .gap_1()
+        .pl_2()
+        .pr_1p5()
+        .rounded(|| tokens::corner(Corner::Small))
+        .text_color(|| theme().muted_foreground)
+        .transition_all()
+        .duration(motion::INSTANT)
+        .ease_out()
+        .hover(|s| s.bg(|| theme().muted).text_color(|| theme().foreground))
+        .active(move |s| s.bg(|| theme().border.opacity(0.45)).text_color(|| theme().foreground).scale(scale))
+        .selected(open)
+        .style_when(open, |s| s.bg(|| theme().muted).text_color(|| theme().foreground))
+        .focus_visible(focus_ring)
+        .accessibility_label(move || Some(says()))
+        .child(place_named(computer, names, branch))
+        .child(view().flex_shrink_0().opacity(0.75).child(icon(Icon::ChevronDown, 11.0)))
+}
+
 fn place_mark_spoken(
     computer: Option<SharedString>,
     names: &[SharedString],

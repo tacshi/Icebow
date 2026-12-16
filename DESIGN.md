@@ -102,6 +102,20 @@ On phones and touch tablets (`!is_desktop()`), the pinned top `Search` bar above
 | Palette `All | Repos | Commands` scope switch | Shared `segmented` sliding indicator (`SINK`, ease-in-out) | Jumps immediately |
 | Palette close (`×`) & result row press | Shared `small_icon_button` / `pressable` wash & `press_scale` (`INSTANT`, ease-out) | No scale, instant wash |
 
+# Open-session context folders
+
+In an active non-archived session, the bottom-left place chip (`session_place_chip`) becomes an interactive trigger for `SessionContextPicker` (an anchored popover on desktop, a `FormSheet` on touch tablets, and a `"Session folders…"` entry in the phone `+` menu opening the same `FormSheet`). The session's primary folder (`position = 0`) and any worktree-backed folders stay locked (`Icon::Lock`, disabled row) while other host projects toggle in-place without closing the picker. While a turn is running, a muted caption notes that search and permissions update immediately and the agent's workspace refreshes via `session/resume` / `session/load` once the turn finishes.
+
+## Motion inventory
+
+| Change | Tool & tokens | Reduced motion |
+| --- | --- | --- |
+| `session_place_chip` hover wash, selected fill & press | Background/foreground transition & `press_scale(false)` (`INSTANT`, ease-out) | No scale, instant wash |
+| `SessionContextPicker` popover enter / exit (desktop) | Shared `animate_popover` (`BASE` ease-out enter, `INSTANT` ease-in exit from trigger) | Instant open/close |
+| `SessionContextPicker` sheet presentation (tablet & phone) | Native `ModalPresentation::FormSheet` sheet physics | Platform reduced-motion presentation |
+| Folder row hover, active tint & selected pill remove press | Background transition & `press_scale(false)` (`INSTANT`, ease-out) | No scale, instant tint |
+
+
 
 
 

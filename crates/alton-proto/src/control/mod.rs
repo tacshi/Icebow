@@ -222,6 +222,10 @@ pub enum Call {
     Archive { session: SessionId, archived: bool },
     #[serde(rename = "sessions.pin")]
     Pin { session: SessionId, pinned: bool },
+    /// Adds or removes an extra in-place context repository on an open session.
+    /// The primary folder (`position = 0`) and worktree-backed folders cannot be removed.
+    #[serde(rename = "sessions.project")]
+    SessionProject { session: SessionId, project: ProjectId, include: bool },
     /// Updates or clears the unsent composer draft text synced across devices for `session`.
     #[serde(rename = "sessions.draft")]
     Draft {

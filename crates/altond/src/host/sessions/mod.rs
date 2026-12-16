@@ -946,16 +946,53 @@ impl Sessions {
         Ok(place)
     }
 
-    /// The folders a session works in. Sessions with no project all work in one folder, so what their
-    /// agent keeps by folder, as its memory, rules and skills, carries from one to the next.
+    /// The folders a session works in. Sessions with no primary project keep `home/general` as
+    /// their first folder (`cwd`) so agent state stays stable even when extra context repositories
+    /// are attached later.
     fn folders(&self, session: &SessionId) -> Result<Vec<PathBuf>> {
-        let folders = self.store().folders(session)?;
-        if !folders.is_empty() {
+        let (has_primary, folders) = {
+            let store = self.store();
+            (store.has_primary_project(session)?, store.folders(session)?)
+        };
+        if has_primary {
             return Ok(folders);
         }
         let folder = self.shared.home().join("general");
         std::fs::create_dir_all(&folder).with_context(|| format!("could not make {}", folder.display()))?;
-        Ok(vec![folder])
+        let mut all = Vec::with_capacity(folders.len() + 1);
+        all.push(folder);
+        all.extend(folders);
+        Ok(all)
+    }
+
+    /// Adds or removes an extra in-place context repository on an open session. Updates Alton's
+    /// roots immediately and notifies any live agent runner so permissions update right away and
+    /// sandboxed ACP sessions auto-reconnect at the turn boundary.
+    pub(in crate::host) fn set_session_project(
+        &self,
+        session: &SessionId,
+        project: &ProjectId,
+        include: bool,
+    ) -> Result<()> {
+        let changed = if include {
+            self.store().add_session_project(session, project)?
+        } else {
+            self.store().remove_session_project(session, project)?
+        };
+        let Some((name, path, event)) = changed else {
+            return Ok(());
+        };
+        self.tell(Change::Shell(event));
+        let notice =
+            if include { format!("Added {name} to this session") } else { format!("Removed {name} from this session") };
+        self.moment(session, &notice);
+        let folders = self.folders(session)?;
+        let (added, removed) =
+            if include { (vec![(name, path)], Vec::new()) } else { (Vec::new(), vec![(name, path)]) };
+        if let Some(agent) = self.live().get(session) {
+            let _ = agent.asks.send(Ask::Folders { folders, added, removed });
+        }
+        Ok(())
     }
 
     /// `about` as the agent reads it, each picture quoted pointed at where it is on this computer,

@@ -194,6 +194,10 @@ pub struct SessionSummary {
     /// Canonical checkout root paths (`COALESCE(origin, path)`) for each entry in `session_projects`.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub project_paths: Vec<String>,
+    /// Canonical checkout root paths in `project_paths` that cannot be removed from this session
+    /// (its primary folder at `position = 0` and any folder backed by a session worktree).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub locked_project_paths: Vec<String>,
     pub state: SessionState,
     pub says: String,
     #[serde(default)]

@@ -25,24 +25,133 @@ use crate::{
     ui::{
         Adding, AgentMenu, Along, BranchChoice, BranchMenu, Choosable, Choosing, Computer, ContextMeter,
         ContextNudgeBar, ContextSnapshot, FolderBrowser, Given, Icon, Ink, Line, LineField, Listing, MachinePicker,
-        NavFocusable, Offer, PhoneComposerMenu, Pick, Place, Shown, SidecarOptionChoice, SidecarRouteBar,
-        Size as ButtonSize, Stop, Taker, Type, Variant, WherePicker, add_menu, along_row, button, compact,
-        context_nudge_reason, file_size, fingers, icon_of, ink, label, offer_list, place_mark, quota_subtitle, quoted,
-        small_icon_button, todos_card, where_chip, where_chip_group, worktree_check,
+        NavFocusable, Offer, PhoneComposerMenu, Pick, Place, SessionContextPicker, SessionPlace, Shown,
+        SidecarOptionChoice, SidecarRouteBar, Size as ButtonSize, Stop, Taker, Type, Variant, WherePicker, add_menu,
+        along_row, button, compact, context_nudge_reason, file_size, fingers, icon_of, ink, label, offer_list,
+        place_mark, quota_subtitle, quoted, session_place_chip, small_icon_button, todos_card, where_chip,
+        where_chip_group, worktree_check,
     },
     voice,
 };
 
+fn normalize_checkout_path(path: &str) -> &str {
+    let trimmed = path.trim_end_matches(['/', '\\']);
+    if trimmed.is_empty() && !path.is_empty() { "/" } else { trimmed }
+}
+
+fn same_checkout_path(a: &str, b: &str) -> bool {
+    let (a, b) = (normalize_checkout_path(a), normalize_checkout_path(b));
+    if a == b {
+        return true;
+    }
+    let windows = a.as_bytes().get(1) == Some(&b':') || b.as_bytes().get(1) == Some(&b':');
+    windows && a.eq_ignore_ascii_case(b)
+}
+
+fn session_places_for(
+    host: Host,
+    session: &alton_proto::SessionSummary,
+    recent: Vec<(alton_proto::Project, bool, u64)>,
+) -> Vec<SessionPlace> {
+    let has_paths = !session.project_paths.is_empty();
+    let has_locked = !session.locked_project_paths.is_empty();
+    let mut locked_items = Vec::new();
+    let mut active_items = Vec::new();
+    let mut other_items = Vec::new();
+    for (project, _, _) in recent {
+        let chosen = if has_paths {
+            session.project_paths.iter().any(|p| same_checkout_path(p, &project.path))
+        } else {
+            session.projects.iter().any(|name| name == &project.name)
+        };
+        let locked = if has_locked {
+            session.locked_project_paths.iter().any(|p| same_checkout_path(p, &project.path))
+        } else if !has_paths {
+            session.projects.first().is_some_and(|name| name == &project.name)
+        } else {
+            false
+        };
+        let place = SessionPlace {
+            key: project.id.0.into(),
+            name: project.name.into(),
+            path: host.written(&project.path),
+            chosen,
+            locked,
+        };
+        if locked {
+            locked_items.push(place);
+        } else if chosen {
+            active_items.push(place);
+        } else {
+            other_items.push(place);
+        }
+    }
+    locked_items.extend(active_items);
+    locked_items.extend(other_items);
+    locked_items
+}
+
+fn session_folders_picker(desk: Desk, listed: Signal<bool>, trigger: Option<nsh_base::ButtonElement>) -> AnyElement {
+    let places = move || {
+        let host = desk.current();
+        let Some(session) = host.open_session() else { return Vec::new() };
+        session_places_for(host, &session, host.recent_projects())
+    };
+    let working = move || {
+        let host = desk.current();
+        host.open_session().is_some_and(|session| {
+            matches!(session.state, SessionState::Running | SessionState::Waiting) || host.is_sending_to(&session.id)
+        })
+    };
+    let picker = SessionContextPicker {
+        places,
+        working,
+        browsed: move || desk.own() != Some(desk.current()),
+        on_toggle: move |place: &SharedString, include: bool| {
+            let host = desk.current();
+            if let Some(session) = host.open_session() {
+                host.set_session_project(&session.id, &ProjectId(place.to_string()), include);
+            }
+        },
+        on_add: move || desk.current().add_project(),
+        browser: FolderBrowser {
+            listing: move || desk.current().listing().map(Listing::from),
+            on_open: move |path: Option<SharedString>| desk.current().browse(path.map(|path| path.to_string())),
+            on_take: move |path: SharedString| desk.current().add_folder(path.to_string()),
+        },
+        listed,
+    };
+    match trigger {
+        Some(button) => picker.build(button),
+        None => picker.build_sheet(),
+    }
+}
+
 fn runs(desk: Desk) -> impl IntoElement {
+    let listed = signal(false);
+    let archived = computed(move || desk.current().open_session().is_some_and(|session| session.archived));
     let names = move || {
         let projects = desk.current().open_session().map(|session| session.projects).unwrap_or_default();
         projects.into_iter().map(SharedString::from).collect::<Vec<_>>()
     };
-    view().flex_row().flex_wrap().flex_shrink(1.0).min_w(px(0.0)).items_center().gap_1p5().child(place_mark(
-        move || other_computer(desk, desk.current()),
-        names,
-        move || desk.current().open_branch(),
-    ))
+    let chip = dynamic(move || {
+        let is_archived = archived.get();
+        untracked(|| {
+            if is_archived {
+                place_mark(move || other_computer(desk, desk.current()), names, move || desk.current().open_branch())
+                    .into_element()
+            } else {
+                let trigger = session_place_chip(
+                    move || other_computer(desk, desk.current()),
+                    names,
+                    move || desk.current().open_branch(),
+                    move || listed.get(),
+                );
+                session_folders_picker(desk, listed, Some(trigger))
+            }
+        })
+    });
+    view().flex_row().flex_wrap().flex_shrink(1.0).min_w(px(0.0)).items_center().gap_1p5().child(chip)
 }
 
 fn where_to_work(desk: Desk) -> impl IntoElement {
@@ -753,9 +862,23 @@ fn agent_menu_title(desk: Desk) -> SharedString {
     })
 }
 
+fn phone_folders_subtitle(desk: Desk) -> Option<SharedString> {
+    let session = desk.current().open_session()?;
+    if session.archived {
+        return None;
+    }
+    let summary = match session.projects.as_slice() {
+        [] => "No folder".to_owned(),
+        [only] => only.clone(),
+        [first, rest @ ..] => format!("{first} +{}", rest.len()),
+    };
+    Some(summary.into())
+}
+
 fn phone_menu(desk: Desk) -> impl IntoElement {
     let host = move || desk.current();
-    PhoneComposerMenu {
+    let folders_open = signal(false);
+    let menu = PhoneComposerMenu {
         ways: move || ways_to_add(host()),
         on_add: move |way| add(desk, way),
         takers: move || agent_takers(desk),
@@ -764,6 +887,8 @@ fn phone_menu(desk: Desk) -> impl IntoElement {
         options: move || agent_options(desk),
         on_open: move || host().look_settings(),
         on_choose: move |option: &SharedString, value: &SharedString| host().prefer(option, value),
+        folders: move || phone_folders_subtitle(desk),
+        on_open_folders: move || folders_open.set(true),
         context: move || context_snapshot(desk),
         on_compact: move |instructions, mode| {
             let host = desk.current();
@@ -772,7 +897,9 @@ fn phone_menu(desk: Desk) -> impl IntoElement {
             }
         },
     }
-    .build()
+    .build();
+    let sheet = session_folders_picker(desk, folders_open, None);
+    view().flex_shrink_0().child(menu).child(sheet)
 }
 
 fn agent(desk: Desk) -> impl IntoElement {

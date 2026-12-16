@@ -288,7 +288,8 @@ pub(super) const SUMMARY: &str = "SELECT id, title, state, says, updated_ms,
         FROM (SELECT plugin, item_id, kind_label, title, url, canvas
               FROM session_plugin_links WHERE session_id = sessions.id ORDER BY linked_ms)),
     context_usage, draft, recovery,
-    (SELECT group_concat(root, char(31)) FROM (SELECT COALESCE(origin, path) AS root FROM session_projects WHERE session_id = sessions.id ORDER BY position))
+    (SELECT group_concat(root, char(31)) FROM (SELECT COALESCE(origin, path) AS root FROM session_projects WHERE session_id = sessions.id ORDER BY position)),
+    (SELECT group_concat(root, char(31)) FROM (SELECT COALESCE(origin, path) AS root FROM session_projects WHERE session_id = sessions.id AND (position = 0 OR origin IS NOT NULL) ORDER BY position))
     FROM sessions";
 
 fn agents_from(kept: Option<String>) -> Vec<String> {
@@ -327,6 +328,10 @@ pub(super) fn summary(row: &rusqlite::Row<'_>) -> rusqlite::Result<SessionSummar
         projects: projects.map(|names| names.split(BETWEEN).map(str::to_owned).collect()).unwrap_or_default(),
         project_paths: row
             .get::<_, Option<String>>(36)?
+            .map(|paths| paths.split(BETWEEN).map(str::to_owned).collect())
+            .unwrap_or_default(),
+        locked_project_paths: row
+            .get::<_, Option<String>>(37)?
             .map(|paths| paths.split(BETWEEN).map(str::to_owned).collect())
             .unwrap_or_default(),
         state: state_named(&row.get::<_, String>(2)?),
@@ -947,6 +952,129 @@ impl Store {
         let mut of = self.db.prepare("SELECT path FROM session_projects WHERE session_id = ?1 ORDER BY position")?;
         let paths = of.query_map([row(session)?], |row| row.get::<_, String>(0))?;
         Ok(paths.collect::<rusqlite::Result<Vec<_>>>()?.into_iter().map(PathBuf::from).collect())
+    }
+
+    pub(crate) fn has_primary_project(&self, session: &SessionId) -> Result<bool> {
+        Ok(self.db.query_row(
+            "SELECT EXISTS(SELECT 1 FROM session_projects WHERE session_id = ?1 AND position = 0)",
+            [row(session)?],
+            |r| r.get::<_, i64>(0),
+        )? != 0)
+    }
+
+    /// Attaches an existing host project in-place (`origin = NULL, made = 0`) as an extra context
+    /// repository on `session`. Returns `None` if already attached.
+    pub(crate) fn add_session_project(
+        &mut self,
+        session: &SessionId,
+        project: &ProjectId,
+    ) -> Result<Option<(String, PathBuf, Event)>> {
+        let id = row(session)?;
+        let project_id = project_row(project)?;
+        let tx = self.db.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
+        let archived: Option<bool> =
+            tx.query_row("SELECT archived != 0 FROM sessions WHERE id = ?1", [id], |r| r.get(0)).optional()?;
+        let Some(archived) = archived else { bail!("That session is no longer on this host.") };
+        if archived {
+            bail!("Archived sessions cannot change folders.")
+        }
+        let Some((name, path)): Option<(String, String)> = tx
+            .query_row("SELECT name, path FROM projects WHERE id = ?1", [project_id], |r| Ok((r.get(0)?, r.get(1)?)))
+            .optional()?
+        else {
+            bail!("That project is no longer on this host.")
+        };
+        let target = PathBuf::from(&path);
+        {
+            let mut existing =
+                tx.prepare("SELECT COALESCE(origin, path) FROM session_projects WHERE session_id = ?1")?;
+            let roots = existing.query_map([id], |r| r.get::<_, String>(0))?;
+            for root in roots {
+                if crate::projects::matches_checkout(Path::new(&root?), &target) {
+                    return Ok(None);
+                }
+            }
+        }
+        // Keep positions strictly above both active `session_projects` and historical `turns`
+        // rows so removing and re-adding folders never collides with prior turn history, and never
+        // occupies `position = 0` on a folderless session.
+        let max_pos: i64 = tx.query_row(
+            "SELECT MAX(pos) FROM (
+                SELECT COALESCE(MAX(position), 0) AS pos FROM session_projects WHERE session_id = ?1
+                UNION ALL
+                SELECT COALESCE(MAX(position), 0) AS pos FROM turns WHERE session_id = ?1
+            )",
+            [id],
+            |r| r.get(0),
+        )?;
+        let next_pos = max_pos + 1;
+        tx.execute(
+            "INSERT INTO session_projects (session_id, position, name, path, made) VALUES (?1, ?2, ?3, ?4, 0)",
+            params![id, next_pos, name, path],
+        )?;
+        let event = changed(&tx, id)?;
+        tx.commit()?;
+        Ok(Some((name, target, event)))
+    }
+
+    /// Removes a non-primary, non-worktree context repository from `session`.
+    /// Returns `None` if the project is not attached.
+    pub(crate) fn remove_session_project(
+        &mut self,
+        session: &SessionId,
+        project: &ProjectId,
+    ) -> Result<Option<(String, PathBuf, Event)>> {
+        let id = row(session)?;
+        let project_id = project_row(project)?;
+        let tx = self.db.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
+        let archived: Option<bool> =
+            tx.query_row("SELECT archived != 0 FROM sessions WHERE id = ?1", [id], |r| r.get(0)).optional()?;
+        let Some(archived) = archived else { bail!("That session is no longer on this host.") };
+        if archived {
+            bail!("Archived sessions cannot change folders.")
+        }
+        let Some(project_path): Option<String> =
+            tx.query_row("SELECT path FROM projects WHERE id = ?1", [project_id], |r| r.get(0)).optional()?
+        else {
+            bail!("That project is no longer on this host.")
+        };
+        let target = PathBuf::from(&project_path);
+        let matched = {
+            let mut stmt = tx.prepare(
+                "SELECT position, name, path, origin FROM session_projects WHERE session_id = ?1 ORDER BY position",
+            )?;
+            let rows = stmt.query_map([id], |r| {
+                Ok((
+                    r.get::<_, i64>(0)?,
+                    r.get::<_, String>(1)?,
+                    r.get::<_, String>(2)?,
+                    r.get::<_, Option<String>>(3)?,
+                ))
+            })?;
+            let mut found = None;
+            for entry in rows {
+                let (position, name, path, origin) = entry?;
+                let root = origin.as_deref().unwrap_or(&path);
+                if crate::projects::matches_checkout(Path::new(root), &target) {
+                    found = Some((position, name, PathBuf::from(path), origin));
+                    break;
+                }
+            }
+            found
+        };
+        let Some((position, name, path, origin)) = matched else {
+            return Ok(None);
+        };
+        if position == 0 {
+            bail!("The session's primary folder cannot be removed.")
+        }
+        if origin.is_some() {
+            bail!("A folder with a session worktree cannot be removed.")
+        }
+        tx.execute("DELETE FROM session_projects WHERE session_id = ?1 AND position = ?2", params![id, position])?;
+        let event = changed(&tx, id)?;
+        tx.commit()?;
+        Ok(Some((name, path, event)))
     }
 
     pub(crate) fn work_apart(&mut self, session: &SessionId, position: u32, worktree: &Worktree) -> Result<Event> {

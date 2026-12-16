@@ -10,6 +10,7 @@ mod wire;
 
 use std::{
     collections::{HashMap, VecDeque},
+    path::PathBuf,
     time::Duration,
 };
 
@@ -23,7 +24,7 @@ use self::{
     compact::CompactKind,
     guess::Guess,
     permissions::{Pending, ToolCalls},
-    session::{apply_mode_update, is_mode_option, is_model_option, open},
+    session::{apply_mode_update, is_mode_option, is_model_option, open, reconnect},
     wire::{HELLO, Heard, Refused, Wire, refusal, unable},
 };
 pub(crate) use self::{
@@ -551,6 +552,58 @@ struct Session {
     id: String,
     /// A separate session on the same wire used only for next-prompt predictions (`Guessing::Aside`).
     guesser: Option<String>,
+    /// Whether this agent supports both `additionalDirectories` and `session/load` or
+    /// `session/resume`, so Alton can auto-reconnect after a turn when folders change.
+    can_reconnect_for_folders: bool,
+}
+
+/// Net added/removed context repositories since the last message sent to the agent.
+#[derive(Default)]
+struct FolderDeltas {
+    entries: Vec<(PathBuf, String, bool)>,
+}
+
+impl FolderDeltas {
+    fn record_added(&mut self, name: String, path: PathBuf) {
+        if let Some(pos) = self.entries.iter().position(|(p, _, _)| *p == path) {
+            if !self.entries[pos].2 {
+                self.entries.remove(pos);
+            }
+            return;
+        }
+        self.entries.push((path, name, true));
+    }
+
+    fn record_removed(&mut self, name: String, path: PathBuf) {
+        if let Some(pos) = self.entries.iter().position(|(p, _, _)| *p == path) {
+            if self.entries[pos].2 {
+                self.entries.remove(pos);
+            }
+            return;
+        }
+        self.entries.push((path, name, false));
+    }
+
+    fn take_notice(&mut self) -> Option<String> {
+        if self.entries.is_empty() {
+            return None;
+        }
+        let entries = std::mem::take(&mut self.entries);
+        let added: Vec<String> =
+            entries.iter().filter(|(_, _, add)| *add).map(|(p, n, _)| format!("{n} ({})", p.display())).collect();
+        let removed: Vec<String> =
+            entries.iter().filter(|(_, _, add)| !*add).map(|(p, n, _)| format!("{n} ({})", p.display())).collect();
+        let mut parts = Vec::new();
+        if !added.is_empty() {
+            let label = if added.len() == 1 { "added repository" } else { "added repositories" };
+            parts.push(format!("{label}: {}", added.join(", ")));
+        }
+        if !removed.is_empty() {
+            let label = if removed.len() == 1 { "removed repository" } else { "removed repositories" };
+            parts.push(format!("{label}: {}", removed.join(", ")));
+        }
+        Some(format!("[Session context updated — {}.]", parts.join("; ")))
+    }
 }
 
 enum Next {
@@ -686,11 +739,20 @@ struct Runner<F> {
     /// Latest refusal returned when applying a model option via `session/set_config_option` or
     /// `session/set_model`, surfaced if the turn still fails with a missing plan model.
     last_model_error: Option<String>,
+    /// Whether the live agent wire should reconnect via `session/resume`/`session/load` with
+    /// updated `additionalDirectories` as soon as the session settles to idle.
+    needs_folder_reconnect: bool,
+    /// Net folder additions/removals not yet communicated to the agent in a prompt or steer.
+    folder_deltas: FolderDeltas,
 }
 
 impl<F: Fn(u64, Did)> Runner<F> {
     async fn go(&mut self, asks: &mut UnboundedReceiver<Ask>) -> Result<()> {
         loop {
+            if self.needs_folder_reconnect && self.can_reconnect_for_folders_now() {
+                self.reconnect_for_folders().await;
+                continue;
+            }
             if matches!(self.doing, Doing::Idle) && self.choosing.is_none() {
                 if let Some(said) = self.waiting.pop_front() {
                     self.begin(said).await?;
@@ -916,6 +978,7 @@ impl<F: Fn(u64, Did)> Runner<F> {
         self.active_said = None;
         self.retried_model_turn = None;
         self.last_model_error = None;
+        self.needs_folder_reconnect = false;
         self.tool_calls.clear();
         self.running_subagents.clear();
         self.agy_transcript = None;
@@ -929,11 +992,7 @@ impl<F: Fn(u64, Did)> Runner<F> {
         }
     }
 
-    async fn opened(&mut self) -> Result<bool> {
-        if self.session.is_some() {
-            return Ok(true);
-        }
-        let opened = open(&self.command, &self.start).await?;
+    fn apply_opened(&mut self, opened: session::Opened) -> bool {
         let turn = self.last;
         (self.did)(turn, Did::AgentSession(opened.id.clone()));
         let kept = opened.over.is_none();
@@ -980,8 +1039,68 @@ impl<F: Fn(u64, Did)> Runner<F> {
             .then(|| transcript::AgyTranscript::for_session(&self.command, &opened.id))
             .flatten();
         self.subagent_poll_at = None;
-        self.session = Some(Session { wire: opened.wire, id: opened.id, guesser: None });
-        Ok(kept)
+        self.session = Some(Session {
+            wire: opened.wire,
+            id: opened.id,
+            guesser: None,
+            can_reconnect_for_folders: opened.can_reconnect_for_folders,
+        });
+        kept
+    }
+
+    async fn opened(&mut self) -> Result<bool> {
+        if self.session.is_some() {
+            return Ok(true);
+        }
+        let opened = open(&self.command, &self.start).await?;
+        Ok(self.apply_opened(opened))
+    }
+
+    fn can_reconnect_for_folders_now(&self) -> bool {
+        matches!(self.doing, Doing::Idle | Doing::Guessing { .. })
+            && self.choosing.is_none()
+            && !self.tasks.busy()
+            && self.pending.is_empty()
+            && !self.has_running_non_swarm_subagent()
+    }
+
+    async fn reconnect_for_folders(&mut self) {
+        self.needs_folder_reconnect = false;
+        if matches!(self.doing, Doing::Guessing { .. }) {
+            self.abandon_guess().await;
+            self.doing = Doing::Idle;
+        }
+        if !self.session.as_ref().is_some_and(|session| session.can_reconnect_for_folders) {
+            return;
+        }
+        if self.start.agent_session.is_none() {
+            return;
+        }
+        self.session = None;
+        self.choosing = None;
+        self.opening_guesser = None;
+        self.cancelling_guesser = None;
+        self.agy_transcript = None;
+        self.subagent_poll_at = None;
+        for option in &mut self.options {
+            option.current.clear();
+        }
+        self.chosen = self.last_chosen.clone().into();
+        match reconnect(&self.command, &self.start).await {
+            Ok(opened) => {
+                self.apply_opened(opened);
+                self.choose().await;
+            }
+            Err(why) => {
+                crate::host_log!("could not reconnect agent after updating session folders: {why:#}");
+            }
+        }
+    }
+
+    fn prepend_folder_notice(&mut self, said: &mut Said) {
+        if let Some(notice) = self.folder_deltas.take_notice() {
+            said.text = if said.text.is_empty() { notice } else { format!("{notice}\n\n{}", said.text) };
+        }
     }
 
     async fn rewind(&mut self, cursor: &str) -> Result<(), String> {
@@ -1134,6 +1253,7 @@ impl<F: Fn(u64, Did)> Runner<F> {
             return Ok(());
         }
         self.last_said = said.text.clone();
+        self.prepend_folder_notice(&mut said);
         if let Some(before) = self.before.take() {
             said.text = if said.text.is_empty() { before.text } else { format!("{}\n\n{}", before.text, said.text) };
             if !before.files.is_empty() {
@@ -1178,7 +1298,10 @@ impl<F: Fn(u64, Did)> Runner<F> {
         let Doing::Prompted { turn, wait: wait @ PromptWait::Draining, speaking } = &mut self.doing else {
             return Ok(());
         };
-        if let Some(said) = self.follow.pop_front() {
+        if let Some(mut said) = self.follow.pop_front() {
+            if let Some(notice) = self.folder_deltas.take_notice() {
+                said.text = if said.text.is_empty() { notice } else { format!("{notice}\n\n{}", said.text) };
+            }
             let session = self.session.as_mut().context("a turn goes on in an open agent")?;
             let is_v2 = session.wire.dialect.is_v2();
             let asked = session.wire.say(&session.id, said.prompt(session.wire.dialect.images)).await?;
@@ -1723,13 +1846,17 @@ impl<F: Fn(u64, Did)> Runner<F> {
                 }
             }
             Ask::Steer { turn, text, files } => {
-                let said = Said { turn, of: None, text, files, wakes: true };
+                let mut said = Said { turn, of: None, text, files, wakes: true };
                 let steering = self.session.as_ref().map(|session| session.wire.dialect.steering);
                 let stopping = self.is_stopping();
                 match (&mut self.doing, steering) {
                     (Doing::Prompted { .. } | Doing::OnItsOwn { .. }, Some(Steering::Request))
                         if !stopping && self.pending.is_empty() =>
                     {
+                        if let Some(notice) = self.folder_deltas.take_notice() {
+                            said.text =
+                                if said.text.is_empty() { notice } else { format!("{notice}\n\n{}", said.text) };
+                        }
                         let session = self.session.as_mut().context("a turn runs in an open agent")?;
                         let steering = json!({ "idleBehavior": "promptRequired" });
                         let params = json!({
@@ -1750,6 +1877,10 @@ impl<F: Fn(u64, Did)> Runner<F> {
                         } else {
                             self.last_said.push_str("\n\n");
                             self.last_said.push_str(&said.text);
+                        }
+                        if let Some(notice) = self.folder_deltas.take_notice() {
+                            said.text =
+                                if said.text.is_empty() { notice } else { format!("{notice}\n\n{}", said.text) };
                         }
                         let session = self.session.as_mut().context("a turn runs in an open agent")?;
                         let is_v2 = session.wire.dialect.is_v2();
@@ -1790,6 +1921,22 @@ impl<F: Fn(u64, Did)> Runner<F> {
                 }
             }
             Ask::Stop => self.stop().await,
+            Ask::Folders { folders, added, removed } => {
+                self.start.folders = folders;
+                for (name, path) in added {
+                    self.folder_deltas.record_added(name, path);
+                }
+                for (name, path) in removed {
+                    self.folder_deltas.record_removed(name, path);
+                }
+                if self.session.as_ref().is_some_and(|session| session.can_reconnect_for_folders) {
+                    self.needs_folder_reconnect = true;
+                    if self.can_reconnect_for_folders_now() {
+                        self.reconnect_for_folders().await;
+                    }
+                }
+                Ok(())
+            }
             Ask::Ours { call, busy } => {
                 if let Doing::Prompted { speaking, .. } | Doing::OnItsOwn { speaking, .. } = &mut self.doing
                     && let Some(named) = speaking.ours(&call, &busy)
@@ -1826,7 +1973,7 @@ impl<F: Fn(u64, Did)> Runner<F> {
         }
     }
 
-    async fn steer_on_its_own(&mut self, said: Said) -> Result<()> {
+    async fn steer_on_its_own(&mut self, mut said: Said) -> Result<()> {
         let Doing::OnItsOwn { turn, mut speaking } = std::mem::replace(&mut self.doing, Doing::Idle) else {
             return self.queue(said).await;
         };
@@ -1837,6 +1984,7 @@ impl<F: Fn(u64, Did)> Runner<F> {
             self.last_said.push_str("\n\n");
             self.last_said.push_str(&said.text);
         }
+        self.prepend_folder_notice(&mut said);
         let session = self.session.as_mut().context("a turn runs in an open agent")?;
         let is_v2 = session.wire.dialect.is_v2();
         let asked = session.wire.say(&session.id, said.prompt(session.wire.dialect.images)).await?;
@@ -1934,6 +2082,8 @@ pub(super) async fn run(
         active_said: None,
         retried_model_turn: None,
         last_model_error: None,
+        needs_folder_reconnect: false,
+        folder_deltas: FolderDeltas::default(),
     };
     if let Err(why) = runner.go(&mut asks).await {
         if matches!(runner.doing, Doing::Prompted { .. } | Doing::OnItsOwn { .. })
@@ -2328,6 +2478,8 @@ mod tests {
             active_said: None,
             retried_model_turn: None,
             last_model_error: None,
+            needs_folder_reconnect: false,
+            folder_deltas: FolderDeltas::default(),
         };
         runner.finish_stop(false);
 
@@ -2419,6 +2571,8 @@ mod tests {
             active_said: None,
             retried_model_turn: None,
             last_model_error: None,
+            needs_folder_reconnect: false,
+            folder_deltas: FolderDeltas::default(),
         };
 
         // `$/cancel_request` prunes matching pending permission request.
@@ -2540,6 +2694,8 @@ mod tests {
             active_said: None,
             retried_model_turn: None,
             last_model_error: None,
+            needs_folder_reconnect: false,
+            folder_deltas: FolderDeltas::default(),
         };
 
         // A stale `idle` from the preceding cycle arriving before the steered prompt's `{ messageId }`
@@ -2683,6 +2839,8 @@ mod tests {
             active_said: None,
             retried_model_turn: None,
             last_model_error: None,
+            needs_folder_reconnect: false,
+            folder_deltas: FolderDeltas::default(),
         };
 
         // Launch two Antigravity subagents whose ACP completion omits rawOutput (no conversationId).
@@ -2810,5 +2968,126 @@ mod tests {
         );
 
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn folder_deltas_formats_added_removed_and_cancels_round_trips() {
+        let mut deltas = FolderDeltas::default();
+        assert_eq!(deltas.take_notice(), None);
+
+        deltas.record_added("blutter".into(), PathBuf::from("/code/blutter"));
+        assert_eq!(
+            deltas.take_notice().as_deref(),
+            Some("[Session context updated \u{2014} added repository: blutter (/code/blutter).]")
+        );
+        assert_eq!(deltas.take_notice(), None);
+
+        // Adding then immediately removing the same repo before a turn cancels out.
+        deltas.record_added("blutter".into(), PathBuf::from("/code/blutter"));
+        deltas.record_removed("blutter".into(), PathBuf::from("/code/blutter"));
+        assert_eq!(deltas.take_notice(), None);
+
+        // Multiple additions and a removal format cleanly.
+        deltas.record_added("api".into(), PathBuf::from("/code/api"));
+        deltas.record_added("web".into(), PathBuf::from("/code/web"));
+        deltas.record_removed("old".into(), PathBuf::from("/code/old"));
+        assert_eq!(
+            deltas.take_notice().as_deref(),
+            Some(
+                "[Session context updated \u{2014} added repositories: api (/code/api), web (/code/web); removed repository: old (/code/old).]"
+            )
+        );
+    }
+
+    #[tokio::test]
+    async fn ask_folders_updates_start_folders_immediately_and_queues_delta_mid_turn() {
+        let words = super::super::Words::default();
+        let speaking = Speaking::new(words.clone(), None);
+        let mut runner = Runner {
+            command: Vec::new(),
+            start: Start {
+                folders: vec![PathBuf::from("/code/primary")],
+                agent_session: Some("sess-1".into()),
+                outbox: PathBuf::new(),
+                inbox: PathBuf::new(),
+                attached: PathBuf::new(),
+                tool: None,
+                allowed: Vec::new(),
+                browser: None,
+                desktop: None,
+                told: String::new(),
+                before: None,
+                guardian: false,
+                read_only: false,
+                env: std::collections::BTreeMap::new(),
+                disabled_tools: Vec::new(),
+                classifier: None,
+                words,
+            },
+            did: |_, _| {},
+            session: None,
+            options: Vec::new(),
+            commands: Vec::new(),
+            legacy_modes: false,
+            legacy_models: false,
+            chosen: VecDeque::new(),
+            choosing: None,
+            tasks: Tasks::default(),
+            running_subagents: shape::RunningSubagents::default(),
+            agy_transcript: None,
+            subagent_poll_at: None,
+            ran: Ran::default(),
+            tool_calls: ToolCalls::default(),
+            waiting: VecDeque::new(),
+            pending_compact: None,
+            steering: HashMap::new(),
+            follow: VecDeque::new(),
+            doing: Doing::Prompted { turn: 1, wait: PromptWait::Response(1), speaking },
+            last: 1,
+            answering: None,
+            open: true,
+            pending: Vec::new(),
+            asked_for: 0,
+            allowed: Allowed::new(Vec::new()),
+            stopping: None,
+            allowed_while_planning: false,
+            before: None,
+            last_said: String::new(),
+            last_replied: String::new(),
+            opening_guesser: None,
+            cancelling_guesser: None,
+            read_only_denied: None,
+            read_only_continuations: 0,
+            plan_answered: false,
+            confirm_model: false,
+            last_chosen: Vec::new(),
+            desired_model: None,
+            active_said: None,
+            retried_model_turn: None,
+            last_model_error: None,
+            needs_folder_reconnect: false,
+            folder_deltas: FolderDeltas::default(),
+        };
+
+        runner
+            .asked(Ask::Folders {
+                folders: vec![PathBuf::from("/code/primary"), PathBuf::from("/code/blutter")],
+                added: vec![("blutter".into(), PathBuf::from("/code/blutter"))],
+                removed: Vec::new(),
+            })
+            .await
+            .unwrap();
+
+        assert_eq!(
+            runner.start.folders,
+            vec![PathBuf::from("/code/primary"), PathBuf::from("/code/blutter")],
+            "start.folders must update immediately mid-turn so permission/Guardian roots include the added repo"
+        );
+        assert!(!runner.can_reconnect_for_folders_now(), "cannot reconnect while a turn is actively running");
+
+        let mut next = Said { turn: 2, of: None, text: "Check blutter.py".into(), files: Vec::new(), wakes: false };
+        runner.prepend_folder_notice(&mut next);
+        assert!(next.text.starts_with("[Session context updated \u{2014} added repository: blutter (/code/blutter).]"));
+        assert!(next.text.ends_with("Check blutter.py"));
     }
 }

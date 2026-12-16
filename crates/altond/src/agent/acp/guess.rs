@@ -64,7 +64,7 @@ impl<F: Fn(u64, Did)> Runner<F> {
     }
 
     pub(super) fn after(&self, turn: u64, waiting_on_plan: bool) -> Doing {
-        if !self.waiting.is_empty() || !self.pending.is_empty() || waiting_on_plan {
+        if !self.waiting.is_empty() || !self.pending.is_empty() || waiting_on_plan || self.needs_folder_reconnect {
             return Doing::Idle;
         }
         let guessing = self.session.as_ref().map_or(Guessing::Off, |session| session.wire.dialect.guessing);

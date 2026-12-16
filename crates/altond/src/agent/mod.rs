@@ -227,6 +227,13 @@ pub(crate) enum Ask {
         files: Vec<PathBuf>,
     },
     Stop,
+    /// Updates the session's workspace folders (e.g., adding or removing an extra in-place context
+    /// repository during an open session).
+    Folders {
+        folders: Vec<PathBuf>,
+        added: Vec<(String, PathBuf)>,
+        removed: Vec<(String, PathBuf)>,
+    },
     Answer {
         request: String,
         choice: String,

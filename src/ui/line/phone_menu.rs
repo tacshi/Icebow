@@ -15,13 +15,17 @@ use super::{
 };
 use crate::ui::button::{capsule_plus_button, system_menu};
 
+const FOLDERS_MENU_ID: &str = "alton:session_folders";
+
 /// Builds the combined native platform menu items for the phone capsule `+` button:
-/// Attachments, Agent & Model options, and (when available) the Context window sheet trigger.
+/// Attachments, Agent & Model options, and (when available) Session folders and Context window
+/// sheet triggers.
 pub(super) fn phone_menu_items(
     ways: &[Adding],
     takers: &[Taker],
     title: &str,
     options: &[Choosable],
+    folders: Option<&str>,
     context: Option<&ContextSnapshot>,
 ) -> Vec<MenuButtonItem> {
     let mut items = Vec::new();
@@ -29,8 +33,19 @@ pub(super) fn phone_menu_items(
         items.push(MenuButtonItem::section("Attach", add_items(ways)));
     }
     items.extend(agent_items(takers, title, options));
+    let mut session_actions = Vec::new();
+    if let Some(subtitle) = folders {
+        let mut item = MenuButtonItem::new(FOLDERS_MENU_ID, "Session folders\u{2026}").icon("folder");
+        if !subtitle.is_empty() {
+            item = item.subtitle(subtitle.to_owned());
+        }
+        session_actions.push(item);
+    }
     if let Some(snap) = context {
-        items.push(MenuButtonItem::section("", [context_menu_item(snap)]));
+        session_actions.push(context_menu_item(snap));
+    }
+    if !session_actions.is_empty() {
+        items.push(MenuButtonItem::section("", session_actions));
     }
     items
 }
@@ -48,7 +63,8 @@ pub(super) fn phone_menu_spoken(context: Option<&ContextSnapshot>) -> SharedStri
 /// Unified `+` button beside the phone capsule composer. Opens one native platform menu for
 /// attachments, agent/model options, and the context compaction sheet, with a quiet status dot
 /// when context usage reaches the warning threshold.
-pub struct PhoneComposerMenu<Ways, Add, Takers, Take, Title, All, Open, Choose, Context, Compact> {
+pub struct PhoneComposerMenu<Ways, Add, Takers, Take, Title, All, Open, Choose, Folders, OpenFolders, Context, Compact>
+{
     pub ways: Ways,
     pub on_add: Add,
     pub takers: Takers,
@@ -57,12 +73,14 @@ pub struct PhoneComposerMenu<Ways, Add, Takers, Take, Title, All, Open, Choose, 
     pub options: All,
     pub on_open: Open,
     pub on_choose: Choose,
+    pub folders: Folders,
+    pub on_open_folders: OpenFolders,
     pub context: Context,
     pub on_compact: Compact,
 }
 
-impl<Ways, Add, Takers, Take, Title, All, Open, Choose, Context, Compact>
-    PhoneComposerMenu<Ways, Add, Takers, Take, Title, All, Open, Choose, Context, Compact>
+impl<Ways, Add, Takers, Take, Title, All, Open, Choose, Folders, OpenFolders, Context, Compact>
+    PhoneComposerMenu<Ways, Add, Takers, Take, Title, All, Open, Choose, Folders, OpenFolders, Context, Compact>
 where
     Ways: Fn() -> Vec<Adding> + 'static,
     Add: Fn(Adding) + Copy + 'static,
@@ -72,11 +90,26 @@ where
     All: Fn() -> Vec<Choosable> + 'static,
     Open: Fn() + Copy + 'static,
     Choose: Fn(&SharedString, &SharedString) + Copy + 'static,
+    Folders: Fn() -> Option<SharedString> + Copy + 'static,
+    OpenFolders: Fn() + Copy + 'static,
     Context: Fn() -> Option<ContextSnapshot> + Copy + 'static,
     Compact: Fn(Option<String>, CompactMode) + Copy + 'static,
 {
     pub fn build(self) -> AnyElement {
-        let Self { ways, on_add, takers, on_take, title, options, on_open, on_choose, context, on_compact } = self;
+        let Self {
+            ways,
+            on_add,
+            takers,
+            on_take,
+            title,
+            options,
+            on_open,
+            on_choose,
+            folders,
+            on_open_folders,
+            context,
+            on_compact,
+        } = self;
         untracked(on_open);
         let ways = computed(ways);
         let sheet_open = signal(false);
@@ -86,11 +119,16 @@ where
             let takers = takers();
             let title = title();
             let options = options();
+            let folders = folders();
             let snap = context();
-            phone_menu_items(&ways, &takers, &title, &options, snap.as_ref())
+            phone_menu_items(&ways, &takers, &title, &options, folders.as_deref(), snap.as_ref())
         };
 
         let on_select = move |id: &str| {
+            if id == FOLDERS_MENU_ID {
+                on_open_folders();
+                return;
+            }
             if id == CONTEXT_MENU_ID {
                 sheet_open.set(true);
                 return;
@@ -181,13 +219,15 @@ mod tests {
             working: false,
         };
 
-        let items = phone_menu_items(&ways, &takers, "For this session", &options, Some(&snap));
-        assert_eq!(items.len(), 4, "expected Attach, Which agent, For this session, and Context sections");
+        let items = phone_menu_items(&ways, &takers, "For this session", &options, Some("115"), Some(&snap));
+        assert_eq!(items.len(), 4, "expected Attach, Which agent, For this session, and Session actions sections");
         assert_eq!(items[0].label, "Attach");
         assert_eq!(items[1].label, "Which agent");
         assert_eq!(items[2].label, "For this session");
-        assert_eq!(items[3].items.len(), 1);
-        assert_eq!(items[3].items[0].id, CONTEXT_MENU_ID);
-        assert!(items[3].items[0].subtitle.as_deref().is_some_and(|s| s.starts_with("24%")));
+        assert_eq!(items[3].items.len(), 2);
+        assert_eq!(items[3].items[0].id, FOLDERS_MENU_ID);
+        assert_eq!(items[3].items[0].subtitle.as_deref(), Some("115"));
+        assert_eq!(items[3].items[1].id, CONTEXT_MENU_ID);
+        assert!(items[3].items[1].subtitle.as_deref().is_some_and(|s| s.starts_with("24%")));
     }
 }

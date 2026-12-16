@@ -1111,3 +1111,85 @@ fn shared_worktree_links_worker_without_taking_ownership_and_migration_drops_leg
     assert!(store.worktrees(&parent).unwrap()[0].made);
     std::fs::remove_dir_all(folder).unwrap();
 }
+
+#[test]
+fn session_projects_add_and_remove_in_place_respects_primary_worktree_and_folderless_guards() {
+    let folder = std::env::temp_dir().join(format!("alton-store-mid-turn-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&folder);
+    let primary_dir = folder.join("primary");
+    let extra_dir = folder.join("extra");
+    let other_dir = folder.join("other");
+    let wt_dir = folder.join("wt-extra");
+    std::fs::create_dir_all(&primary_dir).unwrap();
+    std::fs::create_dir_all(&extra_dir).unwrap();
+    std::fs::create_dir_all(&other_dir).unwrap();
+    std::fs::create_dir_all(&wt_dir).unwrap();
+
+    let mut store = Store::open(&folder.join("state.sqlite")).unwrap();
+    store
+        .add_project("primary", &Folder { path: primary_dir.clone(), repository: true, branch: None, slug: None })
+        .unwrap();
+    store
+        .add_project("extra", &Folder { path: extra_dir.clone(), repository: true, branch: None, slug: None })
+        .unwrap();
+    store
+        .add_project("other", &Folder { path: other_dir.clone(), repository: false, branch: None, slug: None })
+        .unwrap();
+    let all = store.projects().unwrap();
+    let p_primary = all[0].clone();
+    let p_extra = all[1].clone();
+    let p_other = all[2].clone();
+    let taken = || Taken { agent: "a", choice: "auto", hops: 0 };
+
+    // 1. Session with a primary repo.
+    store.start("Work", "", std::slice::from_ref(&p_primary), taken(), None).unwrap();
+    let s1 = SessionId("w1".into());
+    assert!(store.has_primary_project(&s1).unwrap());
+    let summary = store.summary(&s1).unwrap().unwrap();
+    assert_eq!(summary.projects, vec!["primary"]);
+    assert_eq!(summary.locked_project_paths, vec![p_primary.path.clone()]);
+
+    // Cannot remove primary repo.
+    assert!(store.remove_session_project(&s1, &p_primary.id).is_err());
+
+    // Add extra repo in-place; idempotent on second add.
+    let (name, path, event) = store.add_session_project(&s1, &p_extra.id).unwrap().expect("added");
+    assert_eq!(name, "extra");
+    assert_eq!(path, extra_dir);
+    assert!(matches!(event, Event::Session { ref session, .. } if session.projects == vec!["primary", "extra"]));
+    assert!(store.add_session_project(&s1, &p_extra.id).unwrap().is_none());
+
+    let summary = store.summary(&s1).unwrap().unwrap();
+    assert_eq!(summary.projects, vec!["primary", "extra"]);
+    assert_eq!(summary.project_paths, vec![p_primary.path.clone(), p_extra.path.clone()]);
+    assert_eq!(summary.locked_project_paths, vec![p_primary.path.clone()]);
+
+    // Remove extra repo cleanly.
+    let (removed_name, _, event) = store.remove_session_project(&s1, &p_extra.id).unwrap().expect("removed");
+    assert_eq!(removed_name, "extra");
+    assert!(matches!(event, Event::Session { ref session, .. } if session.projects == vec!["primary"]));
+    assert!(store.remove_session_project(&s1, &p_extra.id).unwrap().is_none());
+
+    // 2. Worktree-backed secondary repo cannot be removed and appears in locked_project_paths.
+    store.start("Multi", "", &[p_primary.clone(), p_extra.clone()], taken(), None).unwrap();
+    let s2 = SessionId("w2".into());
+    let wt = Worktree { origin: extra_dir.clone(), at: wt_dir.clone(), branch: "w2".into(), made: true };
+    store.work_apart(&s2, 1, &wt).unwrap();
+    let summary = store.summary(&s2).unwrap().unwrap();
+    assert_eq!(summary.locked_project_paths, vec![p_primary.path.clone(), p_extra.path.clone()]);
+    assert!(store.remove_session_project(&s2, &p_extra.id).is_err());
+
+    // 3. Folderless session ("No project") keeps has_primary_project == false when extra repos are added.
+    store.start("Chat", "", &[], taken(), None).unwrap();
+    let s3 = SessionId("w3".into());
+    assert!(!store.has_primary_project(&s3).unwrap());
+    store.add_session_project(&s3, &p_other.id).unwrap().expect("added to folderless");
+    assert!(!store.has_primary_project(&s3).unwrap());
+    let summary = store.summary(&s3).unwrap().unwrap();
+    assert_eq!(summary.projects, vec!["other"]);
+    assert!(summary.locked_project_paths.is_empty());
+    store.remove_session_project(&s3, &p_other.id).unwrap().expect("removed from folderless");
+    assert!(store.summary(&s3).unwrap().unwrap().projects.is_empty());
+
+    std::fs::remove_dir_all(folder).unwrap();
+}
