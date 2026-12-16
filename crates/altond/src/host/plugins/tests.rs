@@ -1295,10 +1295,11 @@ async fn built_in_plugins_seed_disabled_and_stay_deleted_across_restarts() {
     let mgr = PluginManager::open(&tmp, bridge.clone(), shared.clone()).unwrap();
 
     let catalog = mgr.built_in_catalog();
-    assert_eq!(catalog.len(), 5);
+    assert_eq!(catalog.len(), 6);
     assert!(!catalog.iter().any(|p| p.id == "ops-pulse" || p.id == "release-checklist"));
     assert!(catalog.iter().any(|p| p.id == "repo-memory"));
     assert!(catalog.iter().any(|p| p.id == "linear" && p.sources.contains(&"linear".to_owned())));
+    assert!(catalog.iter().any(|p| p.id == "ios-ota" && p.tools.contains(&"serve".to_owned())));
     assert!(catalog.iter().any(|p| p.id == "tv-remote" && p.tier == PluginTier::Declarative));
 
     // Fresh host seeds only the 2 essential built-in plugins disabled, leaving optional ones installable.

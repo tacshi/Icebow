@@ -61,6 +61,15 @@ const BUNDLED_PLUGINS: &[BundledPlugin] = &[
             bundled_file!("preview-tunnel", "ui/panel.html"),
         ],
     },
+    BundledPlugin {
+        id: "ios-ota",
+        seeded: false,
+        files: &[
+            bundled_file!("ios-ota", "alton-plugin.json"),
+            bundled_file!("ios-ota", "server.mjs"),
+            bundled_file!("ios-ota", "ui/panel.html"),
+        ],
+    },
     BundledPlugin { id: "tv-remote", seeded: false, files: &[bundled_file!("tv-remote", "alton-plugin.json")] },
 ];
 

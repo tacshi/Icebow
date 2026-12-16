@@ -12,6 +12,7 @@ iPhones and iPads and opens it.
   scripts/run-ios.sh --device <device>  a device by name or UDID (repeat for several)
   scripts/run-ios.sh --all              every device that can be reached now
   scripts/run-ios.sh --release          optimized build with `nsh package` instead of Cargo debug
+  scripts/run-ios.sh --ipa [path]       package a signed .ipa for OTA install (skips device install unless --device/--all is given)
   scripts/run-ios.sh --no-launch        install without opening
   scripts/run-ios.sh --list             only list the devices, and the signing it would use
 
@@ -36,12 +37,28 @@ ALL=false
 LAUNCH=true
 LIST=false
 RELEASE=false
+IPA=false
+IPA_OUT=""
 while [[ $# -gt 0 ]]; do
   case "$1" in
     --device) REQUESTED+=("${2:?--device needs a name or UDID}"); shift 2 ;;
     --all) ALL=true; shift ;;
     --debug) RELEASE=false; shift ;;
     --release) RELEASE=true; shift ;;
+    --ipa=*)
+      IPA=true
+      IPA_OUT="${1#--ipa=}"
+      shift
+      ;;
+    --ipa)
+      IPA=true
+      if [[ $# -ge 2 && "$2" != -* ]]; then
+        IPA_OUT="$2"
+        shift 2
+      else
+        shift
+      fi
+      ;;
     --no-launch) LAUNCH=false; shift ;;
     --list) LIST=true; shift ;;
     -h|--help) show_help; exit 0 ;;
@@ -230,10 +247,34 @@ development_identities() {
   security find-identity -v -p codesigning 2>/dev/null | sed -n 's/^[^"]*"\(Apple Development:[^"]*\)".*/\1/p'
 }
 
+distribution_identities() {
+  security find-identity -v -p codesigning 2>/dev/null | sed -n 's/^[^"]*"\(\(Apple\|iPhone\) Distribution:[^"]*\)".*/\1/p'
+}
+
+profile_signing_meta() {
+  python3 - "$1" <<'PY'
+import plistlib, subprocess, sys
+
+try:
+    decoded = subprocess.run(["security", "cms", "-D", "-i", sys.argv[1]], capture_output=True, check=True).stdout
+    profile = plistlib.loads(decoded)
+    ent = profile.get("Entitlements", {})
+    team = (
+        ent.get("com.apple.developer.team-identifier")
+        or (profile.get("TeamIdentifier") or [""])[0]
+        or ent.get("application-identifier", "").partition(".")[0]
+    )
+    kind = "development" if ent.get("get-task-allow") else "distribution"
+    print(f"{kind}\t{team}")
+except Exception:
+    print("development\t")
+PY
+}
+
 resolve_signing() {
   PROFILE="${ALTON_IOS_PROFILE:-}"
   IDENTITY="${ALTON_IOS_SIGN_IDENTITY:-}"
-  local team="" found
+  local team="" kind="development" found meta
   if [[ -z "$PROFILE" ]]; then
     found="$(find_profile "$APP_ID")"
     [[ -n "$found" ]] || die "no development provisioning profile for $APP_ID is on this Mac.
@@ -243,11 +284,23 @@ and a device chosen)."
     team="${found##*$'\t'}"
   fi
   [[ -f "$PROFILE" ]] || die "no provisioning profile at $PROFILE"
+  if [[ -z "$team" ]]; then
+    meta="$(profile_signing_meta "$PROFILE")"
+    kind="${meta%%$'\t'*}"
+    team="${meta#*$'\t'}"
+  fi
   if [[ -z "$IDENTITY" ]]; then
-    IDENTITY="$(development_identities | { if [[ -n "$team" ]]; then grep -F "($team)" || true; else cat; fi; } | head -n 1)"
-    [[ -n "$IDENTITY" ]] || IDENTITY="$(development_identities | head -n 1)"
-    [[ -n "$IDENTITY" ]] || die "no \"Apple Development\" signing identity is in the keychain.
+    if [[ "$kind" == "distribution" ]]; then
+      IDENTITY="$(distribution_identities | { if [[ -n "$team" ]]; then grep -F "($team)" || true; else cat; fi; } | head -n 1)"
+      [[ -n "$IDENTITY" ]] || IDENTITY="$(distribution_identities | head -n 1)"
+      [[ -n "$IDENTITY" ]] || die "no \"Apple Distribution\" signing identity is in the keychain.
 Name one in ALTON_IOS_SIGN_IDENTITY."
+    else
+      IDENTITY="$(development_identities | { if [[ -n "$team" ]]; then grep -F "($team)" || true; else cat; fi; } | head -n 1)"
+      [[ -n "$IDENTITY" ]] || IDENTITY="$(development_identities | head -n 1)"
+      [[ -n "$IDENTITY" ]] || die "no \"Apple Development\" signing identity is in the keychain.
+Name one in ALTON_IOS_SIGN_IDENTITY."
+    fi
   fi
   NOTICES_PROFILE="${ALTON_IOS_NOTICES_PROFILE:-}"
   if [[ -z "$NOTICES_PROFILE" ]]; then
@@ -448,14 +501,43 @@ with open(out_path, "wb") as fh:
 PY
 }
 
-discover
+package_ipa() {
+  local app_dir="$1" out_path="$2"
+  local ipa_abs stage
+  command -v zip >/dev/null 2>&1 || die "the zip command is needed to package an .ipa"
+  ipa_abs="$(python3 -c 'import os,sys; print(os.path.abspath(sys.argv[1]))' "$out_path")"
+  mkdir -p "$(dirname "$ipa_abs")"
+  stage="$(mktemp -d)"
+  mkdir -p "$stage/Payload"
+  if command -v ditto >/dev/null 2>&1; then
+    ditto "$app_dir" "$stage/Payload/$(basename "$app_dir")"
+  else
+    cp -a "$app_dir" "$stage/Payload/"
+  fi
+  rm -f "$ipa_abs"
+  (cd "$stage" && quiet zip -qry "$ipa_abs" Payload)
+  rm -rf "$stage"
+  unzip -l "$ipa_abs" "Payload/$(basename "$app_dir")/Info.plist" >/dev/null 2>&1 ||
+    die "packaged .ipa is missing Payload/$(basename "$app_dir")/Info.plist"
+  echo "IPA: $ipa_abs"
+}
+
+INSTALL_DEVICES=true
+if [[ "$IPA" == true && "$ALL" == false && ${#REQUESTED[@]} -eq 0 ]]; then
+  INSTALL_DEVICES=false
+fi
+
 if [[ "$LIST" == true ]]; then
+  discover
   echo "Devices:"
   listed
   resolve_signing
   exit 0
 fi
-select_devices
+if [[ "$INSTALL_DEVICES" == true ]]; then
+  discover
+  select_devices
+fi
 resolve_signing
 start_log ios-run
 build_tsnet_mobile aarch64-apple-ios
@@ -514,19 +596,27 @@ else
   quiet codesign --verify --deep --strict "$APP"
 fi
 
-FAILED=()
-for i in "${CHOSEN[@]}"; do
-  echo "Installing on ${NAMES[$i]}"
-  if ! quiet xcrun devicectl device install app --device "${UDIDS[$i]}" "$APP"; then
-    FAILED+=("${NAMES[$i]}")
-    continue
+if [[ "$IPA" == true ]]; then
+  IPA_TARGET="${IPA_OUT:-$OUT/nsh/ios/$APP_NAME.ipa}"
+  echo "Packaging .ipa…"
+  package_ipa "$APP" "$IPA_TARGET"
+fi
+
+if [[ "$INSTALL_DEVICES" == true ]]; then
+  FAILED=()
+  for i in "${CHOSEN[@]}"; do
+    echo "Installing on ${NAMES[$i]}"
+    if ! quiet xcrun devicectl device install app --device "${UDIDS[$i]}" "$APP"; then
+      FAILED+=("${NAMES[$i]}")
+      continue
+    fi
+    if [[ "$LAUNCH" == true ]]; then
+      quiet xcrun devicectl device process launch --terminate-existing --device "${UDIDS[$i]}" "$APP_ID" ||
+        FAILED+=("${NAMES[$i]} (opening it: is it unlocked?)")
+    fi
+  done
+  if ((${#FAILED[@]} > 0)); then
+    die "failed on ${#FAILED[@]} of ${#CHOSEN[@]} devices: $(printf '%s, ' "${FAILED[@]}" | sed 's/, $//')"
   fi
-  if [[ "$LAUNCH" == true ]]; then
-    quiet xcrun devicectl device process launch --terminate-existing --device "${UDIDS[$i]}" "$APP_ID" ||
-      FAILED+=("${NAMES[$i]} (opening it: is it unlocked?)")
-  fi
-done
-if ((${#FAILED[@]} > 0)); then
-  die "failed on ${#FAILED[@]} of ${#CHOSEN[@]} devices: $(printf '%s, ' "${FAILED[@]}" | sed 's/, $//')"
 fi
 echo "Done."
