@@ -244,6 +244,8 @@ fn test_shared() -> Arc<Shared> {
         doors: Doors::default(),
         heard: AtomicU64::new(0),
         read_activity: Arc::new(AtomicU64::new(0)),
+        conn_gen: AtomicU64::new(1),
+        probing_gen: AtomicU64::new(0),
         again: AtomicBool::new(false),
         compress: AtomicBool::new(false),
         light_errand: AtomicBool::new(false),
@@ -460,6 +462,135 @@ fn look_again_treats_incoming_read_activity_as_alive_without_waiting_for_full_fr
         !hung_up.load(Ordering::Acquire),
         "look_again must not hang up when raw read bytes are arriving on the stream"
     );
+}
+
+#[test]
+fn look_again_retries_probe_halfway_and_survives_delayed_response() {
+    let shared = test_shared();
+    let (send, rx) = std::sync::mpsc::sync_channel::<Vec<u8>>(4);
+    let hung_up = Arc::new(AtomicBool::new(false));
+    let hung_up_flag = Arc::clone(&hung_up);
+    *shared.out.lock().unwrap() =
+        Some(Out { send: Some(send), hang_up: Arc::new(move || hung_up_flag.store(true, Ordering::Release)) });
+
+    let activity = Arc::clone(&shared.read_activity);
+    let responder = std::thread::spawn(move || {
+        // Ignore the first probe (simulating a stale direct UDP path before DERP failover).
+        let _first = rx.recv_timeout(Duration::from_secs(1)).expect("expected first Devices probe");
+        // Second probe must arrive around halfway through the budget.
+        let _second = rx.recv_timeout(Duration::from_secs(1)).expect("expected retry Devices probe");
+        activity.fetch_add(1, Ordering::Release);
+    });
+
+    shared.look_again_within(Duration::from_millis(400));
+    responder.join().unwrap();
+
+    assert!(
+        !hung_up.load(Ordering::Acquire),
+        "look_again must survive when the retry probe receives incoming read activity"
+    );
+}
+
+#[test]
+fn stale_look_again_does_not_hang_up_newer_connection() {
+    let shared = test_shared();
+    let (old_send, old_rx) = std::sync::mpsc::sync_channel::<Vec<u8>>(4);
+    let old_hung_up = Arc::new(AtomicBool::new(false));
+    let old_flag = Arc::clone(&old_hung_up);
+    *shared.out.lock().unwrap() =
+        Some(Out { send: Some(old_send), hang_up: Arc::new(move || old_flag.store(true, Ordering::Release)) });
+
+    let probe_shared = Arc::clone(&shared);
+    let probe = std::thread::spawn(move || probe_shared.look_again_within(Duration::from_millis(300)));
+
+    let _first = old_rx.recv_timeout(Duration::from_secs(1)).expect("expected probe on old connection");
+
+    // Rotate to a new connection generation before the old look_again times out.
+    let (new_send, _new_rx) = std::sync::mpsc::sync_channel::<Vec<u8>>(4);
+    let new_hung_up = Arc::new(AtomicBool::new(false));
+    let new_flag = Arc::clone(&new_hung_up);
+    {
+        let mut slot = shared.out.lock().unwrap();
+        shared.conn_gen.fetch_add(1, Ordering::AcqRel);
+        *slot = Some(Out { send: Some(new_send), hang_up: Arc::new(move || new_flag.store(true, Ordering::Release)) });
+    }
+
+    probe.join().unwrap();
+
+    assert!(
+        !new_hung_up.load(Ordering::Acquire),
+        "stale look_again from a prior connection generation must never hang up the replacement connection"
+    );
+}
+
+#[test]
+fn linked_watchdog_retries_keepalive_probe_and_survives_derp_failover() {
+    let (mut peer_read, client_write) = std::io::pipe().unwrap();
+    let (client_read, peer_write) = std::io::pipe().unwrap();
+    let peer_write = Arc::new(Mutex::new(Some(peer_write)));
+    let hangup_writer = Arc::clone(&peer_write);
+    let hung_up = Arc::new(AtomicBool::new(false));
+    let hung_up_flag = Arc::clone(&hung_up);
+
+    let shared = test_shared();
+    let host =
+        Host::Linked { home: PathBuf::from("/tmp/icebow-keepalive-retry-test"), code: None, name: "test".into() };
+    let mut keeper = Keeper {
+        host,
+        subscribe: SubscribeMode::None,
+        shared: Arc::clone(&shared),
+        hear: Arc::new(Mutex::new(Box::new(|_| {}))),
+        sessions: Sessions::default(),
+        timelines: HashMap::new(),
+        dialed: None,
+        watchdog: WatchdogConfig {
+            hello_timeout: Duration::from_secs(2),
+            subscribe_idle_timeout: Duration::from_secs(2),
+            keepalive_idle: Duration::from_millis(80),
+            keepalive_response: Duration::from_millis(320),
+            poll_interval: Duration::from_millis(20),
+        },
+        subscribe_synced: None,
+        last_link: None,
+    };
+
+    let runner = std::thread::spawn(move || {
+        let line = Line {
+            read: Box::new(client_read),
+            write: Box::new(client_write),
+            hang_up: Box::new(move || {
+                hung_up_flag.store(true, Ordering::Release);
+                hangup_writer.lock().unwrap().take();
+            }),
+            way: None,
+        };
+        keeper.run_line(line)
+    });
+
+    let mut reader = Reader::default();
+    assert!(matches!(next(&mut peer_read, &mut reader), Ok(Frame::Hello(_))));
+    let hello = serde_json::to_value(Frame::Hello(Hello::ours("test"))).unwrap();
+    peer_write.lock().unwrap().as_mut().unwrap().write_all(&try_encode_wire(&hello, false).unwrap()).unwrap();
+
+    // First keepalive probe goes unanswered (simulating dead UDP before DERP failover).
+    let Frame::Req { call: Call::Devices {}, .. } = next(&mut peer_read, &mut reader).unwrap() else {
+        panic!("expected first keepalive Devices probe");
+    };
+    // Second retry probe arrives halfway through keepalive_response; answer it.
+    let Frame::Req { id: second_id, call: Call::Devices {} } = next(&mut peer_read, &mut reader).unwrap() else {
+        panic!("expected retry keepalive Devices probe");
+    };
+    let reply = Frame::Res { id: second_id, answer: Answer::Ok(serde_json::json!({ "devices": [] })) };
+    let reply_bytes = try_encode_wire(&serde_json::to_value(reply).unwrap(), false).unwrap();
+    peer_write.lock().unwrap().as_mut().unwrap().write_all(&reply_bytes).unwrap();
+
+    // Connection must stay healthy past the original response deadline.
+    std::thread::sleep(Duration::from_millis(120));
+    assert!(!hung_up.load(Ordering::Acquire), "connection must survive when retry keepalive probe is answered");
+
+    shared.closed.store(true, Ordering::Relaxed);
+    shared.hang_up(false);
+    let _ = runner.join().unwrap();
 }
 
 #[test]

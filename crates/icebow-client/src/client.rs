@@ -48,12 +48,13 @@ fn compaction_label(
 }
 
 const RETRY: Duration = Duration::from_millis(1000);
-const ANSWERS: Duration = Duration::from_secs(8);
+const ANSWERS: Duration = Duration::from_secs(14);
 const HELLO_TIMEOUT: Duration = Duration::from_secs(15);
 const LOCAL_HELLO_TIMEOUT: Duration = Duration::from_secs(5);
-const SUBSCRIBE_IDLE_TIMEOUT: Duration = Duration::from_secs(12);
-const KEEPALIVE_IDLE: Duration = Duration::from_secs(25);
-const KEEPALIVE_RESPONSE: Duration = Duration::from_secs(8);
+const SUBSCRIBE_IDLE_TIMEOUT: Duration = Duration::from_secs(20);
+const LOCAL_SUBSCRIBE_IDLE_TIMEOUT: Duration = Duration::from_secs(12);
+const KEEPALIVE_IDLE: Duration = Duration::from_secs(15);
+const KEEPALIVE_RESPONSE: Duration = Duration::from_secs(16);
 const WATCHDOG_POLL: Duration = Duration::from_millis(100);
 const MAX_WATCHED: usize = 96;
 
@@ -81,7 +82,11 @@ impl Default for WatchdogConfig {
 impl WatchdogConfig {
     fn for_host(host: &Host) -> Self {
         match host {
-            Host::Here(_) => Self { hello_timeout: LOCAL_HELLO_TIMEOUT, ..Self::default() },
+            Host::Here(_) => Self {
+                hello_timeout: LOCAL_HELLO_TIMEOUT,
+                subscribe_idle_timeout: LOCAL_SUBSCRIBE_IDLE_TIMEOUT,
+                ..Self::default()
+            },
             Host::Linked { .. } => Self::default(),
         }
     }
@@ -119,6 +124,14 @@ struct ClearDialCancel<'a>(&'a Mutex<Option<DialCancel>>);
 impl Drop for ClearDialCancel<'_> {
     fn drop(&mut self) {
         *self.0.lock().unwrap_or_else(|p| p.into_inner()) = None;
+    }
+}
+
+struct ClearProbeGen<'a>(&'a AtomicU64, u64);
+
+impl Drop for ClearProbeGen<'_> {
+    fn drop(&mut self) {
+        let _ = self.0.compare_exchange(self.1, 0, Ordering::AcqRel, Ordering::Acquire);
     }
 }
 
@@ -166,6 +179,8 @@ struct Shared {
     doors: Doors,
     heard: AtomicU64,
     read_activity: Arc<AtomicU64>,
+    conn_gen: AtomicU64,
+    probing_gen: AtomicU64,
     again: AtomicBool,
     compress: AtomicBool,
     light_errand: AtomicBool,
@@ -392,6 +407,20 @@ impl Shared {
         }
     }
 
+    fn hang_up_gen(&self, expected_gen: u64, again: bool) {
+        let out = {
+            let mut slot = self.out.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+            if self.conn_gen.load(Ordering::Acquire) != expected_gen {
+                return;
+            }
+            slot.take()
+        };
+        if let Some(out) = out {
+            self.again.store(again, Ordering::Relaxed);
+            (out.hang_up)();
+        }
+    }
+
     fn wake_keeper(&self, cancel_dial: bool) {
         if cancel_dial {
             self.again.store(true, Ordering::Relaxed);
@@ -411,30 +440,50 @@ impl Shared {
     }
 
     fn look_again_within(&self, budget: Duration) {
-        let heard = self.heard.load(Ordering::Relaxed);
-        let read_activity = self.read_activity.load(Ordering::Acquire);
-        let sent_probe = self.ask(Call::Devices {});
-        let handshake_pending = !sent_probe
-            && self
-                .out
-                .lock()
-                .unwrap_or_else(|poisoned| poisoned.into_inner())
-                .as_ref()
-                .is_some_and(|out| out.send.is_none());
-        if !sent_probe && !handshake_pending {
+        let (conn_gen, has_out, has_send) = {
+            let out = self.out.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+            let conn_gen = self.conn_gen.load(Ordering::Acquire);
+            match out.as_ref() {
+                Some(o) => (conn_gen, true, o.send.is_some()),
+                None => (conn_gen, false, false),
+            }
+        };
+        if !has_out {
             self.wake_keeper(true);
             return;
         }
+        if self.probing_gen.swap(conn_gen, Ordering::AcqRel) == conn_gen {
+            return;
+        }
+        let _clear_probe = ClearProbeGen(&self.probing_gen, conn_gen);
+        let heard = self.heard.load(Ordering::Relaxed);
+        let read_activity = self.read_activity.load(Ordering::Acquire);
+        let sent_probe = if has_send { self.ask(Call::Devices {}) } else { false };
+        if has_send && !sent_probe {
+            if self.conn_gen.load(Ordering::Acquire) == conn_gen {
+                self.wake_keeper(true);
+            }
+            return;
+        }
         let asked = Instant::now();
+        let retry_at = budget / 2;
+        let mut retried = !sent_probe;
         while asked.elapsed() < budget {
+            if self.conn_gen.load(Ordering::Acquire) != conn_gen {
+                return;
+            }
             if self.heard.load(Ordering::Relaxed) != heard
                 || self.read_activity.load(Ordering::Acquire) != read_activity
             {
                 return;
             }
+            if !retried && asked.elapsed() >= retry_at {
+                retried = true;
+                let _ = self.ask(Call::Devices {});
+            }
             std::thread::sleep(Duration::from_millis(50));
         }
-        self.hang_up(true);
+        self.hang_up_gen(conn_gen, true);
     }
 }
 
@@ -466,6 +515,8 @@ impl Client {
             doors: Doors::default(),
             heard: AtomicU64::new(0),
             read_activity: Arc::new(AtomicU64::new(0)),
+            conn_gen: AtomicU64::new(1),
+            probing_gen: AtomicU64::new(0),
             again: AtomicBool::new(false),
             compress: AtomicBool::new(false),
             light_errand: AtomicBool::new(false),
@@ -816,15 +867,17 @@ impl Keeper {
         let _mark_conn_done = SetOnDrop(Arc::clone(&conn_done));
         let subscribe_synced = Arc::new(AtomicBool::new(matches!(self.subscribe, SubscribeMode::None)));
         self.subscribe_synced = Some(Arc::clone(&subscribe_synced));
-        {
+        let conn_gen = {
             let mut out = self.shared.out.lock().unwrap_or_else(|p| p.into_inner());
             if self.closed() {
                 hang_up();
                 return Err(UNANSWERED.into());
             }
+            let next_gen = self.shared.conn_gen.fetch_add(1, Ordering::AcqRel).wrapping_add(1).max(1);
             // Publish the shutdown handle before waiting for the handshake.
             *out = Some(Out { send: None, hang_up: hang_up.clone() });
-        }
+            next_gen
+        };
         let is_local = matches!(self.host, Host::Here(_));
         let ours = Hello::ours(env!("CARGO_PKG_VERSION"));
         let hello = serde_json::to_value(Frame::Hello(ours.clone())).map_err(|e| e.to_string())?;
@@ -871,7 +924,7 @@ impl Keeper {
                     if !synced.load(Ordering::Acquire) {
                         if idle >= cfg.subscribe_idle_timeout {
                             stalled.store(true, Ordering::Release);
-                            shared.hang_up(!is_local);
+                            shared.hang_up_gen(conn_gen, !is_local);
                             return;
                         }
                         continue;
@@ -882,7 +935,10 @@ impl Keeper {
                         if !shared.ask(Call::Devices {}) {
                             return;
                         }
-                        let probe_deadline = Instant::now() + cfg.keepalive_response;
+                        let probe_started = Instant::now();
+                        let probe_deadline = probe_started + cfg.keepalive_response;
+                        let retry_at = cfg.keepalive_response / 2;
+                        let mut retried = false;
                         let mut answered = false;
                         while Instant::now() < probe_deadline {
                             if finished.load(Ordering::Acquire) {
@@ -892,10 +948,16 @@ impl Keeper {
                                 answered = true;
                                 break;
                             }
+                            if !retried && probe_started.elapsed() >= retry_at {
+                                retried = true;
+                                if !shared.ask(Call::Devices {}) {
+                                    return;
+                                }
+                            }
                             std::thread::sleep(cfg.poll_interval);
                         }
                         if !answered && !finished.load(Ordering::Acquire) {
-                            shared.hang_up(true);
+                            shared.hang_up_gen(conn_gen, true);
                             return;
                         }
                         baseline_ms = epoch.elapsed().as_millis().min(u64::MAX as u128) as u64;

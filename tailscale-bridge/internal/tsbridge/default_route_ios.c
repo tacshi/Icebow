@@ -23,20 +23,31 @@ void icebow_tsnet_start_path_monitor(void) {
 	nw_path_monitor_set_update_handler(mon, ^(nw_path_t path) {
 		nw_path_status_t st = nw_path_get_status(path);
 		int satisfied = (st == nw_path_status_satisfied || st == nw_path_status_satisfiable) ? 1 : 0;
-		char chosen[64];
+		char chosen[256];
 		chosen[0] = '\0';
 		char *out = chosen;
 		size_t out_cap = sizeof(chosen);
+		__block size_t out_len = 0;
 		if (satisfied) {
 			nw_path_enumerate_interfaces(path, ^bool(nw_interface_t iface) {
 				if (nw_interface_get_type(iface) == nw_interface_type_loopback) {
 					return true;
 				}
 				const char *name = nw_interface_get_name(iface);
-				if (name != NULL && name[0] != '\0') {
-					strlcpy(out, name, out_cap);
+				if (name == NULL || name[0] == '\0') {
+					return true;
+				}
+				size_t name_len = strlen(name);
+				size_t needed = name_len + (out_len > 0 ? 1 : 0);
+				if (out_len + needed >= out_cap) {
 					return false;
 				}
+				if (out_len > 0) {
+					out[out_len++] = ',';
+				}
+				memcpy(out + out_len, name, name_len);
+				out_len += name_len;
+				out[out_len] = '\0';
 				return true;
 			});
 		}

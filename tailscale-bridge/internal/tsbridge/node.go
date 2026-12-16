@@ -63,21 +63,25 @@ type Dialer interface {
 // Node wraps tailscale.com/tsnet.Server so both the Phase 1 desktop sidecar (cmd/icebow-tsnet)
 // and Phase 2 mobile C-ABI wrapper (capi) share identical lifecycle and status logic.
 type Node struct {
-	lifecycleMu sync.Mutex
-	netChangeMu sync.Mutex
-	mu          sync.Mutex
-	gen         uint64
-	srv         *tsnet.Server
-	lc          *local.Client
-	cfg         Config
-	ctx         context.Context
-	cancel      context.CancelFunc
-	routeUnreg  func()
-	bgWG        sync.WaitGroup
-	status      StatusSnapshot
-	magicSuffix string
-	onStatus    func(StatusSnapshot)
-	logf        func(format string, args ...any)
+	lifecycleMu      sync.Mutex
+	netChangeMu      sync.Mutex
+	lastNetChangeGen uint64
+	lastNetChangeIf  string
+	lastNetChangeAt  time.Time
+	mu               sync.Mutex
+	gen              uint64
+	srv              *tsnet.Server
+	lc               *local.Client
+	cfg              Config
+	ctx              context.Context
+	cancel           context.CancelFunc
+	routeUnreg       func()
+	lastPollAt       time.Time
+	bgWG             sync.WaitGroup
+	status           StatusSnapshot
+	magicSuffix      string
+	onStatus         func(StatusSnapshot)
+	logf             func(format string, args ...any)
 }
 
 // NewNode constructs an idle Node. Call Start to bring it onto the tailnet.
@@ -170,6 +174,7 @@ func (n *Node) Start(cfg Config) error {
 	n.cfg = cfg
 	n.ctx = ctx
 	n.cancel = cancel
+	n.lastPollAt = time.Time{}
 	n.magicSuffix = ""
 	n.mu.Unlock()
 
@@ -455,15 +460,26 @@ func resolveTailnetPeerIPFromStatus(st *ipnstate.Status, host string) (netip.Add
 	return netip.Addr{}, fmt.Errorf("target host %q is not a peer in this tailnet", host)
 }
 
+const (
+	networkChangeTimeout    = 5 * time.Second
+	netMonRefreshWaitBudget = 600 * time.Millisecond
+	networkChangeDebounce   = 2 * time.Second
+	pollNetworkMinInterval  = 2 * time.Second
+)
+
 // PollNetwork asks netmon to re-inspect local interfaces and default route without tearing down
 // healthy sockets if nothing changed (e.g. initial iOS path discovery or 4G <-> 5G handoff).
+// Coalesces rapid cellular metadata bursts to avoid hammering netmon.
 func (n *Node) PollNetwork() {
+	now := time.Now()
 	n.mu.Lock()
 	srv := n.srv
-	n.mu.Unlock()
-	if srv == nil {
+	if srv == nil || (!n.lastPollAt.IsZero() && now.Sub(n.lastPollAt) < pollNetworkMinInterval) {
+		n.mu.Unlock()
 		return
 	}
+	n.lastPollAt = now
+	n.mu.Unlock()
 	if sys := srv.Sys(); sys != nil {
 		if nm := sys.NetMon.Get(); nm != nil {
 			nm.Poll()
@@ -471,15 +487,27 @@ func (n *Node) PollNetwork() {
 	}
 }
 
-const (
-	networkChangeTimeout    = 5 * time.Second
-	netMonRefreshWaitBudget = 600 * time.Millisecond
-)
+func shouldSkipDebouncedNetworkChange(
+	lastGen uint64,
+	curGen uint64,
+	lastIf string,
+	curIf string,
+	lastAt time.Time,
+	now time.Time,
+) bool {
+	if lastGen != curGen || lastAt.IsZero() {
+		return false
+	}
+	if now.Sub(lastAt) >= networkChangeDebounce {
+		return false
+	}
+	return lastIf == curIf
+}
 
 // NetworkChange synchronously refreshes netmon interface state, rebinds magicsock/DERP, and
 // refreshes node status (e.g. after iOS/Android foreground resume or Wi-Fi/cellular switches).
-// Waiting for netmon before calling Rebind ensures magicsock sees the new default route and closes
-// stale DERP connections bound to the previous interface.
+// Waiting for netmon before calling Rebind ensures magicsock sees the new default route and avoids
+// double-rebinding when netmon's own major linkChange already rebound magicsock.
 func (n *Node) NetworkChange(ctx context.Context) {
 	n.mu.Lock()
 	srv := n.srv
@@ -508,6 +536,15 @@ func (n *Node) NetworkChange(ctx context.Context) {
 		return
 	}
 
+	curIf := ""
+	if dr, err := netmon.DefaultRoute(); err == nil {
+		curIf = dr.InterfaceName
+	}
+	now := time.Now()
+	if shouldSkipDebouncedNetworkChange(n.lastNetChangeGen, gen, n.lastNetChangeIf, curIf, n.lastNetChangeAt, now) {
+		return
+	}
+
 	sys := srv.Sys()
 	var nm *netmon.Monitor
 	if sys != nil {
@@ -515,14 +552,15 @@ func (n *Node) NetworkChange(ctx context.Context) {
 	}
 	runNetworkChangeSequence(
 		probeCtx,
-		func(waitCtx context.Context) {
+		func(waitCtx context.Context) bool {
 			if nm == nil {
-				return
+				return false
 			}
-			refreshed := make(chan struct{}, 1)
-			unreg := nm.RegisterChangeCallback(func(*netmon.ChangeDelta) {
+			refreshed := make(chan bool, 1)
+			unreg := nm.RegisterChangeCallback(func(delta *netmon.ChangeDelta) {
+				major := delta != nil && delta.Major
 				select {
-				case refreshed <- struct{}{}:
+				case refreshed <- major:
 				default:
 				}
 			})
@@ -531,9 +569,12 @@ func (n *Node) NetworkChange(ctx context.Context) {
 			t := time.NewTimer(netMonRefreshWaitBudget)
 			defer t.Stop()
 			select {
-			case <-refreshed:
+			case major := <-refreshed:
+				return major
 			case <-t.C:
+				return false
 			case <-waitCtx.Done():
+				return false
 			}
 		},
 		func() {
@@ -554,11 +595,19 @@ func (n *Node) NetworkChange(ctx context.Context) {
 			n.refreshStatus(statusCtx, gen, localIPNClient{lc: lc}, cfg, nil, "", "")
 		},
 	)
+	if nm != nil {
+		if st := nm.InterfaceState(); st != nil && st.DefaultRouteInterface != "" {
+			curIf = st.DefaultRouteInterface
+		}
+	}
+	n.lastNetChangeGen = gen
+	n.lastNetChangeIf = curIf
+	n.lastNetChangeAt = time.Now()
 }
 
 func runNetworkChangeSequence(
 	ctx context.Context,
-	refreshNetMon func(context.Context),
+	refreshNetMon func(context.Context) bool,
 	rebind func(),
 	restun func(),
 	refreshStatus func(context.Context),
@@ -566,17 +615,20 @@ func runNetworkChangeSequence(
 	if ctx.Err() != nil {
 		return
 	}
+	majorHandled := false
 	if refreshNetMon != nil {
-		refreshNetMon(ctx)
+		majorHandled = refreshNetMon(ctx)
 	}
 	if ctx.Err() != nil {
 		return
 	}
-	if rebind != nil {
-		rebind()
-	}
-	if restun != nil {
-		restun()
+	if !majorHandled {
+		if rebind != nil {
+			rebind()
+		}
+		if restun != nil {
+			restun()
+		}
 	}
 	if ctx.Err() != nil {
 		return
