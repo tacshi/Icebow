@@ -216,6 +216,7 @@ features = [
     "NSKeyValueObserving",
     "NSLocale",
     "NSNotification",
+    "NSNull",
     "NSObject",
     "NSOperation",
     "NSProcessInfo",

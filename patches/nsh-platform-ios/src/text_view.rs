@@ -21,10 +21,10 @@ use objc2_core_foundation::{
 use objc2_core_graphics::{CGColor, CGContext};
 use objc2_core_text::{CTFont, CTRun, kCTFontAttributeName};
 use objc2_foundation::{
-    NSArray, NSAttributedStringKey, NSComparisonResult, NSDictionary, NSInteger, NSObject,
+    NSArray, NSAttributedStringKey, NSComparisonResult, NSDictionary, NSInteger, NSNull, NSObject,
     NSObjectProtocol, NSRange, NSSet, NSString,
 };
-use objc2_quartz_core::{CALayer, CALayerDelegate};
+use objc2_quartz_core::{CAAction, CALayer, CALayerDelegate};
 use objc2_ui_kit::{
     NSWritingDirection, UIAccessibilityTraitStaticText, UIAccessibilityTraits, UIColor, UIEvent,
     UIGraphicsGetCurrentContext, UIKeyInput, UIResponder, UITextInput, UITextInputDelegate,
@@ -192,6 +192,17 @@ pub(crate) struct TextViewIvars {
     overflow: RefCell<Option<(Retained<CALayer>, Retained<OverflowDrawer>)>>,
 }
 
+impl Drop for TextViewIvars {
+    fn drop(&mut self) {
+        if let Some((layer, _)) = self.overflow.get_mut().take() {
+            crate::decor::quiet(|| {
+                layer.setDelegate(None);
+                layer.removeFromSuperlayer();
+            });
+        }
+    }
+}
+
 define_class!(
     /// Draws a text view's text into its overflow layer.
     #[unsafe(super(NSObject))]
@@ -208,6 +219,19 @@ define_class!(
             if let Some(view) = self.ivars().load() {
                 view.paint(cx);
             }
+        }
+
+        /// Suppresses Core Animation's default 0.25s implicit animations on the
+        /// standalone overflow layer (`bounds`, `position`, `contents`, etc.),
+        /// which would otherwise stretch frames horizontally and crossfade old
+        /// text into new text when views update or virtualized rows recycle.
+        #[unsafe(method_id(actionForLayer:forKey:))]
+        fn action_for_layer(
+            &self,
+            _layer: &CALayer,
+            _event: &NSString,
+        ) -> Option<Retained<ProtocolObject<dyn CAAction>>> {
+            Some(ProtocolObject::from_retained(NSNull::null()))
         }
     }
 );
@@ -275,6 +299,14 @@ define_class!(
             let _: () = unsafe { msg_send![super(self), didMoveToWindow] };
             // Into or out of a selectable view, which selects instead.
             self.update_own_selection();
+            // Moving into a window can update `contentScaleFactor`; resync an
+            // existing overflow layer so it draws at the window's scale.
+            if self.ivars().overflow.borrow().is_some() {
+                self.sync_overflow();
+                if self.ivars().overflow.borrow().is_none() {
+                    self.setNeedsDisplay();
+                }
+            }
         }
 
         #[unsafe(method(canPerformAction:withSender:))]
@@ -677,9 +709,15 @@ impl TextView {
             }
         };
         let size = self.bounds().size;
-        let Some((width, height)) = reach.filter(|(w, _)| w.ceil() > size.width) else {
+        let scale = self.contentScaleFactor().max(1.0);
+        let Some((width, height)) =
+            reach.filter(|(w, _)| (w * scale).ceil() > (size.width * scale).ceil())
+        else {
             if let Some((layer, _)) = self.ivars().overflow.borrow_mut().take() {
-                layer.removeFromSuperlayer();
+                crate::decor::quiet(|| {
+                    layer.setDelegate(None);
+                    layer.removeFromSuperlayer();
+                });
             }
             return;
         };
@@ -688,7 +726,9 @@ impl TextView {
             CGSize::new(width.ceil(), size.height.max(height.ceil())),
         );
         let mut overflow = self.ivars().overflow.borrow_mut();
+        let mut redraw = false;
         let (layer, _) = overflow.get_or_insert_with(|| {
+            redraw = true;
             let mtm = MainThreadMarker::from(self);
             let drawer = mtm
                 .alloc::<OverflowDrawer>()
@@ -696,18 +736,27 @@ impl TextView {
             // SAFETY: NSObject's initializer.
             let drawer: Retained<OverflowDrawer> = unsafe { msg_send![super(drawer), init] };
             let layer = CALayer::new();
-            layer.setDelegate(Some(ProtocolObject::from_ref(&*drawer)));
-            layer.setAnchorPoint(CGPoint::new(0.0, 0.0));
-            // Where the view's own picture is: under its other sublayers.
-            self.layer().insertSublayer_atIndex(&layer, 0);
+            crate::decor::quiet(|| {
+                layer.setDelegate(Some(ProtocolObject::from_ref(&*drawer)));
+                layer.setAnchorPoint(CGPoint::new(0.0, 0.0));
+                layer.setNeedsDisplayOnBoundsChange(true);
+                // Where the view's own picture is: under its other sublayers.
+                self.layer().insertSublayer_atIndex(&layer, 0);
+            });
             (layer, drawer)
         });
-        let scale = self.contentScaleFactor();
-        if layer.contentsScale() != scale {
-            layer.setContentsScale(scale);
-        }
-        if layer.frame() != frame {
-            layer.setFrame(frame);
+        crate::decor::quiet(|| {
+            if layer.contentsScale() != scale {
+                layer.setContentsScale(scale);
+                redraw = true;
+            }
+            if layer.frame() != frame {
+                layer.setFrame(frame);
+                redraw = true;
+            }
+        });
+        if redraw {
+            layer.setNeedsDisplay();
         }
     }
 
@@ -923,5 +972,98 @@ impl TextView {
             CGContext::end_transparency_layer(c);
         }
         CGContext::restore_g_state(c);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use nsh_core::{Point, ResolvedTextStyle, TextEngine};
+    use objc2_foundation::ns_string;
+
+    fn nowrap_text(content: &str) -> Arc<AttributedText> {
+        let mut text = AttributedText::default();
+        text.push(content, ResolvedTextStyle::default());
+        text.no_wrap = true;
+        Arc::new(text)
+    }
+
+    #[test]
+    fn overflow_layer_disables_implicit_animations_and_cleans_up() {
+        // SAFETY: the view and CoreText objects stay on this test thread,
+        // never attached to a UIWindow.
+        let mtm = unsafe { MainThreadMarker::new_unchecked() };
+        let engine = crate::text::CoreTextEngine::default();
+        let view = TextView::new(mtm);
+        view.setContentScaleFactor(3.0);
+        view.setBounds(CGRect::new(CGPoint::ZERO, CGSize::new(50.0, 17.0)));
+
+        let long = nowrap_text("1) iRocky (iPhone, iOS 27.3) — 00008130-00062D513420001C");
+        let prepared = engine.prepare(&long);
+        let measured = engine.measure(&prepared, None);
+        let layout = engine.layout(&prepared, measured);
+        let content = Bounds::new(Point::new(Points(0.0), Points(0.0)), measured);
+        view.set_layout(long, layout, content);
+
+        let layer = view
+            .ivars()
+            .overflow
+            .borrow()
+            .as_ref()
+            .expect("overflow layer created for wide nowrap text")
+            .0
+            .clone();
+        assert!(layer.needsDisplayOnBoundsChange());
+        assert!(layer.animationKeys().is_none_or(|keys| keys.is_empty()));
+
+        let null = NSNull::null();
+        for key in [
+            ns_string!("bounds"),
+            ns_string!("position"),
+            ns_string!("contents"),
+            ns_string!("sublayers"),
+            ns_string!("onOrderIn"),
+            ns_string!("onOrderOut"),
+        ] {
+            let action = layer
+                .actionForKey(key)
+                .expect("overflow delegate must return NSNull to suppress implicit animation");
+            let action_obj: &AnyObject = action.as_ref();
+            let null_obj: &AnyObject = null.as_ref();
+            assert!(
+                std::ptr::eq(action_obj, null_obj),
+                "expected NSNull action for key {key:?}"
+            );
+        }
+
+        // Updating to a different overflowing width (simulating a recycled terminal row)
+        // must resize immediately without attaching any implicit Core Animation.
+        let medium = nowrap_text("in 1m 45s — medium recycled line");
+        let prepared2 = engine.prepare(&medium);
+        let measured2 = engine.measure(&prepared2, None);
+        let layout2 = engine.layout(&prepared2, measured2);
+        let content2 = Bounds::new(Point::new(Points(0.0), Points(0.0)), measured2);
+        view.set_layout(medium, layout2, content2);
+        assert!(
+            (layer.frame().size.width - measured2.width.0.ceil() as CGFloat).abs() < 0.5
+        );
+        assert!(layer.animationKeys().is_none_or(|keys| keys.is_empty()));
+
+        // A short fractional-width line that fits inside the 3x pixel backing store
+        // should not keep an overflow layer, and detaching must clear its delegate.
+        let short = nowrap_text("le]");
+        let prepared3 = engine.prepare(&short);
+        let measured3 = engine.measure(&prepared3, None);
+        let layout3 = engine.layout(&prepared3, measured3);
+        let content3 = Bounds::new(Point::new(Points(0.0), Points(0.0)), measured3);
+        let pixel_aligned_w = ((measured3.width.0 as CGFloat) * 3.0).ceil() / 3.0;
+        view.setBounds(CGRect::new(
+            CGPoint::ZERO,
+            CGSize::new(pixel_aligned_w, 17.0),
+        ));
+        view.set_layout(short, layout3, content3);
+        assert!(view.ivars().overflow.borrow().is_none());
+        assert!(layer.delegate().is_none());
+        assert!(layer.superlayer().is_none());
     }
 }
