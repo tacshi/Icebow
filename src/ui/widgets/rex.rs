@@ -1,0 +1,1048 @@
+//! Reusable Rex-inspired pill-card list primitives for the `Rex` sidebar and mobile list:
+//! - Compact filter bar (`All` / `Active` pill filters + `Eye` / `EyeOff` empty-session toggle).
+//! - Server header with host icon (`Computer` / `Cloud` / `Rex`), name, and trailing menu/actions.
+//! - Collapsible session header with inline circular `+` (add tab) and collapse chevron.
+//! - Inset-grouped pill card container (`Corner::Pill` on touch, `Corner::Large` on desktop) with
+//!   aligned inset hairline dividers, `"No tabs"` empty capsule, dark `>_` terminal / agent icon
+//!   squircle, single-line inline primary + path metadata, OSC 7501 status, and touch swipe actions.
+
+use std::rc::Rc;
+
+use nsh_base::theme;
+use nsh_core::{element::IntoChild, prelude::*};
+
+use crate::{
+    keybindings::NavZone,
+    ui::{
+        button::{NavFocusable, Size, focus_ring, hint_on, mobile_hit_slop, small_icon_button},
+        icons::{Icon, icon, icon_of},
+        motion,
+        text::{STRONG, Type, label},
+        tokens::{self, Corner, Ink},
+        widgets::{RowSwipes, SwipeAct},
+    },
+};
+
+const SWIPE_ACT_W: f32 = 64.0;
+const LEADING_MAX: f32 = 88.0;
+const RECEDED: f32 = 0.78;
+
+/// Visual state tier of a Rex tab row in the sidebar/list.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum RexTabTone {
+    Blocked,
+    Error,
+    Working,
+    Done,
+    Idle,
+}
+
+impl RexTabTone {
+    pub fn dot_color(self) -> AdaptiveColor {
+        match self {
+            Self::Blocked => tokens::ink(Ink::Attention),
+            Self::Working => tokens::ink(Ink::Live),
+            Self::Error => theme().destructive,
+            Self::Done => tokens::ink(Ink::Success),
+            Self::Idle => theme().muted_foreground.opacity(0.45),
+        }
+    }
+
+    pub fn text_color(self) -> AdaptiveColor {
+        match self {
+            Self::Blocked => tokens::ink(Ink::AttentionText),
+            Self::Working => tokens::ink(Ink::Live),
+            Self::Error => theme().destructive,
+            Self::Done | Self::Idle => theme().muted_foreground,
+        }
+    }
+}
+
+/// Snapshot of display state rendered by [`rex_tab_row`].
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RexTabFace {
+    pub primary: SharedString,
+    pub detail: SharedString,
+    pub detail_attention: bool,
+    pub glyph: Icon,
+    pub is_agent: bool,
+    pub tone: RexTabTone,
+    pub status_word: Option<SharedString>,
+    pub pane_count: usize,
+    pub host_badge: Option<SharedString>,
+    pub recedes: bool,
+    pub can_ack: bool,
+    pub spoken: SharedString,
+}
+
+fn filter_pill_hit_slop(height: f32) -> EdgeInsets {
+    if is_desktop() {
+        return EdgeInsets::all(px(0.0));
+    }
+    let reach = ((tokens::touch_target() - height) / 2.0).max(0.0);
+    EdgeInsets { top: px(reach), bottom: px(reach), ..Default::default() }
+}
+
+/// Compact pill filter bar for the `Rex` tab: `All` / `Active` pills on the leading edge and a
+/// visibility (`Eye` / `EyeOff`) toggle on the trailing edge to hide/show empty sessions.
+#[allow(clippy::too_many_arguments)]
+pub fn rex_filter_bar(
+    active_only: impl Fn() -> bool + Copy + 'static,
+    active_count: impl Fn() -> usize + Copy + 'static,
+    hide_empty: impl Fn() -> bool + Copy + 'static,
+    empty_count: impl Fn() -> usize + Copy + 'static,
+    on_set_active: impl Fn(bool) + Copy + 'static,
+    on_toggle_empty: impl Fn() + Copy + 'static,
+) -> View {
+    let height = Size::Xs.height();
+    let hit = filter_pill_hit_slop(height);
+    let scale = motion::press_scale(false);
+    let icon_scale = motion::press_scale(true);
+
+    let all_selected = move || !active_only();
+    let active_selected = active_only;
+
+    let make_pill = move |id: &'static str,
+                          title: &'static str,
+                          count: Option<Rc<dyn Fn() -> usize>>,
+                          selected: Rc<dyn Fn() -> bool>,
+                          order: u16,
+                          on_press: Rc<dyn Fn()>| {
+        let sel_bg = Rc::clone(&selected);
+        let sel_fg = Rc::clone(&selected);
+        let sel_border = Rc::clone(&selected);
+        let sel_weight = Rc::clone(&selected);
+        let sel_a11y = Rc::clone(&selected);
+        let sel_hover = Rc::clone(&selected);
+        let on_press_nav = Rc::clone(&on_press);
+        let count_for_spoken = count.clone();
+
+        let badge = count.map(|c| {
+            let c_show = Rc::clone(&c);
+            let c_text = Rc::clone(&c);
+            let sel_badge = Rc::clone(&selected);
+            when(
+                move || c_show() > 0,
+                move || {
+                    let c_text = Rc::clone(&c_text);
+                    let sel_badge = Rc::clone(&sel_badge);
+                    label(move || SharedString::from(c_text().to_string()), Type::Micro)
+                        .tabular_nums()
+                        .font_weight(STRONG)
+                        .text_color(move || {
+                            if sel_badge() {
+                                theme().primary_foreground.opacity(0.85)
+                            } else {
+                                theme().muted_foreground
+                            }
+                        })
+                },
+            )
+        });
+
+        nsh_base::button()
+            .test_id(id)
+            .selected(move || sel_a11y())
+            .accessibility_label(move || {
+                let n = count_for_spoken.as_ref().map_or(0, |c| c());
+                if n > 0 {
+                    Some(SharedString::from(format!("Filter Rex: {title}, {n}")))
+                } else {
+                    Some(SharedString::from(format!("Filter Rex: {title}")))
+                }
+            })
+            .on_press(move || on_press())
+            .nav_focus_scoped(NavZone::Sidebar, 2, order, false, move || {
+                on_press_nav();
+                true
+            })
+            .h(px(height))
+            .hit_slop(hit)
+            .flex_row()
+            .items_center()
+            .gap_1()
+            .px_2p5()
+            .rounded_full()
+            .border_1()
+            .border_color(move || if sel_border() { theme().primary } else { theme().border.opacity(0.85) })
+            .bg(move || {
+                if sel_bg() {
+                    theme().primary
+                } else if !is_desktop() {
+                    tokens::grouped_card()
+                } else {
+                    theme().card
+                }
+            })
+            .text_color(move || if sel_fg() { theme().primary_foreground } else { theme().muted_foreground })
+            .transition_all()
+            .duration(motion::INSTANT)
+            .ease_out()
+            .hover(move |s| {
+                let sel_hover = Rc::clone(&sel_hover);
+                s.style_when(move || !sel_hover(), |s| s.bg(|| theme().muted).text_color(|| theme().foreground))
+            })
+            .active(move |s| s.scale(scale))
+            .focus_visible(focus_ring)
+            .child(
+                label(title, Type::Meta)
+                    .number_of_lines(1)
+                    .style_with(move |s| s.font_weight(if sel_weight() { STRONG } else { FontWeight::MEDIUM })),
+            )
+            .child(badge)
+    };
+
+    let all_pill =
+        make_pill("rex-filter-all", "All", None, Rc::new(all_selected), 10, Rc::new(move || on_set_active(false)));
+    let active_pill = make_pill(
+        "rex-filter-active",
+        "Active",
+        Some(Rc::new(active_count)),
+        Rc::new(active_selected),
+        20,
+        Rc::new(move || on_set_active(true)),
+    );
+
+    let eye_spoken = move || {
+        if hide_empty() { SharedString::from("Show empty sessions") } else { SharedString::from("Hide empty sessions") }
+    };
+    let show_eye = move || empty_count() > 0 || hide_empty();
+    let eye_btn = when(show_eye, move || {
+        let mut btn = nsh_base::button()
+            .test_id("rex-toggle-empty")
+            .selected(hide_empty)
+            .accessibility_label(move || Some(eye_spoken()))
+            .on_press(on_toggle_empty)
+            .nav_focus_scoped(NavZone::Sidebar, 2, 30, false, move || {
+                on_toggle_empty();
+                true
+            })
+            .h(px(height))
+            .w(px(height + 6.0))
+            .hit_slop(hit)
+            .flex_shrink_0()
+            .items_center()
+            .justify_center()
+            .rounded_full()
+            .border_1()
+            .border_color(move || if hide_empty() { theme().ring } else { theme().border.opacity(0.85) })
+            .bg(move || {
+                if hide_empty() {
+                    theme().muted
+                } else if !is_desktop() {
+                    tokens::grouped_card()
+                } else {
+                    theme().card
+                }
+            })
+            .text_color(move || if hide_empty() { theme().foreground } else { theme().muted_foreground })
+            .transition_all()
+            .duration(motion::INSTANT)
+            .ease_out()
+            .hover(|s| s.bg(|| theme().muted).text_color(|| theme().foreground))
+            .active(move |s| s.scale(icon_scale))
+            .focus_visible(focus_ring)
+            .child(icon_of(move || if hide_empty() { Icon::EyeOff } else { Icon::Eye }, 14.0));
+        if is_desktop() {
+            btn = btn.child(hint_on(eye_spoken, Placement::Bottom));
+        }
+        btn
+    });
+
+    view()
+        .test_id("rex-filter-bar")
+        .flex_row()
+        .items_center()
+        .justify_between()
+        .gap_2()
+        .px_1()
+        .child(view().flex_row().items_center().gap_1p5().child(all_pill).child(active_pill))
+        .child(eye_btn)
+}
+
+/// Top-level Rex server header: host icon (`Computer` / `Cloud` / `Rex`), server title, subtle
+/// offline badge when disconnected, and trailing action slot (e.g. `•••` menu).
+pub fn rex_server_header<A>(
+    glyph: Icon,
+    name: impl IntoReactive<SharedString>,
+    connected: impl Fn() -> bool + Copy + 'static,
+    actions: impl IntoChild<A>,
+) -> View {
+    let touch = !is_desktop();
+    let title_step = if touch { Type::Title } else { Type::Step };
+    let glyph_size = if touch { 18.0 } else { 15.0 };
+    let min_h = if touch { 32.0 } else { 26.0 };
+
+    let status_dot = when(
+        move || !connected(),
+        || view().size(px(6.0)).flex_shrink_0().rounded_full().bg(|| theme().muted_foreground.opacity(0.5)),
+    );
+
+    let lead = view()
+        .flex_row()
+        .flex_1()
+        .min_w(px(0.0))
+        .items_center()
+        .gap_2()
+        .child(view().flex_shrink_0().text_color(|| theme().muted_foreground).child(icon(glyph, glyph_size)))
+        .child(
+            label(name, title_step)
+                .font_weight(STRONG)
+                .number_of_lines(1_u32)
+                .flex_shrink(1.0)
+                .min_w(px(0.0))
+                .text_color(|| theme().foreground),
+        )
+        .child(status_dot);
+
+    view().flex_row().min_h(px(min_h)).items_center().justify_between().gap_2().px_1p5().child(lead).child(actions)
+}
+
+/// Compact circular `+` button used in a Rex session header to add a new tab to that session,
+/// echoing the Rex official client's inline `(+)` affordance while preserving full touch targets.
+pub fn rex_session_add_button(
+    test_id: &str,
+    spoken: impl Fn() -> SharedString + Copy + 'static,
+    on_press: impl Fn() + 'static,
+) -> nsh_base::ButtonElement {
+    let touch = !is_desktop();
+    let visual = if touch { 24.0 } else { 20.0 };
+    let glyph_size = if touch { 12.0 } else { 11.0 };
+    let scale = motion::press_scale(true);
+
+    let mut btn = nsh_base::button()
+        .test_id(test_id)
+        .size(px(visual))
+        .flex_shrink_0()
+        .items_center()
+        .justify_center()
+        .rounded_full()
+        .border_1()
+        .border_color(|| theme().muted_foreground.opacity(0.55))
+        .text_color(|| theme().muted_foreground)
+        .transition_all()
+        .duration(motion::INSTANT)
+        .ease_out()
+        .hover(|s| s.border_color(|| theme().foreground).bg(|| theme().muted).text_color(|| theme().foreground))
+        .active(move |s| s.bg(|| theme().border).scale(scale))
+        .focus_visible(focus_ring)
+        .accessibility_label(move || Some(spoken()))
+        .on_press(on_press)
+        .child(icon(Icon::Plus, glyph_size));
+
+    if touch {
+        btn = btn.hit_slop(mobile_hit_slop(visual, tokens::touch_target()));
+    } else {
+        btn = btn.child(hint_on(spoken, Placement::Bottom));
+    }
+    btn
+}
+
+/// Collapsible Rex session header row (`default-session` / `default`) with session title, optional
+/// collapsed tab-count hint, inline `(+)` add-tab trigger, and collapse/expand chevron.
+pub fn rex_session_header<A>(
+    key: &str,
+    name: impl Fn() -> SharedString + Copy + 'static,
+    tab_count: impl Fn() -> usize + Copy + 'static,
+    expanded: impl Fn() -> bool + Copy + 'static,
+    add_action: impl IntoChild<A>,
+    on_toggle: impl Fn() + Copy + 'static,
+) -> View {
+    let touch = !is_desktop();
+    let step = if touch { Type::Step } else { Type::Meta };
+    let head_h = if touch { 30.0 } else { 24.0 };
+    let chevron_visual = if touch { 24.0 } else { 20.0 };
+    let chevron_glyph = if touch { 14.0 } else { 13.0 };
+    let toggle_id = format!("{key}-toggle");
+    let scale = motion::press_scale(true);
+
+    let collapsed_count = when(
+        move || !expanded() && tab_count() > 0,
+        move || {
+            label(move || SharedString::from(tab_count().to_string()), Type::Micro)
+                .tabular_nums()
+                .flex_shrink_0()
+                .px_1p5()
+                .py(px(1.0))
+                .rounded_full()
+                .bg(|| theme().muted)
+                .text_color(|| theme().muted_foreground)
+        },
+    );
+
+    let spoken = move || {
+        let state = if expanded() { "expanded" } else { "collapsed" };
+        let n = tab_count();
+        let noun = if n == 1 { "tab" } else { "tabs" };
+        SharedString::from(format!("{}, {n} {noun}, {state}", name()))
+    };
+
+    let title_btn = nsh_base::button()
+        .flex_row()
+        .flex_1()
+        .min_w(px(0.0))
+        .min_h(px(head_h))
+        .items_center()
+        .gap_1p5()
+        .px_1p5()
+        .rounded(|| tokens::corner(Corner::Small))
+        .text_color(|| theme().muted_foreground)
+        .transition_colors()
+        .duration(motion::INSTANT)
+        .ease_out()
+        .hover(|s| s.text_color(|| theme().foreground))
+        .active(|s| s.opacity(0.75))
+        .focus_visible(focus_ring)
+        .accessibility_label(move || Some(spoken()))
+        .on_press(move || {
+            motion::glides();
+            on_toggle();
+        })
+        .child(label(name, step).font_weight(FontWeight::MEDIUM).number_of_lines(1_u32).flex_shrink(1.0).min_w(px(0.0)))
+        .child(collapsed_count);
+
+    let mut chevron_btn = nsh_base::button()
+        .test_id(&toggle_id)
+        .size(px(chevron_visual))
+        .flex_shrink_0()
+        .items_center()
+        .justify_center()
+        .rounded_full()
+        .text_color(|| theme().muted_foreground)
+        .transition_all()
+        .duration(motion::INSTANT)
+        .ease_out()
+        .hover(|s| s.bg(|| theme().muted).text_color(|| theme().foreground))
+        .active(move |s| s.bg(|| theme().border).scale(scale))
+        .focus_visible(focus_ring)
+        .accessibility_label(move || {
+            Some(SharedString::from(if expanded() {
+                format!("Collapse {}", name())
+            } else {
+                format!("Expand {}", name())
+            }))
+        })
+        .on_press(move || {
+            motion::glides();
+            on_toggle();
+        })
+        .child(icon_of(move || if expanded() { Icon::ChevronDown } else { Icon::ChevronRight }, chevron_glyph));
+
+    if touch {
+        chevron_btn = chevron_btn.hit_slop(mobile_hit_slop(chevron_visual, tokens::touch_target()));
+    }
+
+    let trailing = view().flex_row().flex_shrink_0().items_center().gap_2().pr_1().child(add_action).child(chevron_btn);
+
+    view().flex_row().min_h(px(head_h)).items_center().justify_between().gap_1().child(title_btn).child(trailing)
+}
+
+/// Inset-grouped pill card container for a Rex session's tab rows: large continuous pill corners
+/// (`Corner::Pill` = 24pt) on touch devices and crisp `Corner::Large` (14pt) card on desktop.
+pub fn rex_pill_card<M>(content: impl IntoChild<M>) -> View {
+    let touch = !is_desktop();
+    let card = view().w_full().min_w(px(0.0)).overflow_hidden().border_1().child(content);
+    if touch {
+        card.rounded(|| tokens::corner(Corner::Pill))
+            .bg(tokens::grouped_card)
+            .border_color(|| theme().border.opacity(0.6))
+    } else {
+        card.rounded(|| tokens::corner(Corner::Large)).bg(|| theme().card).border_color(|| theme().border)
+    }
+}
+
+/// Quiet single-row pill card shown when a Rex session has no open tabs (`"No tabs"`).
+pub fn rex_empty_pill(says: &'static str) -> View {
+    let touch = !is_desktop();
+    let (min_h, step) = if touch { (50.0, Type::Body) } else { (36.0, Type::Meta) };
+    rex_pill_card(
+        view()
+            .w_full()
+            .min_h(px(min_h))
+            .justify_center()
+            .when(touch, |v| v.px_4())
+            .when(!touch, |v| v.px_3())
+            .child(label(says, step).text_color(|| theme().muted_foreground)),
+    )
+}
+
+/// Inset hairline divider separating adjacent tab rows inside a [`rex_pill_card`], indented past
+/// the leading icon tile to align with the text spine.
+pub fn rex_pill_divider() -> View {
+    let touch = !is_desktop();
+    let (h, inset) = if touch { (0.5, 58.0) } else { (1.0, 42.0) };
+    view().w_full().pl(px(inset)).child(view().w_full().h(px(h)).bg(|| theme().border.opacity(0.75)))
+}
+
+/// Dark rounded-square terminal (`>_`) or agent badge leading each Rex tab row.
+fn rex_tab_icon(glyph: impl Fn() -> Icon + Copy + 'static, is_agent: impl Fn() -> bool + Copy + 'static) -> View {
+    let touch = !is_desktop();
+    let (tile_side, icon_size, radius) = if touch { (32.0, 17.0, Corner::Medium) } else { (22.0, 13.0, Corner::Small) };
+    view()
+        .size(px(tile_side))
+        .flex_shrink_0()
+        .items_center()
+        .justify_center()
+        .rounded(move || tokens::corner(radius))
+        .border_1()
+        .border_color(move || if is_agent() { theme().border.opacity(0.85) } else { theme().border.opacity(0.45) })
+        .bg(move || if is_agent() { theme().muted } else { tokens::ink(Ink::Term) })
+        .text_color(move || if is_agent() { theme().foreground } else { tokens::ink(Ink::TermForeground) })
+        .child(icon_of(glyph, icon_size))
+}
+
+fn row_surface_bg(selected: bool, touch: bool) -> AdaptiveColor {
+    if selected {
+        tokens::ink(Ink::Selection)
+    } else if touch {
+        tokens::grouped_card()
+    } else {
+        theme().card
+    }
+}
+
+/// One pill-card tab row representing a Rex window/tab inside a [`rex_pill_card`].
+///
+/// Layout: leading dark `>_` / agent icon tile | single-line **primary** + muted inline path/detail
+/// | optional split-pane count | accessible status indicator (dot + label when non-idle) |
+/// trailing disclosure chevron on touch (or hover-revealed Acknowledge on desktop).
+#[allow(clippy::too_many_arguments)]
+pub fn rex_tab_row(
+    key: &str,
+    face: impl Fn() -> RexTabFace + Copy + 'static,
+    selected: impl Fn() -> bool + Copy + 'static,
+    on_press: impl Fn() + 'static,
+    on_ack: impl Fn() + Copy + 'static,
+    swipes: Option<RowSwipes>,
+) -> View {
+    let face = computed(face);
+    let touch = !is_desktop();
+    let min_h = if touch { 54.0 } else { 36.0 };
+    let primary_step = if touch { Type::Title } else { Type::Step };
+    let detail_step = if touch { Type::Body } else { Type::Meta };
+    let status_step = if touch { Type::Meta } else { Type::Micro };
+
+    let lead_icon = rex_tab_icon(move || face.with(|f| f.glyph), move || face.with(|f| f.is_agent));
+
+    let host_chip = when(
+        move || face.with(|f| f.host_badge.is_some()),
+        move || {
+            label(move || face.with(|f| f.host_badge.clone().unwrap_or_default()), Type::Micro)
+                .flex_shrink_0()
+                .number_of_lines(1_u32)
+                .px_1p5()
+                .py(px(1.0))
+                .rounded_full()
+                .bg(|| theme().muted)
+                .text_color(|| theme().muted_foreground)
+        },
+    );
+
+    let detail_el = when(
+        move || face.with(|f| !f.detail.is_empty()),
+        move || {
+            label(move || face.with(|f| f.detail.clone()), detail_step)
+                .flex_1()
+                .min_w(px(0.0))
+                .number_of_lines(1_u32)
+                .style_with(move |s| {
+                    if face.with(|f| f.detail_attention) {
+                        s.font_weight(FontWeight::MEDIUM).text_color(|| tokens::ink(Ink::AttentionText))
+                    } else {
+                        s.text_color(|| theme().muted_foreground)
+                    }
+                })
+        },
+    );
+
+    let middle = view()
+        .flex_row()
+        .flex_1()
+        .min_w(px(0.0))
+        .items_baseline()
+        .gap_1p5()
+        .child(
+            label(move || face.with(|f| f.primary.clone()), primary_step)
+                .font_weight(FontWeight::MEDIUM)
+                .number_of_lines(1_u32)
+                .flex_shrink_0()
+                .max_w(px(if touch { 132.0 } else { 108.0 }))
+                .text_color(|| theme().foreground),
+        )
+        .child(detail_el)
+        .child(host_chip);
+
+    let split_badge = when(
+        move || face.with(|f| f.pane_count > 1),
+        move || {
+            view()
+                .flex_row()
+                .flex_shrink_0()
+                .items_center()
+                .gap_0p5()
+                .px_1p5()
+                .py(px(1.0))
+                .rounded_full()
+                .bg(|| theme().muted)
+                .text_color(|| theme().muted_foreground)
+                .child(icon(Icon::SideBySide, 10.0))
+                .child(
+                    label(move || SharedString::from(face.with(|f| f.pane_count.to_string())), Type::Micro)
+                        .tabular_nums()
+                        .font_weight(FontWeight::MEDIUM),
+                )
+        },
+    );
+
+    let can_ack = move || face.with(|f| f.can_ack);
+    let status_el = when(
+        move || face.with(|f| f.status_word.is_some()),
+        move || {
+            view()
+                .flex_row()
+                .flex_shrink_0()
+                .items_center()
+                .gap_1()
+                .style_with(move |s| if !touch && can_ack() { s.group_hover(|s| s.opacity(0.0)) } else { s })
+                .child(
+                    view().size(px(6.0)).flex_shrink_0().rounded_full().bg(move || face.with(|f| f.tone.dot_color())),
+                )
+                .child(
+                    label(move || face.with(|f| f.status_word.clone().unwrap_or_default()), status_step)
+                        .number_of_lines(1_u32)
+                        .style_with(move |s| {
+                            let tone = face.with(|f| f.tone);
+                            let s = s.text_color(move || tone.text_color());
+                            if matches!(tone, RexTabTone::Blocked | RexTabTone::Working | RexTabTone::Error) {
+                                s.font_weight(STRONG)
+                            } else {
+                                s
+                            }
+                        }),
+                )
+        },
+    );
+
+    let chevron = touch.then(|| {
+        view()
+            .flex_shrink_0()
+            .text_color(|| theme().muted_foreground.opacity(0.65))
+            .child(icon(Icon::ChevronRight, 15.0))
+    });
+
+    let trailing =
+        view().flex_row().flex_shrink_0().items_center().gap_1p5().child(split_badge).child(status_el).child(chevron);
+
+    let wash = || if is_desktop() && tokens::panes() { tokens::ink(Ink::SidebarAccent) } else { theme().muted };
+    let recedes = move || face.with(|f| f.recedes) && !selected();
+
+    let build_row_btn = move |on_click: Box<dyn Fn()>| {
+        nsh_base::button()
+            .w_full()
+            .min_h(px(min_h))
+            .flex_row()
+            .items_center()
+            .when(touch, |b| b.gap_3().px_3p5().py_2p5())
+            .when(!touch, |b| b.gap_2().px_2p5().py_1p5())
+            .bg(move || row_surface_bg(selected(), touch))
+            .transition_colors()
+            .duration(motion::INSTANT)
+            .ease_out()
+            .when(!touch, move |b| b.hover(move |s| s.bg(move || wash().opacity(0.55))))
+            .style_when(selected, |s| s.bg(|| tokens::ink(Ink::Selection)))
+            .style_when(recedes, |s| s.opacity(RECEDED).group_hover(|s| s.opacity(1.0)))
+            .active(|s| s.bg(|| theme().border.opacity(0.75)))
+            .focus_visible(|s| s.outline(px(2.0)).outline_color(|| theme().ring).outline_offset(px(-2.0)).opacity(1.0))
+            .test_id(key)
+            .accessibility_label(move || Some(face.with(|f| f.spoken.clone())))
+            .selected(selected)
+            .on_press(on_click)
+            .child(lead_icon)
+            .child(middle)
+            .child(trailing)
+    };
+
+    let Some(swipes) = swipes.filter(|_| touch) else {
+        let row_btn = build_row_btn(Box::new(on_press));
+        let ack_test_id = format!("{key}-ack");
+        let ack_btn = when(can_ack, move || {
+            small_icon_button(Icon::Settle, || "Acknowledge".into())
+                .absolute()
+                .top(px((min_h - 28.0) / 2.0))
+                .right(px(6.0))
+                .opacity(0.0)
+                .pointer_events(PointerEvents::None)
+                .group_hover(|s| s.opacity(1.0).pointer_events(PointerEvents::Auto))
+                .focus_visible(|s| s.opacity(1.0))
+                .test_id(&ack_test_id)
+                .on_press(on_ack)
+        });
+        return view().w_full().relative().group().child(row_btn).child(ack_btn);
+    };
+
+    let row_id = stored(key.to_owned());
+    let open_row = swipes.open_row;
+    let is_swiped = move || row_id.with(|k| open_row.with(|cur| cur.as_deref() == Some(k.as_str())));
+    let dragging = signal(false);
+    let drag_x = animated_value(0.0);
+
+    effect(move || {
+        let mine = row_id.with(|k| open_row.with(|cur| cur.as_deref() == Some(k.as_str())));
+        if !mine && !dragging.get_untracked() {
+            if reduce_motion() {
+                drag_x.set(0.0);
+            } else {
+                let _ = drag_x.spring(0.0, motion::swipe_spring(0.0));
+            }
+        }
+    });
+
+    let leading_fn = swipes.leading;
+    let trailing_fn = swipes.trailing;
+    let leading_for_end = Rc::clone(&leading_fn);
+    let trailing_for_end = Rc::clone(&trailing_fn);
+    let leading_for_cond = Rc::clone(&leading_fn);
+    let leading_for_ui = Rc::clone(&leading_fn);
+    let trailing_for_ui = Rc::clone(&trailing_fn);
+    let leading_enabled = Rc::clone(&leading_fn);
+    let trailing_enabled = Rc::clone(&trailing_fn);
+
+    let can_swipe = move || leading_enabled().is_some() || !trailing_enabled().is_empty();
+
+    let clamped_x =
+        drag_x.node().interpolate(&[-3.0 * SWIPE_ACT_W - 20.0, LEADING_MAX], &[-3.0 * SWIPE_ACT_W - 20.0, LEADING_MAX]);
+
+    let leading_tray = when(
+        move || dragging.get() && leading_for_cond().is_some(),
+        move || {
+            let Some(act) = leading_for_ui() else { return view().into_element() };
+            let tone = act.tone;
+            let glyph = act.glyph;
+            let text_label = act.label;
+            view()
+                .absolute()
+                .inset_0()
+                .flex_row()
+                .items_center()
+                .justify_start()
+                .pointer_events(PointerEvents::None)
+                .child(
+                    view()
+                        .h_full()
+                        .w(px(LEADING_MAX))
+                        .items_center()
+                        .justify_center()
+                        .gap_0p5()
+                        .bg(move || tone.bg())
+                        .text_color(move || tone.fg())
+                        .child(icon(glyph, 16.0))
+                        .child(label(text_label, Type::Micro).font_weight(STRONG)),
+                )
+                .into_element()
+        },
+    );
+
+    let trailing_for_open = Rc::clone(&trailing_for_ui);
+    let make_trailing_tray = move |acts: Vec<SwipeAct>, interactive: bool| {
+        if acts.is_empty() {
+            return view().into_element();
+        }
+        let buttons: Vec<AnyElement> = acts
+            .into_iter()
+            .map(|act| {
+                let act_id = format!("{}-swipe-{}", row_id.get(), act.key);
+                let press = act.on_press;
+                let tone = act.tone;
+                let glyph = act.glyph;
+                let text_label = act.label;
+                nsh_base::button()
+                    .h_full()
+                    .w(px(SWIPE_ACT_W))
+                    .items_center()
+                    .justify_center()
+                    .gap_0p5()
+                    .bg(move || tone.bg())
+                    .text_color(move || tone.fg())
+                    .focus_visible(focus_ring)
+                    .test_id(&act_id)
+                    .accessibility_label(move || Some(SharedString::from(text_label)))
+                    .on_press(move || {
+                        open_row.set(None);
+                        drag_x.set(0.0);
+                        press();
+                    })
+                    .child(icon(glyph, 16.0))
+                    .child(label(text_label, Type::Micro).font_weight(STRONG))
+                    .into_element()
+            })
+            .collect();
+        view()
+            .absolute()
+            .inset_0()
+            .flex_row()
+            .items_stretch()
+            .justify_end()
+            .pointer_events(if interactive { PointerEvents::BoxNone } else { PointerEvents::None })
+            .child(view().flex_row().items_stretch().overflow_hidden().children(buttons))
+            .into_element()
+    };
+
+    let trailing_tray_behind = when(move || dragging.get(), move || make_trailing_tray(trailing_for_ui(), false));
+    let trailing_tray_open =
+        when(move || is_swiped() && !dragging.get(), move || make_trailing_tray(trailing_for_open(), true));
+
+    let on_row_press = move || {
+        if is_swiped() {
+            open_row.set(None);
+            if reduce_motion() {
+                drag_x.set(0.0);
+            } else {
+                let _ = drag_x.spring(0.0, motion::swipe_spring(0.0));
+            }
+            return;
+        }
+        if open_row.with_untracked(Option::is_some) {
+            open_row.set(None);
+        }
+        on_press();
+    };
+
+    let row_btn = build_row_btn(Box::new(on_row_press));
+
+    let foreground = view()
+        .w_full()
+        .bind_translate_x(&clamped_x)
+        .pan_values(Some(&drag_x), None)
+        .pan_activation(PanActivation::default().active_offset_x(px(12.0)).fail_offset_y(px(8.0)))
+        .pan_enabled(can_swipe)
+        .on_pan_start(move |_: &PanEvent| {
+            dragging.set(true);
+            let mine = row_id.get();
+            if open_row.with_untracked(|cur| cur.as_deref().is_some_and(|k| k != mine)) {
+                open_row.set(None);
+            }
+        })
+        .on_pan_end(move |event: &PanEvent| {
+            dragging.set(false);
+            let dx = event.value_x.unwrap_or(event.translation.x.0);
+            let vx = event.velocity_x;
+            let trailing_acts = trailing_for_end();
+            let trailing_w = (trailing_acts.len() as f32) * SWIPE_ACT_W;
+            if dx > 0.0
+                && let Some(lead_act) = leading_for_end()
+                && motion::swipe_committed(event.cancelled, dx, vx, LEADING_MAX, motion::SwipeRule::HORIZONTAL_ROW)
+            {
+                haptic(Haptic::Impact(HapticImpact::Light));
+                open_row.set(None);
+                if reduce_motion() {
+                    drag_x.set(0.0);
+                } else {
+                    let _ = drag_x.spring(0.0, motion::swipe_spring(vx));
+                }
+                (lead_act.on_press)();
+                return;
+            }
+            if dx < 0.0
+                && trailing_w > 0.0
+                && motion::swipe_committed(event.cancelled, -dx, -vx, trailing_w, motion::SwipeRule::HORIZONTAL_ROW)
+            {
+                open_row.set(Some(row_id.get()));
+                if reduce_motion() {
+                    drag_x.set(-trailing_w);
+                } else {
+                    let _ = drag_x.spring(-trailing_w, motion::swipe_spring(vx));
+                }
+                return;
+            }
+            if is_swiped() {
+                open_row.set(None);
+            }
+            if reduce_motion() {
+                drag_x.set(0.0);
+            } else {
+                let _ = drag_x.spring(0.0, motion::swipe_spring(vx));
+            }
+        })
+        .child(row_btn);
+
+    view()
+        .w_full()
+        .relative()
+        .overflow_hidden()
+        .child(leading_tray)
+        .child(trailing_tray_behind)
+        .child(foreground)
+        .child(trailing_tray_open)
+}
+
+#[cfg(test)]
+mod tests {
+    use std::sync::{
+        Arc, Mutex, OnceLock,
+        atomic::{AtomicUsize, Ordering},
+    };
+
+    use nsh_core::{
+        geometry::Points,
+        platform::{Idiom, Os},
+    };
+    use nsh_engine::{EngineConfig, Root};
+    use nsh_testing::Headless;
+
+    use super::*;
+
+    #[test]
+    fn rex_pill_card_filter_bar_collapse_and_add_tab_work_on_ios_and_desktop() -> Result<(), String> {
+        static PICKED: OnceLock<Arc<Mutex<Vec<String>>>> = OnceLock::new();
+        static ADDED: OnceLock<Arc<AtomicUsize>> = OnceLock::new();
+        let picked = PICKED.get_or_init(|| Arc::new(Mutex::new(Vec::new()))).clone();
+        let added = ADDED.get_or_init(|| Arc::new(AtomicUsize::new(0))).clone();
+
+        #[component]
+        fn RexPillBench() -> impl IntoElement {
+            let active_only = signal(false);
+            let hide_empty = signal(false);
+            let expanded = signal(true);
+            let picked = PICKED.get().unwrap().clone();
+            let added = ADDED.get().unwrap().clone();
+
+            let body = move || {
+                let picked_0 = picked.clone();
+                let picked_1 = picked.clone();
+                let added_btn = added.clone();
+                let add_btn = rex_session_add_button(
+                    "rex-session-add-rockymac-default",
+                    || "New tab in default".into(),
+                    move || {
+                        added_btn.fetch_add(1, Ordering::Relaxed);
+                    },
+                );
+                let header = rex_session_header(
+                    "rex-session-rockymac-default",
+                    || "default".into(),
+                    || 2,
+                    move || expanded.get(),
+                    add_btn,
+                    move || expanded.update(|v| *v = !*v),
+                );
+                let tabs_card = when(
+                    move || expanded.get(),
+                    move || {
+                        let picked_0 = picked_0.clone();
+                        let picked_1 = picked_1.clone();
+                        let row0 = rex_tab_row(
+                            "rex-tab-0",
+                            || RexTabFace {
+                                primary: "zsh".into(),
+                                detail: "~/Code/personal/rust/Alton".into(),
+                                detail_attention: false,
+                                glyph: Icon::Terminal,
+                                is_agent: false,
+                                tone: RexTabTone::Idle,
+                                status_word: None,
+                                pane_count: 1,
+                                host_badge: None,
+                                recedes: true,
+                                can_ack: false,
+                                spoken: "zsh, ~/Code/personal/rust/Alton, Idle".into(),
+                            },
+                            || false,
+                            move || picked_0.lock().unwrap().push("tab-0".into()),
+                            || {},
+                            None,
+                        );
+                        let row1 = rex_tab_row(
+                            "rex-tab-1",
+                            || RexTabFace {
+                                primary: "claude".into(),
+                                detail: "Allow cargo test?".into(),
+                                detail_attention: true,
+                                glyph: Icon::Claude,
+                                is_agent: true,
+                                tone: RexTabTone::Blocked,
+                                status_word: Some("Blocked".into()),
+                                pane_count: 2,
+                                host_badge: None,
+                                recedes: false,
+                                can_ack: false,
+                                spoken: "claude, Allow cargo test?, Blocked".into(),
+                            },
+                            || false,
+                            move || picked_1.lock().unwrap().push("tab-1".into()),
+                            || {},
+                            None,
+                        );
+                        rex_pill_card(view().w_full().child(row0).child(rex_pill_divider()).child(row1))
+                    },
+                );
+                let empty_section = when(
+                    move || !hide_empty.get() && !active_only.get(),
+                    || view().test_id("empty-session").child(rex_empty_pill("No tabs")),
+                );
+                view()
+                    .w(px(window().width.0))
+                    .h(px(window().height.0))
+                    .p_3()
+                    .gap_3()
+                    .child(rex_filter_bar(
+                        move || active_only.get(),
+                        || 1,
+                        move || hide_empty.get(),
+                        || 1,
+                        move |next| active_only.set(next),
+                        move || hide_empty.update(|v| *v = !*v),
+                    ))
+                    .child(rex_server_header(Icon::Computer, "Rockymac", || true, None::<View>))
+                    .child(empty_section)
+                    .child(view().w_full().gap_1p5().child(header).child(tabs_card))
+            };
+            if is_desktop() {
+                nsh_core::element::desktop::window().id("main").open(true).content(body).into_element()
+            } else {
+                body().into_element()
+            }
+        }
+
+        for (os, idiom, width, min_row_h) in
+            [(Os::Ios, Idiom::Phone, 390.0_f32, 54.0_f32), (Os::MacOs, Idiom::Desktop, 320.0_f32, 36.0_f32)]
+        {
+            picked.lock().unwrap().clear();
+            added.store(0, Ordering::Relaxed);
+
+            let mut cfg = EngineConfig::new(Root::of::<RexPillBench>());
+            cfg.environment.os = os;
+            cfg.environment.idiom = idiom;
+            cfg.environment.reduce_motion = true;
+            cfg.viewport = nsh_core::Size::new(Points(width), Points(640.0));
+            let mut app = Headless::start(cfg).map_err(|e| e.to_string())?;
+            app.wait_for("id:rex-filter-bar")?;
+            app.wait_for("id:empty-session")?;
+            app.wait_for("id:rex-tab-0")?;
+            app.wait_for("id:rex-tab-1")?;
+
+            let tab0 = app.screen().layout("id:rex-tab-0")?.ok_or("missing tab 0")?.bounds;
+            let tab1 = app.screen().layout("id:rex-tab-1")?.ok_or("missing tab 1")?.bounds;
+            assert!(tab0.size.height.0 >= min_row_h - 0.5, "tab 0 height below target on {os:?}: {tab0:?}");
+            assert!(tab1.origin.y.0 >= tab0.origin.y.0 + tab0.size.height.0, "tabs must stack cleanly without overlap");
+
+            // Tapping a tab row triggers selection; tapping `+` triggers add-tab.
+            app.press("id:rex-tab-1")?;
+            assert_eq!(picked.lock().unwrap().as_slice(), &["tab-1"]);
+            app.press("id:rex-session-add-rockymac-default")?;
+            assert_eq!(added.load(Ordering::Relaxed), 1);
+
+            // Toggling the eye button hides the empty session pill; toggling again restores it.
+            app.press("id:rex-toggle-empty")?;
+            assert_eq!(app.screen().count("id:empty-session")?, 0);
+            app.press("id:rex-toggle-empty")?;
+            app.wait_for("id:empty-session")?;
+
+            // Tapping the session collapse toggle hides the pill card, and tapping again restores it.
+            app.press("id:rex-session-rockymac-default-toggle")?;
+            assert_eq!(app.screen().count("id:rex-tab-0")?, 0);
+            app.press("id:rex-session-rockymac-default-toggle")?;
+            app.wait_for("id:rex-tab-0")?;
+        }
+        Ok(())
+    }
+}

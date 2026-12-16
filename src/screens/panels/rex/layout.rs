@@ -3,7 +3,10 @@
 
 use std::collections::{HashMap, HashSet};
 
-use alton_proto::{RexLayoutNode, RexListSnapshot, RexSplitDirection, RexSplitSide, RexWindowInfo, clean_rex_pwd};
+use alton_proto::{
+    RexHostDetail, RexLayoutNode, RexListSnapshot, RexSessionInfo, RexSplitDirection, RexSplitSide, RexWindowInfo,
+    clean_rex_pwd,
+};
 
 use super::{RexPaneRow, RexRowState, RexTarget, disambiguate_pane_titles, is_terminal_block, pane_tab_base_title};
 pub use crate::ui::pane_stage::PaneDropZone as DropZone;
@@ -199,7 +202,11 @@ pub fn session_windows(
     let Some(sess) = host.sessions.iter().find(|s| s.session_id == session_id) else {
         return Vec::new();
     };
+    windows_for_session(host, sess)
+}
 
+/// Builds the ordered list of windows (tabs) for a resolved `(host, session)` pair.
+pub(super) fn windows_for_session(host: &RexHostDetail, sess: &RexSessionInfo) -> Vec<RexWindowView> {
     let mut block_map: HashMap<&str, RexPaneRow> = HashMap::new();
     let mut flat_panes: Vec<RexPaneRow> = Vec::new();
     for blk in &sess.blocks {

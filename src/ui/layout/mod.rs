@@ -315,6 +315,7 @@ pub fn group<M>(
 
 /// A server-scoped section in the Rex sidebar tab: a status dot, server name, session count, and
 /// an optional trailing action (such as `+` to start a new session on that server).
+#[cfg(test)]
 pub fn server_group<A, M>(
     name: impl IntoReactive<SharedString>,
     connected: impl Fn() -> bool + Copy + 'static,

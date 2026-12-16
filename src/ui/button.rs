@@ -742,6 +742,7 @@ pub fn small_icon_button(glyph: Icon, name: impl Fn() -> SharedString + Copy + '
 /// Compact icon button sized to match a sidebar section header row (`section_header_height`)
 /// without inflating its vertical spacing, while preserving the platform touch target via
 /// `hit_slop`.
+#[cfg(test)]
 pub fn section_icon_button(glyph: Icon, name: impl Fn() -> SharedString + Copy + 'static) -> ButtonElement {
     small_button_sized(tokens::section_header_height(), name, Placement::Bottom).child(icon(glyph, 16.0))
 }

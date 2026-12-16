@@ -128,51 +128,7 @@ fn row_name(face: &Face) -> SharedString {
     parts.into_iter().filter(|part| !part.is_empty()).collect::<Vec<_>>().join(", ").into()
 }
 
-/// Visual tone of a touch swipe action revealed behind a session row.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum SwipeTone {
-    Neutral,
-    Success,
-    Attention,
-    Danger,
-}
-
-impl SwipeTone {
-    fn bg(self) -> AdaptiveColor {
-        match self {
-            Self::Neutral => theme().secondary,
-            Self::Success => tokens::ink(Ink::Success),
-            Self::Attention => tokens::ink(Ink::Attention),
-            Self::Danger => theme().destructive,
-        }
-    }
-
-    fn fg(self) -> AdaptiveColor {
-        match self {
-            Self::Neutral => theme().secondary_foreground,
-            Self::Success | Self::Attention | Self::Danger => tokens::ink(Ink::ScrimForeground),
-        }
-    }
-}
-
-/// One action revealed behind a swiped session row on touch devices.
-#[derive(Clone)]
-pub struct SwipeAct {
-    pub key: &'static str,
-    pub label: &'static str,
-    pub glyph: Icon,
-    pub tone: SwipeTone,
-    pub on_press: Rc<dyn Fn()>,
-}
-
-/// Touch swipe actions for one session row: an optional leading full-swipe action (swipe right)
-/// and trailing revealed buttons (swipe left), coordinated across the list by `open_row`.
-#[derive(Clone)]
-pub struct RowSwipes {
-    pub open_row: Signal<Option<String>>,
-    pub leading: Rc<dyn Fn() -> Option<SwipeAct>>,
-    pub trailing: Rc<dyn Fn() -> Vec<SwipeAct>>,
-}
+pub use super::widgets::{RowSwipes, SwipeAct, SwipeTone};
 
 const SWIPE_ACT_W: f32 = 60.0;
 const LEADING_MAX: f32 = 84.0;
