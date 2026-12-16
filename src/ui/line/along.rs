@@ -67,6 +67,21 @@ impl Along {
         Along { key, name, under: "Folder".into(), shown: Shown::Folder }
     }
 
+    /// A file picked directly on a remote host computer (staged without upload).
+    pub fn remote_file(key: SharedString, name: SharedString, bytes: Option<u64>, host: &str, shown: Shown) -> Along {
+        let mut card = Self::file(key, name, bytes, shown);
+        if !host.is_empty() {
+            card.under = format!("{} \u{00b7} {host}", card.under).into();
+        }
+        card
+    }
+
+    /// A folder picked directly on a remote host computer.
+    pub fn remote_folder(key: SharedString, name: SharedString, host: &str) -> Along {
+        let under = if host.is_empty() { "Folder".to_owned() } else { format!("Folder \u{00b7} {host}") };
+        Along { key, name, under: under.into(), shown: Shown::Folder }
+    }
+
     /// A file or folder currently uploading to a remote host.
     pub fn uploading(key: SharedString, name: SharedString) -> Along {
         Along { key, name, under: "Uploading\u{2026}".into(), shown: Shown::Uploading }
@@ -262,62 +277,93 @@ pub fn went_along(all: impl Fn() -> Vec<Along> + Copy + 'static) -> impl IntoEle
     )
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub enum Adding {
     Photos,
+    /// Files or folders picked directly on the target remote computer (`name`).
+    Computer(SharedString),
+    /// Local files on this device, explicitly labeled (e.g. `"On this iPhone"`) alongside `Computer`.
+    DeviceFiles(&'static str),
     Files,
     Folder,
 }
 
+/// Label for picking local files on this device when shown beside a remote host's file picker.
+pub fn this_device_label() -> &'static str {
+    match (os(), idiom()) {
+        (Os::Ios, nsh_core::platform::Idiom::Phone) => "On this iPhone",
+        (Os::Ios, nsh_core::platform::Idiom::Pad) => "On this iPad",
+        (Os::Android, _) => "On this device",
+        (Os::MacOs, _) => "On this Mac",
+        _ => "On this computer",
+    }
+}
+
 impl Adding {
-    fn glyph(self) -> Icon {
+    fn id(&self) -> &'static str {
+        match self {
+            Adding::Photos => "attach:photos",
+            Adding::Computer(_) => "attach:computer",
+            Adding::DeviceFiles(_) | Adding::Files => "attach:files",
+            Adding::Folder => "attach:folder",
+        }
+    }
+
+    fn glyph(&self) -> Icon {
         match self {
             Adding::Photos => Icon::Photo,
-            Adding::Files => Icon::File,
+            Adding::Computer(_) => Icon::Computer,
+            Adding::DeviceFiles(_) | Adding::Files => Icon::File,
             Adding::Folder => Icon::Folder,
         }
     }
 
-    fn name(self) -> &'static str {
+    fn name(&self) -> SharedString {
         match self {
-            Adding::Photos => "Photos and videos",
-            Adding::Files => "Files",
-            Adding::Folder => "Folder",
+            Adding::Photos => "Photos and videos".into(),
+            Adding::Computer(host) if !host.is_empty() => format!("From {host}\u{2026}").into(),
+            Adding::Computer(_) => "From computer\u{2026}".into(),
+            Adding::DeviceFiles(label) => (*label).into(),
+            Adding::Files => "Files".into(),
+            Adding::Folder => "Folder".into(),
         }
     }
 
-    fn says(self) -> &'static str {
+    fn says(&self) -> SharedString {
         match self {
-            Adding::Photos => "Attach photos and videos",
-            Adding::Files => "Attach files",
-            Adding::Folder => "Attach a folder",
+            Adding::Photos => "Attach photos and videos".into(),
+            Adding::Computer(host) if !host.is_empty() => format!("Attach files from {host}").into(),
+            Adding::Computer(_) => "Attach files from computer".into(),
+            Adding::DeviceFiles(_) | Adding::Files => "Attach files".into(),
+            Adding::Folder => "Attach a folder".into(),
         }
     }
 
-    fn keys(self) -> Option<String> {
-        (self == Adding::Files && is_desktop()).then(|| key_label("mod+u"))
+    fn keys(&self) -> Option<String> {
+        (matches!(self, Adding::Files | Adding::DeviceFiles(_)) && is_desktop()).then(|| key_label("mod+u"))
     }
 
-    fn symbol(self) -> &'static str {
+    fn symbol(&self) -> &'static str {
         match self {
             Adding::Photos => "photo.on.rectangle",
-            Adding::Files => "doc",
+            Adding::Computer(_) => "desktopcomputer",
+            Adding::DeviceFiles(_) | Adding::Files => "doc",
             Adding::Folder => "folder",
         }
     }
 }
 
-/// The ways to add as the system's menu shows them, each named by its id.
+/// The ways to add as the system's menu shows them, each named by its stable id.
 pub(super) fn add_items(ways: &[Adding]) -> Vec<MenuButtonItem> {
-    ways.iter().map(|way| MenuButtonItem::new(way.name(), way.name()).icon(way.symbol())).collect()
+    ways.iter().map(|way| MenuButtonItem::new(way.id(), way.name().to_string()).icon(way.symbol())).collect()
 }
 
 pub(super) fn added(ways: &[Adding], id: &str) -> Option<Adding> {
-    ways.iter().copied().find(|way| way.name() == id)
+    ways.iter().find(|way| way.id() == id).cloned()
 }
 
-fn plus(name: &'static str) -> ButtonElement {
-    let plus = icon_button(Icon::Plus, name);
+fn plus(name: SharedString) -> ButtonElement {
+    let plus = icon_button(Icon::Plus, "Attach").accessibility_label(name);
     if tokens::fingers() { plus } else { plus.size(px(LINE_BUTTON)) }
 }
 
@@ -330,10 +376,12 @@ pub fn add_menu(
     let way = move |way: ReadSignal<Adding>, idx: ReadSignal<usize>| {
         let way = way.get_untracked();
         let row_num = idx.get_untracked().min(u8::MAX as usize) as u8;
+        let way_press = way.clone();
         let pick = move || {
             listed.set(false);
-            on_add(way);
+            on_add(way_press.clone());
         };
+        let pick_nav = pick.clone();
         nsh_base::button()
             .flex_row()
             .items_center()
@@ -349,7 +397,7 @@ pub fn add_menu(
             .accessibility_label(way.says())
             .on_press(pick)
             .nav_focus_scoped(NavZone::Session, row_num, 0, row_num == 0, move || {
-                pick();
+                pick_nav();
                 true
             })
             .child(view().flex_shrink_0().text_color(|| theme().muted_foreground).child(icon(way.glyph(), 16.0)))
@@ -367,7 +415,7 @@ pub fn add_menu(
             })),
             move || {
                 view()
-                    .w(px(tokens::floating(216.0)))
+                    .w(px(tokens::floating(232.0)))
                     .p_1p5()
                     .gap_0p5()
                     .rounded(|| tokens::corner(Corner::Large))
@@ -375,18 +423,19 @@ pub fn add_menu(
                     .border_color(|| theme().border)
                     .bg(|| theme().card)
                     .shadow_lg()
-                    .child(each(move || ways.get(), |way: &Adding| *way, way))
+                    .child(each(move || ways.get(), |way: &Adding| way.id(), way))
             },
         )
     };
     dynamic(move || match ways.get().as_slice() {
         [only] => {
-            let only = *only;
+            let only = only.clone();
+            let only_nav = only.clone();
             untracked(|| {
                 plus(only.says())
-                    .on_press(move || on_add(only))
+                    .on_press(move || on_add(only.clone()))
                     .nav_focus_scoped(crate::keybindings::NavZone::Session, 1, 100, false, move || {
-                        on_add(only);
+                        on_add(only_nav.clone());
                         true
                     })
                     .into_element()
@@ -395,7 +444,7 @@ pub fn add_menu(
         _ if matches!(os(), Os::Ios | Os::Android) => untracked(|| {
             let items = move || ways.with(|ways| add_items(ways));
             let add = move |id: &str| ways.with_untracked(|ways| added(ways, id)).into_iter().for_each(on_add);
-            system_menu(|| "Attach".into(), items, add, plus("Attach")).into_element()
+            system_menu(|| "Attach".into(), items, add, plus("Attach".into())).into_element()
         }),
         _ => untracked(|| {
             motion::animate_popover(
@@ -410,7 +459,7 @@ pub fn add_menu(
                     .align(Align::Start)
                     .offset(px(8.0))
                     .margin(px(tokens::MARGIN))
-                    .trigger(plus("Attach").selected(move || listed.get()).nav_focus_scoped(
+                    .trigger(plus("Attach".into()).selected(move || listed.get()).nav_focus_scoped(
                         crate::keybindings::NavZone::Session,
                         1,
                         100,

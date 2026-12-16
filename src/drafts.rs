@@ -42,6 +42,48 @@ impl Slot {
     }
 }
 
+/// A host-local file or folder chosen directly on a paired computer (staged without upload).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct RemoteAttachment {
+    /// Host home directory identifying which computer owns `path`.
+    pub(crate) host: PathBuf,
+    /// Display name of the computer (e.g. `"RockyMac"`).
+    pub(crate) host_name: SharedString,
+    /// Full absolute path on that computer.
+    pub(crate) path: String,
+    pub(crate) name: SharedString,
+    pub(crate) is_dir: bool,
+    pub(crate) bytes: Option<u64>,
+}
+
+/// An unsent attachment waiting in the composer Line: either a file/folder on this device
+/// (`Local`) or one picked directly on the target host computer (`Remote`).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum DraftAttachment {
+    Local(PathBuf),
+    Remote(RemoteAttachment),
+}
+
+impl DraftAttachment {
+    pub(crate) fn key(&self) -> String {
+        match self {
+            Self::Local(path) => format!("file {}", path.display()),
+            Self::Remote(item) => format!("host {} {}", item.host.display(), item.path),
+        }
+    }
+
+    pub(crate) fn name(&self) -> SharedString {
+        match self {
+            Self::Local(file) => file
+                .file_name()
+                .map_or_else(|| file.to_string_lossy(), |name| name.to_string_lossy())
+                .into_owned()
+                .into(),
+            Self::Remote(item) => item.name.clone(),
+        }
+    }
+}
+
 /// What is in a Line and not sent: the words, the parts quoted, the earlier message it changes, what
 /// goes along with it, and the agent's settings chosen for a new session.
 #[derive(Debug, Clone, Default, PartialEq)]
@@ -49,7 +91,7 @@ pub(crate) struct Unsent {
     pub(crate) draft: String,
     pub(crate) quotes: Vec<Quote>,
     pub(crate) editing: Option<u64>,
-    pub(crate) attached: Vec<PathBuf>,
+    pub(crate) attached: Vec<DraftAttachment>,
     pub(crate) preferred: Vec<Chosen>,
 }
 
@@ -92,7 +134,7 @@ pub(crate) struct Drafts {
     draft: Signal<String>,
     quotes: Signal<Vec<Quote>>,
     editing: Signal<Option<u64>>,
-    attached: Signal<Vec<PathBuf>>,
+    attached: Signal<Vec<DraftAttachment>>,
     preferred: Signal<Vec<Chosen>>,
     aside: Stored<HashMap<Slot, Unsent>>,
     preferred_aside: Stored<HashMap<PathBuf, Vec<Chosen>>>,
@@ -536,7 +578,7 @@ impl Drafts {
         }
     }
 
-    pub(crate) fn attached(&self) -> Vec<PathBuf> {
+    pub(crate) fn attached(&self) -> Vec<DraftAttachment> {
         self.attached.get()
     }
 
@@ -547,15 +589,27 @@ impl Drafts {
     pub(crate) fn attach(&self, files: Vec<PathBuf>) {
         self.attached.update(|attached| {
             for file in files {
-                if !attached.contains(&file) {
-                    attached.push(file);
+                let item = DraftAttachment::Local(file);
+                if !attached.contains(&item) {
+                    attached.push(item);
                 }
             }
         });
     }
 
-    pub(crate) fn detach(&self, file: &Path) {
-        self.attached.update(|attached| attached.retain(|kept| kept != file));
+    pub(crate) fn attach_remote(&self, items: Vec<RemoteAttachment>) {
+        self.attached.update(|attached| {
+            for item in items {
+                let item = DraftAttachment::Remote(item);
+                if !attached.contains(&item) {
+                    attached.push(item);
+                }
+            }
+        });
+    }
+
+    pub(crate) fn detach(&self, item: &DraftAttachment) {
+        self.attached.update(|attached| attached.retain(|kept| kept != item));
     }
 
     /// The agent's settings chosen for the new session.
@@ -585,7 +639,7 @@ mod tests {
 
     #[test]
     fn what_was_not_sent_goes_back_ahead_of_what_was_written_since_and_what_both_hold_is_kept_once() {
-        let file = |name: &str| PathBuf::from("desk").join(name);
+        let file = |name: &str| DraftAttachment::Local(PathBuf::from("desk").join(name));
         let chose = |value: &str| Chosen { id: "model".into(), value: value.into() };
         let said = Unsent {
             draft: "Read the tide notes".into(),
@@ -636,7 +690,7 @@ mod tests {
         drafts.speak_to(new);
         let back = drafts.written();
         assert_eq!(back.draft, "Read the tide notes\n\nAnd the chart");
-        assert_eq!(back.attached, [PathBuf::from("tide notes.txt")]);
+        assert_eq!(back.attached, [DraftAttachment::Local(PathBuf::from("tide notes.txt"))]);
     }
 
     #[test]
@@ -657,7 +711,7 @@ mod tests {
         // while swapping host-scoped model/agent preferences.
         drafts.speak_to(mac_new.clone());
         assert_eq!(drafts.draft.get_untracked(), "Fix the bug");
-        assert_eq!(drafts.attached(), [PathBuf::from("shot.png")]);
+        assert_eq!(drafts.attached(), [DraftAttachment::Local(PathBuf::from("shot.png"))]);
         assert!(drafts.preferred().is_empty());
 
         drafts.draft.set("Fix the bug on Mac".into());
@@ -665,7 +719,7 @@ mod tests {
 
         drafts.speak_to(pc_new.clone());
         assert_eq!(drafts.draft.get_untracked(), "Fix the bug on Mac");
-        assert_eq!(drafts.attached(), [PathBuf::from("shot.png")]);
+        assert_eq!(drafts.attached(), [DraftAttachment::Local(PathBuf::from("shot.png"))]);
         assert_eq!(drafts.preferred(), [Chosen { id: "model".into(), value: "pc-model".into() }]);
 
         // Existing sessions keep their own independent draft slot.
@@ -676,7 +730,7 @@ mod tests {
         // Returning to new session on either host restores the shared new-session draft and that host's prefs.
         drafts.speak_to(mac_new.clone());
         assert_eq!(drafts.draft.get_untracked(), "Fix the bug on Mac");
-        assert_eq!(drafts.attached(), [PathBuf::from("shot.png")]);
+        assert_eq!(drafts.attached(), [DraftAttachment::Local(PathBuf::from("shot.png"))]);
         assert_eq!(drafts.preferred(), [Chosen { id: "model".into(), value: "mac-model".into() }]);
 
         // A failed new-session send from pc restores text into the visible new-session line even if
@@ -686,7 +740,7 @@ mod tests {
         drafts.speak_to(mac_new.clone());
         assert!(drafts.put_back(&pc_new, failed));
         assert_eq!(drafts.draft.get_untracked(), "Fix the bug on Mac");
-        assert_eq!(drafts.attached(), [PathBuf::from("shot.png")]);
+        assert_eq!(drafts.attached(), [DraftAttachment::Local(PathBuf::from("shot.png"))]);
         assert_eq!(drafts.preferred(), [Chosen { id: "model".into(), value: "mac-model".into() }]);
         drafts.speak_to(pc_new);
         assert_eq!(drafts.preferred(), [Chosen { id: "model".into(), value: "pc-model".into() }]);

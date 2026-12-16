@@ -844,6 +844,9 @@ impl Host {
             Call::BringIn { since_ms, folders, passed } => sessions.bring_in(since_ms, folders, passed).map(done),
             Call::AddProject { path } => sessions.add_project(&path).map(done),
             Call::Folders { path } => Ok(json!({ "listing": sessions.list_folders(path).await? })),
+            Call::BrowseFiles { path, session, show_hidden, sort } => {
+                Ok(json!({ "files_listing": sessions.browse_files(path, session.as_ref(), show_hidden, sort).await? }))
+            }
             Call::Branches { project } => Ok(json!({ "branches": sessions.branches(&project).await? })),
             Call::RemoveProject { project } => sessions.remove_project(&project).map(done),
             Call::WatchCi { session, watch } => self.ci.answer(&session, watch).map(done),

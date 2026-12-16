@@ -1491,6 +1491,11 @@ impl Keeper {
                 {
                     emit(&self.hear, Update::Folders(listing));
                 }
+                if let Some(listing) = value.get("files_listing")
+                    && let Ok(listing) = serde_json::from_value(listing.clone())
+                {
+                    emit(&self.hear, Update::BrowsedFiles(listing));
+                }
                 if matches!(asked.asking, Asking::RexList)
                     && let Ok(list) = serde_json::from_value(value.clone())
                 {

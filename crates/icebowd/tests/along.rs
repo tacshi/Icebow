@@ -186,3 +186,56 @@ fn a_session_of_another_computer_is_carried_by_the_device_that_sees_both() {
     let unknown = icebow_client::describe(&icebow_client::Host::Here(pc_home), &SessionId("w404".into())).unwrap_err();
     assert_eq!(unknown, "A session that was pointed at is not on this host.");
 }
+
+#[test]
+fn browsing_and_attaching_host_files_reaches_the_agent_without_uploading() {
+    let home = home("along-host-files");
+    let _host = host_with_agent(&home);
+    let (client, updates) = device(&home);
+    connected(&updates);
+
+    let desk = home.join("desk");
+    std::fs::create_dir_all(desk.join("exports")).unwrap();
+    std::fs::write(desk.join("notes.txt"), "Host-side file content.\n").unwrap();
+
+    // Browse quick places first.
+    assert!(client.does(Call::BrowseFiles {
+        path: None,
+        session: None,
+        show_hidden: false,
+        sort: icebow_proto::BrowseSort::Recent,
+    }));
+    let places = until(&updates, |update| match update {
+        Update::BrowsedFiles(listing) => Some(listing.clone()),
+        _ => None,
+    });
+    assert!(places.at.is_none());
+
+    // Browse the created directory.
+    let desk_path = desk.to_string_lossy().into_owned();
+    assert!(client.does(Call::BrowseFiles {
+        path: Some(desk_path),
+        session: None,
+        show_hidden: false,
+        sort: icebow_proto::BrowseSort::Name,
+    }));
+    let listing = until(&updates, |update| match update {
+        Update::BrowsedFiles(listing) if listing.at.is_some() => Some(listing.clone()),
+        _ => None,
+    });
+    let names: Vec<&str> = listing.entries.iter().map(|e| e.name.as_str()).collect();
+    assert_eq!(names, ["exports", "notes.txt"]);
+
+    // Send using `host_files` directly (no `files.put` upload).
+    let host_files: Vec<String> = listing.entries.iter().map(|e| e.path.clone()).collect();
+    assert!(client.does(Call::Send(icebow_proto::Saying {
+        text: "Check host files".into(),
+        host_files,
+        ..Default::default()
+    })));
+    let (session, said) = answer(&updates);
+    assert!(said.contains("With notes.txt: Host-side file content."), "{said}");
+    assert!(said.contains("With exports: a folder"), "{said}");
+    sessions_when(&updates, done);
+    assert_eq!(steps(&home, &session, 1)[0], "Attached exports and notes.txt");
+}

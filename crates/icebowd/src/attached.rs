@@ -58,12 +58,29 @@ pub(crate) fn taken(home: &Path, files: &[String], own: bool) -> Result<Vec<Path
         if path.is_dir() {
             return Ok(path);
         }
+        let meta = std::fs::metadata(&path).with_context(gone)?;
+        if meta.len() > MOST {
+            let name = path.file_name().map_or_else(|| named.as_str().into(), |n| n.to_string_lossy());
+            bail!("{name} is too large to attach: a file is 2 GB at most.");
+        }
         let name = path.file_name().with_context(gone)?;
         let copy = fresh(home)?.1.join(name);
         std::fs::copy(&path, &copy).with_context(|| format!("{named} could not be read to attach it."))?;
         Ok(copy)
     };
     files.iter().map(take).collect()
+}
+
+/// Stages host-local file or folder paths explicitly selected by a paired device from this host's
+/// filesystem (zero upload). Regular files are copied into `~/.icebow/attached/<id>/<name>` under
+/// the 2 GB cap; directories are kept by reference just like local host attachments.
+pub(crate) fn taken_host(home: &Path, files: &[String]) -> Result<Vec<PathBuf>> {
+    for named in files {
+        if !Path::new(named).is_absolute() {
+            bail!("{named} is not a full path on this host.");
+        }
+    }
+    taken(home, files, true)
 }
 
 pub(crate) fn put(home: &Path, id: Option<&str>, name: &str, at: u64, data: &[u8]) -> Result<Value> {
@@ -604,6 +621,22 @@ mod tests {
         assert!(!valid_session(&SessionId("w1/../w2".into())));
         let missing = taken(&home, &[named(&desk.join("gone.png"))], true).unwrap_err();
         assert!(missing.to_string().ends_with("gone.png is not there to attach."), "{missing}");
+    }
+
+    #[test]
+    fn taken_host_stages_host_files_and_keeps_folders_without_uploading() {
+        let home = home("taken-host");
+        let desk = home.join("desk");
+        std::fs::create_dir_all(desk.join("logs")).unwrap();
+        std::fs::write(desk.join("trace.log"), b"panic").unwrap();
+        let named = |path: &Path| path.to_string_lossy().into_owned();
+        let staged = taken_host(&home, &[named(&desk.join("trace.log")), named(&desk.join("logs"))]).unwrap();
+        assert_eq!(staged.len(), 2);
+        assert!(staged[0].starts_with(folder(&home)), "{:?}", staged[0]);
+        assert_eq!(staged[0].file_name().unwrap(), "trace.log");
+        assert_eq!(std::fs::read(&staged[0]).unwrap(), b"panic");
+        assert_eq!(staged[1], resolved(desk.join("logs")).unwrap());
+        assert!(taken_host(&home, &["relative/file.txt".to_owned()]).is_err());
     }
 
     #[test]
