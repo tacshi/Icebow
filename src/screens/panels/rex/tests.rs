@@ -1945,18 +1945,20 @@ fn desktop_context_strip_exposes_split_right_split_down_and_disabled_float_on_si
 #[test]
 fn swipe_tab_step_handles_left_right_edge_guard_and_bounds() {
     // Swipe left advances from tab 0 -> tab 1 (negative destination width).
-    assert_eq!(resolve_swipe_tab_step(200.0, -120.0, -100.0, false, 840.0, 0, 3), Some((1, -840.0)));
+    assert_eq!(resolve_swipe_tab_step(200.0, -120.0, -100.0, false, 840.0, 0, 3, true), Some((1, -840.0)));
     // Swipe right returns from tab 1 -> tab 0 (positive destination width).
-    assert_eq!(resolve_swipe_tab_step(200.0, 120.0, 100.0, false, 840.0, 1, 3), Some((0, 840.0)));
+    assert_eq!(resolve_swipe_tab_step(200.0, 120.0, 100.0, false, 840.0, 1, 3, true), Some((0, 840.0)));
     // Quick horizontal flick commits even on a shorter drag.
-    assert_eq!(resolve_swipe_tab_step(300.0, -32.0, -680.0, false, 840.0, 1, 3), Some((2, -840.0)));
-    // Leading 24pt edge is reserved for system/sidebar edge gestures.
-    assert_eq!(resolve_swipe_tab_step(20.0, 140.0, 200.0, false, 840.0, 1, 3), None);
+    assert_eq!(resolve_swipe_tab_step(300.0, -32.0, -680.0, false, 840.0, 1, 3, true), Some((2, -840.0)));
+    // Leading 24pt edge is reserved when system/sidebar edge gestures own it (tablet, or first phone pane).
+    assert_eq!(resolve_swipe_tab_step(20.0, 140.0, 200.0, false, 840.0, 1, 3, true), None);
+    // On non-first phone panes (`pop_on_swipe` disabled), leading-edge rightward drags switch to the left pane.
+    assert_eq!(resolve_swipe_tab_step(12.0, 140.0, 200.0, false, 840.0, 1, 3, false), Some((0, 840.0)));
     // Out-of-bounds swipes (right at first tab, left at last tab) and cancelled swipes snap back.
-    assert_eq!(resolve_swipe_tab_step(200.0, 140.0, 200.0, false, 840.0, 0, 3), None);
-    assert_eq!(resolve_swipe_tab_step(200.0, -140.0, -200.0, false, 840.0, 2, 3), None);
-    assert_eq!(resolve_swipe_tab_step(200.0, -140.0, -200.0, true, 840.0, 0, 3), None);
-    assert_eq!(resolve_swipe_tab_step(200.0, -140.0, -200.0, false, 840.0, 0, 1), None);
+    assert_eq!(resolve_swipe_tab_step(200.0, 140.0, 200.0, false, 840.0, 0, 3, true), None);
+    assert_eq!(resolve_swipe_tab_step(200.0, -140.0, -200.0, false, 840.0, 2, 3, true), None);
+    assert_eq!(resolve_swipe_tab_step(200.0, -140.0, -200.0, true, 840.0, 0, 3, true), None);
+    assert_eq!(resolve_swipe_tab_step(200.0, -140.0, -200.0, false, 840.0, 0, 1, true), None);
 }
 
 #[test]
@@ -4509,4 +4511,91 @@ fn tab_context_menu_exposes_acknowledge_continue_refresh_and_close_tab() {
     let done = super::sidebar::tab_context_acts(true);
     let keys: Vec<&str> = done.iter().map(|a| a.key).collect();
     assert_eq!(keys, vec!["acknowledge", "continue", "refresh", "close"]);
+}
+
+#[test]
+fn iphone_rex_has_prev_pane_gates_nav_swipe_back_and_switches_to_left_pane() -> Result<(), Box<dyn std::error::Error>> {
+    use nsh_core::{
+        geometry::{Point, Points},
+        platform::{Idiom, Os},
+    };
+    use nsh_engine::{EngineConfig, Root};
+    use nsh_testing::{DragOptions, Headless};
+
+    use crate::{
+        desk::Desk,
+        ui::{stack, stacked},
+    };
+
+    #[component]
+    fn IphoneSwipeBackGateBench() -> impl IntoElement {
+        let root = std::env::temp_dir().join(format!("alton-rex-swipe-back-gate-{}", std::process::id()));
+        let home = root.join("mac");
+        let _ = std::fs::create_dir_all(&home);
+        let desk = Desk::test_with_homes(std::slice::from_ref(&home));
+        let host = untracked(|| desk.hosts())[0];
+        let rex_open = super::Open::new();
+
+        host.rex_list().set(Some(sample_snapshot()));
+        // Start on pane index 1 (`block:blocked`) so pane index 0 (`block:idle`) sits to its left.
+        rex_open.pick(
+            desk,
+            host,
+            RexTarget {
+                host_id: "studio".into(),
+                host_label: "Studio".into(),
+                session_id: "sess:1".into(),
+                session_label: "main".into(),
+                block_id: "block:blocked".into(),
+                block_label: "claude".into(),
+            },
+        );
+
+        let dir_to_clean = root;
+        cleanup(move || {
+            host.end();
+            let _ = std::fs::remove_dir_all(&dir_to_clean);
+        });
+
+        let under = stacked("under", None, || {}, view().flex_1().child(text("REX_LIST_PAGE")));
+        let over = dynamic(move || {
+            let active = rex_open.active()?;
+            let key = active.page_key();
+            Some(untracked(move || {
+                stacked(key, None, move || rex_open.close(), super::main_view(desk, rex_open))
+                    .pop_on_back(true)
+                    .pop_on_swipe(move || !rex_open.has_prev_pane())
+            }))
+        });
+
+        view().flex_1().min_w(px(0.0)).min_h(px(0.0)).child(stack(under, over)).child(text(move || {
+            let block = rex_open.picked().map(|(_, t)| t.block_id).unwrap_or_else(|| "none".into());
+            let prev = rex_open.has_prev_pane();
+            format!("STATE:{block}:prev={prev}")
+        }))
+    }
+
+    let mut cfg = EngineConfig::new(Root::of::<IphoneSwipeBackGateBench>());
+    cfg.environment.os = Os::Ios;
+    cfg.environment.idiom = Idiom::Phone;
+    cfg.viewport = nsh_core::Size::new(Points(390.0), Points(844.0));
+    let mut app = Headless::start(cfg).map_err(|e| e.to_string())?;
+
+    // On pane 1 (`block:blocked`), a left pane exists so `has_prev_pane()` is true (`pop_on_swipe` disabled).
+    app.wait_for("STATE:block:blocked:prev=true")?;
+
+    // Swiping rightward switches to the left pane (`block:idle`) instead of quitting to the list,
+    // and once on pane 0, `has_prev_pane()` flips to false so swipe-back re-enables.
+    app.drag("id:rex-phone-pane-block:blocked", Point::new(Points(160.0), Points(0.0)), DragOptions::default())?;
+    app.wait_for("STATE:block:idle:prev=false")?;
+
+    // Swiping leftward returns to pane 1 (`block:blocked`) and disables swipe-back again.
+    app.drag("id:rex-phone-pane-block:idle", Point::new(Points(-160.0), Points(0.0)), DragOptions::default())?;
+    app.wait_for("STATE:block:blocked:prev=true")?;
+
+    // Back button (`pop_on_back`) still returns to the session list even while `pop_on_swipe` is disabled.
+    app.back()?;
+    app.wait_for("REX_LIST_PAGE")?;
+    app.wait_for("STATE:none:prev=false")?;
+    Ok(())
 }

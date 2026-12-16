@@ -50,8 +50,8 @@ use objc2_ui_kit::{
     UIScrollView, UISheetPresentationController, UISheetPresentationControllerDelegate,
     UISheetPresentationControllerDetent, UISheetPresentationControllerDetentIdentifierLarge,
     UISheetPresentationControllerDetentIdentifierMedium,
-    UISheetPresentationControllerDetentResolutionContext, UIView, UIViewAutoresizing,
-    UIViewController, UIViewControllerTransitionCoordinator,
+    UISheetPresentationControllerDetentResolutionContext, UIUserInterfaceLayoutDirection, UIView,
+    UIViewAutoresizing, UIViewController, UIViewControllerTransitionCoordinator,
     UIViewControllerTransitionCoordinatorContext,
 };
 
@@ -890,17 +890,82 @@ pub(crate) struct NavIvars {
     holding_safe_area: Cell<bool>,
 }
 
+/// iOS 26's full-screen content pop gesture recognizer, when present.
+fn content_back_swipe(nav: &UINavigationController) -> Option<Retained<UIGestureRecognizer>> {
+    nav.respondsToSelector(objc2::sel!(interactiveContentPopGestureRecognizer))
+        .then(|| nav.interactiveContentPopGestureRecognizer())
+        .flatten()
+}
+
 /// The recognizers of `nav`'s swipe back: the screen edge's and, since
 /// iOS 26, the content's, which can take an edge drag too.
 pub(crate) fn back_swipes(nav: &UINavigationController) -> Vec<Retained<UIGestureRecognizer>> {
-    let content = nav
-        .respondsToSelector(objc2::sel!(interactiveContentPopGestureRecognizer))
-        .then(|| nav.interactiveContentPopGestureRecognizer())
-        .flatten();
     nav.interactivePopGestureRecognizer()
         .into_iter()
-        .chain(content)
+        .chain(content_back_swipe(nav))
         .collect()
+}
+
+/// Whether a `panActivation` can recognize a mid-page drag in `back_dir`,
+/// so iOS 26's content pop recognizer should wait for it to fail first.
+/// Edge pans defer to back swipes instead; vertical-only pans and pans
+/// locked to the opposite direction cannot take a back-swipe drag.
+fn activation_competes_with_content_pop(
+    a: nsh_core::PanActivation,
+    back_dir: nsh_core::PanDirection,
+) -> bool {
+    if a.edge.is_some() {
+        return false;
+    }
+    match a.way() {
+        Some(way) => way == back_dir,
+        None => a.axis() != Some(false),
+    }
+}
+
+/// Whether `recognizer` is a stack's iOS 26 content pop recognizer and
+/// `other` is a descendant view's horizontal pan that should win over a
+/// mid-page swipe back.
+fn content_pop_defers_to(
+    recognizer: &UIGestureRecognizer,
+    other: &UIGestureRecognizer,
+    is_plain_horizontal_pan: impl FnOnce() -> bool,
+) -> bool {
+    if !other.isEnabled() {
+        return false;
+    }
+    let (Some(nav_view), Some(other_view)) = (recognizer.view(), other.view()) else {
+        return false;
+    };
+    if std::ptr::eq::<UIView>(&*nav_view, &*other_view)
+        || !other_view.isDescendantOfView(&nav_view)
+    {
+        return false;
+    }
+    let Some(nav) = controller_of(&nav_view)
+        .and_then(|c| c.downcast::<UINavigationController>().ok())
+    else {
+        return false;
+    };
+    let is_content_pop = content_back_swipe(&nav)
+        .is_some_and(|r| std::ptr::eq::<UIGestureRecognizer>(&*r, recognizer));
+    if !is_content_pop {
+        return false;
+    }
+    let back_dir = if nav_view.effectiveUserInterfaceLayoutDirection()
+        == UIUserInterfaceLayoutDirection::RightToLeft
+    {
+        nsh_core::PanDirection::Left
+    } else {
+        nsh_core::PanDirection::Right
+    };
+    if let Some(pan) = other.downcast_ref::<crate::touch::ActivatedPan>() {
+        return activation_competes_with_content_pop(pan.activation(), back_dir);
+    }
+    if let Some(gate) = other.downcast_ref::<crate::touch::PanGate>() {
+        return activation_competes_with_content_pop(gate.activation(), back_dir);
+    }
+    is_plain_horizontal_pan()
 }
 
 /// Whether `other` is the swipe back of a stack `view` is in (or of a stack
@@ -1426,9 +1491,10 @@ define_class!(
             let stack = self.ivars().stack;
             self.with_mounter(|m| m.stack_did_show(stack));
             // UIKit installs its own pop delegate while loading the navigation
-            // view. Restore ours after showing a screen so hidden headers still
-            // use the mounted swipe-back policy.
-            if let Some(pop) = nav.interactivePopGestureRecognizer() {
+            // view. Restore ours after showing a screen so hidden headers and
+            // iOS 26's content pop recognizer still use the mounted swipe-back
+            // policy (upstream PR: https://github.com/longbridge/nsh/pull/6338).
+            for pop in back_swipes(nav) {
                 pop.setDelegate(Some(ProtocolObject::from_ref(self)));
             }
         }
@@ -1458,6 +1524,31 @@ define_class!(
                 view.endEditing(true);
             }
             allowed
+        }
+
+        /// On iOS 26, `interactiveContentPopGestureRecognizer` begins from a
+        /// mid-page drag after ~10pt. Replacing UIKit's default delegate with
+        /// `StackDelegate` drops UIKit's yielding to descendant horizontal
+        /// pans, so a view's `ActivatedPan` / `PanGate` with a larger
+        /// `active_offset_x` (or plain horizontal pan) would lose the race
+        /// and pop the page. Let descendant non-edge horizontal pans decide
+        /// first while keeping the screen-edge `interactivePopGestureRecognizer`
+        /// ahead of them (upstream PR: https://github.com/longbridge/nsh/pull/6338).
+        #[unsafe(method(gestureRecognizer:shouldRequireFailureOfGestureRecognizer:))]
+        fn requires_failure_of(
+            &self,
+            recognizer: &UIGestureRecognizer,
+            other: &UIGestureRecognizer,
+        ) -> bool {
+            let mtm = self.mtm();
+            content_pop_defers_to(recognizer, other, || {
+                self.ivars()
+                    .mounter
+                    .get(mtm)
+                    .try_borrow()
+                    .ok()
+                    .is_some_and(|m| m.as_ref().is_some_and(|m| m.is_horizontal_plain_pan(other)))
+            })
         }
     }
 );

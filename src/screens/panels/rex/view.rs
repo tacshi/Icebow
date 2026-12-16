@@ -762,6 +762,13 @@ fn detail_session(desk: Desk, host: Host, open: Open, initial_target: RexTarget)
 }
 
 /// Pure horizontal tab-swipe decision shared by phone and tablet Rex pagers.
+///
+/// When `reserve_leading_edge` is true (tablet sidebar edge, or the leftmost phone pane where
+/// `nav_stack` swipe-back returns to the list), drags starting inside the leading 24pt edge yield
+/// to edge navigation. On non-first phone panes (`current > 0`), `Page::Rex` disables
+/// `pop_on_swipe` so swiping rightward from anywhere—including near the left edge—switches cleanly
+/// to the left pane.
+#[allow(clippy::too_many_arguments)]
 pub(super) fn resolve_swipe_tab_step(
     origin_x: f32,
     dx: f32,
@@ -770,8 +777,9 @@ pub(super) fn resolve_swipe_tab_step(
     width: f32,
     current: usize,
     count: usize,
+    reserve_leading_edge: bool,
 ) -> Option<(usize, f32)> {
-    if origin_x <= 24.0 || count <= 1 {
+    if (reserve_leading_edge && origin_x <= 24.0) || count <= 1 {
         return None;
     }
     if dx < 0.0 && current + 1 < count && swipe_committed(cancelled, -dx, -velocity_x, width, SwipeRule::HORIZONTAL_TAB)
@@ -881,6 +889,7 @@ fn tablet_split_pager(
                 width,
                 current,
                 windows.len(),
+                true,
             );
 
             if let Some((next_idx, dir_width)) = target_step
@@ -1330,7 +1339,8 @@ fn mobile_single_pane_pager(
         .pan_activation(PanActivation::default().active_offset_x(px(18.0)).fail_offset_y(px(12.0)))
         .pan_enabled(move || !settling.get() && session_tabs_memo.with(Vec::len) > 1)
         .on_pan_start(move |event: &PanEvent| {
-            if event.origin.x.0 <= 24.0 || settling.get_untracked() {
+            let reserve_leading_edge = active_index.get_untracked() == 0;
+            if (reserve_leading_edge && event.origin.x.0 <= 24.0) || settling.get_untracked() {
                 pan_started_on_start.set(false);
                 return;
             }
@@ -1351,6 +1361,7 @@ fn mobile_single_pane_pager(
             let width = surface_width.get_untracked().max(240.0);
             let panes = session_tabs_memo.get_untracked();
             let current = active_index.get_untracked();
+            let reserve_leading_edge = current == 0;
             let target_step = resolve_swipe_tab_step(
                 event.origin.x.0,
                 dx,
@@ -1359,6 +1370,7 @@ fn mobile_single_pane_pager(
                 width,
                 current,
                 panes.len(),
+                reserve_leading_edge,
             );
 
             if let Some((next_idx, dir_width)) = target_step
